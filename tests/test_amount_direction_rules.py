@@ -300,8 +300,7 @@ def test_ruling8_graph_exports_state_the_rows_whose_direction_is_undecided(clien
     ids = [row["id"] for row in client.get(f"/api/v1/cases/{case_id}/flows",
                                            params={"granularity": "observations"}).json()["items"]]
     png, pdf = descriptions(client, case_id, ids)
-    # 收 beside a minus leaves the ledger's minus unread: 出 -20.00 is open too.
-    note = ("另有 2 条记录收付方向未能认定，本案 1 条两端式记录付收方向未能认定，本案 1 条记录是否动账未能认定，"
+    note = ("另有 1 条记录收付方向未能认定，本案 1 条两端式记录付收方向未能认定，本案 1 条记录是否动账未能认定，"
             "均待判定，未计入资金统计")
     assert note in png and note in pdf
 

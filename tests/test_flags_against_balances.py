@@ -17,7 +17,9 @@ HEADERS = ["交易时间", "本方账号", "对方账号", "交易金额", "收�
 FLAG = {"in": "进", "out": "出"}
 OTHER = {"in": "out", "out": "in"}
 SAVINGS = [("in", "300.00", "代发工资"), ("out", "20.00", "消费"), ("out", "50.00", "取现"), ("in", "7.00", "转账"),
-           ("out", "3.00", "手续费"), ("in", "1.25", "结息"), ("out", "41.00", "转账")]
+           ("out", "3.00", "手续费"), ("in", "1.25", "结息"), ("out", "41.00", "转账"),
+           # Interest month by month at a deposit's rate is what proves money held.
+           ("in", "0.30", "结息"), ("in", "0.31", "结息"), ("in", "0.32", "结息")]
 
 
 def _book(own, movements, *, start="1000.00", wrong=False, owed=False, day=1, balances=True):
@@ -26,7 +28,7 @@ def _book(own, movements, *, start="1000.00", wrong=False, owed=False, day=1, ba
     for number, (direction, amount, text) in enumerate(movements):
         up = (direction == "in") != owed
         balance += Decimal(amount) if up else -Decimal(amount)
-        stamp = datetime(2030, 2, day, 9) + timedelta(hours=number)
+        stamp = datetime(2030, 2, day, 9) + timedelta(days=30 * number, hours=number)
         rows.append([f"{stamp:%Y-%m-%d %H:%M:%S}", own, B, amount, FLAG[OTHER[direction] if wrong else direction],
                      f"{balance:.2f}" if balances else "", "CNY", text])
     return rows
@@ -61,7 +63,7 @@ def test_one_ledger_written_the_wrong_way_round_is_read_by_its_balances_and_its_
     expected = sorted(_flows(A, SAVINGS) + _flows(C, SAVINGS))
     assert _money_flows(client, case_id) == expected
     bases = [records[row]["details"]["direction_basis"] for row in sorted(records)]
-    assert bases == ["source_flag_reversed_by_balances"] * 7 + ["explicit_direction"] * 7
+    assert bases == ["source_flag_reversed_by_balances"] * len(SAVINGS) + ["explicit_direction"] * len(SAVINGS)
     # The written flag stays where the original has it, and the reason beside it.
     assert "按余额认定" in records[2]["details"]["sign_convention"]
     cold_reopen(database)
@@ -69,9 +71,9 @@ def test_one_ledger_written_the_wrong_way_round_is_read_by_its_balances_and_its_
 
 
 def test_a_header_printed_again_is_the_same_ledger(client, make_case):
-    """Neither page shows a deposit alone: each has one posting of 消费 a balance proves."""
-    movements = [("in", "7.00", "转账"), ("out", "20.00", "消费"), ("in", "9.00", "转账"), ("out", "5.00", "转账"),
-                 ("out", "6.00", "消费"), ("in", "4.00", "转账")]
+    """Neither page shows a deposit alone: one has a single posting of interest, the other two."""
+    movements = [("in", "7.00", "转账"), ("out", "20.00", "消费"), ("in", "0.30", "结息"), ("out", "5.00", "转账"),
+                 ("in", "0.31", "结息"), ("in", "0.32", "结息")]
     rows = _book(A, movements, wrong=True)
     case_id, _ = _read(client, make_case, [*rows[:3], [""] * 8, HEADERS, *rows[3:]])
     assert _money_flows(client, case_id) == _flows(A, movements)
@@ -154,8 +156,8 @@ def test_what_comes_back_to_a_debt_is_no_spending(client, make_case, lent, back,
 
 
 def test_a_shops_sale_and_one_repayment_do_not_make_a_debt(client, make_case):
-    """A deposit whose flags are all wrong: two sales received, one repayment paid."""
-    movements = [("in", "50.00", "消费"), ("in", "70.00", "消费"), ("out", "30.00", "还款")]
+    """A deposit whose flags are all wrong: two sales received, two repayments paid."""
+    movements = [("in", "50.00", "消费"), ("in", "70.00", "消费"), ("out", "30.00", "还款"), ("out", "20.00", "还款")]
     case_id, _ = _read(client, make_case, _book(A, movements, wrong=True))
     assert _money_flows(client, case_id) in ([], _flows(A, movements))
 
@@ -174,17 +176,58 @@ def test_a_negative_in_a_debt_is_read_by_what_the_debt_does(client, make_case):
     ([("in", "20.00", "结息"), ("in", "9.00", "结息"), ("out", "2.00", "贷款归还"), ("in", "4.00", "结息")], "1000.00"),
     # An overdrawn balance is no money held.
     ([("out", "20.00", "消费"), ("out", "5.00", "消费"), ("in", "9.00", "转账"), ("out", "2.00", "取现")], "10.00"),
-    # One purchase is too little to say what the account is.
-    ([("in", "20.00", "转账"), ("out", "5.00", "消费"), ("out", "6.00", "转账")], "1000.00"),
+    # Spending that lowers the balance is no proof: 消费借款 repaid reads the same (2026-12-23).
+    ([("in", "20.00", "转账"), ("out", "5.00", "消费"), ("out", "6.00", "消费"), ("out", "7.00", "取现")], "1000.00"),
     # An employer pays wages: they say nothing of the balance.
-    ([("in", "20.00", "代发工资"), ("in", "5.00", "代发工资"), ("in", "6.00", "代发工资")], "1000.00"),
-], ids=["wording", "loan", "overdrawn", "short", "wages"])
+    ([("in", "20.00", "代发工资"), ("in", "5.00", "代发工资"), ("in", "6.00", "代发工资"), ("in", "7.00", "代发工资")], "1000.00"),
+], ids=["wording", "loan", "overdrawn", "spending", "wages"])
 def test_a_ledger_against_its_flags_whose_kind_is_not_shown_has_no_direction(client, make_case, movements, start):
     case_id, records = _read(client, make_case, _book(A, movements, start=start, wrong=True))
     assert _money_flows(client, case_id) == [] and len(_undecided(records)) == len(movements)
     question = _question(records[2])
     assert question["candidates"] == ["in", "out"] and "余额" in question["reason"]
     assert {"flag", "balance"} <= {cell["role"] for cell in question["cells"]}
+
+
+@pytest.mark.parametrize("beside_wrong", [False, True])
+@pytest.mark.parametrize("one_second", [False, True])
+def test_two_rows_against_their_flags_count_as_written_unless_the_table_is_shown_wrong(client, make_case, beside_wrong, one_second):
+    """Two rows left out explain them; a ledger of the same table proved wrong does not leave that likely."""
+    movements = [("in", "20.00", "转账"), ("out", "5.00", "转账"), ("out", "6.00", "转账")]
+    rows, other = _book(C, movements, wrong=True), _book(A, SAVINGS, wrong=True) if beside_wrong else []
+    if one_second:
+        rows[1][0] = rows[0][0]
+    case_id, records = _read(client, make_case, rows + other)
+    assert _undecided(records) == ([2, 3, 4] if beside_wrong else [])
+    assert _money_flows(client, case_id) == (_flows(A, SAVINGS) if beside_wrong else
+                                             _flows(C, [(OTHER[way], amount, text) for way, amount, text in movements]))
+
+
+@pytest.mark.parametrize("lent,back,kind", [
+    ("放款", "收回", "个人消费借款"), ("放款", "收回", "消费授信"), ("放款", "消费账单缴款", ""), ("放款", "消费款存入", "")])
+def test_no_word_of_spending_turns_a_debt(client, make_case, lent, back, kind):
+    movements = [("out", "900.00", lent), ("in", "5.00", back), ("in", "6.00", back), ("out", "500.00", lent),
+                 ("out", "400.00", lent), *[("in", f"{amount}.00", back) for amount in range(7, 37)]]
+    rows = [[*row, kind] for row in _book(A, movements, owed=True)]
+    case_id, _ = _read(client, make_case, rows, body=_csv([*HEADERS, "业务种类"], rows))
+    assert _money_flows(client, case_id) in ([], _flows(A, movements))
+
+
+def test_every_settlement_of_a_debts_interest_is_read_however_it_is_worded(client, make_case):
+    """1.8 percent a year on 100,000 owed, 结息 and 结息入账 by turns: a word missed would halve the rate."""
+    movements = [("out", "450.00", "结息入账" if number % 2 else "结息") for number in range(12)]
+    rows = _quarterly(_book(A, movements, start="100000.00", owed=True))
+    case_id, _ = _read(client, make_case, rows)
+    assert _money_flows(client, case_id) in ([], _flows(A, movements))
+
+
+def test_loans_to_others_in_a_deposit_need_cash_drawn_beside_its_interest(client, make_case):
+    """借款 in a summary may be the holder's loan to another. Interest alone then waits; with cash drawn it is a deposit."""
+    movements = [*SAVINGS, ("out", "60.00", "借款"), ("out", "30.00", ""), ("out", "40.00", "")]
+    for kinds, read in ((["", ""], False), (["ATM取款", "柜面取款"], True)):
+        rows = [[*row, kind] for row, kind in zip(_book(A, movements, wrong=True), [""] * (len(SAVINGS) + 1) + kinds)]
+        case_id, _ = _read(client, make_case, rows, body=_csv([*HEADERS, "交易类型"], rows), name=f"loans{read}.csv")
+        assert _money_flows(client, case_id) == (_flows(A, movements) if read else [])
 
 
 def test_one_row_against_its_flag_in_a_right_ledger_counts_as_written(client, make_case):
@@ -198,13 +241,18 @@ def test_one_row_against_its_flag_in_a_right_ledger_counts_as_written(client, ma
     assert not _undecided(records) and records[7]["details"].get("balance_chain_breakpoint")
 
 
-def test_a_ledger_half_against_its_flags_has_no_direction(client, make_case):
+@pytest.mark.parametrize("wrong", [(2, 4, 7, 9), (2, 3, 4, 5, 6, 7, 8)], ids=["fewer", "half"])
+def test_a_ledger_half_against_its_flags_has_no_direction(client, make_case, wrong):
     movements = [("in" if number % 2 else "out", f"{number + 1}.10", "转账") for number in range(12)]
     rows = _book(A, movements)
-    for number in (2, 4, 7, 9):
+    for number in wrong:
         rows[number][4] = FLAG[OTHER[movements[number][0]]]
     case_id, records = _read(client, make_case, rows)
-    assert _money_flows(client, case_id) == [] and len(_undecided(records)) == 12
+    if len(wrong) == 4:  # Most balances agree: rows left out explain the others, which keep their breakpoints.
+        written = [(OTHER[way] if number in wrong else way, amount, text) for number, (way, amount, text) in enumerate(movements)]
+        assert _money_flows(client, case_id) == _flows(A, written) and not _undecided(records)
+    else:
+        assert _money_flows(client, case_id) == [] and len(_undecided(records)) == 12
 
 
 def test_two_currencies_of_one_account_are_two_ledgers(client, make_case):
@@ -214,6 +262,9 @@ def test_two_currencies_of_one_account_are_two_ledgers(client, make_case):
 
 
 # A negative beside a flag.
+
+PLAIN = SAVINGS[:7]
+
 
 def _signed(rows, marked):
     """Write the rows ``marked`` as their opposite flag with a minus."""
@@ -232,20 +283,24 @@ def test_a_negative_beside_a_flag_is_read_by_its_balance(client, make_case, numb
 
 
 def test_a_negative_its_balance_does_not_reach_follows_its_like_in_the_same_ledger(client, make_case):
-    movements = SAVINGS + [("in", "6.00", "转账"), ("out", "2.00", "转账"), ("in", "4.00", "转账")]
+    movements = PLAIN + [("in", "6.00", "转账"), ("out", "2.00", "转账"), ("in", "4.00", "转账")]
     rows = _signed(_book(A, movements), [3, 7, 9])
     rows[8][5] = ""  # Neither this row nor the last closes with the one before it.
     case_id, records = _read(client, make_case, rows)
     assert _money_flows(client, case_id) == _flows(A, movements)
     assert records[11]["details"]["direction_basis"] == "source_flagged_negative_balance_chain"
     # Another account of the same table is another ledger: its negative has no like there.
-    other = _signed(_book(C, [("out", "5.00", "转账"), ("in", "6.00", "转账")], day=9, balances=False), [1])
-    case_id, records = _read(client, make_case, rows + other, "two.csv")
-    assert _undecided(records) == [13]
+    # It agrees with 出 and counts so (2026-12-04), unless its table writes balances and paid the same before.
+    lone = [("out", "5.00", "转账"), ("in", "6.00", "转账"), ("out", "6.00", "转账")]
+    for paid, waits in ((lone[:2], []), (lone, [13])):
+        other = _signed(_book(C, paid, day=9), [1])
+        other[1][5] = ""
+        case_id, records = _read(client, make_case, rows + other, f"two{len(paid)}.csv")
+        assert _undecided(records) == waits
 
 
 def test_negatives_of_one_flag_that_the_balances_read_both_ways_leave_the_rest_open(client, make_case):
-    movements = SAVINGS + [("in", "6.00", "转账"), ("out", "2.00", "转账"), ("in", "4.00", "转账")]
+    movements = PLAIN + [("in", "6.00", "转账"), ("out", "2.00", "转账"), ("in", "4.00", "转账")]
     rows = _signed(_book(A, movements), [3, 9])
     rows[6][3] = "-" + rows[6][3]  # 出 -41.00 that lowers the balance.
     rows[8][5] = ""
@@ -255,7 +310,7 @@ def test_negatives_of_one_flag_that_the_balances_read_both_ways_leave_the_rest_o
 
 
 def test_reversal_wording_never_settles_a_plain_negative(client, make_case):
-    movements = SAVINGS + [("in", "6.00", "冲正"), ("out", "2.00", "转账"), ("in", "4.00", "转账")]
+    movements = PLAIN + [("in", "6.00", "冲正"), ("out", "2.00", "转账"), ("in", "4.00", "转账")]
     rows = _signed(_book(A, movements), [7, 9])
     rows[8][5] = ""
     case_id, records = _read(client, make_case, rows)
@@ -270,11 +325,34 @@ def test_a_ledger_that_writes_every_payment_negative_uses_the_minus_as_notation(
     assert _money_flows(client, case_id) == _flows(A, SAVINGS) and not _undecided(records)
 
 
-def test_a_payment_beside_positive_payments_and_no_balance_is_open_both_ways(client, make_case):
-    rows = _signed(_book(A, SAVINGS, balances=False), [3])
+def test_a_minus_beside_out_that_no_balance_reads_is_a_payment(client, make_case):
+    """The sign and the flag agree (2026-12-04): positive payments beside it do not open it."""
+    rows = _signed(_book(A, PLAIN, balances=False), [3])
     case_id, records = _read(client, make_case, rows)
-    assert _undecided(records) == [5] and _question(records[5])["candidates"] == ["in", "out"]
-    assert _money_flows(client, case_id) == _flows(A, SAVINGS[:3] + SAVINGS[4:])
+    assert not _undecided(records)
+    assert _money_flows(client, case_id) == _flows(A, [*PLAIN[:3], ("out", "7.00", "转账"), *PLAIN[4:]])
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+def test_a_reversal_of_the_second_its_payment_was_made_is_read_by_the_printed_order(client, make_case, newest_first):
+    """出 10, 出 -10 冲正 in one second to two parties, 出 10 again: the balances close row by row."""
+    rows = [[f"2030-02-01 {clock}", A, other, amount, flag, balance, "CNY", text] for clock, other, amount, flag, balance, text in (
+        ("08:00:00", C, "5.00", "进", "100.00", "转账"), ("08:30:00", C, "4.00", "出", "96.00", "转账"),
+        ("09:00:00", C, "10.00", "出", "86.00", "转账"), ("09:00:00", B, "-10.00", "出", "96.00", "冲正"),
+        ("09:05:00", C, "10.00", "出", "86.00", "转账"), ("10:00:00", C, "3.00", "进", "89.00", "转账"))]
+    case_id, records = _read(client, make_case, rows[::-1] if newest_first else rows)
+    assert not _undecided(records)
+    assert _money_flows(client, case_id) == [(A, C, "10.00"), (A, C, "10.00"), (A, C, "4.00"), (B, A, "10.00"),
+                                             (C, A, "3.00"), (C, A, "5.00")]
+
+
+def test_a_reversal_in_a_debt_of_one_date_is_never_read_as_a_deposits(client, make_case):
+    """进 10, 出 20, 出 20, 出 -20 冲正, one date, no title: the last is money back, never paid out."""
+    rows = [["2030-02-01", A, B, amount, flag, balance, "CNY", text] for amount, flag, balance, text in (
+        ("10.00", "进", "490.00", "转账"), ("20.00", "出", "510.00", "转账"), ("20.00", "出", "530.00", "转账"),
+        ("-20.00", "出", "510.00", "冲正"))]
+    case_id, _ = _read(client, make_case, rows)
+    assert _money_flows(client, case_id).count((A, B, "20.00")) <= 2
 
 
 # The review of c8acb2e4: right ledgers its reading turned, and wrong ones it let through.
@@ -315,7 +393,7 @@ def test_another_table_below_has_its_own_title(client, make_case):
     rows = [*held, [""] * 8, ["贷款账户明细"] + [""] * 7, HEADERS, *owed]
     case_id, records = _read(client, make_case, rows, body=("个人活期账户明细,,,,,,,\n").encode() + _csv(HEADERS, rows))
     assert _money_flows(client, case_id) == sorted(_flows(A, SAVINGS) + _flows(C, loan))
-    assert _undecided(records) == [11]  # The title itself.
+    assert _undecided(records) == [len(SAVINGS) + 4]  # The title itself.
 
 
 def test_a_table_of_other_columns_below_is_not_the_ledger_turned(client, make_case):
@@ -392,11 +470,11 @@ def test_the_banks_own_classification_is_read_before_the_summary(client, make_ca
 
 
 def test_an_overdrawn_ledger_printed_out_of_order_waits(client, make_case):
-    """By the clock two balances move against their flags and one is below zero; down the page none closes."""
-    movements = [("out", "100.00", "转账"), ("out", "30.00", "转账"), ("in", "130.00", "转账")]
-    first, second, third = _book(A, movements, start="0.00", wrong=True)
-    case_id, records = _read(client, make_case, [third, first, second])
-    assert _money_flows(client, case_id) == [] and len(_undecided(records)) == 3
+    """By the clock three balances move against their flags and one is below zero; down the page none closes."""
+    movements = [("out", "100.00", "转账"), ("out", "30.00", "转账"), ("in", "130.00", "转账"), ("in", "7.00", "转账")]
+    first, second, third, last = _book(A, movements, start="0.00", wrong=True)
+    case_id, records = _read(client, make_case, [third, first, last, second])
+    assert _money_flows(client, case_id) == [] and len(_undecided(records)) == 4
 
 
 def test_one_minus_the_balances_read_as_received_is_a_payment_where_every_payment_has_one(client, make_case):
