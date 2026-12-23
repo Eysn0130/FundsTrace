@@ -8354,16 +8354,22 @@ _UNIT_SPEECH = re.compile(
     r"\b(?:yuan|cents?|thousands?|millions?|billions?|unit|units|usd|hkd|eur|jpy|gbp|sgd|aud|cad|mop|twd)\b", re.I)
 
 
-def _unit_speech(rows, header_rows, candidates, first):
-    """The factors a member writes for its amounts: in text outside the records, in this region's unit
-    columns and, where a figure itself says yuan, in its money columns; None among them for text that may name a scale and is not read whole."""
-    from .table_movement_units import _record_row
+def _unit_places(candidates):
+    """The columns that show a record (its money and time), and those that give each row its unit."""
     fields = {*table_financial.MONEY_FIELDS, *table_contracts.MONEY_FIELDS}
-    records = {item["index"] for field in (*fields, "trade_time") for item in candidates.get(field, ()) if "index" in item}
-    columns = {item["index"] for field in fields for item in candidates.get(field + "_unit", ()) if "index" in item}
-    found = set()
+    return (frozenset(item["index"] for field in (*fields, "trade_time") for item in candidates.get(field, ()) if "index" in item),
+            frozenset(item["index"] for field in fields for item in candidates.get(field + "_unit", ()) if "index" in item))
+
+
+def _unit_speech(rows, header_rows, places, headers, first):
+    """The factors a member writes for its amounts: in text outside the records, in the unit columns
+    and, where a figure itself says yuan, in the money columns (``_unit_places``); None among them for
+    text that may name a scale and is not read whole. Read once for all regions of one layout."""
+    from .table_movement_units import _record_row
+    records, columns = places
+    headers, found = [_text(header) for header in headers], set()
     for number, row in enumerate(rows, 1):
-        if not row or number in header_rows:
+        if not row or number in header_rows or _text(row[0]) == headers[0] and [_text(cell) for cell in row] == headers:
             continue
         if number > first:
             found.update(_UNIT.get(_unit_token(row[column])) for column in columns if column < len(row) and _text(row[column]))
@@ -8447,6 +8453,12 @@ def _written_value(cell):
         return value is not None
     text = unicodedata.normalize("NFKC", value).strip()
     return bool(text) and (text[0].isdigit() or sum(char.isdigit() for char in text) > 2)
+
+
+def _units_stated(path):
+    """Whether any region of this member has a frozen unit."""
+    readings = _REGION_READINGS.get()
+    return bool(readings and any(member == _member_path(path) for member, _ in readings.units))
 
 
 def _stated_units(candidates, path, header_row, headers):
@@ -11270,7 +11282,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         header_names, feedback_header_names = _region_row_headers(headers, profile)
         fixed_layout = _registered_feedback_layout(headers, profile)
         combined_column = table_counterparty.source_column(header_names) if profile == BANK_COMPONENT_TRIAL_PROFILE else None
-        unit_speech = {}
+        # What the source writes on units is looked for in every row, also those the reading lets go of.
+        unit_speech, unit_rows = {}, list(raw_rows) if _units_stated(sheet["path"]) else ()
         movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
             raw_rows, header_no, candidates, profile, {*sections, *stated_headers} if stated_headers else sections,
             sheet.get("included_positions"),
@@ -11612,11 +11625,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         row, row_money_candidates, lambda: table_movement_units.notes(
                             movement_units, document["header_rows"][-1], index)):
                     money_problem, unit_origin = None, ""
-                header_row = document["header_rows"][-1]
-                if money_problem is None and _unit_contradicted(row, row_money_candidates, lambda: _carried(
-                        unit_speech, header_row, lambda: _unit_speech(
-                            raw_rows, {header_no + 1, *sections, *stated_headers, *document["header_rows"]},
-                            candidates, header_row))):
+                if money_problem is None and unit_rows and _unit_contradicted(
+                        row, row_money_candidates, lambda: _carried(
+                            unit_speech, places := _unit_places(candidates), lambda: _unit_speech(
+                                unit_rows, {header_no + 1, *sections, *stated_headers, *document["header_rows"]},
+                                places, headers, header_no + 1))):
                     money_problem, unit_origin = "unknown_unit", "原件另写有与所选计量单位不同或读不出的单位"
                 region_days = _stated_day_orders(sheet["path"], document["header_rows"][-1], headers, row_money_candidates)
                 stated_days.update(region_days)
