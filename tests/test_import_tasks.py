@@ -32,7 +32,7 @@ def body(preview, **extra):
 
 
 def poll(cid, iid):
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         result = imports.progress(str(cid), iid)
         if result["stage"] in ("done", "error"):

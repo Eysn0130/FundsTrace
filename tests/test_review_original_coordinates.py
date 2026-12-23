@@ -156,7 +156,7 @@ def test_historical_feedback_mapping_belongs_to_the_transaction_member(client, m
     reply = client.post('/api/import/commit', json={'case_id': cid, 'import_id': import_id,
                         'mode': preview['mode'], 'mapping': preview['mapping']})
     assert reply.status_code == 200, reply.text
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         job = get_json(client, '/api/import/progress', import_id=import_id, case_id=cid)
         if job['stage'] in {'done', 'error'}:

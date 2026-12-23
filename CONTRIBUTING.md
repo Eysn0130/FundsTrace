@@ -254,13 +254,14 @@ main 要求 PR、稳定的 `PR required` 检查、同步最新 main 和解决阻
 
 | 检查组 | 自动验证及边界 |
 | --- | --- |
-| Python／G6 | 只在车次 PR（`train/` 分支）或带 `full-ci` 标签的 PR 运行。按排序后的用例 ID 轮流分片，分散同一慢用例的参数。分片数以[工作流矩阵](.github/workflows/pull-request.yml)为准，当前为 28。第一片另验 API 生成契约和固定 G6。每片均安装 Node 运行旧界面 harness，并回报收集摘要、片号及用例数。必需检查核对各片收集一致、分工正确且合计覆盖全部用例。 |
-| React | 锁定依赖安装、包含类型检查的 build、前端测试；共享 API／契约变更同时验证调用方 |
+| Python／G6 | 只在车次 PR（`train/` 分支）或带 `full-ci` 标签的 PR 运行。按排序后的用例 ID 轮流分片，分散同一慢用例的参数。分片数以[工作流矩阵](.github/workflows/pull-request.yml)为准，当前为 24。每片先用 3 个进程并行，再单独运行对耗时、内存、进程树或子进程时限敏感，或只等一两秒的文件（`scripts/test.py` 的 `ALONE`），并核对分到的用例全部跑完。第一片另验 API 生成契约和固定 G6。每片均安装 Node 运行旧界面 harness，并回报收集摘要、片号及用例数。必需检查核对各片收集一致、分工正确且合计覆盖全部用例。 |
+| 受影响用例 | 选中 Python 而不跑全量的 PR 运行：API 生成契约、固定 G6、改动的测试文件，以及按名称挑出的最相关测试文件。用于尽早发现问题，不代替全量。 |
+| React | 锁定依赖安装、包含类型检查的 build、前端测试，以及知识库界面的类型检查、构建和自带检查；共享 API／契约变更同时验证调用方 |
 | Desktop | Windows 上的桌面 Node 检查，不下载 Electron；相关 sidecar／资源变更同时验证 Python。它不是包内或安装后验收 |
 
 纯说明文档免业务测试，仍核对差异、引用、路径和必要源码事实。脚本、配置和样例数据按实际用途检查。各层的 `AGENTS.md`、`AGENTS.override.md`、`CLAUDE.md`、`.agents/skills/` 中的技能及配套文件、`resources/review-skills/` 中的产品复核规程和[三域决策与验收](docs/decision-acceptance.md)都是执行输入，先于 Markdown 豁免选中 Python、React、Desktop 三组。共享配置和未知源码路径保守扩大检查。
 
-独立 `PR required` 始终回报结果。选中的组必须成功，只有明确无关的组可跳过。计划失败、取消或意外跳过均不能通过。选中 Python 而本次不跑全量时，其余组照常检查，`PR required` 以“等待集成车次”判未通过，防止漏跑全量的改动进入 main。成员 PR 上这一状态符合预期。添加标签时按当前标签重跑，单独移除标签不触发。Fork PR 的作者无权加标签，由维护者加或随车次验证。Fork PR 使用 `pull_request`，不使用带发布权限的 `pull_request_target` 执行贡献者代码。
+汇总检查始终回报结果，跑过全量或无需 Python 时以 `PR required` 报告。选中的组必须成功，只有明确无关的组可跳过。计划失败、取消或意外跳过均不能通过。选中 Python 而本次不跑全量时，汇总结果改以“自身检查（全量待车次）”报告，绿色表示本 PR 自身的检查已通过，红色须修复。此时没有 `PR required` 结果，GitHub 显示它仍在等待，PR 不能合并，漏跑全量的改动进不了 main。添加标签时按当前标签重跑，单独移除标签不触发。Fork PR 的作者无权加标签，由维护者加或随车次验证。Fork PR 使用 `pull_request`，不使用带发布权限的 `pull_request_target` 执行贡献者代码。
 
 检查选择按整个实际交付候选的变化集合判断，包含实际新增文件。`ci.py plan` 读取提交间 diff；未提交候选须另核对实际 tracked／staged／untracked 清单，不能以 `HEAD...HEAD` 空 diff 宣称无需检查。普通说明修正且选择器未变、无新 CI 疑点时，不额外要求本机重跑分类器测试；远端既有 required 门槛仍保留。
 
@@ -288,6 +289,8 @@ main 要求 PR、稳定的 `PR required` 检查、同步最新 main 和解决阻
 uv --no-config pip compile requirements-dev.in --python-version 3.11 --universal --generate-hashes --default-index https://pypi.org/simple --output-file requirements-dev.lock
 uv pip sync requirements-dev.lock
 ```
+
+PR 检查另用 `requirements-ci.lock` 安装并行运行工具，生成命令见该文件开头，改动开发锁后同步重新生成。它不并入开发锁，因为安装包的发行证据固定了开发锁的摘要。
 
 AGENTS 所说的「项目固定版本的 Modern Web Guidance」为 npm `modern-web-guidance@1.0.2`，对应上游 [GoogleChrome/modern-web-guidance](https://github.com/GoogleChrome/modern-web-guidance) 提交 `2b4aa13a72dd47cd135b06ce5abfccd92e19b24f`；优先查阅该提交 `skills/modern-web-guidance/guides/` 下的指南，`npx` 方式会联网下载并执行该包，不使用 `@latest`。升级时先读差异，再同步更新此处。
 

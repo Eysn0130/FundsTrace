@@ -210,7 +210,7 @@ def test_all_algorithms_and_report_overview_share_one_source_snapshot(client, da
     encoded = re.search(r'<script type="application/json" id="funds-trace-report-data">(.*?)</script>', response.text, re.S)
     snapshot = json.loads(encoded.group(1))
     assert loads == [case]
-    assert snapshot["case"]["stats"]["flows"] is None
+    assert snapshot["case"]["stats"]["flows"] == 2
     assert snapshot["case"]["stats"]["accounts"] == 3
     assert snapshot["case"]["stats"]["funds"]["count"] == {"lower":0,"upper":2}
     assert snapshot["case"]["stats"]["import_coverage"] == {
@@ -644,8 +644,8 @@ def test_public_analysis_report_and_graph_share_event_projection_and_revoke_old_
     snapshot = result['source_snapshot']
     assert snapshot['funds'] == result['funds'] == graph['funds']
     assert snapshot['funds']['observation_count'] == 2
-    assert snapshot['flows'] == (1 if confirmed else None)
-    assert snapshot['amount_total'] == ('100.00' if confirmed else None)
+    # The overview counts the folded pair once either way, as the case page does.
+    assert (snapshot['flows'], snapshot['amount_total']) == (1, '100.00')
     # A user fold limits the upper bound without confirming the event.
     assert snapshot['funds']['count'] == {'lower':int(confirmed),'upper':1}
     assert snapshot['funds'].get('folded_observation_count', 0) == (0 if confirmed else 1)
@@ -707,7 +707,7 @@ def test_analysis_keeps_unknown_amount_or_currency_in_source_bounds(client, data
     assert funds['observation_count'] == 1
     assert funds['count'] == {'lower':0, 'upper':1}
     assert funds['totals'] == [{'currency':currency, 'amount':None, 'lower':'0.00', 'upper':None}]
-    assert result['source_snapshot']['flows'] is result['source_snapshot']['amount_total'] is None
+    assert result['source_snapshot']['flows'] == 1 and result['source_snapshot']['amount_total'] is None
     assert result['paths']['unassessed_observations'] == (1 if amount is None else 0)
     if amount is not None:
         assert len(result['paths']['paths']) == 1
