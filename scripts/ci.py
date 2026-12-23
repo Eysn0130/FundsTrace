@@ -113,9 +113,12 @@ def affected_tests(paths, root):
     ranked = []
     for path in dict.fromkeys(paths):
         source = PurePosixPath(path)
-        if path in tests or path.startswith("tests/") or source.suffix not in {".py", ".js", ".mjs", ".cjs"}:
+        # The runner's own name, "test", is a word in every file; only test_ci.py covers it.
+        if (path in tests or path.startswith("tests/") or path == "scripts/test.py"
+                or source.suffix not in {".py", ".js", ".mjs", ".cjs"}):
             continue
-        name = source.stem if source.suffix == ".py" else source.name
+        name = source.name if source.suffix != ".py" else (
+            source.parent.name if source.stem == "__init__" else source.stem)
         mention = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
         counts = {test: len(mention.findall(text)) for test, text in tests.items()}
         # A test file named after the source comes first, then the most mentions.
