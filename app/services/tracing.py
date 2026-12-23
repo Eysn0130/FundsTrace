@@ -30,7 +30,7 @@ BATCH_STEP_LIMIT = 10
 # the record (counterparty_value_mismatch); spellings of one number support it.
 # v12: a joint account-or-card counterparty column (账卡号) is checked by the
 # written number's shape (account_keys.identifier_shape).
-TRACE_POLICY = "trace-window-v12"
+TRACE_POLICY = "trace-window-v13"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -833,7 +833,9 @@ def traced_steps(case_id, canvas_id, anchor_id):
             receipts = trace_review._stored(case_id, candidates)
             step["row_ids"] = [str(key) for key, receipt in receipts.items()
                                if receipt["evidence_status"] == "refuted" and receipt.get("anchor_id") == str(anchor_id)]
-        if decision["status"] == "none":
+        if decision["status"] == "none" and decision["rule"] == ledger_navigation.RETAINED:
+            step.update(basis=decision["rule"], until=decision["until"])
+        elif decision["status"] == "none":
             step["basis"] = "no_record_before" if direction == "source" else "no_record_after"
         if decision["status"] == "proven":
             # Its grade (余额可证 / 等额对应), read here and never stored: it changes no decision (T-A, I3).
@@ -868,10 +870,10 @@ NARROW = True
 def changed_records(case_id, where, params):
     """The accounts and times of records an import added or a withdrawal is about to remove."""
     from app import transaction_time
-    rows = db.q(f"""select payer_account,payee_account,trade_time_utc,cast(trade_time as varchar) trade_time
+    rows = db.q(f"""select self_account,payer_account,payee_account,trade_time_utc,cast(trade_time as varchar) trade_time
         from effective_flows where case_id=? and {where}""", [case_id, *params])
     return [{"accounts": {row["payer_account"], row["payee_account"]} - {None, ""}, "clock": transaction_time.clock(row),
-             "zoned": row["trade_time_utc"] is not None} for row in rows]
+             "own": row["self_account"], "zoned": row["trade_time_utc"] is not None} for row in rows]
 
 
 def _reachable(case_id, requests, changed, gone):
@@ -948,6 +950,11 @@ def _reachable(case_id, requests, changed, gone):
                 first = bisect_right(out_clocks, at)
                 if bisect_right(out_clocks, high) - first == 0:
                     high = end(out_clocks[first]) if first < len(out_clocks) else None
+                if anchor.get("balance") is not None and first < len(out_clocks) and out_clocks[first] > nxt:
+                    # What is kept until that debit rests on the balances up to the record after it.
+                    after = [clocks[index] for clocks in (in_clocks, out_clocks)
+                             if (index := bisect_right(clocks, out_clocks[first])) < len(clocks)]
+                    high = end(min(after)) if after else None
             else:
                 index = bisect_left(out_clocks, at) + reading - 1
                 high = end(out_clocks[index]) if index < len(out_clocks) else None
@@ -963,7 +970,15 @@ def _reachable(case_id, requests, changed, gone):
                 low = start(in_clocks[index]) if index >= 0 else None
         low = None if low is None else min(low, start(at))
         high = None if high is None else max(high, end(at))
-        if any((low is None or item["clock"] >= low) and (high is None or item["clock"] < high) for item in relevant):
+        # Another ledger's clock, or one of another basis, may be up to a day away from this ledger's.
+        zoned = anchor.get("trade_time_utc") is not None
+        wide = [None if edge is None else ledger_navigation._shift(edge, timedelta(days=sign))
+                for edge, sign in ((low, -1), (high, 1))]
+
+        def reaches(item):
+            first, last = (low, high) if item["own"] == account and item["zoned"] == zoned else wide
+            return (first is None or item["clock"] >= first) and (last is None or item["clock"] < last)
+        if any(map(reaches, relevant)):
             found.append((request, anchor, account))
     return found
 
@@ -1094,7 +1109,8 @@ def _journal_changes(case_id, batch_id):
             left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
                  and p.anchor_id=t.anchor_id and p.direction=t.direction
             where t.case_id=? and t.direction='target' and t.origin='user'
-              and (t.route_receipt_json is not null or p.reason in ('no_exact_amount','reverse_ambiguous','several_exact_amounts'))""",
+              and (t.route_receipt_json is not null or p.reason is null and t.drawn_ids='[]'
+                   or p.reason in ('no_exact_amount','reverse_ambiguous','several_exact_amounts','window_empty'))""",
             [case_id])}
 
 
@@ -1104,7 +1120,7 @@ def after_import(case_id, batch_id):
     Returns how many automatically drawn steps it took off the canvas."""
     changed = changed_records(case_id, "batch_id=?", [batch_id])
     if guard := _journal_changes(case_id, batch_id):
-        changed.append({"accounts": guard, "clock": None, "zoned": False})
+        changed.append({"accounts": guard, "clock": None, "own": None, "zoned": False})
     return rederive(case_id, {account for item in changed for account in item["accounts"]}, changed=changed)
 
 
@@ -1124,7 +1140,7 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None):
     if not gone:
         return rederive(case_id, guard) if guard else 0
     if guard and changed is not None:
-        changed = [*changed, {"accounts": guard, "clock": None, "zoned": False}]
+        changed = [*changed, {"accounts": guard, "clock": None, "own": None, "zoned": False}]
     affected = []
     for row in db.q("select canvas_id,anchor_id,direction,candidate_ids from trace_pending where case_id=?", [case_id]):
         if row["anchor_id"] in gone or gone & set(json.loads(row["candidate_ids"])):

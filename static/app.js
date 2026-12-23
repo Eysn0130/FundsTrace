@@ -7928,7 +7928,8 @@ function renderSuggestions(rows) {
     const proof = (step?.status === 'proven' || reviewedRange) && !step.withdrawn && visible.has(String(selection.flowId))
       && step.row_ids?.length && step.row_ids.every(id => visible.has(String(id))) && step.proof;
     const refusal = step?.rule === 'original_refuted' && !step.row_ids?.some(id => visible.has(String(id)))
-      ? '<p class="sg-step-proof">原件与自动对应结果不符，未按这一步追加流水。</p>' : '';
+      ? '<p class="sg-step-proof">原件与自动对应结果不符，未按这一步追加流水。</p>'
+      : settled && step.until ? `<p class="sg-step-proof">本笔全额留存在账上，直到 ${esc(step.until)} 的下一笔转出。之后的去向待核。</p>` : '';
     const withdrawn = step?.rule === 'destination_withdrawn'
       ? `<p class="sg-step-proof">此前选定的${role === 'source' ? '入账' : '出账'}所属批次已撤回。</p>` : '';
     const grade = proof && Number.isInteger(proof.score) && proof.sentence

@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation
 from itertools import groupby
 import operator
 
-from . import db, event_resolution, principal_ledger, time_precision, transaction_time
+from . import account_keys, db, event_resolution, principal_ledger, time_precision, transaction_time
 import json
 import re
 
@@ -26,6 +26,8 @@ def _ordered_group(group, account, metadata):
 
 
 LIMITED = "limited"
+# A destination step answered by a balance: nothing left the account before the time it names.
+RETAINED = "retained_until"
 
 
 def _anchor_day(case_id, anchor, source, params):
@@ -319,8 +321,11 @@ def proven(case_id, account, anchor, direction):
     (``several_exact_amounts``), a record of the anchor's kind arriving before
     any candidate (``window_empty``), a window past its bound
     (``window_limit``) or anything else (``no_exact_amount``) leave the step
-    undecided. No candidate at all is nothing to decide. ``candidates`` are
-    the records the rule considered.
+    undecided. No candidate at all is nothing to decide. Where a closed ledger
+    shows only credits up to the next debit, an empty destination window is
+    answered instead (``retained_until``): the whole amount was still in the
+    account then, whatever later debits it may have funded. ``candidates``
+    are the records the rule considered.
     """
     with db.read_lock():
         return _proven(case_id, account, anchor, direction)
@@ -436,7 +441,11 @@ def _proven(case_id, account, anchor, direction):
         if len(window) > PROOF_WINDOW:
             return pending("window_limit", window)
         if not window:
-            return pending("window_empty") if boundary and beyond else {"status": "none", "rule": None, "rows": [], "candidates": []}
+            if not (boundary and beyond):
+                return {"status": "none", "rule": None, "rows": [], "candidates": []}
+            if not before and not unplaced and (until := _retained_until(ledger, anchor_span)):
+                return {"status": "none", "rule": RETAINED, "until": until, "rows": [], "candidates": []}
+            return pending("window_empty")
         amount = money_decimal(anchor["amount"])
         amounts = [money_decimal(row["amount"]) for row in window]
         exact = [row for row, value in zip(window, amounts) if value == amount]
@@ -612,6 +621,119 @@ def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount):
 def _keeps_ledger(case_id, account):
     """Whether the case holds records of the account's own ledger (its own column names it)."""
     return bool(db.q_raw("select 1 from flows where case_id=? and self_account=? limit 1", [case_id, account]))
+
+
+def _retained_until(ledger, anchor_span):
+    """The time of the next debit when the account's own closed ledger shows the whole anchor still there, or None.
+
+    It claims nothing about that debit or any later one. The ledger must chain by its balances from the
+    record before the anchor to the one after the debit, in posting order (balance_chain.closed_rows) or in
+    the order of its times (closed_by_time), hold only credits in between and stand at least at the
+    anchor's amount after it, since a credit that repays an overdraft is not held."""
+    from . import balance_chain
+    anchor, case_id, account = ledger.anchor, ledger.case_id, ledger.account
+    if anchor.get("self_account") != account or anchor.get("balance") is None or Decimal(anchor["balance"]) < Decimal(anchor["amount"]):
+        return None
+    following = ledger.records("out", ">", anchor_span[1], limit=1, full=True)
+    if not following:
+        return None
+    [debit] = following
+    start, end = anchor_span[0], transaction_time.clock(debit)
+    if _dated(case_id, [debit]) or debit.get("self_account") != account:
+        return None
+    if _other_ledgers_between(case_id, account, anchor, start, end, [int(anchor["id"])], others=ledger.others):
+        return None
+    at = transaction_time.clock(anchor)
+    if not (balance_chain.closed_rows(case_id, account, ledger.currency, at, end)
+            or balance_chain.closed_by_time(case_id, [(account, ledger.currency, at, end)])[0]):
+        return None
+    if unposted_may_cancel(case_id, account, ledger.currency, start, end):
+        return None
+    return transaction_time.text(end)
+
+
+# Distinct sums weighed when asking whether waiting rows could cancel one another out.
+_CANCEL_BUDGET = 100_000
+
+
+def unposted_may_cancel(case_id, account, currency, low, high):
+    """Whether waiting source rows could move money of a closed ledger between two times without its balances showing it.
+
+    Each balance of a closed ledger is the previous one moved by the amount, so a row it does not show can
+    only be there together with others that bring its sum back to nothing. One waiting row alone never can,
+    whatever it says. Of several, those of another account, currency or period are left out by what their
+    own original states (still stored and unchanged); the rest must have no signed sum of zero, and
+    an amount nobody could read may be any amount."""
+    from . import mirror_pairs, table_import
+    from .services import imports
+    from .services.cases import ServiceError
+    rows = db.q_raw("""select r.source_id,json_extract_string(r.details_json,'$.source_ledger_evidence') evidence,
+                json_extract_string(r.details_json,'$.balance_chain_row') facts,
+                json_extract_string(r.details_json,'$.source_time_evidence') clocks,
+                json_extract_string(r.details_json,'$.source_time_evidence_limited') clocks_limited
+            from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+            where r.case_id=? and r.disposition in ('unresolved','review') and o.active is distinct from false
+            order by r.source_id,r.record_no""", [case_id])
+    if len(rows) < 2:
+        return False
+    own = {row["raw"] for row in db.q_raw("""select distinct unnest([raw_self_account,self_account]) raw from effective_flows
+        where case_id=? and self_account=?""", [case_id, account])} | {account}
+    keys = {account_keys.spelling_key(value) or value for value in own if value}
+    # Two days cover any zone and a clock's own imprecision.
+    first, last = (mirror_pairs._shift(edge.replace(tzinfo=None), timedelta(days=days)) for edge, days in ((low, -2), (high, 2)))
+    amounts, sources = [], {}
+    for row in rows:
+        try:
+            data = json.loads(row["evidence"] or "{}")
+            facts = json.loads(row["facts"] or "{}")
+            clocks = {item.get("utc") or item.get("wall_clock") for item in json.loads(row["clocks"] or "{}").get("values", ())
+                      if item["role"] in {"transaction", "unspecified"}}
+        except ValueError:
+            data, facts, clocks = {}, {}, set()
+        raw, issues = data.get("row") or {}, set(data.get("issues") or ())
+        unit = raw.get("currency") or facts.get("currency")
+        # A written foreign currency is the row's own; CNY may be what the import supplied for a blank one.
+        elsewhere = bool(unit) and unit not in (currency, "CNY") and "invalid_currency" not in issues
+        clock = raw.get("trade_time_utc") or raw.get("trade_time")
+        if not raw and len(clocks) == 1 and not row["clocks_limited"] and (written := table_import._time(next(iter(clocks)) or "")):
+            clock = written.isoformat()
+        if not elsewhere and clock and not issues & {"conflicting_time", "invalid_time", "missing_time"}:
+            stamp = transaction_time.parsed(clock).replace(tzinfo=None)
+            elsewhere = not first <= stamp <= last
+        ends = [raw.get(name) for name in ("self_account", "payer_account", "payee_account")]
+        if not elsewhere and all(ends) and not issues & {"missing_identity", "conflicting_field"}:
+            elsewhere = not any(account_keys.unusable_identifier(end) or account_keys.partial_number(end)
+                                or (account_keys.spelling_key(end) or end) in keys for end in ends)
+        if elsewhere:
+            if row["source_id"] not in sources:
+                try:
+                    stream, _ = imports.get_source_file(case_id, row["source_id"])
+                    stream.close()
+                    sources[row["source_id"]] = True
+                except (ServiceError, OSError):
+                    sources[row["source_id"]] = False
+            if sources[row["source_id"]]:
+                continue
+        value = raw.get("amount") or facts.get("amount")
+        try:
+            units = abs(principal_ledger.units(value)) if value and not issues & {
+                "conflicting_amount", "invalid_amount", "missing_amount"} else 0
+        except (TypeError, ValueError, InvalidOperation):
+            units = 0
+        amounts.append(units)                                    # zero: nobody could read it
+    if len(amounts) < 2:
+        return False
+    if 0 in amounts:
+        return True
+    sums = set()
+    for units in amounts:
+        reached = {units, -units} | {total + move for total in sums for move in (units, -units)}
+        if 0 in reached:
+            return True
+        sums |= reached
+        if len(sums) > _CANCEL_BUDGET:
+            return True
+    return False
 
 
 def _untimed(case_id, account, currency, amount=None):
