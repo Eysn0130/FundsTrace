@@ -129,13 +129,21 @@ from .cases import ServiceError
 #      nothing else. A number inside a longer identifier of a running remark
 #      (GW…R4287X7) is no reference to a row where the row's balance follows.
 #      (26 is the direction reading of another change.)
-REREAD_GENERATION = 27
+#  28  table-structure-reading-v9 (F81): the own number stated above the header
+#      is read whole (written in groups, beside a name, with a currency); a part
+#      of a number, or one of several, is never registered as the own account.
+#      (26 and 27 belong to other readings.)
+#  29  table-structure-reading-v10 (F82): a row that states a total (收入合计,
+#      本页合计 ...) and moves no balance is not counted, a dated one included;
+#      a two-row header whose upper cell names a party (对方信息, 本方信息) gives
+#      the plain 账号, 户名 and 开户行 below it to that party.
+REREAD_GENERATION = 29
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {27: "68412cc8705a6f7131e1bc447a2bcd9e"}
+READINGS_PINNED = {29: "db6bf334e7c1b8a140f25807d1e82d11"}
 
 
 def readings_digest():
