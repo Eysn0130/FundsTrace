@@ -3804,6 +3804,9 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
         auxiliary_rows = (profile in AUXILIARY_ROWS_ARCHIVE_PROFILES and known_auxiliary
                           and table_archive._auxiliary_role([cell.strip() for cell in rows[0]], profile)[0]
                           in {"freeze", "manifest"})
+        if (profile in AUXILIARY_ROWS_ARCHIVE_PROFILES and table_structure_reading.stated_totals_and_parties()
+                and table_structure_reading.priority_material(rows[0])):
+            known_auxiliary = auxiliary_rows = True
         if standalone_auxiliary and known_auxiliary and header is None and _standalone_source_role(rows[0]):
             # Preserve each short or long row for a separate width disposition.
             auxiliary_rows = True
@@ -9096,6 +9099,11 @@ def _append_auxiliary_sheet(plan, sheet, *, details_pool=None, tiers=(), confirm
         missing_note = index == missing_note_row
         valid = (len(row) == width or missing_note) and not any(_cell_present(value) for value in row[meaningful_width:])
         reason = "auxiliary_table" if valid else "column_count_mismatch"
+        uneven = (not valid and not account_columns and role in table_structure_reading.MATERIAL_ROLES
+                  and table_structure_reading.stated_totals_and_parties())
+        if uneven:
+            # Freeze and feedback material is no posting however many cells its line has (F84).
+            valid, reason = True, "auxiliary_table"
         if verified_account_rows is not None:
             valid = index in verified_account_rows
             reason = "auxiliary_table" if valid else "account_material_scope_pending"
@@ -9113,7 +9121,8 @@ def _append_auxiliary_sheet(plan, sheet, *, details_pool=None, tiers=(), confirm
             valid, reason = False, "invalid_cell_type"
         details = {"sheet": sheet["name"], "source_row": str(index), "source_role": role,
                    "financial_effect": "not_a_flow" if valid else "undetermined",
-                   "reason": REASONS[reason], **contract.details()}
+                   "reason": table_structure_reading.UNEVEN_MATERIAL_TEXT if uneven and valid else REASONS[reason],
+                   **contract.details()}
         if reason in {"formula_value", "invalid_cell_type", "account_material_missing_account"}:
             details["validation_issues"] = reason
         if account_columns and (verified_account_rows is None or valid):
@@ -9123,7 +9132,7 @@ def _append_auxiliary_sheet(plan, sheet, *, details_pool=None, tiers=(), confirm
         if wrong_scope is not None:
             details["validation_issues"] = reason
             details[CONFIRMED_NOTE_FIELD] = json.dumps(wrong_scope, sort_keys=True, separators=(",", ":"))
-        if valid and plan["profile"] in EVIDENCE_PROFILES:
+        if valid and not uneven and plan["profile"] in EVIDENCE_PROFILES:
             from . import evidence_resolution
             value = evidence_resolution.auxiliary_evidence([_text(_header_value(h, plan["profile"])) for h in headers],
                                                          [_evidence_value(v, plan["profile"]) for v in row], role,

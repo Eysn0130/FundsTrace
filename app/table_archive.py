@@ -220,6 +220,9 @@ def _auxiliary_role(header, profile):
             role = evidence_resolution.classify_auxiliary(header, native_observations=True)
         role = role or next((name for name, names in feedback_import.SCHEMAS.items() if name != "transaction" and signature == frozenset(names)), None)
         role = {"task": "manifest", "address": "client", "phone": "client"}.get(role, role)
+    if (role is None and table_import.table_structure_reading.stated_totals_and_parties()
+            and table_import.table_structure_reading.priority_material(header)):
+        role = "priority"
     return role, source_auxiliary
 
 
@@ -606,6 +609,14 @@ def _auxiliary(payload, path, header, encoding, role, *, evidence=False, native_
             reason = "auxiliary_table" if valid else "column_count_mismatch"
             disposition = "auxiliary" if valid else "unresolved"
             detail = "辅助来源资料，不生成资金流水" if valid else "辅助记录列数与表头不一致"
+            # An export that drops or adds a separator in every line leaves its freeze and feedback
+            # material what it is: no posting (F84). Its cells are kept, not read by column.
+            uneven = (not valid and not standalone_feedback and checked_rows is None
+                      and role in table_import.table_structure_reading.MATERIAL_ROLES
+                      and table_import.table_structure_reading.stated_totals_and_parties())
+            if uneven:
+                reason, disposition = "auxiliary_table", "auxiliary"
+                detail = table_import.table_structure_reading.UNEVEN_MATERIAL_TEXT
             if standalone_feedback:
                 repeated = [cell.strip() for cell in cells] == header
                 if not valid or table_import._locate_header([cells], table_import.VOUCHER_REFERENCE_PROFILE)[0] is not None:
@@ -624,7 +635,7 @@ def _auxiliary(payload, path, header, encoding, role, *, evidence=False, native_
                             "record_key": table_import.record_key(path, digest, position),
                             "disposition": disposition, "reason_code": reason,
                             "details": {"sheet": "", "source_row": str(position), "source_role": role,
-                                        "financial_effect": "not_a_flow" if valid else "undetermined",
+                                        "financial_effect": "not_a_flow" if valid or uneven else "undetermined",
                                         "reason": detail, **contract_details}})
             if valid and evidence:
                 from . import evidence_resolution
