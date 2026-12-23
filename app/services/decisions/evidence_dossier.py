@@ -240,6 +240,7 @@ def _party(record, side):
     return (record.account if (side == "payer") == (record.way == "out") else record.counterpart) or ""
 
 
+_TWO_ACCOUNTS = "登记为两个账户"
 _CROSSED = re.compile(r"[0-9][Xx]{2,}[0-9]")
 
 
@@ -255,27 +256,31 @@ def _numbers(side, exact, ours, theirs, left, right):
     """One end's account and card numbers. One number found in both rows agrees, in whichever column it is
     written. Two numbers differ only when both rows write that end in the same kind of column: an account beside a
     card says nothing. A number not written in full, or a placeholder, neither agrees nor differs."""
-    from ... import account_keys
+    from ... import account_keys, counterparty
 
     def usable(row, cells):
-        """{"account"/"card": the full numbers written in columns of that use}."""
+        """{"account"/"card": the full numbers written in columns of that use}. A column headed as a card number
+        alone may be registered as the account the table names its party by: it still writes cards."""
         kinds, uses = {}, {column: fields for column, _heading, _value, fields in row.cells}
-        for column, _heading, value in cells:
-            if _unfinished(value) or account_keys.unusable_identifier(value):
+        for column, heading, value in cells:
+            text = unicodedata.normalize("NFKC", value).strip()
+            if _unfinished(value) or account_keys.unusable_identifier(value) or counterparty.is_placeholder(text):
                 continue
-            key = account_keys.spelling_key(value) or unicodedata.normalize("NFKC", value).strip()
+            card = "卡号" in str(heading or "") and not re.search("[账帐]", str(heading))
             for use in uses[column]:
                 if use.partition("_")[2] in ("account", "card"):
-                    kinds.setdefault(use.partition("_")[2], {})[key] = value
+                    kinds.setdefault("card" if card else use.partition("_")[2], {})[
+                        account_keys.spelling_key(value) or text] = value
         return kinds
 
     first, second = usable(left, ours), usable(right, theirs)
-    registered = _party(left.record, side), _party(right.record, side)
+    # A number not written in full may name a node of its own, spelled "number·name·source".
+    registered = tuple(_party(row.record, side).partition("·")[0] for row in (left, right))
     if any(not number or _unfinished(number) for number in registered):
         registered = None
     one_account = registered is not None and registered[0] == registered[1]
     if {key for keys in first.values() for key in keys} & {key for keys in second.values() for key in keys}:
-        return ("same" if exact else "equal"), "" if registered is None or one_account else "登记为两个账户"
+        return ("same" if exact else "equal"), "" if registered is None or one_account else _TWO_ACCOUNTS
     if one_account:
         return "open", "写的号码不同或未写全，已登记为同一账户"
     if any(_unfinished(value) for *_place, value in (*ours, *theirs)):
@@ -290,7 +295,8 @@ def _numbers(side, exact, ours, theirs, left, right):
                   for kinds in (first, second)]
         if shapes[0] != shapes[1]:
             return "open", "账号列里一方写的可能是卡号"
-        return "differ", ""
+        if False in shapes[0]:
+            return "differ", ""
     return "differ", "只有卡号不同，同一账户可有多张卡"
 
 
@@ -467,7 +473,8 @@ def divergence(found: tuple, choices: Mapping[str, str]):
     if len(chosen) < 2:
         return ""
     left, right = (named[code] for code in chosen[:2])
-    differing = [item for item in _compared(left, right) if item[0] in ("differ", "open", "one", "own")]
+    differing = [item for item in _compared(left, right) if item[0] in ("differ", "open", "one", "own")
+                 or item[4] == _TWO_ACCOUNTS]
     head = f"首判分歧点：{left.code}与{right.code}"
     if not differing:
         return head + "的登记原格没有不同，须另找能区分两者的依据。"

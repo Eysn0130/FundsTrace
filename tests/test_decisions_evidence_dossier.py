@@ -199,6 +199,39 @@ def test_only_numbers_of_one_kind_written_in_full_can_differ(left, right, kind, 
     assert found.numbers["open"] + found.numbers["differ"] == 1 and said in found.text, found.text
 
 
+@pytest.mark.parametrize("blank", ["0", "无", "/", "-", "NULL"])
+def test_a_placeholder_neither_joins_two_payees_nor_tells_two_rows_apart(blank):
+    across = compare(_end("R1", "out", ("self_account", ACCOUNT)), _end("R2", "in", ("counter_account", blank)))
+    alike = compare(_end("R1", "out", ("self_account", blank)), _end("R2", "in", ("counter_account", blank)))
+    for found in (across, alike):
+        assert found.numbers["open"] == 1 and "没有可核对的号码" in found.text, found.text
+    payees = [_end(code, "out", ("counter_account", number), ("counter_card", blank), account="SYN-A", counterpart=number)
+              for code, number in (("R1", ACCOUNT), ("R2", OTHER))]
+    assert compare(*payees).numbers["differ"] == 1
+    text = divergence(payees, {"d1-2b": "R1", "d3-nano": "R2"})
+    assert ACCOUNT in text and OTHER in text, text
+
+
+def test_a_card_column_registered_as_the_partys_account_still_writes_cards():
+    headed = _end("R2", "in", ("counter_account", FULL))
+    headed = headed._replace(cells=((1, "对方卡号", FULL, ("counter_account",)),))
+    found = compare(_end("R1", "out", ("self_account", ACCOUNT)), headed)
+    assert found.numbers["open"] == 1 and "未登记对应关系" in found.text, found.text
+
+
+def test_one_spelling_registered_as_two_accounts_stays_in_the_divergence():
+    rows = [_end(code, "out", ("counter_account", text), account="SYN-A", counterpart=text)
+            for code, text in (("R1", "6222-0000-1111-22"), ("R2", "6222-0000-1111-2-2"))]
+    assert "对方账号或卡号" in divergence(rows, {"d1-2b": "R1", "d3-nano": "R2"})
+
+
+def test_a_node_of_an_unfinished_number_is_not_a_registered_account():
+    node = "6.22202E+18·张三·摘要"
+    found = compare(_end("R1", "out", ("self_account", "6.22202E+18"), account=node),
+                    _end("R2", "in", ("counter_account", "6.22202E+18"), counterpart=node))
+    assert found.numbers["open"] == 1 and "号码未写全" in found.text and "已登记" not in found.text
+
+
 def test_a_card_number_in_an_account_column_is_not_a_different_account():
     card = next(number for tail in range(10) if account_keys.identifier_shape(number := FULL[:-1] + str(tail)) == "card")
     found = compare(_end("R1", "out", ("self_account", "1234567890123")), _end("R2", "in", ("counter_account", card)))
