@@ -129,6 +129,12 @@ def _region_reasons(summary, regions, whole_file):
             continue
         if rows[index - 1] < row:
             reasons[(example["member_path"], rows[index - 1])].add(example.get("reason_code"))
+    # The examples end after the first few rows held. What each table's held
+    # rows leave open is recorded with the table, whatever its place.
+    for document in summary.get("documents", ()):
+        for question in document.get(table_import.COLUMN_QUESTIONS, ()):
+            if (key := (document["member_path"], question["header_row"])) in reasons:
+                reasons[key].add(question["reason_code"])
     if whole_file and len(reasons) == 1:
         [key] = reasons
         reasons[key] |= {code for code, n in summary.get("reason_counts", {}).items() if n}
@@ -293,6 +299,8 @@ def _live(case_id, import_id, revision, source_sha256=None):
 
 def _layout(case_id, import_id, preview):
     """The preview's askable regions and their open fields, from the preview and its ready manifest only."""
+    from .. import import_ready_evidence
+
     summary = preview.get("table_summary") or {}
     ready = preview.get("ready_evidence") or {}
     revision = ready.get("revision")
@@ -322,6 +330,11 @@ def _layout(case_id, import_id, preview):
             every.add((member, header))
             if member in members and not entry["document"].get("tier_parent_rows") and header < scope["source_rows"]:
                 regions.setdefault((member, header), entry)
+    for entry in manifest.get(import_ready_evidence.FURTHER, ()):
+        key = entry["scope"]["member_path"], entry["scope"]["header_row"]
+        every.add(key)
+        if key[0] in members:
+            regions.setdefault(key, entry)
     unique = _unique_fields(summary)
     reasons = _region_reasons(summary, every, len(every) == 1 and manifest.get("all_regions_sampled"))
     present = _present_fields(summary)
@@ -1712,7 +1725,8 @@ def _terminal_positions(case_id, import_id, revision):
         manifest = json.loads(session["request_json"])[import_ready_evidence._KEY]
         # Earlier single text-file previews have exactly one member.
         fallback = 0 if session["suffix"] in {".csv", ".txt", ".tsv"} else None
-        for entry in (*manifest["regions"], *manifest.get("layout_members", ())):
+        for entry in (*manifest["regions"], *manifest.get("layout_members", ()),
+                      *manifest.get(import_ready_evidence.FURTHER, ())):
             index = entry.get("member_index", fallback)
             if type(index) is int:
                 doc = entry["document"]

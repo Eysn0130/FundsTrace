@@ -375,3 +375,47 @@ def test_many_tables_are_read_a_bounded_number_of_times(client, make_case, monke
     view = preview(client, make_case(), packed.getvalue(), filename="合成.xlsx")
     assert view["table_summary"]["accepted"] == (0 if short else 192)
     assert counts["admitted"] == (0 if short else 1) and counts["read"] <= 16
+
+
+def _later_members(count=3):
+    """A first member that fills the preview's sample and its examples, and later ones whose unit is not read."""
+    rows = [[row[0], f"SYN-F{book}", *row[2:]] for book in range(5) for row in _rows(scale=1)]
+    first = _csv([[*row[:4], "", *row[5:]] if i < 15 else row for i, row in enumerate(rows)])
+    return {"0/明细.csv": first, **{f"{n}/明细.csv": _csv(
+        [[row[0], f"SYN-L{n}", *row[2:]] for row in _rows(scale=100)], **UNKNOWN) for n in range(1, count + 1)}}
+
+
+def test_the_later_members_of_a_package_take_the_same_rules(client, make_case):
+    case = make_case("合成多成员")
+    view = preview(client, case, _zip(**_later_members()), filename="合成.zip")
+    # Their rows are neither shown nor among the examples: only the preview's own tables are granted.
+    assert {scope["member_path"] for scope in view["ready_evidence"]["scopes"]} == {"0/明细.csv"}
+    assert "unknown_unit" not in view["table_summary"]["reason_counts"]
+    assert view["table_summary"]["accepted"] == 105 + 3 * 24
+    job = complete(client, case, view, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == 105 + 3 * 24
+    rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations&page_size=200").json()["items"]
+    assert sorted(row["amount"] for row in rows if row["self_account"] == "SYN-L2") == sorted(
+        f"{Decimal(row[4]) / 100:.2f}" for row in _rows(scale=100))
+
+
+def test_the_later_members_of_a_package_are_asked_about(client, make_case):
+    from app.services.decisions import import_queue
+
+    members = _later_members(1)
+    members["2/明细.csv"] = _csv(_rows(5, scale=1), 余额="本次结存数")
+    case = make_case("合成多成员出题")
+    view = preview(client, case, _zip(**members), filename="合成.zip")
+    asks, skipped = import_queue.plan(case, view["import_id"], view)
+    assert any(key[0] == "2/明细.csv" for _, key, *_ in [*asks, *skipped])
+
+
+def test_a_package_of_very_many_tables_keeps_the_previews_own_evidence(client, make_case, monkeypatch):
+    from app.services import import_ready_evidence as evidence
+
+    monkeypatch.setattr(evidence, "_MAX_FURTHER_BYTES", 900)
+    view = preview(client, make_case("合成很多成员"), _zip(**_later_members(4)), filename="合成.zip")
+    [session] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
+    kept = json.loads(session["request_json"])[evidence._KEY]
+    assert view["ready_evidence"]["scopes"] and len(kept.get(evidence.FURTHER, ())) < 4
+    assert view["table_summary"]["reason_counts"].get("unknown_unit", 0) % 24 == 0
