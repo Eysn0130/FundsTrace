@@ -502,7 +502,7 @@ _SCALING = re.compile(
 _SCALE_ALONE = re.compile(rf"(?:[数共均全各皆])?{_SCALE_WORD}+|[美港英日欧加澳坡韩][元纸鈔钞磅镑币圆圜刀]|[英美]?[磅镑]|便士|先令|欧罗|.?圜")
 _NAMED_CODES = re.compile(r"[A-Za-z_]+=[A-Za-z0-9]*[0-9]{4,}[A-Za-z0-9]*(?:@[A-Za-z_]+=[A-Za-z0-9]{4,})+")
 _COINED = re.compile(r"([A-Z]{3})([0-9]{4,6})[一-鿿0-9]{0,6}")  # USD20481, no round figure
-_OWN_REMARKS = 200
+_OWN_REMARKS = 200  # counted by their Chinese words alone
 
 
 def _scaling(tail):
@@ -518,19 +518,111 @@ def _scaling(tail):
                 or coined and coined[1] in source._ISO_CURRENCIES and not coined[2].endswith("00"))
 
 
-_STATED = re.compile(r"(?<![0-9A-Za-z.])([0-9]+(?:[.][0-9]+)?)\s*(百万|千万|亿|万|千|百)?(?![0-9A-Za-z.])")
-_TIMES = {"百": 100, "千": 1000, "万": 10 ** 4, "百万": 10 ** 6, "千万": 10 ** 7, "亿": 10 ** 8}
+# The characters a statement on scale is made of: figures and units, what is done to them (省漏写换当), where (前后末位),
+# and the small words between. What a remark names besides is what it is about.
+_SCALE_VOCABULARY = frozenset(
+    "万萬千仟亿億兆百佰拾十毫厘釐角分元圆圓块零〇一二两三四五六七八九几多半双俩单省略去掉漏丢砍削抹缺少差短欠补補加添减截舍进退移扣除"
+    "写寫记記计計录登填报印打换換转轉变變成当當作做算核结为為是以按用取整约近似精确保留入列显示展标代表折合兑乘比等于均共全各每都皆"
+    "已未没沒无無有不只仅须需应另实實际原本此该其之的了过后後前上下左右中内外里末尾首头头低高大小长倍番扩擴缩縮增放翻对抵级級量基起始终止"
+    "到至从自由把被将使将让给再又也则即而且和与及或位数數字符号值额額金余制式币幣口径例率统一账帐表册栏欄行格页项笔条")
+_SCALE_TERMS = re.compile("数据|明细|流水|报表|报告|账单|帐单|交易|发生|结果|大约|简写|单元|单位|外币|原币|核算|登记|尾零")
+_DATE = re.compile(r"(?<![0-9])(?:19|20)[0-9]{2}([./-])[0-9]{1,2}(?:\1[0-9]{1,2})?(?![0-9])|(?<![0-9])(?:19|20)[0-9]{2}年[0-9]{1,2}月")
+_SCALE_NAMED = re.compile(r"百货|[万百千](?P<rest>[一-鿿])")
 
 
-def _other_scale(text, figure):
-    """Whether the remark writes this very figure in another scale (3万 beside 3.00), read as widely as it is written."""
-    text = re.sub(r"(?<=[0-9])[,，](?=[0-9]{3}(?![0-9]))", "", unicodedata.normalize("NFKC", text))
+def _names_a_matter(tail):
+    """Whether a remark names something besides figures and what is done to them (摊位费, 合成百货), at least two characters of it.
+
+    One character beside a calendar date (2026.7.10-2026.8.9租金) will do.
+    """
+    text = _SCALE_TERMS.sub("", re.sub(r"\s+", "", tail))
+    named = _SCALE_NAMED.fullmatch(text)
+    return (sum(char not in _SCALE_VOCABULARY for char in re.findall("[一-鿿]", text)) + bool(_DATE.search(text)) >= 2
+            or bool(named and (not named["rest"] or named["rest"] not in _SCALE_VOCABULARY)))
+
+
+_TIMES = {"百": 100, "佰": 100, "千": 1000, "仟": 1000, "万": 10 ** 4, "萬": 10 ** 4, "百万": 10 ** 6, "千万": 10 ** 7,
+          "亿": 10 ** 8, "億": 10 ** 8}
+_STATED = re.compile(r"(?<![0-9.])([0-9]+(?:[.][0-9]+)?)\s*(百万|千万|[亿億万萬千仟百佰])?"
+                     r"(?:([0-9]+)\s*([千仟百佰]))?\s*(元|圆|圓|块|塊)?(?![0-9A-Za-z.])")
+_WORDED = re.compile("([一二两三四五六七八九])([十百千万亿]+)")
+_NOT_THE_AMOUNT = re.compile(r"(?:单价|均价|每.{0,2}|手续费|费率|满)$")
+
+
+def _stated(text):
+    """(amount, whether with a unit, whether it can only be the whole amount) for each figure a remark writes."""
+    text = re.sub(r"(?<=[0-9]),(?=[0-9]{3}(?![0-9]))", "", unicodedata.normalize("NFKC", text))
+    for match in _STATED.finditer(text):
+        before = text[:match.start()]
+        if re.search("[A-Za-z]$", before) and not re.search(r"(?:^|[^A-Za-z])(?:RMB|CNY)$", before, re.I):
+            continue
+        value = Decimal(match[1]) * _TIMES.get(match[2], 1) + (Decimal(match[3]) * _TIMES[match[4]] if match[3] else 0)
+        yield value, bool(match[2] or match[5]), not _NOT_THE_AMOUNT.search(before) and not re.match(r"\s*[/×x*每一]", text[match.end():])
+    for match in _WORDED.finditer(text):
+        value = Decimal("一二三四五六七八九".index(match[1].replace("两", "二")) + 1)
+        for unit in match[2]:
+            value *= {"十": 10}.get(unit) or _TIMES[unit]
+        yield value, True, False
+
+
+def _against(texts, figure):
+    """(the powers of ten between the row's figure and what its remarks write with a unit, whether they write that very
+    figure in yuan, whether a number without a unit is that figure in another scale)."""
+    figure = abs(figure or 0)
     if not figure:
-        return False
-    figure = abs(figure)
-    stated = [Decimal(match[1]) * _TIMES.get(match[2], 1) for match in _STATED.finditer(text)]
-    return figure not in stated and any(value and value.normalize().as_tuple().digits == figure.normalize().as_tuple().digits
-                                        for value in stated)
+        return set(), False, False
+    ratios, bare, same, equal = set(), False, False, False
+    for value, unit, whole in (found for text in texts for found in _stated(text)):
+        if value == figure:
+            same, equal = same or unit and whole, True
+        elif value and value.normalize().as_tuple().digits == figure.normalize().as_tuple().digits:
+            ratios |= {(value / figure).normalize()} if unit else set()
+            bare = bare or not unit
+    return ratios, same, bare and not equal
+
+
+def _own_ledger(row, candidates):
+    return tuple(source._text(source._value(row, own)) for field in ("self_account", "self_card", "currency")
+                 for own in candidates.get(field, ()))
+
+
+class _Remarks:
+    """What the remarks of one region show of its figures. Read once."""
+
+    def __init__(self, body, candidates, columns):
+        self.different, self.same, self.off, self.switched, last = defaultdict(set), defaultdict(set), defaultdict(set), set(), {}
+        movement = [item for field in _MOVEMENT for item in candidates.get(field, ())]
+        balance = candidates.get("balance", ())
+        for _, row in body:
+            texts = {col: source._text(row[col - 1]) for col in columns if col <= len(row)}
+            for col, text in texts.items():
+                if notice := _notice(text):
+                    self.different[col, notice[0]].add(re.sub("[^一-鿿]", "", notice[1]))
+            place, figure = _own_ledger(row, candidates), _figures(row, movement)
+            ratios, same, _ = _against(texts.values(), figure)
+            for ratio in ratios:
+                self.off[ratio].add(abs(figure))
+            if same:
+                self.same[place].add(abs(figure))
+            # From one row to the next the same balance in another scale: the ledger is not written in one.
+            after = _figures(row, balance)
+            moved = source._movement(row, candidates)[0]
+            if after is not None:
+                before = last.get(place)
+                if before and moved and abs(before) >= 1000 and after - moved != before and any(
+                        abs((after - moved) * 10 ** power - before) <= Decimal("0.01") * 10 ** power
+                        or abs(before * 10 ** power - (after - moved)) <= Decimal("0.01") * 10 ** power for power in range(1, 5)):
+                    self.switched.add(place)
+                last[place] = after
+
+    def contradict(self):
+        """Whether two different amounts are written with a unit in the same other scale, not outweighed three to one."""
+        agreed = len(set().union(*self.same.values()))
+        return any(len(amounts) >= 2 and len(amounts) * 3 > agreed for amounts in self.off.values())
+
+    def in_yuan(self, place):
+        """Whether this very account's remarks write three of its amounts out in yuan, and its figures keep one scale."""
+        return len(self.same[place]) >= 3 and place not in self.switched
 
 
 def _moved(body, candidates):
@@ -550,8 +642,7 @@ def _moved(body, candidates):
         moved, sides = source._movement(row, candidates)
         if after is None or not moved or not sides <= {"in", "out"}:
             moved = None
-        place = tuple(source._text(source._value(row, own)) for field in ("self_account", "self_card", "currency")
-                      for own in candidates.get(field, ()))
+        place = _own_ledger(row, candidates)
         clock = [source._time(source._value(row, own)) for own in candidates.get("trade_time", ())]
         ledgers[place].append((number, moved, after, clock[0] if len(clock) == 1 else None))
     closed = {1: set(), -1: set()}
@@ -671,7 +762,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             notice = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
             if notice and re.match(r"[0-9]{6,16},[一-鿿]", notice[2]) and _business_note(value):
                 reference_slots.add((region, col, notice[1]))
-    printed, chains, remarked = frozenset(), {}, {}
+    printed, chains = frozenset(), {}
     if unit_statement_reading.version() >= 3:
         printed = _repeated_notices(
             claims, lambda pos: boundaries[max(bisect_right(boundaries, pos) - 1, 0)],
@@ -720,21 +811,24 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                         labels = sum(at in range(region, end) and bool((said := _notice(text)) and (
                             _exchange_label(said[1]) or _aside(said[1], _figures(rows[at - 1], own))))
                                      for at, _, _, text in claims)
+                        notes_at = [n for n, cell in enumerate(rows[region - 1], 1) if source._text(cell) in {"备注", "摘要", "摘要说明"}]
                         said_so = Counter(said[1] for at, _, _, text in claims if at in range(region, end) and (said := _notice(text)))
                         chains[region] = (_steps([row for _, row in body], layouts[region]), silent, labels * 100 <= len(body),
                                           _printed_currencies([row for _, row in body], layouts[region]),
-                                          _moved(body, layouts[region]), said_so, body)
-                    steps, silent, rare, currencies, moved, said_so, body = chains[region]
+                                          _moved(body, layouts[region]), said_so, len(body),
+                                          _Remarks(body, layouts[region], notes_at))
+                    steps, silent, rare, currencies, moved, said_so, size, remarks = chains[region]
                     if in_passing and not exchange and not aside:
-                        # Hundreds of different remarks behind one notice are what the payers wrote, not the bank
-                        # on its table. One printed over and over is not weighed.
-                        place = region, col, _notice(value)[0]
-                        if place not in remarked:
-                            remarked[place] = len({said[1] for _, row in body if col <= len(row)
-                                                   and (said := _notice(source._text(row[col - 1]))) and said[0] == place[2]})
-                        if (silent and _scale_proved(steps) and remarked[place] >= _OWN_REMARKS
-                                and said_so[tail] <= max(3, len(body) // 100)):
-                            if pos in moved and not _other_scale(tail, _figures(rows[pos - 1], own)):
+                        # Hundreds of different remarks behind one notice are what the payers wrote, not the bank on
+                        # its table. One of figures alone could still tell a scale, unless its own account's are shown
+                        # to be yuan. Amounts written in one other scale, or a remark printed over and over, settle it.
+                        if (silent and _scale_proved(steps) and said_so[tail] <= max(3, size // 100)
+                                and len(remarks.different[col, _notice(value)[0]]) >= _OWN_REMARKS and not remarks.contradict()
+                                and (_names_a_matter(tail) or not re.search("[一-鿿]{2}", re.sub(r"\s+", "", tail))
+                                     or remarks.in_yuan(_own_ledger(rows[pos - 1], layouts[region])))):
+                            ratios, _, bare_off = _against([source._text(rows[pos - 1][n - 1]) for n in notes_at
+                                                            if n <= len(rows[pos - 1])], _figures(rows[pos - 1], own))
+                            if pos in moved and not ratios and not bare_off:
                                 continue  # the balance moved by this very figure: same currency, same scale as the rest
                             claim = _Claim((pos, col, "", "", "", bool(signed_contract)))
                             claim.text = texts[pos, col]

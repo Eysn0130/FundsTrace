@@ -793,14 +793,14 @@ def test_v3_a_remark_repeating_the_rows_own_amount_is_no_scale():
 
 
 OWN = [*DESCRIPTIONS, NOTICE + "98765432,测试银行"]
-PASSING = ["USD20481", "摊位费合成", "合成百货公寓", "合成万佳货款"]
+PASSING = ["USD20481", "摊位费合成", "合成百货公寓", "合成万佳货款", "合成万科物业", "房租三千", "2026.7.10-2026.8.9租百"]
 
 
 def remark_table(notes, change=None, *, remarks=230, n=300):
     """A bank table where hundreds of payers' own remarks stand behind the one notice."""
     rows = bank_rows(notes, n=n)
     for i, row in enumerate(rows[len(notes):len(notes) + remarks]):
-        row[8] = NOTICE + f"合成往来第{i}笔"
+        row[8] = NOTICE + "合成" + chr(0x8700 + i) + "往来"
     if change:
         change(rows)
     return ("\n".join(",".join(_quote(value) for value in row) for row in [BANK_HEADER, *rows]) + "\n").encode()
@@ -816,13 +816,19 @@ def test_v3_a_word_of_size_in_one_payers_remark_concerns_that_row_alone(tail):
     assert held(remark_table(notes, wrong)) == (299, [at + 2])
     # Too few remarks to know whose words stand there, or this one again and again.
     assert held(remark_table(notes, remarks=150))[0] == 0
+    def numbered(rows):
+        for i, row in enumerate(rows[at + 1:at + 231]):
+            row[8] = NOTICE + f"SYN65{i:03}A服务单"
+    assert held(remark_table(notes, numbered))[0] == 0
     assert held(remark_table([*OWN, *[NOTICE + tail] * 4]))[0] == 0
 
 
 SCALED = """后三位省略 末三位省略 省略后4位 已省略000 去掉4个0 抹去后3位 数据少3位 已去3个零 缺4个0 数据已扩10000 扩100 增大100 后补四个零 后面加3个0
 尾部加000 前移4位 10000比1 1比10000 精确到万位 保留到万 四舍五入到千 数据千位制 W代表万 1K 分币 分制 分账单 以毫计 万为主 均万 账单万 缩小100
 以美计 只到元 到元为止 取到百 尾三位略 三位略 数据百位 万元制 按元 放大百倍 统一百元 本表以分计 单位：万元
-所有金额×100 各笔省略三位 以K计 thousand 全部翻十番 以下按佰计""".split()
+漏掉三个零 丢了三个零 砍掉三个零 三个零未打 三个零没印 零没写全 差三个零 差4个零 差三位 短三位 小三位 尾零未印 省掉万字 略去万字 万字省略
+少写了万 漏写万 省万 去千 舍百 只记万 整万 简写万 基数万 千做基数 单元万 量级万 万级 起点万 大约万 换成万 换成分 转成分 变成分 元换分 元当万
+把元当分 分结算 分核算 分填写 分登记 大了100 小了1000 高两位 低三位 1等于1000 一个数当一千 后面加3个0 所有金额×100 各笔省略三位 以K计 thousand 全部翻十番 以下按佰计""".split()
 
 
 # Read since v2 as a payer's bare number or code where the column names organisations behind the notice.
@@ -832,6 +838,39 @@ BARE = "120000 125000 01000000 inK tens US USA SG JP JPN EU CN CNH SEN HAO HUND 
 @pytest.mark.parametrize("tail", [*SCALED, *(tail for tail in MEASURES if tail not in BARE)])
 def test_v3_a_remark_that_could_tell_a_scale_holds_the_table_among_any_number_of_others(tail):
     assert held(remark_table([*OWN, NOTICE + tail]))[0] == 0
+
+
+@pytest.mark.parametrize("tail", ["数据10000X", "末尾添3个0", "金额省略", "漏掉三个零"])
+def test_v3_what_names_figures_alone_is_no_payers_matter(tail):
+    """The first three are not taken up as statements at all, now as before this reading: a known gap."""
+    assert not table_movement_units._names_a_matter(tail)
+
+
+@pytest.mark.parametrize("times, unit", [(10000, "元"), (1, "万元"), (1, "万")])
+def test_v3_amounts_in_one_other_scale_hold_the_table(times, unit):
+    def change(count):
+        def run(rows):
+            for row in rows[60:60 + count]:
+                row[8] = NOTICE + f"合成万佳货款{Decimal(row[5]) * times:f}{unit}"
+        return run
+    assert held(remark_table(OWN, change(1))) == (299, [62])
+    for count in (2, 3, 10, 30):
+        assert held(remark_table(OWN, change(count)))[0] == 0
+
+
+def test_v3_figures_alone_are_the_rows_only_where_its_own_account_is_shown_in_yuan():
+    def change(rows, *, agree=4, account="SYN-0001", switch=False):
+        rows[AT][8] = NOTICE + "漏万"
+        for row in rows[60:60 + agree]:
+            row[8] = NOTICE + f"合成工资{row[5]}元"
+        for row in rows[60:60 + agree] if account != "SYN-0001" else ():
+            row[1] = account
+        if switch:
+            for row in rows[70:]:
+                row[5], row[9] = (f"{Decimal(row[column]) / 1000:.2f}" for column in (5, 9))
+    remark = lambda **shape: held(remark_table(OWN, lambda rows: change(rows, **shape)))[0]  # noqa: E731
+    assert remark() == 300
+    assert remark(agree=0) == remark(agree=2) == remark(switch=True) == remark(account="SYN-0009") == 0
 
 
 def test_v3_scale_remarks_in_different_words_hold_the_table():
@@ -893,7 +932,8 @@ def test_v3_a_row_out_of_order_is_proved_by_the_one_row_it_opens_from():
     assert held(remark_table(OWN, change)) == (300, [])
 
 
-@pytest.mark.parametrize("said", ["30000元", "3.0万元", "30,000元", "30，000元", "3 万元", "3万", "30000", "30000圆", "3千元", "3万圆"])
+@pytest.mark.parametrize("said", ["30000元", "3.0万元", "30,000元", "30，000元", "3 万元", "3万", "30000", "30000圆", "3千元", "3万圆",
+                                  "3萬元", "3仟元", "三千", "RMB30000", "第3笔货款3万元", "3月货款3万元"])
 def test_v3_a_row_whose_remark_writes_its_figure_in_another_scale_waits(said):
     def change(rows):
         step = Decimal(3) - Decimal(rows[AT][5]) * (1 if rows[AT][4] == "入" else -1)
