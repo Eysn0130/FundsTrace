@@ -101,13 +101,14 @@ def _functions(node):
     for item in _walk(node):
         if item.get("class") in ("FUNCTION", "WINDOW"):
             name = str(item.get("function_name", "")).lower()
-            if name not in _COUNTS:
+            # A count over a window has an order of its own.
+            if name not in _COUNTS or item["class"] == "WINDOW":
                 yield name, item, _money([value for key, value in item.items() if key not in ("filter", "filter_expr")])
 
 
 def totals(items):
     """Whether these output columns hold a count or a total, not only values of single rows."""
-    return any(item.get("class") == "FUNCTION" and str(item.get("function_name", "")).lower() not in _ROW
+    return any(item.get("class") == "FUNCTION" and str(item.get("function_name", "")).lower() in _COUNTS | {"sum", "avg", "min", "max"}
                for item in _walk(items))
 
 
@@ -116,7 +117,13 @@ def _plain(node, several, folded):
     items = [item for item in node["select_list"] if item.get("class") != "STAR"]
     given = {str(item["alias"]).lower(): item for item in items if item.get("alias")}
 
+    met = 0
+
     def resolved(value, depth=0):
+        nonlocal met
+        met += 1
+        if met > 50_000:
+            raise _Refused("form")
         if isinstance(value, list):
             return [resolved(item, depth) for item in value]
         if not isinstance(value, dict):
@@ -142,12 +149,12 @@ def _plain(node, several, folded):
         raise _Refused("mixed" if several else "form")
     groups = items if node.get("aggregate_handling") == "FORCE_AGGREGATES" else list(
         positioned(node.get("group_expressions") or ()))
-    fixed = {_name(item) for item in groups} | _named_currency(node.get("where_clause"))
+    named = _named_currency(node.get("where_clause"))
 
-    def within_one(money, also=frozenset()):
+    def within_one(money, fixed):
         if not money <= set(_CURRENCY):
             raise _Refused("form")
-        if several and any(not _CURRENCY[name] & (fixed | also) for name in money):
+        if several and any(not _CURRENCY[name] & fixed for name in money):
             raise _Refused("mixed")
 
     orders = [item["orders"] for item in _modifiers(node, "ORDER_MODIFIER")]
@@ -156,14 +163,16 @@ def _plain(node, several, folded):
     for name, item, money in _functions([everything, orders, groups, resolved(rest)]):
         if not money or name in _ROW and item["class"] == "FUNCTION":
             continue
-        within_one(money, {_name(part) for part in item.get("partitions") or ()})
+        # A window runs across the groups, so only its own partitions divide it.
+        parts = item.get("partitions") or () if item["class"] == "WINDOW" else groups
+        within_one(money, named | {_name(part) for part in parts})
         if name not in _ONE_OF and (folded or item.get("distinct")):
             raise _Refused("twice")
     if _cut(node):
         shown = {_name(item) for item in items} | (
             {"currency", "fact_currency"} if any(_whole(item) for item in node["select_list"]) else set())
         for item in orders:
-            within_one(_money(item), shown)
+            within_one(_money(item), named | shown)
 
 
 def _listed(statement):
@@ -181,16 +190,19 @@ def _listed(statement):
                 or kind == "COMPARE_BETWEEN" and _money(item["input"]) and _money([item["lower"], item["upper"]])
                 or kind.startswith("COMPARE_") and kind != "COMPARE_EQUAL" and "left" in item
                 and _money(item["left"]) and _money(item["right"])
-                or kind == "ORDER_MODIFIER" and _money(item) and _cut(statement)):
+                or kind == "ORDER_MODIFIER" and _cut(statement) and (
+                    _money(item) or any(_constant(order["expression"]) is not None for order in item["orders"]))):
             raise _Refused("form")
 
 
 def _check(statement, several, folded):
     for item in _walk(statement):
         # A stored name given to something else would make every reading of names below untrue.
-        alias = str(item.get("alias") or "").lower() if "class" in item else ""
-        if alias and (alias in _plain_names() or alias in _CURRENCY) and _name(item) != alias:
-            raise _Refused("form")
+        given = [str(item.get("alias") or "").lower()]
+        given += [str(entry["key"]).lower() for entry in (item.get("cte_map") or {}).get("map") or ()]
+        for alias in given:
+            if (alias in _plain_names() or alias in _CURRENCY) and _name(item) != alias:
+                raise _Refused("form", alias)
     source = statement.get("from_table") or {}
     nested = [item for item in _walk(statement) if item.get("class") == "SUBQUERY"]
     if (statement["type"] == "SELECT_NODE" and source.get("type") == "BASE_TABLE" and not source.get("column_name_alias")
@@ -207,16 +219,18 @@ def refusal(tree, currencies, folded):
     statement = json.loads(tree)["statements"][0]["node"]
     if "ledger_rows" not in {str(item.get("table_name", "")).lower() for item in _walk(statement)}:
         return None
-    if not _money(statement):
+    # A source under a column's name hides the whole row behind it.
+    hidden = any(str(item.get("alias") or "").lower() in _plain_names() for item in _walk(statement) if "class" not in item)
+    if not hidden and not _money(statement):
         return None
     try:
         _check(statement, len(currencies) > 1, folded)
         return None
     except _Refused as refused:
-        reason = str(refused)
+        reason, *taken = refused.args
     except Exception:
         # A form of the tree not met before.
-        reason = "form"
+        reason, taken = "form", []
     if reason == "mixed":
         shown = "、".join(value or "未注明" for value in currencies)
         return (f"未执行：本案有 {shown} 多个币种，不同币种的金额不能相加或比大小。"
@@ -224,7 +238,10 @@ def refusal(tree, currencies, folded):
     if reason == "twice":
         return ("未执行：同一笔款可能有多条记录，直接加总会重复计数。"
                 "请改用 case_db_summary，sql 写 SELECT flow_no FROM ledger_rows WHERE 条件，"
-                "按需选 by（可按对方、月份、摘要），以返回的 transactions、total 作为笔数和金额。")
+                "按需选 by（可按对方、月份、摘要），以返回的 transactions、total 作为笔数和金额。"
+                "条件要用到其他表时，先查出 flow_no，再把流水号写进条件。")
+    if taken:
+        return f"未执行：别名 {taken[0]} 与本案表中的列同名，请换一个别名再查。"
     return ("未执行：金额的合计、比较和排名只能直接查 ledger_rows 一张表，不套子查询、不关联、不合并，"
-            "列别名不与原列同名。关联条件可写成 WHERE flow_no IN (SELECT flow_no FROM …)。"
+            "关联条件可写成 WHERE flow_no IN (SELECT flow_no FROM …)。"
             "合计请用 case_db_summary。")

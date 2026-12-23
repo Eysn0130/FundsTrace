@@ -244,6 +244,16 @@ def test_confirmed_transfer_both_ledgers_and_a_selection_of_one(client, make_cas
     conflict = _ask(updated, "summary", sql="select flow_no from ledger_rows", by="currency")
     assert _lines(conflict)[0].endswith("CNY | 3 | 301.00 | 0 | ∅ | 3 | 0 | 3")
     assert len(_lines(_ask(updated, "drill", handle=_lines(conflict)[0].split()[0]))) == 3
+    assert "出 0 笔 金额无法合计（另有 2 条有冲突，未计入）" in conflict
+    case_database.release(cid)
+
+    # A payment beside them is totalled, and the answer still says what the total leaves out.
+    accepted(client, cid, [("apart.csv", csv_rows([transaction("SYN-A", 交易流水号="SYN-APART", 交易金额="7.00",
+                                                               跨账簿事件参考号="REF-APART", 交易时间="2026-02-02 08:00:00")]))],
+             scope_bank=None)
+    partly = _canvas({"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}, generation=3)
+    text = _ask(partly, "summary", sql="select flow_no from ledger_rows where way='出'", by="currency")
+    assert "出 1 笔 7.00（另有 2 条有冲突，未计入）" in text
     case_database.release(cid)
 
 

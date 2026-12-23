@@ -32,6 +32,15 @@ MIXED = [
     # A conflicting record has a currency and no fact_currency.
     "select fact_currency, sum(amount) from ledger_rows group by fact_currency",
     "select way w, sum(amount) t from ledger_rows group by w order by t desc limit 1",
+    # A window runs across the groups.
+    "select currency, sum(amount) t, sum(amount)/sum(sum(amount)) over () share from ledger_rows group by currency",
+    "select currency, payee_name, sum(amount) t, rank() over (order by sum(amount) desc) r from ledger_rows group by 1, 2",
+    "select currency, payee_name, sum(amount) t from ledger_rows group by currency, payee_name "
+    "qualify row_number() over (order by t desc)=1",
+    "select currency, max(sum(amount)) over (partition by way) from ledger_rows group by currency, way",
+    "select currency, lag(sum(amount)) over (order by currency) from ledger_rows group by currency",
+    "select payee_name, amount from ledger_rows qualify count(*) over (order by amount desc)=1",
+    "select payee_name, sum(amount) t from ledger_rows group by currency, payee_name order by t desc limit 1",
 ]
 # Money worked with in any other form, whatever the case holds.
 FORM = [
@@ -65,6 +74,14 @@ FORM = [
     "select a.amount-b.amount from ledger_rows a, ledger_rows b",
     "select distinct on (way) way, amount from (select * from ledger_rows) order by way, amount desc",
     "select max(ledger_rows).amount from ledger_rows",
+    "select l.payee_name, l.amount from ledger_rows l join source_records s using(flow_no) order by 2 desc limit 1",
+    "select * from (select payee_name, amount from ledger_rows) order by 2 desc limit 1",
+    "select distinct on (way) way, amount from (select way, amount from ledger_rows) order by 1, 2 desc",
+    "select sum((records).amount) m from ledger_rows records",
+    "select sum(records['amount']) m from ledger_rows records",
+    "with records as (select amount from ledger_rows) select max(records) m from records",
+    "select file from (select amount from ledger_rows) file order by file desc limit 1",
+    "select " + ", ".join(f"a{n}+a{n}+a{n}+a{n} a{n + 1}" for n in range(1, 7)) + ", amount a1 from ledger_rows",
     "select sum(columns('amount')) from ledger_rows",
     "select max(columns(*)) from ledger_rows",
     "select sum(#8) from ledger_rows",
@@ -99,6 +116,7 @@ RUNS = [
     "and a.amount=b.amount and a.way='出' and b.way='入'",
     "select l.flow_no, l.amount, s.src_row from ledger_rows l join source_records s using(flow_no) where l.amount>5",
     "select * from ledger_rows order by amount",
+    "select currency, payee_name, sum(amount)/sum(sum(amount)) over (partition by currency) from ledger_rows group by 1, 2",
 ]
 
 
@@ -143,6 +161,10 @@ def test_the_statement_the_canvas_is_given_runs():
 def test_a_total_that_could_count_a_folded_payment_twice_goes_to_the_summary(sql):
     assert "case_db_summary" in guard.refusal(tree(sql), ["CNY", "USD"], True)
     assert guard.refusal(tree("select currency, max(amount) from ledger_rows group by currency"), ["CNY", "USD"], True) is None
+
+
+def test_a_taken_alias_is_named():
+    assert "别名 name " in guard.refusal(tree("select payee_name as name, amount from ledger_rows"), ["CNY"], False)
 
 
 def test_the_canvas_answers_the_refusal_and_the_review_is_unchanged(books):  # noqa: F811

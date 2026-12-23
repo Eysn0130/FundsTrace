@@ -183,7 +183,9 @@ class Drill:
         for row in rows:
             one = dict(zip(columns, row))
             total = "金额无法合计" if one["total"] is None else str(one["total"])
-            parts.append(f"{one['currency'] or '币种未写'} {one['way'] or '方向未定'} {one['transactions']} 笔 {total}")
+            parts.append(f"{one['currency'] or '币种未写'} {one['way'] or '方向未定'} {one['transactions']} 笔 {total}"
+                         + (f"（另有 {one['excluded']} 条有冲突，未计入）" if one["excluded"] else "")
+                         + (f"（涉及 {one['pending']} 条待核）" if one["pending"] else ""))
         text = "所选流水合计（已算好，直接引用，不要自行相加）：" + "；".join(parts) + "。"
         if "peer" in page.by:
             ways = {dict(zip(columns, row))["way"] for row in rows}
