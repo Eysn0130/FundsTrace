@@ -13,7 +13,7 @@ from ... import db, mirror_pairs
 from .. import case_database_review, model_runtime, official_review_wire, trace_review, trial_pair_decision
 from ..cases import ServiceError
 from ..desktop_model_trial import Choice, first_answers
-from . import calibration, claims, evidence_pair, gates, investigate, procedures, queue, registry, review
+from . import calibration, claims, evidence_dossier, evidence_pair, gates, investigate, procedures, queue, registry, review
 from .evidence import OriginalCells, Unavailable
 
 # A routing threshold alone never grants permission to publish: only an entry of
@@ -44,8 +44,9 @@ def _offer(text, options):
     return choices, len(text) + len(_json(choices)) > MAX_CARD_CHARS
 
 
-def _investigate(provider, decision, text, question, options, tools, schemas, scope, active, inquiry=None):
-    """Bind the host's matched transcript to cited reads made for this card, on this turn."""
+def _investigate(provider, decision, text, question, options, tools, schemas, scope, active, inquiry=None, rows=()):
+    """Bind the host's matched transcript to cited reads made for this card, on this turn. `rows`: the
+    dossier's own (`evidence_dossier.Row`), to say in which cells the records two first answers chose differ."""
     reads = []
     sql_counts = {case_database_review.QUERY_TOOL: "review_sql_queries",
                   case_database_review.SUMMARY_TOOL: "review_sql_summaries",
@@ -81,7 +82,9 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
     result = investigate.agent(provider, decision, text, question, options,
                                {name: tracked(name, tool) for name, tool in tools.items()},
                                schemas, scope, active, require_confidence=True,
-                               verdict=inquiry.spec if inquiry is not None else None)
+                               verdict=inquiry.spec if inquiry is not None else None,
+                               supplement=evidence_dossier.divergence(
+                                   rows, {tag: answer.choice for tag, answer in decision.first.items()}))
     # A refusal, hand-in or earlier receipt is not a read. The protocol has
     # already checked the call sequence and executed/forwarded totals.
     cited = False
@@ -96,7 +99,7 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
 
 
 def _answer(provider, text, question, options, digest, tools, schemas, scope, active, verify, unit=None,
-            *, inquiry=None, precheck=False):
+            *, inquiry=None, rows=(), precheck=False):
     """`precheck`: the domain's check does not depend on the model, so when it refuses every option no
     model is asked and the position keeps the check's own reason. `unit`: the domain, question version and model configuration whose calibration entries may open
     a write (`calibration.checked_unit`). Without one, or without an entry for the supported check's
@@ -157,7 +160,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
     vote = decision.review_gate
     if vote is None or vote.reason in review.UNSERVED or vote.reason == "review_invalid":
         return decision
-    result, cited = _investigate(provider, decision, text, question, options, tools, schemas, scope, active, inquiry)
+    result, cited = _investigate(provider, decision, text, question, options, tools, schemas, scope, active, inquiry, rows)
     if not active():
         return "stale"
     # After seeing the competing claims the reviewer may identify a
@@ -203,7 +206,7 @@ def question_version(policy, *parts):
 
 def _schedule(app, domain, position, body, revision, source, policy, material, question, options,
               tools, schemas, scope, verify, publish, *, check_only, review_owner, validate=None, versions=(),
-              model_path=True, pending_reason=None, inquiry=None, precheck=False):
+              model_path=True, pending_reason=None, inquiry=None, rows=(), precheck=False):
     """`model_path` False: the domain has no check that could accept a model's answer here (its checks
     coincide with its rules); nothing is queued. The position ends at once: its reason is still the rule's
     own pending code (`pending_reason`, in that code's class), and the attempt counts `no_model_path` apart,
@@ -258,7 +261,7 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
 
         try:
             decision = _answer(provider, text, question, options, snapshot.digest, tools, schemas, scope,
-                               active, verify, unit, inquiry=inquiry, precheck=precheck)
+                               active, verify, unit, inquiry=inquiry, rows=rows, precheck=precheck)
             # A revoked reread can look like missing proof. It cannot settle a reopened card.
             return decision if active() else "stale"
         except (ServiceError, HTTPException) as exc:
