@@ -13,12 +13,13 @@ from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from os.path import commonprefix
+import re
 from typing import NamedTuple
 import unicodedata
 
 from . import evidence
 from .evidence import OriginalCells, Unavailable
-from .evidence_pair import LIST, ArgumentError, Record, _fit, _show, _span, originals
+from .evidence_pair import _VALUE_CHARS, LIST, ArgumentError, Record, _fit, _show, _span, originals
 
 UNDECIDED = "未定"
 # The registered uses, as the models read them. A use without a name here is shown by its registered code.
@@ -239,27 +240,58 @@ def _party(record, side):
     return (record.account if (side == "payer") == (record.way == "out") else record.counterpart) or ""
 
 
-def _numbers(side, exact, ours, theirs, left, right):
-    """One end's account and card numbers. A number not written in full never agrees or disagrees; an end the
-    program already registered as one account is not told apart by the two numbers written for it."""
+_CROSSED = re.compile(r"[0-9][Xx]{2,}[0-9]")
+
+
+def _unfinished(value):
+    """A number its book did not write in full: masked with stars or X, or in scientific notation."""
     from ... import account_keys
 
-    def full(cells):
-        return {key for *_place, value in cells if not account_keys.partial_number(value) and "*" not in value
-                and (key := account_keys.spelling_key(value))}
+    text = unicodedata.normalize("NFKC", value)
+    return bool("*" in text or _CROSSED.search(text) or account_keys.partial_number(value))
 
-    partial = any(account_keys.partial_number(value) or "*" in value for *_place, value in (*ours, *theirs))
-    keys = full(ours), full(theirs)
-    if keys[0] & keys[1] or exact and not partial:
-        return ("same" if exact else "equal"), ""
-    registered = _party(left, side), _party(right, side)
-    if registered[0] and registered[0] == registered[1]:
+
+def _numbers(side, exact, ours, theirs, left, right):
+    """One end's account and card numbers. One number found in both rows agrees, in whichever column it is
+    written. Two numbers differ only when both rows write that end in the same kind of column: an account beside a
+    card says nothing. A number not written in full, or a placeholder, neither agrees nor differs."""
+    from ... import account_keys
+
+    def usable(row, cells):
+        """{"account"/"card": the full numbers written in columns of that use}."""
+        kinds, uses = {}, {column: fields for column, _heading, _value, fields in row.cells}
+        for column, _heading, value in cells:
+            if _unfinished(value) or account_keys.unusable_identifier(value):
+                continue
+            key = account_keys.spelling_key(value) or unicodedata.normalize("NFKC", value).strip()
+            for use in uses[column]:
+                if use.partition("_")[2] in ("account", "card"):
+                    kinds.setdefault(use.partition("_")[2], {})[key] = value
+        return kinds
+
+    first, second = usable(left, ours), usable(right, theirs)
+    registered = _party(left.record, side), _party(right.record, side)
+    if any(not number or _unfinished(number) for number in registered):
+        registered = None
+    one_account = registered is not None and registered[0] == registered[1]
+    if {key for keys in first.values() for key in keys} & {key for keys in second.values() for key in keys}:
+        return ("same" if exact else "equal"), "" if registered is None or one_account else "登记为两个账户"
+    if one_account:
         return "open", "写的号码不同或未写全，已登记为同一账户"
-    if partial:
+    if any(_unfinished(value) for *_place, value in (*ours, *theirs)):
         return "open", "号码未写全"
-    if not all(keys):
-        return "open", "不是可核对的号码"
-    return "differ", ""
+    if not first or not second:
+        return "open", "没有可核对的号码"
+    shared = first.keys() & second.keys()
+    if not shared:
+        return "open", "一方写账号、一方写卡号，未登记对应关系"
+    if "account" in shared:
+        shapes = [{account_keys.identifier_shape(value) == "card" for value in kinds["account"].values()}
+                  for kinds in (first, second)]
+        if shapes[0] != shapes[1]:
+            return "open", "账号列里一方写的可能是卡号"
+        return "differ", ""
+    return "differ", "只有卡号不同，同一账户可有多张卡"
 
 
 def _moment(exact, left, right):
@@ -277,10 +309,11 @@ def _moment(exact, left, right):
     return "differ", f"相差{abs((left.time - right.time).total_seconds()):.0f}秒"
 
 
-def _judge(key, ours, theirs, left, right):
+def _judge(key, ours, theirs, left_row, right_row):
     """"same", "equal" (one value written two ways), "open" (cannot be compared) or "differ", and a short note."""
     exact = [value for *_place, value in ours] == [value for *_place, value in theirs]
     agreed = "same" if exact else "equal"
+    left, right = left_row.record, right_row.record
     if key == "currency":
         if not left.currency or not right.currency:
             return "open", "币种未核定"
@@ -305,7 +338,7 @@ def _judge(key, ours, theirs, left, right):
                 else "differ"), ""
     side, _, kind = key.partition("_") if isinstance(key, str) else ("", "", "")
     if side in _SIDES and kind == "number":
-        return _numbers(side, exact, ours, theirs, left, right)
+        return _numbers(side, exact, ours, theirs, left_row, right_row)
     if kind == "name" and any("*" in value or "＊" in value for *_place, value in (*ours, *theirs)):
         return "open", "户名未写全"
     if exact:
@@ -366,7 +399,7 @@ def _compared(left, right):
         elif not mine or not other:
             kind, note = "one", ""
         else:
-            kind, note = _judge(key, mine, other, left.record, right.record)
+            kind, note = _judge(key, mine, other, left, right)
         found.append((kind, key, mine, other, note))
     order = {kind: index for index, kind in enumerate(_KINDS)}
     # An undecided column only one row fills says least: it goes last.
@@ -374,9 +407,14 @@ def _compared(left, right):
                                            order.get(item[0], -1)))
 
 
+def _later(value, skip):
+    end = skip + _VALUE_CHARS
+    return f"第{skip + 1}字起" + _show(value[skip:end]) + (f"…原文共{len(value)}字" if len(value) > end else "")
+
+
 def _cells_text(name, cells, skip=0):
     return "、".join(f"{name}列{column}{_show(heading) if heading is not None else '（无表头）'}="
-                    + (f"第{skip + 1}字起" if skip else "") + _show(value[skip:])
+                    + (_later(value, skip) if skip else _show(value))
                     for column, heading, value in cells) or f"{name}无值"
 
 
@@ -395,8 +433,9 @@ def compare(left, right):
     same = [item for item in found if item[0] == "same"]
     listed = [item for item in found if item[0] != "same"]
     counts = {kind: sum(item[0] == kind for item in found) for kind in ("same", *_KINDS)}
+    agreed = "、".join(_label(key) + (f"：{note}" if note else "") for _kind, key, _mine, _other, note in same)
     head = (f"{left.code}与{right.code}原格按用途比对。{_ways(left, right)}。原样相同{len(same)}项"
-            + (f"（{'、'.join(_label(item[1]) for item in same)}）" if same else "")
+            + (f"（{agreed}）" if same else "")
             + "".join(f"，{label}{counts[kind]}项" for kind, label in _KINDS.items() if counts[kind]))
     parts = [f"；{_KINDS[kind]}{_label(key)}：{_pair_text(left, mine, right, other)}"
              + (f"（{note}）" if note else "") for kind, key, mine, other, note in listed]

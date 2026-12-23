@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from app import analysis_snapshot, db, mirror_pairs
+from app import account_keys, analysis_snapshot, db, mirror_pairs
 from app.services import official_review_wire as wire
 from app.services.decisions import (evidence, evidence_dossier, evidence_import, evidence_pair, evidence_trace,
                                     investigate, procedures)
@@ -119,7 +119,7 @@ FULL, ACCOUNT = "6222020200112233445", "4000012345678901"
 
 
 @pytest.mark.parametrize("theirs,kind", [
-    ("6222 0202 0011 2233 445", "equal"), ("622202******3445", "open"), ("6222020200112233446", "differ")])
+    ("6222 0202 0011 2233 445", "equal"), ("622202******3445", "open"), ("6222020200112233449", "differ")])
 def test_account_spellings_are_equal_open_or_different_never_guessed(theirs, kind):
     found = compare(_row("R1", "out", FULL, "SYN-B"), _row("R2", "in", "SYN-B", theirs))
     assert found.numbers[kind] >= 1, found.text
@@ -178,6 +178,31 @@ def test_two_ways_of_writing_one_end_are_never_called_different(left, right, kin
     found = compare(_end("R1", "out", *left), _end("R2", "in", *right))
     assert found.numbers[kind] == 1 and found.numbers["differ"] == found.numbers["same"] == 0, found.text
     assert found.numbers["one"] == 0 and said in found.text, found.text
+
+
+OTHER = "9000012345678902"
+
+
+@pytest.mark.parametrize("left,right,kind,said", [
+    # An account beside a card tells nothing until the program registers whose card it is.
+    ((("self_account", ACCOUNT),), (("counter_card", FULL),), "open", "未登记对应关系"),
+    # A zero or a blank word is no number: it neither joins two payees nor tells two rows apart.
+    ((("self_account", ACCOUNT), ("self_card", "0")), (("counter_account", OTHER), ("counter_card", "0")), "differ", ""),
+    ((("self_account", ACCOUNT),), (("counter_account", "000000"),), "open", "没有可核对的号码"),
+    ((("self_card", "0"),), (("counter_card", "0"),), "open", "没有可核对的号码"),
+    ((("self_card", FULL),), (("counter_card", "6222020200112233452"),), "differ", "多张卡"),
+    ((("self_account", "6222XXXX3445"),), (("counter_account", "62220011223445"),), "open", "号码未写全"),
+    ((("self_account", "6222＊3445"),), (("counter_account", "6222＊3445"),), "open", "号码未写全")])
+def test_only_numbers_of_one_kind_written_in_full_can_differ(left, right, kind, said):
+    found = compare(_end("R1", "out", *left), _end("R2", "in", *right))
+    assert found.numbers[kind] == 1 and found.numbers["same"] == found.numbers["equal"] == 0, found.text
+    assert found.numbers["open"] + found.numbers["differ"] == 1 and said in found.text, found.text
+
+
+def test_a_card_number_in_an_account_column_is_not_a_different_account():
+    card = next(number for tail in range(10) if account_keys.identifier_shape(number := FULL[:-1] + str(tail)) == "card")
+    found = compare(_end("R1", "out", ("self_account", "1234567890123")), _end("R2", "in", ("counter_account", card)))
+    assert found.numbers["open"] == 1 and "可能是卡号" in found.text
 
 
 def test_an_end_registered_as_one_account_is_not_told_apart_by_its_two_numbers():
