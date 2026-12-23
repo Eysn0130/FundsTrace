@@ -69,7 +69,7 @@ def test_an_admitted_column_fills_an_open_field(path, member):
 
 
 @places
-@pytest.mark.parametrize("heading,word,expected", [("交易金额", "分", "12.50"), ("交易金额(厘子)", "元", "1250.00")])
+@pytest.mark.parametrize("heading,word,expected", [("交易金额", "分", "12.50"), ("交易金额(账面)", "元", "1250.00")])
 def test_a_unit_is_read_only_where_the_heading_leaves_it_open(path, member, heading, word, expected):
     content = _table(tuple(heading if name == "交易金额" else name for name in HEAD),
                      (ACCOUNT, "2026-03-01 09:00:00", "1250", "收入", OTHER, "N1"))
@@ -131,9 +131,123 @@ def test_a_named_header_row_and_admitted_columns_read_the_table(path, member):
 @pytest.mark.parametrize("readings", [
     {"units": {("别处.csv", 1): {3: "分"}}}, {"units": {("table.csv", 7): {3: "分"}}},
     {"units": {("table.csv", 1): {5: "分"}}}, {"units": {("table.csv", 1): {3: "两"}}},
-    {"day_orders": {("table.csv", 7): {2: "dmy"}}}, {"day_orders": {("table.csv", 1): {2: "ydm"}}},
+    {"day_orders": {("table.csv", 7): {2: "dmy"}}}, {"day_orders": {("table.csv", 1): {1: "dmy"}}}, {"day_orders": {("table.csv", 1): {2: "ydm"}}},
     {"header_rows": {"别处.csv": [1]}},
 ])
 def test_a_reading_that_fits_no_region_is_refused(readings):
     with pytest.raises(ServiceError):
         _read(ORDINARY, **readings)
+
+
+NOTED = (*HEAD, "备注")
+
+
+def _record(amount, serial, *more, when="2026-03-01 09:00:00"):
+    return (ACCOUNT, when, amount, "收入", OTHER, serial, *more)
+
+
+def _headed(heading, head=HEAD):
+    return tuple(heading if name == "交易金额" else name for name in head)
+
+
+@pytest.mark.parametrize("heading,word", [
+    ("交易金额(美元)", "元"), ("交易金额(USD)", "元"), ("交易金额(港币)", "元"), ("交易金额(美分)", "分"), ("交易金额(百万元)", "万元"),
+    ("交易金额(亿元)", "元"), ("交易金额(十元)", "元"), ("交易金额(厘)", "分"), ("交易金额(百万)", "万元"), ("交易金额(million)", "元"),
+])
+def test_a_scale_or_currency_the_heading_writes_is_never_answered_away(heading, word):
+    content = _table(_headed(heading), _record("1250", "N1"))
+    assert _rows(_read(content), "table.csv") == (["unknown_unit"], [])
+    with pytest.raises(ServiceError):
+        _read(content, units={("table.csv", 1): {3: word}})
+
+
+@pytest.mark.parametrize("note,word,read", [
+    ("金额单位：分", "元", False), ("金额单位：分", "分", True), ("金额单位：万元", "元", False), ("本表以分计", "元", False),
+    ("本表以分计", "分", True), ("本表交易金额单位：美元", "元", False), ("金额单位：分，余额单位：元", "分", False),
+    ("本表金额已乘100", "分", False),
+])
+def test_a_note_on_units_is_answered_only_by_the_unit_it_writes(note, word, read):
+    content = _table((note, "制表：甲"), HEAD, _record("1250", "N1"))
+    assert _rows(_read(content), "table.csv")[1] == []
+    held, rows = _rows(_read(content, units={("table.csv", 2): {3: word}}), "table.csv")
+    assert (rows == [("12.50", "2026-03-01")]) if read else (rows == [] and "unknown_unit" in held)
+
+
+@pytest.mark.parametrize("note", ["本行按万元计", "金额单位：万元"])
+def test_a_row_that_writes_its_own_unit_stays_held(note):
+    content = _table(NOTED, _record("1250", "N1", "货款"), _record("1250", "N2", note))
+    rows = _rows(_read(content, units={("table.csv", 1): {3: "分"}}), "table.csv")[1]
+    assert len(rows) < 2 and set(rows) <= {("12.50", "2026-03-01")}
+
+
+def test_a_note_of_another_sheet_is_not_answered_here():
+    openpyxl = pytest.importorskip("openpyxl")
+    book = openpyxl.Workbook()
+    book.active.append(list(HEAD))
+    book.active.append(list(_record("1250", "N1")))
+    book.create_sheet("说明").append(["本文件金额单位：万元"])
+    raw = io.BytesIO()
+    book.save(raw)
+    for word in ("元", "万元"):
+        plan = imports._parse(io.BytesIO(raw.getvalue()), suffix=".xlsx", table_profile=table_import.VOUCHER_REFERENCE_PROFILE,
+                              region_readings={"units": {("worksheets/0001", 1): {3: word}}})[0].attrs["table_plan"]
+        assert list(plan["rows"]) == []
+
+
+def test_the_balance_needs_its_own_answer():
+    head = (*HEAD, "账户余额")
+    for preamble, row in (((), 1), ((("本表金额单位：分", "制表：甲"),), 2)):
+        content = _table(*preamble, head, _record("1250", "N1", "9950")) if preamble else _table(head, _record("1250", "N1", "9950"))
+        with pytest.raises(ServiceError):
+            _read(content, units={("table.csv", row): {3: "分"}})
+        [read] = _read(content, units={("table.csv", row): {3: "分", 7: "分"}})["rows"]
+        assert (str(read["amount"]), str(read["balance"])) == ("12.50", "99.50")
+
+
+def test_the_same_headings_again_need_the_same_answer():
+    content = _table(HEAD, _record("1250", "N1"), HEAD, _record("1250", "N2"))
+    with pytest.raises(ServiceError):
+        _read(content, units={("table.csv", 1): {3: "分"}})
+    plan = _read(content, units={("table.csv", 1): {3: "分"}, ("table.csv", 3): {3: "分"}})
+    assert [amount for amount, _ in _rows(plan, "table.csv")[1]] == ["12.50", "12.50"]
+
+
+def test_an_order_another_region_disproves_is_refused():
+    row = lambda day, serial: _record("1.00", serial, when=f"{day} 09:00:00")
+    content = _table(HEAD, row("03/04/2026", "N1"), HEAD, row("25/04/2026", "N2"))
+    with pytest.raises(ServiceError):
+        _read(content, day_orders={("table.csv", 1): {2: "mdy"}})
+    plan = _read(content, day_orders={("table.csv", 1): {2: "dmy"}})
+    assert [day for _, day in _rows(plan, "table.csv")[1]] == ["2026-04-03", "2026-04-25"]
+
+
+UNREAD = tuple({"交易时间": "本笔时间戳", "交易金额": "本次数额"}.get(name, name) for name in NOTED)
+CHOSEN = {"trade_time": (2, table_import.ADMITTED_COLUMN), "amount": (3, table_import.ADMITTED_COLUMN)}
+
+
+def test_each_named_header_row_bounds_the_notes_of_its_region():
+    content = _table(UNREAD, _record("5.00", "N0", ""), UNREAD, _record("6.00", "N1", ""), _record("7.00", "N2", "金额单位：万元"))
+    plan = _read(content, header_rows={"table.csv": [1, 3]},
+                 model_columns={("table.csv", 1): CHOSEN, ("table.csv", 3): CHOSEN})
+    assert _rows(plan, "table.csv") == (["unknown_unit"] * 2, [("5.00", "2026-03-01")])
+
+
+@pytest.mark.parametrize("table", [
+    (_record("5.00", "N0", ""), _record("6.00", "N1", ""), UNREAD, _record("7.00", "N2", "")),
+    (UNREAD, _record("5.00", "N0", ""), _record("6.00", "N1", ""), _record("7.00", "N2", "")),
+], ids=["records above", "a record"])
+def test_a_named_header_row_takes_no_record_out_of_the_open_rows(table):
+    with pytest.raises(ServiceError):
+        _read(_table(*table), header_rows={"table.csv": [3]})
+
+
+def test_text_above_a_named_header_row_is_no_record():
+    content = _table(("账号", ACCOUNT, "起始日期", "2026-03-01", "", "", ""), UNREAD, _record("5.00", "N0", ""))
+    plan = _read(content, header_rows={"table.csv": [2]}, model_columns={("table.csv", 2): CHOSEN})
+    assert _rows(plan, "table.csv")[1] == [("5.00", "2026-03-01")]
+
+
+def test_the_open_columns_of_a_long_table_are_bounded():
+    rows = [line for n in range(700) for line in (_headed("交易金额(美元)"), _record("1.00", f"N{n}"))]
+    [document] = _read(_table(*rows))["documents"]
+    assert len(document[table_import.COLUMN_QUESTIONS]) == table_import._MAX_COLUMN_QUESTIONS
