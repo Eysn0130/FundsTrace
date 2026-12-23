@@ -149,7 +149,7 @@ def judged(case_id, canvas_id, anchor_id, flow_ids):
                     and origin='user' and drawn_ids='[]'""", [case_id, canvas_id, anchor_id, direction]):
                 continue
             account = anchor[0]["payer_account" if direction == "source" else "payee_account"]
-            if decide(case_id, account, _anchor(dict(anchor[0])), direction)["status"] != "none":
+            if decide(case_id, account, _anchor(dict(anchor[0])), direction, canvas_id=canvas_id)["status"] == "proven":
                 continue
         identities = _identities(case_id, [anchor_id, *chosen])
         db.x("delete from trace_judgments where case_id=? and anchor_id=? and direction=?", [case_id, anchor_id, direction])
@@ -879,16 +879,27 @@ NARROW = True
 
 def changed_records(case_id, where, params):
     """The accounts and times of records an import added or a withdrawal is about to remove."""
-    from app import account_keys, transaction_time
-    names = [side + kind for side in ("self", "payer", "payee") for kind in ("_account", "_card")]
-    names += ["raw_self_account", "raw_payer_account", "raw_payee_account", "self_source_card"]
-    rows = db.q(f"""select {",".join(names)},trade_time_utc,cast(trade_time as varchar) trade_time
+    from app import transaction_time
+    rows = db.q(f"""select self_account,payer_account,payee_account,trade_time_utc,cast(trade_time as varchar) trade_time
         from effective_flows where case_id=? and {where}""", [case_id, *params])
     return [{"accounts": {row["payer_account"], row["payee_account"]} - {None, ""}, "clock": transaction_time.clock(row),
-             "own": row["self_account"], "zoned": row["trade_time_utc"] is not None,
-             # Every number the record writes or stands for: it may be what ties two of them together.
-             "written": frozenset(account_keys.spelling_key(row[name]) or row[name] for name in names if row[name])}
-            for row in rows]
+             "own": row["self_account"], "zoned": row["trade_time_utc"] is not None} for row in rows]
+
+
+def number_ties(case_id, batch_id):
+    """The numbers the sources of a batch state to be one account's, an account beside its card.
+
+    Read through every record those sources support, also one another batch stored first. A withdrawal
+    reads them before its links go."""
+    from app import account_keys
+    ties = {frozenset(account_keys.spelling_key(value) or value for value in row.values() if value) for row in db.q_raw("""
+        with supported as (select distinct s.flow_id from flow_sources s join import_source_operations o
+            on o.case_id=s.case_id and o.source_id=s.source_id where s.case_id=? and o.batch_id=?)
+        select distinct own_account a,own_card b,null c from flow_source_cards
+            where case_id=? and flow_id in (select flow_id from supported)
+        union select distinct endpoint_account,endpoint_card,entity_id from resolved_endpoints
+            where case_id=? and flow_id in (select flow_id from supported)""", [case_id, batch_id, case_id, case_id])}
+    return [tie for tie in ties if len(tie) > 1]
 
 
 def _reachable(case_id, requests, changed, gone):
@@ -1132,31 +1143,29 @@ def _journal_changes(case_id, batch_id):
             [case_id])}
 
 
-def _waiting_changed(case_id, batch_id, changed=()):
-    """Decide again the empty destination windows that waiting rows can answer otherwise since a batch came or
-    went, returning how many automatic steps it took off (none: these draw nothing).
+def _waiting_changed(case_id, batch_id, ties=()):
+    """Decide again the steps that waiting rows can answer otherwise since a batch came or went, returning
+    how many automatic steps it took off.
 
-    Its own waiting rows count, and, for an account its records name, those of every other batch: with the
-    records a number of the account may have become known or been forgotten. Past the import's limit the
-    whole case waits for the background refresh, so that no import holds the writers' lock for every step."""
-    if batch_id is None:
-        return 0
-    steps = db.q("""select t.canvas_id,t.anchor_id,t.direction,f.payee_account account from trace_requests t
-            join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id
+    Its own waiting rows reach the empty destination windows. An account whose numbers it ties together
+    (``number_ties``) may have gained or lost one: there the waiting rows of every batch reach every step.
+    Past the import's limit the whole case waits for the background refresh, so that no import holds the
+    writers' lock for every step."""
+    if batch_id is None or not (steps := db.q("""select t.canvas_id,t.anchor_id,t.direction,
+                case when t.direction='target' then f.payee_account else f.payer_account end account,
+                t.direction='target' and t.origin='user' and t.drawn_ids='[]' and (p.reason is null or p.reason='window_empty') kept
+            from trace_requests t join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id
             left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
-                 and p.anchor_id=t.anchor_id and p.direction=t.direction
-            where t.case_id=? and t.direction='target' and t.origin='user' and t.drawn_ids='[]'
-              and (p.reason is null or p.reason='window_empty')""", [case_id])
-    if not steps:
+                 and p.anchor_id=t.anchor_id and p.direction=t.direction where t.case_id=?""", [case_id])):
         return 0
     brought = ledger_navigation.waiting_rows(case_id, batch_id=batch_id)
-    written = [item["written"] for item in changed or () if item.get("written")]
-    if not brought and not written:
+    if not brought and not ties:
         return 0
-    reached, others = [], None
-    for account, numbers in ledger_navigation.known_numbers(case_id, {step["account"] for step in steps}).items():
+    reached, tied, others = [], set(), None
+    for account, numbers in ledger_navigation.known_numbers(case_id, {step["account"] for step in steps if step["account"]}).items():
         rows = brought
-        if named := [ends for ends in written if ends & numbers]:
+        if named := [tie for tie in ties if tie & numbers]:
+            tied.add(account)
             numbers = numbers.union(*named)
             others = ledger_navigation.waiting_rows(case_id) if others is None else others
             # A row that does not name its ends counted before and counts now.
@@ -1165,8 +1174,9 @@ def _waiting_changed(case_id, batch_id, changed=()):
                       for row in rows if row.ends is None or row.ends & numbers}:
             reached.append({"accounts": {account}, "clock": clock, "own": None, "zoned": False,
                             "slack": ledger_navigation.WAITING_SLACK + timedelta(days=1)})
-    return rederive(case_id, {account for item in reached for account in item["accounts"]}, changed=reached,
-                    only={(step["canvas_id"], step["anchor_id"], step["direction"]) for step in steps}, limit=BATCH_STEP_LIMIT)
+    return rederive(case_id, {account for item in reached for account in item["accounts"]}, changed=reached, limit=BATCH_STEP_LIMIT,
+                    only={(step["canvas_id"], step["anchor_id"], step["direction"]) for step in steps
+                          if step["kept"] or step["account"] in tied})
 
 
 def after_import(case_id, batch_id):
@@ -1177,15 +1187,16 @@ def after_import(case_id, batch_id):
     if guard := _journal_changes(case_id, batch_id):
         changed.append({"accounts": guard, "clock": None, "own": None, "zoned": False})
     return (rederive(case_id, {account for item in changed for account in item["accounts"]}, changed=changed)
-            + _waiting_changed(case_id, batch_id, changed))
+            + _waiting_changed(case_id, batch_id, number_ties(case_id, batch_id)))
 
 
-def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None):
+def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None, ties=()):
     """A withdrawal removed these records: drop the dots and receipts that name them, then re-decide.
 
     Called inside the withdrawal's transaction, after the records are gone;
     ``accounts`` are those whose ledgers the withdrawn records were in and
-    ``changed`` the records themselves (``changed_records``, read before). A
+    ``changed`` the records themselves (``changed_records``, read before),
+    ``ties`` the numbers it tied together (``number_ties``, read before). A
     receipt goes only with its own record: one whose anchor went stays (L3).
     The main accounts whose ledgers lost records register the automatic
     steps the withdrawal made possible (an inflow between gone). Returns how
@@ -1194,7 +1205,7 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None):
     gone = set(map(int, flow_ids))
     guard = _journal_changes(case_id, batch_id)
     if not gone:
-        return (rederive(case_id, guard) if guard else 0) + _waiting_changed(case_id, batch_id)
+        return (rederive(case_id, guard) if guard else 0) + _waiting_changed(case_id, batch_id, ties)
     if guard and changed is not None:
         changed = [*changed, {"accounts": guard, "clock": None, "own": None, "zoned": False}]
     affected = []
@@ -1213,7 +1224,7 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None):
          [case_id, sorted(gone)])
     db.x("delete from trace_requests where case_id=? and anchor_id in (select unnest(?::bigint[]))", [case_id, sorted(gone)])
     rejudge(case_id, affected)
-    withdrawn = rederive(case_id, set(accounts) | guard, gone, changed) + _waiting_changed(case_id, batch_id, changed)
+    withdrawn = rederive(case_id, set(accounts) | guard, gone, changed) + _waiting_changed(case_id, batch_id, ties)
     if batch_id is not None:
         traced = between_mains(case_id, ACCOUNTS_ONLY, sorted(set(filter(None, accounts))), owe=True)
         if traced["skipped"] is not None:

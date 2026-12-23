@@ -203,6 +203,41 @@ def test_a_card_learnt_or_forgotten_decides_the_step_again(client, make_case, mo
         shows("retained_until")
 
 
+def test_a_card_stated_by_records_the_case_already_has_or_by_two_accounts(client, make_case, monkeypatch):
+    """Whose the card is may change with no new record; a card two accounts claim may be either's."""
+    monkeypatch.setitem(NAMES, CARD, NAMES[A])
+    base = ("2025-01-02 09:00:00", E, "出", "9.00")
+    untimed = statement(CARD, ("", E, "进", "80.00"), ("", E, "出", "80.00")).split(b"\n", 1)[1]
+    cid = make_case("SYN card on known records")
+    anchor = _start(client, cid)
+
+    def shows(rule):
+        value = graph(client, cid)
+        assert _step(client, cid, anchor)["rule"] == rule and not value["trace_stale"]
+        assert [item["reason"] for item in value["trace_pending"]] == (["window_empty"] if rule == "window_empty" else [])
+
+    def withdraw(job):
+        client.delete(f"/api/batches/{job['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
+
+    imported(client, cid, statement(A, base), "plain.csv")
+    imported(client, cid, statement(D, base) + untimed, "untimed.csv")
+    trace(client, cid, anchor)
+    shows("retained_until")
+    records = db.q_raw("select count(*) n from flows where case_id=?", [cid])
+    owned = imported(client, cid, _carded(statement(A, base)), "carded.csv")
+    assert db.q_raw("select count(*) n from flows where case_id=?", [cid]) == records
+    shows("window_empty")
+    disputed = imported(client, cid, _carded(statement(B, base)), "disputed.csv")
+    assert db.q_raw("select count(*) n from card_account_conflicts where case_id=?", [cid]) == [{"n": 1}]
+    shows("window_empty")
+    trace(client, cid, anchor)
+    shows("window_empty")
+    withdraw(disputed)
+    shows("window_empty")
+    withdraw(owned)
+    shows("retained_until")
+
+
 @pytest.mark.parametrize("income,expense", [
     ("80.00", "80.00"), ("80.001", "80.001"), ("80.001", "80.00"), ("八十x", "八十x"),
     ("99999999999999999999.00", "99999999999999999999.00")])
@@ -224,9 +259,9 @@ def test_one_row_that_may_write_money_both_ways_hides_from_the_balances(client, 
 def test_only_rows_kept_waiting_for_another_reason_count_as_one_movement():
     """Every reason an amount is not read leaves open whether the row writes both ways; so does an unknown one."""
     from app import ledger_navigation
-    amounts = {"amount_precision", "amount_overflow", "unknown_unit", "formula_value", "invalid_cell_type", "conflicting_unit",
-               "invalid_amount", "missing_amount", "conflicting_amount", "conflicting_income_expense", "conflicting_direction"}
-    assert not amounts & ledger_navigation._ONE_WAY
+    assert ledger_navigation._ONE_WAY == {
+        "missing_identity", "missing_direction", "invalid_direction", "missing_time", "invalid_time", "conflicting_time",
+        "invalid_currency", "unknown_status"}
 
 
 def test_adding_a_record_by_hand_does_not_replace_a_proven_destination(client, make_case):

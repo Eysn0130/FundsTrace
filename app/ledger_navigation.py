@@ -734,7 +734,8 @@ def waiting_rows(case_id, *, batch_id=None, low=None, high=None):
 
 
 def known_numbers(case_id, accounts):
-    """{account: every number the case knows it by}: its written spellings, cards and joined numbers."""
+    """{account: every number that may be its own}: its written spellings, cards and joined numbers, and a
+    card other accounts claim as well. Nobody knows whose that card is, so it is not nobody's concern."""
     accounts = sorted(accounts)
     known = {account: {account_keys.spelling_key(account) or account} for account in accounts}
     for row in db.q_raw("""with wanted as (select unnest(?::varchar[]) account),
@@ -744,8 +745,11 @@ def known_numbers(case_id, accounts):
         select account,raw_account raw from effective_account_subjects where case_id=? and account in (select * from wanted)
         union select self_account,raw_self_account from flows where self_account in (select * from wanted)
         union select payer_account,raw_payer_account from flows where payer_account in (select * from wanted)
-        union select payee_account,raw_payee_account from flows where payee_account in (select * from wanted)""",
-                        [accounts, case_id, case_id]):
+        union select payee_account,raw_payee_account from flows where payee_account in (select * from wanted)
+        union select account,card from (select unnest(accounts) account,card from card_account_conflicts where case_id=?)
+            where account in (select * from wanted)
+        union select entity_id,unnest([endpoint_account,endpoint_card]) from resolved_endpoints
+            where case_id=? and entity_id in (select * from wanted)""", [accounts, case_id, case_id, case_id, case_id]):
         if row["raw"]:
             known[row["account"]].add(account_keys.spelling_key(row["raw"]) or row["raw"])
     return known
