@@ -6,11 +6,15 @@ counterpart sought. So such a row stays possible, with two exceptions only: the 
 lies outside the window, or its amount is positively read and is another in every unit. Whose account it
 belongs to, where it stands and what it was taken for exclude nothing.
 
-A line kept as a note (above the headings, below the table, a total, a query's feedback) and a row of a list of
-another kind (freezes, holders) have no amount of their own; they are possible when the amount is written
-anywhere in them. Not asked about: rows of such a list that fit its headings, repeated headings and blank rows,
-and rows the import did read: a payment with its own reversal, a cancellation, a zero amount, a changed limit
-or a copy of an entered record.
+A line whose cells answer to no column (a note above the headings or below the table, a row never split or split
+too often, a file without headings) has no amount that could be said to be read. One that writes a date, a clock
+or an account number under no label is a posting, and stays possible unless every date in it is whole and outside
+the window; any other is possible when the amount is written anywhere in it. So is a row of a list of another
+kind (freezes, holders).
+
+Not asked about: repeated headings and blank rows, a line opening with 合计 or a total the import proved, and
+rows the import did read: a payment with its own reversal, a cancellation, a zero amount, a changed limit or a
+copy of an entered record.
 """
 from bisect import bisect_right
 from collections import OrderedDict, defaultdict
@@ -24,32 +28,43 @@ from typing import NamedTuple
 import unicodedata
 import zipfile
 
-from ... import db, import_originals, mirror_pairs, table_import, table_time_formats
+from ... import db, import_originals, mirror_pairs, table_import, table_structure_reading, table_time_formats
 from .. import imports, trace_review
 from ..cases import ServiceError
 
 # Each member is read once while its unread rows stay the same. Beyond these the question stays unfinished.
-MAX_MEMBERS = 512
+MAX_MEMBERS = 2048
 MAX_BYTES = 1024 * 1024 * 1024
 MAX_ROWS = 200_000
 # A member that could not be read is tried again after this many seconds.
 RETRY = 300
 _TIMELESS = {"missing_time", "invalid_time", "conflicting_time", "formula_value", "invalid_cell_type",
              "column_count_mismatch", "unknown_table"}
-_KNOWN = ("auxiliary_table", "repeated_header", "header_upper_row", "blank_record")
+_KNOWN = ("repeated_header", "header_upper_row", "blank_record")
 _DATE = re.compile(r"(?<!\d)(?:19|20)\d{2}[-/.年](?:0?[1-9]|1[0-2])[-/.月](?:3[01]|[12]\d|0?[1-9])日?(?!\d)")
 _CLOCK = re.compile(r"(?<!\d)\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?!\d)")
-# What marks a note as a line of a ledger: a date, a clock or an account number.
+# What marks a note as a line of a ledger, when no label (打印时间：, 账号) says what it is.
 _LEDGER_LINE = re.compile(rf"{_DATE.pattern}|{_CLOCK.pattern}|(?<!\d)(?:19|20)\d{{6}}|\d{{12}}")
+_LABELLED = re.compile(r"(?:[一-鿿()]{2,}\s*:|(?:账号|账户|卡号|户名|日期|时间|期间|范围|号码|编号|流水号|客户号)\s*;?)[\s;]*"
+                       r"[\dA-Za-z年月日:./*T -]+(?:(?:至|到|~|—|–|;)[\s;]*[\d年月日:./T -]+)*")
+# 第 2 页, 共 43 笔.
+_COUNTED = re.compile(r"(?:第|共|共计)\s*\d+\s*(?:页|笔|条|张|户|行)")
+# What may be a date in another order, cut short, in words or a workbook's day number: which day is not known.
+_LOOSE_DATE = re.compile(r"\d{1,4}\s*[-/年]\s*\d{1,2}|\d{1,4}\.\d{1,2}\.\d{1,4}|[年月日]|\d\s*-?\s*[A-Za-z]{3}"
+                         r"|(?<!\d)(?:19|20)\d{2}\s+\d{1,2}\s+\d|(?<![\d.,])(?:[3-6]\d{4}|\d{6}|\d{8}|\d{14})(?![\d,]|\.\d)")
+_WHOLE_DATE = re.compile(rf"{_DATE.pattern}|(?<!\d)(?:19|20)\d{{6}}(?:\d{{6}})?(?!\d)")
+# A figure that was not written out.
+_HIDDEN = re.compile(r"##|(?:^|;)\s*[*?]+\s*(?:;|$)")
 _PIECE = re.compile(r"\d+(?:\.\d+)?(?:[eE][+-]?\d{1,2})?")
 _CAPITALS = re.compile("[零壹贰叁肆伍陆柒捌玖拾佰仟][零壹贰叁肆伍陆柒捌玖拾佰仟万亿]*[拾佰仟万亿元圆角分]")
 _WORDS = re.compile("[一-鿿]")
 # A unit of money, not a word that holds one of its characters (分局, 工作单位).
-_UNIT = re.compile(r"[百千万亿][一-鿿]{0,3}元|\d\s*(?:[百千万亿]|分(?![一-鿿]))|单位\s*(?:为|[:(])|金额单位"
-                   r"|\([百千万亿角分]元?\)|^[百千万亿角分]$")
+_UNIT = re.compile(r"[百千万亿][一-鿿]{0,3}元|\d\s*(?:[百千万亿]|分(?![一-鿿]))|单位\s*(?:为|[:(])(?!\s*(?:人民币)?元)"
+                   r"|单位\s*[百千万亿角分]|金额单位(?!\s*(?:为|[:(])\s*(?:人民币)?元)|\([百千万亿角分]元?\)|^[百千万亿角分]$"
+                   r"|(?:以|按|均|都|皆)为?(?:[百千万亿]+元?|[角分])(?:为单位|计|$|[^一-鿿])")
 _OTHER_KIND = re.compile("冻结|查封|扣划|止付|措施|证件|开户|销户")
-# What a figure may be multiplied by: 分, 元, 百, 千, 万, 百万, 亿.
-_SCALES = tuple(Decimal(10) ** power for power in (-2, 0, 2, 3, 4, 6, 8))
+# What a figure may be multiplied by: 分 and 角 up to 亿.
+_SCALES = tuple(Decimal(10) ** power for power in range(-2, 9))
 _CENT = Decimal("0.01")
 _CASES, _MEMBERS = OrderedDict(), OrderedDict()
 
@@ -77,7 +92,7 @@ def _plain(text):
 
 def _numbers(texts):
     """Every amount the texts can be read as writing, each comma, space and cell border both ways."""
-    text = _CLOCK.sub(" ; ", _DATE.sub(" ; ", ",".join(texts)))
+    text = _CLOCK.sub(" ; ", _DATE.sub(" ; ", _COUNTED.sub(" ; ", ",".join(texts))))
     found = set()
     for run in re.split(r"[^\d.,\seE+-]", text):
         pieces = [_PIECE.findall(piece) for piece in re.split(r"[,\s]+", run)]
@@ -105,6 +120,16 @@ def _another_kind(heading, profile):
         columns.get(role) for role in ("trade_time", "amount", "income_amt", "expense_amt", "balance")))
 
 
+def _line(texts, reading):
+    """The reading of a line whose cells answer to no column."""
+    rest = _LABELLED.sub(" ; ", _COUNTED.sub(" ; ", " ; ".join(texts)))
+    if not _LEDGER_LINE.search(rest) or any(map(table_structure_reading.footer_word, texts)):
+        return reading
+    stamps = [table_import._time(item) for item in _WHOLE_DATE.findall(rest)]
+    whole = stamps and all(stamps) and not _LOOSE_DATE.search(_CLOCK.sub(" ; ", _WHOLE_DATE.sub(" ; ", rest)))
+    return reading._replace(legible=False, dates=tuple(stamp.date() for stamp in stamps) if whole else ())
+
+
 def _read(cells, heading, profile, issues, *, note=False, listed=False):
     """The `Reading` of one row. The default is an amount not read.
 
@@ -117,15 +142,17 @@ def _read(cells, heading, profile, issues, *, note=False, listed=False):
     if any(kind in {"formula", "error"} for kind, _ in cells.values()) or any(map(_CAPITALS.search, written)):
         return unread
     searched = Reading(numbers, True, scaled=any(map(_UNIT.search, (*names, *written))))
-    if not written or note and not any(map(_LEDGER_LINE.search, written)):
+    if not written:
         return Reading(frozenset(), True)
-    if note or listed and _another_kind(heading, profile):
-        return searched
+    if "auxiliary_table" in issues or listed and _another_kind(heading, profile):
+        return searched._replace(legible=not _HIDDEN.search(" ; ".join(written)))
+    if note:
+        return searched if "feedback_only" in issues else _line(written, searched)
     if len(written) == 1:
         # Words, or a line never split into cells. Anything else alone is a row whose amount is lost.
-        return searched if texts[0] and (_WORDS.search(texts[0]) or "," in texts[0]) else unread
+        return _line(written, searched) if texts[0] and (_WORDS.search(texts[0]) or "," in texts[0]) else unread
     if "column_count_mismatch" in issues:
-        return searched if width > len(names) else unread
+        return _line(written, searched) if width > len(names) else unread
     columns = table_import._candidates(names, profile)
     mapped = [item for role in ("amount", "income_amt", "expense_amt") for item in columns.get(role, ())]
     if not mapped or any(item["index"] >= width for item in mapped):
@@ -230,6 +257,7 @@ def _reread(case_id, source_id, member, rows):
     headers = sorted({n for n in (document.get("header_row"), *document.get("header_rows", ()))
                       if type(n) is int and n > 0})
     wanted, heads, result = {row: rest for row, *rest in rows}, {}, []
+    declared = bool(_UNIT.search(_plain(member["member_path"])))
     if len(wanted) != len(rows) or not wanted.keys().isdisjoint(headers):
         return None
     try:
@@ -245,7 +273,9 @@ def _reread(case_id, source_id, member, rows):
                     heading = heads.get(headers[place - 1], {}) if place else {}
                     reading = _read(cells, heading, member["parser_version"], issues, note=note,
                                     listed=member["role"] == "auxiliary")
-                    result.append(reading._replace(dates=_days(cells, written)))
+                    result.append(reading._replace(dates=_days(cells, written) or reading.dates))
+                    # A unit declared on any line of the file bears on every figure searched in it.
+                    declared |= "auxiliary_table" not in issues and reading.scaled
     except ServiceError as error:
         if error.status in (404, 409):
             return None
@@ -255,7 +285,7 @@ def _reread(case_id, source_id, member, rows):
         return None
     if len(result) != len(rows):
         return None
-    return result
+    return [reading._replace(scaled=True) for reading in result] if declared else result
 
 
 def open_rows(case_id, amount, low, high):
