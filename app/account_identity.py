@@ -313,6 +313,17 @@ def _fuller(one, other):
     return clock._replace(serial=one.serial or other.serial, counter=one.counter.strip() or other.counter)
 
 
+def _same_rows(left, right, currency):
+    """Whether two exports state exactly the same legs of one currency over the days both cover it."""
+    left, right = ([leg._replace(to_second=False) for leg in side if leg.currency == currency] for side in (left, right))
+    if any(leg.balance is None for leg in (*left, *right)):
+        return False
+    first = max(min(leg.clock[1].date() for leg in side) for side in (left, right))
+    last = min(max(leg.clock[1].date() for leg in side) for side in (left, right))
+    left, right = (Counter(leg for leg in side if first <= leg.clock[1].date() <= last) for side in (left, right))
+    return bool(left) and left == right
+
+
 def copies(left, right, *, bar=BAR, issued=None):
     """Whether two exports, under two ledger keys, are one ledger seen twice.
 
@@ -376,13 +387,16 @@ def copies(left, right, *, bar=BAR, issued=None):
     if not currencies:
         return Copies("open", "copy_no_overlap", 0, len(left), len(right))
     if len(currencies) > 1 or any(leg.currency not in currencies for side in (left, right) for leg in side):
-        # An identity applies to the whole key. A second common book must
-        # qualify independently, even if the first already meets a bar.
+        # An identity applies to the whole key, and no currency lends its count to another: one common
+        # book proves it alone. Every other must hold nothing against it: one too short to prove the
+        # identity itself supports it where both exports state the same rows of it, balances included.
         books = [copies((leg for leg in left if leg.currency == unit),
                         (leg for leg in right if leg.currency == unit), bar=bar, issued=issued)
                  for unit in sorted(currencies)]
         reason = next((book.reason for book in books if book.reason in CLASHES), None)
-        if not reason and any(book.reason for book in books):
+        if not reason and (all(book.reason for book in books) or any(
+                book.reason and not (book.reason.startswith("copy_short_") and _same_rows(left, right, unit))
+                for unit, book in zip(sorted(currencies), books))):
             reason = "copy_currency_unproved"
         return Copies("open" if reason else "same", reason, sum(book.shared for book in books),
                       sum(book.only_left for book in books), sum(book.only_right for book in books),

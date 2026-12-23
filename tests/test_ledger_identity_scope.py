@@ -134,6 +134,48 @@ def test_each_currency_needs_its_own_three_debits(client, make_case, complete):
         {"CNY": "427.00", "USD": "427.00"} if complete else {"CNY": "462.00", "USD": "392.00"})
 
 
+@pytest.mark.parametrize("other,joined", [("same", True), ("balance", False), ("missing", False), ("time", False)])
+def test_a_short_second_currency_follows_a_proved_one_only_where_its_rows_are_the_same(client, database, make_case, other, joined):
+    """Six CNY postings prove the ledger; the USD book, two postings, cannot prove it and must not speak against it."""
+    cid = make_case()
+    for own in (ACCOUNT, THIRD):
+        name, data = _book(own + ".csv", "本方账号", own, _busy(6))
+        head, *lines = data.decode().splitlines()
+        names = head.split(",")
+        rows = [head + ",交易币种", *(line + ",CNY" for line in lines)]
+        for i, line in enumerate(lines[:2]):
+            cells = line.split(",")
+            if own == THIRD and i == 1:
+                if other == "missing":
+                    continue
+                if other == "balance":
+                    column = next(n for n, name in enumerate(names) if "余额" in name)
+                    cells[column] = str(Decimal(cells[column]) + 1)
+                if other == "time":
+                    column = next(n for n, name in enumerate(names) if "时间" in name)
+                    cells[column] = cells[column][:-2] + "59"
+            column = next(n for n, name in enumerate(names) if "流水号" in name)
+            cells[column] = f"F{own[-3:]}{i}" if other == "time" else f"F{i}"
+            rows.append(",".join(cells) + ",USD")
+        last = register(client, cid, (name, "\n".join(rows).encode()))
+    assert account_identity.wait_idle(30)
+    [pair] = db.q_raw("select verdict from standing_ledger_identity_pairs where case_id=?", [cid])
+    assert (pair["verdict"] == "same") == joined
+    if joined:
+        for reopen in (False, True):
+            if reopen:
+                cold_reopen(database)
+                account_identity.ensure_all()
+                assert account_identity.wait_idle(30)
+            stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
+            assert stats["flows"] == 8
+        assert withdraw(client, cid, last) == 200
+        assert account_identity.wait_idle(30)
+        assert client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()["flows"] == 8
+    else:
+        assert client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()["flows"] == (15 if other == "missing" else 16)
+
+
 @pytest.mark.parametrize("minutes", [True, False])
 def test_explicit_zero_seconds_are_not_inferred_from_the_stored_timestamp(client, make_case, minutes):
     cid = make_case()
