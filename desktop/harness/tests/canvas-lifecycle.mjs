@@ -93,7 +93,7 @@ const api=http.createServer(async (req,res)=>{
     if(b.method==='tools/list'){
       const grant=b.grant ?? randomUUID();
       grants.set(grant,b);
-      return json({grant,tools:['schema','query','summary','drill'].map(name=>({name:'case_db_'+name,description:name,
+      return json({grant,tools:['summary','drill','query','schema'].map(name=>({name:'case_db_'+name,description:name,
         inputSchema:{type:'object',properties:{},additionalProperties:false}}))});
     }
     if(b.method==='revoke'){grants.delete(b.grant);return json({});}

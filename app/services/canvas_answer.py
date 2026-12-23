@@ -191,7 +191,7 @@ class _Reader:
             left = left or "".join(said) != bare
             if said or not bare:
                 lines.append(head + "".join(said))
-        return "\n".join(lines).strip() + ("\n\n有的话与前面查到的流水对不上，没有显示。可以换个说法再问一次。" if left else "")
+        return ("\n".join(lines).strip() + ("\n\n有的话与前面查到的流水对不上，没有显示。可以换个说法再问一次。" if left else "")).strip()
 
     def kept(self, text):
         """The plain sentences that agree. Lists, tables and headings only repeat what the program shows."""

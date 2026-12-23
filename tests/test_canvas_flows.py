@@ -112,6 +112,21 @@ def test_a_condition_that_cannot_be_read_is_answered(ask):
         assert asked.tools["summary"].run(given)[1]["numbers"] == {"refused": 1}, given
 
 
+def test_one_account_with_and_without_a_name_is_one_party_and_one_name_on_two_accounts_is_not(client, make_case):
+    cid = make_case("Synthetic parties")
+    rows = [{"交易流水号": f"SYN-{n}", "交易时间": f"2026-01-0{n} 09:00:00", "本方账号": "SYN-A", "付款账号": "SYN-A",
+             "收款账号": account, "收款人名称": name, "交易金额": amount, "交易币种": "CNY"}
+            for n, (account, name, amount) in enumerate([
+                ("SYN-1", "合成同名", "60.00"), ("SYN-1", "", "50.00"), ("SYN-2", "合成同名", "70.00"), ("SYN-3", "", "100.00")], 1)]
+    accepted(client, cid, [("a.csv", csv_rows(rows))], scope_bank=None)
+    tool = canvas_flows.Flows(canvas_flows.Facts(), lambda source: None)
+    text = tool.read(case_database.snapshot(cid), {"money": list(canvas_flows.MONEY)[0], "by": "对方"})
+    print(text)
+    assert "收本方钱最多的：合成同名（SYN-1），CNY 110.00" in text and "| SYN-A | 合成同名（SYN-2） | CNY | 1 | 70.00 |" in text
+    assert "| SYN-A | SYN-3 | CNY | 1 | 100.00 |" in text and "同名的不同账户分开列" in text
+    case_database.release(cid)
+
+
 def test_names_are_matched_as_written(ask):
     for value in ("%", "_", "' or 1=1 --", "合成甲' or '1'='1"):
         assert "没有查到" in ask()(payer=value)
@@ -171,7 +186,7 @@ def test_lists_headings_and_offers_are_left_to_the_program(full):
 def test_the_own_side_in_words(ask):
     paid, received = canvas_flows.MONEY
     text = ask()(money=paid, by="对方")
-    assert "收本方钱最多的：合成戊咨询" in text and "付给本方钱最多的" not in text
+    assert "收本方钱最多的：合成戊咨询" in text and "反过来看，付给本方钱最多的：合成乙商贸，CNY 71,000.00" in text
     assert "| 合成乙商贸 | 合成甲 | CNY | 2 | 71,000.00 |" in ask()(money=received, payer="合成乙商贸")
     for given in ({"money": paid, "payer": "合成丁"}, {"money": received, "payer": "本方"}, {"money": "出"}, {"summary": "支出"}):
         assert ask().tools["summary"].run(given)[1]["numbers"] == {"refused": 1}, given

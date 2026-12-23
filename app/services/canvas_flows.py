@@ -13,7 +13,7 @@ from . import case_database as database, case_database_drill as drill
 
 OWN = "本方"
 OWN_WORDS = ("本方账户", "全部本方账户", "这个账户", "该账户", "本账户", "账户本人", "本方", "本人", "他", "她", "我")
-GROUPS = {"不分组": (), "对方": ("peer_account", "peer_name"), "月份": ("month",), "摘要": ("summary",),
+GROUPS = {"不分组": (), "对方": ("peer_key",), "月份": ("month",), "摘要": ("summary",),
           "本方账户": ("own_account", "own_name")}
 RETURNED = "同额往返"
 ORDERS = {"不列明细": None, "金额从大到小": "amount desc nulls last", "金额从小到大": "amount nulls last",
@@ -34,7 +34,7 @@ _AMOUNTS = {"over": (">", "超过，不含本数"), "at_least": (">=", "不低�
             "at_most": ("<=", "不高于")}
 SCHEMA = {"type": "object", "additionalProperties": False, "required": [], "properties": {
     "money": {"type": "string", "enum": list(MONEY), "description":
-              "本方是付钱还是收钱。花了、支出、转出、谁收他的钱选前一个，收入、进账、谁给他钱选后一个，两边都问就不填"},
+              "本方是付钱还是收钱。花了、支出、转出、谁收了他的钱选前一个，收入、进账、谁给了他钱选后一个，两边都问就不填"},
     **{name: {"type": "string", "maxLength": 60, "description": text} for name, text in _TEXTS.items()},
     "date_from": {"type": "string", "description": "起始日期，如 2026-03-01"},
     "date_to": {"type": "string", "description": "截止日期，含当天，如 2026-03-31"},
@@ -152,13 +152,17 @@ def _arguments(target):
 
 
 # Both sides of each record, by the direction the ledger holds. A record without one belongs to neither side.
-_BASE = """with base as (
-    select l.*, strftime(l."time",'%Y-%m') "month",
-        coalesce(own_name,own_account,'本方') own_label, coalesce(peer_name,peer_account,'未写对方') peer_label,
-        case way when '出' then coalesce(own_name,own_account,'本方') when '入' then coalesce(peer_name,peer_account,'未写对方') end payer_label,
-        case way when '入' then coalesce(own_name,own_account,'本方') when '出' then coalesce(peer_name,peer_account,'未写对方') end payee_label,
-        exists(select 1 from pending_members p where p.flow_no=l.flow_no) pending
-    from ledger_rows l)
+_BASE = """with named as (
+    select l.*, coalesce(nullif(trim(own_name),''),nullif(trim(own_account),''),'本方') own_label,
+        coalesce(nullif(trim(peer_name),''),nullif(trim(peer_account),''),'未写对方') peer_label,
+        coalesce(nullif(trim(peer_account),''),nullif(trim(peer_name),''),'未写对方') peer_key
+    from ledger_rows l),
+base as (
+    select n.*, strftime(n."time",'%Y-%m') "month",
+        case way when '出' then own_label when '入' then peer_label end payer_label,
+        case way when '入' then own_label when '出' then peer_label end payee_label,
+        exists(select 1 from pending_members p where p.flow_no=n.flow_no) pending
+    from named n)
 """
 
 
@@ -273,6 +277,14 @@ class Flows:
         if given.get("by") == RETURNED:
             return "\n\n".join([title, self._returned(db, where, params), *notes]), []
         parts = [title, self._totals(db, given.get("by", "不分组"), where, params, notes)]
+        side = next((name for name in ("payer", "payee") if given.get(name) in OWN_WORDS), None)
+        if given.get("by") == "对方" and side:
+            # "谁收他的钱" and "谁给他钱" are easily taken for each other. Both are named, each in full words.
+            turned = {**{k: v for k, v in given.items() if k not in ("payer", "payee")},
+                      "payee" if side == "payer" else "payer": OWN}
+            sql, values, _ = _where(turned)
+            if leaders := self._leaders(self._grouped(db, "对方", sql, values), "对方"):
+                parts.append("反过来看，" + "；".join(leaders) + "。")
         places = []
         order = ORDERS[given.get("order", "不列明细")]
         if order is None and ("trade_no" in given or given.get("original")):
@@ -306,7 +318,7 @@ class Flows:
                 notes.append(f"另有 {count} 条流水原件没有写明时刻，按时刻筛选对它们不可靠。")
         return notes
 
-    def _totals(self, db, by, where, params, notes):
+    def _grouped(self, db, by, where, params):
         keys = GROUPS[by]
         columns = ["currency", "way", *keys]
         listed = ",".join(columns)
@@ -317,36 +329,39 @@ class Flows:
                     count(*) filter (where fact_key is not null and (fact_currency is distinct from currency or fact_amount is null))=0
                     then sum(fact_amount) filter (where rn=1 and fact_key is not null) end total,
                 count(*) filter (where pending) pending, count(*) filter (where fact_key is null) excluded,
-                count(distinct coalesce(own_account,own_label)) owns, any_value(own_label) own_label,
-                count(distinct coalesce(peer_account,peer_label)) peers, any_value(peer_label) peer_label
+                count(distinct coalesce(own_account,own_label)) owns, any_value(own_label) own_label, count(distinct own_label) own_names,
+                count(distinct peer_key) peers,
+                coalesce(min(peer_label) filter (where peer_label<>peer_key),any_value(peer_label)) peer_label
             from ranked group by {listed}
             order by currency nulls last, way desc nulls last, {'"month"' if by == '月份' else 'total desc nulls last'}, {listed}""",
                           [*params, ["", *principal_ledger.UNKNOWN_CURRENCIES]]).fetchall()
-        names = [*columns, "transactions", "total", "pending", "excluded", "owns", "own_label", "peers", "peer_label"]
-        rows = [dict(zip(names, row)) for row in rows]
+        names = [*columns, "transactions", "total", "pending", "excluded", "owns", "own_label", "own_names", "peers", "peer_label"]
+        return [dict(zip(names, row)) for row in rows]
+
+    def _total(self, one):
+        own = one["own_label"] if one["own_names"] == 1 else None
+        peer = one["peer_label"] if one["peers"] == 1 else None
+        payer, payee = (own, peer) if one["way"] == "出" else (peer, own)
+        total = Total(payer, payee, one["way"], one["currency"] or "未写", one["total"], one["transactions"])
+        self.facts.totals.add(total)
+        self.facts.counts.add(one["transactions"])
+        return total
+
+    def _shown(self, one, rows, by):
+        own = f"本方 {one['owns']} 个账户" if one["own_names"] > 1 else _text(one["own_label"]) + (
+            f"（{one['owns']} 个账户）" if one["owns"] > 1 else "")
+        peer = _text(one["peer_label"]) if one["peers"] == 1 else f"{one['peers']} 个对方"
         # One name on several accounts is told apart by the account.
-        seen = {}
+        if by == "对方" and len({other["peer_key"] for other in rows if other["peer_label"] == one["peer_label"]}) > 1:
+            peer += f"（{_text(one['peer_key'])}）"
+        return own, peer
+
+    def _leaders(self, rows, by):
+        """Who or what comes first in each currency and direction, in words that name the direction."""
+        leaders = {}
         for one in rows:
-            seen.setdefault(one["peer_label"], set()).add(one.get("peer_account"))
-        lines, pending, excluded, leaders = [], 0, 0, {}
-        for one in rows:
-            own = one["own_label"] if one["owns"] == 1 else None
-            peer = one["peer_label"] if one["peers"] == 1 else None
-            payer, payee = (own, peer) if one["way"] == "出" else (peer, own)
-            currency = one["currency"] or "未写"
-            total = Total(payer, payee, one["way"], currency, one["total"], one["transactions"])
-            self.facts.totals.add(total)
-            self.facts.counts.add(one["transactions"])
-            pending += one["pending"]
-            excluded += one["excluded"]
-            shown_own = _text(own) if own else f"本方 {one['owns']} 个账户"
-            shown_peer = _text(peer) if peer else f"{one['peers']} 个对方"
-            if by == "对方" and len(seen[one["peer_label"]]) > 1 and one["peer_account"]:
-                shown_peer += f"（{_text(one['peer_account'])}）"
-            sides = {"出": (shown_own, shown_peer), "入": (shown_peer, shown_own)}.get(one["way"], ("方向未定", "方向未定"))
-            extra = [_text(one[keys[0]])] if by in ("月份", "摘要") else []
-            lines.append([*extra, *sides, _text(currency), str(one["transactions"]), _money(one["total"])])
-            leaders.setdefault((currency, one["way"]), []).append((total, shown_peer, extra))
+            leaders.setdefault((one["currency"] or "未写", one["way"]), []).append(
+                (self._total(one), self._shown(one, rows, by)[1], [_text(one[GROUPS[by][0]])] if by in ("月份", "摘要") else []))
         said = []
         for (currency, way), group in leaders.items():
             if by not in ("对方", "摘要", "月份") or len(group) < 2 or way is None or any(t.amount is None for t, _, _ in group):
@@ -359,6 +374,20 @@ class Flows:
                     "摘要": {"出": "付出最多的摘要", "入": "收入最多的摘要"}[way],
                     "月份": {"出": "付出最多的月份", "入": "收入最多的月份"}[way]}[by]
             said.append(f"{role}：{what}，{_text(currency)} {_money(best)}")
+        return said
+
+    def _totals(self, db, by, where, params, notes):
+        rows = self._grouped(db, by, where, params)
+        lines, pending, excluded = [], 0, 0
+        for one in rows:
+            self._total(one)
+            pending += one["pending"]
+            excluded += one["excluded"]
+            shown_own, shown_peer = self._shown(one, rows, by)
+            sides = {"出": (shown_own, shown_peer), "入": (shown_peer, shown_own)}.get(one["way"], ("方向未定", "方向未定"))
+            extra = [_text(one[GROUPS[by][0]])] if by in ("月份", "摘要") else []
+            lines.append([*extra, *sides, _text(one["currency"] or "未写"), str(one["transactions"]), _money(one["total"])])
+        said = self._leaders(rows, by)
         chosen, distinct = db.execute(_BASE + f"select count(*),count(distinct fact_key) from base where {where}", params).fetchone()
         self.facts.counts |= {chosen, distinct, len(rows)}
         ways = {}
@@ -368,6 +397,8 @@ class Flows:
         summary = f"共 {distinct} 笔" + (f"（付出 {ways['出']} 笔，收入 {ways['入']} 笔）" if {"出", "入"} <= ways.keys() else "")
         if excluded:
             notes.insert(0, f"另有 {excluded} 条流水有冲突，没有计入合计。")
+        if by == "对方" and len({one["peer_label"] for one in rows}) < len({one["peer_key"] for one in rows}):
+            notes.append("同名的不同账户分开列，没有合并。")
         if pending:
             notes.append(f"其中 {pending} 条是否同一笔还待核。")
         head = [*([by] if by in ("月份", "摘要") else []), "付款方", "收款方", "币种", "笔数", "合计"]

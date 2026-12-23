@@ -99,8 +99,7 @@ pending 是涉及待核组的观察数，excluded 是冲突排除数。核对组
 
 
 # For the person's own questions on the canvas. The background review keeps its text to its own question.
-_CANVAS_GUIDE = """
-问金额、笔数、谁最多、来往、某段时间、某个流水号、原件，用 case_db_summary 填条件，结论由程序算好。它的条件表达不了时才用 case_db_query。
+_CANVAS_GUIDE = """问金额、笔数、谁最多、来往、某段时间、某个流水号、原件，用 case_db_summary 填条件，结论由程序算好。它的条件表达不了时才用 case_db_query。
 看完表结构接着就查，不要停下，也不要反问是哪个账户。
 用户说的流水号一般是 trade_no，flow_no 是循迹的内部编号。他、这个账户，都指本方。
 原件由循迹保管，不在工作目录，不要用命令或读文件去找。file 是材料名，sheet 是其中的文件或工作表，src_row 是原件第几行。"""
@@ -156,7 +155,7 @@ def for_canvas(scope, active, facts=None, opened=lambda source: None):
 
     # Its conditions may be left out, which the review's closed schemas do not allow. It checks its own.
     lent = {tool.name: tool for tool in (*lent, CanvasTool(flows.name, flows.description, flows.input_schema, ask))}
-    return tuple(lent[name] for name in (SCHEMA_TOOL, QUERY_TOOL, SUMMARY_TOOL, DRILL_TOOL))
+    return tuple(lent[name] for name in (SUMMARY_TOOL, DRILL_TOOL, QUERY_TOOL, SCHEMA_TOOL))
 
 
 def _bound(scope, active, permitted, *, canvas):
@@ -198,8 +197,9 @@ def _bound(scope, active, permitted, *, canvas):
             raise evidence.Unavailable("stale")
         try:
             if name == SCHEMA_TOOL:
-                text, cut = evidence.render(case_database.schema_text(snap) + (
-                    _CANVAS_GUIDE + "\n" + case_database.extent(snap) if canvas else _GUIDE),
+                text, cut = evidence.render((
+                    _CANVAS_GUIDE + "\n" + case_database.extent(snap) + "\n\n" + case_database.schema_text(snap)
+                    if canvas else case_database.schema_text(snap) + _GUIDE),
                                             CANVAS_SCHEMA_LIMIT if canvas else SCHEMA_LIMIT)
                 result = evidence.Finding(text, {}, (), cut)
             elif name == QUERY_TOOL:

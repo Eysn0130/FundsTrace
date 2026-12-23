@@ -54,6 +54,7 @@ try {
     // Each question's own last words, so a follow-up does not hide the first answer.
     const last = new Map(events.filter(e => e.type === 'assistant/message').map(e => [e.data.turn, e.data.message.content]));
     output.answer = [...last.values()].map(c => c.filter(b => b.type === 'text').map(b => b.text).join('')).join('\n\n');
+    output.thought = [...last.values()].map(c => c.filter(b => b.type === 'reasoning').map(b => b.text).join('')).join('\n').slice(0,1500);
     output.seconds = Math.round((Date.now()-started)/1000);
     console.log(JSON.stringify(output));
   }

@@ -6,7 +6,7 @@ const {EventEmitter, once} = require('node:events');
 const http = require('node:http');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const names = ['schema', 'query', 'summary', 'drill'].map(s => 'case_db_' + s);
+const names = ['summary', 'drill', 'query', 'schema'].map(s => 'case_db_' + s);
 const address = 'http://127.0.0.1:42001/v1';
 const local = {provider:'fundstrace-local', model:'qwen35-9b'};
 

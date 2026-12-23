@@ -11,7 +11,7 @@ export const inject = ['tools', 'llm', 'sessions'];
 const prefix = 'mcp__fundstrace__';
 const inferenceHeader = 'x-fundstrace-inference';
 const attemptHeader = 'x-ft-canvas-attempt';
-const names = ['case_db_schema', 'case_db_query', 'case_db_summary', 'case_db_drill'];
+const names = ['case_db_summary', 'case_db_drill', 'case_db_query', 'case_db_schema'];
 const local = selection => selection?.provider === localProvider && selection.model === 'qwen35-9b';
 const unavailable = () => Error('本次查证已失效，请核对案件、画布和本机模型后重新提问。');
 const guidance = '问金额、笔数、谁最多、来往、流水号和原件，用 case_db_summary 填条件，结论由程序算好并直接显示给用户。'

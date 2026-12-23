@@ -40,7 +40,7 @@ def send(desktop, payload, status=200):
 def register(desktop, owner):
     result = send(desktop, {"method": "tools/list", **owner})
     assert [t["name"] for t in result["tools"]] == [
-        "case_db_schema", "case_db_query", "case_db_summary", "case_db_drill"]
+        "case_db_summary", "case_db_drill", "case_db_query", "case_db_schema"]
     assert all(t["inputSchema"]["additionalProperties"] is False for t in result["tools"])
     return result["grant"]
 
@@ -82,9 +82,10 @@ def test_canvas_desktop_registration(books, client, desktop, make_case):
     call(desktop, grant, "answer", 400, text=1)
     handle = located(desktop, grant)[0].split()[0]
     fresh = register(desktop, {**owner, "generation": 2})
-    call(desktop, fresh, "schema")
     assert "没有此下钻位置" in call(desktop, fresh, "drill", handle=handle)
-    assert "没有与本案流水核对" in call(desktop, fresh, "answer", text="一共 123,456.00 元。")
+    assert call(desktop, fresh, "answer", text="一共 123,456.00 元。").startswith("有的话与前面查到的流水对不上")
+    apart = register(desktop, {**owner, "sessionId": str(uuid4())})
+    assert "没有与本案流水核对" in call(desktop, apart, "answer", text="一共 123,456.00 元。")
     send(desktop, {"method": "revoke", "grant": grant})
     call(desktop, grant, "schema", 409)
     assert withdraw(client, cid, batch) == 200
@@ -147,6 +148,13 @@ def test_dsh_local_canvas(books, client, database):
             thread.join(5)
         assert not thread.is_alive()
         assert not boundary.canvas_queries.tasks
+
+
+def test_a_question_that_read_nothing_is_answered_with_the_whole_case(books, desktop, client):
+    grant = register(desktop, binding(client, books[0]))
+    call(desktop, grant, "schema")
+    shown = call(desktop, grant, "answer", text="您指的是哪个账户？")
+    assert "**本案全部往来**" in shown and "| SYN-A | SYN-B | CNY |" in shown
 
 
 def test_verify_before_model_rechecks_revision_and_read_original(books, desktop, client, database):
