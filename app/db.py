@@ -1058,6 +1058,16 @@ create table if not exists import_column_rejections (
     rejected_at timestamp not null,
     primary key (header_sha256, field, column_number)
 );
+-- What the user says a column outside the ledger holds
+-- (app/services/import_column_purposes.py), by the original's digest and the
+-- column's position. Display only: no reading, amount or count uses it. Not
+-- packaged: a restored case has no retained original to show it on.
+create table if not exists import_column_purposes (
+    case_id integer not null, source_sha256 varchar not null, member_path varchar not null,
+    header_row bigint not null, column_index integer not null, purpose varchar not null,
+    chosen_at timestamp not null,
+    primary key (case_id, source_sha256, member_path, header_row, column_index)
+);
 -- An upload's original being written before its session exists (registered
 -- and committed first, removed with the session insert). run_id is the
 -- writing process, and only a later start deletes what an earlier run left.

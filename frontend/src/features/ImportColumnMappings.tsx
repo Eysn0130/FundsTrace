@@ -1,6 +1,7 @@
-import { useId } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { ColumnQuestionState, ColumnUseDecision } from '../../../contracts/api-v1';
 import { fieldNames } from './import-fields';
+import { ColumnPurposeSelect, purposeNames, useColumnPurposes, type ColumnPurposeSource } from './import-column-purposes';
 import { canWithdrawColumn, type ImportItem, type ImportWorkflow } from './import-workflow.mjs';
 import { ImportCellValue, ImportTable } from './ImportTable';
 import { ImportIcon } from './ImportTree';
@@ -51,10 +52,14 @@ function accountLocations(document: Document) {
 
 // A repeated heading can refer to another physical column, sheet or table region.
 // Suggestions and withdrawals always belong to a position, never a heading string.
-export function ImportColumnMappings({ item, documents, mappingRows, classified, disabled, canApply, canAsk, flow, onEdit }: {
+export function ImportColumnMappings({ item, documents, mappingRows, classified, disabled, canApply, canAsk, flow, onEdit, purposeSource }: {
   item: ImportItem; documents: Document[]; mappingRows: Entry[]; classified: boolean; disabled: boolean;
   canApply: boolean; canAsk: boolean; flow: ImportWorkflow | null; onEdit(field: string): void;
+  /** Set for a registered table only: columns outside the ledger then show what they hold. */
+  purposeSource?: ColumnPurposeSource;
 }) {
+  const purposes = useColumnPurposes(purposeSource);
+  const [choosing, setChoosing] = useState(''), chooser = useRef<HTMLButtonElement | null>(null);
   const checked = item.checkedColumns ?? [];
   const prefix = useId(), complete = item.phase === 'done';
   const queryNames = documents.flatMap(queryNameCells);
@@ -92,6 +97,8 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     const frozen = agreed && decisions.find(row => canWithdrawColumn(row) && row.field === agreed.field);
     return { column, index, document, entries, suggestions, frozen, agreed };
   });
+  const purposeOf = (document: Document, index: number) => purposes.columns.find(entry =>
+    entry.column === index && entry.header_row === document.header_row && document.member_path === purposeSource?.memberPath);
   // Legacy receipts have no trustworthy titles for later regions. Show
   // their physical positions without a checkbox or a borrowed column name.
   const unlabelled = (item.columnDecisions ?? []).filter(decision => decision.status === 'suggested'
@@ -160,7 +167,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
       <p className="ft-header-detection">{documents.length ? documents.map((document, index) =>
         <span key={index}>{document.header_row != null ? `表头第 ${String(document.header_row)} 行` : '表头未能唯一识别'}{index < documents.length - 1 ? '；' : ''}</span>)
         : classified ? '表头未识别' : '表头行未确定'}
-        {fields.length > 0 && <> · 已识别 {fields.filter(row => row.entries.length).length} / {fields.length} 个字段</>}</p>
+        {fields.length > 0 && <> · 已识别 {fields.filter(row => row.entries.length || !row.suggestions.length && purposeOf(row.document, row.index)?.purpose).length} / {fields.length} 个字段</>}</p>
       {item.dirty && <span>映射已修改</span>}
       {!!canReopen && <button type="button" className="ft-text-button" disabled={disabled || !!checked.length}
         onClick={() => void flow?.reviewMapping(item.id)}>重新核对字段</button>}
@@ -175,6 +182,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     {!complete && !!checked.length && <p role="status">{selected.length === checked.length
       ? '请先确认所选建议，或取消勾选后按原映射导入。' : '其他工作表有已勾选的建议，请分别确认或取消勾选。'}</p>}
     {item.columnError && <p role="alert">{item.columnError}</p>}
+    {purposes.error && <p role="alert">{purposes.error}</p>}
     {item.columnHistory && <p role="status">原件曾变化或缺失，原字段记录仅供查看。请重新核对字段后再确认。</p>}
     {complete && !item.columnHistory && !!suggestions.length && <p role="status">本批次尚未采用以下建议。{canApply
       ? '可先预览替换结果，确认导入后才会替换原批次。' : '请在导入记录中核对原件。'}</p>}
@@ -193,6 +201,8 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
           && item.preview.columns[index - 1] === column;
         const deciding = cell?.state === 'deciding';
         const needsReview = !deciding && (choose || cell?.state === 'undecided');
+        const purpose = !entries.length && !suggestions.length && !query && !cell ? purposeOf(document, index) : undefined;
+        const purposeKey = `${index}:${String(document.header_row)}`, purposeEditor = !!purpose && choosing === purposeKey && !!purposes.choose;
         return <tr key={idx}>
           <td><ImportCellValue>{column}</ImportCellValue>
             {(regions.length > documents.length || !!suggestions.length || !!query || !!cell) && <small>{location}</small>}</td>
@@ -206,17 +216,23 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
               <label htmlFor={id}>{fieldNames[row.field]}<span className="ft-sr-only">，{location}</span></label>
               {canEditFile && <button type="button" className="ft-text-button" aria-label={`改选${fieldNames[row.field]}`} onClick={() => onEdit(row.field)}>改选</button>}
             </div>;
-          }) : <ImportCellValue>{name || '—'}</ImportCellValue>}</td>
+          }) : purposeEditor ? <ColumnPurposeSelect column={purpose} label={`${column}的用途，${location}`}
+            onChoose={value => void purposes.choose?.(purpose, value)} onClose={returnFocus => { setChoosing(''); if (returnFocus) chooser.current?.focus(); }} />
+            : <ImportCellValue>{name || (purpose ? purpose.purpose ? purposeNames[purpose.purpose] : '未识别' : '—')}</ImportCellValue>}</td>
           <td data-reason={cell?.reason ?? undefined}
-            data-tone={entries.length ? 'success' : needsReview ? 'warning' : 'muted'}>
+            data-tone={entries.length || purpose?.purpose ? 'success' : needsReview ? 'warning' : 'muted'}>
             {deciding ? questionStatus(cell) : query ? <span className="ft-status-cell ft-column-choice">
               {choose ? <><span className="ft-column-pending">本方户名待核</span><button type="button" className="ft-text-button"
                 aria-label={`改选本方户名，${location}`} onClick={() => onEdit('self_name')}>改选</button></> : '未作本方户名'}
             </span> : suggestions.length ? suggestions.map(row => <div key={row.position} id={prefix + row.position + '-status'} className="ft-column-choice">
               {item.columnHistory ? '原建议 · 仅供查看' : row.basis === 'remembered_confirmation' ? '上次确认 · 待确认' : '建议 · 待确认'}
             </div>) : cell ? questionStatus(cell) : <span className="ft-status-cell ft-column-choice">
-              <ImportIcon name={entries.length ? 'import-circle-check' : 'import-circle'} />
-              <span>{entries.some(row => row.basis === 'manual_override') ? '已确认' : entries.length ? '已识别' : '未映射'}</span>
+              <ImportIcon name={entries.length || purpose?.purpose ? 'import-circle-check' : 'import-circle'} />
+              <span>{entries.some(row => row.basis === 'manual_override') ? '已确认' : entries.length ? '已识别'
+                : purpose ? purpose.basis === 'user' ? '已确认' : purpose.purpose ? '已识别' : purpose.conflict_row ? `第 ${purpose.conflict_row} 行不符` : '表头未说明'
+                  : '未映射'}</span>
+              {purpose && purposes.choose && <button type="button" className="ft-text-button" disabled={disabled}
+                aria-label={`改选用途，${column}，${location}`} onClick={event => { chooser.current = event.currentTarget; setChoosing(purposeKey); }}>改选</button>}
               {canEditFile && manual && item.preview?.ready_evidence && <button type="button" className="ft-text-button"
                 aria-label={`撤销确认，${name}，${location}`} onClick={() => {
                   const mapping = { ...item.mapping };

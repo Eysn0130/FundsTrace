@@ -29,6 +29,7 @@ from .models import ImportLayoutApplyRequest, ImportLayoutReadRequest, ImportLay
 from .models import (AssistancePacket, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportModelTrialRequest, ImportPostingRoleTrialRequest, ImportReferenceTrialRequest,
                      ModelTrialResult, ModelTrialStatus, ReviewAssistanceRequest)
 from .models import ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ColumnMemory, ColumnUseAskRequest, ColumnUseAsked, ColumnUseDecisions, DecisionStatus
+from .models import ColumnPurposeRequest, ColumnPurposes
 from .models import (ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, TrialReceiptHistory,
                      TrialTraceLookupRequest, TrialTraceLookupResult)
 
@@ -625,6 +626,26 @@ async def apply_column_use(case_id: CaseId, import_id: ImportId, body: ColumnApp
     if not result["committed"]:
         _ask_columns(request, result["preview"])
     return result
+
+
+@router.get("/cases/{case_id}/imports/{source_id}/column-purposes", response_model=ColumnPurposes,
+            operation_id="v1_column_purposes")
+def column_purposes(case_id: CaseId, source_id: ImportId, response: Response,
+                    member_path: Annotated[str, Query(min_length=1, max_length=4096)]):
+    """What each column outside the ledger holds, checked against the retained original."""
+    from app.services import import_column_purposes
+
+    response.headers["Cache-Control"] = "no-store"
+    return import_column_purposes.read(case_id, source_id, member_path)
+
+
+@router.post("/cases/{case_id}/imports/{source_id}/column-purposes", response_model=ColumnPurposes,
+             operation_id="v1_choose_column_purpose")
+def choose_column_purpose(case_id: CaseId, source_id: ImportId, body: ColumnPurposeRequest, response: Response):
+    from app.services import import_column_purposes
+
+    response.headers["Cache-Control"] = "no-store"
+    return import_column_purposes.choose(case_id, source_id, body.member_path, body.header_row, body.column, body.purpose)
 
 
 @router.get("/import-column-memory", response_model=ColumnMemory, operation_id="v1_column_memory")

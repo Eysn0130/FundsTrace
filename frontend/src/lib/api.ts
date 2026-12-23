@@ -2,6 +2,7 @@ import type { Case, CaseList, CaseStats, FlowPage, ImportPreview, ImportJob, Imp
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { ImportModelTrialRequest, FundsReportDownloadV1, FundsReportQueryV1, FundsReportRecordsQueryV1, FundsReportAccountQueryV1 } from '../panel/host';
 import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
+import type { ColumnPurposeRequest, ColumnPurposes } from '../../../contracts/api-v1';
 import type { RereadRevertRequest, RereadStatus } from '../../../contracts/api-v1';
 
 export class ApiError extends Error {
@@ -175,9 +176,13 @@ export const api = {
     }),
   applyReread: (id: string, signal?: AbortSignal, options?: { forceLarge?: boolean }) =>
     request<RereadStatus>(`${casePath(id)}/reread/apply`, { ...json({ force_large: options?.forceLarge === true }), signal }),
+  columnPurposes: (id: string, sourceId: string, memberPath: string, signal?: AbortSignal) =>
+    request<ColumnPurposes>(`${casePath(id)}/imports/${encodeURIComponent(sourceId)}/column-purposes?${new URLSearchParams({ member_path: memberPath })}`, { signal }),
+  chooseColumnPurpose: (id: string, sourceId: string, body: ColumnPurposeRequest, signal?: AbortSignal) =>
+    request<ColumnPurposes>(`${casePath(id)}/imports/${encodeURIComponent(sourceId)}/column-purposes`, { ...json(body), signal }),
   reviewRereadSource: (id: string, sourceId: string, signal?: AbortSignal) =>
     request<ImportPreview>(`${casePath(id)}/reread/sources/${encodeURIComponent(sourceId)}/preview`, { method: 'POST', signal }),
 };
 
-type OptionalUseCase = 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'withdrawalStatus' | 'importRecords' | 'importReview' | 'compareImportRows' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'columnDecisions' | 'askColumn' | 'previewLateColumns' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
+type OptionalUseCase = 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'withdrawalStatus' | 'importRecords' | 'importReview' | 'compareImportRows' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'columnDecisions' | 'askColumn' | 'columnPurposes' | 'chooseColumnPurpose' | 'previewLateColumns' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
 export type FundsApi = Omit<typeof api, OptionalUseCase> & Partial<Pick<typeof api, OptionalUseCase>>;

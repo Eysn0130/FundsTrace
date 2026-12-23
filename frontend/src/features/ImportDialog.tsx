@@ -434,6 +434,8 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
             <ImportColumnMappings key={`${item.importId}:${preview?.ready_evidence?.revision}:${selected?.id}:${item.dirty}`}
               item={item} documents={documents} mappingRows={mappingRows} classified={classified} flow={flow}
               disabled={processing || state.withdrawing || anyUnknown} canApply={!!client.previewLateColumns} canAsk={!!client.askColumn}
+              purposeSource={complete && result?.source_id && reviewMember
+                ? { client, scopeSignal, sourceId: result.source_id, memberPath: reviewMember } : undefined}
               onEdit={field => {
                 const editor = mappingEditor.current;
                 if (!editor) return;

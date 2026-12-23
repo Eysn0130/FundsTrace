@@ -2188,6 +2188,43 @@ class ColumnUseDecisions(ContractModel):
     questions: list[ColumnQuestionState] = Field(default_factory=list)
 
 
+ColumnPurposeName = Literal[
+    "date", "datetime", "time", "excel_date", "ip", "mac", "device", "terminal", "teller", "branch_code", "branch_name",
+    "merchant_code", "merchant_name", "place", "address", "phone", "email", "document_number", "document_type",
+    "customer_number", "log_number", "slip_number", "voucher_number", "voucher_type", "order_number",
+    "reference_number", "sequence", "cash_flag", "counter_balance", "note"]
+
+
+class ColumnPurpose(ContractModel):
+    """What one column outside the ledger holds. `purpose` is null when the
+    heading names none or a cell contradicts it (`conflict_row`, original row).
+    `options` are the purposes every written cell of the column fits."""
+    header_row: int
+    column: int
+    heading: str
+    purpose: ColumnPurposeName | None
+    basis: Literal["heading", "user"] | None
+    conflict_row: int | None
+    options: list[ColumnPurposeName]
+
+
+class ColumnPurposes(ContractModel):
+    """Read from the retained original; `available` is false when it cannot be read."""
+    case_id: Identifier
+    source_id: str
+    member_path: str
+    available: bool
+    columns: list[ColumnPurpose]
+
+
+class ColumnPurposeRequest(ContractModel):
+    """A null purpose returns the column to what its heading says."""
+    member_path: str = Field(min_length=1, max_length=4096)
+    header_row: Annotated[int, Field(ge=1)]
+    column: Annotated[int, Field(ge=1)]
+    purpose: ColumnPurposeName | None
+
+
 class ColumnMemoryEntry(ContractModel):
     header_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"]

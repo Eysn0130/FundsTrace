@@ -847,6 +847,255 @@
         "title": "ColumnMemoryEntry",
         "type": "object"
       },
+      "ColumnPurpose": {
+        "additionalProperties": false,
+        "description": "What one column outside the ledger holds. `purpose` is null when the\nheading names none or a cell contradicts it (`conflict_row`, original row).\n`options` are the purposes every written cell of the column fits.",
+        "properties": {
+          "basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "heading",
+                  "user"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis"
+          },
+          "column": {
+            "title": "Column",
+            "type": "integer"
+          },
+          "conflict_row": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conflict Row"
+          },
+          "header_row": {
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "enum": [
+                "date",
+                "datetime",
+                "time",
+                "excel_date",
+                "ip",
+                "mac",
+                "device",
+                "terminal",
+                "teller",
+                "branch_code",
+                "branch_name",
+                "merchant_code",
+                "merchant_name",
+                "place",
+                "address",
+                "phone",
+                "email",
+                "document_number",
+                "document_type",
+                "customer_number",
+                "log_number",
+                "slip_number",
+                "voucher_number",
+                "voucher_type",
+                "order_number",
+                "reference_number",
+                "sequence",
+                "cash_flag",
+                "counter_balance",
+                "note"
+              ],
+              "type": "string"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "datetime",
+                  "time",
+                  "excel_date",
+                  "ip",
+                  "mac",
+                  "device",
+                  "terminal",
+                  "teller",
+                  "branch_code",
+                  "branch_name",
+                  "merchant_code",
+                  "merchant_name",
+                  "place",
+                  "address",
+                  "phone",
+                  "email",
+                  "document_number",
+                  "document_type",
+                  "customer_number",
+                  "log_number",
+                  "slip_number",
+                  "voucher_number",
+                  "voucher_type",
+                  "order_number",
+                  "reference_number",
+                  "sequence",
+                  "cash_flag",
+                  "counter_balance",
+                  "note"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purpose"
+          }
+        },
+        "required": [
+          "header_row",
+          "column",
+          "heading",
+          "purpose",
+          "basis",
+          "conflict_row",
+          "options"
+        ],
+        "title": "ColumnPurpose",
+        "type": "object"
+      },
+      "ColumnPurposeRequest": {
+        "additionalProperties": false,
+        "description": "A null purpose returns the column to what its heading says.",
+        "properties": {
+          "column": {
+            "minimum": 1.0,
+            "title": "Column",
+            "type": "integer"
+          },
+          "header_row": {
+            "minimum": 1.0,
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "datetime",
+                  "time",
+                  "excel_date",
+                  "ip",
+                  "mac",
+                  "device",
+                  "terminal",
+                  "teller",
+                  "branch_code",
+                  "branch_name",
+                  "merchant_code",
+                  "merchant_name",
+                  "place",
+                  "address",
+                  "phone",
+                  "email",
+                  "document_number",
+                  "document_type",
+                  "customer_number",
+                  "log_number",
+                  "slip_number",
+                  "voucher_number",
+                  "voucher_type",
+                  "order_number",
+                  "reference_number",
+                  "sequence",
+                  "cash_flag",
+                  "counter_balance",
+                  "note"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purpose"
+          }
+        },
+        "required": [
+          "member_path",
+          "header_row",
+          "column",
+          "purpose"
+        ],
+        "title": "ColumnPurposeRequest",
+        "type": "object"
+      },
+      "ColumnPurposes": {
+        "additionalProperties": false,
+        "description": "Read from the retained original; `available` is false when it cannot be read.",
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "case_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnPurpose"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id",
+          "source_id",
+          "member_path",
+          "available",
+          "columns"
+        ],
+        "title": "ColumnPurposes",
+        "type": "object"
+      },
       "ColumnQuestionState": {
         "additionalProperties": false,
         "description": "Where one planned background question of this preview stands, for its\noriginal mapping cell: `deciding` (queued, running or not yet answered;\nthe cell shows the busy hint), `decided` (an answer is staged or frozen)\nor `undecided` (the attempt ended without one). Only a final unresolved\nposition gets a yellow dot. Leave the mapped field blank and retain the\nsource location. The question carries the program's reason code and its\nclass: `improvable` (a rule, tool or material is missing), `undecidable`\n(the original cannot settle it) or `unfinished` (models unavailable, out\nof time or budget, or not investigated to the end). Cells past the\nquestion limit are listed (`question_limit`) and cannot be asked again in\n0.2.1. Remembered suggestions are not listed here. Reopening a committed\nreceipt can show terminal questions without restoring a runnable plan.",
@@ -16634,6 +16883,252 @@
           }
         },
         "summary": "Verify Ready Import Role",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/imports/{source_id}/column-purposes": {
+      "get": {
+        "description": "What each column outside the ledger holds, checked against the retained original.",
+        "operationId": "v1_column_purposes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Source Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "member_path",
+            "required": true,
+            "schema": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "title": "Member Path",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ColumnPurposes"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Column Purposes",
+        "tags": [
+          "v1"
+        ]
+      },
+      "post": {
+        "operationId": "v1_choose_column_purpose",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ColumnPurposeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ColumnPurposes"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Choose Column Purpose",
         "tags": [
           "v1"
         ]
