@@ -20,22 +20,25 @@ from typing import NamedTuple
 import unicodedata
 
 from ... import (account_identity, account_keys, balance_chain, counterparty, db, mirror_pairs, source_ledger,
-                 table_import, transaction_time)
+                 table_import, transaction_time, time_precision)
 from . import claims, counterparty_numbers, registry, unread_postings
 
 CLAIM = "PAIR-SAME-ASSESSED"
-# Two calibrated paths. One ledger closed over the whole reach of a counterpart leaves the other posting no
-# second partner. Closed around the pair only, a partner booked days apart and missing stays conceivable.
-REACH_PATH, NEAR_PATH = "closed_reach", "closed_around"
-VERSION = "pair-assessed-v2"
+# Three calibrated paths. The payer's ledger closed over the whole reach: the receipt has a payment, and there
+# is one. The payee's: the payment has one receipt, if it was received at all. Closed around the pair only, a
+# partner booked days apart and missing stays conceivable.
+PAYER_PATH, PAYEE_PATH, NEAR_PATH = "closed_reach_payer", "closed_reach_payee", "closed_around"
+VERSION = "pair-assessed-v3"
 # The three-day rule's own reach, in calendar days: a counterpart is not looked for beyond it.
 HORIZON_DAYS = 3
+# Records of one instant whose possible orders are tried.
+TIED = 7
 
 claims.register_kinds({"pair_posting_cells", "pair_named_ends", "pair_closed_ledger", "pair_no_other_posting",
                        "pair_clock_order", "pair_silent_texts"})
 registry.register_reasons({
     "pair_shape_unsupported", "pair_cells_conflict", "pair_ends_unnamed", "pair_names_apart", "pair_order_unproved",
-    "pair_text_objects", "pair_rival_open", "pair_ledger_open", "pair_ledger_short", "pair_unread_open"},
+    "pair_clocks_apart", "pair_text_objects", "pair_rival_open", "pair_ledger_open", "pair_ledger_short", "pair_unread_open"},
     kind="improvable")
 registry.register_reasons({"pair_unread_unchecked"})
 
@@ -57,7 +60,7 @@ _OTHER_EVENT = re.compile(
     "|代付|代收|代发|代扣|代缴|代转|代理|代办|委托|垫付|第三方|refund|revers|chargeback|cancel|returned", re.I)
 # Cells that write a holder, a bank or a number: such a word there is part of a name.
 _NAMING = re.compile("(?:_name|_account|_card|_bank|_branch)$")
-_NAMING_HEADING = re.compile("户名|名称|姓名|行名|网点|机构|开户|柜员")
+_NAMING_HEADING = re.compile("户名|姓名|行名|网点|机构|开户|柜员|(?:客户|对手|对方|商户|单位|公司|账户|银行)名称")
 
 
 def _digest(value):
@@ -93,12 +96,14 @@ def _posting(row, record, original):
             or not balance_chain.eligible_heading(balances[0]["header"])):
         raise Refused("pair_cells_conflict")
     balance, balance_error = table_import._money(balances[0]["value"], columns.get("balance", [{"factor": 1}])[0])
+    # A row that writes no currency was entered as CNY by the import's own rule, which held any foreign sign.
+    written = table_import._written_currency(values, columns)
     if (book["kind"] != "financial" or book.get("issues") or book["direction"] != way
             or book["reported_status"] not in {"unknown", "source_reported_success"}
             or error or amount is None or amount.copy_abs() != row["amount"] or Decimal(saved["amount"]) != row["amount"]
             or balance_error or balance is None or balance != row["balance"]
-            or not row["currency"] or book["source_currency"] != row["currency"]
-            or table_import._written_currency(values, columns) != row["currency"]
+            or not row["currency"] or book["source_currency"] != written
+            or (written or "CNY") != row["currency"]
             or table_import._written_direction(values, columns) != way
             or transaction_time.clock(saved) != record.time):
         raise Refused("pair_cells_conflict")
@@ -191,29 +196,54 @@ def competition(case_id, pair):
     return tuple(rivals)
 
 
+def _orders(tied):
+    """{(balance before, balance after)} of every order in which records of one instant chain. None: no telling."""
+    if any(item["balance"] is None for item in tied) or len(tied) > TIED:
+        return None
+    found = set()
+
+    def follow(left, start, now):
+        if not left:
+            found.add((start, now))
+        for index, item in enumerate(left):
+            if now is None or now + item["moved"] == item["balance"]:
+                follow(left[:index] + left[index + 1:],
+                       item["balance"] - item["moved"] if now is None else start, item["balance"])
+
+    follow(tied, None, None)
+    return found or None
+
+
 def _short_of_amount(case_id, row):
-    """Whether this ledger's own balances miss this very movement once more, within the reach of a counterpart."""
+    """Whether this ledger's own balances may miss this very movement once more, within the reach of a counterpart."""
     low, high = _days(row)
-    rows = db.q_raw("""with own as (select id,trade_time,balance,
+    rows = db.q_raw("""with own as (select id,trade_time,trade_time_utc is null bare,balance,
                 case when payer_account=self_account then -amount else amount end moved
             from effective_flows where case_id=? and self_account=? and currency=? and trade_time is not null)
-        select trade_time,balance,moved from own
+        select id,trade_time,bare,balance,moved from own
         where trade_time>=coalesce((select max(trade_time) from own where trade_time<?),?)
           and trade_time<=coalesce((select min(trade_time) from own where trade_time>?),?) order by trade_time,id""",
                     [case_id, row["self_account"], row["currency"], low, low, high, high])
+    if len({item["bare"] for item in rows}) > 1:
+        return True  # Two time bases in one ledger: its order is not known.
+    if time_precision.whole_minutes(case_id, {item["id"]: item["trade_time"] for item in rows}):
+        return True  # Nor where a record of a day or a minute stands among those to the second.
     step = -row["amount"] if row["self_account"] == row["payer_account"] else row["amount"]
     last, moved = None, Decimal(0)
     for _, tied in groupby(rows, key=lambda item: item["trade_time"]):
         tied = list(tied)
-        moved += sum(item["moved"] for item in tied)
-        balances = {item["balance"] for item in tied if item["balance"] is not None}
-        if not balances:
+        if all(item["balance"] is None for item in tied):
+            moved += sum(item["moved"] for item in tied)
             continue
-        # The order inside one instant is not known: any of its balances may be the last.
-        gaps = {now - before - moved for now in balances for before in last or ()}
-        if 0 not in gaps and any(gap / step >= 1 and gap % step == 0 for gap in gaps):
+        orders = _orders(tied)
+        if orders is None:
             return True
-        last, moved = balances, Decimal(0)
+        for before in last or ():
+            for start, _ in orders:
+                times, rest = divmod(start - before - moved, step)
+                if rest == 0 and times >= 1:
+                    return True
+        last, moved = {end for _, end in orders}, Decimal(0)
     return False
 
 
@@ -277,9 +307,11 @@ def _check(case_id, group, target, records, originals):
             [case_id, ids]) if row[side + "_name"]]
         if len(names) == 2 and account_identity.names_apart(*names):
             raise Refused("pair_names_apart")
-    if (mirror_pairs.posting_order(payer, payee, group.dated) != mirror_pairs.HOLDS
-            or not mirror_pairs._may_meet(payer, payee, group.dated)):
+    if mirror_pairs.posting_order(payer, payee, group.dated) != mirror_pairs.HOLDS:
         raise Refused("pair_order_unproved")
+    if not mirror_pairs._may_meet(payer, payee, group.dated):
+        # Booked further apart than TOLERANCE. It may be one late transfer: the ledgers' own proof does not tell.
+        raise Refused("pair_clocks_apart")
     _texts(payer, payee, found, originals)
 
     rivals = competition(case_id, pair)
@@ -299,7 +331,7 @@ def _check(case_id, group, target, records, originals):
             raise Refused("pair_unread_open")
     except unread_postings.Unread:
         raise Refused("pair_unread_unchecked") from None
-    path = REACH_PATH if reach else NEAR_PATH
+    path = PAYER_PATH if "payer" in reach else PAYEE_PATH if reach else NEAR_PATH
 
     scope = _digest([VERSION, case_id, ids, [list(rival) for rival in rivals], spans, closed, reach, path, places, sorted(ends),
                      [entry[0]["sha256"] for entry in (originals[key] for key in ids)]])
@@ -308,8 +340,7 @@ def _check(case_id, group, target, records, originals):
              claims.Fact("pair_named_ends", tuple(ends), {"cells": len(ends)}, scope),
              claims.Fact("pair_clock_order", cited, {"records": 2}, scope),
              claims.Fact("pair_silent_texts", cited, {"records": 2}, scope),
-             claims.Fact("pair_closed_ledger", cited, {"ledgers": len(closed), "payer": int("payer" in (reach or closed))},
-                         scope))
+             claims.Fact("pair_closed_ledger", cited, {"ledgers": len(closed)}, scope))
     alone = claims.Fact("pair_no_other_posting", cited, {"rivals": len(rivals)}, scope)
     return facts, (claims.Exclusion("two:separate", facts[4]), claims.Exclusion("outside:rows", alone)), scope, path
 

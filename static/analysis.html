@@ -38,28 +38,26 @@
 <main class="analysis-layout">
   <aside id="panel" class="analysis-panel" aria-label="分析配置">
     <div id="analysisParams" class="analysis-parameter-scroll">
-      <div class="analysis-config-title"><h2>分析配置</h2><span id="methodCount"></span></div>
       <fieldset class="analysis-algorithms"><legend class="sr-only">检测算法（可多选）</legend>
-        <label><input type="checkbox" class="alg" value="cycles" checked><span>环路检测</span><span class="analysis-alg-count" data-alg-count="cycles" aria-label="环路检测本次结果数">—</span></label>
-        <label><input type="checkbox" class="alg" value="fast_flows" checked><span>快进快出</span><span class="analysis-alg-count" data-alg-count="fast_flows" aria-label="快进快出本次结果数">—</span></label>
-        <label><input type="checkbox" class="alg" value="outliers" checked><span>离群画像</span><span class="analysis-alg-count" data-alg-count="outliers" aria-label="离群画像本次结果数">—</span></label>
-        <label><input type="checkbox" class="alg" value="paths"><span>路径追踪</span><span class="analysis-alg-count" data-alg-count="paths" aria-label="路径追踪本次结果数">—</span></label>
+        <label><input type="checkbox" class="alg" value="cycles" checked><span>环路检测</span></label>
+        <label><input type="checkbox" class="alg" value="fast_flows" checked><span>快进快出</span></label>
+        <label><input type="checkbox" class="alg" value="outliers" checked><span>离群画像</span></label>
+        <label><input type="checkbox" class="alg" value="paths"><span>路径追踪</span></label>
       </fieldset>
-      <section class="analysis-parameter-section" id="subjectParams" aria-labelledby="subjectTitle"><h3 id="subjectTitle"><label for="subjects">分析对象</label><span>可选</span></h3>
-        <textarea id="subjects" rows="1" placeholder="全部账户" aria-describedby="subjectsHint"></textarea><p class="analysis-field-note" id="subjectsHint">多个账号或户名用逗号或换行隔开。路径追踪单独指定起点和终点。</p>
+      <section class="analysis-parameter-section" id="subjectParams" aria-labelledby="subjectTitle"><h3 id="subjectTitle"><label for="subjects">分析对象</label></h3>
+        <textarea id="subjects" rows="1" placeholder="全部账户，多个用逗号或换行隔开"></textarea>
       </section>
       <section class="analysis-parameter-section analysis-methods" aria-labelledby="parameterTitle"><h3 id="parameterTitle" class="sr-only">算法参数</h3>
         <div id="cycleParams" class="analysis-method"><h4>环路检测</h4><div class="analysis-field"><label for="cycDays">环流时限（天）</label><input id="cycDays" type="number" value="7" min="1" max="365" placeholder="7"></div></div>
         <div id="ffParams" class="analysis-method"><h4>快进快出</h4><div class="analysis-field"><label for="ffWin">时间窗口（分钟）</label><input id="ffWin" type="number" value="30" min="5" max="1440" placeholder="30"></div><div class="analysis-field"><label for="ffTol">金额容差（%）</label><input id="ffTol" type="number" value="25" min="0" max="100" step="any" placeholder="25"></div></div>
         <div id="pathParams" class="analysis-method" hidden><h4>路径追踪</h4><div class="analysis-field"><label class="analysis-required" for="pSrc">起点账号／户名 <span aria-hidden="true">*</span></label><input id="pSrc" placeholder="账号或户名" autocomplete="off"></div><div class="analysis-field"><label class="analysis-required" for="pDst">终点账号／户名 <span aria-hidden="true">*</span></label><input id="pDst" placeholder="账号或户名" autocomplete="off"></div><div class="analysis-field"><label for="pHops">最大跳数</label><input id="pHops" type="number" value="4" min="1" max="12" placeholder="4"></div><div class="analysis-field"><label for="pOrder">路径顺序</label><select id="pOrder"><option value="amount">金额优先</option><option value="time">时间优先</option></select></div></div>
-        <p id="outlierParams" class="analysis-field-note" hidden>离群画像 · 2.5σ · 按币种比较</p>
       </section>
     </div>
   </aside>
   <section class="analysis-results-workspace" aria-labelledby="analysisResultTitle">
     <div class="analysis-title-row">
       <div class="analysis-heading">
-        <h2 id="analysisResultTitle">分析预览</h2>
+        <h2 id="analysisResultTitle">分析结果</h2>
         <span id="runStatus" class="analysis-run-status" role="status" aria-live="polite"></span>
         <span id="draftStatus" class="analysis-draft" role="status" aria-live="polite"></span>
       </div>
@@ -74,33 +72,8 @@
     <div id="reportStatus" class="analysis-report-status" role="status" aria-live="polite"></div>
     <div id="pbar" class="analysis-working" hidden><span id="pfill"></span></div>
     <div id="resultTabs" class="analysis-result-tabs" role="tablist" aria-label="本次分析结果分类" hidden></div>
-    <section id="analysisPlan" class="analysis-plan" aria-label="所选方法与参数预览" hidden>
-      <dl>
-        <div data-plan="cycles">
-          <dt><img class="ui-icon" src="/static/ui-icons/refresh.svg" alt="">环路检测</dt>
-          <dd>检查资金是否按时间顺序流经多个账户，又在时限内回到起点。</dd>
-          <dd id="planCycles" class="plan-value"></dd>
-        </div>
-        <div data-plan="fast_flows">
-          <dt><img class="ui-icon" src="/static/ui-icons/swap.svg" alt="">快进快出</dt>
-          <dd>查找短时间内先转入、再转出相近金额的账户，按币种分别配对。</dd>
-          <dd id="planFast" class="plan-value"></dd>
-        </div>
-        <div data-plan="outliers">
-          <dt><img class="ui-icon" src="/static/ui-icons/chart.svg" alt="">离群画像</dt>
-          <dd>按币种比较交易次数、金额和交易对手数，找出明显偏离全案基准的账户。</dd>
-          <dd class="plan-value">偏离超过 2.5σ</dd>
-        </div>
-        <div data-plan="paths">
-          <dt><img class="ui-icon" src="/static/ui-icons/route.svg" alt="">路径追踪</dt>
-          <dd>查找指定起点和终点之间的资金路径。逐段累计的交易金额可能重复计算同一笔本金。</dd>
-          <dd id="planPaths" class="plan-value"></dd>
-        </div>
-      </dl>
-      <p id="planEmpty" hidden>请在分析配置中至少选一项方法。</p>
-    </section>
     <section id="results" class="analysis-results" role="tabpanel" aria-label="分析结果" tabindex="0"><div class="analysis-empty">尚未运行分析</div></section>
-    <footer class="analysis-results-footer"><span id="resultScope">本地分析 · 全部导入流水</span><span>分析线索需人工复核</span></footer>
+    <footer class="analysis-results-footer"><span id="resultScope"></span></footer>
   </section>
 </main>
 <dialog id="analysisConfirm" class="action-dialog analysis-confirm" aria-labelledby="confirmTitle" aria-describedby="confirmMessage"><header class="action-dialog-head"><h2 id="confirmTitle"></h2><button class="btn small icon-button" id="confirmClose" type="button" aria-label="关闭确认"><img class="ui-icon" src="/static/ui-icons/x.svg" alt=""></button></header><div class="analysis-confirm-body"><p id="confirmMessage"></p></div><footer class="action-dialog-actions"><button class="btn" id="confirmCancel" type="button">取消</button><button class="btn primary" id="confirmAccept" type="button">确定</button></footer></dialog>

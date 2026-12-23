@@ -313,7 +313,7 @@ async function checkWorkspacePages(page, app) {
   await back.waitFor();
   const profile = cases.getByRole('complementary',{name:'账户资料'});
   await profile.getByLabel('身份证号').waitFor();
-  assert.equal(await profile.locator('.aw-profile-account > span').innerText(), await account.locator('small').textContent());
+  assert.equal(await profile.locator('.aw-profile-account > span').innerText(), await account.locator('xpath=ancestor::td/following-sibling::td[1]').textContent());
   await page.keyboard.press('Escape');
   await account.waitFor();
   assert.ok(await account.evaluate(row => row === document.activeElement && row.getBoundingClientRect().top >=
