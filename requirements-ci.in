@@ -1,0 +1,4 @@
+# Runs the synthetic tests in several processes on the pull request checks. It stays out of
+# requirements-dev.lock, whose digest the release evidence of the installer pins.
+-c requirements-dev.lock
+pytest-xdist>=3.8,<4

@@ -177,7 +177,8 @@ def test_unique_page_rejects_multiple_case_scope(database, make_case):
 def test_public_unique_pages_match_prior_payload_and_wire_contract(client, database, make_case, monkeypatch, granularity):
     cid, _ = mixed_case(database, make_case)
 
-    def prior(source, params, size, offset, **options):
+    def prior(source, params, size, offset, *, order=None, **options):
+        assert order is None  # The default listing asks for no order of its own.
         return wide_reference(database, source, params, size, offset, **options)
 
     for filters in ({}, {"page": 2}, {"page": 99}, {"account": "SYN-A"}, {"kw": "SYN-10"}, {"kw": "SYN-MISSING"}):

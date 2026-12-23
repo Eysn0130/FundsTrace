@@ -251,7 +251,10 @@ def _stats(case_id):
     if current_resolution:
         result["resolution"] = current_resolution
         result.update(statistics_policy=evidence_resolution.POLICY, resolution_revision=result["resolution"]["revision"])
-    result["funds"] = funds_projection.summary("select * from effective_flows where case_id=?", [case_id])
+    source = "select * from effective_flows where case_id=?"
+    result["funds"] = funds_projection.summary(source, [case_id])
+    # Read apart: one combined read needs far more of the snapshot's small budget.
+    result["amount_totals"] = funds_projection.summary(source, [case_id], selected=True)["amount_totals"]
     result["statistics_policy"] = funds_projection.SELECTION_POLICY
     from . import source_ledger
     result["source_ledger"] = source_ledger.summary(case_id)
@@ -441,9 +444,12 @@ def import_progress(import_id: str, case_id: Optional[int] = None):
 def account_registry(case_id: int = Query(1, ge=1, le=2147483647),
                      source: Literal["flows", "identity"] = "flows", q: str = "",
                      page: int = Query(1, ge=1, le=2147483647),
-                     page_size: int = Query(30, ge=1, le=100), account_exact: bool = False):
+                     page_size: int = Query(30, ge=1, le=100), account_exact: bool = False,
+                     sort: Literal["account", "count", "in_amount", "out_amount"] = "account",
+                     order: Optional[Literal["asc", "desc"]] = None, currency: Optional[str] = Query(None, max_length=100),
+                     with_activity: bool = False):
     try:
-        return account_service.list_registry(case_id, source, q, page, page_size, account_exact)
+        return account_service.list_registry(case_id, source, q, page, page_size, account_exact, sort, order, currency, with_activity)
     except ServiceError as error:
         raise HTTPException(error.status, error.message) from None
 
@@ -2998,7 +3004,8 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         from . import same_side_pairs
         two_sided = mirror_pairs.pending_on_canvas(case_id, canvas_id)
         same_side = same_side_pairs.pending_on_canvas(case_id, canvas_id)
-        undecided = _undecided_by_currency(case_id, two_sided, same_side)
+        undecided = funds_projection.undecided_by_currency(
+            case_id, [group["group_key"] for group in two_sided], [group["group_key"] for group in same_side])
         mirror_note = mirror_pairs.least_count_note(len(two_sided))
         same_side_note = same_side_pairs.note(len(same_side),
                                               same_side_pairs.outside_count(case_id, canvas_id))
@@ -3017,18 +3024,6 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
                 "transactions": transactions, "undecided": undecided}
     return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot, mirror_note=mirror_note,
                              same_side_note=same_side_note)
-
-
-def _undecided_by_currency(case_id, two_sided, same_side):
-    """How many of the canvas's undecided groups hold records of each currency ("" where none is stated)."""
-    counts = {}
-    for table, groups in (("mirror_group_members", two_sided), ("same_side_group_members", same_side)):
-        for row in db.q_raw(f"""select coalesce(f.currency,'') currency,count(distinct m.group_key) n
-                from {table} m join effective_flows f on f.case_id=m.case_id and f.id=m.flow_id
-                where m.case_id=? and m.group_key in (select unnest(?::varchar[])) group by 1""",
-                            [case_id, [group["group_key"] for group in groups]]):
-            counts[row["currency"]] = counts.get(row["currency"], 0) + row["n"]
-    return counts
 
 
 def _tracked_export_data(case_id, canvas_id):
