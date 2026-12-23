@@ -74,3 +74,12 @@ def test_unpublished_page_cannot_be_offered_to_the_agent_even_as_a_title(tmp_pat
         {"role": "tool", "tool_call_id": "one", "content": [draft, page]}]
     review.model_evidence(messages, [draft, page])
     assert [item["slug"] for item in json.loads(messages[1]["content"])["pages"]] == [page["slug"]]
+
+
+@pytest.mark.parametrize(("number", "found"), [("QH-HT-93", True), ("QH-ZZ-99", False)])
+def test_an_original_the_search_missed_is_listed_instead_of_reported_absent(tmp_path, ask, number, found):
+    doc = document(tmp_path, 1, "合同.txt", ("合同 QH-HT-93 价款为 90.00 元。\n" + "合成占位。\n" * 800 + "尾页。").encode())
+    engine.write(tmp_path / "view.json", summary([doc], "整理说明"))
+    response, stats, _ = ask(doc, f"合同 {number} 的价款是多少？", "没有找到。")
+    assert stats["source_guard"] and stats["guard_reason"] == "identifier_not_in_retrieved_chunks"
+    assert ("没有检索到" in response) == found and stats.get("excerpts") == (1 if found else None)

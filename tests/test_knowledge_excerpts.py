@@ -133,7 +133,20 @@ def test_one_number_naming_two_kinds_of_record_is_not_listed(tmp_path):
 def test_a_recognized_scan_is_named_but_never_quoted(tmp_path):
     doc = document(tmp_path, 1, "合同.md", (HEAD + TOTAL).encode())
     result = excerpts.collect(tmp_path, [{**doc, "scans": {"1": "合成"}}], QUESTION)
-    assert result == {"rows": [], "notes": [(excerpts.ELSEWHERE, [doc["id"]])]}
+    assert result == {"rows": [], "notes": [(excerpts.SCANNED, [doc["id"]])]}
+
+
+def test_a_retrieved_scan_is_named_beside_the_text_originals_even_when_it_misread_the_number(tmp_path):
+    docs = [document(tmp_path, i, name, text.encode()) for i, (name, text) in enumerate(
+        [("合同.md", "合同 QH-HT-93 价款为 1.00 元。"), ("扫描.md", "合同 QH-HT-98 价款为 9.00 元。")], 1)]
+    docs[1]["scans"] = {"1": "合成"}
+    result = excerpts.collect(tmp_path, docs, QUESTION, [doc["id"] for doc in docs])
+    assert [row["text"] for row in result["rows"]] == ["合同 QH-HT-93 价款为 1.00 元。"]
+    assert result["notes"] == [(excerpts.SCANNED, [docs[1]["id"]])]
+
+
+def test_one_missing_number_of_two_keeps_the_plain_notice(tmp_path):
+    assert listed(tmp_path, ("合同.md", HEAD + TOTAL), question="合同 QH-HT-93 和合同 QH-ZZ-99 各多少钱？") is None
 
 
 def test_a_changed_original_is_not_quoted(tmp_path):

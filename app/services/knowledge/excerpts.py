@@ -17,12 +17,16 @@ MANY = "相关记载较多，未逐句列出，请打开原件："
 ELSEWHERE = "以下文件也写有所问编号，但原文不便逐句摘出，请打开原件："
 UNNUMBERED = "以下文件另有没写编号的金额，无法确认属于哪一份，请打开原件："
 PARTIAL = "没写编号的句子是否属于所问编号、其他条款有无变更，请打开原件核对："
+SCANNED = "以下是图像识别稿，识别文字没有列入，请打开原件逐页核对："
+MISSED = "模型这次没有检索到写有 {} 的原文，没有采用它的回答。"
 RELATED = "以下文件也写有所问编号或相近编号，没有列入，请打开原件核对："
 
 MAX_ROWS, MAX_TEXT, MAX_ROW, MAX_FILES = 20, 6000, 600, 20
-# The verification failures after which the original may speak for itself. A missing or conflicting number, a
-# recognized scan or an unmatched file keeps its plain notice: the sentences could be another record's.
-REASONS = {"amount_from_other_source", "amount_scope", "result", "payment_not_proven", "unverified_identifier"}
+# The verification failures after which the original may speak for itself. A conflicting number or an unmatched
+# file keeps its plain notice: the sentences could be another record's.
+UNSEARCHED = "identifier_not_in_retrieved_chunks"
+REASONS = {"amount_from_other_source", "amount_scope", "result", "payment_not_proven", "unverified_identifier",
+           "scan_requires_original", UNSEARCHED}
 # Words that can withdraw or replace what another sentence of the same document says. No list is complete, so a
 # listed amount without a number of its own always comes with PARTIAL.
 CHANGES = re.compile(
@@ -347,9 +351,10 @@ def _plain(text):
     return re.sub(r"[‐-―−－﹣]", "-", unicodedata.normalize("NFKC", text)).casefold()
 
 
-def collect(folder, documents, question):
+def collect(folder, documents, question, retrieved=()):
     """{"rows": [{"id", "position", "where", "text", "bare"}], "notes": [(sentence, [ids])]}, or None to keep the
-    plain notice. `bare` marks a sentence that does not write the asked number itself."""
+    plain notice. `bare` marks a sentence that does not write the asked number itself. A recognized scan among the
+    `retrieved` documents is always named, since its words may misread the number."""
     names = evidence.SourceNames(documents)
     scope = names.select(question, {part["id"] for doc in documents for part in doc.get("parts") or [doc]})
     owners = amount_binding.subjects(names.pattern.sub(" ", question))
@@ -369,10 +374,15 @@ def collect(folder, documents, question):
         kinds = {owner.kind for _, here in found.values() for owner in here if owner.kind and want.matches(owner)}
         if not want.kind and len(kinds) > 1:
             return None
+    # Every asked number has to be in these originals. Otherwise one record would stand in for the missing other.
+    if not all(any(want.matches(owner) for _, here in found.values() for owner in here) for want in owners):
+        return None
     rows, many, elsewhere, unnumbered, partial, size = [], [], [], [], [], 0
+    scans = [doc["id"] for doc in documents if (doc.get("scans") or Path(doc["name"]).suffix.lower() in IMAGES)
+             and (doc["id"] in found or doc["id"] in related or doc["id"] in retrieved)]
+    related = [ident for ident in related if ident not in scans]
     for ident, (doc, _) in found.items():
-        if doc.get("scans") or Path(doc["name"]).suffix.lower() in IMAGES:
-            elsewhere.append(ident)
+        if ident in scans:
             continue
         try:
             blocks = reread(folder, doc)
@@ -398,10 +408,10 @@ def collect(folder, documents, question):
         size += length
         rows += [{"id": ident, "position": (row.block, row.start, row.end), "where": _where(blocks[row.block], row),
                   "text": row.shown or row.text, "bare": bare} for row, bare in picked]
-    if not (rows or many or elsewhere):
+    if not (rows or many or elsewhere or scans):
         return None
     notes = [(text, ids) for text, ids in ((MANY, many), (ELSEWHERE, elsewhere), (UNNUMBERED, unnumbered),
-                                          (PARTIAL, partial), (RELATED, related)) if ids]
+                                          (PARTIAL, partial), (SCANNED, scans), (RELATED, related)) if ids]
     return {"rows": rows, "notes": [(text if len(ids) <= MAX_FILES else
                                      f"{text.removesuffix('：')}（共 {len(ids)} 份，列出前 {MAX_FILES} 份）：", ids[:MAX_FILES])
                                     for text, ids in notes]}

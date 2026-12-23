@@ -20,6 +20,7 @@ from .. import model_runtime, official_review_runtime
 from . import excerpts
 from ..desktop_model_trial import ProviderError
 from .engine import LOOP, clean_env, endpoint, read
+from .amount_binding import subjects
 from .evidence import SourceNames, verified_answer, matched_chunks, source_positions
 from .review import ungrounded_claim, project
 
@@ -200,7 +201,10 @@ def ask(store, provider, question, *, harness, cli, scratch, concise=False, scop
         stats["guard_reason"] = "unsupported_qualification"
     if guard and stats.get("guard_reason") in excerpts.REASONS:
         # The model's words stay out. The original's sentences about the asked number are listed instead.
-        if listed := excerpts.collect(store.root, documents, question):
+        if listed := excerpts.collect(store.root, documents, question, refs):
+            if stats["guard_reason"] == excerpts.UNSEARCHED:
+                # The notice says the originals lack the number. They do not: the search missed them.
+                answer = excerpts.MISSED.format("、".join(sorted({o.number for o in subjects(question)})))
             provider.excerpts = {"lead": excerpts.LEAD, **listed}
             refs = list(dict.fromkeys([*refs, *(row["id"] for row in listed["rows"]),
                                        *(i for _, ids in listed["notes"] for i in ids)]))
