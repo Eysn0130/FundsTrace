@@ -32,6 +32,12 @@ docs/automatic-import.md 之前，与其中「方向与余额链不符时方向�
 ``pair_without_evidence``：两行都是正常收付时，流水号相同也不是冲正；退款、退货是真实收付；整列付出一律写负号的，
 负号只是方向。依据同为 2026-12-23 的口径裁定。
 
+只有余额一去一回、没有字样的一对列为待看 ``pair_by_balance_only``；八位以内的流水号会循环重复，隔日成对报 ``pair_by_short_serial``。
+
+同一本账里标志相同、金额相同的两行，余额先变动、后退回原值，且下一行从退回后的余额接上，后一行是失败或撤销后的冲回
+（正数、负数都算，中间夹有别的行时须同一对方）：两行都不计入，计入的报 ``hold:rebound``；被冲那一笔自己的变动
+没有余额可证的，冲回行进 2+1，计入的报 ``hold:rebound_unproven``。
+
 同一张表、同一账户、同一币种为一本账。整本账按时间先后排列，余额变动绝大多数与标志相反的列为待看
 ``book_reversed``，并按类核对：``asset`` 是账单标题写明或取款、消费、低息结息能证明的存款账，没有一处与标志相同，整本以余额为准，
 登记仍照标志的每行报 ``book_direction``；``liability`` 是余额为欠款的信用卡、贷款，照标志；``unclear`` 凭摘要
@@ -586,6 +592,9 @@ class Region:
     siblings: list = field(default_factory=list)         # 同一张表的全部表区
     reversed_books: list = field(default_factory=list)   # 整本账余额与标志相反：[(首行, 行数, asset/liability/unclear/mixed)]
     turned: dict = field(default_factory=dict)           # 其中除 mixed 外的各行：{行号: (类别, 余额证明的方向或 None)}
+    signs: dict = field(default_factory=dict)            # _signs 的缓存
+    rebounds: dict = field(default_factory=dict)         # 冲回行：{行号: 被冲的行}，见 _given_back
+    returned: dict = field(default_factory=dict)         # 冲回行与被冲行：{行号: rebound 或 rebound_unproven}
     opposed: set = field(default_factory=set)    # 标志和金额正常、余额却证明方向相反的行
     registered_only: bool = False                # 表头行只由产品登记，本工具没有认出
     previous: Region | None = None               # 上一表区；两表头之间不是交易的行是本表区的表前说明
@@ -672,7 +681,7 @@ class Region:
     def cancels(self, number):
         """这一行自己写明是冲正、撤销、退汇一类，或金额的负号不是写法而是冲销。退款、退货是真实收付，不算；否定写法不算。"""
         row, out = self.table.rows[number], self.read(number)
-        if out.amount and self._reversed_sign(row, out):
+        if out.amount and self._reversed_sign(row, out) or number in self.rebounds:
             return True
         for index, name in enumerate(map(_folded, self.names)):
             text = _folded(row[index].text) if index < len(row) else ""
@@ -695,13 +704,22 @@ class Region:
             side = out.minus or ("split" if index in self.columns("in") + self.columns("out") else "")
             if not side:
                 return bool(self.columns("direction"))      # 没有标志栏的单列，正负号就是方向
-            for number in self.numbers():
-                other = self.table.rows[number]
-                if index < len(other) and other[index].text.strip() and not is_total(other) and not _negative(other[index]) \
-                        and (side == "split" or self._read_row(number).direction == side):
-                    return True
-            return False
+            plus, minus = self._signs(index)[side]
+            return minus <= plus      # 与多数行反号才是冲销；正负各半的也算
         return False
+
+    def _signs(self, index):
+        """金额列里正数、负数各几行：{"split" 或标志的方向: [正, 负]}。"""
+        if index not in self.signs:
+            counts = self.signs[index] = defaultdict(lambda: [0, 0])
+            split = index in self.columns("in") + self.columns("out")
+            for number in self.numbers():
+                row = self.table.rows[number]
+                if index >= len(row) or not row[index].text.strip() or is_total(row):
+                    continue
+                out = None if split else self._read_row(number)
+                counts["split" if split else out.minus or out.direction][_negative(row[index])] += 1
+        return self.signs[index]
 
     def stated_currency(self):
         """表前写明的外币；没有写或写的是人民币为 ""。"""
@@ -855,6 +873,9 @@ class Region:
                 out.settled = "book"
                 out.unknown.pop("direction", None)
                 return out
+        if number in self.returned and not out.hold:
+            out.hold = self.returned[number]
+            return out
         if out.minus and not out.hold:
             direction, out.settled = settled.get(number, (None, ""))
             if direction:
@@ -942,7 +963,8 @@ class Region:
                 side = "in" if sides["in"] else "out"
                 values = sides[side]
                 if values:
-                    out.direction = side if values[0][0] > 0 else None
+                    plus, minus = map(sum, zip(*(self._signs(index)["split"] for index in self.columns(side))))
+                    out.direction = side if values[0][0] > 0 and plus >= minus else None    # 多数写负的列里夹一行正数，是冲销
         except ValueError as error:
             reason = str(error)
             if reason in {"unit_missing", "unit_choice", "unit_conflict", "currency"}:
@@ -1173,6 +1195,7 @@ def _read_book(book, owner):
         same, against = (sum(row.direction in known and moved == sign * row.amount * known[row.direction] for row, moved in moves.values())
                          for sign in (1, -1))
         tried.append((max(same, against), same - against, index > 1, moves, same))
+    moves_of = [item[3] for item in tried]
     plausible, clocks = [], [row.clock() for row in book if row.moment]
     dated = not any(row.usable and not row.moment for row in book)
     if dated and len(set(clocks)) > 1 and clocks in (sorted(clocks), sorted(clocks)[::-1]):
@@ -1220,10 +1243,46 @@ def _read_book(book, owner):
         for row in book:
             owner[row.number].turned[row.number] = "liability", None
         return {number: "out" if side == "in" else "in" for number, (side, row) in found.items() if row.minus}
+    given = [_given_back(order, found, owner) for index, order in enumerate(orders) if any(item[3] is moves_of[index] for item in best)]
     for number, (side, row) in found.items():
-        if row.direction in known and row.direction != side:
+        if number in given[0] and all(other.get(number) == given[0][number] for other in given):
+            first, why = given[0][number]
+            owner[number].returned[number] = why
+            if why == "rebound":
+                owner[number].rebounds[number] = first
+                owner[first].returned[first] = why
+        elif row.direction in known and row.direction != side:
             owner[number].opposed.add(number)
     return {number: side for number, (side, row) in found.items() if row.minus}
+
+
+def _given_back(order, found, owner):
+    """失败或撤销后的冲回：标志与被冲的那笔相同，余额却按同额退了回去。{冲回行: (被冲行, 去向)}。
+    被冲的是紧挨的上一笔，或五十行内同额同对方的一笔；下一行须从退回后的余额接上，近旁没有同额的反向收付。
+    上一笔自己的变动没有余额可证的为 rebound_unproven，不能认定，也不能计入。"""
+    wrote, back = (lambda row: row.direction or row.minus), {}
+    for place, row in enumerate(order):
+        flag = wrote(row)
+        if not flag or found.get(row.number, (flag,))[0] == flag:
+            continue
+        near = order[max(place - 2, 0):place] + order[place + 1:place + 3]
+        after = next((later for later in order[place + 1:place + 2] if later.usable), None)
+        if any(other.amount == row.amount and wrote(other) not in {None, flag} for other in near) or after and after.number not in found:
+            continue
+        first = order[place - 1]
+        if first.amount == row.amount and wrote(first) == flag:
+            if found.get(first.number, ("",))[0] == flag:
+                back[row.number] = first.number, "rebound"
+            elif first.number not in found:
+                back[row.number] = first.number, "rebound_unproven"
+            continue
+        peers = {account_text(cell.text) for cell in owner[row.number]._read_row(row.number).peer}
+        for first in order[max(place - 50, 0):place][::-1]:
+            if first.amount == row.amount and wrote(first) == flag and found.get(first.number, ("",))[0] == flag \
+                    and peers & {account_text(cell.text) for cell in owner[first.number]._read_row(first.number).peer}:
+                back[row.number] = first.number, "rebound"
+                break
+    return back
 
 
 def _named_kinds(owner):
@@ -1612,7 +1671,7 @@ def reconcile(tables, unread, source, kept=None):
                     report.info["left_out_not_a_trade"] += 1
                 continue
             out = readings[number] = area.read(number)
-            if out.minus and out.settled != "book":
+            if out.minus and out.settled != "book" and not out.hold:
                 report.info[f"minus_by_{out.settled}" if out.settled else "minus_undecided"] += 1
             if record["disposition"] not in {"imported", "duplicate"}:
                 _left_out(report, area, record, out, (member, number))
@@ -1621,7 +1680,9 @@ def reconcile(tables, unread, source, kept=None):
                     row = table.rows[number]
                     serial = next((squash(row[index].text) for index, name in enumerate(area.names)
                                    if index < len(row) and re.fullmatch(r"(银行|交易)?流水号", squash(name))), "")
-                    pairs[own, out.currency, abs(out.amount), record["reason_code"]].append((number, area.cancels(number), serial))
+                    if re.fullmatch(r"无|空|N/?A|NULL|NONE|NIL|[-0_./ —]*|([^0-9A-Za-z])\1*", serial, re.I):
+                        serial = ""        # 占位的流水号不作依据
+                    pairs[own, out.currency, abs(out.amount), record["reason_code"]].append((number, area.cancels(number), serial, area._read_row(number)))
                 continue
             if record["flow_id"] is None:
                 report.add("wrong", "flow_missing", member, number)
@@ -1647,11 +1708,18 @@ def reconcile(tables, unread, source, kept=None):
                                             record["amount"] if (side == "in") != owes else -record["amount"], record["balance"]))
         groups = []
         for rows in pairs.values():     # 流水号恰好相同的两行自成一对，其余按金额成组
-            serials = Counter(serial for _number, _proved, serial in rows if serial)
+            serials = Counter(row[2] for row in rows if row[2])
             groups += [[row for row in rows if row[2] == serial] for serial, count in serials.items() if count == 2]
             groups.append([row for row in rows if serials[row[2]] != 2])
         for rows in groups:     # 一对里至少一行要写明冲正、退汇，或写成冲销的负数；流水号相同不算依据
-            unproved = [number for number, proved, _serial in rows if not proved]
+            unproved = [row[0] for row in rows if not row[1]]
+            two = len(rows) == 2 and [row[3] for row in rows]
+            if two and len(unproved) == 2 and _balance_returns(*two):
+                report.add("review", "pair_by_balance_only", member, rows[0][0])   # 余额一去一回、没有字样：也可能是过账
+                continue
+            if two and len(rows[0][2]) in range(1, 9) and all(out.moment for out in two) and abs((two[0].moment.day - two[1].moment.day).days) > 1:
+                report.add("wrong", "pair_by_short_serial", member, rows[0][0])    # 短流水号会循环重复，隔日的不是同一笔
+                continue
             for number in unproved[:max(len(rows) - 2 * (len(rows) - len(unproved)), 0)]:
                 report.add("wrong", "pair_without_evidence", member, number)
         for numbers in uses.values():
@@ -1661,6 +1729,7 @@ def reconcile(tables, unread, source, kept=None):
             for number, rows, kind in area.reversed_books:   # 负债账的余额是欠款，方向相反是正常的
                 report.add("review", f"book_reversed:{kind}", member, number)
                 report.info[f"rows_in_reversed_books:{kind}"] += rows
+            report.info["rebounds"] += len(area.rebounds)
             for number in sorted(area.opposed):
                 report.add("review", "balance_opposes_flag", member, number)
             _totals(report, area, readings, dispositions)
@@ -1702,6 +1771,13 @@ def reconcile(tables, unread, source, kept=None):
     else:
         report.info["currency_totals_equal"] += 1
     return report
+
+
+def _balance_returns(first, second):
+    """两行一进一出，后一行的余额正好回到前一行变动之前；先后不论。活期、定期各有余额，互转的两行对不上。"""
+    if None in (first.balance, second.balance) or {first.direction, second.direction} != {"in", "out"}:
+        return False
+    return any(two.balance == one.balance + (one.amount if one.direction == "out" else -one.amount) for one, two in ((first, second), (second, first)))
 
 
 def _left_out(report, region, record, out, where):

@@ -390,7 +390,7 @@ def test_readable_rows_left_out_are_listed_by_reason():
     (("出", "10.00", "未冲正"), ("进", "10.00", "已冲正"), "冲正状态", True), (("出", "10.00", "未冲正"), ("进", "10.00", "未冲正"), "冲正状态", False),
     (("出", "-10.00", "转账"), ("进", "10.00", "转账"), "摘要", False)])
 def test_a_cancelled_pair_needs_a_word_or_a_minus(first, second, head, proved):
-    rows = [f"2026-01-02 10:00:00,SYN-A1,SYN-B1,{flag},{amount},{left},{note},SYN-7" for (flag, amount, note), left in ((first, "90.00"), (second, "100.00"))]
+    rows = [f"2026-01-02 10:00:00,SYN-A1,SYN-B1,{flag},{amount},{left},{note},SYN-7" for (flag, amount, note), left in ((first, "90.00"), (second, "300.00"))]
     changes = {"disposition": "non_transaction", "reason_code": "reversal_pair", "flow_id": None}
     item, source = registered(table(f"{PLAIN},{head},交易流水号", *rows))
     for record in source.records:
@@ -409,9 +409,40 @@ def pairs_reported(head, *rows):
 def test_a_minus_that_only_writes_the_direction_is_no_evidence():
     single, split = "交易时间,本方账号,对方账号,交易金额,账户余额,交易流水号", "交易时间,本方账号,对方账号,收入金额,支出金额,账户余额,交易流水号"
     start = "2026-01-02 10:00:00,SYN-A1,SYN-B1"
-    assert pairs_reported(single, f"{start},-10.00,90.00,7", f"{start},10.00,100.00,7") == 2
-    assert pairs_reported(split, f"{start},,-10.00,90.00,7", f"{start},10.00,,100.00,7") == 2
-    assert pairs_reported(split, f"{start},,10.00,90.00,7", f"{start},,-10.00,100.00,7") == 0
+    assert pairs_reported(single, f"{start},-10.00,90.00,7", f"{start},10.00,300.00,7") == 2
+    assert pairs_reported(split, f"{start},,-10.00,90.00,7", f"{start},10.00,,300.00,7") == 2
+    assert pairs_reported(split, f"{start},,10.00,90.00,7", f"{start},,-10.00,300.00,7") == 0
+    # 付出多数写负、夹一行写正：负号仍是方向
+    assert pairs_reported(split, f"{start},,-10.00,90.00,7", f"{start},10.00,,120.00,7", f"{start},,-20.00,80.00,8", f"{start},,5.00,75.00,9") >= 2
+    flagged = PLAIN + ",交易流水号"
+    assert pairs_reported(flagged, f"{start},出,-10.00,90.00,7", f"{start},进,10.00,120.00,7", f"{start},出,-20.00,80.00,8", f"{start},出,5.00,75.00,9") >= 2
+
+
+def test_a_plain_amount_in_a_column_written_mostly_negative_is_not_read_as_paid():
+    head = "交易时间,本方账号,对方账号,收入金额,支出金额,账户余额"
+    [region] = tool.regions(tables("a.csv", table(head, *(f"2026-01-0{day} 10:00:00,SYN-A1,SYN-B1,,{amount},{left}" for day, amount, left in
+                                                            ((2, "-10.00", "90.00"), (3, "-20.00", "70.00"), (4, "5.00", "75.00")))))[0])
+    assert region.read(4).direction is None and "direction" in region.read(4).unknown
+
+
+@pytest.mark.parametrize("blank", ["0000", "-", ""])
+def test_a_placeholder_serial_makes_no_pair(blank):
+    lines = [f"2026-01-02 {hour:02}:00:00,SYN-A1,SYN-B1,{flag},10.00,,{note},{serial}" for hour, flag, note, serial in
+             ((8, "出", "转账", "71230"), (9, "进", "冲正", blank), (10, "出", "转账", "71234"), (11, "进", "冲正", blank))]
+    assert pairs_reported(PLAIN + ",摘要,交易流水号", *lines) == 0
+
+
+def test_a_pair_shown_only_by_balances_is_listed_and_a_short_serial_does_not_reach_another_day():
+    def found(second, note, serial="1234"):
+        item, source = registered(table(PLAIN + ",摘要,交易流水号", f"2026-01-02 10:00:00,SYN-A1,SYN-B1,出,10.00,90.00,,{serial}", f"2026-01-{second},{note},{serial}"))
+        for record in source.records:
+            record.update(disposition="non_transaction", reason_code="reversal_pair", flow_id=None)
+        report = tool.reconcile([item], {}, source)
+        return {code for code in (*report.wrong, *report.review) if code.startswith("pair")}
+    assert found("02 10:00:01,SYN-A1,SYN-B1,进,10.00,100.00", "") == {"pair_by_balance_only"}
+    assert found("02 10:00:01,SYN-A1,SYN-B1,进,10.00,500.00", "") == {"pair_without_evidence"}     # 活期、定期各有余额
+    assert found("20 10:00:00,SYN-A1,SYN-B1,进,10.00,500.00", "冲正") == {"pair_by_short_serial"}
+    assert found("20 10:00:00,SYN-A1,SYN-B1,进,10.00,500.00", "冲正", "20260102123456") == set()
 
 
 def test_one_proved_pair_does_not_vouch_for_another_of_the_same_amount():
@@ -419,6 +450,43 @@ def test_one_proved_pair_does_not_vouch_for_another_of_the_same_amount():
     lines = [f"2026-01-02 10:00:00,SYN-A1,SYN-B1,{flag},10.00,,{note},{serial}" for flag, note, serial in rows]
     assert pairs_reported(PLAIN + ",摘要,交易流水号", *lines) == 2
     assert pairs_reported(PLAIN + ",摘要,交易流水号", *lines[:2]) == 0
+
+
+def given_back(*rows):
+    [region] = tool.regions(tables("a.csv", table(PLAIN + ",摘要", *rows))[0])
+    region._settle()
+    return region.returned
+
+
+@pytest.mark.parametrize("amount", ["10.00", "-10.00"])
+def test_a_debit_given_back_is_counted_on_neither_side(amount):
+    rows = day_by_day(("出", "5.00", "100.00", ""), ("出", "10.00", "90.00", "转账"), ("出", amount, "100.00", "转账"), ("出", "7.00", "93.00", ""), ("进", "1.00", "94.00", ""))
+    for lines in (rows, rows[::-1]):
+        item, source = registered(table(PLAIN + ",摘要", *lines))
+        pair = [record for record, line in zip(source.records, lines) if line in rows[1:3]]
+        assert tool.reconcile([item], {}, source).wrong["hold:rebound"] == 2
+        turn(pair[-1])      # 登记成一出一进也不算
+        assert tool.reconcile([item], {}, source).wrong["hold:rebound"] == 2
+        for record in pair:
+            record.update(disposition="non_transaction", reason_code="reversal_pair", flow_id=None)
+        source.totals["CNY"] = str(sum(record["amount"] for record in source.records if record["disposition"] == "imported"))
+        assert not tool.reconcile([item], {}, source).wrong
+
+
+def test_a_debit_may_be_given_back_a_few_rows_later_to_the_same_party():
+    rows = [("出", "5.00", "100.00", ""), ("出", "10.00", "90.00", ""), ("出", "7.00", "83.00", ""), ("出", "10.00", "93.00", ""), ("进", "1.00", "94.00", "")]
+    lines = day_by_day(*rows)
+    assert given_back(*lines) == {3: "rebound", 5: "rebound"}
+    assert given_back(*lines[:3], lines[3].replace("SYN-B1", "SYN-B2"), lines[4]) == {}
+    assert given_back(*lines[:4], lines[4].replace("94.00", "84.00")) == {}
+
+
+def test_what_the_balances_cannot_settle_is_no_give_back():
+    assert given_back(*day_by_day(("出", "5.00", "100.00", ""), ("出", "10.00", "90.00", ""), ("出", "10.00", "80.00", ""))) == {}
+    assert given_back(*day_by_day(("出", "5.00", "100.00", ""), ("出", "10.00", "90.00", ""), ("进", "10.00", "100.00", ""))) == {}
+    # 被冲那笔前面断了一处：不能认定，也不能计入
+    assert given_back(*day_by_day(("出", "5.00", "300.00", ""), ("出", "10.00", "90.00", ""), ("出", "10.00", "100.00", ""), ("出", "7.00", "93.00", ""),
+                                  ("进", "1.00", "94.00", ""), ("进", "2.00", "96.00", ""))) == {4: "rebound_unproven"}
 
 
 def test_rows_left_out_without_anything_counted():
