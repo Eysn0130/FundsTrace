@@ -1303,7 +1303,7 @@ def _admit_rules(case_id, import_id, preview, revision, receipts):
         raise
 
 
-_READING_REASONS = frozenset({"unknown_unit", "day_month_undecided"})
+_READING_REASONS = frozenset({"unknown_unit"})
 
 
 def _waits(before, after, request):
@@ -1319,7 +1319,7 @@ def _waits(before, after, request):
 
 
 def automatic_after_readings(case_id, before, after):
-    """Whether a preview the rules have just given its unit or day order may go in by itself.
+    """Whether a preview the rules have just given its unit may go in by itself.
 
     An unread unit alone holds an upload back. Once it is settled the ordinary
     conditions decide; any other reason the upload waited for still holds it,
@@ -1341,9 +1341,7 @@ def automatic_after_readings(case_id, before, after):
 def settle_readings(case_id, import_id, preview):
     """Rules first: the unit or day order a region's balance chain singles out (`import_readings`).
 
-    A row held for its unit does not say yet that its date is open too, so a
-    region just read is asked once more before the rest is left to the
-    questions. A table whose reading the parser refuses is left out by itself:
+    A date whose day and month cannot be told apart stays open. A table whose reading the parser refuses is left out by itself:
     the others are read as if each had come alone. Regions of one member under
     the same headings are one table, on one scale, and go in together."""
     from .. import imports
@@ -1862,7 +1860,7 @@ def _staged_for_display(case_id, import_id, revision, session=None):
     from .. import imports
     from . import import_readings
 
-    # A rule's unit or day order is no column use and nothing to confirm.
+    # A rule's unit is no column use and nothing to confirm.
     rows = [row for row in rows if json.loads(row["decision_json"]).get("kind") != import_readings.KIND]
     try:
         imports._source(session)

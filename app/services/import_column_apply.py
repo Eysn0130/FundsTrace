@@ -165,7 +165,7 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
         imports.share_original(old, new_id)
         current = preview
         if readings := import_column_decision.frozen_readings(frozen):
-            # The units and day orders the rules settled for the import: proved again on this preview.
+            # The units the rules settled for the import: proved again on this preview.
             current = _freeze(case_id, new_id, preview, [(entry["decision"], entry["receipt_id"], False)
                                                          for entry in readings], import_id, replay_frozen=True)
             current["automatic"] = import_queue.automatic_after_readings(case_id, preview, current)

@@ -1,4 +1,4 @@
-"""A unit or a day/month order the heading leaves open, settled by the balance chain. Synthetic originals."""
+"""A unit the heading leaves open, settled by the balance chain. Synthetic originals."""
 import datetime as dt
 from decimal import Decimal
 import io
@@ -56,7 +56,6 @@ def _region(rows, **renamed):
 
 
 PROFILE = table_import.VOUCHER_REFERENCE_PROFILE
-OPEN_DAYS = {"dates": "%d/%m/%Y %H:%M:%S"}
 
 
 @pytest.mark.parametrize("scale, word", [(100, "分"), (10, "角"), (1, "元"), (0.001, "千元"), (0.0001, "万元")])
@@ -96,21 +95,9 @@ def test_a_foreign_heading_is_not_booked_as_rmb(client, make_case):
     assert view["table_summary"]["accepted"] == 0
 
 
-@pytest.mark.parametrize("dates, order", [("%d/%m/%Y %H:%M:%S", "dmy"), ("%m/%d/%Y %H:%M:%S", "mdy")])
-@pytest.mark.parametrize("reverse", [False, True])
-def test_the_order_that_never_runs_against_the_chain_is_read(dates, order, reverse):
-    rows = _rows(dates=dates, scale=1)
-    assert import_readings.settle(_region(rows[::-1] if reverse else rows), PROFILE) == [("day_order", 1, order)]
-
-
-def test_an_order_both_readings_satisfy_stays_open():
-    rows = [[f"0{1 + i // 12}/0{1 + i // 12}/2026 {i % 12:02d}:00:00", *row[1:]] for i, row in enumerate(_rows())]
-    assert import_readings.settle(_region(rows), PROFILE) == []
-
-
 @pytest.mark.parametrize("packed", [False, True], ids=["alone", "archive"])
-def test_the_ledger_states_the_amounts_and_days_the_chain_proves_and_a_reimport_agrees(client, make_case, packed):
-    rows = _rows(**OPEN_DAYS)
+def test_the_ledger_states_the_amounts_the_chain_proves_and_a_reimport_agrees(client, make_case, packed):
+    rows = _rows()
     content = _csv(rows, **UNKNOWN)
     name = "合成.zip" if packed else "合成.csv"
     if packed:
@@ -125,7 +112,7 @@ def test_the_ledger_states_the_amounts_and_days_the_chain_proves_and_a_reimport_
         [session] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
         held = import_column_decision.frozen_readings(json.loads(session["request_json"]))
         assert sorted((item["reading"], item["column"], item["value"]) for item in held) == [
-            ("day_order", 1, "dmy"), ("unit", 5, "分")]
+            ("unit", 5, "分")]
         assert "SYN-" not in json.dumps(held) and "合成" not in json.dumps(held, ensure_ascii=False)
         job = complete(client, case, view, ready=True)
         assert job["stage"] == "done" and job["result"]["ok"] == len(rows) + (3 if packed else 0)
@@ -134,8 +121,7 @@ def test_the_ledger_states_the_amounts_and_days_the_chain_proves_and_a_reimport_
         kept = json.loads(batch["result_json"])["column_readings"]
         assert sorted((item["reading"], item["column"], item["value"], item["decided_by"], item["proof_version"],
                        item["member_path"]) for item in kept) == [
-            (kind, column, value, "rule", "region-reading-balance-v1", "甲/明细.csv" if packed else "table.csv")
-            for kind, column, value in (("day_order", 1, "dmy"), ("unit", 5, "分"))]
+            ("unit", 5, "分", "rule", "region-reading-balance-v1", "甲/明细.csv" if packed else "table.csv")]
         base = f"/api/v1/cases/{case}"
         found = sorted((r["trade_time"], r["amount"], r["balance"]) for r in client.get(
             base + "/flows?granularity=observations&page_size=100").raise_for_status().json()["items"]
@@ -200,7 +186,7 @@ def test_an_unproved_unit_still_waits_for_the_user(client, make_case):
 def test_a_preview_settled_before_a_restart_imports_the_same_after_it(client, database, make_case, packed):
     from app import import_preview_cache
 
-    content = _csv(_rows(**OPEN_DAYS), **UNKNOWN)
+    content = _csv(_rows(), **UNKNOWN)
     case = make_case()
     view = preview(client, case, _zip(**{"甲/明细.csv": content}) if packed else content,
                    filename="合成.zip" if packed else "合成.csv")
@@ -267,7 +253,7 @@ def test_a_rule_refused_after_a_reading_leaves_the_preview_the_session_holds(cli
     real = imports.repreview
 
     def repreview(case_id, import_id, body, **options):
-        if any(not choice.receipt_id.rsplit(":", 1)[-1].startswith(("unit", "day_order"))
+        if any(not choice.receipt_id.rsplit(":", 1)[-1].startswith("unit")
                for choice in body.column_decisions or ()):
             raise ServiceError(422, "column_decision_unproven", "合成拒绝")
         return real(case_id, import_id, body, **options)
@@ -281,17 +267,18 @@ def test_a_rule_refused_after_a_reading_leaves_the_preview_the_session_holds(cli
     assert job["stage"] == "done" and job["result"]["ok"] == view["table_summary"]["accepted"]
 
 
-@pytest.mark.parametrize("dates", ["%Y-%m-%d %H:%M:%S", "%d/%m/%Y %H:%M:%S"])
-def test_rows_that_need_the_user_once_read_hold_the_upload(client, make_case, dates):
-    def table(rows, note):
-        head = [*HEAD, "交易流水号"]
+@pytest.mark.parametrize("unit_open", [False, True])
+def test_rows_that_need_the_user_once_read_hold_the_upload(client, make_case, unit_open):
+    def table(note, unit_open=False, **size):
+        renamed = UNKNOWN if unit_open else {"余额": "余额(元)"}
+        head = [*[renamed.get(name, name) for name in HEAD], "交易流水号"]
+        rows = _rows(scale=100 if unit_open else 1)[:size.get("n")]
         return "\n".join(",".join(line) for line in [
             head, *[[*row[:6], note, f"SYN{i:04}"] for i, row in enumerate(rows)]]).encode() + b"\n"
 
     case = make_case()
-    first = preview(client, case, table(_rows(scale=1)[:10], "合成"))
-    assert complete(client, case, first, ready=True)["result"]["ok"] == 10
-    view = preview(client, case, table(_rows(scale=1, dates=dates), "另一种写法"), filename="再传.csv")
+    assert complete(client, case, preview(client, case, table("合成", n=10)), ready=True)["result"]["ok"] == 10
+    view = preview(client, case, table("另一种写法", unit_open), filename="再传.csv")
     assert view["table_summary"]["accepted"] == 14 and view["automatic"] is False
 
 
@@ -335,25 +322,30 @@ def test_an_ordinary_ledger_that_writes_no_unit_goes_in_as_before(client, make_c
     assert sorted(row["amount"] for row in booked) == sorted(f"{Decimal(row[4]):.2f}" for row in _rows(rows, scale=1))
 
 
-@pytest.mark.parametrize("dates", ["%Y-%m-%d %H:%M:%S", "%d/%m/%Y %H:%M:%S"])
-def test_a_reference_conflict_only_the_read_rows_show_waits_for_the_user(client, make_case, dates):
-    rows = [[*row, f"SYN{i:04}", f"REF{i:04}" if i >= 18 else ""] for i, row in enumerate(_rows(scale=1, dates=dates))]
-    content = "\n".join(",".join(line) for line in [[*HEAD, "交易流水号", "凭证号"], *rows]).encode() + b"\n"
+@pytest.mark.parametrize("unit_open", [False, True])
+def test_a_reference_conflict_only_the_read_rows_show_waits_for_the_user(client, make_case, unit_open):
+    renamed = UNKNOWN if unit_open else {}
+    rows = [[*row, f"SYN{i:04}", f"REF{i:04}" if i >= 18 else ""]
+            for i, row in enumerate(_rows(scale=100 if unit_open else 1))]
+    content = "\n".join(",".join(line) for line in [
+        [*[renamed.get(name, name) for name in HEAD], "交易流水号", "凭证号"], *rows]).encode() + b"\n"
     view = preview(client, make_case(), content)
     assert view["table_summary"]["reason_counts"].get("conflicting_field") == 6 and view["automatic"] is False
 
 
-@pytest.mark.parametrize("stated, order", [(None, ["mdy"]), ("2026-01-05 2026-02-04 2026-03-03", ["mdy"]),
-                                           ("2026-05-01 2026-04-02 2026-03-03", [])])
-def test_another_date_in_the_row_that_agrees_with_the_refused_order_keeps_it_open(stated, order):
-    days = ["01/05/2026", "02/04/2026", "03/03/2026"]
-    rows = [[f"{days[i // 8]} {9 + i % 8:02}:00:00", *row[1:]] for i, row in enumerate(_rows(scale=1))]
-    region = _region(rows)
-    if stated:
-        region = evidence_import.region("t.csv", 1, {**region.headings, 8: "起息日期"}, [
-            (number, dict(enumerate([*row, stated.split()[i // 8]], 1))) for i, (number, row) in enumerate(enumerate(rows, 2))],
-            decided=region.decided)
-    assert [value for _reading, _column, value in import_readings.settle(region, PROFILE)] == order
+def test_a_new_reference_conflict_takes_back_the_automatic_import():
+    from app.services.decisions import import_queue
+
+    before, after = [{"reference_policy_available": True, "table_summary": {
+        "accepted": 18, "unresolved": 6, "reason_counts": {"conflicting_field": count}}} for count in (0, 6)]
+    assert import_queue._waits(before, after, {}) is True and import_queue._waits(after, after, {}) is False
+
+
+def test_a_chain_does_not_decide_which_part_of_a_date_is_the_day(client, make_case):
+    rows = _rows(scale=100, dates="%d/%m/%Y %H:%M:%S")
+    assert import_readings.settle(_region(rows, **UNKNOWN), PROFILE) == [("unit", 5, "分")]
+    view = preview(client, make_case(), _csv(rows, **UNKNOWN))
+    assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (0, 24)
 
 
 @pytest.mark.parametrize("short", [False, True], ids=["whole", "with_a_short_page"])

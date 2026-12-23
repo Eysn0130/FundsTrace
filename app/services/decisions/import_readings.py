@@ -1,10 +1,10 @@
-"""What a region's own arithmetic settles about its money units and day/month order.
+"""What a region's own arithmetic settles about its money units.
 
-A heading can name a unit the reader does not know, and a column of dates can
-leave open which part is the day. Both are facts about one column of one
-region, and the balance equation can state them exactly: only one scale makes
-every step close beside a column whose unit is written, and only one date order
-never runs against the closed chain.
+A heading can name a unit the reader does not know. That is a fact about one
+column of one region, and the balance equation can state it exactly: only one
+scale makes every step close beside a column whose unit is written.
+A column of dates that leaves open which part is the day is not settled here:
+the chain orders the postings, and a day of trade can lie before its posting.
 Everything the balance-chain rule asks of a region (`import_balance_proof`:
 steps, distinct amounts, movements both ways, one order) is asked here too.
 What it cannot single out stays open for the 2+1 and the user.
@@ -14,19 +14,17 @@ replayed by every parse (`table_import.region_readings`) and computed again
 over the retained original before it is frozen. It never overrides a unit or
 an order the source states: the parser refuses that.
 """
-import re
 from decimal import Decimal
 from itertools import product
 
-from ... import import_balance_proof, table_contracts, table_financial, table_import, table_time_formats
+from ... import import_balance_proof, table_contracts, table_financial, table_import
 
 KIND = "region_reading"
 VERSION = "region-reading-balance-v1"
-UNIT, DAY = "unit", "day_order"
+UNIT = "unit"
 _WORDS = {Decimal("0.01"): "分", Decimal("0.1"): "角", Decimal(1): "元", Decimal(1000): "千元", Decimal(10000): "万元"}
 # What the parser calls the scale of a money heading that writes none.
 _SILENT = "元/默认基础单位"
-_DATED = re.compile(r"\d{4}\D{0,2}\d{1,2}\D{0,2}\d{1,2}")
 _MONEY = ("amount", "income_amt", "expense_amt", "balance")
 
 
@@ -67,7 +65,7 @@ def _scaled(text, factor):
     return None if error else amount
 
 
-def _prove(region, roles, combination, factors, when=None):
+def _prove(region, roles, combination, factors):
     """The balance proof of the region with each money column scaled by `factors`."""
     from . import import_queue
 
@@ -80,8 +78,7 @@ def _prove(region, roles, combination, factors, when=None):
     keys = [roles[name] for name in ("self_account", "currency") if name in roles]
     return import_balance_proof.prove(
         rows, [combination], money=lambda value: value, direction=import_queue._chain_flag,
-        segment=(lambda row: tuple(row.get(key) for key in keys)) if keys else None, when=when,
-        timed=lambda _combination: when is not None)
+        segment=(lambda row: tuple(row.get(key) for key in keys)) if keys else None)
 
 
 def _silent_beside(region, profile, columns):
@@ -133,42 +130,7 @@ def settle(region, profile, readings=()):
             return []
         factors.update(zip(unread, closing[0]))
         found = [(UNIT, column, _WORDS[scale]) for column, scale in zip(unread, closing[0])]
-    clock = roles.get("trade_time")
-    if clock is not None and clock not in stated(readings, region.member_path, region.header_row, DAY):
-        found += _day_order(region, roles, combination, factors, clock)
     return found
-
-
-def _day_order(region, roles, combination, factors, column):
-    parts = [table_time_formats.day_month_parts(str(text or "").strip()) for text in region.cells[column]]
-    # Every date of the column must be open: one that proves its order has already decided it.
-    if not all(parts) or any(max(pair) > 12 for pair in parts):
-        return []
-
-    def when(order):
-        return lambda row: table_import._time(row.get(column), day_month=order)
-
-    if _prove(region, roles, combination, factors) is None:
-        return []
-    fits = [order for order in ("dmy", "mdy") if _prove(region, roles, combination, factors, when(order))]
-    if len(fits) != 1 or _dated_otherwise(region, column, *fits):
-        return []
-    return [(DAY, column, fits[0])]
-
-
-def _dated_otherwise(region, column, order):
-    """Whether another column of a row states the very day the refused order reads there.
-    The chain orders the postings, and a date of trade can lie before its posting."""
-    chosen, refused = [[table_import._time(text, day_month=each) for text in region.cells[column]]
-                       for each in (order, "mdy" if order == "dmy" else "dmy")]
-    for other, texts in region.cells.items():
-        if other == column:
-            continue
-        for text, taken, left in zip(texts, chosen, refused):
-            if text and _DATED.search(str(text)) and (day := table_import._time(str(text).strip())):
-                if str(day)[:10] == str(left)[:10] != str(taken)[:10]:
-                    return True
-    return False
 
 
 def staged(scope, headings, reading, column, value):
