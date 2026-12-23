@@ -75,7 +75,7 @@ PACKAGES = (
     "@earendil-works/pi-telemetry", "@modelcontextprotocol/client", "@modelcontextprotocol/core", "commander",
     "cross-spawn", "eventsource", "eventsource-parser", "isexe", "node-addon-native-custom-loader",
     "node-addon-require-builtin", "openai", "partial-json", "path-key", "pkce-challenge", "resolve.exports", "semver",
-    "shebang-command", "shebang-regex", "which", "zod",
+    "shebang-command", "shebang-regex", "undici", "which", "zod",
 )
 NATIVE_PACKAGES = {
     "darwin-arm64": ("node-addon-require-builtin-darwin-arm64",),

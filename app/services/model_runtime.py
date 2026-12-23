@@ -71,7 +71,7 @@ SPLIT_BYTES = 24 * 1024 ** 3
 
 def _server_parameters(context):
     # --device none: with --op-offload on by default, a usable GPU would still
-    # take host operations even with no layers on it. CPU only.
+    # take host operations even with no layers on it.
     # Nothing is left to the server's own choice. --no-cache-prompt does not switch off the host-memory
     # prompt cache (--cache-ram, 8192 MiB by default for a model that is not a first-answer model): it is
     # set to none even for a same-task continuation. --fit would adjust unset arguments to the memory

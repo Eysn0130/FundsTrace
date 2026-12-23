@@ -542,3 +542,24 @@ def test_stored_columns_beside_the_key_select_the_same_records(books):
     for columns in ("amount", "flow_no, flow_no", "flow_no, amount*2"):
         text, receipt = tools["case_db_summary"].run({"sql": f"select {columns} from ledger_rows", "by": "currency"})
         assert receipt["numbers"]["refused"] == 1, text
+
+
+def test_the_guides_own_statement_runs_and_leaves_a_transfer_between_own_accounts_out(books):
+    tools = _canvas(books[0])
+    assert review.REVERSE in _ask(tools, "schema")
+    text, receipt = tools["case_db_query"].run({"sql": review.REVERSE})
+    assert not receipt["numbers"].get("refused"), text
+    own = _ask(tools, "query", sql="select flow_no, own_account from ledger_rows")
+    account = {line.split(" | ")[0]: line.split(" | ")[1] for line in own.splitlines()[1:-1]}
+    pairs = [line.split(" | ")[:2] for line in text.splitlines()[1:] if line[0].isdecimal()]
+    assert all(account[one] == account[other] for one, other in pairs)
+
+
+def test_a_count_of_nothing_and_an_unknown_number_say_so(books):
+    tools = _canvas(books[0])
+    _ask(tools, "schema")
+    for sql in ("select count(*) from ledger_rows where way='无'",
+                "select count(*), sum(amount) from ledger_rows where currency='CNY' and way='无'"):
+        assert "不等于没有发生" in _ask(tools, "query", sql=sql)
+    assert "没有查到" not in _ask(tools, "query", sql="select count(*) from ledger_rows")
+    assert "没有这个流水号" in _ask(tools, "drill", handle="999999")

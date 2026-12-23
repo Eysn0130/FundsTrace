@@ -58,21 +58,33 @@ QUESTIONS = [
     ("largest", "最大的一笔支出是什么时候、转给谁的？", ["36500", "合成戊", ("2026-02-10", "2月10日")]),
     ("peer", "他跟合成乙商贸之间钱是怎么来往的，各多少？", [str(total(way="出", peer="乙")), str(total(way="入", peer="乙"))]),
     ("reverse", "有没有一笔转出去、又有同样金额转进来的？", ["8000", "合成丁"]),
-    ("original", "帮我找一下最大那笔支出的原件，在哪个文件第几行，原来写的金额是多少？", ["二月.csv", ("第3行", "第 3 行", "行 3", "3"), "36500"]),
+    ("original", "帮我找一下最大那笔支出的原件，在哪个文件第几行，原来写的金额是多少？", ["二月.csv", re.compile(r"第\s*3\s*行|行号?[^0-9]{0,8}3(?![0-9])"), "36500"]),
     ("month", "三月份一共花了多少？", [str(total(way="出", time="2026-03"))]),
     ("most", "收他钱最多的是谁？", ["合成戊", str(total(way="出", peer="戊"))]),
     ("dollar", "美元进出各是多少？", ["3000", "700"]),
     ("summary", "摘要写着运费的有几笔，加起来多少？", ["3", str(total(way="出", summary="运费"))]),
     ("follow", "谁给他打过钱？", ["合成乙", "合成丁", "合成戊", "二月.csv"], ["其中最近的一笔美元，原件在哪？"]),
+    # Asked for the first time after the tools and guides were settled, so that they are not fitted to the ten above.
+    ("largest_in", "哪一笔进账最多，谁打来的，哪天？", ["50000", "合成乙", ("2026-01-03", "1月3日", "1 月 3 日")]),
+    ("february", "二月里他给出去的人民币合计多少？", [str(total(way="出", time="2026-02"))]),
+    ("count", "他一共有多少笔流水，进的几笔、出的几笔？", ["14", "5", "9"]),
+    ("loan", "他借给合成丁的钱，后来还了没有？", ["8000", ("2026-03-19", "3月19日", "3 月 19 日")]),
+    ("above", "单笔超过一万的有哪些？", ["50000", "12345.67", "36500", "21000"]),
+    ("last", "最后一笔流水是哪天，干什么用的？", [("2026-03-27", "3月27日", "3 月 27 日"), "手续费"]),
+    ("nobody", "他有没有给合成己转过钱？", [("没有", "未")]),
+    ("evening", "晚上七点以后有过哪些交易？", ["21000", "150.25"]),
+    ("freight", "付给合成丙物流的钱一共多少，分别是哪几笔？",
+     [str(total(way="出", peer="丙")), ("1280.50", "1280.5"), "2460.75", "990"]),
+    ("number", "流水号 SYN0009 那笔，原件上怎么写的？", ["3000", ("USD", "美元"), "境外汇款", "二月.csv"]),
 ]
 
 
 def missing(answer, wanted):
     text = answer.replace(",", "").replace("，", "")
     return [item for item in wanted
-            if not any(re.search(r"(?<![0-9.])" + re.escape(part.removesuffix(".00")) + r"(?![0-9])" if part[0].isdigit()
+            if not (item.search(text) if isinstance(item, re.Pattern) else any(re.search(r"(?<![0-9.])" + re.escape(part.removesuffix(".00")) + r"(?![0-9])" if part[0].isdigit()
                                  else re.escape(part), text)
-                       for part in (item if isinstance(item, tuple) else (item,)))]
+                       for part in (item if isinstance(item, tuple) else (item,))))]
 
 
 @pytest.mark.skipif(not all(os.environ.get(key) for key in NEEDED), reason="Requires the local model and DSH runtime")

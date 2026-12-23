@@ -191,7 +191,7 @@ DESCRIPTIONS = {
         "summary": "摘要", "channel": "渠道", "trade_no": "交易流水号",
         "utc_time": "有时区依据的 UTC 时刻", "fact_key": "普通统计同键计一次，冲突排除项为空",
         "fact_amount": "普通统计金额，须按 fact_key 去重", "fact_currency": "普通统计币种",
-        "event_status": "事件判定，多数为空，conflict 为冲突。剔除冲突写 fact_key IS NOT NULL", "event_reason": "判定原因码"}),
+        "event_status": "事件判定，多数为空，conflict 为冲突。剔除冲突写 fact_key IS NOT NULL，这不等于去重", "event_reason": "判定原因码"}),
     "source_records": ("活动来源每个登记位置一行，主键 (source_id,record_no)。按 flow_no 找多份支持，勿联表累加金额", {
         "source_id": "来源号", "record_no": "登记序号", "flow_no": "关联观察，可空，未必生效",
         "file": "材料名", "sheet": "成员路径", "header_row": "已登记表头行，可空", "src_row": "物理行",
@@ -606,6 +606,8 @@ class Result:
     # a record of `ledger_rows`.
     cited: tuple = ()
     truncated: bool = False
+    # The one row that counts and totals give over no record at all.
+    empty: bool = False
 
 
 def digest(sql):
@@ -708,7 +710,8 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
                                       cell_limit=cell_limit, keyed=known is not None, clue=clue)
     # Each record once, in the order it first appears.
     cited = () if clue else tuple(dict.fromkeys(known[:listed]))
-    return Result(text, min(total, COUNT_LIMIT), listed, more, checked.tables, digest(sql), clue, cited, truncated)
+    return Result(text, min(total, COUNT_LIMIT), listed, more, checked.tables, digest(sql), clue, cited, truncated,
+                  len(kept) == 1 and all(value in (None, 0) for value in kept[0]))
 
 
 def _known_records(connection, columns, rows):
