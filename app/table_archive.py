@@ -2663,7 +2663,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                             _source_name=path.rsplit("/", 1)[-1],
                                             **{"_decoded_csv": decoded_csv, "_amount_sign": amount_sign,
                                                "_strict_pairing": strict_pairing, **extra})
-                            with localcontext() as context:
+                            with table_import.member_scope(path), localcontext() as context:
                                 if profile in CANCELLATION_PROFILES:
                                     context.prec = max(context.prec, 50)
                                 working_pool()
@@ -2708,7 +2708,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 strict = part.get("profile") not in table_import.TRIAL_TABLE_PROFILES
 
                                 def reparse(overrides):
-                                    with localcontext() as context:
+                                    with table_import.member_scope(path), localcontext() as context:
                                         context.prec = max(context.prec, 50)
                                         again = member_parse(_decoded_csv=None, _amount_sign_overrides=overrides)
                                     for key in ("_currency_note", "_default_cny"):
@@ -2732,6 +2732,9 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                             else:
                                 part.pop("_csv_format", None)
                                 part.pop(table_import.table_amount_sign.FALLBACK, None)
+                        except table_import.ModelColumnError:
+                            # A frozen reading that does not fit is no damaged member.
+                            raise
                         except table_import.TableImportError as error:
                             if member_retention == MEMBER_RETENTION_POLICY and str(error) in _UNREADABLE_MEMBER_ERRORS:
                                 part = _unreadable_member(payload, path)

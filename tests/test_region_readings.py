@@ -1,0 +1,337 @@
+"""Frozen answers to what one table region leaves open reach that region, alone or in an archive."""
+import io
+import zipfile
+
+import pytest
+
+from app import table_archive, table_import
+from app.services import imports
+from app.services.cases import ServiceError
+
+ACCOUNT = "6217000000000001001"
+OTHER = "6217000000000002002"
+
+
+def _table(headings, *rows):
+    return ("\n".join([",".join(headings), *(",".join(row) for row in rows)]) + "\n").encode("utf-8")
+
+
+def _read(content, *, path=None, **readings):
+    """The plan of one CSV, or of an archive holding it at ``path`` = (member, profile) beside another table."""
+    columns = readings.pop("model_columns", None)
+    if path is None:
+        parsed = imports._parse(io.BytesIO(content), suffix=".csv", table_profile=imports.TABLE_PROFILE,
+                                model_columns=columns, region_readings=readings)
+    else:
+        path, profile = path
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as archive:
+            archive.writestr(path, content)
+            archive.writestr("甲/另一份.csv", ORDINARY)
+        parsed = imports._parse(io.BytesIO(packed.getvalue()), suffix=".zip", model_columns=columns, region_readings=readings,
+                                table_profile=profile,
+                                member_isolation=table_archive.MEMBER_ISOLATION_POLICY)
+    return parsed[0].attrs["table_plan"]
+
+
+def _rows(plan, path):
+    held = [record for record in plan["records"] if record["member_path"] == path]
+    return [record["reason_code"] for record in held if record["disposition"] == "unresolved"], [
+        (str(row["amount"]), str(row["trade_time"])[:10]) for row in plan["rows"]
+        if row["_record_key"] in {record["record_key"] for record in held}]
+
+
+def _questions(plan, path):
+    [document] = [document for document in plan["documents"] if document["member_path"] == path]
+    return document.get(table_import.COLUMN_QUESTIONS, [])
+
+
+HEAD = ("本方账号", "交易时间", "交易金额", "收支标志", "对方账号", "交易流水号")
+ORDINARY = _table(HEAD, (ACCOUNT, "2026-03-01 09:00:00", "7.00", "收入", OTHER, "N1"))
+NESTED = "甲/乙/明细.csv"
+# Alone, in an ordinary archive, and in one read with the rules of a directory.
+PLACES = [(None, "table.csv"), ((NESTED, table_archive.PROFILE), NESTED),
+          ((NESTED, table_archive.BANK_SOURCE_XLS_PROFILE), NESTED)]
+places = pytest.mark.parametrize("path,member", PLACES, ids=["alone", "archive", "directory"])
+
+
+@places
+def test_an_admitted_column_fills_an_open_field(path, member):
+    content = _table((*HEAD, "本次余额"), (ACCOUNT, "2026-03-01 09:00:00", "12.50", "收入", OTHER, "N1", "99.50"))
+    assert [row["balance"] for row in _read(content, path=path)["rows"] if str(row["amount"]) == "12.50"] == [None]
+    chosen = lambda basis: {(member, 1): {"balance": (7, basis)}}
+    with pytest.raises(ServiceError):
+        _read(content, path=path, model_columns=chosen(table_import.MODEL_COLUMN_BASIS))
+    plan = _read(content, path=path, model_columns=chosen(table_import.ADMITTED_COLUMN))
+    assert [str(row["balance"]) for row in plan["rows"] if str(row["amount"]) == "12.50"] == ["99.50"]
+    assert [entry["basis"] for entry in plan["mapping_evidence"]
+            if entry["member_path"] == member and entry["field"] == "balance"] == [table_import.MODEL_COLUMN_BASIS]
+
+
+@places
+@pytest.mark.parametrize("heading,word,expected", [("交易金额", "分", "12.50"), ("交易金额(账面)", "元", "1250.00")])
+def test_a_unit_is_read_only_where_the_heading_leaves_it_open(path, member, heading, word, expected):
+    content = _table(tuple(heading if name == "交易金额" else name for name in HEAD),
+                     (ACCOUNT, "2026-03-01 09:00:00", "1250", "收入", OTHER, "N1"))
+    plan = _read(content, path=path, units={(member, 1): {3: word}})
+    assert _rows(plan, member) == ([], [(expected, "2026-03-01")])
+
+
+def test_a_written_unit_is_never_overridden():
+    content = _table(tuple("交易金额(分)" if name == "交易金额" else name for name in HEAD),
+                     (ACCOUNT, "2026-03-01 09:00:00", "1250", "收入", OTHER, "N1"))
+    with pytest.raises(ServiceError):
+        _read(content, units={("table.csv", 1): {3: "元"}})
+    assert _rows(_read(content, units={("table.csv", 1): {3: "分"}}), "table.csv")[1] == [("12.50", "2026-03-01")]
+
+
+@places
+def test_a_day_order_decides_only_dates_the_column_leaves_open(path, member):
+    rows = [(ACCOUNT, "03/04/2026 09:00:00", "1.00", "收入", OTHER, "N1"),
+            (ACCOUNT, "05/04/2026 09:00:00", "2.00", "收入", OTHER, "N2")]
+    content = _table(HEAD, *rows)
+    plan = _read(content, path=path)
+    assert _rows(plan, member) == (["invalid_time"] * 2, [])
+    assert _questions(plan, member) == [{"header_row": 1, "column_index": 2, "field": "trade_time",
+                                         "reason_code": "day_month_undecided", "rows": 2}]
+    for order, days in (("dmy", ["2026-04-03", "2026-04-05"]), ("mdy", ["2026-03-04", "2026-05-04"])):
+        read = _read(content, path=path, day_orders={(member, 1): {2: order}})
+        assert _rows(read, member) == ([], [("1.00", days[0]), ("2.00", days[1])])
+    proved = _table(HEAD, *rows, (ACCOUNT, "25/04/2026 09:00:00", "3.00", "收入", OTHER, "N3"))
+    with pytest.raises(ServiceError):
+        _read(proved, path=path, day_orders={(member, 1): {2: "mdy"}})
+    assert _rows(_read(proved, path=path, day_orders={(member, 1): {2: "dmy"}}), member)[1] == [
+        ("1.00", "2026-04-03"), ("2.00", "2026-04-05"), ("3.00", "2026-04-25")]
+
+
+@places
+def test_a_named_header_row_opens_a_table_no_rule_recognised(path, member):
+    head = tuple({"交易时间": "办理时点", "交易金额": "本次数额"}.get(name, name) for name in HEAD)
+    content = _table(head, (ACCOUNT, "2026-03-01 09:00:00", "12.50", "收入", OTHER, "N1"))
+    plan = _read(content, path=path)
+    assert _questions(plan, member) == [{"header_row": None, "column_index": None, "field": None,
+                                         "reason_code": "unknown_table", "rows": 2}]
+    # The row alone gives no column a meaning.
+    assert _rows(_read(content, path=path, header_rows={member: [1]}), member)[1] == []
+    with pytest.raises(ServiceError):
+        _read(content, path=path, header_rows={member: [9]})
+    with pytest.raises(ServiceError):
+        _read(ORDINARY, path=path, header_rows={member: [1]})
+
+
+@places
+def test_a_named_header_row_and_admitted_columns_read_the_table(path, member):
+    head = tuple({"交易时间": "本笔时间戳", "交易金额": "本次数额"}.get(name, name) for name in HEAD)
+    content = _table(head, (ACCOUNT, "2026-03-01 09:00:00", "12.50", "收入", OTHER, "N1"))
+    plan = _read(content, path=path, header_rows={member: [1]}, model_columns={(member, 1): {
+        "trade_time": (2, table_import.ADMITTED_COLUMN), "amount": (3, table_import.ADMITTED_COLUMN)}})
+    assert _rows(plan, member) == ([], [("12.50", "2026-03-01")])
+
+
+@pytest.mark.parametrize("readings", [
+    {"units": {("别处.csv", 1): {3: "分"}}}, {"units": {("table.csv", 7): {3: "分"}}},
+    {"units": {("table.csv", 1): {5: "分"}}}, {"units": {("table.csv", 1): {3: "两"}}},
+    {"day_orders": {("table.csv", 7): {2: "dmy"}}}, {"day_orders": {("table.csv", 1): {1: "dmy"}}}, {"day_orders": {("table.csv", 1): {2: "ydm"}}},
+    {"header_rows": {"别处.csv": [1]}},
+])
+def test_a_reading_that_fits_no_region_is_refused(readings):
+    with pytest.raises(ServiceError):
+        _read(ORDINARY, **readings)
+
+
+NOTED = (*HEAD, "备注")
+
+
+def _record(amount, serial, *more, when="2026-03-01 09:00:00"):
+    return (ACCOUNT, when, amount, "收入", OTHER, serial, *more)
+
+
+def _headed(heading, head=HEAD):
+    return tuple(heading if name == "交易金额" else name for name in head)
+
+
+@pytest.mark.parametrize("heading,word", [
+    ("交易金额(美元)", "元"), ("交易金额(USD)", "元"), ("交易金额(港币)", "元"), ("交易金额(美分)", "分"), ("交易金额(百万元)", "万元"),
+    ("交易金额(亿元)", "元"), ("交易金额(十元)", "元"), ("交易金额(厘)", "分"), ("交易金额(百万)", "万元"), ("交易金额(million)", "元"),
+    *((f"交易金额({unit})", "元") for unit in (
+        "新加坡元", "新西兰元", "加拿大元", "澳门元", "泰铢", "卢比", "$", "US$", "€", "£", "'000", "000", "1000", "RMB'000", "元'000",
+        "W", "w元", "M", "fen", "毛", "毫", "原币", "本币", "CNH", "厘子")),
+])
+def test_a_scale_or_currency_the_heading_writes_is_never_answered_away(heading, word):
+    content = _table(_headed(heading), _record("1250", "N1"))
+    assert _rows(_read(content), "table.csv") == (["unknown_unit"], [])
+    with pytest.raises(ServiceError):
+        _read(content, units={("table.csv", 1): {3: word}})
+
+
+@pytest.mark.parametrize("note,word,read", [
+    ("金额单位：分", "元", False), ("金额单位：分", "分", True), ("金额单位：万元", "元", False), ("本表以分计", "元", False),
+    ("本表以分计", "分", True), ("本表交易金额单位：美元", "元", False), ("金额单位：分，余额单位：元", "分", False),
+    ("金额单位：元（'000）", "元", False), ("本表金额单位：元，尾数三位省略", "元", False), ("金额单位：$元", "元", False),
+    ("金额单位：人民币元，本表金额非元", "元", False), ("本表金额单位：分", "分", True), ("金额单位(分)", "分", True),
+    ("本表金额已乘100", "分", False),
+])
+def test_a_note_on_units_is_answered_only_by_the_unit_it_writes(note, word, read):
+    content = _table((note, "制表：甲"), HEAD, _record("1250", "N1"))
+    assert _rows(_read(content), "table.csv")[1] == []
+    held, rows = _rows(_read(content, units={("table.csv", 2): {3: word}}), "table.csv")
+    assert (rows == [("12.50", "2026-03-01")]) if read else (rows == [] and "unknown_unit" in held)
+
+
+@pytest.mark.parametrize("note", ["本行按万元计", "金额单位：万元"])
+def test_a_row_that_writes_its_own_unit_stays_held(note):
+    content = _table(NOTED, _record("1250", "N1", "货款"), _record("1250", "N2", note))
+    rows = _rows(_read(content, units={("table.csv", 1): {3: "分"}}), "table.csv")[1]
+    assert len(rows) < 2 and set(rows) <= {("12.50", "2026-03-01")}
+
+
+def test_a_note_of_another_sheet_is_not_answered_here():
+    openpyxl = pytest.importorskip("openpyxl")
+    book = openpyxl.Workbook()
+    book.active.append(list(HEAD))
+    book.active.append(list(_record("1250", "N1")))
+    book.create_sheet("说明").append(["本文件金额单位：万元"])
+    raw = io.BytesIO()
+    book.save(raw)
+    for word in ("元", "万元"):
+        plan = imports._parse(io.BytesIO(raw.getvalue()), suffix=".xlsx", table_profile=table_import.VOUCHER_REFERENCE_PROFILE,
+                              region_readings={"units": {("worksheets/0001", 1): {3: word}}})[0].attrs["table_plan"]
+        assert list(plan["rows"]) == []
+
+
+def test_the_balance_needs_its_own_answer():
+    head = (*HEAD, "账户余额")
+    for preamble, row in (((), 1), ((("本表金额单位：分", "制表：甲"),), 2)):
+        content = _table(*preamble, head, _record("1250", "N1", "9950")) if preamble else _table(head, _record("1250", "N1", "9950"))
+        with pytest.raises(ServiceError):
+            _read(content, units={("table.csv", row): {3: "分"}})
+        [read] = _read(content, units={("table.csv", row): {3: "分", 7: "分"}})["rows"]
+        assert (str(read["amount"]), str(read["balance"])) == ("12.50", "99.50")
+
+
+def test_the_same_headings_again_need_the_same_answer():
+    content = _table(HEAD, _record("1250", "N1"), HEAD, _record("1250", "N2"))
+    with pytest.raises(ServiceError):
+        _read(content, units={("table.csv", 1): {3: "分"}})
+    plan = _read(content, units={("table.csv", 1): {3: "分"}, ("table.csv", 3): {3: "分"}})
+    assert [amount for amount, _ in _rows(plan, "table.csv")[1]] == ["12.50", "12.50"]
+
+
+def test_an_order_another_region_disproves_is_refused():
+    row = lambda day, serial: _record("1.00", serial, when=f"{day} 09:00:00")
+    content = _table(HEAD, row("03/04/2026", "N1"), HEAD, row("25/04/2026", "N2"))
+    with pytest.raises(ServiceError):
+        _read(content, day_orders={("table.csv", 1): {2: "mdy"}})
+    plan = _read(content, day_orders={("table.csv", 1): {2: "dmy"}})
+    assert [day for _, day in _rows(plan, "table.csv")[1]] == ["2026-04-03", "2026-04-25"]
+
+
+UNREAD = tuple({"交易时间": "本笔时间戳", "交易金额": "本次数额"}.get(name, name) for name in NOTED)
+CHOSEN = {"trade_time": (2, table_import.ADMITTED_COLUMN), "amount": (3, table_import.ADMITTED_COLUMN)}
+
+
+def test_each_named_header_row_bounds_the_notes_of_its_region():
+    content = _table(UNREAD, _record("5.00", "N0", ""), UNREAD, _record("6.00", "N1", ""), _record("7.00", "N2", "金额单位：万元"))
+    plan = _read(content, header_rows={"table.csv": [1, 3]},
+                 model_columns={("table.csv", 1): CHOSEN, ("table.csv", 3): CHOSEN})
+    assert _rows(plan, "table.csv") == (["unknown_unit"] * 2, [("5.00", "2026-03-01")])
+
+
+@pytest.mark.parametrize("when,amount", [
+    ("2026-03-01 09:00:00", "5.00"), ("20260301 090000", "5.00"), ("03/04/26", "5.00"), ("1-Mar-2026", "5.00"),
+    ("2026-03-01 上午9:00", "5.00-"), ("2026-03-01 09:00:00星期日", "5.00CR"), ("2026-03-01 09:00:00", "CNY5.00"),
+])
+def test_a_record_above_a_named_header_row_stays_open(when, amount):
+    content = _table(_record(amount, "N0", "", when=when), UNREAD, _record("7.00", "N2", ""))
+    before = _rows(_read(content), "table.csv")
+    plan = _read(content, header_rows={"table.csv": [2]}, model_columns={("table.csv", 2): CHOSEN})
+    assert before[0] == ["unknown_table"] * 3
+    assert _rows(plan, "table.csv") == (["unknown_table"], [("7.00", "2026-03-01")])
+
+
+def test_a_record_is_no_header_row():
+    content = _table(UNREAD, _record("5.00", "N0", ""), _record("6.00", "N1", ""), _record("7.00", "N2", ""))
+    with pytest.raises(ServiceError):
+        _read(content, header_rows={"table.csv": [3]})
+
+
+def test_two_columns_on_two_scales_are_left_to_the_rules():
+    head = (*HEAD, "账户余额")
+    note = ("金额单位：分，余额单位：元", "制表：甲")
+    for units in ({3: "元", 7: "分"}, {3: "分", 7: "元"}):
+        assert _rows(_read(_table(note, head, _record("1250", "N1", "9950")), units={("table.csv", 2): units}), "table.csv")[1] == []
+    head = (*HEAD, "账户余额(元)")
+    assert _rows(_read(_table(("本表以分计", "制表：甲"), head, _record("1250", "N1", "9950")),
+                       units={("table.csv", 2): {3: "分"}}), "table.csv")[1] == []
+
+
+BASE_NOTES = ("单位：元", "金额单位：元", "金额单位：人民币元", "（金额单位：元）", "单位 元", "金额：元", "本表金额为元", "以元为单位", "人民币：元", "元")
+
+
+@places
+@pytest.mark.parametrize("note", [*BASE_NOTES, "金额单位：RMB'000", "单位：W", "合计：1250.00元", "以百万计"])
+@pytest.mark.parametrize("place", ["above", "below"])
+def test_a_unit_written_outside_the_records_holds_another_answer(path, member, note, place):
+    table, line = (HEAD, _record("1250", "N1")), (note, "制表：甲")
+    content, row = (_table(line, *table), 2) if place == "above" else (_table(*table, line), 1)
+    assert _rows(_read(content, path=path, units={(member, row): {3: "分"}}), member)[1] == []
+
+
+@places
+@pytest.mark.parametrize("note", [*BASE_NOTES, "开户行：某某分行", "单位名称：合成百货", "币种：人民币"])
+def test_text_that_writes_the_answered_unit_or_none_leaves_the_answer(path, member, note):
+    content = _table((note, "制表：甲"), HEAD, _record("1250", "N1"))
+    plan = _read(content, path=path, units={(member, 2): {3: "元"}})
+    assert [amount for amount, _ in _rows(plan, member)[1]] == ["1250.00"]
+
+
+@places
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("written,word", [("分", "元"), ("万元", "元"), ("美分", "分"), ("元", "分")])
+def test_a_unit_column_that_writes_another_unit_holds_its_blank_rows(path, member, written, word, first):
+    rows = [(*_record("1250", "N1"), written), (*_record("1250", "N2"), "")]
+    content = _table((*HEAD, "金额单位"), *(rows if first else rows[::-1]))
+    assert _rows(_read(content, path=path, units={(member, 1): {3: word}}), member)[1] == []
+
+
+@places
+@pytest.mark.parametrize("figures", [("1250元", "1250"), ("1250", "1250元")])
+def test_a_figure_that_says_yuan_puts_its_column_on_no_other_scale(path, member, figures):
+    content = _table(HEAD, *(_record(figure, f"N{i}") for i, figure in enumerate(figures)))
+    assert _rows(_read(content, path=path, units={(member, 1): {3: "分"}}), member)[1] == []
+    assert len(_rows(_read(content, path=path, units={(member, 1): {3: "元"}}), member)[1]) == 2
+
+
+@places
+def test_a_unit_above_the_first_of_two_regions_holds_both(path, member):
+    content = _table(("单位：元", "制表：甲"), HEAD, _record("1", "N1"), HEAD, _record("2", "N2"))
+    assert _rows(_read(content, path=path, units={(member, row): {3: "分"} for row in (2, 4)}), member)[1] == []
+
+
+def test_what_a_member_writes_on_units_is_read_once_for_all_its_pages(monkeypatch):
+    reads, read = [], table_import._unit_speech
+    monkeypatch.setattr(table_import, "_unit_speech", lambda *args: reads.append(1) or read(*args))
+    pages = [line for page in range(30) for line in (HEAD, _record("1250", f"N{page}"))]
+    plan = _read(_table(*pages), units={("table.csv", 2 * page + 1): {3: "分"} for page in range(30)})
+    assert len(reads) == 1 and [amount for amount, _ in _rows(plan, "table.csv")[1]] == ["12.50"] * 30
+
+
+@pytest.mark.parametrize("order", ["dmy", "mdy"])
+def test_a_column_that_proves_both_orders_takes_no_answer(order):
+    row = lambda day, serial: _record("1.00", serial, when=f"{day} 09:00:00")
+    content = _table(HEAD, row("03/04/2026", "N1"), HEAD, row("25/04/2026", "N2"), row("04/25/2026", "N3"))
+    with pytest.raises(ServiceError):
+        _read(content, day_orders={("table.csv", 1): {2: order}})
+
+
+def test_text_above_a_named_header_row_is_no_record():
+    content = _table(("账号", ACCOUNT, "起始日期", "2026-03-01", "", "", ""), UNREAD, _record("5.00", "N0", ""))
+    plan = _read(content, header_rows={"table.csv": [2]}, model_columns={("table.csv", 2): CHOSEN})
+    assert _rows(plan, "table.csv")[1] == [("5.00", "2026-03-01")]
+
+
+def test_the_open_columns_of_a_long_table_are_bounded():
+    rows = [line for n in range(700) for line in (_headed("交易金额(美元)"), _record("1.00", f"N{n}"))]
+    [document] = _read(_table(*rows))["documents"]
+    assert len(document[table_import.COLUMN_QUESTIONS]) == table_import._MAX_COLUMN_QUESTIONS
+    assert document[table_import.COLUMN_QUESTIONS + "_omitted"] == 700 - table_import._MAX_COLUMN_QUESTIONS
