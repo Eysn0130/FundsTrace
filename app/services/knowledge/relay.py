@@ -51,6 +51,7 @@ class Relay:
         self.tool_evidence = []
         self.verified_ids = []
         self.positions = {}
+        self.excerpts = None
         self.pages = []
         self.serial = threading.Lock()
         self.closed = threading.Event()
@@ -68,6 +69,7 @@ class Relay:
         self.tool_evidence = []
         self.verified_ids = []
         self.positions = {}
+        self.excerpts = None
         self.question_start = len(self.calls)
         return self.question_start
 
