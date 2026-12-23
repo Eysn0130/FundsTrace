@@ -1,5 +1,5 @@
 """Exclude source-reported applications and non-postings from bank cash."""
-from collections import Counter, defaultdict
+from collections import defaultdict
 from bisect import bisect_right
 from datetime import datetime, timedelta
 import json
@@ -176,16 +176,20 @@ def complete_event_statement(value):
 _STATUS_HINT = re.compile(
     r"拒|未|失败|撤|冲|退|申请|授权|取消|作废|无效|关闭|待|异常|止付|挂[账帐]|冻结|不|没|非|无|差错|调[账帐]|抹|更正|补|错|重|"
     r"中止|终止|暂|驳回|否|见|参|对应|同|上述|第|此|该|原|前|另|受理|处理|审核|核实|确认|状态|成功|完成|预|虚|假|测试|模拟|样|例|"
+    r"拦截|超时|限额|风控|已|关单|废|销账|注销|删除|停|中断|延迟|在途|排队|草稿|拟|意向|锁定|圈存|占用|返|红字|落空|回滚|止|试算|败|敗|退|撤|"
+    r"沖|無|異|凍|關|處|審|確|終|掛|rev|rvs|rtn|cxl|nsf|rollback|time-?out|expire|block|suspend|abort|stop|denied|chargeback|dispute|"
+    r"frozen|process|duplicate|draft|auth|unposted|closed|bounce|"
     r"fail|reject|refus|cancel|revers|refund|return|pending|void|declin|error|null|invalid|hold|unpaid|not|test|status|see|row|line", re.I)
 # A running or gateway text: identifiers and separators beside the plain name of a business, a bank or a product.
 _RUNNING_TEXT = re.compile(r"[A-Za-z0-9_一-鿿()\[\]<>:;,.·、\-—=/\\|@#&*+%$!。\"“”{}【】\s]+")
 
 
-def _plain_identifier(text, identifier):
-    """Whether the R123 inside ``identifier`` is only part of a number: the cell is a running text with no word on
-    a posting's effect, and the identifier is long enough to be one (R12 with a letter before it may be a place)."""
-    return bool(len(identifier) >= 8 and sum(char.isdigit() for char in identifier) >= 4
-                and _RUNNING_TEXT.fullmatch(text) and not _STATUS_HINT.search(text))
+def _plain_identifier(text):
+    """Whether each R123 in ``text`` is only part of a long number: a running text with no word on a posting's
+    effect, every such identifier long enough to be one (R12 with a letter before it may be a place)."""
+    numbers = [m[0] for m in _ID.finditer(text) if _ROW_LIKE.search(m[0])]
+    return bool(all(len(number) >= 8 and sum(char.isdigit() for char in number) >= 4 for number in numbers)
+                and _RUNNING_TEXT.fullmatch(text) and not _STATUS_HINT.search(re.sub(r"\s+", "", text)))
 
 
 def _claims(value, row, *, statement_field=True, mention=True, failure_word=True, identifiers=False):
@@ -207,7 +211,7 @@ def _claims(value, row, *, statement_field=True, mention=True, failure_word=True
             # An identifier doesn't designate a source row. Its remaining
             # free text still needs independent evidence for its own use: a
             # plain running text leaves that to the row's balance.
-            yield "row", row, "identifier" if identifiers and _plain_identifier(text, compound[0]) else "pending"
+            yield "row", row, "identifier" if identifiers and _plain_identifier(text) else "pending"
             inherited = None
             continue
         # Test each possible event argument against BOTH sides of its span.
@@ -297,30 +301,64 @@ def _prior_witnesses(ledger, claims, records):
     return best, domain
 
 
-def _off_chain(entries, rows):
-    """Those of ``rows`` whose balance, where the table prints one, does not follow from another row's by their amount.
+_CHAIN_STEPS = 5
 
-    ``entries`` are one table's booked rows. A posting that never happened
-    leaves the balance where it was, so its own opening balance is nowhere;
-    nor is that of a ledger's first posting, which waits too.
+
+def _off_chain(entries, rows, gaps):
+    """Those of ``rows`` whose balance does not follow from another row's by their amounts.
+
+    ``entries`` are one table's booked rows in the order printed, ``gaps`` its
+    rows that wait. A posting that never happened leaves the balance where it
+    was, so it repeats an earlier row's. Two proofs count, in one account and
+    currency. Either both printed neighbours close with it; or its balance is
+    its own alone, and the one it opens with is that of exactly one row, not
+    later than it. A row without a balance, beside a waiting row or first in
+    its ledger has neither. The order of printing, and the sign of a debt's
+    balance, are told by the other rows: every reading that closes half as
+    many steps as the best has to agree.
     """
-    ledgers = defaultdict(list)
+    ledgers, stamps = defaultdict(list), {}
     for entry in entries:
         own = entry["self_account"]
         side = (entry["payee_account"] == own) - (entry["payer_account"] == own) if own else 0
         ledgers[own, entry["currency"]].append((entry["_source_row"], side * entry["amount"], entry.get("balance")))
-    off = set()
+        stamps[entry["_source_row"]] = entry["trade_time"]
+    gaps = sorted(gaps)
+    off = set(rows)
     for ledger in ledgers.values():
-        asked = [number for number, (row, _, _) in enumerate(ledger) if row in rows]
-        if not asked or all(balance is None for _, _, balance in ledger):
-            continue
-        closings = Counter(balance for _, _, balance in ledger if balance is not None)
-        def follows(entry, turn):
-            _, moved, balance = entry
-            return bool(moved) and balance is not None and bool(closings[balance - turn * moved])
-        # The balance of a credit account is a debt and runs the other way.
-        turn = max((1, -1), key=lambda turn: sum(follows(entry, turn) for entry in ledger))
-        off.update(ledger[number][0] for number in asked if not follows(ledger[number], turn))
+        def closes(earlier, later, turn):
+            (first, _, before), (second, moved, after) = ledger[earlier], ledger[later]
+            return bool(moved and before is not None and after is not None and after - before == turn * moved
+                        and beside(first, second))
+
+        def beside(one, other):
+            return bisect_right(gaps, max(one, other)) == bisect_right(gaps, min(one, other))
+        readings = {}
+        for step, turn in ((step, turn) for step in (1, -1) for turn in (1, -1)):
+            # steps[n]: whether the printed pair (n, n + 1) closes under this reading.
+            readings[step, turn] = [closes(*((n, n + 1) if step == 1 else (n + 1, n)), turn) for n in range(len(ledger) - 1)]
+        totals = {reading: sum(steps) for reading, steps in readings.items()}
+        holders = defaultdict(list)
+        for row, _, balance in ledger:
+            if balance is not None:
+                holders[balance].append(row)
+        for number, (row, moved, balance) in enumerate(ledger):
+            if row not in rows or not moved or balance is None:
+                continue
+            around = [n for n in (number - 1, number) if 0 <= n < len(ledger) - 1]
+            others = {reading: totals[reading] - sum(steps[n] for n in around) for reading, steps in readings.items()}
+            best = max(others.values())
+            likely = [reading for reading, count in others.items() if count * 2 >= best]
+            if best < _CHAIN_STEPS or not all(beside(row, ledger[n][0]) for n in (number - 1, number + 1) if 0 <= n < len(ledger)):
+                continue
+            alone = not any(stamps[other] == stamps[row] for other in holders[balance] if other != row)
+            if alone and all(0 <= number - step < len(ledger) and all(readings[step, turn][n] for n in around)
+                             for step, turn in likely):
+                off.discard(row)
+            elif len(holders[balance]) == 1:
+                before = [holders.get(balance - turn * moved, ()) for turn in {turn for _, turn in likely}]
+                if all(len(found) == 1 and stamps[found[0]] <= stamps[row] for found in before):
+                    off.discard(row)
     return off
 
 
@@ -409,8 +447,11 @@ class PostingEvidence:
             plan["_posting_claim_origins"] = {n:sorted([list(pair) for pair in coords]) for n, coords in origins.items()}
         for path, cells in self.identifiers.items():
             places = {record["record_no"]: record["source_row"] for record in plan["records"] if record["member_path"] == path}
-            off = _off_chain([{**entry, "_source_row": places[entry["_source_row"]]} for entry in plan["rows"]
-                              if entry["_source_row"] in places], {number for _, number, _ in cells})
+            entries = [{**entry, "_source_row": places[entry["_source_row"]]} for entry in plan["rows"]
+                       if entry["_source_row"] in places]
+            waiting = {record["source_row"] for record in plan["records"]
+                       if record["member_path"] == path and record["disposition"] in {"unresolved", "review"}}
+            off = _off_chain(entries, {number for _, number, _ in cells}, waiting)
             self.claims[path].extend((section, number, column, "row", number, "pending")
                                      for section, number, column in cells if number in off)
         if not plan["rows"] or not self.claims:
