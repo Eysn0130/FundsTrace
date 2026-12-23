@@ -127,7 +127,6 @@ body.analysis-workspace { height: 100dvh; background: var(--surface-raised); }
 }
 .analysis-table-action .btn { min-height: var(--control-height-compact); padding: 3px 8px; }
 .analysis-table-action .btn + .btn { margin-left: 6px; }
-.analysis-table .analysis-timing { white-space: nowrap; }
 /* A table cell grows past this height; the narrow layout turns cells into blocks, which would be cut by it. */
 @container findings (width >= 960px) {
   .analysis-results > .analysis-table-shell > .analysis-table-scroll > .analysis-table > tbody > tr > td { height: 36px; padding-block: 3px; }

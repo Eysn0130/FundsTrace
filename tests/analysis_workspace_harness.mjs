@@ -1101,4 +1101,9 @@ test('the narrow findings layout never fixes the height of a result cell', () =>
   const fixed = rules.filter(rule => /\.analysis-table\s*>\s*tbody\s*>\s*tr\s*>\s*td\b/.test(rule.selector) && /(^|;)\s*height:\s*\d/.test(rule.body));
   assert.ok(fixed.length > 0);
   for (const rule of fixed) assert.equal(rule.scope, '@container findings (width >= 960px)', rule.selector);
+  // A cycle's timing may break between its start, its end and its span, so three actions are never pushed past the right
+  // edge of a table that is wide enough to be a table; each of the three stays on one line.
+  const timing = rules.filter(rule => /\.analysis-timing\b(?!\s+span)/.test(rule.selector.split(',').find(part => /\.analysis-timing\b/.test(part)) || 'span') && /white-space:\s*nowrap/.test(rule.body));
+  assert.deepEqual(timing.map(rule => rule.selector), []);
+  assert.ok(rules.some(rule => /\.analysis-timing span/.test(rule.selector) && /white-space:\s*nowrap/.test(rule.body)));
 });
