@@ -94,7 +94,8 @@ class Facts:
     # it is what canvas_library sets side by side.
     paid: dict = field(default_factory=dict)
     documents: list = field(default_factory=list)
-    absent: bool = False  # No document has the contract asked for, so nobody can say who its two sides are.
+    # No document has the contract the person asked for, nor did they name the other side: nobody can say who it is.
+    absent: bool = False
     agreed: object = None
     repeats: int = 0
     # What was read for the last question of the same session that read anything.
@@ -252,6 +253,8 @@ def _settled(given, own):
     other = "payee" if side == "payer" else "payer"
     if (side not in given or ours(given[side])) and not (other in given and ours(given[other])):
         given.setdefault(side, OWN)
+        if other not in given and given.get("party", OWN) not in OWN_WORDS and not ours(given["party"]):
+            given[other] = given.pop("party")  # The same records, and the other direction is told along with them.
         return given
     # The two say opposite things. Neither is guessed at: both directions are shown, each with its sides named.
     named = [given.pop(name) for name in ("payer", "payee") if name in given]
@@ -382,6 +385,16 @@ class Flows:
                     self._parties()) if empty else ""))
         return block + note
 
+    def named(self, snap):
+        """Whether the question names another party of the case."""
+        with database.checked_read(snap, "select flow_no from ledger_rows"):
+            names = snap.connection.execute("""select distinct unnest([peer_name,peer_account]) from ledger_rows
+                except select unnest([own_name,own_account]) from ledger_rows""").fetchall()
+        asked = re.sub(r"\s", "", self.facts.question)
+        return bool(re.search(r"给了?(?![了多谁他她我本钱过出])\w", asked)) or any(
+            name in asked or name[-2:] in asked and not name.isdigit() or name.isdigit() and name[-4:] in asked
+            for name, in names if name and len(name) > 1)
+
     def _block(self, db, given):
         facts = self.facts
         scope(db, facts)
@@ -497,16 +510,13 @@ class Flows:
                 {"under", "at_most"} if side == "under" else {"over", "at_least"}) and "amount" not in facts.objected:
             facts.objected.add("amount")
             doubts.append("用户像是问这个数" + ("以下的，这次填的是以上" if side == "under" else "以上的，这次填的是以下"))
-        if doubts:
-            raise Refused("核对条件：" + "；".join(doubts) + "。填错了就改正再查，没填错就照原条件再查一次。")
         way = _asked_way(asked, facts.own, facts.parties)
         side = next((name for name in ("payer", "payee") if name in given and (
             given[name] in OWN_WORDS or given[name] in facts.own)), None)
-        if way and side and side != way:
+        if way and side and side != way and "side" not in facts.objected:
             facts.objected.add("summary")  # Said along with this one.
-            # The words may still mean the other way, so this asks for a second look and never says which is right.
-            self._object("side", "核对方向：用户的话像是问" + ("本方付出、别人收的钱" if way == "payer" else "本方收进、别人付的钱")
-                         + "，和这次填的相反。填错了就改 money 再查，没填错就照原条件再查一次。摘要、对方等条件也按用户的话补上。")
+            facts.objected.add("side")
+            doubts.append("用户像是问" + ("本方付出、别人收的钱" if way == "payer" else "本方收进、别人付的钱") + "，这次 money 填的相反")
         if not {"payer", "payee", "party", "trade_no"} & {
                 name for name in given if given[name] not in OWN_WORDS} and given.get("by") not in ("对方", RETURNED):
             words = {row[0] for row in db.execute("select distinct summary from ledger_rows where summary is not null limit 500").fetchall()}
@@ -515,8 +525,12 @@ class Flows:
                 rest = rest.replace(word, " ")
             named = [name for name in facts.parties if any(name[at:] in rest for at in range(len(name) - 1))]
             # A tail shared by several names names none of them.
-            if len(named) == 1:
-                self._object("party", f"用户提到的“{named[0]}”是本案的对方，不是日期或别的词。把它填进 payer、payee 或 party 再查。")
+            if len(named) == 1 and "party" not in facts.objected:
+                facts.objected.add("party")
+                doubts.append(f"用户提到的“{named[0]}”是本案的对方，不是日期或别的词，这次没有填进 payer、payee 或 party")
+        if doubts:
+            # All at once: told one after another, the model takes the second for a reason to undo the first.
+            raise Refused("核对条件：" + "；".join(doubts) + "。填错或漏填的，几处一起改好再查。没填错的保持不变。")
         if not {"summary", "trade_no", "file", "original"} & given.keys() and given.get("by") not in ("摘要", RETURNED) and "party" not in facts.objected:
             words = [row[0] for row in db.execute("""select summary from ledger_rows where nullif(trim(summary),'') is not null
                 group by 1 order by count(*) desc, 1 limit 500""").fetchall()]

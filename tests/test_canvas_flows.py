@@ -298,7 +298,7 @@ def test_conditions_are_held_to_the_question(ask):
     paid, received = canvas_flows.MONEY
     asked = ask()
     asked.facts.question = "他一共借出去多少钱？"
-    assert "核对方向" in asked(money=received) and "| CNY | 4 | 87,000.00 |" in asked(money=received)
+    assert "money 填的相反" in asked(money=received) and "| CNY | 4 | 87,000.00 |" in asked(money=received)
     asked = ask()
     asked.facts.question = "戊咨询的服务费付了吗，他还收过什么"
     assert "“合成戊咨询”是本案的对方" in asked(money=received)
@@ -307,7 +307,7 @@ def test_conditions_are_held_to_the_question(ask):
     assert "36,500.00" in asked(money=paid, summary="咨询费")
     asked = ask()
     asked.facts.question = "收他钱最多的是谁？"
-    assert "核对方向" in asked(money=received, by="对方") and "合成戊咨询" in asked(money=paid, by="对方")
+    assert "money 填的相反" in asked(money=received, by="对方") and "合成戊咨询" in asked(money=paid, by="对方")
 
 
 def test_a_question_on_loans_is_pointed_to_what_the_books_call_loans(ask):
@@ -334,7 +334,7 @@ def test_a_direction_is_objected_to_only_where_the_question_leaves_no_doubt(ask,
     for money in canvas_flows.MONEY:
         asked = ask()
         asked.facts.question = question
-        said.append("核对方向" in asked(money=money, party="合成丁"))
+        said.append("money 填的相反" in asked(money=money, party="合成丁"))
     assert tuple(said) == objected
 
 
@@ -435,3 +435,14 @@ def test_a_day_that_cannot_be_read_may_be_a_name(ask):
     text = ask()(when="乙商贸", money="本方收入，别人给了本方钱")
     assert "本案有个对方叫“合成乙商贸”" in text and "| 付款方 |" not in text
     assert "本案有个对方叫" not in ask()(when="周二")
+
+
+def test_a_named_party_is_told_both_ways_and_every_doubt_at_once(ask):
+    paid, received = canvas_flows.MONEY
+    text = ask()(money=paid, party="丁")
+    assert "| 合成甲 | 合成丁 | CNY | 1 | 8,000.00 |" in text and "反过来看，合成丁 付给 合成甲" in text and "700.00" in text
+    asked = ask()
+    asked.facts.question = "合成丁一共付给他多少钱？"
+    text = asked(money=paid)
+    assert "money 填的相反" in text and "“合成丁”是本案的对方" in text
+    assert "核对条件" not in asked(money=received, payer="合成丁")

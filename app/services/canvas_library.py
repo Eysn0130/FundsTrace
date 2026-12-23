@@ -43,6 +43,14 @@ def numbers(text):
     return list(dict.fromkeys(match[0].upper() for match in NUMBER.finditer(text)))
 
 
+# The number of a payment reads like a contract's.
+_PAYMENT = re.compile(rf"(?:流水|交易|订单|凭证|单)(?:编?号码?)?(?:是|为|[：:])?\s*(?:{NUMBER.pattern})", NUMBER.flags)
+
+
+def contracts(question):
+    return numbers(_PAYMENT.sub(" ", question))
+
+
 def _clauses(text):
     return [one.strip() for one in re.split(r"(?<=[。；;])|\n+", text) if one.strip()]
 
@@ -98,6 +106,7 @@ def look(case, query, facts):
     """The quoted passages, as one block of the answer."""
     facts.used = True
     grant = lookup.bind(case)
+    facts.absent = bool(contracts(facts.question))
     if grant is None or not grant.head:
         return "**本案知识库里还没有资料**，合同、笔录等文字内容无从查起。"
     documents = library.snapshot(grant.root, grant.head)["documents"]
@@ -116,7 +125,7 @@ def look(case, query, facts):
         if len(asked) == 1:
             facts.agreed = _agreed(asked[0], found)
         missing = [one for one in asked if not any(one in numbers("\n".join([doc["name"], *clauses])) for doc, clauses in found)]
-        facts.absent = not found
+        facts.absent = facts.absent and not found
         if missing:
             blocks.append(f"**本案知识库里没有出现 {'、'.join(missing)}**。")
         if len(found) > DOCUMENTS:

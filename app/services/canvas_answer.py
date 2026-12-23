@@ -132,8 +132,9 @@ def _results(facts, cited):
     if missing := [one for one in empty if one not in shown]:
         said.append("另外按以下条件没有查到流水：" + "；".join(dict.fromkeys(map(_condition, missing))) + "。")
         said += dict.fromkeys(note for one in missing for note in re.findall(r"本案流水里没有出现“[^”]*”。", one))
-    if facts.absent and not found and _PAID.search(facts.question):
-        said.append("没有找到写有这个编号的合同，不知道签约双方是谁，实际付了多少没有核对。说出对方姓名就可以查流水。")
+    if facts.absent and _PAID.search(facts.question):
+        said.append(("以上流水不是按这份合同查的。" if found or facts.flows else "")
+                    + "没有找到写有这个编号的合同，不知道签约双方是谁，这份合同实际付了多少没有核对。说出对方姓名就可以按对方查流水。")
     if _of_documents(facts) and not facts.documents:
         said.append("合同等资料这次没有查。")
     if facts.nothing:
