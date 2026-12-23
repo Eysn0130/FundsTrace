@@ -54,6 +54,7 @@ def test_a_column_named_for_the_other_party_and_holding_accounts_is_its_account(
     (HEAD, lambda i: account(i % 3), lambda i: f"合成{'甲乙丙丁戊己庚辛'[i % 8]}{i}"),
     # The values are accounts, the heading does not say whose.
     ([*HEAD[:3], "单位代码", *HEAD[4:]], account, None), ([*HEAD[:3], "代码", *HEAD[4:]], account, None),
+    ([*HEAD[:3], "列七", *HEAD[4:]], account, None), ([*HEAD[:3], "标识", *HEAD[4:]], account, None),
     ([*HEAD[:3], "对方流水号", *HEAD[4:]], account, None)])
 def test_one_kind_of_evidence_alone_names_no_account(head, value, name):
     plan = read(head, value, name or (lambda i: f"合成乙{i % 6}"))
