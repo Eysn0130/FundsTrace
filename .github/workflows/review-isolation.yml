@@ -10,12 +10,14 @@ on:
       - app/services/official_review_*.py
       - app/services/review_isolation_win.py
       - app/services/desktop_model_trial.py
+      - app/services/knowledge/agent.py
       - requirements-dev.lock
       - desktop/review-runtime/**
       - scripts/test-review-isolation-standard-user.ps1
       - desktop/harness/runtime/**
       - tests/test_official_review_*.py
       - tests/test_review_workspace.py
+      - tests/test_knowledge_agent.py
       - .github/workflows/review-isolation.yml
   schedule:
     - cron: '17 19 * * *'
@@ -58,6 +60,9 @@ jobs:
           echo "FUNDS_TRACE_REVIEW_FILES=$RUNNER_TEMP/review-files" >> "$GITHUB_ENV"
       - name: Review contract with the real Harness
         run: python -m pytest tests/test_official_review_runtime.py tests/test_official_review_archive.py tests/test_review_workspace.py tests/test_official_review_tools.py tests/test_official_review_mcp.py tests/test_official_review_isolation.py -q
+      # The library assistant starts the same installation through its own entry; -v names the test that did.
+      - name: Library question with the real Harness
+        run: python -m pytest tests/test_knowledge_agent.py -v -rs
 
   windows:
     runs-on: windows-2022
