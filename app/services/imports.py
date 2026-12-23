@@ -5363,7 +5363,8 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
             with original:
                 cells = import_originals.read_cells(original, session['suffix'], members[0], document, evidence,
                                                     {item['source_row'] for item in items}, review_profile,
-                                                    for_layout=unclassified_trial_csv, physical_presence=True)
+                                                    for_layout=unclassified_trial_csv, physical_presence=True,
+                                                    shown_dates=True)
                 if active_book_batch is not None:
                     original.seek(0)
                     with import_originals.csv_original_records(original, members[0]["encoding"], document,
@@ -5455,6 +5456,11 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
                                     or recorded[0].get('column') != original_heading):
                                 raise ValueError('方向用途与已登记原格不一致')
                         cell.update(header=original_heading, header_row=first, fields=['direction'])
+                # Every check above compared the stored scalars. What goes out shows a
+                # workbook date cell as its sheet does, like the same cell of an .xls.
+                for cell in row_cells:
+                    if (shown := cell.pop('shown', None)) is not None:
+                        cell.update(value=shown, kind='date')
                 item['original'] = row_cells
         except (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error, zipfile.BadZipFile, import_originals.ET.ParseError):
             original_error = '原始单元格暂无法读取，请另存原件查看'

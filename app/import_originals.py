@@ -250,8 +250,63 @@ def _csv_rows(source, encoding, document, wanted, profile, *, for_layout=False):
     return result
 
 
-def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, value_budget=MAX_PAGE_BYTES):
-    """Stream original XML scalars; never round-trip floats or execute formulas."""
+class _Kinds(dict):
+    """Cell kinds by (row, column), with the sheet's rendering of date cells beside them."""
+
+    def __init__(self):
+        super().__init__()
+        self.shown = {}
+
+
+def _xlsx_shown_dates(archive, metadata, workbook):
+    """How this workbook's date cells read on the sheet, by the import reader's own rule.
+
+    Returns ``shown(style, serial text)``: the date, time or timestamp the sheet
+    shows for a numeric cell whose style is a date format, else None. The style
+    classes and the 1900/1904 epoch are openpyxl's, which the import reads with,
+    so a row looked up again shows the value that was read. Elapsed-time formats
+    and serials outside the calendar keep their stored number."""
+    from openpyxl.styles.numbers import is_datetime
+    from openpyxl.styles.stylesheet import Stylesheet
+    from openpyxl.utils.datetime import CALENDAR_MAC_1904, CALENDAR_WINDOWS_1900, from_excel
+    try:
+        styles = Stylesheet.from_tree(metadata(archive, 'xl/styles.xml'))
+    except KeyError:
+        return lambda style, text: None
+    dates, elapsed = set(styles.date_formats), set(styles.timedelta_formats)
+    formats = [style.numFmtId for style in styles.cell_styles]
+    properties = workbook.find('{*}workbookPr')
+    epoch = (CALENDAR_MAC_1904 if properties is not None and properties.attrib.get('date1904', '0').lower() in {'1', 'true'}
+             else CALENDAR_WINDOWS_1900)
+
+    def shown(style, text):
+        if style not in dates or style in elapsed:
+            return None
+        try:
+            serial = float(text) if any(mark in text for mark in '.eE') else int(text)
+            # Excel shows no date for a negative serial; it stays the stored number.
+            if serial < 0:
+                return None
+            value = from_excel(serial, epoch)
+        except (ValueError, OverflowError):
+            return None
+        fmt = styles.custom_formats.get(formats[style]) or _builtin_format(formats[style])
+        if table_import._shown_date_only(value, fmt, is_datetime):
+            value = value.date() if isinstance(value, dt.datetime) else value
+        return _scalar(value)
+    return shown
+
+
+def _builtin_format(number):
+    from openpyxl.styles.numbers import BUILTIN_FORMATS
+    return BUILTIN_FORMATS.get(number, 'General')
+
+
+def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, value_budget=MAX_PAGE_BYTES, shown_dates=False):
+    """Stream original XML scalars; never round-trip floats or execute formulas.
+
+    The scalars are always the stored ones. With ``shown_dates`` the returned
+    kinds also carry ``shown``: for each date cell, how the sheet shows it."""
     def metadata(archive, name):
         if archive.getinfo(name).file_size > MAX_PAGE_BYTES:
             raise ValueError('工作簿元数据超出来源阅览范围')
@@ -262,7 +317,9 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, 
         if len(infos) > 2048 or sum(info.file_size for info in infos) > 300 * 1024 * 1024:
             raise ValueError('工作簿展开大小超出来源阅览范围')
         links = {item.attrib['Id']: item for item in metadata(archive, 'xl/_rels/workbook.xml.rels')}
-        sheets = [sheet for sheet in metadata(archive, 'xl/workbook.xml').findall('.//{*}sheet')
+        workbook = metadata(archive, 'xl/workbook.xml')
+        shown = _xlsx_shown_dates(archive, metadata, workbook) if shown_dates else None
+        sheets = [sheet for sheet in workbook.findall('.//{*}sheet')
                   if links[next(value for key, value in sheet.attrib.items() if key.endswith('}id'))].attrib.get('Type', '').endswith('/worksheet')]
         sheet = sheets[sheet_index - 1]
         if sheet_name and sheet.attrib['name'] != sheet_name:
@@ -275,7 +332,7 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, 
         path = posixpath.normpath(target.lstrip('/') if target.startswith('/') else 'xl/' + target)
         if not path.startswith('xl/') or '\\' in path:
             raise ValueError('工作表来源位置无效')
-        result, strings, kinds, size = {}, set(), {}, 0
+        result, strings, kinds, size = {}, set(), _Kinds(), 0
         last_requested = max(wanted)
         number, previous_row, previous_column, parent = None, 0, 0, None
         with archive.open(path) as stream:
@@ -330,6 +387,10 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, 
                             text = ('shared', int(value.text)); strings.add(text[1])
                         else:
                             text = value.text or '' if value is not None else ''
+                            if shown is not None and text and kind in (None, 'n'):
+                                date = shown(int(node.attrib.get('s', 0)), text)
+                                if date is not None:
+                                    kinds.shown[number, column] = date
                         if isinstance(text, str):
                             size += len(text.encode('utf-8'))
                             if len(text) > 16384 or size > value_budget:
@@ -434,7 +495,7 @@ def _scalar(value):
 
 
 def read_cells(source, suffix, member, document, evidence, positions, profile, *, for_layout=False,
-               physical_presence=False):
+               physical_presence=False, shown_dates=False):
     if not positions:
         return {}
     # A frozen v185 table may carry a physical scope from the old reference
@@ -459,8 +520,9 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
             match = re.search(r'(?:^|/)worksheets/([0-9]{4})$', path)
             if match is None:
                 raise ValueError('工作表坐标未登记')
-            reader = _xlsx_rows if member['encoding'] == 'xlsx' else _xls_rows
-            return reader(stream, int(match[1]), document.get('sheet', ''), wanted)
+            if member['encoding'] == 'xlsx':
+                return _xlsx_rows(stream, int(match[1]), document.get('sheet', ''), wanted, shown_dates=shown_dates)
+            return _xls_rows(stream, int(match[1]), document.get('sheet', ''), wanted)
         return _csv_rows(stream, member['encoding'], document, wanted, profile, for_layout=for_layout), {}
 
     if suffix in {'.zip', '.rar', '.7z'}:
@@ -549,6 +611,8 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
             position = (number, index + 1)
             cell = {'column': index + 1, 'header': header, 'value': value, 'fields': fields,
                     'kind': kinds.get(position, 'text')}
+            if shown_dates and position in getattr(kinds, 'shown', ()):
+                cell['shown'] = kinds.shown[position]
             if physical_presence:
                 # XLSX has physical cell records even for explicitly empty cells.
                 cell['present'] = member['encoding'] != 'xlsx' or position in kinds
