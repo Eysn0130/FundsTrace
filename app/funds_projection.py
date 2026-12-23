@@ -109,16 +109,24 @@ def undecided_among(case_id, selections):
         groups.setdefault(row["group_key"], {"payer": [], "payee": []})[row["side"]].append(row)
     groups = [group for group in groups.values() if group["payer"] and group["payee"]]
     # Each group as its open pairs, a pair as the records either end may be.
-    undecided = []
+    undecided, crowded = [], {}
     if groups:
         standing, _ = mirror_pairs._standing_facts(case_id)
         apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate")
         dated = mirror_pairs._precision(case_id, [row for group in groups for side in group.values() for row in side])
-        for group in groups:
-            found = mirror_pairs._open_pairs(group["payer"], group["payee"], apart, dated)
+
+        def read(payers, payees):
+            found = mirror_pairs._open_pairs(payers, payees, apart, dated)
+            if len(found) <= mirror_pairs.OPEN_PAIR_LIMIT:
+                return True, [((payer,), (payee,)) for payer, payee in found]
             # Past the limit the pairs are not listed: any payer with any payee, as the canvas marks it.
-            undecided.append([((payer,), (payee,)) for payer, payee in found] if len(found) <= mirror_pairs.OPEN_PAIR_LIMIT
-                             else [tuple([row["id"] for row in group[side]] for side in ("payer", "payee"))])
+            return False, [tuple([row["id"] for row in rows] for rows in (payers, payees))]
+
+        for group in groups:
+            whole, found = read(group["payer"], group["payee"])
+            if not whole:
+                crowded[len(undecided)] = group
+            undecided.append(found)
     for group in same_side_pairs.undecided_groups(case_id, wanted):
         members = [int(value) for value in group["member_ids"]]
         undecided.append([(members, members)] if group["open_pairs"] is None
@@ -135,11 +143,17 @@ def undecided_among(case_id, selections):
                 return True
         return False
 
+    def pairs_among(number, fact_of):
+        # Selections are read together; a group past the limit only as a whole is read again within each.
+        if number not in crowded:
+            return undecided[number]
+        return read(*([row for row in crowded[number][side] if row["id"] in fact_of] for side in ("payer", "payee")))[1]
+
     counts = []
     for selection in selections:
         fact_of = {flow_id: number for number, fact in enumerate(selection) for flow_id in fact}
         near = {number for flow_id in fact_of for number in holding.get(flow_id, ())}
-        counts.append(sum(holds_both(undecided[number], fact_of) for number in near))
+        counts.append(sum(holds_both(pairs_among(number, fact_of), fact_of) for number in near))
     return counts
 
 

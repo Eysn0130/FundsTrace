@@ -388,6 +388,9 @@ def _project_results(rows, result_key, group):
                 item["value"] = total(item["transactions"])
             elif item["dim"] == "cnt":
                 item["value"] = item["transactions"]["cnt"]
+            elif item["dim"] == "avg_amount" and total(item["transactions"]) is None:
+                # The mean of the known amounts alone is not the account's mean.
+                item["value"] = None
     for (item, _), undecided in zip(counted, _undecided([selected for _, selected in counted])):
         item["undecided_groups"] = undecided
 
@@ -450,6 +453,7 @@ def _grouped(flows, algorithm, result_key, **options):
               "unassessed_observations": sum(group.get("unassessed_observations", 0) for group in by_currency)}
     if not flows or all("fact_status" in row for row in flows):
         result["funds"] = funds_projection.summarize_rows(flows)
+        result["transactions"] = funds_projection.transaction_fields(flows)
     result.update(time_ordering="unknown" if len(transaction_time.domains(flows)) > 1 else "within_basis")
     return result
 

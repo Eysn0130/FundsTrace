@@ -105,3 +105,67 @@ def test_a_group_with_one_record_outside_the_finding_is_not_counted(client, make
     ids = [int(row["id"]) for row in client.get(f"/api/v1/cases/{cid}/flows").json()["items"]]
     left, right = ids
     assert funds_projection.undecided_among(cid, [[[left]], [[left], [right]], [[left, right]], []]) == [0, 1, 0, 0]
+
+
+def test_every_currency_is_in_the_algorithm_totals(client, database, make_case):
+    cid = _pending_pair(client, database, make_case, "Synthetic two currencies")
+    insert_flow(database, cid, "SYN-X0", "SYN-Y0", "7.00", currency="USD", minute=9)
+    result = run(client, cid, algorithms=["cycles", "fast_flows", "outliers"])
+    totals = [{"currency": "CNY", "amount": "254.00"}, {"currency": "USD", "amount": "7.00"}]
+    assert result["source_snapshot"]["amount_totals"] == totals
+    for name in ("cycles", "fast_flows", "outliers"):
+        assert (result[name]["transactions"]["cnt"], result[name]["transactions"]["amount_totals"]) == (8, totals), name
+
+
+def test_a_mean_over_an_unknown_amount_is_not_stated(client, database, make_case):
+    cid = make_case("Synthetic unknown amount mean")
+    insert_flow(database, cid, "SRC", "SYN-H", "1000.00")
+    for index in range(6):
+        for minute in range(2):
+            insert_flow(database, cid, "SRC", f"SYN-{index}", "1.00", minute=10 + index * 2 + minute)
+
+    def mean():
+        found = run(client, cid, algorithms=["outliers"], out_sigma=1.5)["outliers"]["outliers"]
+        [row] = [row for row in found if row["account"] == "SYN-H"]
+        assert row["dim"] == "avg_amount"
+        return row["value"]
+
+    assert mean() == "1000.00"
+    insert_flow(database, cid, "SRC", "SYN-H", None, minute=1)
+    assert mean() is None
+    report = client.post("/api/analysis/report", json={
+        "case_id": cid, "params": {"algorithms": ["outliers"], "out_sigma": 1.5}}).text
+    assert "CNY 金额待定" in _cells(report) and "1,000.00" not in _cells(report.split("<script")[0])
+
+
+def test_a_group_past_the_pair_limit_is_read_within_each_finding(client, make_case, monkeypatch):
+    from app import funds_projection, mirror_pairs
+
+    cid = make_case("Synthetic crowded group")
+    register(client, cid, payer("2026-01-02 10:00:00", "2026-01-02 10:00:20", "2026-01-02 10:00:40"))
+    register(client, cid, payee("2026-01-02 10:00:10", "2026-01-02 10:00:30"))
+    rows = {row["trade_time"][-2:]: int(row["id"]) for row in client.get(f"/api/v1/cases/{cid}/flows").json()["items"]}
+    left, right, every = [rows["00"]], [rows["10"]], [[value] for value in rows.values()]
+    expected = funds_projection.undecided_among(cid, [every, [left, right]])
+    assert expected == [1, 1]
+    monkeypatch.setattr(mirror_pairs, "OPEN_PAIR_LIMIT", 2)
+    assert funds_projection.undecided_among(cid, [every, [left, right]]) == expected
+    # Told apart, the two are no open pair, however many the whole group still has.
+    monkeypatch.setattr(mirror_pairs, "_standing_facts", lambda case_id: (
+        {frozenset((left[0], right[0])): ("separate", None)}, None))
+    assert funds_projection.undecided_among(cid, [every, [left, right]]) == [1, 0]
+
+
+def test_two_records_on_one_side_are_a_group_too(client, database, make_case, monkeypatch):
+    from app import funds_projection, same_side_pairs
+
+    cid = make_case("Synthetic same side group")
+    for minute in range(3):
+        insert_flow(database, cid, "A", "B", "5.00", minute=minute)
+    first, second, third = [row["id"] for row in database.q("select id from flows where case_id=? order by id", [cid])]
+    group = {"member_ids": [str(first), str(second), str(third)], "open_pairs": [[str(first), str(second)]]}
+    monkeypatch.setattr(same_side_pairs, "undecided_groups", lambda case_id, ids: [group])
+    selections = [[[first], [second]], [[first], [third]], [[first, second], [third]]]
+    assert funds_projection.undecided_among(cid, selections) == [1, 0, 0]
+    group["open_pairs"] = None
+    assert funds_projection.undecided_among(cid, selections) == [1, 1, 1]
