@@ -1044,12 +1044,15 @@ def flagged_books(facts):
                   and not fact.get("reversal") and not fact["refund"]]
         against = {fact["row"] for fact in proved if moved[fact["row"]] != {fact["flag"]}}
         same = len(proved) - len(against)
+        # A minus beside 出 that lowers the balance speaks for the flags too, unless the balance is a debt.
+        minus = any(fact["flag"] == "out" and fact.get("flagged_negative") and not fact["held"]
+                    and moved.get(fact["row"]) == {"out"} for fact in ledger)
         if same and against:
             # Where some flags hold, a posting order the clock does not follow is likelier than a flag
             # written wrong: the row printed beside it must be against it too.
             printed = _movements(ledger, clocks=False)
             doubted = {row for row in against if printed.get(row) != moved[row]}
-            proved, against = [fact for fact in proved if fact["row"] not in doubted], against - doubted
+            against -= doubted
         meaning, shown = _balance_meaning(ledger, moved)
         solvent = all(Decimal(fact["balance"]) >= 0 for fact in ledger if fact.get("balance") is not None)
         if meaning == "owed" and same * 10 <= len(against):
@@ -1057,10 +1060,10 @@ def flagged_books(facts):
         elif not against:
             verdict = "question" if meaning == "conflict" and not same else "stand"
         elif not same:
-            verdict = ("reversed" if meaning == "held" and solvent and len(against) >= 3
+            verdict = ("reversed" if meaning == "held" and solvent and not minus and len(against) >= 3
                        and len(against) * 2 >= len(spoken) else
                        "contradicted" if len(against) < 3 and len(against) * 2 < len(spoken) - 1 else "question")
-        elif min(same, len(against)) * 5 >= len(proved):
+        elif min(same, len(against)) * 5 >= same + len(against):
             verdict = "question"
         elif same > len(against):
             verdict = "rows"
@@ -1094,7 +1097,7 @@ def flag_outcomes(books, proven, paired):
     """
     outcomes = {}
     for ledger, moved, verdict, against in books:
-        proofs, signs, proved = defaultdict(set), defaultdict(set), {}
+        proofs, signs, proved = defaultdict(Counter), defaultdict(set), {}
         for fact in ledger:
             key = fact["path"], fact["row"]
             if not fact["flag"] or key in paired:
@@ -1126,16 +1129,19 @@ def flag_outcomes(books, proven, paired):
                     direction = None
                 proved[key] = direction
                 if direction:
-                    proofs[fact["flag"], bool(fact["held"])].add(direction)
-        notation = "+" not in signs["out"] and "-" not in signs["in"] and verdict in {"stand", "rows", "owing", "unshown"}
+                    proofs[fact["flag"], bool(fact["held"])][direction] += 1
+        minus_is_out = "+" not in signs["out"] and "-" not in signs["in"]
+        notation = minus_is_out and verdict in {"stand", "rows", "owing", "unshown"}
         for fact in ledger:
             key = fact["path"], fact["row"]
             if key not in proved:
                 continue
             plain = proofs[fact["flag"], False]
-            peers = plain | proofs[fact["flag"], True] if fact["held"] else plain
-            if verdict == "question" or notation and len(plain) == 2 and proved[key] != "out":
-                direction = None  # One 出 read as received where every other minus is money out proves neither.
+            peers = plain + proofs[fact["flag"], True] if fact["held"] else plain
+            if minus_is_out and not fact["held"] and plain["in"] * 5 < plain.total():
+                peers = {"out"}
+            if verdict == "question" or minus_is_out and (proved[key] == "in" or not proved[key] and set(peers) == {"in"}):
+                direction = None  # A balance against the table's own way of writing it may be a row left out.
             elif proved[key]:
                 direction = proved[key], WITNESS_BASIS if fact.get("witness") else RUNNING_BASIS
             elif len(peers) == 1:

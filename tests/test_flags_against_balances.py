@@ -366,3 +366,17 @@ def test_an_overdrawn_ledger_printed_out_of_order_waits(client, make_case):
     first, second, third = _book(A, movements, start="0.00", wrong=True)
     case_id, records = _read(client, make_case, [third, first, second])
     assert _money_flows(client, case_id) == [] and len(_undecided(records)) == 3
+
+
+def test_one_minus_the_balances_read_as_received_waits_where_every_payment_has_one(client, make_case):
+    """Every 出 is written with a minus and every 进 without: a row left out may make one look received."""
+    movements = [("out", "20.00", "转账"), ("in", "35.00", "转账"), ("out", "7.00", "转账"), ("out", "11.00", "转账"),
+                 ("in", "4.00", "转账"), *(("out", f"{number}.30", "转账") for number in range(1, 6))]
+    kept = _book(A, movements)
+    for row in kept:
+        row[3] = row[3] if row[4] == FLAG["in"] else "-" + row[3]
+    for row in kept[3:]:  # 22.00 more came in before the 11.00 than the export shows.
+        row[5] = f"{Decimal(row[5]) + 22:.2f}"
+    case_id, records = _read(client, make_case, kept)
+    assert _money_flows(client, case_id) == _flows(A, [*movements[:3], *movements[4:]])
+    assert _undecided(records) == [5]
