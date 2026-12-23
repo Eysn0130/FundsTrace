@@ -35,7 +35,7 @@ def select(output):
         if not match:
             continue
         device, description, total, available = match.groups()
-        if not re.search(r"\b(?:NVIDIA (?:GeForce|RTX|Quadro|TITAN)|Radeon (?:RX|PRO W)|Intel\(R\) Arc\(TM\) (?:A\d|B[5-9]))", description, re.I):
+        if not re.search(r"\b(?:NVIDIA (?:GeForce|RTX|Quadro|TITAN)|Radeon (?:RX|PRO W)|Intel\(R\) Arc\(TM\) (?:Pro )?(?:A\d|B[5-9]))", description, re.I):
             continue
         if 6400 <= int(available) <= int(total) and int(total) >= 7500:
             identity = sha256(f"{description}/{total}/{DIGEST}".encode()).hexdigest()

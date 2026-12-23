@@ -64,7 +64,8 @@ def test_canvas_desktop_registration(books, client, desktop, make_case):
     for change in ({"caseKey": str(cid) + "-prior"}, {"canvasId": str(other)}, {"revision": "a" * 32}):
         send(desktop, {"method": "tools/list", **owner, **change}, 409)
     grant = register(desktop, owner)
-    assert "先用" in call(desktop, grant, "query", sql=RIVALS)
+    # A follow-up question may start with the query itself.
+    assert "SYN-Q1" in call(desktop, grant, "query", sql=RIVALS)
     assert "source_records" in call(desktop, grant, "schema")
     call(desktop, grant, "query", 400, sql=RIVALS, case_id=cid + 1)
     assert "SYN-Q1" in call(desktop, grant, "query", sql=RIVALS)

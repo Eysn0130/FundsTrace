@@ -2,6 +2,7 @@
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 import json
+import re
 from uuid import uuid4
 
 from .. import analysis_snapshot, principal_ledger, table_financial
@@ -13,6 +14,8 @@ from .decisions import evidence, import_identity
 GROUPS = ("currency", "currency,way", "currency,amount", "currency,way,amount",
           "currency,own_account,way", "currency,own_account,way,amount",
           "currency,way,peer_account", "currency,way,peer_account,peer_name")
+# For the person's own questions only.
+CANVAS_GROUPS = (*GROUPS, "currency,way,month", "currency,way,summary")
 _FIELDS = frozenset({"trade_time", "trade_date", "time_part", "currency", *table_financial.MONEY_FIELDS,
                      *(field + "_unit" for field in table_financial.MONEY_FIELDS)})
 
@@ -59,7 +62,7 @@ def _has_subquery(expr):
 
 
 def _read(snap, page, limit):
-    if page.by not in GROUPS and page.group != ():
+    if page.by not in CANVAS_GROUPS and page.group != ():
         raise database.QueryError("group", "请选择所列分组方式。")
     # A group key is rebound as original typed values, including SQL NULL,
     # never parsed from the short display or retyped by the model.
@@ -67,12 +70,12 @@ def _read(snap, page, limit):
         _selection(checked)
         params = [checked.tree]
         selection = """with chosen as (
-            select l.*, exists(select 1 from pending_members p where p.flow_no=l.flow_no) pending
+            select l.*, strftime(l."time",'%Y-%m') "month", exists(select 1 from pending_members p where p.flow_no=l.flow_no) pending
             from ledger_rows l semi join json_execute_serialized_sql(?) f on f.flow_no=l.flow_no
         ) """
         if page.group is None:
             # Counterparties are listed largest first within a currency and way, so the first page answers "who most".
-            order = page.by.replace("peer_account", "total desc nulls last,observed desc nulls last,peer_account", 1)
+            order = re.sub("(peer_account|summary)", r"total desc nulls last,observed desc nulls last,\1", page.by, count=1)
             sql = selection + f""", ranked as (
                 select *, row_number() over (partition by {page.by},fact_key order by flow_no) rn
                 from chosen
@@ -204,6 +207,8 @@ class Drill:
                 return _original(snap, page, self.chars)
         else:
             page = Page(target["sql"], target["by"])
+            if not self.by_number and page.by not in GROUPS:
+                raise database.QueryError("group", "请选择所列分组方式。")
         columns, rows = _read(snap, page, self.rows)
         grouping = page.group is None
         lines = ["handle | " + " | ".join(columns)]

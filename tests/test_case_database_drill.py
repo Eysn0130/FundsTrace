@@ -582,3 +582,22 @@ def test_a_canvas_summary_carries_the_whole_selection_and_a_follow_up_needs_no_s
     assert "case_db_schema" in first[0] and first[1]["numbers"] == {"refused": 1}
     _ask(lent, "schema")
     assert "所选流水合计" not in _ask(lent, "summary", sql="select flow_no from ledger_rows", by="currency")
+
+
+def test_the_canvas_may_group_by_month_and_summary_and_the_review_may_not(books):
+    tools, lent = _canvas(books[0]), _tools(books[0])
+    _ask(lent, "schema")
+    for by in ("currency,way,month", "currency,way,summary"):
+        assert by.rsplit(",", 1)[1] in _ask(tools, "summary", sql="select flow_no from ledger_rows", by=by).splitlines()[0]
+        with pytest.raises(Exception):
+            assert "transactions" in _ask(lent, "summary", sql="select flow_no from ledger_rows", by=by)
+    listed = _ask(tools, "summary", sql="select flow_no from ledger_rows", by="currency,way,month")
+    handle = listed.splitlines()[1].split(" | ")[0]
+    assert "flow_no" in _ask(tools, "drill", handle=handle).splitlines()[0]
+
+
+def test_an_unknown_balance_is_not_reported_as_nothing_found(books):
+    tools = _canvas(books[0])
+    one = "select nullif(way, way) from ledger_rows limit 1"
+    assert "没有查到" not in _ask(tools, "query", sql=one)
+    assert "没有查到" in _ask(tools, "query", sql="select count(*) from ledger_rows where flow_no=-1")

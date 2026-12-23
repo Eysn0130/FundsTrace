@@ -711,7 +711,14 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
     # Each record once, in the order it first appears.
     cited = () if clue else tuple(dict.fromkeys(known[:listed]))
     return Result(text, min(total, COUNT_LIMIT), listed, more, checked.tables, digest(sql), clue, cited, truncated,
-                  len(kept) == 1 and all(value in (None, 0) for value in kept[0]))
+                  len(kept) == 1 and all(value in (None, 0) for value in kept[0]) and _totals_only(checked.tree))
+
+
+def _totals_only(tree):
+    """Whether the one row is the count or total an ungrouped statement gives even over no record."""
+    node = json.loads(tree)["statements"][0]["node"]
+    return (node["type"] == "SELECT_NODE" and not node["group_expressions"] and not node["group_sets"]
+            and case_money_guard.totals(node["select_list"]))
 
 
 def _known_records(connection, columns, rows):

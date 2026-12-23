@@ -81,6 +81,8 @@ TOOLS = {
 
 _SUMMARY = {"type": "object", "additionalProperties": False, "required": ["sql", "by"],
             "properties": {"sql": _QUERY["properties"]["sql"], "by": {"type": "string", "enum": list(drill.GROUPS)}}}
+_CANVAS_SUMMARY = {**_SUMMARY, "properties": {**_SUMMARY["properties"],
+                                              "by": {"type": "string", "enum": list(drill.CANVAS_GROUPS)}}}
 _DRILL = {"type": "object", "additionalProperties": False, "required": ["handle"],
           "properties": {"handle": {"type": "string", "pattern": "^[GDP][a-f0-9]{12}$", "maxLength": 13}}}
 # On the canvas a record may also be opened by its number, as listed by any query.
@@ -100,17 +102,17 @@ pending 是涉及待核组的观察数，excluded 是冲突排除数。核对组
 # recorded on both, and is not money that came back.
 REVERSE = """SELECT a.flow_no out_no,b.flow_no in_no,a.currency,a.amount,a.time out_time,b.time in_time,
 a.peer_name out_peer,b.peer_name in_peer FROM ledger_rows a JOIN ledger_rows b ON a.own_account=b.own_account
-AND a.currency=b.currency AND a.amount=b.amount AND a.way='出' AND b.way='入' AND a.fact_key IS DISTINCT FROM b.fact_key"""
+AND a.currency=b.currency AND a.amount=b.amount AND a.way='出' AND b.way='入' AND (a.fact_key IS DISTINCT FROM b.fact_key OR a.fact_key IS NULL)"""
 
 # For the person's own questions on the canvas. The background review keeps its text to its own question.
 _CANVAS_GUIDE = f"""
 用户没说是哪个账户时先查 accounts。只有一个就直接查它，有几个就分账户列出，不要反问。
 只说月份时，把本案范围里每个年份的该月都查，按年列出。
-问一共多少、几笔、谁最多，用 case_db_summary，不同币种分开答，不相加。
+问一共多少、几笔、谁最多、各月或各类摘要多少，用 case_db_summary，不同币种分开答，不相加。
 他、这个账户，都指本方。谁收他的钱、收他钱最多的、钱转给了谁，查 way='出' 的对方。谁给他打钱，查 way='入' 的对方。
 找同一账户一出一入同额，要两条不同流水相配：
 {REVERSE}
-两条同在一个待核组（pending_members）的，可能本是同一笔，要说明。
+两条同在一个待核组（pending_members）的，或 fact_key 为空（有冲突）的，可能本是同一笔，要说明。
 原件由循迹保管，不在工作目录，不要用命令或读文件去找。file 是材料名，sheet 是其中的文件或工作表，src_row 是原件第几行。
 问原件怎么写的，把 flow_no 传给 case_db_drill，再传回它给出的 D 编号读原格，不能拿登记值代替。
 回答时写明金额、币种、对方，并给出原件的文件和行号。"""
@@ -218,7 +220,7 @@ def _bound(scope, active, permitted, *, canvas):
             _QUERY, texts=("sql",)),
         SUMMARY_TOOL: evidence.Tool(limit, lambda b, t: read(b, t, SUMMARY_TOOL),
             "按币种等汇总。sql 只写 SELECT flow_no FROM ledger_rows WHERE 条件，不分页。按 by 分组，返回可下钻的 G 编号。",
-            _SUMMARY, texts=("sql",)),
+            _CANVAS_SUMMARY if canvas else _SUMMARY, texts=("sql",)),
         DRILL_TOOL: evidence.Tool(limit, lambda b, t: read(b, t, DRILL_TOOL),
             "传回原样 handle，G 查本组全部来源，P 续页，D 回读该来源已授权的交易原格。不能替代本题正式引文。"
             + ("也可直接传 flow_no 查该笔的全部来源。" if canvas else ""), _CANVAS_DRILL if canvas else _DRILL),
