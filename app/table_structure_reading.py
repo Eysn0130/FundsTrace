@@ -330,20 +330,21 @@ _ACCOUNT_PREFIX = re.compile(r"(?:NRA|OSA|FT[A-Z])[0-9]")
 _SHORTEST_ACCOUNT, _SHORTEST_GROUPED, _LONGEST_GROUPED, _LONGEST_ACCOUNT = 8, 10, 21, 25
 
 
-_JOINED_LABEL = re.compile(r"(?:户名|名称|姓名|开户行|银行|人|方)$|收款|付款|还款|扣款|转入|转出|他行")
+_JOINED_LABEL = re.compile(r"(?:户名|名称|姓名|开户行|行名|发卡行|证件号码?)$|(?:收款|付款|还款|扣款|转账|他行)(?!户)")
 
 
 def _further_own(between):
     """Whether a label after ``between`` names a further own number of the cell.
 
-    A separator or a conjunction stands before it, but not a conjunction inside
-    one label (收款人户名及账号), and nothing names the counterparty.
+    A separator or a conjunction stands before it, but not one inside a label
+    (收款人户名及账号, 户名/账号), and nothing names another party's account.
     """
-    if re.search("对方|对手|对端", between):
-        return False
-    if joined := re.search("(?:以及|及|和|与)$", between):
-        return not _JOINED_LABEL.search(re.split(r"[\s,;、。/()\[\]【】:]", between[:joined.start()])[-1])
-    return between[-1:] in tuple("0123456789、。/()[]【】")
+    joined = re.search("(?:以及|及|和|与|[、。/()\\[\\]【】])$", between)
+    if re.search("对方|对手|对端", between) or not joined:
+        return not joined and between[-1:].isdigit()
+    if joined[0] in ")]】":
+        return True
+    return not _JOINED_LABEL.search(re.split(r"[\s,;、。)\]】]", between[:joined.start()])[-1])
 
 
 def _digits(value):
