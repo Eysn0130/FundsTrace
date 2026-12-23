@@ -534,6 +534,11 @@ _ENTRY = frozenset(("summary", "trade_no", "balance"))
 _FORMED = Decimal("0.9")
 
 
+# A heading that sums up many postings (转出笔数, 交易总额, 首次交易时间): its table lists accounts or parties, not postings.
+_SUMMED_UP = re.compile(r"笔数|次数|总额|总金额|总笔|总数|总计|合计|累计|小计|汇总|平均|均值|占比|首次|首笔|末次|末笔|最早|最晚|最近|最后"
+                        r"|最大|最高|最小|最低")
+
+
 def open_header(rows, profile):
     """The heading row of a ledger that names all but its time or its amount, or None.
 
@@ -544,6 +549,7 @@ def open_header(rows, profile):
 
     - the row names at least four uses the rules know, in distinct headings without digits, one of
       them the time or the amount and not both;
+    - no heading sums up many postings (笔数, 总额, 首次交易时间), as a list of accounts or parties does;
     - they are a posting's: a direction or a split amount, or the other party beside a summary, a number or a balance;
     - a column no rule knows is written as the missing item throughout (dates, or money);
     - the known time and money columns are written so too;
@@ -566,7 +572,7 @@ def open_header(rows, profile):
         if number > HEADER_SCAN:
             break
         if (len(names) < 5 or len(set(names.values())) != len(names)
-                or any(any(char.isdigit() for char in text) for text in names.values())):
+                or any(any(char.isdigit() for char in text) or _SUMMED_UP.search(text) for text in names.values())):
             continue
         width = max(names)
         known = _named([names.get(n, "") for n in range(1, width + 1)], profile)
