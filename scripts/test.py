@@ -44,6 +44,8 @@ def pytest_addoption(parser):
     parser.addoption("--ci-pass-dir", help="record what this pass collected and finished here")
     parser.addoption("--ci-shard", type=int, choices=range(1, PYTHON_SHARDS + 1),
                      help=f"run one of the {PYTHON_SHARDS} Python/G6 CI shards")
+    parser.addoption("--ci-shards", type=int, choices=range(1, PYTHON_SHARDS + 1), default=PYTHON_SHARDS,
+                     help="deal the given tests to this many machines instead of the full run's number")
     parser.addoption("--ci-shard-report",
                      help="write the collection digest and this shard's test count to this file")
 
@@ -62,12 +64,15 @@ def pytest_collection_modifyitems(config, items):
     shard, name = config.getoption("--ci-shard"), config.getoption("--ci-pass")
     if shard is None and name is None:
         return
+    shards = config.getoption("--ci-shards")
+    if shard is not None and shard > shards:
+        raise ValueError(f"shard {shard} does not exist among {shards}")
     # Deal tests by sorted node ID so neighbouring parametrizations of a slow
     # test land on different shards; each shard keeps the collection order.
     if strange := [item.nodeid for item in items if not item.nodeid.startswith("tests/")]:
         raise ValueError(f"test IDs do not start at the repository root: {strange[0]}")
     ranked = sorted(range(len(items)), key=lambda index: items[index].nodeid)
-    dealt = set(ranked if shard is None else ranked[shard - 1::PYTHON_SHARDS])
+    dealt = set(ranked if shard is None else ranked[shard - 1::shards])
     kept = {index for index in dealt if in_pass(items[index].nodeid, name)}
     selected = [item for index, item in enumerate(items) if index in kept]
     report = config.getoption("--ci-shard-report")

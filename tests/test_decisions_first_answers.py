@@ -43,7 +43,7 @@ def test_card_first_answer_rechecks_grant_and_time_before_sending(monkeypatch, s
 
     unit = ("trace", "syn-q:card-v4", "rt-syn:review-v1")
     monkeypatch.setattr(calibration, "ENTRIES", (calibration.Entry(
-        "trace", "SYN-COLUMN", "synthetic_path", unit[1], unit[2], .75, None, 40, 0, "c" * 64),))
+        "trace", "SYN-COLUMN", "synthetic_path", unit[1], unit[2], .75, None, 300, 0, "c" * 64),))
     held = claims.Verified("supported", "SYN-COLUMN", "synthetic_path")
 
     seen, answers, connected, verified = [], {}, [], []

@@ -1058,6 +1058,12 @@ create table if not exists import_column_rejections (
     rejected_at timestamp not null,
     primary key (header_sha256, field, column_number)
 );
+-- Decision units the user overturned a conclusion of: they write nothing more on
+-- this computer until recalibrated. Digests only, outside every case and package.
+create table if not exists paused_decision_units (
+    unit_sha256 varchar primary key,
+    paused_at timestamp not null
+);
 -- An upload's original being written before its session exists (registered
 -- and committed first, removed with the session insert). run_id is the
 -- writing process, and only a later start deletes what an earlier run left.

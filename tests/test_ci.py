@@ -40,6 +40,7 @@ def needs_for(*groups):
             for group in GROUPS
         },
         "affected": {"result": "skipped"},
+        "upgrade": {"result": "success" if "python" in groups else "skipped"},
     }
     if "python" in groups:
         needs["python"]["outputs"] = shard_outputs()
@@ -54,10 +55,10 @@ class ShardTests(unittest.TestCase):
         self.addCleanup(environment.stop)
         os.environ.pop("PYTEST_XDIST_WORKER", None)
 
-    def deal(self, items, shard, report=None, name=None, directory=None):
+    def deal(self, items, shard, report=None, name=None, directory=None, shards=regression.PYTHON_SHARDS):
         retained, deselected = list(items), []
         options = {"--ci-shard": shard, "--ci-shard-report": report, "--ci-pass": name,
-                   "--ci-pass-dir": directory}
+                   "--ci-pass-dir": directory, "--ci-shards": shards}
         config = SimpleNamespace(getoption=options.get,
             hook=SimpleNamespace(pytest_deselected=lambda items: deselected.extend(items)))
         regression.pytest_collection_modifyitems(config, retained)
@@ -80,6 +81,23 @@ class ShardTests(unittest.TestCase):
             kept = set(map(id, shard))
             self.assertEqual(list(map(id, shard)), [id(item) for item in items if id(item) in kept])
             self.assertEqual(sum(item.nodeid in slow for item in shard), 1)
+
+    def test_a_smaller_run_is_dealt_whole_to_its_own_number_of_machines(self):
+        items = [SimpleNamespace(nodeid=f"tests/test_a.py::test_case[{index}]") for index in range(9)]
+        parts = [self.deal(items, part, shards=4) for part in range(1, 5)]
+        self.assertEqual([len(part) for part in parts], [3, 2, 2, 2])
+        self.assertEqual(sorted(id(item) for part in parts for item in part), sorted(map(id, items)))
+        with self.assertRaisesRegex(ValueError, "shard 5 does not exist among 4"):
+            self.deal(items, 5, shards=4)
+        workflow = (ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8")
+        [matrix] = re.findall(r"^ +part: \[([0-9, ]+)\]$", workflow, re.MULTILINE)
+        numbers = [int(number) for number in matrix.split(",")]
+        self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
+        # Dealt to another number than the machines there are, tests would be lost without a failure.
+        affected = workflow.split("\n  affected:\n", 1)[1].split("\n  upgrade:\n", 1)[0]
+        self.assertIn("PART: ${{ matrix.part }}\n          PARTS: ${{ strategy.job-total }}\n", affected)
+        self.assertIn('--ci-shard "$PART" --ci-shards "$PARTS" "${tests[@]}"', affected)
+        self.assertEqual(re.findall(r"^ +if: matrix.*$", affected, re.MULTILINE), ["        if: matrix.part == 1"])
 
     def test_each_shard_reports_the_same_collection_and_its_own_count(self):
         items = [SimpleNamespace(nodeid=f"tests/test_\u5408\u6210.py::test_case[{index}]") for index in range(25)]
@@ -473,11 +491,18 @@ class AwaitTrainTests(unittest.TestCase):
             self.assertEqual(self.gate(needs, self.waiting_name())[0], 1)
 
     def test_every_light_job_must_succeed_while_waiting(self):
-        for job in ("affected", "react", "desktop"):
+        for job in ("affected", "upgrade", "react", "desktop"):
             for result in ("failure", "cancelled", "skipped", None):
                 needs = self.light("python", "react", "desktop")
                 needs[job]["result"] = result
                 with self.subTest(job=job, result=result), self.assertRaises(ValueError):
+                    ci.check_gate(needs)
+
+    def test_the_prior_library_check_is_required_with_and_without_the_full_run(self):
+        for needs in (needs_for("python"), self.light("python")):
+            for result in ("failure", "cancelled", "skipped", None):
+                needs["upgrade"]["result"] = result
+                with self.subTest(result=result), self.assertRaisesRegex(ValueError, "upgrade must be success"):
                     ci.check_gate(needs)
 
     def test_the_affected_job_never_stands_in_for_the_full_run(self):
