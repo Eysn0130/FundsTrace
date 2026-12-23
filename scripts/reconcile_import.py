@@ -1065,14 +1065,12 @@ class _Entry:
 
 
 def _read_book(book, owner):
-    """给一本账排次序，再用余额变动核标志。各行都有时间的按时间先后，同一时刻正排倒排各试一遍；此外也试原件顺序和
+    """给一本账排次序，再用余额变动核标志。按时间先后，同一时刻正排倒排各试一遍；此外也试原件顺序和
     倒序，只在闭合更多时采用。返回余额证明了方向的 minus 行；标志正常而余额相反的个别行记入 opposed，
     整本相反的记入 reversed_books。"""
     known = {"in": 1, "out": -1}
     orders = [book, book[::-1]]
-    timed = all(row.moment for row in book)
-    if timed:
-        orders += [sorted(order, key=_Entry.clock) for order in orders]
+    orders += [sorted((row for row in order if row.moment), key=_Entry.clock) for order in orders]
     tried = []
     for index, order in enumerate(orders):
         moves = {b.number: (b, b.balance - a.balance) for a, b in zip(order, order[1:]) if a.usable and b.usable}
@@ -1093,9 +1091,11 @@ def _read_book(book, owner):
         if abs(moved) == row.amount and sides == {moved}:
             found[number] = "in" if moved > 0 else "out", row
     if leans == {-1}:
-        if top >= 2 and top * 5 >= len(best[0][3]) * 4:
+        alone = not any(item[4] for item in best)
+        # 没有一处相同时，十处相反且占一半即可：其余多是同一时刻的几笔排不出先后
+        if top >= 2 and top * 5 >= len(best[0][3]) * 4 or alone and top >= 10 and top * 2 >= len(best[0][3]):
             first = min(row.number for row in book)
-            kind = "mixed" if any(item[4] for item in best) else _kind_of_book(found, owner)
+            kind = "mixed" if not alone else _kind_of_book(found, owner)
             owner[first].reversed_books.append((first, len(book), kind))
             if kind in {"asset", "unclear"}:
                 for row in book:

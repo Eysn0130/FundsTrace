@@ -950,3 +950,17 @@ def test_an_unnamed_flag_needs_the_ledger_balance():
     assert reading("余额") == ("out", "", None)
     assert reading("可用余额") == (None, "flag_unclear", "flag_unclear")
     assert reading("冻结余额") == reading("备用") == (None, "", "flag_unclear")
+
+
+def test_blank_rows_and_unordered_ties_do_not_hide_a_reversed_book():
+    """空行没有时间，不妨碍按时间排；同一时刻的几笔排不出先后，只要没有一处相同，过半相反也算。"""
+    rows, left = [], 1000
+    for day in range(1, 13):
+        left -= day
+        rows.append(f"2026-01-{day:02} 10:00:00,SYN-A1,SYN-B1,进,{day}.00,{left}.00,取款")
+    for amount in (100, 200, 300, 400):   # 同一时刻，余额按打乱前的次序写
+        left -= amount
+        rows.append(f"2026-01-20 10:00:00,SYN-A1,SYN-B1,进,{amount}.00,{left}.00,取款")
+    rows = [rows[index] for index in (14, 5, 12, 0, 15, 3, 13, 1, 2, 4, 11, 6, 9, 7, 8, 10)]
+    [region] = tool.regions(tables("a.csv", table(PLAIN + ",摘要", *rows[:6], ",,,,,,", *rows[6:]))[0])
+    assert region.read(2).direction == "out" and [item[2] for item in region.reversed_books] == ["asset"]
