@@ -65,12 +65,12 @@ QUESTIONS = [
     ("summary", "摘要写着运费的有几笔，加起来多少？", ["3", str(total(way="出", summary="运费"))]),
     ("follow", "谁给他打过钱？", ["合成乙", "合成丁", "合成戊", "二月.csv"], ["其中最近的一笔美元，原件在哪？"]),
     # Asked for the first time after the tools and guides were settled, so that they are not fitted to the ten above.
-    ("largest_in", "哪一笔进账最多，谁打来的，哪天？", ["50000", "合成乙", ("2026-01-03", "1月3日", "1 月 3 日")]),
+    ("largest_in", "哪一笔进账最多，谁打来的，哪天？", ["50000", "合成乙", ("2026-01-03", "1月3日")]),
     ("february", "二月里他给出去的人民币合计多少？", [str(total(way="出", time="2026-02"))]),
     ("count", "他一共有多少笔流水，进的几笔、出的几笔？", ["14", "5", "9"]),
-    ("loan", "他借给合成丁的钱，后来还了没有？", ["8000", ("2026-03-19", "3月19日", "3 月 19 日")]),
+    ("loan", "他借给合成丁的钱，后来还了没有？", ["8000", ("2026-03-19", "3月19日")]),
     ("above", "单笔超过一万的有哪些？", ["50000", "12345.67", "36500", "21000"]),
-    ("last", "最后一笔流水是哪天，干什么用的？", [("2026-03-27", "3月27日", "3 月 27 日"), "手续费"]),
+    ("last", "最后一笔流水是哪天，干什么用的？", [("2026-03-27", "3月27日"), "手续费"]),
     ("nobody", "他有没有给合成己转过钱？", [("没有", "未")]),
     ("evening", "晚上七点以后有过哪些交易？", ["21000", "150.25"]),
     ("freight", "付给合成丙物流的钱一共多少，分别是哪几笔？",
@@ -80,7 +80,8 @@ QUESTIONS = [
 
 
 def missing(answer, wanted):
-    text = answer.replace(",", "").replace("，", "")
+    # Spaces beside Chinese text are the model's own typesetting.
+    text = re.sub(r"(?<=[\u4e00-\u9fff]) +| +(?=[\u4e00-\u9fff])", "", answer.replace(",", "").replace("，", ""))
     return [item for item in wanted
             if not (item.search(text) if isinstance(item, re.Pattern) else any(re.search(r"(?<![0-9.])" + re.escape(part.removesuffix(".00")) + r"(?![0-9])" if part[0].isdigit()
                                  else re.escape(part), text)

@@ -172,6 +172,24 @@ class Drill:
             self.links.popitem(last=False)
         return handle
 
+    def _whole(self, snap, page):
+        """For the person's own question: the whole selection by currency and way, so that the answer is never a sum
+        the model made of the groups, and which side of the payment the counterparties are on."""
+        columns, rows = _read(snap, replace(page, by="currency,way", group=None, offset=0), self.rows)
+        parts = []
+        for row in rows:
+            one = dict(zip(columns, row))
+            total = "金额无法合计" if one["total"] is None else str(one["total"])
+            parts.append(f"{one['currency'] or '币种未写'} {one['way'] or '方向未定'} {one['transactions']} 笔 {total}")
+        text = "所选流水合计（已算好，直接引用，不要自行相加）：" + "；".join(parts) + "。"
+        if "peer" in page.by:
+            ways = {dict(zip(columns, row))["way"] for row in rows}
+            text += "".join(f"{way}：{said}。" for way, said in (
+                ("出", "本方付钱，对方收钱"), ("入", "对方付钱，本方收钱")) if way in ways)
+            if len(ways & {"出", "入"}) == 1:
+                text += "本次只选了这一个方向，请核对是否就是所问的方向。"
+        return text if len(text) <= 600 else ""
+
     def read(self, snap, target):
         if target.get("handle", "").isdecimal():
             # The person's own question may name one record of the ledger directly. Never lent to the background review.
@@ -189,7 +207,8 @@ class Drill:
         columns, rows = _read(snap, page, self.rows)
         grouping = page.group is None
         lines = ["handle | " + " | ".join(columns)]
-        used = len(lines[0])
+        whole = self._whole(snap, page) if self.log and grouping and rows else ""
+        used = len(lines[0]) + len(whole)
         clipped = False
         for row in rows[:self.rows]:
             cells = [database._cell(v, database.CELL_LIMIT) for v in row]
@@ -217,7 +236,7 @@ class Drill:
             note += "未查完，下一页 " + self._save("P", replace(page, offset=page.offset + listed))
         if clipped:
             note += "有长格截断。"
-        lines.append(note)
+        lines.append(note + whole)
         if self.log:
             database.record(snap.case_id, digest_text=database.digest(page.sql),
                             tables=("ledger_rows", "source_records", "pending_members"), rows=listed, outcome="ok")

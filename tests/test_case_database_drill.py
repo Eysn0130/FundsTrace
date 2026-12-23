@@ -563,3 +563,22 @@ def test_a_count_of_nothing_and_an_unknown_number_say_so(books):
         assert "不等于没有发生" in _ask(tools, "query", sql=sql)
     assert "没有查到" not in _ask(tools, "query", sql="select count(*) from ledger_rows")
     assert "没有这个流水号" in _ask(tools, "drill", handle="999999")
+
+
+def test_a_canvas_summary_carries_the_whole_selection_and_a_follow_up_needs_no_schema(books):
+    tools = _canvas(books[0])
+    # The first call of a follow-up: the tables are in the conversation already.
+    whole = _ask(tools, "summary", sql="select flow_no from ledger_rows", by="currency,way").splitlines()
+    fine = _ask(tools, "summary", sql="select flow_no from ledger_rows", by="currency,way,amount")
+    stated = fine.splitlines()[-1].partition("所选流水合计")[2]
+    for line in whole[1:]:
+        cells = line.split(" | ")
+        if cells[0].startswith("G"):
+            assert f"{cells[1]} {cells[2]} {cells[5]} 笔 " + (cells[6] if cells[6] != "∅" else "金额无法合计") in stated
+    out = _ask(tools, "summary", sql="select flow_no from ledger_rows where way='出'", by="currency,way,peer_account")
+    assert "出：本方付钱，对方收钱。本次只选了这一个方向" in out and "入：" not in out
+    lent = _tools(books[0])
+    first = lent["case_db_summary"].run({"sql": "select flow_no from ledger_rows", "by": "currency"})
+    assert "case_db_schema" in first[0] and first[1]["numbers"] == {"refused": 1}
+    _ask(lent, "schema")
+    assert "所选流水合计" not in _ask(lent, "summary", sql="select flow_no from ledger_rows", by="currency")

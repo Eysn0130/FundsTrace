@@ -107,7 +107,7 @@ _CANVAS_GUIDE = f"""
 用户没说是哪个账户时先查 accounts。只有一个就直接查它，有几个就分账户列出，不要反问。
 只说月份时，把本案范围里每个年份的该月都查，按年列出。
 问一共多少、几笔、谁最多，用 case_db_summary，不同币种分开答，不相加。
-他、这个账户，都指本方。谁收了他的钱、钱转给了谁，查 way='出' 的对方。谁给他打钱，查 way='入' 的对方。
+他、这个账户，都指本方。谁收他的钱、收他钱最多的、钱转给了谁，查 way='出' 的对方。谁给他打钱，查 way='入' 的对方。
 找同一账户一出一入同额，要两条不同流水相配：
 {REVERSE}
 两条同在一个待核组（pending_members）的，可能本是同一笔，要说明。
@@ -176,7 +176,8 @@ def _bound(scope, active, permitted, *, canvas):
     def read(binding, target, name):
         nonlocal described, revoked
         current(binding)
-        if name != SCHEMA_TOOL and not described:
+        # A follow-up question on the canvas has the tables in its own conversation already.
+        if name != SCHEMA_TOOL and not described and not canvas:
             return evidence.Finding("请先用 case_db_schema 核对本案可查的表和列。", {"refused": 1}, (), False)
         snap = _snapshot(case_id)
         if snap.case_id != case_id or snap.revision != revision or snap.closed:
@@ -199,6 +200,8 @@ def _bound(scope, active, permitted, *, canvas):
                 raise evidence.Unavailable(error.code) from None
             text, cut = evidence.render(str(error), limit)
             result = evidence.Finding(text, {"refused": 1}, (), cut)
+        if canvas and not described and name in (QUERY_TOOL, SUMMARY_TOOL) and result.numbers.get("refused"):
+            result = result._replace(text=result.text + "\n可先用 case_db_schema 核对本案的表和列。")
         if canvas and result.numbers.get("nothing"):
             hint = ("本案没有这个流水号。" if name == DRILL_TOOL else "没有查到，不等于没有发生。"
                     + case_database.extent(snap) + "请核对年份、方向和名称，改条件再查。")
