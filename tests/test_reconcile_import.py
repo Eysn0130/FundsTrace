@@ -1101,6 +1101,8 @@ def test_a_small_normal_book_with_a_shared_moment_is_not_reversed():
     ("账号：SYN-A1 第1页,,,,", "账号：SYN-A1 第2页,,,,", True), ("账号：SYN-A1 户名：甲,,,,", "户名：甲 打印日期：2026-01-03,,,,", True),
     ("账号：SYN-A1,户名：甲第1页,,,", "账号,SYN-A1,户名,甲第2页,", True), ("户名：甲,,,,", "账号：SYN-A1 户名：甲,,,,", True),
     ("账号：SYN-A1234,,,,", "账号：SYN-**34,,,,", True), ("账号：SYN-**34,,,,", "账号：SYN-A1299,,,,", False),
+    ("账号：SYN-A1 1/3,,,,", "账号：SYN-A1 2/3,,,,", True), ("账号：SYN-A1 CNY,,,,", "账号：SYN-A1,,,,", True),
+    ("账号：SYN-A1 2026-01-01至2026-01-31,,,,", "账号：SYN-A1 2026-02-01至2026-02-28,,,,", True),
     ("账号：SYN-A1,,,,", "对方账号：SYN-B9,,,,", True), ("账号：SYN-A1 第1页,,,,", "账号：SYN-A2 第2页,,,,", False),
     ("账号：SYN-A1 户名：甲,,,,", "户名：乙,,,,", False)])
 def test_pages_of_one_account_are_one_book(first, later, same):
@@ -1120,6 +1122,8 @@ SILENT = [row[:3] + ("甲",) for row in SAVINGS]
     (CARD, ("自动扣款来源：活期账户",), "摘要", "liability"), (SAVINGS, ("办理信用卡请拨打客服",), "摘要", "asset"),
     (SAVINGS, (), "摘要,贷款账号", "asset"), (SAVINGS, ("信用卡对账单",), "摘要", "unclear"), (CARD, ("活期账户明细",), "摘要", "unclear"),
     (SILENT, ("账户类型：活期",), "摘要", "asset"), (SILENT, ("账户类型,信用卡",), "摘要", "liability"), (SILENT, ("账单日：5日",), "摘要", "liability"),
+    (SILENT, ("信用卡对账单 2026年1月",), "摘要", "liability"), (SILENT, ("信用卡交易明细 币种：人民币",), "摘要", "liability"),
+    (SILENT, ("信用卡对账单 第1页",), "摘要", "liability"), (SILENT, ("贷款分户账",), "摘要", "liability"), (SILENT, ("个人信用卡账户",), "摘要", "liability"),
     (SILENT, ("办理信用卡请拨打客服",), "摘要", "unclear"), (SILENT, ("活期账户明细", "账户类型：贷款"), "摘要", "unclear")])
 def test_only_titles_and_account_types_name_the_kind(rows, before, head, kind):
     assert books_of(*day_by_day(*rows), before=before, head=f"{PLAIN},{head}") == [(len(rows), kind)]
@@ -1146,3 +1150,35 @@ def test_a_minus_row_in_a_debt_book_is_settled_by_the_debt():
     few = day_by_day(CARD[0], CARD[1], ("进", "-150.00", "0.00", "还款"))
     [region] = tool.regions(tables("a.csv", table("信用卡对账单", PLAIN + ",摘要", *few))[0])
     assert (region.read(5).direction, region.read(5).settled) == ("in", "balance")
+
+
+@pytest.mark.parametrize("tail", [" 2026-01-01至2026-01-31", " 1/3", " CNY", " 2026年1月", " Page 1"])
+def test_what_follows_the_account_is_not_part_of_it(tail):
+    head = "交易时间,对方账号,收付标志,交易金额,账户余额"
+    [region] = tool.regions(tables("a.csv", table(f"账号：SYN-A1{tail},,,,", head, "2026-01-02 09:00:00,SYN-B1,出,10.00,90.00"))[0])
+    assert region.named_account() == {"账号": "SYN-A1"} and region.states_account("SYN-A1") and not region.states_account("SYN-A")
+
+
+def read_card(*rows, title="信用卡对账单"):
+    [region] = tool.regions(tables("a.csv", table(title, PLAIN + ",摘要", *day_by_day(*rows)))[0])
+    return [region.read(number).direction for number in region.numbers()]
+
+
+def test_a_debt_book_written_wholly_in_minus_is_read_as_debt():
+    rows = [("出", "-100.00", "100.00", "消费"), ("出", "-50.00", "150.00", "消费"), ("进", "-150.00", "0.00", "还款")]
+    assert read_card(*rows) == ["out", "out", "in"]
+    # 摘要说不出余额是欠款还是额度，或与标题相反时，余额不作证
+    assert read_card(*(row[:3] + ("甲店",) for row in rows))[2] is None
+    assert read_card(("出", "-100.00", "900.00", "消费"), ("出", "-50.00", "850.00", "消费"), ("进", "-150.00", "1000.00", "还款"))[2] is None
+
+
+def test_pages_of_two_accounts_in_turn_and_a_masked_first_page():
+    head = "交易时间,对方账号,收付标志,交易金额,账户余额"
+    def last(*accounts):
+        rows = ["2026-01-02 09:00:00,SYN-B1,出,10.00,90.00", "2026-01-02 10:00:00,SYN-B1,出,7.00,500.00", "2026-01-02 11:00:00,SYN-B1,出,-5.00,95.00"]
+        lines = [line for account, row in zip(accounts, rows) for line in (f"账号：{account},,,,", head, row)]
+        out = tool.regions(tables("a.csv", table(*lines))[0])[-1].read(9)
+        return out.direction, out.settled
+
+    assert last("SYN-A1", "SYN-A2", "SYN-A1") == ("in", "balance")
+    assert last("SYN-**34", "SYN-A1234", "SYN-A9934") == (None, "")

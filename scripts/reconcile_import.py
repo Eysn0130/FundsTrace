@@ -628,7 +628,7 @@ class Region:
         """表前说明里写明的账号和户名：{"账号": …, "户名": …}，不含页码、日期等尾巴。"""
         found = {}
         for row in self.notes():
-            texts = [squash(text) for text in row]
+            texts = [squash(_apart(text)) for text in row]
             for index, text in enumerate(texts):
                 labels = r"(?<!对方)(?<!对手)(账户名称|账号|卡号|账户|户名|客户姓名)(?::|$)"
                 for match in re.finditer(labels + f"(.*?)(?={labels}|$)", text):
@@ -651,7 +651,8 @@ class Region:
                     yield match.group(1) or next((later for later in texts[index + 1:] if later), "")
                 elif match := re.match(r"(?:账单日|(?:本期|最低)?应还(?:款额|金额|款)?|(?:到期)?还款日)(?=:|$)", text):
                     yield match.group()
-                elif re.fullmatch(r"[^:,。;!]{0,20}(?:账单|明细|流水|清单|记录|详单)(?:查询)?(?:表|单)?(?:\(.*\))?", text):
+                elif any(re.fullmatch(r"[^:,。;!]{0,40}(?:账单|明细|流水|清单|记录|详单|账户|分户账)(?:查询)?(?:表|单)?(?:\(.*\))?", part)
+                         for part in (text, re.sub(r"[(:]?(?:\d{4}[年/.-]|第\d+页|共\d+页|\d+/\d+|币种|打印).*$", "", text))):
                     yield text
 
     def states_account(self, account):
@@ -661,7 +662,7 @@ class Region:
         while region:   # 每页重印表头时，账号只写在首页
             texts += [text for row in region.notes() for text in row]
             region = region.previous
-        return any(whole.search(account_text(text)) for text in texts)
+        return any(whole.search(account_text(_apart(text))) for text in texts)
 
     def stated_currency(self):
         """表前写明的外币；没有写或写的是人民币为 ""。"""
@@ -829,14 +830,15 @@ class Region:
         范围是整张表，每页重印表头不另起一本账；没有本方账号栏的，表前写了另一个账号或户名才分开。"""
         if self._settled is not None:
             return self._settled
-        settled, books, minus, owner, block, part = {}, defaultdict(list), {}, {}, {}, 0
+        settled, books, minus, owner, blocks, part = {}, defaultdict(list), {}, {}, [{}], 0
         for area in self.siblings:
             area._settled = settled
             named = area.named_account()
-            if named and (not block or any(not _same_name(block.get(label, value), value) for label, value in named.items())):
-                block, part = named, part + 1     # 同一标签写了另一个账号或户名；页脚、小计、页码和少写的标签不算
-            else:
-                block = named | block
+            fits = [index for index, block in enumerate(blocks) if all(_same_name(block.get(label, value), value) for label, value in named.items())]
+            if named and part not in fits:      # 同一标签写了另一个账号或户名；页脚、小计、页码和少写的标签不算
+                part = fits[-1] if fits else len(blocks)
+                blocks += [] if fits else [{}]
+            blocks[part].update({label: value for label, value in named.items() if "*" not in value or label not in blocks[part]})
             for number in area.numbers():
                 if is_total(self.table.rows[number]):
                     continue
@@ -1076,6 +1078,11 @@ class Region:
             out.moment = Moment(out.moment.day, None, out.moment.offset)
 
 
+def _apart(text):
+    """账号后隔着空格写的日期、页码、币种不并进账号。"""
+    return re.sub(r"(?<=[0-9A-Za-z*])\s+(?=\d{4}[-/.年]|\d{1,3}/\d|[A-Za-z]{2,})", "|", text)
+
+
 def _same_name(first, second):
     """两处写的账号或户名是否说得通是同一个；遮掩的位数不作比较。"""
     if first == second or "*" not in first + second:
@@ -1122,7 +1129,8 @@ def _read_book(book, owner):
     elif (same := max(item[4] for item in tried)) and same >= max(item[0] for item in tried) - 1:
         # 同额的几笔倒过来读，每行都正好与标志相反，还会多出一处符合；有一种排法说得通就是正常账
         plausible, tried = tried, [item for item in tried if item[1] > 0] or tried
-    if not max(item[0] for item in tried):   # 没有标志正常的行可以对照：只看变动的大小与金额是否相符
+    bare = not max(item[0] for item in tried)
+    if bare:   # 没有标志正常的行可以对照：只看变动的大小与金额是否相符
         tried = [(sum(abs(moved) == row.amount for row, moved in moves.values()), 1, by_time, moves, 0) for _top, _lean, by_time, moves, _same in tried]
     top = max(item[0] for item in tried)
     best = [item for item in tried if item[0] == top]
@@ -1152,6 +1160,13 @@ def _read_book(book, owner):
             if kind == "liability":     # 欠款减少是收入
                 return {number: "out" if side == "in" else "in" for number, (side, row) in found.items() if row.minus}
         return {}
+    if bare and _named_kinds(owner) == {"liability"}:   # 标题写明是欠款账：摘要也佐证余额是欠款才作证
+        votes = _votes(found, owner)
+        if votes["liability"] <= 10 * votes["asset"]:
+            return {}
+        for row in book:
+            owner[row.number].turned[row.number] = "liability", None
+        return {number: "out" if side == "in" else "in" for number, (side, row) in found.items() if row.minus}
     for number, (side, row) in found.items():
         if row.direction in known and row.direction != side:
             owner[number].opposed.add(number)
@@ -1168,13 +1183,10 @@ def _named_kinds(owner):
     return said
 
 
-def _kind_of_book(moves, owner):
-    """余额是存款还是欠款。先看账单标题、工作表名和账户类型，再看摘要；证据不足或互相矛盾的归 unclear。
-    取款、消费、手续费使存款减少、使欠款增加，至少要两行，反证不到十分之一。代发、工资、存款既可能是收入也
-    可能是付出，不作证。结息使余额增加、折合年息不到百分之一的是存款，贷款没有这样低的利率。"""
-    votes, interest, said = Counter(), {}, _named_kinds(owner)
-    if len(said) > 1:
-        return "unclear"
+def _votes(moves, owner):
+    """摘要的票数。取款、消费、手续费使存款减少、使欠款增加。代发、工资、存款既可能是收入也可能是付出，不作证。
+    结息使余额增加、折合年息不到百分之一的是存款，贷款没有这样低的利率。"""
+    votes, interest = Counter(), {}
     for number, (side, entry) in sorted(moves.items(), key=lambda item: item[1][1].clock() if item[1][1].moment else ()):
         area = owner[number]
         row = area.table.rows[number]
@@ -1188,6 +1200,15 @@ def _kind_of_book(moves, owner):
     low = [interest[later] * 365 < Decimal("0.01") * (later - earlier).days for earlier, later in zip(days, days[1:])]
     if low.count(True) >= 2 and low.count(True) > 10 * low.count(False):
         votes["asset"] += low.count(True)
+    return votes
+
+
+def _kind_of_book(moves, owner):
+    """余额是存款还是欠款。先看账单标题、工作表名和账户类型，再看摘要：至少要两票，反证不到十分之一。
+    证据不足或互相矛盾的归 unclear。"""
+    votes, said = _votes(moves, owner), _named_kinds(owner)
+    if len(said) > 1:
+        return "unclear"
     if said:
         kind = said.pop()
         return kind if votes[kind] >= votes["asset" if kind == "liability" else "liability"] else "unclear"
