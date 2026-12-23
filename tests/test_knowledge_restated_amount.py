@@ -133,6 +133,12 @@ def test_the_former_and_the_latter_are_not_the_record_just_named(tmp_path, tail)
     RULE + "综上所述，申请金额为 8600.00 元。材料不足。出处：《办理指引.md》",
     RULE + "综上所述，申请金额为 8600.00 元。请核对。\n来源：《另案登记.txt》",
     RULE + "综上所述，申请金额为 8600.00 元（见《另案登记.txt》）。",
+    *(RULE + "综上所述，申请金额为 8600.00 元。\n\n" + after for after in (
+        "以上数据来源：《办理指引.md》", "以上结论出自《另案登记.txt》。", "上述金额见《另案登记.txt》。", "依据为该文件。")),
+    *("文件《办理指引.md》" + quoted + "\n\n综上所述，申请金额为 8600.00 元。" for quoted in (
+        "写道：『登记只证明收到了申请。", "写道：‘登记只证明收到了申请。", "原文如下：\n\n登记只证明收到了申请。",
+        "原文：\n~~~\n登记只证明收到了申请。")),
+    "*   文件《办理指引.md》写道：登记只证明收到了申请。\n\n    综上所述，申请金额为 8600.00 元。",
 ])
 def test_a_summary_opening_does_not_lift_another_claim_out_of_its_file(tmp_path, tail):
     check(tmp_path, STATED + "\n" + QUOTED + tail, False)
