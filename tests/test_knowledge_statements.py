@@ -420,18 +420,19 @@ def test_a_statement_is_said_only_as_the_original_says_it(tmp_path, originals, q
     assert held != allowed
 
 
-def _ledger(kind, rows, note=""):
+def _ledger(kind, rows, note="", title=""):
     """The same table as a real spreadsheet, Word file or CSV."""
     out = io.BytesIO()
     if kind == "csv":
-        return "\n".join(",".join(row) for row in [*rows, *([note],) * bool(note)]).encode("utf-8-sig")
+        return "\n".join(",".join(row) for row in [*([title],) * bool(title), *rows, *([note],) * bool(note)]).encode("utf-8-sig")
     if kind == "xlsx":
         book = openpyxl.Workbook()
-        for row in [*rows, *([], [note]) * bool(note)]:
+        for row in [*([title],) * bool(title), *rows, *([], [note]) * bool(note)]:
             book.active.append(row)
         book.save(out)
         return out.getvalue()
     book = docx.Document()
+    book.add_paragraph(title)
     table = book.add_table(len(rows), len(rows[0]))
     for i, row in enumerate(rows):
         for j, cell in enumerate(row):
@@ -458,6 +459,32 @@ def test_an_amount_in_a_ledger_brings_its_row_along(tmp_path, kind, name, remark
         assert held != allowed
 
 
+@pytest.mark.parametrize("kind", ["xlsx", "docx", "csv"])
+@pytest.mark.parametrize("title,name,allowed", [
+    ("合同台账", "合同金额", True), ("单位：万元", "合同金额", True),
+    ("以下金额均为预估。", "合同金额", False), ("2026年暂估合同台账", "合同金额", False), ("合同台账（草稿，未核实）", "合同金额", False),
+    ("下列合同均已解除。", "合同金额", False), ("", "2026年暂估合同金额", False), ("", "合同金额1（作废）", False),
+])
+def test_what_stands_above_a_ledger_counts_too(tmp_path, kind, title, name, allowed):
+    data = _ledger(kind, [["合同编号", name, "备注"], ["QH-AF-15", "500.00 元", "正常"]], title=title)
+    doc = document(tmp_path, 1, f"台账.{kind}", data)
+    held = evidence.verified_answer(tmp_path, [doc], [_reply(doc, chunk) for chunk in doc["chunks"]], "合同 QH-AF-15 合同金额多少？",
+                                    "合同 QH-AF-15 的合同金额为 500.00 元。")[2]
+    assert held != allowed
+
+
+@pytest.mark.parametrize("name,cell,allowed", [
+    ("交易状态", "交易失败", False), ("状态", "待审批", False), ("状态", "已挂起", False), ("退款金额", "500.00 元", False),
+    ("退款金额", "0.00", True), ("状态", "成功", True),
+])
+def test_a_ledger_can_contradict_a_payment(tmp_path, name, cell, allowed):
+    docs = [document(tmp_path, 1, "说明.txt", "合同 QH-AF-16 货款已支付。".encode()),
+            document(tmp_path, 2, "台账.xlsx", _ledger("xlsx", [["合同编号", name], ["QH-AF-16", cell]]))]
+    held = evidence.verified_answer(tmp_path, docs, [_reply(doc, chunk) for doc in docs for chunk in doc["chunks"]],
+                                    "合同 QH-AF-16 货款支付了吗？", "合同 QH-AF-16 货款已支付。")[2]
+    assert held != allowed
+
+
 @pytest.mark.parametrize("column,cell", [("付款日期", "尚未付款"), ("付款时间", "待付"), ("付款人", "张测试（已撤回）")])
 def test_a_date_or_a_name_column_may_hold_a_remark(tmp_path, column, cell):
     for value, allowed in ((cell, False), ("2026-06-01" if column != "付款人" else "张测试", True)):
@@ -467,7 +494,7 @@ def test_a_date_or_a_name_column_may_hold_a_remark(tmp_path, column, cell):
         assert held != allowed
 
 
-@pytest.mark.parametrize("words", ["已全额退款", "款项已返还甲方", "已原路返还", "已退票", "已红冲", "已撤单", "已拒付"])
+@pytest.mark.parametrize("words", ["已全额退款", "款项已返还甲方", "已原路返还", "已退票", "已红冲", "已撤单", "已拒付", "交易失败", "转账失败"])
 def test_money_that_went_back_is_not_simply_paid(tmp_path, words):
     docs = [document(tmp_path, i, f"合成{i}.txt", text.encode()) for i, text in enumerate(
         ("合同 QH-AF-14 货款已支付。", f"合同 QH-AF-14 {words}。"), 1)]

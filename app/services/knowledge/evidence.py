@@ -973,8 +973,8 @@ _PART = re.compile("部分|余款|尾款|剩余|[未没不][^，,]{0,4}(?:全额
 _PRICED = re.compile(r"(?:合同|实付|已?支付|应付|申请|到账|退款|含税)*(?:金额|总额|价款|总价|单价|租金|本金|利息|余额|保证金|违约金|定金|订金|货款|退款|尾款|首付款?|预付款|手续费|费用|运费|实付|已付|应付|支付)"
                      r"(?:/[^/()]{1,3})?(?:\([^()]*\))*")
 # Words that make an amount or a payment less than certain, or tell which one it is.
-_BACKWARD = re.compile("退回|退汇|退还|原路退|已退|退款|退票|返还|冲正|冲回|冲销|红冲|撤回|撤销|撤单|拒付|止付|追回|划回|扣回|冻结")
-_REVERSAL = "退|返还|冲|撤|拒付|止付|追回|划回|扣回|冻结|异议"
+_BACKWARD = re.compile("退回|退汇|退还|原路退|已退|退款|退票|返还|冲正|冲回|冲销|红冲|撤回|撤销|撤单|拒付|止付|追回|划回|扣回|冻结|失败|未成功|待审|审批中|处理中")
+_REVERSAL = "退|返还|冲|撤|拒付|止付|追回|划回|扣回|冻结|失败|异议"
 _HEDGE = re.compile("争议|预计|预期|计划|拟|打算|承诺|主张|要求|请求|声称|自称|据称|涉嫌|疑似|可能|或许|大约|约合|左右|原定|原为|曾|首笔|首批|最高|最低|不超过|上限|下限")
 _SORT = re.compile("退款|货款|价款|定金|订金|保证金|押金|违约金|预付款|首付款?|尾款|余款|租金|借款|本金|利息|运费|手续费|奖金|工资")
 # What an amount or a payment depends on, or who says so.
@@ -984,6 +984,7 @@ _COLUMN = re.compile(r"\([^()]*(?:元|币|税|USD|CNY)[^()]*\)|/?[万亿]?元|�
                      + _SORT.pattern)
 _NUMBERED = re.compile(rf"(?:{_KIND})?书?(?:编号|单号|号码?)")
 _NAMED = re.compile(r"(?:付款|收款|出借|借款|经办|登记|审核|申请)?(?:人|单位|方|姓名|户名|名称)|开户行|.*银行")
+_CODE = re.compile(r"(?i)(?=.*\d)(?=.*[a-z])[a-z\d]+(?:-[a-z\d]+)+")
 _CLEAN = r"[^未不无非没否已称退账错误拒系撤冻（()）]{2,20}"
 _FIGURE_TEXT = re.compile(r"(?:人民币|[A-Za-z]{3}|[美港欧日]元)?[-+¥￥$]?(\d[\d,]*(?:\.\d+)?)([万亿]?)(?:元整?|美元|港元|欧元)?")
 # How a spreadsheet and a Word table are written down: "A2　…| B2　…" and "第 1 列　…| 第 2 列　…".
@@ -1061,6 +1062,8 @@ def governs(line):
     """Whether a line puts the lines below it in doubt, like "以下说法不属实：". None when it opens nothing."""
     if line.lstrip().startswith("#"):
         return bool(RECANTS.search(line) or CHANGES.search(line))
+    if re.match(r"\W*(?:以下|下列|下述|下表|本表)", line) and any(p.search(line) for p in (RECANTS, CHANGES, _HEDGE)):
+        return True
     if not re.search(r"[:：]\W*$", line):
         return None
     text = re.sub("<[^>]+>", "", _coded(line)).rstrip(":：")
@@ -1138,6 +1141,7 @@ class _Line(NamedTuple):
     doubted: bool
     doc: str
     follows: object    # The sentence after it.
+    against: bool = False  # A cell that says the payment did not go through.
 
 
 class _Row(NamedTuple):
@@ -1161,7 +1165,7 @@ class _Originals:
                 for row in doc.get("locations", ()):
                     # A new sheet or a new table starts with other columns.
                     sheet = str(row.get("where", "")).rsplit(" · ", 1)[0]
-                    parts += ["\0"] * (last is not None and sheet != last) + [row["text"]]
+                    parts += ["\0" + sheet] * (sheet != last) + [row["text"]]
                     last = sheet
                 texts[doc["id"]] = "\n".join(parts) or chunk["content"], str(doc.get("name", ""))
         for ident, (text, name) in texts.items():
@@ -1170,32 +1174,37 @@ class _Originals:
 
     def _read(self, text, own, doc, name):
         lines = _joined(_unfold(text), name.lower().endswith(".csv"))
-        under, found, headers, notes = doubted(lines), [], [], []
+        under, found, headers, notes, before, inside = doubted(lines), [], [], [], [], False
         for number, line in enumerate(lines):
             if RECANTS.search(line):
                 self.recants |= {(doc, _settle(_MARKUP.sub("", part))) for part in re.split(r"[。！!？?，,；;]", line) if RECANTS.search(part)}
-            if line == "\0" or not line.strip():
-                headers = []
+            if line.startswith("\0"):
+                # The name of a sheet may say what its rows are. A Word table keeps the paragraph above it.
+                before = [*(before if re.match("\0(?:正文|表 )", line) else []), line[1:]]
+            if line.startswith("\0") or not line.strip():
+                headers, inside = [], False
                 continue
             grid = _grid(line, name)
             cells = {k: _MARKUP.sub("", unicodedata.normalize("NFKC", cell)) for k, cell in (grid or {}).items()}
             cells = {k: cell for k, cell in cells.items() if cell}
             if len(cells) > 1:
-                if not headers and (not self.rows or self.rows[-1].notes is not notes or notes):
-                    notes = []
+                if not inside:
+                    headers, notes, before, inside = [], before[-4:], [], True
                 self.rows.append(_Row(cells, headers, number in under, notes))
-                if not re.search(r"\d", "".join(cells.values())) and not re.fullmatch(r"[-:]+", "".join(cells.values())):
+                if not any(_FIGURE_TEXT.fullmatch(cell) or _CODE.fullmatch(cell) or re.fullmatch(r"[-:]+|[\d年月日\-/.: ]+", cell)
+                           for cell in cells.values()):
                     headers = [*headers, cells]
                 self._cells(cells, headers, own, doc)
                 if "," not in line or name.lower().endswith(".csv"):
                     continue
             else:
-                # A line below a table, or a row of one cell, may be about all of it.
+                # A line next to a table, or a row of one cell, may be about all of it.
                 line = next(iter(cells.values()), line) if grid else line
                 if not line.lstrip().startswith("#"):
                     notes.append(line)
+                    before.append(line)
                 if not grid:
-                    headers, notes = [], []
+                    headers, notes, inside = [], [], False
             if not line.lstrip().startswith("#"):
                 found += [(match[1], number in under) for match in re.finditer(r"([^。！!？?]+)([。！!？?]?)", line)
                           if match[2] not in ("？", "?") and match[1].strip()]
@@ -1211,16 +1220,22 @@ class _Originals:
 
     def _cells(self, cells, headers, own, doc):
         """A cell that speaks of a payment can contradict a sentence. It never carries an answer by itself."""
-        for cell in cells.values():
+        if cells in headers:
+            return
+        owner = self._number(cells, headers) or own
+        for k, cell in cells.items():
+            name = headers[-1].get(k, "") if headers else ""
             paid = tuple(k for k, pattern in enumerate(_PAID) if pattern.search(cell))
-            if (paid or _BACKWARD.search(cell)) and cells not in headers:
-                self.lines.append(_Line(_Said(self._number(cells, headers) or own, (_settle(cell) or cell,), (cell,)), frozenset(), paid, True, doc, None))
+            against = bool(_BACKWARD.search(name) and not re.fullmatch(r"[0.]+元?|无|否|[-/—]+", cell) or
+                           re.search("状态|结果", name) and not re.fullmatch("正常|(?:已|交易|支付|付款|转账|处理)?(?:成功|完成)|已(?:支付|付款|付清|到账|入账|结清)", cell))
+            if paid or against or _BACKWARD.search(cell):
+                self.lines.append(_Line(_Said(owner, (_settle(cell) or cell,), (cell,)), frozenset(), paid, True, doc, None, against))
 
     @staticmethod
     def _number(cells, headers):
         """The record a row is about, as its own cells say it."""
         named = [cell for k, cell in cells.items() if headers and _NUMBERED.fullmatch(headers[-1].get(k, ""))]
-        return next(iter(named or [cell for cell in cells.values() if re.fullmatch(r"(?i)(?=.*\d)(?=.*[a-z])[a-z\d]+(?:-[a-z\d]+)+", cell)]), "").casefold()
+        return next(iter(named or [cell for cell in cells.values() if _CODE.fullmatch(cell)]), "").casefold()
 
     def about(self, owner):
         owners = set(owner) if isinstance(owner, tuple) else {owner}
@@ -1307,8 +1322,10 @@ def _rest(raw, phrases):
 
 def _returned(owner, originals, stated):
     """Whether the money went back according to another sentence, and the answer does not say so."""
-    return not _BACKWARD.search("".join(stated)) and any(
-        _BACKWARD.search(text) and not _DOUBT.search(text) for line in originals.about(owner) for text in line.said.raw)
+    everything = "".join(stated)
+    told = _BACKWARD.search(everything)
+    return any(line.against and line.said.clauses[0] not in everything or not told and any(
+        _BACKWARD.search(text) and not _DOUBT.search(text) for text in line.said.raw) for line in originals.about(owner))
 
 
 def _contrary(said, owner, originals, stated):
