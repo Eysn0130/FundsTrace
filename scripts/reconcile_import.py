@@ -28,8 +28,9 @@ docs/automatic-import.md 写明的口径另行判断，金额用 Decimal 重算�
 以上两条和可用余额不佐证「标记」栏（``flag_unclear``），依据是 2026-12-23 的口径裁定；裁定写进
 docs/automatic-import.md 之前，与其中「方向与余额链不符时方向不变」一条不一致，以裁定为准。
 
-按冲正对不计入的两行，至少一行要写明冲正、撤销、退汇一类字样或写成负数，否则为 ``pair_without_evidence``：
-两行都是写明成功的正常收付时，流水号相同也不是冲正。
+按冲正对不计入的两行，至少一行要写明冲正、撤销、退汇一类字样，或负号与同类行的写法相反（冲销），否则为
+``pair_without_evidence``：两行都是正常收付时，流水号相同也不是冲正；退款、退货是真实收付；整列付出一律写负号的，
+负号只是方向。依据同为 2026-12-23 的口径裁定。
 
 同一张表、同一账户、同一币种为一本账。整本账按时间先后排列，余额变动绝大多数与标志相反的列为待看
 ``book_reversed``，并按类核对：``asset`` 是账单标题写明或取款、消费、低息结息能证明的存款账，没有一处与标志相同，整本以余额为准，
@@ -669,18 +670,37 @@ class Region:
         return any(whole.search(account_text(_apart(text))) for text in texts)
 
     def cancels(self, number):
-        """这一行自己写明是冲正、撤销、退汇一类，或金额写成负数。"""
+        """这一行自己写明是冲正、撤销、退汇一类，或金额的负号不是写法而是冲销。退款、退货是真实收付，不算；否定写法不算。"""
         row, out = self.table.rows[number], self.read(number)
-        if out.minus or out.signed is not None and out.signed < 0:
+        if out.amount and self._reversed_sign(row, out):
             return True
-        for index, name in enumerate(map(squash, self.names)):
-            text = squash(row[index].text) if index < len(row) else ""
-            if re.search(r"冲|撤销|抹账|退", name):
-                if re.fullmatch(r"是|Y|YES|TRUE|1|已.*", text, re.I):
-                    return True
-            elif (self.heads[index].role in {"note", "status"} or re.search(r"摘要|说明|备注|附言|用途|类型|状态|标[志记识]", name)) \
-                    and re.search(r"冲正|冲销|冲账|冲帐|抹账|抹帐|撤销|退|反交易|红字|reversal|cancel|refund", text, re.I):
+        for index, name in enumerate(map(_folded, self.names)):
+            text = _folded(row[index].text) if index < len(row) else ""
+            named = re.search(r"冲正|冲销|冲账|撤销|抹账|退汇", name)
+            if named and re.fullmatch(r"是|Y|YES|TRUE|1|已.*|成功", text, re.I):
                 return True
+            if (named or self.heads[index].role in {"note", "status"}
+                    or re.search(r"摘要|说明|备注|附言|附注|用途|类型|种类|名称|方式|描述|状态|标[志记识]", name) and not re.search(r"对方|对手|户名|客户|公司|商户", name)) \
+                    and _CANCELS.search(_NOT_CANCELS.sub(" ", text)):
+                return True
+        return False
+
+    def _reversed_sign(self, row, out):
+        """负号与同表同列的写法相反。整列付出都写负号的，负号只是方向。"""
+        if not (out.minus or out.signed is not None and out.signed < 0):
+            return False
+        for index in self.columns("in") + self.columns("out") + self.columns("amount"):
+            if index >= len(row) or not _negative(row[index]):
+                continue
+            side = out.minus or ("split" if index in self.columns("in") + self.columns("out") else "")
+            if not side:
+                return bool(self.columns("direction"))      # 没有标志栏的单列，正负号就是方向
+            for number in self.numbers():
+                other = self.table.rows[number]
+                if index < len(other) and other[index].text.strip() and not is_total(other) and not _negative(other[index]) \
+                        and (side == "split" or self._read_row(number).direction == side):
+                    return True
+            return False
         return False
 
     def stated_currency(self):
@@ -1095,6 +1115,22 @@ class Region:
         out.moment = Moment(found[0].day, full, offsets.pop() if len(offsets) == 1 else "")
         if scope == "book":
             out.moment = Moment(out.moment.day, None, out.moment.offset)
+
+
+_CANCELS = re.compile(r"冲正|冲销|冲账|抹账|退汇|撤销|反交易|红字|reversal|cancel", re.I)
+_NOT_CANCELS = re.compile(r"(未|非|不|无|没有?|尚未|未经|未被|不可|无法|不能)(冲正|冲销|冲账|抹账|退汇|撤销)"
+                          r"|撤销[-—:(]?(预约|委托|账户|挂失|授权|止付|圈存|冻结|签约|绑定|申请|登记)|预授权撤销")
+
+
+def _folded(text):
+    return squash(text).translate(str.maketrans("沖銷帳帐匯撤無", "冲销账账汇撤无"))
+
+
+def _negative(cell):
+    try:
+        return (read_money(cell) or [0])[0] < 0
+    except (ValueError, InvalidOperation, TypeError):
+        return False
 
 
 def _apart(text):
@@ -1582,7 +1618,10 @@ def reconcile(tables, unread, source, kept=None):
                 _left_out(report, area, record, out, (member, number))
                 if record["reason_code"] in {"matched_cancellation", "reversal_pair"} and out.amount:
                     own = tuple(account_text(cell.text) for cell in out.own)
-                    pairs[own, out.currency, abs(out.amount), record["reason_code"]].append((number, area.cancels(number)))
+                    row = table.rows[number]
+                    serial = next((squash(row[index].text) for index, name in enumerate(area.names)
+                                   if index < len(row) and re.fullmatch(r"(银行|交易)?流水号", squash(name))), "")
+                    pairs[own, out.currency, abs(out.amount), record["reason_code"]].append((number, area.cancels(number), serial))
                 continue
             if record["flow_id"] is None:
                 report.add("wrong", "flow_missing", member, number)
@@ -1606,8 +1645,13 @@ def reconcile(tables, unread, source, kept=None):
                 owes = area.turned.get(number, ("",))[0] == "liability"   # 余额是欠款，付出使余额增加
                 chains[area.header].append((number, record["self_account"], record["currency"],
                                             record["amount"] if (side == "in") != owes else -record["amount"], record["balance"]))
-        for rows in pairs.values():     # 一对里至少一行要写明冲正、退汇，或写成负数；流水号相同不算依据
-            unproved = [number for number, proved in rows if not proved]
+        groups = []
+        for rows in pairs.values():     # 流水号恰好相同的两行自成一对，其余按金额成组
+            serials = Counter(serial for _number, _proved, serial in rows if serial)
+            groups += [[row for row in rows if row[2] == serial] for serial, count in serials.items() if count == 2]
+            groups.append([row for row in rows if serials[row[2]] != 2])
+        for rows in groups:     # 一对里至少一行要写明冲正、退汇，或写成冲销的负数；流水号相同不算依据
+            unproved = [number for number, proved, _serial in rows if not proved]
             for number in unproved[:max(len(rows) - 2 * (len(rows) - len(unproved)), 0)]:
                 report.add("wrong", "pair_without_evidence", member, number)
         for numbers in uses.values():

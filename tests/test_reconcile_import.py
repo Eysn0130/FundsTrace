@@ -383,7 +383,12 @@ def test_readable_rows_left_out_are_listed_by_reason():
     (("出", "10.00", "转开"), ("进", "10.00", "转开"), "摘要", False), (("出", "10.00", "转账"), ("进", "10.00", "退汇"), "交易类型", True),
     (("出", "10.00", "转账"), ("进", "10.00", "冲正"), "摘要", True), (("出", "10.00", "转账"), ("出", "-10.00", "转账"), "摘要", True),
     (("出", "10.00", "否"), ("进", "10.00", "是"), "是否冲正", True), (("出", "10.00", "否"), ("进", "10.00", "否"), "是否冲正", False),
-    (("出", "10.00", "退休公司"), ("进", "10.00", "退休公司"), "对方名称", False)])
+    (("出", "10.00", "退休公司"), ("进", "10.00", "退休公司"), "对方名称", False),
+    *(((("出", "10.00", "转账"), ("进", "10.00", word), "摘要", False)) for word in ("退休金", "退款", "退回", "不可撤销", "未冲正", "撤销委托")),
+    *(((("出", "10.00", "转账"), ("进", "10.00", word), "摘要", True)) for word in ("沖正", "撤銷", "退匯", "退货撤销")),
+    *(((("出", "10.00", "转账"), ("进", "10.00", "冲正"), name, True)) for name in ("交易名称", "业务种类", "冲正标志")),
+    (("出", "10.00", "未冲正"), ("进", "10.00", "已冲正"), "冲正状态", True), (("出", "10.00", "未冲正"), ("进", "10.00", "未冲正"), "冲正状态", False),
+    (("出", "-10.00", "转账"), ("进", "10.00", "转账"), "摘要", False)])
 def test_a_cancelled_pair_needs_a_word_or_a_minus(first, second, head, proved):
     rows = [f"2026-01-02 10:00:00,SYN-A1,SYN-B1,{flag},{amount},{left},{note},SYN-7" for (flag, amount, note), left in ((first, "90.00"), (second, "100.00"))]
     changes = {"disposition": "non_transaction", "reason_code": "reversal_pair", "flow_id": None}
@@ -392,6 +397,28 @@ def test_a_cancelled_pair_needs_a_word_or_a_minus(first, second, head, proved):
         record.update(changes)
     report = tool.reconcile([item], {}, source)
     assert report.wrong["pair_without_evidence"] == (0 if proved else 2)
+
+
+def pairs_reported(head, *rows):
+    item, source = registered(table(head, *rows))
+    for record in source.records:
+        record.update(disposition="non_transaction", reason_code="reversal_pair", flow_id=None)
+    return tool.reconcile([item], {}, source).wrong["pair_without_evidence"]
+
+
+def test_a_minus_that_only_writes_the_direction_is_no_evidence():
+    single, split = "交易时间,本方账号,对方账号,交易金额,账户余额,交易流水号", "交易时间,本方账号,对方账号,收入金额,支出金额,账户余额,交易流水号"
+    start = "2026-01-02 10:00:00,SYN-A1,SYN-B1"
+    assert pairs_reported(single, f"{start},-10.00,90.00,7", f"{start},10.00,100.00,7") == 2
+    assert pairs_reported(split, f"{start},,-10.00,90.00,7", f"{start},10.00,,100.00,7") == 2
+    assert pairs_reported(split, f"{start},,10.00,90.00,7", f"{start},,-10.00,100.00,7") == 0
+
+
+def test_one_proved_pair_does_not_vouch_for_another_of_the_same_amount():
+    rows = [("出", "已冲正", 7), ("进", "冲正", 7), ("出", "转账", 8), ("进", "转账", 8)]
+    lines = [f"2026-01-02 10:00:00,SYN-A1,SYN-B1,{flag},10.00,,{note},{serial}" for flag, note, serial in rows]
+    assert pairs_reported(PLAIN + ",摘要,交易流水号", *lines) == 2
+    assert pairs_reported(PLAIN + ",摘要,交易流水号", *lines[:2]) == 0
 
 
 def test_rows_left_out_without_anything_counted():
