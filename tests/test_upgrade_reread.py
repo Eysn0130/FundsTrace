@@ -1780,8 +1780,8 @@ def test_a_former_source_without_the_duplicate_reading_is_read_again_once(client
 def test_the_amount_sign_reading_reads_a_former_source_again_once(client, database, old_case, monkeypatch):
     """S0 with F44 (generation 3): a source committed under the former amount-sign reading (a negative
     with its stated direction a no-money observation, no amount_sign recorded) is read again by the
-    amount-sign reading: -20.00 支 beside 30.00 支 has no balance to say which way it went, so it still
-    counts nothing; the source records the reading, and it is not read again."""
+    amount-sign reading: the -20.00 支 row becomes the 20.00 payment it states, the source records the
+    reading, and it is not read again."""
     cid = old_case
     [source] = database.q_raw("select source_id,parser_version,readings_json from import_sources where case_id=?", [cid])
     assert "amount_sign" not in json.loads(source["readings_json"])
@@ -1793,7 +1793,7 @@ def test_the_amount_sign_reading_reads_a_former_source_again_once(client, databa
     current = upgrade_reread.current_readings(source["parser_version"])
     assert current["amount_sign"] == table_amount_sign.READING
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
-    assert counted(client, cid) == (2, "130.00")
+    assert counted(client, cid) == (3, "150.00")
     # Read differently, the original is registered anew (the revision); the active registration records it.
     [after] = database.q_raw("""select s.readings_json from import_sources s join import_source_operations o
         on o.case_id=s.case_id and o.source_id=s.source_id and o.active where s.case_id=?""", [cid])
@@ -1803,13 +1803,13 @@ def test_the_amount_sign_reading_reads_a_former_source_again_once(client, databa
 
 # M2 of the review of 97af85f: the reread under the amount-sign reading the
 # program now uses (not the former one the tests above stand beside). The
-# -20.00 支 row beside a positive 支 and no balance has no direction: two payments, 130.00.
+# -20.00 支 row is then the 20.00 payment it states: three payments, 150.00.
 @pytest.fixture
 def signed_case(client, database, make_case, monkeypatch):
     monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", True)
     cid = make_case("Synthetic case read by the amount-sign reading")
     load(client, cid, HEADER + ROWS)
-    assert counted(client, cid) == (2, "130.00")
+    assert counted(client, cid) == (3, "150.00")
     return cid
 
 
@@ -1827,7 +1827,7 @@ def test_under_the_amount_sign_reading_a_label_alone_is_relabelled_in_place(clie
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     current_status = status(client, cid)
     assert (current_status["state"], current_status["summary"], current_status["revert_available"]) == ("none", None, False)
-    assert facts(database, cid) == before and counted(client, cid) == (2, "130.00")
+    assert facts(database, cid) == before and counted(client, cid) == (3, "150.00")
     [after] = database.q_raw("select readings_json from import_sources where source_id=?", [source["source_id"]])
     assert json.loads(after["readings_json"]) == current
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
@@ -1838,13 +1838,13 @@ def test_under_the_amount_sign_reading_a_reread_is_reverted_exactly(client, data
     before = facts(database, cid)
     upgrade_amounts(monkeypatch, {("amount", Decimal("30.00")): Decimal("31.00")})
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
-    assert counted(client, cid) == (2, "131.00")
+    assert counted(client, cid) == (3, "151.00")
     current = status(client, cid)
     assert current["state"] == "current" and current["revert_available"] is True
     reverted = revert_current(client, cid)
     assert reverted.status_code == 200, reverted.text
     assert reverted.json()["state"] == "reverted"
-    assert facts(database, cid) == before and counted(client, cid) == (2, "130.00")
+    assert facts(database, cid) == before and counted(client, cid) == (3, "150.00")
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
 
 

@@ -1122,6 +1122,7 @@ def flagged_books(facts):
                   and not fact.get("reversal") and not fact["refund"]]
         against = {fact["row"] for fact in proved if moved[fact["row"]] != {fact["flag"]}}
         same = len(proved) - len(against)
+        unclosed = sum(fact.get("balance") is not None and not moved.get(fact["row"]) for fact in spoken)
         # A minus beside 出 that lowers the balance speaks for the flags too, unless the balance is a debt.
         minus = any(fact["flag"] == "out" and fact.get("flagged_negative") and not fact["held"]
                     and moved.get(fact["row"]) == {"out"} for fact in ledger)
@@ -1155,11 +1156,14 @@ def flagged_books(facts):
             verdict = "stand"
         elif len(against) < 3 or len(proved) * 2 < len(spoken):
             # Rows left out of the export explain one or two, and balances that reach less than half
-            # the ledger do not read it: too little to speak against the flags.
-            verdict = "rows"
+            # the ledger do not read it: too little to speak against the flags. Not in money its interest
+            # proves held, whose own right flags would agree somewhere.
+            verdict = "question" if meaning == "held" and not same and len(against) >= 3 else "rows"
         elif not same:
             verdict = "reversed" if turnable and not minus else "question"
-        elif same > len(against):
+        elif same > len(against) and len(against) <= unclosed:
+            # A row left out leaves the next balance closing with nothing, and only by chance the other way:
+            # three rows and more against their flags, and more than close with nothing, are no rows left out.
             verdict = "rows"
         elif same * 5 >= same + len(against):
             verdict = "question"
@@ -1252,6 +1256,9 @@ def flag_outcomes(books, proven, paired):
                     # One date or second leaves the order open. The written order settles a worded row where it
                     # reads every plain row as its flag does: in a debt it would read them all the other way.
                     direction = chain
+                if (worded and verdict in {"stand", "rows"} and agreed[False] and not agreed[True]
+                        and not fact.get("witness")):
+                    direction = None  # The plain rows all move the other way: this may be a debt.
                 if verdict == "owing" and direction:
                     direction = _turned(direction)
                 elif verdict == "unshown":
