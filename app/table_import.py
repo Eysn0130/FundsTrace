@@ -2312,7 +2312,10 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
         _party_account(headers, profile, found, region_rows)
     if reading:
-        _reading_roles(headers, found, family=_identity_family(headers, profile) or _query_feedback_header(headers))
+        family = _identity_family(headers, profile) or _query_feedback_header(headers)
+        alone = (not family and region_rows is not None and table_structure_reading.party_accounts()
+                 and _query_owner_alone(headers, found, region_rows))
+        _reading_roles(headers, found, family=family or alone, unnamed_party=alone)
     elif identity_complement.active() and _identity_family(headers, profile):
         _same_class_roles([_norm(_text(header)) for header in headers], found, family=True)
     return found
@@ -2471,6 +2474,43 @@ _BANK_QUERY_COUNTER_HEADINGS = frozenset(_norm(name) for name in ("对方账号�
 _NOT_ACCOUNT_WORDS = ("流水", "凭证", "传票", "日志", "柜员", "网点", "证件", "订单", "商户单")
 
 
+def _query_owner_alone(headers, found, region_rows):
+    """Whether a bank's query feedback whose counterparty heading no rule knows still names its owner (F85).
+
+    The query account (and its card) is the own one whatever the other
+    party's column is called. The bank is told as for the known heading: by
+    query annotations or by its branch and voucher fields, with no payment
+    account. Another own or bare account column, or a query account that
+    repeats another column row by row or trades places with it, tells no owner.
+    """
+    texts = [_text(header) for header in headers]
+    names = [_norm(text) for text in texts]
+    known = _COUNTER_ACCOUNT_HEADINGS | _STRICT_COUNTER_ACCOUNT_HEADINGS | _BANK_QUERY_COUNTER_HEADINGS
+    queried = [index for index, name in enumerate(names) if name in _QUERY_OWNER_HEADINGS]
+    owners = {item["index"] for field in ("self_account", "self_card") for item in found.get(field, ())}
+    if (not queried or len({_QUERY_OWNER_HEADINGS[names[index]] for index in queried}) != len(queried)
+            or owners - set(queried) or known.intersection(names)
+            or any(name in _IDENTITY_TIERS and name not in _QUERY_OWNER_HEADINGS for name in names)
+            or any("支付" in name or any(word in name for word in ("用户", "钱包", "会员")) for name in names)
+            or any(_account_like(name) and name not in _QUERY_OWNER_HEADINGS and name not in _QUERY_TEMPLATE_NAMES
+                   and name not in _BANK_OFFICE_HEADINGS and not table_source_roles.query_condition(text)
+                   and not party_account_heading(text) for text, name in zip(texts, names))
+            or not (sum(1 for text in texts if table_source_roles.query_condition(text)) >= 2
+                    or len(_BANK_COUNTER_HEADINGS.intersection(names)) >= 2
+                    and len(_BANK_OFFICE_HEADINGS.intersection(names)) >= 3)):
+        return False
+    rows, first = region_rows
+    body = [[_text(value) for value in row] for row in rows[first:] if row and len(row) == len(headers)]
+    for index in queried:
+        for other in range(len(headers)):
+            pairs = {(row[index], row[other]) for row in body
+                     if row[index] and _ACCOUNT_SHAPE.fullmatch(row[other])} if other not in queried else set()
+            if pairs and (all(own == value for own, value in pairs)
+                          or any(own != value and (value, own) in pairs for own, value in pairs)):
+                return False
+    return True
+
+
 def _account_like(name):
     """Whether a (normalized) heading looks like an account, card or user identifier."""
     if any(word in name for word in _NOT_ACCOUNT_WORDS) or name.endswith("类型"):
@@ -2492,7 +2532,7 @@ def _identity_family(headers, profile):
     return frozenset(names) == _UNIFORM37_NAMES and len(names) == len(_UNIFORM37_NAMES)
 
 
-def _reading_roles(headers, found, *, family=False):
+def _reading_roles(headers, found, *, family=False, unnamed_party=False):
     """Roles the structure reading settles from the whole header (F21, F48, P1).
 
     人民币金额 states its currency. A payment account (支付账号) is the own
@@ -2513,7 +2553,7 @@ def _reading_roles(headers, found, *, family=False):
             found["self_account"] = [item for item in owners if item not in cards]
             found.setdefault("self_card", []).extend({**item, "identity_kind": "card"} for item in cards)
     queried = [index for index, name in enumerate(names) if name in _QUERY_OWNER_HEADINGS]
-    if identity_complement.active() and _same_class_roles(names, found, family=family):
+    if identity_complement.active() and _same_class_roles(names, found, family=family, unnamed_party=unnamed_party):
         # I1: every column of a class is read row by row, by its tier.
         pass
     elif (not found.get("self_account") and not found.get("self_card") and len(queried) == 1
@@ -2563,7 +2603,7 @@ IDENTITY_FAMILY_PROFILES = frozenset((BANK_SOURCE_PROFILE, BANK_SOURCE_XLS_PROFI
 _UNSORTED_RANK = 10 ** 9
 
 
-def _same_class_roles(names, found, *, family=False):
+def _same_class_roles(names, found, *, family=False, unnamed_party=False):
     """Register every own account and card column with its tier (identity_complement); False keeps the former reading.
 
     A payment-institution layout, a uniform transaction contract and a
@@ -2576,7 +2616,7 @@ def _same_class_roles(names, found, *, family=False):
     # payment-institution statement (coordinator ruling of 2026-12-10).
     # The relaxation is confined to the registered query-feedback families
     # (review of f5ba202a, Z-2): an ordinary table keeps the full guard.
-    counterparty = family and bool(found.get("counter_account") or found.get("counter_card")
+    counterparty = unnamed_party or family and bool(found.get("counter_account") or found.get("counter_card")
                                    or _COUNTER_ACCOUNT_HEADINGS.intersection(names)
                                    or table_structure_reading.own_identity_headings()
                                    and _BANK_QUERY_COUNTER_HEADINGS.intersection(names))
@@ -2632,6 +2672,11 @@ def _same_class_roles(names, found, *, family=False):
         or name and index not in mapped and index not in present and name not in _QUERY_TEMPLATE_NAMES
         and not (table_structure_reading.own_identity_headings() and name in _BANK_QUERY_KNOWN)
         and not name.startswith("unnamed") and not table_source_roles.query_condition(name)))
+    if unnamed_party:
+        # The one column of no known meaning is where the other party stands; a second one counts as before.
+        strange = [index for index in merchant_columns if "商户" not in names[index] and "终端" not in names[index]]
+        if len(strange) == 1:
+            merchant_columns = tuple(index for index in merchant_columns if index not in strange)
     if merchant and 1 not in tiers:
         # Only tiers 2 and 3: the former reading decides (B2).
         return False
