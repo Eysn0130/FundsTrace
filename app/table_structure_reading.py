@@ -346,6 +346,23 @@ _ACCOUNT_PREFIX = re.compile(r"(?:NRA|OSA|FT[A-Z])[0-9]")
 _SHORTEST_ACCOUNT, _SHORTEST_GROUPED, _LONGEST_GROUPED, _LONGEST_ACCOUNT = 8, 10, 21, 25
 
 
+_JOINED_LABEL = re.compile(r"(?:户名|名称|姓名|开户行|行名|发卡行|证件号码?)$")
+# A receiving or repayment account (收款户) is still the owner's; 收款人, 还款账户 and 收款户名 may be another's.
+_OTHER_PARTY = re.compile(r"对方|对手|对端|(?:收款|付款|还款|扣款)(?!户(?!名))|转账|转入|转出|汇款|汇入|汇出|他行|受益|代理|绑定|关联")
+
+
+def _further_own(between):
+    """Whether a label after ``between`` names a further own number of the cell.
+
+    A separator or a conjunction stands before it, but not one inside a label
+    (户名及账号, 户名/账号), and nothing since the own number names another party.
+    """
+    joined = re.search("(?:以及|及|和|与|[、。/()\\[\\]【】])$", between)
+    if _OTHER_PARTY.search(between) or not joined:
+        return not joined and between[-1:].isdigit()
+    return joined[0] in ")]】" or not _JOINED_LABEL.search(between[:joined.start()].rstrip())
+
+
 def _digits(value):
     return len(re.sub(r"[^0-9*]", "", value))
 
@@ -443,7 +460,7 @@ def _whole_number(written):
         written = written[:following.start()]
     if _digits(said) < 4:
         # Digits alone that read as days or a time are still what the label states.
-        return (written.strip(), False, "#") if re.fullmatch(r"[0-9]{12,}", written.strip()) else None
+        return (written.strip(), False, "#" + written.strip()) if re.fullmatch(r"[0-9]{12,}", written.strip()) else None
     first = re.search(r"[0-9*]", said).start()
     word = next(found for found in _WORD.finditer(said) if found.end() > first)
     held = (re.sub(r"\s+", " ", written).strip()[:64], False, f"{said[:first]}#{said[first:]} {label}")
@@ -485,8 +502,7 @@ def _stated_numbers(rows, text, kind):
             for match in _LABEL_START[kind].finditer(cell):
                 # At the start of a cell or after a separator, or behind another own number (卡号：…（账号：…）).
                 if (match.start() == 0 or cell[match.start() - 1].isspace() or cell[match.start() - 1] in ",;|"
-                        or own is not None and cell[match.start() - 1] in "0123456789、。/()[]【】"
-                        and not re.search("对方|对手|对端", cell[own:match.start()])):
+                        or own is not None and _further_own(cell[own:match.start()])):
                     own = match.end()
                     places.append((column, cell[own:own + _STATED_LENGTH], match[1]))
             label = cell.rstrip(":").strip()
@@ -497,7 +513,8 @@ def _stated_numbers(rows, text, kind):
                     after = next((value for value in cells[index:] if value), "")
                     if (re.fullmatch(r"[0-9*][0-9* \-]{2,}(?:\([^()]*\))?", _hidden(after))
                             and _number_key(after) != _number_key(read[0])
-                            and not re.fullmatch(rf"{_SPAN}|{_YEAR_MONTH}|(?:19|20)[0-9]{{2}}|156", after)
+                            and not re.fullmatch(rf"{_SPAN}|{_YEAR_MONTH}", after)
+                            and not (_digits(read[0]) >= 15 and re.fullmatch("(?:19|20)[0-9]{2}|156", after))
                             and _WRITTEN_TIME.sub("", after).strip()):
                         # The next cell may hold the number's rest.
                         read = (f"{read[0]} {after}"[:64], False, f"{read[2]} {after}")
