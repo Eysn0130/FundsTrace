@@ -242,7 +242,10 @@ def test_an_account_and_a_card_written_onto_each_other():
                     f"账号：{CARD} 收款人姓名和卡号：{OTHER}", f"卡号：{CARD} 收款人户名/账号：李四 {OTHER}",
                     f"卡号：{CARD} 收款人户名、账号：{OTHER}", f"卡号：{CARD} 自动还款开户行/账号：太原分行 {OTHER}",
                     f"卡号：{CARD} 收款人：李四（账号：{OTHER}）", f"卡号：{CARD} 约定还款账户：张三（账号：{OTHER}）",
-                    f"账号：{CARD} 收款人姓名/卡号：{OTHER}"):
+                    f"账号：{CARD} 收款人姓名/卡号：{OTHER}", f"卡号：{CARD} 收款户名：李四（账号：{OTHER}）",
+                    f"卡号：{CARD} 收款人： 李四 （账号：{OTHER}）", f"卡号：{CARD} 收款人 李四/账号：{OTHER}",
+                    f"卡号：{CARD} 约定还款账户：中国银行 太原分行（账号：{OTHER}）", f"账号：{CARD} 收款人： 李四（卡号：{OTHER}）",
+                    f"卡号：{CARD} 收款人（李四）账号：{OTHER}", f"卡号：{CARD} 转入方/账号：{OTHER}"):
         assert stated([written]) == CARD, written
     assert stated([f"对方户名：李四（账号：{OTHER}）"]) is None and stated([f"账号：{CARD}（对方账号：{OTHER}）"]) == CARD
 
