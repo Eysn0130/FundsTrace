@@ -1562,3 +1562,56 @@ test('retired page evidence: ' + reason + (scroll ? ' continuation' : ' query'),
   }
   assert.deepEqual(queries().slice(3), revised ? ['Q2'] : []);
 });
+
+test('a case reopens on the canvas it last showed, unless a link names one or that canvas is gone', async () => {
+  const { cid: owner, canvas, old } = wire.swap;
+  const opened = async (h, search, last) => {
+    const kept = [];
+    h.context.window.FundsCanvasMemory = { last: id => last[id] || 0, remember: (...pair) => kept.push(pair) };
+    h.context.window.location.search = search;
+    await h.start();
+    assert.deepEqual(h.phases, ['ready']);
+    return kept;
+  };
+  // Nothing but the case is named: the remembered canvas opens with its own graph, table and saved view.
+  let h = savedWorkbench(key => old[key]), kept = await opened(h, '?case_id=' + owner, { [owner]: canvas });
+  assert.equal(h.state.canvasId, canvas);
+  assert.equal(h.element('canvasSel').value, String(canvas));
+  for (const key of ['graph', 'flows']) assert.deepEqual([...new Set(h.reads.filter(r => r.key === key).map(r => r.url.searchParams.get('canvas_id')))], [String(canvas)]);
+  assert.equal(h.state.presentation.timeWindow.end, '2026-03-01 10:30:00');
+  assert.deepEqual(kept.at(-1), [owner, canvas]);
+  // The remembered canvas was deleted: the default canvas opens as usual, with no failure, and the memory is dropped.
+  h = workbench(key => key === 'canvases' ? [] : before[key]); kept = await opened(h, '?case_id=' + cid, { [cid]: 987654 });
+  check(h, before);
+  assert.equal(h.state.canvasId, 0);
+  assert.equal(h.element('canvasSel').value, '0');
+  assert.deepEqual(kept[0], [cid, 0]);
+  // A link to the default canvas is a link: the memory does not overrule it, and the default canvas becomes the last shown.
+  let asked = 0;
+  h = workbench(key => key === 'canvases' ? [{ id: 987654, name: 'Synthetic' }] : before[key]);
+  h.context.window.FundsCanvasMemory = { last() { asked++; return 987654; }, remember: (...pair) => kept.push(pair) };
+  h.context.window.location.search = '?case_id=' + cid + '&canvas_id=0';
+  kept = []; await h.start(); check(h, before);
+  assert.equal(h.state.canvasId, 0);
+  assert.ok(h.reads.every(r => r.key !== 'canvases/987654'));
+  assert.deepEqual(kept.at(-1), [cid, 0]);
+});
+
+test('the canvas memory keeps valid pairs only, the latest sixteen cases, and forgets a case sent back to its default canvas', () => {
+  const store = new Map(), c = vm.createContext({ window: {}, preferenceStorage: { getItem: key => store.get(key) ?? null,
+    setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key) } });
+  vm.runInContext(section(app, 'const CANVAS_MEMORY', 'let linkedCanvas'), c);
+  const memory = c.window.FundsCanvasMemory, text = () => store.get('fund_last_canvas');
+  memory.remember(3, 12); memory.remember(2, 7); memory.remember(3, 14);
+  assert.equal(text(), '2:7,3:14');
+  assert.deepEqual([memory.last(3), memory.last('2'), memory.last(9)], [14, 7, 0]);
+  memory.remember(2, 0); assert.equal(text(), '3:14');
+  memory.remember(3, 0); assert.equal(store.has('fund_last_canvas'), false);
+  for (const bad of [[0, 4], ['x', 4], [null, 4]]) memory.remember(...bad);
+  assert.equal(store.has('fund_last_canvas'), false);
+  for (const stale of ['3', '3:0', '{"3":12}', '3:12,']) { store.set('fund_last_canvas', stale); assert.equal(memory.last(3), 0); }
+  for (let owner = 1; owner <= 20; owner++) memory.remember(owner, owner + 100);
+  assert.equal(text().split(',').length, 16);
+  assert.deepEqual([memory.last(4), memory.last(5), memory.last(20)], [0, 105, 120]);
+  assert.match(text(), /^[1-9]\d{0,18}:[1-9]\d{0,18}(?:,[1-9]\d{0,18}:[1-9]\d{0,18}){0,15}$/);
+});

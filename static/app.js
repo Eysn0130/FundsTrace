@@ -2,6 +2,33 @@
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const preferenceStorage = window.FundsDesktopPreferences || localStorage;
+/* 每案上次打开的画布，只记两个 ID。重启后回到那张；画布已不在就回默认画布。 */
+const CANVAS_MEMORY = /^[1-9]\d{0,18}:[1-9]\d{0,18}(?:,[1-9]\d{0,18}:[1-9]\d{0,18}){0,15}$/;
+function rememberedCanvases() {
+  let raw = '';
+  try { raw = preferenceStorage.getItem('fund_last_canvas') || ''; } catch (_) { /* Nothing is remembered. */ }
+  return CANVAS_MEMORY.test(raw) && raw.length <= 256 ? raw.split(',').map(entry => entry.split(':')) : [];
+}
+function rememberedCanvas(caseId) {
+  const entry = rememberedCanvases().findLast(([owner]) => owner === String(caseId));
+  return entry ? Number(entry[1]) : 0;
+}
+function rememberCanvas(caseId, canvasId) {
+  const owner = String(caseId), id = String(canvasId || 0), known = rememberedCanvases();
+  if (!/^[1-9]\d{0,18}$/.test(owner)) return;
+  const kept = known.filter(entry => entry[0] !== owner);
+  if (/^[1-9]\d{0,18}$/.test(id)) kept.push([owner, id]);
+  let text = '';
+  for (let from = Math.max(0, kept.length - 16); from <= kept.length; from++) {
+    text = kept.slice(from).map(entry => entry.join(':')).join(',');
+    if (text.length <= 256) break;
+  }
+  if (text === known.map(entry => entry.join(':')).join(',')) return;
+  try { if (text) preferenceStorage.setItem('fund_last_canvas', text); else preferenceStorage.removeItem('fund_last_canvas'); }
+  catch (_) { /* The canvas opens all the same. */ }
+}
+window.FundsCanvasMemory = Object.freeze({ last: rememberedCanvas, remember: rememberCanvas });
+let linkedCanvas = false;
 let cancelGraphImageExport = null;
 let exportWorkspace = null;
 let caseWorkspace = null;
@@ -277,12 +304,15 @@ window.addEventListener('DOMContentLoaded', async () => {
     // The scoped book takes precedence over a link. Resolve its selector
     // before the snapshot too, so a retry never shows the default label.
     if (scopedCanvas > 0) pendingCanvasId = scopedCanvas;
+    // Neither a book nor a link names a canvas or a flow: the case reopens on the canvas it last showed, if that is still there.
+    const resumed = !pendingCanvasId && !pendingFocusEdge && !linkedCanvas ? window.FundsCanvasMemory?.last(state.caseId) || 0 : 0;
+    if (resumed) pendingCanvasId = resumed;
     opening.requestedCanvas = pendingCanvasId;
     void window.FundsImportWorkflow?.restore();
     await refreshStats();
     checkOpening();
     const namedLink = opening.requestedCanvas > 0;
-    if (namedLink) startupContext = await refreshCanvasList(null, { openRequested: true, openingCase: true });
+    if (namedLink) startupContext = await refreshCanvasList(null, { openRequested: true, openingCase: true, optional: resumed > 0 });
     checkOpening();
     if (scopedCanvas > 0 && state.canvasId !== scopedCanvas) throw new Error('指定画布不存在');
     if (!state.canvasId) {
@@ -307,6 +337,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     opening.context = startupContext;
     await settleFirstScreen(opening, namedLink && state.canvasId ? state.search.page || 1 : 1);
     checkOpening(true);
+    window.FundsCanvasMemory?.remember(state.caseId, state.canvasId);
     delete state.firstScreen;
     syncScreenAccess();
     window.fundsWorkbenchReady = true;
@@ -605,6 +636,7 @@ async function loadCases() {
   const params = new URLSearchParams(window.location.search);
   const requested = params.get('case_id');
   const canvasId = Number(params.get('canvas_id') || 0) || 0;
+  linkedCanvas = params.has('canvas_id');
   const focusEdge = /^[1-9]\d*$/.test(params.get('focus_edge') || '') ? params.get('focus_edge') : 0;
   const saved = requested || preferenceStorage.getItem('fund_case');
   selectCase((saved && state.cases.some(c => c.id == saved)) ? Number(saved) : state.cases[0].id);
@@ -637,7 +669,7 @@ async function applyPendingFocusEdge() {
   if (!endpoints.length) return false;
   revokePendingGraphTarget();
   closeDrawer(false); selectItem(item); refreshSelectedEdgeAppearance();
-  const result = await focusGraphItems(endpoints, { allowHistoryBusy: true, readingEnvelope:true,
+  const result = await focusGraphItems(endpoints, { allowHistoryBusy: true, readingEnvelope:true, surround: state.graph.getNodes(),
     preferredZoom:Math.max(.85, state.graph.getZoom?.() || 1) });
   return !!result?.ok;
 }
@@ -993,6 +1025,7 @@ function activateCanvas(id) {
   if (state.graph) state.graph.clear();
   state.graphInited = false;
   state.canvasId = id; state.canvasGeneration += 1; bindFeedback(); resetGraphView(); revokePhotoCrop(true);
+  window.FundsCanvasMemory?.remember(state.caseId, id);
   // Batch data is case-wide, but every row, menu and confirmation also
   // captures this canvas generation. Retire those callbacks before yielding.
   resetBatchView({ refresh: true });
@@ -1586,7 +1619,7 @@ function updateGraphHover(graph, event) {
     }
   }
 }
-async function focusGraphItems(items, { binding, maxZoom, preferredZoom, readingEnvelope = false, allowHistoryBusy = false, flowId } = {}) {
+async function focusGraphItems(items, { binding, maxZoom, preferredZoom, readingEnvelope = false, allowHistoryBusy = false, flowId, surround, surroundZoom = .85 } = {}) {
   const token = binding || captureGraphLocation(), reason = graphLocationBlocker(allowHistoryBusy);
   if (reason) return { ok: false, reason };
   if (!currentGraphLocation(token)) return { ok: false, reason: '定位已取消，画布或视角已变化' };
@@ -1602,9 +1635,8 @@ async function focusGraphItems(items, { binding, maxZoom, preferredZoom, reading
   // Locating changes the camera only. Read the already measured geometry;
   // a graph still being initialized needs the initial label publication.
   if (!view.clipIndex) applyGraphLabels(false);
-  let bounds = null;
   const inverse = graphUnprojector();
-  for (const item of targets) {
+  const frame = members => { let bounds = null; for (const item of members) {
     let box;
     if (readingEnvelope) {
       // Measure the full anchored text at its intended reading scale.
@@ -1624,9 +1656,20 @@ async function focusGraphItems(items, { binding, maxZoom, preferredZoom, reading
     if (!bounds) bounds = { ...box };
     else { bounds.minX = Math.min(bounds.minX, box.minX); bounds.minY = Math.min(bounds.minY, box.minY);
       bounds.maxX = Math.max(bounds.maxX, box.maxX); bounds.maxY = Math.max(bounds.maxY, box.maxY); }
+  } return bounds; };
+  let bounds = frame(targets), whole = false;
+  // A target opened with its canvas is shown in that canvas: the frame takes in every node while all of them stay
+  // readable, and closes on the target only when the graph is too large for that.
+  if (bounds && surround?.length > targets.length && surround.length <= 200) {
+    const all = frame([...new Set([...targets, ...surround])].filter(item => graph.findById?.(item?.getModel?.()?.id) === item && item.isVisible?.() !== false));
+    const container = $('#graphContainer')?.getBoundingClientRect?.();
+    let fit = null;
+    try { fit = all && container && FundsGraphLayout.fitViewport({ bounds: all, width: container.width, height: container.height,
+      obstacles: graphFocusObstacles(), padding: 24, maxZoom: Math.min(preferredZoom ?? graph.getZoom(), maxZoom || Infinity) }); } catch (_) { /* The target alone is framed. */ }
+    if (fit && fit.fits !== false && fit.zoom >= surroundZoom) { bounds = all; whole = true; }
   }
   if (!bounds) { if (view.previewAccounts === previews) view.previewAccounts.clear(); return { ok: false, reason: '节点位置尚未准备完成' }; }
-  const point = targets.length === 1 ? targets[0].getModel()
+  const point = targets.length === 1 && !whole ? targets[0].getModel()
     : { x: (bounds.minX + bounds.maxX) / 2, y: (bounds.minY + bounds.maxY) / 2 };
   const focus = { graph }; activeGraphFocus = focus;
   let result;
@@ -3557,7 +3600,7 @@ function promptText(title, defval) {
   });
 }
 
-async function refreshCanvasList(keepId, { openRequested = false, openingCase = false, requireTarget = false } = {}) {
+async function refreshCanvasList(keepId, { openRequested = false, openingCase = false, requireTarget = false, optional = false } = {}) {
   const context = caseContext();
   const lst = await api(`/api/canvases?case_id=${context.caseId}`);
   if (!isCurrentCase(context)) return;
@@ -3569,7 +3612,9 @@ async function refreshCanvasList(keepId, { openRequested = false, openingCase = 
   sel.innerHTML = '<option value="0">默认画布</option>' +
     lst.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
   const has = Number(cur) === 0 || lst.some(c => c.id === Number(cur));
-  if (!has && (requireTarget || openRequested)) {
+  const kept = window.FundsCanvasMemory?.last(context.caseId);
+  if (kept && !lst.some(c => c.id === kept)) window.FundsCanvasMemory.remember(context.caseId, 0);
+  if (!has && (requireTarget || openRequested) && !optional) {
     sel.value = '';
     throw new Error('指定画布不存在');
   }
@@ -9654,7 +9699,7 @@ async function openManagedCase(id, context, options = {}) {
     const target = await openBoundCanvas(opened, async owner => {
       await refreshStats();
       if (!isCurrentCase(opened)) return;
-      const retainedCanvas = window.FundsWorkspaceSession?.lastCanvas(id);
+      const retainedCanvas = window.FundsWorkspaceSession?.lastCanvas(id) ?? (window.FundsCanvasMemory?.last(id) || null);
       await refreshCanvasList(retainedCanvas, { openingCase: true });
       if (owner !== state.firstScreen || !isCurrentCase(owner.context)) return;
       restoreContext = owner.context;

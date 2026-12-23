@@ -55,6 +55,7 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
   // A withdrawn batch can take a currency with it.
   useEffect(() => setKnownCurrencies([]), [revision]);
   const [pageData, setPageData] = useState<{ response: AccountPage; q: string; accountExact?: boolean } | null>(null);
+  const drawn = useRef(pageData); drawn.current = pageData;
   const page = pageData?.response.case_id === context.caseId && pageData.response.source === source && pageData.response.page === query.page && pageData.q === query.q && pageData.accountExact === query.accountExact ? pageData.response : null;
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState('');
@@ -110,8 +111,14 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
   useEffect(() => { setStatus(''); setActionError(''); }, [selectedAccount]);
   useEffect(() => {
     if (!active) return;
-    const controller = new AbortController(); let current = true; let correctingPage = false;
-    setListLoading(true); setListError(''); setPageData(null);
+    const controller = new AbortController(); let current = true; let correctingPage = false; let waiting = false;
+    // The same page read again (another order, new data): its rows stay as drawn, whole, until the new ones have
+    // their counts and totals too, so those columns neither empty nor sit beside rows they do not belong to.
+    const held = drawn.current;
+    const keep = !!held && held.response.case_id === context.caseId && held.response.source === source && held.response.page === query.page
+      && held.q === query.q && held.accountExact === query.accountExact && held.response.items.some(item => item.cnt !== undefined) && !!api.activity;
+    setListLoading(true); setListError('');
+    if (!keep) setPageData(null);
     api.list(context.caseId, { source, ...query, pageSize: 30 }, controller.signal).then(result => {
       if (!current || controller.signal.aborted) return;
       if (!isAccountPage(result) || result.case_id !== context.caseId || result.source !== source || result.page !== query.page || (query.accountExact && (result.total > 1 || result.items.some(item => item.account !== query.q)))) throw new Error('账户列表与当前案件不一致或响应不完整，请重新加载。');
@@ -121,21 +128,26 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
         setQuery(current => current.q === query.q && current.page === query.page ? { ...current, page: lastPage } : current);
         return;
       }
-      setPageData({ response: result, q: query.q, accountExact: query.accountExact });
-      setSelectedAccount(current => result.items.some(item => item.account === current) ? current : result.items[0]?.account || '');
-      // Counts and totals cost a second read on a large case: the list is drawn first. An older service returns the same rows.
+      const plain = { response: result, q: query.q, accountExact: query.accountExact };
+      const wait = keep && source === 'flows' && result.items.length > 0;
+      // The selection follows the rows on screen: it moves with them, not ahead of them.
+      const select = () => setSelectedAccount(current => result.items.some(item => item.account === current) ? current : result.items[0]?.account || '');
+      if (!wait) { setPageData(plain); select(); } else waiting = true;
+      // Counts and totals cost a second read on a large case: a first list is drawn at once. An older service returns the same rows.
       if (source === 'flows' && result.items.length) void api.activity?.(context.caseId, { source, ...query, pageSize: 30 }, controller.signal).then(detailed => {
-        if (!current || controller.signal.aborted || !isAccountPage(detailed) || detailed.case_id !== context.caseId || detailed.total !== result.total
-          || detailed.items.length !== result.items.length || detailed.items.some((item, index) => item.account !== result.items[index].account || item.cnt === undefined)) return;
+        if (!current || controller.signal.aborted) return;
+        if (!isAccountPage(detailed) || detailed.case_id !== context.caseId || detailed.total !== result.total
+          || detailed.items.length !== result.items.length || detailed.items.some((item, index) => item.account !== result.items[index].account || item.cnt === undefined)) { if (wait) { setPageData(plain); select(); setListLoading(false); } return; }
         setPageData({ response: detailed, q: query.q, accountExact: query.accountExact });
-      }).catch(() => { /* The list stays as drawn. */ });
+        if (wait) { select(); setListLoading(false); }
+      }).catch(() => { if (wait && current && !controller.signal.aborted) { setPageData(plain); select(); setListLoading(false); } /* Otherwise the list stays as drawn. */ });
     }).catch(error => {
       if (!current || controller.signal.aborted) return;
       // An order the service cannot give, such as amounts across currencies it did not list here, falls back to the default list.
       if (query.sort?.endsWith('amount')) { setOrderError(error.message); setQuery(({ sort: _sort, order: _order, currency: _currency, ...rest }) => rest); }
-      else setListError(error.message);
+      else { setPageData(null); setListError(error.message); }
     })
-      .finally(() => { if (current && !controller.signal.aborted && !correctingPage) setListLoading(false); });
+      .finally(() => { if (current && !controller.signal.aborted && !correctingPage && !waiting) setListLoading(false); });
     return () => { current = false; controller.abort(); };
   }, [api, context.caseId, source, query, revision, reload, active]);
 
@@ -365,7 +377,7 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
                 <td>{item.photo_at && <><img className="aw-icon" src="/static/ui-icons/check.svg" alt="" /><span className="sr-only">已上传</span></>}</td>
               </tr>;
             })}</tbody>
-          </table>{listLoading ? <div className="aw-empty" role="status">正在加载当前案件账户…</div> : page && !page.items.length && <div className="aw-empty"><h2>{query.q ? '没有匹配的账户' : source === 'identity' ? '暂无身份证对照记录' : '暂无流水账户'}</h2><p>{query.q ? '调整户名或账号后重新查询。' : source === 'identity' ? '可导入对照表，或为流水账户补充身份证号。' : '导入流水后，本案涉及的账户会显示在这里。'}</p>
+          </table>{listLoading && !page ? <div className="aw-empty" role="status">正在加载当前案件账户…</div> : page && !page.items.length && <div className="aw-empty"><h2>{query.q ? '没有匹配的账户' : source === 'identity' ? '暂无身份证对照记录' : '暂无流水账户'}</h2><p>{query.q ? '调整户名或账号后重新查询。' : source === 'identity' ? '可导入对照表，或为流水账户补充身份证号。' : '导入流水后，本案涉及的账户会显示在这里。'}</p>
           {!query.q && source === 'identity' && <button className="aw-button" disabled={!!busy} onClick={() => {
             selectSource('flows'); sourceTabs.current.flows?.focus();
           }}>查看本案流水账户</button>}
@@ -383,7 +395,7 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
           <h2>账户资料</h2>
           {profile && <button className="aw-text-button" aria-busy={busy === 'view-flows'} disabled={!!busy || !profile.has_flows} onClick={() => void hostAction('view-flows', signal => actions.viewFlows(profile.account, signal))}>查看流水{icon('chevron-right')}</button>}
         </div>
-        {profileLoading || listLoading ? <div className="aw-empty" aria-live="polite">正在读取本案账户资料…</div> : profileError ? <div className="aw-empty"><p role="alert">{profileError}</p><button className="aw-button" onClick={() => setReload(value => value + 1)}>重新加载资料</button></div> : !profile ? <div className="aw-empty"><p>选择账户后查看资料。</p></div> : <>
+        {profileLoading || listLoading && !page ? <div className="aw-empty" aria-live="polite">正在读取本案账户资料…</div> : profileError ? <div className="aw-empty"><p role="alert">{profileError}</p><button className="aw-button" onClick={() => setReload(value => value + 1)}>重新加载资料</button></div> : !profile ? <div className="aw-empty"><p>选择账户后查看资料。</p></div> : <>
         <dl className="aw-profile-identity"><div><dt>户名</dt><dd>{profile.name || '未提供户名'}</dd></div><div><dt>{profile.cards?.length ? '关联卡号' : profile.kind === 'identifier' ? '来源账卡标识' : profile.kind === 'subaccount' ? '子账户账号' : '账号'}</dt><dd className="mono aw-profile-account"><span>{profile.display_account || profile.account}</span><button className="aw-text-button" aria-label="复制完整账号" title="复制完整账号" onClick={() => void copyAccount()}>{icon('copy')}</button></dd></div>{profile.account_number && profile.account_number !== profile.display_account && <div><dt>来源账号</dt><dd className="mono">{profile.account_number}</dd></div>}</dl>{(profile.cards?.length ?? 0) > 1 && <details className="aw-counterparties"><summary>关联 {profile.cards!.length} 张卡（未推定当前卡）</summary>{profile.cards!.map(card => <p className="mono" key={card}>{card}</p>)}</details>}{(profile.names?.length ?? 0) > 1 && <details className="aw-counterparties"><summary>来源户名存在差异</summary>{profile.names!.map(name => <p key={name}>{name}</p>)}</details>}{profile.status === 'conflict' && <p className="aw-editor-note">卡账关系存在冲突，原始来源声明已保留。</p>}
         <section className="aw-photo-section"><h3>账户照片</h3><div className="aw-photo-controls"><div className="aw-photo">{profile.photo ? <img src={api.photoUrl(context.caseId, profile.account, `${profile.photo.updated_at}:${revision}:${reload}`)} alt={`${profile.display_account || profile.account} 账户照片`} /> : <>{icon('photo')}<span className="sr-only">尚未设置照片</span></>}</div><div><label className={`aw-button aw-file-label${writeBlocked ? ' disabled' : ''}`}>{icon('upload')}上传照片<input aria-label="选择账户照片" type="file" accept=".jpg,.jpeg,.png,.webp,.bmp,image/jpeg,image/png,image/webp,image/bmp" disabled={writeBlocked} onChange={event => { selectFile(event.target.files?.[0]); event.target.value = ''; }} /></label>{profile.photo && <div className="aw-photo-secondary"><button className="aw-text-button" disabled={writeBlocked} onClick={recrop}>重新裁剪</button><button className="aw-text-button danger" disabled={writeBlocked} onClick={() => setClearPhoto(true)}>移除照片</button></div>}</div></div></section>
         <section className="aw-identity-editor"><h3><label htmlFor="aw-identity-input">身份证号</label></h3><div><input id="aw-identity-input" aria-label="身份证号" className="mono" maxLength={32} value={identity} disabled={writeBlocked} onChange={event => changeIdentity(event.target.value)} placeholder="15 或 18 位身份证号" /><button className="aw-button" aria-busy={busy === 'identity-set'} disabled={writeBlocked || !dirty || !identityValid(normalizedIdentity(identity))} onClick={() => void mutate({ kind: 'identity-set', account: profile.account, idNo: normalizedIdentity(identity) })}>保存</button></div>{dirty && <p className="aw-editor-note">未提交的修改会随账户保留。<button className="aw-text-button" disabled={writeBlocked} onClick={abandonIdentity}>放弃修改</button></p>}{identity && !identityValid(normalizedIdentity(identity)) && <p className="aw-editor-note">请输入 15 位数字，或 17 位数字加数字 / X。</p>}{profile.id_no && <button className="aw-text-button danger" disabled={writeBlocked} onClick={() => setClearIdentity(true)}>清除身份证号…</button>}</section>

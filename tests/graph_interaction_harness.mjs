@@ -1218,6 +1218,32 @@ test('stable expansion: locating recent additions omits filtered or missing acco
   assert.equal(await f.h.run('locateGraphAdditions()'),false);assert.deepEqual(f.camera,camera);assert.equal(calls.length,1);
 });
 
+test('a flow opened with its canvas shows the whole canvas while every account stays readable, and the flow alone when it cannot',async()=>{
+  const inside=f=>f.ids.map(id=>{const box=f.graph.findById(id).getContainer().getCanvasBBox();return box.minX>=0&&box.maxX<=900&&box.minY>=0&&box.maxY<=600});
+  const open=async far=>{
+    const f=graphLocatorScene();
+    if(far){f.state.positions[f.ids[2]]={x:9000,y:5000};f.h.run('renderGraph()');f.settle();}
+    f.graph.get('group').setMatrix([1.5,0,0,0,1.5,0,-2400,-1500,1]);
+    const before=f.snapshot(),ends=[f.graph.findById(f.ids[0]),f.graph.findById(f.ids[1])];
+    const result=await f.env.focusGraphItems(ends,{readingEnvelope:true,surround:f.graph.getNodes(),preferredZoom:1.5});f.settle();
+    assert.equal(result.ok,true);assert.equal(f.snapshot(),before,'only the camera moves');
+    return f;
+  };
+  let f=await open(false);
+  assert.deepEqual(inside(f),[true,true,true],'the third account is not cut off beside the flow');
+  assert.ok(f.camera[0]>=.85-1e-9&&f.camera[0]<=1.5+1e-9);
+  f=await open(true);
+  assert.deepEqual(inside(f),[true,true,false],'a canvas too large to read whole still closes on the flow');
+  assert.ok(f.camera[0]>=.85-1e-9);
+  // Without the canvas around it, the same two accounts are framed exactly as before.
+  const plain=graphLocatorScene(),wide=graphLocatorScene();
+  for(const [scene,options] of [[plain,{}],[wide,{surround:[wide.graph.findById(wide.ids[0])]}]]){
+    scene.graph.get('group').setMatrix([1.5,0,0,0,1.5,0,-2400,-1500,1]);
+    await scene.env.focusGraphItems([scene.graph.findById(scene.ids[0]),scene.graph.findById(scene.ids[1])],{readingEnvelope:true,preferredZoom:1.5,...options});scene.settle();
+  }
+  assert.deepEqual(wide.camera,plain.camera);
+});
+
 test('stable expansion: continuing a public neighborhood reveals saved accounts without fitting or moving the existing view',async()=>{
   const f=stableExpansionScene(),copy=value=>JSON.parse(JSON.stringify(value)),leaves=Array.from({length:81},(_,i)=>`SYN-NEIGHBOR-${String(i).padStart(3,'0')}`);
   f.h.bindApp();
