@@ -12,7 +12,7 @@ import { FeedbackBoundary, type FundsFeedbackPort } from '../feedback/Feedback';
 
 type Filters = { account: string; kw: string; page: number };
 /** Totals a newer service reports with the case; an older one leaves them out and their cells stay away. */
-type DenseStats = CaseStats & { tmin?: string | null; tmax?: string | null; undecided_group_count?: number | null; currency_counts?: ReadonlyArray<{ currency: string; count: number }> };
+type DenseStats = CaseStats & { tmin?: string | null; tmax?: string | null; undecided_groups?: ReadonlyArray<{ currency: string; count: number }> | null; currency_counts?: ReadonlyArray<{ currency: string; count: number }> };
 const emptyFilters: Filters = { account: '', kw: '', page: 1 };
 export type FundsQueryDraft = Readonly<{ filters: Filters; account: string; keyword: string }>;
 type WorkspacePresentation = { initialDraft?: FundsQueryDraft; onDraftChange?: (draft: FundsQueryDraft) => void; caseActions?: ReactNode; retained?: boolean; navigationPending?: boolean; openImportRequest?: { importId: string; sequence: number }; importSettlement?: { importId: string; sequence: number } };
@@ -197,7 +197,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
           {stats?.resolution && <small>卡账主体 {count(stats.resolution.entities)}{stats.resolution.conflicts ? ` · 冲突 ${count(stats.resolution.conflicts)}` : ''}</small>}</div>
         <div><span>导入批次</span><strong>{stats ? count(stats.batches) : '—'}</strong>
           {coverage.length > 0 && <small>{coverage.join(' · ')}</small>}</div>
-        {stats?.undecided_group_count != null && <div><span>待认定组数</span><strong>{count(stats.undecided_group_count)}</strong></div>}
+        {stats?.undecided_groups && <div><span>待认定组数</span><strong>{!stats.undecided_groups.length ? '0' : stats.undecided_groups.map(group => <span key={group.currency} className="currency-total">{count(group.count)} <small>{group.currency || '未标注币种'}</small></span>)}</strong></div>}
         {(stats?.tmin || stats?.tmax) && <div><span>交易时间范围</span><strong className="range-fact">{displayTime(stats.tmin ?? null)} – {displayTime(stats.tmax ?? null)}</strong></div>}
         <div className="money-fact"><span>交易金额合计</span><strong>{!stats ? '—' : !totals.length ? (stats.flows === 0 ? '暂无交易' : '金额待定') : totals.map(total => <span key={total.currency} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small>{currencyCount(total.currency) != null && <small className="currency-count">{count(currencyCount(total.currency)!)} 笔</small>}</span>)}</strong></div>
       </section>
