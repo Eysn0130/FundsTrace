@@ -29,7 +29,7 @@ CLAIM = "PAIR-SAME-ASSESSED"
 # is one. The payee's: the payment has one receipt, if it was received at all. Closed around the pair only, a
 # partner booked days apart and missing stays conceivable.
 PAYER_PATH, PAYEE_PATH, NEAR_PATH = "closed_reach_payer", "closed_reach_payee", "closed_around"
-VERSION = "pair-assessed-v5"
+VERSION = "pair-assessed-v6"
 # The three-day rule's own reach, in calendar days: a counterpart is not looked for beyond it.
 HORIZON_DAYS = 3
 # Records of one instant whose possible orders are tried.
@@ -241,6 +241,24 @@ def _naming_others(case_id, found):
             for item, other, peer, names in found]
 
 
+def _booked_elsewhere(case_id, ledgers, pair, rows, numbers):
+    """Whether every row the case could not enter, as (own numbers, all it writes), belongs to a ledger of somebody
+    who is neither end here, and writes neither's number (`numbers`: all known of both) anywhere: every number of
+    its own has a ledger in this case, under names that cannot be either's."""
+    def bare(text):
+        return "".join(filter(str.isalnum, unicodedata.normalize("NFKC", text))).casefold()
+
+    accounts, asked = {row["self_account"] for row in pair}, []
+    known, ours = {account: _known_as(ledgers, account) for account in accounts}, {*map(bare, {*accounts, *numbers})}
+    for own, line in set(rows):
+        line = bare(line)
+        if not own or any(number in line for number in ours):
+            return False
+        asked += [({"end_account": number, "raw_end_account": number, "end_name": ""}, "end", account, known[account])
+                  for number in own for account in accounts]
+    return all(_naming_others(case_id, asked))
+
+
 def _unanswered(case_id, ledgers, row, low, high):
     """Whether another ledger books this amount going back, between these times, and `row`'s own does not: with
     its first way missing too, the balances would still close. The two clocks may stand TOLERANCE apart, and such
@@ -439,7 +457,8 @@ def _check(case_id, group, target, records, originals):
     if any(_short_of_amount(case_id, ledgers[row["self_account"]], row) for row in pair):
         raise Refused("pair_ledger_short")
     try:
-        if unread_postings.open_rows(case_id, payer["amount"], *_unread_days(pair)):
+        unread = unread_postings.open_rows(case_id, payer["amount"], *_unread_days(pair))
+        if not _booked_elsewhere(case_id, ledgers, pair, unread, set().union(*own.values())):
             raise Refused("pair_unread_open")
     except unread_postings.Unread:
         raise Refused("pair_unread_unchecked") from None

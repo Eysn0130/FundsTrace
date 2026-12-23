@@ -326,6 +326,26 @@ def test_two_transfers_each_sent_back_within_ten_days_are_no_pair(client, make_c
     assert _settled(client, cid, "pair")["reason"] == "pair_return_open" and not _decisions(cid)
 
 
+@pytest.mark.parametrize("holder,own,peer,note,reason", [
+    ("合成丙", C, Z, "", None),
+    # The same holder's other number, no holder told, or one of the pair's numbers written anywhere.
+    ("合成甲", C, Z, "", "pair_unread_open"), ("", C, Z, "", "pair_unread_open"), ("合成丙", C, B, "", "pair_unread_open"),
+    ("合成丙", C, Z, f"转自{A}", "pair_unread_open"),
+    # A number without a ledger in the case, or none.
+    ("合成丙", "SYN-D-0004", Z, "", "pair_unread_open"), ("合成丙", "", Z, "", "pair_unread_open"),
+])
+def test_an_unread_row_of_somebody_elses_ledger_is_no_rival(client, make_case, local, monkeypatch, holder, own, peer, note, reason):
+    cid, anchor, _ = _books(client, make_case)
+    booked, lost = row("2041-03-02 08:00:00", C, Z, "借", 7, 100), row("10:00:02", C, Z, "借", 43, 57)
+    booked[2] = lost[2] = holder
+    # A currency the import cannot read keeps the row out.
+    lost[1], lost[3], lost[8], lost[-1] = own, peer, "未知币", note
+    register(client, cid, book("third.csv", [booked, lost]))
+    _runtime(local, monkeypatch)
+    review(client, cid, anchor)
+    assert _settled(client, cid, "pair")["reason"] == reason and bool(_decisions(cid)) is (reason is None)
+
+
 def test_a_receipt_that_may_be_its_own_payment_sent_back_is_left_open(client, make_case, local, monkeypatch):
     """Both ledgers whole: the payee paid the same amount before, the payer received it back long after."""
     cid, anchor, _ = _books(client, make_case, received=[row("08:00:00", B, A, "借", 43, 500, "SN-R001")])
