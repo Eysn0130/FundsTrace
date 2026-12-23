@@ -880,7 +880,7 @@ def test_v3_an_account_in_another_scale_is_not_outweighed_by_the_others(count, b
 def test_v3_a_price_is_no_contradiction():
     def change(rows):
         for row in rows[60:64]:
-            row[8] = NOTICE + f"合成万佳货款{Decimal(row[5]) * 10}元/人"
+            row[8] = NOTICE + f"合成万佳货款{Decimal(row[5]) * 10}元起"
     assert held(remark_table(OWN, change))[0] == 296
 
 
