@@ -867,20 +867,21 @@ def _names_party(label):
 
 # A title that speaks of the other party (交易对手明细表) groups no columns.
 _PARTY_TITLE = re.compile(r"(?:明细|流水|表|清单|账单|帐单|对账单|对帐单|记录|情况|报告)(?:[(（][^()（）]*[)）])?")
-_ATTRIBUTED_PARTY = re.compile(r"(?:交易)?(?:对方|对手|对端|对手方)(?:账号|帐号|账户|帐户|卡号|账卡号|账户号|户名|名称|姓名|账户名|账户名称)")
+_ATTRIBUTED_ACCOUNT = re.compile(r"(?:交易)?(?:对方|对手|对端|对手方)(?:账号|帐号|账户|帐户|卡号|账卡号|账户号|帐户号)")
 _LEAF_KINDS = (_PARTY_ACCOUNTS, frozenset(("户名", "姓名", "名称", "账户名", "帐户名", "账户名称", "帐户名称")),
                frozenset(("开户行", "开户银行", "开户机构", "开户网点", "开户行名称", "银行", "银行名称", "行名", "行号", "开户行号")),
                frozenset(("证件号", "证件号码", "证件类型")))
 
 
 def _party_title(label, column, above, below, spans):
-    """Whether a label naming the other party is the table's title: alone at the start of its row, or over a table that
-    names that party's columns itself. A cell merged over plain party labels alone is their group, never a title."""
+    """Whether a label naming the other party is the table's title: alone, at the start of its row, over a table that
+    names that party's account itself (else a plain 账号 below may be that party's). A cell merged over plain party
+    labels alone is their group, never a title."""
     if column in spans and all(leaf in _PARTY_LEAVES for leaf in below[column - 1:spans[column]] if leaf):
         return False
     words = [match.end() for match in _PARTY_TITLE.finditer(label)]
     return (label not in _PARTY_GROUPS and _names_party(label) and len(label) in words
-            and (column == 1 and sum(map(bool, above)) == 1 or any(_ATTRIBUTED_PARTY.fullmatch(leaf) for leaf in below)))
+            and column == 1 and sum(map(bool, above)) == 1 and any(_ATTRIBUTED_ACCOUNT.fullmatch(leaf) for leaf in below))
 
 
 def _leaf_kinds(leaves):
@@ -945,8 +946,10 @@ def party_header(upper, lower, upper_row, merges, text):
             if any(below[covered - 1] in _PARTY_ACCOUNTS for covered in left):
                 parent.update((covered, None) for covered in left)
                 parent.update((covered, None) for covered in range(column, column + len(taken)))
-            elif not taken & _PARTY_ACCOUNTS:
-                parent.update((covered, None) for covered in left)
+            else:
+                # Beside an account of its own, only what the label's columns lack may be its first.
+                theirs = _leaf_kinds(taken) if taken & _PARTY_ACCOUNTS else set()
+                parent.update((covered, None) for covered in left if not _leaf_kinds((below[covered - 1],)) & theirs)
         elif label in _MOVEMENT_PARENTS:
             for covered in range(column, width + 1):
                 if covered > column and above[covered - 1] or _child_side(below[covered - 1]) is None:

@@ -403,3 +403,41 @@ def test_a_title_like_label_over_party_columns_alone_stays_their_group(merges, p
     upper = [None] * 5
     upper[place] = "对方明细"
     assert not read([upper, head, *rows], merges)["rows"]
+
+
+# Third review (2026-12-23) -----------------------------------------------------
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+@pytest.mark.parametrize("title, place, head", [
+    *((title, 0, ["账号", "户名", "交易时间", "收支标志", "交易金额"]) for title in ("对方明细", "交易对手明细表", "对方情况", "对方信息表")),
+    ("对方账户明细", 1, ["交易时间", "账号", "开户行", "对方户名", "收支标志", "交易金额"]),
+    ("对方账户明细", 0, ["账号", "交易时间", "对方户名", "收支标志", "交易金额"])])
+def test_a_title_over_an_account_nobody_claims_books_nothing(title, place, head, suffix):
+    cells = {"账号": "SYN-B1", "户名": "合成乙", "对方户名": "合成乙", "开户行": "合成银行", "收支标志": "收入", "交易金额": "10"}
+    rows = [[cells.get(name, f"2025-01-{n:02d} 10:00:00") for name in head] for n in range(1, 25)]
+    upper = [None] * len(head)
+    upper[place] = title
+    assert not read([upper, head, *rows], suffix=suffix)["rows"]
+    if suffix == ".xlsx" and place == 0:
+        assert not read([upper, head, *rows], ("A1:C1",))["rows"]
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+def test_a_name_left_of_a_centred_party_label_is_not_the_owners(suffix):
+    head = ["交易时间", "本方账号", "户名", "账号", "开户行", "收支标志", "交易金额"]
+    rows = [[f"2025-01-{n:02d} 10:00:00", "SYN-A1", "合成乙", f"SYN-B{n}", "合成银行", "收入", str(10 + n)] for n in range(1, 25)]
+    plan = read([[None, None, None, "对方信息", None, None, None], head, *rows], suffix=suffix)
+    assert not plan["mapping"].get("self_name") and all(row.get("self_name") != "合成乙" for row in plan["rows"])
+
+
+@pytest.mark.parametrize("amount", ["100", "250"])
+def test_a_payment_both_neighbours_prove_survives_two_rows_printed_the_other_way_round(amount):
+    rows = reversed_with_payment(amount)
+    rows[1], rows[2] = rows[2], rows[1]
+    plan = read([HEAD, *rows])  # one step of either order is no majority: it waits, never left out in silence
+    assert [r["reason_code"] for r in plan["records"] if r["disposition"] != "accepted"] == ["total_line_pending"]
+    left, newer = Decimal(rows[0][4]), []
+    for number in range(15, 21):
+        left += number
+        newer.append([f"2025-01-{number} 10:00:00", "SYN-A1", "收入", str(number), str(left), "合成往来", f"SYN-B{number}", "合成乙", f"SYN-N{number}"])
+    assert len(read([HEAD, *newer[::-1], *rows])["rows"]) == 19

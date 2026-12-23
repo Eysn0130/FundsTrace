@@ -3037,8 +3037,9 @@ def _total_moves(row, candidates, previous, order=None, below=lambda: None):
         return _moves_newest_first(row, candidates, previous, below())
     if _moves_by(after - before, movement):
         return True if order.get("forward") and not order.get("reverse") else UNORDERED
-    if not order.get("forward") and _moves_newest_first(row, candidates, previous, below()) is True:
-        return UNORDERED
+    if _moves_newest_first(row, candidates, previous, below()) is True:
+        # Two rows of one second printed the other way round leave a step of either order.
+        return True if order.get("reverse", 0) > order.get("forward", 0) else UNORDERED
     return None
 
 

@@ -3,7 +3,7 @@ import datetime
 import re
 import unicodedata
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from decimal import Decimal
 
 from . import table_import as source, table_sign_declarations, unit_statement_reading, unit_suspicion
@@ -340,6 +340,7 @@ _BARE_SCALE = re.compile(
     r"|[百佰拾兆镑]|便士|港纸|日钞|美钞|欧罗)(?:计|记|位|为准)?", re.I)
 _FOREIGN_CASH = re.compile(r"[美日港欧英澳加韩坡][钞鈔纸紙]|英磅|韩圜|^港$")  # a currency by its everyday name
 _NOTICE_DESCRIPTIONS = 3
+_OWN_DESCRIPTIONS = 20  # from here on, what stands behind the notice is each row's own description
 
 
 def _notice(value):
@@ -401,14 +402,15 @@ def _repeated_notices(claims, regions, in_record):
     """The (region, column, notice) printed word for word before three different descriptions.
 
     A form the bank prints in front of whatever the transaction was is no
-    ruling on the figures, and its slash ends it.
+    ruling on the figures, and its slash ends it. Each place comes with how
+    many descriptions it was printed before.
     """
     found = defaultdict(set)
     for pos, col, _, value in claims:
         region, notice = regions(pos), _notice(value)
         if notice and in_record(region, pos) and _described(notice[1]):
             found[region, col, notice[0]].add(notice[1].casefold())
-    return {place for place, tails in found.items() if len(tails) >= _NOTICE_DESCRIPTIONS}
+    return {place: len(tails) for place, tails in found.items() if len(tails) >= _NOTICE_DESCRIPTIONS}
 
 
 def _figures(row, items):
@@ -482,6 +484,40 @@ def _steps(rows, candidates):
             closed[factor] += bool(step) and step in {abs(before) * factor, abs(after) * factor}
     own = closed.pop(Decimal(1))
     return own, moved, own + sum(closed.values())
+
+
+# Words by which a remark would speak of more than its own row.
+_OF_THE_TABLE = re.compile(r"[本此该整全]表|[全整][部体份]|[本此该]列|本页|所有|各[行笔]|每[行笔]|以下|以上|表[内中格]|列示|口径|统一|单位|單位")
+
+
+def _moved(body, candidates):
+    """The rows whose own amount is what the balance moved by, read the way the table is printed.
+
+    The row it opens from has to print the same currency. A table whose rows
+    do not close far more often one way than the other proves none.
+    """
+    movement = [item for field in _MOVEMENT for item in candidates.get(field, ())]
+    read = [(number, _figures(row, movement), _figures(row, candidates.get("balance", ())),
+             [source._text(source._value(row, item)) for item in candidates.get("currency", ())]) for number, row in body]
+    closed = {1: set(), -1: set()}
+    for one, other in zip(read, read[1:]):
+        if None in one[1:3] or None in other[1:3] or one[2] == other[2] or one[3] != other[3]:
+            continue
+        step = abs(one[2] - other[2])
+        if step == abs(other[1]):
+            closed[1].add(other[0])
+        if step == abs(one[1]):
+            closed[-1].add(one[0])
+    more, less = sorted(closed.values(), key=len, reverse=True)
+    if len(more) < 2 * len(less):
+        return frozenset()
+    # Printed out of order: its balance is its own alone, and just one row printed the one it opened from.
+    holders = Counter((tuple(currency), balance) for _, _, balance, currency in read if balance is not None)
+    for number, amount, balance, currency in read:
+        if amount and balance is not None and holders[tuple(currency), balance] == 1:
+            if sum(holders[tuple(currency), balance + turn * amount] for turn in (1, -1)) == 1:
+                more.add(number)
+    return more
 
 
 def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None):
@@ -575,7 +611,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             notice = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
             if notice and re.match(r"[0-9]{6,16},[一-鿿]", notice[2]) and _business_note(value):
                 reference_slots.add((region, col, notice[1]))
-    printed, chains = frozenset(), {}
+    printed, chains = {}, {}
     if unit_statement_reading.version() >= 3:
         printed = _repeated_notices(
             claims, lambda pos: boundaries[max(bisect_right(boundaries, pos) - 1, 0)],
@@ -599,9 +635,10 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                 and _record_row(rows[pos - 1], record_scopes[region])):
             notice = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
             behind = notice[2].strip() if notice and unit_statement_reading.version() >= 3 else ""
-            if _business_note(value, reference_slot=bool(notice and (region, col, notice[1]) in reference_slots)) and not (
-                    behind and (_BARE_SCALE.fullmatch(behind) or not _business_note(value) and not _ORGANISATION.fullmatch(behind)
-                                and _metered(behind))):
+            described = _business_note(value, reference_slot=bool(notice and (region, col, notice[1]) in reference_slots))
+            bare = bool(behind and _BARE_SCALE.fullmatch(behind))
+            measured = bool(behind and not _business_note(value) and not _ORGANISATION.fullmatch(behind) and _metered(behind))
+            if described and not bare and not measured:
                 continue
             if notice and (region, col, _notice(value)[0]) in printed:
                 tail = _notice(value)[1]
@@ -610,7 +647,10 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                 exchange = _exchange_label(tail)
                 own = [item for field in _MOVEMENT for item in layouts[region].get(field, ())]
                 aside = not exchange and _aside(tail, _figures(rows[pos - 1], own))
-                if exchange or aside or _unmeasured(tail):
+                # A description with a word or code in it that could size a figure: 摊位费, 百货, USD20481.
+                in_passing = (described and measured and not bare and printed[region, col, _notice(value)[0]] >= _OWN_DESCRIPTIONS
+                              and not _OF_THE_TABLE.search(re.sub(r"\s+", "", tail)))
+                if exchange or aside or in_passing or _unmeasured(tail):
                     if region not in chains:
                         end = next((n for n in boundaries if n > region), len(rows) + 1)
                         body = [(n, row) for n, row in enumerate(rows[region:end - 1], region + 1)
@@ -621,10 +661,21 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                         labels = sum(at in range(region, end) and bool((said := _notice(text)) and (
                             _exchange_label(said[1]) or _aside(said[1], _figures(rows[at - 1], own))))
                                      for at, _, _, text in claims)
+                        said_so = Counter(said[1] for at, _, _, text in claims if at in range(region, end) and (said := _notice(text)))
                         chains[region] = (_steps([row for _, row in body], layouts[region]), silent, labels * 100 <= len(body),
-                                          _printed_currencies([row for _, row in body], layouts[region]))
-                    steps, silent, rare, currencies = chains[region]
-                    if silent and _scale_proved(steps) and (
+                                          _printed_currencies([row for _, row in body], layouts[region]),
+                                          _moved(body, layouts[region]), said_so, len(body))
+                    steps, silent, rare, currencies, moved, said_so, size = chains[region]
+                    if in_passing and not exchange and not aside:
+                        # Printed over and over it may be the table's own rule; on a row or two it is that row's.
+                        if silent and _scale_proved(steps) and said_so[tail] * 100 <= size:
+                            if pos in moved:
+                                continue  # the balance moved by this very figure: same currency, same scale as the rest
+                            claim = _Claim((pos, col, "", "", "", bool(signed_contract)))
+                            claim.text = texts[pos, col]
+                            by_region[region, pos].append(claim)
+                            continue
+                    elif silent and _scale_proved(steps) and (
                             rare or not exchange and not aside) and (
                             not exchange or currencies and exchange not in currencies):
                         # Nothing here speaks of the table (one converted into another currency would
