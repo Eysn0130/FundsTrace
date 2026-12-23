@@ -65,7 +65,7 @@ _WORDS = re.compile("[一-鿿]")
 _UNIT = re.compile(r"[百千万亿][一-鿿]{0,3}元|\d\s*(?:[百千万亿]|分(?![一-鿿]))|单位\s*(?:为|[:(])(?!\s*(?:人民币)?元)"
                    r"|单位\s*[百千万亿角分]|金额单位(?!\s*(?:为|[:(])\s*(?:人民币)?元)|\([百千万亿角分]元?\)|^[百千万亿角分]$"
                    r"|(?:以|按|均|都|皆)为?(?:[百千万亿]+元?|[角分])(?:为单位|计|$|[^一-鿿])")
-_OTHER_KIND = re.compile("冻结|查封|扣划|止付|措施|证件|开户|销户")
+_OTHER_KIND = re.compile("冻结|查封|扣划|止付|措施|证件|开户|销户|任务流水|请求单|查询结果|反馈结果")
 # What a figure may be multiplied by: 分 and 角 up to 亿.
 _SCALES = tuple(Decimal(10) ** power for power in range(-2, 9))
 _CENT = Decimal("0.01")

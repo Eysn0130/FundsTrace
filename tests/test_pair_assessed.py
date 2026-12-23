@@ -470,6 +470,27 @@ def test_a_note_is_a_posting_when_it_writes_the_amount_or_lost_its_own(texts, po
     assert unread_postings._possible(reading, Decimal(43), date(2041, 2, 26), date(2041, 3, 6)) is possible
 
 
+def test_a_log_of_queries_is_a_list_of_another_kind():
+    """Its rows run one empty cell past the headings and write long numbers and times, never an amount."""
+    from datetime import date
+    from decimal import Decimal
+    from app import table_import
+    from app.services.decisions import unread_postings
+
+    names = ["任务流水号", "银行名称", "账卡号", "反馈时间", "反馈结果", "请求单号", "查询结果"]
+    log = ["204103020000000000000000001", "合成银行", "6222020000000001234", "2041-03-02 10:00:02", "成功", "", "成功", ""]
+
+    def possible(row, heads=names, listed=True):
+        cells, heading = ({n: ("text", text) for n, text in enumerate(texts, 1)} for texts in (row, heads))
+        reading = unread_postings._read(cells, heading, table_import.IDENTITY_PROFILE, {"column_count_mismatch"}, listed=listed)
+        return unread_postings._possible(reading, Decimal(43), date(2041, 2, 26), date(2041, 3, 6))
+
+    assert not possible(log) and not possible(["失败:[2041030200000000001]|!无返回", ""])
+    assert possible([*log[:-1], "43.00"]) and possible([*log[:-1], "####"])
+    # With an amount among its headings, or in a file the import took for a ledger, it is a row like any other.
+    assert possible(log, [*names[:-1], "交易金额"]) and possible(log, listed=False)
+
+
 @pytest.mark.parametrize("texts,possible", [
     (["合成银行", "SYN-X-1", "43.00", "2040-01-01", "无"], True), (["合成银行", "SYN-X-1", "43.00", "", "20410302 转账"], True),
     (["合成银行", "SYN-X-1", "44.00", "2041-03-02", "无"], False), (["合成银行", "SYN-X-1", "####", "", "无"], True),
