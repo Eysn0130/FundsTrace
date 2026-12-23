@@ -723,7 +723,7 @@ def sentences(line):
 def _prose_facts(text, *, carrier):
     """Carry a record through a comma, never through an unrelated assertion or line."""
     registration = frozenset()
-    prior_subject = False
+    prior_subject, stated = False, {}
     text = _attach_parties(visible_text(text), carrier=carrier)
     for line in assertion_lines(text):
         previous, registration = registration, frozenset()
@@ -756,9 +756,16 @@ def _prose_facts(text, *, carrier):
                 for fact in current:
                     # A detached amount after a named record cannot silently
                     # become an anonymous answer to a different question.
-                    local.append(fact._replace(uncertain=True) if prior_subject and not fact.owners else fact)
+                    # Repeating exactly what was just said of the only record
+                    # named ("…为 8600 元。原文：“…8600 元”") adds no claim.
+                    if prior_subject and not fact.owners:
+                        fact = stated.get(fact) or fact._replace(uncertain=True)
+                    local.append(fact)
                 previous = owners = frozenset()
-                prior_subject = next(_mentions(row), None) is not None
+                named = {s for _, _, s in _mentions(row)}
+                prior_subject = bool(named)
+                stated = {f._replace(owners=frozenset()): f for f in current
+                          if len(named) == len(f.owners) == 1 and f.value is not None and not f.uncertain}
             yield from _corrected(local)
 
 

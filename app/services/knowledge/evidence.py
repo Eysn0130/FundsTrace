@@ -134,6 +134,11 @@ def _named_statements(text, pattern, question=""):
         row = text[start:boundary.start()]
         start = boundary.end()
         offset = 0
+        if active and _SUMMARY.match(row):
+            # The answer's own conclusion is not a statement of the last file
+            # quoted. It is still checked against all the cited originals.
+            yield active, "".join(body)
+            active, body, previous = None, [], ""
         hits = list(pattern.finditer(row))
         for i, hit in enumerate(hits):
             name = hit[1] or hit[0]
@@ -168,6 +173,7 @@ def _named_statements(text, pattern, question=""):
         yield active, "".join(body)
 
 
+_SUMMARY = re.compile(r"[\s*#>-]*(?:综上|总之|综合(?:以上|上述))")
 _CONTINUATION = re.compile(r"\s*(?:该笔|这笔|此笔|该款|上述款|该合同|款项|退款|已经?|尚未|未|其?[收付]款|其的?性质)")
 _ACTION = re.compile(r"退款|支付(?!人|方|单位)|(?<!预)付款(?!人|方|单位)|[到入]账|收款(?!人|方|单位)")
 _SAME_ACTION = re.compile(rf"\s*(?:该|这|此)笔\s*({_ACTION.pattern})")
