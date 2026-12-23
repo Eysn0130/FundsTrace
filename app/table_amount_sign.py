@@ -1206,6 +1206,8 @@ def flag_outcomes(books, proven, paired):
                 direction = next(iter(allowed)) if len(allowed) == 1 else None
                 if direction == "in" and chain != "in":
                     direction = None
+                if len(allowed) > 1 and chain in allowed and (fact.get("reversal") or fact["refund"]):
+                    direction = chain  # One date leaves the order open; the written order settles a worded row.
                 if verdict == "owing" and direction:
                     direction = _turned(direction)
                 elif verdict == "unshown":
