@@ -182,3 +182,19 @@ def test_a_model_change_midway_asks_every_position_again(monkeypatch, make_queue
     # The answer given across the change does not count; the same position is asked under the new models.
     assert domain.answered == ["group:0", "group:0", "group:1", "group:2"]
     assert {row["position"] for row in registry.ended(case_id, ("pair",))} == set(names(3))
+
+
+def test_reading_the_graph_feeds_the_case_once_for_each_revision(monkeypatch, client, make_case, make_queue):  # noqa: F811
+    domain, case_id = Pairs(monkeypatch, names(2)), make_case()
+    client.app.state.model_runtime = runtime = Runtime()
+    domain.queue = queue = make_queue(runtime)
+    monkeypatch.setattr(client.app.state, "decision_queue", queue, raising=False)
+    try:
+        for _ in range(3):
+            assert client.get("/api/graph", params={"case_id": case_id}).status_code == 200
+        assert queue.wait_idle(20)
+        assert domain.answered == names(2) and domain.lists == 1
+        assert client.post("/api/track/review", json={"case_id": case_id, "trace_reviews": []}).status_code == 200
+        assert queue.wait_idle(20) and domain.lists == 2
+    finally:
+        del client.app.state.model_runtime

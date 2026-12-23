@@ -216,6 +216,8 @@ class DecisionQueue:
         # The position whose question is being built, and the cases waiting for the models to be available.
         self._asking: tuple[int, str, str] | None = None
         self._held: set[int] = set()
+        # What each case was last opened with (`opened`).
+        self._opened: dict[int, tuple] = {}
         self._items: "OrderedDict[tuple, Pending]" = OrderedDict()
         self._current: Pending | None = None
         # The running item's provider while it holds a lease: what a cut ends.
@@ -290,6 +292,18 @@ class DecisionQueue:
         self._end(provider)
         return True
 
+    def opened(self, case_id, canvas_id, revision):
+        """This canvas of the case was read. The first read of an analysis revision feeds the case; a repeated
+        one only puts what is left of it first."""
+        case_id, seen = int(case_id), (int(canvas_id), revision)
+        with self._cond:
+            if self._opened.get(case_id) == seen:
+                if case_id in self._feeding:
+                    self._feeding.move_to_end(case_id, last=False)
+                return
+            self._opened[case_id] = seen
+        self.feed(case_id)
+
     def _cut(self, item, reason):
         """Under self._cond: end `item`'s running attempt with `reason`. Returns the provider to preempt
         (outside the lock), or None when the attempt holds no lease yet; it then ends at its next check."""
@@ -349,6 +363,7 @@ class DecisionQueue:
                 del self._again[key]
             self._feeding.pop(case_id, None)
             self._held.discard(case_id)
+            self._opened.pop(case_id, None)
             if self._current is not None and self._current.key[0] == case_id:
                 provider = self._cut(self._current, "case_changed")
         self._end(provider)
