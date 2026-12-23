@@ -52,6 +52,8 @@ AMOUNT_SIGN_READING = True
 _REFRESHED_MONEY_READY = "_refreshed_money_ready"
 _MONEY_MAPPING_FIELDS = {"amount", "income_amt", "expense_amt"}
 _BANK_NAME_SOURCE_ONLY_POLICY = "reported-counter-bank-name-source-only-v1"
+# This preview met the heading and gave it no use; the rows it accepted do not rest on it.
+_BANK_NAME_UNASSIGNED_POLICY = "reported-counter-bank-name-unassigned-v1"
 _PRE_FINANCIAL_TABLE_PROFILES = {importer.PARSER_VERSION, table_import.IDENTITY_PROFILE, table_import.ROLE_PROFILE}
 _TRIAL_LAYOUT_DECISION = "_trial_layout_decision_v1"
 _INTAKE_POLICY = "intake-v1"
@@ -4117,7 +4119,7 @@ def _previous_money_equivalent(session, stored, columns, profile, manifest):
 
 def _stored_bank_name_policy(request):
     return request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) in (
-        table_import.COUNTER_BANK_NAME_POLICY, _BANK_NAME_SOURCE_ONLY_POLICY)
+        table_import.COUNTER_BANK_NAME_POLICY, _BANK_NAME_SOURCE_ONLY_POLICY, _BANK_NAME_UNASSIGNED_POLICY)
 
 
 def _bank_name_mapping_present(plan):
@@ -4126,18 +4128,18 @@ def _bank_name_mapping_present(plan):
 
 def _remember_bank_name_policy(request, plan):
     key = table_import.COUNTER_BANK_NAME_POLICY_KEY
-    if request.get(key) == _BANK_NAME_SOURCE_ONLY_POLICY:
+    if request.get(key) in (_BANK_NAME_SOURCE_ONLY_POLICY, _BANK_NAME_UNASSIGNED_POLICY):
         request.pop(key)
     profile = plan["profile"]
     if profile not in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES:
         return
     if _bank_name_mapping_present(plan):
         request[key] = table_import.COUNTER_BANK_NAME_POLICY
-    elif (key not in request and not plan["rows"]
-          and table_import.stored_counter_bank_name_columns(plan["columns"], profile)):
+    elif key not in request and table_import.stored_counter_bank_name_columns(plan["columns"], profile):
         # A current preview can check a bank-name heading without selecting
-        # a role for it. Replay that decision for a source-only receipt.
-        request[key] = _BANK_NAME_SOURCE_ONLY_POLICY
+        # a role for it. The import replays that decision; without it, it would
+        # take this preview for one made before the heading was checked at all.
+        request[key] = _BANK_NAME_UNASSIGNED_POLICY if plan["rows"] else _BANK_NAME_SOURCE_ONLY_POLICY
 
 
 def _ordinary_direction_alternatives(session, request, profile):
