@@ -1586,6 +1586,28 @@ test('a case reopens on the canvas it last showed, unless a link names one or th
   assert.equal(h.state.canvasId, 0);
   assert.equal(h.element('canvasSel').value, '0');
   assert.deepEqual(kept[0], [cid, 0]);
+  // It is still listed but cannot be read or restored: one attempt, then the default canvas, ready, with nothing remembered
+  // until the opening completes. The next start does not try it again.
+  for (const broken of [() => { throw Object.assign(Error('Synthetic'), { status: 500 }); }, () => null, () => [], () => ({ id: 987654, name: 'Synthetic', snapshot: { nodes: 7, edges: [] } })]) {
+    h = workbench(key => key === 'canvases' ? [{ id: 987654, name: 'Synthetic' }] : key === 'canvases/987654' ? broken() : before[key]);
+    kept = await opened(h, '?case_id=' + cid, { [cid]: 987654 });
+    check(h, before);
+    assert.equal(h.state.canvasId, 0);
+    assert.equal(h.element('canvasSel').value, '0');
+    assert.equal(h.state.screenFailed, undefined);
+    assert.deepEqual(kept[0], [cid, 0], 'forgotten before the attempt');
+    assert.ok(kept.every(pair => pair[1] === 0), 'a canvas that failed is never written back');
+    assert.equal(h.reads.filter(r => r.key === 'canvases/987654').length, 1);
+  }
+  // Statistics fail before the canvas is resolved: the failed opening keeps the default canvas, not the remembered one,
+  // and its retry reads the default canvas.
+  h = workbench((key, n) => { if (key === 'stats' && n === 1) throw Object.assign(Error('stats'), { status: 503 }); return key === 'canvases' ? [] : before[key]; });
+  h.context.window.FundsCanvasMemory = { last: () => 987654, remember() {} };
+  h.context.window.location.search = '?case_id=' + cid;
+  await assert.rejects(h.start(), /stats/);
+  assert.equal(h.state.canvasId, 0);
+  assert.equal(await h.context.doSearch(), true);
+  assert.ok(h.reads.filter(r => r.key === 'flows' || r.key === 'graph').every(r => (r.url.searchParams.get('canvas_id') || '0') === '0'));
   // A link to the default canvas is a link: the memory does not overrule it, and the default canvas becomes the last shown.
   let asked = 0;
   h = workbench(key => key === 'canvases' ? [{ id: 987654, name: 'Synthetic' }] : before[key]);

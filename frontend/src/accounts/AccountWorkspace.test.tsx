@@ -615,6 +615,26 @@ describe('AccountWorkspace', () => {
     await waitFor(() => expect(screen.queryByRole('columnheader', { name: '笔数' })).toBeNull());
   });
 
+  it('withdraws the counted rows at once when the data changes, never leaving totals of withdrawn records on screen', async () => {
+    const h = fixture();
+    const before = { case_id: '1', source: 'flows' as const, total: 2, page: 1, page_size: 30,
+      items: [row(accountA, { cnt: 9, in_totals: [{ currency: 'CNY', amount: '9.00' }], out_totals: [] }), row(accountB, { cnt: 7, in_totals: [{ currency: 'CNY', amount: '7.00' }], out_totals: [] })] };
+    const after = { ...before, total: 1, items: [row(accountB)] };
+    const later = deferred<AccountPage>();
+    let changed = false;
+    h.api.list = vi.fn(async () => changed ? after : { ...before, items: before.items.map(item => row(item.account)) });
+    h.api.activity = vi.fn(() => changed ? later.promise : Promise.resolve(before));
+    const view = render(<AccountWorkspace {...h.props} />); await ready();
+    const cells = () => within(screen.getByRole('tabpanel')).getAllByRole('row').slice(1).map(line => within(line).getAllByRole('cell').slice(1, 6).map(cell => cell.textContent).join('|'));
+    await waitFor(() => expect(cells()).toEqual([`${accountA}|||9|9.00 CNY`, `${accountB}|||7|7.00 CNY`]));
+    changed = true;
+    view.rerender(<AccountWorkspace {...h.props} revision={h.props.revision + 1} />); await ready();
+    expect(cells().join()).not.toMatch(/9\.00|7\.00/);
+    expect(cells().map(line => line.split('|')[0])).toEqual([accountB]);
+    await act(async () => { later.resolve({ ...after, items: [row(accountB, { cnt: 2, in_totals: [{ currency: 'CNY', amount: '2.00' }], out_totals: [] })] }); });
+    await waitFor(() => expect(cells()).toEqual([`${accountB}|||2|2.00 CNY`]));
+  });
+
   it('keeps the drawn list when the activity read fails or answers for other rows', async () => {
     for (const answer of ['reject', 'other'] as const) {
       const h = fixture(); const plain = await h.api.list('1', { source: 'flows', q: '', page: 1, pageSize: 30 }, new AbortController().signal);

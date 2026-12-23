@@ -54,7 +54,7 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
   const refocus = useRef<AccountOrder['sort'] | null>(null);
   // A withdrawn batch can take a currency with it.
   useEffect(() => setKnownCurrencies([]), [revision]);
-  const [pageData, setPageData] = useState<{ response: AccountPage; q: string; accountExact?: boolean } | null>(null);
+  const [pageData, setPageData] = useState<{ response: AccountPage; q: string; accountExact?: boolean; revision: number } | null>(null);
   const drawn = useRef(pageData); drawn.current = pageData;
   const page = pageData?.response.case_id === context.caseId && pageData.response.source === source && pageData.response.page === query.page && pageData.q === query.q && pageData.accountExact === query.accountExact ? pageData.response : null;
   const [listLoading, setListLoading] = useState(true);
@@ -112,11 +112,12 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController(); let current = true; let correctingPage = false; let waiting = false;
-    // The same page read again (another order, new data): its rows stay as drawn, whole, until the new ones have
+    // The same page of the same data read again in another order: its rows stay as drawn, whole, until the new ones have
     // their counts and totals too, so those columns neither empty nor sit beside rows they do not belong to.
+    // Rows read before the data changed are withdrawn at once: their numbers may no longer be true.
     const held = drawn.current;
     const keep = !!held && held.response.case_id === context.caseId && held.response.source === source && held.response.page === query.page
-      && held.q === query.q && held.accountExact === query.accountExact && held.response.items.some(item => item.cnt !== undefined) && !!api.activity;
+      && held.q === query.q && held.accountExact === query.accountExact && held.revision === revision && held.response.items.some(item => item.cnt !== undefined) && !!api.activity;
     setListLoading(true); setListError('');
     if (!keep) setPageData(null);
     api.list(context.caseId, { source, ...query, pageSize: 30 }, controller.signal).then(result => {
@@ -128,7 +129,7 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
         setQuery(current => current.q === query.q && current.page === query.page ? { ...current, page: lastPage } : current);
         return;
       }
-      const plain = { response: result, q: query.q, accountExact: query.accountExact };
+      const plain = { response: result, q: query.q, accountExact: query.accountExact, revision };
       const wait = keep && source === 'flows' && result.items.length > 0;
       // The selection follows the rows on screen: it moves with them, not ahead of them.
       const select = () => setSelectedAccount(current => result.items.some(item => item.account === current) ? current : result.items[0]?.account || '');
@@ -138,7 +139,7 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
         if (!current || controller.signal.aborted) return;
         if (!isAccountPage(detailed) || detailed.case_id !== context.caseId || detailed.total !== result.total
           || detailed.items.length !== result.items.length || detailed.items.some((item, index) => item.account !== result.items[index].account || item.cnt === undefined)) { if (wait) { setPageData(plain); select(); setListLoading(false); } return; }
-        setPageData({ response: detailed, q: query.q, accountExact: query.accountExact });
+        setPageData({ response: detailed, q: query.q, accountExact: query.accountExact, revision });
         if (wait) { select(); setListLoading(false); }
       }).catch(() => { if (wait && current && !controller.signal.aborted) { setPageData(plain); select(); setListLoading(false); } /* Otherwise the list stays as drawn. */ });
     }).catch(error => {
@@ -320,7 +321,7 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
     const column = showTotals && refocus.current;
     if (!column) return;
     refocus.current = null;
-    // The headings lose their buttons while the list reads; the order's own heading takes the focus back unless the user moved on, in this page or out of it.
+    // A first list is drawn before its counts, without these headings; the order's own heading takes the focus back unless the user moved on, in this page or out of it.
     const owner = listViewport.current?.ownerDocument;
     if (owner?.hasFocus() && (!owner.activeElement || owner.activeElement === owner.body)) listViewport.current?.querySelector<HTMLButtonElement>(`th[data-sort="${column}"] button`)?.focus();
   }, [showTotals, page]);

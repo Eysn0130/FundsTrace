@@ -305,14 +305,30 @@ window.addEventListener('DOMContentLoaded', async () => {
     // before the snapshot too, so a retry never shows the default label.
     if (scopedCanvas > 0) pendingCanvasId = scopedCanvas;
     // Neither a book nor a link names a canvas or a flow: the case reopens on the canvas it last showed, if that is still there.
+    // It is a convenience, never a destination: it is forgotten until this opening completes, so a canvas that cannot be
+    // read is tried once, and the opening goes on with the default canvas as if nothing had been remembered.
     const resumed = !pendingCanvasId && !pendingFocusEdge && !linkedCanvas ? window.FundsCanvasMemory?.last(state.caseId) || 0 : 0;
-    if (resumed) pendingCanvasId = resumed;
+    if (resumed) window.FundsCanvasMemory.remember(state.caseId, 0);
     opening.requestedCanvas = pendingCanvasId;
     void window.FundsImportWorkflow?.restore();
     await refreshStats();
     checkOpening();
-    const namedLink = opening.requestedCanvas > 0;
-    if (namedLink) startupContext = await refreshCanvasList(null, { openRequested: true, openingCase: true, optional: resumed > 0 });
+    let namedLink = opening.requestedCanvas > 0;
+    if (namedLink) startupContext = await refreshCanvasList(null, { openRequested: true, openingCase: true });
+    else if (resumed) {
+      const owner = startupContext;
+      pendingCanvasId = resumed;
+      try {
+        startupContext = await refreshCanvasList(null, { openRequested: true, openingCase: true, optional: true });
+        namedLink = state.canvasId === resumed;
+      } catch (error) {
+        pendingCanvasId = 0;
+        if (state.firstScreen !== opening || !isCurrentCase(owner, false)) throw error;
+        if (state.canvasId) activateCanvas(0, { openingCase: true });
+        $('#canvasSel').value = '0'; state.canvasName = '';
+        startupContext = opening.context = caseContext();
+      }
+    }
     checkOpening();
     if (scopedCanvas > 0 && state.canvasId !== scopedCanvas) throw new Error('指定画布不存在');
     if (!state.canvasId) {
@@ -1025,7 +1041,8 @@ function activateCanvas(id) {
   if (state.graph) state.graph.clear();
   state.graphInited = false;
   state.canvasId = id; state.canvasGeneration += 1; bindFeedback(); resetGraphView(); revokePhotoCrop(true);
-  window.FundsCanvasMemory?.remember(state.caseId, id);
+  // An opening records its canvas when it completes, not while it may still fail.
+  if (!state.firstScreen) window.FundsCanvasMemory?.remember(state.caseId, id);
   // Batch data is case-wide, but every row, menu and confirmation also
   // captures this canvas generation. Retire those callbacks before yielding.
   resetBatchView({ refresh: true });
@@ -3622,7 +3639,7 @@ async function refreshCanvasList(keepId, { openRequested = false, openingCase = 
   const resolvedId = Number(sel.value) || 0;
   if (wanted && resolvedId === wanted && resolvedId !== state.canvasId) {
     if (openRequested) {
-      return loadCanvas(wanted, { tableQuery: 'caller', openingCase });
+      return loadCanvas(wanted, { tableQuery: 'caller', openingCase, quiet: optional });
     }
     // ?canvas_id=... 走与用户在下拉里切换完全一致的路径：激活画布、应用快照并重载图谱。
     // 直接 activateCanvas 只会清空图面，不会重新取数。
@@ -3833,7 +3850,7 @@ async function readCanvasSnapshot(context) {
   return saved.snapshot;
 }
 
-async function loadCanvas(id, { tableQuery = 'binding', openingCase = false, canSwitch, beforeActivate } = {}) {
+async function loadCanvas(id, { tableQuery = 'binding', openingCase = false, canSwitch, beforeActivate, quiet = false } = {}) {
   const context = caseContext();
   // A different action may reach the same destination while this one waits.
   // Tell the embedded caller it lost ownership before it can claim that canvas.
@@ -3870,7 +3887,8 @@ async function loadCanvas(id, { tableQuery = 'binding', openingCase = false, can
     await openBoundCanvas(activated, () => snapshot);
   }
   if (!isCurrentCase(activated)) return;
-  toast(`已调阅画布「${state.canvasName}」（如需继续编辑，记得点「保存」）`);
+  // Reopening where the case was left is not a retrieval the user asked for.
+  if (!quiet) toast(`已调阅画布「${state.canvasName}」（如需继续编辑，记得点「保存」）`);
   return activated;
 }
 
@@ -9692,7 +9710,7 @@ async function openManagedCase(id, context, options = {}) {
   if (window.FundsAgentOutputs?.confirmFileClose && !await window.FundsAgentOutputs.confirmFileClose()) return false;
   if (!current()) return false;
   selectCase(id);
-  if (options.discardApproved && !state.cases.some(item => String(item.id) === String(context.caseId))) window.FundsWorkspaceSession?.removeCase(context.caseId);
+  if (options.discardApproved && !state.cases.some(item => String(item.id) === String(context.caseId))) { window.FundsWorkspaceSession?.removeCase(context.caseId); window.FundsCanvasMemory?.remember(context.caseId, 0); }
   const opened = caseContext();
   let restoreContext = opened;
   try {
