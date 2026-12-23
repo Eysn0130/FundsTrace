@@ -34,7 +34,8 @@ for (const [from,to] of [[child,channel],[channel,child]]) {
   from.connected=true;
   from.send=m=>queueMicrotask(()=>to.emit('message',structuredClone(m)));
 }
-await ctx.plugin({inject,apply(scope) { mountQueries(scope,channel,{createScope,createMcpToolDefinition}); }});
+const {isAgentLoopRequest}=await sdk('dsh-llm');
+await ctx.plugin({inject,apply(scope) { mountQueries(scope,channel,{createScope,createMcpToolDefinition,isAgentLoopRequest}); }});
 const provider='fundstrace-local',model='qwen35-9b',address='http://127.0.0.1:49122/v1';
 const marker='SYNTHETIC-ONLY-41999', prefix='mcp__fundstrace__case_db_';
 const management='mcp__fundstrace__open_management_tools';

@@ -120,18 +120,8 @@ def _arguments(target):
         kind = {"limit": int, "original": bool}.get(name, str)
         if type(given[name]) is not kind:
             raise Refused(f"{name} 的写法不对。")
-    if "money" in given:
-        side = MONEY.get(given.pop("money"))
-        if side is None:
-            raise Refused("money 只能从所列两种里选。")
-        other = "payee" if side == "payer" else "payer"
-        if given.get(side, OWN) in OWN_WORDS and given.get(other) not in OWN_WORDS:
-            given[side] = OWN
-        else:
-            # The two say opposite things. Neither is guessed at: both directions are shown, each with its sides named.
-            named = [given.pop(name) for name in ("payer", "payee") if name in given]
-            if (named := [name for name in named if name not in OWN_WORDS]) and "party" not in given:
-                given["party"] = named[0]
+    if given.get("money", next(iter(MONEY))) not in MONEY:
+        raise Refused("money 只能从所列两种里选。")
     for name in _TEXTS:
         if len(given.get(name, "")) > 60:
             raise Refused(f"{name} 太长。")
@@ -156,6 +146,23 @@ def _arguments(target):
     given["limit"] = min(max(given.get("limit", 10), 1), LIST_ROWS)
     if given.get("payer") in OWN_WORDS and given.get("payee") in OWN_WORDS:
         raise Refused("付款方和收款方不能都填本方。只填问到的那一边。")
+    return given
+
+
+def _settled(given, own):
+    """The conditions with `money` put as payer or payee."""
+    side = MONEY.get(given.pop("money", None))
+    if side is None:
+        return given
+    ours = lambda value: value in OWN_WORDS or any(value.lower() in name.lower() for name in own)  # noqa: E731
+    other = "payee" if side == "payer" else "payer"
+    if (side not in given or ours(given[side])) and not (other in given and ours(given[other])):
+        given.setdefault(side, OWN)
+        return given
+    # The two say opposite things. Neither is guessed at: both directions are shown, each with its sides named.
+    named = [given.pop(name) for name in ("payer", "payee") if name in given]
+    if named := [name for name in named if name not in OWN_WORDS]:
+        given.setdefault("party", next((name for name in named if not ours(name)), named[0]))
     return given
 
 
@@ -266,8 +273,9 @@ class Flows:
 
     def _block(self, db, given):
         facts = self.facts
-        where, params, said = _where(given)
         scope(db, facts)
+        given = _settled(given, facts.own)
+        where, params, said = _where(given)
         found = db.execute(_BASE + f"select count(*) from base where {where}", params).fetchone()[0]
         accounts, first, last = db.execute(
             'select count(distinct own_account),min("time")::date::varchar,max("time")::date::varchar from ledger_rows').fetchone()

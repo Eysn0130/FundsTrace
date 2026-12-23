@@ -249,7 +249,7 @@ def answer(facts, text):
         if amounts_of(text):
             text = text.rstrip() + "\n\n以上金额没有与本案流水核对。"
         return text
-    blocks = [facts.blocks[number - 1] for number in dict.fromkeys(cited) if 0 < number <= len(facts.blocks)]
+    blocks = list(dict.fromkeys(facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)))
     blocks = blocks or list(dict.fromkeys(facts.blocks))[-3:]
     # The same question asked again with the originals added carries the first result whole.
     blocks = [one for one in blocks if not any(one != other and one in other for other in blocks)]

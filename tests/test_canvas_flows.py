@@ -188,6 +188,7 @@ def test_the_own_side_in_words(ask):
     text = ask()(money=paid, by="对方")
     assert "收本方钱最多的：合成戊咨询" in text and "反过来看，付给本方钱最多的：合成乙商贸，CNY 71,000.00" in text
     assert "| 合成乙商贸 | 合成甲 | CNY | 2 | 71,000.00 |" in ask()(money=received, payer="合成乙商贸")
+    assert "| 合成乙商贸 |" not in ask()(money=paid, payer="合成甲", payee="合成丁")
     # Conditions that contradict each other are not guessed at: both directions are shown.
     for given in ({"money": received, "payee": "合成乙商贸"}, {"money": paid, "payer": "合成乙商贸"}):
         text = ask()(**given)
