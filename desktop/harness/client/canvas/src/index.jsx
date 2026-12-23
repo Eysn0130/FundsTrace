@@ -14,10 +14,12 @@ export const BODY_ID = '@fundstrace/canvas/board';
 const POSITION = {top: Position.Top, right: Position.Right, bottom: Position.Bottom, left: Position.Left};
 
 // ---- Cards -------------------------------------------------------------------
+// Each side's dot is two connection points on one spot. A line starts only at the source one and ends at the target one,
+// so its arrow points the way it was dragged: begun at the target, React Flow would make the far card the line's start.
 function Sides() {
   return SIDES.flatMap(side => [
-    <Handle key={side + '-s'} id={side + '-s'} type="source" position={POSITION[side]} className="ftc-handle" />,
-    <Handle key={side + '-t'} id={side + '-t'} type="target" position={POSITION[side]} className="ftc-handle" />,
+    <Handle key={side + '-t'} id={side + '-t'} type="target" position={POSITION[side]} className="ftc-handle" isConnectableStart={false} />,
+    <Handle key={side + '-s'} id={side + '-s'} type="source" position={POSITION[side]} className="ftc-handle" isConnectableEnd={false} />,
   ]);
 }
 function Frame({data, selected, className, children}) {
@@ -95,20 +97,54 @@ function AskText({title, value, onClose}) {
 }
 // Undo keeps this many steps; each is the whole board as text.
 const HISTORY_LIMIT = 100;
+// Undo steps by file, kept outside the board. Upstream drops a document tab's body whenever the file's version changes,
+// which every save causes, and builds it again once it has re-read the file: a board that kept its steps to itself
+// would start over after each save and have nothing to undo.
+//   last      the board as this history has it now
+//   file      the file's content as last known (read, adopted or written here)
+//   sent      what a board wrote as it was dropped, without waiting for the answer
+//   unsaved   `last` has not reached the file yet
+//   restoring the board was just set to a step: what it then reports is that step, not an edit
+const HISTORIES = new Map(), HISTORIES_KEPT = 12;
+function historyOf(key, compact) {
+  let h = key ? HISTORIES.get(key) : null;
+  if (!h) h = {past: [], future: [], last: compact, file: compact, unsaved: false, restoring: false};
+  if (key) { HISTORIES.delete(key); HISTORIES.set(key, h); if (HISTORIES.size > HISTORIES_KEPT) HISTORIES.delete(HISTORIES.keys().next().value); }
+  return h;
+}
+const step = (h, compact) => { if (compact === h.last) return; h.past.push(h.last); if (h.past.length > HISTORY_LIMIT) h.past.shift(); h.future = []; h.last = compact; };
+const compactOf = (nodes, edges, doc) => JSON.stringify(toCanvas(nodes, edges, doc));
+// A file's text as the board would write it, to tell whether two texts are the same board; null when it is not one.
+function normal(text) {
+  try {
+    const doc = text.trim() ? JSON.parse(text) : {nodes: [], edges: []};
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
+    const shown = fromCanvas(doc);
+    return compactOf(shown.nodes, shown.edges, doc);
+  } catch { return null; }
+}
 function Board({initial, resourceAddress, host}) {
-  const parsed = useMemo(() => fromCanvas(initial.doc), [initial]);
-  const [nodes, setNodes] = useState(parsed.nodes);
-  const [edges, setEdges] = useState(parsed.edges);
+  const history = useRef(null);
+  if (!history.current) { const read = fromCanvas(initial.doc); history.current = historyOf(resourceAddress, compactOf(read.nodes, read.edges, initial.doc)); }
+  // The board opens at its history's current step. When upstream builds it again after a save, the content it hands
+  // over was often read before that save landed; the file itself is read below and compared before anything is adopted.
+  const opening = useMemo(() => { const doc = JSON.parse(history.current.last); return {doc, ...fromCanvas(doc)}; }, []);
+  const [nodes, setNodes] = useState(opening.nodes);
+  const [edges, setEdges] = useState(opening.edges);
   const [state, setState] = useState('已保存');
   const [ask, setAsk] = useState(null);
   const flow = useReactFlow();
   // The JSON Canvas document last read or written: unknown fields carry over from it.
-  const doc = useRef(initial.doc);
-  const history = useRef({past: [], future: [], last: JSON.stringify(toCanvas(parsed.nodes, parsed.edges, initial.doc))});
+  const doc = useRef(opening.doc);
   const timer = useRef(0);
   // The text waiting to be written, whether a write is under way, and the hash of the file as last read or written.
   const pending = useRef(null), saving = useRef(false), base = useRef(null);
+  // The board as shown, in the history's form.
+  const shown = useRef(history.current.last);
   const board = useRef(null), active = useRef(false);
+  // This board was dropped. Its requests still under way may finish, and may no longer touch the history's course:
+  // the board that opened in its place reads the file for itself.
+  const gone = useRef(false);
   const path = filePathOf(resourceAddress);
 
   // A newer file (the Agent drew on it, another window saved) replaces what is shown; it becomes an undo step.
@@ -116,53 +152,85 @@ function Board({initial, resourceAddress, host}) {
     let next;
     try { next = JSON.parse(latest.text); } catch { return; }
     if (!next || typeof next !== 'object' || Array.isArray(next)) return;
-    const shown = fromCanvas(next);
-    doc.current = next; base.current = latest.hash;
-    const h = history.current, compact = JSON.stringify(toCanvas(shown.nodes, shown.edges, next));
-    if (compact !== h.last) { h.past.push(h.last); if (h.past.length > HISTORY_LIMIT) h.past.shift(); h.future = []; h.last = compact; }
-    setNodes(shown.nodes); setEdges(shown.edges);
+    const read = fromCanvas(next), compact = compactOf(read.nodes, read.edges, next), h = history.current;
+    doc.current = next; base.current = latest.hash; h.file = compact; h.sent = null; h.unsaved = false; h.restoring = false;
+    // The same file open in a second tab shares this history: the step can already be there while this board still shows the one before.
+    if (compact === h.last && compact === shown.current) return;
+    step(h, compact);
+    setNodes(read.nodes); setEdges(read.edges);
   }, []);
   const flush = useCallback(async () => {
-    const text = pending.current;
+    const text = pending.current, h = history.current;
     if (text === null || saving.current) return;
     pending.current = null; saving.current = true;
-    // Never a blind write: without the file's hash as base, read it first; unreadable means not saved.
-    if (path && base.current === null) base.current = (await host.read(path))?.hash ?? null;
-    const result = path && base.current !== null ? await host.save(path, text, base.current) : {saved: false};
-    saving.current = false;
-    if (result.saved) { base.current = result.hash; if (pending.current === null) setState('已保存'); else flush(); return; }
-    if (result.conflict) {
-      pending.current = null;
+    // What is written is a step of the history, also when it goes out ahead of its save delay behind an earlier write.
+    if (!gone.current && !h.restoring) { clearTimeout(timer.current); step(h, shown.current); h.unsaved = true; }
+    const wanted = normal(text);
+    const done = () => {
+      saving.current = false; h.file = wanted;
+      if (gone.current) { if (pending.current !== null) flush(); return; }
+      h.sent = null;
+      if (pending.current === null) { h.unsaved = false; setState('已保存'); } else flush();
+    };
+    const elsewhere = latest => {
+      saving.current = false; pending.current = null;
+      if (gone.current) return;
+      adopt(latest); setState('白板已在别处改动，已载入最新内容，刚才这一步没有保存');
+    };
+    // Never a blind write. Without the file's hash as base, read the file first: unreadable means not saved, and
+    // content this board neither read nor wrote was put there by someone else.
+    if (path && base.current === null) {
       const latest = await host.read(path);
+      if (latest && typeof latest.text === 'string') {
+        const there = normal(latest.text);
+        if (there === wanted) { base.current = latest.hash; return done(); }
+        // A file that no longer reads as a board was not left that way by this one.
+        if (latest.text.trim() && (there === null || there !== h.file && there !== h.sent)) return elsewhere(latest);
+        base.current = latest.hash;
+      }
+    }
+    const result = path && base.current !== null ? await host.save(path, text, base.current) : {saved: false};
+    if (result.saved) { base.current = result.hash; return done(); }
+    if (result.conflict) {
+      const latest = await host.read(path);
+      // This board's own earlier write (sent as its tab was dropped) can be what got there first.
+      const there = latest && typeof latest.text === 'string' ? normal(latest.text) : null;
+      if (there === wanted) { base.current = latest.hash; return done(); }
+      // An earlier board's parting write landed after this one read the file: still this board's own content, write over it.
+      if (there !== null && there === h.sent) { h.sent = null; h.file = there; base.current = latest.hash; saving.current = false; if (pending.current === null) pending.current = text; return flush(); }
+      saving.current = false; pending.current = null;
+      if (gone.current) return;
       if (latest) adopt(latest);
       setState('白板已在别处改动，已载入最新内容，刚才这一步没有保存');
       return;
     }
+    saving.current = false;
     setState('未能保存');
   }, [path, adopt]);
 
-  // Saves are debounced; each one records an undo step.
+  // Saves are debounced; each edit records an undo step. An undone or redone board is already its history's current
+  // step and still has to reach the file.
   useEffect(() => {
-    const text = JSON.stringify(toCanvas(nodes, edges, doc.current), null, '\t') + '\n';
-    const compact = JSON.stringify(toCanvas(nodes, edges, doc.current));
-    if (compact === history.current.last) return;
-    pending.current = text;
+    const h = history.current, compact = compactOf(nodes, edges, doc.current);
+    if (h.restoring) { h.restoring = false; h.last = compact; }
+    shown.current = compact;
+    // Back at what the file holds (an edit taken back within its save delay): nothing waits any more.
+    if (compact === h.last && !h.unsaved) { if (pending.current !== null && !saving.current) { pending.current = null; setState('已保存'); } return; }
+    pending.current = JSON.stringify(toCanvas(nodes, edges, doc.current), null, '\t') + '\n';
     clearTimeout(timer.current);
     setState('正在保存…');
-    timer.current = setTimeout(() => {
-      const h = history.current;
-      if (!h.restoring) { h.past.push(h.last); if (h.past.length > HISTORY_LIMIT) h.past.shift(); h.future = []; }
-      h.restoring = false;
-      h.last = compact;
-      flush();
-    }, 500);
+    timer.current = setTimeout(() => { step(h, compact); h.unsaved = true; flush(); }, 500);
     return () => clearTimeout(timer.current);
   }, [nodes, edges]);
 
-  // Closing the tab or switching files right after a change still saves it.
+  // Closing the tab, switching files or upstream dropping the body right after a change still saves it, and the
+  // history is left at what the board showed, marked as not yet in the file for the board that opens next.
   useEffect(() => () => {
-    clearTimeout(timer.current);
-    if (pending.current !== null && path && base.current !== null) host.save(path, pending.current, base.current, {keepalive: true});
+    clearTimeout(timer.current); gone.current = true;
+    const h = history.current;
+    if (pending.current === null) return;
+    step(h, shown.current); h.unsaved = true;
+    if (path && base.current !== null) { h.sent = shown.current; host.save(path, pending.current, base.current, {keepalive: true}); }
   }, [path]);
 
   // The file as it is now: its hash is the base for saves; while nothing is waiting, changes made elsewhere show.
@@ -172,9 +240,12 @@ function Board({initial, resourceAddress, host}) {
     const check = async () => {
       if (stopped || saving.current || pending.current !== null) return;
       if (base.current !== null && (document.hidden || !board.current?.offsetParent)) return;
+      // A step that failed to reach the file is tried again; the write itself checks what the file holds by now.
+      const h = history.current;
+      if (h.unsaved && !h.restoring && shown.current === h.last) { pending.current = JSON.stringify(JSON.parse(h.last), null, '\t') + '\n'; setState('正在保存…'); flush(); return; }
       const latest = await host.read(path, base.current);
       if (stopped || !latest || typeof latest.text !== 'string' || saving.current || pending.current !== null) return;
-      if (base.current === null) { base.current = latest.hash; if (latest.text.trim() && latest.text !== initial.text) adopt(latest); }
+      if (base.current === null) { if (latest.text.trim()) adopt(latest); else base.current = latest.hash; }
       else if (latest.hash !== base.current) adopt(latest);
     };
     check();
@@ -184,15 +255,18 @@ function Board({initial, resourceAddress, host}) {
 
   const restore = useCallback(serialized => {
     const next = fromCanvas(JSON.parse(serialized));
-    history.current.restoring = true;
+    history.current.restoring = true; history.current.unsaved = true;
     setNodes(next.nodes); setEdges(next.edges);
   }, []);
+  // An edit still inside its save delay is a step of its own before anything is undone.
   const undo = useCallback(() => {
-    const h = history.current; if (!h.past.length) return;
+    const h = history.current; if (!h.restoring) step(h, shown.current);
+    if (!h.past.length) return;
     h.future.push(h.last); h.last = h.past.pop(); restore(h.last);
   }, [restore]);
   const redo = useCallback(() => {
-    const h = history.current; if (!h.future.length) return;
+    const h = history.current; if (!h.restoring) step(h, shown.current);
+    if (!h.future.length) return;
     h.past.push(h.last); h.last = h.future.pop(); restore(h.last);
   }, [restore]);
   useEffect(() => {
@@ -297,13 +371,20 @@ export function makeBody(host) {
   return function CanvasBody({content, resourceAddress}) {
     ensureStyles();
     const ready = content?.kind === 'text' && content.eof;
-    const initial = useMemo(() => {
-      if (!ready) return null;
-      try { return {text: content.text, doc: content.text.trim() ? JSON.parse(content.text) : {nodes: [], edges: []}}; } catch { return {error: true}; }
-    }, [ready, resourceAddress]);
+    // The board opens from the first complete read of a file and then follows the file itself: content that goes away
+    // or arrives again in parts while it is open does not put an empty board in its place. (Upstream usually drops
+    // this whole body instead when the file changes; the undo steps outlive that in HISTORIES.)
+    const opened = useRef(null);
+    if (opened.current?.address !== resourceAddress) opened.current = null;
+    if (ready && !opened.current?.initial.doc) {
+      let initial;
+      try { initial = {text: content.text, doc: content.text.trim() ? JSON.parse(content.text) : {nodes: [], edges: []}}; } catch { initial = {error: true}; }
+      opened.current = {address: resourceAddress, initial};
+    }
+    const initial = opened.current?.initial;
     if (!initial) return <div className="ftc-board" />;
     if (initial.error) return <div className="ftc-failed">这个白板文件不是有效的 JSON Canvas，未作改动。</div>;
-    return <ReactFlowProvider><Board initial={initial} resourceAddress={resourceAddress} host={host} /></ReactFlowProvider>;
+    return <ReactFlowProvider key={resourceAddress}><Board initial={initial} resourceAddress={resourceAddress} host={host} /></ReactFlowProvider>;
   };
 }
 
