@@ -191,14 +191,15 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/knowledge-engine.yml
-  windows-candidate:
-    needs: [validate-inputs, vc-runtime, knowledge-engine]
+  # The same source regressions the build used to start with, on a machine of their own while the
+  # knowledge engine builds. windows-candidate needs this job, so a failure still stops the build.
+  source-regressions:
+    needs: validate-inputs
     if: ${{ (inputs.update_fixture_probe == 'none' && inputs.transfer_run_id == '' && inputs.published_target_sha256 == '' && inputs.published_target_bytes == '') && inputs.candidate_recheck_run_id == '' && inputs.candidate_recheck_sha256 == '' && inputs.candidate_recheck_bytes == '' }}
     permissions:
       contents: read
-      actions: read
     runs-on: windows-2022
-    timeout-minutes: 90  # until the runtime ships archived (plan A), then back
+    timeout-minutes: 30
     defaults:
       run:
         shell: pwsh
@@ -248,6 +249,48 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Test dependency sync failed." }
           & .venv/Scripts/python.exe -m pytest tests/test_upgrade_baseline.py tests/test_desktop_backend.py tests/test_import_process_recovery.py tests/test_license_v2.py tests/test_license_activation.py tests/test_desktop_resources.py tests/test_import_integrity.py tests/test_analysis_regressions.py tests/test_export_integrity.py tests/test_graph_mirror_dedup.py tests/test_graph_interaction.py tests/test_canvas_editor.py tests/test_windows_import_job.py -q
           if ($LASTEXITCODE -ne 0) { throw "Focused source process regressions failed." }
+  windows-candidate:
+    needs: [validate-inputs, source-regressions, vc-runtime, knowledge-engine]
+    if: ${{ (inputs.update_fixture_probe == 'none' && inputs.transfer_run_id == '' && inputs.published_target_sha256 == '' && inputs.published_target_bytes == '') && inputs.candidate_recheck_run_id == '' && inputs.candidate_recheck_sha256 == '' && inputs.candidate_recheck_bytes == '' }}
+    permissions:
+      contents: read
+      actions: read
+    runs-on: windows-2022
+    timeout-minutes: 90  # until the runtime ships archived (plan A), then back
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: 源码 FundsTrace
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Check out candidate into a Chinese and space path
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: 源码 FundsTrace
+          persist-credentials: false
+      - name: Set up Node x64
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22.22.1'
+          architecture: x64
+          package-manager-cache: false
+      - name: Set up Python x64
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Install pinned uv
+        run: |
+          python -m pip install --disable-pip-version-check uv==0.11.5
+          if ($LASTEXITCODE -ne 0) { throw "uv installation failed." }
+      - name: Prepare the pinned development environment for the installed checks
+        run: |
+          uv venv --python 3.11 .venv
+          if ($LASTEXITCODE -ne 0) { throw "Test environment creation failed." }
+          uv pip sync --python .venv/Scripts/python.exe --require-hashes requirements-dev.lock
+          if ($LASTEXITCODE -ne 0) { throw "Test dependency sync failed." }
       - name: Check isolated installer environment before building
         if: ${{ inputs.installer }}
         run: |
