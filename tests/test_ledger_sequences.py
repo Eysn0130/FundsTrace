@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from itertools import permutations, product
 import random
+from time import process_time
 
 import pytest
 
@@ -310,6 +311,15 @@ def test_no_shape_of_a_second_print_closes_the_interval_or_carries_the_next_row(
     ledger = rebuild(rows)
     assert {ledger.proofs[row.key].verdict for row in (*copies, rows[-1])} == {"several"}
     assert ledger.span(DAY + 60 * SECOND, DAY + 120 * SECOND).state == "undecided"
+
+
+@pytest.mark.parametrize("apart", [5, 700, 4 * 3600])
+def test_a_round_printed_again_with_only_its_date_does_not_close_the_day(apart):
+    rows = [at(-90000, -1, 100, "before"), at(36000, -10, 90, "p"), at(36000 + apart, +10, 100, "q"),
+            at(0, -10, 90, "p2", until=86399), at(0, +10, 100, "q2", until=86399), at(100000, -7, 93, "after")]
+    ledger = rebuild(rows)
+    assert ledger.span(DAY + 100 * SECOND, DAY + 86000 * SECOND).state == "undecided"
+    assert ledger.proofs["after"].verdict == "several"
 
 
 def test_a_second_print_beside_the_interval_leaves_the_interval_undecided():
@@ -622,6 +632,20 @@ def test_a_long_ledger_is_read_once_and_quickly():
     ledger = rebuild(shuffled(rows))
     assert sum(proof.prior == key - 1 for key, proof in ledger.proofs.items() if key) > 19990
     assert ledger.span(DAY + 100 * SECOND, DAY + 6000 * SECOND).state == "closed"
+
+
+@pytest.mark.parametrize("liability", [False, True])
+def test_two_whole_exports_nobody_folded_are_read_as_quickly(liability):
+    """Every row again two seconds later: a gap or two beside every row, and hundreds of them a day."""
+    rng, rows, balance = random.Random(3), [], 10 ** 9
+    for place in range(5000):
+        move = rng.choice((1, -1)) * rng.randint(1, 10 ** 6)
+        balance += move
+        rows += [at(place * 144, move, balance, place), at(place * 144 + 2, move, balance, ("copy", place))]
+    began = process_time()
+    ledger = rebuild(rows, liability=liability)
+    assert process_time() - began < 30
+    assert not any(ledger.proofs["copy", place].verdict == "only" for place in range(5000))
 
 
 # ---------------------------------------------------------------- directions given the wrong way round

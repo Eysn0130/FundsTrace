@@ -693,16 +693,16 @@ def _suspect(ledger):
                     if len(item.keys) > 1 or since is not None and since <= REPRINT_REACH:
                         long.append((item.start, *step[:2], number))
                         if len(item.keys) > 1 or since <= ECHO_REACH:
-                            brief.append(long[-1])
+                            brief.append((moment, long[-1]))
                     seen[step] = max(seen.get(step, item.end), item.end)
     if moments:
         over += _broken(moments[-1].end, ("end", len(moments)), moments[-1], 1)
-    # A round spans no more than its reach, so two neighbouring windows of that length hold it.
+    # Two neighbouring windows of its reach hold a round. Rows of overlapping times stay together.
     windows, begun = defaultdict(list), moments[0].start if moments else None
-    for edge in brief:
-        place = (edge[0] - begun) // ECHO_REACH
-        windows[place].append(edge)
-        windows[place + 1].append(edge)
+    for moment, edge in brief:
+        places = {(time - begun) // ECHO_REACH for time in (moment.start, moment.end)}
+        for place in places | {place + 1 for place in places}:
+            windows[place].append(edge)
     for edges in windows.values():
         _mark_rounds(moments, edges, None)
     # The gaps, taken together while they lie within the reach of the first, and what stands about them.
@@ -755,10 +755,10 @@ def _mark_rounds(moments, prints, over):
     ``over`` (time, from, to), on one that leads over a gap."""
     if not prints:
         return
-    balances = {balance for edge in prints for balance in edge[1:3]}
-    gaps = [(one, other) for _, one, other in over or () if one is not None and other is not None]
-    for _, one, other in over or ():
-        gaps += [(balance, other) if one is None else (one, balance) for balance in balances if None in (one, other)]
+    gaps = []
+    if over:        # on the far side of a break any balance may be: all lead out to it, and back in from it
+        gaps = [("out" if one is None else one, "in" if other is None else other) for _, one, other in over]
+        gaps += [edge for balance in {at for edge in prints for at in edge[1:3]} for edge in ((balance, "out"), ("in", balance))]
     onward, back = defaultdict(set), defaultdict(set)
     for one, other in (*gaps, *(edge[1:3] for edge in prints)):
         onward[one].add(other)
