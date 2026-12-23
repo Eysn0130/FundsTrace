@@ -764,7 +764,7 @@ def untimed_records(rows):
             yield details["row"]
 
 
-def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None):
+def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None):
     """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
     currency chains by its balances, record by record, in the order of the records' own times, from the
     nearest record before ``start`` to the nearest after ``end`` (P0-M v21, ruling of 2026-12-11: W5, closed
@@ -773,13 +773,14 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     balance is the previous one moved by the amount. Not closed: no record on a side,
     a record with no balance, two records alike in time, amount, direction and balance (a repeated row,
     left to the same-side rule), more than TIE_ORDERS records of one undecided time, or a gap, including
-    one another ledger exposes despite the balances closing."""
+    one another ledger exposes despite the balances closing. ``index``: the ``_movement_index`` of these
+    ledgers, when the caller keeps it for several questions."""
     from bisect import bisect_left, bisect_right
     by_ledger = {(account, currency) for account, currency, _, _ in spans}
-    timelines, intervals, undated, withheld, reach = _movement_index(
+    timelines, intervals, undated, withheld, reach = index or _movement_index(
         case_id, by_ledger, account_claims=account_claims, same_side=same_side)
     answers = []
-    for index, (account, currency, start, end) in enumerate(spans):
+    for number, (account, currency, start, end) in enumerate(spans):
         key = account, currency
         clocks, ordered = timelines.get(key, ([], []))
         first, last = bisect_left(clocks, start), bisect_right(clocks, end)
@@ -792,7 +793,7 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
         # The three-day rule has separately verified the two original IDs by
         # number. Reserve both slots for this span only: neither can cover
         # another movement. Both remain in the balance chain.
-        reserved = named_pairs[index // 2] if named_pairs else ()
+        reserved = named_pairs[number // 2] if named_pairs else ()
         answers.append(not any(row["id"] in withheld for row in rows)
                        and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS)
                        and not _missing_movements(key, start, end, rows, intervals, reserved))

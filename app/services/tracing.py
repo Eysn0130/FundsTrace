@@ -377,8 +377,9 @@ def between_mains(case_id, batch_id, accounts=(), *, limit=None, owe=False, impo
     chunk = ordered[:limit]
     removed = _removed(case_id, 0)
     main_set = set(mains)
-    decisions = [_auto_decision(case_id, decide(case_id, credit["payee_account"], credit, "target"), main_set, removed)
-                 for credit in chunk]
+    with ledger_navigation.one_reading():
+        decisions = [_auto_decision(case_id, decide(case_id, credit["payee_account"], credit, "target"), main_set, removed)
+                     for credit in chunk]
     decisions = adopt(case_id, decisions, [credit["id"] for credit in chunk])
     added = set()
     for credit, decision in zip(chunk, decisions):
@@ -533,7 +534,12 @@ def rejudge(case_id, anchors):
     undecided, with the reason the rule gives now (shown while the anchor is
     on its canvas), and with the records its review showed still among its
     candidates."""
-    for canvas_id, anchor_id, direction in sorted(set(anchors)):
+    with ledger_navigation.one_reading():
+        _rejudge(case_id, sorted(set(anchors)))
+
+
+def _rejudge(case_id, anchors):
+    for canvas_id, anchor_id, direction in anchors:
         before = db.q("select candidate_ids from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?",
                       [case_id, canvas_id, anchor_id, direction])
         db.x("delete from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?",
@@ -1060,14 +1066,15 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
         return removals[canvas_id]
     # An automatic step draws what the import would have drawn (High 1 of the review of 2a9c0a7).
     # An automatic step whose account is no main account any more draws nothing.
-    decisions = adopt(case_id, [{"status": "none", "rule": "not_main_account", "rows": [], "candidates": []}
-                                if account not in mains else
-                                _auto_decision(case_id, decide(case_id, account, anchor, request["direction"]), mains,
-                                               removed_on(request["canvas_id"]))
-                                if request["origin"] == "auto" else decide(case_id, account, anchor, request["direction"],
-                                                                          canvas_id=request["canvas_id"])
-                                for request, anchor, account in steps],
-                      [request["anchor_id"] for request, _, _ in steps])
+    with ledger_navigation.one_reading():
+        decisions = [{"status": "none", "rule": "not_main_account", "rows": [], "candidates": []}
+                     if account not in mains else
+                     _auto_decision(case_id, decide(case_id, account, anchor, request["direction"]), mains,
+                                    removed_on(request["canvas_id"]))
+                     if request["origin"] == "auto" else decide(case_id, account, anchor, request["direction"],
+                                                               canvas_id=request["canvas_id"])
+                     for request, anchor, account in steps]
+    decisions = adopt(case_id, decisions, [request["anchor_id"] for request, _, _ in steps])
     withdrawn = 0
     for (request, anchor, account), decision in zip(steps, decisions):
         canvas_id, anchor_id, direction = request["canvas_id"], request["anchor_id"], request["direction"]

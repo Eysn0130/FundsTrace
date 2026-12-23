@@ -1,4 +1,6 @@
 """Bounded chronological exploration using source evidence, never import IDs."""
+from bisect import bisect_left, bisect_right
+from contextlib import contextmanager
 from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from itertools import groupby
@@ -8,6 +10,7 @@ from typing import NamedTuple
 from . import account_keys, db, event_resolution, principal_ledger, time_precision, transaction_time
 import json
 import re
+import threading
 
 MAX_NEIGHBORS = 4096
 
@@ -328,8 +331,36 @@ def proven(case_id, account, anchor, direction):
     account then, whatever later debits it may have funded. ``candidates``
     are the records the rule considered.
     """
-    with db.read_lock():
+    with one_reading():
         return _proven(case_id, account, anchor, direction)
+
+
+_reading = threading.local()
+
+
+@contextmanager
+def one_reading():
+    """Steps decided within it read once what does not depend on the step: an account's own ledger and numbers,
+    the other ledgers' records of it, the waiting rows. The connection lock is held throughout and the
+    decisions write to no table these come from, so none of it can go out of date before it is let go."""
+    with db.read_lock():
+        if getattr(_reading, "kept", None) is not None:
+            yield
+            return
+        _reading.kept = {}
+        try:
+            yield
+        finally:
+            _reading.kept = None
+
+
+def _once(key, read):
+    kept = getattr(_reading, "kept", None)
+    if kept is None:
+        return read()
+    if key not in kept:
+        kept[key] = read()
+    return kept[key]
 
 
 def _proven(case_id, account, anchor, direction):
@@ -546,7 +577,10 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
     if others is None:
         rows = _other_ledger_rows(case_id, account, anchor, low, high, shown, amount)
     else:
-        rows = [row for row in others if row["id"] not in shown and
+        # Cut by date with the query's two days of margin; the exact reading follows.
+        early = "" if low is None else _shift(low, timedelta(days=-2)).date().isoformat()
+        late = "9999-12-31" if high is None else _shift(high, timedelta(days=2)).date().isoformat()
+        rows = [row for row in others if row["id"] not in shown and (row["stamp"] is None or early <= row["stamp"][:10] <= late) and
                 (amount is None or row["amount"] is not None and Decimal(row["amount"]) == Decimal(str(amount)))]
     if any(row["stamp"] is None for row in rows) or _untimed(case_id, account, anchor.get("currency") or "", amount):
         return True
@@ -638,34 +672,50 @@ def _retained_until(ledger, anchor_span):
     amount = Decimal(anchor["amount"])
     if anchor.get("self_account") != account or anchor.get("balance") is None or Decimal(anchor["balance"]) < amount:
         return None
-    following = ledger.records("out", ">", anchor_span[1], limit=1)
-    if not following:
+    clocks, own = _once(("own", case_id, account, ledger.currency), lambda: _own_ledger(case_id, account, ledger.currency))
+    start = transaction_time.clock(anchor)
+    first = bisect_left(clocks, start)
+    debit = next((row for row in own[first:] if row["payer_account"] == account), None)
+    if debit is None or debit["_clock"] <= anchor_span[1] or debit["payee_account"] == account:
         return None
-    end = transaction_time.clock(following[0])
-    clock = transaction_time.sql_clock()
-    rows = db.q_raw(f"""select *,{clock} _clock from effective_flows where case_id=? and self_account=? and currency=?
-        and {clock} between cast(? as timestamp) and cast(? as timestamp) order by {clock},id""",
-                [case_id, account, ledger.currency, *map(transaction_time.text, (transaction_time.clock(anchor), end))])
-    known = {int(row["id"]): row for row in rows}
-    debit = known.get(int(following[0]["id"]))
-    if debit is None or int(anchor["id"]) not in known or _dated(case_id, [debit]):
+    end = debit["_clock"]
+    rows = own[first:bisect_right(clocks, end)]
+    written = next((row["trade_time"] for row in rows if row["id"] == anchor["id"]), None)
+    if written is None or _dated(case_id, [debit]):
         return None
-    between = [row for row in rows if row["_clock"] < end and row["id"] != anchor["id"]]
-    if any(row["payer_account"] == account or row["balance"] is None or Decimal(row["balance"]) < amount for row in between):
+    if any(row["balance"] is None or Decimal(row["balance"]) < amount for row in rows
+           if row["_clock"] < end and row["id"] != anchor["id"]):
         return None
     # The chain is read in the ledger's written times: they and the instants agree only within one offset.
     if len({row["trade_time"] - row["trade_time_utc"] if row["trade_time_utc"] is not None else None for row in rows}) != 1:
         return None
-    if _other_ledgers_between(case_id, account, anchor, anchor_span[0], end, [int(anchor["id"])], others=ledger.others):
-        return None
-    span = known[int(anchor["id"])]["trade_time"], debit["trade_time"]
-    # Either order will do; the times are the quicker one to read.
-    if not (balance_chain.closed_by_time(case_id, [(account, ledger.currency, *span)])[0]
-            or balance_chain.closed_rows(case_id, account, ledger.currency, *span)):
-        return None
+    # The rows the import kept waiting refuse the most steps, and at the least cost.
     if unposted_may_cancel(case_id, account, ledger.currency, anchor_span[0], end):
         return None
+    if not db.q_raw(f"select 1 from flows f where f.case_id=? and f.id=? and {_NOT_THE_ANCHOR}",
+                    [case_id, debit["id"], anchor["id"], case_id, anchor["id"], case_id, anchor["id"]]):
+        return None
+    others = ledger.others if ledger.others is not None else _once(("others", case_id, account, ledger.currency), lambda: (
+        _other_ledger_rows(case_id, account, {"currency": ledger.currency}, None, None, [], None)))
+    if _other_ledgers_between(case_id, account, anchor, anchor_span[0], end, [int(anchor["id"])], others=others):
+        return None
+    span = written, debit["trade_time"]
+    index = _once(("movements", case_id, account, ledger.currency),
+                  lambda: balance_chain._movement_index(case_id, {(account, ledger.currency)}))
+    # Either order will do; the times are the quicker one to read.
+    if not (balance_chain.closed_by_time(case_id, [(account, ledger.currency, *span)], index=index)[0]
+            or balance_chain.closed_rows(case_id, account, ledger.currency, *span)):
+        return None
     return debit["trade_time_original"] or transaction_time.text(debit["trade_time"])
+
+
+def _own_ledger(case_id, account, currency):
+    """The account's own timed records in this currency, in the order of their clocks: (clocks, records)."""
+    clock = transaction_time.sql_clock()
+    rows = db.q_raw(f"""select id,payer_account,payee_account,balance,trade_time,trade_time_utc,trade_time_original,{clock} _clock
+        from effective_flows where case_id=? and self_account=? and currency=? and {clock} is not null order by _clock,id""",
+                    [case_id, account, currency])
+    return [row["_clock"] for row in rows], rows
 
 
 # Distinct sums weighed when asking whether waiting rows could cancel one another out.
@@ -688,26 +738,19 @@ class _Waiting(NamedTuple):
     units: int | None       # None: it may write any amount, both ways
 
 
-def waiting_rows(case_id, *, batch_id=None, low=None, high=None):
-    """The rows of the case (or of one batch, withdrawn or not) the ledger does not post, less those that
-    certainly lie outside ``low`` and ``high``."""
+def waiting_rows(case_id, *, batch_id=None):
+    """The rows of the case (or of one batch, withdrawn or not) the ledger does not post."""
     from . import table_import
-    clock = """try_cast(coalesce(json_extract_string(e,'$.row.trade_time_utc'),json_extract_string(e,'$.row.trade_time')) as timestamp)"""
-    within, params = "", [case_id] + ([] if batch_id is None else [batch_id])
-    if low is not None:
-        # Read in the database: a case may hold tens of thousands of these, nearly all of other days.
-        within = f"""where not coalesce({clock} not between cast(? as timestamp) and cast(? as timestamp)
-            and not list_has_any(string_split(issues,','),['conflicting_time','invalid_time','missing_time']),false)"""
-        params += [transaction_time.text(low), transaction_time.text(high)]
     found = []
-    for row in db.q_raw(f"""select * from (select json_extract_string(r.details_json,'$.source_ledger_evidence') e,
+    for row in db.q_raw(f"""select json_extract_string(r.details_json,'$.source_ledger_evidence') e,
                 json_extract_string(r.details_json,'$.balance_chain_row') facts,
                 json_extract_string(r.details_json,'$.source_time_evidence') clocks,
                 json_extract_string(r.details_json,'$.source_time_evidence_limited') clocks_limited,
                 concat_ws(',',r.reason_code,json_extract_string(r.details_json,'$.validation_issues')) issues
             from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
             where r.case_id=? and r.disposition in ('unresolved','review')
-              and {'o.active is distinct from false' if batch_id is None else 'o.batch_id=?'}) {within}""", params):
+              and {'o.active is distinct from false' if batch_id is None else 'o.batch_id=?'}""",
+                        [case_id] + ([] if batch_id is None else [batch_id])):
         try:
             data, facts = json.loads(row["e"] or "{}"), json.loads(row["facts"] or "{}")
             clocks = {item.get("utc") or item.get("wall_clock") for item in json.loads(row["clocks"] or "{}").get("values", ())
@@ -719,8 +762,6 @@ def waiting_rows(case_id, *, batch_id=None, low=None, high=None):
         if not raw and len(clocks) == 1 and not row["clocks_limited"]:
             stamp = table_import._time(next(iter(clocks)) or "")
         stamp = transaction_time.parsed(stamp).replace(tzinfo=None) if stamp and not issues & _UNCLOCKED else None
-        if low is not None and stamp is not None and not low <= stamp <= high:
-            continue
         ends = [raw.get(name) for name in ("self_account", "payer_account", "payee_account")]
         named = all(ends) and not issues & {"missing_identity", "conflicting_field"} and not any(
             account_keys.unusable_identifier(end) or account_keys.partial_number(end) for end in ends)
@@ -740,7 +781,7 @@ def known_numbers(case_id, accounts):
     accounts = sorted(accounts)
     known = {account: {account_keys.spelling_key(account) or account} for account in accounts}
     for row in db.q_raw("""with wanted as (select unnest(?::varchar[]) account),
-            flows as materialized (select self_account,raw_self_account,payer_account,raw_payer_account,payee_account,raw_payee_account
+            flows as materialized (select id,self_account,raw_self_account,payer_account,raw_payer_account,payee_account,raw_payee_account
                 from effective_flows where case_id=? and (self_account in (select * from wanted)
                     or payer_account in (select * from wanted) or payee_account in (select * from wanted)))
         select account,raw_account raw from effective_account_subjects where case_id=? and account in (select * from wanted)
@@ -751,7 +792,7 @@ def known_numbers(case_id, accounts):
             where account in (select * from wanted)
         union select entity_id,unnest([endpoint_account,endpoint_card]) from resolved_endpoints
             where case_id=? and entity_id in (select * from wanted)
-        union select f.self_account,c.own_card from flow_source_cards c join effective_flows f on f.case_id=c.case_id and f.id=c.flow_id
+        union select f.self_account,c.own_card from flow_source_cards c join flows f on f.id=c.flow_id
             where c.case_id=? and c.own_account=f.raw_self_account and f.self_account in (select * from wanted)""",
                         [accounts, *[case_id] * 5]):
         if row["raw"]:
@@ -761,7 +802,7 @@ def known_numbers(case_id, accounts):
 
 def own_numbers(case_id, account):
     """Every number the case knows the account by (``known_numbers``)."""
-    return known_numbers(case_id, [account])[account]
+    return _once(("numbers", case_id, account), lambda: known_numbers(case_id, [account])[account])
 
 
 def may_concern(row, currency, numbers):
@@ -777,11 +818,14 @@ def unposted_may_cancel(case_id, account, currency, low, high):
     bring its sum back to nothing: one row that writes money both ways, as one whose amounts nobody could
     read may, or several. Rows of another account, currency or period are left out by what their own
     originals state, and so is one of no amount; the rest must have no signed sum of zero."""
-    rows = waiting_rows(case_id, low=_shift(low.replace(tzinfo=None), -WAITING_SLACK), high=_shift(high.replace(tzinfo=None), WAITING_SLACK))
-    if not rows:
-        return False
-    numbers = own_numbers(case_id, account)
-    rows = [row for row in rows if row.units != 0 and may_concern(row, currency, numbers)]
+    low, high = _shift(low.replace(tzinfo=None), -WAITING_SLACK), _shift(high.replace(tzinfo=None), WAITING_SLACK)
+    rows = [row for row in _once(("waiting", case_id), lambda: waiting_rows(case_id))
+            if row.units != 0 and (row.clock is None or low <= row.clock <= high)]
+    # One that does not name its account may be of any: this one's numbers are read only where they decide.
+    if any(row.units is None and not row.whole and may_concern(row, currency, set()) for row in rows):
+        return True
+    numbers = own_numbers(case_id, account) if rows else set()
+    rows = [row for row in rows if may_concern(row, currency, numbers)]
     if any(row.units is None for row in rows):
         return True
     sums = set()
@@ -800,7 +844,7 @@ def _untimed(case_id, account, currency, amount=None):
     it may stand anywhere, so it competes with every step (v21, external review 4, T3). Read from the
     import journal of the sources still in the case."""
     from . import balance_chain
-    items = list(balance_chain.untimed_records(db.q_raw(balance_chain.UNTIMED_SQL, [case_id])))
+    items = _once(("untimed", case_id), lambda: list(balance_chain.untimed_records(db.q_raw(balance_chain.UNTIMED_SQL, [case_id]))))
     numbers = own_numbers(case_id, account) if items else ()
     for item in items:
         ends = {account_keys.spelling_key(end) or end for end in (item.get("payer_account"), item.get("payee_account")) if end}

@@ -1497,11 +1497,12 @@ def track_bulk(body: BulkTrackIn):
         from . import ledger_navigation
         from .services import tracing
         steps = {}
-        for f in anchors if destination is None else ():
-            acct = f["payer_account"] if body.direction == "source" else f["payee_account"]
-            if acct in mains:
-                navigation = ledger_navigation.neighbors(body.case_id, acct, f, body.direction, x)
-                steps[f["id"]] = (navigation, tracing.decide(body.case_id, acct, f, body.direction, canvas_id=body.canvas_id))
+        with ledger_navigation.one_reading():
+            for f in anchors if destination is None else ():
+                acct = f["payer_account"] if body.direction == "source" else f["payee_account"]
+                if acct in mains:
+                    navigation = ledger_navigation.neighbors(body.case_id, acct, f, body.direction, x)
+                    steps[f["id"]] = (navigation, tracing.decide(body.case_id, acct, f, body.direction, canvas_id=body.canvas_id))
         steps = {key: (navigation, decision) for (key, (navigation, _)), decision
                  in zip(steps.items(), tracing.adopt(body.case_id, [decision for _, decision in steps.values()], list(steps)))}
         for f in anchors:
