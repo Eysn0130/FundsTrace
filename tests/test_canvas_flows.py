@@ -360,31 +360,37 @@ def test_what_was_done_beside_the_books_is_told(full):
 @pytest.mark.parametrize("question, order", [
     ("最大的一笔收入是哪天的？", "金额从大到小"), ("最近三个月里最大的一笔是哪笔？", "金额从大到小"), ("金额最小的一笔是多少？", "金额从小到大"),
     ("最早的一笔流水是什么？", "时间从早到晚"), ("最近一次给他转钱是什么时候？", "时间从晚到早"), ("最后一笔流水是哪天？", "时间从晚到早"),
-    ("最早和最大的那笔各是哪笔？", None), ("谁收他的钱最多？", None), ("一共几笔？", None), ("最大的对方是谁？", None)])
+    ("最早和最大的那笔各是哪笔？", None), ("谁收他的钱最多？", None), ("一共几笔？", None), ("最大的对方是谁？", None),
+    ("他最近转出去的钱里，金额排前两名的是哪几笔？", None), ("倒数第一笔流水是什么？", "时间从晚到早"), ("最近转的大额，列前三笔", None),
+    ("最后一周金额前三的几笔", None), ("去年最后一个月的大额有哪几笔", None), ("合成丁第一次给钱之后，他又转出哪些大额，列三笔", None),
+    ("人民币支出里最大的是哪一笔？", "金额从大到小")])
 def test_the_record_asked_for_comes_first_whatever_order_was_chosen(question, order):
     assert canvas_flows._asked_order(question) == order
 
 
 @pytest.mark.parametrize("question, side", [
     ("一千块以下的有几笔？", "under"), ("单笔超过一万的有哪些？", "over"), ("不超过5000元的有几笔？", "under"), ("一万以上的有哪些？", "over"),
-    ("三天以内有没有大额转账？", None), ("超过三次的对方有谁？", None), ("一万以上十万以下的有哪些？", None)])
+    ("三天以内有没有大额转账？", None), ("超过三次的对方有谁？", None), ("一万以上十万以下的有哪些？", None),
+    ("不低于一万的有哪些？", "over"), ("不少于8000元的付款有哪几笔", "over"), ("不大于1000元的有几笔？", "under"), ("没有超过一千的有几笔？", "under"),
+    ("去掉一千以下的小额，付出合计多少？", None), ("除了一万以上的，其他付出有几笔？", None), ("一万以上的有几笔，其余的有几笔？", None),
+    ("超过十五次的有谁？", None), ("超过30天没来往的", None), ("超过3个对方", None), ("超过一半的钱给了谁", None)])
 def test_the_side_of_an_amount_is_the_questions_own(question, side):
     assert canvas_flows._asked_side(question) == side
 
 
-def test_a_small_amount_asked_for_is_not_answered_with_the_large(ask):
+@pytest.mark.parametrize("question, wrong, right", [
+    ("一千块以下的有几笔，分别是什么？", {"over": "1000"}, {"under": "1000"}),
+    ("最大的一笔收入是哪天的，谁付的？", {"order": "时间从晚到早", "limit": 1}, {"order": "金额从大到小", "limit": 1})])
+def test_conditions_that_seem_not_to_be_the_questions_are_looked_at_once_more(ask, question, wrong, right):
     asked = ask()
-    asked.facts.question = "一千块以下的有几笔，分别是什么？"
-    for wrong, right in (("over", "under"), ("at_least", "at_most")):
-        assert asked(**{wrong: "1000"}).split("以上结果")[0] == ask()(**{right: "1000"}).split("以上结果")[0]
-
-
-def test_the_largest_is_never_answered_with_the_latest(ask):
+    asked.facts.question = question
+    assert "核对条件" in asked(**wrong) and "核对条件" not in asked(**right)
+    # The model may stand by its reading: the program asks once and changes nothing.
     asked = ask()
-    asked.facts.question = "最大的一笔收入是哪天的，谁付的？"
-    text = asked(money="本方收入，别人给了本方钱", order="时间从晚到早", limit=1)
-    rows = [line for line in text.splitlines() if line.startswith("| 2026")]
-    assert "50,000.00" in rows[0] and "以上按各币种金额从大到小列出" in text
+    asked.facts.question = question
+    asked(**wrong)
+    text = asked(**wrong)
+    assert "核对条件" not in text and ("金额超过 1,000" in text or "以上按时间从晚到早列出 1 笔" in text)
 
 
 def test_an_empty_side_shows_the_other(ask):
@@ -425,9 +431,7 @@ def test_a_free_query_lists_what_it_found_with_both_sides(ask):
     assert "| 2026-01-09 | 合成甲 | 合成丁 | CNY | 8,000.00 |" in shown and "合成丁付给合成甲" not in shown
 
 
-def test_a_name_that_reads_as_a_day_is_taken_as_the_name(ask):
-    for given, line in (({"money": "本方收入，别人给了本方钱"}, "| 合成乙商贸 | 合成甲 | CNY | 2 | 71,000.00 |"),
-                        ({"money": "本方付出，别人收了本方的钱"}, "| 合成甲 | 合成乙商贸 | CNY | 2 | 16,666.67 |")):
-        assert line in ask()(when="乙商贸", **given)
-    assert "71,000.00" in ask()(when="乙商贸") and "16,666.67" in ask()(when="乙商贸")
-    assert "是星期或人名" in ask()(when="周二")
+def test_a_day_that_cannot_be_read_may_be_a_name(ask):
+    text = ask()(when="乙商贸", money="本方收入，别人给了本方钱")
+    assert "本案有个对方叫“合成乙商贸”" in text and "| 付款方 |" not in text
+    assert "本案有个对方叫" not in ask()(when="周二")

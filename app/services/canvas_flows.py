@@ -193,16 +193,21 @@ _RECEIVED_WORD = re.compile(r"收入|进账|收进|收到|转入|进来|流入|�
 # 最近三个月 is a span, 最近一次 a place in time.
 _SPAN = re.compile(r"最近[\d一二两三四五六七八九十半几]*个?(?:天|日|周|星期|礼拜|月|季度|年)")
 _FIRST = {"金额从大到小": r"最大|最高|金额最多|最多的?[一那]?笔", "金额从小到大": r"最小|最低|金额最少|最少的?[一那]?笔",
-          "时间从早到晚": r"最早|第一[笔次]|首[笔次]|头一[笔次]", "时间从晚到早": r"最近|最后|最晚|最新"}
+          "时间从早到晚": r"最早|(?<!倒数)第一(?=[笔次])|首(?=[笔次])|头一(?=[笔次])", "时间从晚到早": r"最近|最后|最晚|最新|倒数第一(?=[笔次])"}
 
 
-_SUM = r"[\d,.一二两三四五六七八九十百千万亿]+(?:多)?(?:块|元|美元|美金|港币|港元)?钱?"
-_BELOW = re.compile(rf"{_SUM}(?:以下|以内)|(?:不到|低于|少于|小于|不足|[不没未]超过){_SUM}(?!个?[天日周月年次笔人])")
-_ABOVE = re.compile(rf"{_SUM}以上|(?:(?<![不没未])超过|大于|高于|多于){_SUM}(?!个?[天日周月年次笔人])")
+_NUMBER = r"[\d,.一二两三四五六七八九十百千万亿]++多?(?!个?[天日周月年次笔人家成倍半位号点]|个|分之)(?:块|元|美元|美金|港币|港元)?钱?"
+_NOT = r"(?:不|没有?|未|别)"
+_BELOW = re.compile(rf"{_NUMBER}(?:以下|以内)|(?:不到|不足|{_NOT}(?:超过|大于|高于|多于)|(?<![不没未有])(?:低于|少于|小于)){_NUMBER}")
+_ABOVE = re.compile(rf"{_NUMBER}以上|(?:{_NOT}(?:低于|少于|小于)|(?<![不没未有])(?:超过|大于|高于|多于)){_NUMBER}")
+# 去掉一千以下的 asks for the rest.
+_REST = re.compile(r"去掉|除了|除去|除开|不算|不含|不要|不看|不包括|剔除|排除|扣除|其余|其他|其它|剩下|另外")
 
 
 def _asked_side(question):
     """over or under, the side of the amount the question names, or None where it names both or neither."""
+    if _REST.search(question):
+        return None
     below, above = bool(_BELOW.search(question)), bool(_ABOVE.search(question))
     return None if below == above else "under" if below else "over"
 
@@ -210,8 +215,11 @@ def _asked_side(question):
 def _asked_order(question):
     """The order whose first record the question asks for, or None where it names none or several."""
     question = _SPAN.sub(" ", question)
+    if _REST.search(question) or re.search("大额|小额|金额[排前]|从大到小|从小到大|[之以]后|[之以]前", question):
+        return None
     found = [order for order, words in _FIRST.items() if re.search(words, question)]
-    return found[0] if len(found) == 1 and re.search("[笔次]", question) else None
+    return found[0] if len(found) == 1 and re.search(
+        rf"(?:{_FIRST[found[0]]})[^，,。]{{0,4}}[笔次]|[笔次][^，,。]{{0,4}}(?:{_FIRST[found[0]]})", question) else None
 
 
 def _asked_way(question, own, parties):
@@ -461,15 +469,6 @@ class Flows:
     def _checked(self, db, given):
         """The conditions held to the person's own words, where these leave no doubt. Each objection is made once."""
         facts, asked = self.facts, re.sub(r"\s", "", self.facts.question)
-        # 周二 is no day a case can be asked by, and here it is somebody's name. The answer names who was asked for.
-        word = re.sub(r"\s", "", given.get("when", ""))
-        if len(word) > 1 and len(named := [name for name in facts.parties if name.endswith(word)]) == 1 and not {
-                "payer", "payee", "party"} & {name for name in given if given[name] not in OWN_WORDS}:
-            del given["when"]
-            side = next((other for own, other in (("payer", "payee"), ("payee", "payer")) if given.get(own) in OWN_WORDS), "party")
-            if given.get("party") in OWN_WORDS:
-                del given["party"]
-            given.setdefault(side, named[0])
         if "when" in given:
             first, last = db.execute('select min("time")::date,max("time")::date from ledger_rows').fetchone()
             try:
@@ -483,16 +482,23 @@ class Flows:
                 else:
                     given["when"] = canvas_dates.ranges(day, first, last)
             except canvas_dates.Unread as error:
+                word = re.sub(r"\s", "", given["when"])
+                if len(word) > 1 and len(named := [name for name in facts.parties if name.endswith(word) and re.search("[一-鿿]", name)]) == 1:
+                    raise Refused(f"{error}本案有个对方叫“{named[0]}”，用户说的“{word}”如果是这个人，就去掉 when，填进 payer、payee 或 party 再查。") from None
                 raise Refused(f"{error}{self._parties()}") from None
-        # The one record shown is taken for the one asked for, so the order is the question's own.
-        if given.get("by", "不分组") == "不分组" and (order := _asked_order(asked)):
-            given["order"] = order
-        above, below = {"over": "under", "at_least": "at_most"}, {"under": "over", "at_most": "at_least"}
-        turn = {"under": above, "over": below, None: {}}[_asked_side(asked)]
-        if not given.keys() & {*turn.values()}:
-            for wrong, right in turn.items():
-                if wrong in given:
-                    given[right] = given.pop(wrong)
+        # Whether the words mean what they seem to is the model's to say. It is asked once, and never overruled.
+        doubts = []
+        order = _asked_order(asked) if given.get("by", "不分组") == "不分组" and not {"trade_no", "original"} & given.keys() else None
+        if order and given.get("order", order) != order and "order" not in facts.objected:
+            facts.objected.add("order")
+            doubts.append(f"用户像是问“{order}”的头一笔，这次 order 填的是“{given['order']}”")
+        side = _asked_side(asked)
+        if side and given.keys() & ({"over", "at_least"} if side == "under" else {"under", "at_most"}) and not given.keys() & (
+                {"under", "at_most"} if side == "under" else {"over", "at_least"}) and "amount" not in facts.objected:
+            facts.objected.add("amount")
+            doubts.append("用户像是问这个数" + ("以下的，这次填的是以上" if side == "under" else "以上的，这次填的是以下"))
+        if doubts:
+            raise Refused("核对条件：" + "；".join(doubts) + "。填错了就改正再查，没填错就照原条件再查一次。")
         way = _asked_way(asked, facts.own, facts.parties)
         side = next((name for name in ("payer", "payee") if name in given and (
             given[name] in OWN_WORDS or given[name] in facts.own)), None)
