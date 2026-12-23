@@ -497,11 +497,16 @@ test('missing selected algorithm output is an invalid response rather than an em
   assert.equal(h.element('results').textContent.includes('未发现资金闭环'), false); assert.notEqual(h.element('analysisError').textContent.trim(), '');
 });
 
-test('result scope remains bound to this response snapshot after a fresher stats read', async () => {
-  const h = harness(); await h.ready(); const value = result(); value.source_snapshot = { flows: 111, accounts: 222 }; await finishedRun(h, value);
-  h.network(() => ({ flows: 777, accounts: 888 })); await h.run('showStats()');
-  assert.match(h.element('resultScope').textContent, /111/); assert.match(h.element('resultScope').textContent, /222/);
-  assert.doesNotMatch(h.element('resultScope').textContent, /777|888/); assert.match(h.element('caseStats').textContent, /777/);
+test('a finished run prints no second count beside the header, and says so once the case has changed since', async () => {
+  const h = harness({ initialNetwork: path => path === '/api/cases' ? cases : { flows: 111, accounts: 222, analysis_revision: 'r1' } }); await h.ready();
+  const value = result(); value.analysis_revision = 'r1'; value.source_snapshot = { flows: null, accounts: 222, amount_totals: [{ currency: 'CNY', amount: null }], funds: { observation_count: 3 } };
+  await finishedRun(h, value);
+  assert.equal(h.element('resultScope').textContent, '');
+  h.network(() => ({ flows: 777, accounts: 888, analysis_revision: 'r1' })); await h.run('showStats()');
+  assert.equal(h.element('resultScope').textContent, ''); assert.match(h.element('caseStats').textContent, /777/);
+  h.network(() => ({ flows: 777, accounts: 888, analysis_revision: 'r2' })); await h.run('showStats()');
+  assert.equal(h.element('resultScope').textContent, '案件数据已更新 · 原结果为历史快照，请重新运行');
+  assert.doesNotMatch(h.element('resultScope').textContent, /\d|待定|来源观察/);
 });
 
 test('editing draft parameters marks pending changes without mutating the completed run', async () => {
@@ -658,7 +663,7 @@ test('nonempty algorithm fields preserve exact multi-currency values and explici
   assert.match(h.element('results').textContent, /¥10,000,000,000,000,000\.01/); assert.match(h.element('results').textContent, /USD 10,000,000,000,000,000\.01/);
   assert.match(h.element('analysisScopeNote').textContent, /非去重本金/);
   await h.element('resultTab-fast_flows').click(); const pair = h.element('results').textContent;
-  assert.match(pair, /配对账户/); assert.match(pair, /仅作为复核线索/); assert.doesNotMatch(pair, /过账账户|金额守恒/);
+  assert.match(pair, /配对账户/); assert.doesNotMatch(pair, /过账账户|金额守恒/);
   assert.match(pair, /9,999,999,999,999,999\.99/); assert.match(pair, /9,999,999,999,999,999\.98/); assert.match(pair, /USD 0\.01/); assert.match(pair, /25%/);
   await h.element('resultTab-outliers').click(); assert.match(h.element('results').textContent, /10,000,000,000,000,000\.01/); assert.match(h.element('results').textContent, /3\.125/); assert.match(h.element('results').textContent, /近似/);
   assert.match(h.element('results').textContent, /<合成>/); assert.equal(!!h.element('results').querySelector('script'), false);
@@ -899,9 +904,7 @@ test('bounded cycle and path searches disclose limits even when they return no f
   for (const algorithm of ['cycles', 'paths']) {
     const value = emptyResult([algorithm]); value[algorithm].truncated = true;
     h.run(`render(${JSON.stringify(value)},${JSON.stringify([algorithm])})`);
-    assert.match(h.element('results').textContent, /搜索或显示已达上限/);
-    assert.match(h.element('results').textContent, /有界搜索未返回/);
-    assert.match(h.element('results').textContent, /未显示结果不代表不存在/);
+    assert.match(h.element('results').textContent, /已达上限，可能还有未列出的结果/);
   }
 });
 
@@ -926,17 +929,30 @@ test('cycle details span their seven-column result table', async () => {
   assert.equal(h.element('results').querySelector('.detail-row td')?.getAttribute('colspan'), '7');
 });
 
-test('analysis header and immutable result scope use the same evidence-bounded projection', async () => {
-  const exact = {status:'exact',count:{lower:1,upper:1},totals:[{currency:'CNY',amount:'100.00',lower:'100.00',upper:'100.00'}]};
-  const h = harness({initialNetwork:path => path === '/api/cases' ? cases : {flows:2,accounts:2,funds:exact}}); await h.ready();
-  assert.match(h.element('caseStats').textContent, /1 个事件.*100\.00/);
-  assert.doesNotMatch(h.element('caseStats').textContent, /2 笔|200\.00/);
-  const value = result(); value.source_snapshot = {flows:2,accounts:2,funds:exact}; await finishedRun(h,value);
-  assert.match(h.element('resultScope').textContent, /1 个事件.*100\.00/);
-  h.network(() => ({flows:2,accounts:2,funds:{status:'bounded',count:{lower:0,upper:2},totals:[{currency:'CNY',amount:null,lower:'0.00',upper:'200.00'}]}}));
+test('a run on newer data than the header rereads the header instead of calling the fresh result a historical snapshot', async () => {
+  let revision = 'r1';
+  const h = harness({ initialNetwork: path => path === '/api/cases' ? cases : { flows: 61, accounts: 2, analysis_revision: revision } }); await h.ready();
+  assert.match(h.element('caseStats').textContent, /61 笔/);
+  revision = 'r2'; const value = result(); value.analysis_revision = 'r2'; await h.algorithms(value.algorithms || ['cycles']);
+  h.network(path => path === '/api/analysis/run' ? value : { flows: 63, accounts: 2, analysis_revision: revision });
+  await h.run('run()'); for (let i = 0; i < 6; i++) await flush();
+  assert.match(h.element('caseStats').textContent, /63 笔/); assert.equal(h.element('resultScope').textContent, '');
+  revision = 'r3'; await h.run('showStats()');
+  assert.match(h.element('resultScope').textContent, /历史快照/);
+  value.analysis_revision = 'r3'; await h.run('run()'); for (let i = 0; i < 6; i++) await flush();
+  assert.equal(h.element('resultScope').textContent, '');
+});
+
+test('the analysis header shows one count and amount as currently determined, never a range', async () => {
+  const funds = {status:'bounded',count:{lower:0,upper:2},totals:[{currency:'CNY',amount:null,lower:'0.00',upper:'200.00'}]};
+  const h = harness({initialNetwork:path => path === '/api/cases' ? cases : {flows:1,accounts:2,amount_totals:[{currency:'CNY',amount:'100.00'}],funds}}); await h.ready();
+  assert.equal(h.element('caseStats').textContent, '流水 1 笔 · ¥100.00 · 2 个账户');
+  h.network(() => ({flows:2,accounts:2,amount_totals:[{currency:'CNY',amount:null},{currency:'',amount:'0.01'}],funds}));
   await h.run('showStats()');
-  assert.match(h.element('caseStats').textContent, /0–2 个事件（待核）.*0\.00–200\.00/);
-  assert.match(h.element('resultScope').textContent, /1 个事件.*100\.00/);
+  assert.match(h.element('caseStats').textContent, /^流水 2 笔 · CNY 金额待定 · /);
+  assert.doesNotMatch(h.element('caseStats').textContent, /–|待核|¥0\.00|200\.00/);
+  h.network(() => ({flows:2,accounts:2,funds})); await h.run('showStats()');
+  assert.equal(h.element('caseStats').textContent, '流水 2 笔 · 2 个账户');
 });
 
 test('existing algorithm results display unresolved funds ranges instead of exact observed totals', async () => {
@@ -946,7 +962,7 @@ test('existing algorithm results display unresolved funds ranges instead of exac
   await finishedRun(h,value);
   assert.match(h.element('results').textContent,/CNY 0\.00–200\.00（待核）/);
   assert.doesNotMatch(h.element('results').textContent,/¥300\.00/);
-  assert.match(h.element('analysisScopeNote').textContent,/含未决观察/);
+  assert.equal(h.element('analysisScopeNote').textContent,'');
   assert.match(h.element('results').textContent,/98\.8%/);
 });
 
@@ -995,13 +1011,10 @@ test('report task completes only after the file download is initiated and retain
   assert.notEqual(h.feedbackEvents.at(-1).id, started.id);
 });
 
-test('preview follows selected methods without a run, and collapsed validation returns focus to the first missing field', async () => {
+test('result tabs stay hidden before a run, and collapsed validation returns focus to the first missing field', async () => {
   const h = harness(); await h.ready();
-  assert.equal(h.element('analysisPlan').hidden, false);
   assert.equal(h.element('resultTabs').hidden, true);
   await h.algorithms(['fast_flows']); await h.edit('ffWin','47'); await h.edit('ffTol','0');
-  assert.match(h.element('planFast').textContent,/47.*0%/);
-  assert.equal(h.document.querySelector('[data-plan="cycles"]').hidden, true);
   await h.algorithms(['paths']); await h.element('btnAnalysisConfig').click();
   assert.equal(h.element('panel').hidden, true);
   assert.equal(h.element('btnAnalysisConfig').getAttribute('aria-expanded'), 'false');
@@ -1032,7 +1045,6 @@ test('a syntactically incomplete numeric input cannot silently run using the emp
 test('successful results and report notices stay attached to the submitted selection while editing a new draft', async () => {
   const h = harness(); await h.ready();
   await finishedRun(h, emptyResult(['cycles','outliers']));
-  assert.equal(h.element('analysisPlan').hidden, true);
   assert.equal(h.element('resultTabs').hidden, false);
   assert.equal(h.element('resultTabs').querySelectorAll('[role="tab"]').map(tab=>tab.dataset.algorithm).join(','),
     h.document.querySelectorAll('.alg').map(input=>input.value).join(','));

@@ -678,12 +678,12 @@ function updateHeader() {
   const hasCoverageGaps = coverage?.scope === 'source_reported_flows' && [coverage?.unresolved_records, coverage?.cancelled_records, coverage?.excluded_flows, coverage?.non_monetary_records].some(value => value > 0);
   if (coverageNote) {
     coverageNote.hidden = true;
-    $('#statLine').title = s.flows == null && s.funds?.observation_count != null ? '来源观察条数记录来源过账；同笔关系未确定，不能作为确定交易笔数或累计金额。原始时间与各自余额见来源核对。' : coverage?.scope === 'source_reported_flows' ? '原始金额展示合计；已确认同笔只计一次，两侧账本同一笔也只计一次，其余来源逐条保留。经济事件结论见资金统计；原始来源行见案件与导入。' : '';
+    $('#statLine').title = s.flows == null && s.funds?.observation_count != null ? '来源观察条数记录来源过账；同笔关系未确定，不能作为确定交易笔数或累计金额。原始时间与各自余额见来源核对。' : coverage?.scope === 'source_reported_flows' ? '原始金额展示合计；已确认同笔只计一次，两侧账本同一笔也只计一次，其余来源逐条保留。原始来源行见案件与导入。' : '';
     const transactionScope = s.flows == null ? `当前有效交易笔数未确定${s.funds?.observation_count != null ? `；来源观察 ${fmtCount(s.funds.observation_count)} 条` : ''}。` : `当前流水 ${fundsCount(s.funds, s.flows)}（已确认同笔、两侧账本同一笔各只计一次）。`;
-    const amountScope = s.flows == null ? '同笔关系未确定，金额是否确定及其范围以当前资金统计为准，不代表结算净额。' : '展示合计保留原始金额；已确认同笔只计一次，两侧账本同一笔也只计一次，其余来源逐条保留。经济事件结论见资金统计，不代表结算净额。';
+    const amountScope = s.flows == null ? '同笔关系未确定，不代表结算净额。' : '展示合计保留原始金额；已确认同笔只计一次，两侧账本同一笔也只计一次，其余来源逐条保留，不代表结算净额。';
     coverageNote.textContent = !hasCoverageGaps ? '' : `${transactionScope}来源审计保留 ${fmtCount(coverage?.unresolved_records ?? 0)} 条资金含义未确定的条目、${fmtCount(coverage?.cancelled_records ?? 0)} 条已配对冲正/撤销记录及 ${fmtCount(coverage?.non_monetary_records ?? 0)} 条无资金变动记录；审计包含历史处理，撤回后仍保留，不表示当前仍有对应流水或历史问题已解决。${amountScope}${(coverage?.excluded_flows ?? 0) > 0 ? `本案有 ${fmtCount(coverage.excluded_flows)} 条留存来源流水未计入有效统计。` : ''}`;
     if (s.resolution?.conflicts) coverageNote.textContent += ` 账户资料有 ${fmtCount(s.resolution.conflicts)} 处冲突，原始记录已保留，可在账户详情中核对。`;
-    if (s.event_summary?.conflict_entries) coverageNote.textContent += ` ${fmtCount(s.event_summary.conflict_entries)} 条来源的同笔关联资料存在矛盾，同笔结论未确定；原行、账号、方向与金额仍保留，经济事件结论见资金统计。请在“案件与导入”的导入记录中核对原行与原值。`;
+    if (s.event_summary?.conflict_entries) coverageNote.textContent += ` ${fmtCount(s.event_summary.conflict_entries)} 条来源的同笔关联资料存在矛盾，同笔结论未确定；原行、账号、方向与金额仍保留。请在“案件与导入”的导入记录中核对原行与原值。`;
   }
   // Missing statistics during recovery do not prove an empty case.
   const empty = (s.funds?.observation_count ?? s.flows) === 0 && !(s.source_ledger?.count > 0);

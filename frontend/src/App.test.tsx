@@ -154,56 +154,82 @@ describe('FundsTrace case workspace', () => {
     expect(screen.getByRole('textbox', { name: '案件名称' })).toBeTruthy();
   });
 
-  it('closes the case actions menu on Escape, outside click, focus departure and case change', async () => {
-    const { container } = render(<App api={fakeApi()} />);
+  it('shows each case count only as the service gives it, and withdraws it when the next read fails', async () => {
+    const api = fakeApi(); let reads = 0;
+    api.caseCounts = vi.fn(async () => { if (++reads > 1) throw new Error('合成读取失败'); return { items: [{ id: '1', flow_count: 12345 }, { id: '2', flow_count: null }] }; });
+    const { container } = render(<App api={api} />);
     await screen.findByRole('button', { name: '核对流水 SYN-1' });
-    const menu = container.querySelector<HTMLDetailsElement>('.case-actions')!, summary = menu.querySelector('summary')!;
-    fireEvent.click(summary); expect(menu.open).toBe(true);
-    fireEvent.keyDown(within(menu).getByRole('button', { name: '案件信息' }), { key: 'Escape' });
-    expect(menu.open).toBe(false); expect(document.activeElement).toBe(summary);
-    fireEvent.click(summary); fireEvent.pointerDown(screen.getByLabelText('筛选案件')); expect(menu.open).toBe(false);
-    fireEvent.click(summary); fireEvent.blur(menu, { relatedTarget: screen.getByLabelText('筛选案件') }); expect(menu.open).toBe(false);
-    fireEvent.click(summary); fireEvent.click(screen.getByRole('button', { name: '合成案件乙' }));
-    await screen.findByRole('button', { name: '核对流水 SYN-2' }); expect(container.querySelector<HTMLDetailsElement>('.case-actions')!.open).toBe(false);
+    await waitFor(() => expect(container.querySelectorAll('.case-count')).toHaveLength(1));
+    expect(container.querySelector('.case-count')!.textContent).toBe('12,345 笔');
+    expect(container.querySelector('.case-count')!.closest('button')!.textContent).toContain('合成案件甲');
+    fireEvent.click(screen.getByRole('button', { name: '合成案件乙' }));
+    await screen.findByRole('button', { name: '核对流水 SYN-2' });
+    await waitFor(() => expect(api.caseCounts).toHaveBeenCalledTimes(2));
+    expect(container.querySelector('.case-count')).toBeNull();
   });
 
-  it('closes the case menu before opening case information and returns focus to its visible summary', async () => {
-    const { container } = render(<App api={fakeApi()} />);
+  it('draws the case list without counts on a service that does not offer them', async () => {
+    const api = fakeApi(); api.caseCounts = vi.fn(async () => ({ items: [{ id: '1' }, { id: '2' }] }));
+    const { container } = render(<App api={api} />);
+    await screen.findByRole('button', { name: '核对流水 SYN-1' }); await waitFor(() => expect(api.caseCounts).toHaveBeenCalled());
+    await act(async () => {}); expect(container.querySelector('.case-count')).toBeNull();
+  });
+
+  it('closes the case actions menu on Escape, outside click, focus departure and case change', async () => {
+    render(<App api={fakeApi()} />);
     await screen.findByRole('button', { name: '核对流水 SYN-1' });
-    const menu = container.querySelector<HTMLDetailsElement>('.case-actions')!, summary = menu.querySelector('summary')!;
-    fireEvent.click(summary); fireEvent.click(within(menu).getByRole('button', { name: '案件信息' }));
-    expect(menu.open).toBe(false);
+    const trigger = screen.getByRole('button', { name: '更多' }), open = () => trigger.getAttribute('aria-expanded') === 'true';
+    fireEvent.click(trigger); expect(open()).toBe(true);
+    const items = screen.getAllByRole('menuitem'); expect(items.map(item => item.textContent)).toEqual(['案件信息', '导出案件包', '删除案件…']);
+    expect(document.activeElement).toBe(items[0]);
+    fireEvent.keyDown(items[0], { key: 'ArrowDown' }); expect(document.activeElement).toBe(items[1]);
+    fireEvent.keyDown(items[1], { key: 'End' }); expect(document.activeElement).toBe(items[2]);
+    fireEvent.keyDown(items[2], { key: 'ArrowDown' }); expect(document.activeElement).toBe(items[0]);
+    fireEvent.keyDown(items[0], { key: 'Escape' });
+    expect(open()).toBe(false); expect(screen.queryByRole('menu')).toBeNull(); expect(document.activeElement).toBe(trigger);
+    fireEvent.click(trigger); fireEvent.pointerDown(screen.getByLabelText('筛选案件')); expect(open()).toBe(false);
+    fireEvent.click(trigger); fireEvent.blur(screen.getByRole('menu'), { relatedTarget: screen.getByLabelText('筛选案件') }); expect(open()).toBe(false);
+    fireEvent.click(trigger); fireEvent.click(screen.getByRole('button', { name: '合成案件乙' }));
+    await screen.findByRole('button', { name: '核对流水 SYN-2' }); expect(screen.getByRole('button', { name: '更多' }).getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('closes the case menu before opening case information and returns focus to its visible trigger', async () => {
+    render(<App api={fakeApi()} />);
+    await screen.findByRole('button', { name: '核对流水 SYN-1' });
+    const trigger = screen.getByRole('button', { name: '更多' });
+    fireEvent.click(trigger); fireEvent.click(screen.getByRole('menuitem', { name: '案件信息' }));
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(within(screen.getByRole('dialog', { name: '案件信息' })).getByRole('button', { name: '关闭' }));
-    expect(document.activeElement).toBe(summary);
+    expect(document.activeElement).toBe(trigger);
   });
 
   it('closes the case menu after dispatch and prevents reopening during the host operation', async () => {
     const h = embeddedHost();
     try {
-      const { container } = render(<App api={fakeApi()} embedded />); h.bind();
+      render(<App api={fakeApi()} embedded />); h.bind();
       await screen.findByRole('button', { name: '核对流水 SYN-1' });
-      const menu = container.querySelector<HTMLDetailsElement>('.case-actions')!, summary = menu.querySelector('summary')!;
-      fireEvent.click(summary); fireEvent.click(within(menu).getByRole('button', { name: '导出案件包' }));
+      const trigger = screen.getByRole<HTMLButtonElement>('button', { name: '更多' }), open = () => trigger.getAttribute('aria-expanded') === 'true';
+      fireEvent.click(trigger); fireEvent.click(screen.getByRole('menuitem', { name: '导出案件包' }));
       await waitFor(() => expect(h.requests().at(-1)?.action).toBe('case-action'));
-      expect(menu.open).toBe(false); fireEvent.click(summary); expect(menu.open).toBe(false);
-      expect(summary.getAttribute('aria-disabled')).toBe('true');
+      expect(open()).toBe(false); expect(trigger.getAttribute('aria-disabled')).toBe('true'); expect(trigger.disabled).toBe(false);
+      fireEvent.click(trigger); fireEvent.keyDown(trigger, { key: 'ArrowDown' }); expect(open()).toBe(false);
       await h.answer('case-action');
-      await waitFor(() => expect(summary.getAttribute('aria-disabled')).toBe('false'));
-      fireEvent.click(summary); expect(menu.open).toBe(true);
+      await waitFor(() => expect(trigger.getAttribute('aria-disabled')).toBe('false'));
+      fireEvent.click(trigger); expect(open()).toBe(true);
       await act(async () => h.bind({ generation: 2 }));
-      expect(container.querySelector<HTMLDetailsElement>('.case-actions')!.open).toBe(false);
+      expect(screen.getByRole('button', { name: '更多' }).getAttribute('aria-expanded')).toBe('false');
     } finally { h.close(); }
   });
 
-  it('returns keyboard focus to the case menu summary when the host rejects an action', async () => {
+  it('returns keyboard focus to the case menu trigger when the host rejects an action', async () => {
     const h = embeddedHost();
     try {
-      const { container } = render(<App api={fakeApi()} embedded />); h.bind();
+      render(<App api={fakeApi()} embedded />); h.bind();
       await screen.findByRole('button', { name: '核对流水 SYN-1' });
-      const menu = container.querySelector<HTMLDetailsElement>('.case-actions')!, summary = menu.querySelector('summary')!;
-      fireEvent.click(summary); const action = within(menu).getByRole('button', { name: '导出案件包' }); action.focus(); fireEvent.click(action);
+      const trigger = screen.getByRole('button', { name: '更多' });
+      fireEvent.click(trigger); fireEvent.click(screen.getByRole('menuitem', { name: '导出案件包' }));
       await h.answer('case-action', false, '合成导出被拒绝'); await screen.findByText('合成导出被拒绝');
-      expect(menu.open).toBe(false); expect(document.activeElement).toBe(summary);
+      expect(trigger.getAttribute('aria-expanded')).toBe('false'); expect((trigger as HTMLButtonElement).disabled).toBe(false); expect(document.activeElement).toBe(trigger);
     } finally { h.close(); }
   });
 
@@ -218,7 +244,7 @@ describe('FundsTrace case workspace', () => {
         fireEvent.click(screen.getByRole('button', { name: title }));
         fireEvent.change(screen.getByLabelText('案件名称'), { target: { value: '保留新建草稿' } });
       } else {
-        fireEvent.click(container.querySelector('.case-actions summary')!); fireEvent.click(screen.getByRole('button', { name: title }));
+        fireEvent.click(screen.getByRole('button', { name: '更多' })); fireEvent.click(screen.getByRole('menuitem', { name: title }));
       }
       for (const hidden of [{ surface: 'accounts' }, { active: false }]) {
         const dialog = screen.getByRole('dialog', { name: title });
