@@ -5,19 +5,22 @@ import { linkAbortSignal } from '../panel/cancellation';
 
 type PurposeName = ColumnPurpose['options'][number];
 export const purposeNames: Record<PurposeName, string> = {
-  date: '日期', datetime: '日期时间', time: '时刻', excel_date: '日期（Excel 序号）', ip: 'IP地址', mac: 'MAC地址', device: '设备号',
+  date: '日期', datetime: '日期时间', time: '时刻', excel_date: '日期', ip: 'IP地址', mac: 'MAC地址', device: '设备号',
   terminal: '终端号', teller: '柜员号', branch_code: '网点号', branch_name: '网点名称', merchant_code: '商户号', merchant_name: '商户名称',
   place: '地点', address: '地址', phone: '电话', email: '邮箱', document_number: '证件号码', document_type: '证件类型',
   customer_number: '客户号', log_number: '日志号', slip_number: '传票号', voucher_number: '凭证号', voucher_type: '凭证种类',
   order_number: '订单号', reference_number: '其他流水号', sequence: '序号', cash_flag: '现金标志', counter_balance: '对方余额', note: '说明',
 };
 
+const purposeKey = (column: ColumnPurpose) => `${column.header_row}:${column.column}`;
 export type ColumnPurposeSource = Readonly<{ client: FundsCaseClientV1; scopeSignal: AbortSignal; sourceId: string; memberPath: string }>;
 
 /** Purposes of one registered table's columns outside the ledger. An answer for another source is never shown. */
 export function useColumnPurposes(source: ColumnPurposeSource | undefined) {
   const { client, scopeSignal, sourceId, memberPath } = source ?? {};
-  const [state, setState] = useState<{ client?: FundsCaseClientV1; data?: ColumnPurposes; loading?: boolean; error?: string }>({});
+  const [state, setState] = useState<{ client?: FundsCaseClientV1; data?: ColumnPurposes; error?: string }>({});
+  // The last choice of a column still being saved: reopening it starts from there.
+  const pending = useRef(new Map<string, PurposeName | null>()), failed = useRef('');
   const lifetime = useRef<AbortController | undefined>(undefined), saving = useRef<Promise<void>>(Promise.resolve());
   const belongs = (data: ColumnPurposes) =>
     data.case_id === client?.binding.caseId && data.source_id === sourceId && data.member_path === memberPath;
@@ -27,11 +30,12 @@ export function useColumnPurposes(source: ColumnPurposeSource | undefined) {
     const controller = new AbortController(), unlink = linkAbortSignal(scopeSignal, controller);
     lifetime.current = controller;
     const revoke = () => setState({});
-    setState({ client, loading: true });
+    pending.current = new Map();
+    failed.current = '';
     scopeSignal.addEventListener('abort', revoke, { once: true });
     client.columnPurposes(sourceId, memberPath, controller.signal).then(data => {
       if (!controller.signal.aborted) setState(belongs(data) ? { client, data } : {});
-    }).catch(() => { if (!controller.signal.aborted) setState({ client, error: '未参与记账的列暂无法读取用途。' }); });
+    }).catch(() => {}); // Unread columns stay unmapped, as before.
     return () => { scopeSignal.removeEventListener('abort', revoke); unlink(); controller.abort(); };
   }, [client, scopeSignal, sourceId, memberPath]);
   const data = state.data && state.client === client && belongs(state.data) && !scopeSignal?.aborted ? state.data : undefined;
@@ -39,6 +43,8 @@ export function useColumnPurposes(source: ColumnPurposeSource | undefined) {
   function choose(column: ColumnPurpose, purpose: PurposeName | null) {
     const controller = lifetime.current;
     if (!client?.chooseColumnPurpose || !sourceId || !memberPath || !controller) return;
+    const key = purposeKey(column), choices = pending.current;
+    choices.set(key, purpose);
     saving.current = saving.current.then(async () => {
       if (controller.signal.aborted) return;
       try {
@@ -46,22 +52,29 @@ export function useColumnPurposes(source: ColumnPurposeSource | undefined) {
           { member_path: memberPath, header_row: column.header_row, column: column.column, purpose }, controller.signal);
         if (controller.signal.aborted) return;
         if (!belongs(next)) throw new Error('返回的用途与当前来源不一致。');
-        setState({ client, data: next });
+        if (failed.current === key) failed.current = '';
+        // A later success of another column does not hide what was not saved.
+        setState(current => ({ client, data: next, error: failed.current ? current.error : undefined }));
       } catch (error) {
-        if (!controller.signal.aborted) setState(current => ({ ...current, error: error instanceof Error ? error.message : '用途未能保存。' }));
+        if (controller.signal.aborted) return;
+        failed.current = key;
+        setState(current => ({ ...current, error: error instanceof Error ? error.message : '用途未能保存。' }));
+      } finally {
+        if (choices.get(key) === purpose) choices.delete(key);
       }
     });
   }
   const current = state.client === client && !scopeSignal?.aborted;
-  return { columns: data?.columns ?? [], loading: current && !!state.loading, error: current ? state.error : undefined,
+  const chosen = (column: ColumnPurpose) => pending.current.get(purposeKey(column));
+  return { columns: data?.columns ?? [], chosen, error: current ? state.error : undefined,
     choose: data && client?.chooseColumnPurpose ? choose : undefined };
 }
 
 /** Only purposes every cell of the column fits are offered; the first entry returns to the heading's own reading. */
-export function ColumnPurposeSelect({ column, label, onChoose, onClose }: {
-  column: ColumnPurpose; label: string; onChoose(purpose: PurposeName | null): void; onClose(returnFocus: boolean): void;
+export function ColumnPurposeSelect({ column, chosen, label, onChoose, onClose }: {
+  column: ColumnPurpose; chosen?: PurposeName | null; label: string; onChoose(purpose: PurposeName | null): void; onClose(returnFocus: boolean): void;
 }) {
-  const initial = column.basis === 'user' ? column.purpose! : '';
+  const [initial] = useState<string>((chosen !== undefined ? chosen : column.basis === 'user' ? column.purpose : null) ?? '');
   const [value, setValue] = useState<string>(initial);
   // A closed list changes with every arrow key: those wait for Enter or for
   // leaving the field. An entry picked with the pointer is final at once.
@@ -82,6 +95,6 @@ export function ColumnPurposeSelect({ column, label, onChoose, onClose }: {
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(initial, true); }
     }}>
     <option value="">按表头识别</option>
-    {column.options.map(name => <option key={name} value={name}>{purposeNames[name]}</option>)}
+    {column.options.filter(name => name !== 'excel_date' || !column.options.includes('date')).map(name => <option key={name} value={name}>{purposeNames[name]}</option>)}
   </select>;
 }

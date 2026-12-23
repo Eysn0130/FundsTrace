@@ -132,7 +132,7 @@ SHAPES = {
     "date": lambda _kind, text: _is_day(text),
     "datetime": lambda _kind, text: _is_moment(text),
     # A workbook keeps a clock without a day as a fraction of one.
-    "time": lambda kind, text: _is_clock(text) or kind == "number" and re.fullmatch(r"0?\.[0-9]+|0", text) is not None,
+    "time": lambda kind, text: _is_clock(text) or kind == "number" and re.fullmatch(r"0?\.[0-9]+|0|[1-9](?:\.[0-9]+)?[Ee]-0?[1-9][0-9]?", text) is not None,
     "excel_date": _is_serial,
     "ip": _each(_ip),
     "mac": lambda kind, text: _macs(kind, re.sub(r"(?<![^\s])([0-9A-Fa-f]{2}(?: [0-9A-Fa-f]{2}){5})(?![^\s])",
@@ -169,8 +169,8 @@ _CHECKS = {fits: tuple(name for name in SHAPES if SHAPES[name] is fits) for fits
 # --- headings: a complete normalized heading -> purposes in the order they are tried ---
 
 # A Latin owner is a whole word: VIP is no IP, update no date.
-_OWNER = (r"(?:[㐀-鿿]{0,10}|client|login|source|src|user|host|remote|local|device|terminal|trade|transaction|txn"
-          r"|request|create|created|update|updated|start|end|open|print|query|book|posting|value)")
+_OWNER = (r"(?:(?:pos|atm|app|wifi)?[㐀-鿿]{0,10}|client|login|source|src|user|host|remote|local|device|terminal|trade|transaction|txn"
+          r"|request|pos|atm|app|wifi|create|created|update|updated|start|end|open|print|query|book|posting|value)")
 _NO = r"(?:编号|号码|号|代码|代号|编码|id|标识)"
 _HEADINGS = tuple((re.compile(expression), purposes) for expression, purposes in (
     (rf"{_OWNER}ip(?:v[46])?(?:地址|address|addr)?", ("ip",)),
@@ -371,12 +371,12 @@ def _read(case_id, source_id, member_path):
             if entry.get("member_path") == member_path and str(entry.get("column_index") or "").isdigit():
                 at = int(entry["header_row"]) if str(entry.get("header_row") or "").isdigit() else None
                 mapped.setdefault(at, set()).add(int(entry["column_index"]))
-        # Totals, footers, repeated headings and continuation lines are no data
+        # Totals, footers, page notes, repeated headings and continuation lines are no data
         # rows of a column, and cells of a line of another width have no
         # certain column unless the import joined it back.
         skipped = {row["source_row"] for row in db.q_raw(
             """select source_row from import_records where case_id=? and source_id=? and member_path=?
-               and (disposition='non_transaction' or reason_code in ('row_width','row_group_part','ambiguous_region_header'))""",
+               and (disposition='non_transaction' or reason_code in ('preamble','row_width','row_group_part','ambiguous_region_header'))""",
             [cid, source_id, member_path])}
         merged = {row: column for (_path, row), column in import_posting_overlap.merged_columns(
             (member_path, row["source_row"], json.loads(row["details_json"] or "{}")) for row in db.q_raw(

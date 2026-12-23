@@ -40,8 +40,8 @@ it('shows what each column outside the ledger holds and leaves the mapped ones a
   await screen.findByText('IP地址');
   expect(client.columnPurposes).toHaveBeenCalledWith('SYN-SOURCE', 'table.csv', expect.any(AbortSignal));
   expect(row(columns[1]).textContent).toMatch(/IP地址.*已识别/);
-  expect(row(columns[2]).textContent).toMatch(/未识别.*第 7 行不符/);
-  expect(row(columns[3]).textContent).toMatch(/未识别.*表头未说明/);
+  expect(row(columns[2]).textContent).toMatch(/—.*未映射/);
+  expect(row(columns[3]).textContent).toMatch(/—.*未映射/);
   expect(row(columns[0]).textContent).toMatch(/交易时间.*已识别/);
   expect(screen.getByText(/已识别 2 \/ 4 个字段/)).toBeTruthy();
   // A host that cannot save offers no choice.
@@ -109,7 +109,8 @@ it('sends a second choice after the first one instead of dropping it', async () 
     fireEvent.click(await screen.findByRole('button', { name: new RegExp(`改选用途，${heading}`) }));
     pick(heading, 'device');
   }
-  await waitFor(() => expect(answers.length).toBe(1));
+  await settled();
+  expect(answers.length).toBe(1);
   answers[0](found);
   await waitFor(() => expect(answers.length).toBe(2));
   expect((chooseColumnPurpose.mock.calls as unknown[][]).map(call => (call[1] as { column: number }).column)).toEqual([4, 2]);
@@ -136,7 +137,46 @@ it('lists the columns of a later table under other headings', async () => {
   expect(row('SYN-柜员').textContent).toMatch(/表头第 9 行第 2 列.*柜员号.*已识别/);
 });
 
-it('says so when the purposes cannot be read', async () => {
-  show({ columnPurposes: vi.fn(async () => { throw new Error('合成读取失败'); }) });
-  expect(await screen.findByText('未参与记账的列暂无法读取用途。')).toBeTruthy();
+it('leaves the table as it was when the purposes cannot be read', async () => {
+  const { client } = show({ columnPurposes: vi.fn(async () => { throw new Error('合成读取失败'); }) });
+  await waitFor(() => expect(client.columnPurposes).toHaveBeenCalled());
+  await settled();
+  expect(row(columns[1]).textContent).toMatch(/—.*未映射/);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('saves a keyboard value on leaving the field and reopens from the choice still being saved', async () => {
+  const answers: ((value: ColumnPurposes) => void)[] = [];
+  const chooseColumnPurpose = vi.fn(() => new Promise<ColumnPurposes>(resolve => { answers.push(resolve); }));
+  show({ chooseColumnPurpose });
+  const opener = { name: new RegExp(`改选用途，${columns[3]}`) }, field = { name: new RegExp(`${columns[3]}的用途`) };
+  fireEvent.click(await screen.findByRole('button', opener));
+  fireEvent.keyDown(screen.getByRole('combobox', field), { key: 'ArrowDown' });
+  fireEvent.change(screen.getByRole('combobox', field), { target: { value: 'device' } });
+  fireEvent.blur(screen.getByRole('combobox', field));
+  await waitFor(() => expect(chooseColumnPurpose).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole('button', opener));
+  expect((screen.getByRole('combobox', field) as HTMLSelectElement).value).toBe('device');
+  pick(columns[3], '');
+  answers[0](found);
+  await waitFor(() => expect(chooseColumnPurpose).toHaveBeenCalledTimes(2));
+  expect((chooseColumnPurpose.mock.calls as unknown[][])[1][1]).toMatchObject({ column: 4, purpose: null });
+});
+
+it('keeps an unsaved column on record after another one is saved', async () => {
+  const chooseColumnPurpose = vi.fn().mockRejectedValueOnce(new Error('合成保存失败')).mockResolvedValue(found);
+  show({ chooseColumnPurpose });
+  for (const heading of [columns[3], columns[1]]) {
+    fireEvent.click(await screen.findByRole('button', { name: new RegExp(`改选用途，${heading}`) }));
+    pick(heading, 'device');
+  }
+  await waitFor(() => expect(chooseColumnPurpose).toHaveBeenCalledTimes(2));
+  await settled();
+  expect(screen.getByRole('alert').textContent).toBe('合成保存失败');
+});
+
+it('offers no change on a withdrawn import', async () => {
+  show({ chooseColumnPurpose: vi.fn() }, { ...session, withdrawn: true });
+  const button = await screen.findByRole('button', { name: new RegExp(`改选用途，${columns[1]}`) });
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(true));
 });

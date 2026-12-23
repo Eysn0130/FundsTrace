@@ -175,7 +175,7 @@ def test_native_workbook_moments_and_formulas(client, make_case):
     case = make_case()
     source, member = imported(client, case, sheet_bytes([
         [*FLAT, "登录时间", "登录时刻", "IP地址"],
-        flat(1, dt.datetime(2026, 1, 1, 9, 10, 11), dt.time(8, 1, 2), "10.0.0.1"),
+        flat(1, dt.datetime(2026, 1, 1, 9, 10, 11), dt.time(0, 0, 5), "10.0.0.1"),
         flat(2, dt.datetime(2026, 1, 2, 9, 10, 11), dt.time(9, 1, 2), '=CONCATENATE("10.0.0.","2")')]), "synthetic.xlsx")
     assert where(read(client, case, source, member)) == {
         (1, "登录时间"): ("excel_date", None), (1, "登录时刻"): ("time", None), (1, "IP地址"): (None, 3)}
@@ -190,6 +190,17 @@ def test_pages_of_one_table_are_one_and_another_heading_row_is_its_own(client, m
     assert where(read(client, case, source, member)) == {
         (1, "IP地址"): (None, 6), (1, "柜员号"): ("teller", None),
         (7, "MAC地址"): ("mac", None), (7, "交易网点"): ("branch_name", None)}
+
+
+def test_a_page_note_of_the_same_account_is_no_data_row(client, make_case):
+    case = make_case()
+    head, blank = ["交易日期", "对方账号", "收付标志", "交易金额", "币种", "柜员号"], [""] * 5
+    row = lambda day: [f"2026-01-{day:02d}", "SYN-B", "出", f"{day}.00", "CNY", f"000{day}"]
+    source, member = imported(client, case, sheet_bytes([
+        ["账号：6200000000000001", *blank], head, row(1), row(2),
+        ["账号：6200000000000001", *blank[:4], "第2页"], head, row(3), row(4)]), "synthetic.xlsx")
+    assert db.q_raw("select disposition from import_records where case_id=? and source_row=5", [case]) == [{"disposition": "auxiliary"}]
+    assert where(read(client, case, source, member)) == {(2, "柜员号"): ("teller", None)}
 
 
 def test_a_two_tier_region_after_a_flat_one_is_not_read_under_the_first_headings(client, make_case):
@@ -261,7 +272,7 @@ def test_a_missing_original_answers_unavailable(client, make_case):
     ("入账时间", "datetime"), ("对方身份证号", "document_number"), ("交易对手余额", "counter_balance"),
     ("交易柜员", "teller"), ("终端", "terminal"), ("设备", "device"),
     ("记账日", "date"), ("开户行名称", "branch_name"), ("IP地址（登录）", "ip"), ("网点地址", "address"),
-    ("VIP", None), ("是否vip", None), ("zip", None), ("update", None), ("Login IP", "ip"), ("金额", None), ("合成标记", None), ("邮箱地址", "email"), ("联系地址", "address"),
+    ("POS终端号", "terminal"), ("APP登录IP", "ip"), ("VIP", None), ("是否vip", None), ("zip", None), ("update", None), ("Login IP", "ip"), ("金额", None), ("合成标记", None), ("邮箱地址", "email"), ("联系地址", "address"),
 ])
 def test_heading_grammar(heading, first):
     assert next(iter(purposes.nominated(heading)), None) == first

@@ -223,9 +223,9 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
               <label htmlFor={id}>{fieldNames[row.field]}<span className="ft-sr-only">，{location}</span></label>
               {canEditFile && <button type="button" className="ft-text-button" aria-label={`改选${fieldNames[row.field]}`} onClick={() => onEdit(row.field)}>改选</button>}
             </div>;
-          }) : purposeEditor ? <ColumnPurposeSelect column={purpose} label={`${column}的用途，${location}`}
+          }) : purposeEditor ? <ColumnPurposeSelect column={purpose} chosen={purposes.chosen(purpose)} label={`${column}的用途，${location}`}
             onChoose={value => void purposes.choose?.(purpose, value)} onClose={returnFocus => { setChoosing(''); if (returnFocus) chooser.current?.focus(); }} />
-            : <ImportCellValue>{name || (purpose ? purpose.purpose ? purposeNames[purpose.purpose] : '未识别' : '—')}</ImportCellValue>}</td>
+            : <ImportCellValue>{name || (purpose?.purpose ? purposeNames[purpose.purpose] : '—')}</ImportCellValue>}</td>
           <td data-reason={cell?.reason ?? undefined}
             data-tone={entries.length || purpose?.purpose ? 'success' : needsReview ? 'warning' : 'muted'}>
             {deciding ? questionStatus(cell) : query ? <span className="ft-status-cell ft-column-choice">
@@ -236,8 +236,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
             </div>) : cell ? questionStatus(cell) : <span className="ft-status-cell ft-column-choice">
               <ImportIcon name={entries.length || purpose?.purpose ? 'import-circle-check' : 'import-circle'} />
               <span>{entries.some(row => row.basis === 'manual_override') ? '已确认' : entries.length ? '已识别'
-                : purpose ? purpose.basis === 'user' ? '已确认' : purpose.purpose ? '已识别' : purpose.conflict_row ? `第 ${purpose.conflict_row} 行不符` : '表头未说明'
-                  : purposes.loading ? '识别中' : '未映射'}</span>
+                : purpose?.basis === 'user' ? '已确认' : purpose?.purpose ? '已识别' : '未映射'}</span>
               {purpose && purposes.choose && <button type="button" className="ft-text-button" disabled={disabled || !!item.job?.withdrawn}
                 aria-label={`改选用途，${column}，${location}`} onClick={event => { chooser.current = event.currentTarget; setChoosing(purposeKey); }}>改选</button>}
               {canEditFile && manual && item.preview?.ready_evidence && <button type="button" className="ft-text-button"
