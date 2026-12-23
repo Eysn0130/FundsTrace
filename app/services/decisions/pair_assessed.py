@@ -10,6 +10,7 @@ could be one, and neither ledger's own balances show one missing.
 A model's agreement supplies none of these. ``competition`` lists what stands
 against the pair and is the only list, for the question and the check alike.
 """
+from collections import defaultdict
 from datetime import datetime, time, timedelta
 from itertools import groupby
 from decimal import Decimal
@@ -38,7 +39,8 @@ claims.register_kinds({"pair_posting_cells", "pair_named_ends", "pair_closed_led
                        "pair_clock_order", "pair_silent_texts"})
 registry.register_reasons({
     "pair_shape_unsupported", "pair_cells_conflict", "pair_ends_unnamed", "pair_names_apart", "pair_order_unproved",
-    "pair_clocks_apart", "pair_text_objects", "pair_rival_open", "pair_ledger_open", "pair_ledger_short", "pair_unread_open"},
+    "pair_clocks_apart", "pair_text_objects", "pair_rival_open", "pair_return_open",
+    "pair_ledger_open", "pair_ledger_short", "pair_unread_open"},
     kind="improvable")
 registry.register_reasons({"pair_unread_unchecked"})
 
@@ -181,25 +183,57 @@ def _own_names(rows):
     return {name for row in rows if (name := row["payer_name"] if _paying(row) else row["payee_name"])}
 
 
-def _holders(case_id, accounts):
-    """{account: the names its own ledger in this case writes for itself}."""
-    found = {account: set() for account in accounts}
-    if found:
+def _naming_others(case_id, found):
+    """Which records name somebody else than the peer: by a complete number, as written, whose holder (written
+    beside it, or by that number's own ledger in this case) cannot be the peer. A number alone does not: it may
+    be the peer's other card. found: [(record, its other side, the peer's number, the peer's names)]."""
+    holders = defaultdict(set)
+    if accounts := sorted({item[other + "_account"] for item, other, _, _ in found if item[other + "_account"]}):
         for row in db.q_raw(f"""select distinct self_account,case when payer_account=self_account then payer_name
                     else payee_name end as name from {db.case_flows(case_id)}
-                where case_id=? and self_account in (select unnest(?::varchar[]))""", [case_id, sorted(found)]):
-            if row["name"]:
-                found[row["self_account"]].add(row["name"])
-    return found
+                where case_id=? and self_account in (select unnest(?::varchar[]))""", [case_id, accounts]):
+            holders[row["self_account"]].add(row["name"])
+    return [all(number and not counterparty.is_placeholder(number) and not account_keys.unusable_identifier(number)
+                and not account_keys.partial_number(number)
+                for number in (item[other + "_account"], item[f"raw_{other}_account"]))
+            and item[other + "_account"] != peer
+            and account_identity.names_apart({name for name in {item[other + "_name"], *holders[item[other + "_account"]]} if name},
+                                             {name for name in names if name})
+            for item, other, peer, names in found]
+
+
+def _unanswered(case_id, ledgers, row, low, high):
+    """Whether the other ledger books this amount going back, between these times, and `row`'s own does not: with
+    its first way missing too, the balances would still close. The two clocks may stand TOLERANCE apart, and such
+    a row often leaves its other end blank."""
+    paying, reach = _paying(row), mirror_pairs.TOLERANCE
+    other = "payee" if paying else "payer"
+
+    def moved(ledger, way, low, high):
+        return sorted((item for item in ledger if item["amount"] == row["amount"] and _paying(item) == way
+                       and (item["currency"] or "") in ("", row["currency"]) and item["trade_time"] is not None
+                       and low <= item["trade_time"] <= high), key=lambda item: item["trade_time"])
+
+    own = ledgers[row["self_account"]]
+    back = moved(ledgers[row[other + "_account"]], paying, low - reach, high + reach)
+    here = moved(own, not paying, low - 2 * reach, high + 2 * reach)
+    names = _own_names(own)
+    for item, elsewhere in zip(back, _naming_others(case_id, [(item, other, row["self_account"], names) for item in back])):
+        if elsewhere:
+            continue
+        answer = next((mine for mine in here if abs(mine["trade_time"] - item["trade_time"]) <= reach
+                       and (mine["trade_time_utc"] is None) == (item["trade_time_utc"] is None)), None)
+        if answer is None:
+            return True
+        here.remove(answer)
+    return False
 
 
 def competition(case_id, pair, ledgers=None):
     """Every other posting of this amount and direction in either ledger that could be a counterpart here.
 
-    Only a posting that names somebody else is excluded: by a complete number, as written, whose holder
-    (written beside it, or by that number's own ledger in this case) cannot be the peer. A number alone does
-    not: it may be the peer's other card. One already paired elsewhere is not excluded either, since that pair
-    may be answered anew or withdrawn, and this conclusion would stand on it unseen."""
+    Only a posting that names somebody else is excluded (`_naming_others`). One already paired elsewhere is not:
+    that pair may be answered anew or withdrawn, and this conclusion would stand on it unseen."""
     ledgers, rivals = ledgers or _ledgers(case_id, pair), []
     for row in pair:
         paying = _paying(row)
@@ -215,19 +249,13 @@ def competition(case_id, pair, ledgers=None):
                          and wide_low <= stamp <= wide_high)):
                 rivals.append((item, row, side, other))
     rivals.sort(key=lambda found: (found[2] == "payee", found[0]["id"]))
-    holders = _holders(case_id, {item[other + "_account"] for item, _, _, other in rivals if item[other + "_account"]})
-    found = []
+    asked = []
     for item, row, side, other in rivals:
-        named, peer = item[other + "_account"], row[other + "_account"]
-        complete = all(number and not counterparty.is_placeholder(number)
-                       and not account_keys.unusable_identifier(number) and not account_keys.partial_number(number)
-                       for number in (named, item[f"raw_{other}_account"]))
         [own] = [entry for entry in ledgers[row["self_account"]] if entry["id"] == row["id"]]
-        elsewhere = (complete and named != peer and account_identity.names_apart(
-            {name for name in ({item[other + "_name"]} | holders[named]) if name},
-            {name for name in ({own[other + "_name"]} | _own_names(ledgers.get(peer, ()))) if name}))
-        found.append(Rival(int(item["id"]), side, "names_another" if elsewhere else None))
-    return tuple(found)
+        peer = row[other + "_account"]
+        asked.append((item, other, peer, {own[other + "_name"], *_own_names(ledgers.get(peer, ()))}))
+    return tuple(Rival(int(item["id"]), side, "names_another" if elsewhere else None)
+                 for (item, _, side, _), elsewhere in zip(rivals, _naming_others(case_id, asked)))
 
 
 def _orders(tied):
@@ -353,9 +381,15 @@ def _check(case_id, group, target, records, originals):
     rivals = competition(case_id, pair, ledgers)
     if any(rival.why is None for rival in rivals):
         raise Refused("pair_rival_open")
+    # A return only one ledger books is another payment's, sent back: this receipt may be it, or this payment
+    # may have come back. Looked for as far as a pending group reaches.
+    if any(_unanswered(case_id, ledgers, row, *_days(row, mirror_pairs.PENDING_DAYS.days - HORIZON_DAYS)) for row in pair):
+        raise Refused("pair_return_open")
     spans = _span(pair, group.dated)
     # Around the pair, then over the whole reach of a counterpart: one read of the two ledgers.
-    held = balance_chain.closed_by_time(case_id, _to_neighbours([*spans, *_reach(pair, spans)], ledgers))
+    spanned = _to_neighbours([*spans, *_reach(pair, spans)], ledgers)
+    held = [chained and not _unanswered(case_id, ledgers, row, *span[2:]) for chained, span, row in
+            zip(balance_chain.closed_by_time(case_id, spanned), spanned, (*pair, *pair))]
     closed = [side for side, near in zip(("payer", "payee"), held[:2]) if near]
     reach = [side for side, far in zip(("payer", "payee"), held[2:]) if far and side in closed]
     if not closed:

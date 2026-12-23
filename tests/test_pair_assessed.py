@@ -128,7 +128,7 @@ def test_without_a_calibrated_unit_nothing_is_written(client, make_case, local, 
     ({"received": [row("09:30:00", B, Z, "借", 1, 457)], "after": [row("10:30:00", B, Z, "借", 1, 542)]},
      "pair_ledger_short"),
     # In one second a payment and the receipt chain in one order only: the balance between them hides the gap.
-    ({"received": [row("09:30:00", B, Z, "借", 1, 457), row("10:00:05", B, Z, "借", 43, 457, "SN-R007")],
+    ({"received": [row("09:30:00", B, Z, "借", 1, 457), row("10:00:05", B, "SYN-C-0003", "借", 43, 457, "SN-R007")],
       "balance": 500}, "pair_ledger_short"),
     ({"extra": ("交易名称", "退款")}, "pair_text_objects"),
     # More than two minutes apart: perhaps one late transfer, which the ledgers do not prove.
@@ -226,14 +226,29 @@ def test_one_row_that_two_of_the_other_ledger_point_to_is_neithers(client, make_
     assert settled["outcome"] != "adopted" and not _decisions(cid), settled
 
 
-@pytest.mark.parametrize("wide,stamp", [(False, "10:30:00"), (True, "2041-03-02 10:30:00"), (True, "2041-03-12 10:30:00")])
-def test_a_return_the_other_ledger_writes_opens_the_ledger_that_lacks_it(client, make_case, local, monkeypatch, wide, stamp):
+@pytest.mark.parametrize("wide,back", [
+    (False, row("10:30:00", B, A, "借", 43, 500, "SN-R011")), (True, row("2041-03-02 10:30:00", B, A, "借", 43, 500, "SN-R011")),
+    (True, row("2041-03-12 10:30:00", B, A, "借", 43, 500, "SN-R011")),
+    # Its other end blank, or booked at or just after the row that closes the balances.
+    (True, _other("2041-03-12 10:30:00", B, "借", 500, "SN-R011")), (True, row("2041-03-20 11:00:00", B, A, "借", 43, 500, "SN-R011")),
+    (True, row("2041-03-20 11:00:20", B, A, "借", 43, 500, "SN-R011"))])
+def test_a_return_the_other_ledger_writes_opens_the_ledger_that_lacks_it(client, make_case, local, monkeypatch, wide, back):
     """A payment and its return both missing leave the balances closed. The next row that proves them closed can
-    stand long after the pair: whatever another ledger books up to it must be there."""
-    cid, anchor, _ = _books(client, make_case, wide=wide, after=[row(stamp, B, A, "借", 43, 500, "SN-R011")])
+    stand long after the pair: whatever the other ledger books up to it must be there."""
+    cid, anchor, _ = _books(client, make_case, wide=wide, after=[back])
     _runtime(local, monkeypatch, path=pair_assessed.PAYER_PATH if wide else pair_assessed.NEAR_PATH)
     review(client, cid, anchor)
-    assert _settled(client, cid, "pair")["reason"] == "pair_ledger_open" and not _decisions(cid)
+    near = back[0] < "2041-03-13"
+    assert _settled(client, cid, "pair")["reason"] == ("pair_return_open" if near else "pair_ledger_open")
+    assert not _decisions(cid)
+
+
+def test_a_receipt_that_may_be_its_own_payment_sent_back_is_left_open(client, make_case, local, monkeypatch):
+    """Both ledgers whole: the payee paid the same amount before, the payer received it back long after."""
+    cid, anchor, _ = _books(client, make_case, received=[row("08:00:00", B, A, "借", 43, 500, "SN-R001")])
+    _runtime(local, monkeypatch)
+    review(client, cid, anchor)
+    assert _settled(client, cid, "pair")["reason"] == "pair_return_open" and not _decisions(cid)
 
 
 def test_a_table_without_a_currency_is_held_in_yuan(client, make_case, local, monkeypatch):
@@ -379,6 +394,8 @@ _MISMATCH, _UNREAD = {"column_count_mismatch"}, {"missing_identity"}
     (["A1", "合成分局", "4300", "工作单位"], _MISMATCH, _SHORT, "43", False),
     (["A1", "0.0043万元", "x", "y"], _MISMATCH, _SHORT, "43", True),
     (["12", "0.0043", "x", "y"], _MISMATCH, ("交易流水号", "交易金额(万元)", "摘要"), "43", True),
+    (["乙 4300 贷"], _MISMATCH, ("交易流水号", "交易金额(分)", "摘要"), "43", True),
+    (["2041年3月2日 转账"], {"unknown_table"}, (), "43", True),
     (["20410302", "43.00", "2010-05-01", "x", "y"], _MISMATCH, _SHORT, "43", True),
     # One cell: a line never split, words, or what is left of a row.
     (["2041-03-02 10:00:02,乙,SN-R010,43.00,586.00"], {"unknown_table"}, _SHORT, "43", True),
@@ -390,7 +407,7 @@ _MISMATCH, _UNREAD = {"column_count_mismatch"}, {"missing_identity"}
     (["2041-03-02 100.00 700.00 乙 贷"], {"unknown_table"}, _SHORT, "100", True),
     (["乙 200543.00 贷"], {"unknown_table"}, _SHORT, "200543", True),
     (["SN-R010,1,043.00,586.00 乙"], {"unknown_table"}, _SHORT, "1043", True),
-    (["乙 2041-03-02 10:00:02 44.00"], {"unknown_table"}, _SHORT, "10", False),
+    (["乙 2041-03-02 10:00:02 44.00"], {"unknown_table"}, _SHORT, "10", True),
     (["SN-R010", "", ""], _UNREAD, _SHORT, "43", True),
     (["2041-03-02 10:00:02", "", ""], {"missing_amount"}, ("交易时间", "交易金额", "摘要"), "43", True),
 ])
@@ -411,7 +428,10 @@ def test_an_unread_row_is_set_aside_only_by_an_amount_positively_read(cells, iss
     (["2041年3月2日 转账"], True), (["2041-03-02 10:00:02", "", "转账"], True), (["6222020000000001234 转账"], True),
     (["打印时间：2041-03-02 10:00:02"], False), (["账号", "6222020000000001234"], False),
     (["起止日期：2041-01-01至2041-03-31"], False), (["查询时间：20410101 - 20410331", "币种：人民币"], False),
-    (["以下空白"], False), (["第 43 页 共 43 笔"], False), (["2041-03-02 44.00"], False), (["金额 43.00"], True),
+    (["以下空白"], False), (["第 43 页 共 43 笔"], False), (["金额 43.00"], True),
+    # Beside other figures, which of them was the amount is not told. A day outside only when every date is whole.
+    (["2041-03-02 44.00"], True), (["2041-03-02", "####", "SN-Q9001", "586.00"], True), (["2030-01-02 43.00"], False),
+    *[(["2030-01-02 43.00 " + day], True) for day in ("03-02", "3月2日", "2041 03 02", "02-MAR-41", "51562", "20410302")],
 ])
 def test_a_note_is_a_posting_when_it_writes_the_amount_or_lost_its_own(texts, possible):
     from datetime import date
@@ -425,11 +445,10 @@ def test_a_note_is_a_posting_when_it_writes_the_amount_or_lost_its_own(texts, po
 
 
 @pytest.mark.parametrize("texts,possible", [
-    (["合成银行", "SYN-X-1", "43.00", "2040-01-01", "无"], False), (["合成银行", "SYN-X-1", "43.00", "20410301", "无"], True),
-    (["合成银行", "SYN-X-1", "43.00", "2040-01-01", "02/03/2041"], True), (["合成银行", "SYN-X-1", "43.00", "", "无"], True),
-    (["合成银行", "SYN-X-1", "44.00", "", "无"], False),
+    (["合成银行", "SYN-X-1", "43.00", "2040-01-01", "无"], True), (["合成银行", "SYN-X-1", "43.00", "", "20410302 转账"], True),
+    (["合成银行", "SYN-X-1", "44.00", "2041-03-02", "无"], False), (["合成银行", "SYN-X-1", "####", "", "无"], True),
 ])
-def test_a_row_of_a_list_is_a_posting_only_by_its_amount_and_day(texts, possible):
+def test_a_row_of_a_list_is_a_posting_only_by_its_amount(texts, possible):
     from datetime import date
     from decimal import Decimal
     from app import table_import
@@ -438,6 +457,15 @@ def test_a_row_of_a_list_is_a_posting_only_by_its_amount_and_day(texts, possible
     cells = {n: ("text", text) for n, text in enumerate(texts, 1)}
     reading = unread_postings._read(cells, {}, table_import.IDENTITY_PROFILE, {"auxiliary_table"}, note=True, listed=True)
     assert unread_postings._possible(reading, Decimal(43), date(2041, 2, 26), date(2041, 3, 6)) is possible
+
+
+def test_a_unit_is_told_from_a_word_that_holds_its_character():
+    from app.services.decisions.unread_postings import _UNIT
+
+    for text in ("单位:分", "以分为单位", "金额以分为单位", "单位 分", "金额均为分", "以万元为单位", "以分计", "(万元)", "分"):
+        assert _UNIT.search(text), text
+    for text in ("单位:元", "以元为单位", "单位:人民币元", "合成分局", "工作单位 某厂", "上海分行", "均分账户"):
+        assert not _UNIT.search(text), text
 
 
 @pytest.mark.parametrize("heads,other", [

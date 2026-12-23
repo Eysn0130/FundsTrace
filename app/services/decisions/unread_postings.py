@@ -6,10 +6,11 @@ counterpart sought. So such a row stays possible, with two exceptions only: the 
 lies outside the window, or its amount is positively read and is another in every unit. Whose account it
 belongs to, where it stands and what it was taken for exclude nothing.
 
-A line kept as a note (above the headings, below the table, a query's feedback) and a row of a list of another
-kind (freezes, holders) have no amount of their own; they are possible when the amount is written anywhere in
-them, a row of such a list unless the dates it writes all lie outside the window. A note that writes a date, a
-clock or an account number under no label, and no figure, is a posting whose amount is lost.
+A line whose cells answer to no column (a note above the headings or below the table, a row never split or split
+too often, a file without headings) has no amount that could be said to be read. One that writes a date, a clock
+or an account number under no label is a posting, and stays possible unless every date in it is whole and outside
+the window; any other is possible when the amount is written anywhere in it. So is a row of a list of another
+kind (freezes, holders).
 
 Not asked about: repeated headings and blank rows, a line opening with 合计 or a total the import proved, and
 rows the import did read: a payment with its own reversal, a cancellation, a zero amount, a changed limit or a
@@ -48,14 +49,19 @@ _LABELLED = re.compile(r"(?:[一-鿿()]{2,}\s*:|(?:账号|账户|卡号|户名|�
                        r"[\dA-Za-z年月日:./*T -]+(?:(?:至|到|~|—|–|;)[\s;]*[\d年月日:./T -]+)*")
 # 第 2 页, 共 43 笔.
 _COUNTED = re.compile(r"(?:第|共|共计)\s*\d+\s*(?:页|笔|条|张|户|行)")
-# A date in another order, or cut short: what it says is not known.
-_LOOSE_DATE = re.compile(r"\d{1,4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,4}")
+# What may be a date in another order, cut short, in words or a workbook's day number: which day is not known.
+_LOOSE_DATE = re.compile(r"\d{1,4}\s*[-/年]\s*\d{1,2}|\d{1,4}\.\d{1,2}\.\d{1,4}|[年月日]|\d\s*-?\s*[A-Za-z]{3}"
+                         r"|(?<!\d)(?:19|20)\d{2}\s+\d{1,2}\s+\d|(?<![\d.,])(?:[3-6]\d{4}|\d{6}|\d{8}|\d{14})(?![\d,]|\.\d)")
+_WHOLE_DATE = re.compile(rf"{_DATE.pattern}|(?<!\d)(?:19|20)\d{{6}}(?:\d{{6}})?(?!\d)")
+# A figure that was not written out.
+_HIDDEN = re.compile(r"##|(?:^|;)\s*[*?]+\s*(?:;|$)")
 _PIECE = re.compile(r"\d+(?:\.\d+)?(?:[eE][+-]?\d{1,2})?")
 _CAPITALS = re.compile("[零壹贰叁肆伍陆柒捌玖拾佰仟][零壹贰叁肆伍陆柒捌玖拾佰仟万亿]*[拾佰仟万亿元圆角分]")
 _WORDS = re.compile("[一-鿿]")
 # A unit of money, not a word that holds one of its characters (分局, 工作单位).
 _UNIT = re.compile(r"[百千万亿][一-鿿]{0,3}元|\d\s*(?:[百千万亿]|分(?![一-鿿]))|单位\s*(?:为|[:(])(?!\s*(?:人民币)?元)"
-                   r"|金额单位(?!\s*(?:为|[:(])\s*(?:人民币)?元)|以[百千万亿]*[元角分]计|\([百千万亿角分]元?\)|^[百千万亿角分]$")
+                   r"|单位\s*[百千万亿角分]|金额单位(?!\s*(?:为|[:(])\s*(?:人民币)?元)|\([百千万亿角分]元?\)|^[百千万亿角分]$"
+                   r"|(?:以|按|均|都|皆)为?(?:[百千万亿]+元?|[角分])(?:为单位|计|$|[^一-鿿])")
 _OTHER_KIND = re.compile("冻结|查封|扣划|止付|措施|证件|开户|销户")
 # What a figure may be multiplied by: 分 and 角 up to 亿.
 _SCALES = tuple(Decimal(10) ** power for power in range(-2, 9))
@@ -114,23 +120,14 @@ def _another_kind(heading, profile):
         columns.get(role) for role in ("trade_time", "amount", "income_amt", "expense_amt", "balance")))
 
 
-def _line(texts, numbers):
-    """The reading of a line kept as a note: unread when it is a ledger's line that writes no figure."""
-    rest = _LABELLED.sub(" ; ", " ; ".join(texts))
-    lost = (_LEDGER_LINE.search(rest) and not any(map(table_structure_reading.footer_word, texts))
-            and not any(number.adjusted() < 7 for number in numbers))
-    return Reading(numbers, not lost, scaled=any(map(_UNIT.search, texts)))
-
-
-def _listed_dates(texts):
-    """The days a row of a list writes, or () when any of them may be another day."""
-    rest, found = [], []
-    for text in texts:
-        found += [stamp for item in _DATE.findall(text) if (stamp := table_import._time(item))]
-        rest.append(_DATE.sub(" ; ", text))
-        if re.fullmatch(r"(?:19|20)\d{6}(?:\d{6})?", text) and (stamp := table_import._time(text)):
-            found.append(stamp)
-    return () if any(map(_LOOSE_DATE.search, rest)) else tuple(stamp.date() for stamp in found)
+def _line(texts, reading):
+    """The reading of a line whose cells answer to no column."""
+    rest = _LABELLED.sub(" ; ", _COUNTED.sub(" ; ", " ; ".join(texts)))
+    if not _LEDGER_LINE.search(rest) or any(map(table_structure_reading.footer_word, texts)):
+        return reading
+    stamps = [table_import._time(item) for item in _WHOLE_DATE.findall(rest)]
+    whole = stamps and all(stamps) and not _LOOSE_DATE.search(_CLOCK.sub(" ; ", _WHOLE_DATE.sub(" ; ", rest)))
+    return reading._replace(legible=False, dates=tuple(stamp.date() for stamp in stamps) if whole else ())
 
 
 def _read(cells, heading, profile, issues, *, note=False, listed=False):
@@ -148,14 +145,14 @@ def _read(cells, heading, profile, issues, *, note=False, listed=False):
     if not written:
         return Reading(frozenset(), True)
     if "auxiliary_table" in issues or listed and _another_kind(heading, profile):
-        return searched._replace(dates=_listed_dates(written))
+        return searched._replace(legible=not _HIDDEN.search(" ; ".join(written)))
     if note:
-        return searched if "feedback_only" in issues else _line(written, numbers)
+        return searched if "feedback_only" in issues else _line(written, searched)
     if len(written) == 1:
         # Words, or a line never split into cells. Anything else alone is a row whose amount is lost.
-        return searched if texts[0] and (_WORDS.search(texts[0]) or "," in texts[0]) else unread
+        return _line(written, searched) if texts[0] and (_WORDS.search(texts[0]) or "," in texts[0]) else unread
     if "column_count_mismatch" in issues:
-        return searched if width > len(names) else unread
+        return _line(written, searched) if width > len(names) else unread
     columns = table_import._candidates(names, profile)
     mapped = [item for role in ("amount", "income_amt", "expense_amt") for item in columns.get(role, ())]
     if not mapped or any(item["index"] >= width for item in mapped):
@@ -278,7 +275,7 @@ def _reread(case_id, source_id, member, rows):
                                     listed=member["role"] == "auxiliary")
                     result.append(reading._replace(dates=_days(cells, written) or reading.dates))
                     # A unit declared on any line of the file bears on every figure searched in it.
-                    declared |= note and "auxiliary_table" not in issues and reading.scaled
+                    declared |= "auxiliary_table" not in issues and reading.scaled
     except ServiceError as error:
         if error.status in (404, 409):
             return None
