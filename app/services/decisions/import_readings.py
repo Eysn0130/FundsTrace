@@ -402,7 +402,7 @@ def header_row(rows, profile):
         scales = {n: table_import._header_parts(name, profile)[1] for n, name in names.items()}
         wanted = ("trade_time",) if money else ("amount",)
         readings = [(n, field) for n, name in names.items() if n not in uses for field in wanted
-                    if field in table_import._model_confirm_headings(name, profile)
+                    if field in table_import._model_confirm_headings(name, profile, table_import.READING_PROFILES)
                     and all(_record(row, {**uses, n: field}, width, scales) for row in body)]
         if body and len(readings) == 1 and _closes(
                 body, {**uses, readings[0][0]: readings[0][1]}, names, profile) is not False:
