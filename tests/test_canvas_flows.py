@@ -298,7 +298,7 @@ def test_conditions_are_held_to_the_question(ask):
     paid, received = canvas_flows.MONEY
     asked = ask()
     asked.facts.question = "他一共借出去多少钱？"
-    assert "方向选反了" in asked(money=received) and "| CNY | 4 | 87,000.00 |" in asked(money=received)
+    assert "核对方向" in asked(money=received) and "| CNY | 4 | 87,000.00 |" in asked(money=received)
     asked = ask()
     asked.facts.question = "戊咨询的服务费付了吗，他还收过什么"
     assert "“合成戊咨询”是本案的对方" in asked(money=received)
@@ -307,7 +307,7 @@ def test_conditions_are_held_to_the_question(ask):
     assert "36,500.00" in asked(money=paid, summary="咨询费")
     asked = ask()
     asked.facts.question = "收他钱最多的是谁？"
-    assert "方向选反了" in asked(money=received, by="对方") and "合成戊咨询" in asked(money=paid, by="对方")
+    assert "核对方向" in asked(money=received, by="对方") and "合成戊咨询" in asked(money=paid, by="对方")
 
 
 def test_a_question_on_loans_is_pointed_to_what_the_books_call_loans(ask):
@@ -323,14 +323,18 @@ def test_a_question_on_loans_is_pointed_to_what_the_books_call_loans(ask):
     ("收入和支出各多少", (False, False)), ("合成乙商贸一共付给合成甲多少钱？", (True, False)), ("谁付给了他最多钱？", (True, False)),
     ("合成丁转给了他多少？", (True, False)), ("对方打给合成甲的钱一共多少", (True, False)), ("合成戊咨询收到他多少钱", (False, True)),
     ("合成戊咨询收了多少服务费？", (False, False)), ("他付给他弟弟多少钱？", (False, False)), ("他付给合成丁多少，又收了多少？", (False, False)),
-    ("收款最多的是谁？", (False, False))])
+    ("收款最多的是谁？", (False, False)), ("给我查一下他买货的钱", (False, False)), ("给我看看合成丁一共拿了多少", (False, False)),
+    ("给我查一下他和谁来往最多", (False, False)), ("他转给他人多少", (False, True)), ("付给他人的钱一共多少", (False, True)),
+    ("借给他人多少", (False, True)), ("谁收到的钱最多", (False, False)), ("对方一共收到多少", (False, False)),
+    ("其他人收了多少", (False, False)), ("他转入别人账户多少钱", (False, False)), ("他收到钱后转给了谁", (False, False)),
+    ("谁给我的钱最多", (True, False)), ("给我转钱最多的是谁", (True, False))])
 def test_a_direction_is_objected_to_only_where_the_question_leaves_no_doubt(ask, question, objected):
     """(whether 付出 is objected to, whether 收入 is)"""
     said = []
     for money in canvas_flows.MONEY:
         asked = ask()
         asked.facts.question = question
-        said.append("方向选反了" in asked(money=money, party="合成丁"))
+        said.append("核对方向" in asked(money=money, party="合成丁"))
     assert tuple(said) == objected
 
 
@@ -356,6 +360,7 @@ def test_what_was_done_beside_the_books_is_told(full):
 def test_an_empty_side_shows_the_other(ask):
     text = ask()(payer="合成丙物流", payee="本方")
     assert "没有查到符合条件的流水" in text and "反过来看，" in text and "4,731.25" in text
+    assert text.index("反过来看") < text.index("| 时间 |") and text.count("| 合成丙物流 | CNY |") == 3
 
 
 def test_a_free_query_that_finds_nothing_is_told(ask):

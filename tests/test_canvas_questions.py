@@ -229,7 +229,9 @@ def judge(name, answer, wanted, rows):
     # Quoted passages and the one line that sets them against the books are not payments. `wanted` holds these to the word.
     books = "\n".join(line for line in answer.splitlines() if not (name in MIXED and (line.startswith(">") or line.startswith(("流水里 ", "合同 SYN")))))
     # Sums over an amount or an hour of the day, which no plain grouping of the books gives.
-    books = re.sub({"q35": r"2,?026\.00", "q22": r"9,?050\.75", "above": r"48,?845\.67"}.get(name, r"(?!)"), "", books)
+    # Each only as the case's own side paying it, as in the books.
+    own = {"q35": ("测试林一", r"2,?026\.00"), "q22": ("测试林一", r"9,?050\.75"), "above": ("合成甲", r"48,?845\.67")}.get(name)
+    books = re.sub(rf"(?m)^(\| {own[0]}(?:（2 个账户）)? \|.*\| ){own[1]}(?= \|$)", r"\1", books) if own else books
     return [*map(str, missing(answer, wanted)), *faults(books, rows, FORBIDDEN.get(name, ()))]
 
 

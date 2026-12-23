@@ -14,9 +14,6 @@ const attemptHeader = 'x-ft-canvas-attempt';
 const names = ['case_db_summary', 'case_db_drill', 'case_library_search', 'case_db_query', 'case_db_schema'];
 const local = selection => selection?.provider === localProvider && selection.model === 'qwen35-9b';
 const late = Symbol('late');
-const ENOUGH = 30;  // Characters after the last of these numbers.
-// The numbers of the results are written once it has read enough. Any other words may yet lead to one more call.
-const CITED = /\[\[R\d+\]\](?![\s\S]*\[\[)([\s\S]*)/, GOES_ON = /再查|再看|接下来|接着|还需|还要|继续|调用|然后|下一步/;
 const unavailable = () => Error('本次查证已失效，请核对案件、画布和本机模型后重新提问。');
 const guidance = '问题提到合同、协议、笔录，用 case_library_search 查原文。'
   + '问金额、笔数、谁最多、来往、流水号和原件，用 case_db_summary 填条件，结论由程序算好并直接显示给用户。'
@@ -416,19 +413,14 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           return;
         }
         if (step.done) return;
-        let chunk = step.value;
+        const chunk = step.value;
         if (chunk.index > last) last = chunk.index;
         const kind = chunk.type === 'block-end' ? chunk.block.type : chunk.blockType;
         if (chunk.type === 'text-delta' || kind === 'text') {
           at ??= chunk.index;
           if (chunk.type === 'text-delta') parts.set(chunk.index, (parts.get(chunk.index) ?? '') + chunk.text);
           if (chunk.type === 'block-end') parts.set(chunk.index, chunk.block.text);
-          // Once it has read, the program's results are the answer. A processor
-          // would spend a minute on writing out what is never shown.
-          const said = [...parts.values()].join('\n\n');
-          if (!task.reads?.size || task.other || calls || !(CITED.exec(said)?.[1].length > ENOUGH) || GOES_ON.test(said)) continue;
-          void source.return?.().catch(() => {});
-          chunk = {type:'finish', reason:{kind:'stop'}};
+          continue;
         }
         if (chunk.type === 'tool-call-delta' || kind === 'tool-call') {
           calls = true;
@@ -446,7 +438,6 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           if (checked.again && !task.nudged) {
             task.nudged = checked.again;
             yield chunk;
-            if (chunk !== step.value) return;
             continue;
           }
           const text = checked.content[0].text;
@@ -455,7 +446,6 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           yield {type:'block-end', index:at, block:{type:'text', text}};
         }
         yield chunk;
-        if (chunk !== step.value) return;
       }
     })();
   });
