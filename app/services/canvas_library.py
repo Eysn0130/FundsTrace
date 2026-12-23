@@ -137,8 +137,10 @@ def compared(facts):
     """The two numbers side by side, and by how much they differ. Whether they are one and the same money is the
     person's to say: no wording of a contract is read for that."""
     agreed = facts.agreed
-    if not agreed or not facts.paid:
+    if not agreed or not facts.found():
         return ""
+    if not facts.paid:
+        return f"没有比对合同 {agreed.number} 与流水的金额：查到的不是双方之间全部往来的合计。"
     lines = []
     if not agreed.open:
         for (payer, payee), sums in facts.paid.items():

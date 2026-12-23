@@ -83,7 +83,7 @@ def _until(begin, start, stop, following):
         if same > begin or int(stop[1]) == 12 and same < "01:00":
             return same
     end = _clock(*stop)
-    if following and end >= begin or end < begin and not following and stop[0] not in ("凌晨", "半夜") and begin < "18:00":
+    if (following and end >= begin or int(stop[1]) == 12 and not (stop[0] or following) and begin >= "18:00" or end < begin and not following and stop[0] not in ("凌晨", "半夜") and begin < "18:00"):
         raise Unread("读不出钟点是哪一段，请写成 19:00 到 23:00 这样，跨夜写成 22:00 到次日 02:00。")
     return end
 

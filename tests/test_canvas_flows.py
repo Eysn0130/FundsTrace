@@ -255,7 +255,7 @@ def test_a_time_of_day_is_read_apart_from_the_day(words, found):
     assert canvas_dates.clocks(words) == found
 
 
-@pytest.mark.parametrize("words", ["10点到2点", "上午9点到3点", "晚上10点到次日23点", "晚上12点以后", "半夜12点以后", "零点以后",
+@pytest.mark.parametrize("words", ["10点到2点", "22点到12点", "上午9点到3点", "晚上10点到次日23点", "晚上12点以后", "半夜12点以后", "零点以后",
                                    "3月5日晚上12点以后", "3月5日晚上12点到2点"])
 def test_a_time_of_day_that_reads_two_ways_is_refused(words):
     with pytest.raises(canvas_dates.Unread):
@@ -284,7 +284,8 @@ def test_returned_pairs_are_found_whichever_way_was_asked(ask):
 def test_few_records_are_listed_and_the_other_way_is_named(ask):
     text = ask()(payer="合成戊咨询")
     assert "服务费" in text and "反过来看，合成甲 付给 合成戊咨询 CNY 36,650.25（2 笔）。" in text
-    assert "反过来看" not in ask()(payee="合成丙物流")
+    assert "反过来看，没有查到流水。" in ask()(payee="合成丙物流")
+    assert "没有查到合成丙物流付给本方的流水。" in ask()(party="合成丙物流") and "没有查到" not in ask()(party="合成丁")
 
 
 @pytest.mark.parametrize("words", ["周二", "星期三", "上个月", "最近", "2026年2月30日", "2026年13月", "合成丁", "", "5"])
@@ -316,6 +317,19 @@ def test_a_question_on_loans_is_pointed_to_what_the_books_call_loans(ask):
     assert "8,000.00" in asked(money=paid, summary="借款")
 
 
+@pytest.mark.parametrize("question, objected", [
+    ("港币收了多少，付了多少？", (False, False)), ("合成丁一共付给他多少钱？", (True, False)), ("他付给合成丁多少钱？", (False, True)),
+    ("他一共花了多少，进来多少？", (False, False)), ("他收进来多少？", (True, False)), ("谁还给他钱了？", (True, False))])
+def test_a_direction_is_objected_to_only_where_the_question_leaves_no_doubt(ask, question, objected):
+    """(whether 付出 is objected to, whether 收入 is)"""
+    said = []
+    for money in canvas_flows.MONEY:
+        asked = ask()
+        asked.facts.question = question
+        said.append("方向选反了" in asked(money=money, party="合成丁"))
+    assert tuple(said) == objected
+
+
 def test_an_answer_is_handed_back_only_when_it_answers_nothing(full):
     again = canvas_answer.again
     assert not again(full.facts, "") and not again(full.facts, "合成丁付给他 3,000.00 USD。")
@@ -323,6 +337,25 @@ def test_an_answer_is_handed_back_only_when_it_answers_nothing(full):
     assert not again(none, "你好") and again(none, "") and again(none, "请问是哪个账户？", True) and again(none, "", True)
     missed = canvas_flows.Facts(used=True, empties=1, parties=["合成丁"], blocks=["**没有查到符合条件的流水**"])
     assert "合成丁" in again(missed, "请问您指的是谁？") and not again(missed, "没有查到。")
+
+
+def test_what_was_done_beside_the_books_is_told(full):
+    later = canvas_flows.Facts(earlier=full.facts, question="每天九点提醒我看流水")
+    shown = canvas_answer.answer(later, "已经设好每天 9:00 的提醒。", True)
+    assert shown.startswith("已经设好每天 9:00 的提醒。") and shown.endswith("不能当作查账结果。") and "| 付款方 |" not in shown
+    shown = canvas_answer.answer(full.facts, "表格已存好。[[R1]]", True)
+    assert "| 付款方 |" in shown and shown.endswith("**其他部分**（不是查账结果）\n\n表格已存好。")
+    later.question = "不用了，谢谢"
+    assert canvas_answer.answer(later, "不客气。") == "不客气。"
+
+
+def test_a_free_query_that_finds_nothing_is_told(ask):
+    for first, told in ((True, "另有一次按其他条件的查询没有查到流水。"), (False, "按问题里的条件没有查到流水。")):
+        asked = ask()
+        if first:
+            asked(payer="本方", payee="合成丙物流")
+        asked.query("select flow_no from ledger_rows where summary='没有的摘要'")
+        assert told in asked.answer("")
 
 
 def test_an_answer_without_the_case_is_left_alone(ask):

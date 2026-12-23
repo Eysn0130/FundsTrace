@@ -186,6 +186,14 @@ def test_canvas_turns_consume_one_ticket_each(channel, lab, monkeypatch, desktop
     send(desktop, {"method": "revoke", "grant": grant})
     post(late, 403)
     post(ticket(another), 200, True)
+    # A question that ends once it has read enough leaves the case's prompt for the next one, a refused one does not.
+    lab.modes(**{"qwen35-9b": {"stream_chunks": 40, "chunk_seconds": 0.25}})
+    connection, reply = request(channel, "POST", "/v1/chat/completions", chat(stream=True), {"X-FundsTrace-Inference": ticket(another)})
+    assert reply.read1(10)
+    reply.close()
+    connection.close()
+    lab.modes()
+    post(ticket(another), 200, True)
 
 
 def test_first_install_binds_the_device_after_the_offline_import(lab, monkeypatch):

@@ -18,7 +18,7 @@ _DATES = re.compile(r"(?:(\d{4})\s*[-年/.]\s*)?(\d{1,2})\s*[-月/]\s*(\d{1,2})\
 _NOISE = re.compile(r"\d{4}\s*年(?:\s*\d{1,2}\s*月(?:份)?)?|\d{1,2}\s*月份?|\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}\s*[点时分](?:钟)?|第\s*\d+\s*[行列页项笔条]"
                     r"|\d{9,}|[A-Za-z_]+[-_]?\d[\w-]*|\d+\s*(?:天|个月|周|年|行|列|页|项|小时|号)|(?:流水号|编号|序号)\D{0,3}\d+|^\s*\d+[.、)）]\s")
 # A greeting or thanks from the person asks for no reading.
-_CHAT = re.compile(r"(?:你好|您好|嗨|hi|hello|早上好|下午好|晚上好|谢谢|多谢|感谢|辛苦|好的?|嗯+|行|知道了|明白|再见|没事|没有了|ok|你|您|了|啊|呀|哈|吧|[\s，,。.！!～~])+", re.I)
+_CHAT = re.compile(r"(?:你好|您好|嗨|hi|hello|早上好|下午好|晚上好|谢谢|多谢|感谢|辛苦|好的?|嗯+|行|知道了|明白|再见|没事|没有了|没事|不用|不必|可以|对|我|的|ok|你|您|了|啊|呀|哈|吧|[\s，,。.！!～~])+", re.I)
 SHOWN, LARGEST = 3, 100_000
 NOTHING = "这次没有得到能与流水核对的结果，请换个说法再问。"
 _CITED = re.compile(r"\[{1,2}\s*R(\d{1,3})\s*\]{1,2}")
@@ -68,6 +68,8 @@ def again(facts, text, described=False):
         if described or not text or facts.earlier and not _CHAT.fullmatch(facts.question):
             return "先别回答，也别问用户。用 case_db_summary 查，没说哪个账户就按本案全部本方账户。"
         return None
+    if facts.nothing and not facts.found():
+        return "这个条件没有查到。换成 case_db_summary 填条件再核对一次。" + _reminder(facts)
     if facts.unshown or not facts.blocks and not facts.flows:
         return "刚才查到的数不会显示给用户。用 case_db_summary 填条件再查，或者在 case_db_query 里带上 flow_no。" + _reminder(facts)
     if _ASKS.search(text) and facts.empties and not facts.found():
@@ -85,16 +87,17 @@ def _whole(blocks):
         one != other and (one in other or set(one.splitlines()) < set(other.splitlines())) for other in blocks)]
 
 
-def answer(facts, text):
+def answer(facts, text, other=False):
+    """`other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
+    cited, text = {int(number) for number in _CITED.findall(text)}, _CITED.sub("", text).strip()
     if facts.used:
-        return _results(facts, {int(number) for number in _CITED.findall(text)})
-    text = _CITED.sub("", text).strip()
+        return _results(facts, cited) + (f"\n\n**其他部分**（不是查账结果）\n\n{text}" if other and text else "")
     if not text:
         return NOTHING
     if _CHAT.fullmatch(facts.question):
         return text
-    if facts.earlier:
-        return "这一问没有重新查账，下面是上一次查到的结果。\n\n" + _results(facts.earlier, set())
+    if facts.earlier and not other:
+        return "这一问没有重新查账，没有得到新的答复。下面是上一次查到的结果。\n\n" + _results(facts.earlier, set())
     return text + "\n\n以上内容没有查本案流水，不能当作查账结果。"
 
 
@@ -131,6 +134,8 @@ def _results(facts, cited):
         said += dict.fromkeys(note for one in missing for note in re.findall(r"本案流水里没有出现“[^”]*”。", one))
     if _of_documents(facts) and not facts.documents:
         said.append("合同等资料这次没有查。")
+    if facts.nothing:
+        said.append("另有一次按其他条件的查询没有查到流水。" if shown else "按问题里的条件没有查到流水。")
     if facts.unshown:
         said.append("最后一次查询只得到汇总数字，没有对应的流水，没有列出。")
     return "\n\n".join(filter(None, [*blocks, canvas_library.compared(facts), *said])) or NOTHING

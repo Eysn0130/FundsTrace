@@ -228,8 +228,8 @@ def _file(monkeypatch):
 def judge(name, answer, wanted, rows):
     # Quoted passages and the one line that sets them against the books are not payments. `wanted` holds these to the word.
     books = "\n".join(line for line in answer.splitlines() if not (name in MIXED and (line.startswith(">") or line.startswith(("流水里 ", "合同 SYN")))))
-    # The sum of the three records under a thousand, which no plain grouping of the books gives.
-    books = re.sub(r"2,?026\.00", "", books) if name == "q35" else books
+    # Sums over an amount or an hour of the day, which no plain grouping of the books gives.
+    books = re.sub({"q35": r"2,?026\.00", "q22": r"9,?050\.75"}.get(name, r"(?!)"), "", books)
     return [*map(str, missing(answer, wanted)), *faults(books, rows, FORBIDDEN.get(name, ()))]
 
 

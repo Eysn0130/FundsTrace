@@ -293,7 +293,9 @@ def _handler(gateway):
                         payload["cache_prompt"] = True
                         body = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
                     ok = self._forward(port, body, flight, path, task=task, internal=slot.headers())
-                    turn.complete = bool(ok and task and task.active())
+                    # An answer stopped once it had begun, which ends most questions, leaves the case's prompt in the
+                    # sequence like a whole one. Another case has another scope and never reads on from it.
+                    turn.complete = bool(task and (ok == "stopped" or ok and task.active()))
             except TimeoutError:
                 self._error(504, "timeout", "The local model was busy")
 
@@ -377,7 +379,11 @@ def _handler(gateway):
                     except OSError:
                         pass
                 else:
+                    # The model has read the prompt whole and was only stopped from writing on. The end of the
+                    # client may show in a failed write before the watcher sees it.
+                    stopped = response.status == 200 and (flight.cut or _disconnected(self.connection))
                     _abort(self.connection)
+                    return "stopped" if stopped else None
             finally:
                 if watcher is not None:
                     finished.set()

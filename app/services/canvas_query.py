@@ -80,8 +80,9 @@ class _Task:
             if params["name"] == canvas_answer.ANSWER_TOOL:
                 # Never offered to the model: the host hands in the answer before it is shown.
                 said = params["arguments"].get("text")
-                late = params["arguments"].get("late", False)
-                if set(params["arguments"]) - {"late"} != {"text"} or type(said) is not str or type(late) is not bool:
+                late, other = (params["arguments"].get(name, False) for name in ("late", "other"))
+                if (set(params["arguments"]) - {"late", "other"} != {"text"} or type(said) is not str
+                        or type(late) is not bool or type(other) is not bool):
                     raise HTTPException(400)
                 if late and not self.facts.blocks:
                     return {"content": [{"type": "text", "text": ""}]}
@@ -92,16 +93,16 @@ class _Task:
                     except Exception:
                         self.closed.set()
                         raise HTTPException(409) from None
-                if not late and not self.retried and (again := canvas_answer.again(self.facts, said, self.described)):
+                if not late and not other and not self.retried and (again := canvas_answer.again(self.facts, said, self.described)):
                     # Asked back once. The host keeps the first answer from the person and lets the model go on.
                     self.retried = True
                     self.rounds = {}
                     return {"content": [{"type": "text", "text": ""}], "again": again}
-                if not late and (self.described or not said.strip()) and not self.facts.used:
+                if not late and not other and (self.described or not said.strip()) and not self.facts.used:
                     # It turned to the books and then read nothing: the case as a whole still answers.
                     for whole in ({}, {"by": "对方"}):
                         self._run("case_db_summary", whole)
-                return {"content": [{"type": "text", "text": canvas_answer.answer(self.facts, said)}]}
+                return {"content": [{"type": "text", "text": canvas_answer.answer(self.facts, said, other)}]}
             if self.rounds.get(params["name"], 0) >= 3:
                 # Told each time that it had read this already, it still goes round with the same tool.
                 return {"content": [{"type": "text", "text": "已经查够了，不要再调用工具，直接结束答复。"}]}

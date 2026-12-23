@@ -15,6 +15,7 @@ const names = ['case_db_summary', 'case_db_drill', 'case_library_search', 'case_
 const local = selection => selection?.provider === localProvider && selection.model === 'qwen35-9b';
 const late = Symbol('late');
 const ENOUGH = 60;  // Characters: more than the numbers of the results it was asked for.
+const CONCLUDES = /\[\[?R\d|^\s*\||\d[\d,]*\.\d\d/m, GOES_ON = /再查|再看|接下来|接着|还需|还要|继续|调用|然后|下一步/;
 const unavailable = () => Error('本次查证已失效，请核对案件、画布和本机模型后重新提问。');
 const guidance = '问题提到合同、协议、笔录，用 case_library_search 查原文。'
   + '问金额、笔数、谁最多、来往、流水号和原件，用 case_db_summary 填条件，结论由程序算好并直接显示给用户。'
@@ -189,7 +190,8 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     sessions.set(sessionId, task);
     // The conditions of a query are held to the person's own words.
     const question = message.content.filter(b => b.type === 'text').map(b => b.text).join(' ').slice(0, 2000);
-    Object.assign(task, {turn, question, proposed:true});
+    // `other`: more than the books is asked for or done, and the model's own words belong to the answer.
+    Object.assign(task, {turn, question, proposed:true, other:message.content.some(b => b.type !== 'text')});
     try {
       task.scope = createScope(ctx, agent);
       const scope = task.scope.ctx;
@@ -422,17 +424,22 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           if (chunk.type === 'block-end') parts.set(chunk.index, chunk.block.text);
           // Once it has read, the program's results are the answer. A processor
           // would spend a minute on writing out what is never shown.
-          if (!task.reads?.size || calls || [...parts.values()].join('').length <= ENOUGH) continue;
+          const said = [...parts.values()].join('\n\n');
+          if (!task.reads?.size || task.other || calls || said.length <= ENOUGH || !CONCLUDES.test(said) || GOES_ON.test(said)) continue;
           void source.return?.().catch(() => {});
           chunk = {type:'finish', reason:{kind:'stop'}};
         }
-        if (chunk.type === 'tool-call-delta' || kind === 'tool-call') calls = true;
+        if (chunk.type === 'tool-call-delta' || kind === 'tool-call') {
+          calls = true;
+          const name = chunk.name ?? chunk.block?.name;
+          if (name && name !== 'run_code' && !name.startsWith(prefix + 'case_')) task.other = true;
+        }
         if (chunk.type === 'finish' && !calls && ['stop','max-tokens'].includes(chunk.reason.kind)) {
           // Also when the model says nothing: the program's result still answers.
           at ??= last + 1;
           if (!current(task)) throw unavailable();
           const checked = await exchange(task, 'ftdb.call',
-            {name:'case_db_answer', arguments:{text:[...parts.values()].join('\n\n')}, question:task.question}, request.signal);
+            {name:'case_db_answer', arguments:{text:[...parts.values()].join('\n\n'), other:!!task.other}, question:task.question}, request.signal);
           if (!current(task) || checked?.isError) throw unavailable();
           // One more step when nothing was read, nothing was said, or all of it disagreed.
           if (checked.again && !task.nudged) {

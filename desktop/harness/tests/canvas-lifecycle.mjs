@@ -42,6 +42,7 @@ const provider='fundstrace-local',model='qwen35-9b',address='http://127.0.0.1:49
 const marker='SYNTHETIC-ONLY-41999', prefix='mcp__fundstrace__case_';
 const management='mcp__fundstrace__open_other_tools';
 const written=[];
+let preface='';
 const observed=[], issues=[], grants=new Map(), requests=[];
 let rejectQuery, blocked, pause, beforeSend, summary, tail, recheck='read', valid=true;
 ctx.on('agent/error',({error})=>issues.push(error.message));
@@ -77,6 +78,17 @@ class Receiver extends LlmAdapter {
       yield {type:'block-start',index:0,blockType:'tool-call'};
       yield {type:'tool-call-delta',index:0,id,name,argumentsDelta:args};
       yield {type:'block-end',index:0,block:{type:'tool-call',id,name,arguments:args}};
+      yield {type:'finish',reason:{kind:'tool-calls'}};
+      return;
+    }
+    if(preface&&!opts.purpose&&opts.messages.filter(m=>m.role==='tool').length%2){
+      const id=randomUUID(),name=prefix+'db_schema';
+      yield {type:'block-start',index:0,blockType:'text'};
+      yield {type:'text-delta',index:0,text:preface};
+      yield {type:'block-end',index:0,block:{type:'text',text:preface}};
+      yield {type:'block-start',index:1,blockType:'tool-call'};
+      yield {type:'tool-call-delta',index:1,id,name,argumentsDelta:'{}'};
+      yield {type:'block-end',index:1,block:{type:'tool-call',id,name,arguments:'{}'}};
       yield {type:'finish',reason:{kind:'tool-calls'}};
       return;
     }
@@ -192,7 +204,7 @@ try{
     recheck='read';
   });
   for(const [question,length] of [['ask long',200],['ask short',20],['long, nothing read',200]])await scenario('what is not shown is not written out: '+question,async()=>{
-    tail='x'.repeat(length);written.length=0;
+    tail='合计 1.00 '.padEnd(length,'x');written.length=0;
     await ask(question);await drain();
     const events=await agent.session.readEvents();
     assert.equal(events.filter(e=>e.type==='assistant/message').at(-1).data.message.content.at(-1).text,tail);
@@ -200,6 +212,14 @@ try{
     // The model's own stream was left after its first words only where the case had been read.
     assert.deepEqual(written,question==='ask long'?[]:[length]);
     tail='answer';
+  });
+  await scenario('a long word before another call does not lose the call',async()=>{
+    for(const said of ['合计 1.00，接下来再查另一边。','先说几句，']){
+      preface=said.padEnd(200,'x');tail='done';requests.length=0;
+      await ask('ask twice');await drain();
+      assert.equal(requests.length,2);
+      preface='';
+    }
   });
   await scenario('a title asks the model nothing',async()=>{
     for(const [text,title] of [['Generate:\n'+JSON.stringify([{seq:1,text:'  他一共\n花了多少钱？'}]),'他一共 花了多少钱？'],['unreadable','案件问答']]){

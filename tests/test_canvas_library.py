@@ -101,7 +101,8 @@ def test_a_narrowed_sum_is_not_compared(ask, filed):  # noqa: F811
     filed([HEAD, PRICE])
     for given in ({"at_least": "2"}, {"payer": OWN[0]}):
         asked, _ = _asked(ask, **{"payer": "本方", "payee": "合成丙物流", **given})
-        assert "4,731.25" in asked.answer("") and "两数" not in asked.answer("")
+        said = asked.answer("")
+        assert "4,731.25" in said and "两数" not in said and "不是双方之间全部往来的合计" in said
 
 
 def test_a_document_cannot_put_a_picture_or_link_on_the_page(ask, filed):  # noqa: F811

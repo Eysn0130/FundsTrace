@@ -80,6 +80,7 @@ class Facts:
     # Records a free query or a drill showed.
     flows: dict = field(default_factory=dict)
     listed: set = field(default_factory=set)  # Those a result lists already.
+    nothing: bool = False  # A free query found no record.
     unshown: bool = False  # The last thing read were bare numbers of a free query, which are not shown.
     empties: int = 0
     used: bool = False
@@ -178,8 +179,8 @@ def _arguments(target):
 
 
 # Only words that leave no doubt. A question with both, or neither, is not judged.
-_PAID = re.compile(r"借出|借给|花了|花出|花得|花掉|支出|转出|付出|付给|转给|打给|汇给|给出去|流出|出账|给了谁|收了?[他她]的?钱|[他她]付")
-_RECEIVED = re.compile(r"收入|进账|收进|收款|收到|转入|打进来|转进来|汇进来|进来|流入|入账|给[他她](?:打|转|汇|付|的钱)|[他她]收(?!的钱)|收了?多少")
+_PAID = re.compile(r"借出|(?:借|付|转|打|汇|还|退)给(?![他她我本])|花了|花出|花得|花掉|支出|转出|付出|给出去|流出|出账|给了谁|收了?[他她]的?钱|[他她]付")
+_RECEIVED = re.compile(r"收入|进账|收进|收款|收到|转入|打进来|转进来|汇进来|进来|流入|入账|给[他她](?:打|转|汇|付|的钱)|(?:借|付|转|打|汇|还|退)给[他她我本]|[他她]收(?!的钱)|收了?多少")
 
 
 def _settled(given, own):
@@ -377,8 +378,11 @@ class Flows:
                      + (f"，{one['pending']} 条是否同一笔还待核" if one["pending"] else "")) for one in self._grouped(db, "不分组", sql, values)]
             back = [f"{sides[t.way == '入']} 付给 {sides[t.way != '入']} {_text(t.currency)} {_money(t.amount)}（{t.count} 笔{left}）"
                     for t, sides, left in back if t.way]
-            if back:
-                parts.append("反过来看，" + "；".join(back) + "。")
+            parts.append("反过来看，" + "；".join(back) + "。" if back else "反过来看，没有查到流水。")
+        if given.get("party", OWN) not in OWN_WORDS and not {"payer", "payee"} & given.keys():
+            ways = {row[0] for row in db.execute(_BASE + f"select distinct way from base where {where}", params).fetchall()}
+            if len(ways) == 1 and None not in ways and not given["party"] in facts.own:
+                parts.append(f"没有查到{_text(given['party'])}" + ("付给本方" if ways == {"出"} else "收本方") + "的流水。")
         places = []
         order = ORDERS[given.get("order", "不列明细")]
         if order is None and found <= FEW and given.get("by", "不分组") == "不分组":
@@ -408,6 +412,8 @@ class Flows:
             except canvas_dates.Unread as error:
                 raise Refused(f"{error}{self._parties()}") from None
         out, into = bool(_PAID.search(asked)), bool(_RECEIVED.search(asked))
+        # 收了多少，付了多少 asks for both, in whatever words the second half is put.
+        into = into and (bool(re.search(r"[他她我本]", asked)) and not re.search(r"[，,、和].*(?:付|花|支)", asked) or not re.search(r"付|花|支|出", asked))
         side = next((name for name in ("payer", "payee") if name in given and (
             given[name] in OWN_WORDS or given[name] in facts.own)), None)
         if out != into and side and side != ("payer" if out else "payee"):
@@ -619,12 +625,13 @@ class Flows:
         """A free query answers with the records it names. Its other numbers carry the model's own labels and are not shown."""
         self.facts.used = True
         names = [name.lower() for name in columns]
-        if "flow_no" in names:
-            self.seen(snap, {row[names.index("flow_no")] for row in rows if type(row[names.index("flow_no")]) is int})
-        elif rows:
-            self.facts.unshown = True
-        else:
+        if not rows:
             self.facts.empties += 1
+            self.facts.nothing = True
+        elif "flow_no" in names:
+            self.seen(snap, {row[names.index("flow_no")] for row in rows if type(row[names.index("flow_no")]) is int})
+        else:
+            self.facts.unshown = True
 
 
 def _text_long(text):
