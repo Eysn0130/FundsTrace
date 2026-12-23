@@ -292,6 +292,15 @@ test('an imported or deleted case is counted as the case itself counts, not by s
   assert.equal(h.element('caseFeedback').textContent, '案件已删除 · 123 笔流水');
 });
 
+test('a slow case count never holds back an imported case', async () => {
+  const pending = deferred(), h = harness(); h.io('stats', () => pending.promise);
+  await h.open(); await h.view('import'); await h.choose(file('synthetic.fundcase')); await h.submit();
+  assert.equal(h.controller.status().pending, false);
+  assert.equal(h.element('caseResultText').textContent, '「合成导入案件」已导入');
+  pending.resolve({ flows: 16 }); await flush();
+  assert.equal(h.element('caseResultText').textContent, '「合成导入案件」已导入 · 16 笔流水');
+});
+
 test('closing and reopening a pending creation retains one global task and its submitted name', async () => {
   const pending = deferred(); const h = harness(); await readyCreate(h, '合成冻结名称'); h.io('create', () => pending.promise);
   const submitting = h.submit(); await flush(); await h.close(); assert.equal(h.controller.status().dialogOpen, false);
