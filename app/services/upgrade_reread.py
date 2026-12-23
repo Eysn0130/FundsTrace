@@ -120,13 +120,16 @@ from .cases import ServiceError
 #      with a suffix of its own side (借方发生额_取, 贷方发生额_存) is that column.
 #  25  table-structure-reading-v8 (F80): a counterparty account written as the
 #      row's own account names no counterparty; the row is no longer its own payer and payee.
-REREAD_GENERATION = 25
+#  26  amount-sign-reading-v4: a negative beside a written flag is read by its
+#      balances and its own ledger's usage, and an own ledger whose flags all
+#      stand against its balances by the balances.
+REREAD_GENERATION = 26
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {25: "6dccb133bdc391263af47c34a54f1d4e"}
+READINGS_PINNED = {26: "d08819699d05c102bf86a8863d07d03a"}
 
 
 def readings_digest():
