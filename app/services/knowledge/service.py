@@ -25,7 +25,7 @@ from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 
 from ... import paths as app_paths
-from . import engine as engine_files, evidence, intake, library, lookup, materials, notes, offline, organize, paths, review
+from . import agent, engine as engine_files, evidence, intake, library, lookup, materials, notes, offline, organize, paths, review
 from . import staging as staging_files, vault
 
 CHANGED = "当前案件或会话已经改变。"
@@ -226,6 +226,9 @@ class KnowledgeService:
         self.journal = paths.knowledge_root() / "events.jsonl"
         self.journal_failed = False
         lookup.owners[paths.knowledge_root()] = self
+        # The library lock above is held, so no question of another process is using these.
+        if left := agent.sweep(paths.knowledge_root() / "scratch"):
+            self.record("scratch_left", folders=left)
 
     # -- bookkeeping
 

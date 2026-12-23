@@ -5,12 +5,15 @@ and the review profile, checked by official_review_runtime.verify. The profile i
 copied into a per-question folder and pointed at this library's MCP endpoint and
 the relay's per-question key. No credentials, shell, persistent chat or browser.
 """
+from contextlib import contextmanager, suppress
 import hashlib
+import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
 import time
 
 from .. import model_runtime, official_review_runtime
@@ -73,15 +76,65 @@ def profile_text(source, model):
     return config.replace(_GATE_AUTH, "'Bearer ' + process.env.KB_MCP_KEY")
 
 
+def _leads_away(path):
+    try:
+        found = os.lstat(path)
+    except OSError:
+        return True
+    return stat.S_ISLNK(found.st_mode) or bool(
+        getattr(found, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def discard(folder):
+    """Remove a question's folder. The Harness can write below Windows' 260-character limit, where a
+    plain path neither deletes the file nor the folders above it; the extended form reaches it."""
+    target = os.path.abspath(folder)
+    if os.name == "nt" and not target.startswith("\\\\"):
+        target = "\\\\?\\" + target
+    shutil.rmtree(target, ignore_errors=True)
+    if os.path.isdir(target):
+        # Read-only content: open the folders on the way down, then try once more.
+        with suppress(OSError):
+            os.chmod(target, stat.S_IRWXU)
+        for base, folders, files in os.walk(target):
+            # Never through a link or a Windows junction to somewhere else.
+            folders[:] = [name for name in folders if not _leads_away(os.path.join(base, name))]
+            for name in (*folders, *files):
+                path = os.path.join(base, name)
+                if not _leads_away(path):
+                    with suppress(OSError):
+                        os.chmod(path, stat.S_IRWXU)
+        shutil.rmtree(target, ignore_errors=True)
+
+
+def sweep(scratch):
+    """Remove what stopped or failed questions left behind; returns how many folders would not go."""
+    for left in scratch.glob("chat-*"):
+        discard(left)
+    return sum(1 for _ in scratch.glob("chat-*"))
+
+
+@contextmanager
+def question_folder(scratch):
+    """One question's private folder. Failing to tidy it up never costs the user an answer already given;
+    whatever a stopped or failed question left behind goes with the next one, since the service runs one
+    task at a time."""
+    scratch.mkdir(parents=True, exist_ok=True)
+    sweep(scratch)
+    folder = Path(mkdtemp(dir=scratch, prefix="chat-"))
+    try:
+        yield folder
+    finally:
+        discard(folder)
+
+
 def ask(store, provider, question, *, harness, cli, scratch, concise=False, scope="case"):
     """Search scope is bound by the engine's MCP endpoint, one library per question."""
     if scope not in ("case", "general"):
         raise ValueError("Unknown knowledge scope")
     bound = endpoint(store)
     node, source = Path(harness["node"]), Path(harness["profile"])
-    scratch.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=scratch, prefix="chat-") as tmp:
-        work = Path(tmp)
+    with question_folder(scratch) as work:
         home = work / "dsh"
         profile = home / "profiles" / PROFILE
         profile.mkdir(parents=True)

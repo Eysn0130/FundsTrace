@@ -68,6 +68,49 @@ def test_the_product_tree_carries_what_the_proxy_block_loads():
     assert "undici" in runtime.PACKAGES
 
 
+def test_a_folder_that_cannot_be_removed_does_not_cost_the_answer(tmp_path, monkeypatch):
+    # Windows reports a file past its path limit as "directory not empty" on the folders above it.
+    remove = shutil.rmtree
+
+    def stuck(path, ignore_errors=False, **_options):
+        if not ignore_errors:
+            raise OSError(41, "directory not empty")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", stuck)
+        with agent.question_folder(tmp_path / "scratch") as first:
+            (first / "note").write_text("SYN", "utf8")
+            answer = "SYN answer"
+    assert answer and first.exists() and shutil.rmtree is remove
+    # The next question clears it and leaves nothing of its own.
+    with agent.question_folder(tmp_path / "scratch") as second:
+        assert not first.exists() and second.is_dir()
+    assert not list((tmp_path / "scratch").iterdir())
+
+
+def test_a_question_folder_past_the_windows_path_limit_is_removed(tmp_path):
+    with agent.question_folder(tmp_path / "scratch") as folder:
+        deep = str(folder)
+        prefix = "\\\\?\\" if os.name == "nt" else ""
+        while len(deep) < 300:
+            deep = os.path.join(deep, "native-cache-segment")
+        os.makedirs(prefix + deep)
+        with open(os.path.join(prefix + deep, "addon.node"), "wb") as file:
+            file.write(b"SYN")
+    assert not list((tmp_path / "scratch").iterdir())
+
+
+def test_read_only_leftovers_are_removed_when_the_service_starts(tmp_path):
+    inner = tmp_path / "chat-left" / "locked"
+    inner.mkdir(parents=True)
+    (inner / "note.txt").write_text("SYN")
+    (inner / "note.txt").chmod(0o444)
+    inner.chmod(0o555)
+    (tmp_path / "profile").mkdir()
+    assert agent.sweep(tmp_path) == 0
+    assert [p.name for p in tmp_path.iterdir()] == ["profile"]
+
+
 @contextmanager
 def _gateway():
     """A synthetic library endpoint with one tool and a model that answers at once."""

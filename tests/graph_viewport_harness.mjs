@@ -573,9 +573,26 @@ test('text contrast follows the paper theme without changing glyph metrics or re
   text.fill(ctx);
   assert.equal(calls[0][0],'rgba(24,24,24,.91)');
   assert.equal(calls[1],'ink');
+  // An export paints on white paper while the screen keeps its dark theme.
+  viewport.setPrinting(true);
+  try { text.fill(ctx); } finally { viewport.setPrinting(false); }
+  assert.equal(calls.splice(-2)[0][0],'rgba(255,255,255,.91)');
   text.zoom=.05;text.fill(ctx);
   assert.equal(calls.length,3);assert.equal(calls[2],'ink');
   assert.deepEqual(text.attrs,{fontSize:13,stroke:null});
+});
+
+test('an exported picture switches both the ink and its edge, and gives the screen theme back',()=>{
+  const app=readFileSync(new URL('../static/app.js',import.meta.url),'utf8');
+  const start=app.indexOf("  const PRINT_PAPER ="), end=app.indexOf('  const imageExportQueue',start);
+  assert.ok(start>0&&end>start);
+  const applyPrintInk=vm.runInContext(`(()=>{${app.slice(start,end)};return applyPrintInk;})()`,context);
+  const text={attrs:{fill:'#dfe3ea'},get:name=>({type:'text',name:'text-shape'})[name],
+    attr(name,value){if(arguments.length===1)return this.attrs[name];this.attrs[name]=value;}};
+  const restore=applyPrintInk([{getContainer:()=>({get:()=>[text]})}]);
+  assert.equal(text.attrs.fill,'#111111');assert.equal(viewport.labelEdge(),'rgba(255,255,255,.91)');
+  restore();
+  assert.equal(text.attrs.fill,'#dfe3ea');assert.equal(viewport.labelEdge(),'rgba(24,24,24,.91)');
 });
 
 test('a new reading zoom can start before the preceding camera is released',()=>{
