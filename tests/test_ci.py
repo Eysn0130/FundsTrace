@@ -122,6 +122,15 @@ class ShardTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "did not collect the same tests"):
                 regression.check_passes(temporary)
 
+    def test_the_two_passes_must_have_collected_the_same_ids(self):
+        items = [SimpleNamespace(nodeid=f"tests/test_a.py::test_case[{index}]") for index in range(9)]
+        renamed = [*items[1:], SimpleNamespace(nodeid="tests/test_a.py::test_case[other]")]
+        with tempfile.TemporaryDirectory(prefix="funds-trace-ci-pass-") as temporary:
+            self.passes(items, None, temporary)
+            self.deal(renamed, None, name="alone", directory=temporary)
+            with self.assertRaisesRegex(ValueError, "two passes"):
+                regression.check_passes(temporary)
+
     def test_both_passes_run_and_any_failure_is_kept(self):
         for codes, accounted, expected in (((0, 0), 3, 0), ((0, 5), 3, 0), ((1, 0), 3, 1), ((0, 2), 3, 2),
                                            ((5, 5), 0, 5)):
@@ -175,10 +184,10 @@ class ClassificationTests(unittest.TestCase):
             "static/graph-view.js": flags(*GROUPS),
             "static/vendor/G6-LICENSE": flags(*GROUPS),
             "frontend/knowledge/citation.mjs": flags("react", "desktop"),
-            # Packaged with the installer and read by tests/test_desktop_resources.py.
-            "LICENSE": flags("python"),
-            "THIRD_PARTY_NOTICES.md": flags("python"),
-            "docs/licensing.en.md": flags("python"),
+            # Packaged with the installer and read by tests/test_desktop_resources.py and desktop/tests.
+            "LICENSE": flags("python", "desktop"),
+            "THIRD_PARTY_NOTICES.md": flags("python", "desktop"),
+            "docs/licensing.en.md": flags("python", "desktop"),
             "tests/test_cases.py": flags("python"),
             "benchmarks/runner.py": flags("python"),
             "run.py": flags("python"),
@@ -323,7 +332,11 @@ class AffectedTests(unittest.TestCase):
                  "static/graph-view.js", "docs/importer.md"], root),
                 ["tests/test_changed.py", "tests/test_importer_rows.py", "tests/test_view.py",
                  "tests/test_many.py", "tests/test_some.py"])
-            self.assertEqual(ci.affected_tests(["docs/a.md"], root), [])
+            self.assertEqual(ci.affected_tests(["docs/a.md", "scripts/test.py"], root), [])
+            (root / "tests" / "test_desktop_resources.py").write_text("", encoding="utf-8")
+            (root / "tests" / "test_layout.py").write_text("layout_harness.mjs rows.csv", encoding="utf-8")
+            self.assertEqual(ci.affected_tests(["LICENSE", "tests/layout_harness.mjs", "tests/fixtures/rows.csv"], root),
+                             ["tests/test_desktop_resources.py", "tests/test_layout.py"])
             for index in range(20):
                 (root / "tests" / f"test_part{index}.py").write_text(f"part{index}", encoding="utf-8")
             self.assertEqual(len(ci.affected_tests([f"app/part{index}.py" for index in range(20)], root)),

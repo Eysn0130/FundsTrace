@@ -13,17 +13,23 @@ import sys
 import tempfile
 
 
-PYTHON_SHARDS = 18
-# These measure elapsed time, memory or their own process tree, so nothing else
-# may run beside them on a CI machine.
+PYTHON_SHARDS = 24
+# These measure elapsed time, memory or their own process tree, or give a child process a
+# time limit of which one undisturbed run already used a fifth, so nothing else may run
+# beside them on a CI machine.
 ALONE = frozenset(f"tests/test_{name}.py" for name in (
-    "agent_model", "bank_pair_scope_payload", "benchmarks", "capture_budget", "case_headroom",
-    "db_spill_guard", "db_thread_budget", "desktop_backend", "graph_benchmark",
-    "import_auto_resume", "import_completion_report", "import_process_recovery",
-    "import_queue_benchmark", "import_upload_benchmark", "intake_formats",
-    "intake_markup_safety", "knowledge_desktop", "knowledge_service", "mirror_pending_groups",
-    "model_runtime", "official_review_archive", "official_review_runtime",
-    "reread_memory_headroom", "validation_guard",
+    "account_workspace", "agent_model", "analysis_link", "analysis_workspace", "api_v1",
+    "bank_pair_scope_payload", "benchmarks", "canvas_editor", "capture_budget", "case_headroom",
+    "case_workspace", "context_workspace", "db_spill_guard", "db_thread_budget", "desktop_backend",
+    "first_screen_refresh", "graph_benchmark", "graph_expansion_layout", "graph_interaction",
+    "graph_routing", "graph_structure_layout", "import_auto_resume", "import_completion_report",
+    "import_preview_cache", "import_process_recovery", "import_queue_benchmark",
+    "import_upload_benchmark", "intake_formats", "intake_markup_safety", "knowledge_desktop",
+    "knowledge_service", "legacy_navigation", "mirror_pending_groups", "model_runtime",
+    "official_review_archive", "official_review_runtime", "reread_memory_headroom",
+    "reread_probe_cents", "reread_revision_guard", "table_cancellation_container",
+    "table_container_identity", "table_workspace", "trace_anchor_ui", "upgrade_case_retention",
+    "validation_guard",
 ))
 PASSES = ("together", "alone")
 _finished = 0
@@ -90,7 +96,7 @@ def pytest_sessionfinish(session):
 
 def check_passes(directory):
     """Every dealt test finished in exactly one pass; return how many there were."""
-    total, dealt = 0, set()
+    total, dealt, collections = 0, set(), set()
     for name in PASSES:
         records = [json.loads(path.read_text()) for path in Path(directory).glob(f"{name}-*.json")]
         if not records or any(record != records[0] for record in records):
@@ -100,6 +106,9 @@ def check_passes(directory):
             raise ValueError(f"the {name!r} pass finished {finished} of {records[0]['selected']} tests")
         total += finished
         dealt.add(records[0]["dealt"])
+        collections.add(records[0]["collected"].split()[0])
+    if len(collections) != 1:
+        raise ValueError("the two passes did not collect the same tests")
     if dealt != {total}:
         raise ValueError(f"the passes finished {total} tests; dealt {sorted(dealt)}")
     return total

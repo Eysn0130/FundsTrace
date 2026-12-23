@@ -21,7 +21,7 @@ AWAIT_TRAIN = (
     "之前 PR required 保持等待，不能合并。"
 )
 # Keep in step with scripts/test.py and the workflow's Python matrix and outputs.
-PYTHON_SHARDS = 18
+PYTHON_SHARDS = 24
 SHARD_REPORT = re.compile(r"([0-9a-f]{64}) ([0-9]+) ([0-9]+) ([0-9]+)")
 DOC_MEDIA = {
     ".avif", ".bmp", ".gif", ".ico", ".jpeg", ".jpg", ".png", ".svg",
@@ -33,7 +33,8 @@ DESKTOP_INPUTS = {
     "requirements-desktop.lock", "scripts/build_desktop_backend.py",
     "scripts/build-windows.ps1", "scripts/test-windows-installer.ps1",
 }
-# Shipped in the installer; tests/test_desktop_resources.py reads them from the checkout.
+# Shipped in the installer; PACKAGED_TEST and desktop/tests read them from the checkout.
+PACKAGED_TEST = "tests/test_desktop_resources.py"
 PACKAGED_DOCUMENTS = {
     "LICENSE", "THIRD_PARTY_NOTICES.md", "docs/licensing.md", "docs/licensing.en.md",
 }
@@ -58,7 +59,7 @@ def classify(paths):
                 or path == "docs/decision-acceptance.md"):
             required.update(GROUPS)
         elif path in PACKAGED_DOCUMENTS:
-            required.add("python")
+            required.update(("python", "desktop"))
         elif suffix == ".md":
             continue
         elif path.startswith("docs/") and (
@@ -113,9 +114,11 @@ def affected_tests(paths, root):
     ranked = []
     for path in dict.fromkeys(paths):
         source = PurePosixPath(path)
+        if path in PACKAGED_DOCUMENTS:
+            ranked.append([PACKAGED_TEST] if PACKAGED_TEST in tests else [])
+            continue
         # The runner's own name, "test", is a word in every file; only test_ci.py covers it.
-        if (path in tests or path.startswith("tests/") or path == "scripts/test.py"
-                or source.suffix not in {".py", ".js", ".mjs", ".cjs"}):
+        if path in tests or path == "scripts/test.py" or source.suffix.lower() == ".md":
             continue
         name = source.name if source.suffix != ".py" else (
             source.parent.name if source.stem == "__init__" else source.stem)
