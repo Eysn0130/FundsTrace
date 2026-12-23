@@ -48,7 +48,8 @@ def _query(binding, target):
 def _query_result(snap, target, *, bound=False, canvas=False):
     try:
         result = case_database.query(snap, target["sql"], row_limit=case_database.ROW_LIMIT if canvas else ROW_LIMIT,
-                                     char_limit=case_database.CHAR_LIMIT if canvas else CHAR_LIMIT, leads_only=bound)
+                                     char_limit=case_database.CHAR_LIMIT if canvas else CHAR_LIMIT, leads_only=bound,
+                                     guard_totals=canvas)
     except case_database.QueryError as error:
         if error.code in ("snapshot_closed", "io"):
             raise evidence.Unavailable(error.code) from None

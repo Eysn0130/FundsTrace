@@ -175,10 +175,11 @@ def test_registration_late_after_deadline_is_not_published(books, desktop, clien
 
 
 @pytest.mark.skipif(not os.environ.get("FT_HARNESS_STAGE"), reason="Requires local DSH runtime modules")
-def test_dsh_canvas_lifecycle(tmp_path):
+@pytest.mark.parametrize("name", ["lifecycle", "inference"])
+def test_dsh_canvas_lifecycle(tmp_path, name):
     import subprocess
     from pathlib import Path
 
-    subprocess.run([os.environ.get("FT_HARNESS_NODE", "node"), "desktop/harness/tests/canvas-lifecycle.mjs"],
+    subprocess.run([os.environ.get("FT_HARNESS_NODE", "node"), f"desktop/harness/tests/canvas-{name}.mjs"],
                    check=True, timeout=60, env={"PATH": os.environ["PATH"], "HOME": str(tmp_path),
                    "FT_HARNESS_STAGE": str(Path(os.environ["FT_HARNESS_STAGE"]).resolve())})

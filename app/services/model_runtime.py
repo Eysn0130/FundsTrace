@@ -410,7 +410,7 @@ class _Endpoints(Mapping):
 class _Process:
     def __init__(self, popen, port, build=None):
         self.popen, self.port, self.build = popen, port, build
-        self.slot = None
+        self.slot = self.device = None
         # Stopped to give the memory to a large write: a load it ends is not a failed start.
         self.yielded = False
 
@@ -633,10 +633,12 @@ class ModelRuntime:
         with self._state:
             builds = {role: process.build for role, process in self._processes.items() if process.build}
             device = self._device
-        profile = {"backend": "vulkan" if device else "cpu", "device": device.name if device else "cpu",
-                   "offload_layers": qwen_device.LAYERS if device else 0, "prefix": inference_slot.POLICY,
-                   "adapter_sha256": device.identity if device else None}
+        # Part of every calibration: the backend and its split, as with the CPU variants. The adapter itself is
+        # only recorded, or no measurement would hold on another user's machine.
+        profile = {"backend": "vulkan" if device else "cpu",
+                   "offload_layers": qwen_device.LAYERS if device else 0, "prefix": inference_slot.POLICY}
         parameters = sha256((_PARAMETERS_SHA256 + json.dumps(profile, sort_keys=True)).encode()).hexdigest()
+        profile |= {"device": device.name if device else "cpu", "adapter_sha256": device.identity if device else None}
         return {"parameters_sha256": parameters, "threads": self._threads,
                 "qwen_threads": self._qwen_threads,
                 "weights": {role: self._weights[role]["sha256"] for role in ROLES},
@@ -774,6 +776,10 @@ class ModelRuntime:
             if process is not None and process.alive():
                 return process.port
             if process is not None:
+                if process.device and process.build and not process.yielded:
+                    # It ended by itself while serving on the display adapter (a driver reset, no memory
+                    # left): the next load is on the CPU, not on the same adapter again and again.
+                    self._device = None
                 self._stop(role)
             if reason := self._reason(role):
                 raise Unavailable(reason)
@@ -858,6 +864,7 @@ class ModelRuntime:
             raise _StartFailed("spawn") from None
         process = _Process(popen, port)
         process.slot = slot
+        process.device = self._device if role == RECHECK else None
         # Registered at once so that close() can end it mid-load; served only
         # after every check below has passed.
         with self._state:

@@ -30,7 +30,7 @@ from pathlib import Path
 import duckdb
 
 from .. import db, funds_projection, table_import, table_time_formats, time_precision
-from . import case_database_check as check, import_row_clock
+from . import case_database_check as check, case_money_guard, import_row_clock
 
 TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_members")
 
@@ -660,9 +660,16 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
 
 
 def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=CELL_LIMIT,
-          timeout=TIMEOUT_SECONDS, leads_only=False):
-    """Run one checked SELECT on the snapshot and return a fixed-order, bounded text result."""
+          timeout=TIMEOUT_SECONDS, leads_only=False, guard_totals=False):
+    """Run one checked SELECT on the snapshot and return a fixed-order, bounded text result.
+    With `guard_totals`, a total mixing currencies or counting a payment twice is refused."""
     with checked_read(snap, sql, timeout) as checked:
+        if guard_totals:
+            currencies, folded = snap.connection.execute(
+                """select list(distinct coalesce(currency,'') order by coalesce(currency,'')),
+                   count(fact_key)>count(distinct fact_key) from ledger_rows""").fetchone()
+            if refused := case_money_guard.refusal(checked.tree, currencies or (), folded):
+                raise QueryError("total", refused)
         # Fixed order: the statement's own ORDER BY, else every column left to right.
         wrapper = "select * from json_execute_serialized_sql(?)" + ("" if checked.ordered else " order by all")
         cursor = snap.connection.execute(wrapper, [checked.tree])

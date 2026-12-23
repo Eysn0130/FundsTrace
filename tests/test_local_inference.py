@@ -6,6 +6,7 @@ import pytest
 
 from app.services import inference_slot, model_runtime, qwen_device
 from app.services.official_review_gateway import OfficialReviewProvider
+from app.services.decisions.queue import runtime_revision
 from test_agent_model import channel, chat, lab, request
 from test_canvas_query import binding, books, desktop, register, send
 from test_decisions_queue import Domain, Runtime, make_queue, receipt, run
@@ -60,6 +61,32 @@ def test_only_a_failed_device_start_can_fall_back(lab, monkeypatch, stage):
         assert starts == [(device, None), (None, None)]
         assert before["parameters_sha256"] != after["parameters_sha256"]
         assert after["backend"] == "cpu" and after["offload_layers"] == 0
+
+
+def test_a_calibration_holds_on_every_adapter_of_the_same_backend(lab):
+    runtime, revisions = lab.runtime(), set()
+    for output in (ADAPTERS, ADAPTERS.replace("Vulkan4", "Vulkan1").replace("RTX 3070 Ti Laptop GPU (8018", "RTX 4090 (24564")):
+        runtime._device = qwen_device.select(output)
+        assert runtime.facts()["adapter_sha256"] == runtime._device.identity
+        revisions.add(runtime_revision(runtime))
+    assert len(revisions) == 1
+    runtime._device = None
+    assert runtime_revision(runtime) not in revisions
+
+
+@pytest.mark.parametrize("yielded", [False, True])
+def test_an_adapter_that_ends_the_server_is_not_used_again(lab, monkeypatch, yielded):
+    runtime = lab.runtime()
+    runtime._device = device = qwen_device.select(ADAPTERS)
+    monkeypatch.setattr(qwen_device, "probe", lambda *args: device)
+    monkeypatch.setattr(qwen_device.Device, "parameters", lambda self, defaults: defaults)
+    runtime._ensure(model_runtime.RECHECK)
+    process = runtime._processes[model_runtime.RECHECK]
+    process.yielded = yielded  # Stopped for a large write: says nothing about the adapter.
+    process.popen.kill()
+    process.popen.wait(5)
+    runtime._ensure(model_runtime.RECHECK)
+    assert runtime.facts()["backend"] == ("vulkan" if yielded else "cpu")
 
 
 def test_changed_inference_profile_never_borrows_an_adoption_gate(make_case, make_queue):
