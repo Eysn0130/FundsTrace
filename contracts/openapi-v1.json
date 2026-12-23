@@ -573,18 +573,11 @@
             "title": "Currency"
           },
           "currency_counts": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/CurrencyCount"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Currency Counts"
+            "items": {
+              "$ref": "#/components/schemas/CurrencyCount"
+            },
+            "title": "Currency Counts",
+            "type": "array"
           },
           "event_summary": {
             "anyOf": [

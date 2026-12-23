@@ -177,7 +177,8 @@ class CaseStats(ContractModel):
     amount_total: Amount | None
     currency: str | None
     amount_totals: list[ProjectedCurrencyAmount]
-    currency_counts: list[CurrencyCount] | None = None
+    # Always sent; an omission would stay absent (exclude_unset), never read as none.
+    currency_counts: list[CurrencyCount] = Field(default_factory=list)
     tmin: str | None = None
     tmax: str | None = None
     time_basis: Literal["utc", "unqualified", "mixed"] | None = None
