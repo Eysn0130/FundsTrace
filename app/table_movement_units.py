@@ -3,7 +3,7 @@ import datetime
 import re
 import unicodedata
 from bisect import bisect_right
-from collections import Counter, defaultdict
+from collections import defaultdict
 from decimal import Decimal
 
 from . import table_import as source, table_sign_declarations, unit_statement_reading, unit_suspicion
@@ -318,206 +318,38 @@ def _business_note(value, *, reference_slot=False):
     return bool(re.fullmatch(r"[a-zA-Z0-9_-]+|[a-zA-Z0-9]+,[a-zA-Z0-9/ ]+|。", tail))
 
 
-# What follows a printed notice is read by what it is, never by the absence of a unit word: the ways to
-# write a scale have no end. A complete description is a reference with a known label, a reference alone,
-# or a number and an organisation. (unit-statement-reading-v3)
-_REFERENCE = re.compile(r"[A-Za-z0-9]{6,32}")
-_LABEL = re.compile(
-    r"(?:理财|赎回|申购|认购|购买|买入|卖出|到期|兑付|返还|分红|基金|本息|本金|利息|转账|汇款|货款|消费|退款|退货|提现|充值|"
-    r"支付|代付|代发|付款|收款|还款|缴费|话费|手续费|服务单|订单|工资|报销|存款|取款|贷款|放款|保费|付息|结息|派息|起息)+")
-_LABEL_PINYIN = re.compile(r"(?:huankuan|zhuanzhang|fukuan|shoukuan|huokuan|tikuan|cunkuan|jiekuan|gongzi|baoxiao)+", re.I)
-_ORGANISATION = re.compile(r"[0-9]{6,16},([一-鿿()]{2,48}(?:银行|公司|分行|支行|中心))")
-# 分行 and 分公司 are places; 费用, 信用 and 结算 are no assignment.
-_METER = re.compile(
-    r"[万萬千仟亿億兆百佰拾十半番磅扩擴增角毫厘釐倍折元圆圓円圜币幣镑鎊钞鈔盾铢%‰÷×*=:]|[$¢£¤¥€₩₽￥]|分(?!行|公司|局|店|部|校|院|期|中心)|"
-    r"单位|單位|口径|比例|比率|列示|先令|便士|[港美日英欧澳加韩坡]纸|欧罗|美刀|精确|[以按为為作乘除]|(?<![费信通])用|(?<![结清])算|[计計记記]|"
-    r"[全整][表部单份体]|所有|[各每]|以下|以上|本[表页列单]|[此该]|省略|[去抹补補缺少移]|后面|前面|尾数|[位零]|"
-    r"(?i:thousand|hundred|million|billion|yuan|jiao|dollar|pound|cents?|penny|pence|grand|lakh|crore|scale|unit|factor|amount|balance)")
-_SMALL_SCALE = re.compile(r"(?:x?1?0+)?(?:k|w|m|b|t|mn|bn|mm|rm|fen|wan|qian|bai|yi|mil|mln|bln|thou|ten|won|yen|euro|baht)|x?1?0+", re.I)
-# 以K计, thousand, 按佰计: the whole text behind a notice is a scale (a hole in the readings before v3).
-_BARE_SCALE = re.compile(
-    r"(?:数|数字|金额)?(?:以|按|用)?(?:(?:x?1?0+)?(?:k|w|m|b|mn|bn|rm|fen|yuan|wanyuan)|x1?0+|(?:in[- ]?)?(?:thousands?|hundreds?|millions?)"
-    r"|[百佰拾兆镑]|便士|港纸|日钞|美钞|欧罗)(?:计|记|位|为准)?", re.I)
-_FOREIGN_CASH = re.compile(r"[美日港欧英澳加韩坡][钞鈔纸紙]|英磅|韩圜|^港$")  # a currency by its everyday name
-_NOTICE_DESCRIPTIONS = 3
-_OWN_DESCRIPTIONS = 20  # from here on, what stands behind the notice is each row's own description
+# What stands behind the notice's slash is written by the payer or names the transaction. Its place decides, not its
+# words: no unit is taken from it and no row waits for it (漏万, 3万元货款, USD20481). Two things excepted, both complete
+# declarations: one that names the table or all of its figures speaks for the table, one that names no such range for
+# its own row. (unit-statement-reading-v3)
+_SCALE_WORDS = "[万萬千仟亿億兆百佰拾十毫厘釐角分元圆圓块]"
+_FIGURES = "(?:金额|金額|余额|餘額|数额|數額|数字|数值|数据|发生额|發生額|流水|交易)"
+_RANGE = "(?:所有|全部|各笔|每笔|每个|以下|以上|其余|其他|后续)"
+_WHOLE_TABLE = re.compile(
+    r"(?<![代仪钟手电水气])(?:[本此该整全]表|表[内中])|[本此该](?:页|文件|列)|各行(?!各业)|每行|本(?:对账单|报表|明细|清单)|[下后]同[)。]?$"
+    rf"|{_RANGE}.{{0,8}}?{_FIGURES}.{{0,2}}?(?:均|全|都|一律|统一|已|[以按为是用]|单位|[缩扩放乘除×÷*/=:(])"
+    rf"|{_FIGURES}(?:均|全部|都|一律|统一)(?:[以按为是已用缩扩放乘除×÷]|{_SCALE_WORDS})"
+    rf"|{_RANGE}(?:均|都|一律|统一)?[以按为](?:人民币)?{_SCALE_WORDS}")
+_OF_SCALE = re.compile(r"[万萬千仟亿億兆百佰角厘釐毫倍番元圆圓币幣位零%‰×÷*]|分(?:计|列|为|表|记|$)|缩|扩|放大|乘|除以|比例|口径|单位|單位|折[算合]|换算|"
+                       r"thousand|million|billion|cents?|" + _CURRENCY_CODE, re.I)
+_SCALE_ALONE = re.compile(
+    rf"(?:数|数字|金额)?(?:以|按|用)?(?:人民币|美元)?{_SCALE_WORDS}+(?:计|记|列示|为单位|位|为准|为主)?"
+    r"|(?:数|数字|金额)?(?:以|按|用)?(?:(?:x?1?0+)?(?:k|w|m|b|mn|bn|rm|fen|yuan|wanyuan)|(?:in[- ]?)?(?:thousands?|hundreds?|millions?))(?:计|记|位|为准)?",
+    re.I)
 
 
-def _notice(value):
-    """(the notice exactly as printed, what follows its slash), or None."""
+def _behind_notice(value):
+    """What a remark says behind the bank's printed account notice, or None where it is no such remark."""
     match = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
-    return (re.split("[/／]", value.strip(), maxsplit=1)[0], match[2].strip()) if match else None
+    return match[2].strip() if match else None
 
 
-_MEASURE_WORD = re.compile(
-    r"thousand|hundred|million|billion|yuan|jiao|qian|wan|dollar|pound|scale|unit|factor|amount|balance|rate|ratio|percent|"
-    r"times|multipl|divid|conver|curren|exchange|cents|penny|pence|mille|grand|lakh|crore|kilo|decimal|danwei|beilv|express|minor|shift|point|[0-9]pow", re.I)
-
-
-def _is_reference(token):
-    """An identifier: six characters with four digits, that is no figure, no scale and names no measure or currency."""
-    return bool(_REFERENCE.fullmatch(token) and sum(char.isdigit() for char in token) >= 4
-                and not re.fullmatch(r"[0-9]{1,7}|[0-9]*0{3}|[0-9]+(?:[kwmbt]|mn|bn|mm)|[a-z]*[0-9]0{3,}[a-z]*", token, re.I)
-                and not _MEASURE_WORD.search(token) and not _names_code(token))
-
-
-def _names_code(token):
-    letters = {run.upper() for run in re.findall(r"[A-Za-z]+", token)}
-    return any(code in run for run in letters for code in source._ISO_CURRENCIES | {"RMB"})
-
-
-def _described(tail):
-    """Whether what follows the notice is, as a whole, one of the closed business descriptions."""
-    organisation = _ORGANISATION.fullmatch(tail)
-    if organisation:
-        return not _metered(organisation[1])
-    if _LABEL_PINYIN.fullmatch(tail):
-        return True
-    token = re.match(r"[A-Za-z0-9]+", tail)
-    return bool(token and _is_reference(token[0]) and (token.end() == len(tail) or _LABEL.fullmatch(tail[token.end():])))
-
-
-def _metered(tail):
-    """Whether anything here could size, count or convert an amount. Deliberately wide."""
-    if _METER.search(tail) or any(name in tail for name in unit_suspicion._CURRENCY_NAMES):
-        return True
-    wordy = len(re.findall("[一-鿿]", tail)) >= 4  # 10-转账汇款 : a code beside words; 10 or 100 alone may be a factor
-    return any(_MEASURE_WORD.search(token) or re.fullmatch(r"[0-9]+(?:[kwmbt]|mn|bn|mm)", token, re.I) or not _is_reference(token) and (
-        _SMALL_SCALE.fullmatch(token) and not (wordy and token.isdigit()) or _names_code(token)
-                                             or re.search(r"[0-9]", token) and re.search(r"[A-Za-z]", token) and len(token) < 6)
-               for token in re.findall(r"[A-Za-z0-9]+", tail))
-
-
-def _unmeasured(tail):
-    """Chinese words this reader does not know, with nothing in them, nor in a figure beside them, about a scale."""
+def _declares(tail):
+    """"table", "row" or "": what a complete declaration of a scale behind the notice speaks for."""
     words = re.sub(r"\s+", "", tail)
-    return bool(re.search(r"[一-鿿]{2}", words)
-                and not any(len(token) >= 4 and token.isdigit() and not _is_reference(token)
-                            for token in re.findall(r"[A-Za-z0-9]+", words))
-                and not (_metered(words) or _statement(tail) or _note_unit_cue(tail) or _SCALE_TAIL.search(words)
-                         or _MEASURE.search(words) or _REFERENCE_INSTRUCTION.search(words)))
-
-
-def _repeated_notices(claims, regions, in_record):
-    """The (region, column, notice) printed word for word before three different descriptions.
-
-    A form the bank prints in front of whatever the transaction was is no
-    ruling on the figures, and its slash ends it. Each place comes with how
-    many descriptions it was printed before.
-    """
-    found = defaultdict(set)
-    for pos, col, _, value in claims:
-        region, notice = regions(pos), _notice(value)
-        if notice and in_record(region, pos) and _described(notice[1]):
-            found[region, col, notice[0]].add(notice[1].casefold())
-    return {place: len(tails) for place, tails in found.items() if len(tails) >= _NOTICE_DESCRIPTIONS}
-
-
-def _figures(row, items):
-    """The one figure the row writes in these columns, or None."""
-    texts = [text for item in items if (text := source._text(source._value(row, item)).replace(",", ""))]
-    return Decimal(texts[0]) if len(texts) == 1 and re.fullmatch(r"[-+]?[0-9]+(?:[.][0-9]+)?", texts[0]) else None
-
-
-# 购汇(美元折港币): the name of an exchange, two currency names and nothing else. It names no figure.
-_EXCHANGE = re.compile(r"(?:个人|对公|跨境|即期|远期|自动)?(?:购汇|结汇|售汇|结售汇|换汇|外汇买卖|外币兑换|" + _LABEL.pattern + r")[(](?P<one>[一-鿿]{2,5})折(?P<other>[一-鿿]{2,5})[)]")
-_OWN_STEPS = 20
-
-
-def _exchange_label(tail):
-    """The currency such a label converts into, or None."""
-    match = _EXCHANGE.fullmatch(tail)
-    if not match:
-        return None
-    codes = [source._source_currency(match[name]) for name in ("one", "other")]
-    return codes[1] if codes[0] != codes[1] and source._ISO_CURRENCIES.issuperset(codes) else None
-
-
-# Two typed letters, none of which starts a scale, a unit or a sub-unit (K W M B T Y Q F J H D S), and no country's code.
-_INITIALS = re.compile(r"(?!CC|CG|CL|CN|CR|CV|CX|CZ|GG|GL|GN|GP|GR|LC|LR|LV|NC|NG|NL|NP|NR|NZ|PG|PL|PN|PR|PC|PP|RP|ZL|VC|VG|VN)[CGLNPRVXZ]{2}", re.I)
-_NO_PARTY = re.compile(r"\b(?:in|per|all|as|by|each|every|sen|hao|fen|li|total|figures?|sums?|shown|cash|money|values?|local)\b", re.I)
-
-
-def _aside(tail, amount):
-    """A remark that is the row's own amount, a foreign party, or two letters that can state no scale."""
-    if re.fullmatch(r"[0-9]{4,12}", tail):
-        return amount == Decimal(tail) and not _SMALL_SCALE.fullmatch(tail)
-    party = re.fullmatch(r"[0-9]{6,16},([a-z][a-z .,&()'-]{7,60})", tail, re.I)  # an account number and a foreign name
-    if party:
-        return not (_metered(party[1]) or _NO_PARTY.search(party[1]) or _statement(tail) or _note_unit_cue(tail))
-    return bool(_INITIALS.fullmatch(tail))
-
-
-def _printed_currencies(rows, candidates):
-    """The currencies these rows print, or None where one row prints none that is read."""
-    items = candidates.get("currency", ())
-    found = {source._source_currency(text) for row in rows for item in items if (text := source._text(source._value(row, item)))}
-    return found if found and found <= source._ISO_CURRENCIES else None
-
-
-def _scale_proved(steps):
-    """Whether the figures as written close the chain: twenty steps, half of all, and 99 in 100 of those any factor closes."""
-    return bool(steps and steps[0] >= _OWN_STEPS and steps[0] * 2 >= steps[1] and steps[0] * 100 >= steps[2] * 99)
-
-
-def _steps(rows, candidates):
-    """(steps the figures close as written, neighbouring pairs that differ, all that any power of ten closes).
-
-    Neighbouring balances differ by a posting's amount. None where the rows
-    give no such pair, or only one of the two columns ever writes decimals.
-    """
-    movement = [item for field in _MOVEMENT for item in candidates.get(field, ())]
-    pairs = [(amount, balance) for row in rows
-             if (amount := _figures(row, movement)) is not None
-             and (balance := _figures(row, candidates.get("balance", ()))) is not None]
-    if not pairs:
-        return None
-    whole = [all(figure == figure.to_integral_value() for figure in column) for column in zip(*pairs)]
-    if whole[0] != whole[1]:
-        return None
-    closed = dict.fromkeys((Decimal(1), *(Decimal(10) ** n for n in (-4, -3, -2, -1, 1, 2, 3, 4))), 0)
-    moved = 0
-    for (before, held), (after, left) in zip(pairs, pairs[1:]):
-        step = abs(left - held)
-        moved += bool(step)
-        for factor in closed:
-            closed[factor] += bool(step) and step in {abs(before) * factor, abs(after) * factor}
-    own = closed.pop(Decimal(1))
-    return own, moved, own + sum(closed.values())
-
-
-# Words by which a remark would speak of more than its own row.
-_OF_THE_TABLE = re.compile(r"[本此该整全]表|[全整][部体份]|[本此该]列|本页|所有|各[行笔]|每[行笔]|以下|以上|表[内中格]|列示|口径|统一|单位|單位")
-
-
-def _moved(body, candidates):
-    """The rows whose own amount is what the balance moved by, read the way the table is printed.
-
-    The row it opens from has to print the same currency. A table whose rows
-    do not close far more often one way than the other proves none.
-    """
-    movement = [item for field in _MOVEMENT for item in candidates.get(field, ())]
-    read = [(number, _figures(row, movement), _figures(row, candidates.get("balance", ())),
-             [source._text(source._value(row, item)) for item in candidates.get("currency", ())]) for number, row in body]
-    closed = {1: set(), -1: set()}
-    for one, other in zip(read, read[1:]):
-        if None in one[1:3] or None in other[1:3] or one[2] == other[2] or one[3] != other[3]:
-            continue
-        step = abs(one[2] - other[2])
-        if step == abs(other[1]):
-            closed[1].add(other[0])
-        if step == abs(one[1]):
-            closed[-1].add(one[0])
-    more, less = sorted(closed.values(), key=len, reverse=True)
-    if len(more) < 2 * len(less):
-        return frozenset()
-    # Printed out of order: its balance is its own alone, and just one row printed the one it opened from.
-    holders = Counter((tuple(currency), balance) for _, _, balance, currency in read if balance is not None)
-    for number, amount, balance, currency in read:
-        if amount and balance is not None and holders[tuple(currency), balance] == 1:
-            if sum(holders[tuple(currency), balance + turn * amount] for turn in (1, -1)) == 1:
-                more.add(number)
-    return more
+    if _WHOLE_TABLE.search(words) and (_OF_SCALE.search(words) or _statement(tail)):
+        return "table"
+    return "row" if _statement(tail) or _SCALE_ALONE.fullmatch(words) else ""
 
 
 def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None):
@@ -582,7 +414,6 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         return {item["index"] + 1 for field, items in mapping.items() if field != "summary" for item in items
                 if "index" in item}
     mapped = {first + 1: mapped_columns(initial)}
-    layouts = {first + 1: initial}
     for pos in range(first + 2, len(rows) + 1):
         row = rows[pos - 1]
         if not row or included is not None and pos not in included:
@@ -593,7 +424,6 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             scalar_columns[pos] = unit_columns(candidates)
             record_scopes[pos] = record_columns(candidates)
             mapped[pos] = mapped_columns(candidates)
-            layouts[pos] = candidates
     preamble_cells = sum(bool(source._text(cell)) for row in rows[:first] for cell in row or ())
     by_region = defaultdict(list)
     release = unit_statement_reading.active()
@@ -611,12 +441,6 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             notice = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
             if notice and re.match(r"[0-9]{6,16},[一-鿿]", notice[2]) and _business_note(value):
                 reference_slots.add((region, col, notice[1]))
-    printed, chains = {}, {}
-    if unit_statement_reading.version() >= 3:
-        printed = _repeated_notices(
-            claims, lambda pos: boundaries[max(bisect_right(boundaries, pos) - 1, 0)],
-            lambda region, pos: region in bank_headers and pos > region
-            and _record_row(rows[pos - 1], record_scopes[region]))
     for pos, col, (scope, subject, unit), value in claims:
         region = boundaries[max(bisect_right(boundaries, pos) - 1, 0)]
         if pos in boundaries:
@@ -626,64 +450,23 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         # no longer finds once its closed narrative phrases are removed states
         # no unit. Everything else reads exactly as the former reading.
         if (release and pos > region and scope not in {"另表", "本文件"} and col not in mapped[region]
-                and _record_row(rows[pos - 1], record_scopes[region]) and unit_suspicion.release(value)
-                and not (unit_statement_reading.version() >= 3 and (printed_note := _notice(value))
-                         and _FOREIGN_CASH.search(printed_note[1]))):
+                and _record_row(rows[pos - 1], record_scopes[region]) and unit_suspicion.release(value)):
             continue
         if (unit_statement_reading.version() >= 2 and pos > region and col <= len(rows[region - 1])
                 and source._text(rows[region - 1][col - 1]) in {"备注", "摘要", "摘要说明"}
                 and _record_row(rows[pos - 1], record_scopes[region])):
             notice = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
-            behind = notice[2].strip() if notice and unit_statement_reading.version() >= 3 else ""
-            described = _business_note(value, reference_slot=bool(notice and (region, col, notice[1]) in reference_slots))
-            bare = bool(behind and _BARE_SCALE.fullmatch(behind))
-            measured = bool(behind and not _business_note(value) and not _ORGANISATION.fullmatch(behind) and _metered(behind))
-            if described and not bare and not measured:
-                continue
-            if notice and (region, col, _notice(value)[0]) in printed:
-                tail = _notice(value)[1]
-                if _described(tail):
+            if notice and unit_statement_reading.version() >= 3:
+                speaks_for = _declares(_behind_notice(value))
+                if not speaks_for:
                     continue
-                exchange = _exchange_label(tail)
-                own = [item for field in _MOVEMENT for item in layouts[region].get(field, ())]
-                aside = not exchange and _aside(tail, _figures(rows[pos - 1], own))
-                # A description with a word or code in it that could size a figure: 摊位费, 百货, USD20481.
-                in_passing = (described and measured and not bare and printed[region, col, _notice(value)[0]] >= _OWN_DESCRIPTIONS
-                              and not _OF_THE_TABLE.search(re.sub(r"\s+", "", tail)))
-                if exchange or aside or in_passing or _unmeasured(tail):
-                    if region not in chains:
-                        end = next((n for n in boundaries if n > region), len(rows) + 1)
-                        body = [(n, row) for n, row in enumerate(rows[region:end - 1], region + 1)
-                                if row and (included is None or n in included)]
-                        money = [item for field in _MONEY for item in layouts[region].get(field, ())]
-                        silent = not scalar_columns[region] and all(
-                            item["unit"] == "元/默认基础单位" for item in money)
-                        labels = sum(at in range(region, end) and bool((said := _notice(text)) and (
-                            _exchange_label(said[1]) or _aside(said[1], _figures(rows[at - 1], own))))
-                                     for at, _, _, text in claims)
-                        said_so = Counter(said[1] for at, _, _, text in claims if at in range(region, end) and (said := _notice(text)))
-                        chains[region] = (_steps([row for _, row in body], layouts[region]), silent, labels * 100 <= len(body),
-                                          _printed_currencies([row for _, row in body], layouts[region]),
-                                          _moved(body, layouts[region]), said_so, len(body))
-                    steps, silent, rare, currencies, moved, said_so, size = chains[region]
-                    if in_passing and not exchange and not aside:
-                        # Printed over and over it may be the table's own rule; on a row or two it is that row's.
-                        if silent and _scale_proved(steps) and said_so[tail] * 100 <= size:
-                            if pos in moved:
-                                continue  # the balance moved by this very figure: same currency, same scale as the rest
-                            claim = _Claim((pos, col, "", "", "", bool(signed_contract)))
-                            claim.text = texts[pos, col]
-                            by_region[region, pos].append(claim)
-                            continue
-                    elif silent and _scale_proved(steps) and (
-                            rare or not exchange and not aside) and (
-                            not exchange or currencies and exchange not in currencies):
-                        # Nothing here speaks of the table (one converted into another currency would
-                        # print that currency): this row alone waits.
-                        claim = _Claim((pos, col, "", "", "", bool(signed_contract)))
-                        claim.text = texts[pos, col]
-                        by_region[region, pos].append(claim)
-                        continue
+                if speaks_for == "row":
+                    claim = _Claim((pos, col, "", "", "", bool(signed_contract)))
+                    claim.text = texts[pos, col]
+                    by_region[region, pos].append(claim)
+                    continue
+            elif _business_note(value, reference_slot=bool(notice and (region, col, notice[1]) in reference_slots)):
+                continue
         if pos > region and col in scalar_columns[region]:
             scalar = source._unit_token(rows[pos - 1][col - 1])
             if scalar in source._UNIT or scalar in MINOR_UNITS:

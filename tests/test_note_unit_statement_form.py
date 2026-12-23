@@ -600,7 +600,11 @@ def test_v2_business_notes_retain_their_amounts_without_changing_v1(note, column
                                   "交易金额均为万元人民币", "交易金额均为美元", "每笔数字扩大百倍", "合成订单，本表以分计", "余额×100", "交易金额(千元)"])
 def test_v2_disclaimer_never_masks_a_second_scale(tail):
     note = "测试账户提示，余额请以账户余额为主/" + tail
-    assert read(csv_bytes(records([note, "", "", ""])))[0] == []
+    raw = csv_bytes(records([note, "", "", ""]))
+    assert read(raw, reading=2)[0] == []
+    # v3: behind the notice only a complete declaration counts, for its own row unless it names a wider range.
+    assert read(raw)[0] == (AMOUNTS if tail == "100" else AMOUNTS[1:] if tail in {
+        "货款，金额单位：万元", "按分计", "余额×100", "交易金额(千元)"} else [])
 
 
 @pytest.mark.parametrize("standalone", [False, True])
@@ -652,9 +656,9 @@ def test_only_the_reference_after_a_repeated_notice_is_read_as_a_code(other, acc
     assert read(raw, reading=1)[0] == []
     assert read(raw, reading=2)[0] == (AMOUNTS if accepted else [])
     if other == "08":
-        assert read(csv_bytes(records([prefix + other, "", "", ""])))[0] == []
+        assert read(csv_bytes(records([prefix + other, "", "", ""])), reading=2)[0] == []
         other_column = raw.replace("测试账户通知".encode(), "其他账户通知".encode(), 1)
-        assert read(other_column)[0] == []
+        assert read(other_column, reading=2)[0] == []
 
 @pytest.mark.parametrize("note", ["本行取现，手续费3.25元，金额按分计", "本行取款，手续费3.25万元", "本行取款100元"])
 def test_the_cash_fee_label_cannot_authorize_a_scale_or_rewrite_the_amount(note):
@@ -705,159 +709,62 @@ def held(raw, reading=None, suffix=".csv"):
 DESCRIPTIONS = [NOTICE + tail for tail in ("SYN6581A服务单", "SYN6582B转账", "SYN6583C货款")]
 
 
-def test_v3_three_descriptions_after_one_printed_notice_state_no_unit():
-    raw = bank_table(DESCRIPTIONS)
-    assert held(raw) == (130, [])
-    assert held(raw, 2)[0] == held(raw, 1)[0] == 0
-    # Two descriptions, one of them twice or in other letters, are not three.
-    assert held(bank_table([*DESCRIPTIONS[:2], DESCRIPTIONS[1]]))[0] == 0
-    assert held(bank_table([NOTICE + name + "退款" for name in ("SYN6581", "syn6581", "Syn6581")]))[0] == 0
-    # The notice has to be the same word for word, half- and full-width marks included.
-    for other in ("其他账户本行通知，余额请以账户余额为主/", NOTICE.replace("，", ",")):
-        assert held(bank_table([*DESCRIPTIONS[:2], other + "SYN6583C货款"]))[0] == 0
-        assert held(bank_table([*DESCRIPTIONS, other + "SYN6584D货款"]))[0] == 0
+UNIT_NOTE = NOTICE + "金额单位：万元"
+# What payers write there, words and figures of size included: their place says they are no unit.
+PAYERS = """SYN6581A服务单 100 08 4.03 zz USD USD20481 USD1000 美元 12500W 120000 摊位费合成 合成百货公寓 合成万佳货款 合成万科物业 房租三千
+2026.7.10-2026.8.9租百 20481993w合成往来 （5万十20481） 合成百货行 收2041元补万3075元 SYN6584D货款3万元 合成万佳货款3万元 货款全部付清3万元
+各行各业货款3万元 合成手表中号3000元 购汇（美元折港币） 单价300元/人 漏万 后三位省略 银行漏万 20481现记204.81 合成甲，乙丙 98765432,SYNTHETIC-TRADING
+合同全部金额3万元 所有费用3万元 每笔手续费2元 代表人合成万某""".split()
+ROW = """单位：万元 金额单位：万元 货款，金额单位：万元 金额以万元列示 按分计 以分计 万元 按佰计 thousand 以K计 10K 余额×100 交易金额(千元)
+本笔金额以万元计 本行金额以万元列示""".split()
+TABLE = """本表以分计 本表金额以万元列示 SYN6584D货款，本表以分计 全表按分计 整表缩小1000倍 此表单位万元 所有金额以万元列示 所有交易金额均已缩小100倍
+以下金额以分计 以下按佰计 全部金额单位：万元 各笔金额以千元计 金额均为万元 交易金额均为美元 数据统一百元 每笔数字扩大百倍 其余交易金额按万元计 金额单位：万元（下同）
+本页金额以万元计 各行均以万元计 本表币种：港币""".split()
 
 
-def test_v3_an_unknown_name_behind_a_reference_waits_on_its_own_row_however_often_it_is_printed():
-    unknown = [NOTICE + f"SYN658{i}D合成业务" for i in range(4, 7)]
-    assert held(bank_table([*DESCRIPTIONS, *unknown])) == (127, [5, 6, 7])
-    assert held(bank_table([*DESCRIPTIONS, *[NOTICE + f"SYN658{i}D理财起息" for i in range(4, 7)], NOTICE + "huankuan"])) == (130, [])
+@pytest.mark.parametrize("tail", PAYERS)
+def test_v3_words_behind_the_notice_are_no_unit(tail):
+    assert held(bank_table([NOTICE + tail])) == (130, [])
+    assert held(bank_table([NOTICE + tail] * 40)) == (130, [])
 
 
-MEASURES = """以分计 按分计 单位：万元 金额单位：万元 SYN6584D货款3万元 货款按千计 USD 美元 折合港币 比例1 100 SYN6584D货款，本表以分计
-金额均为万元 余额×100 0.01 千元 按HKD列账 以K计 按K计 以W计 以M计 K计 数以K为准 K W M 10K thousand inthousands in-thousands x1000 X100
-以ｋ计 以Ｗ计 １０Ｋ 以佰计 按佰计 按拾计 以兆计 佰位 后三位省略 省略三位 去掉三个零 去掉后三位 后面补三个零 抹去尾数三位 左移两位 缺两位
-补两个0 后补00 以镑计 以便士计 按港纸计 按日钞计 美钞 欧罗 以美计 RM KRMB RMBK CNYK USDK USD1000 yuan 以yuan计 fen 以fen计 wanyuan
-US$ HK$ S$ 佰 拾 百 SYN6584D以K计 SYN6584D万 SYN6584D省略三位
-12500W 123456W 1234567K 12345678K SCALE1024 UNIT0100 AMOUNT0100 WANYUAN0001 THOUSAND0001 RATE7250 FACTOR0100 PERCENT0100
-USDTOHKD7800 CURRENCYHKD0001 CNYPERUSD7100 120000 125000 01000000 英磅 翻番 翻十番 精确到十 美纸 坡纸 十进 对半 半数
-数据已扩10000 数据增大10000 inK kilo tens
-US USA SG JP JPN EU CN CNH SEN HAO HUND 98765432,EXPRESSED-IN-SEN 98765432,ALL-IN-SEN 98765432,PER-MILLE
-CENTS1234 LAKH1234 CRORE1234 GRAND1234 KILO1234 DANWEI1234 BEILV0100 DECIMAL2024""".split()
+@pytest.mark.parametrize("tail", ROW)
+def test_v3_a_declaration_naming_no_range_holds_its_own_row(tail):
+    assert held(bank_table(["", NOTICE + tail])) == (129, [3])
 
 
-@pytest.mark.parametrize("tail", MEASURES)
-def test_v3_a_measure_after_the_notice_still_holds_the_table(tail):
+@pytest.mark.parametrize("tail", TABLE)
+def test_v3_a_declaration_for_the_table_holds_the_table(tail):
     assert held(bank_table([*DESCRIPTIONS, NOTICE + tail]))[0] == 0
-    # Printing it behind three references makes no name of it.
-    if "一" <= tail[0] <= "鿿":
-        assert held(bank_table([*DESCRIPTIONS, *[NOTICE + f"SYN658{i}D{tail}" for i in range(4, 7)]]))[0] == 0
 
 
-@pytest.mark.parametrize("tail", ["以K计", "thousand", "按佰计", "10K", "后三位省略", "USD1000", "12500W", "去掉三个零"])
-def test_v3_a_bare_scale_is_no_reference_behind_a_notice_with_an_organisation(tail):
-    raw = bank_table([NOTICE + "98765432,测试银行", NOTICE + tail])
-    assert held(raw)[0] == 0
-    assert held(bank_table([NOTICE + "98765432,测试银行", NOTICE + "SYN-8301"])) == (130, [])
-
-
-def test_v3_a_unit_note_beside_the_notice_still_holds_the_table():
+def test_v3_only_the_place_behind_the_notice_is_read_so():
+    # A unit note without the notice, in the remarks, below or in another column reads as before.
     assert held(bank_table([*DESCRIPTIONS, "单位：万元"]))[0] == 0
     assert held(bank_table(DESCRIPTIONS, tail=[["单位：万元", *[""] * 10]]))[0] == 0
+    assert held(bank_table(DESCRIPTIONS, tail=[["注", *[""] * 7, NOTICE + "合成万佳货款", "", ""]]))[0] == 0
+    raw = bank_table(DESCRIPTIONS).decode()
+    assert held(raw.replace("合成乙", '"' + NOTICE + '合成万佳货款"', 1).encode())[0] == 0
+    # The heading keeps its own scale whatever a remark says.
+    plan = table_import.parse(raw.replace("交易金额", "交易金额(万元)", 1).replace("交易余额", "交易余额(万元)", 1).encode(), suffix=".csv")
+    assert len(plan["rows"]) == 130 and str(plan["rows"][0]["amount"]) == "10300.00"
 
 
-UNREAD = NOTICE + "合成甲，乙丙"
-
-
-def test_v3_words_that_name_no_measure_hold_their_own_row():
-    assert held(bank_table([*DESCRIPTIONS, UNREAD])) == (129, [5])
-    # Without a notice established in this column, or with some or all figures in another scale, the table waits.
-    assert held(bank_table([*DESCRIPTIONS[:2], UNREAD]))[0] == 0
-    assert held(bank_table([*DESCRIPTIONS, UNREAD], scale=100))[0] == 0
-    assert held(bank_table([*DESCRIPTIONS, UNREAD], scale=100, since=65))[0] == 0
-    assert held(bank_table([*DESCRIPTIONS, UNREAD], scale=100, since=70))[0] == 0
-    # Most steps close by no factor at all.
-    assert held(bank_table([*DESCRIPTIONS, UNREAD], scale=7, since=26))[0] == 0
-    assert held(bank_table([*DESCRIPTIONS, UNREAD], n=20))[0] == 0
-
-
-@pytest.mark.parametrize("tail", ["4.03", "zz", "98765432,SYNTHETIC TRADING CO"])
-def test_v3_a_rare_remark_that_states_no_scale_holds_its_own_row(tail):
-    assert held(bank_table([*DESCRIPTIONS, NOTICE + tail]))[0] == (0 if tail == "4.03" else 129)
-    assert held(bank_table([*DESCRIPTIONS, *[NOTICE + tail] * 2]))[0] == 0  # more than one row in a hundred
-    assert held(bank_table([*DESCRIPTIONS, NOTICE + tail], scale=100))[0] == 0
-
-
-def test_v3_a_remark_repeating_the_rows_own_amount_is_no_scale():
-    rows = bank_rows([*DESCRIPTIONS, "", NOTICE + "250000"])
-    def shifted(amount):
-        out, step = [list(row) for row in rows], Decimal(amount) - Decimal(rows[4][5])
-        out[4][5] = f"{amount}.00"
-        for row in out[4:]:
-            row[9] = str(Decimal(row[9]) - step)
-        return ("\n".join(",".join(_quote(v) for v in row) for row in [BANK_HEADER, *out]) + "\n").encode()
-    assert held(shifted(250000)) == (129, [6])
-    assert held(shifted(250001))[0] == 0
-    rows[4][8] = NOTICE + "100000"
-    assert held(shifted(100000))[0] == 0
-
-
-OWN = [NOTICE + f"SYN65{i}A服务单" for i in range(10, 30)] + [NOTICE + "98765432,测试银行"]
-PASSING = ["USD20481", "摊位费合成", "合成百货公寓", "合成万佳货款3万元"]
-
-
-@pytest.mark.parametrize("tail", PASSING)
-def test_v3_a_word_of_size_in_one_rows_own_description_concerns_that_row_alone(tail):
-    at = len(OWN)
-    # The balance moves by that very figure: booked. Where it does not, that row alone waits.
-    assert held(bank_table([*OWN, NOTICE + tail])) == (130, [])
-    rows = bank_rows([*OWN, NOTICE + tail])
-    rows[at][5] = "777.77"
-    raw = ("\n".join(",".join(_quote(v) for v in row) for row in [BANK_HEADER, *rows]) + "\n").encode()
-    assert held(raw) == (129, [at + 2])
-    # Too few descriptions to know the slot, figures of another scale, or printed again and again.
-    assert held(bank_table([*DESCRIPTIONS, NOTICE + "98765432,测试银行", NOTICE + tail]))[0] == 0
-    assert held(bank_table([*OWN, NOTICE + tail], scale=100))[0] == 0
-    assert held(bank_table([*OWN, *[NOTICE + tail] * 2]))[0] == 0
-
-
-@pytest.mark.parametrize("tail", ["本表以分计", "单位：万元", "所有金额×100", "各笔省略三位", "以K计", "thousand", "全部翻十番", "以下按佰计"])
-def test_v3_a_declaration_for_the_table_holds_it_however_many_descriptions_stand_there(tail):
-    assert held(bank_table([*OWN, NOTICE + tail]))[0] == 0
-
-
-EXCHANGE = NOTICE + "购汇（美元折港币）"
-
-
-def test_v3_an_exchange_label_holds_its_own_row_where_the_chain_proves_the_scale():
-    assert held(bank_table([*DESCRIPTIONS, EXCHANGE])) == (129, [5])
-    # A wrong scale, too few steps, more than one in a hundred rows, no established notice, another unit.
-    assert held(bank_table([*DESCRIPTIONS, EXCHANGE], scale=100))[0] == 0
-    assert held(bank_table([*DESCRIPTIONS, EXCHANGE], n=20))[0] == 0
-    assert held(bank_table([*DESCRIPTIONS, EXCHANGE, EXCHANGE]))[0] == 0
-    assert held(bank_table([*DESCRIPTIONS[:2], EXCHANGE]))[0] == 0
-    assert held(bank_table([*DESCRIPTIONS, EXCHANGE, "单位：万元"]))[0] == 0
-    # The table prints the currency converted into: the label could speak of all of it.
-    assert held(bank_table([*DESCRIPTIONS, EXCHANGE], currency="HKD"))[0] == 0
-    assert held(bank_table([*DESCRIPTIONS, NOTICE + "购汇（美元折人民币）"]))[0] == 0
-
-
-@pytest.mark.parametrize("tail", [
-    "购汇（美元折港币100）", "购汇（美元折算港币）", "购汇（美元折港币）金额", "金额（美元折港币）", "本表（美元折港币）",
-    "购汇美元折港币", "（美元折港币）", "购汇（万元折港币）", "购汇（美元折美元）", "购汇（按美元折港币）", "购汇（美元折港币）货款",
-    *(name + "（美元折港币）" for name in ("计量单位", "单位", "口径", "列示", "计价", "换算", "记账", "全表", "整表", "全部交易", "所有交易",
-                                 "所有流水", "各笔", "每笔", "以下各笔", "此行以下", "本页", "报表", "全账户", "交易均已",
-                                 "其余交易", "数据", "流水", "对账单", "原始数据", "后续交易", "现已", "全数"))])
-def test_v3_any_other_wording_of_an_exchange_holds_the_table(tail):
-    for currency in ("CNY", "USD"):
-        assert held(bank_table([*DESCRIPTIONS, NOTICE + tail], currency=currency))[0] == 0
-
-
-def test_v3_reads_a_workbook_an_archive_and_each_region_the_same_way():
+def test_v3_reads_a_workbook_and_each_region_the_same_way():
     book = Workbook()
-    for row in [BANK_HEADER, *bank_rows([*DESCRIPTIONS, UNREAD])]:
+    for row in [BANK_HEADER, *bank_rows([*DESCRIPTIONS, UNIT_NOTE])]:
         book.active.append(row)
     stream = io.BytesIO()
     book.save(stream)
     assert held(stream.getvalue(), suffix=".xlsx") == (129, [5])
-    # A notice established in one region says nothing in the next.
-    second = [BANK_HEADER, *bank_rows([UNREAD])]
+    # A declaration for one region's table says nothing of the next.
+    second = [BANK_HEADER, *bank_rows([NOTICE + "本表以分计"])]
     assert held(bank_table(DESCRIPTIONS, tail=second)) == (130, list(range(133, 263)))
 
 
 def test_v3_books_and_rereads_a_bank_table_and_returns(client, database, make_case):
     cid = make_case("Synthetic printed notice")
-    raw = bank_table([*DESCRIPTIONS, UNREAD])
+    raw = bank_table([*DESCRIPTIONS, UNIT_NOTE])
     view = preview(client, cid, raw)
     assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (129, 1)
     job = complete(client, cid, view)
