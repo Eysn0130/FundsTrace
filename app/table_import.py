@@ -8342,14 +8342,58 @@ _NEUTRAL_UNIT_WORDS = frozenset({"账面", "帐面", "金额", "数额"})
 # A whole note that gives every amount of its table one unit: scope, measure, unit and nothing else.
 _ONE_UNIT_NOTE = re.compile(
     r"(?:本表区|本表|全表|整表)?(?:的?(?:交易|发生|账户)?(?:金额|数额|发生额|余额|数字|数值))?(?:的?单位)?"
-    r"(?:均|统一|全部|一律)?(?:以|按|为|是)?[:=]?[(\[]?(?P<unit>" + "|".join(sorted(_UNIT, key=len, reverse=True))
+    r"(?:均|统一|全部|一律)?(?:以|按|为|是)?(?:(?:人民币|rmb|cny)(?=[:=(]))?[:=]?[(\[]?(?P<unit>" + "|".join(sorted(_UNIT, key=len, reverse=True))
     + r")[)\]]?(?:计|为单位|列示|表示|记载|计量|计价)?")
+
+
+# Text that may speak of a scale: outside the records, a cell with any of it is read whole as a note or
+# holds the answer. Deliberately wide: a miss would let an answer pass over what the source writes.
+_UNIT_SPEECH = re.compile(
+    r"[元圆円$€£¥]|(?<!开户)(?<!工作)单位(?!名称|账|帐|地址|代码|编号)|计量|计价|省略|扩大|放大|乘|除以|'000|[x×*/]\s*1?0{2,}|"
+    r"(?:^|[以按为是:=(\[\s])(?:十|百|千|仟|万|十万|百万|千万|亿|角|分|厘|毫|毛|w|k|m|fen|jiao)(?:计|[)\].,;。]|\s|$)|"
+    r"\b(?:yuan|cents?|thousands?|millions?|billions?|unit|units|usd|hkd|eur|jpy|gbp|sgd|aud|cad|mop|twd)\b", re.I)
+
+
+def _unit_speech(rows, header_rows, candidates, first):
+    """The factors a member writes for its amounts: in text outside the records, in this region's unit
+    columns and, where a figure itself says yuan, in its money columns; None among them for text that may name a scale and is not read whole."""
+    from .table_movement_units import _record_row
+    fields = {*table_financial.MONEY_FIELDS, *table_contracts.MONEY_FIELDS}
+    records = {item["index"] for field in (*fields, "trade_time") for item in candidates.get(field, ()) if "index" in item}
+    columns = {item["index"] for field in fields for item in candidates.get(field + "_unit", ()) if "index" in item}
+    found = set()
+    for number, row in enumerate(rows, 1):
+        if not row or number in header_rows:
+            continue
+        if number > first:
+            found.update(_UNIT.get(_unit_token(row[column])) for column in columns if column < len(row) and _text(row[column]))
+        if number > first and _record_row(row, records):
+            if any(re.search("[元圆円]", _text(row[column])) for column in records if column < len(row)):
+                found.add(Decimal(1))
+            continue
+        for cell in row:
+            text = unicodedata.normalize("NFKC", _raw(cell)).strip() if isinstance(_raw(cell), str) else ""
+            if _UNIT_SPEECH.search(text):
+                found.add(_noted_factor(text))
+    return found
+
+
+def _unit_contradicted(row, candidates, speech):
+    """Whether the source writes, for the answered money cells of this row, another scale than the
+    answer or one that is not read: in the member (``speech()``) or in a note of the row."""
+    fields = {*table_financial.MONEY_FIELDS, *table_contracts.MONEY_FIELDS}
+    answered = [item for field in fields & candidates.keys() for item in candidates[field] if item.get("unit_stated")]
+    if not answered:
+        return False
+    factors = {item["factor"] for item in answered}
+    noted = {_noted_factor(_raw(cell)) for cell in row if isinstance(_raw(cell), str)} - {None}
+    return any(found - factors or len(factors) > 1 for found in (noted, speech()) if found)
 
 
 def _noted_factor(text):
     """The factor a note on units gives the whole table, or None where any of its words is not read."""
     value = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold().rstrip("。.")
-    match = _ONE_UNIT_NOTE.fullmatch(value)
+    match = _ONE_UNIT_NOTE.fullmatch(value[1:-1] if value.startswith("(") and value.endswith(")") else value)
     return _UNIT[match["unit"]] if match else None
 
 
@@ -11226,6 +11270,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         header_names, feedback_header_names = _region_row_headers(headers, profile)
         fixed_layout = _registered_feedback_layout(headers, profile)
         combined_column = table_counterparty.source_column(header_names) if profile == BANK_COMPONENT_TRIAL_PROFILE else None
+        unit_speech = {}
         movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
             raw_rows, header_no, candidates, profile, {*sections, *stated_headers} if stated_headers else sections,
             sheet.get("included_positions"),
@@ -11567,6 +11612,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         row, row_money_candidates, lambda: table_movement_units.notes(
                             movement_units, document["header_rows"][-1], index)):
                     money_problem, unit_origin = None, ""
+                header_row = document["header_rows"][-1]
+                if money_problem is None and _unit_contradicted(row, row_money_candidates, lambda: _carried(
+                        unit_speech, header_row, lambda: _unit_speech(
+                            raw_rows, {header_no + 1, *sections, *stated_headers, *document["header_rows"]},
+                            candidates, header_row))):
+                    money_problem, unit_origin = "unknown_unit", "原件另写有与所选计量单位不同或读不出的单位"
                 region_days = _stated_day_orders(sheet["path"], document["header_rows"][-1], headers, row_money_candidates)
                 stated_days.update(region_days)
                 row_money_candidates = _day_month_candidates(row_money_candidates, row, sheet["path"], headers,

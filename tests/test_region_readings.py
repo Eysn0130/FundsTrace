@@ -265,6 +265,37 @@ def test_two_columns_on_two_scales_are_left_to_the_rules():
                        units={("table.csv", 2): {3: "分"}}), "table.csv")[1] == []
 
 
+BASE_NOTES = ("单位：元", "金额单位：元", "金额单位：人民币元", "（金额单位：元）", "单位 元", "金额：元", "本表金额为元", "以元为单位", "人民币：元", "元")
+
+
+@pytest.mark.parametrize("note", [*BASE_NOTES, "金额单位：RMB'000", "单位：W", "合计：1,250.00元", "以百万计"])
+@pytest.mark.parametrize("place", ["above", "below"])
+def test_a_unit_written_outside_the_records_holds_another_answer(note, place):
+    table = (HEAD, _record("1250", "N1"))
+    line = (note, "制表：甲")
+    content, row = (_table(line, *table), 2) if place == "above" else (_table(*table, line), 1)
+    assert _rows(_read(content, units={("table.csv", row): {3: "分"}}), "table.csv")[1] == []
+
+
+@pytest.mark.parametrize("note", [*BASE_NOTES, "开户行：某某分行", "单位名称：合成百货", "币种：人民币"])
+def test_text_that_writes_the_answered_unit_or_none_leaves_the_answer(note):
+    content = _table((note, "制表：甲"), HEAD, _record("1250", "N1"))
+    plan = _read(content, units={("table.csv", 2): {3: "元"}})
+    assert [amount for amount, _ in _rows(plan, "table.csv")[1]] == ["1250.00"]
+
+
+@pytest.mark.parametrize("written,word", [("分", "元"), ("万元", "元"), ("美分", "分"), ("元", "分")])
+def test_a_unit_column_that_writes_another_unit_holds_its_blank_rows(written, word):
+    content = _table((*HEAD, "金额单位"), (*_record("1250", "N1"), written), (*_record("1250", "N2"), ""))
+    assert _rows(_read(content, units={("table.csv", 1): {3: word}}), "table.csv")[1] == []
+
+
+def test_a_figure_that_says_yuan_puts_its_column_on_no_other_scale():
+    content = _table(HEAD, _record("1250元", "N1"), _record("1250", "N2"))
+    assert _rows(_read(content, units={("table.csv", 1): {3: "分"}}), "table.csv")[1] == []
+    assert len(_rows(_read(content, units={("table.csv", 1): {3: "元"}}), "table.csv")[1]) == 2
+
+
 @pytest.mark.parametrize("order", ["dmy", "mdy"])
 def test_a_column_that_proves_both_orders_takes_no_answer(order):
     row = lambda day, serial: _record("1.00", serial, when=f"{day} 09:00:00")
