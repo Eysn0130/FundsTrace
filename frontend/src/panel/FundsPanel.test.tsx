@@ -42,17 +42,25 @@ function renderedClick(button: HTMLButtonElement) {
 
 describe('FundsPanel host isolation', () => {
   it('lists the period, pending groups and per-currency counts only when the service gives them, and never turns an unknown amount into zero', async () => {
-    const dense = { ...stats('1'), flows: 3, tmin: '2026-01-01 10:00:00', tmax: '2026-01-28 10:55:00', undecided_group_count: 0,
+    const dense = { ...stats('1'), flows: 3, tmin: '2026-01-01 10:00:00', tmax: '2026-01-28 10:55:00', undecided_groups: [{ currency: 'CNY', count: 2 }, { currency: '', count: 1 }],
       amount_totals: [{ currency: 'CNY', amount: '9999999999999999.99' }, { currency: 'USD', amount: null }], currency_counts: [{ currency: 'CNY', count: 2 }, { currency: 'USD', count: 1 }] };
     const bound = session('1', 'dense', 0, { stats: async () => dense as CaseStats });
     const view = render(<FundsPanel host={host(bound.value)} />);
     await screen.findByRole('button', { name: '核对流水 HOST-1' });
     const facts = view.container.querySelector('.case-facts')!;
-    expect(within(facts as HTMLElement).getByText('待认定组数').nextElementSibling?.textContent).toBe('0');
+    expect([...within(facts as HTMLElement).getByText('待认定组数').nextElementSibling!.children].map(node => node.textContent)).toEqual(['2 CNY', '1 未标注币种']);
+    const money = [...facts.querySelectorAll('.money-fact .currency-total')].map(node => node.textContent!.replace(/\s+/g, ' '));
     expect(within(facts as HTMLElement).getByText('交易时间范围').nextElementSibling?.textContent).toBe('2026-01-01 10:00:00 – 2026-01-28 10:55:00');
-    const money = [...facts.querySelectorAll('.currency-total')].map(node => node.textContent!.replace(/\s+/g, ' '));
     expect(money).toEqual(['9,999,999,999,999,999.99 CNY2 笔', '金额待定 USD1 笔']);
     view.unmount();
+    const settled = render(<FundsPanel host={host(session('1', 'settled', 0, { stats: async () => ({ ...dense, undecided_groups: [] }) as CaseStats }).value)} />);
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    expect(within(settled.container.querySelector('.case-facts') as HTMLElement).getByText('待认定组数').nextElementSibling?.textContent).toBe('0');
+    settled.unmount();
+    const unknown = render(<FundsPanel host={host(session('1', 'unknown', 0, { stats: async () => ({ ...dense, undecided_groups: null }) as CaseStats }).value)} />);
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    expect(unknown.container.querySelector('.case-facts')!.textContent).not.toMatch(/待认定组数/);
+    unknown.unmount();
     const plain = session('1', 'plain', 0);
     const old = render(<FundsPanel host={host(plain.value)} />);
     await screen.findByRole('button', { name: '核对流水 HOST-1' });
