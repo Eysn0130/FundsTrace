@@ -1557,6 +1557,7 @@ def track_bulk(body: BulkTrackIn):
                 # or no record on that side.
                 detail[-1]["reason"] = ("not_main" if navigation["status"] == "not_main" else
                                         "pending" if decision is not None and decision["status"] == "pending" else
+                                        "retained_until" if decision is not None and decision["rule"] == ledger_navigation.RETAINED else
                                         "undetermined" if navigation["reasons"] else "no_candidates")
                 if detail[-1]["reason"] == "pending":
                     # Where the dot is: the anchor's edge, or its own subtotal
