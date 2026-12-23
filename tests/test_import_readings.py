@@ -466,7 +466,8 @@ def test_too_few_places_or_months_leave_the_day_order_open():
     ({"记账日期": lambda day: f"{day + dt.timedelta(1):%Y-%m-%d}"}, "dmy"),  # booked the next day
     ({"起息日": lambda day: f"{day + dt.timedelta(1):%d-%b-%Y}"}, "dmy"),  # an English month
     ({"起息日": lambda day: f"{day:%b %d, %Y}"}, "dmy"),
-    ({"对账日期": lambda day: f"{day + dt.timedelta(9):%d/%m/%Y}"}, "dmy"),  # another column proves day first
+    ({"对账日期": lambda day: f"{day + dt.timedelta(1):%d/%m/%Y}"}, "dmy"),  # another column proves day first
+    ({"对账日期": lambda day: f"{day + dt.timedelta(9):%d/%m/%Y}"}, None),  # too far from the rows to be their day
     ({"对账日期": lambda day: f"{day + dt.timedelta(9):%m/%d/%Y}"}, None),  # or month first: against the chain
     ({"记账日期": lambda day: f"{day.year}-{day.day:02}-{day.month:02}"}, None),  # it states the refused day
     ({"记账日期": lambda day: f"{day:%d/%m/%y}"}, None),  # a two-digit year says nothing
@@ -477,7 +478,7 @@ def test_another_dated_column_backs_or_stops_the_chain(beside, order):
     if order is None and "%d" not in str(beside):
         many = _order(_dated(**beside)[1]())
         assert many == ([("day_order", 1, "dmy")] if next(iter(beside.values()))(dt.date(2026, 1, 3)) in (
-            "03/01/26", "2011-06-09") else [])
+            "03/01/26", "2011-06-09", "12/01/2026") else [])
 
 
 @pytest.mark.parametrize("line, order", [
@@ -569,6 +570,16 @@ def test_one_date_in_another_column_is_no_witness(heading, text):
     assert _order(region()) == []
     names = [*HEAD, heading]
     cells = [(i, dict(enumerate([*row, text if i == 9 else ""], 1))) for i, row in enumerate(rows, 2)]
+    beside = evidence_import.region("t.csv", 1, dict(enumerate(names, 1)), cells, decided={
+        1: "trade_time", 4: "direction", 5: "amount", 6: "balance"})
+    assert _order(beside) == []
+
+
+@pytest.mark.parametrize("heading", ["开卡日期", "合同日期", "发票日期", "建档日期", "申请日期", "对账单日期"])
+def test_a_few_old_dates_written_day_first_are_no_witness(heading):
+    rows, region = _dated(**SHORT)
+    names = [*HEAD, heading]
+    cells = [(i, dict(enumerate([*row, "25/03/2011" if i in (5, 9, 14) else ""], 1))) for i, row in enumerate(rows, 2)]
     beside = evidence_import.region("t.csv", 1, dict(enumerate(names, 1)), cells, decided={
         1: "trade_time", 4: "direction", 5: "amount", 6: "balance"})
     assert _order(beside) == []

@@ -1603,15 +1603,16 @@ def apply_rules(case_id, import_id, preview):
         return preview
     profile = imports._table_profile(session)
     ends = _region_ends(manifest, preview.get("table_summary") or {})
-    receipts, started = [], time.monotonic()
+    receipts, looked, started = [], False, time.monotonic()
     # Too few rows for the chain's minimum: the original is not read again.
     eligible = [(key, fields) for key, fields, _targets, _private in open_cells
                 if set(fields) & set(RULE_FIELDS) and key in ends and ends[key] - key[1] > import_balance_proof.MIN_STEPS]
     for (member, header), fields in _affordable(preview, eligible):
         # What one repreview cannot take, or takes too long to read, is left to the questions.
         if len(receipts) + len(set(fields) & set(RULE_FIELDS)) > RULE_BATCH or (
-                receipts and time.monotonic() - started > RULE_SECONDS):
+                looked and time.monotonic() - started > RULE_SECONDS):
             break
+        looked = True
         last = ends[member, header]
         scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
                  "region_last_row": last, "preview_revision": revision,

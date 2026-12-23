@@ -182,6 +182,8 @@ def test_a_dated_total_under_the_table_leaves_it_open(line):
 
 @pytest.mark.parametrize("line, found", [
     (["对方信息"], None), (["", "对方信息"], None), (["", "", "对方"], None), (["交易对手信息"], None), (["", "合成标题"], None),
+    *((["", ""] * side + [text], None) for side in (0, 1) for text in ("对方客户信息", "往来单位信息", "对方单位", "对方账户及户名")),
+    (["往来明细"], 2),
     (["合成银行交易明细"], 2), (["账户交易流水"], 2), (["查询结果：共 3 笔"], 2)], ids=str)
 def test_only_a_title_or_a_note_may_stand_alone_above_the_heading(line, found):
     assert _read(line, AMOUNT, *ROWS) == found
@@ -227,3 +229,25 @@ def test_a_directory_reads_as_the_same_files_packed_do(client, make_case):
     keys = ("accepted", "unresolved", "reason_counts")
     assert {key: response.json()["table_summary"][key] for key in keys} == {key: packed["table_summary"][key] for key in keys}
     assert all(document["header_rows"] == [1] for document in response.json()["table_summary"]["documents"])
+
+
+def test_the_balance_rule_stops_at_its_time_when_it_settles_nothing(client, make_case, monkeypatch):
+    from test_import_assessed_fields import _zip
+
+    # Money headings the rule has to look at, and a balance that never closes.
+    head = ["交易时间", "本方账号", "对方账号", "收支标志", "本次数额", "本次结存数", "摘要"]
+    rows = [[f"2026-01-{i + 1:02d} 10:00:00", "SYN-A", "SYN-B", "支出", "1.00", f"{(i * 7919) % 97}.00", "货款"] for i in range(24)]
+    looked, kept = [], import_queue._whole_region
+    monkeypatch.setattr(import_queue, "_whole_region", lambda *args, **more: looked.append(1) or kept(*args, **more))
+    headers = import_queue.settle_headers
+
+    def then_late(*args):
+        found = headers(*args)
+        looked.clear()
+        monkeypatch.setattr(import_queue, "RULE_SECONDS", -1)
+        return found
+    monkeypatch.setattr(import_queue, "settle_headers", then_late)
+    monkeypatch.setattr(import_queue, "enqueue", lambda *args, **more: 0)
+    preview(client, make_case(), _zip({f"{n}/明细.csv": _csv(head, *rows) for n in range(4)}), filename="合成.zip")
+    import_queue.settle(client.app, 10)
+    assert len(looked) == 1

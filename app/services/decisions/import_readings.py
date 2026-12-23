@@ -248,7 +248,8 @@ def _dated_column(region, place):
 
 def _witness(region, column, order, days, booked):
     """Whether something other than the chain speaks for `order`: True, False where anything speaks
-    against it, else None. `days` holds each row's day under both orders.
+    against it, else None. `days` holds each row's day under both orders. A column speaks for an order
+    only by dates that stand near the rows' own: that it writes its day first says nothing of a paper's date.
 
     Any cell may speak against an order. Only a column of the rows' own days, rows booked under days
     their source wrote out, or a stated period speaks for one."""
@@ -268,8 +269,8 @@ def _witness(region, column, order, days, booked):
         if proven == "both":
             continue
         sure = _dated_column(region, place)
-        if proven and (sure or proven != order):
-            votes.append(proven == order)  # one table writes its dates one way
+        if proven and proven != order:
+            votes.append(False)  # one table writes its dates one way
         beside([(index, _day(text, proven)) for index, text in enumerate(texts) if text], sure)
     for kind in (True, False):
         beside([(index, day) for index, (day, sure) in (booked or {}).items() if sure == kind], kind)
@@ -384,6 +385,18 @@ _GROUP_LABEL = re.compile(r"(?:本方|我方|对方|对手方?|对端|交易对�
                           r"金额|发生额|余额|时间|日期|其他|其它|基本|机构|渠道)+(?:信息|资料|要素|情况|栏|项)?")
 
 
+# What names one side of a posting, and what a title ends in.
+_SIDE_WORD = re.compile(r"对方|对手|对端|本方|我方|本端|双方")
+_PARTY_WORD = re.compile(r"往来|收款|付款|汇款|(?:单位|客户|账户|帐户|机构|交易)信息$")
+_TITLE_END = re.compile(r"(?:明细|流水|清单|对[账帐]单|报表)(?:表|单)?(?:[(（].*[)）])?$")
+
+
+def _upper_level(text):
+    """Whether a cell above a heading may be its upper level, which says whose the columns below it are."""
+    text = unicodedata.normalize("NFKC", text).strip(" :：")
+    return bool(_GROUP_LABEL.fullmatch(text) or _SIDE_WORD.search(text) or _PARTY_WORD.search(text) and not _TITLE_END.search(text))
+
+
 def _record(row, uses, width, scales):
     """Whether one original row states a posting under `uses` {column: field}, every typed cell readable.
     `scales` {column: factor or None} is what each money heading names."""
@@ -487,7 +500,7 @@ def header_row(rows, profile):
         times = {n for n, field in uses.items() if field == "trade_time"}
         if bool(money) == bool(times) or len(set(uses.values())) < 4 or any(
                 len(cells) > 1 or 1 not in cells
-                or _GROUP_LABEL.fullmatch(unicodedata.normalize("NFKC", cells[1]).strip(" :："))
+                or _upper_level(cells[1])
                 for above, cells in written.items() if above < number):
             continue
         body = [cells for below, cells in written.items() if below > number]
