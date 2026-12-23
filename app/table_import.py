@@ -877,7 +877,8 @@ def _own_number_currency_row(rows):
         note = _simplified(re.sub("[0-9*]", " ", note)).upper()
         plain = _longest_first(_foreign_currency_names() - _NAME_LIKE_CURRENCIES)
         use = "(?:现[汇钞]?|" + "|".join(_CURRENCY_ACCOUNT_WORDS) + ")*(?![\u4e00-\u9fff])"
-        if (re.search(rf"(?:{plain}){use}|{_foreign_currency_code()}", note)
+        if (re.search(rf"\$|多币种|本外币|(?:{plain}){use}|{_foreign_currency_code()}", note)
+                or re.search(rf"[#(\[/,、；:\-]\s*{plain}", note)  # whatever follows it (美元一般户)
                 or re.search(rf"(?<![\u4e00-\u9fffA-Z]){_foreign_currency_alternatives()}{use}", note)):
             return number
     return None

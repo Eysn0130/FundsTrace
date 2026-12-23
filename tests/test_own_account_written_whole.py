@@ -1,5 +1,7 @@
 """F81 (table-structure-reading-v9): the own number stated above a header is read
 whole, or not at all. All numbers are synthetic; expected values are written by hand."""
+import random
+import re
 import time
 
 import pytest
@@ -42,6 +44,9 @@ def stated(*rows, version=True):
     (f"{SPACED}对方账号:{OTHER}", SPACED), (f"{SPACED}张三", SPACED), (f"{SPACED}个人账户", SPACED), (f"{SPACED} 户名 张三", SPACED),
     (f"{SPACED} 2024年1月", SPACED), (f"{SPACED} 2024年度", SPACED), (f"{SPACED} 20240101", SPACED), (f"{SPACED} 202401", SPACED),
     (f"{SPACED} 10笔", SPACED), (f"{CARD} 2024-01", CARD), (f"{CARD} 20240101 20240331", CARD), (f"{CARD} 第1页", CARD),
+    (f"{CARD} 20240101 - 20240331", CARD), (f"{CARD} 202401-202403", CARD), (f"{CARD} 12月", CARD), (f"{CARD} 1类户", CARD),
+    (f"{SPACED}-张三", SPACED), (f"{CARD} 张**", CARD), (f"{CARD} *三", CARD), (f"{CARD} 合成市第2支行", CARD), (CARD + "①", CARD),
+    ("①" + CARD, CARD), (CARD + "²", CARD),
     # Letters and hyphens written into the number stay in it; a number that looks like days is one.
     (CARD + "-A1", CARD + "-A1"), (CARD + "-001A", CARD + "-001A"), ("1234-5678-90AB", "1234-5678-90AB"),
     ("6222-0000-0000-001X", "6222-0000-0000-001X"), ("SYN-0001-A", "SYN-0001-A"), ("ABC-DE-12345678", "ABC-DE-12345678"),
@@ -56,7 +61,7 @@ def test_the_number_is_read_whole(written, value):
 
 
 @pytest.mark.parametrize("written", [
-    "6222", "6222 0000", "1234567", "SYN 0001", "尾号0018", "20240101",
+    "6222", "6222 0000", "1234567", "SYN 0001", "尾号0018",
     f"{CARD} {OTHER}", f"{CARD}、{OTHER}", f"{CARD}/{OTHER}", f"{CARD}，{OTHER}", f"{CARD}-{OTHER}", f"{CARD} 张三 {OTHER}",
     f"{SPACED} 6222 0000 0000 0026", f"{SPACED}\n6222 0000 0000 0026", "01234 56789\n01234 56780",
     CARD + " 1", CARD + "/1", "6222****0018", "6222 **** **** 0018", "6222XXXXXXXX0018", "6.222E+15",
@@ -66,6 +71,18 @@ def test_the_number_is_read_whole(written, value):
     "12345678 12345679", "123456789 123456780", "01234 56789 01234 56780", "123 456 789 123 456 780",
     "12345678901 李四 12345678902", "1234567890和1234567891", f"{CARD} 和 12345678901",
     f"{CARD} 李四 6222  0000  0000  0026", f"{CARD} 李四 6222\t0000\t0000\t0026", f"{CARD} 某培训机构 {OTHER}",
+    # Hidden digits, however written.
+    "6222 0000 0000 XXXX", "6222 0000 0000 XXX8", "622200000000××××", "622200000000●●●●", "622200000000…", "622200000000...",
+    "622200000000####", "622200000000????", "XXXX 0000 0000 0018", "●●●●000000000018", "张三●●●●000000000018",
+    "6222 0000 0000 OO18", "6222-0000-0000-XXXX", "622200-XXXXXX-0018", "62220000xx000018",
+    "6222 0000 0000 张三 0018", "622200000000(后四位略)", "622200000000 尾号 0018",
+    # A letter suffix the groups cannot keep; a name written onto the digits.
+    f"{SPACED}-A", f"{SPACED} -A", f"{CARD} -A", "6222-0000-0000-0018ZHANG SAN", "Zhang San6222-0000-0000-0018",
+    "12345678ZHANG SAN", f"ZHANG SAN-{CARD}", f"{CARD}-ZHANG SAN",
+    # A last group that also reads as a day, a year or a count.
+    "12345678 2024", "12345678 001", "12345678 0571", "123456 789012 201201", "6222 0000 0000 2018年结单",
+    "6222 0000 0000 0010笔", "0200 0012 0900 1234 567元", f"{SPACED} 100笔", "6222 0000 0000 0018元户名：李四", f"{SPACED} 2024", f"2024 {SPACED}", "1234 5678 9012 1234 5678 9013",
+    "张三 13800138000", "张三 110101199001010011", "余额 123456789012", "传真 075588889999",
     "6222.0000.0000.0018", "6222…0018", "OSA6222 0000 0000 0018", "GB29 NWBK 6016 1331 9268 19",
 ])
 def test_a_part_of_a_number_or_one_of_several_is_never_taken(written):
@@ -75,13 +92,33 @@ def test_a_part_of_a_number_or_one_of_several_is_never_taken(written):
 
 def test_no_number_states_no_account():
     assert stated(["账号：见附件1"]) is None and stated(["账号：2024-01-01"]) is None
+    for days in ("20240101", "20240101-20240331", "202401-202403", "20240101120000"):
+        assert stated(["账户：全部 " + days]) is None
     assert stated(["对方账号：" + SPACED]) is None
 
 
 def test_a_remark_beside_the_whole_number_holds_nothing():
     for remark in ("账户：个人账户(2023版)", "账户：活期 2024年1月", "卡号：尾号0018", "卡号：共12345张", "账户：❶工资❷奖金❸津贴❹其他"):
         assert stated(["账号：" + SPACED, remark]) == SPACED, remark
-    assert stated(["账号：" + SPACED, "卡号：尾号0026"]) == "pending"
+    for other in ("卡号：尾号0026", "账号：XXXXXXXXXXXX0026 李四", "账号：6223 李四"):
+        assert stated(["账号：" + SPACED, other]) == "pending", other
+
+
+def test_a_number_written_over_two_cells_is_not_taken():
+    assert stated(["账号：62220000", "00000018"]) == "pending" and stated(["账号", "6222 0000 0000", "0018"]) == "pending"
+    assert stated(["账号：" + CARD, "20240101"]) == CARD
+
+
+def test_whatever_is_registered_stands_whole_in_the_source():
+    chance = random.Random(81)
+    numbers = [CARD, OTHER, SPACED, CARD + "-1", "6222-0000-0000-0018", "1234567890"]
+    beside = ["张三", "ZHANG SAN", "户名：李四", "对方账号：" + OTHER, "/CNY", "USD", "（美元）", " 2024-01-01 ", " 20240131 ", " 2024年1月",
+              "第1页", "****", "XXXX", "…", " 7 ", "A", "-B", "、", " ", "\n", "\t", "❶", "٣", "#", "：", "尾号0018", "_"]
+    for _ in range(4000):
+        parts = [chance.choice(numbers), *(chance.choice(beside) for _ in range(chance.randint(0, 4)))]
+        chance.shuffle(parts)
+        value = stated(["账号：" + chance.choice(("", " ")).join(parts)])
+        assert value in (None, "pending", *numbers) or re.search("[A-Z]", value) and value in "".join(parts), parts
 
 
 def test_a_number_the_read_length_cuts_is_not_taken():
@@ -148,7 +185,9 @@ def test_a_foreign_suffix_never_becomes_a_cny_default(client, make_case):
 @pytest.mark.parametrize("beside,foreign", [
     ("{}/usd", True), ("{} 张三 USD", True), ("{}(张三)美元", True), ("{} 现汇美元", True), ("{}，USD", True), ("{}、美元", True),
     ("{}:USD", True), ("{}USD户", True), ("张三美元{}", True), ("张三USD {}", True), ("{}/歐元", True), ("{}/美元現匯", True),
-    ("{}US$", True), ("{}港币", True), ("USD {}", True), ("USD{}", True), ("usd-{}", True), ("{}/CNY", False), ("{} 张福林", False), ("{} 不办理美元业务", False),
+    ("{}US$", True), ("{}$", True), ("{}（美元一般户）", True), ("{}/美元基本户", True), ("{}（美元资本金账户）", True), ("{}/港币往来户", True),
+    ("{}（外币一本通）", True), ("{}(多币种)", True), ("{}(本外币一本通)", True), ("{}-USD-1", True), ("{}USD户名：张三", True),
+    ("{}/USD开户行:合成行", True), ("{}美元账号名称：张三", True), ("{} 人民币一般户", False), ("{}港币", True), ("USD {}", True), ("USD{}", True), ("usd-{}", True), ("{}/CNY", False), ("{} 张福林", False), ("{} 不办理美元业务", False),
     ("{} 人民币户", False), ("{} 户名：美元张", False),
 ])
 def test_a_foreign_currency_written_beside_the_number(beside, foreign):
