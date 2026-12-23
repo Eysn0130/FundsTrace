@@ -353,7 +353,7 @@ BOOK_REASON = "收付标志与本账户余额变动相反，原表不足以认�
 # Spending lowers money held and raises money owed (a card, a loan). Interest
 # raises both, but only a deposit pays under one percent a year. Wages say
 # nothing (an employer pays them), nor does 服务费 (a shop receives it).
-_SPENDING = re.compile("消费|取现|取款|手续费|年费|工本费|短信费")
+_SPENDING = re.compile("消费|零售交易|取现|取款|手续费|年费|工本费|短信费")
 _INTEREST = re.compile("(?<![贷借]款)结息|存款利息")
 # Interest an account is paid, never one it pays: no tax, charge, loan or overdraft.
 _EARNED = re.compile("结息|入息|收息|利息收入|存款利息")
@@ -1004,10 +1004,12 @@ def _balance_meaning(ledger, moved):
     """(whether a ledger's balance is money "held" or "owed", None when nothing shows it, or "conflict";
     whether its postings show it, not the heading alone).
 
-    The table's own heading and the spending rows (two at least, one in ten
-    at most the other way) must not contradict each other; interest speaks
-    where neither does. Nothing proves money held where a debt is named. The bank's own classification column is read before
-    the free summary, where 消费 may also name a sale received.
+    Only postings prove money held: spending that lowers the balance (two
+    rows at least, one in ten at most the other way), or a deposit's
+    interest where no spending speaks. A heading may say "owed", and one
+    that contradicts the postings, or names a debt beside money held, makes
+    a conflict. The bank's own classification column is read before the free
+    summary, where 消费 may also name a sale received.
     """
     said = {fact.get("balance_kind") for fact in ledger} | {"owed" for fact in ledger if fact.get("card_ledger")}
     unclear = "unclear" in said
@@ -1023,13 +1025,19 @@ def _balance_meaning(ledger, moved):
             break
     shown = ("held" if spent["out"] >= 2 and spent["in"] * 10 < spent.total() else
              "owed" if spent["in"] >= 2 and spent["out"] * 10 < spent.total() else None)
+    proved = [fact for fact in ledger if fact["sign"] == "+" and len(moved.get(fact["row"], ())) == 1]
+    repaid = [fact for fact in proved if fact.get("repaid") and fact["flag"] == "in" and moved[fact["row"]] == {"out"}]
+    if (not shown and spent["in"] and not spent["out"] and repaid
+            and all(fact in repaid or "spend" in (fact.get("kind_wording"), fact.get("wording")) for fact in proved)):
+        shown = "owed"  # Nothing but purchases that raise it and repayments received that lower it.
     if heading and shown and heading != shown:
         return "conflict", True
     if not shown and not spent["in"] and heading != "owed" and _deposit_interest(ledger, moved):
         shown = "held"
-    if unclear and (heading or shown) == "held":
+    if unclear and shown == "held":
         return "conflict", True
-    return heading or shown, bool(shown)
+    # A title is no proof of money held: a card number to repay from stands beside a loan's table as well.
+    return shown or (heading if heading == "owed" else None), bool(shown)
 
 
 def _stands_before(ledger):

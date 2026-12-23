@@ -93,14 +93,15 @@ def test_interest_shows_a_deposit_only_at_a_deposits_rate(client, make_case, tim
     assert len(_undecided(records)) == (0 if read else 6)
 
 
-@pytest.mark.parametrize("title,expected", [("个人活期账户明细", "read"), ("个人贷款账户明细", "kept"), ("存贷款明细", "open")])
-def test_the_tables_own_title_says_whether_the_balance_is_held_or_owed(client, make_case, title, expected):
+@pytest.mark.parametrize("title,expected", [("个人活期账户明细", "open"), ("个人贷款账户明细", "kept"), ("存贷款明细", "open")])
+def test_a_title_keeps_the_flags_of_a_debt_and_turns_none(client, make_case, title, expected):
+    """A title that names a deposit is no proof: only the postings are (2026-12-23)."""
     movements = [("in", "20.00", "转账"), ("out", "5.00", "转账"), ("in", "9.00", "转账"), ("out", "2.00", "转账"),
                  ("in", "4.00", "转账")]
     rows = _book(A, movements, wrong=True)
     case_id, _ = _read(client, make_case, rows, body=(title + ",,,,,,,\n").encode() + _csv(HEADERS, rows))
     assert _money_flows(client, case_id) == {
-        "read": _flows(A, movements), "open": [],
+        "open": [],
         "kept": _flows(A, [(OTHER[way], amount, text) for way, amount, text in movements])}[expected]
 
 
@@ -129,6 +130,15 @@ def test_a_debt_that_spending_raises_keeps_its_flags(client, make_case):
     spent = [("out", "20.00", "消费"), ("out", "30.00", "消费"), ("in", "45.00", "还款"), ("out", "8.00", "消费"),
              ("in", "13.00", "还款")]
     case_id, records = _read(client, make_case, _book(A, spent, start="100.00", owed=True))
+    assert _money_flows(client, case_id) == _flows(A, spent) and not _undecided(records)
+
+
+def test_a_short_card_ledger_is_known_by_the_banks_word_for_a_purchase(client, make_case):
+    """Two purchases (交易类型 零售交易) and their repayment, the balance a debt: three rows, all against a deposit's reading."""
+    spent = [("out", "20.00", ""), ("out", "30.00", ""), ("in", "50.00", "")]
+    rows = [[*row, kind] for row, kind in zip(_book(A, spent, start="0.00", owed=True),
+                                              ("境内/银联零售交易", "境内/银联零售交易", "自动转账还款"))]
+    case_id, records = _read(client, make_case, rows, body=_csv([*HEADERS, "交易类型"], rows))
     assert _money_flows(client, case_id) == _flows(A, spent) and not _undecided(records)
 
 
@@ -519,6 +529,23 @@ def test_only_a_deposit_beside_no_word_of_debt_is_turned(client, make_case, besi
     body = _csv(["个人活期账户明细", beside, *[""] * 6], [HEADERS, *_book(A, SAVINGS, wrong=True)])
     case_id, _ = _read(client, make_case, None, body=body)
     assert _money_flows(client, case_id) == (_flows(A, SAVINGS) if turned else [])
+
+
+@pytest.mark.parametrize("title", [
+    "个人房贷明细", "消费贷明细", "小额信贷明细", "负债账户明细", "循环额度账户明细", "非按揭类个人贷款账户明细",
+    "不含利息的个人贷款账户明细", "借据明细", "放款收回明细"])
+def test_no_title_lets_a_card_number_turn_a_loan(client, make_case, title):
+    movements = [("out", "20.00", "放款"), ("in", "5.00", "收回"), ("out", "35.00", "放款"), ("in", "9.00", "收回"),
+                 ("out", "41.00", "放款"), ("in", "12.00", "收回")]
+    body = _csv([title, "储蓄卡号：SYN-9", *[""] * 6], [HEADERS, *_book(A, movements, owed=True)])
+    case_id, _ = _read(client, make_case, None, body=body)
+    assert _money_flows(client, case_id) in ([], _flows(A, movements))
+
+
+def test_one_purchase_and_one_repayment_say_nothing_beside_other_postings(client, make_case):
+    movements = [("out", "20.00", "消费"), ("in", "9.00", "还款"), ("in", "31.00", "转账"), ("out", "4.00", "转账")]
+    case_id, _ = _read(client, make_case, _book(A, movements, start="100.00", owed=True))
+    assert _money_flows(client, case_id) == []
 
 
 @pytest.mark.parametrize("title,beside,read", [
