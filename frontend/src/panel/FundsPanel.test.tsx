@@ -57,6 +57,10 @@ describe('FundsPanel host isolation', () => {
     await screen.findByRole('button', { name: '核对流水 HOST-1' });
     expect(within(settled.container.querySelector('.case-facts') as HTMLElement).getByText('待认定组数').nextElementSibling?.textContent).toBe('0');
     settled.unmount();
+    const unknown = render(<FundsPanel host={host(session('1', 'unknown', 0, { stats: async () => ({ ...dense, undecided_groups: null }) as CaseStats }).value)} />);
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    expect(unknown.container.querySelector('.case-facts')!.textContent).not.toMatch(/待认定组数/);
+    unknown.unmount();
     const plain = session('1', 'plain', 0);
     const old = render(<FundsPanel host={host(plain.value)} />);
     await screen.findByRole('button', { name: '核对流水 HOST-1' });
