@@ -64,6 +64,7 @@ const sidecar=await listen((req,res,raw)=>{
     return json({ticket});
   }
   assert.equal(b.method,'tools/call');
+  if(b.params?.name==='case_db_answer')return json({content:[{type:'text',text:b.params.arguments.text}]});
   leaked ||= visible(JSON.stringify(b.params));
   toolCalls++;
   json({content:[{type:'text',text:'synthetic schema'}]});

@@ -608,6 +608,9 @@ class Result:
     truncated: bool = False
     # The one row that counts and totals give over no record at all.
     empty: bool = False
+    # The listed rows themselves, for the program's own check of an answer.
+    columns: tuple = ()
+    rows: tuple = ()
 
 
 def digest(sql):
@@ -711,7 +714,8 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
     # Each record once, in the order it first appears.
     cited = () if clue else tuple(dict.fromkeys(known[:listed]))
     return Result(text, min(total, COUNT_LIMIT), listed, more, checked.tables, digest(sql), clue, cited, truncated,
-                  len(kept) == 1 and all(value in (None, 0) for value in kept[0]) and _totals_only(checked.tree))
+                  len(kept) == 1 and all(value in (None, 0) for value in kept[0]) and _totals_only(checked.tree),
+                  tuple(columns), tuple(kept[:listed]))
 
 
 def _totals_only(tree):

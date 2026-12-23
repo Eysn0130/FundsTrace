@@ -155,10 +155,6 @@ def test_a_plain_question_runs(sql):
     assert guard.refusal(tree(sql), ["CNY", "USD"], False) is None
 
 
-def test_the_statement_the_canvas_is_given_runs():
-    assert guard.refusal(tree(case_database_review.REVERSE), ["CNY", "USD"], True) is None
-
-
 @pytest.mark.parametrize("sql", [
     "select currency, sum(amount) from ledger_rows group by currency",
     "select currency, avg(amount) from ledger_rows group by currency",

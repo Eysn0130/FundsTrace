@@ -2,7 +2,6 @@
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 import json
-import re
 from uuid import uuid4
 
 from .. import analysis_snapshot, principal_ledger, table_financial
@@ -14,8 +13,6 @@ from .decisions import evidence, import_identity
 GROUPS = ("currency", "currency,way", "currency,amount", "currency,way,amount",
           "currency,own_account,way", "currency,own_account,way,amount",
           "currency,way,peer_account", "currency,way,peer_account,peer_name")
-# For the person's own questions only.
-CANVAS_GROUPS = (*GROUPS, "currency,way,month", "currency,way,summary")
 _FIELDS = frozenset({"trade_time", "trade_date", "time_part", "currency", *table_financial.MONEY_FIELDS,
                      *(field + "_unit" for field in table_financial.MONEY_FIELDS)})
 
@@ -62,7 +59,7 @@ def _has_subquery(expr):
 
 
 def _read(snap, page, limit):
-    if page.by not in CANVAS_GROUPS and page.group != ():
+    if page.by not in GROUPS and page.group != ():
         raise database.QueryError("group", "请选择所列分组方式。")
     # A group key is rebound as original typed values, including SQL NULL,
     # never parsed from the short display or retyped by the model.
@@ -70,12 +67,12 @@ def _read(snap, page, limit):
         _selection(checked)
         params = [checked.tree]
         selection = """with chosen as (
-            select l.*, strftime(l."time",'%Y-%m') "month", exists(select 1 from pending_members p where p.flow_no=l.flow_no) pending
+            select l.*, exists(select 1 from pending_members p where p.flow_no=l.flow_no) pending
             from ledger_rows l semi join json_execute_serialized_sql(?) f on f.flow_no=l.flow_no
         ) """
         if page.group is None:
             # Counterparties are listed largest first within a currency and way, so the first page answers "who most".
-            order = re.sub("(peer_account|summary)", r"total desc nulls last,observed desc nulls last,\1", page.by, count=1)
+            order = page.by.replace("peer_account", "total desc nulls last,observed desc nulls last,peer_account", 1)
             sql = selection + f""", ranked as (
                 select *, row_number() over (partition by {page.by},fact_key order by flow_no) rn
                 from chosen
@@ -175,26 +172,6 @@ class Drill:
             self.links.popitem(last=False)
         return handle
 
-    def _whole(self, snap, page):
-        """For the person's own question: the whole selection by currency and way, so that the answer is never a sum
-        the model made of the groups, and which side of the payment the counterparties are on."""
-        columns, rows = _read(snap, replace(page, by="currency,way", group=None, offset=0), self.rows)
-        parts = []
-        for row in rows:
-            one = dict(zip(columns, row))
-            total = "金额无法合计" if one["total"] is None else str(one["total"])
-            parts.append(f"{one['currency'] or '币种未写'} {one['way'] or '方向未定'} {one['transactions']} 笔 {total}"
-                         + (f"（另有 {one['excluded']} 条有冲突，未计入）" if one["excluded"] else "")
-                         + (f"（涉及 {one['pending']} 条待核）" if one["pending"] else ""))
-        text = "所选流水合计（已算好，直接引用，不要自行相加）：" + "；".join(parts) + "。"
-        if "peer" in page.by:
-            ways = {dict(zip(columns, row))["way"] for row in rows}
-            text += "".join(f"{way}：{said}。" for way, said in (
-                ("出", "本方付钱，对方收钱"), ("入", "对方付钱，本方收钱")) if way in ways)
-            if len(ways & {"出", "入"}) == 1:
-                text += "本次只选了这一个方向，请核对是否就是所问的方向。"
-        return text if len(text) <= 600 else "所选流水合计过长，未附，请缩小范围再汇总。"
-
     def read(self, snap, target):
         if target.get("handle", "").isdecimal():
             # The person's own question may name one record of the ledger directly. Never lent to the background review.
@@ -209,13 +186,10 @@ class Drill:
                 return _original(snap, page, self.chars)
         else:
             page = Page(target["sql"], target["by"])
-            if not self.by_number and page.by not in GROUPS:
-                raise database.QueryError("group", "请选择所列分组方式。")
         columns, rows = _read(snap, page, self.rows)
         grouping = page.group is None
         lines = ["handle | " + " | ".join(columns)]
-        whole = self._whole(snap, page) if self.log and grouping and rows else ""
-        used = len(lines[0]) + len(whole)
+        used = len(lines[0])
         clipped = False
         for row in rows[:self.rows]:
             cells = [database._cell(v, database.CELL_LIMIT) for v in row]
@@ -243,7 +217,7 @@ class Drill:
             note += "未查完，下一页 " + self._save("P", replace(page, offset=page.offset + listed))
         if clipped:
             note += "有长格截断。"
-        lines.append(note + whole)
+        lines.append(note)
         if self.log:
             database.record(snap.case_id, digest_text=database.digest(page.sql),
                             tables=("ledger_rows", "source_records", "pending_members"), rows=listed, outcome="ok")

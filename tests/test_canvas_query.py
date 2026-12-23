@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from desktop_backend import DesktopBoundary
 from test_canvas_management import create_canvas
-from test_case_database_drill import books, EXPECTED, RIVALS, SUMMARY
+from test_case_database_drill import books, RIVALS
 from test_cross_source_support import withdraw
 from test_desktop_backend import TOKEN, HEADER
 
@@ -54,6 +54,12 @@ def call(desktop, grant, tool, status=200, **args):
     return result["content"][0]["text"]
 
 
+def located(desktop, grant):
+    """Every original of one record, by the number a query gives it."""
+    number = call(desktop, grant, "query", sql="select flow_no from ledger_rows where trade_no='SYN-P1'").splitlines()[1]
+    return call(desktop, grant, "drill", handle=number).splitlines()[1:-1]
+
+
 def test_canvas_desktop_registration(books, client, desktop, make_case):
     scope, batch = books
     cid = scope["case_id"]
@@ -69,12 +75,16 @@ def test_canvas_desktop_registration(books, client, desktop, make_case):
     assert "source_records" in call(desktop, grant, "schema")
     call(desktop, grant, "query", 400, sql=RIVALS, case_id=cid + 1)
     assert "SYN-Q1" in call(desktop, grant, "query", sql=RIVALS)
-    summary = call(desktop, grant, "summary", **SUMMARY).splitlines()[1:-1]
-    assert [line.split(" | ", 1)[1] for line in summary] == EXPECTED
-    group = summary[1].split()[0]
+    assert "[[R1]]" in call(desktop, grant, "summary", payer="本方")
+    # The answer goes through the same grant, and what was read for one question vouches for no other.
+    shown = call(desktop, grant, "answer", text="一共 123,456.00 元。")
+    assert "| 付款方 | 收款方 | 币种 |" in shown and "123,456" not in shown
+    call(desktop, grant, "answer", 400, text=1)
+    handle = located(desktop, grant)[0].split()[0]
     fresh = register(desktop, {**owner, "generation": 2})
     call(desktop, fresh, "schema")
-    assert "没有此下钻位置" in call(desktop, fresh, "drill", handle=group)
+    assert "没有此下钻位置" in call(desktop, fresh, "drill", handle=handle)
+    assert "没有与本案流水核对" in call(desktop, fresh, "answer", text="一共 123,456.00 元。")
     send(desktop, {"method": "revoke", "grant": grant})
     call(desktop, grant, "schema", 409)
     assert withdraw(client, cid, batch) == 200
@@ -127,8 +137,7 @@ def test_dsh_local_canvas(books, client, database):
                     break
                 sleep(0.01)
             assert server.started
-            payload = dict(port=port, caseId=str(cid), owner=owner, rivals=RIVALS,
-                           summary=SUMMARY, expected=EXPECTED)
+            payload = dict(port=port, caseId=str(cid), owner=owner, rivals=RIVALS)
             subprocess.run([os.environ.get("FT_HARNESS_NODE", "node"), "desktop/harness/tests/canvas-query.mjs"],
                            input=json.dumps(payload), text=True, check=True, timeout=60,
                            env={"PATH": os.environ["PATH"], "HOME": str(database.DATA_DIR),
@@ -145,9 +154,7 @@ def test_verify_before_model_rechecks_revision_and_read_original(books, desktop,
     owner = binding(client, scope)
     grant = register(desktop, owner)
     call(desktop, grant, "schema")
-    group = call(desktop, grant, "summary", **SUMMARY).splitlines()[2].split()[0]
-    rows = call(desktop, grant, "drill", handle=group)
-    handle = next(line.split()[0] for line in rows.splitlines() if "copy.csv" in line)
+    handle = next(line.split()[0] for line in located(desktop, grant) if "copy.csv" in line)
     source = json.loads(call(desktop, grant, "drill", handle=handle))["source_id"]
     assert source == copy["source_id"]
     check = {"method": "verify", "grant": grant}

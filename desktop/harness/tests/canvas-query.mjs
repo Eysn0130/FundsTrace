@@ -12,7 +12,7 @@ import {createGateway} from '../workbench/gateway.mjs';
 import * as plugin from '../workbench/canvas-plugin.mjs';
 
 const input = JSON.parse(readFileSync(0, 'utf8'));
-const {port, caseId, owner, rivals, summary, expected} = input;
+const {port, caseId, owner, rivals} = input;
 const resolve = createRequire(process.env.FT_HARNESS_STAGE + '/package.json').resolve;
 const sdk = name => import(pathToFileURL(resolve('@deepseek-ai/' + name)).href);
 const {Context} = await sdk('cordis');
@@ -85,7 +85,8 @@ async function runAgent() {
     ['schema', {}],
     ['query', {sql:rivals}],
     ['query', {sql:"select trade_no,time_precision from ledger_rows join source_records using(flow_no) where trade_no='SYN-R1'"}],
-    ['summary', summary],
+    ['summary', {payer:'本方', party:'SYN-B'}],
+    ['query', {sql:"select flow_no from ledger_rows where trade_no='SYN-P1'"}],
   ];
   const places = [], sent = [];
   let agent;
@@ -100,17 +101,14 @@ async function runAgent() {
       if (sent.length === 2) assert.deepEqual(last.split('\n').slice(1, -1),
         ['SYN-P1 | SYN-A | payer', 'SYN-P2 | SYN-A | payer', 'SYN-Q1 | SYN-B | payee']);
       if (sent.length === 3) assert.match(last, /SYN-R1 \| minute/);
-      if (sent.length === 4) {
-        const lines = last.split('\n').slice(1,-1);
-        assert.deepEqual(lines.map(line => line.slice(line.indexOf(' | ')+3)), expected);
-        plan.push(['drill', {handle:lines[1].split(' ')[0]}]);
-      }
-      if (sent.length === 5) {
+      if (sent.length === 4) assert.match(last, /\[\[R1\]\]/);
+      if (sent.length === 5) plan.push(['drill', {handle:last.split('\n')[1]}]);
+      if (sent.length === 6) {
         const rows = last.split('\n').slice(1,-1);
-        assert.equal(rows.length, 4);
+        assert.equal(rows.length, 2);
         for (const line of rows) plan.push(['drill', {handle:line.split(' ')[0]}]);
       }
-      if (sent.length > 5) {
+      if (sent.length > 6) {
         const original = JSON.parse(last);
         assert.equal(original['表头行'], 1);
         assert.ok(original['列号、原表头、原值'].some(([col, label, value]) => col===9 && label==='交易金额' && value==='100.01'));
@@ -118,7 +116,7 @@ async function runAgent() {
         places.push(original['成员'] + ':' + original['物理行']);
       }
     }
-    if (!plan.length) return {role:'assistant', content:'Synthetic investigation complete'};
+    if (!plan.length) return {role:'assistant', content:'SYN-B 付给 SYN-A 987,654.00 元。\n\nSynthetic investigation complete'};
     const [key, args] = plan.shift();
     console.log(JSON.stringify({request:prefix+key, arguments:args}));
     sent.push(key);
@@ -171,12 +169,16 @@ async function runAgent() {
     await admitted.promise;
     await agent.whenIdle();
     if (failures.length) throw new AggregateError(failures);
-    assert.deepEqual(places.sort(), ['copy.csv:2','copy.csv:3','payer.csv:2','payer.csv:3']);
+    assert.deepEqual(places.sort(), ['copy.csv:2','payer.csv:2']);
+    const events = await agent.session.readEvents();
+    // What the person is shown: the program's result, and no amount the case does not have.
+    const shown = events.findLast(e => e.type==='assistant/message').data.message.content.at(-1).text;
+    assert.match(shown, /\| 付款方 \| 收款方 \| 币种 \|/);
+    assert.match(shown, /Synthetic investigation complete/);
+    assert.doesNotMatch(shown, /987,654/);
     assert.equal(ctx.tools.getAll(agent).length, 0);
     assert.ok(!(await ctx.skills.list({scope:agent})).some(s => s.name === 'case-database'));
-    const events = await agent.session.readEvents();
-    assert.equal(events.filter(e => e.type==='tool/result' && !e.data.message.isError).length, 9);
-    assert.equal(events.findLast(e => e.type==='assistant/message').data.message.content.at(-1).text, 'Synthetic investigation complete');
+    assert.equal(events.filter(e => e.type==='tool/result' && !e.data.message.isError).length, 8);
     console.log('Official DSH loop + MCP + synthetic relay:', sent.join(' -> '), places);
   } finally {
     relay.close();

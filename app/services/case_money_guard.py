@@ -240,9 +240,7 @@ def refusal(tree, currencies, folded):
                 "请在 SELECT 和 GROUP BY 中加入 currency 重新查询，并按币种分别答复。")
     if reason == "twice":
         return ("未执行：同一笔款可能有多条记录，直接加总会重复计数。"
-                "请改用 case_db_summary，sql 写 SELECT flow_no FROM ledger_rows WHERE 条件，"
-                "按需选 by（可按对方、月份、摘要），以返回的 transactions、total 作为笔数和金额。"
-                "条件要用到其他表时，先查出 flow_no，再把流水号写进条件。")
+                "请改用 case_db_summary 填条件，合计由它算好。")
     if taken:
         return f"未执行：别名 {taken[0]} 与本案表中的列同名，请换一个别名再查。"
     return ("未执行：金额的合计、比较和排名只能直接查 ledger_rows 一张表，不套子查询、不关联、不合并，"

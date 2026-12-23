@@ -98,6 +98,7 @@ const api=http.createServer(async (req,res)=>{
     }
     if(b.method==='revoke'){grants.delete(b.grant);return json({});}
     if(!valid||!grants.has(b.grant))return res.writeHead(409).end('{}');
+    if(b.params?.name==='case_db_answer')return json({content:[{type:'text',text:b.params.arguments.text}]});
     if(b.method==='tools/call')requests.push(grants.get(b.grant).generation);
     if(blocked?.method===b.method){blocked.started.resolve();await blocked.resume.promise;}
     if(b.method==='verify')return json({current:true});

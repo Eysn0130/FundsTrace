@@ -1,10 +1,11 @@
 """The same case query tools, granted separately to one review question or one live canvas session."""
 from copy import deepcopy
+from dataclasses import dataclass
 
 from fastapi import HTTPException
 
 from .. import analysis_snapshot, db
-from . import case_database, case_database_drill as drill
+from . import canvas_flows, case_database, case_database_drill as drill
 from .decisions import evidence
 
 SCHEMA_TOOL = "case_db_schema"
@@ -53,7 +54,7 @@ def _query_result(snap, target, *, bound=False, canvas=False):
     try:
         result = case_database.query(snap, target["sql"], row_limit=case_database.ROW_LIMIT if canvas else ROW_LIMIT,
                                      char_limit=case_database.CHAR_LIMIT if canvas else CHAR_LIMIT, leads_only=bound,
-                                     guard_totals=canvas)
+                                     guard_totals=bool(canvas))
     except case_database.QueryError as error:
         if error.code in ("snapshot_closed", "io"):
             raise evidence.Unavailable(error.code) from None
@@ -63,6 +64,7 @@ def _query_result(snap, target, *, bound=False, canvas=False):
         return evidence.Finding(text, {"refused": 1}, (), cut)
     numbers = {"rows": result.total, "listed": result.listed, "more": int(result.more)}
     if canvas:
+        canvas.queried(snap, result.columns, result.rows)
         # No row, or the one row a count and a total give over none.
         numbers["nothing"] = int(not result.total or result.empty)
     if canvas:
@@ -81,8 +83,6 @@ TOOLS = {
 
 _SUMMARY = {"type": "object", "additionalProperties": False, "required": ["sql", "by"],
             "properties": {"sql": _QUERY["properties"]["sql"], "by": {"type": "string", "enum": list(drill.GROUPS)}}}
-_CANVAS_SUMMARY = {**_SUMMARY, "properties": {**_SUMMARY["properties"],
-                                              "by": {"type": "string", "enum": list(drill.CANVAS_GROUPS)}}}
 _DRILL = {"type": "object", "additionalProperties": False, "required": ["handle"],
           "properties": {"handle": {"type": "string", "pattern": "^[GDP][a-f0-9]{12}$", "maxLength": 13}}}
 # On the canvas a record may also be opened by its number, as listed by any query.
@@ -98,24 +98,12 @@ pending 是涉及待核组的观察数，excluded 是冲突排除数。核对组
 查询与下钻均不授予终答引文，须按题回原件核证。"""
 
 
-# One payment out and another in of the same amount, on one own account. A payment between two own accounts is
-# recorded on both, and is not money that came back.
-REVERSE = """SELECT a.flow_no out_no,b.flow_no in_no,a.currency,a.amount,a.time out_time,b.time in_time,
-a.peer_name out_peer,b.peer_name in_peer FROM ledger_rows a JOIN ledger_rows b ON a.own_account=b.own_account
-AND a.currency=b.currency AND a.amount=b.amount AND a.way='出' AND b.way='入' AND (a.fact_key IS DISTINCT FROM b.fact_key OR a.fact_key IS NULL)"""
-
 # For the person's own questions on the canvas. The background review keeps its text to its own question.
-_CANVAS_GUIDE = f"""
-用户没说是哪个账户时先查 accounts。只有一个就直接查它，有几个就分账户列出，不要反问。
-只说月份时，把本案范围里每个年份的该月都查，按年列出。
-问一共多少、几笔、谁最多、各月或各类摘要多少，用 case_db_summary，不同币种分开答，不相加。
-他、这个账户，都指本方。谁收他的钱、收他钱最多的、钱转给了谁，查 way='出' 的对方。谁给他打钱，查 way='入' 的对方。
-找同一账户一出一入同额，要两条不同流水相配：
-{REVERSE}
-两条同在一个待核组（pending_members）的，或 fact_key 为空（有冲突）的，可能本是同一笔，要说明。
-原件由循迹保管，不在工作目录，不要用命令或读文件去找。file 是材料名，sheet 是其中的文件或工作表，src_row 是原件第几行。
-问原件怎么写的，把 flow_no 传给 case_db_drill，再传回它给出的 D 编号读原格，不能拿登记值代替。
-回答时写明金额、币种、对方，并给出原件的文件和行号。"""
+_CANVAS_GUIDE = """
+问金额、笔数、谁最多、来往、某段时间、某个流水号、原件，用 case_db_summary 填条件，结论由程序算好。它的条件表达不了时才用 case_db_query。
+看完表结构接着就查，不要停下，也不要反问是哪个账户。
+用户说的流水号一般是 trade_no，flow_no 是循迹的内部编号。他、这个账户，都指本方。
+原件由循迹保管，不在工作目录，不要用命令或读文件去找。file 是材料名，sheet 是其中的文件或工作表，src_row 是原件第几行。"""
 
 
 def for_question(scope, active):
@@ -131,11 +119,21 @@ def for_question(scope, active):
     if any(type(value) not in (str, int) or not str(value).isascii() or not str(value).isdecimal() for value in ids):
         raise evidence.Unavailable("binding_invalid")
     permitted = set(map(str, ids))
-    return _bound(scope, active, lambda flow: str(flow) in permitted, canvas=False)
+    return _bound(scope, active, lambda flow: str(flow) in permitted, canvas=None)
 
 
-def for_canvas(scope, active):
-    """MCP registration for the local case agent. The host owns and revokes this exact session generation."""
+@dataclass(frozen=True)
+class CanvasTool:
+    name: str
+    description: str
+    input_schema: dict
+    run: object
+
+
+def for_canvas(scope, active, facts=None, opened=lambda source: None):
+    """MCP registration for the local case agent. The host owns and revokes this exact session generation.
+    `facts` gathers what the program read, to hold the answer to. `opened` is told each original that was reread."""
+    from . import official_review_wire
     from .decisions import investigate
 
     _case(scope)
@@ -143,8 +141,22 @@ def for_canvas(scope, active):
             or not isinstance(scope.get("session_id"), str) or not scope["session_id"]
             or type(scope.get("generation")) is not int or scope["generation"] < 0):
         raise evidence.Unavailable("binding_invalid")
-    tools = _bound(scope, active, lambda flow: True, canvas=True)
-    return investigate.as_review_tools(tools, {name: tool.target_schema for name, tool in tools.items()}, scope)
+    flows = canvas_flows.Flows(canvas_flows.Facts() if facts is None else facts, opened)
+    tools = _bound(scope, active, lambda flow: True, canvas=flows)
+    summary = tools.pop(SUMMARY_TOOL)
+    lent = official_review_wire.check_tools(
+        investigate.as_review_tools(tools, {name: tool.target_schema for name, tool in tools.items()}, scope))
+
+    def ask(arguments):
+        try:
+            finding = summary.run(scope, arguments)
+        except evidence.Unavailable as error:
+            raise investigate.ReviewToolFailure(error.args[0] if error.args else "unavailable") from None
+        return finding.text, {"tool": SUMMARY_TOOL, "numbers": finding.numbers, "cited": [], "truncated": finding.truncated}
+
+    # Its conditions may be left out, which the review's closed schemas do not allow. It checks its own.
+    lent = {tool.name: tool for tool in (*lent, CanvasTool(flows.name, flows.description, flows.input_schema, ask))}
+    return tuple(lent[name] for name in (SCHEMA_TOOL, QUERY_TOOL, SUMMARY_TOOL, DRILL_TOOL))
 
 
 def _bound(scope, active, permitted, *, canvas):
@@ -155,8 +167,8 @@ def _bound(scope, active, permitted, *, canvas):
         raise evidence.Unavailable("binding_invalid")
     described = revoked = False
     limit = case_database.CHAR_LIMIT if canvas else CHAR_LIMIT
-    pages = drill.Drill(permitted, case_database.ROW_LIMIT if canvas else ROW_LIMIT, limit, log=canvas,
-                        by_number=canvas)
+    pages = drill.Drill(permitted, case_database.ROW_LIMIT if canvas else ROW_LIMIT, limit, log=bool(canvas),
+                        by_number=bool(canvas))
 
     def current(binding):
         nonlocal revoked
@@ -186,17 +198,27 @@ def _bound(scope, active, permitted, *, canvas):
             raise evidence.Unavailable("stale")
         try:
             if name == SCHEMA_TOOL:
-                text, cut = evidence.render(case_database.schema_text(snap) + _GUIDE + (_CANVAS_GUIDE + "\n" + case_database.extent(snap)
-                                                                              if canvas else ""),
+                text, cut = evidence.render(case_database.schema_text(snap) + (
+                    _CANVAS_GUIDE + "\n" + case_database.extent(snap) if canvas else _GUIDE),
                                             CANVAS_SCHEMA_LIMIT if canvas else SCHEMA_LIMIT)
                 result = evidence.Finding(text, {}, (), cut)
             elif name == QUERY_TOOL:
                 result = _query_result(snap, target, bound=True, canvas=canvas)
+            elif canvas and name == SUMMARY_TOOL:
+                result = evidence.Finding(canvas.read(snap, target), {}, (), False)
             else:
                 result = pages.read(snap, target)
+                if canvas:
+                    place = pages.links.get(target["handle"])
+                    canvas.seen(snap, [place.flow if isinstance(place, drill.Place) else int(target["handle"])]
+                                if place is None or isinstance(place, drill.Place) else [])
+                    if result.numbers.get("original_rows"):
+                        canvas.opened(place.source)
         except evidence.Unavailable:
             revoked = True
             raise
+        except canvas_flows.Refused as error:
+            result = evidence.Finding(str(error), {"refused": 1}, (), False)
         except (case_database.SnapshotError, case_database.QueryError) as error:
             if error.code in ("snapshot_closed", "io"):
                 raise evidence.Unavailable(error.code) from None
@@ -214,14 +236,17 @@ def _bound(scope, active, permitted, *, canvas):
         return result
 
     return {
-        SCHEMA_TOOL: TOOLS[SCHEMA_TOOL]._replace(limit=CANVAS_SCHEMA_LIMIT if canvas else SCHEMA_LIMIT, run=lambda b, t: read(b, t, SCHEMA_TOOL)),
+        SCHEMA_TOOL: TOOLS[SCHEMA_TOOL]._replace(
+            limit=CANVAS_SCHEMA_LIMIT if canvas else SCHEMA_LIMIT, run=lambda b, t: read(b, t, SCHEMA_TOOL),
+            **({"description": "只在要自己写 SQL 时用，列出表和列。查金额、笔数、来往、流水号和原件直接用 case_db_summary。"} if canvas else {})),
         QUERY_TOOL: evidence.Tool(limit, lambda b, t: read(b, t, QUERY_TOOL),
+            "case_db_summary 的条件表达不了时，用只读 SELECT 查本案流水。先查表结构，查错可改，截断须按唯一键补页。" if canvas else
             "先查本案表结构，再用只读 SELECT 找线索。查错可改，截断须按唯一键补页。需下钻的统计用 case_db_summary。",
             _QUERY, texts=("sql",)),
         SUMMARY_TOOL: evidence.Tool(limit, lambda b, t: read(b, t, SUMMARY_TOOL),
             "按币种等汇总。sql 只写 SELECT flow_no FROM ledger_rows WHERE 条件，不分页。按 by 分组，返回可下钻的 G 编号。",
-            _CANVAS_SUMMARY if canvas else _SUMMARY, texts=("sql",)),
+            _SUMMARY, texts=("sql",)),
         DRILL_TOOL: evidence.Tool(limit, lambda b, t: read(b, t, DRILL_TOOL),
-            "传回原样 handle，G 查本组全部来源，P 续页，D 回读该来源已授权的交易原格。不能替代本题正式引文。"
-            + ("也可直接传 flow_no 查该笔的全部来源。" if canvas else ""), _CANVAS_DRILL if canvas else _DRILL),
+            "传 flow_no 查该笔的全部来源，再传回它给出的 D 编号读原格。" if canvas else
+            "传回原样 handle，G 查本组全部来源，P 续页，D 回读该来源已授权的交易原格。不能替代本题正式引文。", _CANVAS_DRILL if canvas else _DRILL),
     }

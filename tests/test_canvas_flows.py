@@ -1,0 +1,210 @@
+"""Who paid whom, told by the program, and the model's words held to it. Synthetic books with independent sums."""
+import json
+import os
+
+import pytest
+
+from app import analysis_snapshot
+from app.services import canvas_answer, canvas_flows, case_database, case_database_review as review
+from test_canvas_questions import OWN, PEERS, ROWS, total
+from test_event_import import csv_rows
+from test_folder_evidence import accepted
+
+
+def book(client, make_case, rows=ROWS):
+    cid = make_case("Synthetic flows")
+    files = {}
+    for number, (name, when, way, peer, amount, currency, summary) in enumerate(rows, 1):
+        payer, payee = (OWN, PEERS[peer]) if way == "出" else (PEERS[peer], OWN)
+        files.setdefault(name, []).append({
+            "交易流水号": f"SYN{number:04}", "交易时间": when, "本方账号": OWN[0], "本方户名": OWN[1],
+            "付款账号": payer[0], "付款人名称": payer[1], "收款账号": payee[0], "收款人名称": payee[1],
+            "交易金额": amount, "交易币种": currency, "摘要": summary})
+    _, result = accepted(client, cid, [(name, csv_rows(lines)) for name, lines in files.items()], scope_bank=None)
+    assert result["ok"] == len(rows)
+    return cid
+
+
+@pytest.fixture
+def ask(client, make_case):
+    cid = book(client, make_case)
+    opened = []
+
+    class Asked:
+        def __init__(self):
+            self.facts = canvas_flows.Facts()
+            scope = {"case_id": cid, "canvas_id": 0, "session_id": "synthetic", "generation": 1,
+                     "analysis_revision": analysis_snapshot.revision(cid)}
+            self.tools = {t.name[8:]: t for t in review.for_canvas(scope, lambda: True, self.facts, opened.append)}
+
+        def __call__(self, **given):
+            return self.tools["summary"].run(given)[0]
+
+        def query(self, sql):
+            return self.tools["query"].run({"sql": sql})[0]
+
+        def answer(self, text):
+            return canvas_answer.answer(self.facts, text)
+
+    Asked.opened = opened
+    yield Asked
+    case_database.release(cid)
+
+
+def money(value):
+    return format(value, ",.2f")
+
+
+def test_totals_name_both_sides_and_keep_currencies_apart(ask):
+    text = ask()()
+    assert f"| 合成甲 | 4 个对方 | CNY | 8 | {money(total(way='出'))} |" in text
+    assert f"| 3 个对方 | 合成甲 | CNY | 4 | {money(total(way='入'))} |" in text
+    assert "| 合成甲 | 合成丁 | USD | 1 | 3,000.00 |" in text and "| 合成丁 | 合成甲 | USD | 1 | 700.00 |" in text
+    assert "共 14 笔（付出 9 笔，收入 5 笔）" in text
+    text = ask()(payer="本方", by="对方")
+    assert f"收本方钱最多的：合成戊咨询，CNY {money(total(way='出', peer='戊'))}" in text
+    text = ask()(payee="合成甲", by="对方")
+    assert "付给本方钱最多的：合成乙商贸，CNY 71,000.00" in text and "| 合成甲 | 合成" not in text
+    text = ask()(party="合成乙商贸")
+    assert "| 合成甲 | 合成乙商贸 | CNY | 2 | 16,666.67 |" in text and "| 合成乙商贸 | 合成甲 | CNY | 2 | 71,000.00 |" in text
+
+
+def test_conditions(ask):
+    assert f"| {money(total(way='出', time='2026-03'))} |" in ask()(payer="本方", date_from="2026-03-01", date_to="2026-03-31")
+    assert "| 2026-03 | 合成甲 | 3 个对方 | CNY | 3 | 5,461.25 |" in ask()(payer="本方", by="月份")
+    text = ask()(clock_from="19:00", order="时间从早到晚")
+    assert text.count("SYN") == 2 and "SYN0008" in text and "SYN0014" in text
+    text = ask()(over="10000", order="金额从大到小")
+    assert [text.index(x) for x in ("50,000.00 |", "36,500.00 |", "21,000.00 |", "12,345.67 |")] == sorted(
+        text.index(x) for x in ("50,000.00 |", "36,500.00 |", "21,000.00 |", "12,345.67 |"))
+    assert "SYN0003" not in ask()(over="8000", order="金额从大到小") and "SYN0003" in ask()(at_least="8000", order="金额从大到小")
+    # The largest of each currency, never one across them.
+    text = ask()(payer="本方", order="金额从大到小", limit=1)
+    assert "SYN0007" in text and "SYN0009" in text and text.count("SYN") == 2
+    assert "SYN0014" in ask()(order="时间从晚到早", limit=1)
+
+
+def test_a_trade_number_is_found_and_its_original_read(ask):
+    asked = ask()
+    text = asked(trade_no="syn0009", original=True)
+    assert "| 合成甲 | 合成丁 | USD | 3,000.00 | 境外汇款 | SYN0009 | 二月.csv 第 5 行 |" in text
+    assert "原件 二月.csv 第 5 行原格" in text and "= 3000.00" in text and "= USD" in text
+    assert len(asked.opened) == 1
+
+
+def test_same_amount_out_and_back(ask):
+    text = ask()(by="同额往返")
+    assert "有 2 对" in text and "合成甲 付给 合成丁 | 2026-01-09 14:02:41 | 合成丁 付给 合成甲 | 2026-03-19 17:30:45" in text
+    assert text.index("合成丁 付给 合成甲") < text.index("合成戊咨询 付给 合成甲")
+
+
+def test_nothing_found_and_a_name_the_case_has_not(ask):
+    asked = ask()
+    text = asked(payer="本方", payee="合成己")
+    assert "没有查到符合条件的流水" in text and "没有出现“合成己”" in text
+    said = asked.answer("本案中没有给“合成己”转过钱。\n\n- 合成丙物流（3 笔，共 4670.25 CNY + 3000.00 USD）")
+    assert "没有给“合成己”转过钱" in said and "4670.25" not in said
+
+
+def test_a_condition_that_cannot_be_read_is_answered(ask):
+    asked = ask()
+    for given in ({"payer": "本方", "payee": "他"}, {"date_from": "三月"}, {"over": "一万"}, {"by": "随便"}, {"amount": "1"}, {"limit": "3"}):
+        assert asked.tools["summary"].run(given)[1]["numbers"] == {"refused": 1}, given
+
+
+def test_names_are_matched_as_written(ask):
+    for value in ("%", "_", "' or 1=1 --", "合成甲' or '1'='1"):
+        assert "没有查到" in ask()(payer=value)
+
+
+# What the model wrote in the runs that failed, kept to the shape of its mistakes.
+WRONG = [
+    "收钱最多的是合成乙商贸，共收到 71,000.00 CNY。",
+    "合成乙商贸收到合成甲的钱：\n1. 2026-01-03，CNY 50,000.00\n2. 2026-02-14，CNY 21,000.00",
+    "合成甲收到合成乙商贸 16,666.67 元 CNY（2 笔）。",
+    "合成丁打过 2 笔钱给合成甲，共 8,700 元。",
+    "总共收进来 74,000.00 CNY。", "合计 74,700.00。",
+    "他给合成丁转了 700 美元。", "合成丁付给本方 3,000.00 USD。",
+    "转出 66,048.17 美元。", "三月份支出 5,461.52 元。",
+    "最大的一笔支出是 12,345.67 元，付给合成乙商贸。",
+    "合成丁借给合成甲的钱后来已经还了。",
+    "尚余 2,300 美元未退回。", "净流出 2300.00 USD。",
+    "2026 年 2 月 11 日，合成甲付给合成戊咨询 36,500 元。",
+    "他没有给合成丁转过钱。", "他一共付出 10 笔。",
+    "| 合成乙商贸 | 收款 | 71,000.00 |",
+    "从合成甲收到最多的是合成乙商贸。", "给合成乙商贸打了 5 万元。",
+]
+RIGHT = [
+    "收他钱最多的是合成戊咨询，36,650.25 元。",
+    "2026 年 1 月 9 日，合成甲借给合成丁 8,000 元，2026 年 3 月 19 日合成丁还给合成甲 8,000 元。",
+    "他付给合成丁 3,000 美元，合成丁退给他 700 美元。",
+    "二月十日那笔 36,500.00 元付给了合成戊咨询。",
+    "一共 14 笔，付出 9 笔，收入 5 笔。", "金额相同不代表就是同一件事，建议再看合同。",
+    "最大的一笔支出是 36,500 元，付给合成戊咨询。", "合成乙商贸给他打了 5 万元。",
+]
+
+
+@pytest.fixture
+def full(ask):
+    asked = ask()
+    asked()
+    asked(payer="本方", by="对方")
+    asked(payee="本方", by="对方")
+    asked(order="时间从早到晚", limit=20)
+    asked(payer="本方", order="金额从大到小", limit=1)
+    return asked
+
+
+def test_a_wrong_amount_side_or_currency_is_not_shown_and_what_agrees_is(full):
+    reader = canvas_answer._Reader(full.facts)
+    assert {text: reader.kept(text) for text in WRONG} == dict.fromkeys(WRONG, "")
+    assert [reader.kept(text) for text in RIGHT] == RIGHT
+    # The program's own result stands in any case.
+    assert all("| 付款方 | 收款方 | 币种 |" in full.answer(text) for text in WRONG)
+
+
+def test_lists_headings_and_offers_are_left_to_the_program(full):
+    text = "## 结果\n\n**合计：**\n- 71,000.00 CNY\n\n合成乙商贸付给合成甲 71,000.00 元。如需查看原件，请告诉我。"
+    assert canvas_answer._Reader(full.facts).kept(text) == "合成乙商贸付给合成甲 71,000.00 元。"
+
+
+def test_the_own_side_in_words(ask):
+    paid, received = canvas_flows.MONEY
+    text = ask()(money=paid, by="对方")
+    assert "收本方钱最多的：合成戊咨询" in text and "付给本方钱最多的" not in text
+    assert "| 合成乙商贸 | 合成甲 | CNY | 2 | 71,000.00 |" in ask()(money=received, payer="合成乙商贸")
+    for given in ({"money": paid, "payer": "合成丁"}, {"money": received, "payer": "本方"}, {"money": "出"}, {"summary": "支出"}):
+        assert ask().tools["summary"].run(given)[1]["numbers"] == {"refused": 1}, given
+
+
+def test_a_follow_up_is_held_to_what_was_read_before(full):
+    later = canvas_flows.Facts(earlier=full.facts)
+    good = "**原件位置**：二月.csv 第 6 行\n\n合成丁付给他 700.00 USD。"
+    assert canvas_answer.answer(later, good) == good
+    text = canvas_answer.answer(later, "- 合成丁付给他 700.00 USD。\n- 他付给合成丁 700.00 USD。")
+    assert text.startswith("- 合成丁付给他 700.00 USD。\n\n有的话") and "他付给合成丁" not in text
+    assert canvas_answer.answer(canvas_flows.Facts(), " ") == canvas_answer.NOTHING
+
+
+def test_the_cited_results_are_shown_first_and_the_marks_are_not(full):
+    shown = full.answer("答案见 [[R3]]。合成乙商贸付给合成甲 71,000.00 元。")
+    assert shown.count("| 付款方 | 收款方 |") == 1 and "R3" not in shown and shown.index("| 付款方") < shown.index("71,000.00 元")
+
+
+def test_an_answer_without_the_case_is_left_alone(ask):
+    asked = ask()
+    assert asked.answer("你好，可以问我流水。") == "你好，可以问我流水。"
+    assert "没有与本案流水核对" in asked.answer("大约 5,000 元。")
+
+
+def test_a_free_query_lists_what_it_found_with_both_sides(ask):
+    asked = ask()
+    asked.query("select flow_no, amount, currency from ledger_rows where summary='借款'")
+    shown = asked.answer("合成丁付给合成甲 8,000 元。")
+    assert "| 2026-01-09 | 合成甲 | 合成丁 | CNY | 8,000.00 |" in shown and "合成丁付给合成甲" not in shown
+
+
+@pytest.mark.skipif(not os.environ.get("FT_OLD_ANSWERS"), reason="Answers of earlier local runs, kept outside the repository")
+def test_old_answers(full):
+    for name, text in json.load(open(os.environ["FT_OLD_ANSWERS"])).items():
+        print("\n=====", name, "\n" + canvas_answer._Reader(full.facts).kept(text))

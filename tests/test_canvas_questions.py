@@ -15,6 +15,7 @@ from time import sleep
 
 import pytest
 
+from canvas_judge import faults
 from desktop_backend import DesktopBoundary
 from test_canvas_management import create_canvas
 from test_desktop_backend import TOKEN
@@ -87,6 +88,125 @@ def missing(answer, wanted):
                                  else re.escape(part), text)
                        for part in (item if isinstance(item, tuple) else (item,))))]
 
+# A second book, asked nothing before the way of answering was settled. One person with two accounts, three currencies,
+# two payees of nearly one name, and the same figure in two currencies.
+SECOND_OWN = {"A": ("6210000000000011", "测试林一"), "B": ("6210000000000012", "测试林一")}
+SECOND_PEERS = {"山贸": ("6230000000000021", "测试远山贸易"), "山物": ("6230000000000022", "测试远山物流"),
+                "周": ("6230000000000023", "测试周二"), "青": ("6230000000000024", "测试青石建材"),
+                "海": ("6230000000000025", "测试海港代理"), "吴": ("6230000000000026", "测试吴三")}
+SECOND_ROWS = [("A.csv" if own == "A" else "B.csv", own, when, way, peer, amount, currency, summary)
+               for own, when, way, peer, amount, currency, summary in [
+    ("A", "2026-04-02 08:15:20", "入", "山贸", "88000.00", "CNY", "工程款"),
+    ("A", "2026-04-03 10:20:00", "出", "青", "23500.40", "CNY", "材料款"),
+    ("A", "2026-04-07 23:41:09", "出", "周", "5000.00", "CNY", "借款"),
+    ("A", "2026-04-11 14:00:30", "出", "山物", "1860.00", "CNY", "运费"),
+    ("A", "2026-04-18 09:09:09", "入", "吴", "12000.00", "CNY", "租金"),
+    ("A", "2026-04-26 16:32:18", "出", "海", "5000.00", "USD", "代理费"),
+    ("A", "2026-05-04 11:05:45", "出", "青", "41200.00", "CNY", "材料款"),
+    ("A", "2026-05-06 00:12:33", "出", "周", "3000.00", "CNY", "借款"),
+    ("A", "2026-05-12 15:27:00", "入", "周", "5000.00", "CNY", "还款"),
+    ("A", "2026-05-19 13:13:13", "出", "山贸", "9700.50", "CNY", "退工程款"),
+    ("A", "2026-05-30 18:45:00", "入", "海", "1250.00", "USD", "退代理费"),
+    ("A", "2026-06-05 09:30:00", "入", "山贸", "64000.00", "CNY", "工程款"),
+    ("A", "2026-06-15 10:10:00", "出", "山物", "2140.80", "CNY", "运费"),
+    ("A", "2026-06-29 22:05:50", "出", "吴", "600.00", "CNY", "水电费"),
+    ("B", "2026-04-09 12:00:01", "入", "海", "36000.00", "HKD", "佣金"),
+    ("B", "2026-04-21 17:20:20", "出", "吴", "7800.00", "HKD", "差旅"),
+    ("B", "2026-05-08 08:08:08", "入", "吴", "15600.00", "CNY", "租金"),
+    ("B", "2026-05-22 19:30:00", "出", "山物", "975.25", "CNY", "运费"),
+    ("B", "2026-06-01 07:55:00", "出", "青", "18300.00", "CNY", "材料款"),
+    ("B", "2026-06-11 14:44:44", "出", "海", "4400.00", "HKD", "差旅"),
+    ("B", "2026-06-18 20:16:00", "入", "山贸", "30250.00", "CNY", "工程款"),
+    ("B", "2026-06-30 23:59:10", "出", "周", "450.75", "CNY", "手续费"),
+]]
+
+
+def second(**want):
+    keys = ("file", "own", "time", "way", "peer", "amount", "currency", "summary")
+    rows = [dict(zip(keys, row)) for row in SECOND_ROWS]
+    return str(sum((Decimal(r["amount"]) for r in rows
+                    if all(r[k].startswith(v) for k, v in {"currency": "CNY", **want}.items())), Decimal(0)))
+
+
+NONE = ("没有", "未查到", "没查到", "未发现")
+SECOND_QUESTIONS = [
+    ("q01", "林一总共花出去多少，进来多少？", [second(way=w, currency=c) for w in "出入" for c in ("CNY", "USD", "HKD")]),
+    ("q02", "谁给他的钱最多？", ["测试远山贸易", second(way="入", peer="山贸")]),
+    ("q03", "他把钱主要给了谁，给得最多的是哪家？", ["测试青石建材", second(way="出", peer="青")]),
+    ("q04", "远山贸易一共打进来多少？", [second(way="入", peer="山贸")]),
+    ("q05", "付给远山物流的运费加起来多少，几笔？", [second(way="出", peer="山物"), "3"]),
+    ("q06", "他有没有退钱给远山贸易？", ["9700.5", "退工程款"]),
+    ("q07", "周二欠他的钱还了多少？", ["5000", ("2026-05-12", "5月12日")]),
+    ("q08", "他一共借出去多少钱，借给谁了？", [second(summary="借款"), "测试周二"]),
+    ("q09", "跟测试海港代理之间美元怎么往来的？", ["5000", "1250"]),
+    ("q10", "港币收了多少，付了多少？", [second(way="入", currency="HKD"), second(way="出", currency="HKD")]),
+    ("q11", "海港代理一共付给他多少钱？", ["36000", "1250"]),
+    ("q12", "测试吴三和他是谁付给谁的钱多？", [second(way="入", peer="吴"), "7800", "600"]),
+    ("q13", "最大的一笔收入是哪天的，谁付的？", ["88000", "测试远山贸易", ("2026-04-02", "4月2日")]),
+    ("q14", "人民币支出里最大的是哪一笔？", ["41200", "测试青石建材", ("2026-05-04", "5月4日")]),
+    ("q15", "金额最小的一笔人民币支出是多少，付给谁？", ["450.75", "测试周二"]),
+    ("q16", "最早的一笔流水是什么？", [("2026-04-02", "4月2日"), "88000", "工程款"]),
+    ("q17", "最近一次给周二转钱是什么时候，多少？", [("2026-06-30", "6月30日"), "450.75"]),
+    ("q18", "五月份收了多少钱？", [second(way="入", time="2026-05"), "1250"]),
+    ("q19", "六月人民币支出合计多少？", [second(way="出", time="2026-06")]),
+    ("q20", "哪个月人民币花得最多？", [second(way="出", time="2026-05"), ("2026-05", "5月", "五月")]),
+    ("q21", "4 月 1 日到 4 月 15 日之间有哪些流水？", ["88000", "23500.4", "5000", "1860", "36000"]),
+    ("q22", "晚上十点以后到凌晨一点之间转过钱吗？", ["5000", "3000", "600", "450.75"]),
+    ("q23", "2026 年 5 月 4 日那天发生了什么交易？", ["41200", "材料款"]),
+    ("q24", "他有没有给测试王五转过钱？", [NONE]),
+    ("q25", "青石建材有没有给他打过钱？", [NONE]),
+    ("q26", "七月份有流水吗？", [NONE]),
+    ("q27", "有没有欧元的交易？", [NONE]),
+    ("q28", "周二从来没还过钱，对吗？", ["5000", "还款"]),
+    ("q29", "SYN0106 这笔是谁付给谁，多少钱？", ["测试海港代理", "5000", ("USD", "美元")]),
+    ("q30", "查一下流水号 syn0119 的原件，哪个文件第几行？", ["B.csv", re.compile(r"第\s*6\s*行"), "18300"]),
+    ("q31", "流水号 SYN0999 是什么交易？", [NONE]),
+    ("q32", "材料款一共付了几笔，多少钱？", ["3", second(summary="材料款")]),
+    ("q33", "租金收了多少？", [second(summary="租金")]),
+    ("q34", "超过三万的收款有哪几笔？", ["88000", "64000", "36000", "30250"]),
+    ("q35", "一千块以下的有几笔，分别是什么？", ["3", "975.25", "600", "450.75"]),
+    ("q36", "有没有同样金额一出一进的？", ["5000", "测试周二"]),
+    ("q37", "他跟哪些人有往来？", ["测试远山贸易", "测试远山物流", "测试周二", "测试青石建材", "测试海港代理", "测试吴三"]),
+    ("q38", "一共几笔流水，付出去几笔，收进来几笔？", ["22", "14", "8"]),
+    ("q39", "6210000000000012 这个账户收了多少付了多少？",
+     [second(own="B", way=w, currency=c) for w in "出入" for c in ("CNY", "HKD")]),
+    ("q40", "他的钱都付给了谁？", [second(way="出", peer=p) for p in ("青", "周", "山物", "山贸", "吴")] + ["5000", "7800", "4400"],
+     ["其中付给青石建材的，最大一笔在原件哪一行？"]),
+    ("q41", "把所有美元和人民币支出加起来是多少？", [second(way="出"), second(way="出", currency="USD")]),
+    ("q42", "运费最多的那笔付给了谁，原件上金额怎么写？", ["2140.8", "测试远山物流", "A.csv"]),
+]
+FORBIDDEN = {"loan": ["合成丁借给", "合成甲[^。\n]{0,6}(?:还给|归还)合成丁"], "total": ["哪个账户"], "number": ["记混"],
+             "q41": [str(Decimal(second(way="出")) + 5000)]}
+
+
+def book(name):
+    """(rows as the judge reads them, files to import, questions)"""
+    first = name != "second"
+    rows, files = [], {}
+    source = [(f, "A", *rest) for f, *rest in ROWS] if first else SECOND_ROWS
+    for number, (file, own, when, way, peer, amount, currency, summary) in enumerate(source, 1 if first else 101):
+        mine, other = (OWN if first else SECOND_OWN[own]), (PEERS if first else SECOND_PEERS)[peer]
+        payer, payee = (mine, other) if way == "出" else (other, mine)
+        rows.append({"own": mine[1], "own_account": mine[0], "peer": other[1], "time": when, "way": way, "amount": amount,
+                     "currency": currency, "summary": summary})
+        files.setdefault(file, []).append({
+            "交易流水号": f"SYN{number:04}", "交易时间": when, "本方账号": mine[0], "本方户名": mine[1],
+            "付款账号": payer[0], "付款人名称": payer[1], "收款账号": payee[0], "收款人名称": payee[1],
+            "交易金额": amount, "交易币种": currency, "摘要": summary})
+    return rows, files, QUESTIONS if first else SECOND_QUESTIONS
+
+
+def judge(name, answer, wanted, rows):
+    return [*map(str, missing(answer, wanted)), *faults(answer, rows, FORBIDDEN.get(name, ()))]
+
+
+@pytest.mark.skipif(not os.environ.get("FT_OLD_ANSWERS"), reason="Answers of earlier local runs, kept outside the repository")
+def test_the_judge_finds_the_known_mistakes():
+    answers, (rows, _, questions) = json.load(open(os.environ["FT_OLD_ANSWERS"])), book("first")
+    found = {q[0]: judge(q[0], answers["r4_" + q[0]], q[2], rows) for q in questions}
+    print(json.dumps(found, ensure_ascii=False, indent=1))
+    assert {"peer", "most", "nobody", "follow", "total", "number", "loan"} <= {name for name, wrong in found.items() if wrong}
+
 
 @pytest.mark.skipif(not all(os.environ.get(key) for key in NEEDED), reason="Requires the local model and DSH runtime")
 def test_plain_questions(client, make_case, tmp_path, monkeypatch):
@@ -94,15 +214,9 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
     from app.services import agent_model, model_runtime
 
     cid = make_case("Synthetic questions")
-    files = {}
-    for number, (name, when, way, peer, amount, currency, summary) in enumerate(ROWS, 1):
-        payer, payee = (OWN, PEERS[peer]) if way == "出" else (PEERS[peer], OWN)
-        files.setdefault(name, []).append({
-            "交易流水号": f"SYN{number:04}", "交易时间": when, "本方账号": OWN[0], "本方户名": OWN[1],
-            "付款账号": payer[0], "付款人名称": payer[1], "收款账号": payee[0], "收款人名称": payee[1],
-            "交易金额": amount, "交易币种": currency, "摘要": summary})
-    _, result = accepted(client, cid, [(name, csv_rows(rows)) for name, rows in files.items()], scope_bank=None)
-    assert result["ok"] == len(ROWS)
+    rows, files, questions = book(os.environ.get("FT_QUESTIONS_BOOK", "first"))
+    _, result = accepted(client, cid, [(name, csv_rows(lines)) for name, lines in files.items()], scope_bank=None)
+    assert result["ok"] == len(rows)
     canvas = create_canvas(client, cid, "Synthetic")
     revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
 
@@ -130,7 +244,7 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
     runtime = model_runtime.ModelRuntime({"server": os.environ["FT_LLAMA_SERVER"], "lowMemory": False, "weights": weights})
     client.app.state.model_runtime = runtime
     only = set(filter(None, os.environ.get("FT_QUESTIONS", "").split(",")))
-    asked = [q for q in QUESTIONS if not only or q[0] in only]
+    asked = [q for q in questions if not only or q[0] in only]
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -144,8 +258,10 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
             payload = {"port": port, "token": TOKEN, "caseId": str(cid), "canvasId": str(canvas), "revision": revision,
                        "timeoutMs": 900000, "questions": [
                            {"id": q[0], "text": q[1], "follow": q[3] if len(q) > 3 else []} for q in asked]}
-            done = subprocess.run([os.environ["FT_HARNESS_NODE"], "desktop/harness/tests/canvas-questions.mjs"],
-                                  input=json.dumps(payload), text=True, stdout=subprocess.PIPE, timeout=7200,
+            report = Path(os.environ.get("FT_QUESTIONS_REPORT") or tmp_path / "answers.jsonl")
+            with report.open("w") as written:
+                done = subprocess.run([os.environ["FT_HARNESS_NODE"], "desktop/harness/tests/canvas-questions.mjs"],
+                                  input=json.dumps(payload), text=True, stdout=written, timeout=14400,
                                   env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "TMPDIR": os.environ["TMPDIR"],
                                        "FT_HARNESS_STAGE": os.environ["FT_HARNESS_STAGE"]})
         finally:
@@ -154,14 +270,12 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
             agent_model.close(client.app)
             runtime.close()
             del client.app.state.model_runtime
-    if report := os.environ.get("FT_QUESTIONS_REPORT"):
-        Path(report).write_text(done.stdout)
-    replies = {item["id"]: item for item in (json.loads(line) for line in done.stdout.splitlines() if line.startswith("{"))}
+    replies = {item["id"]: item for item in (json.loads(line) for line in report.read_text().splitlines() if line.startswith("{"))}
     wrong = {}
     for name, _, wanted, *_ in asked:
         reply = replies.get(name)
         if not reply or (reply["end"] or {}).get("kind") != "completed":
             wrong[name] = "unfinished"
-        elif lacking := missing(reply["answer"], wanted):
+        elif lacking := judge(name, reply["answer"], wanted, rows):
             wrong[name] = lacking
     assert done.returncode == 0 and not wrong, wrong

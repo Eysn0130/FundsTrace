@@ -9,13 +9,13 @@ from time import monotonic, time
 from fastapi import HTTPException
 
 from .. import analysis_snapshot, db
-from . import case_database_review, official_review_wire
+from . import canvas_answer, canvas_flows, case_database_review
 from .decisions.investigate import ReviewToolFailure
 from .inference_slot import Scope
 
 
 class _Task:
-    def __init__(self, owner):
+    def __init__(self, owner, earlier=None):
         case_key = owner["caseKey"]
         cid = int(case_key.split("-", 1)[0])
         canvas = int(owner["canvasId"])
@@ -36,8 +36,9 @@ class _Task:
         self.revision = revision
         scope = dict(case_id=cid, canvas_id=canvas, session_id=owner["sessionId"],
                      generation=owner["generation"], analysis_revision=revision)
-        tools = case_database_review.for_canvas(scope, lambda: self.active() and self.same_case())
-        self.tools = {tool.name: tool for tool in official_review_wire.check_tools(tools)}
+        self.facts = canvas_flows.Facts(earlier=earlier)
+        self.tools = {tool.name: tool for tool in case_database_review.for_canvas(
+            scope, lambda: self.active() and self.same_case(), self.facts, self.sources.add)}
 
     def same_case(self):
         rows = db.q("select created_at from cases where id=?", [self.case_id])
@@ -67,13 +68,17 @@ class _Task:
             if not self.active():
                 raise HTTPException(409)
             if (not isinstance(params, dict) or set(params) != {"name", "arguments"}
-                    or not isinstance(params["name"], str) or params["name"] not in self.tools
+                    or not isinstance(params["name"], str) or params["name"] not in (*self.tools, canvas_answer.ANSWER_TOOL)
                     or not isinstance(params["arguments"], dict)):
                 raise HTTPException(400)
+            if params["name"] == canvas_answer.ANSWER_TOOL:
+                # Never offered to the model: the host hands in the answer before it is shown.
+                said = params["arguments"].get("text")
+                if set(params["arguments"]) != {"text"} or type(said) is not str:
+                    raise HTTPException(400)
+                return {"content": [{"type": "text", "text": canvas_answer.answer(self.facts, said)}]}
             try:
-                text, receipt = self.tools[params["name"]].run(params["arguments"])
-                if receipt["numbers"].get("original_rows"):
-                    self.sources.add(json.loads(text)["source_id"])
+                text, _ = self.tools[params["name"]].run(params["arguments"])
             except ReviewToolFailure as error:
                 if error.code == "target_invalid":
                     raise HTTPException(400) from None
@@ -88,6 +93,7 @@ class CanvasQueries:
     """Owned by one DesktopBoundary. Only Main gets the opaque registration id."""
     def __init__(self):
         self.tasks = {}
+        self.read = {}  # The last question's facts by session, for a follow-up that reads nothing more.
         self.lock = Lock()
 
     def consume(self, ticket):
@@ -118,7 +124,12 @@ class CanvasQueries:
                     or type(body["generation"]) is not int or body["generation"] < 1
                     or not isinstance(body["revision"], str) or not re.fullmatch("[0-9a-f]{32}", body["revision"])):
                 raise HTTPException(400)
-            task = _Task(body)
+            # Bound to the case, the canvas and the revision, not to the session alone.
+            key = tuple(body[name] for name in ("caseKey", "canvasId", "sessionId", "revision"))
+            with self.lock:
+                earlier = self.read.get(key)
+            task = _Task(body, earlier)
+            task.key = key
             grant = body["grant"]
             with self.lock:
                 # A stalled worker must not publish after Main has stopped waiting.
@@ -155,7 +166,15 @@ class CanvasQueries:
             except Exception:
                 task.closed.set()
                 raise HTTPException(409) from None
-        return task.call(body["params"])
+        result = task.call(body["params"])
+        if task.facts.used:
+            with self.lock:
+                self.read.pop(task.key, None)
+                task.facts.earlier = None
+                self.read[task.key] = task.facts
+                while len(self.read) > 64:
+                    self.read.pop(next(iter(self.read)))
+        return result
 
     async def serve(self, receive, reply):
         data = bytearray()
@@ -164,7 +183,7 @@ class CanvasQueries:
             if part["type"] == "http.disconnect":
                 return
             data.extend(part.get("body", b""))
-            if len(data) > 32768:
+            if len(data) > 262_144:
                 return await reply(413, {})
             if not part.get("more_body"):
                 break
