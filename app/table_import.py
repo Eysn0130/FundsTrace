@@ -2309,11 +2309,74 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         _ordinary_role_columns(headers, profile, found, region_rows)
     if reading and table_structure_reading.stated_totals_and_parties():
         _late_headings(headers, profile, found)
+    if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
+        _party_account(headers, profile, found, region_rows)
     if reading:
         _reading_roles(headers, found, family=_identity_family(headers, profile) or _query_feedback_header(headers))
     elif identity_complement.active() and _identity_family(headers, profile):
         _same_class_roles([_norm(_text(header)) for header in headers], found, family=True)
     return found
+
+
+_OTHER_PARTY_WORD = re.compile(r"对方|对手|对端|往来|交易方|收付款")
+_NO_PARTY_ACCOUNT = re.compile(r"本方|我方|本端|证件|身份|证照|凭证|流水|电话|手机|地址|行号|联行|开户|网点|机构|日期|时间|金额|余额|"
+                               r"类型|类别|币|信用|税|ip|mac|历史|原|查询")
+_ACCOUNT_SHAPE = re.compile(r"[0-9*]{8,32}|[0-9]{8,25}[-_A-Za-z][-_0-9A-Za-z]{1,12}")
+_PERSON_NUMBER = re.compile(r"[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]|1[3-9]\d{9}")
+
+
+def _party_account(headers, profile, found, region_rows):
+    """The other party's account under a heading of no known meaning, told by its heading and its values together (F85).
+
+    The own columns are out first. The heading speaks of the other party
+    (往来单位代码) beside the other party's name, and the column holds
+    account numbers: of several parties, one name each, never the row's own
+    account, no identity or telephone numbers. Two such columns choose
+    neither: they stay open for a question.
+    """
+    taken = ("counter_account", "counter_card", "payer_account", "payee_account", "payer_name", "payee_name")
+    names = found.get("counter_name", ())
+    if (len(names) != 1 or any(found.get(field) for field in taken) or not found.get("trade_time")
+            or not any(found.get(field) for field in ("amount", "income_amt", "expense_amt"))
+            or not _OTHER_PARTY_WORD.search(_norm(_text(headers[names[0]["index"]])))):
+        return
+    placed = {item["index"] for items in found.values() for item in items if "index" in item}
+    open_columns = [index for index, header in enumerate(headers)
+                    if index not in placed and _OTHER_PARTY_WORD.search(name := _norm(_text(header)))
+                    and not _NO_PARTY_ACCOUNT.search(name)
+                    and counter_instrument_role(name) not in {"query", "history", "possible"}]
+    if not open_columns:
+        return
+    rows, first = region_rows
+    seen = {index: {"written": 0, "shaped": 0, "person": 0, "own": 0, "names": defaultdict(set), "values": set()}
+            for index in open_columns}
+    own = [item for field in ("self_account", "self_card") for item in found.get(field, ())]
+    for row in rows[first:]:
+        if not row or len(row) != len(headers):
+            continue
+        if not any(_time(_value(row, item)) is not None for item in found["trade_time"]):
+            if _later_header(row, found, profile, checking_roles=True):
+                break
+            continue
+        mine, name = {_text(_value(row, item)) for item in own} - {""}, _text(_value(row, names[0]))
+        for index, column in seen.items():
+            if not (value := _text(row[index])):
+                continue
+            column["written"] += 1
+            column["values"].add(value)
+            column["shaped"] += bool(_ACCOUNT_SHAPE.fullmatch(value))
+            column["person"] += bool(_PERSON_NUMBER.fullmatch(value))
+            column["own"] += value in mine
+            if name:
+                column["names"][value].add(name)
+    chosen = [index for index, column in seen.items()
+              if column["written"] >= 5 and len(column["values"]) >= 3 and column["shaped"] * 5 >= column["written"] * 4
+              and column["person"] * 5 < column["written"] and column["own"] * 20 < column["written"]
+              and len(column["names"]) >= 3
+              and sum(len(held) == 1 for held in column["names"].values()) * 5 >= len(column["names"]) * 4]
+    if len(chosen) == 1:
+        found["counter_account"] = [{"index": chosen[0], "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
+                                     "unit_currency": "", "basis": table_structure_reading.PARTY_BASIS}]
 
 
 _MONEY_WORD = re.compile(r"金额|数额|发生额|本金|价款|款额|总额|总价|总计|合计|实付|应付|实收|应收")

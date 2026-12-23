@@ -143,13 +143,15 @@ from .cases import ServiceError
 #  30  region readings settled at upload (decisions/import_readings.py): units, day orders and heading rows the
 #      whole table bears out; a table lacking only its time or its amount keeps its heading row, so that
 #      column can be asked of the models and chosen by the user. One whose heading row was not found is read again.
-REREAD_GENERATION = 30
+#  31  table-structure-reading-v11 (F85): the other party's account under a heading of no known meaning
+#      (往来单位代码) is told by the heading and the values together.
+REREAD_GENERATION = 31
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {30: "ed69c20a1b0b40e9fa31ffddeb5605a3"}
+READINGS_PINNED = {31: "c5d4db83ec9bae8e18825589a828ddac"}
 
 
 def readings_digest():

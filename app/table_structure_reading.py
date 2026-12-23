@@ -74,8 +74,8 @@ import re
 import unicodedata
 
 
-VERSION = 10
-POLICY = "table-structure-reading-v10"
+VERSION = 11
+POLICY = "table-structure-reading-v11"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -91,13 +91,14 @@ PLAN_FLAG = "_table_structure_read"
 # v8 does not take the row's own account as its counterparty (F80).
 # v9 reads the own number stated above the header whole (F81).
 # v10 reads totals by the balance and party headings of two rows (F82).
+# v11 reads the other party's account under a heading of its own by its values (F85).
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9)
+_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10)
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
             "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6",
             "table-structure-reading-v7", "table-structure-reading-v8", "table-structure-reading-v9",
-            POLICY)
+            "table-structure-reading-v10", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -135,36 +136,41 @@ def session_reading(version):
 
 
 def role_headers():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7, 8, 9)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7, 8, 9, 10)
 
 
 def holder_names():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7, 8, 9)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7, 8, 9, 10)
 
 
 def summary_descriptions():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7, 8, 9)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7, 8, 9, 10)
 
 
 def split_suffixes():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (7, 8, 9)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (7, 8, 9, 10)
 
 
 def own_counterparty():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (8, 9)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (8, 9, 10)
 
 
 def whole_own_number():
-    return _ACTIVE.get() is True or _ACTIVE.get() == 9
+    return _ACTIVE.get() is True or _ACTIVE.get() in (9, 10)
 
 
 def stated_totals_and_parties():
-    """F82 reads only under the current version."""
+    """F82 and F83 read from v10 on."""
+    return _ACTIVE.get() is True or _ACTIVE.get() == 10
+
+
+def party_accounts():
+    """F85 reads only under the current version."""
     return _ACTIVE.get() is True
 
 
 def own_identity_headings():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7, 8, 9)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7, 8, 9, 10)
 
 
 SUMMARY_DESCRIPTION = "摘要描述"
@@ -186,6 +192,7 @@ REPREVIEW_MESSAGE = "表头、表尾和本方账号的读法已更新，旧预�
 AFFECTED = "_table_structure_affected"
 DETAIL_FIELD = "table_structure_basis"
 SYNONYM_BASIS = "reading_header_alias"
+PARTY_BASIS = "party_word_and_values"
 QUERY_OWNER_BASIS = "query_condition_owner"
 NAMED_ACCOUNT_BASIS = "own_account_in_name"
 FOOTER_REASON = "footer_note"
