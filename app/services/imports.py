@@ -458,7 +458,7 @@ def _accounts(rows):
     return sorted(seen.values(), key=lambda entry: -entry["count"])
 
 
-def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, unit_statement=None, **options):
+def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, region_readings=None, unit_statement=None, **options):
     """Parse a source; ``identity_complement`` turns the same-class identity reading on or off (None: as the caller's).
 
     The plan records whether the reading read it and whether a header it
@@ -473,10 +473,15 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
     import_progress.reading()
     frozen_columns = (contextlib.nullcontext() if model_columns is None
                       else table_import.model_columns(model_columns))
-    with (identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,
-          unit_statement_reading.reading(unit_statement)):
-        identity_version = identity_reading.version()
-        parsed = _parse_read(source, mode, mapping, **options)
+    try:
+        with (identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,
+              table_import.region_readings(**(region_readings or {})),
+              unit_statement_reading.reading(unit_statement)):
+            identity_version = identity_reading.version()
+            parsed = _parse_read(source, mode, mapping, **options)
+    except table_import.ModelColumnError as error:
+        # Raised where the parse ends: a frozen reading whose region the source does not have.
+        raise ServiceError(422, "column_decision_invalid", str(error)) from None
     import_progress.summarizing()
     plan = parsed[0].attrs.get("table_plan") if parsed and hasattr(parsed[0], "attrs") else None
     if isinstance(plan, dict):
