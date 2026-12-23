@@ -115,7 +115,7 @@ def _results(facts, cited):
     cited = {facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)}
     found = [one for one in every if one in facts.found()]
     empty = [one for one in every if one not in found and one not in facts.documents]
-    kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(() if found else empty[-SHOWN:])}
+    kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(facts.ahead & {*found}), *(() if found else empty[-SHOWN:])}
     shown = [one for one in every if one in kept]
     if listed := canvas_flows.listing(facts):
         shown = ([] if not found else [one for one in shown if one not in facts.documents]) + [listed] + [

@@ -97,6 +97,8 @@ class Facts:
     absent: set = field(default_factory=set)  # Numbers of contracts asked for that no document has.
     trades: set = field(default_factory=set)  # Numbers that turned out to be a payment's.
     agreed: object = None
+    papers: set = field(default_factory=set)  # Numbers of papers the question names.
+    ahead: set = field(default_factory=set)  # What the program read before the model's first look.
     repeats: int = 0
     # What was read for the last question of the same session that read anything.
     earlier: object = None
@@ -530,6 +532,11 @@ class Flows:
                 if len(word) > 1 and len(named := [name for name in facts.parties if name.endswith(word) and re.search("[一-鿿]", name)]) == 1:
                     raise Refused(f"{error}本案有个对方叫“{named[0]}”，用户说的“{word}”如果是这个人，就去掉 when，填进 payer、payee 或 party 再查。") from None
                 raise Refused(f"{error}{self._parties()}") from None
+        part = given.get("trade_no", "").upper()
+        if part not in facts.papers and "paper" not in facts.objected and (
+                whole := next((one for one in facts.papers if part and part in re.split(r"[-_/]", one)), None)):
+            facts.objected.add("paper")
+            raise Refused(f"“{part}”是文书编号 {whole} 里的一段，不是流水号，不要填 trade_no。按资料里的对方和金额查。确是流水号就照原条件再查一次。")
         # Whether the words mean what they seem to is the model's to say. It is asked once, and never overruled.
         doubts = []
         order = _asked_order(asked) if given.get("by", "不分组") == "不分组" and not {"trade_no", "original"} & given.keys() else None
