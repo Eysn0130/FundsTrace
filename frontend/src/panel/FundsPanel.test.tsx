@@ -41,6 +41,41 @@ function renderedClick(button: HTMLButtonElement) {
 }
 
 describe('FundsPanel host isolation', () => {
+  it('sends the range, currency and order to the service, shows the totals it returns for that range, and offers none of it to a host that does not answer with them', async () => {
+    const dense = { ...stats('1'), flows: 3, amount_totals: [{ currency: 'CNY', amount: '300.00' }, { currency: '', amount: null }], currency_counts: [{ currency: 'CNY', count: 2 }, { currency: '', count: 1 }] };
+    const flows = vi.fn(async () => ({ ...page('1'), cnt: 2, amount_totals: [{ currency: 'CNY', amount: '9999999999999999.99' }, { currency: '', amount: null }] }) as FlowPage);
+    const bound = session('1', 'ranged', 0, { stats: async () => dense as CaseStats, flows });
+    const view = render(<FundsPanel host={host(bound.value)} />);
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    expect(view.container.querySelector('.scope-facts')).toBeNull();
+    fireEvent.change(screen.getByLabelText('起始日期'), { target: { value: '2026-01-01' } });
+    fireEvent.change(screen.getByLabelText('截止日期'), { target: { value: '2026-01-31' } });
+    fireEvent.change(screen.getByLabelText('最低金额'), { target: { value: ' 0.10 ' } });
+    fireEvent.change(screen.getByLabelText('最高金额'), { target: { value: '9007199254740993.01' } });
+    expect(flows).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '查询' }));
+    await waitFor(() => expect(flows).toHaveBeenLastCalledWith({ account: '', kw: '', page: 1, time_from: '2026-01-01', time_to: '2026-01-31', min_amount: '0.10', max_amount: '9007199254740993.01' }, expect.any(AbortSignal)));
+    await waitFor(() => expect(view.container.querySelector('.scope-facts')!.textContent!.replace(/\s+/g, ' ')).toBe('2 笔9,999,999,999,999,999.99 CNY金额待定 未标注币种'));
+    const time = screen.getByRole('columnheader', { name: '交易时间' }), amount = screen.getByRole('columnheader', { name: '交易金额' });
+    fireEvent.click(within(time).getByRole('button'));
+    await waitFor(() => expect(flows).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'time_asc', time_from: '2026-01-01' }), expect.any(AbortSignal)));
+    await waitFor(() => expect(screen.getByRole('columnheader', { name: '交易时间' }).getAttribute('aria-sort')).toBe('ascending'));
+    fireEvent.click(within(amount).getByRole('button'));
+    await waitFor(() => expect(flows).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'amount_desc', currency: 'CNY', page: 1 }), expect.any(AbortSignal)));
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    fireEvent.change(screen.getByRole('combobox', { name: '币种' }), { target: { value: '__none__' } });
+    await waitFor(() => expect(flows).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'amount_desc', currency: '__none__' }), expect.any(AbortSignal)));
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+    await waitFor(() => expect(flows).toHaveBeenLastCalledWith({ account: '', kw: '', page: 1 }, expect.any(AbortSignal)));
+    view.unmount();
+    render(<FundsPanel host={host(session('1', 'plain-host', 0).value)} />);
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    expect(screen.queryByLabelText('起始日期')).toBeNull();
+    expect(screen.queryByRole('combobox', { name: '币种' })).toBeNull();
+    expect(within(screen.getByRole('columnheader', { name: '交易金额' })).queryByRole('button')).toBeNull();
+  });
+
   it('lists the period, pending groups and per-currency counts only when the service gives them, and never turns an unknown amount into zero', async () => {
     const dense = { ...stats('1'), flows: 3, tmin: '2026-01-01 10:00:00', tmax: '2026-01-28 10:55:00', undecided_groups: [{ currency: 'CNY', count: 2 }, { currency: '', count: 1 }],
       amount_totals: [{ currency: 'CNY', amount: '9999999999999999.99' }, { currency: 'USD', amount: null }], currency_counts: [{ currency: 'CNY', count: 2 }, { currency: 'USD', count: 1 }] };

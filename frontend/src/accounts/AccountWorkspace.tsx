@@ -4,7 +4,8 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EntityPicker, type EntityPickerItem, type EntityPickerSearch } from '../components/EntityPicker';
 import { displayTime, formatMoney } from '../lib/format';
 import { accountRegistryApi, isAccountPage, isAccountProfile, isAccountSuggestions } from './api';
-import type { AccountContext, AccountMutation, AccountPage, AccountProfile, AccountRegistryApi, AccountSource, AccountWorkspaceActions, CurrencyTotal, PhotoCrop, UnresolvedAccountOperation } from './types';
+import { orderOf } from './types';
+import type { AccountContext, AccountOrder, AccountMutation, AccountPage, AccountProfile, AccountRegistryApi, AccountSource, AccountWorkspaceActions, CurrencyTotal, PhotoCrop, UnresolvedAccountOperation } from './types';
 import './styles.css';
 import { FeedbackBoundary, useFeedback, type FundsFeedbackPort } from '../feedback/Feedback';
 
@@ -47,7 +48,7 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
   const [searchDraft, setSearchDraft] = useState('');
   const [exactAccount, setExactAccount] = useState('');
   const composingSearch = useRef(false);
-  const [query, setQuery] = useState<{ q: string; page: number; accountExact?: boolean }>({ q: '', page: 1 });
+  const [query, setQuery] = useState<{ q: string; page: number; accountExact?: boolean } & AccountOrder>({ q: '', page: 1 });
   const [pageData, setPageData] = useState<{ response: AccountPage; q: string; accountExact?: boolean } | null>(null);
   const page = pageData?.response.case_id === context.caseId && pageData.response.source === source && pageData.response.page === query.page && pageData.q === query.q && pageData.accountExact === query.accountExact ? pageData.response : null;
   const [listLoading, setListLoading] = useState(true);
@@ -123,7 +124,12 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
           || detailed.items.length !== result.items.length || detailed.items.some((item, index) => item.account !== result.items[index].account || item.cnt === undefined)) return;
         setPageData({ response: detailed, q: query.q, accountExact: query.accountExact });
       }).catch(() => { /* The list stays as drawn. */ });
-    }).catch(error => { if (current && !controller.signal.aborted) setListError(error.message); })
+    }).catch(error => {
+      if (!current || controller.signal.aborted) return;
+      // An order the service cannot give, such as amounts across currencies it did not list here, falls back to the default list.
+      if (query.sort?.endsWith('amount')) { setActionError(error.message); setQuery(({ sort: _sort, order: _order, currency: _currency, ...rest }) => rest); }
+      else setListError(error.message);
+    })
       .finally(() => { if (current && !controller.signal.aborted && !correctingPage) setListLoading(false); });
     return () => { current = false; controller.abort(); };
   }, [api, context.caseId, source, query, revision, reload, active]);
@@ -246,7 +252,7 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
   }
   function submitSearch() {
     if (!active || busy || composingSearch.current) return;
-    setQuery({ q: exactAccount || searchDraft.trim(), page: 1, ...(exactAccount ? { accountExact: true } : {}) });
+    setQuery(current => ({ q: exactAccount || searchDraft.trim(), page: 1, ...(exactAccount ? { accountExact: true } : {}), ...orderOf(current) }));
   }
   function search(event: FormEvent) { event.preventDefault(); submitSearch(); }
   function changeSearch(value: string) { setSearchDraft(value); setExactAccount(''); }
@@ -293,6 +299,16 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
   }
   const showBank = !!page?.items.some(item => item.bank || item.banks?.length);
   const showTotals = !!page?.items.some(item => item.cnt !== undefined);
+  const currencies = [...new Set((page?.items ?? []).flatMap(item => [...item.in_totals ?? [], ...item.out_totals ?? []].map(total => total.currency ?? '')))];
+  // Amounts in two currencies do not compare, so an amount order in a mixed list settles on one of them.
+  const sortBy = (sort: NonNullable<AccountOrder['sort']>) => setQuery(current => {
+    const order = current.sort === sort ? current.order === 'desc' ? 'asc' : 'desc' : sort === 'account' ? 'asc' : 'desc';
+    const currency = sort.endsWith('amount') ? current.currency ?? (currencies.length > 1 ? currencies[0] || '__none__' : undefined) : undefined;
+    return { q: current.q, page: 1, ...(current.accountExact ? { accountExact: true } : {}), sort, order, ...(currency ? { currency } : {}) };
+  });
+  const sorted = (sort: AccountOrder['sort']) => query.sort === sort ? query.order === 'asc' ? 'ascending' : 'descending' : undefined;
+  const heading = (sort: NonNullable<AccountOrder['sort']>, label: string) => showTotals
+    ? <button type="button" className="aw-sort" disabled={!!busy} onClick={() => sortBy(sort)}>{label}</button> : label;
   const totalPages = page ? Math.max(1, Math.ceil(page.total / page.page_size)) : 1;
   const visibleStatus = busyMessage && (clearIdentity || clearPhoto || cropPreview) ? '' : busyMessage || status;
   const pendingSearch = (exactAccount || searchDraft.trim()) !== query.q || Boolean(exactAccount) !== Boolean(query.accountExact);
@@ -308,10 +324,11 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
         <form className="aw-search" role="search" aria-label="筛选账户" onSubmit={search}><div className="aw-search-field"><EntityPicker aria-label="搜索户名或账号" value={searchDraft} onValueChange={changeSearch} scope={suggestionScope} search={searchSuggestions} onSelect={selectSuggestion} onSubmit={submitSearch} kind="account" onCompositionChange={value => { composingSearch.current = value; }} placeholder="户名、账号或身份证号" disabled={!!busy || !active} /><button className="aw-search-submit" aria-label="查询账户" type="submit" disabled={!!busy || !active}>{icon('search')}</button></div>{(query.q || pendingSearch) && <button type="button" className="aw-text-button" disabled={!!busy} onClick={event => {
           event.currentTarget.form?.querySelector('input')?.focus();
           setSearchDraft(''); setExactAccount('');
-          if (query.q) setQuery({ q: '', page: 1 });
-        }}>重置</button>}</form>
+          if (query.q) setQuery(current => ({ q: '', page: 1, ...orderOf(current) }));
+        }}>重置</button>}{query.sort?.endsWith('amount') && query.currency && (currencies.length > 1 || !currencies.includes(query.currency === '__none__' ? '' : query.currency)) && <select className="aw-sort-currency" aria-label="排序币种" value={query.currency} disabled={!!busy} onChange={event => setQuery(current => ({ ...current, page: 1, currency: event.target.value }))}>
+          {[...new Set([...currencies, query.currency === '__none__' ? '' : query.currency])].map(currency => <option key={currency} value={currency || '__none__'}>{currency || '未标注币种'}</option>)}</select>}</form>
         <div className="aw-table-scroll" tabIndex={0} ref={listViewport} id={`${sourceId}-panel`} role="tabpanel" aria-labelledby={`${sourceId}-${source}`} aria-busy={listLoading}>{listError ? <div className="aw-empty"><p role="alert">{listError}</p><button className="aw-button" onClick={() => setReload(value => value + 1)}>重新加载账户</button></div> : <><table className="aw-account-table workbench-table">
-            <thead><tr><th scope="col">户名</th><th scope="col">账号</th><th scope="col">身份证号</th><th scope="col">主账号</th>{showTotals && <><th scope="col" className="aw-number">笔数</th><th scope="col" className="aw-number">收入</th><th scope="col" className="aw-number">支出</th><th scope="col">交易时间</th></>}{showBank && <th scope="col">开户行</th>}<th scope="col">照片</th></tr></thead>
+            <thead><tr><th scope="col">户名</th><th scope="col" aria-sort={sorted('account')}>{heading('account', '账号')}</th><th scope="col">身份证号</th><th scope="col">主账号</th>{showTotals && <><th scope="col" className="aw-number" aria-sort={sorted('count')}>{heading('count', '笔数')}</th><th scope="col" className="aw-number" aria-sort={sorted('in_amount')}>{heading('in_amount', '收入')}</th><th scope="col" className="aw-number" aria-sort={sorted('out_amount')}>{heading('out_amount', '支出')}</th><th scope="col">交易时间</th></>}{showBank && <th scope="col">开户行</th>}<th scope="col">照片</th></tr></thead>
             <tbody>{page?.items.map(item => {
               const selected = selectedAccount === item.account;
               const modified = drafts.has(draftKey(context.caseId, item.account));

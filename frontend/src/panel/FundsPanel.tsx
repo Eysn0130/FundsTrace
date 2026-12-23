@@ -10,11 +10,19 @@ import { linkAbortSignal, runUnlessAborted } from './cancellation';
 import { FeedbackBoundary, type FundsFeedbackPort } from '../feedback/Feedback';
 
 
-type Filters = { account: string; kw: string; page: number };
+type FlowSort = 'time_desc' | 'time_asc' | 'amount_desc' | 'amount_asc';
+type Filters = { account: string; kw: string; page: number; time_from?: string; time_to?: string; min_amount?: string; max_amount?: string; currency?: string; sort?: FlowSort };
+type Range = { from: string; to: string; min: string; max: string };
+const emptyRange: Range = { from: '', to: '', min: '', max: '' };
+const rangeOf = (filters: Filters): Range => ({ from: filters.time_from ?? '', to: filters.time_to ?? '', min: filters.min_amount ?? '', max: filters.max_amount ?? '' });
+/** Conditions left empty are left out, so a host that knows only the first three receives only those. */
+const compact = ({ account, kw, page, ...rest }: Filters): Filters => ({ account, kw, page, ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value)) });
+/** The service's own name for records that state no currency. */
+const UNMARKED = '__none__';
 /** Totals a newer service reports with the case; an older one leaves them out and their cells stay away. */
 type DenseStats = CaseStats & { tmin?: string | null; tmax?: string | null; undecided_groups?: ReadonlyArray<{ currency: string; count: number }> | null; currency_counts?: ReadonlyArray<{ currency: string; count: number }> };
 const emptyFilters: Filters = { account: '', kw: '', page: 1 };
-export type FundsQueryDraft = Readonly<{ filters: Filters; account: string; keyword: string }>;
+export type FundsQueryDraft = Readonly<{ filters: Filters; account: string; keyword: string; range?: Range }>;
 type WorkspacePresentation = { initialDraft?: FundsQueryDraft; onDraftChange?: (draft: FundsQueryDraft) => void; caseActions?: ReactNode; retained?: boolean; navigationPending?: boolean; openImportRequest?: { importId: string; sequence: number }; importSettlement?: { importId: string; sequence: number } };
 
 export function FundsPanel({ host, workspace, feedback, active = true, revision = 0 }: { host: FundsPanelHostV1; workspace?: WorkspacePresentation; feedback?: FundsFeedbackPort; active?: boolean; revision?: number }) {
@@ -49,6 +57,9 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   const [filters, setFilters] = useState<Filters>(() => workspace?.initialDraft?.filters ?? emptyFilters);
   const [accountDraft, setAccountDraft] = useState(() => workspace?.initialDraft?.account ?? '');
   const [keywordDraft, setKeywordDraft] = useState(() => workspace?.initialDraft?.keyword ?? '');
+  const [rangeDraft, setRangeDraft] = useState<Range>(() => workspace?.initialDraft?.range ?? rangeOf(workspace?.initialDraft?.filters ?? emptyFilters));
+  // An older host answers without the range totals and would ignore these conditions, so their controls stay away.
+  const ranged = useRef(false);
   const [selectedFlow, setSelectedFlow] = useState<Flow | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -62,7 +73,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   const lifetime = useRef(new AbortController());
   const onDraftChange = useRef(workspace?.onDraftChange);
   onDraftChange.current = workspace?.onDraftChange;
-  useEffect(() => { onDraftChange.current?.({ filters: { ...filters }, account: accountDraft, keyword: keywordDraft }); }, [filters, accountDraft, keywordDraft]);
+  useEffect(() => { onDraftChange.current?.({ filters: { ...filters }, account: accountDraft, keyword: keywordDraft, range: rangeDraft }); }, [filters, accountDraft, keywordDraft, rangeDraft]);
   useEffect(() => {
     if (lifetime.current.signal.aborted) lifetime.current = new AbortController();
     const controller = lifetime.current;
@@ -141,7 +152,11 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
     if (returnToHistory) setHistoryOpen(true);
     setImportOpen(false); setResumeSession(undefined); setReturnToHistory(false); setReload(value => value + 1);
   };
-  const search = (event: FormEvent) => { event.preventDefault(); setFilters({ account: accountDraft.trim(), kw: keywordDraft.trim(), page: 1 }); };
+  const search = (event: FormEvent) => {
+    event.preventDefault();
+    setFilters(current => compact({ account: accountDraft.trim(), kw: keywordDraft.trim(), page: 1, time_from: rangeDraft.from, time_to: rangeDraft.to,
+      min_amount: rangeDraft.min.trim(), max_amount: rangeDraft.max.trim(), currency: current.currency, sort: current.sort }));
+  };
   const openGraph = async () => {
     if (!actions?.openGraph || workspace?.navigationPending) return;
     const signal = lifetime.current.signal;
@@ -158,13 +173,27 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   const coverage = cover ? [['未解读', cover.unresolved_records], ['非资金', cover.non_monetary_records], ['已撤销', cover.cancelled_records ?? 0], ['未计入', cover.excluded_flows ?? 0]]
     .filter((item): item is [string, number] => Number(item[1]) > 0).map(([label, value]) => `${label} ${count(value)}`) : [];
   const ledgerNotes = !!page?.items.some(row => row.source_ledger);
-  const edited = filters.account !== accountDraft.trim() || filters.kw !== keywordDraft.trim();
-  const applied = Boolean(filters.account || filters.kw);
+  if (page?.cnt != null) ranged.current = true;
+  const appliedRange = rangeOf(filters);
+  const edited = filters.account !== accountDraft.trim() || filters.kw !== keywordDraft.trim()
+    || appliedRange.from !== rangeDraft.from || appliedRange.to !== rangeDraft.to || appliedRange.min !== rangeDraft.min.trim() || appliedRange.max !== rangeDraft.max.trim();
+  const applied = Boolean(filters.account || filters.kw || filters.time_from || filters.time_to || filters.min_amount || filters.max_amount || filters.currency);
   const reset = () => {
-    setAccountDraft(''); setKeywordDraft('');
-    if (applied) setFilters(emptyFilters);
+    setAccountDraft(''); setKeywordDraft(''); setRangeDraft(emptyRange);
+    if (applied) setFilters(current => compact({ ...emptyFilters, sort: current.sort?.startsWith('amount') ? undefined : current.sort }));
     accountInput.current?.focus();
   };
+  const currencies = (stats?.currency_counts?.length ? stats.currency_counts.map(item => item.currency) : totals.map(item => item.currency ?? ''));
+  const sort = filters.sort ?? 'time_desc';
+  // Amounts in two currencies do not compare, so sorting by amount in a mixed case settles on one of them.
+  const sortBy = (column: 'time' | 'amount') => setFilters(current => {
+    const next: FlowSort = (current.sort ?? 'time_desc') === `${column}_desc` ? `${column}_asc` : `${column}_desc`;
+    const currency = column === 'amount' && !current.currency && currencies.length > 1 ? currencies[0] || UNMARKED : current.currency;
+    return compact({ ...current, page: 1, sort: next, currency });
+  });
+  const sorted = (column: 'time' | 'amount') => sort.startsWith(column) ? sort.endsWith('asc') ? 'ascending' : 'descending' : undefined;
+  const columnsButton = workspace && !!page?.items.length && <button type="button" className="button secondary ledger-columns"
+            aria-pressed={fullColumns} aria-label="显示流水号和摘要" onClick={() => setFullColumns(value => !value)}>全部列</button>;
   const totalPages = page ? Math.max(1, Math.ceil(page.total / page.page_size)) : 1;
   return <>
     <section className="main-workspace" aria-label="资金流水面板">
@@ -205,26 +234,33 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
       <section className="transactions" aria-label="流水明细" data-columns={fullColumns ? 'all' : 'compact'}>
         <div className="table-heading">
           <h2>交易明细 <span>{page?.total.toLocaleString('zh-CN') ?? '—'}</span></h2>
-          <form className="filters" role="search" aria-label="筛选流水" onSubmit={search}>
+          {applied && page?.cnt != null && <p className="scope-facts" aria-label="筛选范围合计"><span>{count(page.cnt)} 笔</span>{(page.amount_totals ?? []).map(total => <span key={total.currency ?? ''} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small></span>)}</p>}
+          {ranged.current && columnsButton}
+          <form className={ranged.current ? "filters ranged" : "filters"} role="search" aria-label="筛选流水" onSubmit={search}>
             <label><span className="sr-only">账号筛选</span><input ref={accountInput} aria-label="账号筛选" placeholder="付款或收款账号" value={accountDraft} onChange={event => setAccountDraft(event.target.value)} /></label>
             <label className="keyword-filter"><span className="sr-only">摘要或流水号</span><input aria-label="摘要或流水号" placeholder="摘要或流水号" value={keywordDraft} onChange={event => setKeywordDraft(event.target.value)} /></label>
+            {ranged.current && <>
+              <span className="range-filter"><input type="date" aria-label="起始日期" value={rangeDraft.from} max={rangeDraft.to || undefined} onChange={event => setRangeDraft(value => ({ ...value, from: event.target.value }))} /><span aria-hidden="true">–</span><input type="date" aria-label="截止日期" value={rangeDraft.to} min={rangeDraft.from || undefined} onChange={event => setRangeDraft(value => ({ ...value, to: event.target.value }))} /></span>
+              <span className="range-filter amount-range"><input aria-label="最低金额" placeholder="最低金额" inputMode="decimal" value={rangeDraft.min} onChange={event => setRangeDraft(value => ({ ...value, min: event.target.value }))} /><span aria-hidden="true">–</span><input aria-label="最高金额" placeholder="最高金额" inputMode="decimal" value={rangeDraft.max} onChange={event => setRangeDraft(value => ({ ...value, max: event.target.value }))} /></span>
+              {(currencies.length > 1 || filters.currency) && <select aria-label="币种" value={filters.currency ?? ''} onChange={event => setFilters(current => compact({ ...current, page: 1, currency: event.target.value, sort: !event.target.value && current.sort?.startsWith('amount') && currencies.length > 1 ? undefined : current.sort }))}>
+                <option value="">全部币种</option>{currencies.map(currency => <option key={currency} value={currency || UNMARKED}>{currency || '未标注币种'}</option>)}</select>}
+            </>}
             <button className="button secondary" disabled={loading}>查询</button>
             {(applied || edited) && <button type="button" className="text-button" aria-label="清除筛选" onClick={reset}>重置</button>}
           </form>
-          {workspace && !!page?.items.length && <button type="button" className="button secondary ledger-columns"
-            aria-pressed={fullColumns} aria-label="显示流水号和摘要" onClick={() => setFullColumns(value => !value)}>全部列</button>}
+          {!ranged.current && columnsButton}
         </div>
         <div className="table-scroll" role="region" ref={ledger} tabIndex={0} aria-label="可横向滚动的流水明细" aria-busy={loading}>
           <table className={workspace ? "flow-table workbench-table" : "flow-table"}>
             <thead><tr>
-              <th scope="col">交易时间</th><th scope="col">付款户名</th><th scope="col">付款账号</th><th scope="col" className="flow-arrow" aria-label="流向" />
+              <th scope="col" aria-sort={sorted('time')}>{ranged.current ? <button type="button" className="sort-heading" onClick={() => sortBy('time')}>交易时间</button> : '交易时间'}</th><th scope="col">付款户名</th><th scope="col">付款账号</th><th scope="col" className="flow-arrow" aria-label="流向" />
               <th scope="col">收款户名</th><th scope="col">收款账号</th>
               <th scope="col" className="align-right balance-heading">余额</th>
               <th scope="col" className="summary-heading">摘要</th>
               <th scope="col" className="extra-column">渠道</th><th scope="col" className="extra-column">流水号</th>
               <th scope="col" className="extra-column">付款行</th><th scope="col" className="extra-column">收款行</th>
               {ledgerNotes && <th scope="col">来源记账</th>}
-              <th scope="col" className="align-right money-heading">交易金额</th><th scope="col"><span className="sr-only">操作</span></th>
+              <th scope="col" className="align-right money-heading" aria-sort={sorted('amount')}>{ranged.current ? <button type="button" className="sort-heading" onClick={() => sortBy('amount')}>交易金额</button> : '交易金额'}</th><th scope="col"><span className="sr-only">操作</span></th>
             </tr></thead>
             <tbody>{page?.items.map(row => <tr key={row.id} onClick={event => {
               if ((event.target as Element).closest('button') || event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false) return;
@@ -246,7 +282,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
               <td><button className="row-action" aria-haspopup="dialog" aria-label={'核对流水 ' + (row.trade_no || row.id)} onClick={() => setSelectedFlow(row)}>核对</button></td>
             </tr>)}</tbody>
           </table>
-        {loading ? <div role="status" className="empty-state"><span className="loading-mark" />正在加载当前案件流水…</div> : page && !page.items.length ? <div className="empty-state"><span className="empty-symbol" aria-hidden="true">▤</span><h3>{filters.account || filters.kw ? '没有符合筛选条件的流水' : '当前案件还没有流水'}</h3>{!filters.account && !filters.kw && <button className="button primary" onClick={openImport}>导入第一份流水</button>}</div> : null}</div>
+        {loading ? <div role="status" className="empty-state"><span className="loading-mark" />正在加载当前案件流水…</div> : page && !page.items.length ? <div className="empty-state"><span className="empty-symbol" aria-hidden="true">▤</span><h3>{applied ? '没有符合筛选条件的流水' : '当前案件还没有流水'}</h3>{!applied && <button className="button primary" onClick={openImport}>导入第一份流水</button>}</div> : null}</div>
         <footer className={workspace ? "table-footer workbench-footer" : "table-footer"}><span role="status">{edited ? '条件已改，待查询 · ' : applied ? '已筛选 · ' : ''}{page ? `${page.total ? (page.page - 1) * page.page_size + 1 : 0}–${Math.min(page.page * page.page_size, page.total)}，共 ${page.total.toLocaleString('zh-CN')} 条` : '等待加载'}</span><div><button className="page-button" aria-label="上一页" disabled={loading || filters.page <= 1} onClick={() => setFilters(value => ({ ...value, page: value.page - 1 }))}>←</button><span>第 {filters.page} / {totalPages} 页</span><button className="page-button" aria-label="下一页" disabled={loading || filters.page >= totalPages} onClick={() => setFilters(value => ({ ...value, page: value.page + 1 }))}>→</button></div></footer>
       </section>
 
