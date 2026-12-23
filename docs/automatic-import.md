@@ -79,7 +79,9 @@ archive-v64／v65 及其后继 archive-v67／v68 的完整原生 28 列身份证
 
 ### 收付方向的统一先后（D4）
 
-金额正负号的读法有自己的版本，记在表格准备会话上（`_amount_sign_interpretation`，当前为 3；2 起冲正识别与标记统一，见下文“冲正的统一识别与标记”；3 起第 4 步改读全项目共用的余额链），做法与币种解读版本、判重读法相同，不新增表格解析版本，`import_sources.parser_version` 不变；提交后读法按统一的读法字段记在来源上：回执和来源记录页带可选字段 `readings`，持久写进 `import_sources.readings_json`（本读法现为 `{"amount_sign": "amount-sign-reading-v3"}`，此前提交的来源保留 `amount-sign-reading-v1`、`amount-sign-reading-v2`；名称和版本须登记在 `importer.SOURCE_READINGS`），会话过期后仍可查；案件包由读法层（T1 引入的 `readings` 层）随来源带出并校验，本读法只登记名称和版本。规则实现集中在 `app/table_amount_sign.py`，各表格版本共用。只适用于有本方账号的本方账簿（两端式表没有本方，不适用）。
+金额正负号的读法有自己的版本，记在表格准备会话上（`_amount_sign_interpretation`，当前为 4；2 起冲正识别与标记统一，见下文“冲正的统一识别与标记”；3 起第 4 步改读全项目共用的余额链；4 起认读整段借贷标志与余额链相反，见下文），做法与币种解读版本、判重读法相同，不新增表格解析版本，`import_sources.parser_version` 不变；提交后读法按统一的读法字段记在来源上：回执和来源记录页带可选字段 `readings`，持久写进 `import_sources.readings_json`（本读法现为 `{"amount_sign": "amount-sign-reading-v4"}`，此前提交的来源保留 `amount-sign-reading-v1` 至 `amount-sign-reading-v3`；名称和版本须登记在 `importer.SOURCE_READINGS`），会话过期后仍可查；案件包由读法层（T1 引入的 `readings` 层）随来源带出并校验，本读法只登记名称和版本。规则实现集中在 `app/table_amount_sign.py`，各表格版本共用。只适用于有本方账号的本方账簿（两端式表没有本方，不适用）。
+
+**整段借贷标志与余额链相反（v4，顾问 2026-12-17 裁定）。** 只看由借贷（收付）标志列写明方向的行（收支分列、代码、冲正挂起的行不在此列）。同一本方账号＋币种的这类行按交易时间排序（同一时刻按物理行），相邻两行余额恰好按后一行金额单向变动才算闭合一步；同一时刻的两行之间不排先后，这一步不计入证明。闭合步数至少 20、涉及至少 5 种金额、收付两个方向都有，且没有一步与标志相符，才判这段标志含义相反：闭合的行按余额给方向（依据 `source_running_balance`）；没闭合的行不猜，记待核（原因码 `flag_contrary_to_balance_chain`，“标志与余额链整段相反”），计入待核数、保留原行，带进出两个候选的方向问题，用户在原位定方向后照常计入。只要有一步与标志相符，整段照现行第 4 步办理。
 
 | 先后 | 依据 | 读法 | 什么算矛盾 | 定不了时 |
 | --- | --- | --- | --- | --- |

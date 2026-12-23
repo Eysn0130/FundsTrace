@@ -57,7 +57,7 @@ const feedbackReasons: Record<string, string> = {
   unknown_table: '表格结构尚不能唯一识别', missing_time: '缺少形成资金流水必需的交易时间', conflicting_time: '多个时间字段不一致',
   missing_amount: '缺少形成资金流水必需的交易金额', conflicting_amount: '多个金额字段换算后不一致', unknown_unit: '金额单位不能唯一确定',
   negative_amount: '来源未明确负号含义', missing_direction: '缺少可确定的收支方向',
-  conflicting_direction: '收付方向依据相互矛盾', conflicting_income_expense: '收入与支出同时非零',
+  conflicting_direction: '收付方向依据相互矛盾', flag_contrary_to_balance_chain: '标志与余额链整段相反', conflicting_income_expense: '收入与支出同时非零',
   missing_identity: '缺少必要的本方或双边身份', conflicting_field: '同一字段的多个候选列不一致',
   overlap_number_unknown: '已登记的同一行缺少编号证据，无法判断是否同一笔，本行待核',
   registered_original_unreadable: '已登记原件按其读法回读失败，无法与本行比对，本行待核',
