@@ -76,6 +76,15 @@ def profile_text(source, model):
     return config.replace(_GATE_AUTH, "'Bearer ' + process.env.KB_MCP_KEY")
 
 
+def _leads_away(path):
+    try:
+        found = os.lstat(path)
+    except OSError:
+        return True
+    return stat.S_ISLNK(found.st_mode) or bool(
+        getattr(found, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
 def discard(folder):
     """Remove a question's folder. The Harness can write below Windows' 260-character limit, where a
     plain path neither deletes the file nor the folders above it; the extended form reaches it."""
@@ -88,9 +97,11 @@ def discard(folder):
         with suppress(OSError):
             os.chmod(target, stat.S_IRWXU)
         for base, folders, files in os.walk(target):
+            # Never through a link or a Windows junction to somewhere else.
+            folders[:] = [name for name in folders if not _leads_away(os.path.join(base, name))]
             for name in (*folders, *files):
                 path = os.path.join(base, name)
-                if not os.path.islink(path):
+                if not _leads_away(path):
                     with suppress(OSError):
                         os.chmod(path, stat.S_IRWXU)
         shutil.rmtree(target, ignore_errors=True)

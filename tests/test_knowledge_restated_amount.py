@@ -101,3 +101,55 @@ CITED = ("QH-RX-739 申请金额为 8600.00 元。来源：《补充登记.txt�
 ])
 def test_a_summary_never_mixes_two_files(tmp_path, closing, question, ok):
     check(tmp_path, (CITED + closing).strip(), ok, question)
+
+
+@pytest.mark.parametrize("tail", [
+    "另一笔申请金额为 8600.00 元。", "另案申请金额为 8600.00 元。", "张三的申请金额为 8600.00 元。",
+    "两份申请的金额合计为人民币 8600.00 元。", "每月申请金额为 8600.00 元。", "该公司另一项目的申请金额为 8600.00 元。",
+    "办理指引写明申请的金额为人民币 8600.00 元。", "银行回单也载明申请金额为 8600.00 元。",
+    "审核通过的申请金额为 8600.00 元。", "原文没有写明申请的金额为人民币 8600.00 元。",
+])
+@pytest.mark.parametrize("before", [STATED, STATED + "\n", STATED + "\n" + QUOTED])
+def test_a_repeat_with_any_other_subject_is_held(tmp_path, before, tail):
+    check(tmp_path, before + tail, False)
+
+
+@pytest.mark.parametrize("tail", ["后者申请金额为 8600.00 元。", "QH-RX-740 申请金额为 5000.00 元。前者申请金额为 5000.00 元。"])
+def test_the_former_and_the_latter_are_not_the_record_just_named(tmp_path, tail):
+    check(tmp_path, "QH-RX-739 申请金额为 8600.00 元。" + tail, False, BOTH)
+
+
+@pytest.mark.parametrize("tail", [
+    "文件《办理指引.md》中规定：“登记只证明收到了申请。综上，申请金额为 8600.00 元”。",
+    "文件《办理指引.md》中规定：“登记只证明收到了申请。\n\n综上，申请金额为 8600.00 元。\n\n”",
+    "文件《办理指引.md》写道：「登记只证明收到。\n\n总之，申请金额为 8600.00 元。\n\n」",
+    "文件《办理指引.md》原文：\n> 登记只证明收到了申请。\n> 综上，申请金额为 8600.00 元。",
+    "文件《办理指引.md》原文：\n> 登记只证明收到了申请。\n\n综上，申请金额为 8600.00 元。",
+    RULE + "综上，该文件中的申请金额为 8600.00 元。",
+    RULE + "综上，无法确认到账。该文件还载明申请金额为 8600.00 元。",
+    RULE + "综上，另案申请金额为 8600.00 元。",
+    RULE + "综上，两份申请的金额合计为人民币 8600.00 元。",
+    RULE + "综上述文件，申请金额为 8600.00 元。",
+    RULE + "综上所述，申请金额为 8600.00 元。材料不足。出处：《办理指引.md》",
+    RULE + "综上所述，申请金额为 8600.00 元。请核对。\n来源：《另案登记.txt》",
+    RULE + "综上所述，申请金额为 8600.00 元（见《另案登记.txt》）。",
+])
+def test_a_summary_opening_does_not_lift_another_claim_out_of_its_file(tmp_path, tail):
+    check(tmp_path, STATED + "\n" + QUOTED + tail, False)
+
+
+def lone(folder, texts, question, answer):
+    docs = [document(folder, i, f"{i}.txt", body.encode()) for i, body in enumerate(texts, 1)]
+    return evidence.verified_answer(folder, docs, [_reply(d, d["chunks"][0]) for d in docs], question, answer)[2]
+
+
+def test_a_repeat_inside_an_original_keeps_its_own_reading(tmp_path):
+    # The unassigned 5000 still contradicts an unassigned 8600.
+    texts = ["合同 HT-2026-01 的付款金额为 5000.00 元。\n付款金额为 5000.00 元。\n", "付款金额为 8600.00 元。\n"]
+    assert lone(tmp_path, texts, "付款金额是多少？", "付款金额为 8600.00 元。")
+    head = "登记编号 QH-RX-739 的退款申请金额"
+    corrected = head + "为 8600.00 元。申请金额为 8600.00 元。" + head + "更正后为 9000.00 元。\n"
+    for value, held in (("9000.00", False), ("8600.00", True)):
+        folder = tmp_path / value
+        folder.mkdir()
+        assert lone(folder, [corrected], "QH-RX-739 申请金额是多少？", f"QH-RX-739 申请金额为 {value} 元。") is held

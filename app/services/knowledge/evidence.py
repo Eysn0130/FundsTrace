@@ -134,11 +134,13 @@ def _named_statements(text, pattern, question=""):
         row = text[start:boundary.start()]
         start = boundary.end()
         offset = 0
-        if active and _SUMMARY.match(row):
+        if active and _own_summary("".join(body), row):
             # The answer's own conclusion is not a statement of the last file
-            # quoted. It is still checked against all the cited originals.
-            yield active, "".join(body)
-            active, body, previous = None, [], ""
+            # quoted; the whole answer's check still covers it. What follows
+            # stays with that file, and a source given later claims it back.
+            body.append(boundary[0])
+            previous = row
+            continue
         hits = list(pattern.finditer(row))
         for i, hit in enumerate(hits):
             name = hit[1] or hit[0]
@@ -173,7 +175,22 @@ def _named_statements(text, pattern, question=""):
         yield active, "".join(body)
 
 
-_SUMMARY = re.compile(r"[\s*#>-]*(?:综上|总之|综合(?:以上|上述))")
+_NOT_PROVEN = (r"(?:根据)?现有材料|(?:目前|现在)?(?:尚)?(?:无法|不能)(?:确认|认定|证明)(?:该笔)?(?:退款|款项)?(?:是否)?(?:已经?)?(?:实际)?到账")
+_SUMMARY_PART = re.compile(rf"\s*(?:但是?|且|而)?\s*(?:(?:(?:退款申请|登记编号)?\s*{CODE.pattern}\s*(?:的)?\s*)?"
+                           rf"{amount_binding.APPLIED}|{_NOT_PROVEN})\s*")
+_SUMMARY = re.compile(r"[ \t*]*(?:综上(?:所述)?|总之)[ \t*]*[，,：:](.+)")
+
+
+def _own_summary(before, row):
+    """A closing paragraph outside any quotation, made only of the record, its applied amount and what is unproven."""
+    if (not re.search(r"\n[ \t]*\n\s*$", before) or before.count("“") != before.count("”")
+            or before.count("「") != before.count("」") or before.count('"') % 2
+            or re.search(r"(?m)^\s*(?:>|#|```)", before)):
+        return False
+    found = _SUMMARY.fullmatch(row.strip("\r\n"))
+    return bool(found) and all(_SUMMARY_PART.fullmatch(part) for part in re.split(r"[，,](?!\d{3})", found[1]))
+
+
 _CONTINUATION = re.compile(r"\s*(?:该笔|这笔|此笔|该款|上述款|该合同|款项|退款|已经?|尚未|未|其?[收付]款|其的?性质)")
 _ACTION = re.compile(r"退款|支付(?!人|方|单位)|(?<!预)付款(?!人|方|单位)|[到入]账|收款(?!人|方|单位)")
 _SAME_ACTION = re.compile(rf"\s*(?:该|这|此)笔\s*({_ACTION.pattern})")

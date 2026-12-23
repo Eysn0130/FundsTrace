@@ -720,6 +720,14 @@ def sentences(line):
             agreement = _RETURN_AGREEMENT.fullmatch(row)
 
 
+# "本次退款申请登记的金额为人民币 8600.00 元" and nothing else: any other word can
+# move the amount to another record, person, file or total.
+APPLIED = rf"(?:退款)?申请(?:登记)?的?金额[为是]\s*(?:人民币)?\s*{_NUMBER.pattern}\s*(?:元|美元|港元|欧元)"
+RESTATED = re.compile(r"[\s*#-]*(?:(?:依据|原文)\s*[:：]\s*)?"
+                      r"(?:(?:文件)?\s*中?\s*(?:明确)?(?:记载|载明|写明)\s*[:：]\s*)?"
+                      rf"[“\"「]?\s*(?:本次)?{APPLIED}[”\"」]?\s*")
+
+
 def _prose_facts(text, *, carrier):
     """Carry a record through a comma, never through an unrelated assertion or line."""
     registration = frozenset()
@@ -753,16 +761,20 @@ def _prose_facts(text, *, carrier):
                         and current[0].owners and current[0].owners == preceding[0].owners):
                     current[0] = current[0]._replace(role=preceding[0].role)
                 preceding = current
+                restated = stated if not carrier and RESTATED.fullmatch(row) else {}
                 for fact in current:
                     # A detached amount after a named record cannot silently
                     # become an anonymous answer to a different question.
-                    # Repeating exactly what was just said of the only record
-                    # named ("…为 8600 元。原文：“…8600 元”") adds no claim.
+                    # An answer quoting, in the original's own subjectless
+                    # wording, exactly what it just said adds no claim.
                     if prior_subject and not fact.owners:
-                        fact = stated.get(fact) or fact._replace(uncertain=True)
+                        fact = restated.get(fact) or fact._replace(uncertain=True)
                     local.append(fact)
                 previous = owners = frozenset()
                 named = {s for _, _, s in _mentions(row)}
+                if restated and not named:
+                    # Still about that record: the next sentence is held to the same wording.
+                    continue
                 prior_subject = bool(named)
                 stated = {f._replace(owners=frozenset()): f for f in current
                           if len(named) == len(f.owners) == 1 and f.value is not None and not f.uncertain}
