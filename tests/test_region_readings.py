@@ -153,6 +153,9 @@ def _headed(heading, head=HEAD):
 @pytest.mark.parametrize("heading,word", [
     ("交易金额(美元)", "元"), ("交易金额(USD)", "元"), ("交易金额(港币)", "元"), ("交易金额(美分)", "分"), ("交易金额(百万元)", "万元"),
     ("交易金额(亿元)", "元"), ("交易金额(十元)", "元"), ("交易金额(厘)", "分"), ("交易金额(百万)", "万元"), ("交易金额(million)", "元"),
+    *((f"交易金额({unit})", "元") for unit in (
+        "新加坡元", "新西兰元", "加拿大元", "澳门元", "泰铢", "卢比", "$", "US$", "€", "£", "'000", "000", "1000", "RMB'000", "元'000",
+        "W", "w元", "M", "fen", "毛", "毫", "原币", "本币", "CNH", "厘子")),
 ])
 def test_a_scale_or_currency_the_heading_writes_is_never_answered_away(heading, word):
     content = _table(_headed(heading), _record("1250", "N1"))
@@ -164,6 +167,8 @@ def test_a_scale_or_currency_the_heading_writes_is_never_answered_away(heading, 
 @pytest.mark.parametrize("note,word,read", [
     ("金额单位：分", "元", False), ("金额单位：分", "分", True), ("金额单位：万元", "元", False), ("本表以分计", "元", False),
     ("本表以分计", "分", True), ("本表交易金额单位：美元", "元", False), ("金额单位：分，余额单位：元", "分", False),
+    ("金额单位：元（'000）", "元", False), ("本表金额单位：元，尾数三位省略", "元", False), ("金额单位：$元", "元", False),
+    ("金额单位：人民币元，本表金额非元", "元", False), ("本表金额单位：分", "分", True), ("金额单位(分)", "分", True),
     ("本表金额已乘100", "分", False),
 ])
 def test_a_note_on_units_is_answered_only_by_the_unit_it_writes(note, word, read):
@@ -232,13 +237,40 @@ def test_each_named_header_row_bounds_the_notes_of_its_region():
     assert _rows(plan, "table.csv") == (["unknown_unit"] * 2, [("5.00", "2026-03-01")])
 
 
-@pytest.mark.parametrize("table", [
-    (_record("5.00", "N0", ""), _record("6.00", "N1", ""), UNREAD, _record("7.00", "N2", "")),
-    (UNREAD, _record("5.00", "N0", ""), _record("6.00", "N1", ""), _record("7.00", "N2", "")),
-], ids=["records above", "a record"])
-def test_a_named_header_row_takes_no_record_out_of_the_open_rows(table):
+@pytest.mark.parametrize("when,amount", [
+    ("2026-03-01 09:00:00", "5.00"), ("20260301 090000", "5.00"), ("03/04/26", "5.00"), ("1-Mar-2026", "5.00"),
+    ("2026-03-01 上午9:00", "5.00-"), ("2026-03-01 09:00:00星期日", "5.00CR"), ("2026-03-01 09:00:00", "CNY5.00"),
+])
+def test_a_record_above_a_named_header_row_stays_open(when, amount):
+    content = _table(_record(amount, "N0", "", when=when), UNREAD, _record("7.00", "N2", ""))
+    before = _rows(_read(content), "table.csv")
+    plan = _read(content, header_rows={"table.csv": [2]}, model_columns={("table.csv", 2): CHOSEN})
+    assert before[0] == ["unknown_table"] * 3
+    assert _rows(plan, "table.csv") == (["unknown_table"], [("7.00", "2026-03-01")])
+
+
+def test_a_record_is_no_header_row():
+    content = _table(UNREAD, _record("5.00", "N0", ""), _record("6.00", "N1", ""), _record("7.00", "N2", ""))
     with pytest.raises(ServiceError):
-        _read(_table(*table), header_rows={"table.csv": [3]})
+        _read(content, header_rows={"table.csv": [3]})
+
+
+def test_two_columns_on_two_scales_are_left_to_the_rules():
+    head = (*HEAD, "账户余额")
+    note = ("金额单位：分，余额单位：元", "制表：甲")
+    for units in ({3: "元", 7: "分"}, {3: "分", 7: "元"}):
+        assert _rows(_read(_table(note, head, _record("1250", "N1", "9950")), units={("table.csv", 2): units}), "table.csv")[1] == []
+    head = (*HEAD, "账户余额(元)")
+    assert _rows(_read(_table(("本表以分计", "制表：甲"), head, _record("1250", "N1", "9950")),
+                       units={("table.csv", 2): {3: "分"}}), "table.csv")[1] == []
+
+
+@pytest.mark.parametrize("order", ["dmy", "mdy"])
+def test_a_column_that_proves_both_orders_takes_no_answer(order):
+    row = lambda day, serial: _record("1.00", serial, when=f"{day} 09:00:00")
+    content = _table(HEAD, row("03/04/2026", "N1"), HEAD, row("25/04/2026", "N2"), row("04/25/2026", "N3"))
+    with pytest.raises(ServiceError):
+        _read(content, day_orders={("table.csv", 1): {2: order}})
 
 
 def test_text_above_a_named_header_row_is_no_record():
@@ -251,3 +283,4 @@ def test_the_open_columns_of_a_long_table_are_bounded():
     rows = [line for n in range(700) for line in (_headed("交易金额(美元)"), _record("1.00", f"N{n}"))]
     [document] = _read(_table(*rows))["documents"]
     assert len(document[table_import.COLUMN_QUESTIONS]) == table_import._MAX_COLUMN_QUESTIONS
+    assert document[table_import.COLUMN_QUESTIONS + "_omitted"] == 700 - table_import._MAX_COLUMN_QUESTIONS

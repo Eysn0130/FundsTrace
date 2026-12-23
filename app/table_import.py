@@ -8336,34 +8336,21 @@ class _RegionReadings:
         self.unit_heads = {}  # (member, headings): the units answered for them, {} where none are
 
 
-# Every way a heading or a note writes a scale or a currency. Longest first: 百万元 is not 元, 美元 is not 元.
-_WRITTEN_UNIT = re.compile(
-    r"(?P<foreign>[美欧港日英澳加新韩泰台澳瑞][元圆分币镑郎]|美金|英镑|欧元|日元|法郎|卢布|韩[元圆]|外币|外汇|"
-    r"(?<![a-z])(?:" + "|".join(sorted(value.casefold() for value in _ISO_CURRENCIES - {"CNY"})) + r")(?![a-z]))"
-    r"|(?P<other>[×*÷%‰倍乘除缩扩]|millions?|billions?|hundreds?|percent|(?<![a-z])(?:k|mn|bn)(?![a-z]))"
-    r"|(?P<thousand>(?:ten)?thousands?)"
-    r"|(?P<scale>[0-9.零一二两三四五六七八九十百千万亿拾佰仟萬億兆]*)(?P<base>[元圆圓角厘]|分(?![行期红类别支公录店部])|(?<![a-z])(?:yuan|jiao|cents?)(?![a-z]))"
-    r"|(?P<bare>[十百千万亿拾佰仟萬億兆]+)")
-_WRITTEN_BASE = {"元": Decimal(1), "圆": Decimal(1), "圓": Decimal(1), "yuan": Decimal(1), "角": Decimal("0.1"), "jiao": Decimal("0.1"),
-                 "分": Decimal("0.01"), "cent": Decimal("0.01"), "cents": Decimal("0.01"), "厘": Decimal("0.001")}
-_WRITTEN_SCALE = {"": Decimal(1), "千": Decimal(1000), "仟": Decimal(1000), "万": Decimal(10000), "萬": Decimal(10000)}
+# What a heading may write in the place of its unit and still leave it open. Any other wording may name
+# a scale or a currency this reader does not know, and is never answered away.
+_NEUTRAL_UNIT_WORDS = frozenset({"账面", "帐面", "金额", "数额"})
+# A whole note that gives every amount of its table one unit: scope, measure, unit and nothing else.
+_ONE_UNIT_NOTE = re.compile(
+    r"(?:本表区|本表|全表|整表)?(?:的?(?:交易|发生|账户)?(?:金额|数额|发生额|余额|数字|数值))?(?:的?单位)?"
+    r"(?:均|统一|全部|一律)?(?:以|按|为|是)?[:=]?[(\[]?(?P<unit>" + "|".join(sorted(_UNIT, key=len, reverse=True))
+    + r")[)\]]?(?:计|为单位|列示|表示|记载|计量|计价)?")
 
 
-def _written_units(text):
-    """The factors a text writes, None for a scale or currency that is not one of ``_UNIT``; empty when it names neither."""
-    value = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold()
-    found = set()
-    for match in _WRITTEN_UNIT.finditer(value):
-        if match["foreign"] or match["other"]:
-            found.add(None)
-        elif match["thousand"]:
-            found.add(Decimal(10000) if match["thousand"].startswith("ten") else Decimal(1000))
-        elif match["base"]:
-            scale = _WRITTEN_SCALE.get(match["scale"])
-            found.add(None if scale is None or scale != 1 and _WRITTEN_BASE[match["base"]] != 1 else scale * _WRITTEN_BASE[match["base"]])
-        else:
-            found.add(_WRITTEN_SCALE.get(match["bare"]))
-    return found
+def _noted_factor(text):
+    """The factor a note on units gives the whole table, or None where any of its words is not read."""
+    value = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold().rstrip("。.")
+    match = _ONE_UNIT_NOTE.fullmatch(value)
+    return _UNIT[match["unit"]] if match else None
 
 
 _REGION_READINGS = contextvars.ContextVar("region_readings", default=None)
@@ -8403,33 +8390,19 @@ def _stated_header_rows(path, found, rows):
     if any(type(row) is not int or not 1 <= row <= len(rows) or not any(_cell_present(cell) for cell in rows[row - 1] or ())
            for row in stated):
         raise ModelColumnError("所选表头行没有内容")
-    if any(_like_a_record(row) for row in rows[:stated[0]]) or any(_like_a_record(rows[row - 1]) for row in stated):
-        # Records above a header would leave the open rows as text before the table.
-        raise ModelColumnError("所选表头行或其上方有交易记录")
+    if any(_written_value(cell) for row in stated for cell in rows[row - 1]):
+        raise ModelColumnError("所选表头行写有数据")
     readings.met.update(("header", (path, row)) for row in stated)
     return stated
 
 
-def _like_a_record(row):
-    """Whether a row writes both a whole time and a whole amount (no account number: eleven digits at most)."""
-    from . import table_movement_units
-    timed = valued = False
-    for cell in row or ():
-        value = _raw(cell)
-        if isinstance(value, dt.date):
-            timed = True
-        elif isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
-            valued = True
-        elif isinstance(value, str):
-            text = unicodedata.normalize("NFKC", value).strip().casefold()
-            if table_movement_units._TIME_WHOLE.fullmatch(text) or _DAY_MONTH_TEXT.match(text):
-                timed = True
-            elif table_movement_units._AMOUNT_LIKE.fullmatch(text) and len(re.sub(r"[^0-9]", "", text.split(".")[0])) <= 11:
-                valued = True
-    return timed and valued
-
-
-_DAY_MONTH_TEXT = re.compile(r"[0-3]?[0-9][-/.][0-3]?[0-9][-/.](?:19|20)[0-9]{2}(?![0-9])")
+def _written_value(cell):
+    """Whether a cell writes a value (a number, a date, an account, a serial), as no heading does."""
+    value = _raw(cell)
+    if not isinstance(value, str):
+        return value is not None
+    text = unicodedata.normalize("NFKC", value).strip()
+    return bool(text) and (text[0].isdigit() or sum(char.isdigit() for char in text) > 2)
 
 
 def _stated_units(candidates, path, header_row, headers):
@@ -8453,7 +8426,7 @@ def _stated_units(candidates, path, header_row, headers):
             if word := stated.get(item.get("index", -1) + 1):
                 placed.add(item["index"] + 1)
                 if (item["factor"] != _UNIT[word] if item["factor"] is not None and not unwritten
-                        else not _written_units("" if unwritten else item["unit"]) <= {_UNIT[word]}):
+                        else not unwritten and item["unit"] not in _NEUTRAL_UNIT_WORDS):
                     raise ModelColumnError("所选计量单位与原表头写明的单位不同")
                 if item["factor"] is None or unwritten:
                     item = {**item, "factor": _UNIT[word], "unit": word, "unit_stated": True,
@@ -8472,21 +8445,26 @@ def _stated_units(candidates, path, header_row, headers):
 
 
 def _units_answered(row, candidates, notes):
-    """Whether every money cell this row writes has its unit, on the scale each of ``notes`` writes."""
+    """Whether this row's money cells are all on the one answered scale, and every note (``notes()``) gives just that."""
     fields = {*table_financial.MONEY_FIELDS, *table_contracts.MONEY_FIELDS}
-    written = [item for field in fields & candidates.keys() for item in candidates[field]
-               if "index" in item and _text(_value(row, item))]
-    stated = {item["factor"] for item in written if item.get("unit_stated")}
-    return (bool(stated) and all(item["factor"] is not None and item["unit"] != "元/默认基础单位" for item in written)
-            and bool(notes) and all(note and _written_units(note) == stated for note in notes))
+    written = [item for field in fields & candidates.keys() for item in candidates[field] if "index" in item]
+    if not any(item.get("unit_stated") for item in written):
+        return False
+    written = [item for item in written if _text(_value(row, item))]
+    factors = {item["factor"] if item["unit"] != "元/默认基础单位" else None for item in written}
+    if len(factors) != 1 or None in factors:
+        return False
+    texts = notes()
+    return bool(texts) and all(text and _noted_factor(text) in factors for text in texts)
 
 
-def _stated_day_orders(path, header_row, headers, dated):
+def _stated_day_orders(path, header_row, headers, candidates):
     """This region's frozen day/month orders, keyed as the orders the source proves are."""
     readings = _REGION_READINGS.get()
     stated = readings.day_orders.get((_member_path(path), header_row)) if readings else None
     if not stated:
         return {}
+    dated = {item["index"] for field in ("trade_time", "time_part") for item in candidates.get(field, ()) if "index" in item}
     if any(type(column) is not int or column - 1 not in dated for column in stated):
         raise ModelColumnError("所选列不是本表区的日期列")
     readings.met.add(("day", (_member_path(path), header_row)))
@@ -10681,6 +10659,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     """
     arguments = dict(locals())
     day_month_proofs = {}
+    stated_days = {}  # the frozen orders met, checked against every proof once the source is read
     suffix = suffix.lower()
     archive_member = ((profile in {ARCHIVE_MEMBER_PROFILE, GUARDED_ARCHIVE_PROFILE, PRECISE_ARCHIVE_PROFILE, REFERENCE_ROLE_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_ARCHIVE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE31_ARCHIVE_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_ROWS_ARCHIVE_PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES} and suffix == ".csv"
                        or profile in EVIDENCE_ARCHIVE_PROFILES and suffix in {".csv", ".txt", ".tsv", ".xlsx"}
@@ -11434,6 +11413,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if ambiguous_layouts:
                     disposition, reason = "unresolved", "ambiguous_region_header"
                     details.update(financial_effect="undetermined", validation_issues=reason)
+                elif stated_headers:
+                    # Open before the header row was named, and named no better by it.
+                    disposition, reason = "unresolved", "unknown_table"
                 else:
                     disposition, reason = "auxiliary", "preamble"
             elif header_no is None:
@@ -11582,15 +11564,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if sheet["path"] in workbook_money_issues:
                     money_problem, unit_origin = "unknown_unit", workbook_money_issues[sheet["path"]]
                 elif money_problem == "unknown_unit" and _units_answered(
-                        row, row_money_candidates, table_movement_units.notes(
+                        row, row_money_candidates, lambda: table_movement_units.notes(
                             movement_units, document["header_rows"][-1], index)):
                     money_problem, unit_origin = None, ""
+                region_days = _stated_day_orders(sheet["path"], document["header_rows"][-1], headers, row_money_candidates)
+                stated_days.update(region_days)
                 row_money_candidates = _day_month_candidates(row_money_candidates, row, sheet["path"], headers,
-                                                             day_month_orders, day_month_proofs,
-                                                             _stated_day_orders(
-                                                                 sheet["path"], document["header_rows"][-1], headers,
-                                                                 {item["index"] for field in ("trade_time", "time_part")
-                                                                  for item in row_money_candidates.get(field, ()) if "index" in item}))
+                                                             day_month_orders, day_month_proofs, region_days)
                 interpreted = True
                 if own_account:
                     # The own account stated above the header (F3), cited per row.
@@ -12132,6 +12112,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     pending["manual_choice"] = False
         if asked_columns:
             document[COLUMN_QUESTIONS] = _open_columns(asked_columns)
+            if len(asked_columns) > _MAX_COLUMN_QUESTIONS:
+                document[COLUMN_QUESTIONS + "_omitted"] = len(asked_columns) - _MAX_COLUMN_QUESTIONS
         plan["members"].append({"member_path": sheet["path"], "role": "table", "sha256": sheet["sha256"], "size_bytes": sheet["size"], "encoding": sheet["encoding"], "row_count": member_count})
     if use_tiers and not recorded_tier:
         raise TableImportError("分层规则无法重放已登记的表头边界")
@@ -12185,6 +12167,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                    else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
         return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "own_fills": fills})
     notes = {path: currency_note_row(kept, note_transactions[path]) for path, kept in note_rows.items()}
+    if any(day_month_proofs.get(key, (False, False))[order == "dmy"] for key, order in stated_days.items()):
+        # Also where the source proves both orders: then no answer holds for the column.
+        raise ModelColumnError("所选日期顺序与原件日期不符")
     proven = {key: order for key, proof in day_month_proofs.items() if (order := _day_month_order(proof)) != "undecided"}
     if day_month_orders is None and proven:
         # A region column proved its day/month order: read the source again
