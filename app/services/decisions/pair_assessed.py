@@ -150,13 +150,16 @@ def _reach(pair, spans):
 
 
 def _ledgers(case_id, pair):
-    """{own account: its records} of both ledgers. One read serves one check: nothing is kept between checks."""
+    """{own account: its records} of both ledgers, and under None what other ledgers book to or from either.
+    One read serves one check: nothing is kept between checks."""
     found = {row["self_account"]: [] for row in pair}
+    accounts = sorted(found)
     for row in db.q_raw(f"""select id,self_account,payer_account,payee_account,raw_payer_account,raw_payee_account,
                 payer_name,payee_name,amount,balance,currency,trade_time,trade_time_utc
-            from {db.case_flows(case_id)} where case_id=? and self_account in (select unnest(?::varchar[]))""",
-                        [case_id, sorted(found)]):
-        found[row["self_account"]].append(row)
+            from {db.case_flows(case_id)} where case_id=? and (self_account in (select unnest(?::varchar[]))
+                or payer_account in (select unnest(?::varchar[])) or payee_account in (select unnest(?::varchar[])))""",
+                        [case_id, accounts, accounts, accounts]):
+        found.setdefault(row["self_account"] if row["self_account"] in accounts else None, []).append(row)
     return found
 
 
@@ -203,27 +206,30 @@ def _naming_others(case_id, found):
 
 
 def _unanswered(case_id, ledgers, row, low, high):
-    """Whether the other ledger books this amount going back, between these times, and `row`'s own does not: with
+    """Whether another ledger books this amount going back, between these times, and `row`'s own does not: with
     its first way missing too, the balances would still close. The two clocks may stand TOLERANCE apart, and such
-    a row often leaves its other end blank."""
+    a row often leaves its other end blank, or its time, which answers to nothing. A third ledger must name this
+    account."""
     paying, reach = _paying(row), mirror_pairs.TOLERANCE
     other = "payee" if paying else "payer"
 
     def moved(ledger, way, low, high):
         return sorted((item for item in ledger if item["amount"] == row["amount"] and _paying(item) == way
-                       and (item["currency"] or "") in ("", row["currency"]) and item["trade_time"] is not None
-                       and low <= item["trade_time"] <= high), key=lambda item: item["trade_time"])
+                       and (item["currency"] or "") in ("", row["currency"])
+                       and (item["trade_time"] is None or low <= item["trade_time"] <= high)),
+                      key=lambda item: item["trade_time"] or datetime.max)
 
     own = ledgers[row["self_account"]]
-    back = moved(ledgers[row[other + "_account"]], paying, low - reach, high + reach)
-    here = moved(own, not paying, low - 2 * reach, high + 2 * reach)
+    third = [item for item in ledgers.get(None, ()) if item[other + "_account"] == row["self_account"]]
+    back = moved([*ledgers[row[other + "_account"]], *third], paying, low - reach, high + reach)
+    here = [item for item in moved(own, not paying, low - 2 * reach, high + 2 * reach) if item["trade_time"]]
     names = _own_names(own)
     for item, elsewhere in zip(back, _naming_others(case_id, [(item, other, row["self_account"], names) for item in back])):
         if elsewhere:
             continue
-        answer = next((mine for mine in here if abs(mine["trade_time"] - item["trade_time"]) <= reach
+        answer = item["trade_time"] and next((mine for mine in here if abs(mine["trade_time"] - item["trade_time"]) <= reach
                        and (mine["trade_time_utc"] is None) == (item["trade_time_utc"] is None)), None)
-        if answer is None:
+        if not answer:
             return True
         here.remove(answer)
     return False
@@ -381,7 +387,7 @@ def _check(case_id, group, target, records, originals):
     rivals = competition(case_id, pair, ledgers)
     if any(rival.why is None for rival in rivals):
         raise Refused("pair_rival_open")
-    # A return only one ledger books is another payment's, sent back: this receipt may be it, or this payment
+    # A return this ledger does not book is another payment's, sent back: this receipt may be it, or this payment
     # may have come back. Looked for as far as a pending group reaches.
     if any(_unanswered(case_id, ledgers, row, *_days(row, mirror_pairs.PENDING_DAYS.days - HORIZON_DAYS)) for row in pair):
         raise Refused("pair_return_open")
