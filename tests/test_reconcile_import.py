@@ -432,17 +432,39 @@ def test_a_placeholder_serial_makes_no_pair(blank):
     assert pairs_reported(PLAIN + ",摘要,交易流水号", *lines) == 0
 
 
-def test_a_pair_shown_only_by_balances_is_listed_and_a_short_serial_does_not_reach_another_day():
-    def found(second, note, serial="1234"):
-        item, source = registered(table(PLAIN + ",摘要,交易流水号", f"2026-01-02 10:00:00,SYN-A1,SYN-B1,出,10.00,90.00,,{serial}", f"2026-01-{second},{note},{serial}"))
-        for record in source.records:
+def pair_codes(*rows):
+    item, source = registered(table(PLAIN + ",摘要,交易流水号", *rows))
+    for record in source.records:
+        if record["source_row"] in (3, 4):
             record.update(disposition="non_transaction", reason_code="reversal_pair", flow_id=None)
-        report = tool.reconcile([item], {}, source)
-        return {code for code in (*report.wrong, *report.review) if code.startswith("pair")}
-    assert found("02 10:00:01,SYN-A1,SYN-B1,进,10.00,100.00", "") == {"pair_by_balance_only"}
-    assert found("02 10:00:01,SYN-A1,SYN-B1,进,10.00,500.00", "") == {"pair_without_evidence"}     # 活期、定期各有余额
-    assert found("20 10:00:00,SYN-A1,SYN-B1,进,10.00,500.00", "冲正") == {"pair_by_short_serial"}
-    assert found("20 10:00:00,SYN-A1,SYN-B1,进,10.00,500.00", "冲正", "20260102123456") == set()
+    report = tool.reconcile([item], {}, source)
+    return {code for code in (*report.wrong, *report.review) if code.startswith("pair")}
+
+
+OWN, OUT, BACK = "SYN-A1,SYN-B1", "出,10.00,90.00", "进,10.00,100.00"
+
+
+@pytest.mark.parametrize("first, second, found", [
+    (f"02 10:00:00,{OWN},{OUT},,1234", f"02 10:00:01,{OWN},{BACK},,1234", set()),
+    (f"02 10:00:00,{OWN},{OUT},,1", f"02 10:01:00,{OWN},{BACK},,2", set()),                                   # 对方相同、两分钟内
+    (f"02 10:00:00,{OWN},{OUT},,1", f"02 10:05:00,{OWN},{BACK},,2", {"pair_without_evidence"}),
+    (f"02 10:00:00,{OWN},{OUT},,1", f"02 10:01:00,SYN-A1,SYN-B2,{BACK},,2", {"pair_without_evidence"}),
+    (f"02 10:00:01,{OWN},{OUT},,1234", f"02 10:00:00,{OWN},{BACK},,1234", {"pair_without_evidence"}),         # 到账后转出
+    (f"02 10:00:00,{OWN},{OUT},,1234", f"02 10:00:00,{OWN},{BACK},,1234", set()),                             # 同刻，看邻行
+    (f"02 10:00:00,{OWN},{OUT},,1234", f"02 10:00:01,{OWN},进,10.00,500.00,,1234", {"pair_without_evidence"}),  # 活期、定期各有余额
+    (f"02 10:00:00,{OWN},{OUT},,1234", f"20 10:00:00,{OWN},{BACK},,1234", {"pair_by_short_serial"}),
+    (f"02 10:00:00,{OWN},{OUT},,20260102123456", f"20 10:00:00,{OWN},{BACK},,20260102123456", set()),
+    (f"02 10:00:00,{OWN},{OUT},,1234", f"20 10:00:00,{OWN},进,10.00,500.00,冲正,1234", {"pair_by_short_serial"}),
+    (f"02 10:00:00,{OWN},{OUT},,20260102123456", f"20 10:00:00,{OWN},进,10.00,500.00,冲正,20260102123456", set())])
+def test_a_pair_without_words_needs_money_paid_and_then_returned(first, second, found):
+    before = f"2026-01-01 10:00:00,{OWN},进,1.00,100.00,,9"
+    assert pair_codes(before, f"2026-01-{first}", f"2026-01-{second}") == found
+
+
+def test_a_pair_at_one_moment_with_no_neighbour_is_listed():
+    rows = f"2026-01-02 10:00:00,{OWN},{OUT},,1234", f"2026-01-02 10:00:00,{OWN},{BACK},,1234"
+    assert pair_codes(f"2026-01-01 10:00:00,{OWN},进,1.00,,,9", *rows) == {"pair_order_unclear"}
+    assert pair_codes(f"2026-01-01 10:00:00,{OWN},进,1.00,90.00,,9", *rows) == {"pair_without_evidence"}
 
 
 def test_one_proved_pair_does_not_vouch_for_another_of_the_same_amount():
