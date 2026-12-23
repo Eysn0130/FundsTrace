@@ -109,13 +109,19 @@ def test_a_table_without_a_known_heading_is_opened_asked_and_booked(
     assert sorted((r["trade_time"], r["amount"], r["balance"]) for r in rows) == [(r[0], r[4], r[5]) for r in ROWS]
 
 
+@pytest.mark.parametrize("packed", [False, True], ids=["alone", "archive"])
 @pytest.mark.parametrize("lines", [[AMOUNT, *ROWS, TOTAL], [AMOUNT, ROWS[0], AMOUNT, *ROWS[1:]]])
-def test_an_open_table_stays_whole_and_books_nothing(client, make_case, lines):
+def test_an_open_table_stays_whole_and_books_nothing(client, make_case, lines, packed):
+    from test_import_assessed_fields import _zip
+
     case = make_case()
-    view = preview(client, case, _csv(*lines))
+    view = preview(client, case, _zip({"明细.csv": _csv(*lines)}) if packed else _csv(*lines),
+                   filename="合成.zip" if packed else "合成.csv")
     summary = view["table_summary"]
     assert (summary["accepted"], summary["unresolved"]) == (0, len(lines))
     assert summary["documents"][0]["header_rows"] == []
+    [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
+    assert "unrecognized_members" not in stored["request_json"]
     job = complete(client, case, view)
     assert job["stage"] in ("done", "error") and not db.q_raw("select 1 from flows")
 

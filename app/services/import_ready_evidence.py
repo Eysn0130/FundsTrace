@@ -226,7 +226,7 @@ def remember_preview(import_id, result):
     # Without any region or layout, a table member no heading was found in still binds one
     # revision: only the rule that finds its heading row uses it (decisions/import_readings).
     tables = {member["member_path"] for member in summary["members"] if member["role"] == "table"}
-    unrecognized = not (manifest["regions"] or layout_members) and [
+    unrecognized = not (manifest["regions"] or layout_members or request.get("_table_overrides")) and [
         doc["member_path"] for doc in summary["documents"] if doc["member_path"] in tables and not doc["header_rows"]]
     if unrecognized:
         manifest["unrecognized_members"] = unrecognized
@@ -259,6 +259,16 @@ def remember_preview(import_id, result):
         request.pop(import_source_money.RECEIPT_KEY, None)
         encoded = json.dumps(request, ensure_ascii=False, separators=(",", ":"))
     db.x("update import_sessions set request_json=? where import_id=?", [encoded, import_id])
+
+
+def forget_unrecognized(import_id):
+    """Drop a revision kept only for the heading rule once that rule has run: no caller was told of it."""
+    stored = db.q_raw("select request_json from import_sessions where import_id=?", [import_id])[0]
+    request = json.loads(stored["request_json"] or "{}")
+    if (request.get(_KEY) or {}).get("unrecognized_members"):
+        request.pop(_KEY)
+        db.x("update import_sessions set request_json=? where import_id=? and stage='ready'",
+             [json.dumps(request, ensure_ascii=False, separators=(",", ":")), import_id])
 
 
 def requires_revision(session, request):

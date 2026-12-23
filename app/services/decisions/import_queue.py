@@ -1320,7 +1320,7 @@ def _admit_rules(case_id, import_id, preview, revision, receipts):
 
 
 _READ_ERRORS = (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error, zlib.error,
-                           zipfile.BadZipFile, import_originals.ET.ParseError)
+                zipfile.BadZipFile, import_originals.ET.ParseError)
 # What a settled reading can release: the reasons its rows are held under, and as its columns are asked about.
 _READING_REASONS = frozenset({"unknown_unit", "invalid_time"})
 _READING_QUESTIONS = frozenset({"unknown_unit", "day_month_undecided"})
@@ -1406,9 +1406,15 @@ def settle_headers(case_id, import_id, preview):
             **import_readings.staged(scope, rows[header], import_readings.HEADER, None, None, profile),
             "encoding": encoding, "sheet": sheet})
         receipts.append(position)
-    if not receipts:
+    before = preview
+    try:
+        if receipts:
+            preview = _admit_rules(case_id, import_id, preview, revision, receipts)
+    finally:
+        if preview is before:
+            import_ready_evidence.forget_unrecognized(import_id)
+    if preview is before:
         return preview
-    before, preview = preview, _admit_rules(case_id, import_id, preview, revision, receipts)
     request = json.loads(imports._session(case_id, import_id)["request_json"] or "{}")
     preview["automatic"] = before.get("automatic") is True and not _waits(before, preview, request)
     return preview

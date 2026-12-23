@@ -949,12 +949,13 @@ class ImportModelMapping(ContractModel):
 
 
 class ImportColumnReading(ContractModel):
-    """A money unit or a day/month order this import read a column by where the original leaves it open."""
-    reading: Literal["unit", "day_order"]
+    """A money unit or a day/month order this import read a column by, or the heading row it read a table by
+    (no column, no value), where the original leaves it open."""
+    reading: Literal["unit", "day_order", "header_row"]
     member_path: str
     header_row: int
-    column: int
-    value: str
+    column: int | None
+    value: str | None
     decided_by: Literal["rule"]
     proof_kind: str
     proof_version: str
