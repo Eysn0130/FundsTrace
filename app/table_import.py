@@ -1486,8 +1486,10 @@ UNBOUND_CURRENCY_BASIS = "来源已报告币种，现有依据无法核实，按
 BLANK_CURRENCY_CNY_BASIS = "原表币种栏本行为空，按人民币计"
 # A currency cell written only as the yuan sign: CNY, contradicted like a blank cell.
 SIGN_CURRENCY_CNY_BASIS = "原表币种栏本行写¥，按人民币计"
+# A currency cell written CN in a column that writes CNY too (_cn_cells): inferred, contradicted like a blank cell.
+COUNTRY_CODE_CNY_BASIS = "原表币种栏本行写CN，同列另写明人民币，按人民币计"
 # Bases of a CNY cell that yields to what a blank cell yields to.
-BLANK_LIKE_CNY_BASES = frozenset((BLANK_CURRENCY_CNY_BASIS, SIGN_CURRENCY_CNY_BASIS))
+BLANK_LIKE_CNY_BASES = frozenset((BLANK_CURRENCY_CNY_BASIS, SIGN_CURRENCY_CNY_BASIS, COUNTRY_CODE_CNY_BASIS))
 # CNY readings an Excel amount format showing another currency contradicts:
 # the default and the blank-like cells, not a currency written out (人民币, CNY).
 FORMAT_CHECKED_CNY_BASES = frozenset((DEFAULT_CNY_BASIS, *BLANK_LIKE_CNY_BASES))
@@ -6100,36 +6102,46 @@ def _day_month_order(proof):
     return "dmy" if first and not second else "mdy" if second and not first else "undecided"
 
 
-def _cn_candidates(candidates, row, rows, headings, header, proofs):
-    """This row's candidates, a currency cell written CN marked where its column proves it is CNY (unit reading v3).
+def _cn_cells(rows, header_no, candidates):
+    """The (row, column index) of each currency cell written CN that its column proves is CNY (unit reading v3).
 
     CN is a country, not a currency. It is read as CNY only when the column
-    writes CNY in the same region (below ``header``, up to the next of
-    ``headings``) and nothing in the whole sheet's column but CN, a CNY
-    spelling or a blank: one foreign currency, or a word not read, in a held
-    row or a note too, keeps it open. ``proofs`` carries each answer.
+    writes CNY between the same two headings and nothing in the whole sheet's
+    column but CN, a CNY spelling or a blank: one foreign currency, or a word
+    not read, in a held row or a note too, keeps every one of them open. Read
+    once before the rows, which a container releases as it goes.
     """
-    if unit_statement_reading.version() < 3 or not any(
-            "index" in item and not item.get("coded_bank_csv") and _text(_value(row, item)).upper() == "CN"
-            for item in candidates.get("currency", ())):
-        return candidates
-
-    def proved(column):
-        end = min((number for number in headings if number > header), default=len(rows) + 1)
-        stated = False
+    if header_no is None or unit_statement_reading.version() < 3:
+        return frozenset()
+    columns = {column for cells in rows if cells for column, cell in enumerate(cells)
+               if cell and not (isinstance(cell, str) and len(cell) > 8) and _text(cell).upper() == "CN"}
+    named = {item["index"]: _text(rows[header_no][item["index"]]) for item in candidates.get("currency", ()) if "index" in item}
+    found = set()
+    for column in columns:
+        waiting, proved, stated = [], [], False
         for number, cells in enumerate(rows, 1):
             text = _text(cells[column]) if cells and column < len(cells) else ""
-            if not text or number in headings or number == header or text.upper() == "CN" or (
-                    text == _text(rows[header - 1][column]) and cells == rows[header - 1]):  # the header printed again
+            if not text:
                 continue
-            if _source_currency(text) != "CNY":
-                return False
-            stated = stated or header < number < end
-        return stated
+            if text == named.get(column) or _norm(text) in _KNOWN_CURRENCY_HEADINGS:
+                proved, waiting, stated = proved + (waiting if stated else []), [], False
+            elif text.upper() == "CN":
+                waiting.append((number, column))
+            elif _source_currency(text) != "CNY":
+                break
+            else:
+                stated = True
+        else:
+            found.update(proved, waiting if stated else ())
+    return found
 
+
+def _cn_candidates(candidates, number, cells):
+    """This row's candidates, a currency cell written CN marked where ``_cn_cells`` proves it."""
+    if not cells or not any((number, item.get("index")) in cells for item in candidates.get("currency", ())):
+        return candidates
     return {**candidates, "currency": [
-        {**item, "country_code": True} if "index" in item and _carried(
-            proofs, (header, item["index"]), lambda: proved(item["index"])) else item
+        {**item, "country_code": True} if (number, item.get("index")) in cells and not item.get("coded_bank_csv") else item
         for item in candidates["currency"]]}
 
 
@@ -6947,7 +6959,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             currencies.append("CNY")
         else:
             issues.append("invalid_currency")
-    signs_only, aliased = True, None
+    signs_only, aliased, country_only = True, None, True
     for candidate in currency_candidates:
         if candidate.get("coded_bank_csv"):
             continue
@@ -6957,7 +6969,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         has_reported_currency = True
         signs_only = signs_only and value in _CNY_SYMBOLS
         country = candidate.get("country_code") and value.upper() == "CN"
-        aliased = aliased or (value if country or _aliased_cny(value) else None)
+        country_only = country_only and bool(country)
+        aliased = aliased or (value if _aliased_cny(value) else None)
         currency = "CNY" if country else _source_currency(value)
         if currency not in _ISO_CURRENCIES:
             issues.append("invalid_currency")
@@ -7006,6 +7019,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # ¥ is also the yen sign: the row yields to a currency-like column of
         # the row or a preamble as a blank cell does (see parse).
         notes["currency_basis"] = SIGN_CURRENCY_CNY_BASIS
+    elif currencies and currency == "CNY" and country_only and not coded_currencies:
+        notes["currency_basis"] = COUNTRY_CODE_CNY_BASIS
     elif currencies and currency == "CNY" and aliased:
         notes["currency_basis"] = f"原表币种栏本行写{aliased}，按人民币计"
     elif not currencies:
@@ -11346,7 +11361,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         fixed_layout = _registered_feedback_layout(headers, profile)
         combined_column = table_counterparty.source_column(header_names) if profile == BANK_COMPONENT_TRIAL_PROFILE else None
         # What the source writes on units is looked for in every row, also those the reading lets go of.
-        cn_columns = {}
+        cn_cells = _cn_cells(raw_rows, header_no, candidates)
         unit_speech, unit_rows = {}, list(raw_rows) if _units_stated(sheet["path"]) else ()
         movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
             raw_rows, header_no, candidates, profile, {*sections, *stated_headers} if stated_headers else sections,
@@ -11699,9 +11714,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 stated_days.update(region_days)
                 row_money_candidates = _day_month_candidates(row_money_candidates, row, sheet["path"], headers,
                                                              day_month_orders, day_month_proofs, region_days)
-                row_money_candidates = _cn_candidates(
-                    row_money_candidates, row, raw_rows, {header_no + 1, *sections, *stated_headers, *document["header_rows"]},
-                    document["header_rows"][-1], cn_columns)
+                row_money_candidates = _cn_candidates(row_money_candidates, index, cn_cells)
                 interpreted = True
                 if own_account:
                     # The own account stated above the header (F3), cited per row.

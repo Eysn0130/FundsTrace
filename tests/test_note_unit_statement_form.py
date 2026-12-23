@@ -718,27 +718,31 @@ def test_v3_three_descriptions_after_one_printed_notice_state_no_unit():
         assert held(bank_table([*DESCRIPTIONS, other + "SYN6584D货款"]))[0] == 0
 
 
-def test_v3_a_label_behind_three_references_is_a_label():
+def test_v3_an_unknown_name_behind_a_reference_waits_on_its_own_row_however_often_it_is_printed():
     unknown = [NOTICE + f"SYN658{i}D合成业务" for i in range(4, 7)]
-    assert held(bank_table([*DESCRIPTIONS, *unknown])) == (130, [])
-    assert held(bank_table([*DESCRIPTIONS, *unknown[:2]])) == (128, [5, 6])
-    # Repeating a scale does not make it a label.
-    assert held(bank_table([*DESCRIPTIONS, *[NOTICE + f"SYN658{i}D以佰计" for i in range(4, 7)]]))[0] == 0
+    assert held(bank_table([*DESCRIPTIONS, *unknown])) == (127, [5, 6, 7])
+    assert held(bank_table([*DESCRIPTIONS, *[NOTICE + f"SYN658{i}D理财起息" for i in range(4, 7)], NOTICE + "huankuan"])) == (130, [])
 
 
 MEASURES = """以分计 按分计 单位：万元 金额单位：万元 SYN6584D货款3万元 货款按千计 USD 美元 折合港币 比例1 100 SYN6584D货款，本表以分计
 金额均为万元 余额×100 0.01 千元 按HKD列账 以K计 按K计 以W计 以M计 K计 数以K为准 K W M 10K thousand inthousands in-thousands x1000 X100
 以ｋ计 以Ｗ计 １０Ｋ 以佰计 按佰计 按拾计 以兆计 佰位 后三位省略 省略三位 去掉三个零 去掉后三位 后面补三个零 抹去尾数三位 左移两位 缺两位
 补两个0 后补00 以镑计 以便士计 按港纸计 按日钞计 美钞 欧罗 以美计 RM KRMB RMBK CNYK USDK USD1000 yuan 以yuan计 fen 以fen计 wanyuan
-US$ HK$ S$ 佰 拾 百 SYN6584D以K计 SYN6584D万 SYN6584D省略三位""".split()
+US$ HK$ S$ 佰 拾 百 SYN6584D以K计 SYN6584D万 SYN6584D省略三位
+12500W 123456W 1234567K 12345678K SCALE1024 UNIT0100 AMOUNT0100 WANYUAN0001 THOUSAND0001 RATE7250 FACTOR0100 PERCENT0100
+USDTOHKD7800 CURRENCYHKD0001 CNYPERUSD7100 120000 125000 01000000 英磅 翻番 翻十番 精确到十 美纸 坡纸 十进 对半 半数
+数据已扩10000 数据增大10000 inK kilo tens""".split()
 
 
 @pytest.mark.parametrize("tail", MEASURES)
 def test_v3_a_measure_after_the_notice_still_holds_the_table(tail):
     assert held(bank_table([*DESCRIPTIONS, NOTICE + tail]))[0] == 0
+    # Printing it behind three references makes no name of it.
+    if "一" <= tail[0] <= "鿿":
+        assert held(bank_table([*DESCRIPTIONS, *[NOTICE + f"SYN658{i}D{tail}" for i in range(4, 7)]]))[0] == 0
 
 
-@pytest.mark.parametrize("tail", ["以K计", "thousand", "按佰计", "10K"])
+@pytest.mark.parametrize("tail", ["以K计", "thousand", "按佰计", "10K", "后三位省略", "USD1000", "12500W", "去掉三个零"])
 def test_v3_a_bare_scale_is_no_reference_behind_a_notice_with_an_organisation(tail):
     raw = bank_table([NOTICE + "98765432,测试银行", NOTICE + tail])
     assert held(raw)[0] == 0
@@ -765,6 +769,27 @@ def test_v3_words_that_name_no_measure_hold_their_own_row():
     assert held(bank_table([*DESCRIPTIONS, UNREAD], n=20))[0] == 0
 
 
+@pytest.mark.parametrize("tail", ["4.03", "zz", "98765432,SYNTHETIC TRADING CO"])
+def test_v3_a_rare_remark_that_states_no_scale_holds_its_own_row(tail):
+    assert held(bank_table([*DESCRIPTIONS, NOTICE + tail]))[0] == (0 if tail == "4.03" else 129)
+    assert held(bank_table([*DESCRIPTIONS, *[NOTICE + tail] * 2]))[0] == 0  # more than one row in a hundred
+    assert held(bank_table([*DESCRIPTIONS, NOTICE + tail], scale=100))[0] == 0
+
+
+def test_v3_a_remark_repeating_the_rows_own_amount_is_no_scale():
+    rows = bank_rows([*DESCRIPTIONS, "", NOTICE + "250000"])
+    def shifted(amount):
+        out, step = [list(row) for row in rows], Decimal(amount) - Decimal(rows[4][5])
+        out[4][5] = f"{amount}.00"
+        for row in out[4:]:
+            row[9] = str(Decimal(row[9]) - step)
+        return ("\n".join(",".join(_quote(v) for v in row) for row in [BANK_HEADER, *out]) + "\n").encode()
+    assert held(shifted(250000)) == (129, [6])
+    assert held(shifted(250001))[0] == 0
+    rows[4][8] = NOTICE + "100000"
+    assert held(shifted(100000))[0] == 0
+
+
 EXCHANGE = NOTICE + "购汇（美元折港币）"
 
 
@@ -785,9 +810,11 @@ def test_v3_an_exchange_label_holds_its_own_row_where_the_chain_proves_the_scale
     "购汇（美元折港币100）", "购汇（美元折算港币）", "购汇（美元折港币）金额", "金额（美元折港币）", "本表（美元折港币）",
     "购汇美元折港币", "（美元折港币）", "购汇（万元折港币）", "购汇（美元折美元）", "购汇（按美元折港币）", "购汇（美元折港币）货款",
     *(name + "（美元折港币）" for name in ("计量单位", "单位", "口径", "列示", "计价", "换算", "记账", "全表", "整表", "全部交易", "所有交易",
-                                 "所有流水", "各笔", "每笔", "以下各笔", "此行以下", "本页"))])
+                                 "所有流水", "各笔", "每笔", "以下各笔", "此行以下", "本页", "报表", "全账户", "交易均已",
+                                 "其余交易", "数据", "流水", "对账单", "原始数据", "后续交易", "现已", "全数"))])
 def test_v3_any_other_wording_of_an_exchange_holds_the_table(tail):
-    assert held(bank_table([*DESCRIPTIONS, NOTICE + tail]))[0] == 0
+    for currency in ("CNY", "USD"):
+        assert held(bank_table([*DESCRIPTIONS, NOTICE + tail], currency=currency))[0] == 0
 
 
 def test_v3_reads_a_workbook_an_archive_and_each_region_the_same_way():
@@ -853,3 +880,42 @@ def test_v3_cn_is_not_read_by_a_foreign_currency_on_a_held_row_or_by_another_reg
     assert len(currency_held(("\n".join([*raw[:40], ",".join(cells), *raw[41:]]) + "\n").encode())[1]) >= 54
     booked, waiting = currency_held(cn_table(["CNY"] * 5, second=True))
     assert waiting == list(range(63, 73)) and len(booked) == 60
+
+
+def cn_member(currencies, **heading):
+    return cn_table(currencies, n=len(currencies), **heading)
+
+
+@pytest.mark.parametrize("currencies,open_rows", [
+    (["CN"] * 10 + ["CNY"] * 20, 0), (["CNY"] * 20 + ["CN"] * 10, 0), (["USD"] + ["CN"] * 10 + ["CNY"] * 20, 10),
+    (["CN"] * 10 + ["CNY"] * 20 + ["USD"], 10), (["说明"] + ["CNY"] * 5 + ["CN"] * 5, 6), (["CN"] * 30, 30)])
+def test_v3_cn_reads_alike_in_a_table_and_in_an_archive(currencies, open_rows):
+    from app import table_archive
+    raw = cn_member(currencies)
+    booked, waiting = currency_held(raw)
+    assert len(waiting) == open_rows and len(booked) == len(currencies) - open_rows
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as package:
+        package.writestr("synthetic-a.csv", raw)
+        package.writestr("synthetic-b.csv", cn_member(["CNY"] * 3))  # one member proves nothing for another
+    plan = table_archive.parse(stream)
+    assert [r["source_row"] for r in plan["records"] if r["reason_code"] == "invalid_currency"] == waiting
+
+
+def test_v3_a_later_region_proves_nothing_for_an_earlier_one():
+    regions = [["CN"] * 30, ["CNY"] * 5 + ["CN"] * 25, ["CN"] * 10]
+    lines = [line for part in regions for line in cn_member(part).decode().splitlines()]
+    assert currency_held(("\n".join(lines) + "\n").encode())[1] == [*range(2, 32), *range(64, 74)]
+
+
+@pytest.mark.parametrize("heading", ["账户币种", "结算币种", "币种名称", "原币种", "币种说明"])
+def test_v3_cn_yields_to_another_currency_column_and_to_a_preamble_like_a_blank_cell(heading):
+    def beside(value, cell):
+        lines = cn_table(["CNY"] * 5, n=30).decode().splitlines()
+        body = [f"{line.replace(',CN,', f',{cell},')},{value if n > 5 else ''}" for n, line in enumerate(lines[1:], 1)]
+        return ("\n".join([lines[0] + "," + heading, *body]) + "\n").encode()
+    states = [[(r["source_row"], r["disposition"]) for r in table_import.parse(beside("USD", cell), suffix=".csv")["records"]]
+              for cell in ("CN", "")]
+    assert states[0] == states[1] and sum(state == "accepted" for _, state in states[0]) == 5
+    preamble = "币种：156/840\n".encode()
+    assert len(table_import.parse(preamble + cn_table(["CNY"] * 5, n=30), suffix=".csv")["rows"]) == 5
