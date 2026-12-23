@@ -5,12 +5,13 @@ and the review profile, checked by official_review_runtime.verify. The profile i
 copied into a per-question folder and pointed at this library's MCP endpoint and
 the relay's per-question key. No credentials, shell, persistent chat or browser.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 from tempfile import mkdtemp
 import time
@@ -82,6 +83,24 @@ def discard(folder):
     if os.name == "nt" and not target.startswith("\\\\"):
         target = "\\\\?\\" + target
     shutil.rmtree(target, ignore_errors=True)
+    if os.path.isdir(target):
+        # Read-only content: open the folders on the way down, then try once more.
+        with suppress(OSError):
+            os.chmod(target, stat.S_IRWXU)
+        for base, folders, files in os.walk(target):
+            for name in (*folders, *files):
+                path = os.path.join(base, name)
+                if not os.path.islink(path):
+                    with suppress(OSError):
+                        os.chmod(path, stat.S_IRWXU)
+        shutil.rmtree(target, ignore_errors=True)
+
+
+def sweep(scratch):
+    """Remove what stopped or failed questions left behind; returns how many folders would not go."""
+    for left in scratch.glob("chat-*"):
+        discard(left)
+    return sum(1 for _ in scratch.glob("chat-*"))
 
 
 @contextmanager
@@ -90,8 +109,7 @@ def question_folder(scratch):
     whatever a stopped or failed question left behind goes with the next one, since the service runs one
     task at a time."""
     scratch.mkdir(parents=True, exist_ok=True)
-    for left in scratch.glob("chat-*"):
-        discard(left)
+    sweep(scratch)
     folder = Path(mkdtemp(dir=scratch, prefix="chat-"))
     try:
         yield folder

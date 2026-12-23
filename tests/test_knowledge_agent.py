@@ -100,6 +100,17 @@ def test_a_question_folder_past_the_windows_path_limit_is_removed(tmp_path):
     assert not list((tmp_path / "scratch").iterdir())
 
 
+def test_read_only_leftovers_are_removed_when_the_service_starts(tmp_path):
+    inner = tmp_path / "chat-left" / "locked"
+    inner.mkdir(parents=True)
+    (inner / "note.txt").write_text("SYN")
+    (inner / "note.txt").chmod(0o444)
+    inner.chmod(0o555)
+    (tmp_path / "profile").mkdir()
+    assert agent.sweep(tmp_path) == 0
+    assert [p.name for p in tmp_path.iterdir()] == ["profile"]
+
+
 @contextmanager
 def _gateway():
     """A synthetic library endpoint with one tool and a model that answers at once."""
