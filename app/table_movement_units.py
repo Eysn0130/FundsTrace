@@ -318,6 +318,88 @@ def _business_note(value, *, reference_slot=False):
     return bool(re.fullmatch(r"[a-zA-Z0-9_-]+|[a-zA-Z0-9]+,[a-zA-Z0-9/ ]+|。", tail))
 
 
+# Any wording that could size or convert an amount. 分行 and 分公司 are places.
+_METER = re.compile(r"[万萬千仟亿億角毫厘倍折元圆圓円币幣%‰÷×]|分(?!行|公司|局|店|部|校|院|期|中心)|比例|比率"
+                    rf"|(?<![0-9A-Za-z]){_CURRENCY_CODE}(?![0-9A-Za-z])", re.I)
+_NOTICE_DESCRIPTIONS = 3
+
+
+def _notice(value):
+    """(the notice exactly as printed, what follows its slash), or None."""
+    match = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
+    return (re.split("[/／]", value.strip(), maxsplit=1)[0], match[2].strip()) if match else None
+
+
+def _metered(tail):
+    return bool(_METER.search(tail) or any(name in tail for name in unit_suspicion._CURRENCY_NAMES))
+
+
+def _repeated_notices(claims, regions, in_record):
+    """The (region, column, notice) printed word for word before at least three different descriptions.
+
+    A form the bank prints in front of whatever the transaction was is no
+    ruling on the figures, and its slash ends it. Only complete descriptions
+    that name no scale or currency count towards the three.
+    """
+    found = defaultdict(set)
+    for pos, col, _, value in claims:
+        region, notice = regions(pos), _notice(value)
+        if (notice and in_record(region, pos) and not _metered(notice[1]) and _reference_description(notice[1])
+                and _business_note(value, reference_slot=True)):
+            found[region, col, notice[0]].add(notice[1])
+    return {place for place, tails in found.items() if len(tails) >= _NOTICE_DESCRIPTIONS}
+
+
+def _unmeasured(tail):
+    """Words or a reference this reader does not know, with nothing in them about a scale."""
+    words = re.sub(r"\s+", "", tail)
+    return bool(re.search(r"[A-Za-z一-鿿]", words)) and not (
+        _metered(words) or _statement(tail) or _note_unit_cue(tail) or _SCALE_TAIL.search(words)
+        or _MEASURE.search(words) or _REFERENCE_INSTRUCTION.search(words))
+
+
+def _figures(row, items):
+    """The one figure the row writes in these columns, or None."""
+    texts = [text for item in items if (text := source._text(source._value(row, item)).replace(",", ""))]
+    return Decimal(texts[0]) if len(texts) == 1 and re.fullmatch(r"[-+]?[0-9]+(?:[.][0-9]+)?", texts[0]) else None
+
+
+# 购汇(美元折港币): a label, two currency names and nothing else. It names no figure.
+_EXCHANGE = re.compile(r"[一-鿿]{2,12}[(](?P<one>[一-鿿]{2,5})折(?P<other>[一-鿿]{2,5})[)]")
+_OWN_STEPS = 20
+
+
+def _exchange_label(tail):
+    match = _EXCHANGE.fullmatch(tail)
+    names = {*unit_suspicion._CURRENCY_NAMES, "人民币"}
+    return bool(match and {match["one"], match["other"]} <= names and match["one"] != match["other"]
+                and not _metered(tail[:match.start("one")]) and not _MEASURE.search(tail[:match.start("one")]))
+
+
+def _steps(rows, candidates):
+    """(steps the figures close as written, the most any other power of ten closes, all that close).
+
+    Neighbouring balances differ by a posting's amount. None where the rows
+    give no such pair, or only one of the two columns ever writes decimals.
+    """
+    movement = [item for field in _MOVEMENT for item in candidates.get(field, ())]
+    pairs = [(amount, balance) for row in rows
+             if (amount := _figures(row, movement)) is not None
+             and (balance := _figures(row, candidates.get("balance", ()))) is not None]
+    if not pairs:
+        return None
+    whole = [all(figure == figure.to_integral_value() for figure in column) for column in zip(*pairs)]
+    if whole[0] != whole[1]:
+        return None
+    closed = dict.fromkeys((Decimal(1), *(Decimal(10) ** n for n in (-4, -3, -2, -1, 1, 2, 3, 4))), 0)
+    for (before, held), (after, left) in zip(pairs, pairs[1:]):
+        step = abs(left - held)
+        for factor in closed:
+            closed[factor] += bool(step) and step in {abs(before) * factor, abs(after) * factor}
+    own = closed.pop(Decimal(1))
+    return own, max(closed.values()), own + sum(closed.values())
+
+
 def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None):
     if first is None:
         return {}
@@ -380,6 +462,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         return {item["index"] + 1 for field, items in mapping.items() if field != "summary" for item in items
                 if "index" in item}
     mapped = {first + 1: mapped_columns(initial)}
+    layouts = {first + 1: initial}
     for pos in range(first + 2, len(rows) + 1):
         row = rows[pos - 1]
         if not row or included is not None and pos not in included:
@@ -390,6 +473,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             scalar_columns[pos] = unit_columns(candidates)
             record_scopes[pos] = record_columns(candidates)
             mapped[pos] = mapped_columns(candidates)
+            layouts[pos] = candidates
     preamble_cells = sum(bool(source._text(cell)) for row in rows[:first] for cell in row or ())
     by_region = defaultdict(list)
     release = unit_statement_reading.active()
@@ -407,6 +491,12 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             notice = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
             if notice and re.match(r"[0-9]{6,16},[一-鿿]", notice[2]) and _business_note(value):
                 reference_slots.add((region, col, notice[1]))
+    printed, chains = set(), {}
+    if unit_statement_reading.version() >= 3:
+        printed = _repeated_notices(
+            claims, lambda pos: boundaries[max(bisect_right(boundaries, pos) - 1, 0)],
+            lambda region, pos: region in bank_headers and pos > region
+            and _record_row(rows[pos - 1], record_scopes[region]))
     for pos, col, (scope, subject, unit), value in claims:
         region = boundaries[max(bisect_right(boundaries, pos) - 1, 0)]
         if pos in boundaries:
@@ -424,6 +514,31 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             notice = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
             if _business_note(value, reference_slot=bool(notice and (region, col, notice[1]) in reference_slots)):
                 continue
+            if notice and (region, col, _notice(value)[0]) in printed:
+                tail = _notice(value)[1]
+                if not _metered(tail) and _business_note(value, reference_slot=True):
+                    continue
+                exchange = _exchange_label(tail)
+                if exchange or _unmeasured(tail):
+                    if region not in chains:
+                        end = next((n for n in boundaries if n > region), len(rows) + 1)
+                        body = [(n, row) for n, row in enumerate(rows[region:end - 1], region + 1)
+                                if row and (included is None or n in included)]
+                        money = [item for field in _MONEY for item in layouts[region].get(field, ())]
+                        silent = not scalar_columns[region] and all(
+                            item["unit"] == "元/默认基础单位" for item in money)
+                        labels = sum(at in range(region, end) and bool(_notice(text)) and _exchange_label(_notice(text)[1])
+                                     for at, _, _, text in claims)
+                        chains[region] = (_steps([row for _, row in body], layouts[region]), silent,
+                                          labels * 100 <= len(body))
+                    steps, silent, rare = chains[region]
+                    if steps and steps[0] > steps[1] and (not exchange or (
+                            silent and rare and steps[0] >= _OWN_STEPS and steps[0] * 100 >= steps[2] * 99)):
+                        # Nothing here speaks of the table: this row alone waits.
+                        claim = _Claim((pos, col, "", "", "", bool(signed_contract)))
+                        claim.text = texts[pos, col]
+                        by_region[region, pos].append(claim)
+                        continue
         if pos > region and col in scalar_columns[region]:
             scalar = source._unit_token(rows[pos - 1][col - 1])
             if scalar in source._UNIT or scalar in MINOR_UNITS:

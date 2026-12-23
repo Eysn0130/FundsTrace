@@ -1271,7 +1271,7 @@ def test_a_committed_source_records_its_reading_through_a_package_round_trip(cli
                 "amount_sign": "amount-sign-reading-v3",
                 # The balance column was read by the balance reading (T3).
                 table_import.BALANCE_READING_RECEIPT_KEY: table_import.BALANCE_READING,
-                "unit_statement": "unit-statement-reading-v2"}
+                "unit_statement": "unit-statement-reading-v3"}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     page = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/records").json()
     assert page["readings"] == expected

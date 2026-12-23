@@ -1,4 +1,4 @@
-"""Unit statements inside record rows (R1; unit-statement-reading-v2).
+"""Unit statements inside record rows (R1; unit-statement-reading-v3).
 
 A transaction's ordinary remark can be released only when both narrative
 readings rule out a scale. An explicit conversion, a caption, or a reference
@@ -15,10 +15,12 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 LEGACY_POLICY = "unit-statement-reading-v1"
-POLICY = "unit-statement-reading-v2"
+POLICY = "unit-statement-reading-v3"
+# What each receipt was read by.
+POLICIES = {1: LEGACY_POLICY, 2: "unit-statement-reading-v2", 3: POLICY}
 SESSION_KEY = "_unit_statement_reading"
 RECEIPT_KEY = "unit_statement"
-VERSION = 2
+VERSION = 3
 REPREVIEW = "unit_statement_repreview"
 REPREVIEW_MESSAGE = "表内备注等格子里计量说明的读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。"
 LABEL = "表内计量说明的读法"
@@ -30,7 +32,7 @@ _VERSION = ContextVar("unit_statement_reading_version", default=VERSION)
 
 def saved(value):
     """Only a registered session version can select a newer reading."""
-    return value if type(value) is int and value in (1, VERSION) else 0
+    return value if type(value) is int and value in POLICIES else 0
 
 
 def version():
@@ -42,7 +44,7 @@ def readings_of(plan):
     recorded = plan.get(PLAN_FLAG)
     if not recorded:
         return {}
-    return {RECEIPT_KEY: POLICY if recorded == VERSION else LEGACY_POLICY}
+    return {RECEIPT_KEY: POLICIES.get(recorded, LEGACY_POLICY)}
 
 
 @contextmanager
