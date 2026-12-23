@@ -159,9 +159,14 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
     new_id = preview["import_id"]
     try:
         imports.share_original(old, new_id)
-        if preview.get("mode") != frozen.get("mode") or preview.get("automatic") is not True:
-            raise _needs_review()
         current = preview
+        if readings := import_column_decision.frozen_readings(frozen):
+            # The units and day orders the rules settled for the import: proved again on this preview.
+            current = _freeze(case_id, new_id, preview, [(entry["decision"], entry["receipt_id"], False)
+                                                         for entry in readings], import_id, replay_frozen=True)
+            current["automatic"] = import_queue.automatic_after_readings(case_id, preview, current)
+        if current.get("mode") != frozen.get("mode") or current.get("automatic") is not True:
+            raise _needs_review()
         if earlier:
             # First the columns frozen in the import itself: the import's own reading.
             try:

@@ -58,10 +58,22 @@ def frozen(request):
     return list((request.get(KEY) or {}).get("decisions", ()))
 
 
+def frozen_readings(request):
+    """The session's frozen units and day orders (`decisions/import_readings.py`)."""
+    return list((request.get(KEY) or {}).get("readings", ()))
+
+
+def region_readings(request):
+    """The parse input of the frozen readings (`table_import.region_readings`), or None."""
+    from .decisions import import_readings
+
+    return import_readings.parse_input(frozen_readings(request))
+
+
 def needs_proof(request):
     """Whether a frozen choice stands on a model proof, which a program update must not replay.
     A choice the user confirmed is the user's own, as a manual mapping is."""
-    return any(entry["basis"] in (VERIFIED, AGREED, RULE) for entry in frozen(request))
+    return bool(frozen_readings(request)) or any(entry["basis"] in (VERIFIED, AGREED, RULE) for entry in frozen(request))
 
 
 def regions(request):
@@ -86,9 +98,12 @@ def _withdrawable(entry):
     return entry["basis"] == AGREED or entry["basis"] == VERIFIED and entry["proof_kind"] == "assessed_column"
 
 
-def _store(request, decisions, superseded, rejected):
-    if decisions or superseded or rejected:
-        request[KEY] = {"version": VERSION, "decisions": decisions, "superseded": superseded, "rejected": rejected}
+def _store(request, decisions, superseded, rejected, readings=None):
+    """Keep the session's choices; `readings` None leaves the frozen readings as they are."""
+    readings = frozen_readings(request) if readings is None else readings
+    if decisions or superseded or rejected or readings:
+        request[KEY] = {"version": VERSION, "decisions": decisions, "superseded": superseded, "rejected": rejected,
+                        **({"readings": readings} if readings else {})}
     else:
         request.pop(KEY, None)
 
@@ -97,6 +112,9 @@ def supersede(request):
     """The user changed the mapping, the layout or a column's use: frozen choices stop applying."""
     current = request.get(KEY) or {}
     decisions = list(current.get("decisions", ()))
+    if frozen_readings(request):
+        # They were proved with the columns the user now changes.
+        _store(request, decisions, list(current.get("superseded", ())), list(current.get("rejected", ())), [])
     if decisions:
         _store(request, [], [*current.get("superseded", ()), *decisions][-64:], list(current.get("rejected", ())))
         # A confirmation the user went back on is not offered again, and a
@@ -129,7 +147,7 @@ def admit(case_id, import_id, session, request, choices, revision, *, replay_fro
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
     current = request.get(KEY) or {}
     rejected = list(current.get("rejected", ()))
-    entries, withdrawn = [], []
+    entries, withdrawn, readings = [], [], []
     applied = {item["receipt_id"]: item for item in current.get("decisions", ())}
     for choice in choices:
         if choice.rejected_by_user:
@@ -138,6 +156,9 @@ def admit(case_id, import_id, session, request, choices, revision, *, replay_fro
             if choice.confirmed_by_user or not entry or not _withdrawable(entry):
                 raise ServiceError(422, "column_decision_invalid", "只能撤回本次预览已采用的映射")
             withdrawn.append((choice.receipt_id, entry["decision"]))
+            continue
+        if reading := _reading(case_id, import_id, session, request, choice, revision):
+            readings.append(reading)
             continue
         staged = _staged(case_id, import_id, session, choice, revision)
         if (staged["proof"]["kind"] == import_agreement.SUMMARY_KIND
@@ -160,7 +181,8 @@ def admit(case_id, import_id, session, request, choices, revision, *, replay_fro
                  if receipt not in {item["receipt_id"] for item in rejected}]
     from . import imports
     imports.require_replacement(session, request)
-    _store(request, decisions, list(current.get("superseded", ())), rejected[-64:])
+    _store(request, decisions, list(current.get("superseded", ())), rejected[-64:],
+           [*frozen_readings(request), *readings])
     for entry in entries:
         # Reconstructing the committed reading is not a new user choice.
         # Never restore a deleted memory or overwrite a later confirmation.
@@ -386,6 +408,30 @@ def _verify_assessed(case_id, import_id, session, position, staged):
     check = import_assessed.verify(region, staged["field"], staged["column"], imports._table_profile(session))
     return check.supported and (check.claim, check.path, check.scope_digest) == (
         proof["claim"], proof["path"], proof["scope_digest"])
+
+
+def _reading(case_id, import_id, session, request, choice, revision):
+    """One staged unit or day order, settled again over the retained original now; None for a column choice."""
+    from . import imports
+    from .decisions import import_queue, import_readings
+
+    rows = db.q_raw("""select preview_revision, decision_json from import_column_decisions
+                       where case_id=? and import_id=? and position=?""",
+                    [int(case_id), import_id, choice.receipt_id])
+    staged = json.loads(rows[0]["decision_json"]) if rows else {}
+    if staged.get("kind") != import_readings.KIND:
+        return None
+    scope = staged["scope"]
+    if rows[0]["preview_revision"] != revision or scope["preview_revision"] != revision:
+        raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
+    region = (import_queue._whole_region(case_id, import_id, scope)
+              if scope["source_sha256"] == session["sha256"] and not choice.confirmed_by_user else None)
+    if (not region or staged["header_sha256"] != import_queue._header_digest(region.headings)
+            or (staged["reading"], staged["column"], staged["value"]) not in import_readings.settle(
+                region, imports._table_profile(session), frozen_readings(request))):
+        raise ServiceError(422, "column_decision_unproven", "原件不足以核定这一列的单位或日期顺序，请重新预览")
+    return {"member_path": scope["member_path"], "header_row": scope["header_row"], "reading": staged["reading"],
+            "column": staged["column"], "value": staged["value"], "receipt_id": choice.receipt_id, "decision": staged}
 
 
 def _staged(case_id, import_id, session, choice, revision):

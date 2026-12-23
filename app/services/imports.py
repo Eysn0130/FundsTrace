@@ -3040,6 +3040,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             parsed = _parse(source, body.mode if use_request_mapping else None,
                             chosen_mapping if use_request_mapping else None, suffix=session["suffix"],
                             model_columns=import_column_decision.regions(request),
+                            region_readings=import_column_decision.region_readings(request),
                             source_name=session["filename"],
                             feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
                             table_profile=profile, reference_policy=reference_policy, verified_reference=reference_proof,
@@ -3483,6 +3484,7 @@ def _run_options(session, request, *, is_table, layout, financial_scope):
         pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
         narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True,
         model_columns=import_column_decision.regions(request),
+        region_readings=import_column_decision.region_readings(request),
         **_member_reading_options(request))
 
 

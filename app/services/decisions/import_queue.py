@@ -1268,6 +1268,94 @@ def _region_ends(manifest, summary):
     return ends
 
 
+# Each region is read back with a parse of its whole source, inside the upload's own request.
+# A large package leaves its further regions to the background questions.
+RULE_ROWS = 200_000
+
+
+def _affordable(preview, regions):
+    """The regions, in order, whose readings stay within RULE_ROWS; one is always read."""
+    size = (preview.get("table_summary") or {}).get("record_total") or 0
+    return regions[:max(1, RULE_ROWS // max(1, int(size)))]
+
+
+def _admit_rules(case_id, import_id, preview, revision, receipts):
+    """The preview read again with the rules' staged results, through the ordinary repreview entry."""
+    from app.api.models import ColumnDecisionChoice, RepreviewRequest
+    from .. import imports
+
+    try:
+        return imports.repreview(case_id, import_id, RepreviewRequest(
+            mode=preview["mode"], mapping=preview["mapping"], ready_revision=revision,
+            column_decisions=[ColumnDecisionChoice(receipt_id=receipt) for receipt in receipts]))
+    except ServiceError:
+        # Not admitted (the preview moved on): no rule result is left behind as a suggestion.
+        with db.transaction() as con:
+            con.execute(f"""delete from import_column_decisions where import_id=? and preview_revision=?
+                            and position in ({",".join("?" * len(receipts))})""", [import_id, revision, *receipts])
+        raise
+
+
+_READING_REASONS = frozenset({"unknown_unit", "day_month_undecided"})
+
+
+def automatic_after_readings(case_id, before, after):
+    """Whether a preview the rules have just given its unit or day order may go in by itself.
+
+    An unread unit alone holds an upload back. Once it is settled the ordinary
+    conditions decide; any other reason the upload waited for still holds it."""
+    from .. import imports
+
+    if before.get("automatic") is True:
+        return True
+    request = json.loads(imports._session(case_id, after["import_id"])["request_json"] or "{}")
+    summary = before.get("table_summary") or {}
+    held = (set(summary.get("reason_counts", ())) & _READING_REASONS and summary.get("unresolved")
+            and not summary.get("accepted"))
+    return bool(held and before.get("automatic") is False and "reference_policy_basis" not in request
+                and not after.get("reference_policy_available")
+                and not imports._preview_needs_confirmation(after, request))
+
+
+def settle_readings(case_id, import_id, preview):
+    """Rules first: the unit or day order a region's balance chain singles out (`import_readings`).
+
+    A row held for its unit does not say yet that its date is open too, so the
+    result is read once more before the rest is left to the questions."""
+    from .. import imports
+    from . import import_readings
+
+    for _pass in range(2):
+        layout = _layout(case_id, import_id, preview)
+        summary = preview.get("table_summary") or {}
+        asked = {(document["member_path"], question["header_row"]) for document in summary.get("documents", ())
+                 for question in document.get(table_import.COLUMN_QUESTIONS, ())
+                 if question["reason_code"] in _READING_REASONS}
+        if layout is None or not asked:
+            return preview
+        session, manifest, revision, members, regions, *_rest = layout
+        ends, profile, receipts = _region_ends(manifest, summary), imports._table_profile(session), []
+        from .. import import_column_decision
+        held = import_column_decision.frozen_readings(json.loads(session["request_json"] or "{}"))
+        for member, header in _affordable(preview, sorted(asked & regions.keys() & ends.keys())):
+            last = ends[member, header]
+            if last - header <= import_readings.import_balance_proof.MIN_STEPS:
+                continue
+            scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
+                     "region_last_row": last, "preview_revision": revision}
+            region = _whole_region(case_id, import_id, scope)
+            for reading, column, value in import_readings.settle(region, profile, held) if region else ():
+                position = f"{revision[:12]}:{members.index(member)}:{header}:{reading}{column}"
+                _stage(case_id, import_id, revision, position,
+                       import_readings.staged(scope, region.headings, reading, column, value))
+                receipts.append(position)
+        if not receipts:
+            return preview
+        before, preview = preview, _admit_rules(case_id, import_id, preview, revision, receipts)
+        preview["automatic"] = automatic_after_readings(case_id, before, preview)
+    return preview
+
+
 def apply_rules(case_id, import_id, preview):
     """Rules first: the balance-chain rule decides the open money, balance and
     direction columns of a ready preview, before any question and with no model.
@@ -1278,9 +1366,9 @@ def apply_rules(case_id, import_id, preview):
     proves it again over the retained original (import_column_decision).
     """
     from app import import_balance_proof
-    from app.api.models import ColumnDecisionChoice, RepreviewRequest
     from .. import imports
 
+    preview = settle_readings(case_id, import_id, preview)
     layout = _layout(case_id, import_id, preview)
     if layout is None:
         return preview
@@ -1290,11 +1378,11 @@ def apply_rules(case_id, import_id, preview):
     profile = imports._table_profile(session)
     ends = _region_ends(manifest, preview.get("table_summary") or {})
     receipts = []
-    for (member, header), fields, _targets, _private in open_cells:
-        last = ends.get((member, header))
-        # Too few rows for the chain's minimum: the original is not read again.
-        if not set(fields) & set(RULE_FIELDS) or last is None or last - header <= import_balance_proof.MIN_STEPS:
-            continue
+    # Too few rows for the chain's minimum: the original is not read again.
+    eligible = [(key, fields) for key, fields, _targets, _private in open_cells
+                if set(fields) & set(RULE_FIELDS) and key in ends and ends[key] - key[1] > import_balance_proof.MIN_STEPS]
+    for (member, header), fields in _affordable(preview, eligible):
+        last = ends[member, header]
         scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
                  "region_last_row": last, "preview_revision": revision,
                  "region_fields": tuple(fields)}
@@ -1306,16 +1394,7 @@ def apply_rules(case_id, import_id, preview):
         receipts += [f"{prefix}:{field}" for field in chosen]
     if not receipts:
         return preview
-    try:
-        result = imports.repreview(case_id, import_id, RepreviewRequest(
-            mode=preview["mode"], mapping=preview["mapping"], ready_revision=revision,
-            column_decisions=[ColumnDecisionChoice(receipt_id=receipt) for receipt in receipts]))
-    except ServiceError:
-        # Not admitted (a package, the preview moved on): no rule decision is left behind as a suggestion.
-        with db.transaction() as con:
-            con.execute(f"""delete from import_column_decisions where import_id=? and preview_revision=?
-                            and position in ({",".join("?" * len(receipts))})""", [import_id, revision, *receipts])
-        raise
+    result = _admit_rules(case_id, import_id, preview, revision, receipts)
     # A rule's decision asks nothing of the user: the import stays as automatic as it was.
     result["automatic"] = preview.get("automatic")
     return result
@@ -1702,7 +1781,10 @@ def _staged_for_display(case_id, import_id, revision, session=None):
                        where case_id=? and import_id=? and preview_revision=? order by position""",
                     [int(case_id), import_id, revision])
     from .. import imports
+    from . import import_readings
 
+    # A rule's unit or day order is no column use and nothing to confirm.
+    rows = [row for row in rows if json.loads(row["decision_json"]).get("kind") != import_readings.KIND]
     try:
         imports._source(session)
         return _display_decisions(session, revision, rows), None

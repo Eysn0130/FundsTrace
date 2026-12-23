@@ -311,7 +311,8 @@ def trial(case_id, import_id, revision, scope, field, column):
 
     def read(chosen, use):
         # The plan's rows are staged on disk and readable only until it is closed.
-        parsed = import_column_values._plan(session, {**request, decisions.KEY: {"decisions": chosen}}, profile)
+        parsed = import_column_values._plan(session, {
+            **request, decisions.KEY: {**(request.get(decisions.KEY) or {}), "decisions": chosen}}, profile)
         try:
             return use(parsed[0].attrs["table_plan"])
         finally:
