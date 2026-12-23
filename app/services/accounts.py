@@ -1,5 +1,7 @@
 """Read-only account registries; account identity never implies a person merge."""
 
+from collections import defaultdict
+from contextlib import nullcontext
 import unicodedata
 
 from app import db, transaction_time, evidence_resolution
@@ -56,23 +58,103 @@ def _item(row):
     return {key: row[key] for key in (*_ITEM_KEYS, "display_account", "account_number", "bank", "kind", "cards", "names", "status") if key in row}
 
 
-def list_registry(case_id, source="flows", q="", page=1, page_size=30, account_exact=False):
-    with db._lock:
+SORTS = ("account", "count", "in_amount", "out_amount")
+# The last ranking read, so that turning its pages does not sum the case again.
+_RANKING = None
+
+
+def _ranking(cid, sort, currency):
+    global _RANKING
+    from app import analysis_snapshot
+    key = str(db.DB_PATH), cid, analysis_snapshot.revision(cid), sort, currency
+    held = _RANKING
+    if held is None or held[0] != key:
+        held = _RANKING = key, _read_ranking(cid, sort, currency)
+    return held[1]
+
+
+def _read_ranking(cid, sort, currency):
+    """Each account's sort key over the whole case; an account without one is absent.
+
+    One currency at a time: amounts of two currencies are never compared.
+    """
+    from app import funds_projection
+    from .cases import UNMARKED_CURRENCY
+    source = funds_projection.cte(funds_projection.own_account_source(), scope="_own_account")
+    if sort == "count":
+        # An account without a transaction has a known count: none.
+        return defaultdict(int, {row["account"]: row["value"] for row in db.q_raw(
+            source + "select _own_account account,count(*) value from ordinary_facts group by _own_account", [cid])})
+    if not currency:
+        currencies = [row["currency"] for row in db.q_raw(
+            "select distinct coalesce(currency,'') currency from effective_flows where case_id=? limit 2", [cid])]
+        if len(currencies) > 1:
+            raise ServiceError(422, "currency_required", "本案有多个币种，按金额排序须指定币种")
+        if not currencies:
+            return {}
+        currency = currencies[0]
+    elif currency == UNMARKED_CURRENCY:
+        currency = ""
+    side = "_own_payee" if sort == "in_amount" else "_own_payer"
+    return {row["account"]: row["value"] for row in db.q_raw(source + f"""
+        select _own_account account,sum(amount) value from ordinary_facts
+        where {side} and coalesce(currency,'')=? group by _own_account having count(amount)=count(*)""", [cid, currency])}
+
+
+def _ranked(accounts, ranking, descending):
+    """Known keys in the asked order, then accounts without one; equal keys by account."""
+    unknown = [] if isinstance(ranking, defaultdict) else sorted(set(accounts) - ranking.keys())
+    known = sorted(set(accounts) - set(unknown))
+    return sorted(known, key=ranking.__getitem__, reverse=descending) + unknown
+
+
+def _with_activity(cid, rows):
+    """Attach each listed account's transactions, counted and summed as its profile does."""
+    from app import funds_projection
+    accounts = [row["account"] for row in rows]
+    if not accounts:
+        return []
+    activity = funds_projection.own_account_activity(cid, accounts)
+    empty = funds_projection.empty_source_summary()
+    idle = {"total": empty, "incoming": empty, "outgoing": empty,
+            "tmin": None, "tmax": None, "time_basis": "unqualified", "banks": []}
+    items = []
+    for row in rows:
+        own = activity.get(row["account"], idle)
+        items.append({**_item(row), "cnt": own["total"]["cnt"],
+                      "in_cnt": own["incoming"]["cnt"], "in_totals": own["incoming"]["amount_totals"],
+                      "out_cnt": own["outgoing"]["cnt"], "out_totals": own["outgoing"]["amount_totals"],
+                      **{key: own[key] for key in ("tmin", "tmax", "time_basis", "banks")}})
+    return items
+
+
+def list_registry(case_id, source="flows", q="", page=1, page_size=30, account_exact=False,
+                  sort="account", order=None, currency=None, with_activity=False):
+    """``with_activity`` adds each listed account's transactions; a large case reads them slower than the list."""
+    # Summing an account or ranking a whole large case needs more than the resting budget (see cases.stats).
+    with (db.memory_headroom("account_activity") if with_activity or sort != "account" else nullcontext()), db._lock:
         cid = require_case(str(case_id))
         if source not in {"flows", "identity"}:
             raise ServiceError(422, "invalid_account_source", "账户来源无效")
+        if sort not in SORTS:
+            raise ServiceError(422, "invalid_account_sort", "账户排序方式无效")
+        descending = (order or ("asc" if sort == "account" else "desc")) == "desc"
         keyword = q.strip() if account_exact else unicodedata.normalize("NFKC", q).strip().lower()
-        if source == "flows" and not account_exact and not keyword:
+        plain = source == "flows" and not account_exact and not keyword
+        if plain and sort != "account":
+            accounts = [row["account"] for row in db.q_raw(_FLOW_ACCOUNTS + "select account from flow_accounts", [cid, cid])]
+            return _ranked_page(cid, source, accounts, sort, descending, currency, page, page_size, with_activity)
+        if plain:
             # Metadata is at most one row per account and cannot affect an
             # unfiltered count or page membership. Attach it after pagination.
             total = db.q_raw(_FLOW_ACCOUNTS + "select count(*) total from flow_accounts", [cid, cid])[0]["total"]
             query = _FLOW_ACCOUNTS + """, page_accounts as materialized (
-                select account from flow_accounts order by account limit ? offset ?
-            ) """ + _metadata("page_accounts") + " order by a.account"
+                select account from flow_accounts order by account""" + (" desc" if descending else "") + """ limit ? offset ?
+            ) """ + _metadata("page_accounts") + " order by a.account" + (" desc" if descending else "")
             rows = db.q(query, [cid, cid, page_size, (page - 1) * page_size, cid, cid, cid])
             evidence_resolution.decorate_accounts(cid, rows)
             return {"case_id": str(cid), "source": source, "total": total, "page": page,
-                    "page_size": page_size, "items": [_item(row) for row in rows]}
+                    "page_size": page_size, "items": _with_activity(cid, rows) if with_activity else [_item(row) for row in rows]}
         source_sql = "flow_accounts" if source == "flows" else """(
             select distinct s.account from effective_account_subjects s
             join account_ids i on i.case_id=s.case_id and i.account=s.raw_account
@@ -93,12 +175,26 @@ def list_registry(case_id, source="flows", q="", page=1, page_size=30, account_e
                 or contains(lower(array_to_string(json_extract_string(e.details_json,'$.names[*]'),' ')),?)))"""
             params += [keyword] * 5 + [cid] + [keyword] * 4
         query = _FLOW_ACCOUNTS + ", registry as (" + _metadata(source_sql) + predicate + ") "
+        if sort != "account":
+            accounts = [row["account"] for row in db.q_raw(query + "select account from registry", params)]
+            return _ranked_page(cid, source, accounts, sort, descending, currency, page, page_size, with_activity)
         total = db.q_raw(query + "select count(*) total from registry", params)[0]["total"]
-        rows = db.q(query + "select * from registry order by account limit ? offset ?",
+        rows = db.q(query + "select * from registry order by account" + (" desc" if descending else "") + " limit ? offset ?",
                     [*params, page_size, (page - 1) * page_size])
         evidence_resolution.decorate_accounts(cid, rows)
         return {"case_id": str(cid), "source": source, "total": total, "page": page,
-                "page_size": page_size, "items": [_item(row) for row in rows]}
+                "page_size": page_size, "items": _with_activity(cid, rows) if with_activity else [_item(row) for row in rows]}
+
+
+def _ranked_page(cid, source, accounts, sort, descending, currency, page, page_size, with_activity):
+    ordered = _ranked(accounts, _ranking(cid, sort, currency), descending)
+    shown = ordered[(page - 1) * page_size:page * page_size]
+    query = _FLOW_ACCOUNTS + ", page_accounts as (select unnest(?::varchar[]) account) " + _metadata("page_accounts")
+    found = {row["account"]: row for row in db.q(query, [cid, cid, shown, cid, cid, cid])} if shown else {}
+    rows = [found[account] for account in shown]
+    evidence_resolution.decorate_accounts(cid, rows)
+    return {"case_id": str(cid), "source": source, "total": len(ordered), "page": page,
+            "page_size": page_size, "items": _with_activity(cid, rows) if with_activity else [_item(row) for row in rows]}
 
 
 def account_profile(case_id, account):

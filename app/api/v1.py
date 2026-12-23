@@ -94,9 +94,9 @@ CaseId = Annotated[str, Path(pattern=r"^[1-9][0-9]{0,18}$")]
 ImportId = Annotated[str, Path(pattern=r"^[0-9a-f]{12,32}$")]
 
 
-@router.get("/cases", response_model=CaseList, operation_id="v1_list_cases")
-def list_cases():
-    return cases.list_cases()
+@router.get("/cases", response_model=CaseList, response_model_exclude_unset=True, operation_id="v1_list_cases")
+def list_cases(with_counts: bool = False):
+    return cases.list_cases(with_counts)
 
 
 @router.post("/cases", response_model=Case, status_code=201, operation_id="v1_create_case")
@@ -111,8 +111,12 @@ def stats(case_id: CaseId):
 
 @router.get("/cases/{case_id}/flows", response_model=FlowPage, operation_id="v1_list_flows")
 def flows(case_id: CaseId, account: str = "", kw: str = "", page: int = Query(1, ge=1, le=2_147_483_647),
-          page_size: int = Query(50, ge=1, le=200), granularity: Literal["events", "observations"] = "events"):
-    return cases.flows(case_id, account, kw, page, page_size, granularity)
+          page_size: int = Query(50, ge=1, le=200), granularity: Literal["events", "observations"] = "events",
+          time_from: str = "", time_to: str = "", min_amount: str | None = None, max_amount: str | None = None,
+          currency: str | None = Query(None, max_length=100),
+          sort: Literal["time_desc", "time_asc", "amount_desc", "amount_asc"] = "time_desc"):
+    return cases.flows(case_id, account, kw, page, page_size, granularity, time_from=time_from, time_to=time_to,
+                       min_amount=min_amount, max_amount=max_amount, currency=currency, sort=sort)
 
 
 @router.get("/cases/{case_id}/flows/{flow_id}/sources", response_model=FlowSourceList, operation_id="v1_flow_sources")
