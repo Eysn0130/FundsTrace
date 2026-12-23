@@ -266,7 +266,9 @@ def _numbers(side, exact, ours, theirs, left, right):
             text = unicodedata.normalize("NFKC", value).strip()
             if _unfinished(value) or account_keys.unusable_identifier(value) or counterparty.is_placeholder(text):
                 continue
-            card = "卡号" in str(heading or "") and not re.search("[账帐]", str(heading))
+            # Under a grouped heading the last level names the column.
+            named = "".join(str(heading or "").rpartition("·")[2].split())
+            card = "卡号" in named and not re.search("[账帐]", named)
             for use in uses[column]:
                 if use.partition("_")[2] in ("account", "card"):
                     kinds.setdefault("card" if card else use.partition("_")[2], {})[
@@ -274,9 +276,9 @@ def _numbers(side, exact, ours, theirs, left, right):
         return kinds
 
     first, second = usable(left, ours), usable(right, theirs)
-    # A number not written in full may name a node of its own, spelled "number·name·source".
-    registered = tuple(_party(row.record, side).partition("·")[0] for row in (left, right))
-    if any(not number or _unfinished(number) for number in registered):
+    registered = _party(left.record, side), _party(right.record, side)
+    # A number not written in full may name a node of its own, spelled "number·name·source": no known account.
+    if any(not number or _unfinished(number.partition("·")[0]) for number in registered):
         registered = None
     one_account = registered is not None and registered[0] == registered[1]
     if {key for keys in first.values() for key in keys} & {key for keys in second.values() for key in keys}:
@@ -297,7 +299,7 @@ def _numbers(side, exact, ours, theirs, left, right):
             return "open", "账号列里一方写的可能是卡号"
         if False in shapes[0]:
             return "differ", ""
-    return "differ", "只有卡号不同，同一账户可有多张卡"
+    return "differ", "只有卡号或形似卡号的号码不同，同一账户可有多张卡"
 
 
 def _moment(exact, left, right):
@@ -317,6 +319,8 @@ def _moment(exact, left, right):
 
 def _judge(key, ours, theirs, left_row, right_row):
     """"same", "equal" (one value written two ways), "open" (cannot be compared) or "differ", and a short note."""
+    from ... import counterparty
+
     exact = [value for *_place, value in ours] == [value for *_place, value in theirs]
     agreed = "same" if exact else "equal"
     left, right = left_row.record, right_row.record
@@ -345,6 +349,8 @@ def _judge(key, ours, theirs, left_row, right_row):
     side, _, kind = key.partition("_") if isinstance(key, str) else ("", "", "")
     if side in _SIDES and kind == "number":
         return _numbers(side, exact, ours, theirs, left_row, right_row)
+    if kind == "name" and any(counterparty.is_placeholder(value, name=True) for *_place, value in (*ours, *theirs)):
+        return "open", "户名未填写"
     if kind == "name" and any("*" in value or "＊" in value for *_place, value in (*ours, *theirs)):
         return "open", "户名未写全"
     if exact:

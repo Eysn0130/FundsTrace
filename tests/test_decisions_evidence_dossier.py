@@ -214,9 +214,10 @@ def test_a_placeholder_neither_joins_two_payees_nor_tells_two_rows_apart(blank):
 
 def test_a_card_column_registered_as_the_partys_account_still_writes_cards():
     headed = _end("R2", "in", ("counter_account", FULL))
-    headed = headed._replace(cells=((1, "对方卡号", FULL, ("counter_account",)),))
-    found = compare(_end("R1", "out", ("self_account", ACCOUNT)), headed)
-    assert found.numbers["open"] == 1 and "未登记对应关系" in found.text, found.text
+    for heading in ("对方卡号", "对方 卡号", "账户信息·对方卡号"):
+        cells = ((1, heading, FULL, ("counter_account",)),)
+        found = compare(_end("R1", "out", ("self_account", ACCOUNT)), headed._replace(cells=cells))
+        assert found.numbers["open"] == 1 and "未登记对应关系" in found.text, found.text
 
 
 def test_one_spelling_registered_as_two_accounts_stays_in_the_divergence():
@@ -230,6 +231,20 @@ def test_a_node_of_an_unfinished_number_is_not_a_registered_account():
     found = compare(_end("R1", "out", ("self_account", "6.22202E+18"), account=node),
                     _end("R2", "in", ("counter_account", "6.22202E+18"), counterpart=node))
     assert found.numbers["open"] == 1 and "号码未写全" in found.text and "已登记" not in found.text
+
+
+def test_full_accounts_alike_up_to_a_dot_stay_two_accounts():
+    first, second = "4000012345678901·01", "4000012345678901·02"
+    payees = [_end(code, "out", ("counter_account", number), account="SYN-A", counterpart=number)
+              for code, number in (("R1", first), ("R2", second))]
+    found = compare(*payees)
+    assert found.numbers["differ"] == 1 and "同一账户" not in found.text, found.text
+
+
+def test_a_name_left_as_a_placeholder_is_open():
+    for own in ("张三", "无"):
+        found = compare(_end("R1", "out", ("self_name", own)), _end("R2", "in", ("counter_name", "无")))
+        assert found.numbers["open"] == 1 and "户名未填写" in found.text, found.text
 
 
 def test_a_card_number_in_an_account_column_is_not_a_different_account():
