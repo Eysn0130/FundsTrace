@@ -257,6 +257,17 @@ test('case changes and rapid returns release the old surface while a frame loads
   assert.ok(!h.graph.inert && h.analysis.hidden);
 });
 
+test('a ready page is uncovered while the window paints no frames', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = harness(); h.sandbox.requestAnimationFrame = () => 0; // Minimised, locked or covered window.
+  h.sandbox.setTimeout = setTimeout; h.sandbox.clearTimeout = clearTimeout;
+  h.navigation.show('cases'); await h.ready();
+  t.mock.timers.tick(1000);
+  assert.ok(!h.frame.classList.contains('page-incoming'));
+  assert.equal(h.element('pageOpening').hidden, true);
+  assert.equal(h.graph.classList.contains('page-outgoing'), false);
+});
+
 test('a slow first page stays covered until its own ready or a return home', async () => {
   const h = harness(), status = h.element('pageOpening');
   let expire;

@@ -1700,22 +1700,28 @@ async function restorePresentationPreferences(snapshot) {
     report.presentationMemory.maximizedBeforeClose={native:maximized,caption,persistedNormalBoundsUnchanged:true};
   });
   await check('floatingAgentReopens', async () => {
-    // At the installed minimum width the Agent floats; folded, its edge tab brings it back under a real pointer.
-    await cdp.send('Emulation.setDeviceMetricsOverride',{width:1024,height:676,deviceScaleFactor:1,mobile:false,screenWidth:1024,screenHeight:676},page.sessionId);
+    // Where the Agent cannot sit beside the workspace, the product folds it behind its edge tab on the
+    // window size change; that tab, under a real pointer, brings it back floating inside the window.
+    // Its docked width counts the query pane, so the pane is opened first at a width where both fit
+    // (opening the pane alone never folds it), whatever the runner's own screen width is.
+    const wide={width:1440,height:808,deviceScaleFactor:1,mobile:false,screenWidth:1440,screenHeight:808};
     try {
-      await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
-      // The Agent floats at this width while the query pane is open (its docked width counts the pane).
+      await cdp.send('Emulation.setDeviceMetricsOverride',wide,page.sessionId);
       if (await evaluate(`document.querySelector('#btnSidebarToggle')?.getAttribute('aria-expanded') === 'false'`))
         await clickElement(`document.querySelector('#btnSidebarToggle')`);
-      await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
-      await settleAgent();
-      assert.equal(agentFoldedByCheck,true,'AGENT_NOT_FLOATING_AT_MINIMUM_WIDTH');
+      await until(()=>evaluate(`!document.getElementById('appShell').hasAttribute('data-agent-overlay')
+        &&!document.getElementById('agentPreviewDock').hidden&&!document.getElementById('appShell').hasAttribute('data-agent-sliding')
+        &&document.querySelector('#btnSidebarToggle')?.getAttribute('aria-expanded')==='true'`),10000);
+      await cdp.send('Emulation.setDeviceMetricsOverride',{...wide,width:1024,height:676,screenWidth:1024,screenHeight:676},page.sessionId);
+      await until(()=>evaluate(`document.getElementById('appShell').hasAttribute('data-agent-overlay')
+        &&document.getElementById('agentPreviewDock').hidden&&!document.getElementById('agentPreviewReopen').hidden
+        &&!document.getElementById('appShell').hasAttribute('data-agent-sliding')`),10000);
+      assert.equal(agentFoldedByCheck,false,'AGENT_FOLDED_BY_CHECK_NOT_PRODUCT');
       await clickElement(`document.querySelector('#agentPreviewReopen')`);
       await until(()=>evaluate(`!document.getElementById('agentPreviewDock').hidden&&document.getElementById('appShell').hasAttribute('data-agent-overlay')
         &&!document.getElementById('appShell').hasAttribute('data-agent-sliding')`),10000);
       assert.equal(await evaluate(`document.getElementById('agentPreviewDock').getBoundingClientRect().right<=innerWidth+1
         &&document.documentElement.scrollWidth<=innerWidth+1`),true,'AGENT_OVERLAY_OUTSIDE_WINDOW');
-      agentFoldedByCheck=false;
     } finally {
       await cdp.send('Emulation.clearDeviceMetricsOverride',{},page.sessionId);
       // Leave the pointer over the canvas, which has no hover title, so no native tooltip window stays up.

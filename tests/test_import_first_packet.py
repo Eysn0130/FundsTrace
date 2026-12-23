@@ -48,7 +48,7 @@ def test_unresolved_names_are_absent_even_when_values_veto_a_direction_target(cl
     assert received == [("C3", False, False)] * 2
     for _, text in seen:
         state = json.loads(text)["state"]
-        assert "规则定位=原币交易发生金额" in state and "尚无唯一用途" in state
+        assert "规则定位=本笔交易记入本方账户的发生金额" in state and "尚无唯一用途" in state
         assert 'R2C2="1.00"' in state and 'R2C3="J"' in state and "SYN-A" not in state
     result = staged(client, case, view).raise_for_status().json()
     assert [(d["column"], d["field"]) for d in result["decisions"]] == [(3, "direction")]
