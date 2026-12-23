@@ -986,6 +986,8 @@ _NUMBERED = re.compile(rf"(?:交易)?(?:{_KIND})?书?(?:编号|单号|号码?)")
 _NAMED = re.compile(r"(?:付款|收款|出借|借款|经办|登记|审核|申请)?(?:人|单位|方|姓名|户名|名称)|开户行|.*银行")
 _CODE = re.compile(r"(?i)(?=.*\d)(?=.*[a-z])[a-z\d]+(?:-[a-z\d]+)+")
 _CODES = re.compile(r"(?i)(?<![a-z\d-])[a-z\d]+(?:-[a-z\d]+)+(?![a-z\d-])")
+# A cell that holds a number of a record, never the name of a column such as 2026年付款状态.
+_NUMBER_CELL = re.compile(r"(?=.*\d)[^\u4e00-\u9fff]+|.*\d号")
 _CLEAN = r"[^未不无非没否已称退账错误拒系撤冻（()）]{2,20}"
 _FIGURE_TEXT = re.compile(r"(?:人民币|[A-Za-z]{3}|[美港欧日]元)?[-+¥￥$]?(\d[\d,]*(?:\.\d+)?)([万亿]?)(?:元整?|美元|港元|欧元)?")
 # How a spreadsheet and a Word table are written down: "A2　…| B2　…" and "第 1 列　…| 第 2 列　…".
@@ -1150,6 +1152,7 @@ class _Row(NamedTuple):
     headers: list  # The rows of names above it, the nearest last.
     doubted: bool
     notes: list    # The lines around the table, and its rows of one cell.
+    raws: dict     # The cells as written: a number can hold brackets.
 
 
 class _Originals:
@@ -1189,31 +1192,32 @@ class _Originals:
             grid = _grid(line, name)
             cells = {k: _MARKUP.sub("", unicodedata.normalize("NFKC", cell)) for k, cell in (grid or {}).items()}
             cells = {k: cell for k, cell in cells.items() if cell}
+            raws = {k: grid[k] for k in cells}
             if len(cells) > 1:
                 if not inside:
                     headers, notes, before, inside, card = [], before[-10:], [], True, None
                 values = list(cells.values())
                 if card is None and (
-                        len(values) % 2 == 0 and _NUMBERED.fullmatch(values[0]) and re.fullmatch(r"(?=.*\d)[^\u4e00-\u9fff]+", values[1]) or
+                        len(values) % 2 == 0 and _NUMBERED.fullmatch(values[0]) and _NUMBER_CELL.fullmatch(values[1]) or
                         len(values) == 2 and len(self.rows) > start and self.rows[-1].notes is notes and len(self.rows[-1].cells) == 2 and
                         re.fullmatch("(?:交易|付款|支付|处理)?(?:状态|结果|情况|进度)|备注|附言", values[0])):
                     # A slip with its names on the left. The rows above it belong to it when they come in pairs too.
                     above = []
                     while len(self.rows) > start and self.rows[-1].notes is notes and len(self.rows[-1].cells) % 2 == 0:
-                        above.append(list(self.rows.pop().cells.values()))
-                    card = _Row({}, [{}], number in under, notes)
+                        above.append(self.rows.pop())
+                    card = _Row({}, [{}], number in under, notes, {})
                     self.rows.append(card)
-                    for pairs in reversed(above):
-                        self._pair(card, pairs)
+                    for row in reversed(above):
+                        self._pair(card, row.cells, row.raws)
                 elif card is not None and _NUMBERED.fullmatch(values[0]) and values[0] in card.headers[0].values():
                     # The same name again starts the next slip.
-                    card = _Row({}, [{}], number in under, notes)
+                    card = _Row({}, [{}], number in under, notes, {})
                     self.rows.append(card)
                 if card is not None:
-                    self._pair(card, values)
+                    self._pair(card, cells, raws)
                     continue
-                self.rows.append(_Row(cells, headers, number in under, notes))
-                if not any(_FIGURE_TEXT.fullmatch(cell) or _CODE.fullmatch(cell) or re.fullmatch(r"[-:]+|[\d年月日\-/.: ]+", cell)
+                self.rows.append(_Row(cells, headers, number in under, notes, raws))
+                if not any(_FIGURE_TEXT.fullmatch(cell) or _NUMBER_CELL.fullmatch(cell) or re.fullmatch(r"[-:]+|[\d年月日\-/.: ]+", cell)
                            for cell in cells.values()):
                     headers = [*headers, cells]
                 if "," not in line or name.lower().endswith(".csv"):
@@ -1232,7 +1236,7 @@ class _Originals:
         names = {id(cells) for row in self.rows[start:] for cells in row.headers}
         for row in self.rows[start:]:
             if id(row.cells) not in names:
-                self._cells(row.cells, row.headers, own, doc)
+                self._cells(row, own, doc)
         for i, (sentence, doubt) in enumerate(found):
             if not _DISPUTES.search(sentence) and not _BACKWARD.search(sentence) and not re.search(r"\d", sentence):
                 continue
@@ -1244,19 +1248,20 @@ class _Originals:
                                         _say(found[i + 1][0], own)[0] if i + 1 < len(found) else None))
 
     @staticmethod
-    def _pair(card, values):
+    def _pair(card, cells, raws):
         """Names and values side by side become the columns of the one row of a slip."""
-        if len(values) % 2:
-            card.notes.append(values.pop())
-        for name, value in zip(values[::2], values[1::2]):
+        columns = list(cells)
+        if len(columns) % 2:
+            card.notes.append(cells[columns.pop()])
+        for name, value in zip(columns[::2], columns[1::2]):
             k = len(card.cells)
-            card.cells[k], card.headers[0][k] = value, name
+            card.cells[k], card.headers[0][k], card.raws[k] = cells[value], cells[name], raws[value]
 
-    def _cells(self, cells, headers, own, doc):
+    def _cells(self, row, own, doc):
         """A cell that speaks of a payment can contradict a sentence. It never carries an answer by itself."""
-        owner = self._number(cells, headers) or own
-        for k, cell in cells.items():
-            name = headers[-1].get(k, "") if headers else ""
+        owner = self._number(row) or own
+        for k, cell in row.cells.items():
+            name = row.headers[-1].get(k, "") if row.headers else ""
             paid = tuple(k for k, pattern in enumerate(_PAID) if pattern.search(cell))
             none = re.fullmatch(r"(?:人民币|[¥￥])?[0.,]+元?|无|否|[-/—]+", cell)
             done = re.fullmatch("正常|是|(?:已|交易|支付|付款|转账|处理)?(?:成功|完成)|已(?:支付|付款?|付清|到账|入账|结清)", cell)
@@ -1267,11 +1272,19 @@ class _Originals:
                 self.lines.append(_Line(_Said(owner, (_settle(cell) or cell,), (cell,)), frozenset(), paid, True, doc, None, against))
 
     @staticmethod
-    def _number(cells, headers):
+    def _number(row):
         """The records a row is about: a slip may carry its own number and name the contract in a remark."""
-        named = [cell for k, cell in cells.items() if headers and _NUMBERED.fullmatch(headers[-1].get(k, ""))]
-        written = [code for cell in cells.values() for code in _CODES.findall(cell) if _CODE.fullmatch(code)]
-        return tuple(dict.fromkeys(code.casefold() for code in [*named, *written]))
+        found = []
+        for k, cell in row.cells.items():
+            if not re.search(r"\d", cell):
+                continue
+            raw = row.raws[k]
+            name = row.headers[-1].get(k, "") if row.headers else ""
+            if _NUMBERED.fullmatch(name) or _NUMBER_CELL.fullmatch(cell) and re.search("附言|备注|用途|摘要|说明", name):
+                found += [cell, *re.findall("<([^>]+)>", _coded("合同 " + raw))]
+            # Read as the text is read, so that both name a record the same way.
+            found += [*(code for code in _CODES.findall(cell) if _CODE.fullmatch(code)), *re.findall("<([^>]+)>", _coded(raw))]
+        return tuple(dict.fromkeys(code.casefold() for code in found))
 
     def about(self, owner):
         owners = set(owner) if isinstance(owner, tuple) else {owner}
@@ -1284,7 +1297,7 @@ class _Originals:
         named = [line for line in lines if any(values & {fact.value for fact in _claimed(raw)} and sorts & set(_SORT.findall(raw))
                                                for raw in line.said.raw)]
         rows = [row for row in self.rows if any(self._amount(cell, values) for cell in row.cells.values()) and (
-            not isinstance(owner, str) or owner in ("", "?") or owner in (self._number(row.cells, row.headers) or (owner,)))]
+            not isinstance(owner, str) or owner in ("", "?") or owner in (self._number(row) or (owner,)))]
         return bool(lines or rows) and all(self.complete(line, stated, False) for line in named or lines) and all(
             self._plain(row, values, "".join(stated)) for row in rows)
 
