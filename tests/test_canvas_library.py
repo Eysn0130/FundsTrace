@@ -8,7 +8,7 @@ from app.services import canvas_library
 from app.services.knowledge import library, lookup
 from tests.test_canvas_flows import ask  # noqa: F401  the synthetic books
 
-HEAD = "合成甲与合成丙物流签订货物买卖合同，合同编号：QH-HT-21。"
+HEAD = "甲方（买方）：合成甲\n乙方（卖方）：合成丙物流\n合同编号：QH-HT-21。"
 PRICE = "第三条 本合同价款为人民币 50,000.00 元。"
 ASKED = "合成甲一共转给合成丙物流多少钱？和合同 QH-HT-21 约定的价款一致吗？"
 
@@ -41,7 +41,7 @@ def _asked(ask, question=ASKED, query="QH-HT-21 价款", **given):  # noqa: F811
 def _paid(ask):  # noqa: F811
     asked = ask()
     asked(payer="本方", payee="合成丙物流")
-    return asked.facts.latest.amount
+    return asked.facts.paid["合成甲", "合成丙物流"][0].amount
 
 
 def test_the_program_quotes_both_sides_and_compares(ask, filed):  # noqa: F811
@@ -62,20 +62,46 @@ def test_the_program_quotes_both_sides_and_compares(ask, filed):  # noqa: F811
     ([[HEAD, PRICE, "另有合同 QH-HT-22。"]], False), ([[HEAD, PRICE]], True),
     ([[HEAD, "合同价款暂定为人民币 50,000.00 元。"]], False), ([[HEAD, "合同价款为 50,000.00。"]], False),
     ([[HEAD, "合同价款为 50,000.00 美元。"]], False), ([[HEAD, PRICE, "本合同总价为人民币陆万元整。"]], False),
+    ([[HEAD, PRICE, "第一期价款 8,000 元，第二期款项 9,000 元。"]], False), ([[HEAD, "价款为每月 50,000.00 元。"]], False),
+    ([[HEAD, PRICE, "双方同意将上述金额改为 7,000 元。"]], False), ([[HEAD, PRICE, "本合同已作废。"]], False),
+    ([[HEAD, PRICE, "优惠后按九折结算。"]], False),
+    ([["甲方（买方）：合成丙物流\n乙方（卖方）：合成甲\n合同编号：QH-HT-21。", PRICE]], False),
+    ([["合成甲与合成丙物流签订合同，合同编号：QH-HT-21。", PRICE]], False),
     ([["合同编号：QH-HT-21。", PRICE]], False), ([["合同编号：QH-HT-210，合成丙物流。", PRICE]], False)])
 def test_nothing_is_concluded_where_the_price_or_its_owner_is_open(ask, filed, documents, scans):  # noqa: F811
     filed(*documents, scans=scans)
     asked, _ = _asked(ask)
     said = asked.answer("金额一致。")
-    assert "一致" not in said and "| 付款方 | 收款方 |" in said
+    assert "一致" not in said and ("没有比对合同" in said or "没有出现 QH-HT-21" in said) and "| 付款方 | 收款方 |" in said
     assert not scans or "图像识别稿" in said
 
 
 def test_a_narrowed_sum_is_not_compared(ask, filed):  # noqa: F811
     filed([HEAD, PRICE])
     asked, _ = _asked(ask, payer="本方", payee="合成丙物流", at_least=2)
-    assert "金额" not in asked.answer("").split(PRICE)[1]
+    assert "一致" not in asked.answer("")
 
+
+def test_a_sum_that_left_something_out_is_not_compared(ask, filed):  # noqa: F811
+    filed([HEAD, PRICE])
+    asked, _ = _asked(ask)
+    assert "一致" in asked.answer("")
+    asked.facts.paid["合成甲", "合成丙物流"] = [None]
+    assert "合计还不确定" in asked.answer("") and "一致" not in asked.answer("")
+
+
+@pytest.mark.parametrize("head, pays", [
+    ("甲方（买方）：合成甲\n乙方（卖方）：合成丙物流", True), ("买方：合成甲\n卖方：合成丙物流", True), ("合成甲（以下简称买方）与合成丙物流", True),
+    ("甲方：合成甲\n乙方：合成丙物流\n甲方应于收货后向乙方一次付清。", True), ("甲方：合成甲\n乙方：合成丙物流", False),
+    ("甲方：合成甲\n乙方：合成丙物流\n乙方应向甲方支付货款。", False), ("买方：合成丙物流\n卖方：合成甲", False)])
+def test_who_pays_is_read_from_the_contract(head, pays):
+    assert canvas_library._pays(head, "合成甲", "合成丙物流") is pays
+
+
+def test_a_document_cannot_put_a_picture_or_link_on_the_page(ask, filed):  # noqa: F811
+    filed([HEAD, "价款见 ![图](http://example.invalid/x) 与 <img src=x>。"])
+    said = _asked(ask)[0].answer("")
+    assert "](" not in said and "<img" not in said
 
 def test_words_without_a_number_and_what_is_not_there(ask, filed):  # noqa: F811
     filed(["交货地点为合成市一号库。验收后付款。"])
@@ -104,6 +130,12 @@ def test_a_base_that_is_missing_or_unreadable_is_said(ask, monkeypatch):  # noqa
         raise lookup.Unavailable("x")
     monkeypatch.setattr(lookup, "bind", broken)
     asked, text = _asked(ask)
+
+    def damaged(root, head):
+        raise ValueError
+    monkeypatch.setattr(lookup, "bind", lambda case: SimpleNamespace(root="root", head="edition"))
+    monkeypatch.setattr(library, "snapshot", damaged)
+    assert "现在读不了" in _asked(ask)[1]
     assert "现在读不了" in text and "| 付款方 | 收款方 |" in asked.answer("")
 
 

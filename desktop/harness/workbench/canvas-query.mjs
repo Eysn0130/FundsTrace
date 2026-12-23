@@ -13,8 +13,9 @@ function sidecar(port, bootstrap, body, timeout) {
     res => {
       let raw = '';
       res.setEncoding('utf8');
-      res.on('data', s => { raw += s; if (raw.length > 65536) res.destroy(); });
+      res.on('data', s => { raw += s; if (raw.length > 262144) { fail(); res.destroy(); } });
       res.on('error', fail);
+      res.on('close', fail);
       res.on('end', () => {
         try { resolve({status:res.statusCode, result:JSON.parse(raw)}); }
         catch { fail(); }

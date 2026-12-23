@@ -19,8 +19,12 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["query"]
 NUMBER = re.compile(r"(?<![A-Za-z0-9])(?=[A-Za-z0-9_/-]*\d)[A-Za-z]{1,8}[A-Za-z0-9]*(?:[-_/][A-Za-z0-9]+)+(?![A-Za-z0-9])")
 ABOUT = re.compile(r"合同(?!款)|协议|笔录|知识库|资料里|约定")
 _PRICE = re.compile(r"(?:合同|协议)?(?:总?价款|总价|总金额|总额)|合同金额|协议金额")
-# A price that is still open, changed, partial or of another agreement settles nothing.
+# A price that is still open, partial or of another agreement settles nothing.
 _OPEN = re.compile(r"暂定|暂估|预计|不超过|不低于|以上|以下|约为|变更|调整|原定|原价|修订|补充|另行|若|如果|违约|赔偿|已付|未付|支付至|尾款|首付|预付|定金|%|％|不含|除外")
+# Said anywhere in the document, these may change or divide the price.
+_CHANGED = re.compile(r"第[一二三四五六七八九十\d]+[期次笔批]|分期|每[年季月周日天吨台件个次套米]|单价|改为|更改|变更|调整|作废|解除|终止|折|优惠|减免|减价|扣减|抵扣|抵销|另付|追加|修订|补充协议")
+_PAYS = "买方|买受人|购买方|购货方|需方|采购方|付款方|付款人|委托方|委托人|定作方|定作人|承租方|承租人|发包方|发包人|受让方|受让人|托运方|托运人"
+_PAID = "卖方|出卖人|销售方|销货方|供方|供货方|收款方|收款人|受托方|受托人|承揽方|承揽人|出租方|出租人|承包方|承包人|转让方|出让方|转让人|承运方|承运人"
 CLAUSES, WIDTH, DOCUMENTS = 6, 220, 3
 
 
@@ -32,6 +36,7 @@ class Agreed:
     amount: Decimal
     currency: str
     text: str
+    open: str = ""  # Why this price is set against nothing.
 
 
 def numbers(text):
@@ -45,27 +50,56 @@ def _clauses(text):
 def _agreed(number, documents):
     from .canvas_answer import amounts_of
 
-    if len(documents) != 1 or documents[0][0].get("scans"):
+    def left(why, amount=None, currency=""):
+        return Agreed(number, "", amount, currency, "", why)
+
+    if not documents:
         return None
+    if len(documents) != 1:
+        return left("写有这个编号的资料不止一份")
     doc, clauses = documents[0]
-    if numbers("\n".join(clauses)) != [number]:
-        return None
-    priced = [one for one in clauses if _PRICE.search(one)]
+    text = "\n".join(clauses)
+    if doc.get("scans"):
+        return left("合同是图像识别稿，数字以原图为准")
+    if numbers(text) != [number]:
+        return left("资料里还写有别的合同编号")
+    if match := _CHANGED.search(text):
+        return left(f"合同里写有“{match[0]}”，价款可能分次或有变动")
+    priced = [one for one in clauses if _PRICE.search(one) and re.search(r"\d|[壹贰叁肆伍陆柒捌玖拾佰仟]", one)]
     found = set()
     for one in priced:
-        amounts = amounts_of(one)
-        if not re.search(r"\d", one) and not re.search(r"[壹贰叁肆伍陆柒捌玖拾佰仟]", one):
-            continue
-        if _OPEN.search(one) or len(set(amounts)) != 1 or not amounts[0][1]:
-            return None
-        found |= set(amounts)
+        amounts = set(amounts_of(one))
+        if _OPEN.search(one) or len(amounts) != 1 or not next(iter(amounts))[1]:
+            return left("合同价款写得不确定")
+        found |= amounts
     if len(found) != 1:
-        return None
+        return left("合同里没有读到唯一的价款")
     (amount, currency), = found
-    return Agreed(number, doc["name"], amount, currency, "\n".join(clauses))
+    return Agreed(number, doc["name"], amount, currency, text)
+
+
+def _pays(text, payer, payee):
+    """Whether the contract names `payer` as the side that pays `payee`, and nothing in it says otherwise."""
+    text = re.sub(r"[ \t\u3000*“”\"]", "", text)
+    for letter in "甲乙丙丁":
+        if match := re.search(rf"{letter}方(?:[（(][^）)\n]{{0,16}}[）)])?[:：为是](?P<name>{re.escape(payer)}|{re.escape(payee)})(?![\w])", text):
+            # 甲方（买方）：name keeps its role beside the name.
+            text = text.replace(match[0], f"{match[0]}\n").replace(f"{letter}方", match["name"])
+
+    def role(name, words):
+        name = re.escape(name)
+        return re.search(rf"(?:{words})[）)]?(?:{name})?[:：为是]?{name}|{name}[（(][^）)\n]{{0,12}}(?:{words})", text)
+
+    def gives(one, other):
+        return re.search(rf"{re.escape(one)}[^。；;\n]{{0,8}}[向给]{re.escape(other)}[^。；;\n]{{0,16}}付", text)
+
+    says = role(payer, _PAYS) or role(payee, _PAID) or gives(payer, payee)
+    denies = role(payer, _PAID) or role(payee, _PAYS) or gives(payee, payer)
+    return bool(says and not denies)
 
 
 def _quoted(doc, clauses):
+    clauses = [re.sub(r"(?<=\])(?=[(\[])", " ", one.replace("<", "＜").replace("`", "'")) for one in clauses]
     cut = [one if len(one) <= WIDTH else one[:WIDTH] + "……" for one in clauses[:CLAUSES]]
     name = re.sub(r"[\r\n*`\[\]<>|]", " ", doc["name"])
     return "\n".join([f"**资料《{name}》**" + ("（图像识别稿，数字以原图为准）" if doc.get("scans") else ""), "",
@@ -75,7 +109,6 @@ def _quoted(doc, clauses):
 def look(case, query, facts):
     """The quoted passages, as one block of the answer."""
     facts.used = True
-    facts.library += 1
     grant = lookup.bind(case)
     if grant is None or not grant.head:
         return "**本案知识库里还没有资料**，合同、笔录等文字内容无从查起。"
@@ -113,12 +146,23 @@ def look(case, query, facts):
 
 
 def compared(facts):
-    """Whether what was paid equals the agreed price, stated only where both sides are certain."""
-    agreed, paid = facts.agreed, facts.latest
-    if not agreed or not paid or paid.amount is None or not (paid.payer and paid.payee) or paid.currency.upper() != agreed.currency:
+    """Whether what was paid equals the agreed price, stated only where both sides are certain. Else why it is not."""
+    agreed = facts.agreed
+    if not agreed or not facts.paid:
         return ""
-    if not any(name in agreed.text for name in (paid.payer, paid.payee) if name not in facts.own):
-        return ""
+    why, sums = agreed.open, []
+    if not why:
+        named = {pair: sums for pair, sums in facts.paid.items() if all(name in agreed.text for name in pair)}
+        fit = [sums for pair, sums in named.items() if _pays(agreed.text, *pair)]
+        if len(fit) != 1:
+            why = "合同没有写明由谁付给谁，或与查到的付款方向不同" if named else "合同双方与查到的收付双方对不上"
+        elif None in (sums := fit[0]):
+            why = "有流水待核或没有计入，合计还不确定"
+        elif len(sums) != 1 or sums[0].currency.upper() != agreed.currency:
+            why = "币种不同"
+    if why:
+        return f"没有比对合同 {agreed.number} 与流水的金额：{why}。请对照上面两边的原文。"
+    paid, = sums
     gap = paid.amount - agreed.amount
     said = (f"流水里 {paid.payer} 付给 {paid.payee} 合计 {paid.currency} {paid.amount:,.2f}（{paid.count} 笔），"
             f"合同 {agreed.number} 约定价款 {agreed.currency} {agreed.amount:,.2f}：")

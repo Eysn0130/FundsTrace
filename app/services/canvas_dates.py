@@ -61,14 +61,13 @@ def _point(text, year=None, month=None):
 
 _PERIOD = "凌晨|清晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|深夜|半夜"
 _CLOCK = rf"(?:({_PERIOD})的?)?(\d{{1,2}})(?::(\d{{2}})(?::\d{{2}})?|[点时]钟?(?:(半)|(\d{{1,2}})分?)?)"
-_CLOCKS = re.compile(rf"(?:每天|从)?{_CLOCK}(?P<after>以后|之后|后|起)?(?:(?:到|至|~|～|-|—+)(?:第二天|次日)?{_CLOCK})?(?P<before>以前|之前|前)?(?:之间|期间)?")
+_CLOCKS = re.compile(rf"(?:每天|每晚|从)?{_CLOCK}(?P<after>以后|之后|后|起)?(?:(?:到|至|~|～|-|—+)(?P<next>第二天|次日|隔天|翌日)?的?{_CLOCK})?(?P<before>以前|之前|前)?(?:之间|期间|为止|止)?")
+_EVENING = ("下午", "傍晚", "晚上", "夜里", "深夜")
 
 
-def _clock(period, hour, minute, half, minutes, inherited=None):
+def _clock(period, hour, minute, half, minutes):
     hour, minute = int(hour), 30 if half else int(minute or minutes or 0)
-    period = period or inherited or ""
-    if hour < 12 and (period in ("下午", "傍晚", "晚上", "夜里", "深夜") and not (hour < 5 and period in ("夜里", "深夜"))
-                      or period == "中午" and hour < 5):
+    if hour < 12 and (period in _EVENING and not (hour < 5 and period in ("夜里", "深夜")) or period == "中午" and hour < 5):
         hour += 12
     elif hour in (12, 24) and period in ("凌晨", "晚上", "夜里", "深夜", "半夜") or hour == 24:
         hour = 0
@@ -77,17 +76,29 @@ def _clock(period, hour, minute, half, minutes, inherited=None):
     return f"{hour:02}:{minute:02}"
 
 
+def _until(begin, start, stop, following):
+    """The second of two clocks. 晚上7点到9点 stays in the evening, 晚上10点到2点 runs past midnight."""
+    if not stop[0] and not following and int(start[1]) != 12 and (start[0] == "中午" or start[0] in _EVENING and begin >= "12:00"):
+        same = _clock(start[0], *stop[1:])
+        if same > begin or same == "00:00":
+            return same
+    end = _clock(*stop)
+    if following and end >= begin or end < begin and not following and stop[0] not in ("凌晨", "半夜") and begin < "18:00":
+        raise Unread("读不出钟点是哪一段，请写成 19:00 到 23:00 这样，跨夜写成 22:00 到次日 02:00。")
+    return end
+
+
 def clocks(text):
     """(the words left for the day, clock from or None, clock to or None)"""
     plain = re.sub(r"\s+", "", _digits(text))
     match = _CLOCKS.search(plain)
     if not match:
         return text, None, None
-    start, stop = match.groups()[:5], match.groups()[6:11]
+    start, stop = match.groups()[:5], match.groups()[7:12]
     rest = plain[:match.start()] + plain[match.end():]
     begin = _clock(*start)
     if stop[1]:
-        return rest, begin, _clock(*stop, inherited=start[0])
+        return rest, begin, _until(begin, start, stop, match["next"])
     if match["after"]:
         return rest, begin, "23:59"
     if match["before"]:
@@ -102,7 +113,11 @@ def ranges(text, first, last):
         raise Unread(f"“{text}”是星期或人名，不是日期。是人名就填 payer、payee 或 party。")
     try:
         open_end = re.fullmatch(r"从?(.+?)(?:以后|之后|以来|起|开始)", plain)
-        open_start = re.fullmatch(r"(?:截至|截止|到)?(.+?)(?:以前|之前|前|为止|止)", plain)
+        open_start = re.fullmatch(r"(?:截至|截止到?|到)?(.+?)(?:以前|之前|前)", plain)
+        # 截至、为止 take the day in, and 月底前 the whole month.
+        until = re.fullmatch(r"(?:截至|截止到?|到)([^到至~～—]+?)(?:为止|止)?|([^到至~～—]+?)(?:为止|止)", plain) if not open_start else (
+            open_start if re.search(r"[底末]$", open_start[1]) else None)
+        plain = re.sub(r"(?:为止|止)$", "", plain)
         pair = re.fullmatch(r"从?(.+?)(?:到|至|~|～|—+|--+)(.+?)", plain) or re.fullmatch(
             r"(\d{4}-\d{1,2}-\d{1,2})-(\d{4}-\d{1,2}-\d{1,2})", plain)
         named = re.search(r"\d{4}(?=年|[-/.])|^\d{4}$", plain)
@@ -111,6 +126,9 @@ def ranges(text, first, last):
             if open_end:
                 start, end = _point(open_end[1], year)
                 found.append((end + timedelta(1) if "之后" in plain and start == end else start, max(last, end)))
+            elif until:
+                end = _point(until[1] or until[2], year)[1]
+                found.append((min(first, end), end))
             elif open_start:
                 found.append((min(first, _point(open_start[1], year)[0]), _point(open_start[1], year)[0] - timedelta(1)))
             elif pair:

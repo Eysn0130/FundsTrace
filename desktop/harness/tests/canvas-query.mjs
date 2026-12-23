@@ -171,11 +171,10 @@ async function runAgent() {
     if (failures.length) throw new AggregateError(failures);
     assert.deepEqual(places.sort(), ['copy.csv:2','payer.csv:2']);
     const events = await agent.session.readEvents();
-    // What the person is shown: the program's result, and no amount the case does not have.
+    // What the person is shown: the program's result, and not the model's own words.
     const shown = events.findLast(e => e.type==='assistant/message').data.message.content.at(-1).text;
     assert.match(shown, /\| 付款方 \| 收款方 \| 币种 \|/);
-    assert.match(shown, /Synthetic investigation complete/);
-    assert.doesNotMatch(shown, /987,654/);
+    assert.doesNotMatch(shown, /Synthetic investigation complete|987,654/);
     assert.equal(ctx.tools.getAll(agent).length, 0);
     assert.ok(!(await ctx.skills.list({scope:agent})).some(s => s.name === 'case-database'));
     assert.equal(events.filter(e => e.type==='tool/result' && !e.data.message.isError).length, 8);

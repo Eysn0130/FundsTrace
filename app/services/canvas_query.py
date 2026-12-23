@@ -50,18 +50,21 @@ class _Task:
     def verify(self):
         # Only the shared original-cell reader produces this receipt. Recheck
         # each such retained file before allowing the next model request.
-        from . import imports
         with self.serial:
-            if not self.active():
+            return self._current()
+
+    def _current(self):
+        from . import imports
+        if not self.active():
+            raise HTTPException(409)
+        for source in self.sources:
+            imports._source(imports._source_session(self.case_id, source))
+        with db.read_lock():
+            analysis_snapshot.revision(self.case_id, self.revision)
+            if (not self.active() or not self.same_case() or self.canvas and not db.q_raw(
+                    "select 1 from canvases where case_id=? and id=?", [self.case_id, self.canvas])):
                 raise HTTPException(409)
-            for source in self.sources:
-                imports._source(imports._source_session(self.case_id, source))
-            with db.read_lock():
-                analysis_snapshot.revision(self.case_id, self.revision)
-                if (not self.active() or not self.same_case() or self.canvas and not db.q_raw(
-                        "select 1 from canvases where case_id=? and id=?", [self.case_id, self.canvas])):
-                    raise HTTPException(409)
-            return {"current": True}
+        return {"current": True}
 
     def call(self, params):
         with self.serial:
@@ -81,29 +84,39 @@ class _Task:
                     raise HTTPException(400)
                 if late and not self.facts.blocks:
                     return {"content": [{"type": "text", "text": ""}]}
+                if self.facts.used or self.facts.earlier:
+                    # The model may write for minutes. What it read is shown only while the books are still the same.
+                    try:
+                        self._current()
+                    except Exception:
+                        self.closed.set()
+                        raise HTTPException(409) from None
                 if not late and not self.retried and (again := canvas_answer.again(self.facts, said, self.described)):
                     # Asked back once. The host keeps the first answer from the person and lets the model go on.
                     self.retried = True
                     return {"content": [{"type": "text", "text": ""}], "again": again}
                 if not late and self.described and not self.facts.used:
                     # It turned to the books and then read nothing: the case as a whole still answers.
-                    self.tools["case_db_summary"].run({})
-                    self.tools["case_db_summary"].run({"by": "对方"})
+                    for whole in ({}, {"by": "对方"}):
+                        self._run("case_db_summary", whole)
                 return {"content": [{"type": "text", "text": canvas_answer.answer(self.facts, said)}]}
             if self.facts.repeats >= 3:
                 # Told each time that it had read this already, it still goes round.
-                return {"content": [{"type": "text", "text": "已经查够了，不要再调用工具，现在用一两句话回答用户。"}]}
+                return {"content": [{"type": "text", "text": "已经查够了，不要再调用工具，直接结束答复。"}]}
             self.described = self.described or params["name"] == "case_db_schema"
-            try:
-                text, _ = self.tools[params["name"]].run(params["arguments"])
-            except ReviewToolFailure as error:
-                if error.code == "target_invalid":
-                    raise HTTPException(400) from None
-                self.closed.set()
-                raise HTTPException(409) from None
-            if not self.active():
-                raise HTTPException(409)
-            return {"content": [{"type": "text", "text": text}]}
+            return {"content": [{"type": "text", "text": self._run(params["name"], params["arguments"])}]}
+
+    def _run(self, name, arguments):
+        try:
+            text, _ = self.tools[name].run(arguments)
+        except ReviewToolFailure as error:
+            if error.code == "target_invalid":
+                raise HTTPException(400) from None
+            self.closed.set()
+            raise HTTPException(409) from None
+        if not self.active():
+            raise HTTPException(409)
+        return text
 
 
 class CanvasQueries:

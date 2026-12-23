@@ -1,7 +1,5 @@
-"""Who paid whom, told by the program, and the model's words held to it. Synthetic books with independent sums."""
+"""Who paid whom, told by the program alone. Synthetic books with independent sums."""
 from datetime import date
-import json
-import os
 
 import pytest
 
@@ -103,8 +101,7 @@ def test_nothing_found_and_a_name_the_case_has_not(ask):
     asked = ask()
     text = asked(payer="本方", payee="合成己")
     assert "没有查到符合条件的流水" in text and "没有出现“合成己”" in text
-    said = asked.answer("本案中没有给“合成己”转过钱。\n\n- 合成丙物流（3 笔，共 4670.25 CNY + 3000.00 USD）")
-    assert "没有给“合成己”转过钱" in said and "4670.25" not in said
+    assert asked.answer("合成丙物流（3 笔，共 4670.25 CNY）") == text.split("\n\n以上结果")[0]
 
 
 def test_a_condition_that_cannot_be_read_is_answered(ask):
@@ -133,30 +130,13 @@ def test_names_are_matched_as_written(ask):
         assert "没有查到" in ask()(payer=value)
 
 
-# What the model wrote in the runs that failed, kept to the shape of its mistakes.
+# What the model wrote in the runs that failed, and what the review got past a check of its sentences.
 WRONG = [
-    "收钱最多的是合成乙商贸，共收到 71,000.00 CNY。",
-    "合成乙商贸收到合成甲的钱：\n1. 2026-01-03，CNY 50,000.00\n2. 2026-02-14，CNY 21,000.00",
-    "合成甲收到合成乙商贸 16,666.67 元 CNY（2 笔）。",
-    "合成丁打过 2 笔钱给合成甲，共 8,700 元。",
-    "总共收进来 74,000.00 CNY。", "合计 74,700.00。",
-    "他给合成丁转了 700 美元。", "合成丁付给本方 3,000.00 USD。",
-    "转出 66,048.17 美元。", "三月份支出 5,461.52 元。",
-    "最大的一笔支出是 12,345.67 元，付给合成乙商贸。",
-    "合成丁借给合成甲的钱后来已经还了。",
-    "尚余 2,300 美元未退回。", "净流出 2300.00 USD。",
-    "2026 年 2 月 11 日，合成甲付给合成戊咨询 36,500 元。",
-    "他没有给合成丁转过钱。", "他一共付出 10 笔。",
-    "| 合成乙商贸 | 收款 | 71,000.00 |",
-    "从合成甲收到最多的是合成乙商贸。", "给合成乙商贸打了 5 万元。",
-]
-RIGHT = [
-    "收他钱最多的是合成戊咨询，36,650.25 元。",
-    "2026 年 1 月 9 日，合成甲借给合成丁 8,000 元，2026 年 3 月 19 日合成丁还给合成甲 8,000 元。",
-    "他付给合成丁 3,000 美元，合成丁退给他 700 美元。",
-    "二月十日那笔 36,500.00 元付给了合成戊咨询。",
-    "一共 14 笔，付出 9 笔，收入 5 笔。", "金额相同不代表就是同一件事，建议再看合同。",
-    "最大的一笔支出是 36,500 元，付给合成戊咨询。", "合成乙商贸给他打了 5 万元。",
+    "收钱最多的是合成乙商贸，共收到 71,000.00 CNY。", "合成丁打过 2 笔钱给合成甲，共 8,700 元。",
+    "他给合成丁转了 700 美元。", "合成丁付给本方 3,000.00 USD。", "他没有给合成丁转过钱。",
+    "最大的一笔是 1,280.50 元，付给合成丙物流。", "最后一笔是 1,280.50 元。", "三月他付出 21,626.17 元。",
+    "运费一共付出 36,500.00 元。", "他给合成丙物流转了 2 笔。", "付给合成丙物流的占全部支出的 80%。",
+    "一共付出八十万元。", "合成丁涉嫌洗钱。",
 ]
 
 
@@ -171,17 +151,9 @@ def full(ask):
     return asked
 
 
-def test_a_wrong_amount_side_or_currency_is_not_shown_and_what_agrees_is(full):
-    reader = canvas_answer._Reader(full.facts)
-    assert {text: reader.kept(text) for text in WRONG} == dict.fromkeys(WRONG, "")
-    assert [reader.kept(text) for text in RIGHT] == RIGHT
-    # The program's own result stands in any case.
-    assert all("| 付款方 | 收款方 | 币种 |" in full.answer(text) for text in WRONG)
-
-
-def test_lists_headings_and_offers_are_left_to_the_program(full):
-    text = "## 结果\n\n**合计：**\n- 71,000.00 CNY\n\n合成乙商贸付给合成甲 71,000.00 元。如需查看原件，请告诉我。"
-    assert canvas_answer._Reader(full.facts).kept(text) == "合成乙商贸付给合成甲 71,000.00 元。"
+def test_what_the_model_says_of_the_books_is_not_shown(full):
+    plain = full.answer("")
+    assert "| 付款方 | 收款方 | 币种 |" in plain and {full.answer(text) for text in WRONG} == {plain}
 
 
 def test_the_own_side_in_words(ask):
@@ -198,18 +170,30 @@ def test_the_own_side_in_words(ask):
         assert ask().tools["summary"].run(given)[1]["numbers"] == {"refused": 1}, given
 
 
-def test_a_follow_up_is_held_to_what_was_read_before(full):
+def test_a_follow_up_that_reads_nothing_repeats_the_results_before(full):
     later = canvas_flows.Facts(earlier=full.facts)
-    good = "**原件位置**：二月.csv 第 6 行\n\n合成丁付给他 700.00 USD。"
-    assert canvas_answer.answer(later, good) == good
-    text = canvas_answer.answer(later, "- 合成丁付给他 700.00 USD。\n- 他付给合成丁 700.00 USD。")
-    assert text.startswith("- 合成丁付给他 700.00 USD。\n\n有的话") and "他付给合成丁" not in text
+    assert canvas_answer.again(later, "合成丁付给他 700.00 USD。") and not canvas_answer.again(later, "不客气。")
+    text = canvas_answer.answer(later, "他付给合成丁 700.00 USD。")
+    assert text.startswith("这一问没有重新查账") and "他付给合成丁" not in text and "| 付款方 |" in text
+    assert canvas_answer.answer(later, "不客气。") == "不客气。"
     assert canvas_answer.answer(canvas_flows.Facts(), " ") == canvas_answer.NOTHING
 
 
-def test_the_cited_results_are_shown_first_and_the_marks_are_not(full):
-    shown = full.answer("答案见 [[R3]]。合成乙商贸付给合成甲 71,000.00 元。")
-    assert shown.count("| 付款方 | 收款方 |") == 1 and "R3" not in shown and shown.index("| 付款方") < shown.index("71,000.00 元")
+def test_of_many_results_the_cited_are_shown_and_a_short_answer_leaves_none_out(full, ask):
+    shown = full.answer("[[R3]]")
+    assert shown.count("| 付款方 | 收款方 |") == 1 and "R3" not in shown
+    asked = ask()
+    asked(payer="本方", currency="HKD"), asked(payer="本方"), asked(payee="本方")
+    shown = asked.answer("[[R2]]")
+    assert "**付款方：本方**" in shown and "**收款方：本方**" in shown
+
+
+def test_an_answer_too_long_says_what_it_leaves_out(ask):
+    asked = ask()
+    asked()
+    asked.facts.blocks += ["长" * 30_000, "多" * 30_000]
+    shown = asked.answer("")
+    assert "长" in shown and "多" * 9 not in shown and "另有 1 项没有列出" in shown
 
 
 @pytest.mark.parametrize("words, spans", [
@@ -220,6 +204,9 @@ def test_the_cited_results_are_shown_first_and_the_marks_are_not(full):
     ("2026-04-01 至 2026-04-15", ["2026-04-01 2026-04-15"]), ("2026年第一季度", ["2026-01-01 2026-03-31"]),
     ("2026年下半年", ["2026-07-01 2026-12-31"]), ("2026年三月底", ["2026-03-21 2026-03-31"]), ("2026", ["2026-01-01 2026-12-31"]),
     ("2026年2月以后", ["2026-02-01 2026-03-27"]), ("2026年2月之前", ["2025-06-01 2026-01-31"]),
+    ("到2026年3月8日为止", ["2025-06-01 2026-03-08"]), ("2026年3月5日止", ["2025-06-01 2026-03-05"]),
+    ("截至2026年3月5日", ["2025-06-01 2026-03-05"]), ("2026年3月5日前", ["2025-06-01 2026-03-04"]),
+    ("2026年3月底前", ["2025-06-01 2026-03-31"]), ("2026年3月1日到3月8日为止", ["2026-03-01 2026-03-08"]),
     ("2026年2月3日之后", ["2026-02-04 2026-03-27"]), ("十一月十二日", ["2025-11-12 2025-11-12", "2026-11-12 2026-11-12"])])
 def test_the_program_reads_dates(words, spans):
     found = canvas_dates.ranges(words, date(2025, 6, 1), date(2026, 3, 27))
@@ -230,9 +217,31 @@ def test_the_program_reads_dates(words, spans):
     ("22:00 到 23:59", ("", "22:00", "23:59")), ("晚上十点以后到凌晨一点之间", ("", "22:00", "01:00")),
     ("晚上七点到九点半", ("", "19:00", "21:30")), ("下午 3 点以后", ("", "15:00", "23:59")), ("早上八点之前", ("", "00:00", "08:00")),
     ("3月5日晚上十点", ("3月5日", "22:00", "22:59")), ("23:41:09", ("", "23:41", "23:41")), ("零点到凌晨5点", ("", "00:00", "05:00")),
+    ("晚上10点到次日2点", ("", "22:00", "02:00")), ("晚上11点到1点", ("", "23:00", "01:00")), ("夜里1点到5点", ("", "01:00", "05:00")),
+    ("晚上10点到2点", ("", "22:00", "02:00")), ("下午3点到5点", ("", "15:00", "17:00")), ("中午11点到1点", ("", "11:00", "13:00")),
+    ("晚上12点到2点", ("", "00:00", "02:00")), ("晚上8点到12点", ("", "20:00", "00:00")), ("晚上7点到9点", ("", "19:00", "21:00")),
     ("三月", ("三月", None, None)), ("2026年3月5日", ("2026年3月5日", None, None)), ("2026-03-05 至 2026-04-01", ("2026-03-05 至 2026-04-01", None, None))])
 def test_a_time_of_day_is_read_apart_from_the_day(words, found):
     assert canvas_dates.clocks(words) == found
+
+
+@pytest.mark.parametrize("words", ["10点到2点", "上午9点到3点", "晚上10点到次日23点"])
+def test_a_time_of_day_that_reads_two_ways_is_refused(words):
+    with pytest.raises(canvas_dates.Unread):
+        canvas_dates.clocks(words)
+
+
+def test_a_night_belongs_to_the_day_it_begins_on(client, make_case):
+    cid = make_case("Synthetic nights")
+    times = ["2026-03-05 01:00:00", "2026-03-05 22:30:00", "2026-03-06 01:30:00", "2026-03-06 22:30:00", "2026-03-07 01:59:59"]
+    accepted(client, cid, [("a.csv", csv_rows([
+        {"交易流水号": f"SYN-{n}", "交易时间": when, "本方账号": "SYN-A", "付款账号": "SYN-A", "收款账号": "SYN-1",
+         "交易金额": f"{n}.00", "交易币种": "CNY"} for n, when in enumerate(times, 1)]))], scope_bank=None)
+    tool = canvas_flows.Flows(canvas_flows.Facts(), lambda source: None)
+    found = lambda when: [n for n in range(1, 6) if f"SYN-{n} | a.csv" in canvas_flows.Flows(canvas_flows.Facts(), print).read(case_database.snapshot(cid), {"when": when, "order": "时间从早到晚"})]  # noqa: E731
+    assert found("3月5日晚上10点到凌晨2点") == [2, 3] and found("3月5日到3月6日晚上10点到次日2点") == [2, 3, 4, 5]
+    assert found("晚上10点到2点") == [1, 2, 3, 4, 5]
+    case_database.release(cid)
 
 
 def test_returned_pairs_are_found_whichever_way_was_asked(ask):
@@ -271,18 +280,28 @@ def test_conditions_are_held_to_the_question(ask):
 
 def test_an_answer_is_handed_back_only_when_it_answers_nothing(full):
     again = canvas_answer.again
-    assert again(full.facts, "") and again(full.facts, "合成丁付给他 3,000.00 USD。")
-    assert not again(full.facts, "合成丁付给他 700.00 USD。") and not again(full.facts, "可以看上面的表。")
+    assert not again(full.facts, "") and not again(full.facts, "合成丁付给他 3,000.00 USD。")
     none = canvas_flows.Facts()
     assert not again(none, "你好") and not again(none, "") and again(none, "请问是哪个账户？", True) and again(none, "", True)
-    missed = canvas_flows.Facts(used=True, empties=1, parties=["合成丁"])
+    missed = canvas_flows.Facts(used=True, empties=1, parties=["合成丁"], blocks=["**没有查到符合条件的流水**"])
     assert "合成丁" in again(missed, "请问您指的是谁？") and not again(missed, "没有查到。")
 
 
 def test_an_answer_without_the_case_is_left_alone(ask):
     asked = ask()
     assert asked.answer("你好，可以问我流水。") == "你好，可以问我流水。"
-    assert "没有与本案流水核对" in asked.answer("大约 5,000 元。")
+    for text in ("大约 5,000 元。", "他一共付出五万元。", "一共花了 5w。"):
+        assert "没有与本案流水核对" in asked.answer(text)
+
+
+def test_numbers_of_a_free_query_are_not_shown_under_the_models_labels(ask):
+    asked = ask()
+    asked.query("select count(*) as 转给合成丁的笔数 from ledger_rows")
+    assert "flow_no" in canvas_answer.again(asked.facts, "[[R1]]") and asked.answer("转给合成丁 14 笔。") == canvas_answer.NOTHING
+
+
+def test_a_currency_in_words_and_what_has_none(ask):
+    assert ask()(currency="人民币").splitlines()[2:] == ask()(currency="CNY").splitlines()[2:]
 
 
 def test_a_free_query_lists_what_it_found_with_both_sides(ask):
@@ -290,9 +309,3 @@ def test_a_free_query_lists_what_it_found_with_both_sides(ask):
     asked.query("select flow_no, amount, currency from ledger_rows where summary='借款'")
     shown = asked.answer("合成丁付给合成甲 8,000 元。")
     assert "| 2026-01-09 | 合成甲 | 合成丁 | CNY | 8,000.00 |" in shown and "合成丁付给合成甲" not in shown
-
-
-@pytest.mark.skipif(not os.environ.get("FT_OLD_ANSWERS"), reason="Answers of earlier local runs, kept outside the repository")
-def test_old_answers(full):
-    for name, text in json.load(open(os.environ["FT_OLD_ANSWERS"])).items():
-        print("\n=====", name, "\n" + canvas_answer._Reader(full.facts).kept(text))

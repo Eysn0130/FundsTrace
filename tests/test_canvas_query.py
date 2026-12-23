@@ -77,21 +77,27 @@ def test_canvas_desktop_registration(books, client, desktop, make_case):
     assert "SYN-Q1" in call(desktop, grant, "query", sql=RIVALS)
     assert "[[R1]]" in call(desktop, grant, "summary", payer="本方")
     # The answer goes through the same grant, and what was read for one question vouches for no other.
-    assert send(desktop, {"method": "tools/call", "grant": grant, "params": {
-        "name": "case_db_answer", "arguments": {"text": "一共 123,456.00 元。"}}})["again"]
     shown = call(desktop, grant, "answer", text="一共 123,456.00 元。")
     assert "| 付款方 | 收款方 | 币种 |" in shown and "123,456" not in shown
     call(desktop, grant, "answer", 400, text=1)
     handle = located(desktop, grant)[0].split()[0]
     fresh = register(desktop, {**owner, "generation": 2})
     assert "没有此下钻位置" in call(desktop, fresh, "drill", handle=handle)
-    assert call(desktop, fresh, "answer", text="一共 123,456.00 元。").startswith("有的话与前面查到的流水对不上")
+    assert send(desktop, {"method": "tools/call", "grant": fresh, "params": {
+        "name": "case_db_answer", "arguments": {"text": "一共 123,456.00 元。"}}})["again"]
+    said = call(desktop, fresh, "answer", text="一共 123,456.00 元。")
+    assert said.startswith("这一问没有重新查账") and "123,456" not in said
     apart = register(desktop, {**owner, "sessionId": str(uuid4())})
     assert "没有与本案流水核对" in call(desktop, apart, "answer", text="一共 123,456.00 元。")
     send(desktop, {"method": "revoke", "grant": grant})
     call(desktop, grant, "schema", 409)
+    slow = register(desktop, {**owner, "generation": 3})
+    call(desktop, slow, "summary", payer="本方")
     assert withdraw(client, cid, batch) == 200
+    # What was read before the books changed is not shown after, by a slow answer or by one that is late.
+    call(desktop, fresh, "answer", 409, text="")
     call(desktop, fresh, "query", 409, sql=RIVALS)
+    call(desktop, slow, "answer", 409, text="", late=True)
     send(desktop, {"method": "tools/list", **owner}, 409)
 
 

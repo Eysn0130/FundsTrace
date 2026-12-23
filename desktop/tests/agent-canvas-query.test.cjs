@@ -257,3 +257,33 @@ test('only a local current prompt can use its registration, including queued and
   assert.equal(guarded({...remote,messages:[]},()=>true),true);
   assert.equal(calls.length,0);
 });
+
+test('an oversized or broken-off reply fails at once and a long one arrives whole', {timeout:20000}, async t => {
+  const {canvasBridge} = await import('../harness/workbench/canvas-query.mjs');
+  for (const [size, cut, arrives] of [[90_000,false,true],[300_000,false,false],[90_000,true,false]]) {
+    const port = await serve(t, async (req,res,body) => {
+      const raw = JSON.stringify({grant:body.grant, tools:[], pad:'x'.repeat(size)});
+      res.writeHead(200, {'content-length':raw.length});
+      for (let at=0; at<raw.length; at+=20_000) {
+        if (cut && at) return res.destroy();
+        res.write(raw.slice(at, at+20_000));
+        await new Promise(setImmediate);
+      }
+      res.end();
+    });
+    const child = Object.assign(new EventEmitter(), {connected:true, send(message) { this.last = message; }});
+    const bridge = canvasBridge(port, 'token', '1-x', new AbortController().signal).attach(child);
+    bridge.enable(address);
+    const owner = {sessionId:'s1', canvasId:'0', generation:1, revision:'a'.repeat(32), signal:new AbortController().signal};
+    const started = Date.now();
+    const lent = bridge.prepare(owner, {sessionId:'s1', requestId:'r1', content:[{}]});
+    if (arrives) {
+      while (child.last?.type !== 'ftdb.offer') await new Promise(resolve => setTimeout(resolve, 5));
+      child.emit('message', {type:'ftdb.ready', id:child.last.id});
+      (await lent).close();
+    } else {
+      assert.equal(await lent, undefined);
+      assert.ok(Date.now() - started < 3500, 'failed at once, not by the time limit');
+    }
+  }
+});

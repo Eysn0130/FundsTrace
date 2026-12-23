@@ -1,6 +1,6 @@
 """Exclusive access to b12548's one in-memory Qwen sequence.
 
-A scope is an opaque, per-investigation or per-canvas-task object minted by
+A scope is an opaque, per-investigation or, on the canvas, per-case object minted by
 the owner. It carries no messages or identifiers. The slot retains only a
 weak reference. A new process always starts empty. An unrelated or failed
 request cannot enable cache_prompt on the next call.
