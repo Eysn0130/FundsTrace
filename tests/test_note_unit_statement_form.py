@@ -792,28 +792,113 @@ def test_v3_a_remark_repeating_the_rows_own_amount_is_no_scale():
     assert held(shifted(100000))[0] == 0
 
 
-OWN = [NOTICE + f"SYN65{i}A服务单" for i in range(10, 30)] + [NOTICE + "98765432,测试银行"]
-PASSING = ["USD20481", "摊位费合成", "合成百货公寓", "合成万佳货款3万元"]
+OWN = [*DESCRIPTIONS, NOTICE + "98765432,测试银行"]
+PASSING = ["USD20481", "摊位费合成", "合成百货公寓", "合成万佳货款"]
+
+
+def yuan_table(notes, change=None, *, said=5, scale=1, n=130):
+    """A bank table some of whose remarks write their own row's amount out in yuan (工资3.03元)."""
+    rows = bank_rows(notes, n=n)
+    for row in rows[60:60 + said]:
+        row[8] = f"合成工资{row[5]}元"
+    if change:
+        change(rows)
+    for row in rows:
+        row[5], row[9] = (f"{Decimal(row[at]) / scale:.2f}" for at in (5, 9))
+    return ("\n".join(",".join(_quote(value) for value in row) for row in [BANK_HEADER, *rows]) + "\n").encode()
 
 
 @pytest.mark.parametrize("tail", PASSING)
-def test_v3_a_word_of_size_in_one_rows_own_description_concerns_that_row_alone(tail):
-    at = len(OWN)
-    # The balance moves by that very figure: booked. Where it does not, that row alone waits.
-    assert held(bank_table([*OWN, NOTICE + tail])) == (130, [])
-    rows = bank_rows([*OWN, NOTICE + tail])
-    rows[at][5] = "777.77"
-    raw = ("\n".join(",".join(_quote(v) for v in row) for row in [BANK_HEADER, *rows]) + "\n").encode()
-    assert held(raw) == (129, [at + 2])
-    # Too few descriptions to know the slot, figures of another scale, or printed again and again.
-    assert held(bank_table([*DESCRIPTIONS, NOTICE + "98765432,测试银行", NOTICE + tail]))[0] == 0
-    assert held(bank_table([*OWN, NOTICE + tail], scale=100))[0] == 0
-    assert held(bank_table([*OWN, *[NOTICE + tail] * 2]))[0] == 0
+def test_v3_a_word_of_size_in_one_rows_description_concerns_that_row_where_the_remarks_prove_yuan(tail):
+    notes, at = [*OWN, NOTICE + tail], len(OWN)
+    assert held(yuan_table(notes)) == (130, [])
+    # Its balance does not move by that figure: that row alone waits.
+    def wrong(rows):
+        rows[at][5] = "777.77"
+    assert held(yuan_table(notes, wrong)) == (129, [at + 2])
+    # No row, or fewer than three amounts, says yuan; or it is printed again and again.
+    assert held(yuan_table(notes, said=0))[0] == held(yuan_table(notes, said=2))[0] == 0
+    assert held(yuan_table([*notes, notes[-1]]))[0] == 0
+
+
+# The balance closes in any scale, so no list of such wordings has to be complete: none books without the proof in yuan.
+SCALED = """后三位省略 末三位省略 省略后4位 已省略000 去掉4个0 抹去后3位 数据少3位 缺4个0 数据已扩10000 扩100 增大100 后补四个零 后面加3个0
+尾部加000 前移4位 10000比1 1比10000 精确到万位 保留到万 四舍五入到千 数据千位制 W代表万 1K 分币 分制 分账单 以毫计 万为主 均万 账单万""".split()
+
+
+@pytest.mark.parametrize("tail", SCALED)
+def test_v3_a_hidden_scale_books_nothing_without_the_proof_in_yuan(tail):
+    for described in (OWN, [NOTICE + f"SYN65{i}A服务单" for i in range(10, 40)] + [OWN[-1]]):
+        assert held(yuan_table([*described, NOTICE + tail], said=0))[0] == 0
+        # Figures a thousand times too small: what the remarks say in yuan is no row's figure.
+        assert held(yuan_table([*described, NOTICE + tail], scale=1000))[0] == 0
 
 
 @pytest.mark.parametrize("tail", ["本表以分计", "单位：万元", "所有金额×100", "各笔省略三位", "以K计", "thousand", "全部翻十番", "以下按佰计"])
-def test_v3_a_declaration_for_the_table_holds_it_however_many_descriptions_stand_there(tail):
-    assert held(bank_table([*OWN, NOTICE + tail]))[0] == 0
+def test_v3_a_declaration_for_the_table_holds_it_against_any_proof(tail):
+    assert held(yuan_table([*OWN, NOTICE + tail]))[0] == 0
+
+
+AT = 80
+
+
+def misprinted(rows):
+    """Row AT moved the balance by 30000 and prints 3.00; what it says is 货款3万元."""
+    step = Decimal(30000) - Decimal(rows[AT][5]) * (1 if rows[AT][4] == "入" else -1)
+    for row in rows[AT:]:
+        row[9] = f"{Decimal(row[9]) + step:.2f}"
+    rows[AT][4:6] = ["入", "3.00"]
+    rows[AT][8] = NOTICE + "合成万佳货款"
+
+
+def beside(rows, balance, *, before, account="SYN-0002", time=None, flag="入"):
+    """A row of another account (or this one) that prints ``balance``."""
+    at = AT if before else len(rows)
+    rows.insert(at, [time or rows[min(at, len(rows)) - 1][0], account, "0000-SYN-PEER", "合成乙", flag, "1.07", "CNY", "", "",
+                     f"{balance:.2f}", "SYN-BANK-X"])
+
+
+@pytest.mark.parametrize("case", ["none", "elsewhere", "other sign", "later", "continued", "neighbour"])
+def test_v3_no_other_accounts_or_unrelated_balance_proves_a_figure(case):
+    def change(rows):
+        misprinted(rows)
+        after = Decimal(rows[AT][9])
+        if case == "elsewhere":
+            beside(rows, after - 3, before=True, time=rows[2][0])
+            rows.insert(3, rows.pop(AT))
+        elif case == "other sign":
+            beside(rows, after + 3, before=False)
+        elif case == "later":
+            beside(rows, after - 3, before=False, account="SYN-0001")
+        elif case == "neighbour":
+            beside(rows, after - 3, before=True)
+        elif case == "continued":
+            for row in rows[20:AT]:  # row 20 prints the balance this one would open from, and goes on from there
+                row[9] = f"{Decimal(row[9]) + after - 3 - Decimal(rows[19][9]):.2f}" if row is not rows[19] else row[9]
+            rows[19][9] = f"{after - 3:.2f}"
+    raw = yuan_table(OWN, change)
+    waiting = [line for line in held(raw)[1]]
+    lines = raw.decode().splitlines()
+    assert len(waiting) == 1 and "合成万佳" in lines[waiting[0] - 1]
+
+
+def test_v3_a_row_out_of_order_is_proved_by_the_one_row_it_opens_from():
+    def change(rows):
+        for at, amount in ((AT - 1, 7000), (AT, 30000)):  # balances no other row prints
+            step = Decimal(amount) - Decimal(rows[at][5]) * (1 if rows[at][4] == "入" else -1)
+            for row in rows[at:]:
+                row[9] = f"{Decimal(row[9]) + step:.2f}"
+            rows[at][4:6] = ["入", f"{amount}.00"]
+        rows[AT][8] = NOTICE + "合成万佳货款"
+        rows[AT], rows[AT + 1] = rows[AT + 1], rows[AT]
+    assert held(yuan_table(OWN, change)) == (130, [])
+
+
+def test_v3_a_row_whose_remark_states_its_figure_in_another_scale_waits():
+    def change(rows):
+        amount = Decimal(rows[AT][5])
+        rows[AT][8] = NOTICE + f"合成万佳货款{amount * 10000:.0f}元"
+    assert held(yuan_table(OWN, change, said=8)) == (129, [AT + 2])
 
 
 EXCHANGE = NOTICE + "购汇（美元折港币）"
