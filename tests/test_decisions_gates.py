@@ -71,7 +71,7 @@ def test_review_confidence_must_be_the_reviewers_own_valid_number(score):
 ])
 def test_card_investigation_requires_current_original_read_and_own_threshold(
         monkeypatch, first, blind, read, final, confidence, threshold, reason):
-    entry = calibration.Entry(UNIT[0], "TRACE-DEST", "synthetic_path", *UNIT[1:], .98, threshold, 40, 0, "b" * 64)
+    entry = calibration.Entry(UNIT[0], "TRACE-DEST", "synthetic_path", *UNIT[1:], .98, threshold, 300, 0, "b" * 64)
     monkeypatch.setattr(calibration, "ENTRIES", (entry,))
     provider = SimpleNamespace(host=SimpleNamespace(available=lambda: None))
     firsts = {gates.FIRST[0]: Choice(first[0], .99), gates.FIRST[1]: Choice(first[1], .96)}
@@ -118,7 +118,7 @@ def test_card_investigation_requires_current_original_read_and_own_threshold(
         reads.clear()
     result = ask()
     assert (result.review_gate.passed, result.review_gate.reason) == (reason is None, reason)
-    assert result.payload == (entry if reason is None else None)
+    assert (result.payload and result.payload.entry) == (entry if reason is None else None)
     assert result.review == blind
     # Even a refuted proposal remains distinct from the blind answer in memory.
     assert result.investigation == Choice(final, confidence)

@@ -1411,8 +1411,20 @@ def _pair_and_route(client, make_case):
     return cid, anchor
 
 
+@pytest.fixture
+def askable_pair(monkeypatch):
+    """The pair's own originals would let the program accept no answer, and no model would be asked. These
+    tests are about two questions open on one card, so the check of the pair holds here."""
+    from app.services.decisions import claims, pair_assessed
+
+    fact = claims.Fact("pair_posting_cells", (("SYN", 2),), {"records": 2}, "a" * 64)
+    held = claims.Verified("supported", pair_assessed.CLAIM, pair_assessed.NEAR_PATH, facts=(fact,),
+                           exclusions=(claims.Exclusion("two:separate", fact),), scope_digest="a" * 64)
+    monkeypatch.setattr(pair_assessed, "verify", lambda *args: held)
+
+
 @pytest.mark.parametrize("end", ["keep", "close", "judgment"])
-def test_card_checks_both_open_questions_under_its_own_grant(client, make_case, local, end):
+def test_card_checks_both_open_questions_under_its_own_grant(client, make_case, local, askable_pair, end):
     from test_mirror_pending_groups import decide
 
     cid, anchor = _pair_and_route(client, make_case)
@@ -1460,7 +1472,7 @@ def test_card_checks_both_open_questions_under_its_own_grant(client, make_case, 
         assert client.get(f"/api/context/{anchor}", params=request, headers=headers).status_code == 409
 
 
-def test_settled_pair_does_not_hide_a_retryable_route_or_allow_a_poll_to_retry(client, make_case, local):
+def test_settled_pair_does_not_hide_a_retryable_route_or_allow_a_poll_to_retry(client, make_case, local, askable_pair):
     cid, anchor = _pair_and_route(client, make_case)
     runtime = local()
     attempts = []
