@@ -827,6 +827,83 @@ def identifier_spellings(documents, wanted):
     return variants
 
 
+# The scope of an amount: an answer may use these words freely. Any other word in its sentence has to stand
+# in the original's own clause for that amount, so an unforeseen qualifier is held rather than let through.
+_FREE = re.compile(
+    r"但是?|不过|因此|所以|结论|综上(?:所述)?|总之|回答|答(?=\s*[:：])|也就是说|具体(?:来说)?|"
+    r"(?:(?:根据|依据|按照?|从|由)?(?:该|现有|上述|本次)?(?:(?:退款)?(?:申请|登记)表?|原文|原件|文件|材料|资料|合同|协议)?\s*中?(?:明确)?"
+    r"(?:显示|载明|记载|写明|注明|可知|规定|约定))|(?:根据|依据|按照?)(?:现有|该|上述)?(?:登记表?|原文|原件|文件|材料|资料|合同|协议)|"
+    r"(?:资料|文件|数据|信息|原文)?来源|出处|出自|参考|依据|原文|原件|文件名?|材料|资料|[参详]?见|等于|违约(?:后|时)?[需应要]?(?:赔偿|支付)的?|登记编号|编号|合同|协议|"
+    r"(?:以下|如下)(?:是|为)?|(?:本次|所)?(?:检索|查询|查阅|查|找)到?的?|知识库|信息|内容|结果|情况|明细|详情|答复|核对|整理|关于|针对|根据|依据|您的?问题|"
+    r"中(?=\s*[，,：:|]|\s*$)|已经?|本次|目前|现在|[该这此]笔|上述|该|此|您(?:查询|询问|所问)的|所问的|申请人|客户|退款|申请|登记|金额|总额|价款|款项|"
+    r"共(?![计同])|一共|了|的|为|是|人民币|美元|美金|港[元币]|欧元|英镑|日元|元|整|"
+    + _NOT_PROVEN + "|" + amount_binding._RELATION.pattern)
+_FIGURE = re.compile(r"[+-]?\d[\d,]*(?:\.\d+)?\s*[万亿]?|[" + amount_binding._HAN + r"]{2,}(?=\s*(?:元|美元|港元|欧元|[万亿]))|[A-Z]{3}(?![A-Za-z])|[（(/／]\s*[万亿]?\s*(?=" + amount_binding._UNIT + ")|[万亿](?=" + amount_binding._UNIT + "|\\W|$)")
+# What the original says its amount covers. An answer that leaves such a word out has widened it.
+# Totals, limits and corrections are read as fields of the amount (`Fact`), not here.
+_COVERS = re.compile(r"每[一个]?[月年季周日天期]|第[一二三四五六七八九十\d]+[期笔次]|另案|另一?[份笔项]|剩余|其余|首[期付笔]|尾[款期]")
+_SEVERAL = re.compile(r"[两二三四五六七八九十\d]+[份笔项][^，,。；;]*(?:合计|共计|总计)")
+_SUMS = {"合计", "共计", "总计"}
+# An amount that is only named ("申请金额为"). Who paid whom is checked by its fields already.
+_NAMED_ROLES = {"", "申请", "预付款", "保证金", "违约金", "手续费", "本金", "利息", "余额", "定金", "约定金额"}
+
+
+def _scope_words(text):
+    # An unresolved label ("另一份合同") has no number and stays: it names some other record.
+    for start, end, owner in reversed(list(amount_binding.mentions(text))):
+        if owner.number:
+            text = text[:start] + "|" + text[end:]
+    text = _FREE.sub("|", _FIGURE.sub("|", CODE.sub("|", text)))
+    return {word for word in re.split(r"[^\u4e00-\u9fffA-Za-z/]+", text) if word}
+
+
+def _own_field(part, clauses):
+    # Eight characters or more copied from the original say what the original says, unless they qualify the amount.
+    copied = part.strip()
+    if len(copied) >= 8 and not _COVERS.search(copied) and any(copied in c for c in clauses):
+        return True
+    codes = CODE.findall(part)
+    return bool(codes) and any(all(code in c for code in codes) and all(w in c for w in _scope_words(part))
+                               for c in clauses)
+
+
+def _amount_scope_risk(answer, pairs):
+    """An amount that is in the original can still be given to another matter, person or period.
+
+    Read each sentence that states an amount as a whole, with the heading or lead-in above it, and compare
+    its remaining words with the original clause that states the same amount."""
+    clauses = [c for _, chunk in pairs
+               for c in re.split(r"[。；;！!？?\n]|[，,](?!\d{3})", visible_text(chunk["content"]))]
+    values = [{f.value for f in amount_binding.facts(c) if f.value is not None} for c in clauses]
+    lead = ""
+    for line in visible_text(answer).split("\n"):
+        before = ""
+        for sentence in re.split(r"[。；;！!？?]", line):
+            before, opening = sentence, before
+            stated = [f for f in amount_binding.claims(sentence, "") if f.value is not None]
+            if not stated:
+                continue
+            numbers = {f.value for f in stated}
+            named = all(f.role in _NAMED_ROLES and not (f.parties or f.comparison or f.allocation or f.revision or f.when)
+                        for f in stated)
+            # "下面是另一笔。申请金额为…": the sentence just before may name the matter.
+            opening = opening if _COVERS.search(opening) and not amount_binding.claims(opening, "") else ""
+            # Another field with its own number ("补件代码 YS-4826") is proven by that number.
+            own = [part for part in re.split(r"[，,](?!\d{3})", sentence)
+                   if amount_binding.claims(part, "") or not _own_field(part, clauses)]
+            words = _scope_words("|".join([lead, opening, *own])) if named else ()
+            same = [c for c, found in zip(clauses, values, strict=True) if numbers & found]
+            joint = any(len(f.owners) > 1 for f in stated) or amount_binding._TOTAL.search(sentence)
+            if same and not any(
+                    all(w in c or w in _SUMS and amount_binding._TOTAL.search(c) for w in words)
+                    and all(m in lead + sentence for m in _COVERS.findall(c))
+                    and (joint or not _SEVERAL.search(c)) for c in same):
+                return True
+        if line.strip():
+            lead = line if line.lstrip().startswith("#") or re.search(r"[:：]\W*$", line) else ""
+    return False
+
+
 def verified_answer(folder, documents, proof, question, answer, *, diagnostics=None):
     def hold(reason, message, refs):
         if diagnostics is not None:
@@ -882,6 +959,8 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
               "file_number_mismatch" if cross_document_heading(answer, pairs, names) else issue)
     if reason:
         return hold(reason, "回答中的编号、金额或出处未能通过原文核对，暂时无法确认。请查看下方材料。", refs)
+    if _amount_scope_risk(plain, pairs):
+        return hold("amount_scope", "编号、金额、币种或款项用途无法在同一条原文中核实，请核对来源。", refs)
     display, _ = names.display(answer, set(refs))
     return display, refs, False
 
