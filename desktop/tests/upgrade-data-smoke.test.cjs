@@ -17,7 +17,7 @@ test('the default case keeps its original identity and both empty cases stay emp
   for (const id of ['1','3']) {
     const base = '/api/v1/cases/' + id;
     responses[base + '/stats'] = { case_id:id, flows:0, accounts:0, batches:0, amount_total:'0.00', currency:null,
-      amount_totals:[], import_coverage:emptyCoverage(), source_ledger:{count:0, unknown_effect_count:0, zero_count:0, paired_count:0},
+      amount_totals:[], ...emptyAdded(), import_coverage:emptyCoverage(), source_ledger:{count:0, unknown_effect_count:0, zero_count:0, paired_count:0},
       funds:{policy:'evidence-bounded-funds-v1', status:'exact', observation_count:0, confirmed_event_count:0,
         unresolved_observation_count:0, count:{lower:0, upper:0}, totals:[]} };
     responses[base + '/flows?page_size=200'] = { case_id:id, total:0, items:[] };
@@ -38,11 +38,22 @@ test('the default case keeps its original identity and both empty cases stay emp
   for (const id of ['1','3']) {
     for (const [key, value] of Object.entries({case_id:'9', flows:1, accounts:2, batches:1, amount_total:'777.77',
       currency:'CNY', amount_totals:[{currency:'CNY', amount:'777.77'}], funds:{observation_count:1},
-      import_coverage:{...emptyCoverage(), excluded_flows:1}, source_ledger:{count:1}})) {
+      import_coverage:{...emptyCoverage(), excluded_flows:1}, source_ledger:{count:1},
+      currency_counts:[{currency:'CNY', count:1}], tmin:'2026-01-01 10:00:00', tmax:'2026-01-01 10:00:00',
+      time_basis:'mixed', undecided_groups:[{currency:'CNY', count:1}]})) {
       const wrong = structuredClone(responses);
       wrong['/api/v1/cases/' + id + '/stats'][key] = value;
       await assert.rejects(check(wrong), {code:'ERR_ASSERTION'});
     }
+    // A client answers all of the added statistics or, before they existed, none.
+    for (const key of Object.keys(emptyAdded())) {
+      const partial = structuredClone(responses);
+      delete partial['/api/v1/cases/' + id + '/stats'][key];
+      await assert.rejects(check(partial), {code:'ERR_ASSERTION'});
+    }
+    const prior = structuredClone(responses);
+    for (const key of Object.keys(emptyAdded())) delete prior['/api/v1/cases/' + id + '/stats'][key];
+    await check(prior);
   }
 });
 
@@ -115,6 +126,9 @@ function emptyCoverage() {
   return { scope: 'source_reported_flows', unresolved_records: 0, non_monetary_records: 0,
     cancelled_records: 0, excluded_flows: 0, financial_interpretation_complete: true };
 }
+function emptyAdded() {
+  return { currency_counts: [], tmin: null, tmax: null, time_basis: 'unqualified', undecided_groups: [] };
+}
 function originalSnapshot() {
   const row = { id: '9007199254740993', case_id: '2', batch_id: '3', trade_no: 'SYN-UP-1',
     trade_time: '2026-01-01 10:00:00', payer_account: 'SYN-UP-A', payee_account: 'SYN-UP-B',
@@ -127,8 +141,38 @@ function originalSnapshot() {
     identities: [{ account: 'SYN-UP-A', id_no: '000000000000000000' }] };
 }
 function upgradedSnapshot() {
-  const value = originalSnapshot(); value.stats.import_coverage = emptyCoverage(); return value;
+  const value = originalSnapshot(); value.stats.import_coverage = emptyCoverage();
+  Object.assign(value.stats, { currency_counts: [{ currency: 'CNY', count: 1 }], tmin: '2026-01-01 10:00:00',
+    tmax: '2026-01-01 10:00:00', time_basis: 'unqualified', undecided_groups: [] });
+  return value;
 }
+
+test('added case statistics are the counts and first and last times of the five prior rows', () => {
+  const [, ...cells] = fixtureCsv().toString('utf8').trimEnd().split('\r\n').map(line => line.split(','));
+  const rows = cells.map(([trade_no, trade_time, , , , , amount, , currency], i) => ({ id: String(i + 1), case_id: '2', batch_id: '3',
+    trade_no, trade_time, amount, currency })).reverse();
+  const old = { ...originalSnapshot(), rows, canvases: [], defaultTrackedIds: [] };
+  const added = { currency_counts: [{ currency: 'CNY', count: 3 }, { currency: 'USD', count: 2 }], tmin: '2026-01-01 10:00:00',
+    tmax: '2026-01-01 10:04:00', time_basis: 'unqualified', undecided_groups: [] };
+  const current = { ...structuredClone(old), stats: { ...old.stats, import_coverage: emptyCoverage(), ...added } };
+  assertOriginalSnapshot(current, old, true);
+  assert.throws(() => assertOriginalSnapshot(current, old));
+  for (const [key, wrong] of [
+    ['currency_counts', [{ currency: 'CNY', count: 5 }]], ['currency_counts', [...added.currency_counts].reverse()],
+    ['currency_counts', [{ currency: 'CNY', count: '3' }, { currency: 'USD', count: 2 }]],
+    ['tmin', '2026-01-01 10:01:00'], ['tmin', null], ['tmax', '2026-01-01 10:03:00'], ['tmax', undefined],
+    ['time_basis', 'utc'], ['time_basis', null], ['undecided_groups', null], ['undecided_groups', [{ currency: 'CNY', count: 1 }]],
+  ]) {
+    const changed = structuredClone(current); changed.stats[key] = wrong;
+    assert.throws(() => assertOriginalSnapshot(changed, old, true), { code: 'ERR_ASSERTION' }, key);
+    // Once a snapshot holds the field, only the final whole comparison answers for it.
+    assert.throws(() => assertOriginalSnapshot(changed, current, true), { code: 'ERR_ASSERTION' }, key);
+  }
+  for (const key of Object.keys(added)) {
+    const changed = structuredClone(current); delete changed.stats[key];
+    assert.throws(() => assertOriginalSnapshot(changed, old, true), { code: 'ERR_ASSERTION' }, key);
+  }
+});
 
 test('old same-version reopen and current-seeded snapshots retain strict complete comparison', () => {
   const old = originalSnapshot(), current = upgradedSnapshot();
@@ -227,11 +271,13 @@ for (const [name, change] of [
 function rereadSnapshot() {
   // The same two rows after an upgrade re-read (P5): new flow and batch ids, tracking and canvas edges remapped.
   const rows = [
-    { id: '11', case_id: '2', batch_id: '3', trade_no: 'SYN-UP-1', currency: 'CNY', payer_account: 'SYN-UP-A',
-      payee_account: 'SYN-UP-B', amount: '9999999999999999.99', balance: '-0.01' },
-    { id: '12', case_id: '2', batch_id: '3', trade_no: 'SYN-UP-2', currency: 'CNY', payer_account: 'SYN-UP-B',
-      payee_account: 'SYN-UP-C', amount: '0.01', balance: null }];
-  const value = { caseId: '2', rows, stats: { case_id: '2', flows: 2, batches: 1, import_coverage: emptyCoverage() },
+    { id: '11', case_id: '2', batch_id: '3', trade_no: 'SYN-UP-1', currency: 'CNY', trade_time: '2026-01-01 10:00:00',
+      payer_account: 'SYN-UP-A', payee_account: 'SYN-UP-B', amount: '9999999999999999.99', balance: '-0.01' },
+    { id: '12', case_id: '2', batch_id: '3', trade_no: 'SYN-UP-2', currency: 'CNY', trade_time: '2026-01-01 10:01:00',
+      payer_account: 'SYN-UP-B', payee_account: 'SYN-UP-C', amount: '0.01', balance: null }];
+  const value = { caseId: '2', rows, stats: { case_id: '2', flows: 2, batches: 1, import_coverage: emptyCoverage(),
+    currency_counts: [{ currency: 'CNY', count: 2 }], tmin: '2026-01-01 10:00:00', tmax: '2026-01-01 10:01:00',
+    time_basis: 'unqualified', undecided_groups: [] },
     canvases: [{ id: '7', name: 'SYN saved canvas', snapshot: canvasSnapshot(rows), trackedIds: ['11', '12'] }],
     defaultTrackedIds: ['11'], mains: [], identities: [] };
   const reread = structuredClone(value), renumber = { 11: '21', 12: '22' };
