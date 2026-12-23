@@ -94,6 +94,7 @@ class Facts:
     # it is what canvas_library sets side by side.
     paid: dict = field(default_factory=dict)
     documents: list = field(default_factory=list)
+    absent: bool = False  # No document has the contract asked for, so nobody can say who its two sides are.
     agreed: object = None
     repeats: int = 0
     # What was read for the last question of the same session that read anything.

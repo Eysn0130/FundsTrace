@@ -49,7 +49,7 @@ def amounts_of(clause):
     return _amounts(_NOISE.sub(" ", _DATES.sub(" ", clause)))
 
 
-_PAID = re.compile(r"(?:转|付|打|汇|收)(?:给|了|到|过|款)|多少钱|流水")
+_PAID = re.compile(r"实付|(?:转|付|打|汇|收)(?:给|了|到|过|款)|多少钱|流水")
 _ASKS = re.compile(r"请问|请提供|请告[知诉]|请确认|哪一?[个年位家]|是指|您想|需要我")
 
 
@@ -62,7 +62,7 @@ def again(facts, text, described=False):
     text = _CITED.sub("", text).strip()
     if _of_documents(facts) and not facts.documents and (facts.used or described):
         return "用户还问到合同等资料。用 case_library_search 查原文。"
-    if facts.documents and not facts.found() and not facts.flows and not facts.empties and _PAID.search(facts.question):
+    if facts.documents and not facts.absent and not facts.found() and not facts.flows and not facts.empties and _PAID.search(facts.question):
         return "用户还问了实际转了多少钱。用 case_db_summary 查流水。"
     if not facts.used:
         if described or not text or facts.earlier and not _CHAT.fullmatch(facts.question):
@@ -132,6 +132,8 @@ def _results(facts, cited):
     if missing := [one for one in empty if one not in shown]:
         said.append("另外按以下条件没有查到流水：" + "；".join(dict.fromkeys(map(_condition, missing))) + "。")
         said += dict.fromkeys(note for one in missing for note in re.findall(r"本案流水里没有出现“[^”]*”。", one))
+    if facts.absent and not found and _PAID.search(facts.question):
+        said.append("没有找到写有这个编号的合同，不知道签约双方是谁，实际付了多少没有核对。说出对方姓名就可以查流水。")
     if _of_documents(facts) and not facts.documents:
         said.append("合同等资料这次没有查。")
     if facts.nothing:

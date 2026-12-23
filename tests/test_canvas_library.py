@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services import canvas_library
+from app.services import canvas_answer, canvas_library
 from app.services.knowledge import library, lookup
 from tests.test_canvas_flows import OWN, ask  # noqa: F401  the synthetic books
 
@@ -169,3 +169,17 @@ def test_a_contract_asked_for_and_never_read_is_said(ask):  # noqa: F811
 
 def test_numbers_are_read_whole():
     assert canvas_library.numbers("合同QH-HT-21约定，qh-ht-210、2026-03-01") == ["QH-HT-21", "QH-HT-210"]
+
+
+def test_a_contract_that_is_not_there_ends_the_question_and_says_what_is_left_open(ask, filed):  # noqa: F811
+    filed([HEAD, PRICE])
+    asked = ask()
+    asked.facts.question = "合同 QH-HT-99 约定的价款是多少，实际付了多少？"
+    text = asked.tools["library_search"].run({"query": "QH-HT-99 价款"})[0]
+    assert "现在就结束" in text and canvas_answer.again(asked.facts, "[[R1]]") is None
+    assert "没有出现 QH-HT-99" in asked.answer("") and "实际付了多少没有核对" in asked.answer("")
+    # One of the two sides named and looked up is answered from the books.
+    asked(payer="本方", payee="合成丙物流")
+    assert "| 付款方 | 收款方 |" in asked.answer("") and "没有核对" not in asked.answer("")
+    asked.facts.question = ASKED
+    assert "现在就结束" not in asked.tools["library_search"].run({"query": "QH-HT-21"})[0]

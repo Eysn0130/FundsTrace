@@ -116,6 +116,7 @@ def look(case, query, facts):
         if len(asked) == 1:
             facts.agreed = _agreed(asked[0], found)
         missing = [one for one in asked if not any(one in numbers("\n".join([doc["name"], *clauses])) for doc, clauses in found)]
+        facts.absent = not found
         if missing:
             blocks.append(f"**本案知识库里没有出现 {'、'.join(missing)}**。")
         if len(found) > DOCUMENTS:
