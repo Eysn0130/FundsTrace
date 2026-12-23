@@ -350,7 +350,7 @@ def _notice(value):
 
 _MEASURE_WORD = re.compile(
     r"thousand|hundred|million|billion|yuan|jiao|qian|wan|dollar|pound|scale|unit|factor|amount|balance|rate|ratio|percent|"
-    r"times|multipl|divid|conver|curren|exchange|cents|penny|pence|mille|grand|lakh|crore|kilo|decimal|danwei|beilv|express", re.I)
+    r"times|multipl|divid|conver|curren|exchange|cents|penny|pence|mille|grand|lakh|crore|kilo|decimal|danwei|beilv|express|minor|shift|point|[0-9]pow", re.I)
 
 
 def _is_reference(token):
@@ -432,8 +432,8 @@ def _exchange_label(tail):
 
 
 # Two typed letters, none of which starts a scale, a unit or a sub-unit (K W M B T Y Q F J H D S), and no country's code.
-_INITIALS = re.compile(r"(?!CC|CG|CL|CN|CR|CV|CX|CZ|GG|GL|GN|GP|GR|LC|LR|LV|NC|NG|NL|NP|NR|NZ|PG|PL|PN|PR|VC|VG|VN)[CGLNPRVXZ]{2}", re.I)
-_NO_PARTY = re.compile(r"\b(?:in|per|all|as|by|each|every|sen|hao|fen|li|total|figures?|sums?)\b", re.I)
+_INITIALS = re.compile(r"(?!CC|CG|CL|CN|CR|CV|CX|CZ|GG|GL|GN|GP|GR|LC|LR|LV|NC|NG|NL|NP|NR|NZ|PG|PL|PN|PR|PC|PP|RP|ZL|VC|VG|VN)[CGLNPRVXZ]{2}", re.I)
+_NO_PARTY = re.compile(r"\b(?:in|per|all|as|by|each|every|sen|hao|fen|li|total|figures?|sums?|shown|cash|money|values?|local)\b", re.I)
 
 
 def _aside(tail, amount):
