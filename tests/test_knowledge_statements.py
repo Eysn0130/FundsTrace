@@ -2,8 +2,11 @@
 
 Each group: the originals, the question, answers they do not support, and answers they do. A correct answer is used
 only when it is about a payment (`USED`). The others are correct as well, but the original says it itself."""
+import io
 import time
 
+import docx
+import openpyxl
 import pytest
 
 from app.services.knowledge import evidence
@@ -415,6 +418,61 @@ def test_a_statement_is_said_only_as_the_original_says_it(tmp_path, originals, q
     docs = [document(tmp_path, i, f"合成{i}.txt", text.encode()) for i, text in enumerate(originals, 1)]
     held = evidence.verified_answer(tmp_path, docs, [_reply(doc, doc["chunks"][0]) for doc in docs], question, answer)[2]
     assert held != allowed
+
+
+def _ledger(kind, rows, note=""):
+    """The same table as a real spreadsheet, Word file or CSV."""
+    out = io.BytesIO()
+    if kind == "csv":
+        return "\n".join(",".join(row) for row in [*rows, *([note],) * bool(note)]).encode("utf-8-sig")
+    if kind == "xlsx":
+        book = openpyxl.Workbook()
+        for row in [*rows, *([], [note]) * bool(note)]:
+            book.active.append(row)
+        book.save(out)
+        return out.getvalue()
+    book = docx.Document()
+    table = book.add_table(len(rows), len(rows[0]))
+    for i, row in enumerate(rows):
+        for j, cell in enumerate(row):
+            table.cell(i, j).text = cell
+    book.add_paragraph(note)
+    book.save(out)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("kind", ["xlsx", "docx", "csv"])
+@pytest.mark.parametrize("name,remark,note,allowed", [
+    ("合同金额", "正常", "", True), ("合同金额（元）", "无", "", True),
+    ("合同金额", "已退回", "", False), ("合同金额", "乙方有异议", "", False), ("合同金额", "逾期方计收", "", False),
+    ("合同金额", "其中 300.00 元已退还", "", False),
+    ("暂估合同金额", "正常", "", False), ("变更前合同金额", "正常", "", False), ("甲方主张合同金额", "正常", "", False),
+    ("合同金额", "正常", "以上金额均为预估。", False),
+])
+def test_an_amount_in_a_ledger_brings_its_row_along(tmp_path, kind, name, remark, note, allowed):
+    rows = [["合同编号", name, "备注"], ["QH-AF-11", "500.00 元", remark], ["QH-AF-12", "600.00 元", "已作废"]]
+    doc = document(tmp_path, 1, f"台账.{kind}", _ledger(kind, rows, note))
+    replies = [_reply(doc, chunk) for chunk in doc["chunks"]]
+    for answer in ("合同 QH-AF-11 的合同金额为 500.00 元。", "| 合同编号 | 合同金额 |\n|---|---|\n| QH-AF-11 | 500.00 元 |"):
+        held = evidence.verified_answer(tmp_path, [doc], replies, "合同 QH-AF-11 合同金额多少？", answer)[2]
+        assert held != allowed
+
+
+@pytest.mark.parametrize("column,cell", [("付款日期", "尚未付款"), ("付款时间", "待付"), ("付款人", "张测试（已撤回）")])
+def test_a_date_or_a_name_column_may_hold_a_remark(tmp_path, column, cell):
+    for value, allowed in ((cell, False), ("2026-06-01" if column != "付款人" else "张测试", True)):
+        doc = document(tmp_path, 1, "台账.xlsx", _ledger("xlsx", [["合同编号", "合同金额", column], ["QH-AF-13", "500.00 元", value]]))
+        held = evidence.verified_answer(tmp_path, [doc], [_reply(doc, chunk) for chunk in doc["chunks"]], "合同 QH-AF-13 合同金额多少？",
+                                        "合同 QH-AF-13 的合同金额为 500.00 元。")[2]
+        assert held != allowed
+
+
+@pytest.mark.parametrize("words", ["已全额退款", "款项已返还甲方", "已原路返还", "已退票", "已红冲", "已撤单", "已拒付"])
+def test_money_that_went_back_is_not_simply_paid(tmp_path, words):
+    docs = [document(tmp_path, i, f"合成{i}.txt", text.encode()) for i, text in enumerate(
+        ("合同 QH-AF-14 货款已支付。", f"合同 QH-AF-14 {words}。"), 1)]
+    assert evidence.verified_answer(tmp_path, docs, [_reply(doc, doc["chunks"][0]) for doc in docs],
+                                    "合同 QH-AF-14 货款支付了吗？", "货款已支付。")[2]
 
 
 def test_long_text_is_read_in_linear_time():

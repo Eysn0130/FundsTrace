@@ -93,7 +93,9 @@ def test_table_cites_the_part_for_each_row(tmp_path, position, parts):
 def test_correction_preserves_the_payment_role(tmp_path, suffix, paid):
     doc = document(tmp_path, 1, "付款.txt", f"合同001已支付20元{suffix}。".encode())
     for amount in (20, 80):
-        check(tmp_path, doc, "合同001已支付多少？", f"合同001已支付{amount}元。", amount == paid)
+        # With a refund in the same sentence, an answer that leaves it out lists the original.
+        verify(tmp_path, [doc], [(doc, doc["chunks"][0])], "合同001已支付多少？", f"合同001已支付{amount}元。",
+               answer_ok=amount == paid and "退款" not in suffix, page_ok=amount == paid)
 
 
 @pytest.mark.parametrize("statement", [

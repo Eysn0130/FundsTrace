@@ -966,19 +966,28 @@ TURNS = re.compile("但|然而|不过|该|此|其|后来?|随后|之后|实际|�
 # What a sentence may lose without the amount meaning anything else.
 _OMITTED = re.compile(r"(?:付款|收款|出借|借款|经办|登记|审核)(?:人|单位|方)[：:为是][^未不无非没否已称退账错误拒系，,]{2,20}|"
                       r"(?:截至|登记|付款|支付|签订|申请)?(?:日期|时间)?[：:为是]?[\d年月日\-/.]+|原?(?:订单|合同|协议)[：:为是]?<[^>]+>")
-_DISPUTES = re.compile("退|冲|异议|争议|款|金额|价|[付收入到]账?|账|汇")
+_DISPUTES = re.compile("退|返还|冲|撤|冻结|异议|争议|款|金额|价|[付收入到]账?|账|汇")
 _PAID = [re.compile(a) for a in ("付清|结清|还清|付讫|清偿", "到账|入账|收到", "支付|付款|打款|已付|未付", "退款|退还|退回", "收款|收取")]
 _PART = re.compile("部分|余款|尾款|剩余|[未没不][^，,]{0,4}(?:全额|全部|足额)")
 # Columns whose figures the amount rules compare.
 _PRICED = re.compile(r"(?:合同|实付|已?支付|应付|申请|到账|退款|含税)*(?:金额|总额|价款|总价|单价|租金|本金|利息|余额|保证金|违约金|定金|订金|货款|退款|尾款|首付款?|预付款|手续费|费用|运费|实付|已付|应付|支付)"
                      r"(?:/[^/()]{1,3})?(?:\([^()]*\))*")
 # Words that make an amount or a payment less than certain, or tell which one it is.
-_BACK = re.compile("异议|争议|已退|退回|退还|冲|[未不无非没否]")
-_BACKWARD = re.compile("退回|退汇|退还|原路退|已退|冲正|冲回|冲销|撤回|撤销")
+_BACKWARD = re.compile("退回|退汇|退还|原路退|已退|退款|退票|返还|冲正|冲回|冲销|红冲|撤回|撤销|撤单|拒付|止付|追回|划回|扣回|冻结")
+_REVERSAL = "退|返还|冲|撤|拒付|止付|追回|划回|扣回|冻结|异议"
 _HEDGE = re.compile("争议|预计|预期|计划|拟|打算|承诺|主张|要求|请求|声称|自称|据称|涉嫌|疑似|可能|或许|大约|约合|左右|原定|原为|曾|首笔|首批|最高|最低|不超过|上限|下限")
 _SORT = re.compile("退款|货款|价款|定金|订金|保证金|押金|违约金|预付款|首付款?|尾款|余款|租金|借款|本金|利息|运费|手续费|奖金|工资")
 # What an amount or a payment depends on, or who says so.
-_LIMITS = re.compile(r"(?!如[期约数实]|若干|当[事日天]|待遇|因此)(?:如|若|据|除非|待|当|因).*|[^，,]*[后前时的称]|.*(?:待核|核实).*")
+_LIMITS = re.compile(r"(?!如[期约数实]|若干|当[事日天]|待遇|因此)(?:如|若|据|除非|待|当|因).*|(?!.*是.*的$)[^，,]*[后前时的称]|.*(?:待核|核实).*")
+# A column name of these words alone says no more than the amount rules compare.
+_COLUMN = re.compile(r"\([^()]*(?:元|币|税|USD|CNY)[^()]*\)|/?[万亿]?元|人民币|合同|实际|实付|实收|已|应付|支付|付款|到账|申请|登记|交易|含税|金额|总额|总价|单价|费用|余额|的|"
+                     + _SORT.pattern)
+_NUMBERED = re.compile(rf"(?:{_KIND})?书?(?:编号|单号|号码?)")
+_NAMED = re.compile(r"(?:付款|收款|出借|借款|经办|登记|审核|申请)?(?:人|单位|方|姓名|户名|名称)|开户行|.*银行")
+_CLEAN = r"[^未不无非没否已称退账错误拒系撤冻（()）]{2,20}"
+_FIGURE_TEXT = re.compile(r"(?:人民币|[A-Za-z]{3}|[美港欧日]元)?[-+¥￥$]?(\d[\d,]*(?:\.\d+)?)([万亿]?)(?:元整?|美元|港元|欧元)?")
+# How a spreadsheet and a Word table are written down: "A2　…| B2　…" and "第 1 列　…| 第 2 列　…".
+_CELL = re.compile(r"(?:^|\s\|\s)\s*(?:([A-Z]{1,3})\d+|第 (\d+) 列)\u3000")
 _CURRENCY = re.compile("币种[为是:：]?(?:人民币|[美港欧日]元|英镑|[A-Za-z]{3})")
 _PARTY = re.compile("(?:实际|最终)?(?:(?:收款|付款)(?:人|方|单位)|收取|收款)")
 _ASKING = re.compile(r"什么|多少|多久|多长|是否|怎么|如何|何时|何人|几|哪[个些里份]?|谁|吗|呢|请问|有没有|了|的|是|为|[^\u4e00-\u9fffA-Za-z0-9]+")
@@ -1018,12 +1027,29 @@ def _settle(text):
     return re.sub("了$", "", text.strip("、|-,"))
 
 
-def _joined(text):
+def _grid(line, name=""):
+    """{column: cell} when the line is a row of a table."""
+    if found := list(_CELL.finditer(line)):
+        if found[0].start() == 0:
+            ends = [m.start() for m in found[1:]] + [len(line)]
+            return {m[1] or m[2]: line[m.end():end] for m, end in zip(found, ends)}
+    if re.match(r"\s*\|", line):
+        cells = line.strip().removeprefix("|").removesuffix("|").split("|")
+    elif "\t" in line:
+        cells = line.split("\t")
+    elif name.lower().endswith(".csv") and "," in line or line.count(",") > 1:
+        cells = line.split(",")
+    else:
+        return None
+    return dict(enumerate(cells))
+
+
+def _joined(text, rows=False):
     """Undo hard line breaks, so that a broken line cannot lose its "尚未"."""
     lines = []
     for line in visible_text(text).split("\n"):
         last = lines[-1] if lines else ""
-        if line.strip() and last.strip() and not _ENDS.search(last) and not _BLOCK.match(line) and not (
+        if not rows and line.strip() and last.strip() and not _CELL.match(line) and not _CELL.match(last) and "\0" not in line + last and not _ENDS.search(last) and not _BLOCK.match(line) and not (
                 re.match(r"\s*[#|]", last) or re.search(r"号[^，,。]*[A-Za-z0-9]\W*$", last)):
             lines[-1] += line.strip()
         else:
@@ -1045,7 +1071,7 @@ def turns(text):
     """Whether a sentence may take back or limit the one before it."""
     text = text.strip()
     return not text.startswith("#") and bool(TURNS.match(text) or _NOT.search(text) or CHANGES.search(text) or RECANTS.search(text)
-                                             or re.search("退|冲|异议", text))
+                                             or re.search(_REVERSAL, text))
 
 
 def doubted(lines):
@@ -1115,10 +1141,10 @@ class _Line(NamedTuple):
 
 
 class _Row(NamedTuple):
-    cells: list
-    header: list
+    cells: dict
+    headers: list  # The rows of names above it, the nearest last.
     doubted: bool
-    after: list  # The line below the table.
+    notes: list    # The lines around the table, and its rows of one cell.
 
 
 class _Originals:
@@ -1131,44 +1157,70 @@ class _Originals:
             if doc["id"] not in own:
                 own[doc["id"]] = _own_number(doc)
                 # A line above the retrieved part may put it in doubt, so the whole document is read.
-                texts[doc["id"]] = "\n".join(row["text"] for row in doc.get("locations", ())) or chunk["content"]
-        for ident, text in texts.items():
-            self._read(text, own[ident], ident)
+                parts, last = [], None
+                for row in doc.get("locations", ()):
+                    # A new sheet or a new table starts with other columns.
+                    sheet = str(row.get("where", "")).rsplit(" · ", 1)[0]
+                    parts += ["\0"] * (last is not None and sheet != last) + [row["text"]]
+                    last = sheet
+                texts[doc["id"]] = "\n".join(parts) or chunk["content"], str(doc.get("name", ""))
+        for ident, (text, name) in texts.items():
+            self._read(text, own[ident], ident, name)
         self.single = next(iter(own.values())) if len(own) == 1 else "?"
 
-    def _read(self, text, own, doc):
-        lines = _joined(_unfold(text))
-        under, found, header = doubted(lines), [], None
+    def _read(self, text, own, doc, name):
+        lines = _joined(_unfold(text), name.lower().endswith(".csv"))
+        under, found, headers, notes = doubted(lines), [], [], []
         for number, line in enumerate(lines):
             if RECANTS.search(line):
                 self.recants |= {(doc, _settle(_MARKUP.sub("", part))) for part in re.split(r"[。！!？?，,；;]", line) if RECANTS.search(part)}
-            if re.match(r"\s*\|", line) or re.search(r"\u3000|\t", line) or line.count(",") > 1:
-                cells = [_MARKUP.sub("", unicodedata.normalize("NFKC", cell)) for cell in re.split(
-                    r"\|" if "|" in line else r"[\u3000\t]+" if re.search(r"\u3000|\t", line) else ",", line.strip().strip("|"))]
-                header = header or cells
-                self.rows.append(_Row(cells, header, number in under, []))
-                if line.lstrip().startswith("|"):
+            if line == "\0" or not line.strip():
+                headers = []
+                continue
+            grid = _grid(line, name)
+            cells = {k: _MARKUP.sub("", unicodedata.normalize("NFKC", cell)) for k, cell in (grid or {}).items()}
+            cells = {k: cell for k, cell in cells.items() if cell}
+            if len(cells) > 1:
+                if not headers and (not self.rows or self.rows[-1].notes is not notes or notes):
+                    notes = []
+                self.rows.append(_Row(cells, headers, number in under, notes))
+                if not re.search(r"\d", "".join(cells.values())) and not re.fullmatch(r"[-:]+", "".join(cells.values())):
+                    headers = [*headers, cells]
+                self._cells(cells, headers, own, doc)
+                if "," not in line or name.lower().endswith(".csv"):
                     continue
-            elif line.strip():
-                if header:
-                    # What follows a table may be about all of it.
-                    for row in reversed(self.rows):
-                        if row.header is not header:
-                            break
-                        row.after.append(line)
-                header = None
+            else:
+                # A line below a table, or a row of one cell, may be about all of it.
+                line = next(iter(cells.values()), line) if grid else line
+                if not line.lstrip().startswith("#"):
+                    notes.append(line)
+                if not grid:
+                    headers, notes = [], []
             if not line.lstrip().startswith("#"):
                 found += [(match[1], number in under) for match in re.finditer(r"([^。！!？?]+)([。！!？?]?)", line)
                           if match[2] not in ("？", "?") and match[1].strip()]
         for i, (sentence, doubt) in enumerate(found):
-            if not _DISPUTES.search(sentence) and not re.search(r"\d", sentence):
+            if not _DISPUTES.search(sentence) and not _BACKWARD.search(sentence) and not re.search(r"\d", sentence):
                 continue
             said, _ = _say(sentence, own)
             values = frozenset(fact.value for raw in said.raw for fact in _claimed(raw))
             paid = tuple(k for k, pattern in enumerate(_PAID) if any(pattern.search(raw) for raw in said.raw))
-            if values or paid:
+            if values or paid or _BACKWARD.search(sentence):
                 self.lines.append(_Line(said, values, paid, doubt, doc,
                                         _say(found[i + 1][0], own)[0] if i + 1 < len(found) else None))
+
+    def _cells(self, cells, headers, own, doc):
+        """A cell that speaks of a payment can contradict a sentence. It never carries an answer by itself."""
+        for cell in cells.values():
+            paid = tuple(k for k, pattern in enumerate(_PAID) if pattern.search(cell))
+            if (paid or _BACKWARD.search(cell)) and cells not in headers:
+                self.lines.append(_Line(_Said(self._number(cells, headers) or own, (_settle(cell) or cell,), (cell,)), frozenset(), paid, True, doc, None))
+
+    @staticmethod
+    def _number(cells, headers):
+        """The record a row is about, as its own cells say it."""
+        named = [cell for k, cell in cells.items() if headers and _NUMBERED.fullmatch(headers[-1].get(k, ""))]
+        return next(iter(named or [cell for cell in cells.values() if re.fullmatch(r"(?i)(?=.*\d)(?=.*[a-z])[a-z\d]+(?:-[a-z\d]+)+", cell)]), "").casefold()
 
     def about(self, owner):
         owners = set(owner) if isinstance(owner, tuple) else {owner}
@@ -1180,9 +1232,8 @@ class _Originals:
         lines = [line for line in self.about(owner) if values & line.values]
         named = [line for line in lines if any(values & {fact.value for fact in _claimed(raw)} and sorts & set(_SORT.findall(raw))
                                                for raw in line.said.raw)]
-        rows = [row for row in self.rows if any(self._amount(cell, values) for cell in row.cells) and (
-            not isinstance(owner, str) or owner in ("", "?") or owner in (cells := [cell.casefold() for cell in row.cells]) or
-            not any(re.fullmatch(r"(?=.*\d)[a-z\d]+(?:-[a-z\d]+)+", cell) for cell in cells))]
+        rows = [row for row in self.rows if any(self._amount(cell, values) for cell in row.cells.values()) and (
+            not isinstance(owner, str) or owner in ("", "?") or self._number(row.cells, row.headers) in ("", owner))]
         return bool(lines or rows) and all(self.complete(line, stated, False) for line in named or lines) and all(
             self._plain(row, values, "".join(stated)) for row in rows)
 
@@ -1192,18 +1243,19 @@ class _Originals:
                    for scale in (1, 10**4, 10**8, Decimal("0.01")))
 
     def _plain(self, row, values, everything):
-        """Whether the answer keeps every remark in the row, the heading of the amount and the line below the table."""
+        """Whether the answer keeps every remark in the row, in the name of the amount's column and around the table."""
         if row.doubted or any((turns(line) or _HEDGE.search(line)) and _settle(_MARKUP.sub("", line)).rstrip("。") not in everything
-                              for line in row.after):
+                              for line in row.notes):
             return False
-        for i, cell in enumerate(row.cells):
-            name = row.header[i] if i < len(row.header) else ""
-            if self._amount(cell, values):
-                if any(hit not in everything for hit in _HEDGE.findall(name)):
+        for k, cell in row.cells.items():
+            names = [header[k] for header in row.headers if k in header]
+            name = names[-1] if names else ""
+            if _FIGURE_TEXT.fullmatch(cell):
+                if self._amount(cell, values) and any(
+                        part not in everything for one in names for part in re.split(r"\W+", _COLUMN.sub(" ", one)) if part):
                     return False
-            elif re.search(r"[\u4e00-\u9fff]", cell) and not re.fullmatch("无|正常|人民币|[美港欧日]元", cell) and not re.fullmatch(
-                    rf"(?:{_KIND})?书?(?:编号|单号|号码?|名称)|.*(?:人|单位|方|姓名|户名|日期|时间|银行)", name) and not _claimed("金额" + cell) and \
-                    _settle(cell) not in everything:
+            elif not (re.fullmatch(r"无|正常|人民币|[美港欧日]元|[A-Z]{3}|[\d年月日时分秒\-/.: ]+|(?i:(?=.*\d)[a-z\d\-]+)", cell) or _NUMBERED.fullmatch(name) or
+                      _NAMED.fullmatch(name) and re.fullmatch(_CLEAN, cell) or _settle(cell) in everything):
                 return False
         return True
 
@@ -1223,7 +1275,7 @@ class _Originals:
                 continue
             # The payment itself is said in the answer's words. A condition or a source of it is not a payment.
             if payment and any(p.search(raw) for p in _PAID) and not _LIMITS.fullmatch(raw) and (
-                    all(re.search(words, everything) or not re.search(words, raw) for words in ("退|冲", _NOT.pattern, "称|认为|表示"))):
+                    all(re.search(words, everything) or not re.search(words, raw) for words in (_REVERSAL, _NOT.pattern, "称|认为|表示"))):
                 continue
             return False
         after = line.follows
@@ -1232,7 +1284,7 @@ class _Originals:
             if any(kind == "classification" for (kind, *_), _ in results(text)):
                 return True  # What the money is has its own rule.
             if not all(_NO_RECEIPT.fullmatch(raw) or _DOUBT.fullmatch(raw) for raw in after.raw) or payment:
-                plain = after.owner == line.said.owner and any(_claimed(raw) for raw in after.raw) and not re.search("退|冲|异议", text)
+                plain = after.owner == line.said.owner and any(_claimed(raw) for raw in after.raw) and not re.search(_REVERSAL, text)
                 return not (TURNS.match(text) or _NOT.search(text) or CHANGES.search(text) or RECANTS.search(text) or
                             _DISPUTES.search(text) and not plain)
         return True
@@ -1353,7 +1405,7 @@ def _statement_risk(answer, pairs, question):
             proven = True
             if values := {fact.value for fact in _claimed(raw)}:
                 if not originals.keeps(one.owner, values, set(_SORT.findall(raw)), stated) or (
-                        re.search("已|到账|入账|付清", raw) and _returned(one.owner, originals, stated)):
+                        re.search("已|到账|入账|付清|付款|支付", raw) and _returned(one.owner, originals, stated)):
                     return True
                 continue
             if _paid(raw, one.owner, phrases, originals, stated, question):
