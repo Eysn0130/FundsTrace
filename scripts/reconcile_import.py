@@ -10,12 +10,17 @@ docs/automatic-import.md 写明的口径另行判断，金额用 Decimal 重算�
     TMPDIR=<目录> python scripts/reconcile_import.py <文件或目录>... [--output 结果.json]
 
 输出只有计数和原因码，不含文件名、户名、账号、金额或任何原值。``--detail`` 另写一份
-本机定位清单（文件序号、成员序号、行号、字段、原因码），同样不含原值。
+本机定位清单（文件序号、成员序号、行号、字段、原因码），同样不含原值。隔离数据目录建在
+``TMPDIR`` 下，结束时自动删除；进程被强行终止时须自行删除其中的 ``funds-trace-reconcile-*``。
+
+退出码：0 没有不符且每份都导入并核对过；1 有不符；3 没有不符，但有文件读不了、被拒收或没有文件可核。
+``files_fully_checked`` 只计既无不符也无未核的文件。
 
 三种结论分开计数，未核不算通过：
 
 - 不符（wrong）：原件写得明确，产品写入的值与之不同；或原件自相矛盾、无法认定，产品却计入。
-- 待看（review）：原件自身对不上（如表尾合计），或线索不足以断定是产品读错。
+- 待看（review）：本工具读得清、产品却没有计入的行（``held:处置:原因码``），原件自身对不上（余额断开、
+  表尾合计），或线索不足以断定是产品读错。
 - 未核（unverified）：本工具认不出这一格、这一列或这种文件。
 """
 from __future__ import annotations
@@ -161,6 +166,7 @@ def _read_xls(data):
 
 
 def _zip_name(info):
+    """成员名的本来写法，只用于核对文件名里的账号；登记的路径沿用压缩包里的原始写法。"""
     if info.flag_bits & 0x800:
         return info.filename
     try:
@@ -188,7 +194,7 @@ def read_original(name, data, unread, member="", depth=0):
                     raise Unreadable("depth")
                 else:
                     for info in infos:
-                        path = _zip_name(info).replace("\\", "/")
+                        path = info.orig_filename
                         if path.startswith("__MACOSX/") or path.rsplit("/", 1)[-1].startswith("."):
                             continue
                         inner = f"{member}/{path}".lstrip("/")
@@ -200,7 +206,7 @@ def read_original(name, data, unread, member="", depth=0):
                         if not known:
                             unread[inner] = "not_table"
                             continue
-                        yield from read_original(path.rsplit("/", 1)[-1], payload, unread, inner, depth + 1)
+                        yield from read_original(_zip_name(info).rsplit("/", 1)[-1], payload, unread, inner, depth + 1)
         elif data[:4] == b"\xd0\xcf\x11\xe0":
             for index, title, rows in _read_xls(data):
                 yield Table(f"{member}/worksheets/{index:04d}".lstrip("/"), title, rows, f"{title}\n{name}")
@@ -231,8 +237,8 @@ _CURRENCY = {word: code for code, words in CURRENCIES.items() for word in words.
 for _word, _code in {"美": "USD", "欧": "EUR", "港": "HKD", "日": "JPY", "澳": "AUD", "加": "CAD"}.items():
     _CURRENCY.setdefault(_word + "分", _code)
 _UNIT_WORD = re.compile(r"(人民币|RMB|CNY|美|欧|港|日|澳|加|USD|EUR|HKD)?(百万元|亿元|万元|千元|百元|万|元|圆|角|分)")
-_IN = {"贷", "进", "收", "入", "收入", "转入", "存入", "贷方", "C", "CR", "CREDIT", "IN", "+", "进账", "来账", "收款", "贷记"}
-_OUT = {"借", "出", "付", "支", "支出", "转出", "支取", "借方", "D", "DR", "DEBIT", "OUT", "-", "出账", "往账", "付款", "借记"}
+_IN = {"贷", "进", "收", "入", "收入", "转入", "存入", "存", "汇入", "贷方", "C", "CR", "CREDIT", "IN", "+", "进账", "来账", "收款", "贷记"}
+_OUT = {"借", "出", "付", "支", "支出", "转出", "支取", "取", "汇出", "借方", "D", "DR", "DEBIT", "OUT", "-", "出账", "往账", "付款", "借记"}
 
 
 def squash(text):
@@ -266,7 +272,8 @@ def currency_of(text):
 
 @dataclass(frozen=True)
 class Heading:
-    role: str                    # amount in out balance unit currency direction date time own peer payer payee status other
+    role: str                    # amount in out balance unit currency direction date time own peer payer payee status note
+    #                              excluded 写明是别的用途；other 认不出
     scope: str = ""              # amount/unit/currency: post txn either peer balance all；date/time: txn book
     units: tuple = ()            # 标题括号中写明的单位；多个表示可选，不是取值
 
@@ -288,7 +295,9 @@ def classify(raw):
             return Heading("currency", "balance")
         if peer and not either:
             return Heading("currency", "peer")
-        if re.search(r"原币|手续费|费用|结算|清算", qualifier):
+        if re.search(r"手续费|费用", qualifier):
+            return Heading("excluded")
+        if re.search(r"原币|结算|清算", qualifier):
             return Heading("other")
         return Heading("currency", "post" if posted else "account" if "账户" in qualifier else "txn")
     if re.search(r"单位$", base) and not re.search(r"往来|工作|开户|开票|归属|所属|收款|付款", base):
@@ -299,12 +308,13 @@ def classify(raw):
         return Heading("unit", "post" if posted else "txn" if re.search(r"交易|发生", qualifier) else "all")
     if "余额" in qualifier:
         if re.search(r"交易前|前余额|上期|期初|上日", qualifier):
-            return Heading("other")
+            return Heading("excluded")
         if peer or re.search(r"可用|授信|额度|冻结|透支|限额|理财|日均|积数", qualifier):
-            return Heading("other")
+            return Heading("excluded")
         return Heading("balance", "balance", units)
-    if re.search(r"手续费|费用|费率|利率|利息|税|汇率|牌价|折|额度|限额|冻结|应还|还款|积分|笔数|原币|原始|退款|优惠|订单|清算金额|结算金额", qualifier):
-        return Heading("other")
+    if re.search(r"手续费|费用|费率|利率|利息|税|汇率|牌价|折算|折合|折扣|额度|限额|冻结|应还|还款|积分|笔数|原币|原始|退款|优惠|订单|清算金额|结算金额", qualifier) \
+            and not re.search(r"(账号|卡号|账户|日期|时间|状态)$", base):
+        return Heading("excluded")
     sided = re.sub(r"[·.\-_:]|人民币", "", base)
     if re.fullmatch(r"(发生额|金额|交易金额|记账金额|交易|本期)?(借方|借|支出|转出|付出|支取|取款|出账|支出额|借方发生)(金额|发生额|发生金额|额|交易金额|交易额)?", sided) \
             and (len(sided) > 2 or sided in {"借方", "支出", "转出", "付出", "支取"}) \
@@ -319,15 +329,21 @@ def classify(raw):
         if scope == "txn" and not re.fullmatch(r"(带符号)?(本次|本笔|实际)?(交易|发生|人民币|流水|收付|变动)?(金额|发生额|额)|(本方|账户)?(交易|发生)(金额|额)|AMOUNT|TRX_?AMT|TXN_AMT", base, re.I):
             return Heading("other")
         return Heading("amount", scope, units)
-    if re.search(r"状态$|是否成功|交易结果|成功标志|处理结果", base):
-        return Heading("status")
+    if re.search(r"状态$|是否成功|(交易|处理|受理)结果|成功标志", base):
+        return Heading("excluded" if re.search(r"账户|账号|卡|客户|证件|核查|签约|冻结", base) else "status")
+    if re.fullmatch(r"(交易)?(摘要|类型)(说明|描述)?|业务(类型|摘要)|(交易)?备注|附言|用途", base):
+        return Heading("note")
     if re.search(r"收付|借贷|收支|进出|资金流向|借方贷方", base) and re.search(r"标志|标识|标记|方向|类型|流向|标示|^借贷$|^收付$|^收支$|^借/贷$|^收/支$|^收/付$", base) or base in {"借贷", "收支", "收付", "收/付", "收/支", "借/贷"}:
         return Heading("direction")
     if re.fullmatch(r"(交易|发生|本方交易)(日期时间|时间日期|日期|时间|日|时刻)|日期|时间|TXN_?(DATE|TIME)|TRX_?(DATE|TIME)", base, re.I):
         return Heading("time" if re.search(r"时间$|时刻$|TIME$", base, re.I) and "日期" not in base else "date", "txn")
     if re.fullmatch(r"(入账|记账|会计|受理|处理|过账)(日期时间|时间|日期|日)", base):
         return Heading("time" if base.endswith("时间") and "日期" not in base else "date", "book")
-    if re.search(r"(账号|卡号|账户|账卡号|账号卡号|卡号账号)$", base) and not re.search(r"证件|名称|类型|客户号|序号|子账|内部|外部|原|关联|绑定|虚拟|商户", base):
+    if re.search(r"开户|开卡|销户|打印|查询|起始|截止|出生|反馈|到期", base) and re.search(r"(日期|时间|日)$", base):
+        return Heading("excluded")
+    if re.search(r"证件|绑定|关联", base) or re.search(r"(账号|卡号|账户)(名称|类型|状态)$", base):
+        return Heading("excluded")
+    if re.search(r"(账号|卡号|账户|账卡号|账号卡号|卡号账号)$", base) and not re.search(r"名称|类型|客户号|序号|子账|内部|外部|原|虚拟|商户", base):
         if re.search(r"收/付方|收付方", base) or peer:
             return Heading("peer")
         if re.match(r"付款|付方|汇款人|转出方?|出账|支付方", base):
@@ -497,6 +513,10 @@ def account_text(text):
 
 # ---------------------------------------------------------------- 一个表区的独立读法
 
+_MARK = re.compile(r"流水号|凭证号|交易编号|参考号|订单号|日志号|传票号")
+_LIMIT = re.compile(r"(司法|资金|账户|撤销|解除|预授权)*(冻结|解冻|止付|解除止付|圈存)|预授权撤销")
+
+
 @dataclass
 class Reading:
     """一行的独立读法。hold 非空表示原件不足以认定，任何计入都不符。"""
@@ -512,6 +532,7 @@ class Reading:
     payee: tuple = ()
     signed: Decimal | None = None
     unknown: dict = field(default_factory=dict)  # 字段 -> 认不出的原因
+    limit: bool = False                          # 摘要或类型写的是冻结、止付一类额度变动
 
 
 @dataclass
@@ -525,11 +546,16 @@ class Region:
     order: str | None = None
     registered: dict = field(default_factory=dict)  # 产品登记的列（字段 -> 列序号），仅在标题认不出时使用
     borrowed: set = field(default_factory=set)
+    misused: set = field(default_factory=set)    # 产品把写明是别的用途的列当作该字段
     contradiction: str = ""
     signed_out: bool = False
+    registered_only: bool = False                # 表头行只由产品登记，本工具没有认出
+    previous: Region | None = None               # 上一表区；两表头之间不是交易的行是本表区的表前说明
+    _notes: tuple | None = None
 
     def __post_init__(self):
         self.heads = [classify(name) for name in self.names]
+        self._pair_split()
         rows = [self.table.rows[number] for number in self.numbers()]
         self._name_by_values(rows)
         self._borrow()
@@ -543,6 +569,60 @@ class Region:
 
     def columns(self, role, *scopes):
         return [index for index, head in enumerate(self.heads) if head.role == role and (not scopes or head.scope in scopes)]
+
+    def _pair_split(self):
+        """「入账金额」只与「出账金额」成对、没有单独的交易金额或入账币种时，是收支分列的收入侧。"""
+        bases = [re.sub(r"\(.*?\)", "", squash(name)) for name in self.names]
+        if "出账金额" in bases and not self.columns("amount", "txn", "either") and not self.columns("currency", "post"):
+            for index in self.columns("amount", "post"):
+                if bases[index] == "入账金额":
+                    self.heads[index] = Heading("in", "txn", self.heads[index].units)
+
+    def notes(self):
+        """表前说明：表头以上、上一表区以来，不是交易行的各行。"""
+        if self._notes is None:
+            found = []
+            for number in range(self.previous.first if self.previous else 1, self.header):
+                if row := self.table.rows.get(number):
+                    out = self.previous.read(number) if self.previous else None
+                    if not (out and out.moment and (out.hold or out.amount is not None)):
+                        found.append([cell.text for cell in row])
+            self._notes = tuple(found)
+        return self._notes
+
+    def states_account(self, account):
+        """本方账号整号写在表前说明、文件名或工作表名里。"""
+        whole = re.compile(r"(?<![0-9A-Z])" + re.escape(account_text(account)) + r"(?![0-9A-Z])")
+        texts = [text for row in self.notes() for text in row] + self.table.context.split("\n")
+        return any(whole.search(account_text(text)) for text in texts)
+
+    def stated_currency(self):
+        """表前写明的外币；没有写或写的是人民币为 ""。"""
+        for row in self.notes():
+            texts = [squash(text) for text in row]
+            for index, text in enumerate(texts):
+                if text.startswith("单位名称"):
+                    continue
+                if match := re.match(r"(?:本对账单|账户|交易|记账|结算)?(?:币种|币别|货币|金额单位|单位|currency)(?:\(currency\))?(?:名称|代码|类型)?(?:为|:|\(|(?=美元|欧元|港|英镑|日元)|$)(.*)", text, re.I):
+                    value = match.group(1).strip(")") or next((later for later in texts[index + 1:] if later), "")
+                elif not self.columns("currency") and (match := re.search(r"(美元|欧元|英镑|港币|港元|日元)(?=账户|活期|定期|现汇|现钞|对账|交易|明细|流水)", text)):
+                    value = match.group(1)
+                else:
+                    continue
+                if (code := currency_of(value)) and code != "CNY":
+                    return code
+        return ""
+
+    def total(self, number):
+        """合计行。时间、账号、金额俱全，又有对方或编号的行是一笔交易，不因摘要写「合计」而不算。"""
+        row = self.table.rows[number]
+        if not is_total(row):
+            return False
+        marks = self.columns("peer") + self.columns("payee") + [
+            index for index, name in enumerate(self.names) if _MARK.search(squash(name))]
+        out = self.read(number)
+        return not (out.moment and out.amount is not None and (out.own or out.payer) and (
+            not marks or any(index < len(row) and row[index].text.strip() for index in marks)))
 
     def _name_by_values(self, rows):
         """标题没有写明用途的收付标志，按整列取值认定；「单位」列须整列都是单位词。"""
@@ -563,7 +643,13 @@ class Region:
         money = self.columns("amount") or self.columns("in") or self.columns("out")
         for name, (role, scope) in roles.items():
             index = self.registered.get(name)
-            if index is None or index >= len(self.heads) or self.heads[index].role != "other":
+            if index is None or index >= len(self.heads):
+                continue
+            head = self.heads[index]
+            if head.role != "other":
+                same = next(group for group in ({"amount", "in", "out"}, {"date", "time"}, {"own", "peer", "payer", "payee"}, {role}) if role in group)
+                if head.role not in same or head.scope == "peer" or role == "currency" and head.scope == "balance":
+                    self.misused.add(name)
                 continue
             present = money if role in {"amount", "in", "out"} else \
                 self.columns("date") or self.columns("time") if role == "date" else self.columns(role)
@@ -604,8 +690,8 @@ class Region:
         return value, codes | ({code} if code else set())
 
     def _currency(self, row, scope):
-        """该口径的币种格 -> (代码集合, 是否有认不出的格)。"""
-        codes, odd = set(), False
+        """该口径的币种格 -> (代码集合, 是否有认不出的格, 是否明确写了币种；只写 ¥ 不算明确)。"""
+        codes, odd, clear = set(), False, False
         scopes = ("post", "account") if scope == "post" else ("txn",)
         columns = self.columns("currency", *scopes)
         if scope == "txn" and not columns:
@@ -616,7 +702,24 @@ class Region:
                 odd = True
             elif code:
                 codes.add(code)
-        return codes, odd
+                clear = clear or squash(row[column].text) != "¥"
+        return codes, odd, clear
+
+    def _read_status(self, row, out):
+        for index in self.columns("status"):
+            text = squash(row[index].text).upper() if index < len(row) else ""
+            asked = "是否" in self.names[index]
+            if not text:
+                continue
+            if re.search(r"失败|不成功|未成功|未支付|未付款|作废|撤销|取消|关闭|拒绝", text) or asked and text in {"否", "N"}:
+                out.hold = out.hold or "status_failed"
+            elif re.search(r"受理|提交", text) or not (
+                    re.search(r"成功|已入账|已记账|已过账|完成|正常|已到账|已存入零钱|已收钱|已退款|已全额退款", text)
+                    or text in {"1", "01"} or asked and text in {"是", "Y"}):
+                out.unknown["status"] = "word"
+        for index in self.columns("note"):
+            if index < len(row) and _LIMIT.fullmatch(squash(row[index].text)):
+                out.limit = True
 
     def read(self, number):
         row = self.table.rows[number]
@@ -625,10 +728,7 @@ class Region:
         self._read_moment(row, out)
         for role in ("own", "peer", "payer", "payee"):
             setattr(out, role, tuple(row[index] for index in self.columns(role) if index < len(row) and row[index].text.strip()))
-        for index in self.columns("status"):
-            text = squash(row[index].text) if index < len(row) else ""
-            if re.search(r"失败|不成功|未成功|作废|已撤销|已取消", text) or text in {"否", "N"} and "是否成功" in squash(self.names[index]):
-                out.hold = out.hold or "status_failed"
+        self._read_status(row, out)
         out.hold = out.hold or self.contradiction
         return out
 
@@ -644,7 +744,7 @@ class Region:
                 if values and any(abs(read[0]) != abs(values[0][0]) for read in extra):
                     out.hold = "amount_conflict"
                     return
-            elif peer and self.columns("currency", "post", "account"):
+            elif peer and (self.columns("currency", "post") or not txn and not split):
                 out.hold = "peer_amount_only"      # 只写了对方的入账金额，本方入账多少没有写
                 return
             elif txn:
@@ -675,31 +775,44 @@ class Region:
             out.hold = "amount_conflict"
             return
         signed = values[0][0]
+        if len(signed.as_tuple().digits) > 26:
+            out.unknown["amount"] = "digits"
+            return
         if signed != signed.quantize(CENT):
             out.hold = "precision"
             return
         out.signed, out.amount = signed, abs(signed).quantize(CENT)
         named = set().union(*(item for _value, item in values))
-        codes, odd = self._currency(row, scope)
+        codes, odd, clear = self._currency(row, scope)
+        columns = post if scope == "post" else txn or self.columns("in") + self.columns("out")
+        stated = self.stated_currency()
         if odd:
             out.unknown["currency"] = "word"
         elif len(codes | named) > 1:
             out.hold = "currency_conflict"
             return
-        elif codes | named:
-            out.currency = next(iter(codes | named))
-        elif scope == "post" and self.columns("currency", "txn"):
-            out.unknown["currency"] = "post_unnamed"
+        elif scope == "post" and not codes | named and stated:
+            out.currency = stated            # 入账金额没有自己的币种栏时按表前写明的账户币种，不沿用交易币种
         else:
-            out.currency = "CNY"
+            out.currency = next(iter(codes | named), "CNY")
+            if stated and out.currency == "CNY":
+                out.hold = "currency_stated_above"
+                return
+            if not clear and not named and any(foreign_format(row[index].fmt) for index in columns if index < len(row) and row[index].text.strip()):
+                out.hold = "currency_format"
+                return
         self._read_direction(row, out)
         self._read_balance(row, out)
 
     def _flags(self, row):
         """收付标志各栏 -> {"in"/"out"/None}；都为空时为空集。"""
         words = {squash(row[index].text).upper() for index in self.columns("direction") if index < len(row)} - {""}
-        words = {re.split(r"[(\-:]", word)[0] or word if len(word) > 1 else word for word in words}
-        return {"in" if word in _IN else "out" if word in _OUT else None for word in words}
+        sides = set()
+        for word in words:
+            parts = [part for part in re.split(r"[()\-:]", word) if part] or [word]
+            read = ["in" if part in _IN else "out" if part in _OUT else None for part in parts]
+            sides.add(None if set(read) >= {"in", "out"} else read[0])   # 括号注释与主词矛盾的不读
+        return sides
 
     def _sign_of_payments(self, rows):
         """付出行的金额是否一律写负号。是则负号只重复了收付标志；否则个别负数可能是冲正，本工具不认定，留给余额链。"""
@@ -790,6 +903,9 @@ class Region:
     def _read_moment(self, row, out):
         scope = "txn" if self.columns("date", "txn") or self.columns("time", "txn") else "book"
         found, clocks = [], []
+        if scope == "book" and any(head.role == "other" and re.search(r"交易.*(日|时)", squash(name)) for head, name in zip(self.heads, self.names)):
+            out.unknown["time"] = "other_column"   # 另有一栏像交易时间而认不出，不能拿记账日期代替
+            return
         try:
             for index in self.columns("date", scope) + self.columns("time", scope):
                 cell = row[index] if index < len(row) else EMPTY
@@ -830,6 +946,25 @@ class Region:
 _TOTAL = re.compile(r"(本页|本期|累计|当页)?(合计|小计|总计|累计)(金额)?:?")
 
 
+def foreign_format(fmt):
+    """金额格的显示格式写明了人民币以外的币种。工作簿内置的货币格式不算。"""
+    if not fmt or not re.search(r"[$€£₩¥￥]|[A-Z]{3}", fmt) or fmt in _builtin_formats():
+        return False
+    for symbol, place in re.findall(r"\[\$([^\]-]*)-?([0-9A-Fa-f]*)\]", fmt):
+        if symbol and (place.upper().endswith("411") or currency_of(symbol) != "CNY"):
+            return True
+    rest = re.sub(r"\[[^\]]*\]", "", fmt)
+    return bool(re.search(r"[$€£₩]", rest)) or any(
+        currency_of(text) not in {"", "CNY", None} for text in re.findall(r'"([^"]*)"', rest))
+
+
+def _builtin_formats():
+    import openpyxl.styles.numbers
+    import xlrd.formatting
+
+    return {*openpyxl.styles.numbers.BUILTIN_FORMATS.values(), *xlrd.formatting.std_format_strings.values()}
+
+
 def is_total(row):
     texts = [squash(cell.text) for cell in row if cell.text.strip()]
     return bool(texts) and (any(_TOTAL.fullmatch(text) for text in texts)
@@ -847,12 +982,16 @@ def regions(table, registered=()):
         roles = Counter(classify(text).role for text in texts)
         if roles["date"] + roles["time"] and roles["amount"] + roles["in"] + roles["out"] and len(roles) >= 3:
             found[number] = (texts, fallback.get(number, (None, {}))[1])
+    known = set(found)
     for number, (names, columns) in fallback.items():
         found.setdefault(number, (list(names), columns))
     starts = sorted(found)
     last = max(table.rows, default=0)
-    return [Region(table, number, found[number][0], number + 1, (starts[position + 1] - 1 if position + 1 < len(starts) else last),
-                   registered=found[number][1]) for position, number in enumerate(starts)]
+    areas = []
+    for position, number in enumerate(starts):
+        areas.append(Region(table, number, found[number][0], number + 1, starts[position + 1] - 1 if position + 1 < len(starts) else last,
+                            registered=found[number][1], registered_only=number not in known, previous=areas[-1] if areas else None))
+    return areas
 
 
 # ---------------------------------------------------------------- 核对
@@ -890,7 +1029,8 @@ def _same_account(stored, cells):
         raw = account_text(cell.text)
         if stored == raw:
             return True
-        if isinstance(cell.value, (int, float)) and "E+" in stored:  # 工作簿只保存 15 位有效数字的长号
+        if "E+" in stored and (isinstance(cell.value, float) or isinstance(cell.value, int) and abs(cell.value) > 2**53):
+            # 工作簿只保存 15 位有效数字的长号
             try:
                 if Decimal(stored) == Decimal(f"{Decimal(raw):.14E}"):
                     return True
@@ -939,46 +1079,58 @@ def _compare(report, region, record, out, where):
             # 判重时保留的是先到来源的时间，精度可以更细
             same = duplicate and stored.date() == out.moment.day and (
                 out.moment.clock is None or stored.time() == dt.time()
-                or (stored.hour, stored.minute) == out.moment.clock[:2] and out.moment.clock[2] in {None, 0, stored.second})
+                or (stored.hour, stored.minute) == out.moment.clock[:2] and out.moment.clock[2] in {None, stored.second})
             if not same:
                 wrong("time")
         if not duplicate and out.moment.offset and (record.get("trade_time_offset") or "").replace("Z", "+00:00") != out.moment.offset:
             wrong("time_offset")
-    if out.balance is not None and record["balance"] is not None and "amount" not in skipped:
+    if record["balance"] is None:
+        if out.balance is not None:
+            report.add("review", "balance_not_stored", *where)
+    elif out.balance is not None:
         if record["balance"] != out.balance:
             wrong("balance")
-    elif record["balance"] is not None and out.unknown.get("balance") == "blank":
+    elif out.unknown.get("balance") in {"blank", "no_column"}:
         wrong("balance_invented")
-    elif out.balance is not None:
-        report.add("info", "balance_not_stored")
     _compare_accounts(report, region, record, out, wrong)
     for name in out.unknown:
-        if name != "balance" or out.unknown[name] not in {"no_column", "blank"}:
+        if name != "status" and (name != "balance" or out.unknown[name] not in {"no_column", "blank"}):
             report.add("unverified", f"{name}:{out.unknown[name]}")
+    for name in region.borrowed:
+        report.add("unverified", f"borrowed:{name}")   # 只核了取值和换算，列的用途没有核
     report.add("info", "rows_by_registered_column" if region.borrowed else "rows_by_own_reading")
     return before == sum(report.wrong.values()) and not skipped - {"balance"}
 
 
 def _compare_accounts(report, region, record, out, wrong):
     own = record["self_account"] or ""
-    if out.payer or out.payee:
-        for role, cells in (("payer", out.payer), ("payee", out.payee)):
-            stored = record[f"{role}_account"] or ""
-            if cells and stored and not _same_account(stored, cells + (out.own if stored == own else ())):
-                wrong(f"{role}_account")
-            elif not stored and _numbers(cells):
+    ends = region.columns("payer") + region.columns("payee")
+    for role in ("payer", "payee") if ends else ():
+        cells, stored = getattr(out, role), record[f"{role}_account"] or ""
+        if not stored:
+            if _numbers(cells):
                 _dropped(report, record, wrong, f"{role}_account")
-        return
+        elif cells:
+            if not _same_account(stored, cells + (out.own if stored == own else ())):
+                wrong(f"{role}_account")
+        elif not (stored == own and (_same_account(own, out.own) or region.states_account(own)) or _same_account(stored, out.peer)):
+            if region.columns(role):
+                wrong(f"{role}_account_invented")
+            else:
+                report.add("unverified", f"{role}_account:no_column")
     if own:
         if out.own:
             if not _same_account(own, out.own):
                 wrong("own_account_is_peer" if _same_account(own, out.peer) else "own_account")
-        elif own not in region.table.context and not any(
-                account_text(own) in account_text(cell.text) for number in range(1, region.first)
-                for cell in region.table.rows.get(number, ())):
-            wrong("own_account_unsourced")
-        else:
-            report.add("info", "own_account_outside_row")
+        elif not _same_account(own, out.payer + out.payee):
+            if region.states_account(own):
+                report.add("info", "own_account_outside_row")
+            else:
+                wrong("own_account_unsourced")
+    elif _numbers(out.own):
+        wrong("own_account_dropped")
+    if ends:
+        return
     side = _direction(record)
     if side is None:
         report.add("unverified", "peer_account:side")
@@ -1000,11 +1152,12 @@ def _compare_accounts(report, region, record, out, wrong):
         _dropped(report, record, wrong, "peer_account")
 
 
-def _chain(report, region, rows, others):
+def _chain(report, region, rows, others, agreed=()):
     """逐行闭合。rows: [(行号, 本方, 币种, 带方向金额, 余额)]，按物理行。只断开不算错；
-    前后都闭合、中间一行换个方向或倍数才闭合，说明这一行读错。others 是未计入的行号，
-    两笔之间夹着这种行（如冲正对）时余额另有变动，不作比较。"""
-    books = defaultdict(list)
+    前后都闭合、中间一行换个方向或倍数才闭合，说明这一行读错；但 agreed 中的行原件自己就写明了这个
+    方向和金额，是原件与余额矛盾，列为待看。others 是未计入的行号，
+    两笔之间夹着这种行（如冲正对）时余额另有变动，不作比较。返回余额证明确按金额变动的行号。"""
+    books, proven = defaultdict(list), set()
     for item in rows:
         books[item[1:3]].append(item)
     others = sorted(others)
@@ -1019,22 +1172,30 @@ def _chain(report, region, rows, others):
         report.info["balance_links"] += len(links) - links.count(None)
         report.info["balance_links_closed"] += links.count(True)
         for index, good in enumerate(links):
-            near = [links[other] for other in (index - 1, index + 1) if 0 <= other < len(links)]
-            if good is not False or not near or not all(near):
+            if good:
+                proven.add(book[index + 1][0])
+            if good is not False:
                 continue
+            near = [links[other] for other in (index - 1, index + 1) if 0 <= other < len(links)]
             moved, amount = book[index + 1][4] - book[index][4], book[index + 1][3]
-            if moved == -amount or any(moved in (amount * factor, -amount * factor) for factor in (100, CENT, 10000, Decimal("0.0001"))):
-                report.add("wrong", "balance_contradicts", region.table.member, book[index + 1][0])
+            misread = moved == -amount or any(moved in (amount * factor, -amount * factor) for factor in (100, CENT, 10000, Decimal("0.0001")))
+            if near and all(near) and misread:
+                where = region.table.member, book[index + 1][0]
+                if where[1] in agreed:
+                    report.add("review", "balance_contradicts_original", *where)
+                else:
+                    report.add("wrong", "balance_contradicts", *where)
             else:
-                report.info["balance_links_single_break"] += 1
+                report.add("review", "balance_break", region.table.member, book[index + 1][0])
+    return proven
 
 
 def _totals(report, region, readings, dispositions):
-    """表尾合计与明细之和。任一口径（收、付、合计、净额）相等即可。"""
+    """表尾合计与明细之和。收入、支出列只与该方向之和比；金额列与收、付、合计或净额任一相等即可。"""
     page, whole = [], []
     for number in region.numbers():
         row = region.table.rows[number]
-        if not is_total(row):
+        if not region.total(number):
             if (out := readings.get(number)) and out.amount is not None:
                 page.append((out, dispositions.get(number)))
                 whole.append(page[-1])
@@ -1049,28 +1210,28 @@ def _totals(report, region, readings, dispositions):
         for index, scope in columns:
             try:
                 if read := region._money(row, index, scope):
-                    stated.append(abs(read[0]))
+                    stated.append((abs(read[0]), region.heads[index].role))
             except ValueError:
                 report.add("unverified", "total:cell")
-        for value in stated:
+        for value, role in stated:
             sums, partial = set(), set()
             for scope in (page, whole):
                 for accepted, bucket in ((True, sums), (False, partial)):
                     chosen = [out for out, state in scope if state in {"imported", "duplicate"} or not accepted]
                     money = {side: sum((out.amount for out in chosen if out.direction == side), Decimal(0)) for side in ("in", "out")}
-                    bucket |= {money["in"], money["out"], abs(money["in"] - money["out"]),
-                               sum((out.amount for out in chosen), Decimal(0))}
+                    bucket |= {money[role]} if role in money else {
+                        money["in"], money["out"], abs(money["in"] - money["out"]), sum((out.amount for out in chosen), Decimal(0))}
             if value in sums:
                 report.info["totals_equal"] += 1
             elif value in partial:
-                report.info["totals_equal_with_held_rows"] += 1
+                report.add("review", "total_equals_only_with_held_rows", region.table.member, number)
             else:
                 report.add("review", "total_differs", region.table.member, number)
         page = []
 
 
 def reconcile(tables, unread, source, kept=None):
-    """tables、unread 来自 read_original；source 为产品登记；kept(report, table) 另核原行回查。返回 Report。"""
+    """tables、unread 来自 read_original；source 为产品登记；kept(report, table, 登记的行号, 表区外的行号) 另核原行回查。返回 Report。"""
     report = Report()
     by_member = defaultdict(list)
     for record in source.records:
@@ -1083,7 +1244,6 @@ def reconcile(tables, unread, source, kept=None):
     for record in source.records:
         if record["disposition"] == "duplicate" and record["amount"]:
             repeated[record["currency"]] += record["amount"]
-    shared = defaultdict(list)
     for table in tables:
         member = table.member
         records = by_member.pop(member, None)
@@ -1097,8 +1257,9 @@ def reconcile(tables, unread, source, kept=None):
         areas = regions(table, registered)
         _rows_kept(report, table, records, {area.header for area in areas} | {
             int(row) for document in documents[member] for row in (document.get("header_rows") or [document.get("header_row") or 0])})
+        _headers_are_not_data(report, table, areas, records)
         area_of = {number: area for area in areas for number in area.numbers()}
-        readings, dispositions, chains = {}, {}, defaultdict(list)
+        readings, dispositions, chains, uses = {}, {}, defaultdict(list), defaultdict(list)
         for record in records:
             number = int(record["source_row"])
             dispositions[number] = record["disposition"]
@@ -1107,31 +1268,48 @@ def reconcile(tables, unread, source, kept=None):
                 if record["disposition"] in {"imported", "duplicate"}:
                     report.add("unverified", "row:no_header")
                     complete = False
+                    if record["disposition"] == "imported" and record["amount"] is not None:
+                        booked[record["currency"]] += record["amount"]
                 continue
             out = readings[number] = area.read(number)
             if record["disposition"] not in {"imported", "duplicate"}:
-                if record["disposition"] == "unresolved" and not out.hold and not set(out.unknown) - {"balance"} and not is_total(table.rows[number]):
-                    report.info["held_but_readable"] += 1
+                _left_out(report, area, record, out, (member, number))
                 continue
             if record["flow_id"] is None:
                 report.add("wrong", "flow_missing", member, number)
                 continue
+            uses[record["flow_id"]].append(number)
+            for name in area.misused:
+                report.add("wrong", f"column_use:{name}", member, number)
             whole = _compare(report, area, record, out, (member, number))
-            shared[record["flow_id"]].append((member, number, out))
             if record["disposition"] == "imported":
                 booked[record["currency"]] += record["amount"]
                 if out.amount is not None and out.currency and not out.hold:
                     expected[out.currency] += out.amount
-                complete = complete and (whole or out.amount is not None and out.currency is not None or bool(out.hold))
+                complete = complete and not area.borrowed & {"amount", "income", "expense", "currency"} and (
+                    whole or out.amount is not None and out.currency is not None or bool(out.hold))
             if record["balance"] is not None and (side := _direction(record)):
                 chains[area.header].append((number, record["self_account"], record["currency"],
                                             record["amount"] if side == "in" else -record["amount"], record["balance"]))
+        for numbers in uses.values():
+            _merged(report, table, area_of, numbers)
         for area in areas:
             _totals(report, area, readings, dispositions)
-            _chain(report, area, sorted(chains[area.header]),
-                   [number for number in readings if dispositions[number] not in {"imported", "duplicate"}])
+            proven = _chain(report, area, sorted(chains[area.header]),
+                            [number for number in readings if dispositions[number] not in {"imported", "duplicate"}],
+                            {number for number, out in readings.items() if out.direction and out.amount is not None})
+            for number in area.numbers():
+                if number not in readings or dispositions[number] not in {"imported", "duplicate"}:
+                    continue
+                if "status" in readings[number].unknown:   # 状态说不清的，余额确实按这笔金额变动才算核过
+                    if number in proven:
+                        report.info["status_proven_by_balance"] += 1
+                    else:
+                        report.add("unverified", "status:word")
+                if readings[number].limit and dispositions[number] == "imported" and number not in proven:
+                    report.add("wrong", "hold:limit_change", member, number)
         if kept:
-            kept(report, table)
+            kept(report, table, set(dispositions) & set(table.rows), set(table.rows) - set(area_of))
     for records in by_member.values():
         report.unverified["rows_original_unread"] += len(records)
         for record in records:
@@ -1140,14 +1318,11 @@ def reconcile(tables, unread, source, kept=None):
                 complete = False
     for reason in unread.values():
         report.add("unverified", f"file:{reason}")
-    for uses in shared.values():
-        # 同一张表里余额不同的两行是两笔，不能并成一笔
-        balances = {(member, out.balance) for member, _number, out in uses if out.balance is not None}
-        if len(balances) > len({member for member, _balance in balances}):
-            report.add("wrong", "merged_distinct", uses[0][0], uses[0][1])
+    if report.review.total() and not report.info["rows_imported"] and any(code.startswith("held:") for code in report.review):
+        report.add("review", "nothing_counted")
     stated = {code: Decimal(value) for code, value in source.totals.items() if Decimal(value)}
     if stated == {code: value for code, value in (booked + repeated).items() if value} and repeated:
-        report.add("info", "reported_total_includes_duplicates")
+        report.add("review", "reported_total_includes_duplicates")
     elif stated != {code: value for code, value in booked.items() if value}:
         report.add("wrong", "reported_total")
     if not complete:
@@ -1157,6 +1332,55 @@ def reconcile(tables, unread, source, kept=None):
     else:
         report.info["currency_totals_equal"] += 1
     return report
+
+
+def _left_out(report, region, record, out, where):
+    """没有计入的行。本工具读得清的逐行列为待看，按产品写明的处置和原因分计。"""
+    reason = f"{record['disposition']}:{record['reason_code'] or ''}"
+    if region.total(where[1]):
+        report.info["left_out_total_line"] += 1
+    elif out.hold or out.limit and record["reason_code"] == "limit_change":
+        report.info["left_out_agreed"] += 1
+    elif record["reason_code"] in {"matched_cancellation", "reversal_pair"}:
+        report.info["left_out_cancelled_pair"] += 1
+    elif not out.amount or set(out.unknown) - {"balance"}:
+        report.info["left_out_unreadable"] += 1
+    else:
+        report.add("review", f"held:{reason}", *where)
+
+
+def _headers_are_not_data(report, table, areas, records):
+    """产品登记为表头、本工具却读得出时间和金额的行，是被吞掉的一笔。"""
+    seen = {int(record["source_row"]) for record in records}
+    if odd := [area.header for area in areas if area.header not in seen and area.registered_only]:
+        for area in regions(table):
+            for number in odd:
+                if area.first <= number <= area.last and (out := area.read(number)).moment and out.amount is not None \
+                        and not area.total(number):
+                    report.add("wrong", "data_row_as_header", table.member, number)
+
+
+def _merged(report, table, area_of, numbers):
+    """同一张表里并成一笔的几行：任一格写得不同（序号除外）就是几笔。余额、流水号等都相同，
+    只有说明文字不同的（翻页重印时常见）和完全相同的列为待看。"""
+    first = numbers[0]
+    for number in numbers[1:]:
+        area = area_of[number]
+        names = area.names
+        balances = [index for index in area.columns("balance") if index < len(table.rows[number]) and table.rows[number][index].text.strip()]
+        differs = blank = text = False
+        for index, (one, other) in enumerate(zip(table.rows[first], table.rows[number])):
+            left, right = squash(one.text), squash(other.text)
+            if left == right or index < len(names) and re.fullmatch(r"序号|行号|编号|NO\.?", squash(names[index]), re.I):
+                continue
+            if left and right:
+                plain = balances and index < len(names) and area.heads[index].role in {"other", "note"} and not _MARK.search(squash(names[index]))
+                text, differs = text or bool(plain), differs or not plain
+            blank = True
+        if differs:
+            report.add("wrong", "merged_distinct", table.member, number)
+        else:
+            report.add("review", "merged_with_other_text" if text else "merged_with_blank_cells" if blank else "merged_identical", table.member, number)
 
 
 def _rows_kept(report, table, records, headers):
@@ -1177,8 +1401,8 @@ def _rows_kept(report, table, records, headers):
     report.info["rows_registered"] += len(filled & set(seen))
 
 
-def compare_kept_cells(report, table, items):
-    """回查接口给出的原行与原件逐格相同，含 IP、MAC、设备号等没有入库为字段的列。"""
+def compare_kept_cells(report, table, items, outside=()):
+    """回查接口给出的原行与原件逐格相同，含 IP、MAC、设备号等没有入库为字段的列。outside 是表区以外的行号。"""
     for item in items:
         number = int(item["source_row"])
         row = table.rows.get(number, [])
@@ -1186,14 +1410,17 @@ def compare_kept_cells(report, table, items):
             report.add("unverified", "kept:not_shown")
             continue
         shown = {int(cell["column"]): cell for cell in item["original"]}
-        if len(shown) != len(row) and _joined(cell.text for cell in row) == _joined(shown[column]["value"] for column in sorted(shown)):
+        if number in outside and len(shown) != len(row) and _joined(cell.text for cell in row) == _joined(shown[column]["value"] for column in sorted(shown)):
             report.info["rows_kept_split_differently"] += 1  # 不是表格的文字，两边分列不同而字符相同
             continue
         good = True
-        for column, cell in enumerate(row, 1):
+        for column in sorted({*range(1, len(row) + 1), *shown}):
+            cell, kept = row[column - 1] if column <= len(row) else EMPTY, shown.get(column)
             if not cell.text.strip():
+                if kept is not None and str(kept["value"] or "").strip():
+                    good = False
+                    report.add("wrong", "kept:cell_invented", table.member, number)
                 continue
-            kept = shown.get(column)
             if kept is None or not _same_text(cell, kept["value"]):
                 good = False
                 report.add("wrong", "kept:cell_missing" if kept is None or not str(kept["value"]).strip() else "kept:cell_differs", table.member, number)
@@ -1223,8 +1450,9 @@ def _same_text(cell, shown):
         return shown.upper() in {cell.text, str(int(value))}
     if isinstance(value, (int, float)):
         try:
-            return abs(Decimal(shown) - Decimal(repr(value))) <= abs(Decimal(repr(value))) * Decimal("1e-14")
-        except InvalidOperation:
+            exact = isinstance(value, int) and abs(value) <= 2**53
+            return Decimal(shown) == value if exact else float(shown) == float(value)
+        except (InvalidOperation, ValueError, OverflowError):
             return False
     if isinstance(value, (dt.datetime, dt.date, dt.time, dt.timedelta)):
         try:  # 回查给出工作簿保存的序号；1904 日期系统相差 1462 天
@@ -1318,31 +1546,67 @@ class _Product:
             yield None if shown is None else shown["items"]
 
 
+def _readable_rows(tables):
+    """没有产品登记时，本工具自己读得清的笔数。"""
+    count = 0
+    for table in tables:
+        for region in regions(table):
+            for number in region.numbers():
+                out = region.read(number)
+                count += bool(out.amount) and not out.hold and not set(out.unknown) - {"balance"} and not region.total(number)
+    return count
+
+
 def check_file(product, name, data):
     """导入一份原件并核对。返回 Report。"""
     case_id, source_id, receipt = product.import_file(name, data)
+    unread = {}
     if case_id is None:
         report = Report()
         report.add("unverified", f"refused:{receipt}")
+        if rows := _readable_rows(read_original(name, data, unread)):
+            report.add("review", "refused_but_readable")
+            report.info["refused_readable_rows"] += rows
         return report
     pages = [MAX_PAGES]
 
-    def kept(report, table):
+    def kept(report, table, numbers, outside):
+        seen = set()
         for items in product.kept_pages(case_id, source_id, table.member, pages):
             if items is None:
                 report.add("unverified", "kept:page")
             else:
-                compare_kept_cells(report, table, items)
+                seen |= {int(item["source_row"]) for item in items}
+                compare_kept_cells(report, table, items, outside)
+        if missing := len(numbers - seen):
+            report.unverified["kept:rows_not_checked"] += missing
 
-    unread = {}
-    report = reconcile(read_original(name, data, unread), unread, load_source(product.query, case_id, source_id, receipt), kept)
+    source = load_source(product.query, case_id, source_id, receipt)
+    report = reconcile(read_original(name, data, unread), unread, source, kept)
+    compare_case(report, source, product.query("select id, currency, amount from flows where case_id=?", [int(case_id)]))
     answer = product.client.get(f"/api/v1/cases/{case_id}/sources/{source_id}/file")
     if answer.status_code != 200 or hashlib.sha256(answer.content).digest() != hashlib.sha256(data).digest():
         report.add("wrong", "original_changed")
     return report
 
 
+def compare_case(report, source, flows):
+    """案件里的流水恰好是这份原件登记的那些：没有多出、缺少，金额币种一致。"""
+    registered = {record["flow_id"]: (record["currency"], record["amount"]) for record in source.records if record["flow_id"] is not None}
+    if registered != {flow["id"]: (flow["currency"], Decimal(str(flow["amount"]))) for flow in flows}:
+        report.add("wrong", "case_flows")
+
+
 def main(argv=None):
+    """异常只写类型：消息里可能有路径或原值。"""
+    try:
+        return _run(argv)
+    except Exception as error:
+        print(f"工具异常 {type(error).__name__}")
+        return 3
+
+
+def _run(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("paths", nargs="+", type=Path)
     parser.add_argument("--output", type=Path, help="计数结果 JSON，不得已存在")
@@ -1352,16 +1616,25 @@ def main(argv=None):
     for target in (args.output, args.detail):
         if target and target.exists():
             parser.error("输出文件已存在")
+        if target and not target.parent.is_dir():
+            parser.error("输出目录不存在")
     if args.detail and args.detail.resolve().is_relative_to(root):
         parser.error("定位清单不得放在仓库内")
-    files, seen = [], set()
+    files, seen, unreadable = [], set(), 0
     for path in args.paths:
         for item in sorted(path.rglob("*")) if path.is_dir() else [path]:
             if item.is_file() and item.suffix.lower() in SUFFIXES and not item.name.startswith("."):
-                digest = hashlib.sha256(item.read_bytes()).digest()
+                try:
+                    digest = hashlib.sha256(item.read_bytes()).digest()
+                except OSError:
+                    unreadable += 1
+                    continue
                 if digest not in seen:
                     seen.add(digest)
                     files.append(item)
+    if not files:
+        print("没有可核的文件")
+        return 3
     files.sort(key=lambda item: item.stat().st_size)
     with tempfile.TemporaryDirectory(prefix="funds-trace-reconcile-") as scratch:
         os.environ.update(FUND_DATA_DIR=str(Path(scratch) / "data"), MPLCONFIGDIR=scratch,
@@ -1373,7 +1646,7 @@ def main(argv=None):
         from app.main import app
 
         total = {name: Counter() for name in ("wrong", "review", "unverified", "info")}
-        clean = 0
+        clean = full = 0
         with TestClient(app, raise_server_exceptions=False) as client:
             product = _Product(client, db.q_raw)
             for number, path in enumerate(files, 1):
@@ -1385,6 +1658,7 @@ def main(argv=None):
                 for name, counter in total.items():
                     counter.update(getattr(report, name))
                 clean += not report.wrong
+                full += not report.wrong and not report.unverified
                 members = {}
                 if args.detail:
                     with args.detail.open("a", encoding="utf-8") as stream:
@@ -1393,12 +1667,17 @@ def main(argv=None):
                             "member": members.setdefault(member, len(members) + 1), "row": row}) + "\n"
                             for kind, code, member, row in report.places)
                 print(f"{number}/{len(files)} 不符 {dict(report.wrong)} 待看 {dict(report.review)} 未核 {dict(report.unverified)}", flush=True)
-    result = {"files": len(files), "files_without_wrong": clean, **{name: dict(sorted(counter.items())) for name, counter in total.items()}}
+    if unreadable:
+        total["unverified"]["file:not_opened"] += unreadable
+    result = {"files": len(files) + unreadable, "files_without_wrong": clean, "files_fully_checked": full, **{name: dict(sorted(counter.items())) for name, counter in total.items()}}
     text = json.dumps(result, ensure_ascii=False, indent=2)
     print(text)
     if args.output:
         args.output.write_text(text + "\n", encoding="utf-8")
-    return 1 if total["wrong"] else 0
+    if total["wrong"]:
+        return 1
+    failed = any(code.startswith(("refused:", "tool_error:", "file:")) for code in total["unverified"])
+    return 3 if failed else 0
 
 
 if __name__ == "__main__":
