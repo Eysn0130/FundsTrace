@@ -392,7 +392,7 @@ def plan(case_id, import_id, preview, *, layout=None):
         return [], []
     profile = imports._table_profile(session)
     readings = json.loads(session["request_json"] or "{}").get(imports.READINGS_KEY) or {}
-    ends = _region_ends(manifest)
+    ends = _region_ends(manifest, preview.get("table_summary") or {})
     asks, skipped = [], []
     fixed = _unique_fields(preview.get("table_summary") or {})
     for (member, header), fields, targets, private in open_cells:
@@ -1250,11 +1250,18 @@ def _balance_ruled(case_id, import_id, revision, prefix, scope, headings, profil
     return chosen
 
 
-def _region_ends(manifest):
-    """{(member, header): the region's last original row}, where the preview recorded it."""
+def _region_ends(manifest, summary):
+    """{(member, header): the region's last original row}, where the preview recorded it.
+
+    The layout review lists only single text and xlsx sources. The members of an
+    archive or a directory, and the other formats, state their rows in the
+    preview's own documents."""
     ends = {}
-    for item in manifest.get("layout_members", ()):
-        scope = item["scope"]
+    listed = [item["scope"] for item in manifest.get("layout_members", ())]
+    members = {scope["member_path"] for scope in listed}
+    documents = [document for document in summary.get("documents", ())
+                 if document["member_path"] not in members and type(document.get("source_rows")) is int]
+    for scope in (*listed, *documents):
         headers = scope["header_rows"]
         for header, following in zip(headers, [*headers[1:], scope["source_rows"] + 1]):
             ends[scope["member_path"], header] = following - 1
@@ -1281,7 +1288,7 @@ def apply_rules(case_id, import_id, preview):
     if not _live(case_id, import_id, revision):
         return preview
     profile = imports._table_profile(session)
-    ends = _region_ends(manifest)
+    ends = _region_ends(manifest, preview.get("table_summary") or {})
     receipts = []
     for (member, header), fields, _targets, _private in open_cells:
         last = ends.get((member, header))
@@ -1324,7 +1331,7 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
     # an outstanding question to a different grant.
     if asks:
         _, manifest, _, _, regions, _, _ = layout
-        ends = _region_ends(manifest)
+        ends = _region_ends(manifest, preview.get("table_summary") or {})
     revision = (preview.get("ready_evidence") or {}).get("revision")
     queue = for_app(app)
     policy = (preview.get("table_summary") or {}).get("profile") or ""

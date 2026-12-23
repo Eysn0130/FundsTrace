@@ -73,6 +73,9 @@ def regions(request):
             if entry.get("proof_kind") != import_agreement.SUMMARY_KIND:
                 raise ServiceError(422, "column_decision_invalid", "摘要列缺少整列核证")
             basis = table_import.AGREED_SUMMARY
+        elif basis == VERIFIED and entry["proof_kind"] == "assessed_column":
+            # Frozen only after `_verify_assessed`; the unit is asked for again at the write.
+            basis = table_import.ADMITTED_COLUMN
         chosen.setdefault((entry["member_path"], entry["header_row"]), {})[entry["field"]] = (
             entry["column"], basis)
     return chosen or None

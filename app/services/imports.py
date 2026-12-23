@@ -2870,7 +2870,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                     and body.reference_policy != request.get("reference_policy")
                     and any(not choice.confirmed_by_user and not choice.rejected_by_user for choice in column_choice)):
                 raise ServiceError(422, "column_decision_invalid", "自动映射不能同时更改编号读法")
-            if surface != "v1" or profile not in table_import.SUPPORTED_PROFILES or any(
+            if surface != "v1" or profile not in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES) or any(
                     (trial_roles, trial_layout_decision, field_note_policy, reference_trial, subaccount_choice,
                      financial_scope)):
                 raise ServiceError(422, "column_decision_unsupported", "此来源暂不支持采用映射建议")
