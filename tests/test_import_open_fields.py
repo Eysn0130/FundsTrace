@@ -375,3 +375,32 @@ def test_a_possessive_does_not_change_the_subject_of_a_note(client, make_case, m
     assert [asked_column(text) for _, text in seen] == ["C9", "C9"]
     assert [(d["column"], d["field"]) for d in decisions] == [(9, "summary")]
     assert all(attempts(cid)[c] == ("undecided", import_queue.COLUMN_ROLE_CONFLICT) for c in ("c7", "c8"))
+
+
+@pytest.mark.parametrize("second, accepted", [("记账日期", True), ("交易日", False)])
+def test_two_date_columns_do_not_close_the_rest_of_the_table(client, make_case, models, second, accepted):
+    """Tied dates stay with the rules, while unrelated unread columns are still asked."""
+    seen, rule = models
+    _replies(rule, {"C8": "summary", "C9": "balance"})
+    case = make_case()
+    data = (f"交易日期,{second},交易金额,借贷标志,本方账号,对方账号,对方户名,业务附言,账面余额（分）\n" + "".join(
+        f"2026-01-{i:02d},2026-01-{i + 1:02d},100.25,借,SYN-A,SYN-B,合成乙,说明{i},{90000 - i * 10025}\n"
+        for i in range(1, 4))).encode()
+    view = preview(client, case, data)
+    times = [p for p in view["table_summary"]["mapping_evidence"] if p["field"] == "trade_time"]
+    assert {(int(p["column_index"]), int(p["candidate_count"])) for p in times} == {(1, 2), (2, 2)}
+    assert bool(view["table_summary"]["reason_counts"].get("transaction_valid")) is accepted
+    decisions = _decisions(client, case, view)
+    assert {(d["column"], d["field"], d["admission"]) for d in decisions} == {
+        (8, "summary", "confirm_required"), (9, "balance", "confirm_required")}
+    for _, text in seen:
+        # Neither date is offered as a target, nor shown as settled.
+        assert "trade_time" not in json.loads(text)["questions"]["choice"]["criteria"]
+        assert text.count("并列候选 R1C") == 2
+    if accepted:
+        revised = repreview(client, case, view, column_decisions=_confirm(decisions)).raise_for_status().json()
+        assert complete(client, case, revised, ready=True)["result"]["ok"] == 3
+        rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").raise_for_status().json()["items"]
+        assert sorted((r["trade_time"][:10], r["summary"], r["balance"], r["amount"]) for r in rows) == [
+            ("2026-01-01", "说明1", "799.75", "100.25"), ("2026-01-02", "说明2", "699.50", "100.25"),
+            ("2026-01-03", "说明3", "599.25", "100.25")]

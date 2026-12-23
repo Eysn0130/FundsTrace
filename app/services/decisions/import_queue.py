@@ -137,10 +137,13 @@ def _region_reasons(summary, regions, whole_file):
 
 def _open_fields(unique, reasons, present=frozenset(), *, hints=frozenset()):
     """Fields no rule column covers. `present` holds every field with any rule candidate:
-    tied candidates stay with the rules and the user (the write entry refuses them too)."""
+    tied candidates stay with the rules and the user (the write entry refuses them too).
+    Two date columns still make a ledger, so a tied time never closes the other fields.
+    A tied amount does: which money the row posts is not established."""
     held = {field for fields in unique.values() for field in fields}
+    timed = _LEDGER_TIME in held | present
     amounts = table_import._MODEL_COVERS["amount"]
-    if _LEDGER_TIME in held and held & amounts:
+    if timed and held & amounts:
         possible = set(import_columns.FIELDS) | hints
     elif held & amounts and "missing_time" in reasons:
         possible = hints & {"trade_time"}
