@@ -9,13 +9,16 @@ themselves. Pure functions over a ``Ledger``; nothing is chosen, and what was no
 
 ``Joinings``
     ``complete``  every way is in ``ways``. False: there may be others, and ``reasons`` says why ("limit",
-                  "too_many", a row that could not be read or placed, directions that may be the wrong way round,
+                  "too_many", a row that could not be read or placed, "unsettled_copy", directions that may be
+                  the wrong way round, "repeat_or_real": it may repeat a row that is not found here,
                   "loose_edge": a round at an end or beside a gap, which a lost row could have turned).
                   **Not complete is never "no gap"**, however the ways listed look.
     ``ways``      each a ``Joining``: ``chains`` of rows, and ``left_out``, the rows of the interval it takes
-                  for another print of a row that stands. Rows alike in time, amount and balance may change places; one naming is given.
-    ``closed``    complete, and no way has a gap. The same limits hold as for ``span``: rows that cancel out,
-                  directions left open, sub-accounts that were not given.
+                  for another print of a row that stands. Rows alike in time, amount and balance may change
+                  places: for an interval one naming is given, for a row every place that may be its own.
+    ``closed``    no way has a gap, nor leaves out the row that was asked about: either all ways are here, or
+                  ``span`` proves it (then even where there are too many to list). The same limits hold as for
+                  ``span``: rows that cancel out, directions left open, sub-accounts that were not given.
 ``Chain``
     ``rows``      (key, balance before, balance after, move), one after another.
     ``gaps``      (left key, right key, missing sum). A key is None where no row stands on that side.
@@ -39,7 +42,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import product
 from math import prod
 
@@ -68,10 +71,12 @@ class Joinings:
     complete: bool
     reasons: tuple = ()
     elsewhere: bool = False
+    proved: bool = False        # ``span`` is closed there
 
     @property
     def closed(self):
-        return self.complete and not self.elsewhere and not any(chain.gaps for way in self.ways for chain in way.chains)
+        return self.proved or self.complete and not self.elsewhere and not any(
+            way.left_out and not way.chains or any(chain.gaps for chain in way.chains) for way in self.ways)
 
 
 class _TooMany(Exception):
@@ -92,31 +97,61 @@ def joinings(ledger, start, end, limit=LIMIT):
     if ledger._shared:
         inside = [key for moment in ledger._moments[first:last] for item in moment.classes for key in item.keys]
         return _divided(ledger, inside, start, end, limit)
-    return _joined(ledger, first, last, start, end, None, limit)
+    found = _joined(ledger, first, last, start, end, None, limit)
+    return replace(found, proved=ledger.span(start, end).state == "closed")
 
 
 def joinings_of(ledger, key, limit=LIMIT):
-    for number, moment in _place(ledger, key):
-        for item in moment.classes:
-            if key in item.keys:
-                if ledger._shared:
-                    return _divided(ledger, [key], item.start, item.end, limit)
-                return _joined(ledger, number, number + 1, item.start, item.end, key, limit)
+    if ledger._shared:
+        if key in ledger._known:
+            item = ledger._known[key][1]
+            return _divided(ledger, [key], item.start, item.end, limit)
+    elif key in _index(ledger)[0]:
+        number, item = _index(ledger)[0][key]
+        found = _joined(ledger, number, number + 1, item.start, item.end, _Print(key, item, number), limit)
+        return replace(found, proved=ledger.span(item.start, item.end).state == "closed")
     return Joinings((), False, (ledger.proofs[key].reason if key in ledger.proofs else "unknown_row",))
 
 
-def _place(ledger, key):
-    if ledger._shared:
-        return [(ledger._known[key][0], ledger._moments[ledger._known[key][0]])] if key in ledger._known else []
-    # A surplus print has no place of its own; the row it repeats has.
-    known = key if key in ledger._places else getattr(ledger.proofs.get(key), "same_as", None)
-    return [(ledger._places[known][0], ledger._moments[ledger._places[known][0]])] if known in ledger._places else []
+def _index(ledger):
+    """({row: (moment, its class)}, the possible prints), worked out once."""
+    if ledger._loose is None:
+        places = {key: (number, item) for number, moment in enumerate(ledger._moments)
+                  for item in moment.classes for key in item.keys}
+        # A row that found no place may still be the print that stands.
+        ledger._loose = places, _prints([*(item for moment in ledger._moments for item in moment.classes), *ledger._unplaced])
+    return ledger._loose
+
+
+def _prints(items):
+    """{step: (starts, classes, the longest of their times)} for the steps more than one class may be."""
+    like, prints = defaultdict(list), {}
+    for item in items:
+        for step in item.steps:
+            like[step].append(item)
+    for step, found in like.items():
+        if step[2] and len(found) > 1:
+            found.sort(key=lambda item: item.start)
+            prints[step] = [item.start for item in found], found, max(item.end - item.start for item in found)
+    return prints
+
+
+def _alike(prints, item):
+    """The other classes within a day of this one that may be the same row."""
+    for step in item.steps:
+        if step in prints:
+            starts, others, longest = prints[step]
+            # Differences only: a written year may be 1 or 9999.
+            low = bisect_left(starts, -REPRINT_REACH - longest, key=lambda time: time - item.start)
+            high = bisect_right(starts, REPRINT_REACH, key=lambda time: time - item.end)
+            yield from (others[place] for place in range(low, high)
+                        if others[place] is not item and item.start - others[place].end <= REPRINT_REACH)
 
 
 def _doubts(ledger, start, end):
     """What was given and stands in no way."""
     reasons = ["undated_row"] if ledger._undated else []
-    for name, places in (("unread_row", ledger._unread), ("unplaced_row", ledger._aside)):
+    for name, places in (("unread_row", ledger._unread), ("unplaced_row", ledger._aside), ("unsettled_copy", ledger._doubtful)):
         if any(low <= end and high >= start for low, high in places):
             reasons.append(name)
     return reasons
@@ -146,6 +181,9 @@ def _joined(ledger, first, last, start, end, key, limit):
         stop += 1
     about = moments[begin:stop + 1]
     reasons = _doubts(ledger, min(start, about[0].start), max(end, about[-1].end))
+    if stop - begin >= MOMENTS or sum(len(moment.classes) for moment in about) > ROWS or (
+            sum(len(item.keys) for moment in about for item in moment.classes) > ROWS):
+        return Joinings((), False, (*reasons, "too_many"))
     # As far as the doubt reaches from the interval, a round nothing holds may turn round a lost row and hide it.
     low, high = min(max(first - 1, 0), len(moments) - 1), min(last, len(moments) - 1)
     while low > begin and not clean(moments[low]):
@@ -160,19 +198,19 @@ def _joined(ledger, first, last, start, end, key, limit):
         reasons.append("direction")
     prints = [_Print(name, item, number) for number, moment in enumerate(about, begin)
               for item in moment.classes for name in item.keys]
-    if stop - begin >= MOMENTS or len(prints) > ROWS:
-        return Joinings((), False, (*reasons, "too_many"))
     entry = moments[begin].entry if begin else None
     leave = moments[stop + 1].entry if stop + 1 < len(moments) else None
     ways, spent = {}, [0]
     try:
         least, fewer = len(prints) + 1, {}
-        choices, elsewhere = _omissions(ledger, begin, about)
+        choices, elsewhere, lost = _omissions(ledger, about)
+        if lost:
+            reasons.append("repeat_or_real")
         for left_out in choices:
             rows, found = [row for row in prints if row.key not in left_out], {}
             for gaps in range(least + 1):
                 for order in _orders(rows, entry, leave, gaps, spent):
-                    found[_shown(order, left_out, prints, first, last, key)] = None
+                    found.update(dict.fromkeys(_shown(order, left_out, prints, first, last, key)))
                     if len(found) > limit:
                         return Joinings(tuple(found)[:limit], False, (*reasons, "limit"))
                 if found:
@@ -197,21 +235,17 @@ def _turns(moment):
     return any(step[2] and step[0] in _reach(steps, step[1]) for step in steps)
 
 
-def _omissions(ledger, begin, about):
+def _omissions(ledger, about):
     """(the sets of rows that may be left out as another print of a row that stands, the empty one first; whether
-    a print of one of them stands outside ``about``)."""
+    a print of one of them stands outside ``about``; whether a print was told of and is not found)."""
     items = [(moment, item) for moment in about for item in moment.classes]
-    like = defaultdict(list)
-    for moment in (*ledger._moments[max(begin - MOMENTS, 0):begin], *about,
-                   *ledger._moments[begin + len(about):begin + len(about) + MOMENTS]):
-        for item in moment.classes:
-            for step in item.steps:
-                like[step].append(item)
+    likes = {id(item): {id(other): other for other in _alike(_index(ledger)[1], item)}.values() for _, item in items}
 
     def near(item):
-        return {id(other): other for step in item.steps for other in like[step] if other is not item and step[2]
-                and other.start - item.end <= REPRINT_REACH and item.start - other.end <= REPRINT_REACH}.values()
+        return likes[id(item)]
 
+    lost = any((moment.copied or moment.spare) and not any(len(item.keys) > 1 or near(item) for item in moment.classes)
+               for moment in about)
     choices = []
     for moment, item in items:
         names = sorted(item.keys, key=lambda name: name in ledger._unsettled)
@@ -228,7 +262,7 @@ def _omissions(ledger, begin, about):
         if all(count <= doubtful or id(item) not in gone or any(id(other) not in gone for other in near(item))
                for (item, _, doubtful, _), count in zip(choices, counts)):
             found.append({name for (_, names, _, _), count in zip(choices, counts) for name in names[len(names) - count:]})
-    return found, elsewhere
+    return found, elsewhere, lost
 
 
 def _orders(rows, entry, leave, most, spent):
@@ -280,24 +314,27 @@ def _orders(rows, entry, leave, most, spent):
     yield from go(entry, rows, 0)
 
 
-def _shown(order, left_out, prints, first, last, key):
-    """The part of an order the question is about, with the row on either side."""
-    if key is None:
+def _shown(order, left_out, prints, first, last, asked):
+    """The part of an order the question is about, with the row on either side: [Joining]. A row that is asked
+    about may stand wherever one like it does, and be the one too many wherever one like it is."""
+    if asked is None:
         begin = sum(row.moment < first for row, _ in order)
         stop = sum(row.moment < last for row, _ in order)
         gone = tuple(row.key for row in prints if row.key in left_out and first <= row.moment < last)
-    elif key in left_out:
-        return Joining((), (key,))
-    else:
-        begin = next(index for index, (row, _) in enumerate(order) if row.key == key)
-        stop, gone = begin + 1, ()
-    rows = tuple((row.key, *step) for row, step in order[max(begin - 1, 0):stop + 1])
+        return [Joining((_cut(order, begin, stop, {}),), gone)]
+    found = [Joining((), (asked.key,))] if not left_out.isdisjoint(asked.item.keys) else []
+    return found + [Joining((_cut(order, index, index + 1, {row.key: asked.key, asked.key: row.key}),))
+                    for index, (row, _) in enumerate(order) if row.item is asked.item]
+
+
+def _cut(order, begin, stop, names):
+    rows = tuple((names.get(row.key, row.key), *step) for row, step in order[max(begin - 1, 0):stop + 1])
     gaps = [(one[0], two[0], two[1] - one[2]) for one, two in zip(rows, rows[1:]) if one[2] != two[1]]
     if begin == 0:
         gaps.insert(0, (None, rows[0][0] if rows else None, None))
     if stop >= len(order):
         gaps.append((rows[-1][0] if rows else None, None, None))
-    return Joining((Chain(rows, tuple(gaps)),), gone)
+    return Chain(rows, tuple(gaps))
 
 
 # ---------------------------------------------------------------- several series under one key
@@ -320,35 +357,37 @@ def _parts(events):
 
 def _pairings(events, unmet, spent):
     """Every way to take up arrivals by later departures that leaves only ``unmet`` departures without one."""
-    pairs = {}
-
-    def go(index, waiting, unmet):
-        spent[0] += 1
+    if len(events) > SEARCH:
+        raise _TooMany
+    waiting_for = [(0, (), unmet, None)]        # the pairs so far, each with those before it
+    while waiting_for:
+        index, waiting, unmet, pairs = waiting_for.pop()
+        while index < len(events) and events[index][3] == "arrives":
+            waiting += (events[index][2],)
+            index += 1
+        spent[0] += 1 + len(waiting)
         if spent[0] > SEARCH:
             raise _TooMany
         if index == len(events):
-            yield dict(pairs)
-            return
-        _, _, key, kind = events[index]
-        if kind == "arrives":
-            yield from go(index + 1, (*waiting, key), unmet)
-            return
-        for place, left in enumerate(waiting):
-            if left != key:
-                pairs[left] = key
-                yield from go(index + 1, waiting[:place] + waiting[place + 1:], unmet)
-                del pairs[left]
+            found = {}
+            while pairs:
+                (left, right), pairs = pairs
+                found[left] = right
+            yield found
+            continue
+        key = events[index][2]
         if unmet:
-            yield from go(index + 1, waiting, unmet - 1)
-
-    yield from go(0, (), unmet)
+            waiting_for.append((index + 1, waiting, unmet - 1, pairs))
+        waiting_for += [(index + 1, waiting[:place] + waiting[place + 1:], unmet, ((left, key), pairs))
+                        for place, left in reversed([*enumerate(waiting)]) if left != key]
 
 
 def _loose_ends(ledger):
-    """(rows whose direction is open, the parts of every balance, when the first series may stop, when the last
-    may start from nothing), worked out once."""
+    """(rows whose direction is open, the balances they may touch, the parts of every balance, when the first
+    series may stop, when the last may start from nothing, the possible prints), worked out once."""
     if ledger._loose is None:
         bent = {key for key, (_, item) in ledger._known.items() if len(item.steps) > 1}
+        turns = {balance for key in bent for step in ledger._known[key][1].steps for balance in step[:2]}
         parts, stops, starts = {}, [], []
         for balance, events in ledger._events.items():
             if balance:
@@ -359,22 +398,23 @@ def _loose_ends(ledger):
                     stops += [event[0] for event in events if event[3] == "arrives"]
                     starts += [event[0] for event in events if event[3] == "departs"]
                 parts[balance] = [*found, (rest, 0)]
-        ledger._loose = bent, parts, min(stops, default=None), max(starts, default=None)
+        prints = _prints({id(item): item for _, item in ledger._known.values()}.values())
+        ledger._loose = bent, turns, parts, min(stops, default=None), max(starts, default=None), prints
     return ledger._loose
 
 
 def _divided(ledger, inside, start, end, limit):
     known, within = ledger._known, set(inside)
-    bent, divided, stops, starts = _loose_ends(ledger)
+    bent, turns, divided, stops, starts, prints = _loose_ends(ledger)
     reasons, parts, spent = [], [], [0]
     elsewhere = bool(bent) or stops is not None and stops <= end or starts is not None and starts >= start
     for balance in {balance for key in inside for step in known[key][1].steps for balance in step[:2] if step[2]}:
         if balance:
             if balance in ledger._unsure:
                 reasons.append("no_order")
-            if any(event[2] in bent for event in ledger._events[balance]):
+            if balance in turns:
                 reasons.append("direction")
-            parts += [part for part in divided[balance] if any(event[2] in within for event in part[0])]
+            parts += [part for part in divided.get(balance, ()) if any(event[2] in within for event in part[0])]
     if within & bent:
         reasons.append("direction")
     ways, linked = {}, set(inside)
@@ -385,7 +425,14 @@ def _divided(ledger, inside, start, end, limit):
                 frozenset(pair for pair in pairs.items() if within.intersection(pair))
                 for pairs in _pairings(events, unmet, spent))))
         for way in product(*each):
-            following = {one: other for pairs in way for one, other in pairs}
+            spent[0] += 1
+            if spent[0] > SEARCH:
+                raise _TooMany
+            pairs = [pair for found in way for pair in found]
+            following = dict(pairs)
+            if len(following) < len(pairs) or len(set(following.values())) < len(pairs) or _rings(following):
+                reasons.append("no_order")      # one row at two places, or after itself: no such way
+                continue
             linked.update(following, following.values())
             ways[Joining(_chains(known, inside, within, following))] = None
             if len(ways) > limit:
@@ -393,21 +440,23 @@ def _divided(ledger, inside, start, end, limit):
                 break
     except _TooMany:
         reasons.append("too_many")
-    if any(len(known[key][1].keys) > 1 or key in ledger._unsettled or _again(ledger, known[key][1]) for key in linked):
+    if any(len(known[key][1].keys) > 1 or key in ledger._unsettled or any(_alike(prints, known[key][1])) for key in linked):
         reasons.append("repeat_or_real")
     near = [known[key][1] for key in linked]
     reasons += _doubts(ledger, min([start, *(item.start for item in near)]), max([end, *(item.end for item in near)]))
     return Joinings(tuple(ways)[:limit], not reasons, tuple(dict.fromkeys(reasons)), elsewhere)
 
 
-def _again(ledger, item):
-    """Whether a row with the same balances and amount stands within a day of it."""
-    for step in item.steps:
-        for _, _, key, kind in ledger._events.get(step[1], ()):
-            other = ledger._known[key][1]
-            if kind == "arrives" and other is not item and step in other.steps and (
-                    other.start - item.end <= REPRINT_REACH and item.start - other.end <= REPRINT_REACH):
-                return True
+def _rings(following):
+    passed = set()
+    for key in following:
+        trail = set()
+        while key in following and key not in passed:
+            passed.add(key)
+            trail.add(key)
+            key = following[key]
+        if key in trail:
+            return True
     return False
 
 

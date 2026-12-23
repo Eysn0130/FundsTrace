@@ -1,6 +1,7 @@
 """Contract of ``app/ledger_joinings.py``: every way the rows of an interval may join, or the word that some are
 missing. Synthetic rows only; the answers of the random ledgers are found without the module."""
 import random
+import time
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from datetime import datetime, timedelta
@@ -9,7 +10,7 @@ from itertools import product
 import pytest
 
 from app.ledger_joinings import joinings, joinings_of
-from app.ledger_sequences import Row, rebuild
+from app.ledger_sequences import ECHO_REACH, Row, rebuild
 from tests.test_ledger_sequences_oracle import ledger as small_ledger
 from tests.test_ledger_sequences_oracle import joined, steps_of, stories
 
@@ -69,7 +70,10 @@ def test_more_ways_than_asked_for_are_not_complete():
         rows += [at(60, +10 + turn, 110 + turn, (turn, "in")), at(60, -10 - turn, 100, (turn, "out"))]
     ledger = rebuild(rows)
     found = joinings(ledger, *second(60), limit=20)
-    assert len(found.ways) == 20 and not found.complete and found.reasons == ("limit",) and not found.closed
+    assert len(found.ways) == 20 and not found.complete and found.reasons == ("limit",)
+    assert found.closed and ledger.span(*second(60)).state == "closed"         # proved without listing them
+    apart = [at(121, -5, 90, "after") if row.key == "after" else row for row in rows]
+    assert not joinings(rebuild(apart), *second(60), limit=20).closed
     assert len(joinings(ledger, *second(60), limit=200).ways) == 120
 
 
@@ -143,6 +147,90 @@ def test_no_way_there_is_goes_unlisted():
             seen["several" if len(found.ways) > 1 else "one"] += 1
             seen["closed"] += found.closed
     assert min(seen.values()) > 500
+
+
+def test_what_is_said_of_a_row_holds_wherever_it_or_one_like_it_stands():
+    """A row alike in time, amount and balance cannot be told from this one: every place of theirs is its own."""
+    seen = Counter()
+    for seed in range(3000):
+        rows, _ = small_ledger(random.Random(seed))
+        ledger = rebuild(rows)
+        if ledger._blank:
+            continue
+        told, near = stories(rows), stories(rows, ECHO_REACH)
+        same, when = {row.key: steps_of(row) for row in rows}, {row.key: (row.start, row.end) for row in rows}
+        for row in rows:
+            found = joinings_of(ledger, row.key)
+            if not found.complete:
+                continue
+            alike = {key for key in same if same[key] == same[row.key] and when[key] == when[row.key]}
+            listed = {tuple((same[key], *step) for chain in way.chains for key, *step in chain.rows) for way in found.ways}
+            for story in told:
+                for place, item in enumerate(story):
+                    if item[0] in alike:
+                        if found.closed:
+                            assert 0 < place < len(story) - 1 and joined(story, place) and joined(story, place + 1), (seed, row)
+                        if story in near:
+                            assert tuple((same[key], *step) for key, *step in story[place - 1 if place else 0:place + 2]) in listed, (seed, row)
+                if found.closed:
+                    assert row.key in {item[0] for item in story}, (seed, row)
+            seen["alike" if len(alike) > 1 else "alone"] += 1
+            seen["closed"] += found.closed
+    assert min(seen.values()) > 100
+
+
+def test_two_rows_alike_get_the_same_answer():
+    rows = [at(0, -1, 100, "before"), at(60, -10, 90, "A"), at(60, -10, 90, "B"), at(60, +10, 100, "x"), at(120, -5, 80, "after")]
+    ledger = rebuild(rows)
+    one, other = joinings_of(ledger, "A"), joinings_of(ledger, "B")
+    assert not one.closed and not other.closed and len(one.ways) == len(other.ways) > 1
+
+
+@pytest.mark.parametrize("between", [10, 70, 500])
+def test_a_print_is_found_however_many_rows_lie_between(between):
+    late = 60 * (between + 1)
+    rows = [at(-60, +1, 100, "a0"), at(0, -10, 90, "A"), *(at(60 * (place + 1), +1, 91 + place, place) for place in range(between)),
+            at(late, 10 - between, 100, "P"), at(late + 60, -10, 90, "A again"), at(late + 120, +5, 100, "z"), at(late + 180, +1, 101, "z2")]
+    ledger = rebuild(rows)
+    assert not joinings(ledger, *second(late)).closed and not joinings_of(ledger, "P").closed
+
+
+def test_a_row_that_found_no_place_may_be_the_print_that_stands():
+    rows = [at(-60, +1, 100, "a0"), at(960, -10, 90, "A", until=1019), at(970, +5, 75, "x"), at(1000, +1, 76, "x2"),
+            *(at(2000 + 60 * place, +1, 77 + place, place) for place in range(4)), at(39000, +20, 100, "P"),
+            at(40000, -10, 90, "A again"), at(40060, +5, 100, "z"), at(40120, +1, 101, "z2")]
+    ledger = rebuild(rows)
+    assert ledger.proofs["A"].reason == "unplaced"
+    assert not joinings(ledger, *second(39000)).closed
+
+
+def test_an_unsettled_copy_is_never_closed():
+    rows = [at(0, -1, 100, "before"), at(60, -10, 90, "U"), at(120, -5, 85, "after"), at(180, -5, 80, "z")]
+    for shared in (False, True):
+        ledger = rebuild(rows, unsettled={"U"}, shared=shared)
+        for found in (joinings(ledger, *second(60)), joinings_of(ledger, "U")):
+            assert not found.closed and "unsettled_copy" in found.reasons
+
+
+def test_open_directions_of_a_shared_key_are_said():
+    circle = rebuild([at(0, (20, -20), -10, 0), at(0, (10, -10), -20, 1), at(0, (10, -10), -30, 2)], shared=True)
+    before = rebuild([Row("a", DAY, DAY, (10, -10), None, 50), at(60, +5, 45, "b")], shared=True)
+    for found in (joinings(circle, DAY, DAY), *(joinings_of(circle, key) for key in range(3)),
+                  joinings_of(before, "a"), joinings_of(before, "b")):
+        assert not found.complete and "direction" in found.reasons
+
+
+def test_the_worst_shapes_are_given_up_soon():
+    often = rebuild([at(0, +5, 100, "stop"), at(1, +1, 100, "other"), *(row for turn in range(1500) for row in (
+        at(10 + 20 * turn, -3, 97, ("out", turn)), at(20 + 20 * turn, +3, 100, ("in", turn))))], shared=True)
+    assert "too_many" in joinings_of(often, ("out", 0)).reasons
+    dates = rebuild([at(-90000, +1, 1, "before"), *(at(0, +1, 2 + place + (place > 1000), place, until=86399) for place in range(2000))])
+    began = time.process_time()
+    assert not any(joinings_of(dates, key).complete for key in range(2000))
+    through = rebuild([at(20 * turn + part, move, part and 0 or 1000, (turn, part)) for turn in range(4000)
+                       for part, move in enumerate((1000, -1000))], shared=True)
+    joinings(through, DAY, DAY + timedelta(days=1))
+    assert time.process_time() - began < 10
 
 
 def test_one_lost_row_is_never_closed_while_directions_are_known():
