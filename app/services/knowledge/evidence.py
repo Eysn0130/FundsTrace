@@ -917,156 +917,293 @@ def _amount_scope_risk(answer, pairs):
 
 
 # What is not an amount is said only as the original says it. No list of opposites is kept: a clause of the answer has
-# to be a clause of the original about the same record, and otherwise the original speaks for itself.
+# to be a clause of the original about the same record, with the rest of its sentence, and otherwise the original
+# speaks for itself.
 _SAME = [(re.compile(a), b) for a, b in (
-    (r"(?:尚|还|仍|并|从|至今)*(?:未曾?|没有|没)(?!收款人)", "未"), (r"并不|并非|不是", "不"))]
+    (r"(?:尚|还|仍|并|从|至今)*(?:未曾?|没有|没(?!收))(?!收款人)", "未"), (r"并不|并非|不是", "不"), (r"(?:全部|全额)?(?:付清|结清|还清|付讫|清偿)", "付清"))]
 _MARKUP = re.compile(r"[*_`#<>\s“”\"'《》「」（）()]+")
-# Words that only point at the source. A clause made of nothing else states nothing.
-_META = (r"(?:根据|依据|按照?|从|由|现有|上述|本次|以下|如下|检索|查询|查阅|查|找|到|得|提供|您|这份|该|此|的|中|里|文件|文档|材料|资料|原文|原件|原句|"
-         r"出处|来源|引用|表格|台账|信息|内容|名称?|结论|回答|答复?|明确|显示|载明|记载|写明|注明|注|可知|规定|约定|为|是|[:：、,\-\d.])")
-_ONLY_META = re.compile(_META + "+")
-_FRAME = re.compile(
-    r"^(?:\d{1,2}[.、])?(?:(?:以?及|和|与|、)(?=<|合同|协议)|因此|所以|综上(?:所述)?|总之|另外|此外|同时|并且|而且|且|其中|也就是说|即|经(?:核实|核对|查)|(?:关于)?[^<]{1,12}?情况[：:]|"
-    rf"(?:根据|依据|按照?|从){_META}*(?:显示|载明|记载|写明|注明|可知|规定|约定|内容|文件|[:：])|(?:文件|材料|资料|原文|原件|备注栏?)中?(?:明确)?(?:显示|载明|记载|写明|注明))[：:]*")
 _PARTICLES = re.compile(r"目前|现在|仍然?|依然|是(?!否)|[了为：:]|的(?!$)")
-_LABEL = re.compile(r"(?:合同|协议|借据|订单|单据|申请|登记)?书?(?:的?编?号)?[:：]?(?=<)")
-_THIS = re.compile(r"[本该此](?:合同|协议|借据|订单|单据|申请|登记)书?")
 _DATED = re.compile(r"(?:于|在|自)?\d{4}年\d{1,2}月(?:\d{1,2}日)?")
 _DONE = re.compile(r"已经?")
 _NOT = re.compile(r"[未不无非没否]|拒绝")
-# A clause that limits its neighbours: leaving it out changes what they say.
-_LIMITS = re.compile(r"^(?:如|若|倘|一旦|除非|除|但|截至|截止|只有|仅|在.*前提|经.*后)|(?:的|时|后|前|之日|情况下|除外|为限|为准|条件|前提)$")
-# A premise asserts nothing by itself. What follows from it is compared with it.
-_PREMISE = re.compile(r"^(?:如|若|倘|一旦)|(?:的|时|后|前|之日|情况下)$")
+_KIND = "合同|协议|借据|订单|单据|凭证|流水|业务|申请|登记|受理"
+_THIS = re.compile(rf"[本该此](?:{_KIND})书?")
+_LABEL = re.compile(rf"(?:原)?(?:{_KIND})?书?(?:的?(?:编|文|单)?号码?)?[:：为是]*(?=<)")
+_NAMED_ONLY = re.compile(rf"(?:中?(?:明确)?(?:显示|载明|记载|写明|注明)[:：])?(?:(?:{_KIND})?书?(?:的?(?:编|文|单)?号码?)?[:：为是]*<[^>]+>[、和及与]*)+")
+# Words that only point at the source. A clause made of nothing else states nothing.
+_META = (r"(?:根据|依据|按照?|从|由|以上|现有|上述|本次|以下|如下|检索|查询|查阅|查|找到|到|提供|这份|该|此|的|中|里|文件|文档|材料|资料|原文|原件|"
+         r"出处|来源|引用|表格|台账|内容|信息|明确(?=显示|载明|记载|写明|注明|约定|规定)|文件名称?|下表|核对|见|出自|第\d+页|经核实|经查|金额|结论|回答|答复|显示|载明|记载|写明|注明|约定|规定|为|是|[:：、,\-])")
+_ONLY_META = re.compile(rf"(?:\d{{1,2}}[.、])?{_META}*")
+_FRAME = re.compile(
+    r"^(?:\d{1,2}[.、])?(?:(?:结论|依据原文|原文如下)[：:]|因此|所以|综上所述|综上|总之|此外|同时|并且|且|其中|即|(?:以?及|和|与|、)(?=<|合同|协议)|"
+    r"(?:关于)?(?:申请|到账|付款|支付|退款|交货|履行|签署|签字|验收)情况[：:]|"
+    rf"(?:根据|依据|按照?)(?:{_META})*?(?:显示|载明|记载|写明|注明|约定|规定|内容|文件)|(?:文件|材料|资料|原文|原件)中?(?:明确)?(?:显示|载明|记载|写明|注明))[：:,]*")
+# "无法确认是否到账" claims nothing. Any other word in it would.
 _DOUBT = re.compile(
-    r"(?:无法|不能|难以|未能|不足以)(?:据此)?(?:确认|判断|确定|核实|证明|认定|得出)|(?:未|没有)(?:明确)?(?:载明|提及|写明|注明|说明|记载|提供|显示|找到|检索到|查到)|"
-    r"^请|建议|需要?(?:进一步)?(?:核对|核实|补充|查看)")
-_NAVIGATION = re.compile(r"^中?(?:明确)?(?:显示|载明|记载|写明|注明|规定|约定)$|^(?:资料|文件|原文|信息|数据)?(?:来源|出处|出自|参考|依据|见|详见|参见)")
-_YES_NO = re.compile(r"是的?|对的?|否|不|未|有|无|正确|属实|可以|确实")
+    r"(?:但|因此|所以|目前)?(?:<[^>]+>的?)?(?:据此)?(?:无法|不能|难以)(?:据此)?(?:确认|判断|证明|认定)(?:该|此|这)?(?:笔|项)?(?:款项|退款|货款|<[^>]+>|合同|协议|的)*"
+    r"(?:(?:是否|能否|有无)[^而但且,，]{1,12}|(?:已|实际|真正)*(?:到账|入账|收到|支付|付款))")
+_ASIDE = re.compile(r"(?:(?<=[，,（()）。；;\n])|^)([^，,（()）。；;\n]{0,80})[（(]([^（()）]*(?:已|未|不|无|没)[^（()）]*)[)）]", re.M)
+_ENDS = re.compile(r"[。；;！!？?：:]\s*[”」』\"）)]?\s*$")
+_BLOCK = re.compile(r"\s*(?:#|\||[-*+>]\s|\d{1,2}[.、)）]|[（(]?[一二三四五六七八九十]+[)）、.]|第[一二三四五六七八九十百\d]+[条章节款]|[^\s：:，,。]{1,12}[：:])")
+# Words that can withdraw what another sentence says.
+CHANGES = re.compile(
+    r"作废|解除|终止|撤销|撤回|无效|不发生效力|失效|草稿|草案|未签|未生效|更正|变更|调整|[上下]调|补充协议|补充合同|"
+    r"暂定|暂估|预估|为准|取代|替代|不再|废止|停止|注销|未获|未经|拒绝|驳回|修改|修订|改为|改按|有误|错误|笔误|"
+    r"[一二三四五六七八九\d]折|折扣|减免|扣减|冲销|核减|不作数|作罢")
+
+
+_STANDS = re.compile("有效(?!期)|继续(?:履行|执行|使用)|已生效")
 
 
 class _Clause(NamedTuple):
-    owner: str
+    owner: str  # The record it is about, "" when none is named, "?" when that cannot be told.
     text: str
     done: bool
-    whole: tuple
     header: str = ""
-    headers: tuple = ()
+    label: str = ""  # "甲方" in "甲方为张测试"
+
+
+class _Sentence(NamedTuple):
+    clauses: tuple
+    # Clauses that state an amount or a payment are compared by their own rules.
+    needed: tuple
 
 
 def _plain_clause(text):
-    text, start, parts = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text)), 0, []
+    text = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text))
     if len(text) > 600:
         return text  # No sentence is this long. It is compared as it stands.
-    for match in CODE.finditer(text):
-        parts += [_MARKUP.sub("", text[start:match.start()]), f"<{match[0].casefold()}>"]
-        start = match.end()
-    text = _FRAME.sub("", "".join([*parts, _MARKUP.sub("", text[start:])]))
+    text = re.sub(r"^\s*(?:[-*+>•]|\d{1,2}[.、)）])\s+", "", text)
+    parts, start = [], 0
+    for begin, end, owner in amount_binding.mentions(text):
+        if owner.number:
+            parts += [_MARKUP.sub("", text[start:begin]), f"<{_MARKUP.sub('', owner.number).casefold()}>"]
+            start = end
+    text = "".join([*parts, _MARKUP.sub("", text[start:])])
+    frame = _FRAME.match(text)
+    if frame and not _DONE.search(frame[0]) and not _NOT.search(frame[0]):
+        text = text[frame.end():]
     for pattern, same in _SAME:
         text = pattern.sub(same, text)
     return _LABEL.sub("", text)
 
 
-# "合同甲（已签署）尚未付款" says two things about 合同甲.
-_ASIDE = re.compile(r"(?:(?<=[，,（()）。；;\n])|^)([^，,（()）。；;\n]{0,80})[（(]([^（()）]*(?:已|未|不|无|没)[^（()）]*)[)）]", re.M)
+def _codes(text):
+    return re.findall(r"<([^>]+)>", text)
 
 
-def _clauses(text, owner=""):
-    """The clauses of a text with the record each is about: a number in it, else the last number before it."""
-    headers = ()
-    for line in _ASIDE.sub(r"\1\2，\1", visible_text(text)).split("\n"):
+def _settle(text):
+    return _PARTICLES.sub("", _DONE.sub("", text)).strip("、|-:： ,")
+
+
+def _joined(text):
+    """Undo hard line breaks, so that a broken line cannot lose its "尚未"."""
+    lines = []
+    for line in visible_text(text).split("\n"):
+        if lines and line.strip() and lines[-1].strip() and not _ENDS.search(lines[-1]) and not (
+                _BLOCK.match(line) or _BLOCK.match(lines[-1])):
+            lines[-1] += line.strip()
+        else:
+            lines.append(line)
+    return lines
+
+
+def _parts(sentence):
+    return [part for part in re.split(r"[，,](?!\d{3})", sentence) if part.strip()]
+
+
+def _read_part(part, plain, owner):
+    """The clause and the record the next clause is about."""
+    clause, owner = _read_clause(plain, owner)
+    label = re.match(r"([^为是:]{1,8})[为是:]", re.sub(r"<[^>]+>的?", "", plain))
+    return clause._replace(label=label[1] if label else ""), owner
+
+
+def _read_clause(plain, owner):
+    codes = list(dict.fromkeys(_codes(plain)))
+    if len(codes) > 1:
+        return _Clause("?" if not owner else owner, _settle(plain), bool(_DONE.search(plain))), owner
+    before, owner = owner, codes[0] if codes else owner
+    bare = _THIS.sub("", plain)
+    if codes:
+        # "由协议乙取代" is about the record named before it.
+        if re.match(r"[由被向与和同将把]", bare) and before not in ("", owner):
+            return _Clause(before, _settle(plain), bool(_DONE.search(plain))), before
+        bare = bare.replace(f"<{owner}>", "")
+    return _Clause(owner, _settle(bare), bool(_DONE.search(bare))), owner
+
+
+def _table(lines, sole=""):
+    """Cells under their own column, only for a table whose heading is there to be read."""
+    rows = [line.strip().removeprefix("|").removesuffix("|").split("|") for line in lines]
+    if len(rows) < 3 or not all(re.fullmatch(r"\s*:?-+:?\s*", cell) for cell in rows[1]):
+        return
+    headers = [_settle(_plain_clause(cell)) for cell in rows[0]]
+    for row in rows[2:]:
+        plain = [_plain_clause(cell) if re.search(r"[\u4e00-\u9fff]", cell) else _MARKUP.sub("", cell) for cell in row]
+        codes = [cell.strip().casefold() for cell, header in zip(row, rows[0]) if re.search("编号|单号|合同号|协议号", header)]
+        for header, cell in zip(headers, plain):
+            # A cell that cannot be told its column is kept, but it proves nothing and nothing proves it.
+            known = header and headers.count(header) == 1 and len(row) == len(headers)
+            yield _Clause((codes[0] if len(codes) == 1 else sole or "?") if known else "?", _settle(cell),
+                          bool(_DONE.search(cell)), header if known else "?")
+        for cell in plain[len(headers):]:
+            yield _Clause("?", _settle(cell), False, "?")
+
+
+def _original(text, sole=""):
+    """The sentences of an original part, and the cells of its tables."""
+    owner, table, sentences, cells, lead = sole, [], [], [], []
+    for line in [*_joined(_ASIDE.sub(r"\1\2，\1", text)), ""]:
         if line.lstrip().startswith("|"):
-            cells = [_plain_clause(cell) for cell in line.strip().strip("|").split("|")]
-            if not headers:
-                headers = tuple(cells)
-            codes = re.findall(r"<([^>]+)>", " ".join(cells))
-            for name, cell in zip(headers, cells):
-                yield _Clause(codes[0] if len(codes) == 1 else "?", _PARTICLES.sub("", _DONE.sub("", cell)),
-                              bool(_DONE.search(cell)), (), _PARTICLES.sub("", name), headers)
+            table.append(line)
             continue
-        headers = ()
-        for sentence in re.split(r"[。；;！!？?]", line):
-            # What follows a sentence naming several records is about the one it opens with, if it opens with one.
-            named = re.findall(r"<([^>]+)>", opened := _plain_clause(sentence))
-            following = named[0] if len(set(named)) == 1 or opened.startswith("<") else "?" if named else owner
-            parts = [_plain_clause(part) for part in re.split(r"[，,](?!\d{3})", sentence)]
-            limits = tuple(p for p in parts if _LIMITS.search(p))
-            for part in parts:
-                codes = re.findall(r"<([^>]+)>", part)
-                before, owner = owner, codes[0] if codes else owner
-                bare = _THIS.sub("", part)
-                if len(codes) == 1:
-                    bare = bare.replace(f"<{owner}>", "")
-                    # "由协议乙取代" is about the record named before it.
-                    if re.match(r"[由被向与和同将把]", bare) and before not in ("", owner):
-                        bare, owner = part, before
-                done = bool(_DONE.search(bare))
-                bare = _PARTICLES.sub("", _DONE.sub("", bare)).strip("、|-:： ")
-                yield _Clause(owner, bare, done, limits)
-            owner = following
+        if table:
+            cells += _table(table, sole)
+            table = []
+        # "以下说法不属实：" speaks of every line below it, up to a blank one.
+        if not line.strip():
+            lead = []
+        elif re.search(r"[:：]\W*$", line):
+            lead = [text for part in _parts(line) if (text := _settle(_plain_clause(part))) and not (
+                _NAMED_ONLY.fullmatch(_plain_clause(part)) or _ONLY_META.fullmatch(re.sub("<[^>]+>", "", text)) or
+                amount_binding.claims(part, ""))]
+        for match in re.finditer(r"([^。；;！!？?]+)([。；;！!？?]?)", line):
+            sentence, first = match[1], owner
+            clauses, needed = [], []
+            for part in _parts(sentence):
+                plain = _plain_clause(part)
+                clause, owner = _read_part(part, plain, owner)
+                clauses.append(clause)
+                if clause.text and not _NAMED_ONLY.fullmatch(plain) and not (
+                        amount_binding.claims(part, "") or list(results(part))):
+                    needed.append(clause.text)
+            named = list(dict.fromkeys(code for part in _parts(sentence) for code in _codes(_plain_clause(part))))
+            if len(named) > 1:
+                # What follows a sentence naming several records is about the one it opens with, if it opens so.
+                owner = named[0] if _plain_clause(sentence).startswith(f"<{named[0]}>") and re.search("原(?:订单|合同|协议)", sentence) else "?"
+            elif not named:
+                owner = first
+            # A question states nothing.
+            if clauses and match[2] not in ("？", "?"):
+                sentences.append(_Sentence(tuple(clauses), tuple([*lead, *needed])))
+    return sentences, cells
 
 
-def _said(claim, ref, spoken, question):
-    if claim.done and not ref.done or any(limit not in spoken for limit in ref.whole):
-        return False
-    for text in (ref.text, _DATED.sub("", ref.text)):
-        if claim.text == text:
-            return True
-        # A cell under its own heading, or under the question's word for it when the table has no such heading.
-        if ref.header and claim.text.endswith(text):
-            label = re.sub(r"(?:备注|说明)栏?(?:显示|载明|记载|写明|注明)$", "", claim.text[:-len(text)])
-            if label == ref.header or label not in ref.headers and label in question and not _NOT.search(label):
-                return True
-        # "尚未付清" leaves its subject to the question. What is left out must be there, and never a denial.
-        left = text[:-len(claim.text)] if text.endswith(claim.text) else ""
-        # Who has not seen a receipt may be left out too: the missing receipt proves no payment either way.
-        if left and not _NOT.search(left) and (left in question or re.match(r"未(?:收到|取得|见到?).*(?:回单|凭证)$", claim.text)):
-            return True
-    return False
-
-
-_DENIAL = r"(?:尚|还|并|从)*(?:未曾|未能|未|没有|不曾|并非)?"
-
-
-def _doubted(claim):
-    """"无法确认是否到账" claims nothing. "无法确认价款而乙方已交货" does."""
-    found = _DOUBT.search(claim.text)
-    return found and not re.search("(?<=.)[而但且]", claim.text) and (
-        not claim.done or found.start() <= 1 or re.search("是否|能否|有无", claim.text))
+# What the payment rules have compared, with the words that go with it.
+def _compared(answer):
+    return [r"(?:尚|还|并|从)*(?:未曾|未能|未|没有|不曾|并非)?" + re.escape(phrase) if kind != "classification" else
+            "(?:其|该笔?|并|性质|款项|退款|不|非|属于|是|为)*" + re.escape(re.split("属于|不是|并非|是|非", phrase)[-1])
+            for (kind, *_), phrase in results(answer) if kind != "unresolved"]
 
 
 def _statement_risk(answer, pairs, question):
     """A clause without an amount that the original does not say about the same record."""
-    asked = list(dict.fromkeys(v.casefold() for v in CODE.findall(question)))
-    known = [clause for _, chunk in pairs for clause in _clauses(chunk["content"])]
-    asking = "".join(clause.text for clause in _clauses(question))
-    spoken = {_plain_clause(part) for part in re.split(r"[。；;！!？?\n]|[，,](?!\d{3})", visible_text(answer))}
-    # Payments, arrivals, refunds and their nature have been compared already, together with their parties and dates.
-    compared = {_DENIAL + re.escape(phrase) if kind != "classification" else
-                "(?:其|该笔?|并|性质|款项|退款|不|非|属于|是|为)*" + re.escape(re.split("属于|不是|并非|是|非", phrase)[-1])
-                for (kind, *_), phrase in results(answer) if kind != "unresolved"}
-    for line in _ASIDE.sub(r"\1\2，\1", visible_text(answer)).split("\n"):
-        owner = asked[0] if len(asked) == 1 else ""
-        for clause in re.split(r"[。；;！!？?]|[，,](?!\d{3})", line):
-            for claim in _clauses(clause, owner):
-                owner = claim.owner
-                rest = clause
-                for phrase in compared:
-                    rest = re.sub(phrase, "", rest)
-                if rest != clause and not _DONE.search(rest) and not _NOT.search(rest):
-                    continue
-                if _YES_NO.fullmatch(_plain_clause(clause)):
+    asked = list(dict.fromkeys(_codes(_plain_clause(question)) if len(question) <= 600 else ()))
+    sentences, cells = [], []
+    for doc, chunk in pairs:
+        whole = {owner.number.casefold() for row in doc.get("locations", ()) for owner in subjects(row["text"]) if owner.number}
+        read = _original(chunk["content"], next(iter(whole)) if len(whole) == 1 else "")
+        sentences += read[0]
+        cells += read[1]
+    asking = _settle(_THIS.sub("", re.sub(r"<[^>]+>", "", _plain_clause(question))))
+    compared = _compared(answer)
+    table, stated = [], set()
+    pending = []
+    if re.search(r"(?m)^\s*:?-+:?\s*\|", answer):
+        # A table drawn without its outer lines. An empty first cell stays a cell.
+        answer = "\n".join(f"|{line}|" if "|" in line else line for line in answer.split("\n"))
+    for line in [*_joined(_ASIDE.sub(r"\1\2，\1", answer)), ""]:
+        if line.lstrip().startswith("|"):
+            table.append(line)
+            continue
+        if table:
+            read = list(_table(table))
+            if read:
+                # Amount and currency columns have been compared already.
+                pending += [("", cell, True) for cell in read if not re.search("金额|价款|[元额币]|款$", cell.header)]
+            else:
+                for cell in "|".join(table).split("|"):
+                    if cell.strip() and not re.fullmatch(r"\s*:?-+:?\s*", cell):
+                        claim, _ = _read_part(cell, _plain_clause(cell), "?")
+                        pending.append((cell, claim, False))
+            table = []
+        owner = asked[0] if len(asked) == 1 else "?" if asked else ""
+        for sentence in re.split(r"[。；;！!？?]", line):
+            parts = _parts(sentence)
+            for part in parts:
+                claim, owner = _read_part(part, _plain_clause(part), owner)
+                pending.append((part, claim, False))
+                # What a stated amount depends on has been compared with it.
+                if len(pending) > 1 and amount_binding.claims(part, "") and pending[-2][0] in parts and re.search("[后前时]$", pending[-2][1].text) \
+                        and not pending[-2][1].done:
+                    pending.pop(-2)
+    several = len({ref.owner for sent in sentences for ref in sent.clauses if ref.owner}) > 1
+    texts = {claim.text for _, claim, _ in pending}
+    for part, claim, cell in pending:
+        plain = _plain_clause(part) if part else ""
+        meta = re.sub(r"^(.*?)<[^>]+>", r"\1", plain, count=1)
+        # "12。" states a number and not of what.
+        if part and re.fullmatch(r"[\d.,]+", _MARKUP.sub("", part)):
+            return True
+        if cell and not claim.text or not cell and (
+                _NAMED_ONLY.fullmatch(plain) or _ONLY_META.fullmatch(meta) and not re.fullmatch("[是为]的?", meta)):
+            continue
+        if not cell and (_DOUBT.fullmatch(plain.strip("、: ")) or amount_binding.claims(part, "")
+                         or any(fact.parties for fact in amount_binding.claims(part, question))):
+            continue
+
+        def about(ref):
+            return ref.owner == claim.owner and claim.owner != "?" or not claim.owner and not asked and not (
+                several and ref.owner)
+
+        def denied():
+            """The same words both stated and denied settle nothing, unless the answer gives both."""
+            return any(about(ref) and ref.text not in texts and _DATED.sub("", ref.text) not in texts
+                       and _NOT.sub("", ref.text) == _NOT.sub("", claim.text) for sent in sentences for ref in sent.clauses)
+
+        rest = part
+        for phrase in compared:
+            rest = re.sub(phrase, "|", rest)
+        if rest != part:
+            # Only names that the same original sentence gives may stand beside a compared payment.
+            words = [w for w in re.split(r"[|<>\s，,、:：]+|(?:并且|而且|且|并|和|的|该笔?)", re.sub(r"<[^>]+>", "|", _plain_clause(rest))) if w]
+            if all(_ONLY_META.fullmatch(w) or w in ("款项", "货款", "退款") or not _NOT.search(w) and not _DONE.search(w) and len(w) <= 12 and any(
+                    w in ref.text and not _NOT.search(ref.text.replace(w, "|")[:ref.text.replace(w, "|").find("|")])
+                    for sent in sentences for ref in sent.clauses) and not CHANGES.search(w) for w in words):
+                if denied():
                     return True
-                if (not claim.text or _ONLY_META.fullmatch(claim.text) or _doubted(claim) or _PREMISE.search(claim.text) and not claim.done or _NAVIGATION.search(claim.text)
-                        or amount_binding.claims(clause, "")):
+                continue
+        if not claim.text:
+            return True
+        if cell and claim.owner != "?" and claim.text == claim.owner:
+            continue
+        found = any(about(ref) and (ref.done or not claim.done) and (
+            cell and (claim.header, claim.text) == (ref.header, ref.text) or
+            not cell and claim.text == ref.header + ref.text) for ref in cells if ref.text)
+        # "尚未付清" leaves its subject to the question, when only one clause of the record can be meant.
+        endings = {ref.text for sent in sentences for ref in sent.clauses
+                   if about(ref) and _NOT.sub("", ref.text).endswith(_NOT.sub("", claim.text))}
+        for sent in sentences if not cell and not found else ():
+            for ref in sent.clauses:
+                if not about(ref) or claim.done and not ref.done:
                     continue
-                about = [ref for ref in known if ref.text and (
-                    not claim.owner or ref.owner == claim.owner or _LIMITS.search(claim.text))]
-                found = any(_said(claim, ref, spoken, asking) for ref in about)
-                same = _NOT.sub("", claim.text)
-                # The same words both denied and not denied, in one original or in two, settle nothing.
-                opposed = any(_NOT.sub("", ref.text) == same and ref.text != claim.text for ref in about)
-                if opposed or not found and (asked or claim.done or _NOT.search(claim.text)):
+                left = ref.text[:-len(claim.text)] if ref.text.endswith(claim.text) else ""
+                same = claim.text in (ref.text, _DATED.sub("", ref.text)) or (
+                    left and not _NOT.search(left) and (left in asking and len(endings) == 1 or
+                                                        re.match(r"未(?:收到|取得|见到?).*(?:回单|凭证)$", claim.text)))
+                # The rest of the sentence may be a condition, a denial or a later change.
+                if same and all(n == ref.text or n in texts or _DATED.sub("", n) in texts for n in sent.needed):
+                    found = True
+        if not found:
+            return True
+        if denied():
+            return True
+        for sent in sentences:
+            for ref in sent.clauses:
+                # Another value of the same field, or a change the answer leaves out, settles nothing either.
+                if about(ref) and ref.text not in texts and _DATED.sub("", ref.text) not in texts and (
+                        claim.owner and claim.label and ref.label == claim.label or claim.owner and (CHANGES.search(ref.text) or CHANGES.search(claim.text) and _STANDS.search(ref.text))):
                     return True
     return False
 
@@ -1132,7 +1269,7 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
         return hold(reason, "回答中的编号、金额或出处未能通过原文核对，暂时无法确认。请查看下方材料。", refs)
     if _amount_scope_risk(plain, pairs):
         return hold("amount_scope", "编号、金额、币种或款项用途无法在同一条原文中核实，请核对来源。", refs)
-    if _statement_risk(plain, pairs, question):
+    if original_question.strip() and _statement_risk(plain, pairs, question):
         return hold("statement", "答复的说法与原文写法不一致，没有采用。请以原文为准。", refs)
     display, _ = names.display(answer, set(refs))
     return display, refs, False
@@ -1176,7 +1313,7 @@ def _label(documents, ordinal):
 def excerpt_links(documents, excerpts):
     """Every listed sentence with the file and position it was read from."""
     ordinals = {doc["id"]: i for i, doc in enumerate(documents)}
-    rows = [{"text": row["text"], "bare": row["bare"], "ordinal": ordinals[row["id"]], "position": list(row["position"]),
+    rows = [{"text": row["text"], "bare": row["bare"], "hits": row.get("hits", []), "ordinal": ordinals[row["id"]], "position": list(row["position"]),
              "name": _label(documents, ordinals[row["id"]])[0] + " · " + row["where"]} for row in excerpts["rows"]]
     notes = [{"text": text, "files": [{"name": _label(documents, ordinals[i])[0], "ordinal": ordinals[i]} for i in ids]}
              for text, ids in excerpts["notes"]]

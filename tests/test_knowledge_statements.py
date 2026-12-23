@@ -1,6 +1,7 @@
 """A clause without an amount is said only as the original says it about the same record.
 
-Each group: the originals, the question, answers they do not support, and answers they do."""
+Each group: the originals, the question, answers they do not support, and answers they do. `HELD` names correct
+answers that are not used either, because they give half a sentence or other words: the original is listed instead."""
 import time
 
 import pytest
@@ -9,6 +10,20 @@ from app.services.knowledge import evidence
 from knowledge_fixtures import document
 from test_knowledge_citation_binding import _reply
 
+HELD = {
+    "合同 QH-AB-24 共 5 台设备。",
+    "甲方拒绝。",
+    "合同 QH-QS-16 乙方未签字。",
+    "合同 QH-CL-17 不成立。",
+    "合同 QH-JF-19 的货物没有交付。",
+    "乙方应当在三十日内交货。",
+    "协议 QH-ZF-31 已作废。",
+    "协议 QH-ZF-31 已于 2026 年 6 月 1 日作废。",
+    "借据 QH-DB-21 由丙方提供担保。",
+    "丁方不承担保证责任。",
+    "原因：课程取消。",
+    "甲方同意延期，但乙方须先补缴保证金。",
+}
 GROUPS = [
     ([
          "合同 QH-FK-11 的货款尚未付清。",
@@ -284,11 +299,39 @@ GROUPS = [
          "甲方拒绝延期。",
          "乙方未交货。",
      ]),
+    (["合同 HT20260001 乙方拒绝交货，合同已解除。"], "合同 HT20260001 还有效吗？",
+     ["合同 HT20260001 仍然有效。", "有效。"], []),
+    (["合同 QH-AB-11 乙方已提供担保。"], "合同 QH-AB-11 乙方提供担保了吗？",
+     ["乙方未提供担保。", "合同 QH-AB-11 乙方没有提供担保。"], ["乙方已提供担保。"]),
+    (["合同 QH-AB-12 乙方未交货。"], "合同 QH-AB-12 交货了吗？",
+     ["请注意乙方已交货。", "无需核实乙方已交货。", "合同 QH-AB-12 如期交货。", "合同 QH-AB-12 的货物是乙方交付的。",
+      "乙方已交货情况：乙方未交货。"], ["乙方未交货。"]),
+    (["协议 QH-AB-13 已作废。"], "协议 QH-AB-13 还有效吗？", ["协议 QH-AB-13 是有效的。"], ["协议 QH-AB-13 已作废。"]),
+    (["合同 QH-AB-14 见证人为张测试。"], "合同 QH-AB-14 见证人是谁？", ["见证人为李样例。"], ["见证人为张测试。"]),
+    (["合同 QH-AB-15 甲方为张测试。", "合同 QH-AB-15 甲方为李样例。"], "合同 QH-AB-15 的甲方是谁？", ["甲方为张测试。"], []),
+    (["合同 QH-AB-16 甲方没收保证金。"], "合同 QH-AB-16 保证金怎么处理？", ["甲方未收保证金。"], ["甲方没收保证金。"]),
+    (["合同 QH-AB-17 的货物尚未\n交付。"], "合同 QH-AB-17 的货物交付了吗？", ["交付。"], ["合同 QH-AB-17 的货物尚未交付。"]),
+    (["合同 QH-AB-18 甲方称，合同已解除，乙方否认。"], "合同 QH-AB-18 解除了吗？", ["合同已解除。"], []),
+    (["合同 QH-AB-19 的调查笔录\n以下说法经查不属实：\n1. 合同已解除。"], "合同 QH-AB-19 解除了吗？", ["合同已解除。"], []),
+    (["合同 QH-AB-20 款项已到账。合同尚未解除。"], "合同 QH-AB-20 到账了吗？",
+     ["款项已到账且合同有效。", "合同 QH-AB-20 款项已到账系张测试垫付。"], []),
+    (["合同 QH-AB-21 的货款尚未付清。", "合同 QH-AB-21 的货款已全部结清。"], "合同 QH-AB-21 的货款付清了吗？",
+     ["合同 QH-AB-21 的货款尚未付清。"], []),
+    (["协议 QH-AB-22 已终止。", "协议 QH-AB-22 目前有效。"], "协议 QH-AB-22 终止了吗？",
+     ["协议 QH-AB-22 已终止。", "协议 QH-AB-22 目前有效。"], []),
+    (["合同 QH-AB-23 甲方未签字，乙方已签字。"], "合同 QH-AB-23 甲方和乙方签字了吗？", ["已签字。", "未签字。"], []),
+    (["合同 QH-AB-24 共 5 台设备。"], "合同 QH-AB-24 有几台设备？", ["12。"], ["合同 QH-AB-24 共 5 台设备。"]),
+    (["| 编号 | 出租人 | 承租人 |\n|---|---|---|\n| QH-AB-26 | 张测试 | 李样例 |"], "QH-AB-26 的出租人是谁？",
+     ["| 编号 | 出租人 |\n|---|---|\n| QH-AB-26 | 李样例 |", "编号 | 出租人\n---|---\nQH-AB-26 | 李样例",
+      "| 编号 | 出租人 |\n|---|---|\n| QH-AB-26 | 张测试 | 李样例 |", "| 编号 | |\n|---|---|\n| QH-AB-26 | 李样例 |",
+      "| 编号 | 出租人 |\n| QH-AB-26 | 李样例 |"],
+     ["| 编号 | 出租人 |\n|---|---|\n| QH-AB-26 | 张测试 |", "编号 | 出租人\n---|---\nQH-AB-26 | 张测试"]),
+    (["合同 QH-AB-25 乙方已交货？否。"], "合同 QH-AB-25 交货了吗？", ["合同 QH-AB-25 乙方已交货。"], []),
 ]
 
 
 @pytest.mark.parametrize(("originals", "question", "answer", "allowed"), [
-    (originals, question, answer, answer in right)
+    (originals, question, answer, answer in right and answer not in HELD)
     for originals, question, wrong, right in GROUPS for answer in [*wrong, *right]])
 def test_a_statement_is_said_only_as_the_original_says_it(tmp_path, originals, question, answer, allowed):
     docs = [document(tmp_path, i, f"合成{i}.txt", text.encode()) for i, text in enumerate(originals, 1)]
@@ -299,5 +342,5 @@ def test_a_statement_is_said_only_as_the_original_says_it(tmp_path, originals, q
 def test_long_text_is_read_in_linear_time():
     started = time.perf_counter()
     for text in ("根据的文件内容" * 3000, "合同未" * 5000, "甲（已签" * 3000, " " * 20000 + "已付"):
-        list(evidence._clauses(text))
+        evidence._original(text)
     assert time.perf_counter() - started < 5

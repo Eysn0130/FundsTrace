@@ -95,7 +95,8 @@ ASK93 = "合同 QH-HT-93 的价款是多少？"
     ([(HT93, 0), ("无关。", 0)], [1], "合同 QH-ZZ-99 的价款是多少？", "未找到完整编号 QH-ZZ-99", None, None),
     ([(HT93, 0), (HT94.replace("QH-HT-94", "Qh-HT-93"), 0), ("无关。", 0)], [2], ASK93, "未找到完整编号", None, None),
     ([(HT93, 0), (HT94.replace("QH-HT-94", "Qh-HT-93"), 0), ("无关。", 1)], [0, 1, 2], ASK93, "图像识别稿", None, None),
-    ([("价款 90 元。", 0), ("价款 9 元。", 1)], [0, 1], "价款是多少？", "图像识别稿", None, None),
+    # Without a number in the question, the retrieved originals answer with the sentences that use its words.
+    ([("价款 90 元。", 0), ("价款 9 元。", 1)], [0, 1], "价款是多少？", "图像识别稿", [1], [2]),
 ])
 def test_originals_the_search_missed_or_mixed_with_scans(tmp_path, ask, files, hit, question, said, rows, scans):
     docs = [document(tmp_path, i, f"合成{i}.md", text.encode()) for i, (text, _) in enumerate(files, 1)]
@@ -128,3 +129,23 @@ def test_an_answer_that_mixes_two_records_lists_what_each_original_says_about_th
     text = "\n".join(row["text"] for row in ask.provider.excerpts["rows"])
     # Both sides are shown, and the other agreement's amount is not.
     assert "66000.00" in text and notice in text and "71000.00" not in text
+
+
+def test_a_question_without_a_number_lists_the_nearest_sentence_first(tmp_path, ask):
+    docs = [document(tmp_path, 1, "合成1.txt", "双方于五月见面。甲方拒绝延期申请。".encode()),
+            document(tmp_path, 2, "合成2.txt", "乙方提出延期。天气晴。".encode())]
+    engine.write(tmp_path / "view.json", {**summary(docs, "整理说明"), "documents": docs})
+    _, stats, _ = ask(docs, "甲方同意延期申请吗？", "甲方同意延期申请。")
+    listed = ask.provider.excerpts
+    assert stats["guard_reason"] == "statement" and listed["lead"] == excerpts.NEAREST
+    assert [row["text"] for row in listed["rows"]] == ["甲方拒绝延期申请。", "乙方提出延期。"]
+    first = listed["rows"][0]
+    assert [first["text"][start:end] for start, end in first["hits"]] == ["甲方", "延期申请"]
+
+
+def test_other_sentences_of_a_document_about_one_record_are_listed(tmp_path, ask):
+    doc = document(tmp_path, 1, "合成1.md", "合同编号：QH-HT-93\n\n乙方未交货。\n\n双方另行协商。".encode())
+    engine.write(tmp_path / "view.json", {**summary([doc], "整理说明"), "documents": [doc]})
+    ask(doc, "合同 QH-HT-93 乙方交货了吗？", "合同 QH-HT-93 乙方已交货。")
+    rows = ask.provider.excerpts["rows"]
+    assert (rows[0]["text"], rows[0]["bare"]) == ("乙方未交货。", True)

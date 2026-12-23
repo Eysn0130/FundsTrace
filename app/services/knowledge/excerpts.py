@@ -21,6 +21,10 @@ SCANNED = "以下是图像识别稿，识别文字没有列入，请打开原件
 MISSED = "本次检索漏掉了写有 {} 的文件，没有采用模型的回答。以下由程序从当前版本查出。"
 RELATED = "以下文件也写有所问编号或相近编号，没有列入，请打开原件核对："
 
+NEAREST = "以下是检索到的相关原文，未必直接回答问题。这里只列出部分句子，请打开原件核对。"
+OPEN = "以下文件与问题有关，但没有能直接摘出的句子，请打开原件："
+
+MAX_NEAR = 6
 MAX_ROWS, MAX_TEXT, MAX_ROW, MAX_FILES = 20, 6000, 600, 20
 # The verification failures after which the original may speak for itself. The sentences are chosen by the asked number
 # alone, so an answer that mixed up two records does not matter. An unmatched file keeps its plain notice: the
@@ -28,13 +32,10 @@ MAX_ROWS, MAX_TEXT, MAX_ROW, MAX_FILES = 20, 6000, 600, 20
 UNSEARCHED = "identifier_not_in_retrieved_chunks"
 REASONS = {"amount_from_other_source", "amount_scope", "result", "payment_not_proven", "unverified_identifier",
            "scan_requires_original", "identifier_conflict", "statement",
-           UNSEARCHED}
+           "unsupported_qualification", UNSEARCHED}
 # Words that can withdraw or replace what another sentence of the same document says. No list is complete, so a
 # listed amount without a number of its own always comes with PARTIAL.
-CHANGES = re.compile(
-    r"作废|解除|终止|撤销|撤回|无效|不发生效力|失效|草稿|草案|未签|未生效|更正|变更|调整|[上下]调|补充协议|补充合同|"
-    r"暂定|暂估|预估|为准|取代|替代|不再|废止|停止|注销|未获|未经|拒绝|驳回|修改|修订|改为|改按|有误|错误|笔误|"
-    r"[一二三四五六七八九\d]折|折扣|减免|扣减|冲销|核减|不作数|作罢")
+CHANGES = evidence.CHANGES
 # Another agreement that is mentioned without a number of its own.
 _OTHER = re.compile(r"(?:附|另|补充|第[二三四五]份|前述|原|主|分包|框架|变更|续签)[^。；;\n本该此]{0,12}(?:合同|协议)|(?:合同|协议)[^。；;\n]{0,4}[（(]?[二三四五][)）]")
 # A clause every contract carries: a later supplement is possible, none is said to exist.
@@ -353,10 +354,78 @@ def _plain(text):
     return re.sub(r"[‐-―−－﹣]", "-", unicodedata.normalize("NFKC", text)).casefold()
 
 
-def collect(folder, documents, question, retrieved=()):
+_ASKING = re.compile(r"什么|多少|是否|怎么|如何|哪[个些里]?|谁|吗|呢|请问|有没有|了|的|是|为|[^\u4e00-\u9fffA-Za-z0-9]+")
+
+
+def _words(question):
+    """Pairs of neighbouring characters the question uses, without its asking words and record numbers."""
+    for start, end, owner in reversed(list(amount_binding.mentions(question))):
+        if owner.number:
+            question = question[:start] + " " + question[end:]
+    return {part[i:i + 2] for part in _ASKING.split(question) for i in range(len(part) - 1)}
+
+
+def _score(text, words):
+    return sum(word in text for word in words)
+
+
+def _hits(text, words):
+    """Where the shown sentence uses the question's words, as [start, end) with touching pairs joined."""
+    spans = []
+    for start in sorted({m.start() for word in words for m in re.finditer(re.escape(word), text)}):
+        if spans and start <= spans[-1][1]:
+            spans[-1][1] = start + 2
+        else:
+            spans.append([start, start + 2])
+    return spans
+
+
+def ranked(listed, documents, question):
+    """The nearest sentence comes first, and the question's words are marked. The others keep their order."""
+    words = _words(evidence.SourceNames(documents).pattern.sub(" ", question))
+    rows = listed["rows"]
+    for row in rows:
+        row["hits"] = _hits(row["text"], words)
+    if rows:
+        first = max(range(len(rows)), key=lambda i: (_score(rows[i]["text"], words), -i))
+        rows.insert(0, rows.pop(first))
+    return listed
+
+
+def nearest(folder, documents, question, retrieved):
+    """For a question without a number: sentences of the retrieved originals that use its words, best first."""
+    names = evidence.SourceNames(documents)
+    plain = names.pattern.sub(" ", question)
+    if any(owner.number for owner in amount_binding.subjects(plain)):
+        return None
+    words, found, opened, scans = _words(plain), [], [], []
+    for doc in documents:
+        if doc["id"] not in retrieved:
+            continue
+        if doc.get("scans") or Path(doc["name"]).suffix.lower() in IMAGES:
+            scans.append(doc["id"])
+            continue
+        try:
+            blocks = reread(folder, doc)
+        except (OSError, ValueError):
+            return None
+        near = [(_score(row.shown or row.text, words), row) for row in units(doc["name"], blocks)
+                if row.readable and len(row.shown or row.text) <= MAX_ROW]
+        near = [(score, row) for score, row in near if score]
+        if not near:
+            opened.append(doc["id"])
+        found += [(score, {"id": doc["id"], "position": (row.block, row.start, row.end), "where": _where(blocks[row.block], row),
+                           "text": row.shown or row.text, "bare": False}) for score, row in near]
+    rows = [row for _, row in sorted(found, key=lambda item: -item[0])[:MAX_NEAR]]
+    notes = [(text, ids[:MAX_FILES]) for text, ids in ((OPEN, [] if rows else opened), (SCANNED, scans)) if ids]
+    return {"lead": NEAREST, "rows": rows, "notes": notes} if rows or notes else None
+
+
+def collect(folder, documents, question, retrieved=(), *, statement=False):
     """{"rows": [{"id", "position", "where", "text", "bare"}], "notes": [(sentence, [ids])]}, or None to keep the
     plain notice. `bare` marks a sentence that does not write the asked number itself. A recognized scan among the
-    `retrieved` documents is always named, since its words may misread the number."""
+    `retrieved` documents is always named, since its words may misread the number. A held `statement` is not about an
+    amount, so a document that names no other record also gives its other sentences on the question."""
     names = evidence.SourceNames(documents)
     scope = names.select(question, {part["id"] for doc in documents for part in doc.get("parts") or [doc]})
     owners = amount_binding.subjects(names.pattern.sub(" ", question))
@@ -383,6 +452,7 @@ def collect(folder, documents, question, retrieved=()):
     # Every asked number has to be in these originals. Otherwise one record would stand in for the missing other.
     if not all(any(want.matches(owner) for _, here in found.values() for owner in here) for want in owners):
         return None
+    words = _words(names.pattern.sub(" ", question))
     rows, many, elsewhere, unnumbered, partial, size = [], [], [], [], [], 0
     scans = [doc["id"] for doc in documents if (doc.get("scans") or Path(doc["name"]).suffix.lower() in IMAGES)
              and (doc["id"] in found or doc["id"] in related or doc["id"] in retrieved)]
@@ -404,6 +474,15 @@ def collect(folder, documents, question, retrieved=()):
             elsewhere.append(ident)
             continue
         length = sum(len(row.shown or row.text) for row, _ in picked)
+        if statement and all(any(want.matches(owner) for want in owners) for owner in found[ident][1] if owner.number):
+            taken = {id(row) for row, _ in picked}
+            near = sorted(((_score(row.shown or row.text, words), i) for i, row in enumerate(listed)
+                           if id(row) not in taken and row.readable and not row.table and len(row.shown or row.text) <= MAX_ROW
+                           and not _MONEY.search(row.text)), key=lambda item: -item[0])
+            keep = {i for score, i in near[:MAX_NEAR] if score}
+            order = {id(row): i for i, row in enumerate(listed)}
+            picked = sorted([*picked, *((listed[i], True) for i in keep)], key=lambda item: order[id(item[0])])
+            length = sum(len(row.shown or row.text) for row, _ in picked)
         if len(rows) + len(picked) > MAX_ROWS or size + length > MAX_TEXT:
             many.append(ident)
             continue
