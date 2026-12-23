@@ -2870,7 +2870,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                     and body.reference_policy != request.get("reference_policy")
                     and any(not choice.confirmed_by_user and not choice.rejected_by_user for choice in column_choice)):
                 raise ServiceError(422, "column_decision_invalid", "自动映射不能同时更改编号读法")
-            if surface != "v1" or profile not in table_import.SUPPORTED_PROFILES or any(
+            if surface != "v1" or profile not in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES) or any(
                     (trial_roles, trial_layout_decision, field_note_policy, reference_trial, subaccount_choice,
                      financial_scope)):
                 raise ServiceError(422, "column_decision_unsupported", "此来源暂不支持采用映射建议")
@@ -3040,6 +3040,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             parsed = _parse(source, body.mode if use_request_mapping else None,
                             chosen_mapping if use_request_mapping else None, suffix=session["suffix"],
                             model_columns=import_column_decision.regions(request),
+                            region_readings=import_column_decision.region_readings(request),
                             source_name=session["filename"],
                             feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
                             table_profile=profile, reference_policy=reference_policy, verified_reference=reference_proof,
@@ -3261,7 +3262,7 @@ def _receipt(raw):
             "self_accounts_count": raw.get("self_accounts_count", 0), "main_matched": raw.get("main_matched", []),
             "accounts_in_batch": raw.get("accounts_in_batch", 0), "main_detected": raw.get("main_detected", [])}
     for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections",
-                "trace_skipped", "trace_withdrawn", "readings", "model_mapping"):
+                "trace_skipped", "trace_withdrawn", "readings", "model_mapping", "column_readings"):
         if key in raw:
             result[key] = raw[key]
     return result
@@ -3483,6 +3484,7 @@ def _run_options(session, request, *, is_table, layout, financial_scope):
         pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
         narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True,
         model_columns=import_column_decision.regions(request),
+        region_readings=import_column_decision.region_readings(request),
         **_member_reading_options(request))
 
 
@@ -3807,6 +3809,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 receipt["readings"] = provenance["readings"]
             if model_mapping := import_column_decision.receipt(request):
                 receipt["model_mapping"] = model_mapping
+            if column_readings := import_column_decision.readings_receipt(request):
+                receipt["column_readings"] = column_readings  # where each answered unit or day order came from
             db.x("insert into import_source_operations(case_id,source_id,batch_id,active) values (?,?,?,true)",
                  [session["case_id"], import_id, receipt["batch_id"]])
             if provenance["parser_version"] in evidence_resolution.PROFILES:
