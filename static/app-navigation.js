@@ -363,6 +363,8 @@
       const pending = handoff;
       if (pending && pending.to.contentWindow === event.source) {
         requestAnimationFrame(() => requestAnimationFrame(() => finishHandoff(pending)));
+        // A minimised, locked or covered window paints no frames; the ready page must not stay covered.
+        setTimeout(() => finishHandoff(pending), 300);
       }
       return;
     }

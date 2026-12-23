@@ -12,6 +12,10 @@ plug-in loader follows that chain). To derive it again for another Harness
 version, trace the files Node loads during the contract tests against a whole
 installation, map them to package roots, add the manifest chain from
 `@deepseek-ai/dsh`, and let the contract tests confirm the subset alone suffices.
+
+Knowledge base questions start the Harness from the same subset with a proxy
+environment that blocks egress. The Harness then also loads `undici`, which no
+review does. Run tests/test_knowledge_agent.py against the installation as well.
 """
 from hashlib import file_digest, sha256
 import json
@@ -50,7 +54,7 @@ SUPPORT_FILES = {
     "realpath.mjs": "3dbbae2fb8f60ccdd18a0bc16b608fde7c2a8206d6c3d0d6f606f7c39d4dd0cb",
 }
 # Every package a review run loads, and the packages whose manifests lead the
-# Harness from its command-line package to those.
+# Harness from its command-line package to those. `undici` is for knowledge base questions.
 PACKAGES = (
     "@deepseek-ai/cordis", "@deepseek-ai/cordis-plugin-group", "@deepseek-ai/cordis-plugin-loader",
     "@deepseek-ai/cordis-plugin-timer", "@deepseek-ai/cosmokit", "@deepseek-ai/dsh", "@deepseek-ai/dsh-agent",
@@ -75,7 +79,7 @@ PACKAGES = (
     "@earendil-works/pi-telemetry", "@modelcontextprotocol/client", "@modelcontextprotocol/core", "commander",
     "cross-spawn", "eventsource", "eventsource-parser", "isexe", "node-addon-native-custom-loader",
     "node-addon-require-builtin", "openai", "partial-json", "path-key", "pkce-challenge", "resolve.exports", "semver",
-    "shebang-command", "shebang-regex", "which", "zod",
+    "shebang-command", "shebang-regex", "undici", "which", "zod",
 )
 NATIVE_PACKAGES = {
     "darwin-arm64": ("node-addon-require-builtin-darwin-arm64",),
