@@ -29,7 +29,7 @@ CLAIM = "PAIR-SAME-ASSESSED"
 # is one. The payee's: the payment has one receipt, if it was received at all. Closed around the pair only, a
 # partner booked days apart and missing stays conceivable.
 PAYER_PATH, PAYEE_PATH, NEAR_PATH = "closed_reach_payer", "closed_reach_payee", "closed_around"
-VERSION = "pair-assessed-v4"
+VERSION = "pair-assessed-v5"
 # The three-day rule's own reach, in calendar days: a counterpart is not looked for beyond it.
 HORIZON_DAYS = 3
 # Records of one instant whose possible orders are tried.
@@ -56,6 +56,9 @@ class Rival(NamedTuple):
     why: str | None
 
 
+# A name that is no holder's: an account money waits in, or one masked or unread in part.
+_NO_HOLDER = re.compile("清算|过渡|暂收|暂付|挂账|待处理|待划转|内部户|备付金|应付|应收|[某×●○□?？]")
+_HAN = re.compile("[一-鿿]")
 # Words that make a posting the return, the correction or somebody else's payment of another one.
 _OTHER_EVENT = re.compile(
     "退回|退款|退汇|退票|退还|返还|冲正|冲账|冲红|红冲|冲回|冲销|冲抵|撤销|撤消|撤回|抹账|更正|调账|失败|未入账|挂账"
@@ -186,10 +189,43 @@ def _own_names(rows):
     return {name for row in rows if (name := row["payer_name"] if _paying(row) else row["payee_name"])}
 
 
+def _known_as(ledgers, account):
+    """Every name `account`'s holder is written under: by its own ledger, and beside its number by any other. None
+    can be told where another ledger writes its own holder's name there and `account`'s does not bear it out."""
+    own, others, writers = _own_names(ledgers.get(account, ())), set(), defaultdict(set)
+    rows = [row for ledger in ledgers.values() for row in ledger if row["self_account"] != account]
+    for row in rows:
+        writers[row["self_account"]].update(_own_names([row]))
+    for row in rows:
+        for end in ("payer", "payee"):
+            if row[end + "_account"] == account and (name := row[end + "_name"]):
+                if name in writers[row["self_account"]] and name not in own:
+                    return set()
+                others.add(name)
+    return own | others
+
+
+def _within(short, long):
+    """Whether `short` is `long` with characters left out, wherever they stood."""
+    rest = iter(long)
+    return all(character in rest for character in short)
+
+
+def _strangers(left, right):
+    """Whether no name of one side can be the other's, however it was cut short, transcribed or left unsettled.
+    One wrong character cannot be told from another holder."""
+    if not account_identity.names_apart(left, right) or any(
+            counterparty.is_placeholder(name, name=True) or _NO_HOLDER.search(name) for name in (*left, *right)):
+        return False
+    ours, theirs = ([account_identity.holder(name)[0] for name in side] for side in (left, right))
+    return not any(_within(one, other) or _within(other, one) or sorted(one) == sorted(other)
+                   or bool(_HAN.search(one)) != bool(_HAN.search(other)) for one in ours for other in theirs)
+
+
 def _naming_others(case_id, found):
     """Which records name somebody else than the peer: by a complete number, as written, whose holder (written
-    beside it, or by that number's own ledger in this case) cannot be the peer. A number alone does not: it may
-    be the peer's other card. found: [(record, its other side, the peer's number, the peer's names)]."""
+    beside it, or by that number's own ledger in this case) cannot be the peer (`_strangers`). A number alone does
+    not: it may be the peer's other card. found: [(record, its other side, the peer's number, the peer's names)]."""
     holders = defaultdict(set)
     if accounts := sorted({item[other + "_account"] for item, other, _, _ in found if item[other + "_account"]}):
         for row in db.q_raw(f"""select distinct self_account,case when payer_account=self_account then payer_name
@@ -200,8 +236,8 @@ def _naming_others(case_id, found):
                 and not account_keys.partial_number(number)
                 for number in (item[other + "_account"], item[f"raw_{other}_account"]))
             and item[other + "_account"] != peer
-            and account_identity.names_apart({name for name in {item[other + "_name"], *holders[item[other + "_account"]]} if name},
-                                             {name for name in names if name})
+            and _strangers({name for name in {item[other + "_name"], *holders[item[other + "_account"]]} if name},
+                           {name for name in names if name})
             for item, other, peer, names in found]
 
 
@@ -223,7 +259,7 @@ def _unanswered(case_id, ledgers, row, low, high):
     third = [item for item in ledgers.get(None, ()) if item[other + "_account"] == row["self_account"]]
     back = moved([*ledgers[row[other + "_account"]], *third], paying, low - reach, high + reach)
     here = [item for item in moved(own, not paying, low - 2 * reach, high + 2 * reach) if item["trade_time"]]
-    names = _own_names(own)
+    names = _known_as(ledgers, row["self_account"])
     for item, elsewhere in zip(back, _naming_others(case_id, [(item, other, row["self_account"], names) for item in back])):
         if elsewhere:
             continue
@@ -255,11 +291,8 @@ def competition(case_id, pair, ledgers=None):
                          and wide_low <= stamp <= wide_high)):
                 rivals.append((item, row, side, other))
     rivals.sort(key=lambda found: (found[2] == "payee", found[0]["id"]))
-    asked = []
-    for item, row, side, other in rivals:
-        [own] = [entry for entry in ledgers[row["self_account"]] if entry["id"] == row["id"]]
-        peer = row[other + "_account"]
-        asked.append((item, other, peer, {own[other + "_name"], *_own_names(ledgers.get(peer, ()))}))
+    names = {row["id"]: _known_as(ledgers, row["payee_account" if _paying(row) else "payer_account"]) for row in pair}
+    asked = [(item, other, row[other + "_account"], names[row["id"]]) for item, row, _, other in rivals]
     return tuple(Rival(int(item["id"]), side, "names_another" if elsewhere else None)
                  for (item, _, side, _), elsewhere in zip(rivals, _naming_others(case_id, asked)))
 
@@ -388,8 +421,11 @@ def _check(case_id, group, target, records, originals):
     if any(rival.why is None for rival in rivals):
         raise Refused("pair_rival_open")
     # A return this ledger does not book is another payment's, sent back: this receipt may be it, or this payment
-    # may have come back. Looked for as far as a pending group reaches.
-    if any(_unanswered(case_id, ledgers, row, *_days(row, mirror_pairs.PENDING_DAYS.days - HORIZON_DAYS)) for row in pair):
+    # may have come back. Looked for as far as a counterpart is; where both ledgers lack one, each of the two may
+    # be its own transfer sent back, and that is looked for as far as a pending group reaches.
+    if (any(_unanswered(case_id, ledgers, row, *_days(row)) for row in pair)
+            or all(_unanswered(case_id, ledgers, row, *_days(row, mirror_pairs.PENDING_DAYS.days - HORIZON_DAYS))
+                   for row in pair)):
         raise Refused("pair_return_open")
     spans = _span(pair, group.dated)
     # Around the pair, then over the whole reach of a counterpart: one read of the two ledgers.
