@@ -181,7 +181,7 @@ def test_statistics_short_of_the_interactive_budget_borrow_the_write_headroom(cl
         return summary(*args, **kwargs)
     monkeypatch.setattr(funds_projection, "summary", short)
     response = client.get(f"/api/stats?case_id={cid}")
-    assert response.status_code == 200 and response.json() == expected and borrowed == [True]
+    assert response.status_code == 200 and response.json() == expected and borrowed == [True, True]
     assert db._active_headroom is None
 
 
