@@ -646,12 +646,13 @@ class Region:
         yield squash(self.table.sheet)
         for row in self.notes():
             texts = [squash(text) for text in row]
+            alone = "|账户" if sum(map(bool, texts)) == 1 else ""     # 后面还有值的「某某账户」是标签，不是标题
             for index, text in enumerate(texts):
                 if match := re.match(r"(?:账户类型|账户种类|账户性质|卡种|卡类型|产品|产品名称|产品类型|业务种类)(?::|$)(.*)", text):
                     yield match.group(1) or next((later for later in texts[index + 1:] if later), "")
                 elif match := re.match(r"(?:账单日|(?:本期|最低)?应还(?:款额|金额|款)?|(?:到期)?还款日)(?=:|$)", text):
                     yield match.group()
-                elif any(re.fullmatch(r"[^:,。;!]{0,40}(?:账单|明细|流水|清单|记录|详单|账户|分户账)(?:查询)?(?:表|单)?(?:\(.*\))?", part)
+                elif any(re.fullmatch(rf"[^:,。;!]{{0,40}}(?:账单|明细|流水|清单|记录|详单|分户账{alone})(?:查询)?(?:表|单)?(?:\(.*\))?", part)
                          for part in (text, re.sub(r"[(:]?(?:\d{4}[年/.-]|第\d+页|共\d+页|\d+/\d+|币种|打印).*$", "", text))):
                     yield text
 
@@ -1080,7 +1081,7 @@ class Region:
 
 def _apart(text):
     """账号后隔着空格写的日期、页码、币种不并进账号。"""
-    return re.sub(r"(?<=[0-9A-Za-z*])\s+(?=\d{4}[-/.年]|\d{1,3}/\d|[A-Za-z]{2,})", "|", text)
+    return re.sub(r"(?i)(?<=[0-9a-z*])\s+(?=(?:19|20)\d{2}[-/.年]|\d{1,3}/\d|page|[a-z]{3}(?![0-9a-z]|\s+\d))", "|", text)
 
 
 def _same_name(first, second):
@@ -1122,9 +1123,7 @@ def _read_book(book, owner):
     dated = not any(row.usable and not row.moment for row in book)
     if dated and len(set(clocks)) > 1 and clocks in (sorted(clocks), sorted(clocks)[::-1]):
         tried = [tried[clocks != sorted(clocks)], *tried[2:]]     # 时间已写明顺排或倒排，不再试相反的次序
-    if dated and len(set(clocks)) == len(clocks) \
-            and (clocks in (sorted(clocks), sorted(clocks)[::-1])
-                 or max(item[4] for item in tried[:-2]) <= max(item[4] for item in tried[-2:])):
+    if dated and len(set(clocks)) == len(clocks) and max(item[4] for item in tried[:-2]) <= max(item[4] for item in tried[-2:]):
         tried = tried[-2:]      # 时间互不相同，先后就是确定的；原件次序与时间对不上、又更说得通时才另看原件次序
     elif (same := max(item[4] for item in tried)) and same >= max(item[0] for item in tried) - 1:
         # 同额的几笔倒过来读，每行都正好与标志相反，还会多出一处符合；有一种排法说得通就是正常账
@@ -1160,7 +1159,7 @@ def _read_book(book, owner):
             if kind == "liability":     # 欠款减少是收入
                 return {number: "out" if side == "in" else "in" for number, (side, row) in found.items() if row.minus}
         return {}
-    if bare and _named_kinds(owner) == {"liability"}:   # 标题写明是欠款账：摘要也佐证余额是欠款才作证
+    if bare and "liability" in _named_kinds(owner):   # 标题写明是欠款账：摘要也佐证余额是欠款才作证
         votes = _votes(found, owner)
         if votes["liability"] <= 10 * votes["asset"]:
             return {}

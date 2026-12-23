@@ -1172,6 +1172,25 @@ def test_a_debt_book_written_wholly_in_minus_is_read_as_debt():
     assert read_card(("出", "-100.00", "900.00", "消费"), ("出", "-50.00", "850.00", "消费"), ("进", "-150.00", "1000.00", "还款"))[2] is None
 
 
+def test_a_label_ending_in_account_is_not_a_title():
+    """「自动还款活期账户」后面另有一格写着账号，是标签，不是账单标题。"""
+    label = "自动还款活期账户,SYN-Z9"
+    assert books_of(*day_by_day(*CARD), before=("信用卡对账单", label)) == [(4, "liability")]
+    assert books_of(*day_by_day(*SILENT), before=("个人活期账户",)) == [(3, "asset")]
+    rows = [("出", "-100.00", "100.00", "消费"), ("出", "-50.00", "150.00", "消费"), ("进", "-150.00", "0.00", "还款")]
+    # 标题里两类都有，摘要佐证是欠款的仍按欠款读
+    [region] = tool.regions(tables("a.csv", table("信用卡对账单", "活期账户明细", PLAIN + ",摘要", *day_by_day(*rows)))[0])
+    assert [region.read(number).direction for number in region.numbers()] == ["out", "out", "in"]
+
+
+@pytest.mark.parametrize("written, account", [("6222 0000 0000 0018-1", "6222000000000018-1"), ("6222 0000 0000 0018 CNY", "6222000000000018"),
+                                              ("GB29 NWBK 6016 1331", "GB29NWBK60161331"), ("6222 0000 0000 0018 2026-01-01", "6222000000000018")])
+def test_an_account_written_in_groups_stays_whole(written, account):
+    head = "交易时间,对方账号,收付标志,交易金额,账户余额"
+    [region] = tool.regions(tables("a.csv", table(f"账号：{written},,,,", head, "2026-01-02 09:00:00,SYN-B1,出,10.00,90.00"))[0])
+    assert region.named_account() == {"账号": account} and region.states_account(account)
+
+
 def test_pages_of_two_accounts_in_turn_and_a_masked_first_page():
     head = "交易时间,对方账号,收付标志,交易金额,账户余额"
     def last(*accounts):
