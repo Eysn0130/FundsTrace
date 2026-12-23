@@ -679,81 +679,137 @@ def placeholder_number(number):
             or len(set(text)) == 1 and not text[0].isalnum())
 
 
-def _pairs(facts, majorities):
+def _pairs(facts, majorities, every=None, owing=frozenset()):
     """D6: a posting and its reversal: two rows of one own ledger, counterparty and currency with one issued
     number (never a placeholder such as 0000) and absolute amount, read in opposite directions, of which
     something says one takes the other back (2026-12-23): reversal wording or mark, a minus its table does not
     write as a matter of course, or balances that go and come back. One number alone joins money paid in and
-    out again as often as a reversal, so both rows then count."""
-    groups, ledgers, signs = defaultdict(list), defaultdict(list), defaultdict(Counter)
+    out again as often as a reversal, so both rows then count. ``every``: all the rows, for what stands between
+    two of ``facts``; ``owing``: the (path, row) of ledgers whose balance is a debt."""
+    groups, ledgers = defaultdict(list), defaultdict(list)
+    for fact in facts if every is None else every:
+        ledgers[_ledger(fact)].append(fact)
     for fact in facts:
-        ledger = fact["path"], fact["header"], fact["own"], fact["currency"]
-        ledgers[ledger].append(fact)
-        signs[ledger][fact["flag"], fact["sign"]] += 1
         if not placeholder_number(fact["number"]) and _pairable(fact):
-            groups[(*ledger, fact["number"], fact["amount"])].append(fact)
-    paired = {}
-    for (*ledger, number, _), members in groups.items():
+            groups[_ledger(fact), fact["number"], fact["amount"]].append(fact)
+    paired, read = {}, {}
+    for (ledger, number, _), members in groups.items():
         # Opposite readings; one counterparty as the strict pairing reads it
         # (a row naming none does not differ; two named, different parties
         # are no reversal of each other); a refund is a real movement.
-        if len(members) != 2 or not _partners(*members, majorities):
+        if len(members) != 2 or _apart_by_day(*members):
             continue
-        first, second = members
-        days = {(fact["time"] or "")[:10] for fact in members}
-        if len(days) > 1 and _short_number(number):
-            continue  # A counter that starts again names another posting another day.
-        if not (any(fact.get("reversal") or _taken_back(fact, majorities, signs[tuple(ledger)]) for fact in members)
-                or len(days) == 1 and _own_number(number, days) and _returned(*members, ledgers[tuple(ledger)], majorities)):
-            continue
-        paired[first["path"], first["row"]] = second["row"]
-        paired[second["path"], second["row"]] = first["row"]
+        if ledger not in read:
+            read[ledger] = _Ledger(ledgers[ledger], majorities, owing)
+        if read[ledger].reverses(*members):
+            first, second = members
+            paired[first["path"], first["row"]] = second["row"]
+            paired[second["path"], second["row"]] = first["row"]
     return paired
 
 
-def _short_number(number):
-    """Six digits at most: a counter, not a number issued once."""
-    digits = re.sub(r"[\W_]", "", number or "")
-    return digits.isdigit() and len(digits.lstrip("0")) <= 6
+def _ledger(fact):
+    return fact["path"], fact["header"], fact["own"], fact["currency"]
 
 
-def _own_number(number, days):
-    """Whether a number is long enough to name one posting, and is no date or clock of its day."""
-    digits = re.sub(r"[\W_]", "", number or "")
-    return not _short_number(number) and not (digits.isdigit() and len(digits) <= 17
-                                              and any(digits.startswith(day.replace("-", "")) for day in days))
+def _apart_by_day(first, second):
+    """Whether a counter that starts again (six digits at most) names two postings of different days."""
+    digits = re.sub(r"[\W_]", "", first["number"] or "")
+    return digits.isdigit() and len(digits.lstrip("0")) <= 6 and (first["time"] or "")[:10] != (second["time"] or "")[:10]
 
 
-def _taken_back(fact, majorities, signs):
-    """Whether a row's minus says its money is taken back: beside 进; beside 出 where the table writes more
-    payments without one; or against the sign of its 收入/支出 column. A signed amount alone is a direction."""
-    if fact["column"]:
-        usual = majorities.get((fact["path"], fact["header"], fact["column"]))
-        return usual is not None and fact["sign"] != usual
-    return fact["sign"] == "-" and (fact["flag"] == "in" or fact["flag"] == "out" and signs["out", "+"] > signs["out", "-"])
+def _own_number(fact):
+    """Whether a number names one posting: no short counter, no date, no clock of its own row."""
+    digits = re.sub(r"[\W_]", "", fact["number"] or "")
+    if not digits.isdigit():
+        return True
+    clock = re.sub(r"\D", "", fact["time"] or "")[:14]
+    return len(digits.lstrip("0")) > 6 and not (digits[:8] == clock[:8] and (
+        digits in (clock[:8], clock[:12], clock) or len(digits) == 14 and bool(fact.get("midnight"))))
 
 
-def _returned(first, second, ledger, majorities):
-    """Whether the balances prove a payment came back at once: B, B - a, B in neighbouring rows, which also
-    join the rows before and after them. An order the clock leaves open must not read the other way round."""
-    paid, back = sorted((first, second), key=lambda fact: _read(fact, majorities) != "out")
-    if _read(paid, majorities) != "out" or any(fact.get("balance") is None for fact in (paid, back)):
-        return False
-    rows = [fact for fact in ledger if fact.get("balance") is not None and fact.get("time")]
-    if len({bool(fact.get("utc")) for fact in rows}) != 1:
-        return False
-    amount, start, low = Decimal(paid["amount"]), Decimal(back["balance"]), Decimal(paid["balance"])
-    left, went = _clock(paid), _clock(back)
-    if left > went or start - amount != low or any(left < _clock(fact) < went for fact in rows):
-        return False
-    others = [fact for fact in rows if fact is not paid and fact is not back]
-    earlier = max((_clock(fact) for fact in others if _clock(fact) < left), default=None)
-    later = min((_clock(fact) for fact in others if _clock(fact) > went), default=None)
-    tied = [fact for fact in others if _clock(fact) in (left, went)]
-    before = {Decimal(fact["balance"]) for fact in others if _clock(fact) == earlier} | {Decimal(fact["balance"]) for fact in tied}
-    after = [fact for fact in others if _clock(fact) == later] + tied
-    return (start in before and not (left == went and low in before)
-            and (not after or any(abs(Decimal(fact["balance"]) - start) == Decimal(fact["amount"]) for fact in after)))
+class _Ledger:
+    """One own ledger, read once: its rows by the clock, and what its minus means."""
+
+    def __init__(self, rows, majorities, owing):
+        self.majorities = majorities
+        self.owing = any((fact["path"], fact["row"]) in owing for fact in rows)
+        # flagged_books turned the plain rows of a ledger written the wrong way round, not those with a minus.
+        self.turned = any(fact["basis"] == BOOK_BASIS for fact in rows)
+        signs = Counter((self.flag(fact), fact["sign"]) for fact in rows if fact["flag"] and not fact["held"])
+        self.plain_payments = signs["out", "+"] > signs["out", "-"]
+        timed = [fact for fact in rows if fact["time"] and fact["status"] != "other"]
+        self.ticks, self.place = [], {}
+        if len({bool(fact.get("utc")) for fact in timed}) != 1:
+            return
+        untimed = {fact["time"][:10] for fact in timed if fact.get("midnight")}
+        ticks = defaultdict(list)
+        for fact in timed:
+            moment = _clock(fact)
+            day = fact["time"][:10] in untimed
+            ticks[datetime.combine(moment.date(), datetime.min.time(), moment.tzinfo) if day else moment].append(fact)
+        for index, moment in enumerate(sorted(ticks)):
+            self.ticks.append(ticks[moment])
+            self.place.update(((fact["path"], fact["row"]), index) for fact in ticks[moment])
+
+    def flag(self, fact):
+        return _turned(fact["flag"]) if self.turned and fact["sign"] == "-" else fact["flag"]
+
+    def taken_back(self, fact):
+        """Whether a row's minus says its money is taken back: beside 进; beside 出 where the table writes more
+        payments without one; or against the sign of its 收入/支出 column. A signed amount alone is a direction."""
+        if fact["column"]:
+            usual = self.majorities.get((fact["path"], fact["header"], fact["column"]))
+            return usual is not None and fact["sign"] != usual
+        return fact["sign"] == "-" and (self.flag(fact) == "in" or self.flag(fact) == "out" and self.plain_payments)
+
+    def direction(self, fact):
+        """The way the money went: a minus that takes money back turns the flag beside it."""
+        if fact["column"] or not fact["flag"] or fact["held"]:
+            return _read(fact, self.majorities)
+        return _turned(self.flag(fact)) if self.taken_back(fact) else self.flag(fact)
+
+    def reverses(self, first, second):
+        if first.get("reversal") or second.get("reversal"):
+            return _partners(first, second, self.majorities)
+        if not _partners(first, second, self.majorities, self.direction):
+            return False
+        if self.taken_back(first) or self.taken_back(second):
+            return not self.denied(first) and not self.denied(second)
+        return self.returned(first, second)
+
+    def change(self, fact):
+        amount = Decimal(fact["amount"])
+        return amount if (self.direction(fact) == "in") != self.owing else -amount
+
+    def balance(self, fact):
+        balance = fact.get("balance") if fact.get("chain_balance", True) else None
+        return None if balance is None else Decimal(balance)
+
+    def denied(self, fact):
+        """Whether the balances before a row say it moved the other way."""
+        at, balance = self.place.get((fact["path"], fact["row"])), self.balance(fact)
+        if at is None or balance is None:
+            return False
+        before = {self.balance(other) for other in [*self.ticks[at], *(self.ticks[at - 1] if at else ())] if other is not fact}
+        return balance - self.change(fact) not in before and balance + self.change(fact) in before
+
+    def returned(self, first, second):
+        """Whether the balances prove a payment came back at once: B, B - a, B in neighbouring rows, which also
+        join the rows before and after them. Any row whose place the clock leaves open decides nothing."""
+        paid, back = sorted((first, second), key=lambda fact: self.direction(fact) != "out")
+        left, went = (self.place.get((fact["path"], fact["row"])) for fact in (paid, back))
+        low, start = self.balance(paid), self.balance(back)
+        if (None in (left, went, low, start) or not left or went - left not in (0, 1)
+                or any(len(self.ticks[at]) != (2 if left == went else 1) for at in (left, went))
+                or paid["time"][:10] != back["time"][:10] or not _own_number(paid) or not _own_number(back)
+                or start + self.change(paid) != low):
+            return False
+        before = {self.balance(fact) for fact in self.ticks[left - 1]}
+        after = self.ticks[went + 1] if went + 1 < len(self.ticks) else ()
+        return (start in before and not (left == went and low in before)
+                and (not after or any(fact.get("amount") is not None and self.balance(fact) is not None
+                                      and abs(self.balance(fact) - start) == Decimal(fact["amount"]) for fact in after)))
 
 
 def _pairable(fact):
@@ -837,7 +893,10 @@ def _partners(first, second, majorities, read=None):
     read = read or (lambda fact: _read(fact, majorities))
     # The first of account and name that both write decides; a name may be written two ways beside one account.
     party = next((key for key in ("counter", "counter_name") if first.get(key) and second.get(key)), None)
-    return (read(first) != read(second) and (party is None or first[party] == second[party])
+    names = sorted((first[party], second[party]), key=len) if party else ("", "")
+    # A bank cuts a long name short: 某某有限公司 and 某某有限 are one.
+    same = names[0] == names[1] or party == "counter_name" and len(names[0]) >= 4 and names[1].startswith(names[0])
+    return (read(first) != read(second) and same
             and not first["refund"] and not second["refund"])
 
 
@@ -874,7 +933,8 @@ def _reversal_pairs(facts, majorities, paired, proven=None, ranks=None):
             if named:
                 candidates = [item for item in members if item is not fact and item["number"] == named
                               and item["amount"] == fact["amount"] and (item["path"], item["row"]) not in taken
-                              and _pairable(item) and _partners(fact, item, majorities, read)]
+                              and _pairable(item) and not _apart_by_day(item, fact)
+                              and _partners(fact, item, majorities, read)]
                 if len(candidates) == 1:
                     pair(fact, candidates[0])
                 continue
@@ -1366,7 +1426,8 @@ def decide(facts, unlocated):
     def watched(fact):
         return fact.get("strict") and (fact["coded"] or fact["held"] and fact.get("strict_claim", True))
     unwatched = [fact for fact in facts if not watched(fact)]
-    paired = _pairs(unwatched, majorities) if PAIRS else {}
+    owing = {(fact["path"], fact["row"]) for ledger, _, verdict, _ in books if verdict == "owing" for fact in ledger}
+    paired = _pairs(unwatched, majorities, facts, owing) if PAIRS else {}
     if PAIRS:
         # The direction the chain proves for a reversal, before the balance
         # pairs it (high 4): read with the D6 pairs and reversal class broken.
@@ -1375,7 +1436,7 @@ def decide(facts, unlocated):
         paired.update(_reversal_pairs(unwatched, majorities, paired, early, ranks))
     # The partner each watched row would have by D6: a pair the strict
     # pairing then refuses is counted by its proven directions and marked.
-    candidates = _pairs([fact for fact in facts if fact.get("strict")], majorities) if PAIRS else {}
+    candidates = _pairs([fact for fact in facts if fact.get("strict")], majorities, facts, owing) if PAIRS else {}
     candidates = {(fact["path"], fact["row"]): candidates[fact["path"], fact["row"]] for fact in facts
                   if watched(fact) and (fact["path"], fact["row"]) in candidates}
     # The shared balance chain (F16), broken at the reversal class (F69).

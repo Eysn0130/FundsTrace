@@ -423,6 +423,19 @@ def test_m1_two_flagged_rows_with_one_number_count(client, make_case):
     assert _money_flows(client, case_id) == [(A, B, "100.00"), (A, C, "30.00"), (B, A, "100.00")]
 
 
+def test_m1_a_minus_beside_out_with_no_balance_is_no_reversal_of_money_received(client, make_case):
+    """100.00 进 N1 and -100.00 出 N1, one plain 出: nothing says what the minus means. The receipt counts,
+    the other row waits for 2+1 (until 2026-12-23 the number alone took both out)."""
+    case_id = make_case("M1 minus")
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易流水号"]
+    view, job = _import(client, case_id, "flagged.csv", _csv(headers, [
+        ["2030-06-01 09:00:00", A, B, "100.00", "进", "CNY", "SYN-N1"],
+        ["2030-06-01 10:00:00", A, B, "-100.00", "出", "CNY", "SYN-N1"],
+        ["2030-06-01 11:00:00", A, C, "30.00", "出", "CNY", "SYN-N2"]]))
+    assert _money_flows(client, case_id) == [(A, C, "30.00"), (B, A, "100.00")]
+    assert _records(client, case_id, view)[3]["reason_code"] == "negative_amount"
+
+
 @pytest.mark.parametrize("wording", ["冲正", "撤销"])
 def test_m1_a_flagged_row_pairs_by_its_flag_beside_reversal_wording(client, make_case, wording):
     case_id = make_case(f"M1 {wording}")

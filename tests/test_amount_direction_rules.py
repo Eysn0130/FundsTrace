@@ -252,10 +252,10 @@ def test_booked_signed_rows_questions_and_pairs_survive_a_case_package(client, m
         ["2030-02-01 11:05:00", A, D, "7.00", "出", "", "CNY", "SYN-P3"]]))
     # SYN-P1: 100.00 -> 80.00 proves 出 -20.00 a payment.
     # SYN-P3: -7.00 进 contradicts its sign (a question) and 7.00 出 reads out;
-    # its minus beside 进 takes the payment back, so they pair by D6 and
-    # neither counts.
+    # a minus beside 进 takes received money back, so both are money out and
+    # no pair: 7.00 出 counts, the other waits (2026-12-23).
     before = (_money_flows(client, case_id), _totals(_stats(client, case_id)))
-    assert before == ([(A, B, "20.00"), (B, A, "10.00")], {"CNY": "30.00"})
+    assert before == ([(A, B, "20.00"), (A, D, "7.00"), (B, A, "10.00")], {"CNY": "37.00"})
     _, restored = export_import(client, case_id)
     assert (_money_flows(client, restored), _totals(_stats(client, restored))) == before
 
