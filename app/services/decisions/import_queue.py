@@ -621,6 +621,22 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return "stale"
         return import_assessed.verify(region, field, target_column, policy)
 
+    def reviewed(result):
+        """Whether the reviewer's answer may stand: its unit's own review threshold, the target column
+        read in the investigation and the program's whole-column check. Otherwise the answer keeps the
+        treatment of an unmeasured one."""
+        if (not reviews_calibrated or result.answer not in scope["fields"] or result.confidence is None
+                or not result.terminal_matched or not result.witness_delivered):
+            return False
+        checks[result.answer] = check = assess(result.answer)
+        if isinstance(check, str):
+            return check
+        found = calibration.checked_unit(DOMAIN, check, *unit[1:])
+        if found is None or found.review_threshold is None or result.confidence < found.review_threshold:
+            return False
+        granted[result.answer] = found
+        return True
+
     def material(decision):
         column = decision.payload["column"]
         return {"header_sha256": _header_digest(headings), "heading_sha256": _heading_digest(headings[column]),
@@ -716,6 +732,11 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                     reason = "review_abstained"
                 elif result.answer == "direction" and not (result.terminal_matched and result.witness_delivered):
                     reason = "review_vote_unmeasured"
+                elif (stands := reviewed(result)) == "stale":
+                    return "stale"
+                elif stands:
+                    # Checked whole, under a unit whose review votes were measured.
+                    pass
                 elif (DIRECTION_HINT_VERSION and not narrowed
                       and decision.review_gate.reason == "review_vote_unmeasured"
                       and decision.gate.reason == "confidence_below_gate"
@@ -728,21 +749,6 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                     if region is None or not active():
                         return "stale"
                     reason = _direction_refusal(region, target_column, require_pair=True)
-                elif reviews_calibrated and result.answer in scope["fields"]:
-                    # Only the unit's own review threshold can let this answer stand. The program
-                    # still has to check the whole column, and the target column must have been read.
-                    checks[result.answer] = check = assess(result.answer)
-                    if isinstance(check, str):
-                        return check
-                    entry_ = calibration.checked_unit(DOMAIN, check, *unit[1:])
-                    if not check.supported:
-                        reason = check.reason
-                    elif (entry_ is None or entry_.review_threshold is None or not result.terminal_matched
-                            or not result.witness_delivered or result.confidence is None
-                            or result.confidence < entry_.review_threshold):
-                        reason = "review_vote_unmeasured"
-                    else:
-                        granted[result.answer] = entry_
                 # Keep every unmeasured answer outside automatic admission.
                 elif not review_measured:
                     # A further look is not a newly grounded first answer.

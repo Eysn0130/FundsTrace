@@ -10,6 +10,7 @@ from app.services import import_column_decision
 from app.services.decisions import calibration, import_agreement, import_assessed, import_queue, review
 from test_automatic_table_import import preview
 from test_decisions_import_queue import asked_column, attempts, models, staged  # noqa: F401
+from test_decisions_review import runtime  # noqa: F401
 from test_folder_evidence import complete
 from test_import_column_decision import repreview
 
@@ -217,3 +218,45 @@ def test_the_user_can_confirm_an_assessed_choice_as_their_own(client, make_case,
     ready = _submit(client, case, view, decision, confirmed_by_user=True).raise_for_status().json()
     [used] = complete(client, case, ready, ready=True)["result"]["model_mapping"]
     assert (used["basis"], used["model_suggested"]) == ("manual_override", True)
+
+
+# The third column is the direction here, as the review stub reads it.
+REVIEWED = ("交易时间,交易金额,标记,账号,对方,余额\n"
+            "2026-01-01 10:01:00,10.00,借,SYN-A,SYN-B,90.00\n"
+            "2026-01-01 10:02:00,30.00,贷,SYN-A,SYN-C,120.00\n"
+            "2026-01-01 10:03:00,5.50,借,SYN-A,SYN-B,114.50\n").encode()
+
+
+@pytest.mark.parametrize("confidence, threshold, tools, admission", [
+    (0.97, 0.95, True, "auto"), (0.90, 0.95, True, None), (0.97, None, True, None), (0.97, 0.95, False, None)])
+def test_a_reviewed_answer_stands_only_past_the_units_review_threshold_with_the_column_read(
+        client, make_case, monkeypatch, runtime, confidence, threshold, tools, admission):
+    from test_decisions_review import Answers, gateway
+    from test_official_review_tools import agent_review, calls
+
+    class Reviewer(Answers):
+        def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None,
+                                tools=(), thinking=False, reasoning=None):
+            if not tools:
+                return {"choice": "direction"}
+            looks = [calls("column_profile", {"column": 3})] if self.looks else []
+            return agent_review(self, [*looks, gateway.says({"answer": "direction", **(
+                {"confidence": confidence} if threshold else {})})], prompt, offers, read, fresh, binding,
+                tools=tools, answer_schema=answer_schema, thinking=thinking)
+
+    provider = Reviewer({"d1-2b": ("direction", .9), "d3-nano": ("NEW", .9)}, None)
+    provider.looks = tools
+    runtime(provider)
+    model = calibration.model_revision(client.app.state.model_runtime, review.REVIEW_VERSION)
+    assert model is not None
+    monkeypatch.setattr(calibration, "ENTRIES", (calibration.Entry(
+        "import", import_assessed.CLAIM, PATH, import_assessed.question(False), model, 0.9, threshold, 300, 0, "0" * 64),))
+    case = make_case()
+    view = preview(client, case, REVIEWED)
+    assert import_queue.settle(client.app, 20)
+    found = [d["admission"] for d in staged(client, case, view).raise_for_status().json()["decisions"]]
+    assert found == ([admission] if admission else [])
+    if admission:
+        [decision] = staged(client, case, view).json()["decisions"]
+        ready = _submit(client, case, view, decision).raise_for_status().json()
+        assert complete(client, case, ready, ready=True)["result"]["ok"] == 3

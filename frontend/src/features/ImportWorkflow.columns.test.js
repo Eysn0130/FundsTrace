@@ -1,4 +1,4 @@
-import { expect, test, vi } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { api } from '../lib/api';
 import { createImportWorkflow } from './import-workflow.mjs';
 
@@ -119,7 +119,7 @@ test.each(['direction', 'self_account', 'self_name', 'counter_account', 'counter
 
 function summaryResult() {
   const row = { ...suggestion('summary'), basis: 'model_header_choice', admission: 'auto',
-    gate: { material_version: 'import-column-use-v12', threshold_basis: 'summary_column_holdout',
+    gate: { material_version: 'import-column-use-v13', threshold_basis: 'summary_column_holdout',
       measurement_sha256: 'f'.repeat(64) }, agreement: { admitted: true },
     proof: { kind: 'summary_column_agreement', version: 'summary-column-v3' } };
   return { planned: true, pending: 0, decisions: [row], questions: [
@@ -558,4 +558,78 @@ test('restored completed suggestions can only start a separate manual review', a
     expect(flow.snapshot().items[0]).toMatchObject({ importId: 'N', phase: 'ready', columnHistory: false });
     expect(commit).not.toHaveBeenCalled();
   } finally { flow.dispose(); }
+});
+
+describe('columns the server checked whole and holds adoptable', () => {
+  const assessed = field => ({ ...suggestion(field), basis: 'model_header_choice', admission: 'auto',
+    agreement: { admitted: true, reason: null }, gate: { threshold_basis: 'calibrated_unit' },
+    proof: { kind: 'assessed_column', level: 'assessed', calibration_sha256: 'c'.repeat(64) } });
+  const settled = rows => ({ planned: true, pending: 0, decisions: rows,
+    questions: rows.map(row => ({ position: row.position, column: row.column, state: 'decided' })) });
+  function late({ rows, automatic = true, changed = [] }) {
+    const calls = { commits: [], repreviews: [], late: [], reads: 0 };
+    const flow = createImportWorkflow({
+      target: { caseId: '1', name: 'SYN' }, signal: new AbortController().signal,
+      client: {
+        preview: async () => preview('first', { automatic, column_questions: rows.length }),
+        repreview: async (importId, body) => { calls.repreviews.push(body); return preview(importId, { automatic: false }); },
+        commit: async importId => { calls.commits.push(importId); return { case_id: '1', import_id: importId, started: true }; },
+        job: async importId => ({ case_id: '1', import_id: importId, stage: 'done', source_available: true, withdrawn: false,
+          request: { ready_revision: revision },
+          result: { ok: 2, batch_id: `batch-${importId}`, source_id: importId, table_summary: { accepted: 2 } } }),
+        previewLateColumns: async (importId, body) => {
+          calls.late.push([importId, body]);
+          return { import_id: 'second', committed: false, changed, preview: preview('second', { automatic: false, table_summary: { accepted: 3 } }) };
+        },
+        columnDecisions: async () => { calls.reads++; return { revision, ...settled(rows) }; },
+      },
+    });
+    return { flow, calls };
+  }
+
+  test('the rule result goes in first, then one replacement carries every column without a click', async () => {
+    const { flow, calls } = late({ rows: [assessed('direction'), assessed('summary')] });
+    try {
+      await flow.upload(() => [{ name: 'first', size: 1 }]);
+      await until(() => calls.commits.length === 2 && flow.snapshot().items[0].phase === 'done');
+      expect(calls.commits).toEqual(['first', 'second']);
+      expect(calls.late).toEqual([['first', { ready_revision: revision, preview_only: true, column_decisions: [
+        { receipt_id: assessed('direction').position, confirmed_by_user: false },
+        { receipt_id: assessed('summary').position, confirmed_by_user: false }] }]]);
+      expect(calls.repreviews).toEqual([]);
+    } finally { flow.dispose(); }
+  });
+
+  test('a different reading of the original waits for the user', async () => {
+    const { flow, calls } = late({ rows: [assessed('direction')], changed: ['rows_changed'] });
+    try {
+      await flow.upload(() => [{ name: 'first', size: 1 }]);
+      await until(() => calls.late.length === 1 && flow.snapshot().items[0].phase === 'ready');
+      expect(calls.commits).toEqual(['first']);
+    } finally { flow.dispose(); }
+  });
+
+  test('a file waiting for the user is read again with the columns and still waits', async () => {
+    const { flow, calls } = late({ rows: [assessed('amount')], automatic: false });
+    try {
+      await flow.upload(() => [{ name: 'first', size: 1 }]);
+      await until(() => calls.repreviews.length === 1);
+      expect(calls.repreviews[0].column_decisions).toEqual([{ receipt_id: assessed('amount').position, confirmed_by_user: false }]);
+      expect(calls.commits).toEqual([]);
+      expect(calls.late).toEqual([]);
+    } finally { flow.dispose(); }
+  });
+
+  test.each([
+    ['one column still needs the user', [assessed('summary'), suggestion('direction')]],
+    ['the check names no calibration', [{ ...assessed('summary'), proof: { kind: 'assessed_column', level: 'assessed' } }]],
+    ['the admission was taken back', [{ ...assessed('summary'), agreement: { admitted: false } }]],
+  ])('nothing is adopted when %s', async (_name, rows) => {
+    const { flow, calls } = late({ rows });
+    try {
+      await flow.upload(() => [{ name: 'first', size: 1 }]);
+      await until(() => calls.reads >= 1 && flow.snapshot().items[0].columnsPending === 0);
+      expect([calls.repreviews, calls.late, calls.commits]).toEqual([[], [], []]);
+    } finally { flow.dispose(); }
+  });
 });
