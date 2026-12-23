@@ -196,6 +196,31 @@ def test_a_posting_that_moved_nothing_is_never_proved_by_an_equal_balance_elsewh
     assert len(still) == 38 and still <= set(outcome(table))
 
 
+@pytest.mark.parametrize("newest_first", [False, True])
+@pytest.mark.parametrize("one_time", [False, True])
+def test_a_posting_the_next_row_does_not_go_on_from_is_not_proved(newest_first, one_time):
+    lead = [(amount, True, False) for amount in (700, -210, 930, -440, 350, -160, 870)]
+    def held_rows(rows):
+        if one_time:
+            rows = [[row[0][:10] + " 09:00:00", *row[1:]] for row in rows]
+        table = [HEAD_ROW, *(rows[::-1] if newest_first else rows)]
+        return outcome(table), [n for n, row in enumerate(table, 1) if row[7] == RUNNING]
+    # The first posting did not happen; a later one on that day brings the balance it would have opened with.
+    first, noted = held_rows(moves([(-100, False, True), (100, True, False), (-30, True, False), *lead], opening=500))
+    assert first == noted
+    # It prints the balance it would have left; the next row goes on from the one before.
+    rows = moves([*lead, (-100, False, True), (-50, True, False), *lead], opening=500)
+    rows[7][8] = str(Decimal(rows[7][8]) - 100)
+    claimed, noted = held_rows(rows)
+    assert claimed == noted
+    # Rows of one moment printed out of turn, all of them moved, are still told.
+    rows = moves([*lead, (-37, True, True), (-53, True, True), (-71, True, False), *lead], opening=500)
+    for row in rows[7:10]:
+        row[0] = rows[7][0]
+    rows[7], rows[8] = rows[8], rows[7]
+    assert held_rows(rows)[0] == []
+
+
 def test_accounts_printed_in_turn_are_each_read_by_their_own_balance():
     steps = [(amount, True, i == 5) for i, amount in enumerate((700, -210, 930, -440, 350, -160, 870, -280))]
     books = [moves(steps), moves(steps, opening=77, book="SYN-OTHER")]

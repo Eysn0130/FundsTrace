@@ -1,5 +1,5 @@
 """Exclude source-reported applications and non-postings from bank cash."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from bisect import bisect_right
 from datetime import datetime, timedelta
 import json
@@ -312,7 +312,8 @@ def _off_chain(entries, rows, gaps):
     was, so it repeats an earlier row's. Two proofs count, in one account and
     currency. Either both printed neighbours close with it; or its balance is
     its own alone, and the one it opens with is that of exactly one row, not
-    later than it. A row without a balance, beside a waiting row or first in
+    later than it, from which no other row goes on. Where the table lacks a
+    row, that shows agreement with the balances printed, no more. A row without a balance, beside a waiting row or first in
     its ledger has neither. The order of printing, and the sign of a debt's
     balance, are told by the other rows: every reading that closes half as
     many steps as the best has to agree.
@@ -338,10 +339,12 @@ def _off_chain(entries, rows, gaps):
             # steps[n]: whether the printed pair (n, n + 1) closes under this reading.
             readings[step, turn] = [closes(*((n, n + 1) if step == 1 else (n + 1, n)), turn) for n in range(len(ledger) - 1)]
         totals = {reading: sum(steps) for reading, steps in readings.items()}
-        holders = defaultdict(list)
-        for row, _, balance in ledger:
+        holders, moments, opened = defaultdict(list), Counter(), Counter()
+        for row, moved, balance in ledger:
             if balance is not None:
                 holders[balance].append(row)
+                moments[balance, stamps[row]] += 1
+                opened.update((turn, balance - turn * moved) for turn in (1, -1))
         for number, (row, moved, balance) in enumerate(ledger):
             if row not in rows or not moved or balance is None:
                 continue
@@ -351,13 +354,15 @@ def _off_chain(entries, rows, gaps):
             likely = [reading for reading, count in others.items() if count * 2 >= best]
             if best < _CHAIN_STEPS or not all(beside(row, ledger[n][0]) for n in (number - 1, number + 1) if 0 <= n < len(ledger)):
                 continue
-            alone = not any(stamps[other] == stamps[row] for other in holders[balance] if other != row)
-            if alone and all(0 <= number - step < len(ledger) and all(readings[step, turn][n] for n in around)
-                             for step, turn in likely):
+            if not all(0 <= number - step < len(ledger) for step, _ in likely):
+                continue  # the first of its ledger
+            if moments[balance, stamps[row]] == 1 and all(readings[reading][n] for reading in likely for n in around):
                 off.discard(row)
             elif len(holders[balance]) == 1:
-                before = [holders.get(balance - turn * moved, ()) for turn in {turn for _, turn in likely}]
-                if all(len(found) == 1 and stamps[found[0]] <= stamps[row] for found in before):
+                # No other row may start from the same balance: one that does shows this posting left it there.
+                before = [(turn, balance - turn * moved) for turn in {turn for _, turn in likely}]
+                if all(opened[turn, start] == 1 and len(found := holders.get(start, ())) == 1
+                       and stamps[found[0]] <= stamps[row] for turn, start in before):
                     off.discard(row)
     return off
 
