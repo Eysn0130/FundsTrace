@@ -211,6 +211,22 @@ def test_a_late_answer_without_a_live_unit_leaves_the_batch_alone(client, make_c
     assert active_sources(case) == [view["import_id"]] and sessions(case) == 1
 
 
+def test_an_import_with_a_column_the_user_confirmed_is_not_replaced_without_them(
+        client, make_case, calibrated, monkeypatch):
+    from app.services import import_column_decision
+    from test_import_column_apply import active_sources, sessions
+
+    case = make_case()
+    view = preview(client, case, LEDGER)
+    decision = _offer(client, case, view)
+    complete(client, case, view, ready=True)
+    monkeypatch.setattr(import_column_decision, "frozen", lambda _request: [
+        {"basis": import_column_decision.CONFIRMED, "field": "summary"}])
+    refused = _late(client, case, view, decision)
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "column_apply_needs_review"
+    assert active_sources(case) == [view["import_id"]] and sessions(case) == 1
+
+
 def test_the_user_can_confirm_an_assessed_choice_as_their_own(client, make_case, calibrated):
     case = make_case()
     view = preview(client, case, LEDGER)
