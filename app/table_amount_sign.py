@@ -1021,13 +1021,12 @@ def flagged_books(facts):
     - "reversed": three rows at least and half the ledger are against their
       flags, none agrees, and the balance is money held and never negative.
       The balances decide the whole ledger, the rows they do not reach included.
-    - "rows": most agree. A row against its flag, by the balance chain's
-      written order too, waits: a flag written wrong and a row left out of
-      the export look the same.
+    - "rows": one or two rows are against, or most agree. A row left out of
+      the export explains each row against its flag, so the flag stands with
+      its breakpoint; only the row's own balances before and after, which
+      leave no room for one, make it wait.
     - "mostly": most are against, in money held: the balances decide the rows
       they prove, and the others wait.
-    - "contradicted": one or two rows against, in a ledger the balances hardly
-      reach: they wait.
     - "question": anything else. No row has a direction (2+1).
     """
     ledgers = defaultdict(list)
@@ -1062,7 +1061,7 @@ def flagged_books(facts):
         elif not same:
             verdict = ("reversed" if meaning == "held" and solvent and not minus and len(against) >= 3
                        and len(against) * 2 >= len(spoken) else
-                       "contradicted" if len(against) < 3 and len(against) * 2 < len(spoken) - 1 else "question")
+                       "rows" if len(against) < 3 and len(against) * 2 < len(spoken) - 1 else "question")
         elif min(same, len(against)) * 5 >= same + len(against):
             verdict = "question"
         elif same > len(against):
@@ -1108,8 +1107,7 @@ def flag_outcomes(books, proven, paired):
             if _plain_flag(fact) or fact["basis"] == BOOK_BASIS:
                 if verdict == "reversed":
                     outcomes[key] = ("direction", fact["direction"], BOOK_BASIS)
-                elif verdict == "question" or (verdict in {"contradicted", "rows"} and fact["row"] in against
-                                               and chain == _turned(fact["flag"])):
+                elif verdict == "question" or verdict == "rows" and fact["row"] in against and fact.get("witness"):
                     outcomes[key] = ("question", BOOK_CONFLICT)
                 elif verdict == "mostly" and allowed != {fact["flag"]}:
                     outcomes[key] = (("direction", _turned(fact["flag"]), RUNNING_BASIS)
@@ -1140,8 +1138,12 @@ def flag_outcomes(books, proven, paired):
             peers = plain + proofs[fact["flag"], True] if fact["held"] else plain
             if minus_is_out and not fact["held"] and plain["in"] * 5 < plain.total():
                 peers = {"out"}
-            if verdict == "question" or minus_is_out and (proved[key] == "in" or not proved[key] and set(peers) == {"in"}):
-                direction = None  # A balance against the table's own way of writing it may be a row left out.
+            if minus_is_out and verdict in {"stand", "rows"} and not fact.get("witness") and "in" in {proved[key], *peers} \
+                    and plain["in"] * 5 < plain.total():
+                # A balance against the table's own way of writing a payment may be a row left out.
+                direction = "out", "explicit_direction", proved[key] == "in"
+            elif verdict == "question" or minus_is_out and (proved[key] == "in" or not proved[key] and set(peers) == {"in"}):
+                direction = None
             elif proved[key]:
                 direction = proved[key], WITNESS_BASIS if fact.get("witness") else RUNNING_BASIS
             elif len(peers) == 1:

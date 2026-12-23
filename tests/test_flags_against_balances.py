@@ -157,14 +157,15 @@ def test_a_ledger_against_its_flags_whose_kind_is_not_shown_has_no_direction(cli
     assert {"flag", "balance"} <= {cell["role"] for cell in question["cells"]}
 
 
-def test_one_row_against_its_flag_in_a_right_ledger_waits(client, make_case):
-    """A flag written wrong and a row left out of the export show the same balances."""
+def test_one_row_against_its_flag_in_a_right_ledger_counts_as_written(client, make_case):
+    """A row left out of the export explains it: the flag stands, and the breakpoint is kept."""
     movements = [("in" if number % 2 else "out", f"{number + 1}.10", "转账") for number in range(12)]
     rows = _book(A, movements)
     rows[5][4] = FLAG[OTHER[movements[5][0]]]
     case_id, records = _read(client, make_case, rows)
-    assert _money_flows(client, case_id) == _flows(A, [*movements[:5], *movements[6:]])
-    assert _undecided(records) == [7]
+    way, amount, text = movements[5]
+    assert _money_flows(client, case_id) == _flows(A, [*movements[:5], (OTHER[way], amount, text), *movements[6:]])
+    assert not _undecided(records) and records[7]["details"].get("balance_chain_breakpoint")
 
 
 def test_a_ledger_half_against_its_flags_has_no_direction(client, make_case):
@@ -346,8 +347,8 @@ def test_two_rows_with_a_balance_do_not_turn_the_rest(client, make_case):
     for row in rows[3:]:
         row[5] = ""
     case_id, records = _read(client, make_case, rows)
-    assert _undecided(records) == [3, 4]
-    assert _money_flows(client, case_id) == _flows(A, [movements[0], *movements[3:]])
+    assert not _undecided(records) and records[3]["details"].get("balance_chain_breakpoint")
+    assert _money_flows(client, case_id) == _flows(A, [movements[0], *(("in", *row[1:]) for row in movements[1:3]), *movements[3:]])
 
 
 def test_the_banks_own_classification_is_read_before_the_summary(client, make_case):
@@ -368,7 +369,7 @@ def test_an_overdrawn_ledger_printed_out_of_order_waits(client, make_case):
     assert _money_flows(client, case_id) == [] and len(_undecided(records)) == 3
 
 
-def test_one_minus_the_balances_read_as_received_waits_where_every_payment_has_one(client, make_case):
+def test_one_minus_the_balances_read_as_received_is_a_payment_where_every_payment_has_one(client, make_case):
     """Every 出 is written with a minus and every 进 without: a row left out may make one look received."""
     movements = [("out", "20.00", "转账"), ("in", "35.00", "转账"), ("out", "7.00", "转账"), ("out", "11.00", "转账"),
                  ("in", "4.00", "转账"), *(("out", f"{number}.30", "转账") for number in range(1, 6))]
@@ -378,5 +379,5 @@ def test_one_minus_the_balances_read_as_received_waits_where_every_payment_has_o
     for row in kept[3:]:  # 22.00 more came in before the 11.00 than the export shows.
         row[5] = f"{Decimal(row[5]) + 22:.2f}"
     case_id, records = _read(client, make_case, kept)
-    assert _money_flows(client, case_id) == _flows(A, [*movements[:3], *movements[4:]])
-    assert _undecided(records) == [5]
+    assert _money_flows(client, case_id) == _flows(A, movements)
+    assert not _undecided(records) and records[5]["details"].get("balance_chain_breakpoint")
