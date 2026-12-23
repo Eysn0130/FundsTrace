@@ -667,7 +667,7 @@ describe('the common import workspace', () => {
     fireEvent.change(screen.getByRole('searchbox', { name: '搜索导入文件' }), { target: { value: 'b.xlsx' } });
     expect(screen.getByRole('treeitem', { name: /b.xlsx/ })).toBeTruthy();
     expect(screen.queryByRole('treeitem', { name: /a.csv/ })).toBeNull();
-    expect(document.querySelector('.ft-file-counts')?.textContent).toBe('完成 2');
+    expect(document.querySelector('.ft-file-counts')?.textContent).toBe('完成 1未计入 1');
     expect(document.querySelector('.ft-overall')).toBeNull();
     fireEvent.change(screen.getByRole('searchbox', { name: '搜索导入文件' }), { target: { value: '' } });
     expect(screen.queryByRole('treeitem', { name: /b.xlsx/ })).toBeNull();
@@ -702,7 +702,7 @@ describe('the common import workspace', () => {
     expect(document.querySelector('.ft-overall .ft-counts')).toBeNull();
     const fileList = screen.getByRole('tree', { name: '导入文件' }).closest('aside')!;
     expect(within(fileList).getByRole('heading', { name: '导入文件' })).toBeTruthy();
-    expect(document.querySelector('.ft-file-counts')?.textContent).toBe('完成 2');
+    expect(document.querySelector('.ft-file-counts')?.textContent).toBe('完成 1未计入 1');
     expect((document.querySelector('.ft-result-data') as HTMLElement).hidden).toBe(true);
     expect((document.querySelector('.ft-full-summary') as HTMLElement).hidden).toBe(true);
     expect(document.querySelector('.ft-import-footer > span')).toBeNull();

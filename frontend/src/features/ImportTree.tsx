@@ -21,6 +21,12 @@ export function bookedNothing(node?: ImportTreeNode) {
   const counts = node?.dispositions;
   return !!counts && Object.values(counts).some(Boolean) && !counts.imported && !counts.duplicate && !counts.removed && !counts.cancelled;
 }
+/** How many files under a settled source booked nothing. Attachments and unread members are told apart already. */
+export function filesBookedNothing(node: ImportTreeNode): number {
+  if (node.attachment || node.failure) return 0;
+  return node.kind === 'folder' || node.kind === 'archive' ? node.children.reduce((total, child) => total + filesBookedNothing(child), 0)
+    : bookedNothing(node) ? 1 : 0;
+}
 export function importState(item: ImportItem, node?: ImportTreeNode) {
   if (item.job?.withdrawn) return { label: '已撤回', icon: 'import-circle-minus', tone: 'muted', active: false };
   if (item.phase === 'failed') return { label: '失败', icon: 'import-circle-x', tone: 'danger', active: false };
