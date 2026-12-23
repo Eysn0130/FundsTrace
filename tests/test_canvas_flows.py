@@ -512,3 +512,15 @@ def test_part_of_the_own_name_is_the_own_side(ask):
 def test_the_own_side_put_at_length_is_no_name(ask, words):
     assert ask()(party=words, by="对方") == ask()(party="本方", by="对方")
     assert "没有查到" not in ask()(payer=words)
+
+
+def test_a_question_of_both_ways_is_never_answered_by_half(ask):
+    paid, received = canvas_flows.MONEY
+    asked = ask()
+    asked.facts.question = "这个账户一共转出去多少钱，又收进来多少？"
+    whole = {str(total(way=way, currency=currency)) for way in "出入" for currency in ("CNY", "USD")} - {"0"}
+    for money in (paid, received):
+        text = asked(money=money).replace(",", "")
+        assert "反过来看" in text and all(amount in text for amount in whole), (money, whole)
+    asked.facts.question = "这个账户一共转出去多少钱？"
+    assert "反过来看" not in asked(money=paid)

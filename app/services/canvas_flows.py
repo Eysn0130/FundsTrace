@@ -483,7 +483,10 @@ class Flows:
     def _back(self, db, given, told=True):
         """The other direction under the same conditions: one side of a dealing is easily taken for the whole of it."""
         named = [name for name in ("payer", "payee") if not _ours(given.get(name, OWN), self.facts.own)]
-        if given.get("by", "不分组") != "不分组" or len(named) != 1 or "trade_no" in given:
+        # Asked for what went out and what came in, and given one of them: the other half is part of the answer.
+        half = not named and "party" not in given and len({"payer", "payee"} & given.keys()) == 1 and (
+            _PAID_WORD.search(self.facts.question) and _RECEIVED_WORD.search(self.facts.question))
+        if given.get("by", "不分组") != "不分组" or len(named) != 1 and not half or "trade_no" in given:
             return ""
         swapped = {"payer": "payee", "payee": "payer"}
         # 借款 comes back as 还款: held to the one word, the books would seem to say it never did.
