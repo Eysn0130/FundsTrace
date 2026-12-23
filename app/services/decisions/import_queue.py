@@ -347,7 +347,7 @@ def _layout(case_id, import_id, preview):
         # Complete ledgers often have dozens of unrelated metadata columns.
         # A missing optional field opens only the physical columns with a
         # relevant heading. Never read the source on this request path.
-        hints = {n: table_import._model_confirm_headings(labels[n - 1].removesuffix(f" [列{n}]"), summary["profile"])
+        hints = {n: _open_uses(labels[n - 1].removesuffix(f" [列{n}]"), summary["profile"])
                  for n in targets}
         fields = _open_fields(unique.get(key, {}), reasons[key], present.get(key, set()),
                               hints={field for names in hints.values() for field in names})
@@ -373,7 +373,7 @@ _OTHER_NOTE = re.compile(
 
 
 def _column_roles(heading, profile):
-    roles = table_import._model_confirm_headings(heading, profile)
+    roles = _open_uses(heading, profile)
     if ("summary" in roles or "channel" in roles) and _OTHER_NOTE.fullmatch(table_import._norm(heading)):
         return tuple(role for role in roles if role not in {"summary", "channel"})
     return roles
@@ -1022,7 +1022,7 @@ def _field_shape(field, column, region, profile):
         # A second, still unassigned currency statement is evidence too.
         # Never silence a conflict by binding just the model's preference.
         currencies = [n for n, label in region.headings.items() if n != column
-                      and "currency" in table_import._model_confirm_headings(label, profile)]
+                      and "currency" in _open_uses(label, profile)]
     if field in table_financial.MONEY_FIELDS:
         _, factor, unit = table_import._header_parts(heading, profile)
         money = {"index": 0, "factor": factor, "unit": unit,
@@ -1138,6 +1138,11 @@ RULE_FIELDS = (*_CHAIN_FIELDS, "direction")
 _NOT_BOOK_BALANCE = re.compile(r"可用|可支取|可使用|可提现|冻结|透支|avl|available|usable"
                                r"|交易前|记账前|发生前|上次|上笔|上一|前次|期初|原余额|before|opening|previous",
                                re.IGNORECASE)
+
+
+def _open_uses(heading, profile):
+    """The uses a heading leaves open to a question, in an archive member as in the same table alone."""
+    return table_import._model_confirm_headings(heading, profile, table_import.READING_PROFILES)
 
 
 def _chain_money(text):
@@ -1436,7 +1441,7 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
         if not fields:
             # A remembered marker can take the last compatible choice.
             # Preserve a separate note ruled out for the remaining field.
-            hints = table_import._model_confirm_headings(headings[column], policy)
+            hints = _open_uses(headings[column], policy)
             if set(scope["region_fields"]).intersection(hints):
                 skipped.append((position, key, COLUMN_ROLE_CONFLICT))
             continue

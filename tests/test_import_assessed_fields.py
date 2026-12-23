@@ -154,3 +154,21 @@ def test_an_answer_reaches_only_its_own_member(client, make_case, models, monkey
         held.setdefault(row["summary"][2:] or "SYN-A", []).append(row["balance"])
     assert sorted(held["SYN-A"]) == sorted(held["SYN-D"]) == ["114.50", "120.00", "90.00"]
     assert held["SYN-E"] == [None] * 3
+
+
+def test_a_member_is_asked_what_the_same_table_alone_is(client, make_case, models):
+    from app.services import import_column_decision
+    from app.services.decisions import import_queue
+
+    models[1]["answer"] = lambda _role, _text: ("NONE", 0.99)
+    content = ("交易时间,本方账号,对方账号,收支标志,交易金额,本次余额,业务事由\n"
+               "2026-01-01 10:01:00,SYN-A,SYN-B,支出,10.00,90.00,货款\n"
+               "2026-01-01 10:02:00,SYN-A,SYN-C,收入,30.00,120.00,退款\n").encode()
+    asked = []
+    for name, data in (("合成.csv", content), ("合成.zip", _zip({"甲/明细.csv": content}))):
+        case = make_case(name)
+        view = preview(client, case, data, filename=name)
+        assert import_queue.settle(client.app, 10)
+        questions = staged(client, case, view).json()["questions"]
+        asked.append(sorted(question["position"].split(":", 1)[1] for question in questions))
+    assert asked[0] and asked[0] == asked[1]
