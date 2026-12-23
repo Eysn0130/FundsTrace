@@ -659,8 +659,9 @@ def _retained_until(ledger, anchor_span):
     if _other_ledgers_between(case_id, account, anchor, anchor_span[0], end, [int(anchor["id"])], others=ledger.others):
         return None
     span = known[int(anchor["id"])]["trade_time"], debit["trade_time"]
-    if not (balance_chain.closed_rows(case_id, account, ledger.currency, *span)
-            or balance_chain.closed_by_time(case_id, [(account, ledger.currency, *span)])[0]):
+    # Either order will do; the times are the quicker one to read.
+    if not (balance_chain.closed_by_time(case_id, [(account, ledger.currency, *span)])[0]
+            or balance_chain.closed_rows(case_id, account, ledger.currency, *span)):
         return None
     if unposted_may_cancel(case_id, account, ledger.currency, anchor_span[0], end):
         return None
