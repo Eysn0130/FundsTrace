@@ -12,6 +12,7 @@ which cells the records two first answers chose differ.
 from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
+from os.path import commonprefix
 from typing import NamedTuple
 import unicodedata
 
@@ -57,14 +58,43 @@ def rows(case_id, records, codes, parts):
     found = originals(case_id, records, allow_document_header=True)
     if not found:
         raise Unavailable("source_unavailable")
+    regions = _registered(case_id, found.values())
     result = []
     for record, code, part in zip(records, codes, parts, strict=True):
-        entry, cells, raw = found[int(record.id)]
-        uses = {cell["column"]: tuple(cell["fields"]) for cell in cells}
+        entry, _cells, raw = found[int(record.id)]
+        uses = regions[_region(entry)]
         result.append(Row(code, part, record, entry["member_path"], entry["sheet"], int(entry["header_scope"]),
                           int(entry["source_row"]),
                           tuple((column, heading, value, uses.get(column, ())) for column, heading, value in raw)))
     return tuple(result)
+
+
+def _region(entry):
+    return entry["source_id"], entry["member_path"], str(entry["header_scope"])
+
+
+def _registered(case_id, found):
+    """{table region: {column: uses}}. A row may stop before the last columns: a missing cell is a missing value,
+    its column keeps the use it was registered with."""
+    from .. import trace_review
+
+    regions, layouts = {}, {}
+    for entry, cells, _raw in found:
+        uses = regions.setdefault(_region(entry), {})
+        for cell in cells:
+            if cell["fields"]:
+                uses[cell["column"]] = tuple(cell["fields"])
+        layouts.setdefault(_region(entry), entry)
+    for region, entry in layouts.items():
+        # Exactly the roles the original cells were read with (`trace_review._original_cells`).
+        named = {}
+        for item in trace_review._original_layout(case_id, entry)[1]:
+            manual = item.get("field") in trace_review.ACCOUNT_CARD_FIELDS and item.get("basis") == "manual_override"
+            if item.get("column_index") and str(item.get("header_row")) == region[2] and not manual:
+                named.setdefault(int(item["column_index"]), []).append(item["field"])
+        for column, fields in named.items():
+            regions[region].setdefault(column, tuple(dict.fromkeys(fields)))
+    return regions
 
 
 def _use(uses):
@@ -92,10 +122,10 @@ def _text(version, head, found, rivals, *, registered_only):
 def build(version, head, found, rivals, options):
     """The `evidence.Dossier` of one question. Too long with every column, it keeps the registered columns and
     names the others; still too long, the question is over budget. No record and no rival is ever cut."""
-    refs = {row.code: tuple(row.record.source) for row in found}
-    refs.update(_cell_codes(found))
+    records = {row.code: tuple(row.record.source) for row in found}
 
-    def done(text, over=None):
+    def done(text, over=None, registered_only=False):
+        refs = {**records, **_cell_codes(found, registered_only)}
         return evidence.Dossier(version, None if over else text, refs, tuple(rivals),
                                 sha256(text.encode("utf-8")).hexdigest(), over)
 
@@ -105,21 +135,26 @@ def build(version, head, found, rivals, options):
     room = evidence.DOSSIER_CHARS - len(evidence._dump(options))
     if len(text) > room:
         text = _text(version, head, found, rivals, registered_only=True)
-    return done(text) if len(text) <= room else done(text, "chars")
+        return done(text, None if len(text) <= room else "chars", registered_only=True)
+    return done(text)
 
 
-def _cell_codes(found):
-    """Codes ("R2C10") of the filled free-text cells, then of the undecided ones while the list stays short."""
+def _cell_codes(found, registered_only):
+    """Codes ("R2C10") of the shown, filled free-text cells, then of the undecided ones while the list is short."""
     def codes(wanted):
         return {f"{row.code}C{column}": (*row.record.source, column) for row in found
                 for column, _heading, value, uses in row.cells
                 if value is not None and str(value).strip() and wanted(uses)}
 
     texts = codes(lambda uses: bool(_TEXT_USES.intersection(uses)))
-    undecided = codes(lambda uses: not uses)
+    undecided = {} if registered_only else codes(lambda uses: not uses)
     if len(texts) > MAX_CELL_CODES:
         return {}
     return {**texts, **undecided} if len(texts) + len(undecided) <= MAX_CELL_CODES else texts
+
+
+# A witness that rereads whole rows cites them as records; every other one cites the cells it showed.
+_WHOLE_ROWS = frozenset({"route_bounds"})
 
 
 class Inquiry(NamedTuple):
@@ -131,23 +166,28 @@ class Inquiry(NamedTuple):
     witnesses: tuple[str, ...]
 
     def cites_original(self, verdict, reads):
-        """Whether this review itself reread, through a witness tool, every record its answer stands on."""
+        """Whether this review itself reread, through a witness tool, every record its answer stands on or cites
+        to exclude a rival. A comparison counts only for the rows whose cell values it showed."""
         if verdict is None:
             return False
-        needed = {self.dossier.refs[code][:2] for code in verdict.basis}
-        seen = {tuple(place[:2]) for name, _digest, places in reads if name in self.witnesses for place in places}
+        cited = {*verdict.basis, *(code for _rival, _why, refs in verdict.excluded for code in refs)}
+        needed = {self.dossier.refs[code][:2] for code in cited}
+        seen = {tuple(place[:2]) for name, _digest, places in reads if name in self.witnesses for place in places
+                if len(place) == 3 or name in _WHOLE_ROWS}
         return bool(needed) and needed <= seen
 
 
 # --- two rows side by side ------------------------------------------------------------------------------------
 
-_ENDS = ("account", "card", "name", "bank", "bank_name")
+# An account and a card column of one end write the same party's number in two ways: they are read together.
+_ENDS = {"account": "number", "card": "number", "name": "name", "bank": "bank", "bank_name": "bank"}
+_SIDES = {"self": "本方", "counter": "对方", "payer": "付款", "payee": "收款"}
+_KIND_NAMES = {"number": "账号或卡号", "name": "户名", "bank": "开户行"}
 _MONEY = frozenset({"amount", "income_amt", "expense_amt"})
 _TIME = frozenset({"trade_time", "time_part"})
-# What each ledger writes from its own side: two ledgers of one transfer differ here by nature.
+# What each ledger writes from its own side: two ledgers of one transfer differ here by nature, two rows of
+# one ledger do not.
 _OWN = frozenset({"direction", "balance", "posting_order"})
-_NUMBERS = frozenset({"payer_account", "payee_account", "self_account", "counter_account",
-                      "payer_card", "payee_card", "self_card", "counter_card"})
 
 
 def _frame(use, way, ends):
@@ -157,9 +197,11 @@ def _frame(use, way, ends):
     if use in _TIME:
         return "trade_time"
     side, _, kind = use.partition("_")
-    if kind not in _ENDS or way not in ("in", "out"):
+    if kind not in _ENDS or side not in _SIDES:
         return use
-    kind = "bank" if kind == "bank_name" else kind
+    kind = _ENDS[kind]
+    if way not in ("in", "out"):
+        return f"{side}_{kind}"
     own, other = ("payer", "payee") if way == "out" else ("payee", "payer")
     turned = {"self": own, "counter": other} if ends else {own: "self", other: "counter"}
     return f"{turned.get(side, side)}_{kind}"
@@ -181,66 +223,145 @@ def _plain(cells):
     return [unicodedata.normalize("NFKC", value).strip() for _column, _heading, value in cells]
 
 
-def _same_money(left, right):
+def _same_figure(left, right):
     try:
-        return (left.amount is not None and right.amount is not None and bool(left.currency)
-                and left.currency == right.currency and Decimal(left.amount) == Decimal(right.amount))
+        return Decimal(left) == Decimal(right)
     except InvalidOperation:
         return False
 
 
-def _judge(key, ours, theirs, left, right):
-    """"same", "equal" (one value written two ways), "open" (cannot be compared) or "differ", and a short note."""
+def _party(record, side):
+    """The account the program registered for one end of a record, "" when it registered none."""
+    if side in ("self", "counter"):
+        return (record.account if side == "self" else record.counterpart) or ""
+    if record.way not in ("in", "out"):
+        return ""
+    return (record.account if (side == "payer") == (record.way == "out") else record.counterpart) or ""
+
+
+def _numbers(side, exact, ours, theirs, left, right):
+    """One end's account and card numbers. A number not written in full never agrees or disagrees; an end the
+    program already registered as one account is not told apart by the two numbers written for it."""
     from ... import account_keys
 
+    def full(cells):
+        return {key for *_place, value in cells if not account_keys.partial_number(value) and "*" not in value
+                and (key := account_keys.spelling_key(value))}
+
+    partial = any(account_keys.partial_number(value) or "*" in value for *_place, value in (*ours, *theirs))
+    keys = full(ours), full(theirs)
+    if keys[0] & keys[1] or exact and not partial:
+        return ("same" if exact else "equal"), ""
+    registered = _party(left, side), _party(right, side)
+    if registered[0] and registered[0] == registered[1]:
+        return "open", "写的号码不同或未写全，已登记为同一账户"
+    if partial:
+        return "open", "号码未写全"
+    if not all(keys):
+        return "open", "不是可核对的号码"
+    return "differ", ""
+
+
+def _moment(exact, left, right):
+    if left.utc != right.utc:
+        return "open", "时间基准不同"
+    if left.day_only or right.day_only:
+        if left.time.date() != right.time.date():
+            return "differ", ""
+        return "open", "同日，至少一方没有时刻"
+    if left.time == right.time and left.minute_only == right.minute_only:
+        return ("same" if exact else "equal"), "都只到分钟" if left.minute_only else ""
+    (low, high), (first, last) = _span(left), _span(right)
+    if low <= last and first <= high:
+        return "open", "时间范围重叠，先后不定"
+    return "differ", f"相差{abs((left.time - right.time).total_seconds()):.0f}秒"
+
+
+def _judge(key, ours, theirs, left, right):
+    """"same", "equal" (one value written two ways), "open" (cannot be compared) or "differ", and a short note."""
     exact = [value for *_place, value in ours] == [value for *_place, value in theirs]
+    agreed = "same" if exact else "equal"
+    if key == "currency":
+        if not left.currency or not right.currency:
+            return "open", "币种未核定"
+        return (agreed if left.currency == right.currency else "differ"), ""
     if key == "amount":
         # The same digits under another unit or currency are another amount: only the registered figures count.
         if not left.currency or not right.currency or left.amount is None or right.amount is None:
             return "open", "币种或金额未核定"
-        return ("same" if exact else "equal", "") if _same_money(left, right) else ("differ", "")
+        return (agreed if left.currency == right.currency and _same_figure(left.amount, right.amount)
+                else "differ"), ""
     if key == "trade_time":
-        if left.utc != right.utc:
-            return "open", "时间基准不同"
-        if left.day_only or right.day_only:
-            if left.time.date() != right.time.date():
-                return "differ", ""
-            return "open", "同日，至少一方没有时刻"
-        (low, high), (first, last) = _span(left), _span(right)
-        if left.time == right.time:
-            return ("same" if exact else "equal"), ""
-        if low <= last and first <= high:
-            return "open", "时间范围重叠，先后不定"
-        return "differ", f"相差{abs((left.time - right.time).total_seconds()):.0f}秒"
+        return _moment(exact, left, right)
+    # The three below are read here only for two rows of one ledger (`_compared`).
+    if key == "direction":
+        if not {left.way, right.way} <= {"in", "out"}:
+            return "open", "方向不明"
+        return (agreed if left.way == right.way else "differ"), ""
+    if key == "balance":
+        if left.balance is None or right.balance is None:
+            return "open", "余额未核定"
+        return (agreed if left.currency == right.currency and _same_figure(left.balance, right.balance)
+                else "differ"), ""
+    side, _, kind = key.partition("_") if isinstance(key, str) else ("", "", "")
+    if side in _SIDES and kind == "number":
+        return _numbers(side, exact, ours, theirs, left, right)
+    if kind == "name" and any("*" in value or "＊" in value for *_place, value in (*ours, *theirs)):
+        return "open", "户名未写全"
     if exact:
         return "same", ""
-    if key in _NUMBERS:
-        values = [value for *_place, value in (*ours, *theirs)]
-        keys = [{account_keys.spelling_key(value) for *_place, value in side} for side in (ours, theirs)]
-        if keys[0] == keys[1] and None not in keys[0]:
-            return "equal", ""
-        if any(account_keys.partial_number(value) for value in values):
-            return "open", "号码未写全"
-        return "differ", ""
     return ("equal" if _plain(ours) == _plain(theirs) else "differ"), ""
 
 
 _KINDS = {"differ": "不同", "open": "不能比", "equal": "同值异写", "one": "仅一方有", "own": "各账自记"}
 
 
+# Two texts alike for this long are shown from `_BEFORE` characters before their first difference.
+_ALIKE, _BEFORE = 24, 6
+
+
 def _label(key):
-    return f"未定列{_show(key[1])}" if isinstance(key, tuple) else USES.get(key, key)
+    if isinstance(key, tuple):
+        return f"未定列{_show(key[1])}"
+    side, _, kind = key.partition("_")
+    return _SIDES[side] + _KIND_NAMES[kind] if side in _SIDES and kind in _KIND_NAMES else USES.get(key, key)
+
+
+def _unplaced(key, left, right, ends, both):
+    """An end's cell of rows whose direction is unknown: which end of the transfer it writes cannot be told."""
+    side, _, kind = key.partition("_") if isinstance(key, str) else ("", "", "")
+    if side not in _SIDES or kind not in _KIND_NAMES or {left.way, right.way} <= {"in", "out"}:
+        return False
+    return not both or ends and side in ("self", "counter")
+
+
+def _one_ledger(left, right):
+    return bool(left.account) and left.account == right.account
+
+
+def _ways(left, right):
+    """The two rows' registered directions, always stated: split income and expense columns show none."""
+    names = {"out": "支出", "in": "收入"}
+    first, second = names.get(left.record.way), names.get(right.record.way)
+    text = f"{left.code}登记为{first or '方向不明'}，{right.code}登记为{second or '方向不明'}"
+    if first and second:
+        if _one_ledger(left.record, right.record):
+            return text + ("（同一账本内一收一支）" if first != second else "（同一账本内同向）")
+        return text + ("（两本账同向，不是一付一收）" if first == second else "（两本账一付一收）")
+    return text
 
 
 def _compared(left, right):
     """[(kind, aligned use, left cells, right cells, note), ...] in the order they matter."""
     # Rows of one ledger are read from that ledger's side, rows of two ledgers by the transfer's ends.
-    ends = left.record.account != right.record.account
+    ends = not _one_ledger(left.record, right.record)
     ours, theirs = _aligned(left, ends), _aligned(right, ends)
     found = []
     for key in dict.fromkeys((*ours, *theirs)):
         mine, other = ours.get(key, []), theirs.get(key, [])
-        if key in _OWN:
+        if _unplaced(key, left.record, right.record, ends, bool(mine and other)):
+            kind, note = "open", "收付方向不明，对不齐两端"
+        elif key in _OWN and (ends or key == "posting_order"):
             kind, note = "own", ""
         elif not mine or not other:
             kind, note = "one", ""
@@ -253,9 +374,19 @@ def _compared(left, right):
                                            order.get(item[0], -1)))
 
 
-def _cells_text(name, cells):
-    return "、".join(f"{name}列{column}{_show(heading) if heading is not None else '（无表头）'}={_show(value)}"
+def _cells_text(name, cells, skip=0):
+    return "、".join(f"{name}列{column}{_show(heading) if heading is not None else '（无表头）'}="
+                    + (f"第{skip + 1}字起" if skip else "") + _show(value[skip:])
                     for column, heading, value in cells) or f"{name}无值"
+
+
+def _pair_text(left, mine, right, other):
+    """Both sides' cells; two long texts that begin alike are shown from shortly before they part."""
+    skip = 0
+    if len(mine) == len(other) == 1 and mine[0][2] != other[0][2] and max(len(mine[0][2]), len(other[0][2])) > _ALIKE:
+        alike = len(commonprefix((mine[0][2], other[0][2])))
+        skip = alike - _BEFORE if alike > _ALIKE else 0
+    return f"{_cells_text(left.code, mine, skip)}／{_cells_text(right.code, other, skip)}"
 
 
 def compare(left, right):
@@ -264,11 +395,10 @@ def compare(left, right):
     same = [item for item in found if item[0] == "same"]
     listed = [item for item in found if item[0] != "same"]
     counts = {kind: sum(item[0] == kind for item in found) for kind in ("same", *_KINDS)}
-    head = (f"{left.code}与{right.code}原格按用途比对：原样相同{len(same)}项"
+    head = (f"{left.code}与{right.code}原格按用途比对。{_ways(left, right)}。原样相同{len(same)}项"
             + (f"（{'、'.join(_label(item[1]) for item in same)}）" if same else "")
-            + "，" + "，".join(f"{label}{counts[kind]}项" for kind, label in _KINDS.items() if counts[kind])
-            ).removesuffix("，")
-    parts = [f"；{_KINDS[kind]}{_label(key)}：{_cells_text(left.code, mine)}／{_cells_text(right.code, other)}"
+            + "".join(f"，{label}{counts[kind]}项" for kind, label in _KINDS.items() if counts[kind]))
+    parts = [f"；{_KINDS[kind]}{_label(key)}：{_pair_text(left, mine, right, other)}"
              + (f"（{note}）" if note else "") for kind, key, mine, other, note in listed]
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}项未列）" if dropped else ""), LIST)
     # Only cells whose values the text carries are cited: an item agreed in the head names no value.
@@ -302,7 +432,7 @@ def divergence(found: tuple, choices: Mapping[str, str]):
     head = f"首判分歧点：{left.code}与{right.code}"
     if not differing:
         return head + "的登记原格没有不同，须另找能区分两者的依据。"
-    parts = [f"；{_label(key)} {_cells_text(left.code, mine)}／{_cells_text(right.code, other)}"
+    parts = [f"；{_label(key)} {_pair_text(left, mine, right, other)}"
              for _kind, key, mine, other, _note in differing]
     text, _cut, _shown = _fit(head + "不同之处", parts, lambda dropped: "。" + (f"（另{dropped}项未列）" if dropped else ""),
                               DIVERGENCE_CHARS)

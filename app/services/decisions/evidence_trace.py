@@ -309,7 +309,8 @@ def counterpart(case_id, own, name):
     else:
         tail = (f"。对方{_show(_other_number(own))}自己的账本有{ledger}笔记录，前后{COUNTER_HORIZON}天内同币种同金额反向{len(mirrors_found)}笔"
                 + "".join(f"；{_line(item)}{_tied(item)}" for item in mirrors_found[:MAX_ITEMS]))
-    note = "。" + _searched(own, COUNTER_HORIZON if ledger else None) + "。"
+    # Without a known other end nothing was searched, so no range is named.
+    note = "。" + (_searched(own, COUNTER_HORIZON if ledger else None) if ledger is not None else "未查询对方账本") + "。"
     text, cut = render(head + "".join(parts) + tail, LIST - len(note))
     text += note
     numbers = {"counter_columns": len(cells), "blank_cells": sum(value in (None, "") for _c, _h, value in cells),
@@ -447,14 +448,17 @@ def destination_inquiry(found, options, abstain):
         elif code == "ALL":
             requires[code], against[code] = ("R0", *outflows), ("opening:balance",)
         elif code == "RANGE":
-            requires[code], against[code] = ("R0",), ()
+            # The interval speaks for every candidate.
+            requires[code], against[code] = ("R0", *outflows), ()
         elif code == abstain:
             against[code] = ()
         else:
             raise ValueError("a destination option names an outflow, all of them, an interval or the abstention")
     spec = VerdictSpec(tuple(found.refs), found.rivals, requires, abstain=("R0",), against=against,
                        procedure=DESTINATION_PROCEDURE)
-    # `route_bounds` rereads every original of the window; the other two show the cells of the rows they name.
+    # `route_bounds` rereads every original of the window; one that could not compute the interval cites them too,
+    # and then the program's own check of the answer, the same proof, holds nothing either. The other two show
+    # the cells of the rows they name.
     return evidence_dossier.Inquiry(found, spec, ("route_bounds", "compare_cells", "counterpart_cells"))
 
 

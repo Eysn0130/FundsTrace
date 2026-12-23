@@ -723,7 +723,8 @@ def check(name, target, records):
 
 
 def _name(index):
-    return f"#{index + 1}"
+    """The record's code in the dossier and the final answer. The earlier tools' "#n" is Rn (`dossier` says so)."""
+    return f"R{index + 1}"
 
 
 def compare_cells(case_id, group, record, other):
@@ -792,18 +793,14 @@ DOSSIER = "pair-dossier-v1"
 PROCEDURE = "pair-correspondence"
 
 
-def _code(index):
-    return f"R{index + 1}"
-
-
 def competition(group, anchor):
     """The same-pair question's competing explanations, by rival code, with their fixed sentences: every other
     record of the group, two separate payments, and a same-amount row outside the group. The dossier lists
     exactly these and the program's check must enumerate exactly these: both call this function. `anchor` is
     the anchor's index in `group.records`."""
     side = group.records[anchor].side
-    rivals = {f"row:{_code(index)}": (f"{_code(index)}与{_code(anchor)}同侧，它才与所选记录是同一笔"
-                                      if item.side == side else f"{_code(index)}才与{_code(anchor)}是同一笔")
+    rivals = {f"row:{_name(index)}": (f"{_name(index)}与{_name(anchor)}同侧，它才与所选记录是同一笔"
+                                      if item.side == side else f"{_name(index)}才与{_name(anchor)}是同一笔")
               for index, item in enumerate(group.records) if index != anchor}
     rivals["two:separate"] = "所选记录与锚点是两笔不同的收付"
     rivals["outside:rows"] = "本组之外另有同额记录才是对方"
@@ -815,9 +812,9 @@ def dossier(case_id, group, anchor, options):
     from . import evidence_dossier
 
     records = group.records
-    found = evidence_dossier.rows(case_id, records, [_code(index) for index in range(len(records))],
+    found = evidence_dossier.rows(case_id, records, [_name(index) for index in range(len(records))],
                                   [_SIDE[item.side] for item in records])
-    return (evidence_dossier.build(DOSSIER, {"锚点": _code(anchor)}, found, competition(group, anchor), options),
+    return (evidence_dossier.build(DOSSIER, {"锚点": _name(anchor), "编号": "工具返回中的#n即Rn"}, found, competition(group, anchor), options),
             found)
 
 
@@ -828,8 +825,12 @@ def inquiry(found, anchor, options, abstain):
     from .investigate import VerdictSpec
 
     named = [code for code in options if code != abstain]
-    if anchor not in found.refs or any(code not in found.refs or code == anchor for code in named):
-        raise ValueError("every option names another record of the dossier")
+    # An over-budget question has no text and is never asked: only its codes are checked.
+    sides = ({code: row["侧别"] for code, row in json.loads(found.text)["记录"].items()} if found.text
+             else dict.fromkeys(found.refs))
+    if anchor not in sides or any(code not in sides or code == anchor
+                                  or found.text and sides[code] == sides[anchor] for code in named):
+        raise ValueError("every option names a record of the dossier on the other side of the anchor")
     against = {code: tuple(rival for rival in found.rivals if rival != f"row:{code}") for code in named}
     spec = VerdictSpec(tuple(found.refs), found.rivals, {code: (anchor, code) for code in named}, abstain=(anchor,),
                        against={**against, abstain: ()}, procedure=PROCEDURE)

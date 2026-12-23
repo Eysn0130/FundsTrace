@@ -68,7 +68,7 @@ def test_compare_cells_sets_two_ledgers_beside_each_other_by_the_transfers_ends(
 
     assert isinstance(found, evidence.OriginalCells) and found == tool.run(binding, {"record": 1, "other": 2})
     # A's own account is B's other end: the payer and payee agree, though the columns are swapped.
-    assert "付款账号" in found.text.split("；")[0] and "收款账号" in found.text.split("；")[0], found.text
+    assert "付款账号或卡号" in found.text.split("；")[0] and "收款账号或卡号" in found.text.split("；")[0], found.text
     assert "不同交易时间" in found.text and "相差45秒" in found.text and "各账自记余额" in found.text, found.text
     assert found.numbers["differ"] >= 2 and all(type(value) is int for value in found.numbers.values())
     assert {place[:2] for place in found.cited} == {tuple(item.source) for item in group.records[:2]}
@@ -86,7 +86,7 @@ def test_the_pair_review_sees_the_other_end_and_same_amount_rows_with_the_range_
     near = evidence_pair.TOOLS["same_amount_rivals"].run(binding, {"record": 1, "window": "day"})
 
     assert end.numbers["mirror_rows"] == 2 and "前后3天内" in end.text, end.text
-    assert near.numbers["rows"] == near.numbers["in_question"] == 2 and "本组#2" in near.text, near.text
+    assert near.numbers["rows"] == near.numbers["in_question"] == 2 and "本组R2" in near.text, near.text
     for text in (end.text, near.text):
         assert "查询范围：本案已入账记录" in text and text.endswith("未查到不等于没有。")
         assert len(text) <= evidence_pair.LIST
@@ -107,7 +107,7 @@ _USES = ("trade_time", "self_account", "counter_account", "direction", "amount",
 
 def _row(code, way, own, other, *, stamp=_T, amount="100.00", written=None, currency="CNY", day_only=False, extra=()):
     record = Record(id=code[1:], side="payer" if way == "out" else "payee", way=way, account=own, counterpart=other,
-                    time=stamp, day_only=day_only, utc=False, amount=amount, currency=currency,
+                    time=stamp, day_only=day_only, utc=False, amount=amount, currency=currency, balance="7.00",
                     source=("S" + code, 1), wall=stamp)
     values = (str(stamp), own, other, "借" if way == "out" else "贷", written or amount, "7.00")
     cells = tuple((number, use, value, (use,)) for number, (use, value) in enumerate(zip(_USES, values), 1))
@@ -115,7 +115,7 @@ def _row(code, way, own, other, *, stamp=_T, amount="100.00", written=None, curr
         (len(cells) + number, heading, value, uses) for number, (heading, value, uses) in enumerate(extra, 1)))
 
 
-FULL = "6222020200112233445"
+FULL, ACCOUNT = "6222020200112233445", "4000012345678901"
 
 
 @pytest.mark.parametrize("theirs,kind", [
@@ -143,8 +143,8 @@ def test_a_row_with_only_a_date_is_not_told_apart_by_time():
 
 
 def test_rows_of_one_ledger_are_compared_from_that_ledgers_side():
-    found = compare(_row("R1", "out", "SYN-A", "SYN-B"), _row("R2", "out", "SYN-A", "SYN-C"))
-    assert "不同对方账号" in found.text and "付款账号" not in found.text, found.text
+    found = compare(_row("R1", "out", "SYN-A", ACCOUNT), _row("R2", "out", "SYN-A", FULL))
+    assert "不同对方账号或卡号" in found.text and "付款账号" not in found.text, found.text
 
 
 def test_divergence_names_only_the_cells_that_tell_the_chosen_records_apart():
@@ -154,6 +154,114 @@ def test_divergence_names_only_the_cells_that_tell_the_chosen_records_apart():
     assert "R2列7" in text and "货款" in text and "退款" in text and "对方账号" not in text
     assert len(text) <= evidence_dossier.DIVERGENCE_CHARS
     assert divergence(rows, {"d1-2b": "R2", "d3-nano": "DEFER"}) == divergence(rows, {"d1-2b": "R2", "d3-nano": "R2"}) == ""
+
+
+def _end(code, way, *cells, registered="CNY", **record):
+    """A row of bare end cells: (use, value) pairs beside the registered facts."""
+    base = _row(code, way, record.pop("account", "SYN-A" if way == "out" else "SYN-B"),
+                record.pop("counterpart", ""), currency=registered)
+    return base._replace(record=base.record._replace(**record), cells=tuple(
+        (number, use, value, (use,)) for number, (use, value) in enumerate(cells, 1)))
+
+
+@pytest.mark.parametrize("left,right,kind,said", [
+    # One end's card on one book, its account on the other: the number is found in either column.
+    ((("self_account", ACCOUNT), ("self_card", FULL)), (("counter_account", FULL),), "equal", ""),
+    ((("self_account", ACCOUNT), ("self_account", ACCOUNT + "001")), (("counter_account", ACCOUNT),), "equal", ""),
+    # A number not written in full is never the same number, even where both books write it alike.
+    ((("self_account", "6222****3445"),), (("counter_account", "6222****3445"),), "open", "号码未写全"),
+    ((("self_account", "6.22202E+18"),), (("counter_account", "6.22202E+18"),), "open", "号码未写全"),
+    ((("self_account", "6222*3445"),), (("counter_account", "62220011223445"),), "open", "号码未写全"),
+    ((("self_name", "张三"),), (("counter_name", "张*"),), "open", "户名未写全"),
+    ((("currency", "CNY"),), (("currency", "人民币"),), "equal", "")])
+def test_two_ways_of_writing_one_end_are_never_called_different(left, right, kind, said):
+    found = compare(_end("R1", "out", *left), _end("R2", "in", *right))
+    assert found.numbers[kind] == 1 and found.numbers["differ"] == found.numbers["same"] == 0, found.text
+    assert found.numbers["one"] == 0 and said in found.text, found.text
+
+
+def test_an_end_registered_as_one_account_is_not_told_apart_by_its_two_numbers():
+    left = _end("R1", "out", ("self_account", ACCOUNT), account=ACCOUNT)
+    other = _end("R2", "in", ("counter_account", FULL), counterpart=ACCOUNT)
+    assert "已登记为同一账户" in compare(left, other).text and compare(left, other).numbers["open"] == 1
+    assert compare(left, _end("R2", "in", ("counter_account", FULL), counterpart=FULL)).numbers["differ"] == 1
+
+
+def test_currencies_registered_apart_differ_and_an_unregistered_one_is_open():
+    cells = ("currency", "CNY")
+    assert compare(_end("R1", "out", cells), _end("R2", "in", ("currency", "USD"), registered="USD")).numbers["differ"]
+    assert compare(_end("R1", "out", cells), _end("R2", "in", cells, registered="")).numbers["open"] == 1
+
+
+def test_a_minute_beside_a_second_is_open_in_either_case():
+    at = lambda code, way, second, minute: _end(code, way, ("trade_time", f"10:00:{second}"), minute_only=minute,
+                                                time=_T.replace(second=second), wall=_T.replace(second=second))
+    for second in (0, 50):
+        found = compare(at("R1", "out", 0, True), at("R2", "in", second, False))
+        assert found.numbers["open"] == 1 and "先后不定" in found.text, found.text
+
+
+def test_the_registered_directions_are_always_stated():
+    split = lambda code, way, use, account: _end(code, way, (use, "43.00"), account=account)
+    refund = compare(split("R1", "out", "expense_amt", "SYN-A"), split("R2", "in", "income_amt", "SYN-A"))
+    assert "同一账本内一收一支" in refund.text
+    assert "不是一付一收" in compare(split("R1", "out", "expense_amt", "SYN-A"),
+                                split("R2", "out", "expense_amt", "SYN-B")).text
+    # Within one ledger the direction and the balance are true differences, across two they are each book's own.
+    cells = lambda way, text, balance: (("direction", text), ("balance", balance))
+    one = compare(_end("R1", "out", *cells("out", "借", "1.00"), account="SYN-A", balance="1.00"),
+                  _end("R2", "in", *cells("in", "贷", "2.00"), account="SYN-A", balance="2.00"))
+    two = compare(_end("R1", "out", *cells("out", "借", "1.00"), balance="1.00"),
+                  _end("R2", "in", *cells("in", "贷", "2.00"), balance="2.00"))
+    assert (one.numbers["differ"], one.numbers["own"], two.numbers["differ"], two.numbers["own"]) == (2, 0, 0, 2)
+
+
+def test_ends_of_rows_without_a_direction_are_not_matched():
+    ends = lambda own, other: (("self_account", own), ("counter_account", other))
+    found = compare(_end("R1", None, *ends("SYN-A1", "SYN-B1"), account="SYN-A1"),
+                    _end("R2", None, *ends("SYN-B1", "SYN-A1"), account="SYN-B1"))
+    assert found.numbers["open"] == 2 and found.numbers["differ"] == 0 and "对不齐两端" in found.text, found.text
+
+
+def test_long_texts_are_shown_where_they_part():
+    note = lambda code, way, last: _end(code, way, ("summary", "货款" * 20 + last))
+    text = compare(note("R1", "out", "甲"), note("R2", "in", "乙")).text
+    assert "货款甲" in text and "货款乙" in text and "第35字起" in text, text
+
+
+def test_a_missing_last_cell_keeps_its_columns_registered_use(client, make_case):
+    from io import BytesIO
+    from openpyxl import Workbook
+
+    sheet = Workbook()
+    for values in (["交易时间", "本方账号", "对方账号", "借贷标志", "交易金额", "余额", "币种", "摘要"],
+                   ["2041-03-02 09:00:00", A, B, "借", "43.00", "957.00", "CNY", "货款"],
+                   ["2041-03-02 10:00:00", A, B, "借", "43.00", "914.00", "CNY", None]):
+        sheet.active.append(values)
+    out = BytesIO()
+    sheet.save(out)
+    cid = make_case("Synthetic missing last cell")
+    register(client, cid, ("short.xlsx", out.getvalue()))
+    ids = [str(item["id"]) for item in db.q_raw("select id from effective_flows where case_id=? order by trade_time", [cid])]
+    records = evidence_pair.load(cid, ids, neighbours=False).records
+    # Alone, the short row has no neighbour to learn the use from.
+    for chosen in (records, records[1:]):
+        rows = evidence_dossier.rows(cid, chosen, [f"R{n}" for n in range(len(chosen))], [""] * len(chosen))
+        assert rows[-1].cells[-1][1:] == ("摘要", None, ("summary",))
+        packet = json.loads(evidence_dossier.build("t", {}, rows, {}, {}).text)
+        assert len(packet["表"]) == 1 and packet["表"]["T1"]["列号、原表头、用途"][-1] == [8, "摘要", "摘要"]
+
+
+def test_nothing_searched_names_no_range(client, make_case):
+    cid = make_case("Synthetic no other end")
+    blank = [row("09:00:00", A, B, "借", 43, 957), row("10:00:00", A, B, "借", 43, 914)]
+    for item in blank:
+        item[3] = item[4] = ""
+    register(client, cid, book("blank.csv", blank))
+    ids = [str(item["id"]) for item in db.q_raw("select id from effective_flows where case_id=? order by trade_time", [cid])]
+    record = evidence_pair.load(cid, ids, neighbours=False).records[0]
+    text = evidence_trace.counterpart(cid, record, "R1").text
+    assert "未查询对方账本" in text and "查询范围" not in text
 
 
 def _build(count, width, *, unregistered=0):
@@ -167,6 +275,7 @@ def test_a_long_dossier_drops_only_unregistered_columns_names_them_and_never_a_r
     short, long, over = _build(10, 10, unregistered=10), _build(10, 10, unregistered=500), _build(10, 600)
     assert "未列出的列号" not in short.text and '"未定"' in short.text
     packet = json.loads(long.text)
+    assert not any(code.endswith("C8") for code in long.refs)
     assert packet["表"]["T1"]["未列出的列号"] == [8] and len(packet["记录"]) == len(json.loads(short.text)["记录"]) == 10
     assert (over.over, over.text) == ("chars", None)
     assert _build(25, 1).over == "rows"
@@ -186,13 +295,16 @@ def test_a_pair_answer_stands_on_both_records_and_must_have_reread_them(client, 
 
     answer, refusal, _repeats = investigate.read_submission(good, submission)
     assert refusal is None and answer["answer"] == "R2"
+    # A record on the anchor's own side is never offered as its other end.
+    with pytest.raises(ValueError):
+        evidence_pair.inquiry(evidence_pair.dossier(cid, group, 1, {"R3": "x"})[0], "R2", {"R3": "x"}, "DEFER")
     # The chosen record is no rival of itself; an answer without the anchor does not hold together.
     for bad in ({**good, "excluded": [{"rival": "row:R2", "why": "serial_differs", "refs": ["R2"]}]},
                 {**good, "basis": ["R2"]}):
         assert investigate.read_submission(bad, submission)[1] == "contradiction"
     assert investigate.read_submission({**good, "answer": "DEFER", "basis": ["R1"], "excluded": []}, submission)[1] is None
 
-    verdict = investigate.read_verdict(good, asked.spec)
+    verdict = investigate.read_verdict({**good, "excluded": []}, asked.spec)
     places = {code: (*found.refs[code], 7) for code in ("R1", "R2", "R3")}
     assert asked.cites_original(verdict, [("compare_cells", "d", (places["R1"], places["R2"]))])
     assert not asked.cites_original(verdict, [("compare_cells", "d", (places["R1"], places["R3"]))])
@@ -200,8 +312,30 @@ def test_a_pair_answer_stands_on_both_records_and_must_have_reread_them(client, 
     assert not asked.cites_original(verdict, [("case_db_query", "d", (places["R1"], places["R2"])),
                                               ("same_time", "d", (places["R1"], places["R2"]))])
     assert not asked.cites_original(None, [])
+    # A record cited only to exclude a rival was read too, and a comparison that showed no cell of a row is no reading.
+    excluding = investigate.read_verdict(good, asked.spec)
+    first = ("compare_cells", "d", (places["R1"], places["R2"]))
+    assert not asked.cites_original(excluding, [first])
+    assert asked.cites_original(excluding, [first, ("compare_cells", "d", (places["R1"], places["R3"]))])
+    assert not asked.cites_original(verdict, [("compare_cells", "d", (found.refs["R1"], found.refs["R2"]))])
     with pytest.raises(ValueError):
         evidence_pair.inquiry(found, "R1", {"R9": "不在组内", "DEFER": "待核"}, "DEFER")
+
+
+def test_an_interval_stands_on_every_candidate(client, make_case):
+    _cid, _rows, binding = _question_case(client, make_case)
+    options = {"ALL": "全部", "RANGE": "区间", "DEFER": "待核"}
+    found, _ = evidence_trace.destination_dossier(evidence_trace._question(binding), options)
+    asked = evidence_trace.destination_inquiry(found, options, "DEFER")
+    submission = investigate.Submission(tuple(options), asked.spec)
+    reply = {"answer": "RANGE", "confidence": 0.9, "basis": ["R0", "R1", "R2"], "excluded": []}
+
+    assert investigate.read_submission({**reply, "basis": ["R0"]}, submission)[1] == "contradiction"
+    verdict = investigate.read_verdict(reply, asked.spec)
+    assert asked.cites_original(verdict, [("route_bounds", "d", tuple(found.refs[code] for code in reply["basis"]))])
+    # The arrival's own cells say nothing about the outflows, and a record without a shown cell is no reading.
+    assert not asked.cites_original(verdict, [("counterpart_cells", "d", ((*found.refs["R0"], 3),))])
+    assert not asked.cites_original(verdict, [("counterpart_cells", "d", tuple(found.refs.values()))])
 
 
 def _question_case(client, make_case):
@@ -223,18 +357,18 @@ def test_a_destination_question_shows_uses_and_holds_each_option_to_its_own_riva
     against = asked.spec.against
     assert against["R1"] == ("row:R2", "opening:balance") and against["ALL"] == ("opening:balance",)
     assert against["RANGE"] == against["DEFER"] == ()
-    assert set(asked.spec.requires["ALL"]) == {"R0", "R1", "R2"}
+    assert set(asked.spec.requires["ALL"]) == set(asked.spec.requires["RANGE"]) == {"R0", "R1", "R2"}
     with pytest.raises(ValueError):
         evidence_trace.destination_inquiry(found, {**options, "R9": "不在题内"}, "DEFER")
 
     compared = evidence_trace.RECORD_TOOLS["compare_cells"].run(binding, {"record": 1, "other": 2})
-    assert "R1与R2原格按用途比对" in compared.text and "不同对方账号" in compared.text, compared.text
+    assert "R1与R2原格按用途比对" in compared.text and "不同对方账号或卡号" in compared.text, compared.text
     with pytest.raises(ArgumentError):
         evidence_trace.RECORD_TOOLS["compare_cells"].run(binding, {"record": 1, "other": 3})
 
 
 def test_a_column_answer_names_shown_columns_and_its_own_contenders():
-    spec = evidence_import.column_spec(3, [3, 5, 12], {"amount": [12, 5], "balance": [], "NONE": []}, "NONE")
+    spec = evidence_import.column_spec(3, [3, 5, 12], ("amount", "balance", "NONE"), {"amount": [12, 5], "balance": [], "NONE": []}, "NONE")
     assert spec.refs == ("C3", "C5", "C12") and spec.rivals == ("column:5", "column:12")
     assert spec.against == {"amount": ("column:5", "column:12"), "balance": (), "NONE": ()}
     submission = investigate.Submission(("amount", "balance", "NONE"), spec)
@@ -244,7 +378,9 @@ def test_a_column_answer_names_shown_columns_and_its_own_contenders():
     assert investigate.read_submission({**reply, "excluded": named}, submission)[1] == "contradiction"
     assert investigate.read_submission({**reply, "answer": "amount", "excluded": named}, submission)[1] is None
     with pytest.raises(ValueError):
-        evidence_import.column_spec(3, [3, 5], {"amount": [9], "NONE": []}, "NONE")
+        evidence_import.column_spec(3, [3, 5], ("amount", "NONE"), {"amount": [9], "NONE": []}, "NONE")
+    with pytest.raises(ValueError):
+        evidence_import.column_spec(3, [3, 5], ("amount", "balance", "NONE"), {"amount": [5], "NONE": []}, "NONE")
 
 
 def test_the_whole_exchange_reads_the_originals_and_hands_in_one_structured_answer(client, make_case):
