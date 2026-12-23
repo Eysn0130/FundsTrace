@@ -20,7 +20,7 @@ import threading
 
 from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
 from ..cases import ServiceError
-from . import gates, import_agreement, import_columns, import_identity, import_proofs, investigate, registry, review
+from . import calibration, claims, gates, import_agreement, import_assessed, import_columns, import_identity, import_proofs, investigate, registry, review
 from . import procedures
 from .queue import Evidence, Pending, for_app, runtime_revision
 
@@ -565,6 +565,12 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                "packet_version": import_columns.COLUMN_VERSION, "column_context": "roles-and-memory-v9",
                "question_version": import_columns.COLUMN_VERSION, "fields": ",".join(scope["fields"]),
                "threshold": str(import_columns.THRESHOLD), "preview_revision": revision}
+    # The unit an assessed conclusion must be calibrated under before it may enter without the user.
+    unit = (DOMAIN, import_assessed.question(narrowed), calibration.model_revision(runtime(), review.REVIEW_VERSION))
+    calibrated = calibration.binding(*unit)
+    reviews_calibrated = calibration.reviews_measured(*unit)
+    if calibrated != "unmeasured":
+        binding["calibration"] = calibrated
 
     if narrowed:
         binding["question_version"] = import_columns.SCOPED_QUESTION_VERSION
@@ -586,6 +592,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return "stale"
         if not _live(case_id, import_id, revision):
             return "stale"
+        if (calibration.model_revision(runtime(), review.REVIEW_VERSION) != unit[2]
+                or calibration.binding(*unit) != calibrated):
+            return "stale"
         if RULE_ONLY_FIELDS.intersection(scope["fields"]):
             return RULE_ONLY
         # Availability can change without a change to runtime.facts(). Bind
@@ -602,6 +611,15 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     # is in and before adoption: reading the whole region back can take as long
     # as the preview's parse and must not run under the database lock adoption holds.
     shapes = {}
+    # The whole-column check of each answer that reached it, and the calibrated entry it passed.
+    checks, granted = {}, {}
+
+    def assess(field):
+        """`claims.Verified` over the whole region, or "stale"."""
+        region = _whole_region(case_id, import_id, scope)
+        if region is None or not active():
+            return "stale"
+        return import_assessed.verify(region, field, target_column, policy)
 
     def material(decision):
         column = decision.payload["column"]
@@ -680,7 +698,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 context = (f"首包展示 {asked.counts['sample_rows']} 行样值，不能代替整列核证。"
                            f"因篇幅省略、可补查的参照列号为 {omitted}。未授权的身份列不在补查范围内。\n")
                 result = investigate.agent(provider, decision, asked.text, asked.question,
-                                           asked.options, tools, schemas, target, active, supplement=context + procedure,
+                                           asked.options, tools, schemas, target, active,
+                                           require_confidence=reviews_calibrated, supplement=context + procedure,
                                            witness=lambda finding: evidence_import.shows_column(
                                                finding, target, target_column))
             except procedures.ProcedureMismatch:
@@ -709,6 +728,21 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                     if region is None or not active():
                         return "stale"
                     reason = _direction_refusal(region, target_column, require_pair=True)
+                elif reviews_calibrated and result.answer in scope["fields"]:
+                    # Only the unit's own review threshold can let this answer stand. The program
+                    # still has to check the whole column, and the target column must have been read.
+                    checks[result.answer] = check = assess(result.answer)
+                    if isinstance(check, str):
+                        return check
+                    entry_ = calibration.checked_unit(DOMAIN, check, *unit[1:])
+                    if not check.supported:
+                        reason = check.reason
+                    elif (entry_ is None or entry_.review_threshold is None or not result.terminal_matched
+                            or not result.witness_delivered or result.confidence is None
+                            or result.confidence < entry_.review_threshold):
+                        reason = "review_vote_unmeasured"
+                    else:
+                        granted[result.answer] = entry_
                 # Keep every unmeasured answer outside automatic admission.
                 elif not review_measured:
                     # A further look is not a newly grounded first answer.
@@ -785,7 +819,29 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         elif field in import_agreement.SHAPED:
             texts = _whole_column(case_id, import_id, scope, column)
             shapes[column] = "stale" if texts is None else import_agreement.field_shape(field, texts)
-        return decision
+        if "summary_proof" in decision.payload or field not in import_assessed.FIELDS:
+            return decision
+        check = checks.get(field) or assess(field)
+        if isinstance(check, str):
+            return check
+        decision = replace(decision, counts={**decision.counts, **claims.counts(check),
+                                             "claim_supported": int(check.supported)})
+        payload = {**decision.payload, "assessed_reason": check.reason or "first_vote_unmeasured"}
+        entry_ = granted.get(field)
+        if entry_ is None and decision.gate.passed and decision.gate.choice == field:
+            entry_ = calibration.checked_unit(DOMAIN, check, *unit[1:])
+            if entry_ is not None and any(first.confidence < entry_.first_threshold
+                                          for first in decision.first.values()):
+                entry_, payload["assessed_reason"] = None, "confidence_below_gate"
+        if entry_ is not None and entry_.action == "write":
+            before = import_assessed.trial(case_id, import_id, revision, scope, field, column)
+            if before is None or not active():
+                return "stale"
+            if isinstance(before, str):
+                payload["assessed_reason"] = before
+            else:
+                payload["assessed_proof"] = import_assessed.proof(check, before, entry_)
+        return replace(decision, payload=payload)
 
     def adopt(decision, _evidence):
         if (refused := import_columns.refusal(asked, decision)) is not None:
@@ -819,7 +875,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             "basis": "model_header_choice",
             "proof": decision.payload.get("proof", {"kind": "none"}),
             "admission": "confirm_required",
-            "agreement": {"admitted": False, "reason": "field_not_measured"},
+            "agreement": {"admitted": False, "reason": decision.payload.get("assessed_reason", "field_not_measured")},
             "first": [{"model": tag, "choice": decision.first[tag].choice,
                        "confidence_bucket": _bucket(decision.first[tag].confidence)}
                       for tag in sorted(decision.first)],
@@ -838,6 +894,12 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                     and not import_agreement.withdrawn(staged["header_sha256"], field, column)):
                 staged.update(proof={**proof, "binding_sha256": item.binding_sha256, "analysis_revision": analysis},
                               admission="auto", agreement={"admitted": True, "reason": None}, gate=summary_gate)
+        if proof := decision.payload.get("assessed_proof"):
+            staged["gate"].update(threshold_basis="calibrated_unit", unit_question=unit[1], unit_model=unit[2])
+            candidate = {**staged, "proof": {**proof, "binding_sha256": item.binding_sha256}}
+            if (import_assessed.unit_entry(candidate) and _current(case_id, import_id, revision)
+                    and not import_agreement.withdrawn(staged["header_sha256"], field, column)):
+                staged = {**candidate, "admission": "auto", "agreement": {"admitted": True, "reason": None}}
         _stage(case_id, import_id, revision, position, staged)
         return None
 

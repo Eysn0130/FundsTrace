@@ -1,0 +1,100 @@
+"""The assessed whole-column check, on synthetic regions only."""
+import pytest
+
+from app import table_import
+from app.services.decisions import claims, import_assessed as assessed
+from app.services.decisions.evidence_import import Region
+
+PROFILE = table_import.VOUCHER_REFERENCE_PROFILE
+HEAD = ("交易时间", "本方账号", "借贷标志", "交易金额", "账面余额", "业务附言")
+ROWS = [("2026-01-01 10:00:00", "SYN-A", "借", "10.00", "90.00", "货款"),
+        ("2026-01-02 10:00:00", "SYN-A", "贷", "30.00", "120.00", "退回货款"),
+        ("2026-01-03 10:00:00", "SYN-A", "借", "5.50", "114.50", "房租")]
+RULED = {1: "trade_time", 2: "self_account", 3: "direction", 4: "amount", 5: "balance", 6: "summary"}
+
+
+def region(rows=ROWS, head=HEAD, *, asked, extra=()):
+    """The region with `asked` columns left undecided; `extra` is (heading, values) columns appended."""
+    head = [*head, *(name for name, _ in extra)]
+    rows = [[*row, *(values[i] for _, values in extra)] for i, row in enumerate(rows)]
+    numbers = tuple(range(2, len(rows) + 2))
+    return Region("table.csv", 1, dict(enumerate(head, 1)), numbers,
+                  {n: tuple(row[n - 1] for row in rows) for n in range(1, len(head) + 1)},
+                  decided={n: role for n, role in RULED.items() if n not in asked}, accepted_rows=frozenset(numbers))
+
+
+def check(field, column, **options):
+    result = assessed.verify(region(asked={column}, **options), field, column, PROFILE)
+    assert result == claims.checked(result) and result.claim == assessed.CLAIM
+    return result
+
+
+@pytest.mark.parametrize("field, column, path", [
+    ("balance", 5, "balance__chain_closed"), ("amount", 4, "amount__chain_closed"),
+    ("direction", 3, "direction__chain_closed"), ("summary", 6, "summary__whole_column")])
+def test_a_short_table_is_assessed_with_every_other_column_excluded(field, column, path):
+    result = check(field, column)
+    assert (result.status, result.path) == ("supported", path)
+    # The competition is every other column of the region, each with its own fact.
+    assert {item.rival for item in result.exclusions} == {f"column:{n}" for n in range(1, 7) if n != column}
+    assert "SYN-A" not in repr(result) and "货款" not in repr(result)
+
+
+@pytest.mark.parametrize("field, column, row, value", [
+    ("balance", 5, 1, "120.01"), ("amount", 4, 1, "30.01"), ("direction", 3, 1, "借")])
+def test_one_contradicting_step_refuses_the_column(field, column, row, value):
+    rows = [list(item) for item in ROWS]
+    rows[row][column - 1] = value
+    result = check(field, column, rows=rows)
+    assert result.status == "refuted" and result.path is None
+    assert result.reason in (assessed.CHAIN_BROKEN, assessed.SHAPE)
+
+
+def test_a_second_column_that_closes_the_chain_too_stays_a_competitor():
+    copy = ("结余数", [row[4] for row in ROWS])
+    result = check("balance", 5, extra=[copy])
+    assert (result.status, result.reason) == ("insufficient", assessed.RIVAL)
+    assert [item.rival for item in result.exclusions if not item.excluded] == ["column:7"]
+    # A money column that breaks a step is excluded by that step.
+    broken = check("balance", 5, extra=[("结余数", ["1.00", "2.00", "3.00"])])
+    assert broken.supported
+    [seventh] = [item for item in broken.exclusions if item.rival == "column:7"]
+    assert seventh.fact.kind == "rival_chain_broken"
+
+
+def test_a_rival_whose_chain_cannot_be_read_is_not_excluded():
+    result = check("amount", 4, extra=[("计价数", ["10.00", "", "5.50"])])
+    assert result.reason == assessed.RIVAL
+
+
+def test_another_note_or_unfamiliar_text_competes_with_a_summary():
+    assert check("summary", 6, extra=[("客户附言", ["甲", "乙", "丙"])]).reason == assessed.RIVAL
+    assert check("summary", 6, extra=[("另列", ["甲", "乙", "丙"])]).reason == assessed.RIVAL
+    for heading in ("开户行名称", "交易网点名称", "上一笔交易摘要"):
+        assert check("summary", 6, extra=[(heading, ["甲", "乙", "丙"])]).supported, heading
+
+
+def test_money_without_a_computable_step_stays_open():
+    rows = [ROWS[0]]
+    assert check("amount", 4, rows=rows).reason == assessed.CHAIN_MISSING
+    unsigned = region(asked={3, 4})
+    assert assessed.verify(unsigned, "amount", 4, PROFILE).reason == assessed.CHAIN_MISSING
+
+
+@pytest.mark.parametrize("heading", ["可用余额", "上笔余额", "交易前余额"])
+def test_another_balance_is_never_the_book_balance(heading):
+    head = (*HEAD[:4], heading, HEAD[5])
+    assert check("balance", 5, head=head).reason == assessed.SHAPE
+
+
+def test_the_scope_digest_follows_every_competing_cell():
+    first = check("summary", 6, extra=[("开户行名称", ["甲", "乙", "丙"])])
+    later = check("summary", 6, extra=[("开户行名称", ["甲", "乙", "丁"])])
+    assert first.scope_digest != later.scope_digest
+    assert first.scope_digest == check("summary", 6, extra=[("开户行名称", ["甲", "乙", "丙"])]).scope_digest
+
+
+def test_an_unreadable_region_or_identity_use_is_never_supported():
+    assert assessed.verify((), "summary", 6, PROFILE).reason == assessed.UNREADABLE
+    assert assessed.verify(region(asked={2}), "self_account", 2, PROFILE).reason == assessed.UNREADABLE
+    assert assessed.verify(region(asked=set()), "summary", 6, PROFILE).reason == assessed.SHAPE
