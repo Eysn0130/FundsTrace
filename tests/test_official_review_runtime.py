@@ -83,7 +83,7 @@ def test_profile_in_the_repository_is_the_registered_profile():
     patch = (PROFILE / "cordis.patch.yml").read_text()
     assert [line.split("id:")[1].strip() for line in patch.splitlines() if line.startswith("    - id:")] == ROWS
     # The window and the answer allowance are the ones the gate and the direct path count with.
-    assert re.findall(r"contextWindow: (\d+)", patch) == [str(host.ReviewHost.context_window)] == [str(models._CONTEXT)]
+    assert re.findall(r"contextWindow: (\d+)", patch) == [str(host.ReviewHost.context_window)] == ["16384"]
     assert re.findall(r"maxTokens: (\d+)", patch) == [str(models._PREDICT)]
     assert re.findall(r"\bid: (qwen[\w-]+)", patch) == [models._RECHECK]
 
@@ -487,7 +487,7 @@ def test_real_harness_read_beyond_the_budget_closes_the_review(subset):
 @installed
 @pytest.mark.parametrize("over", [0, 1])
 def test_real_model_client_keeps_its_answer_allowance_up_to_the_gates_limit(subset, over):
-    limit = 8192 - 256 - 4096
+    limit = 16384 - 256 - 4096
     done = _review(subset, [gate.asks("P1"), gate.says(gate.ANSWER)], rows=gate._rows_for_estimate_of(limit + over),
                    rate=0.1)
 
@@ -502,9 +502,9 @@ def test_real_model_client_keeps_its_answer_allowance_up_to_the_gates_limit(subs
 @installed
 def test_real_model_client_keeps_its_answer_allowance_over_two_reads_at_the_limit(subset):
     rows = gate._rows_for_estimate_of(2000)
-    while gate._client_estimate(rows, reads=2) > 8192 - 256 - 4096:
+    while gate._client_estimate(rows, reads=2) > 16384 - 256 - 4096:
         rows["R2"]["C17"][1] = rows["R2"]["C17"][1][:-16]
-    assert gate._client_estimate(rows, reads=2) > 8192 - 256 - 4096 - 12
+    assert gate._client_estimate(rows, reads=2) > 16384 - 256 - 4096 - 12
     done = _review(subset, [gate.asks("P1"), gate.asks("P1", "call_2"), gate.says(gate.ANSWER)], rows=rows, rate=0.1)
 
     assert (done.answer, done.stage, done.reads) == (gate.ANSWER, "terminal_matched", ["P1", "P1"])
@@ -1213,7 +1213,7 @@ def test_windows_relay_must_pass_before_the_model_receives_even_the_prompt_for_c
 
     monkeypatch.setattr(isolation, "_Process", process)
     monkeypatch.setattr(isolation, "_check_local_dumps", check_policy)
-    with gate._model([], tokens_per_character=400 if stop == "tokens" else 0.5) as (port, seen):
+    with gate._model([], tokens_per_character=900 if stop == "tokens" else 0.5) as (port, seen):
         provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, driver, wire.CHAT)
         class CountingConnection(models.HTTPConnection):
             def connect(self):
@@ -1229,7 +1229,7 @@ def test_windows_relay_must_pass_before_the_model_receives_even_the_prompt_for_c
                 return super().request(method, route, **options)
 
         monkeypatch.setattr(models, "HTTPConnection", CountingConnection)
-        prompt = "x" * 14000 if stop == "estimate" else gate.PROMPT
+        prompt = "x" * 43000 if stop == "estimate" else gate.PROMPT
         with pytest.raises(models.ProviderError):
             provider.review_counterparty(prompt, {}, None, lambda: None, None)
     assert events == {

@@ -4,7 +4,7 @@ import json
 import pytest
 
 from app import analysis_snapshot
-from app.services import case_database, case_database_review as review, official_review_wire as wire
+from app.services import case_database, case_database_drill as drill, case_database_review as review, official_review_wire as wire
 from app.services.decisions import evidence, investigate
 from test_cross_source_support import cold_reopen, withdraw
 from test_event_import import csv_rows, transaction
@@ -511,3 +511,34 @@ def test_largest_counterparty_first(client, make_case):
         ["SYN-2", "SYN-2名", "70.10"], ["SYN-3", "SYN-3名", "20.00"], ["SYN-1", "SYN-1名", "11.00"]]
     assert "原件由循迹保管" in _ask(tools, "drill", handle=_lines(text)[0].split()[0])
     case_database.release(cid)
+
+
+def test_canvas_opens_a_record_by_its_number_and_an_empty_answer_names_the_extent(books):
+    scope, _ = books
+    tools = _canvas(scope)
+    assert "本案共 7 条流水，时间 2026-01-01 至 2026-01-01，币种 CNY、USD，本方账户 2 个。" in _ask(tools, "schema")
+    number = _ask(tools, "query", sql="select flow_no from ledger_rows where trade_no='SYN-P1'").splitlines()[1]
+    # Both deliveries of the record, and nothing of another one.
+    lines = _lines(_ask(tools, "drill", handle=number))
+    assert [line.split(" | ")[1] for line in lines] == [number] * 2
+    assert "100.01" in _ask(tools, "drill", handle=lines[0].split()[0])
+    for name, args in [("query", {"sql": "select flow_no from ledger_rows where \"time\"<'2025-01-01'"}),
+                       ("summary", {"sql": "select flow_no from ledger_rows where \"time\"<'2025-01-01'", "by": "currency"})]:
+        assert "不等于没有发生。本案共 7 条流水" in _ask(tools, name, **args)
+    lent = _tools(scope)
+    _ask(lent, "schema")
+    # The background review keeps to handles it was given: its schema has no such form, nor does the reader accept one.
+    assert not wire.handle_pattern(lent["case_db_drill"].input_schema["properties"]["handle"]).fullmatch(number)
+    with pytest.raises(case_database.QueryError):
+        drill.Drill(lambda flow: True, 50, 1500).read(None, {"handle": number})
+
+
+def test_stored_columns_beside_the_key_select_the_same_records(books):
+    tools = _canvas(books[0])
+    _ask(tools, "schema")
+    plain, wider = (_lines(_ask(tools, "summary", sql=f"select {columns} from ledger_rows where way='出'", by="currency,way"))
+                    for columns in ("flow_no", "currency, amount, flow_no"))
+    assert [line.split(" | ")[1:] for line in plain] == [line.split(" | ")[1:] for line in wider]
+    for columns in ("amount", "flow_no, flow_no", "flow_no, amount*2"):
+        text, receipt = tools["case_db_summary"].run({"sql": f"select {columns} from ledger_rows", "by": "currency"})
+        assert receipt["numbers"]["refused"] == 1, text

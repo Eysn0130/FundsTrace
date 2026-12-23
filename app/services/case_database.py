@@ -572,6 +572,21 @@ def _schema_text(snap):
     return "\n".join(lines)
 
 
+def extent(snap):
+    """What the case holds, in one line: how many records, over which time, in which currencies and own accounts."""
+    with snap.lock:
+        if snap.closed:
+            raise SnapshotError("snapshot_closed", "案件快照已关闭。")
+        count, first, last, currencies = snap.connection.execute(
+            """select count(*),min("time")::date::varchar,max("time")::date::varchar,
+                string_agg(distinct coalesce(currency,'未写'),'、' order by coalesce(currency,'未写')) from ledger_rows""").fetchone()
+        accounts = snap.connection.execute("select count(*) from accounts").fetchone()[0]
+    if not count:
+        return "本案还没有生效流水。"
+    span = f"时间 {first} 至 {last}" if first else "没有登记时间"
+    return f"本案共 {count} 条流水，{span}，币种 {currencies}，本方账户 {accounts} 个。"
+
+
 RESULT_NOTE = ("结果格式：每格里的竖线写成 ¦、换行写成空格，空值写 ∅，超过每格上限的截断并以 … 结尾；"
                "[source_id:record_no] 仅定位。SQL 计算、关联与汇总只作线索，不能证明原值。"
                "按币种统计，分组间同一 fact_key 不能累加。用唯一键排序后 LIMIT、OFFSET 按已列数补页，"

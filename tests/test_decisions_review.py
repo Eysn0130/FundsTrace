@@ -433,7 +433,7 @@ def test_failed_gateway_exchange_keeps_the_original_mapping_cell_retryable(
     def interrupted(*args):
         raise TimeoutError if stage == "tool_timeout" else InterruptedError
 
-    host = ReviewHost(script, context_window=8192)
+    host = ReviewHost(script, context_window=16384)
     firsts = Answers({"d1-2b": ("direction", .95), "d3-nano": ("NEW", .91)}, None)
     replies = [gateway.says({"choice": "direction"})]
     if stage == "proposal_shape_invalid":

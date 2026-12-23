@@ -35,16 +35,18 @@ class Place:
 
 
 def _selection(checked):
-    """Only an unmodified key projected from the base ledger. No joins, aggregates or partial pages."""
+    """Only stored columns of the base ledger, its key among them. No joins, aggregates or partial pages.
+
+    Columns beside the key change nothing: the selection is used by `flow_no` alone."""
     node = json.loads(checked.tree)["statements"][0]["node"]
     table = node.get("from_table") or {}
     columns = node.get("select_list") or []
     if (node["type"] != "SELECT_NODE" or table.get("type") != "BASE_TABLE"
             or table["table_name"].lower() != "ledger_rows" or table.get("column_name_alias")
             or node["cte_map"]["map"] or node["modifiers"] or node["group_sets"]
-            or node["having"] or node["qualify"] or len(columns) != 1
-            or columns[0]["class"] != "COLUMN_REF" or columns[0]["alias"]
-            or columns[0]["column_names"][-1].lower() != "flow_no"
+            or node["having"] or node["qualify"]
+            or any(c["class"] != "COLUMN_REF" or c["alias"] for c in columns)
+            or [c["column_names"][-1].lower() for c in columns].count("flow_no") != 1
             or _has_subquery(node["where_clause"])):
         raise database.QueryError("selection", "汇总请输入 SELECT flow_no FROM ledger_rows WHERE 条件，"
                                    "不含关联、计算列、子查询、分组、排序或分页。复杂查询请用 case_db_query 找线索。")
@@ -57,7 +59,7 @@ def _has_subquery(expr):
 
 
 def _read(snap, page, limit):
-    if page.by not in GROUPS:
+    if page.by not in GROUPS and page.group != ():
         raise database.QueryError("group", "请选择所列分组方式。")
     # A group key is rebound as original typed values, including SQL NULL,
     # never parsed from the short display or retyped by the model.
@@ -90,7 +92,7 @@ def _read(snap, page, limit):
             from ranked join supports using(flow_no) group by {page.by} order by {order}"""
             params.extend([list(principal_ledger.UNKNOWN_CURRENCIES)] * 2)
         else:
-            predicate = " and ".join(f"l.{key} is not distinct from ?" for key in page.by.split(","))
+            predicate = " and ".join(f"l.{key} is not distinct from ?" for key in page.by.split(",") if key) or "true"
             sql = selection + f"""select l.flow_no,l.fact_key,l.currency,l.way,l.amount,l."time",l.own_account,
                 l.payer_account,l.payee_account,l.trade_no,l.pending,s.disposition,s.source_time,s.time_precision,
                 s.file,s.header_row,
@@ -171,7 +173,12 @@ class Drill:
         return handle
 
     def read(self, snap, target):
-        if "handle" in target:
+        if target.get("handle", "").isdecimal():
+            # The person's own question may name one record of the ledger directly. Never lent to the background review.
+            if not self.log:
+                raise database.QueryError("handle", "请传回汇总给出的 G、P 或 D 编号。")
+            page = Page(f"SELECT flow_no FROM ledger_rows WHERE flow_no={int(target['handle'])}", "", ())
+        elif "handle" in target:
             page = self.links.get(target["handle"])
             if page is None:
                 raise database.QueryError("handle", "本次授权没有此下钻位置或已过期，请重新汇总。")

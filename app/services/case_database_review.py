@@ -77,6 +77,9 @@ _SUMMARY = {"type": "object", "additionalProperties": False, "required": ["sql",
             "properties": {"sql": _QUERY["properties"]["sql"], "by": {"type": "string", "enum": list(drill.GROUPS)}}}
 _DRILL = {"type": "object", "additionalProperties": False, "required": ["handle"],
           "properties": {"handle": {"type": "string", "pattern": "^[GDP][a-f0-9]{12}$", "maxLength": 13}}}
+# On the canvas a record may also be opened by its number, as listed by any query.
+_CANVAS_DRILL = {**_DRILL, "properties": {"handle": {
+    "type": "string", "pattern": "^([GDP][a-f0-9]{12}|[1-9][0-9]{0,14})$", "maxLength": 15}}}
 
 _GUIDE = """
 用 case_db_summary 按组下钻，例如 sql 为 SELECT flow_no FROM ledger_rows WHERE way='出'，by 为 currency,way,amount。
@@ -89,10 +92,13 @@ pending 是涉及待核组的观察数，excluded 是冲突排除数。核对组
 
 # For the person's own questions on the canvas. The background review keeps its text to its own question.
 _CANVAS_GUIDE = """
+用户没说是哪个账户时先查 accounts。只有一个就直接查它，有几个就分账户列出，不要反问。
 问一共多少、几笔、谁最多，用 case_db_summary，不同币种分开答，不相加。
+他、这个账户，都指本方。谁收了他的钱、钱转给了谁，查 way='出' 的对方。谁给他打钱，查 way='入' 的对方。
 找一出一入同额，要两条不同流水相配：SELECT a.flow_no,b.flow_no,a.currency,a.amount,a.time,b.time,a.peer_name,b.peer_name
 FROM ledger_rows a JOIN ledger_rows b ON a.currency=b.currency AND a.amount=b.amount AND a.way='出' AND b.way='入'。
 原件由循迹保管，不在工作目录，不要用命令或读文件去找。file 是材料名，sheet 是其中的文件或工作表，src_row 是原件第几行。
+问原件怎么写的，把 flow_no 传给 case_db_drill，再传回它给出的 D 编号读原格，不能拿登记值代替。
 回答时写明金额、币种、对方，并给出原件的文件和行号。"""
 
 
@@ -162,7 +168,8 @@ def _bound(scope, active, permitted, *, canvas):
             raise evidence.Unavailable("stale")
         try:
             if name == SCHEMA_TOOL:
-                text, cut = evidence.render(case_database.schema_text(snap) + _GUIDE + (_CANVAS_GUIDE if canvas else ""),
+                text, cut = evidence.render(case_database.schema_text(snap) + _GUIDE + (_CANVAS_GUIDE + "\n" + case_database.extent(snap)
+                                                                              + "只说月份时，按这个范围里的年份查。" if canvas else ""),
                                             CANVAS_SCHEMA_LIMIT if canvas else SCHEMA_LIMIT)
                 result = evidence.Finding(text, {}, (), cut)
             elif name == QUERY_TOOL:
@@ -177,6 +184,9 @@ def _bound(scope, active, permitted, *, canvas):
                 raise evidence.Unavailable(error.code) from None
             text, cut = evidence.render(str(error), limit)
             result = evidence.Finding(text, {"refused": 1}, (), cut)
+        if canvas and name in (QUERY_TOOL, SUMMARY_TOOL) and not result.numbers.get("refused") and not result.numbers.get("listed"):
+            result = result._replace(text=result.text + "\n没有查到，不等于没有发生。" + case_database.extent(snap)
+                                     + "请核对年份、方向和名称，改条件再查。")
         current(binding)
         if name == SCHEMA_TOOL:
             described = True
@@ -191,5 +201,6 @@ def _bound(scope, active, permitted, *, canvas):
             "按币种等汇总。sql 只写 SELECT flow_no FROM ledger_rows WHERE 条件，不分页。按 by 分组，返回可下钻的 G 编号。",
             _SUMMARY, texts=("sql",)),
         DRILL_TOOL: evidence.Tool(limit, lambda b, t: read(b, t, DRILL_TOOL),
-            "传回原样 handle，G 查本组全部来源，P 续页，D 回读该来源已授权的交易原格。不能替代本题正式引文。", _DRILL),
+            "传回原样 handle，G 查本组全部来源，P 续页，D 回读该来源已授权的交易原格。不能替代本题正式引文。"
+            + ("也可直接传 flow_no 查该笔的全部来源。" if canvas else ""), _CANVAS_DRILL if canvas else _DRILL),
     }

@@ -445,7 +445,7 @@ def test_revocation_while_loading_qwen_blocks_even_prompt_tokenization(lab, monk
             active = False
             return port
 
-        monkeypatch.setattr(runtime, "_host", gate.Host(gate.Session.review, context_window=8192))
+        monkeypatch.setattr(runtime, "_host", gate.Host(gate.Session.review, context_window=16384))
         with runtime.lease(mr.FIRST) as provider:
             monkeypatch.setattr(runtime, "_ensure", cold_load)
             with pytest.raises(ProviderError):
