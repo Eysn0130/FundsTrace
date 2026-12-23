@@ -58,6 +58,19 @@ def transaction_fields(rows):
             'amount_totals': amounts}
 
 
+def currency_transactions(rows):
+    """One line per currency of ``from_rows`` rows: the canvas's own count and total (``transaction_fields``)."""
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(row.get("currency") or "", []).append(row)
+    lines = []
+    for currency, values in sorted(grouped.items()):
+        fields = transaction_fields(values)
+        lines.append({"currency": currency, "count": fields["cnt"], "amount": fields["amount_totals"][0]["amount"],
+                      "observations": sum(row["observation_count"] for row in values)})
+    return lines
+
+
 def canvas_ledger_summary(case_id, observation_ids, transactions, observation_count, *,
                           source_cache=None, cross_source_only=False):
     """Fold proved mirrors in the canvas display, outside economic projections."""
