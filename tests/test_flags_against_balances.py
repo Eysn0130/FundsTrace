@@ -481,12 +481,50 @@ def test_another_table_of_an_account_written_wrong_waits_when_nothing_shows_its_
 INCOME = [item for number in range(6) for item in (("in", f"0.{41 + number}", "结息"), ("in", f"0.{61 + number}", "入息"))]
 
 
+def _quarterly(rows):
+    """The same rows a quarter apart, as interest is paid."""
+    for number, row in enumerate(rows):
+        row[0] = f"{datetime(2020, 3, 21, 9) + timedelta(days=91 * number):%Y-%m-%d %H:%M:%S}"
+    return rows
+
+
 @pytest.mark.parametrize("payments", [0, 1])
 def test_a_ledger_of_interest_received_written_as_paid_is_turned(client, make_case, payments):
     """Nearly every row has one flag; each names interest an account is paid, and every balance closes."""
     movements = [("in", "300.00", "转账"), *INCOME[:7], *[("out", "2.00", "转账")] * payments, *INCOME[7:]]
-    case_id, _ = _read(client, make_case, None, body=_titled("个人活期账户明细", _book(A, movements, wrong=True)))
+    rows = _quarterly(_book(A, movements, wrong=True))
+    case_id, _ = _read(client, make_case, None, body=_titled("个人活期账户明细", rows))
     assert _money_flows(client, case_id) == _flows(A, movements)
+
+
+@pytest.mark.parametrize("kind", ["overdraft", "left-out"])
+@pytest.mark.parametrize("word", ["结息", "结息转出", "存款利息支出"])
+def test_interest_at_no_deposits_rate_turns_nothing(client, make_case, kind, word):
+    """An overdraft shown without a minus grows by its interest; or a receipt of twice each payment is left out."""
+    if kind == "overdraft":
+        rows = _quarterly(_book(A, [("out", f"{number + 10}.00", word) for number in range(8)], owed=True))
+    else:
+        movements = [item for number in range(8) for item in (
+            ("in", f"{2 * (number + 3)}.00", "货款"), ("out", f"{number + 3}.00", word))]
+        rows = _without(movements, range(1, 16, 2))
+    case_id, _ = _read(client, make_case, None, body=_titled("单位活期账户明细", rows))
+    assert _money_flows(client, case_id) == []
+
+
+@pytest.mark.parametrize("title,beside,read", [
+    ("个人信用贷款账户明细（每月20日自动扣款）", "签约账户类型：活期", False),
+    ("信用贷款账户明细 约定代扣", "借记卡号：SYN-9", False), ("以下贷款账户每月自动扣款", "储蓄卡号：SYN-9", False),
+    ("个人信用贷款账户明细（每月20日自动扣款）", "", True), ("个人信用贷款还款明细", "储蓄卡号：SYN-9", None),
+    ("个人信用贷款还款明细 储蓄卡号：SYN-9", "", True),
+])
+def test_a_loan_repaid_from_a_deposit_card_keeps_its_flags(client, make_case, title, beside, read):
+    movements = [("out", "20.00", "放款"), ("in", "5.00", "收回"), ("out", "35.00", "放款"), ("in", "9.00", "收回"),
+                 ("out", "41.00", "放款"), ("in", "12.00", "收回")]
+    body = _csv([title, beside, *[""] * 6], [HEADERS, *_book(A, movements, owed=True)])
+    case_id, _ = _read(client, make_case, None, body=body)
+    flows = _money_flows(client, case_id)
+    print(title, beside, len(flows))
+    assert flows == _flows(A, movements) or not read and flows == []
 
 
 @pytest.mark.parametrize("words", [("扣息", "利息税"), ("结息扣税", "支付利息"), ("转账", "货款")])

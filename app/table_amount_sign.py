@@ -313,8 +313,10 @@ def _stated(text):
 
 def balance_kind(cells):
     """What the header or preamble says the balances are: "held", "owed" or None."""
-    texts = [_PAYS_FROM.sub("", _BANK_NAME.sub("", _stated(text))) for text in cells if isinstance(text, str) and text]
-    held, owed = (any(words.search(text) for text in texts) for words in (_HELD_TABLE, _OWED_TABLE))
+    texts = [_BANK_NAME.sub("", _stated(text)) for text in cells if isinstance(text, str) and text]
+    # What a repayment is paid from is no deposit's title; a loan named before it (信用贷款…自动扣款) stays one.
+    held = any(_HELD_TABLE.search(_PAID_BY.sub("", _PAID_FROM.sub("", text))) for text in texts)
+    owed = any(_OWED_TABLE.search(_PAID_BY.sub("", text)) for text in texts)
     return None if held == owed else "held" if held else "owed"
 
 
@@ -353,7 +355,7 @@ _SPENDING = re.compile("消费|取现|取款|手续费|年费|工本费|短信�
 _INTEREST = re.compile("(?<![贷借]款)结息|存款利息")
 # Interest an account is paid, never one it pays: no tax, charge, loan or overdraft.
 _EARNED = re.compile("结息|入息|收息|利息收入|存款利息")
-_NOT_EARNED = re.compile("扣|税|付|贷|借|透支|还|欠|罚|退|冲|未|不")
+_NOT_EARNED = re.compile("扣|税|付|支出|转出|划出|代缴|贷|借|透支|还|欠|罚|退|冲|未|不")
 _HELD_TABLE = re.compile("储蓄|活期|借记卡")
 _OWED_TABLE = re.compile("(?<!存)贷款|(?<=[一-龥])(?<![借存])贷账?户|贷记卡|信用卡")
 _BANK_NAME = re.compile("储蓄(?:银行|所|网点|支行|分行)")
@@ -366,7 +368,8 @@ _PAGE = re.compile(r"[第共]?\s*\d+\s*(?:页|/\s*\d+)|页[码次]\s*[:：]?\s*\
                    r"|\d{1,2}:\d{2}(?::\d{2})?|[-+]?[\d,]+\.\d{2}(?!\d)|\s+")
 _FOOT = re.compile("余额|合计|小计|总计|总额|笔数|打印|页$")
 # An account money is paid from or to is not the one the table lists.
-_PAYS_FROM = re.compile("(?:使用|通过|用|从|以)[^，,。；;、)）]*(?:扣款|还款|付款|划款|代扣)|(?:扣款|还款|付款|划款|代扣|转出|转入|约定|绑定|关联)[^，,。；;、)）]*")
+_PAID_BY = re.compile("(?:扣款|还款|付款|划款|代扣|转出|转入|约定|绑定|关联)[^，,。；;、)）]*")
+_PAID_FROM = re.compile("(?:使用|通过|用|从|以)[^，,。；;、)）]*(?=扣款|还款|付款|划款|代扣)")
 
 
 def titles(cells):
@@ -1048,10 +1051,12 @@ def flagged_books(facts):
       balance is money owed, which moves the other way ("owing"; "unshown"
       when only the heading says so, and no balance reads a minus).
     - "reversed": three rows at least and half the ledger are against their
-      flags, both 进 and 出 twice at least, none agrees, and the balance is
-      money held and never negative. An export of one side or one party only
-      leaves rows out by rule, which can turn every row of one flag, unless
-      most of them name interest received and every balance closes. The balances decide the whole ledger, the rows they do not reach included.
+      flags, none agrees, and the balance is money held and never negative.
+      Both 进 and 出 must be against twice at least: an export of one side or
+      one party leaves rows out by rule, which can turn every row of one
+      flag. One flag is enough only where every balance closes and most rows
+      name interest received, at a deposit's yearly rate. The balances decide
+      the whole ledger, the rows they do not reach included.
     - "rows": one or two rows are against, or most agree. A row left out of
       the export explains each row against its flag, so the flag stands with
       its breakpoint; only the row's own balances before and after, which
@@ -1100,9 +1105,10 @@ def flagged_books(facts):
         solvent = all(Decimal(fact["balance"]) >= 0 for fact in ledger if fact.get("balance") is not None)
         both = all(sum(fact["row"] in against and fact["flag"] == flag for fact in proved) >= 2 for flag in ("in", "out"))
         # Six rows or more of one flag, all interest received but a few, and every balance but the first closing
-        # with the one before: no rule of leaving rows out explains that.
+        # with the one before, at a deposit's yearly rate: no rule of leaving rows out explains that.
         one_flag = (not same and len(against) >= 6 and len(against) + 1 >= len(spoken)
-                    and sum(bool(fact.get("earned")) and moved[fact["row"]] == {"in"} for fact in proved) * 2 > len(against))
+                    and sum(bool(fact.get("earned")) and moved[fact["row"]] == {"in"} for fact in proved) * 2 > len(against)
+                    and _deposit_interest(ledger, moved))
         turnable = meaning == "held" and solvent and (both or one_flag) and starting * 5 < len(against)
         if meaning == "owed" and same * 10 <= len(against):
             verdict = "owing" if against or shown else "unshown"
