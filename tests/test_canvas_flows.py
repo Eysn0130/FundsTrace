@@ -357,6 +357,36 @@ def test_what_was_done_beside_the_books_is_told(full):
     assert canvas_answer.answer(later, "不客气。") == "不客气。"
 
 
+@pytest.mark.parametrize("question, order", [
+    ("最大的一笔收入是哪天的？", "金额从大到小"), ("最近三个月里最大的一笔是哪笔？", "金额从大到小"), ("金额最小的一笔是多少？", "金额从小到大"),
+    ("最早的一笔流水是什么？", "时间从早到晚"), ("最近一次给他转钱是什么时候？", "时间从晚到早"), ("最后一笔流水是哪天？", "时间从晚到早"),
+    ("最早和最大的那笔各是哪笔？", None), ("谁收他的钱最多？", None), ("一共几笔？", None), ("最大的对方是谁？", None)])
+def test_the_record_asked_for_comes_first_whatever_order_was_chosen(question, order):
+    assert canvas_flows._asked_order(question) == order
+
+
+@pytest.mark.parametrize("question, side", [
+    ("一千块以下的有几笔？", "under"), ("单笔超过一万的有哪些？", "over"), ("不超过5000元的有几笔？", "under"), ("一万以上的有哪些？", "over"),
+    ("三天以内有没有大额转账？", None), ("超过三次的对方有谁？", None), ("一万以上十万以下的有哪些？", None)])
+def test_the_side_of_an_amount_is_the_questions_own(question, side):
+    assert canvas_flows._asked_side(question) == side
+
+
+def test_a_small_amount_asked_for_is_not_answered_with_the_large(ask):
+    asked = ask()
+    asked.facts.question = "一千块以下的有几笔，分别是什么？"
+    assert asked(over="1000") == ask()(under="1000")
+    assert asked(at_least="1000") == ask()(at_most="1000")
+
+
+def test_the_largest_is_never_answered_with_the_latest(ask):
+    asked = ask()
+    asked.facts.question = "最大的一笔收入是哪天的，谁付的？"
+    text = asked(money="本方收入，别人给了本方钱", order="时间从晚到早", limit=1)
+    rows = [line for line in text.splitlines() if line.startswith("| 2026")]
+    assert "50,000.00" in rows[0] and "以上按各币种金额从大到小列出" in text
+
+
 def test_an_empty_side_shows_the_other(ask):
     text = ask()(payer="合成丙物流", payee="本方")
     assert "没有查到符合条件的流水" in text and "反过来看，" in text and "4,731.25" in text
@@ -393,3 +423,11 @@ def test_a_free_query_lists_what_it_found_with_both_sides(ask):
     asked.query("select flow_no, amount, currency from ledger_rows where summary='借款'")
     shown = asked.answer("合成丁付给合成甲 8,000 元。")
     assert "| 2026-01-09 | 合成甲 | 合成丁 | CNY | 8,000.00 |" in shown and "合成丁付给合成甲" not in shown
+
+
+def test_a_name_that_reads_as_a_day_is_taken_as_the_name(ask):
+    for given, line in (({"money": "本方收入，别人给了本方钱"}, "| 合成乙商贸 | 合成甲 | CNY | 2 | 71,000.00 |"),
+                        ({"money": "本方付出，别人收了本方的钱"}, "| 合成甲 | 合成乙商贸 | CNY | 2 | 16,666.67 |")):
+        assert line in ask()(when="乙商贸", **given)
+    assert "71,000.00" in ask()(when="乙商贸") and "16,666.67" in ask()(when="乙商贸")
+    assert "是星期或人名" in ask()(when="周二")

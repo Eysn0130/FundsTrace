@@ -189,6 +189,30 @@ _PAID_WORD = re.compile(r"花了|花出|花得|花掉|支出|转出|付出|给�
 _RECEIVED_WORD = re.compile(r"收入|进账|收进|收到|转入|进来|流入|入账|收了?多少")
 
 
+# 最近三个月 is a span, 最近一次 a place in time.
+_SPAN = re.compile(r"最近[\d一二两三四五六七八九十半几]*个?(?:天|日|周|星期|礼拜|月|季度|年)")
+_FIRST = {"金额从大到小": r"最大|最高|金额最多|最多的?[一那]?笔", "金额从小到大": r"最小|最低|金额最少|最少的?[一那]?笔",
+          "时间从早到晚": r"最早|第一[笔次]|首[笔次]|头一[笔次]", "时间从晚到早": r"最近|最后|最晚|最新"}
+
+
+_SUM = r"[\d,.一二两三四五六七八九十百千万亿]+(?:多)?(?:块|元|美元|美金|港币|港元)?钱?"
+_BELOW = re.compile(rf"{_SUM}(?:以下|以内)|(?:不到|低于|少于|小于|不足|[不没未]超过){_SUM}(?!个?[天日周月年次笔人])")
+_ABOVE = re.compile(rf"{_SUM}以上|(?:(?<![不没未])超过|大于|高于|多于){_SUM}(?!个?[天日周月年次笔人])")
+
+
+def _asked_side(question):
+    """over or under, the side of the amount the question names, or None where it names both or neither."""
+    below, above = bool(_BELOW.search(question)), bool(_ABOVE.search(question))
+    return None if below == above else "under" if below else "over"
+
+
+def _asked_order(question):
+    """The order whose first record the question asks for, or None where it names none or several."""
+    question = _SPAN.sub(" ", question)
+    found = [order for order, words in _FIRST.items() if re.search(words, question)]
+    return found[0] if len(found) == 1 and re.search("[笔次]", question) else None
+
+
 def _asked_way(question, own, parties):
     """payer or payee, the side the case's own accounts are on in the question, or None."""
     for name in sorted(filter(None, own), key=len, reverse=True):
@@ -436,6 +460,15 @@ class Flows:
     def _checked(self, db, given):
         """The conditions held to the person's own words, where these leave no doubt. Each objection is made once."""
         facts, asked = self.facts, re.sub(r"\s", "", self.facts.question)
+        # 周二 is no day a case can be asked by, and here it is somebody's name. The answer names who was asked for.
+        word = re.sub(r"\s", "", given.get("when", ""))
+        if len(word) > 1 and len(named := [name for name in facts.parties if name.endswith(word)]) == 1 and not {
+                "payer", "payee", "party"} & {name for name in given if given[name] not in OWN_WORDS}:
+            del given["when"]
+            side = next((other for own, other in (("payer", "payee"), ("payee", "payer")) if given.get(own) in OWN_WORDS), "party")
+            if given.get("party") in OWN_WORDS:
+                del given["party"]
+            given.setdefault(side, named[0])
         if "when" in given:
             first, last = db.execute('select min("time")::date,max("time")::date from ledger_rows').fetchone()
             try:
@@ -450,6 +483,15 @@ class Flows:
                     given["when"] = canvas_dates.ranges(day, first, last)
             except canvas_dates.Unread as error:
                 raise Refused(f"{error}{self._parties()}") from None
+        # The one record shown is taken for the one asked for, so the order is the question's own.
+        if given.get("by", "不分组") == "不分组" and (order := _asked_order(asked)):
+            given["order"] = order
+        above, below = {"over": "under", "at_least": "at_most"}, {"under": "over", "at_most": "at_least"}
+        turn = {"under": above, "over": below, None: {}}[_asked_side(asked)]
+        if not given.keys() & {*turn.values()}:
+            for wrong, right in turn.items():
+                if wrong in given:
+                    given[right] = given.pop(wrong)
         way = _asked_way(asked, facts.own, facts.parties)
         side = next((name for name in ("payer", "payee") if name in given and (
             given[name] in OWN_WORDS or given[name] in facts.own)), None)
@@ -626,7 +668,8 @@ class Flows:
                 places.append(drill.Place(flow, source, record, sheet, line))
         table = _table(["时间", "付款方", "收款方", "币种", "金额", "摘要", "交易流水号", "原件位置"], lines)
         left = sum(many.values()) - len(rows)
-        return table + (f"\n\n另有 {left} 笔未列。" if left else ""), places
+        named = next(name for name, sql in ORDERS.items() if sql == order)
+        return table + (f"\n\n以上按{'各币种' if by_amount else ''}{named}列出 {len(rows)} 笔，另有 {left} 笔未列。" if left else ""), places
 
     def _returned(self, db, where, params):
         rows = db.execute(_BASE + f""", chosen as (select * from base where {where})

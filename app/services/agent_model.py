@@ -293,7 +293,7 @@ def _handler(gateway):
                         payload["cache_prompt"] = True
                         body = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
                     ok = self._forward(port, body, flight, path, task=task, internal=slot.headers())
-                    # An answer stopped once it had begun, which ends most questions, leaves the case's prompt in the
+                    # An answer the person or the time limit stopped once it had begun leaves the case's prompt in the
                     # sequence like a whole one. Another case has another scope and never reads on from it.
                     turn.complete = bool(task and (ok == "stopped" or ok and task.active()))
             except TimeoutError:

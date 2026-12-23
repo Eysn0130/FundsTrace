@@ -245,7 +245,7 @@ def _bound(scope, active, permitted, *, canvas):
                 raise evidence.Unavailable(error.code) from None
             text, cut = evidence.render(str(error), limit)
             result = evidence.Finding(text, {"refused": 1}, (), cut)
-        if canvas and not described and name in (QUERY_TOOL, SUMMARY_TOOL) and result.numbers.get("refused"):
+        if canvas and not described and name == QUERY_TOOL and result.numbers.get("refused"):
             result = result._replace(text=result.text + "\n可先用 case_db_schema 核对本案的表和列。")
         if canvas and result.numbers.get("nothing"):
             hint = ("本案没有这个流水号。" if name == DRILL_TOOL else "没有查到，不等于没有发生。"
