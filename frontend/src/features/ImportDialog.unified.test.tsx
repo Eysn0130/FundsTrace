@@ -334,7 +334,9 @@ describe('the common import workspace', () => {
     expect(within(details).getByText('导入时长', { exact: true })).toBeTruthy();
     expect(within(tree).getByRole('treeitem', { name: /synthetic\.zip/, description: /数据大小 9 B，数据行数 2，处理摘要 1 条待核对/ })).toBeTruthy();
     const row = within(tree).getByRole('treeitem', { name: /b\.xlsx/, description: /数据行数 1，处理摘要 1 条待核对 · 第 128 行 · 交易时间无效/ });
-    expect(within(row).getByText('完成', { exact: true })).toBeTruthy();
+    // Nothing of this member entered the ledger: it carries no tick.
+    expect(within(row).queryByText('完成', { exact: true })).toBeNull();
+    expect(within(row).getByText('1 待核对', { exact: true })).toBeTruthy();
     const review = within(row).getByRole('button', { name: /定位待核对/ });
     expect(review.textContent).toBe('1 条待核对 · 第 128 行 · 交易时间无效');
     fireEvent.click(review);

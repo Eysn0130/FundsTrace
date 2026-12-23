@@ -27,7 +27,7 @@ import re
 import unicodedata
 import zipfile
 
-from .importer import (FIELD_SYNONYMS, OWN_IDENTITY_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
+from .importer import (FIELD_SYNONYMS, LATE_SYNONYMS, OWN_IDENTITY_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
                        SPLIT_SUFFIX_STEMS, SPLIT_SUFFIXES, _row_key)
 from . import import_progress, money
 from .table_mapping import (
@@ -1416,6 +1416,8 @@ for _field in set(FIELD_SYNONYMS) | set(_EXTRA):
 _ALIASES["currency"].discard(_norm("钞汇标志"))
 # Further spellings read only under table_structure_reading (F21).
 _READING_FIELDS = {_norm(word): field for field, words in READING_SYNONYMS.items() for word in words}
+# F83: read only where the region names the item no other way.
+_LATE_FIELDS = {_norm(word): field for field, words in LATE_SYNONYMS.items() for word in words}
 _OWN_IDENTITY_FIELDS = {_norm(word): field for field, words in OWN_IDENTITY_SYNONYMS.items() for word in words}
 # F79: each split heading with a suffix of its own side, and of the other side (never read).
 _SPLIT_SUFFIXED = {_norm(stem + separator + suffix): (field if side == field else None)
@@ -1442,7 +1444,8 @@ def _own_identity_heading(base):
     return "self_card" if found["id"] == "卡号" else "self_account"
 _ORDINARY_ROLES = {_norm(word): field for field, words in ORDINARY_ROLES.items() for word in words}
 _DECLARED_DC = frozenset((_norm(table_source_roles.CODED_BANK_DIRECTION), _norm("借贷方向“D”-借“C”-贷")))
-_READING_TIME_HEADINGS = frozenset(name for name, field in _READING_FIELDS.items() if field == "trade_time")
+_READING_TIME_HEADINGS = frozenset(name for name, field in (*_READING_FIELDS.items(), *_LATE_FIELDS.items())
+                                   if field == "trade_time")
 _PAYMENT_ACCOUNT_HEADINGS = frozenset(_norm(word) for word in ("支付账号", "支付账户", "支付账户号"))
 _QUERY_OWNER_HEADINGS = {_norm("查询卡号"): "self_card", _norm("查询账号"): "self_account", _norm("查询帐号"): "self_account"}
 # A payment institution's fields mark a statement found by a bound card.
@@ -2304,11 +2307,48 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         _paired_split_columns(headers, found, profile)
     if reading and not query_owner and region_rows is not None and table_structure_reading.role_headers():
         _ordinary_role_columns(headers, profile, found, region_rows)
+    if reading and table_structure_reading.stated_totals_and_parties():
+        _late_headings(headers, profile, found)
     if reading:
         _reading_roles(headers, found, family=_identity_family(headers, profile) or _query_feedback_header(headers))
     elif identity_complement.active() and _identity_family(headers, profile):
         _same_class_roles([_norm(_text(header)) for header in headers], found, family=True)
     return found
+
+
+_MONEY_WORD = re.compile(r"金额|数额|发生额|本金|价款|款额")
+_LATE_TAKEN = {"trade_time": ("trade_time",), "amount": ("amount", "income_amt", "expense_amt"),
+               "counter_name": ("counter_name", "payer_name", "payee_name")}
+
+
+def _late_headings(headers, profile, found):
+    """The headings read only where nothing else of the region names their item (F83).
+
+    记账日 beside 交易日期 stays what it was, a column of its own; two such
+    headings of one item choose neither. 实付金额 is the amount only where no
+    other heading speaks of money (应付金额, 订单金额)."""
+    placed = {item["index"] for items in found.values() for item in items if "index" in item}
+    late = {}
+    for index, header in enumerate(headers):
+        base, factor, unit = _header_parts(header, profile)
+        if index not in placed and (field := _LATE_FIELDS.get(base)):
+            late.setdefault(field, []).append((index, base, factor, unit))
+    for field, columns in late.items():
+        if len(columns) != 1 or any(found.get(name) for name in _LATE_TAKEN[field]):
+            continue
+        [(index, base, factor, unit)] = columns
+        if base == "实付金额" and any(place != index and _MONEY_WORD.search(_text(header))
+                                  for place, header in enumerate(headers)):
+            continue
+        found[field] = [{"index": index, "factor": factor, "unit": unit, "signed": False,
+                         "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "",
+                         "basis": table_structure_reading.SYNONYM_BASIS,
+                         **({"time_role": ("transaction" if base == "交易时间戳" else "unspecified" if base == "发生日" else "posting"),
+                             "zoned_time": profile in ZONED_PROFILES,
+                             "time_corroborates": False,
+                             "time_note_indices": tuple(place for place, value in enumerate(headers)
+                                                        if _text(value) in {"备注", "说明"})}
+                            if field == "trade_time" and profile in TIME_ROLE_PROFILES else {})}]
 
 
 def _query_feedback_header(headers):

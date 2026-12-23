@@ -137,6 +137,7 @@ from .cases import ServiceError
 #      本页合计 ...) and moves no balance is not counted, a dated one included;
 #      a two-row header whose upper cell names a party (对方信息, 本方信息) gives
 #      the plain 账号, 户名 and 开户行 below it to that party.
+#      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
 REREAD_GENERATION = 29
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
