@@ -120,7 +120,8 @@ narrowAnalysis?.addEventListener('change', () => {
 // case has changed since: its own snapshot is counted on another basis, so no
 // second count or amount is printed beside the header's.
 function syncResultScope() {
-  if (lastRun?.revision && currentStats?.analysis_revision && lastRun.revision !== currentStats.analysis_revision) $('#resultScope').textContent = '案件数据已更新 · 原结果为历史快照，请重新运行';
+  if (!lastRun?.revision || !currentStats?.analysis_revision) return;
+  $('#resultScope').textContent = lastRun.revision === currentStats.analysis_revision ? '' : '案件数据已更新 · 原结果为历史快照，请重新运行';
 }
 function disposeResultTables(root = null) {
   for (const [element, control] of resultScrolls) if (!root || root.contains(element)) { control?.destroy(); resultScrolls.delete(element); }
@@ -336,7 +337,9 @@ async function run() {
     render(result, algs); setAnalysisPhase('done');
     if (narrowAnalysis?.matches && !$('#panel').hidden) showAnalysisConfig(null);
     publishAnalysisFeedback(feedback, 'success', '分析已完成，可在全案分析页面查看本次结果。');
-    $('#resultScope').textContent = ''; syncResultScope();
+    $('#resultScope').textContent = '';
+    // A run on newer data than the header shows means the header is the stale one: read it again before judging the result.
+    if (currentStats?.analysis_revision && result.analysis_revision && currentStats.analysis_revision !== result.analysis_revision) void showStats();
   } catch (error) {
     if (!current()) return;
     lastResults = lastRun = renderedResults = null; renderedAlgorithms = [];

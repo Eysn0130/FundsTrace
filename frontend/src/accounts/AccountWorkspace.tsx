@@ -380,7 +380,6 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
   </>;
 }
 
-/** Lay the backend's per-currency totals side by side; nothing is added up here. */
 /** Each currency's own total as the service gave it: never added up, and unknown stays unknown. */
 function moneyLines(totals: CurrencyTotal[], count: number | null) {
   return totals.length ? moneyList(totals) : count === 0 ? '0.00' : '—';

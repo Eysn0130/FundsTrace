@@ -929,6 +929,20 @@ test('cycle details span their seven-column result table', async () => {
   assert.equal(h.element('results').querySelector('.detail-row td')?.getAttribute('colspan'), '7');
 });
 
+test('a run on newer data than the header rereads the header instead of calling the fresh result a historical snapshot', async () => {
+  let revision = 'r1';
+  const h = harness({ initialNetwork: path => path === '/api/cases' ? cases : { flows: 61, accounts: 2, analysis_revision: revision } }); await h.ready();
+  assert.match(h.element('caseStats').textContent, /61 笔/);
+  revision = 'r2'; const value = result(); value.analysis_revision = 'r2'; await h.algorithms(value.algorithms || ['cycles']);
+  h.network(path => path === '/api/analysis/run' ? value : { flows: 63, accounts: 2, analysis_revision: revision });
+  await h.run('run()'); for (let i = 0; i < 6; i++) await flush();
+  assert.match(h.element('caseStats').textContent, /63 笔/); assert.equal(h.element('resultScope').textContent, '');
+  revision = 'r3'; await h.run('showStats()');
+  assert.match(h.element('resultScope').textContent, /历史快照/);
+  value.analysis_revision = 'r3'; await h.run('run()'); for (let i = 0; i < 6; i++) await flush();
+  assert.equal(h.element('resultScope').textContent, '');
+});
+
 test('the analysis header shows one count and amount as currently determined, never a range', async () => {
   const funds = {status:'bounded',count:{lower:0,upper:2},totals:[{currency:'CNY',amount:null,lower:'0.00',upper:'200.00'}]};
   const h = harness({initialNetwork:path => path === '/api/cases' ? cases : {flows:1,accounts:2,amount_totals:[{currency:'CNY',amount:'100.00'}],funds}}); await h.ready();

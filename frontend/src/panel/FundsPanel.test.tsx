@@ -60,7 +60,7 @@ describe('FundsPanel host isolation', () => {
     expect(old.container.querySelector('.currency-total')!.textContent!.replace(/\s+/g, ' ')).toBe('9,999,999,999,999,999.99 CNY');
   });
 
-  it('opens the verification dialog from a row click and leaves a text selection alone', async () => {
+  it('opens the verification dialog from a row click', async () => {
     const bound = session('1', 'row-click', 0);
     render(<FundsPanel host={host(bound.value)} />);
     const row = (await screen.findByRole('button', { name: '核对流水 HOST-1' })).closest('tr')!;
