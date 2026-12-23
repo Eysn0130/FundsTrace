@@ -296,7 +296,14 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
           const disabled = control.closest('[inert]');
           return !disabled || disabled === frame.contentDocument.documentElement;
         })) releaseFocus();
-        if (visibleControls.some(control => !control.closest('[inert]'))) {
+        // Where the window is too narrow to dock it, the Agent starts folded behind its edge tab: its
+        // input is there and enabled, only not shown, and it takes input the moment it is opened.
+        // (The focus guard may hold the frame inert meanwhile; that only keeps focus where the user is.)
+        const folded = window.parent.document.getElementById('agentPreviewDock')?.hidden;
+        if (folded ? [...controls].some(control => {
+          const disabled = control.closest('[inert]');
+          return !disabled || disabled === frame.contentDocument.documentElement;
+        }) : visibleControls.some(control => !control.closest('[inert]'))) {
           dock().startupReport?.('input-ready');
           return;
         }

@@ -327,7 +327,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
     bound = {(proof["parent_row"], column) for proof in (tiers or {}).values()
              if proof["version"] == 2 and proof["status"] == "verified"
              for column, _, _, role, unit in proof["columns"] if role in _MONEY and unit}
-    claims = []
+    claims, texts = [], {}
     separate_effects = profile in source.CSV_DIRECT_ORIGINAL_PROFILES
     if separate_effects:
         from .source_posting_scope import complete_event_statement
@@ -361,6 +361,8 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                 claim = ("", "", "")
             if claim and not (signed_contract and table_sign_declarations.parse(value)):
                 claims.append((pos, col, claim, value))
+                texts[pos, col] = value if _statement(value) or col in note_columns else (
+                    value + next((source._text(cell) for cell in row[col:] if source._text(cell)), ""))
     if not claims:
         return {}
     boundaries = [first + 1]
@@ -466,10 +468,25 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             if pos > region and following < len(boundaries) and sum(
                     bool(source._text(cell)) for cell in rows[pos-1]) == 1:
                 for possible in (region, boundaries[following]):
-                    by_region[possible, 0].append((pos, col, "", subject, unit, bool(signed_contract)))
+                    claim = _Claim((pos, col, "", subject, unit, bool(signed_contract)))
+                    claim.text = texts[pos, col]
+                    by_region[possible, 0].append(claim)
                 continue
-        by_region[region, location].append((pos, col, scope, subject, unit, bool(signed_contract)))
+        claim = _Claim((pos, col, scope, subject, unit, bool(signed_contract)))
+        claim.text = texts[pos, col]
+        by_region[region, location].append(claim)
     return by_region
+
+
+class _Claim(tuple):
+    """One statement on units at its place, with the text it was read from."""
+    text = ""
+
+
+def notes(claims, header, number):
+    """The texts of the statements ``apply`` weighs for a row; None for one that also fixes a sign."""
+    return [None if claim[5] else claim.text
+            for claim in (*claims.get((header, 0), ()), *claims.get((header, number), ()))]
 
 
 def apply(claims, header, number, row, candidates):
