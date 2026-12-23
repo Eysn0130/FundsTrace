@@ -792,6 +792,30 @@ def test_v3_a_remark_repeating_the_rows_own_amount_is_no_scale():
     assert held(shifted(100000))[0] == 0
 
 
+OWN = [NOTICE + f"SYN65{i}A服务单" for i in range(10, 30)] + [NOTICE + "98765432,测试银行"]
+PASSING = ["USD20481", "摊位费合成", "合成百货公寓", "合成万佳货款3万元"]
+
+
+@pytest.mark.parametrize("tail", PASSING)
+def test_v3_a_word_of_size_in_one_rows_own_description_concerns_that_row_alone(tail):
+    at = len(OWN)
+    # The balance moves by that very figure: booked. Where it does not, that row alone waits.
+    assert held(bank_table([*OWN, NOTICE + tail])) == (130, [])
+    rows = bank_rows([*OWN, NOTICE + tail])
+    rows[at][5] = "777.77"
+    raw = ("\n".join(",".join(_quote(v) for v in row) for row in [BANK_HEADER, *rows]) + "\n").encode()
+    assert held(raw) == (129, [at + 2])
+    # Too few descriptions to know the slot, figures of another scale, or printed again and again.
+    assert held(bank_table([*DESCRIPTIONS, NOTICE + "98765432,测试银行", NOTICE + tail]))[0] == 0
+    assert held(bank_table([*OWN, NOTICE + tail], scale=100))[0] == 0
+    assert held(bank_table([*OWN, *[NOTICE + tail] * 2]))[0] == 0
+
+
+@pytest.mark.parametrize("tail", ["本表以分计", "单位：万元", "所有金额×100", "各笔省略三位", "以K计", "thousand", "全部翻十番", "以下按佰计"])
+def test_v3_a_declaration_for_the_table_holds_it_however_many_descriptions_stand_there(tail):
+    assert held(bank_table([*OWN, NOTICE + tail]))[0] == 0
+
+
 EXCHANGE = NOTICE + "购汇（美元折港币）"
 
 

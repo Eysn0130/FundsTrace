@@ -200,6 +200,7 @@ TOTAL_QUESTION_COUNT = "_total_line_questions"
 TOTAL_PENDING_REASON = "total_line_pending"
 TOTAL_UNMOVED_TEXT = "本行余额空缺或没有按本行金额变动，又与各行之和对不上"
 TOTAL_UNORDERED_TEXT = "本行余额像按本行金额变动，但表内看不出流水是先旧后新，不能证明动过账"
+TOTAL_ONE_SIDE_TEXT = "本行余额只与上下相邻流水中的一行接得上，不能证明动过账，也不能证明没有动账"
 TOTAL_ONE_ROW_TEXT = "只与一行流水同额，看不出是合计还是另一笔"
 TOTAL_PENDING_TEXT = "像合计行待核：{heading}写明「{word}」，金额（{amounts}）{why}{rows}，本行不计入"
 SUMMARY_ROW_REASON = "summary_row"
@@ -870,12 +871,35 @@ PARTY_UNTOLD = "(归属待定)"
 
 # A short label speaking of the other party in words the groups do not know
 # (对方客户信息, 收付款方): whose the accounts below it are stays untold.
-_OTHER_PARTY = re.compile(r"对方|对手|对端|收付款[方人]")
+_OTHER_PARTY_HEADING = re.compile(r"对方|对手|对端|收付款[方人]")
 _LABEL = re.compile(r"[^\d:：,，。;；!！?？]{2,20}")
 
 
 def _names_party(label):
-    return label in _PARTY_GROUPS or bool(_OTHER_PARTY.search(label) and _LABEL.fullmatch(label))
+    return label in _PARTY_GROUPS or bool(_OTHER_PARTY_HEADING.search(label) and _LABEL.fullmatch(label))
+
+
+# A title that speaks of the other party (交易对手明细表) groups no columns.
+_PARTY_TITLE = re.compile(r"(?:明细|流水|表|清单|账单|帐单|对账单|对帐单|记录|情况|报告)(?:[(（][^()（）]*[)）])?")
+_ATTRIBUTED_ACCOUNT = re.compile(r"(?:交易)?(?:对方|对手|对端|对手方)(?:账号|帐号|账户|帐户|卡号|账卡号|账户号|帐户号)")
+_LEAF_KINDS = (_PARTY_ACCOUNTS, frozenset(("户名", "姓名", "名称", "账户名", "帐户名", "账户名称", "帐户名称")),
+               frozenset(("开户行", "开户银行", "开户机构", "开户网点", "开户行名称", "银行", "银行名称", "行名", "行号", "开户行号")),
+               frozenset(("证件号", "证件号码", "证件类型")))
+
+
+def _party_title(label, column, above, below, spans):
+    """Whether a label naming the other party is the table's title: alone, at the start of its row, over a table that
+    names that party's account itself (else a plain 账号 below may be that party's). A cell merged over plain party
+    labels alone is their group, never a title."""
+    if column in spans and all(leaf in _PARTY_LEAVES for leaf in below[column - 1:spans[column]] if leaf):
+        return False
+    words = [match.end() for match in _PARTY_TITLE.finditer(label)]
+    return (label not in _PARTY_GROUPS and _names_party(label) and len(label) in words
+            and column == 1 and sum(map(bool, above)) == 1 and any(_ATTRIBUTED_ACCOUNT.fullmatch(leaf) for leaf in below))
+
+
+def _leaf_kinds(leaves):
+    return {number for number, kind in enumerate(_LEAF_KINDS) if kind.intersection(leaves)}
 
 
 def party_upper_row(row, lower, text):
@@ -898,10 +922,11 @@ def party_header(upper, lower, upper_row, merges, text):
     width = max(len(upper), len(lower))
     above = [plain(text(upper[index])) if index < len(upper) else "" for index in range(width)]
     below = [plain(text(lower[index])) if index < len(lower) else "" for index in range(width)]
+    spans = {left: right for left, first, right, last in merges or () if first == last == upper_row and left < right}
+    above = ["" if _party_title(label, column, above, below, spans) else label for column, label in enumerate(above, 1)]
     if not any(map(_names_party, above)) or not any(leaf in _PARTY_LEAVES for leaf in below):
         return None
-    spans = {left: right for left, first, right, last in merges or () if first == last == upper_row and left < right}
-    parent = {}
+    parent, reach = {}, []
     if merges is None:
         parent.update((column, None) for column, leaf in enumerate(below, 1) if leaf in _PARTY_LEAVES)
         above = [""] * width
@@ -923,6 +948,7 @@ def party_header(upper, lower, upper_row, merges, text):
                     break
                 taken.add(leaf)
                 parent[covered] = label if label in _PARTY_GROUPS else None
+            reach.append((column, len(taken)))
             # The label may stand over the middle or the end of its columns.
             left, seen = [], {below[column - 1]}
             for covered in range(column - 1, 0, -1):
@@ -934,13 +960,21 @@ def party_header(upper, lower, upper_row, merges, text):
             if any(below[covered - 1] in _PARTY_ACCOUNTS for covered in left):
                 parent.update((covered, None) for covered in left)
                 parent.update((covered, None) for covered in range(column, column + len(taken)))
-            elif not taken & _PARTY_ACCOUNTS:
-                parent.update((covered, None) for covered in left)
+            else:
+                # Beside an account of its own, only what the label's columns lack may be its first.
+                theirs = _leaf_kinds(taken) if taken & _PARTY_ACCOUNTS else set()
+                parent.update((covered, None) for covered in left if not _leaf_kinds((below[covered - 1],)) & theirs)
         elif label in _MOVEMENT_PARENTS:
             for covered in range(column, width + 1):
                 if covered > column and above[covered - 1] or _child_side(below[covered - 1]) is None:
                     break
                 parent[covered] = label
+    for (start, size), (following, further) in zip(reach, reach[1:]):
+        # A column up to the next label, of a kind that label's own columns lack, may as well be its first.
+        if start + size == following:
+            theirs = _leaf_kinds(below[following - 1:following - 1 + further])
+            parent.update((place, None) for place in range(start + 1, following)
+                          if not _leaf_kinds((below[place - 1],)) & theirs)
     labels, bound = [], False
     for column in range(1, width + 1):
         leaf, label = below[column - 1], parent.get(column, "")
@@ -948,7 +982,7 @@ def party_header(upper, lower, upper_row, merges, text):
         if not leaf:
             labels.append(text(upper[column - 1]) if column <= len(upper) else "")
         elif label is None:
-            bound = bound or leaf in _PARTY_ACCOUNTS
+            bound = True
             labels.append(written + PARTY_UNTOLD)
         elif label in _PARTY_GROUPS and leaf in _PARTY_LEAVES:
             bound = True
