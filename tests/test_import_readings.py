@@ -189,3 +189,25 @@ def test_a_late_answer_keeps_the_unit_the_rule_settled(client, make_case, models
 def test_an_unproved_unit_still_waits_for_the_user(client, make_case):
     view = preview(client, make_case(), _csv(_rows()[:10], **UNKNOWN))
     assert view["automatic"] is False and view["table_summary"]["accepted"] == 0
+
+
+@pytest.mark.parametrize("packed", [False, True], ids=["alone", "archive"])
+def test_a_preview_settled_before_a_restart_imports_the_same_after_it(client, database, make_case, packed):
+    from app import import_preview_cache
+
+    content = _csv(_rows(**OPEN_DAYS), **UNKNOWN)
+    case = make_case()
+    view = preview(client, case, _zip(**{"甲/明细.csv": content}) if packed else content,
+                   filename="合成.zip" if packed else "合成.csv")
+    # Nothing of the preview's own parse survives: only the session and its retained original.
+    import_preview_cache.discard()
+    with evidence_import._CACHE_LOCK:
+        evidence_import._CACHE.clear()
+    with database._lock:
+        database._con.close()
+        database._con = None
+    job = complete(client, case, view, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == 24
+    rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations&page_size=100").json()["items"]
+    assert sorted((r["trade_time"], r["amount"], r["balance"]) for r in rows) == sorted(
+        (row[0], f"{Decimal(row[4]):.2f}", row[5]) for row in _rows(scale=1))
