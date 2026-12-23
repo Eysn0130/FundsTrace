@@ -160,6 +160,42 @@ def test_a_shops_sale_and_one_repayment_do_not_make_a_debt(client, make_case):
     movements = [("in", "50.00", "消费"), ("in", "70.00", "消费"), ("out", "30.00", "还款"), ("out", "20.00", "还款")]
     case_id, _ = _read(client, make_case, _book(A, movements, wrong=True))
     assert _money_flows(client, case_id) in ([], _flows(A, movements))
+    # Three rows leave two to check: too few to speak against the flags, which stand, here wrongly.
+    case_id, _ = _read(client, make_case, _book(A, movements[:3], wrong=True), "three.csv")
+    assert _money_flows(client, case_id) == _flows(A, [(OTHER[way], amount, text) for way, amount, text in movements[:3]])
+
+
+@pytest.mark.parametrize("wrong", [True, False])
+def test_a_deposit_with_few_balances_is_never_booked_by_wrong_flags(client, make_case, wrong):
+    """Its interest proves money held; three rows in seven have a balance, and none agrees with its flag."""
+    movements = []
+    for month in range(8):
+        movements += [("in", f"{month + 40}.00", "转账"), ("out", "3.00", "转账"), ("in", f"0.3{month}", "结息"),
+                      ("out", "4.00", "转账"), ("in", "6.00", "转账"), ("out", "5.00", "转账"), ("in", "8.00", "转账")]
+    rows = _book(A, movements, wrong=wrong)
+    for number, row in enumerate(rows):
+        row[5] = row[5] if number % 7 < 3 else ""
+    case_id, records = _read(client, make_case, rows)
+    assert _money_flows(client, case_id) == ([] if wrong else _flows(A, movements))
+    assert len(_undecided(records)) == (len(rows) if wrong else 0)
+
+
+def test_a_refund_in_a_short_debt_is_not_read_as_a_deposits(client, make_case):
+    """No title, two rows against: the flags stand, but 出 -10.00 退款 lowers the debt and is money back."""
+    rows = _book(A, [("out", "20.00", "转账"), ("out", "35.00", "转账"), ("out", "7.00", "转账"), ("in", "10.00", "退款")],
+                 start="100.00", owed=True)
+    case_id, records = _read(client, make_case, _signed(rows, [3]))
+    assert (A, B, "10.00") not in _money_flows(client, case_id) and 5 in _undecided(records)
+
+
+def test_a_stretch_written_wrong_in_a_long_right_ledger_waits(client, make_case):
+    """Eight rows running in sixty, every balance closing: no rows left out explain them."""
+    movements = [("in" if number % 2 else "out", f"{number + 1}.10", "转账") for number in range(60)]
+    rows = _book(A, movements)
+    for row, (way, _, _) in list(zip(rows, movements))[20:28]:
+        row[4] = FLAG[OTHER[way]]
+    case_id, records = _read(client, make_case, rows)
+    assert _money_flows(client, case_id) == [] and len(_undecided(records)) == 60
 
 
 def test_a_negative_in_a_debt_is_read_by_what_the_debt_does(client, make_case):
@@ -256,18 +292,22 @@ def test_one_row_against_its_flag_in_a_right_ledger_counts_as_written(client, ma
     assert not _undecided(records) and records[7]["details"].get("balance_chain_breakpoint")
 
 
-@pytest.mark.parametrize("wrong", [(2, 4, 7, 9), (2, 3, 4, 5, 6, 7, 8)], ids=["fewer", "half"])
+@pytest.mark.parametrize("wrong", [(2, 4, 7, 9), (2, 3, 4, 5, 6, 7, 8)], ids=["third", "most"])
 def test_a_ledger_half_against_its_flags_has_no_direction(client, make_case, wrong):
     movements = [("in" if number % 2 else "out", f"{number + 1}.10", "转账") for number in range(12)]
     rows = _book(A, movements)
     for number in wrong:
         rows[number][4] = FLAG[OTHER[movements[number][0]]]
     case_id, records = _read(client, make_case, rows)
-    if len(wrong) == 4:  # Most balances agree: rows left out explain the others, which keep their breakpoints.
-        written = [(OTHER[way] if number in wrong else way, amount, text) for number, (way, amount, text) in enumerate(movements)]
-        assert _money_flows(client, case_id) == _flows(A, written) and not _undecided(records)
-    else:
-        assert _money_flows(client, case_id) == [] and len(_undecided(records)) == 12
+    assert _money_flows(client, case_id) == [] and len(_undecided(records)) == 12
+
+
+def test_two_accounts_under_one_running_balance_count_as_written(client, make_case):
+    """The balance is of both together, so each alone closes by chance only, a fifth of the time against its flag."""
+    from test_import_column_values import HEAD, lines, table
+    case_id = make_case("SYN shared balance")
+    view, job = _import(client, case_id, "shared.csv", lines(HEAD, *table()))
+    assert job["result"]["ok"] == 300 and not _undecided(_records(client, case_id, view))
 
 
 def test_two_currencies_of_one_account_are_two_ledgers(client, make_case):
