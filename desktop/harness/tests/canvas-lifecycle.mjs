@@ -84,7 +84,7 @@ class Receiver extends LlmAdapter {
     if(preface&&!opts.purpose&&opts.messages.filter(m=>m.role==='tool').length%2){
       const id=randomUUID(),name=prefix+'db_schema';
       yield {type:'block-start',index:0,blockType:'text'};
-      yield {type:'text-delta',index:0,text:preface};
+      for(const text of preface)yield {type:'text-delta',index:0,text};
       yield {type:'block-end',index:0,block:{type:'text',text:preface}};
       yield {type:'block-start',index:1,blockType:'tool-call'};
       yield {type:'tool-call-delta',index:1,id,name,argumentsDelta:'{}'};
@@ -204,7 +204,7 @@ try{
     recheck='read';
   });
   for(const [question,length] of [['ask long',200],['ask short',20],['long, nothing read',200]])await scenario('what is not shown is not written out: '+question,async()=>{
-    tail='合计 1.00 '.padEnd(length,'x');written.length=0;
+    tail='[[R1]] 合计 1.00 '.padEnd(length,'x');written.length=0;
     await ask(question);await drain();
     const events=await agent.session.readEvents();
     assert.equal(events.filter(e=>e.type==='assistant/message').at(-1).data.message.content.at(-1).text,tail);
@@ -214,7 +214,7 @@ try{
     tail='answer';
   });
   await scenario('a long word before another call does not lose the call',async()=>{
-    for(const said of ['合计 1.00，接下来再查另一边。','先说几句，']){
+    for(const said of ['已查到合计 CNY 66,048.17，共 8 笔，另有美元 3,000.00 一笔，收款最多的是合成戊咨询，为 36,650.25 元，其次是合成乙商贸。接下来再查另一边。','[[R1]] 接下来再查另一边。','先说几句，']){
       preface=said.padEnd(200,'x');tail='done';requests.length=0;
       await ask('ask twice');await drain();
       assert.equal(requests.length,2);

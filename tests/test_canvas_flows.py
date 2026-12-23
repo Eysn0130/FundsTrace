@@ -284,8 +284,8 @@ def test_returned_pairs_are_found_whichever_way_was_asked(ask):
 def test_few_records_are_listed_and_the_other_way_is_named(ask):
     text = ask()(payer="合成戊咨询")
     assert "服务费" in text and "反过来看，合成甲 付给 合成戊咨询 CNY 36,650.25（2 笔）。" in text
-    assert "反过来看，没有查到流水。" in ask()(payee="合成丙物流")
-    assert "没有查到合成丙物流付给本方的流水。" in ask()(party="合成丙物流") and "没有查到" not in ask()(party="合成丁")
+    assert "反过来看，按同样条件没有查到流水。" in ask()(payee="合成丙物流")
+    assert "按同样条件，没有查到合成丙物流付给本方的流水。" in ask()(party="合成丙物流") and "没有查到" not in ask()(party="合成丁")
 
 
 @pytest.mark.parametrize("words", ["周二", "星期三", "上个月", "最近", "2026年2月30日", "2026年13月", "合成丁", "", "5"])
@@ -319,7 +319,11 @@ def test_a_question_on_loans_is_pointed_to_what_the_books_call_loans(ask):
 
 @pytest.mark.parametrize("question, objected", [
     ("港币收了多少，付了多少？", (False, False)), ("合成丁一共付给他多少钱？", (True, False)), ("他付给合成丁多少钱？", (False, True)),
-    ("他一共花了多少，进来多少？", (False, False)), ("他收进来多少？", (True, False)), ("谁还给他钱了？", (True, False))])
+    ("他一共花了多少，进来多少？", (False, False)), ("他收进来多少？", (True, False)), ("谁还给他钱了？", (True, False)),
+    ("收入和支出各多少", (False, False)), ("合成乙商贸一共付给合成甲多少钱？", (True, False)), ("谁付给了他最多钱？", (True, False)),
+    ("合成丁转给了他多少？", (True, False)), ("对方打给合成甲的钱一共多少", (True, False)), ("合成戊咨询收到他多少钱", (False, True)),
+    ("合成戊咨询收了多少服务费？", (False, False)), ("他付给他弟弟多少钱？", (False, False)), ("他付给合成丁多少，又收了多少？", (False, False)),
+    ("收款最多的是谁？", (False, False))])
 def test_a_direction_is_objected_to_only_where_the_question_leaves_no_doubt(ask, question, objected):
     """(whether 付出 is objected to, whether 收入 is)"""
     said = []
@@ -349,8 +353,13 @@ def test_what_was_done_beside_the_books_is_told(full):
     assert canvas_answer.answer(later, "不客气。") == "不客气。"
 
 
+def test_an_empty_side_shows_the_other(ask):
+    text = ask()(payer="合成丙物流", payee="本方")
+    assert "没有查到符合条件的流水" in text and "反过来看，" in text and "4,731.25" in text
+
+
 def test_a_free_query_that_finds_nothing_is_told(ask):
-    for first, told in ((True, "另有一次按其他条件的查询没有查到流水。"), (False, "按问题里的条件没有查到流水。")):
+    for first, told in ((True, "另有一次查询没有查到流水"), (False, "不能说明没有这样的流水")):
         asked = ask()
         if first:
             asked(payer="本方", payee="合成丙物流")

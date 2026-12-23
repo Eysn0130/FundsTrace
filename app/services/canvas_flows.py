@@ -178,9 +178,33 @@ def _arguments(target):
     return given
 
 
-# Only words that leave no doubt. A question with both, or neither, is not judged.
-_PAID = re.compile(r"借出|(?:借|付|转|打|汇|还|退)给(?![他她我本])|花了|花出|花得|花掉|支出|转出|付出|给出去|流出|出账|给了谁|收了?[他她]的?钱|[他她]付")
-_RECEIVED = re.compile(r"收入|进账|收进|收款|收到|转入|打进来|转进来|汇进来|进来|流入|入账|给[他她](?:打|转|汇|付|的钱)|(?:借|付|转|打|汇|还|退)给[他她我本]|[他她]收(?!的钱)|收了?多少")
+# Which way a question asks, 他 standing for the case's own side. An objection to the right choice does more harm
+# than none to a wrong one: only what leaves no doubt counts.
+_KIN = r"(?!的?(?:弟|哥|姐|妹|妻|夫|父|母|爸|妈|儿|女|老|公司|朋友|同|家))"
+_GIVES = r"(?:借|付|转|打|汇|还|退)给[了过]?"
+_PAID = re.compile(rf"(?:^|他)(?:一共|总共|共|都|又|还)*{_GIVES}(?!他)|他给(?!他)|收[到了过]?他{_KIN}")
+_RECEIVED = re.compile(rf"[借付转打汇还退]?给[了过]?他{_KIN}(?:付)?|他收(?!的)[到了过]?")
+# These say it only where no other party is named, who may be the one that pays or receives.
+_PAID_WORD = re.compile(r"花了|花出|花得|花掉|支出|转出|付出|给出去|流出|出账|借出|给了谁")
+_RECEIVED_WORD = re.compile(r"收入|进账|收进|收到|转入|进来|流入|入账|收了?多少")
+
+
+def _asked_way(question, own, parties):
+    """payer or payee, the side the case's own accounts are on in the question, or None."""
+    for name in sorted(filter(None, own), key=len, reverse=True):
+        question = question.replace(name, "他")
+    question = re.sub(r"本方|本人|[她我](?!们)", "他", question)
+    named = any(name[at:] in question or name[:at + 2] in question for name in parties for at in range(len(name) - 1))
+    found = {}
+    for side, sure, word in (("payer", _PAID, _PAID_WORD), ("payee", _RECEIVED, _RECEIVED_WORD)):
+        rest = sure.sub(" ", question)
+        rest = rest if named else word.sub(" ", rest)
+        if rest != question:
+            found[side] = rest
+    if len(found) != 1:
+        return None
+    (side, rest), = found.items()
+    return None if re.search("[收进入]" if side == "payer" else "[付支花出]", rest) else side
 
 
 def _settled(given, own):
@@ -344,7 +368,8 @@ class Flows:
                         "select count(*) from ledger_rows where contains(lower(concat_ws(' ',own_name,own_account,own_card,"
                         "payer_name,payer_account,payee_name,payee_account,peer_name,peer_account)),lower(?))", [value]).fetchone()[0]:
                     notes.insert(0, f"本案流水里没有出现“{_text(value)}”。")
-            return "\n\n".join([f"**没有查到符合条件的流水**：{_text_long(said) or '本案没有生效流水'}{span}", *notes]), []
+            back = self._back(db, given, False)
+            return "\n\n".join([f"**没有查到符合条件的流水**：{_text_long(said) or '本案没有生效流水'}{span}", *([back] if back else []), *notes]), []
         title = f"**{_text_long(said) or '本案全部往来'}**{span}"
         if given.get("by") == RETURNED:
             return "\n\n".join([title, self._returned(db, where, params), *notes]), []
@@ -368,21 +393,12 @@ class Flows:
             sql, values, _ = _where(turned)
             if leaders := self._leaders(self._grouped(db, "对方", sql, values), "对方"):
                 parts.append("反过来看，" + "；".join(leaders) + "。")
-        named = [name for name in ("payer", "payee") if given.get(name, OWN) not in OWN_WORDS]
-        if given.get("by", "不分组") == "不分组" and len(named) == 1 and "trade_no" not in given:
-            # One side of a dealing is easily taken for the whole of it.
-            swapped = {"payer": "payee", "payee": "payer"}
-            sql, values, _ = _where({swapped.get(k, k): v for k, v in given.items()})
-            back = [(self._total(one), self._shown(one, [one], "不分组"),
-                     (f"，另有 {one['excluded']} 条有冲突未计入" if one["excluded"] else "")
-                     + (f"，{one['pending']} 条是否同一笔还待核" if one["pending"] else "")) for one in self._grouped(db, "不分组", sql, values)]
-            back = [f"{sides[t.way == '入']} 付给 {sides[t.way != '入']} {_text(t.currency)} {_money(t.amount)}（{t.count} 笔{left}）"
-                    for t, sides, left in back if t.way]
-            parts.append("反过来看，" + "；".join(back) + "。" if back else "反过来看，没有查到流水。")
+        if back := self._back(db, given):
+            parts.append(back)
         if given.get("party", OWN) not in OWN_WORDS and not {"payer", "payee"} & given.keys():
             ways = {row[0] for row in db.execute(_BASE + f"select distinct way from base where {where}", params).fetchall()}
             if len(ways) == 1 and None not in ways and not given["party"] in facts.own:
-                parts.append(f"没有查到{_text(given['party'])}" + ("付给本方" if ways == {"出"} else "收本方") + "的流水。")
+                parts.append(f"按同样条件，没有查到{_text(given['party'])}" + ("付给本方" if ways == {"出"} else "收本方") + "的流水。")
         places = []
         order = ORDERS[given.get("order", "不列明细")]
         if order is None and found <= FEW and given.get("by", "不分组") == "不分组":
@@ -393,6 +409,20 @@ class Flows:
             listed, places = self._listed(db, order, given["limit"], where, params, given.get("original"))
             parts.append(listed)
         return "\n\n".join(parts + notes), places
+
+    def _back(self, db, given, told=True):
+        """The other direction under the same conditions: one side of a dealing is easily taken for the whole of it."""
+        named = [name for name in ("payer", "payee") if given.get(name, OWN) not in OWN_WORDS]
+        if given.get("by", "不分组") != "不分组" or len(named) != 1 or "trade_no" in given:
+            return ""
+        swapped = {"payer": "payee", "payee": "payer"}
+        sql, values, _ = _where({swapped.get(k, k): v for k, v in given.items()})
+        back = [(self._total(one), self._shown(one, [one], "不分组"),
+                 (f"，另有 {one['excluded']} 条有冲突未计入" if one["excluded"] else "")
+                 + (f"，{one['pending']} 条是否同一笔还待核" if one["pending"] else "")) for one in self._grouped(db, "不分组", sql, values)]
+        back = [f"{sides[t.way == '入']} 付给 {sides[t.way != '入']} {_text(t.currency)} {_money(t.amount)}（{t.count} 笔{left}）"
+                for t, sides, left in back if t.way]
+        return "反过来看，" + "；".join(back) + "。" if back else "反过来看，按同样条件没有查到流水。" if told else ""
 
     def _checked(self, db, given):
         """The conditions held to the person's own words, where these leave no doubt. Each objection is made once."""
@@ -411,14 +441,12 @@ class Flows:
                     given["when"] = canvas_dates.ranges(day, first, last)
             except canvas_dates.Unread as error:
                 raise Refused(f"{error}{self._parties()}") from None
-        out, into = bool(_PAID.search(asked)), bool(_RECEIVED.search(asked))
-        # 收了多少，付了多少 asks for both, in whatever words the second half is put.
-        into = into and (bool(re.search(r"[他她我本]", asked)) and not re.search(r"[，,、和].*(?:付|花|支)", asked) or not re.search(r"付|花|支|出", asked))
+        way = _asked_way(asked, facts.own, facts.parties)
         side = next((name for name in ("payer", "payee") if name in given and (
             given[name] in OWN_WORDS or given[name] in facts.own)), None)
-        if out != into and side and side != ("payer" if out else "payee"):
+        if way and side and side != way:
             facts.objected.add("summary")  # Said along with this one.
-            self._object("side", "用户问的是" + ("本方付出、别人收的钱" if out else "本方收进、别人付的钱")
+            self._object("side", "用户问的是" + ("本方付出、别人收的钱" if way == "payer" else "本方收进、别人付的钱")
                          + "，方向选反了。改 money 再查。摘要、对方等条件也按用户的话补上。")
         if not {"payer", "payee", "party", "trade_no"} & {
                 name for name in given if given[name] not in OWN_WORDS} and given.get("by") not in ("对方", RETURNED):
