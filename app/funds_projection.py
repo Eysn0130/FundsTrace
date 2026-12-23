@@ -58,6 +58,32 @@ def transaction_fields(rows):
             'amount_totals': amounts}
 
 
+def currency_transactions(rows):
+    """One line per currency of ``from_rows`` rows: the canvas's own count and total (``transaction_fields``)."""
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(row.get("currency") or "", []).append(row)
+    lines = []
+    for currency, values in sorted(grouped.items()):
+        fields = transaction_fields(values)
+        lines.append({"currency": currency, "count": fields["cnt"], "amount": fields["amount_totals"][0]["amount"],
+                      "observations": sum(row["observation_count"] for row in values)})
+    return lines
+
+
+def undecided_by_currency(case_id, two_sided, same_side):
+    """How many of these undecided groups (group keys) hold records of each currency ("" where none is stated)."""
+    counts = {}
+    for table, keys in (("mirror_group_members", two_sided), ("same_side_group_members", same_side)):
+        if not keys:
+            continue
+        for row in db.q_raw(f"""select coalesce(f.currency,'') currency,count(distinct m.group_key) n
+                from {table} m join effective_flows f on f.case_id=m.case_id and f.id=m.flow_id
+                where m.case_id=? and m.group_key in (select unnest(?::varchar[])) group by 1""", [case_id, keys]):
+            counts[row["currency"]] = counts.get(row["currency"], 0) + row["n"]
+    return counts
+
+
 def canvas_ledger_summary(case_id, observation_ids, transactions, observation_count, *,
                           source_cache=None, cross_source_only=False):
     """Fold proved mirrors in the canvas display, outside economic projections."""
@@ -441,18 +467,19 @@ def summary(source_sql, params=None, *, observations=False, selected=False):
 
 
 def summaries(source_sql, params=None):
-    """``(funds, selected, currency counts)`` of one selection from a single scan: ``summary`` both ways."""
+    """``(funds, selected, currency counts)`` of one selection from a single scan: ``summary`` both ways.
+
+    The bounds collapse unknown currency codes and the ledger keeps every
+    spelling, so each aggregates the shared selection on its own."""
+    bounded, bounds = _summary_parts()
+    source, listed, ledger = _source_summary_parts(
+        f"select case_id,id,amount,currency,balance from ({source_sql}) _funds_input", canonical=True)
     with db.read_lock():
-        grouped, aggregate = _summary_parts(with_ledger=True)
-        rows = db.q_raw(cte(f"select case_id,id,amount,currency,balance from ({source_sql}) _funds_input")
-                        + grouped + aggregate, params)
-        funds = decode_summary(rows)
-        if next(row for row in rows if row["is_total"])["unknown_currency"]:
-            # The bounds collapse unknown codes; the ledger keeps every spelling (graph_summaries).
-            rows = db.q_raw(source_summary_query(source_sql, canonical=True), params)
-        counts = [{"currency": row["source_currency"], "count": int(row["source_count"])}
-                  for row in sorted((row for row in rows if not row["is_total"]), key=lambda row: row["source_currency"])]
-        return funds, decode_source_summary(rows), counts
+        found = db.q_raw(source + bounded + listed + f""", _funds_bounds as ({bounds}), _funds_ledger as ({ledger})
+            select (select list(b) from _funds_bounds b) bounds,(select list(l) from _funds_ledger l) ledger""", params)[0]
+    counts = [{"currency": row["source_currency"], "count": int(row["source_count"])}
+              for row in sorted((row for row in found["ledger"] if not row["is_total"]), key=lambda row: row["source_currency"])]
+    return decode_summary(found["bounds"]), decode_source_summary(found["ledger"]), counts
 
 
 def grouped_summary(source_sql, params=None, group_by=()):

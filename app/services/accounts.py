@@ -1,5 +1,6 @@
 """Read-only account registries; account identity never implies a person merge."""
 
+from collections import defaultdict
 from contextlib import nullcontext
 import unicodedata
 
@@ -81,9 +82,10 @@ def _read_ranking(cid, sort, currency):
     from .cases import UNMARKED_CURRENCY
     source = funds_projection.cte(funds_projection.own_account_source(), scope="_own_account")
     if sort == "count":
-        return {row["account"]: row["value"] for row in db.q_raw(
-            source + "select _own_account account,count(*) value from ordinary_facts group by _own_account", [cid])}
-    if currency is None:
+        # An account without a transaction has a known count: none.
+        return defaultdict(int, {row["account"]: row["value"] for row in db.q_raw(
+            source + "select _own_account account,count(*) value from ordinary_facts group by _own_account", [cid])})
+    if not currency:
         currencies = [row["currency"] for row in db.q_raw(
             "select distinct coalesce(currency,'') currency from effective_flows where case_id=? limit 2", [cid])]
         if len(currencies) > 1:
@@ -101,9 +103,9 @@ def _read_ranking(cid, sort, currency):
 
 def _ranked(accounts, ranking, descending):
     """Known keys in the asked order, then accounts without one; equal keys by account."""
-    known = sorted(account for account in accounts if account in ranking)
-    return (sorted(known, key=ranking.__getitem__, reverse=descending)
-            + sorted(account for account in accounts if account not in ranking))
+    unknown = [] if isinstance(ranking, defaultdict) else sorted(set(accounts) - ranking.keys())
+    known = sorted(set(accounts) - set(unknown))
+    return sorted(known, key=ranking.__getitem__, reverse=descending) + unknown
 
 
 def _with_activity(cid, rows):

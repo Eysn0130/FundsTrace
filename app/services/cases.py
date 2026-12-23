@@ -53,10 +53,14 @@ UNMARKED_CURRENCY = "__none__"
 _COUNTS = {}
 
 
-def undecided_group_count(case_id):
-    """Groups that may be one transfer and are not decided yet, as the exported workbook counts them."""
-    from app import mirror_pairs, same_side_pairs
-    return mirror_pairs.undecided_count(case_id) + same_side_pairs.undecided_count(case_id)
+def undecided_groups(case_id):
+    """Each currency's groups not decided yet, counted as the exported workbook's 待认定组数 is, for the whole case."""
+    from app import funds_projection, same_side_pairs
+    counts = funds_projection.undecided_by_currency(
+        case_id, [row["group_key"] for row in raw_query(
+            "select group_key from mirror_groups where case_id=? and verdict is null", [case_id])],
+        [group["group_key"] for group in same_side_pairs.undecided_groups(case_id)])
+    return [{"currency": currency, "count": count} for currency, count in sorted(counts.items())]
 
 
 def _case_counts(cid):
@@ -68,8 +72,9 @@ def _case_counts(cid):
         held = _COUNTS.get(key)
         if held is None or held[0] != revision:
             fields = funds_projection.summary("select * from effective_flows where case_id=?", [cid], selected=True)
-            held = _COUNTS[key] = revision, {"flow_count": fields["cnt"], "account_count": account_count(cid)}
-        return {**held[1], "undecided_group_count": undecided_group_count(cid)}
+            held = _COUNTS[key] = revision, {"flow_count": fields["cnt"], "account_count": account_count(cid),
+                                             "undecided_groups": undecided_groups(cid)}
+        return held[1]
 
 
 def list_cases(with_counts=False):
@@ -141,7 +146,7 @@ def stats(case_id):
                 "resolution": resolution, "resolution_revision": resolution["revision"] if resolution else None,
                 "tmin": bounds["tmin"], "tmax": bounds["tmax"], "time_basis": bounds["time_basis"],
                 "currency_counts": currency_counts,
-                "undecided_group_count": undecided_group_count(cid),
+                "undecided_groups": undecided_groups(cid),
                 **row, "amount_total": fields["total"],
                 "currency": fields["amount_totals"][0]["currency"] if len(fields["amount_totals"]) == 1 else None,
                 "amount_totals": fields["amount_totals"], "import_coverage": coverage}
@@ -179,7 +184,7 @@ def _flow_filters(time_from, time_to, min_amount, max_amount, currency):
         if value is not None:
             conditions.append(f"amount{comparison}?")
             params.append(value)
-    if currency is not None:
+    if currency:
         conditions.append("coalesce(currency,'')=?")
         params.append("" if currency == UNMARKED_CURRENCY else currency)
     try:
@@ -223,7 +228,7 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
         where = " and ".join(conditions)
         from app import funds_projection
         source = f"select * from effective_visible_flows where {where}"
-        if sort.startswith("amount") and currency is None and len(raw_query(
+        if sort.startswith("amount") and not currency and len(raw_query(
                 f"select distinct coalesce(currency,'') currency from effective_visible_flows where {where} limit 2", params)) > 1:
             raise ServiceError(422, "currency_required", "所选范围有多个币种，按金额排序须指定币种")
         # effective_visible_flows preserves one row per case/id: its source is flows

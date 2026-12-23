@@ -492,16 +492,19 @@
             "title": "Name",
             "type": "string"
           },
-          "undecided_group_count": {
+          "undecided_groups": {
             "anyOf": [
               {
-                "type": "integer"
+                "items": {
+                  "$ref": "#/components/schemas/CurrencyCount"
+                },
+                "type": "array"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Undecided Group Count"
+            "title": "Undecided Groups"
           }
         },
         "required": [
@@ -570,11 +573,18 @@
             "title": "Currency"
           },
           "currency_counts": {
-            "items": {
-              "$ref": "#/components/schemas/CurrencyCount"
-            },
-            "title": "Currency Counts",
-            "type": "array"
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CurrencyCount"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency Counts"
           },
           "event_summary": {
             "anyOf": [
@@ -703,10 +713,19 @@
             ],
             "title": "Tmin"
           },
-          "undecided_group_count": {
-            "default": 0,
-            "title": "Undecided Group Count",
-            "type": "integer"
+          "undecided_groups": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CurrencyCount"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Undecided Groups"
           }
         },
         "required": [
@@ -2549,11 +2568,18 @@
         "additionalProperties": false,
         "properties": {
           "amount_totals": {
-            "items": {
-              "$ref": "#/components/schemas/ProjectedCurrencyAmount"
-            },
-            "title": "Amount Totals",
-            "type": "array"
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ProjectedCurrencyAmount"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount Totals"
           },
           "analysis_revision": {
             "anyOf": [
@@ -2572,9 +2598,15 @@
             "type": "string"
           },
           "cnt": {
-            "default": 0,
-            "title": "Cnt",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cnt"
           },
           "funds": {
             "anyOf": [

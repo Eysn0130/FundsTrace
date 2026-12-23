@@ -27,11 +27,16 @@ class Case(ContractModel):
     created_at: str | None
 
 
+class CurrencyCount(ContractModel):
+    currency: str
+    count: int
+
+
 class CaseListItem(Case):
     # Present only when asked for (with_counts).
     flow_count: int | None = None
     account_count: int | None = None
-    undecided_group_count: int | None = None
+    undecided_groups: list[CurrencyCount] | None = None
 
 
 class CaseList(ContractModel):
@@ -58,11 +63,6 @@ class CurrencyAmount(ContractModel):
 class ProjectedCurrencyAmount(ContractModel):
     currency: str | None
     amount: Amount | None
-
-
-class CurrencyCount(ContractModel):
-    currency: str
-    count: int
 
 
 class FundsAmount(ProjectedCurrencyAmount):
@@ -177,11 +177,11 @@ class CaseStats(ContractModel):
     amount_total: Amount | None
     currency: str | None
     amount_totals: list[ProjectedCurrencyAmount]
-    currency_counts: list[CurrencyCount] = Field(default_factory=list)
+    currency_counts: list[CurrencyCount] | None = None
     tmin: str | None = None
     tmax: str | None = None
     time_basis: Literal["utc", "unqualified", "mixed"] | None = None
-    undecided_group_count: int = 0
+    undecided_groups: list[CurrencyCount] | None = None
     import_coverage: ImportCoverage | None = None
 
 
@@ -282,8 +282,8 @@ class FlowPage(ContractModel):
     case_id: Identifier
     items: list[Flow]
     # The filtered range's transactions as currently decided; total counts listed rows.
-    cnt: int = 0
-    amount_totals: list[ProjectedCurrencyAmount] = Field(default_factory=list)
+    cnt: int | None = None
+    amount_totals: list[ProjectedCurrencyAmount] | None = None
     total: int
     page: int
     page_size: int

@@ -3,7 +3,7 @@ import pytest
 
 from test_account_registry import listing as plain_listing, profile
 from test_cases import insert_flow
-from test_raw_source_display import add_source, encoded, entries, targets
+from test_raw_source_display import add_source, encoded, entries, targets, unknown, upload_bytes
 from test_mirror_pending_groups import confirm_local_pair
 
 
@@ -96,7 +96,7 @@ def test_case_statistics_and_opt_in_case_counts(client, mixed, database):
     assert stats["currency_counts"] == [{"currency": "", "count": 1}, {"currency": "CNY", "count": 4}, {"currency": "USD", "count": 1}]
     assert sum(item["count"] for item in stats["currency_counts"]) == stats["flows"] == 6
     assert (stats["tmin"], stats["tmax"], stats["time_basis"]) == ("2026-01-01 08:00:00", "2026-01-05 08:00:00", "unqualified")
-    assert stats["undecided_group_count"] == 0
+    assert stats["undecided_groups"] == []
     plain = client.get("/api/v1/cases").json()["items"]
     assert all(set(item) == {"id", "name", "created_at"} for item in plain)
     counted = {item["id"]: item for item in client.get("/api/v1/cases", params={"with_counts": True}).json()["items"]}
@@ -134,6 +134,7 @@ def test_flow_filters_and_amount_orders(client, mixed):
     assert picked(currency="CNY", sort="amount_desc") == [1, 0, 3, 5]
     assert picked(currency="CNY", sort="amount_asc") == [3, 0, 1, 5]
     assert picked(currency="__none__") == [4]
+    assert len(picked(currency="")) == 6  # An empty value filters nothing, as the other parameters.
     assert picked(min_amount="3.00", max_amount="10.00") == [3, 0, 4]  # Bounds are inclusive; an unknown amount is out.
     assert picked(time_from="2026-01-02", time_to="2026-01-04") == [3, 2, 1]  # A bare end date holds that whole day.
     totals = page(client, cid, time_from="2026-01-03")["amount_totals"]
@@ -165,9 +166,53 @@ def test_a_same_transfer_decision_moves_every_surface_together(client, make_case
         assert stats["flows"] == counted["flow_count"] == flows["cnt"] == run["flows"] == sum(
             item["count"] for item in stats["currency_counts"])
         assert stats["amount_totals"] == flows["amount_totals"] == run["amount_totals"]
-        assert stats["undecided_group_count"] == counted["undecided_group_count"] == run["undecided_group_count"]
-        return stats["flows"], stats["amount_totals"][0]["amount"], stats["undecided_group_count"], flows["total"]
+        assert stats["undecided_groups"] == counted["undecided_groups"] == run["undecided_groups"]
+        return stats["flows"], stats["amount_totals"][0]["amount"], stats["undecided_groups"], flows["total"]
 
-    assert read() == (4, "76.82", 1, 4)
+    assert read() == (4, "76.82", [{"currency": "CNY", "count": 1}], 4)
     confirm_local_pair(client, cid, [row["id"] for row in observed])
-    assert read() == (3, "39.41", 0, 4)
+    assert read() == (3, "39.41", [], 4)
+
+
+def test_an_account_without_transactions_ranks_as_zero_and_not_as_unknown(client, database, make_case, flow_row):
+    cid = make_case("Synthetic zero count")
+    for payer in ("F1", "F3", "F3", "F3"):
+        insert_flow(database, cid, flow_row, payer_account=payer, payee_account="")
+    for account in ("F1", "F3", "IDONLY"):
+        database.x("insert into account_ids(case_id,account,id_no) values (?,?,'110101199001010011')", [cid, account])
+    for order, expected in (("asc", [("IDONLY", 0), ("F1", 1), ("F3", 3)]), ("desc", [("F3", 3), ("F1", 1), ("IDONLY", 0)])):
+        rows = listing(client, cid, source="identity", sort="count", order=order)["items"]
+        assert [(row["account"], row["cnt"]) for row in rows] == expected
+
+
+def test_time_span_of_mixed_clocks_and_of_no_time(client, database, make_case, flow_row):
+    def span(cid):
+        stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+        assert_rows_match_profiles(client, cid, listing(client, cid)["items"])
+        return stats["flows"], stats["tmin"], stats["tmax"], stats["time_basis"]
+
+    mixed_clocks, undated = make_case("Synthetic clocks"), make_case("Synthetic undated")
+    insert_flow(database, mixed_clocks, flow_row, trade_time="2026-01-01 08:00:00")
+    insert_flow(database, undated, flow_row, trade_time=None)
+    assert span(mixed_clocks) == (1, "2026-01-01 08:00:00", "2026-01-01 08:00:00", "unqualified")
+    insert_flow(database, mixed_clocks, flow_row, trade_time="2026-01-02 08:00:00", trade_time_utc="2026-01-02 00:00:00",
+                trade_time_original="2026-01-02T08:00:00+08:00", trade_time_offset="+08:00")
+    assert span(mixed_clocks) == (2, None, None, "mixed")
+    assert span(undated) == (1, None, None, "unqualified")
+
+
+def test_a_source_entry_without_known_effect_is_listed_but_not_counted(client, make_case):
+    cid = make_case("Synthetic neutral entry")
+    raw, name = upload_bytes([unknown("1.23")])
+    add_source(client, cid, raw, name)
+    value = page(client, cid)
+    assert (value["total"], value["cnt"], value["amount_totals"]) == (1, 0, [])
+
+
+def test_one_scan_gives_both_summaries_with_unknown_codes(client, mixed, database):
+    from app import funds_projection as funds
+    cid, _ = mixed
+    source = "select * from effective_flows where case_id=?"
+    bounded, selected, counts = funds.summaries(source, [cid])
+    assert bounded == funds.summary(source, [cid]) and selected == funds.summary(source, [cid], selected=True)
+    assert counts == [{"currency": "", "count": 1}, {"currency": "CNY", "count": 4}, {"currency": "USD", "count": 1}]
