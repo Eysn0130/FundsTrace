@@ -5,12 +5,14 @@ and the review profile, checked by official_review_runtime.verify. The profile i
 copied into a per-question folder and pointed at this library's MCP endpoint and
 the relay's per-question key. No credentials, shell, persistent chat or browser.
 """
+from contextlib import contextmanager
 import hashlib
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
 import time
 
 from .. import model_runtime, official_review_runtime
@@ -73,15 +75,37 @@ def profile_text(source, model):
     return config.replace(_GATE_AUTH, "'Bearer ' + process.env.KB_MCP_KEY")
 
 
+def discard(folder):
+    """Remove a question's folder. The Harness can write below Windows' 260-character limit, where a
+    plain path neither deletes the file nor the folders above it; the extended form reaches it."""
+    target = os.path.abspath(folder)
+    if os.name == "nt" and not target.startswith("\\\\"):
+        target = "\\\\?\\" + target
+    shutil.rmtree(target, ignore_errors=True)
+
+
+@contextmanager
+def question_folder(scratch):
+    """One question's private folder. Failing to tidy it up never costs the user an answer already given;
+    whatever a stopped or failed question left behind goes with the next one, since the service runs one
+    task at a time."""
+    scratch.mkdir(parents=True, exist_ok=True)
+    for left in scratch.glob("chat-*"):
+        discard(left)
+    folder = Path(mkdtemp(dir=scratch, prefix="chat-"))
+    try:
+        yield folder
+    finally:
+        discard(folder)
+
+
 def ask(store, provider, question, *, harness, cli, scratch, concise=False, scope="case"):
     """Search scope is bound by the engine's MCP endpoint, one library per question."""
     if scope not in ("case", "general"):
         raise ValueError("Unknown knowledge scope")
     bound = endpoint(store)
     node, source = Path(harness["node"]), Path(harness["profile"])
-    scratch.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=scratch, prefix="chat-") as tmp:
-        work = Path(tmp)
+    with question_folder(scratch) as work:
         home = work / "dsh"
         profile = home / "profiles" / PROFILE
         profile.mkdir(parents=True)
