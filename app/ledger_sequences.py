@@ -701,11 +701,16 @@ def _suspect(ledger):
             if before:
                 over += _broken(before.end, ("end", number), before, 1)
             over += _broken(moment.start, ("begin", number), moment, 0)
+        since = before.end if before else moment.start
+        if len(moment.classes) > 1 and moment.entry == moment.exit:     # a round may begin at any balance it passes
+            passed = sorted({balance for step in moment.chosen for balance in step[:2]})
+            bends += [(when, *way) for when in {since, moment.start, moment.end}
+                      for pair in zip(passed, passed[1:]) for way in (pair, pair[::-1])]
         for item in moment.classes:
             taken = {step[0] for step in moment.chosen if moment.classes[step[3]] is item} or {step[0] for step in item.steps}
             # Read the other way round, it joins what ends elsewhere or, where only the balance before it is
-            # written, what begins elsewhere. The first is as old as the moment before.
-            bends += [(before.end if before else item.start, one, step[0]) for one in taken for step in item.steps if step[0] != one]
+            # written, what begins elsewhere. The first join is anywhere between the moment before and the row.
+            bends += [(when, one, step[0]) for when in {since, item.start} for one in taken for step in item.steps if step[0] != one]
             bends += [(item.start, one[1], other[1]) for one in item.steps for other in item.steps if one[1] != other[1]]
             for step in item.steps:
                 if step[2]:
@@ -716,8 +721,8 @@ def _suspect(ledger):
         for step in item.steps:
             if step in seen:
                 seen[step].append((item, None))
-                seen[step].sort(key=lambda print_: print_[0].start)
     for step, printed in seen.items():
+        printed.sort(key=lambda one: one[0].start)
         since, latest = [None], printed[0][0].end       # a wide time may end after later prints have begun
         for item, _ in printed[1:]:
             since.append(item.start - latest)
@@ -730,6 +735,8 @@ def _suspect(ledger):
                 wide.append((moments[number], long[-1]))
                 if len(item.keys) > 1 or apart <= ECHO_REACH:
                     brief.append((moments[number], long[-1]))
+                if item.end != item.start:              # and it may lie near a gap by its end alone
+                    long.append((item.end, *step[:2], number))
     begun = moments[0].start if moments else None
 
     def windows(edges, reach):

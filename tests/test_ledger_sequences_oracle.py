@@ -14,7 +14,7 @@ from itertools import combinations
 
 import pytest
 
-from app.ledger_sequences import Row, rebuild
+from app.ledger_sequences import ECHO_REACH, Row, rebuild
 
 DAY, SECOND = datetime(2026, 5, 19), timedelta(seconds=1)
 LEDGERS = int(os.environ.get("LEDGER_ORACLE", 24000))
@@ -54,12 +54,12 @@ def orders(rows):
     return best[0], found
 
 
-def stories(rows):
+def stories(rows, reach=REACH):
     """Every order with the fewest gaps, all rows taken for real, and every one that has as few gaps as leaving out
     prints of rows that stand can reach."""
     def like(one, other):
         return one is not other and set(steps_of(one)) & set(steps_of(other)) and (
-            one.start - other.end <= REACH and other.start - one.end <= REACH)
+            one.start - other.end <= reach and other.start - one.end <= reach)
 
     prints = [row for row in rows if any(like(row, other) for other in rows)]
     told = []
@@ -133,6 +133,9 @@ def differences(rows):
     for key, proof in found.proofs.items():
         for story, place in zip(told, places):
             if key not in place:
+                # Rounds printed again after more than ECHO_REACH are not looked for, unless a gap is near.
+                if proof.verdict == "only" and any(all(item[0] != key for item in one) for one in stories(rows, ECHO_REACH)):
+                    wrong.append(("left out, only", key, proof, story))
                 continue
             here = place[key]
             if proof.verdict == "only" and not (joined(story, here) and alike[story[here - 1][0]] & alike[proof.prior]):
@@ -153,6 +156,8 @@ def differences(rows):
         span = found.span(start, end)
         for story in told if span.state == "closed" else ():
             inside = [place for place, item in enumerate(story) if when[item[0]][1] >= start and when[item[0]][0] <= end]
+            if any(all(item[0] != key for item in story) for key in span.keys):
+                wrong.append(("left out", start, end, story))
             first = min(inside, default=sum(when[item[0]][1] < start for item in story))
             last = max(inside, default=first - 1)
             if first == 0 or last + 1 >= len(story) or not all(joined(story, place) for place in range(first, last + 2)):

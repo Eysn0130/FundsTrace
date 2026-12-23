@@ -405,6 +405,26 @@ def test_a_direction_left_open_long_after_a_doubtful_print_is_not_read_from_it(q
     assert ledger.since(5, DAY + (9100 + quiet) * SECOND).state == "undecided"
 
 
+@pytest.mark.parametrize("quiet", [5000, 200000])
+def test_a_second_print_in_the_same_second_without_its_direction_is_found(quiet):
+    rows = [at(0, +20, 40, "before"), at(quiet, -20, 20, 2), at(quiet, -20, 0, 3), at(quiet, (20, -20), 20, "copy 2"),
+            at(quiet, (20, -20), 0, "copy 3"), at(quiet + 50000, +10, 10, "after")]
+    ledger, when = rebuild(rows), DAY + quiet * SECOND
+    assert ledger.span(when, when).state == ledger.since("before", when).state == "undecided"
+    assert ledger.proofs["copy 2"].move is None and ledger.proofs[2].verdict == "several"
+
+
+def test_a_copy_that_closes_when_the_last_round_begins_elsewhere_is_doubtful():
+    rows = [at(700, -10, 90, 0), at(701, -10, 80, 1), at(702, +10, 90, 2), at(704, -10, 80, "copy"), at(90702, -10, 80, 3), at(90702, +10, 90, 4)]
+    assert rebuild(rows).proofs["copy"].verdict == "several"
+
+
+def test_a_wide_time_is_near_a_gap_by_its_end_too():
+    rows = [at(0, -10, 110, 1, until=86399), at(3660, +20, 120, 0), at(40000, -10, 110, "copy", until=126399),
+            at(86400, +10, 120, 2, until=172799)]
+    assert rebuild(rows).proofs[1].verdict == "several"
+
+
 def test_a_direction_read_from_a_doubtful_row_behind_it_is_open():
     """Only the balance before it is written: what follows decides, and what follows may be a print of a later row."""
     rows = [at(0, +10, 20, 0), Row(1, DAY + 100 * SECOND, DAY + 100 * SECOND, (10, -10), None, 20), at(200, +10, 40, "copy"),
