@@ -8363,7 +8363,7 @@ def _names_currency(value):
     """Whether a cell of the currency column is a standard currency code or name and nothing more: 元, 分
     or 万元 there is a unit, and 人民币元 may be one."""
     text = _text(value)
-    return text != "人民币元" and _source_currency(text) in _ISO_CURRENCIES
+    return not text.endswith(("币元", "幣元")) and _source_currency(text) in _ISO_CURRENCIES
 
 
 def _currency_columns(candidates):

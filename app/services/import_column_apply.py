@@ -146,6 +146,10 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
         # of that new preview can replace the active source.
         preview_only = True
     earlier = import_column_decision.frozen(frozen)
+    if (any(not choice.confirmed_by_user for choice, _ in batch)
+            and any(entry["basis"] == import_column_decision.CONFIRMED for entry in earlier)):
+        # The user settled a column of this import by hand: nothing replaces it without them.
+        raise ServiceError(409, "column_apply_needs_review", "这份导入含有你手动确认过的读法，请核对后再采用")
     expected = frozen.get("mapping")
     if (manual and len(earlier) == 1 and earlier[0].get("proof_kind") == import_agreement.SUMMARY_KIND
             and earlier[0]["field"] == "summary" and earlier[0]["basis"] == import_column_decision.AGREED):

@@ -16,7 +16,8 @@ export function folderBatches(files) {
 }
 
 // Only a fresh automatic upload waits for suggestions. A later answer remains
-// readable on the imported revision, but can never trigger a second write.
+// readable on the imported revision. Only a whole set the server holds
+// adoptable replaces the import, once, and never after the user stopped.
 const COLUMN_WAIT_MS = 30_000;
 const readyRevision = preview => preview?.ready_evidence?.revision ?? preview?.layout_review?.revision;
 const obsolete = failure => ['reread_source_changed', 'ready_evidence_stale', 'ready_evidence_unavailable', 'ready_evidence_expired',
@@ -190,12 +191,15 @@ export function createImportWorkflow(options) {
             cell.position === row.position && cell.state === 'decided')) watch.summary = row.position;
           else if (!pending) item.autoHeld = false;
         } else if (suggested && !retry && !stopped && !item.batch && !item.directory && !item.replacement &&
-            !item.checkedColumns?.length && decisions.every(assessedColumn)) {
+            !item.checkedColumns?.length && !watch.revoked &&
+            decisions.every(row => assessedColumn(row) || row.status === 'frozen' && row.basis === 'rule_balance_chain')) {
           // Every answer so far can stand without the user. The rule result goes
           // in first as it always does; once all questions have ended, the whole
           // set is read in together, before the import or as one replacement.
           if (item.autoHeld && (!pending || expired)) { item.autoHeld = false; item.autoSubmit = true; }
-          if (!pending && response.planned) watch.assessed = decisions.map(row => row.position);
+          if (!pending && response.planned) {
+            watch.assessed = decisions.filter(row => row.status === 'suggested').map(row => row.position);
+          }
         } else if (suggested || watch.awaitingSummary) item.autoHeld = false;
         else if (item.autoHeld && (!pending || expired)) { item.autoHeld = false; item.autoSubmit = true; }
         const checkedColumns = item.checkedColumns?.filter(id => decisions.some(row => row.position === id && row.status === 'suggested'));
@@ -228,6 +232,9 @@ export function createImportWorkflow(options) {
       if (item.phase === 'queued') { item.files = []; item.phase = 'skipped'; item.error = message; }
       if (item.phase === 'uploading') item.autoCancelled = true;
       item.autoHeld = item.autoSubmit = false;
+      // Files chosen later authorize only themselves, not an answer to one read before the stop.
+      const watch = columnWatches.get(item);
+      if (watch) { watch.assessed = undefined; watch.revoked = true; }
     }
     publish();
   }

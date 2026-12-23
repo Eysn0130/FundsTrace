@@ -457,3 +457,9 @@ def test_a_figure_that_says_yuan_still_agrees_with_yuan():
     content = _table(tuple("交易金额(账面)" if name == "交易金额" else name for name in HEAD),
                      _record("1250", "N1"), _record("1300元", "N2"))
     assert ("1250.00", "2026-03-01") in _rows(_read(content, units={("table.csv", 1): {3: "元"}}), "table.csv")[1]
+
+
+@pytest.mark.parametrize("cell", ["人民币元", "人民幣元"])
+def test_a_yuan_written_in_the_currency_column_is_a_unit_in_either_script(cell):
+    from app import table_import
+    assert not table_import._names_currency(cell) and table_import._names_currency("人民币")

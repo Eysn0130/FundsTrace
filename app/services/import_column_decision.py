@@ -158,6 +158,8 @@ def admit(case_id, import_id, session, request, choices, revision, *, replay_fro
             withdrawn.append((choice.receipt_id, entry["decision"]))
             continue
         if reading := _reading(case_id, import_id, session, request, choice, revision):
+            if any(item["receipt_id"] == reading["receipt_id"] for item in readings):
+                raise ServiceError(422, "column_decision_invalid", "同一映射格只能确认一项建议")
             readings.append(reading)
             continue
         staged = _staged(case_id, import_id, session, choice, revision)

@@ -566,11 +566,11 @@ describe('columns the server checked whole and holds adoptable', () => {
     proof: { kind: 'assessed_column', level: 'assessed', calibration_sha256: 'c'.repeat(64) } });
   const settled = rows => ({ planned: true, pending: 0, decisions: rows,
     questions: rows.map(row => ({ position: row.position, column: row.column, state: 'decided' })) });
-  function late({ rows, automatic = true, changed = [] }) {
+  function late({ rows, automatic = true, changed = [], columnWaitMs }) {
     const calls = { commits: [], repreviews: [], late: [], reads: 0 };
     const flow = createImportWorkflow({
-      target: { caseId: '1', name: 'SYN' }, signal: new AbortController().signal,
-      client: {
+      target: { caseId: '1', name: 'SYN' }, signal: new AbortController().signal, columnWaitMs,
+      client: calls.client = {
         preview: async () => preview('first', { automatic, column_questions: rows.length }),
         repreview: async (importId, body) => { calls.repreviews.push(body); return preview(importId, { automatic: false }); },
         commit: async importId => { calls.commits.push(importId); return { case_id: '1', import_id: importId, started: true }; },
@@ -598,6 +598,44 @@ describe('columns the server checked whole and holds adoptable', () => {
         { receipt_id: assessed('summary').position, confirmed_by_user: false }] }]]);
       expect(calls.repreviews).toEqual([]);
     } finally { flow.dispose(); }
+  });
+
+  test('a column the balance rule froze neither blocks the replacement nor is sent again', async () => {
+    const ruled = { ...suggestion('balance'), status: 'frozen', basis: 'rule_balance_chain' };
+    const { flow, calls } = late({ rows: [ruled, assessed('summary')] });
+    try {
+      await flow.upload(() => [{ name: 'first', size: 1 }]);
+      await until(() => calls.commits.length === 2);
+      expect(calls.late[0][1].column_decisions).toEqual([{ receipt_id: assessed('summary').position, confirmed_by_user: false }]);
+    } finally { flow.dispose(); }
+  });
+
+  test('an answer read before the user stopped replaces nothing when files are added later', async () => {
+    const { flow, calls } = late({ rows: [assessed('direction')], columnWaitMs: 1 });
+    let release, answered = false;
+    const held = new Promise(resolve => { release = resolve; });
+    const settledRead = calls.client.columnDecisions, read = calls.client.preview;
+    calls.client.columnDecisions = async () => answered ? settledRead()
+      : { revision, planned: true, pending: 1, decisions: [], questions: [{ position: assessed('direction').position, state: 'deciding' }] };
+    calls.client.preview = async files => files.name === 'second-file' ? (await held, preview('two', { automatic: false })) : read(files);
+    try {
+      await flow.upload(() => [{ name: 'first', size: 1 }]);
+      await until(() => flow.snapshot().items[0].phase === 'done');
+      const appended = flow.append(() => [{ name: 'second-file', size: 1 }]);
+      await until(() => flow.snapshot().items[1].phase === 'uploading');
+      answered = true;
+      await until(() => calls.reads > 0);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      flow.stop();
+      release();
+      await appended;
+      calls.client.preview = async () => preview('three', { automatic: false });
+      await flow.append(() => [{ name: 'third', size: 1 }]);
+      await until(() => flow.snapshot().items.length === 3 && flow.snapshot().items[2].phase === 'ready');
+      await new Promise(resolve => setTimeout(resolve, 700));
+      expect(calls.late).toEqual([]);
+      expect(calls.commits).toEqual(['first']);
+    } finally { release(); flow.dispose(); }
   });
 
   test('a different reading of the original waits for the user', async () => {

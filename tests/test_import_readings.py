@@ -70,9 +70,9 @@ def test_a_unit_stays_open_without_an_anchor_or_a_closed_chain():
     rows = _rows(scale=100)
     assert import_readings.settle(_region(rows, **{**UNKNOWN, "余额": "余额(账面)"}), PROFILE) == []
     assert import_readings.settle(_region(rows[:15], **UNKNOWN), PROFILE) == []
-    # The chain proves a ratio: with the balance silent, only the ordinary yuan may be read.
+    # The chain proves a ratio: with the balance silent, one to one may as well be fen throughout.
     assert import_readings.settle(_region(rows, 交易金额="交易金额(账面)"), PROFILE) == []
-    assert import_readings.settle(_region(_rows(scale=1), 交易金额="交易金额(账面)"), PROFILE) == [("unit", 5, "元")]
+    assert import_readings.settle(_region(_rows(scale=1), 交易金额="交易金额(账面)"), PROFILE) == []
     broken = [list(row) for row in rows]
     broken[9][5] = "1.00"
     assert import_readings.settle(_region(broken, **UNKNOWN), PROFILE) == []
@@ -216,3 +216,107 @@ def test_a_preview_settled_before_a_restart_imports_the_same_after_it(client, da
     rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations&page_size=100").json()["items"]
     assert sorted((r["trade_time"], r["amount"], r["balance"]) for r in rows) == sorted(
         (row[0], f"{Decimal(row[4]):.2f}", row[5]) for row in _rows(scale=1))
+
+
+@pytest.mark.parametrize("place", ["账面", "单位"])
+def test_a_table_that_writes_no_unit_anywhere_is_not_booked_as_yuan(client, make_case, place):
+    fen = [[*row[:5], f"{Decimal(row[5]) * 100:f}", row[6]] for row in _rows(scale=100)]
+    view = preview(client, make_case(), _csv(fen, 交易金额=f"交易金额({place})"))
+    assert view["automatic"] is False and view["table_summary"]["accepted"] == 0
+
+
+def _without_unit(rows):
+    """A ledger in fen beside a balance in yuan and a balance before that writes no unit."""
+    head = [{"交易金额": "交易金额(账面)", "余额": "余额(元)"}.get(name, name) for name in HEAD] + ["交易前余额"]
+    before = [Decimal(row[5]) - (1 if row[3] == "收入" else -1) * Decimal(row[4]) / 100 for row in rows]
+    return "\n".join(",".join(line) for line in [
+        head, *[[*row, f"{value:.2f}"] for row, value in zip(rows, before)]]).encode() + b"\n"
+
+
+@pytest.mark.parametrize("seen", [True, False], ids=["withheld", "refused_by_the_parser"])
+@pytest.mark.parametrize("good", [{**UNKNOWN}, {"余额": "本次余额"}], ids=["unit", "balance_rule"])
+def test_one_region_left_open_takes_nothing_from_another(client, make_case, monkeypatch, seen, good):
+    if not seen:
+        monkeypatch.setattr(import_readings, "_silent_beside", lambda *_args: False)
+    rows = _rows(scale=100 if "交易金额" in good else 1)
+    sound = _csv(rows, **good)
+    alone = preview(client, make_case("单独"), sound)
+    assert alone["table_summary"]["accepted"] == 24
+    # One workbook, three sheets: the middle one stays open.
+    from openpyxl import Workbook
+
+    book, packed = Workbook(), io.BytesIO()
+    book.remove(book.active)
+    for name, content in (("甲", sound), ("乙", _without_unit(_rows())), ("丙", sound.replace(b"SYN-A", b"SYN-D"))):
+        sheet = book.create_sheet(name)
+        for line in content.decode().splitlines():
+            sheet.append(line.split(","))
+    book.save(packed)
+    view = preview(client, make_case("合成多表"), packed.getvalue(), filename="合成.xlsx")
+    [session] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
+    request = json.loads(session["request_json"])
+    taken = [*import_column_decision.frozen_readings(request), *import_column_decision.frozen(request)]
+    assert len(taken) == 2 == len({entry["member_path"] for entry in taken})
+    assert view["table_summary"]["accepted"] == 48 and view["table_summary"]["unresolved"] == 24
+
+
+def test_a_rule_refused_after_a_reading_leaves_the_preview_the_session_holds(client, make_case, monkeypatch):
+    from app.services import imports
+    from app.services.cases import ServiceError
+
+    real = imports.repreview
+
+    def repreview(case_id, import_id, body, **options):
+        if any(not choice.receipt_id.rsplit(":", 1)[-1].startswith(("unit", "day_order"))
+               for choice in body.column_decisions or ()):
+            raise ServiceError(422, "column_decision_unproven", "合成拒绝")
+        return real(case_id, import_id, body, **options)
+
+    monkeypatch.setattr(imports, "repreview", repreview)
+    case = make_case()
+    view = preview(client, case, _zip(**{"甲/明细.csv": _csv(_rows(), **UNKNOWN),
+                                         "乙/明细.csv": _csv(_rows(scale=1), 余额="本次余额")}), filename="合成.zip")
+    assert "unknown_unit" not in view["table_summary"]["reason_counts"]
+    job = complete(client, case, view, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == view["table_summary"]["accepted"]
+
+
+@pytest.mark.parametrize("dates", ["%Y-%m-%d %H:%M:%S", "%d/%m/%Y %H:%M:%S"])
+def test_rows_that_need_the_user_once_read_hold_the_upload(client, make_case, dates):
+    def table(rows, note):
+        head = [*HEAD, "交易流水号"]
+        return "\n".join(",".join(line) for line in [
+            head, *[[*row[:6], note, f"SYN{i:04}"] for i, row in enumerate(rows)]]).encode() + b"\n"
+
+    case = make_case()
+    first = preview(client, case, table(_rows(scale=1)[:10], "合成"))
+    assert complete(client, case, first, ready=True)["result"]["ok"] == 10
+    view = preview(client, case, table(_rows(scale=1, dates=dates), "另一种写法"), filename="再传.csv")
+    assert view["table_summary"]["accepted"] == 14 and view["automatic"] is False
+
+
+def test_a_reading_named_twice_is_refused(client, make_case, monkeypatch):
+    from app.api.models import ColumnDecisionChoice, RepreviewRequest
+    from app.services import imports
+    from app.services.cases import ServiceError
+    from app.services.decisions import import_queue
+
+    codes = []
+
+    def twice(case_id, import_id, shown, revision, receipts):
+        with pytest.raises(ServiceError) as refused:
+            imports.repreview(case_id, import_id, RepreviewRequest(
+                mode=shown["mode"], mapping=shown["mapping"], ready_revision=revision,
+                column_decisions=[ColumnDecisionChoice(receipt_id=item) for item in receipts * 2]))
+        codes.append(refused.value.code)
+        raise refused.value
+
+    monkeypatch.setattr(import_queue, "_admit_rules", twice)
+    preview(client, make_case(), _csv(_rows(), **UNKNOWN))
+    assert codes == ["column_decision_invalid"]
+
+
+def test_tables_under_the_same_headings_go_in_together(client, make_case):
+    content = _csv(_rows(), **UNKNOWN)
+    view = preview(client, make_case(), content + content.replace(b"SYN-A", b"SYN-D"))
+    assert view["automatic"] is True and view["table_summary"]["accepted"] == 48

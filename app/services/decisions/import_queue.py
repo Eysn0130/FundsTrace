@@ -1308,29 +1308,36 @@ def automatic_after_readings(case_id, before, after):
     """Whether a preview the rules have just given its unit or day order may go in by itself.
 
     An unread unit alone holds an upload back. Once it is settled the ordinary
-    conditions decide; any other reason the upload waited for still holds it."""
+    conditions decide; any other reason the upload waited for still holds it,
+    and so does one that only the rows now read can show."""
     from .. import imports
 
+    request = json.loads(imports._session(case_id, after["import_id"])["request_json"] or "{}")
+    if imports._preview_needs_confirmation(after, request):
+        return False
     if before.get("automatic") is True:
         return True
-    request = json.loads(imports._session(case_id, after["import_id"])["request_json"] or "{}")
     summary = before.get("table_summary") or {}
     held = (set(summary.get("reason_counts", ())) & _READING_REASONS and summary.get("unresolved")
             and not summary.get("accepted"))
     return bool(held and before.get("automatic") is False and "reference_policy_basis" not in request
-                and not after.get("reference_policy_available")
-                and not imports._preview_needs_confirmation(after, request))
+                and not after.get("reference_policy_available"))
 
 
 def settle_readings(case_id, import_id, preview):
     """Rules first: the unit or day order a region's balance chain singles out (`import_readings`).
 
-    A row held for its unit does not say yet that its date is open too, so the
-    result is read once more before the rest is left to the questions."""
+    A row held for its unit does not say yet that its date is open too, so a
+    region just read is asked once more before the rest is left to the
+    questions. A table whose reading the parser refuses is left out by itself:
+    the others are read as if each had come alone. Regions of one member under
+    the same headings are one table, on one scale, and go in together."""
     from .. import imports
+    from .. import import_column_decision
     from . import import_readings
 
-    for _pass in range(2):
+    left, size = None, None
+    while left is None or left:
         layout = _layout(case_id, import_id, preview)
         summary = preview.get("table_summary") or {}
         asked = {(document["member_path"], question["header_row"]) for document in summary.get("documents", ())
@@ -1339,24 +1346,49 @@ def settle_readings(case_id, import_id, preview):
         if layout is None or not asked:
             return preview
         session, manifest, revision, members, regions, *_rest = layout
-        ends, profile, receipts = _region_ends(manifest, summary), imports._table_profile(session), []
-        from .. import import_column_decision
+        ends, profile = _region_ends(manifest, summary), imports._table_profile(session)
         held = import_column_decision.frozen_readings(json.loads(session["request_json"] or "{}"))
-        for member, header in _affordable(preview, sorted(asked & regions.keys() & ends.keys())):
-            last = ends[member, header]
-            if last - header <= import_readings.import_balance_proof.MIN_STEPS:
+        if left is None:
+            left = _affordable(preview, sorted(asked & regions.keys() & ends.keys()))
+        batch = {}
+        for member, header in list(left):
+            if (member, header) not in asked or (member, header) not in regions or (member, header) not in ends:
+                left.remove((member, header))
                 continue
+            last = ends[member, header]
             scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
                      "region_last_row": last, "preview_revision": revision}
-            region = _whole_region(case_id, import_id, scope)
-            for reading, column, value in import_readings.settle(region, profile, held) if region else ():
+            region = (_whole_region(case_id, import_id, scope)
+                      if last - header > import_readings.import_balance_proof.MIN_STEPS else None)
+            found = import_readings.settle(region, profile, held) if region else []
+            if not found:
+                left.remove((member, header))
+                continue
+            table = member, _header_digest(region.headings)
+            if len(batch) == size and table not in batch:
+                continue
+            batch.setdefault(table, ([], []))[0].append((member, header))
+            for reading, column, value in found:
                 position = f"{revision[:12]}:{members.index(member)}:{header}:{reading}{column}"
                 _stage(case_id, import_id, revision, position,
                        import_readings.staged(scope, region.headings, reading, column, value))
-                receipts.append(position)
-        if not receipts:
+                batch[table][1].append(position)
+        if not batch:
             return preview
-        before, preview = preview, _admit_rules(case_id, import_id, preview, revision, receipts)
+        try:
+            before, preview = preview, _admit_rules(case_id, import_id, preview, revision, [
+                position for _regions, positions in batch.values() for position in positions])
+        except ServiceError as refused:
+            if not _live(case_id, import_id, revision):
+                raise
+            _log.info("region reading not applied: %s", refused.code)
+            if len(batch) == 1:
+                [(refused_regions, _positions)] = batch.values()
+                left = [region for region in left if region not in refused_regions]
+            else:
+                size = len(batch) // 2
+            continue
+        size = size and size * 2
         preview["automatic"] = automatic_after_readings(case_id, before, preview)
     return preview
 
@@ -1399,9 +1431,19 @@ def apply_rules(case_id, import_id, preview):
         receipts += [f"{prefix}:{field}" for field in chosen]
     if not receipts:
         return preview
-    result = _admit_rules(case_id, import_id, preview, revision, receipts)
-    # A rule's decision asks nothing of the user: the import stays as automatic as it was.
-    result["automatic"] = preview.get("automatic")
+    try:
+        result = _admit_rules(case_id, import_id, preview, revision, receipts)
+    except ServiceError as refused:
+        if not _live(case_id, import_id, revision):
+            raise
+        # The columns stay open; the readings settled above are the session's and stay shown.
+        _log.info("balance rule not applied: %s", refused.code)
+        return preview
+    # A rule's decision asks nothing of the user: the import stays as automatic as it was,
+    # unless the rows now read show a reason to wait.
+    result["automatic"] = preview.get("automatic") if preview.get("automatic") is not True else (
+        not imports._preview_needs_confirmation(result, json.loads(
+            imports._session(case_id, import_id)["request_json"] or "{}")))
     return result
 
 

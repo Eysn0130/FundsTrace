@@ -17,7 +17,7 @@ an order the source states: the parser refuses that.
 from decimal import Decimal
 from itertools import product
 
-from ... import import_balance_proof, table_import, table_time_formats
+from ... import import_balance_proof, table_contracts, table_financial, table_import, table_time_formats
 
 KIND = "region_reading"
 VERSION = "region-reading-balance-v1"
@@ -82,6 +82,16 @@ def _prove(region, roles, combination, factors, when=None):
         timed=lambda _combination: when is not None)
 
 
+def _silent_beside(region, profile, columns):
+    """Whether a money column outside the equation, such as the balance before, writes no unit.
+    The same columns the parser checks (`table_import._stated_units`)."""
+    names = [region.headings.get(n, "") for n in range(1, max(region.headings, default=0) + 1)]
+    found = table_import._candidates(names, profile)
+    return any(item.get("unit") == _SILENT and item["index"] + 1 not in columns
+               for field in (*table_financial.MONEY_FIELDS, *table_contracts.MONEY_FIELDS)
+               for item in found.get(field, ()) if "index" in item)
+
+
 def settle(region, profile, readings=()):
     """[(reading, column, value)] the region's balance chain singles out."""
     if not region or not region.rows:
@@ -108,16 +118,16 @@ def settle(region, profile, readings=()):
             anchored = True
     found = []
     if unread:
-        if len(unread) == len(factors):
-            # No column anchors the scale: every common factor closes alike.
+        if not anchored:
+            # The chain proves how two columns compare, not which of them is in yuan. A table whose
+            # headings write no unit at all may be in fen throughout, and closes one to one as well.
             return []
         closing = [scales for scales in product(_WORDS, repeat=len(unread))
                    if _prove(region, roles, combination, {**factors, **dict(zip(unread, scales))})]
         if len(closing) != 1:
             return []
-        if any(scale != 1 for scale in closing[0]) and (silent or not anchored):
-            # The chain proves how two columns compare, not which of them is in yuan. Beside a column on
-            # another scale, a heading that writes no unit is no longer yuan by default.
+        if any(scale != 1 for scale in closing[0]) and (silent or _silent_beside(region, profile, factors)):
+            # Beside a column on another scale, a heading that writes no unit is no longer yuan by default.
             return []
         factors.update(zip(unread, closing[0]))
         found = [(UNIT, column, _WORDS[scale]) for column, scale in zip(unread, closing[0])]
