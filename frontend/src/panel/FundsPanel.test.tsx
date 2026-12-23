@@ -69,6 +69,43 @@ describe('FundsPanel host isolation', () => {
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
     await waitFor(() => expect(flows).toHaveBeenLastCalledWith({ account: '', kw: '', page: 1 }, expect.any(AbortSignal)));
     view.unmount();
+    // One currency in the totals can still meet another among source records: the order names its currency, keeps it through a query,
+    // and a refused order leaves a way back, also after the panel is opened again from its saved draft.
+    const single = vi.fn(async (filters: { sort?: string; currency?: string }) => {
+      if (filters.sort?.startsWith('amount') && !filters.currency) throw new Error('所选范围有多个币种，按金额排序须指定币种');
+      return { ...page('1'), cnt: 1, amount_totals: [{ currency: 'CNY', amount: '1.00' }] } as FlowPage;
+    });
+    const drafts = vi.fn();
+    const one = render(<FundsPanel host={host(session('1', 'single', 0, { flows: single }).value)} workspace={{ onDraftChange: drafts }} />);
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    expect(screen.queryByRole('combobox', { name: '币种' })).toBeNull();
+    fireEvent.click(within(screen.getByRole('columnheader', { name: '交易金额' })).getByRole('button'));
+    await waitFor(() => expect(single).toHaveBeenLastCalledWith({ account: '', kw: '', page: 1, sort: 'amount_desc', currency: 'CNY' }, expect.any(AbortSignal)));
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    expect((screen.getByRole('combobox', { name: '币种' }) as HTMLSelectElement).value).toBe('CNY');
+    fireEvent.change(screen.getByLabelText('账号筛选'), { target: { value: 'A' } });
+    fireEvent.click(screen.getByRole('button', { name: '查询' }));
+    await waitFor(() => expect(single).toHaveBeenLastCalledWith({ account: 'A', kw: '', page: 1, sort: 'amount_desc', currency: 'CNY' }, expect.any(AbortSignal)));
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    fireEvent.change(screen.getByRole('combobox', { name: '币种' }), { target: { value: '' } });
+    await waitFor(() => expect(single).toHaveBeenLastCalledWith({ account: 'A', kw: '', page: 1 }, expect.any(AbortSignal)));
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    const saved = drafts.mock.calls.at(-1)![0];
+    expect(saved.currencies).toEqual(['CNY']);
+    one.unmount();
+    const stuck = { ...saved, account: '', filters: { account: '', kw: '', page: 1, sort: 'amount_desc' as const } };
+    const again = render(<FundsPanel host={host(session('1', 'single-again', 0, { flows: single }).value)} workspace={{ initialDraft: stuck }} />);
+    expect((await screen.findByRole('alert')).textContent).toContain('按金额排序须指定币种');
+    fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+    await waitFor(() => expect(single).toHaveBeenLastCalledWith({ account: '', kw: '', page: 1 }, expect.any(AbortSignal)));
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    again.unmount();
+    // A currency whose last record was withdrawn is still what the list is filtered by, and the choice says so.
+    const gone = render(<FundsPanel host={host(session('1', 'withdrawn', 0, { flows: async () => ({ ...page('1'), items: [], total: 0, cnt: 0, amount_totals: [] }) as FlowPage }).value)}
+      workspace={{ initialDraft: { account: '', keyword: '', filters: { account: '', kw: '', page: 1, currency: 'USD' } } }} />);
+    await waitFor(() => expect((screen.getByRole('combobox', { name: '币种' }) as HTMLSelectElement).value).toBe('USD'));
+    expect(await screen.findByText('没有符合筛选条件的流水')).toBeTruthy();
+    gone.unmount();
     render(<FundsPanel host={host(session('1', 'plain-host', 0).value)} />);
     await screen.findByRole('button', { name: '核对流水 HOST-1' });
     expect(screen.queryByLabelText('起始日期')).toBeNull();

@@ -544,7 +544,8 @@ describe('AccountWorkspace', () => {
   it('orders the list by the service, one currency for amounts, and falls back when the service refuses the order', async () => {
     const h = fixture();
     const totals = [{ currency: 'CNY', amount: '1.00' }, { currency: '', amount: '2.00' }];
-    h.api.activity = vi.fn(async (caseId, query) => ({ case_id: caseId, source: query.source, total: 2, page: query.page, page_size: query.pageSize, items: [row(accountA, { cnt: 0, in_totals: totals, out_totals: [] }), row(accountB, { cnt: 3, in_totals: [], out_totals: totals })] }));
+    let shown = totals;
+    h.api.activity = vi.fn(async (caseId, query) => ({ case_id: caseId, source: query.source, total: 2, page: query.page, page_size: query.pageSize, items: [row(accountA, { cnt: 0, in_totals: shown, out_totals: [] }), row(accountB, { cnt: 3, in_totals: [], out_totals: shown })] }));
     render(<AccountWorkspace {...h.props} />); await ready();
     const header = (name: string) => screen.getByRole('columnheader', { name });
     await waitFor(() => expect(within(header('笔数')).getByRole('button')).toBeTruthy());
@@ -559,9 +560,24 @@ describe('AccountWorkspace', () => {
     const currency = await screen.findByRole('combobox', { name: '排序币种' });
     fireEvent.change(currency, { target: { value: '__none__' } }); await ready();
     expect(h.api.list).toHaveBeenLastCalledWith('1', expect.objectContaining({ sort: 'in_amount', currency: '__none__' }), expect.any(AbortSignal));
-    vi.mocked(h.api.list).mockImplementationOnce(async () => { throw new Error('本案有多个币种，按金额排序须指定币种'); });
+    // The search and its reset keep the order; a page that shows one currency still names it, and earlier ones stay choices.
+    shown = [{ currency: 'CNY', amount: '1.00' }];
+    fireEvent.change(screen.getByLabelText('搜索户名或账号'), { target: { value: '合成' } });
+    fireEvent.click(screen.getByRole('button', { name: '查询账户' })); await ready();
+    expect(h.api.list).toHaveBeenLastCalledWith('1', { source: 'flows', q: '合成', page: 1, pageSize: 30, sort: 'in_amount', order: 'desc', currency: '__none__' }, expect.any(AbortSignal));
+    await waitFor(() => expect(within(header('账号')).getByRole('button')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: '重置' })); await ready();
+    expect(h.api.list).toHaveBeenLastCalledWith('1', { source: 'flows', q: '', page: 1, pageSize: 30, sort: 'in_amount', order: 'desc', currency: '__none__' }, expect.any(AbortSignal));
+    await waitFor(() => expect(within(header('账号')).getByRole('button')).toBeTruthy());
+    fireEvent.click(within(header('账号')).getByRole('button')); await ready();
+    expect(h.api.list).toHaveBeenLastCalledWith('1', { source: 'flows', q: '', page: 1, pageSize: 30, sort: 'account', order: 'asc' }, expect.any(AbortSignal));
     await waitFor(() => expect(within(header('支出')).getByRole('button')).toBeTruthy());
     fireEvent.click(within(header('支出')).getByRole('button')); await ready();
+    expect(h.api.list).toHaveBeenLastCalledWith('1', expect.objectContaining({ sort: 'out_amount', order: 'desc', currency: 'CNY' }), expect.any(AbortSignal));
+    expect([...(await screen.findByRole('combobox', { name: '排序币种' }) as HTMLSelectElement).options].map(option => option.value)).toEqual(['CNY', '__none__']);
+    vi.mocked(h.api.list).mockImplementationOnce(async () => { throw new Error('本案有多个币种，按金额排序须指定币种'); });
+    await waitFor(() => expect(within(header('收入')).getByRole('button')).toBeTruthy());
+    fireEvent.click(within(header('收入')).getByRole('button')); await ready();
     expect((await screen.findByRole('alert')).textContent).toContain('按金额排序须指定币种');
     await waitFor(() => expect(h.api.list).toHaveBeenLastCalledWith('1', { source: 'flows', q: '', page: 1, pageSize: 30 }, expect.any(AbortSignal)));
     await waitFor(() => expect(screen.getAllByRole('button', { name: /^选择账户 / })).toHaveLength(2));

@@ -213,6 +213,6 @@
 .account-workspace .aw-sort { display: inline-flex; align-items: center; gap: 2px; margin: -4px -6px; padding: 4px 6px; border: 0; border-radius: var(--control-radius); background: none; color: inherit; font: inherit; cursor: pointer; transition: var(--workbench-transition); }
 .account-workspace .aw-sort:hover:not(:disabled) { background: var(--workbench-hover); }
 .account-workspace th[aria-sort] .aw-sort { color: var(--text-primary); }
-.account-workspace th[aria-sort="ascending"] .aw-sort::after { content: "↑"; }
-.account-workspace th[aria-sort="descending"] .aw-sort::after { content: "↓"; }
+.account-workspace th[aria-sort="ascending"] .aw-sort::after { content: "↑" / ""; }
+.account-workspace th[aria-sort="descending"] .aw-sort::after { content: "↓" / ""; }
 .account-workspace .aw-sort-currency { flex: none; min-height: var(--workbench-control); padding: 0 var(--space-8); border: 1px solid var(--border-strong); border-radius: var(--control-radius); background: var(--surface-control); color: var(--text-primary); font: inherit; }
