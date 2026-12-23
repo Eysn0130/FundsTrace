@@ -430,7 +430,8 @@ def _reading(case_id, import_id, session, request, choice, revision):
               if scope["source_sha256"] == session["sha256"] and not choice.confirmed_by_user else None)
     if (not region or staged["header_sha256"] != import_queue._header_digest(region.headings)
             or (staged["reading"], staged["column"], staged["value"]) not in import_readings.settle(
-                region, imports._table_profile(session), frozen_readings(request))):
+                region, imports._table_profile(session), frozen_readings(request),
+                import_readings.booked_days(case_id, region) if staged["reading"] == import_readings.DAY else None)):
         raise ServiceError(422, "column_decision_unproven", "原件不足以核定这一列的单位或日期顺序，请重新预览")
     return {"member_path": scope["member_path"], "header_row": scope["header_row"], "reading": staged["reading"],
             "column": staged["column"], "value": staged["value"], "receipt_id": choice.receipt_id, "decision": staged}
@@ -604,10 +605,13 @@ def receipt(request):
 
 def readings_receipt(request):
     """Codes only, for the source's receipt: the units and day orders this import read its original by."""
+    from .decisions import import_readings
+
     return [{"reading": entry["reading"], "member_path": entry["member_path"], "header_row": entry["header_row"],
              "column": entry["column"], "value": entry["value"], "decided_by": "rule",
              "proof_kind": entry["decision"]["proof"]["kind"], "proof_version": entry["decision"]["proof"]["version"],
-             "receipt_id": entry["receipt_id"]}
+             "receipt_id": entry["receipt_id"],
+             **({"basis": "凭余额先后推定"} if entry["reading"] == import_readings.DAY else {})}
             for entry in frozen_readings(request)]
 
 

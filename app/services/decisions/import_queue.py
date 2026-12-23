@@ -1316,7 +1316,9 @@ def _admit_rules(case_id, import_id, preview, revision, receipts):
         raise
 
 
-_READING_REASONS = frozenset({"unknown_unit"})
+# What a settled reading can release: the reasons its rows are held under, and as its columns are asked about.
+_READING_REASONS = frozenset({"unknown_unit", "invalid_time"})
+_READING_QUESTIONS = frozenset({"unknown_unit", "day_month_undecided"})
 
 
 def _waits(before, after, request):
@@ -1354,7 +1356,7 @@ def automatic_after_readings(case_id, before, after):
 def settle_readings(case_id, import_id, preview):
     """Rules first: the unit or day order a region's balance chain singles out (`import_readings`).
 
-    A date whose day and month cannot be told apart stays open. A table whose reading the parser refuses is left out by itself:
+    A day order also needs a second witness or many places (`import_readings._day_order`). A table whose reading the parser refuses is left out by itself:
     the others are read as if each had come alone. Regions of one member under
     the same headings are one table, on one scale, and go in together."""
     from .. import imports
@@ -1368,7 +1370,7 @@ def settle_readings(case_id, import_id, preview):
         documents = {document["member_path"]: document for document in summary.get("documents", ())}
         asked = {(member, question["header_row"]) for member, document in documents.items()
                  for question in document.get(table_import.COLUMN_QUESTIONS, ())
-                 if question["reason_code"] in _READING_REASONS}
+                 if question["reason_code"] in _READING_QUESTIONS}
         if layout is None or not asked:
             return preview
         session, manifest, revision, members, regions, *_rest = layout
@@ -1386,7 +1388,9 @@ def settle_readings(case_id, import_id, preview):
             if key not in found:
                 region = (_whole_region(case_id, import_id, scope(key)) if key in asked and key in ends
                           and ends[key] - key[1] > import_readings.import_balance_proof.MIN_STEPS else None)
-                found[key] = (region.headings, import_readings.settle(region, profile, held)) if region else ({}, [])
+                found[key] = (region.headings, import_readings.settle(
+                    region, profile, held, import_readings.booked_days(case_id, region))) if region else ({}, [])
+        _one_day_order(found, regions.keys() & ends.keys(), documents, asked, lambda key: _whole_region(case_id, import_id, scope(key)))
         tables = _same_tables(left, found, documents)
         left = [key for table in tables for key in table]
         batch = tables[:size]
@@ -1417,12 +1421,41 @@ def settle_readings(case_id, import_id, preview):
     return preview
 
 
+def _labels(documents, member, header):
+    columns = documents[member].get("region_columns", {}).get(str(header))
+    return tuple(columns if isinstance(columns, list) else documents[member]["columns"])
+
+
+def _one_day_order(found, regions, documents, asked, read):
+    """Drop each day order in `found` that another table of the source under the same headings
+    speaks against, or may: one export writes its dates one way, whichever sheet or member it fills."""
+    from . import import_readings
+
+    given = {}
+    for (member, header), (_headings, readings) in found.items():
+        for reading, column, value in readings:
+            if reading == import_readings.DAY:
+                given.setdefault((_labels(documents, member, header), column), set()).add(value)
+    for (labels, column), values in given.items():
+        others = [key for key in regions - found.keys() if _labels(documents, *key) == labels]
+        if len(values) == 1 and not asked.intersection(others) and len(others) <= RULE_ATTEMPTS:
+            for key in others:
+                region = read(key)
+                order = import_readings.proven_order(region.cells.get(column, ())) if region else "both"
+                values |= {"dmy", "mdy"} if order == "both" else {order} if order else set()
+        else:
+            values = {"dmy", "mdy"}
+        if len(values) > 1:
+            for key, (headings, readings) in found.items():
+                if _labels(documents, *key) == labels:
+                    found[key] = headings, [item for item in readings if item[:2] != (import_readings.DAY, column)]
+
+
 def _same_tables(left, found, documents):
     """`left` in tables: regions of one member under the same headings are on one scale, so a unit
     counts only where every one of them, asked or not, was given the same. Regions with nothing found go."""
     def labels(member, header):
-        columns = documents[member].get("region_columns", {}).get(str(header))
-        return member, tuple(columns if isinstance(columns, list) else documents[member]["columns"])
+        return member, _labels(documents, member, header)
 
     tables = {}
     for key in left:

@@ -419,3 +419,137 @@ def test_a_package_of_very_many_tables_keeps_the_previews_own_evidence(client, m
     kept = json.loads(session["request_json"])[evidence._KEY]
     assert view["ready_evidence"]["scopes"] and len(kept.get(evidence.FURTHER, ())) < 4
     assert view["table_summary"]["reason_counts"].get("unknown_unit", 0) % 24 == 0
+
+
+# Trade days of six months, at most 12 each: read the other way round, they run back at every month's end.
+def _dated(months=(1, 2, 3, 4, 5, 6), days=(3, 5, 8, 11), written="%d/%m/%Y", **more):
+    """A closed ledger dated in one written form, with `more` columns: {heading: day -> text}."""
+    when = [dt.date(2026, month, day) for month in months for day in days]
+    rows = [[day.strftime(written), *row[1:], *(value(day) for value in more.values())]
+            for day, row in zip(when, _rows(len(when), scale=1))]
+    names = [*HEAD, *more]
+    fields = ["trade_time", "self_account", "counter_account", "direction", "amount", "balance", "summary"]
+
+    def region(outside=()):
+        return evidence_import.region("t.csv", 1, dict(enumerate(names, 1)),
+                                      [(i, dict(enumerate(row, 1))) for i, row in enumerate(rows, 2)],
+                                      decided=dict(enumerate(fields, 1)), outside=outside)
+    return rows, region
+
+
+SHORT = {"months": (1, 2), "days": (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)}
+
+
+def _order(region, booked=None):
+    return import_readings.settle(region, PROFILE, (), booked)
+
+
+@pytest.mark.parametrize("written, order", [("%d/%m/%Y", "dmy"), ("%m/%d/%Y", "mdy"), ("%d.%m.%Y", "dmy")])
+def test_a_day_order_stands_on_many_places_over_several_months(written, order):
+    rows, region = _dated(written=written)
+    assert _order(region()) == [("day_order", 1, order)]
+    # The same ledger listed newest first.
+    rows.reverse()
+    assert _order(region()) == [("day_order", 1, order)]
+    # One date that runs back under the right reading too: nothing is told.
+    rows[3][0], rows[14][0] = rows[14][0], rows[3][0]
+    assert _order(region()) == []
+
+
+def test_too_few_places_or_months_leave_the_day_order_open():
+    assert _order(_dated(**SHORT)[1]()) == []
+    # Four month ends are four places at most where each month has one day beyond it.
+    assert _order(_dated(months=(1, 2, 3), days=(4, 5, 6, 7, 8, 9, 10, 11))[1]()) == []
+
+
+@pytest.mark.parametrize("beside, order", [
+    ({"记账日期": lambda day: f"{day + dt.timedelta(1):%Y-%m-%d}"}, "dmy"),  # booked the next day
+    ({"起息日": lambda day: f"{day + dt.timedelta(1):%d-%b-%Y}"}, "dmy"),  # an English month
+    ({"起息日": lambda day: f"{day:%b %d, %Y}"}, "dmy"),
+    ({"对账日期": lambda day: f"{day + dt.timedelta(9):%d/%m/%Y}"}, "dmy"),  # another column proves day first
+    ({"对账日期": lambda day: f"{day + dt.timedelta(9):%m/%d/%Y}"}, None),  # or month first: against the chain
+    ({"记账日期": lambda day: f"{day.year}-{day.day:02}-{day.month:02}"}, None),  # it states the refused day
+    ({"记账日期": lambda day: f"{day:%d/%m/%y}"}, None),  # a two-digit year says nothing
+    ({"开户日期": lambda day: "2011-06-09"}, None),
+])
+def test_another_dated_column_backs_or_stops_the_chain(beside, order):
+    assert _order(_dated(**SHORT, **beside)[1]()) == ([("day_order", 1, order)] if order else [])
+    if order is None and "%d" not in str(beside):
+        many = _order(_dated(**beside)[1]())
+        assert many == ([("day_order", 1, "dmy")] if next(iter(beside.values()))(dt.date(2026, 1, 3)) in (
+            "03/01/26", "2011-06-09") else [])
+
+
+@pytest.mark.parametrize("line, order", [
+    ("查询期间：2026-01-01 至 2026-02-28", "dmy"),
+    ("起始日期 2026年1月1日  终止日期 2026年2月28日", "dmy"),
+    ("查询期间：2026-03-01 至 2026-12-31", None),  # it leaves the chain's own reading out
+    ("开户日期 2026-01-01，打印日期 2026-02-28", None),
+])
+def test_the_period_a_table_states_backs_or_stops_the_chain(line, order):
+    outside = ((1, {1: line}, evidence_import.NEAR),)
+    assert _order(_dated(**SHORT)[1](outside)) == ([("day_order", 1, order)] if order else [])
+    if "03-01" in line:
+        assert _order(_dated()[1](outside)) == []
+
+
+def test_the_rows_a_case_already_holds_back_or_stop_the_chain():
+    rows, region = _dated(**SHORT)
+    days = [dt.datetime.strptime(row[0], "%d/%m/%Y").date() for row in rows]
+    assert _order(region(), dict(enumerate(days))) == [("day_order", 1, "dmy")]
+    assert _order(region(), {0: days[0], 1: days[1]}) == []
+    turned = {index: dt.date(day.year, day.day, day.month) for index, day in enumerate(days)}
+    assert _order(region(), turned) == [] == _order(_dated()[1](), {1: dt.date(2026, 5, 1)})
+
+
+@pytest.mark.parametrize("written", ["%d/%m/%y", "%d-%b-%Y", "%y/%m/%d"])
+def test_other_written_forms_are_not_given_a_day_order(written):
+    assert _order(_dated(written=written)[1]()) == []
+
+
+def _file(rows, *more):
+    return "\n".join(",".join(line) for line in [[*HEAD, *more], *rows]).encode() + b"\n"
+
+
+def test_a_day_order_goes_in_with_its_source_named(client, make_case):
+    rows, _region_ = _dated()
+    case = make_case("合成日月")
+    view = preview(client, case, _file(rows))
+    assert view["automatic"] is True and view["table_summary"]["accepted"] == 24
+    job = complete(client, case, view, ready=True)
+    [kept] = job["result"]["column_readings"]
+    assert (kept["reading"], kept["value"], kept["basis"]) == ("day_order", "dmy", "凭余额先后推定")
+    booked = client.get(f"/api/v1/cases/{case}/flows?granularity=observations&page_size=100").json()["items"]
+    assert sorted(row["trade_time"][:10] for row in booked) == sorted(
+        f"{dt.datetime.strptime(row[0], '%d/%m/%Y'):%Y-%m-%d}" for row in rows)
+
+
+def test_a_short_ledger_takes_its_day_order_from_the_rows_the_case_holds(client, make_case):
+    rows, _region_ = _dated(**SHORT)
+    case = make_case("合成日月重叠")
+    rows = [[row[0], "SYN-A1", *row[2:]] for row in rows]
+    dated = [[f"{dt.datetime.strptime(row[0], '%d/%m/%Y'):%Y-%m-%d}", *row[1:]] for row in rows]
+    assert preview(client, case, _file(rows))["table_summary"]["accepted"] == 0
+    view = preview(client, case, _file(dated[:12]))
+    assert complete(client, case, view, ready=True)["result"]["ok"] == 12
+    view = preview(client, case, _file(rows), filename="另一份.csv")
+    assert "invalid_time" not in view["table_summary"]["reason_counts"]
+    # An order inferred here is no witness for the next table.
+    complete(client, case, view, ready=True)
+    region = evidence_import.region("t.csv", 1, dict(enumerate(HEAD, 1)),
+                                    [(i, dict(enumerate(row, 1))) for i, row in enumerate(rows, 2)],
+                                    decided={1: "trade_time", 2: "self_account", 4: "direction", 5: "amount", 6: "balance"})
+    assert len(rows) == 24 and set(import_readings.booked_days(case, region)) == set(range(12))
+
+
+@pytest.mark.parametrize("second", ["turned", "proven"])
+def test_two_tables_under_the_same_headings_that_disagree_stay_open(client, make_case, second):
+    day_first, month_first = _dated()[0], _dated(written="%m/%d/%Y")[0]
+    if second == "proven":
+        month_first[-1][0] = "06/28/2026"
+    members = {"甲/明细.csv": _file(day_first),
+               "乙/明细.csv": _file([[row[0], "SYN-Z", *row[2:]] for row in month_first])}
+    view = preview(client, make_case("合成日月不一"), _zip(**members), filename="合成.zip")
+    assert view["table_summary"]["reason_counts"]["invalid_time"] == (48 if second == "turned" else 24)
+    alone = preview(client, make_case("合成日月一致"), _zip(**{"甲/明细.csv": members["甲/明细.csv"]}), filename="合成.zip")
+    assert alone["table_summary"]["accepted"] == 24

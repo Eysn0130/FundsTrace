@@ -959,6 +959,7 @@ class ImportColumnReading(ContractModel):
     proof_kind: str
     proof_version: str
     receipt_id: str
+    basis: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ImportResult(ContractModel):

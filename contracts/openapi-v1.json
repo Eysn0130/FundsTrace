@@ -3451,6 +3451,17 @@
         "additionalProperties": false,
         "description": "A money unit or a day/month order this import read a column by where the original leaves it open.",
         "properties": {
+          "basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis"
+          },
           "column": {
             "title": "Column",
             "type": "integer"
