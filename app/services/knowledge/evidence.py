@@ -134,7 +134,7 @@ def _named_statements(text, pattern, question=""):
         row = text[start:boundary.start()]
         start = boundary.end()
         offset = 0
-        if active and not plain[start:].strip(" \t\r\n*") and _own_summary("".join(body), row):
+        if active and not text[start:].strip(" \t\r\n*") and _own_summary("".join(body), row):
             # The answer's own last words are not a statement of the last file
             # quoted; the whole answer's check still covers them.
             break

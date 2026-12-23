@@ -135,6 +135,9 @@ def test_the_former_and_the_latter_are_not_the_record_just_named(tmp_path, tail)
     RULE + "综上所述，申请金额为 8600.00 元（见《另案登记.txt》）。",
     *(RULE + "综上所述，申请金额为 8600.00 元。\n\n" + after for after in (
         "以上数据来源：《办理指引.md》", "以上结论出自《另案登记.txt》。", "上述金额见《另案登记.txt》。", "依据为该文件。")),
+    *(RULE + "综上所述，申请金额为 8600.00 元。" + after for after in (
+        "《另案登记.txt》", "**《另案登记.txt》**", "\n《另案登记.txt》", "\n\n《办理指引.md》", "\n另案登记.txt",
+        "《补充登记.txt》《办理指引.md》")),
     *("文件《办理指引.md》" + quoted + "\n\n综上所述，申请金额为 8600.00 元。" for quoted in (
         "写道：『登记只证明收到了申请。", "写道：‘登记只证明收到了申请。", "原文如下：\n\n登记只证明收到了申请。",
         "原文：\n~~~\n登记只证明收到了申请。")),
