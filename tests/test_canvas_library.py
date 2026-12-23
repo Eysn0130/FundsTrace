@@ -171,39 +171,41 @@ def test_numbers_are_read_whole():
     assert canvas_library.numbers("合同QH-HT-21约定，qh-ht-210、2026-03-01") == ["QH-HT-21", "QH-HT-210"]
 
 
-def test_a_contract_that_is_not_there_ends_the_question_and_says_what_is_left_open(ask, filed):  # noqa: F811
-    filed([HEAD, PRICE])
-    asked = ask()
-    asked.facts.question = "合同 QH-HT-99 约定的价款是多少，实际付了多少？"
-    text = asked.tools["library_search"].run({"query": "QH-HT-99 价款"})[0]
-    assert "现在就结束" in text and canvas_answer.again(asked.facts, "[[R1]]") is None
-    assert "没有出现 QH-HT-99" in asked.answer("") and "实际付了多少没有核对" in asked.answer("")
-    # The whole case's payments are not this contract's.
-    asked()
-    assert "以上流水不是按这份合同查的" in asked.answer("")
+MISSING = "合同 QH-HT-99 约定的价款是多少，实际付了多少？"
 
 
-@pytest.mark.parametrize("question, query", [
-    ("合成甲一共转给合成丙物流多少钱？和合同 QH-HT-99 约定的价款一致吗？", "QH-HT-99 价款"),
-    ("合成甲实际付给合成丙物流多少？合同约定多少？", "HT-001 价款"),
-    ("和丙物流的合同 QH-HT-99 实际付了多少？", "QH-HT-99 价款"),
-    ("流水号 SYN-2026-0009 那笔付了多少钱，付给谁？", "SYN-2026-0009")])
 @pytest.mark.parametrize("empty", [False, True])
-def test_a_missing_contract_does_not_end_what_can_be_looked_up(ask, filed, monkeypatch, question, query, empty):  # noqa: F811
+def test_a_contract_that_is_not_there_is_not_made_up_from_the_whole_case(ask, filed, monkeypatch, empty):  # noqa: F811
     filed([HEAD, PRICE])
     if empty:
         monkeypatch.setattr(lookup, "bind", lambda case: None)
     asked = ask()
-    asked.facts.question = question
-    assert "现在就结束" not in asked.tools["library_search"].run({"query": query})[0]
-    assert "查流水" in canvas_answer.again(asked.facts, "[[R1]]")
-    asked(payer="本方", payee="合成丙物流")
-    assert "说出对方姓名" not in asked.answer("") and "4,731.25" in asked.answer("")
+    asked.facts.question = MISSING
+    text = asked.tools["library_search"].run({"query": "QH-HT-99 价款"})[0]
+    assert "没点名就直接结束" in text and "没点名就直接结束" in canvas_answer.again(asked.facts, "[[R1]]")
+    assert "没有找到写有 QH-HT-99 的合同，这份合同实际付了多少没有核对。" in asked.answer("")
+    asked()
+    assert "以上流水没有和这份合同核对。" in asked.answer("")
 
 
-def test_an_empty_library_ends_a_question_about_a_contract_too(ask, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(lookup, "bind", lambda case: None)
+def test_a_party_named_beside_a_missing_contract_is_still_looked_up(ask, filed):  # noqa: F811
+    filed([HEAD, PRICE])
+    for question, query, told in ((ASKED.replace("21", "99"), "QH-HT-99 价款", True), ("合成甲实际付给合成丙物流多少？合同约定多少？", "HT-001 价款", False)):
+        asked = ask()
+        asked.facts.question = question
+        asked.tools["library_search"].run({"query": query})
+        assert "查流水" in canvas_answer.again(asked.facts, "[[R1]]")
+        asked(payer="本方", payee="合成丙物流")
+        assert "4,731.25" in asked.answer("") and ("没有找到写有 QH-HT-99 的合同" in asked.answer("")) is told
+
+
+@pytest.mark.parametrize("question", ["SYN-0009 这笔是谁付给谁，付了多少钱？", "流水号 SYN-0009 那笔付了多少钱？"])
+def test_the_number_of_a_payment_is_no_contract(ask, filed, monkeypatch, question):  # noqa: F811
+    filed([HEAD, PRICE])
     asked = ask()
-    asked.facts.question = "合同 QH-HT-99 约定的价款是多少，实际付了多少？"
-    assert "现在就结束" in asked.tools["library_search"].run({"query": "QH-HT-99"})[0]
-    assert canvas_answer.again(asked.facts, "") is None and "没有核对" in asked.answer("")
+    asked.facts.question = question
+    assert "SYN0009" in asked(trade_no="SYN0009")
+    asked.facts.trades = {"SYN-0009"}  # As a book that writes its numbers with a dash gives it.
+    assert canvas_answer.again(asked.facts, "[[R1]]") is None
+    asked.tools["library_search"].run({"query": "SYN-0009"})
+    assert "没有找到写有" not in asked.answer("") and "这次没有查" not in asked.answer("")

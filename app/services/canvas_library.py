@@ -106,7 +106,7 @@ def look(case, query, facts):
     """The quoted passages, as one block of the answer."""
     facts.used = True
     grant = lookup.bind(case)
-    facts.absent = bool(contracts(facts.question))
+    facts.absent = {*contracts(facts.question)}
     if grant is None or not grant.head:
         return "**本案知识库里还没有资料**，合同、笔录等文字内容无从查起。"
     documents = library.snapshot(grant.root, grant.head)["documents"]
@@ -125,7 +125,7 @@ def look(case, query, facts):
         if len(asked) == 1:
             facts.agreed = _agreed(asked[0], found)
         missing = [one for one in asked if not any(one in numbers("\n".join([doc["name"], *clauses])) for doc, clauses in found)]
-        facts.absent = facts.absent and not found
+        facts.absent = set() if found else facts.absent
         if missing:
             blocks.append(f"**本案知识库里没有出现 {'、'.join(missing)}**。")
         if len(found) > DOCUMENTS:

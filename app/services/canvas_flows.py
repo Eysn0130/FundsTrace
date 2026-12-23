@@ -94,8 +94,8 @@ class Facts:
     # it is what canvas_library sets side by side.
     paid: dict = field(default_factory=dict)
     documents: list = field(default_factory=list)
-    # No document has the contract the person asked for, nor did they name the other side: nobody can say who it is.
-    absent: bool = False
+    absent: set = field(default_factory=set)  # Numbers of contracts asked for that no document has.
+    trades: set = field(default_factory=set)  # Numbers that turned out to be a payment's.
     agreed: object = None
     repeats: int = 0
     # What was read for the last question of the same session that read anything.
@@ -253,7 +253,7 @@ def _settled(given, own):
     other = "payee" if side == "payer" else "payer"
     if (side not in given or ours(given[side])) and not (other in given and ours(given[other])):
         given.setdefault(side, OWN)
-        if other not in given and given.get("party", OWN) not in OWN_WORDS and not ours(given["party"]):
+        if given.get("by") != RETURNED and other not in given and given.get("party", OWN) not in OWN_WORDS and not ours(given["party"]):
             given[other] = given.pop("party")  # The same records, and the other direction is told along with them.
         return given
     # The two say opposite things. Neither is guessed at: both directions are shown, each with its sides named.
@@ -385,16 +385,6 @@ class Flows:
                     self._parties()) if empty else ""))
         return block + note
 
-    def named(self, snap):
-        """Whether the question names another party of the case."""
-        with database.checked_read(snap, "select flow_no from ledger_rows"):
-            names = snap.connection.execute("""select distinct unnest([peer_name,peer_account]) from ledger_rows
-                except select unnest([own_name,own_account]) from ledger_rows""").fetchall()
-        asked = re.sub(r"\s", "", self.facts.question)
-        return bool(re.search(r"给了?(?![了多谁他她我本钱过出])\w", asked)) or any(
-            name in asked or name[-2:] in asked and not name.isdigit() or name.isdigit() and name[-4:] in asked
-            for name, in names if name and len(name) > 1)
-
     def _block(self, db, given):
         facts = self.facts
         scope(db, facts)
@@ -403,6 +393,9 @@ class Flows:
         if given.get("by") == RETURNED:
             # A pair has one record each way: the own side on one side only would leave half of every pair.
             given = {k: v for k, v in given.items() if k not in ("payer", "payee") or v not in OWN_WORDS}
+            sides = {"payer", "payee"} & given.keys()
+            if len(sides) == 1 and "party" not in given:
+                given["party"] = given.pop(*sides)
         where, params, said = _where(given)
         found = db.execute(_BASE + f"select count(*) from base where {where}", params).fetchone()[0]
         accounts, first, last = db.execute(
@@ -419,6 +412,8 @@ class Flows:
                     notes.insert(0, f"本案流水里没有出现“{_text(value)}”。")
             back = self._back(db, given, False)
             return "\n\n".join([f"**没有查到符合条件的流水**：{_text_long(said) or '本案没有生效流水'}{span}", *([back] if back else []), *notes]), []
+        if "trade_no" in given:
+            facts.trades.add(given["trade_no"].upper())
         title = f"**{_text_long(said) or '本案全部往来'}**{span}"
         if given.get("by") == RETURNED:
             return "\n\n".join([title, self._returned(db, where, params), *notes]), []
@@ -514,7 +509,6 @@ class Flows:
         side = next((name for name in ("payer", "payee") if name in given and (
             given[name] in OWN_WORDS or given[name] in facts.own)), None)
         if way and side and side != way and "side" not in facts.objected:
-            facts.objected.add("summary")  # Said along with this one.
             facts.objected.add("side")
             doubts.append("用户像是问" + ("本方付出、别人收的钱" if way == "payer" else "本方收进、别人付的钱") + "，这次 money 填的相反")
         if not {"payer", "payee", "party", "trade_no"} & {
@@ -528,22 +522,18 @@ class Flows:
             if len(named) == 1 and "party" not in facts.objected:
                 facts.objected.add("party")
                 doubts.append(f"用户提到的“{named[0]}”是本案的对方，不是日期或别的词，这次没有填进 payer、payee 或 party")
-        if doubts:
-            # All at once: told one after another, the model takes the second for a reason to undo the first.
-            raise Refused("核对条件：" + "；".join(doubts) + "。填错或漏填的，几处一起改好再查。没填错的保持不变。")
         if not {"summary", "trade_no", "file", "original"} & given.keys() and given.get("by") not in ("摘要", RETURNED) and "party" not in facts.objected:
             words = [row[0] for row in db.execute("""select summary from ledger_rows where nullif(trim(summary),'') is not null
                 group by 1 order by count(*) desc, 1 limit 500""").fetchall()]
             # 借出去 is asked of what the books call 借款.
             meant = [word for word in words if len(word) > 1 and word in asked] or [
                 word for word in words if "借" in word and "借" in asked and "还" not in word]
-            if len(meant) == 1:
-                self._object("summary", f"用户问的可能只是摘要写作“{database._cell(meant[0], 20)}”的流水。是就填 summary 再查，不是就照原条件再查一次。")
-
-    def _object(self, kind, words):
-        if kind not in self.facts.objected:
-            self.facts.objected.add(kind)
-            raise Refused(words)
+            if len(meant) == 1 and "summary" not in facts.objected:
+                facts.objected.add("summary")
+                doubts.append(f"用户问的可能只是摘要写作“{database._cell(meant[0], 20)}”的流水，这次没有填 summary")
+        if doubts:
+            # All at once: told one after another, the model takes the second for a reason to undo the first.
+            raise Refused("核对条件：" + "；".join(doubts) + "。填错或漏填的，几处一起改好再查，没填错的保持不变。都没填错就照原条件再查一次。")
 
     def _parties(self):
         return f"本案出现过的对方有：{'、'.join(self.facts.parties)}。" if self.facts.parties else ""
@@ -760,5 +750,3 @@ def listing(facts):
         [f.day or "未写", _text(f.payer or "方向未定"), _text(f.payee or "方向未定"), _text(f.currency),
          "未写" if f.amount is None else format(f.amount, ",f"), f.state] for f in rows]) + (
              f"\n\n另有 {len(found) - len(rows)} 笔未列。" if len(found) > len(rows) else "")
-
-

@@ -446,3 +446,10 @@ def test_a_named_party_is_told_both_ways_and_every_doubt_at_once(ask):
     text = asked(money=paid)
     assert "money 填的相反" in text and "“合成丁”是本案的对方" in text
     assert "核对条件" not in asked(money=received, payer="合成丁")
+
+
+def test_what_went_out_and_came_back_is_found_whichever_side_the_party_is_put_on(ask):
+    paid, received = canvas_flows.MONEY
+    for given in ({"party": "合成丁"}, {"payee": "合成丁"}, {"payer": "合成丁"}, {"party": "合成丁", "money": paid},
+                  {"party": "合成丁", "money": received}, {"payee": "合成丁", "money": paid}):
+        assert "8,000.00" in ask()(by=canvas_flows.RETURNED, **given), given

@@ -54,7 +54,7 @@ _ASKS = re.compile(r"请问|请提供|请告[知诉]|请确认|哪一?[个年位
 
 
 def _of_documents(facts):
-    return bool(canvas_library.numbers(facts.question) or canvas_library.ABOUT.search(facts.question))
+    return bool(set(canvas_library.contracts(facts.question)) - facts.trades or canvas_library.ABOUT.search(facts.question))
 
 
 def again(facts, text, described=False):
@@ -62,8 +62,9 @@ def again(facts, text, described=False):
     text = _CITED.sub("", text).strip()
     if _of_documents(facts) and not facts.documents and (facts.used or described):
         return "用户还问到合同等资料。用 case_library_search 查原文。"
-    if facts.documents and not facts.absent and not facts.found() and not facts.flows and not facts.empties and _PAID.search(facts.question):
-        return "用户还问了实际转了多少钱。用 case_db_summary 查流水。"
+    if facts.documents and not facts.found() and not facts.flows and not facts.empties and _PAID.search(facts.question):
+        return "用户还问了实际转了多少钱。" + ("用户点名了对方，就用 case_db_summary 按这个对方查流水。没点名就直接结束，不要拿全案流水去凑。"
+                                         if facts.absent - facts.trades else "用 case_db_summary 查流水。")
     if not facts.used:
         if described or not text or facts.earlier and not _CHAT.fullmatch(facts.question):
             return "先别回答，也别问用户。用 case_db_summary 查，没说哪个账户就按本案全部本方账户。"
@@ -132,9 +133,9 @@ def _results(facts, cited):
     if missing := [one for one in empty if one not in shown]:
         said.append("另外按以下条件没有查到流水：" + "；".join(dict.fromkeys(map(_condition, missing))) + "。")
         said += dict.fromkeys(note for one in missing for note in re.findall(r"本案流水里没有出现“[^”]*”。", one))
-    if facts.absent and _PAID.search(facts.question):
-        said.append(("以上流水不是按这份合同查的。" if found or facts.flows else "")
-                    + "没有找到写有这个编号的合同，不知道签约双方是谁，这份合同实际付了多少没有核对。说出对方姓名就可以按对方查流水。")
+    if (absent := facts.absent - facts.trades) and _PAID.search(facts.question):
+        said.append(f"没有找到写有 {'、'.join(sorted(absent))} 的合同，" + (
+            "以上流水没有和这份合同核对。" if found or facts.flows else "这份合同实际付了多少没有核对。"))
     if _of_documents(facts) and not facts.documents:
         said.append("合同等资料这次没有查。")
     if facts.nothing:
