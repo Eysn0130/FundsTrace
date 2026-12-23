@@ -109,7 +109,7 @@ def test_analysis_context_bulk_and_workbook_exclude_cancellation_but_keep_refund
     excluded_path = client.post("/api/analysis/paths", json={"case_id": cid, "src": "A", "dst": "CANCELLED-ONLY"})
     assert excluded_path.json()["paths"] == []
     analysis = client.post("/api/analysis/run", json={"case_id": cid, "params": {"algorithms": ["cycles"]}}).json()
-    assert analysis["source_snapshot"]["flows"] is None
+    assert (analysis["source_snapshot"]["flows"], analysis["source_snapshot"]["amount_total"]) == (3, "23.00")
     assert_unresolved_funds(analysis["source_snapshot"]["funds"], 3, [("CNY", "23.00")])
     assert "CANCELLED-ONLY" not in json.dumps(analysis)
 

@@ -50,7 +50,7 @@ def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, d
         assert set(json.loads(text)["questions"]["choice"]["criteria"]) == {choices[asked_column(text)], "NEW", "NONE"}
         assert "无关附项" in text and "合成说明一" in text
     assert all(d["admission"] == "confirm_required" and d["proof"] == {"kind": "none"}
-               and d["gate"]["material_version"] == "import-column-use-v12" for d in decisions)
+               and d["gate"]["material_version"] == "import-column-use-v13" for d in decisions)
     assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
     refused = repreview(client, case, view, column_decisions=[{"receipt_id": decisions[0]["position"]}])
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "column_decision_unproven"
@@ -171,7 +171,7 @@ def test_unknown_direction_keeps_its_question_when_an_optional_role_is_excluded(
     for _, text in seen:
         packet = json.loads(text)["state"]
         assert "记忆待确认 R1C3" in packet and "已定 R1C3" not in packet
-        assert "规则定位=原币交易发生金额" in packet
+        assert "规则定位=本笔交易记入本方账户的发生金额" in packet
     assert attempts(other)["c7"] == ("undecided", "column_role_conflict")
 
 
@@ -375,3 +375,47 @@ def test_a_possessive_does_not_change_the_subject_of_a_note(client, make_case, m
     assert [asked_column(text) for _, text in seen] == ["C9", "C9"]
     assert [(d["column"], d["field"]) for d in decisions] == [(9, "summary")]
     assert all(attempts(cid)[c] == ("undecided", import_queue.COLUMN_ROLE_CONFLICT) for c in ("c7", "c8"))
+
+
+@pytest.mark.parametrize("second, accepted", [("记账日期", True), ("交易日", False)])
+def test_two_date_columns_do_not_close_the_rest_of_the_table(client, make_case, models, second, accepted):
+    """Tied dates stay with the rules, while unrelated unread columns are still asked."""
+    seen, rule = models
+    _replies(rule, {"C8": "summary", "C9": "balance"})
+    case = make_case()
+    data = (f"交易日期,{second},交易金额,借贷标志,本方账号,对方账号,对方户名,业务附言,账面余额（分）\n" + "".join(
+        f"2026-01-{i:02d},2026-01-{i + 1:02d},100.25,借,SYN-A,SYN-B,合成乙,说明{i},{90000 - i * 10025}\n"
+        for i in range(1, 4))).encode()
+    view = preview(client, case, data)
+    times = [p for p in view["table_summary"]["mapping_evidence"] if p["field"] == "trade_time"]
+    assert {(int(p["column_index"]), int(p["candidate_count"])) for p in times} == {(1, 2), (2, 2)}
+    assert bool(view["table_summary"]["reason_counts"].get("transaction_valid")) is accepted
+    decisions = _decisions(client, case, view)
+    assert {(d["column"], d["field"], d["admission"]) for d in decisions} == {
+        (8, "summary", "confirm_required"), (9, "balance", "confirm_required")}
+    for _, text in seen:
+        # Neither date is offered as a target, nor shown as settled.
+        assert "trade_time" not in json.loads(text)["questions"]["choice"]["criteria"]
+        assert text.count("并列候选 R1C") == 2
+    if accepted:
+        revised = repreview(client, case, view, column_decisions=_confirm(decisions)).raise_for_status().json()
+        assert complete(client, case, revised, ready=True)["result"]["ok"] == 3
+        rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").raise_for_status().json()["items"]
+        assert sorted((r["trade_time"][:10], r["summary"], r["balance"], r["amount"]) for r in rows) == [
+            ("2026-01-01", "说明1", "799.75", "100.25"), ("2026-01-02", "说明2", "699.50", "100.25"),
+            ("2026-01-03", "说明3", "599.25", "100.25")]
+
+
+def test_the_amount_question_asks_for_the_posted_amount_and_keeps_earlier_wording():
+    """X06: the posted amount is counted once, the transaction amount stays evidence."""
+    columns = [import_columns.Column(1, "交易日期", ("2026-01-01",), "trade_time"),
+               import_columns.Column(2, "交易款额", ("10.00",), None),
+               import_columns.Column(3, "入账款额", ("71.20",), None)]
+    texts, digests = {}, set()
+    for version in ("import-column-use-v12", import_columns.COLUMN_VERSION):
+        asked = import_columns.column_material(3, columns, ("amount",), header_row=1, sample_rows=(2,), version=version)
+        texts[version] = asked.options["amount"]
+        digests.add(asked.sha256)
+    assert "以入账金额为准" in texts[import_columns.COLUMN_VERSION]
+    assert texts["import-column-use-v12"] == "原币交易发生金额，不含余额、费用和折算额"
+    assert len(digests) == 2

@@ -82,7 +82,8 @@ def summary_admitted(staged):
 
 # Why a staged choice stays a suggestion (`agreement.reason` of the staged decision).
 REASONS = frozenset({"field_not_measured", "review_disagree", "review_abstained", "review_invalid",
-                     "combined_column", "column_shape", "withdrawn_before", "historical_receipt"})
+                     "combined_column", "column_shape", "withdrawn_before", "historical_receipt",
+                     "first_vote_unmeasured", "confidence_below_gate"})
 
 _ACCOUNT_WORDS = re.compile(r"账号|帐号|卡号|账户号|帐户号")
 _NAME_WORDS = re.compile(r"户名|名称|姓名")
@@ -166,12 +167,28 @@ def withdraw(header_sha256, field, column):
              [header_sha256, field, column, datetime.now(timezone.utc).replace(tzinfo=None)])
 
 
+def suggested(staged, reason):
+    """The same choice without its authority to enter unaided: a suggestion for the user."""
+    from . import import_columns
+    gate = {"threshold": str(import_columns.THRESHOLD), "threshold_basis": "suggestion_only_unmeasured",
+            "material_version": import_columns.COLUMN_VERSION}
+    if binding := staged.get("gate", {}).get("investigation_binding"):
+        gate["investigation_binding"] = binding
+    return {**staged, "proof": {"kind": "none"}, "admission": "confirm_required", "gate": gate,
+            "agreement": {"admitted": False, "reason": reason}}
+
+
 def current(staged, *, ready=True):
     """The staged decision as it stands now: a summary agreement whose
     measurement no longer qualifies, or that the user has since withdrawn
     under the same heading row, and every historical three-vote receipt, is a
     suggestion. The original cannot change under one preview revision, so the
     shape check made at staging still holds."""
+    if (staged.get("proof") or {}).get("kind") == "assessed_column" and staged.get("admission") == "auto":
+        from . import import_assessed
+        if withdrawn(staged.get("header_sha256"), staged["field"], staged["column"]):
+            return suggested(staged, "withdrawn_before")
+        return staged if import_assessed.unit_entry(staged) else suggested(staged, "first_vote_unmeasured")
     if staged.get("field") == "summary" and staged.get("admission") == "auto":
         if not ready or not summary_admitted(staged):
             reason = "field_not_measured"
@@ -179,11 +196,7 @@ def current(staged, *, ready=True):
             reason = "withdrawn_before"
         else:
             return staged
-        from . import import_columns
-        return {**staged, "proof": {"kind": "none"}, "admission": "confirm_required",
-                "gate": {"threshold": str(import_columns.THRESHOLD), "threshold_basis": "suggestion_only_unmeasured",
-                         "material_version": import_columns.COLUMN_VERSION},
-                "agreement": {"admitted": False, "reason": reason}}
+        return suggested(staged, reason)
     if staged.get("proof", {}).get("kind") != PROOF_KIND or staged.get("admission") != "auto":
         return staged
     # A historical three-vote receipt is read, never adopted again.

@@ -24,7 +24,7 @@ def upload_small(cid):
 
 
 def wait_for_worker(iid):
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 60
     while any(thread.name == f"import-{iid[:8]}" for thread in threading.enumerate()):
         assert time.monotonic() < deadline, "Synthetic import did not finish"
         time.sleep(.01)

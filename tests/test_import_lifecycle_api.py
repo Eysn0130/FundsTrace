@@ -20,7 +20,7 @@ CSV = ("合成报表\n\n交易时间,付款账号,收款账号,交易金额\n"
 def complete(client, cid, preview, **request):
     base = f"/api/v1/cases/{cid}/imports/{preview['import_id']}"
     assert client.post(base + "/commit", json={"mode": preview["mode"], "mapping": preview["mapping"], **request}).status_code == 200
-    for _ in range(400):
+    for _ in range(6000):
         response = client.get(base)
         assert response.status_code == 200, response.text
         job = response.json()

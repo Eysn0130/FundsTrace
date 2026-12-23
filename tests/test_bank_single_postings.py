@@ -64,8 +64,7 @@ def test_distinct_independently_balanced_postings_are_exact_and_keep_all_source_
     book = load_workbook(io.BytesIO(exported.content), data_only=True)
     rows = list(book["资金统计"].values)
     result, = [dict(zip(rows[0], row)) for row in rows[1:]]
-    assert result["精确事件金额"] == result["已确认下界"] == result["可能上界"] == "24.68"
-    assert result["事件数下界"] == result["事件数上界"] == 2
+    assert (result["交易笔数"], result["交易金额"], result["所选原分录数"]) == (2, "24.68", 2)
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").content == raw
     report = client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/report").json()["items"]
     assert sum("current_bank_single_posting_proof" in row["details"] for row in report) == 2

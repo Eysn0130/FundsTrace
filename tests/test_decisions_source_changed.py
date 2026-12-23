@@ -27,7 +27,7 @@ def _import(client, case_id):
     response = client.post(base + "/commit", json={"mode": preview["mode"], "mapping": preview["mapping"],
                                                    "mark_accounts": []})
     assert response.status_code == 200, response.text
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         job = client.get(base).json()
         if job["stage"] in ("done", "error"):

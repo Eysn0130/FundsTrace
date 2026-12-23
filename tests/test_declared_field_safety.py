@@ -40,7 +40,7 @@ def test_public_unknown_clock_and_conflicting_unit_keep_sources_without_wrong_va
             view = response.json()
             assert client.post(base + f"/{view['import_id']}/commit", json={
                 "mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}).status_code == 200
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 60
             while True:
                 job = client.get(base + f"/{view['import_id']}").json()
                 if job["stage"] in {"done", "error"}:

@@ -48,8 +48,8 @@ test('hidden case summaries retain source interpretation and discard statistics 
   assert.equal(element('#importCoverageNote').hidden, true);
   assert.match(element('#importCoverageNote').textContent, /当前有效交易笔数未确定；来源观察 2 条/);
   assert.match(element('#importCoverageNote').textContent, /来源审计保留 1 条资金含义未确定的条目/);
-  assert.match(element('#importCoverageNote').textContent, /同笔关系未确定，金额是否确定及其范围以当前资金统计为准/);
-  assert.doesNotMatch(element('#importCoverageNote').textContent, /当前有效交易 0 笔|展示合计保留原始金额/);
+  assert.match(element('#importCoverageNote').textContent, /同笔关系未确定，不代表结算净额/);
+  assert.doesNotMatch(element('#importCoverageNote').textContent, /当前有效交易 0 笔|展示合计保留原始金额|资金统计/);
   state.stats.flows = 2;
   Object.assign(state.stats.funds, { status: 'bounded', confirmed_event_count: 1, unresolved_observation_count: 1, observation_count: 3 });
   vm.runInContext('updateHeader()', context);

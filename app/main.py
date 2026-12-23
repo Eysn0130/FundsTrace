@@ -251,7 +251,10 @@ def _stats(case_id):
     if current_resolution:
         result["resolution"] = current_resolution
         result.update(statistics_policy=evidence_resolution.POLICY, resolution_revision=result["resolution"]["revision"])
-    result["funds"] = funds_projection.summary("select * from effective_flows where case_id=?", [case_id])
+    source = "select * from effective_flows where case_id=?"
+    result["funds"] = funds_projection.summary(source, [case_id])
+    # Read apart: one combined read needs far more of the snapshot's small budget.
+    result["amount_totals"] = funds_projection.summary(source, [case_id], selected=True)["amount_totals"]
     result["statistics_policy"] = funds_projection.SELECTION_POLICY
     from . import source_ledger
     result["source_ledger"] = source_ledger.summary(case_id)
@@ -441,9 +444,12 @@ def import_progress(import_id: str, case_id: Optional[int] = None):
 def account_registry(case_id: int = Query(1, ge=1, le=2147483647),
                      source: Literal["flows", "identity"] = "flows", q: str = "",
                      page: int = Query(1, ge=1, le=2147483647),
-                     page_size: int = Query(30, ge=1, le=100), account_exact: bool = False):
+                     page_size: int = Query(30, ge=1, le=100), account_exact: bool = False,
+                     sort: Literal["account", "count", "in_amount", "out_amount"] = "account",
+                     order: Optional[Literal["asc", "desc"]] = None, currency: Optional[str] = Query(None, max_length=100),
+                     with_activity: bool = False):
     try:
-        return account_service.list_registry(case_id, source, q, page, page_size, account_exact)
+        return account_service.list_registry(case_id, source, q, page, page_size, account_exact, sort, order, currency, with_activity)
     except ServiceError as error:
         raise HTTPException(error.status, error.message) from None
 
@@ -3010,6 +3016,7 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         source_ledger.decorate(case_id, rows)
         ledger_rows = [row for row in rows if row.get("source_ledger")]
         rows, funds = funds_projection.from_rows(case_id, [row for row in rows if not row.get("source_ledger")])
+        transactions = funds_projection.currency_transactions(rows)
         rows = [*rows, *ledger_rows]
         rows.sort(key=lambda row: (*transaction_time.order_key(row), row["id"]))
         # Preserve the existing CSV/Excel export shape. The additional coverage
@@ -3023,9 +3030,13 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
             member = memberships.get(str(row["id"]), {})
             row.update(event_id=member.get("event_id", ""), event_state=member.get("status", "unknown"))
         # Inside the same lock as the rows it describes.
-        mirror_note = mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id))
         from . import same_side_pairs
-        same_side_note = same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id),
+        two_sided = mirror_pairs.pending_on_canvas(case_id, canvas_id)
+        same_side = same_side_pairs.pending_on_canvas(case_id, canvas_id)
+        undecided = funds_projection.undecided_by_currency(
+            case_id, [group["group_key"] for group in two_sided], [group["group_key"] for group in same_side])
+        mirror_note = mirror_pairs.least_count_note(len(two_sided))
+        same_side_note = same_side_pairs.note(len(same_side),
                                               same_side_pairs.outside_count(case_id, canvas_id))
         registry = {}
         if resolution:
@@ -3038,7 +3049,8 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
                 source_sql="select f.* from effective_flows f join tracked_flows tf on tf.flow_id=f.id where tf.case_id=? and tf.canvas_id=? and f.case_id=?",
                 params=[case_id, canvas_id, case_id])
             registry = {item["account"]: item for item in metadata}
-    snapshot = {"analysis_revision": revision, "case_event_summary": events, "funds": funds, "observations": original_rows}
+    snapshot = {"analysis_revision": revision, "case_event_summary": events, "funds": funds, "observations": original_rows,
+                "transactions": transactions, "undecided": undecided}
     return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot, mirror_note=mirror_note,
                              same_side_note=same_side_note)
 
@@ -3084,7 +3096,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
         cols.update(event_id="已关联事件ID", event_state="事件证据状态", observation_count="所选原分录数")
     if any(row.get("fact_pair_pending") for row in rows):
         rows = [{**row,
-                 "pending_note": "来源记录金额；经济事件结论见资金统计" if row.get("fact_pair_pending") else ""}
+                 "pending_note": "来源记录金额；经济事件结论见分析修订的统一资金投影" if row.get("fact_pair_pending") else ""}
                 for row in rows]
         cols["pending_note"] = "资金关联说明"
     if current_resolution:
@@ -3121,12 +3133,12 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
     with pd.ExcelWriter(buf, engine="openpyxl") as w:
         df.to_excel(w, index=False, sheet_name="追踪流水")
         if snapshot and "funds" in snapshot:
-            funds = snapshot["funds"]
-            pd.DataFrame([{"币种": item["currency"] or "币种待定", "精确事件金额": item["amount"],
-                           "已确认下界": item["lower"], "可能上界": item["upper"],
-                           "事件数下界": funds["count"]["lower"], "事件数上界": funds["count"]["upper"],
-                           "所选原分录数": funds["observation_count"], "修订": snapshot["analysis_revision"]}
-                          for item in funds["totals"]]).to_excel(w, index=False, sheet_name="资金统计")
+            pd.DataFrame([{"币种": item["currency"] or "币种待定", "交易笔数": item["count"], "交易金额": item["amount"],
+                           "所选原分录数": item["observations"], "待认定组数": snapshot["undecided"].get(item["currency"], 0),
+                           "修订": snapshot["analysis_revision"]}
+                          for item in snapshot["transactions"]],
+                         columns=["币种", "交易笔数", "交易金额", "所选原分录数", "待认定组数", "修订"],
+                         ).to_excel(w, index=False, sheet_name="资金统计")
             originals = snapshot["observations"]
             if any(row.get("trade_time_utc") is not None for row in originals):
                 originals = [{**row, **transaction_time.public(row)} for row in originals]
@@ -3282,7 +3294,7 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
             "交易总额": money_string(money_decimal(n["out_amt"]) + money_decimal(n["in_amt"])),
             "首次交易": n["tmin"],
             "末次交易": n["tmax"],
-            "备注": note + "；来源记录合计，确认同笔计一次；经济事件结论见资金统计；收支合计不代表本金。",
+            "备注": note + "；来源记录合计，确认同笔计一次；经济事件结论见分析修订的统一资金投影；收支合计不代表本金。",
         })
     for account, seen in sorted(located.items()):
         if account in noted:

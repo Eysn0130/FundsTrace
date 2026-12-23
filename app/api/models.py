@@ -27,8 +27,20 @@ class Case(ContractModel):
     created_at: str | None
 
 
+class CurrencyCount(ContractModel):
+    currency: str
+    count: int
+
+
+class CaseListItem(Case):
+    # Present only when asked for (with_counts).
+    flow_count: int | None = None
+    account_count: int | None = None
+    undecided_groups: list[CurrencyCount] | None = None
+
+
 class CaseList(ContractModel):
-    items: list[Case]
+    items: list[CaseListItem]
 
 
 class CaseCreate(ContractModel):
@@ -165,6 +177,12 @@ class CaseStats(ContractModel):
     amount_total: Amount | None
     currency: str | None
     amount_totals: list[ProjectedCurrencyAmount]
+    # Always sent; an omission would stay absent (exclude_unset), never read as none.
+    currency_counts: list[CurrencyCount] = Field(default_factory=list)
+    tmin: str | None = None
+    tmax: str | None = None
+    time_basis: Literal["utc", "unqualified", "mixed"] | None = None
+    undecided_groups: list[CurrencyCount] | None = None
     import_coverage: ImportCoverage | None = None
 
 
@@ -264,6 +282,9 @@ class FlowPage(ContractModel):
     analysis_revision: str | None = None
     case_id: Identifier
     items: list[Flow]
+    # The filtered range's transactions as currently decided; total counts listed rows.
+    cnt: int | None = None
+    amount_totals: list[ProjectedCurrencyAmount] | None = None
     total: int
     page: int
     page_size: int
@@ -948,6 +969,19 @@ class ImportModelMapping(ContractModel):
     proof_kind: str
 
 
+class ImportColumnReading(ContractModel):
+    """A money unit or a day/month order this import read a column by where the original leaves it open."""
+    reading: Literal["unit", "day_order"]
+    member_path: str
+    header_row: int
+    column: int
+    value: str
+    decided_by: Literal["rule"]
+    proof_kind: str
+    proof_version: str
+    receipt_id: str
+
+
 class ImportResult(ContractModel):
     resolution: ResolutionSummary | None = None
     total: int
@@ -978,6 +1012,8 @@ class ImportResult(ContractModel):
                                      description="Session-level readings this source was read by, name to version.")
     # Column uses frozen from 2+1 into this import (codes only).
     model_mapping: list[ImportModelMapping] = Field(default_factory=list, exclude_if=lambda items: not items)
+    # Units and day orders frozen into this import, and what decided them (codes only).
+    column_readings: list[ImportColumnReading] = Field(default_factory=list, exclude_if=lambda items: not items)
 
 
 class ImportMemberResult(ContractModel):
