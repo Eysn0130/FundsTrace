@@ -251,7 +251,8 @@ def _stats(case_id):
     if current_resolution:
         result["resolution"] = current_resolution
         result.update(statistics_policy=evidence_resolution.POLICY, resolution_revision=result["resolution"]["revision"])
-    result["funds"] = funds_projection.summary("select * from effective_flows where case_id=?", [case_id])
+    result["funds"], fields, _ = funds_projection.summaries("select * from effective_flows where case_id=?", [case_id])
+    result["amount_totals"] = fields["amount_totals"]
     result["statistics_policy"] = funds_projection.SELECTION_POLICY
     from . import source_ledger
     result["source_ledger"] = source_ledger.summary(case_id)

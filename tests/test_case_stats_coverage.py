@@ -82,7 +82,7 @@ def assert_stats(client, cid, **arguments):
     legacy = client.get("/api/stats", params={"case_id": cid})
     assert legacy.status_code == 200, legacy.text
     assert legacy.json() == {**{key: expected[key] for key in (
-        "flows", "accounts", "batches", "funds", "statistics_policy", "import_coverage", "source_ledger")},
+        "flows", "accounts", "batches", "funds", "amount_totals", "statistics_policy", "import_coverage", "source_ledger")},
         **({key: expected[key] for key in ('resolution', 'resolution_revision')} if expected['resolution'] is not None else {}),
         "analysis_revision": revision, "event_summary": None}
     return expected
