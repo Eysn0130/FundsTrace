@@ -170,7 +170,7 @@ test('a verified two-judge summary is mapped once and can be withdrawn before co
   const next = 'b'.repeat(32);
   const receipt = `${revision.slice(0, 12)}:0:1:c2`;
   const proposed = { ...decision('model_header_choice'), position: receipt, field: 'summary' as const,
-    admission: 'auto' as const, gate: { material_version: 'import-column-use-v12', threshold_basis: 'summary_column_holdout',
+    admission: 'auto' as const, gate: { material_version: 'import-column-use-v13', threshold_basis: 'summary_column_holdout',
       measurement_sha256: 'f'.repeat(64) }, agreement: { admitted: true },
     proof: { kind: 'summary_column_agreement', version: 'summary-column-v3' } };
   const client = clientFor([
