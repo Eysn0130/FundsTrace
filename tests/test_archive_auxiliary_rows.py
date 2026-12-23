@@ -301,3 +301,24 @@ def test_uneven_material_travels_in_a_package_and_accounts_stay_held(client, dat
                       ("rights.csv", 2, "auxiliary"), ("rights.csv", 3, "auxiliary")]
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
     assert [tuple(row.values()) for row in database.q_raw(query, [restored])] == stored
+
+
+@pytest.mark.parametrize("change", [lambda row: row[:-1], lambda row: ["", *row], lambda row: [*row, "合成"]],
+                         ids=["one short", "shifted", "one over"])
+@pytest.mark.parametrize("extra", [[], ["冻结金额", "反馈结果", "权利类型", "权利金额"]], ids=["ledger", "ledger with material words"])
+def test_a_ledger_line_of_another_width_is_never_material(client, database, make_case, change, extra):
+    """Only a header that names nothing but such material makes it so (F84), never the count of cells."""
+    head, rows = [*TX_HEADER, *extra], [[*row, *("合成" for _ in extra)] for row in TX_ROWS]
+    broken = change([*TX_ROWS[1][:0], "SYN-C", *TX_ROWS[1][1:], *("合成" for _ in extra)])
+    cid = make_case("合成坏行案")
+    view = preview(client, cid, archive([("ledger.csv", csv_bytes([head, rows[0], broken, rows[1]])),
+                                         ("freeze.csv", csv_bytes([FREEZE_HEADER, FREEZE_ROW[:-1]]))]))
+    job = complete(client, cid, view)
+    assert job["stage"] == "done"
+    stored = database.q_raw("""select source_row,disposition from import_records where case_id=? and member_path='ledger.csv'
+                               and disposition in ('auxiliary','non_transaction')""", [cid])
+    assert stored == []
+    held = database.q_raw("""select count(*) n from import_records where case_id=? and member_path='ledger.csv'
+                             and disposition='unresolved'""", [cid])
+    assert held[0]["n"] >= 1
+    assert not client.get(f"/api/v1/cases/{cid}/stats").json()["import_coverage"]["financial_interpretation_complete"]
