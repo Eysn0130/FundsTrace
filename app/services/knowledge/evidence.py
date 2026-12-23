@@ -839,12 +839,15 @@ _FREE = re.compile(
     r"共(?![计同])|一共|了|的|为|是|人民币|美元|美金|港[元币]|欧元|英镑|日元|元|整|"
     + _NOT_PROVEN + "|" + amount_binding._RELATION.pattern)
 # One whole amount however it is written: sign, currency, digits or words, unit, 角 and 分. Its value, currency and
-# sign are compared as a claim, so here it only has to be recognized. A lone 万元 or currency code heads a column.
+# sign are compared as a claim, so here it only has to be recognized. Words without a unit need their own currency:
+# 违约金万三 and 8600 元三人 are not amounts. A lone 万元 or currency code heads a column.
 _SIGN = r"[-+−➖＋➕负]?\s*"
 _FIGURE = re.compile(
-    rf"{_SIGN}(?:(?:{amount_binding._UNIT})\s*)?{_SIGN}(?:\d[\d,]*(?:\.\d+)?|(?<=[币元金镑¥$€£])\s*[{amount_binding._HAN}]+|"
-    rf"[{amount_binding._HAN}]{{2,}}(?=\s*(?:{amount_binding._UNIT}|[圆圓])))\s*[万亿]?"
+    rf"{_SIGN}(?:(?:{amount_binding._UNIT})\s*)?{_SIGN}(?:\d[\d,]*(?:\.\d+)?|"
+    rf"(?![万亿萬億])[{amount_binding._HAN}]{{2,}}(?=\s*(?:{amount_binding._UNIT}|[圆圓])))\s*[万亿]?"
     rf"(?:\s*(?:{amount_binding._UNIT}|[圆圓])\s*(?:零?[{amount_binding._HAN}]角)?(?:零?[{amount_binding._HAN}]分)?(?:[整正](?![\u4e00-\u9fff]))?)?|"
+    rf"{_SIGN}(?:人民币|美元|美金|港币|港元|欧元|英镑|日元|[¥$€£])\s*{_SIGN}(?![万亿萬億])"
+    rf"[{amount_binding._HAN}]+(?!\s*[\d{amount_binding._HAN}])(?![\u4e00-\u9fff])|"
     rf"[A-Z]{{3}}(?![A-Za-z])|[（(/／]\s*[万亿]?\s*(?={amount_binding._UNIT})|[万亿](?={amount_binding._UNIT}|\W|$)")
 # What the original says its amount covers. An answer that leaves such a word out has widened it.
 # Totals, limits and corrections are read as fields of the amount (`Fact`), not here.
@@ -856,6 +859,7 @@ _NAMED_ROLES = {"", "申请", "预付款", "保证金", "违约金", "手续费"
 
 
 def _scope_words(text):
+    text = re.sub(r"\s+", " ", text)  # Long runs of blanks would make the optional blanks of `_FIGURE` slow.
     # An unresolved label ("另一份合同") has no number and stays: it names some other record.
     for start, end, owner in reversed(list(amount_binding.mentions(text))):
         if owner.number:

@@ -88,3 +88,25 @@ def test_any_correct_way_to_write_an_amount_is_the_same_amount(tmp_path, raw, ri
         reply = _reply(doc, doc["chunks"][0])
         stopped = evidence.verified_answer(tmp_path, [doc], [reply], "合同 AA-100 的金额是多少？", f"合同 AA-100 的金额为{text}。")[2]
         assert stopped != allowed, text
+
+
+@pytest.mark.parametrize("answer", [
+    "申请金额为人民币 8600.00 元三人。", "申请金额为人民币 8600.00 元两次。", "申请金额为人民币 8600.00 元陆一。",
+])
+def test_a_numeral_beside_an_amount_is_not_part_of_it(tmp_path, answer):
+    assert held(tmp_path, SOURCE, answer) == "amount_scope"
+
+
+def test_a_name_made_of_numerals_is_not_an_amount(tmp_path):
+    source = "合同 QH-HT-21 违约金为人民币 8600.00 元。\n"
+    question = "合同 QH-HT-21 的违约金是多少？"
+    assert held(tmp_path, source, "合同 QH-HT-21 违约金万三为人民币 8600.00 元。", question) == "amount_scope"
+    assert not held(tmp_path, source, "合同 QH-HT-21 违约金为人民币 8600.00 元。", question)
+
+
+def test_long_blanks_do_not_change_the_words_of_a_clause(monkeypatch):
+    seen = []
+    figure = evidence._FIGURE
+    monkeypatch.setattr(evidence, "_FIGURE", type("Spy", (), {"sub": lambda _, by, text: seen.append(text) or figure.sub(by, text)})())
+    assert evidence._scope_words("违约金" + " " * 800 + "为 100.00 元") == evidence._scope_words("违约金 为 100.00 元")
+    assert seen and all("  " not in text for text in seen)
