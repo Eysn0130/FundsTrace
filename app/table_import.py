@@ -7015,7 +7015,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                           currency=currency or ("" if {"invalid_currency", "currency_unit_conflict"} & set(issues) else "CNY"),
                           declared=bool(sign_contract and not sign_contract.get("error")),
                           times=times, zoned=zoned_fields, balance=balance, before=before, text=sign_text,
-                          negative=sign_negative, coded=coded_amount, card=reading.get("card", False), kind=reading.get("kind"),
+                          negative=sign_negative, coded=coded_amount, card=reading.get("card", False), book=reading.get("book") or {},
                           mark=reading.get("mark", False),
                           status_question=("hold" if action_reading == "hold" else "status"
                                            if status_reading == "unknown" or action_reading == "unclear" else None),
@@ -7203,6 +7203,16 @@ def _status_columns(headers, _cache={}):
     return _cache[key]
 
 
+@functools.lru_cache(256)
+def _kind_columns(names):
+    return tuple(index for index, name in enumerate(names) if _norm(name) in table_amount_sign.KIND_HEADINGS)
+
+
+def _posting_kind_columns(headers):
+    """Columns of a bank's own classification of a posting (交易类型)."""
+    return _kind_columns(tuple(_text(value) for value in headers))
+
+
 def _reversal_mark_columns(headers, _cache={}):
     """Columns whose heading marks a reversal (是否冲正), for the D6 pairs."""
     key = tuple(_text(value) for value in headers)
@@ -7219,7 +7229,7 @@ _SIGN_QUESTION_ISSUES = frozenset((table_amount_sign.CONFLICT, "conflicting_dire
 
 
 def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, currency, times, zoned, balance,
-                      before, text, negative, coded, card=False, kind=None, mark=False, status_question=None, status_columns=(),
+                      before, text, negative, coded, card=False, book, mark=False, status_question=None, status_columns=(),
                       status_reason=table_status.UNKNOWN_REASON, declared=False):
     """Record the facts pass two needs and, for an undecided row, its 2+1 question."""
     stamp = times[0] if times else None
@@ -7237,7 +7247,8 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "before_balance": format(before, ".2f") if before is not None else None,
         "action": table_amount_sign.action(text), "card_ledger": card, "code": sign.get("code") if sign else None,
         "declared": declared, "flagged_negative": bool(sign and sign.get("flagged_negative")),
-        "wording": table_amount_sign.spending(text), "balance_kind": kind,
+        "wording": table_amount_sign.spending(text), "kind_wording": table_amount_sign.spending(book.get("type")),
+        "balance_kind": book.get("kind"), "table": book.get("table"),
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
         "coded": coded, "sign": "-" if negative else "+" if amount else "0",
@@ -10931,7 +10942,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # F53: a credit card ledger is named in its header or preamble.
         sign_cells = [_text(cell) for row in raw_rows[:(header_no or 0) + 1] for cell in row or ()] if sign_reading else ()
         sign_card = sign_reading and table_amount_sign.card_ledger(sign_cells)
-        sign_kind = table_amount_sign.balance_kind(sign_cells)
+        # What the balances are and which rows are one table (flagged_books): the
+        # titles seen, and the texts since the last posting.
+        sign_book, sign_titles, sign_notes = None, set(), sign_cells
         # A preamble stating a foreign currency contradicts a CNY cell; a
         # foreign list or numeric code contradicts only a blank one.
         preamble_foreign_row, preamble_blank_row = (_preamble_foreign_currency(raw_rows[:preamble_end])
@@ -11355,7 +11368,17 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                          "unit_currency": "", "basis": table_structure_reading.BALANCE_FILL_BASIS,
                          "source_name": "余额相接", "source_component": filled, "identity_kind": "account"}]}
                 adopted = (chain_amounts or {}).get((sheet["path"], index))
-                sign_options = ({"off": sign_off, "card": sign_card, "kind": sign_kind,
+                if sign_reading and (sign_book is None or sign_book["header"] != document["header_rows"][-1:]):
+                    # Another header, or the same one under a new title, starts another table.
+                    named, kind = table_amount_sign.titles(sign_notes), table_amount_sign.balance_kind([*sign_notes, *region_header])
+                    same = sign_book is not None and region_header == sign_book["columns"] and named <= sign_titles
+                    sign_book = {"header": document["header_rows"][-1:], "columns": region_header,
+                                 "table": sign_book["table"] if same else index,
+                                 "kind": kind or (sign_book["kind"] if same else None)}
+                    sign_titles |= named
+                sign_notes = []
+                sign_options = ({"off": sign_off, "card": sign_card, "book": {**sign_book, "type": " ".join(
+                                     _text(row[column]) for column in _posting_kind_columns(headers) if column < len(row))},
                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
                                                            document["header_rows"][-1] if document["header_rows"] else 0),
                                  "receipt": sign_receipt, "balances": bool(candidates.get("balance")),
@@ -11801,6 +11824,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 posting_evidence.observe(sheet["path"], section, headers, row, index, is_header=index == section,
                                         bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())))
             plan["records"].append(record)
+            if sign_reading and (not interpreted or sum(map(_cell_present, row or ())) <= 2):
+                sign_notes = [*sign_notes, *(_text(cell) for cell in row or () if _cell_present(cell))]
             if (structure and (own_account or statement_own) and region_header is not None and record["disposition"] != "accepted"
                     and index != document["header_rows"][-1]):
                 # Kept to prove a reprinted header continues the statement (F75).

@@ -157,13 +157,14 @@ def test_a_ledger_against_its_flags_whose_kind_is_not_shown_has_no_direction(cli
     assert {"flag", "balance"} <= {cell["role"] for cell in question["cells"]}
 
 
-def test_a_few_rows_against_their_flags_are_read_by_the_balances_the_rest_by_the_flags(client, make_case):
+def test_one_row_against_its_flag_in_a_right_ledger_waits(client, make_case):
+    """A flag written wrong and a row left out of the export show the same balances."""
     movements = [("in" if number % 2 else "out", f"{number + 1}.10", "转账") for number in range(12)]
     rows = _book(A, movements)
     rows[5][4] = FLAG[OTHER[movements[5][0]]]
     case_id, records = _read(client, make_case, rows)
-    assert _money_flows(client, case_id) == _flows(A, movements)
-    assert [row for row, item in records.items() if item["details"]["direction_basis"] == "source_running_balance"] == [7]
+    assert _money_flows(client, case_id) == _flows(A, [*movements[:5], *movements[6:]])
+    assert _undecided(records) == [7]
 
 
 def test_a_ledger_half_against_its_flags_has_no_direction(client, make_case):
@@ -243,3 +244,125 @@ def test_a_payment_beside_positive_payments_and_no_balance_is_open_both_ways(cli
     case_id, records = _read(client, make_case, rows)
     assert _undecided(records) == [5] and _question(records[5])["candidates"] == ["in", "out"]
     assert _money_flows(client, case_id) == _flows(A, SAVINGS[:3] + SAVINGS[4:])
+
+
+# The review of c8acb2e4: right ledgers its reading turned, and wrong ones it let through.
+OWED = [("out", "20.00", "消费"), ("out", "35.00", "消费"), ("in", "50.00", "还款"), ("out", "8.00", "消费"), ("in", "9.00", "还款")]
+
+
+@pytest.mark.parametrize("title", ["账户交易明细（不含信用卡交易）", "账户交易明细（不含贷款账户）", "账户交易明细"])
+def test_what_a_title_says_is_not_in_the_table_shows_nothing(client, make_case, title):
+    right = _signed(_book(A, SAVINGS), [1, 2, 4, 6])
+    body = (title + ",,,,,,,\n").encode()
+    case_id, records = _read(client, make_case, right, body=body + _csv(HEADERS, right))
+    assert _money_flows(client, case_id) == _flows(A, SAVINGS) and not _undecided(records)
+    wrong = _book(A, SAVINGS, wrong=True)
+    case_id, _ = _read(client, make_case, wrong, "wrong.csv", body + _csv(HEADERS, wrong))
+    assert _money_flows(client, case_id) == _flows(A, SAVINGS)
+
+
+def test_a_shops_sales_named_消费_do_not_make_its_balance_a_debt(client, make_case):
+    movements = [("in", "100.00", "消费"), ("in", "60.00", "消费"), ("in", "35.00", "消费"), ("out", "20.00", "转账"),
+                 ("in", "11.00", "消费")]
+    rows = _book(A, movements)
+    rows[3][3:5] = ["-20.00", "进"]
+    case_id, _ = _read(client, make_case, rows)
+    assert _money_flows(client, case_id) == _flows(A, movements)
+
+
+@pytest.mark.parametrize("title,read", [("中国邮政储蓄银行账户交易明细", True), ("活期便利贷账户明细", True), ("个人活期账户明细", False)])
+def test_a_debt_is_never_turned_by_its_title(client, make_case, title, read):
+    """A bank's name is no kind of account; a title the spending contradicts leaves the ledger open."""
+    rows = _book(A, OWED, start="100.00", owed=True)
+    case_id, _ = _read(client, make_case, rows, body=(title + ",,,,,,,\n").encode() + _csv(HEADERS, rows))
+    assert _money_flows(client, case_id) == (_flows(A, OWED) if read else [])
+
+
+def test_another_table_below_has_its_own_title(client, make_case):
+    loan = [("out", "500.00", "放款"), ("in", "40.00", "归还"), ("in", "35.00", "归还"), ("in", "21.00", "归还")]
+    held, owed = _book(A, SAVINGS), _book(C, loan, day=5, owed=True, start="600.00")
+    rows = [*held, [""] * 8, ["贷款账户明细"] + [""] * 7, HEADERS, *owed]
+    case_id, records = _read(client, make_case, rows, body=("个人活期账户明细,,,,,,,\n").encode() + _csv(HEADERS, rows))
+    assert _money_flows(client, case_id) == sorted(_flows(A, SAVINGS) + _flows(C, loan))
+    assert _undecided(records) == [11]  # The title itself.
+
+
+def test_a_table_of_other_columns_below_is_not_the_ledger_turned(client, make_case):
+    below = [["2030-02-05 09:00:00", A, B, "70.10", "出", "CNY", "转账", ""], ["2030-02-05 10:00:00", A, B, "8.20", "进", "CNY", "转账", ""]]
+    rows = [*_book(A, SAVINGS, wrong=True), [""] * 8,
+            ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "摘要", ""], *below]
+    case_id, _ = _read(client, make_case, rows)
+    assert _money_flows(client, case_id) == sorted([*_flows(A, SAVINGS), (A, B, "70.10"), (B, A, "8.20")])
+
+
+@pytest.mark.parametrize("size", [9, 26])
+def test_rows_of_one_time_printed_in_any_order_never_turn_a_right_ledger(client, make_case, size):
+    """Two payments of 100.00 in one second, printed the other way round, then 50.00 received: down the
+    page each balance moves against its flag, and the clock leaves an order in which none does."""
+    movements = [("in" if number % 3 else "out", f"{number + 1}.10", "转账") for number in range(size)]
+    tied = [("out", "100.00", "转账"), ("out", "100.00", "转账"), ("in", "50.00", "转账")]
+    rows = _book(A, [*movements, *tied])
+    rows[size + 1][0] = rows[size][0]
+    rows[size], rows[size + 1] = rows[size + 1], rows[size]
+    case_id, records = _read(client, make_case, rows)
+    assert _money_flows(client, case_id) == _flows(A, [*movements, *tied]) and not _undecided(records)
+
+
+def test_clocks_out_of_the_posting_order_never_question_a_right_ledger(client, make_case):
+    """Payments of 10.00 whose clocks do not follow the balances: by the clock alone two look received."""
+    movements = [("in", "300.00", "转账"), ("out", "21.00", "转账"), *[("out", "10.00", "转账")] * 5, ("out", "32.00", "转账")]
+    rows = _book(A, movements)
+    stamps = [row[0] for row in rows]
+    for row, moment in ((3, 5), (4, 3), (5, 4), (2, 6), (6, 2)):
+        rows[row][0] = stamps[moment]
+    case_id, records = _read(client, make_case, [rows[number] for number in (5, 0, 3, 7, 1, 6, 2, 4)])
+    assert _money_flows(client, case_id) == _flows(A, movements) and not _undecided(records)
+
+
+def test_equal_payments_written_with_a_minus_newest_first_are_payments(client, make_case):
+    rows = [["2030-02-01", A, B, "-10.00", "出", f"{balance}.00", "CNY", "转账"] for balance in (90, 100, 110, 120, 130)]
+    rows.append(["2030-02-01", A, B, "5.00", "进", "140.00", "CNY", "转账"])
+    case_id, records = _read(client, make_case, rows)
+    assert _money_flows(client, case_id) == sorted([(A, B, "10.00")] * 5 + [(B, A, "5.00")]) and not _undecided(records)
+
+
+def test_a_ledger_mostly_against_its_flags_never_counts_an_unproved_row_by_them(client, make_case):
+    movements = [("out" if number % 3 else "in", f"{number + 11}.10", "消费" if number % 3 else "转账") for number in range(14)]
+    rows = _book(A, movements, wrong=True)
+    rows[4][4] = FLAG[movements[4][0]]
+    rows[9][5] = ""
+    case_id, records = _read(client, make_case, rows)
+    waiting = _undecided(records)
+    assert waiting and _money_flows(client, case_id) == _flows(
+        A, [movement for number, movement in enumerate(movements, 2) if number not in waiting])
+
+
+def test_two_rows_with_a_balance_do_not_turn_the_rest(client, make_case):
+    movements = [("in", "20.00", "转账"), ("out", "31.00", "消费"), ("out", "42.00", "消费"),
+                 *(("in" if number % 2 else "out", f"{number}.10", "转账") for number in range(12))]
+    rows = _book(A, movements)
+    for row in rows[1:3]:
+        row[4] = FLAG["in"]
+    for row in rows[3:]:
+        row[5] = ""
+    case_id, records = _read(client, make_case, rows)
+    assert _undecided(records) == [3, 4]
+    assert _money_flows(client, case_id) == _flows(A, [movements[0], *movements[3:]])
+
+
+def test_the_banks_own_classification_is_read_before_the_summary(client, make_case):
+    """Two receipts a customer names 消费 say nothing against the bank's 交易类型 of the ledger."""
+    movements = [*SAVINGS, ("in", "12.00", "消费"), ("in", "13.00", "消费")]
+    rows = [[*row, {"消费": "消费", "取现": "取款", "手续费": "手续费"}.get(row[7], "转账")] for row in _book(A, movements, wrong=True)]
+    for row in rows[-2:]:
+        row[8] = "转账"
+    case_id, _ = _read(client, make_case, rows, body=_csv([*HEADERS, "交易类型"], rows))
+    assert _money_flows(client, case_id) == _flows(A, movements)
+
+
+def test_an_overdrawn_ledger_printed_out_of_order_waits(client, make_case):
+    """By the clock two balances move against their flags and one is below zero; down the page none closes."""
+    movements = [("out", "100.00", "转账"), ("out", "30.00", "转账"), ("in", "130.00", "转账")]
+    first, second, third = _book(A, movements, start="0.00", wrong=True)
+    case_id, records = _read(client, make_case, [third, first, second])
+    assert _money_flows(client, case_id) == [] and len(_undecided(records)) == 3
