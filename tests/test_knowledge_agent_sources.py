@@ -194,3 +194,10 @@ def test_a_sentence_comes_with_the_one_that_limits_it(tmp_path, ask):
     engine.write(tmp_path / "view.json", {**summary([doc], "整理说明"), "documents": [doc]})
     ask(doc, "合同 QH-HT-95 乙方交货了吗？", "合同 QH-HT-95 乙方已交货。")
     assert {"乙方已交货。", "但经抽查货物系空箱。"} <= {row["text"] for row in ask.provider.excerpts["rows"]}
+
+
+def test_a_limiting_sentence_with_its_own_number_is_listed_too(tmp_path, ask):
+    doc = document(tmp_path, 1, "合成1.txt", "乙方已交货。\n但合同 QH-HT-96 货物系空箱。".encode())
+    engine.write(tmp_path / "view.json", {**summary([doc], "整理说明"), "documents": [doc]})
+    ask(doc, "乙方交货了吗？", "乙方已交货。")
+    assert {"乙方已交货。", "但合同 QH-HT-96 货物系空箱。"} <= {row["text"] for row in ask.provider.excerpts["rows"]}

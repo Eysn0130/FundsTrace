@@ -377,7 +377,8 @@ def _listing(ident, blocks, listed, chosen, asked=None):
     chosen = {*chosen, *(under[i] for i in chosen if i in under), *recants}
     for i in sorted(chosen):
         # What follows may take the sentence back.
-        while i + 1 < len(listed) and not listed[i + 1].table and not named[i + 1] and evidence.turns(listed[i + 1].text):
+        while i + 1 < len(listed) and not listed[i + 1].table and evidence.turns(listed[i + 1].text) and (
+                not named[i + 1] or evidence.TURNS.match(listed[i + 1].text.strip())):
             i += 1
             chosen.add(i)
     # The number written above a sentence tells whose it is.

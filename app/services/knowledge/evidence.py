@@ -944,15 +944,16 @@ _DOUBT = re.compile(
     r"但?(?:目前)?(?:据此)?(?:无法|不能|难以)(?:据此)?(?:确认|判断|证明)(?:该|此|这)?(?:笔|项)?(?:款项|退款|货款)?"
     r"(?:是否|已)(?:已|实际|真正)*(?:到账|入账|收到|支付|付款)")
 _NO_RECEIPT = re.compile(r"[^，,]{0,12}未(?:收到|取得|见到?)[^，,]*(?:回单|凭证)")
-_ASIDE = re.compile(r"[（(]([^（()）\n]*[\u4e00-\u9fff]{2}[^（()）\n]*)[)）]([^，,（()）。；;！!？?：:|\n]*)")
+_ASIDE = re.compile(r"[（(]([^（()）\n]*[\u4e00-\u9fff][^（()）\n]*)[)）]([^，,（()）。；;！!？?：:|\n]*)")
 # What brackets hold without adding a statement.
-_PLAIN_ASIDE = re.compile(r"[^（()）]*(?:简称|元|人民币|税|大写|小写|币种)[^（()）]*|[^（()）]{0,6}(?:款|金|费)|第\d+页")
+_PLAIN_ASIDE = re.compile(r"(?:(?:大写|小写|币种|单位)[:： ]*)?(?:人民币|[美港欧日]元)?[ \d,.零一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾佰仟百千万亿元圆角分整正]*|含税|"
+                          r"大写|小写|(?:以下)?(?:简称|称)[:： ]*[“\"]?[^，,（()）]{1,12}|第\d+页")
 _ENDS = re.compile(r"[。！!？?：:]\s*[”」』\"）)]?\s*$")
 _BLOCK = re.compile(r"\s*(?:#|\||[-*+>]\s|\d{1,2}[.、)）]|[（(]?[一二三四五六七八九十]+[)）、.]|第[一二三四五六七八九十百\d]+[条章节款]|[^\s：:，,。]{1,12}[：:])")
 # Words that can withdraw what another sentence says.
 CHANGES = re.compile(
     r"作废|解除|终止|撤销|撤回|无效|不发生效力|失效|草稿|草案|未签|未生效|更正|变更|调整|[上下]调|补充协议|补充合同|"
-    r"暂定|暂估|预估|为准|取代|替代|不再|废止|停止|注销|未获|未经|拒绝|驳回|修改|修订|改为|改按|有误|错误|笔误|"
+    r"暂定|暂按|暂估|预估|为准|取代|替代|不再|废止|停止|注销|未获|未经|拒绝|驳回|修改|修订|改为|改按|有误|错误|笔误|"
     r"[一二三四五六七八九\d]折|折扣|减免|扣减|冲销|冲正|核减|不作数|作罢|取消")
 # Words that speak of the truth of the lines around them, whichever record those are about.
 RECANTS = re.compile(r"(?:说法|陈述|主张|记载|内容|情况|信息|数字|数据|金额)[^，,。]{0,8}(?:不实|不属实|有误|错误|误传|虚假|不认可)|并无此事|不属实|不成立|"
@@ -961,9 +962,9 @@ RECANTS = re.compile(r"(?:说法|陈述|主张|记载|内容|情况|信息|数�
 _OPENS = re.compile(r"(?:以下为|具体|主要|双方|本|合同|协议|约定|登记|付款|支付|退款|收款|费用|价款|金额|交货|履行|交易|基本|相关|申请|的)*"
                     r"(?:如下|情况|安排|信息|内容|条款|约定|事项|记录|明细|义务|责任|方式|地点|备注|说明)(?:如下)?")
 # The next sentence, when it turns on the one before.
-_TURNS = re.compile("但|然而|不过|该|此|其|后来?|随后|之后|实际|经查|经核|上述|前述|另|除非|如")
+TURNS = re.compile("但|然而|不过|该|此|其|后来?|随后|之后|实际|经查|经核|上述|前述|另|除非|如")
 # What a sentence may lose without the amount meaning anything else.
-_OMITTED = re.compile(r"(?:付款|收款|出借|借款|经办|登记|审核)(?:人|单位|方(?![式法案]))[：:为是]?[^未不无非没否，,]{2,20}|"
+_OMITTED = re.compile(r"(?:付款|收款|出借|借款|经办|登记|审核)(?:人|单位|方)[：:为是][^未不无非没否已称退账错误拒系，,]{2,20}|"
                       r"(?:截至|登记|付款|支付|签订|申请)?(?:日期|时间)?[：:为是]?[\d年月日\-/.]+|原?(?:订单|合同|协议)[：:为是]?<[^>]+>")
 _DISPUTES = re.compile("退|冲|异议|争议|款|金额|价|[付收入到]账?|账|汇")
 _PAID = [re.compile(a) for a in ("付清|结清|还清|付讫|清偿", "到账|入账|收到", "支付|付款|打款|已付|未付", "退款|退还|退回", "收款|收取")]
@@ -973,10 +974,11 @@ _PRICED = re.compile(r"(?:合同|实付|已?支付|应付|申请|到账|退款|�
                      r"(?:/[^/()]{1,3})?(?:\([^()]*\))*")
 # Words that make an amount or a payment less than certain, or tell which one it is.
 _BACK = re.compile("异议|争议|已退|退回|退还|冲|[未不无非没否]")
+_BACKWARD = re.compile("退回|退汇|退还|原路退|已退|冲正|冲回|冲销|撤回|撤销")
 _HEDGE = re.compile("争议|预计|预期|计划|拟|打算|承诺|主张|要求|请求|声称|自称|据称|涉嫌|疑似|可能|或许|大约|约合|左右|原定|原为|曾|首笔|首批|最高|最低|不超过|上限|下限")
 _SORT = re.compile("退款|货款|价款|定金|订金|保证金|押金|违约金|预付款|首付款?|尾款|余款|租金|借款|本金|利息|运费|手续费|奖金|工资")
 # What an amount or a payment depends on, or who says so.
-_LIMITS = re.compile(r"(?:如|若|据|除非|待|当|因).*|[^，,]*[后前时的称]|.*(?:待核|核实).*")
+_LIMITS = re.compile(r"(?!如[期约数实]|若干|当[事日天]|待遇|因此)(?:如|若|据|除非|待|当|因).*|[^，,]*[后前时的称]|.*(?:待核|核实).*")
 _CURRENCY = re.compile("币种[为是:：]?(?:人民币|[美港欧日]元|英镑|[A-Za-z]{3})")
 _PARTY = re.compile("(?:实际|最终)?(?:(?:收款|付款)(?:人|方|单位)|收取|收款)")
 _ASKING = re.compile(r"什么|多少|多久|多长|是否|怎么|如何|何时|何人|几|哪[个些里份]?|谁|吗|呢|请问|有没有|了|的|是|为|[^\u4e00-\u9fffA-Za-z0-9]+")
@@ -1004,9 +1006,10 @@ def _coded(text):
     return "".join([*parts, _MARKUP.sub("", text[start:])])
 
 
-def _unfold(text):
+def _unfold(text, answer=False):
     """A bracketed remark becomes a clause of its own, after the clause it interrupts."""
-    return _ASIDE.sub(lambda m: m[1] + m[2] if _PLAIN_ASIDE.fullmatch(m[1]) else f"{m[2]}，{m[1]}", text)
+    return _ASIDE.sub(lambda m: m[1] + m[2] if _PLAIN_ASIDE.fullmatch(m[1]) or (
+        answer and _SORT.fullmatch(m[1])) else f"{m[2]}，{m[1]}", text)
 
 
 def _settle(text):
@@ -1041,7 +1044,7 @@ def governs(line):
 def turns(text):
     """Whether a sentence may take back or limit the one before it."""
     text = text.strip()
-    return not text.startswith("#") and bool(_TURNS.match(text) or _NOT.search(text) or CHANGES.search(text) or RECANTS.search(text)
+    return not text.startswith("#") and bool(TURNS.match(text) or _NOT.search(text) or CHANGES.search(text) or RECANTS.search(text)
                                              or re.search("退|冲|异议", text))
 
 
@@ -1111,6 +1114,13 @@ class _Line(NamedTuple):
     follows: object    # The sentence after it.
 
 
+class _Row(NamedTuple):
+    cells: list
+    header: list
+    doubted: bool
+    after: list  # The line below the table.
+
+
 class _Originals:
     """The original's sentences that state an amount or a payment, each with what it depends on."""
 
@@ -1128,14 +1138,25 @@ class _Originals:
 
     def _read(self, text, own, doc):
         lines = _joined(_unfold(text))
-        under, found = doubted(lines), []
+        under, found, header = doubted(lines), [], None
         for number, line in enumerate(lines):
             if RECANTS.search(line):
                 self.recants |= {(doc, _settle(_MARKUP.sub("", part))) for part in re.split(r"[。！!？?，,；;]", line) if RECANTS.search(part)}
             if re.match(r"\s*\|", line) or re.search(r"\u3000|\t", line) or line.count(",") > 1:
-                self.rows.append((line, number in under))
+                cells = [_MARKUP.sub("", unicodedata.normalize("NFKC", cell)) for cell in re.split(
+                    r"\|" if "|" in line else r"[\u3000\t]+" if re.search(r"\u3000|\t", line) else ",", line.strip().strip("|"))]
+                header = header or cells
+                self.rows.append(_Row(cells, header, number in under, []))
                 if line.lstrip().startswith("|"):
                     continue
+            elif line.strip():
+                if header:
+                    # What follows a table may be about all of it.
+                    for row in reversed(self.rows):
+                        if row.header is not header:
+                            break
+                        row.after.append(line)
+                header = None
             if not line.lstrip().startswith("#"):
                 found += [(match[1], number in under) for match in re.finditer(r"([^。！!？?]+)([。！!？?]?)", line)
                           if match[2] not in ("？", "?") and match[1].strip()]
@@ -1159,15 +1180,32 @@ class _Originals:
         lines = [line for line in self.about(owner) if values & line.values]
         named = [line for line in lines if any(values & {fact.value for fact in _claimed(raw)} and sorts & set(_SORT.findall(raw))
                                                for raw in line.said.raw)]
-        if lines:
-            return all(self.complete(line, stated, False) for line in named or lines)
-        # An amount in a table. Its own row may not take it back, nor a line above the table.
-        rows = [(row, doubt) for row, doubt in self.rows if any(
-            Decimal(number.replace(",", "")) * scale in values for number in re.findall(r"\d[\d,]*(?:\.\d+)?", row)
-            for scale in (1, 10**4, 10**8, Decimal("0.01")))]
-        everything = "".join(stated)
-        return bool(rows) and not any(doubt or any(
-            hit[0] not in everything for pattern in (CHANGES, RECANTS, _HEDGE, _BACK) for hit in pattern.finditer(row)) for row, doubt in rows)
+        rows = [row for row in self.rows if any(self._amount(cell, values) for cell in row.cells) and (
+            not isinstance(owner, str) or owner in ("", "?") or owner in (cells := [cell.casefold() for cell in row.cells]) or
+            not any(re.fullmatch(r"(?=.*\d)[a-z\d]+(?:-[a-z\d]+)+", cell) for cell in cells))]
+        return bool(lines or rows) and all(self.complete(line, stated, False) for line in named or lines) and all(
+            self._plain(row, values, "".join(stated)) for row in rows)
+
+    @staticmethod
+    def _amount(cell, values):
+        return any(Decimal(number.replace(",", "")) * scale in values for number in re.findall(r"\d[\d,]*(?:\.\d+)?", cell)
+                   for scale in (1, 10**4, 10**8, Decimal("0.01")))
+
+    def _plain(self, row, values, everything):
+        """Whether the answer keeps every remark in the row, the heading of the amount and the line below the table."""
+        if row.doubted or any((turns(line) or _HEDGE.search(line)) and _settle(_MARKUP.sub("", line)).rstrip("。") not in everything
+                              for line in row.after):
+            return False
+        for i, cell in enumerate(row.cells):
+            name = row.header[i] if i < len(row.header) else ""
+            if self._amount(cell, values):
+                if any(hit not in everything for hit in _HEDGE.findall(name)):
+                    return False
+            elif re.search(r"[\u4e00-\u9fff]", cell) and not re.fullmatch("无|正常|人民币|[美港欧日]元", cell) and not re.fullmatch(
+                    rf"(?:{_KIND})?书?(?:编号|单号|号码?|名称)|.*(?:人|单位|方|姓名|户名|日期|时间|银行)", name) and not _claimed("金额" + cell) and \
+                    _settle(cell) not in everything:
+                return False
+        return True
 
     def complete(self, line, stated, payment):
         """Whether the answer keeps what the sentence depends on and does not hide what takes it back."""
@@ -1185,7 +1223,7 @@ class _Originals:
                 continue
             # The payment itself is said in the answer's words. A condition or a source of it is not a payment.
             if payment and any(p.search(raw) for p in _PAID) and not _LIMITS.fullmatch(raw) and (
-                    not re.search("退|冲", raw) or re.search("退|冲", everything)):
+                    all(re.search(words, everything) or not re.search(words, raw) for words in ("退|冲", _NOT.pattern, "称|认为|表示"))):
                 continue
             return False
         after = line.follows
@@ -1195,7 +1233,7 @@ class _Originals:
                 return True  # What the money is has its own rule.
             if not all(_NO_RECEIPT.fullmatch(raw) or _DOUBT.fullmatch(raw) for raw in after.raw) or payment:
                 plain = after.owner == line.said.owner and any(_claimed(raw) for raw in after.raw) and not re.search("退|冲|异议", text)
-                return not (_TURNS.match(text) or _NOT.search(text) or CHANGES.search(text) or RECANTS.search(text) or
+                return not (TURNS.match(text) or _NOT.search(text) or CHANGES.search(text) or RECANTS.search(text) or
                             _DISPUTES.search(text) and not plain)
         return True
 
@@ -1215,10 +1253,18 @@ def _rest(raw, phrases):
             if w and w not in ("款项", "货款", "退款", "价款", "已", "尚", "也", "均") and not _ONLY_META.fullmatch(w)]
 
 
+def _returned(owner, originals, stated):
+    """Whether the money went back according to another sentence, and the answer does not say so."""
+    return not _BACKWARD.search("".join(stated)) and any(
+        _BACKWARD.search(text) and not _DOUBT.search(text) for line in originals.about(owner) for text in line.said.raw)
+
+
 def _contrary(said, owner, originals, stated):
     """Another payment clause says it the other way, or only of a part, and the answer leaves it out."""
     for raw in said:
         kinds = [k for k, pattern in enumerate(_PAID) if pattern.search(raw)]
+        if kinds and _returned(owner, originals, stated):
+            return True
         for line in originals.about(owner) if kinds else ():
             for clause, text in zip(line.said.clauses, line.said.raw):
                 if clause not in stated and not _DOUBT.search(text) and any(_PAID[k].search(text) for k in kinds) and (
@@ -1284,7 +1330,7 @@ def _statement_risk(answer, pairs, question):
         if table:
             tables.append(table)
             table = []
-        for sentence in re.split(r"[。！!？?]", _unfold(line)):
+        for sentence in re.split(r"[。！!？?]", _unfold(line, True)):
             # "补件代码 X" next to an amount does not make X the record of that amount.
             sentence = re.sub(r"[，,]\s*[\u4e00-\u9fff]{1,6}代码[:：为是\s]*[A-Za-z0-9-]+\s*$", lambda m: "" if any(
                 _MARKUP.sub("", m[0][1:]) in _MARKUP.sub("", chunk["content"]) for _, chunk in pairs) else m[0], sentence)
@@ -1306,7 +1352,8 @@ def _statement_risk(answer, pairs, question):
                 continue
             proven = True
             if values := {fact.value for fact in _claimed(raw)}:
-                if not originals.keeps(one.owner, values, set(_SORT.findall(raw)), stated):
+                if not originals.keeps(one.owner, values, set(_SORT.findall(raw)), stated) or (
+                        re.search("已|到账|入账|付清", raw) and _returned(one.owner, originals, stated)):
                     return True
                 continue
             if _paid(raw, one.owner, phrases, originals, stated, question):
@@ -1326,7 +1373,7 @@ def _statement_risk(answer, pairs, question):
                     for text in line.said.raw for pattern in _PAID[1:3]):
                 continue
             # What the amount depends on, or its date, as the same sentence of the original has it.
-            if (_LIMITS.fullmatch(raw) or _OMITTED.fullmatch(raw)) and any(
+            if (_LIMITS.fullmatch(raw) and not re.match("[^据]*已", raw) or _OMITTED.fullmatch(raw)) and any(
                     clause in line.said.clauses and stated & set(line.said.clauses) - {clause} for line in originals.about(one.owner)):
                 continue
             # "尚未收到…回单" may leave out who has not received it, when the original says nothing else with it.
