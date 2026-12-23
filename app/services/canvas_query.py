@@ -90,6 +90,9 @@ class _Task:
                     self.tools["case_db_summary"].run({})
                     self.tools["case_db_summary"].run({"by": "对方"})
                 return {"content": [{"type": "text", "text": canvas_answer.answer(self.facts, said)}]}
+            if self.facts.repeats >= 3:
+                # Told each time that it had read this already, it still goes round.
+                return {"content": [{"type": "text", "text": "已经查够了，不要再调用工具，现在用一两句话回答用户。"}]}
             self.described = self.described or params["name"] == "case_db_schema"
             try:
                 text, _ = self.tools[params["name"]].run(params["arguments"])

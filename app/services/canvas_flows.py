@@ -96,6 +96,8 @@ class Facts:
     # The last whole sum between two sides, and what the case's documents say (canvas_library).
     latest: object = None
     library: int = 0
+    documents: list = field(default_factory=list)
+    repeats: int = 0
     agreed: object = None
     # What was read for the last question of the same session that read anything.
     earlier: object = None
@@ -111,6 +113,7 @@ class Refused(Exception):
 def repeated(facts, block):
     """A second look that finds the same is told so, in place of the same page to read once more."""
     if block in facts.blocks:
+        facts.repeats += 1
         return f"这项已经查过，结果与 [[R{facts.blocks.index(block) + 1}]] 相同。不要再换词查，用一两句话回答用户。"
     return ""
 
@@ -496,6 +499,13 @@ class Flows:
         if pending:
             self.sums.add(None)  # A sum still to be settled is set against nothing.
         said = self._leaders(rows, by)
+        if by != "不分组" and len(rows) > 1:
+            whole = {}
+            for one in self._grouped(db, "不分组", where, params):
+                total = self._total(one)
+                if one["way"]:
+                    whole.setdefault(one["way"], []).append(f"{_text(total.currency)} {_money(total.amount)}（{total.count} 笔）")
+            said = [f"{words}合计 " + "、".join(whole[way]) for way, words in (("出", "付出"), ("入", "收入")) if way in whole] + said
         chosen, distinct = db.execute(_BASE + f"select count(*),count(distinct fact_key) from base where {where}", params).fetchone()
         self.facts.counts |= {chosen, distinct, len(rows)}
         ways = {}

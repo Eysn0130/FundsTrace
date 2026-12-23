@@ -35,6 +35,7 @@ _IDLE = re.compile(r"如需|如果您|请告[知诉]|请提供|我可以|我来|
 _MATCHED = re.compile(r"一致|相符|吻合|相等|差额|对得上|对不上")
 _DOCUMENT = re.compile(r"合同|协议|约定|条款|价款|资料|笔录|知识库")
 SENTENCE_LINES = 3
+SHOWN = 3
 NOTHING = "这次没有得到能与流水核对的结果，请换个说法再问。"
 _CITED = re.compile(r"\[{1,2}\s*R(\d{1,3})\s*\]{1,2}")
 
@@ -264,14 +265,20 @@ def answer(facts, text):
         if amounts_of(text):
             text = text.rstrip() + "\n\n以上金额没有与本案流水核对。"
         return text
-    blocks = list(dict.fromkeys(facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)))
-    blocks = blocks or list(dict.fromkeys(facts.blocks))[-3:]
-    # The same question asked again with the originals added carries the first result whole.
-    blocks = _whole(blocks)
+    blocks = _shown(facts, {facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)})
     if not blocks and (listed := canvas_flows.listing(facts)):
         blocks = [listed]
     said = _Reader(facts).kept(text)
-    if facts.library:
-        # Both sides of the question are shown, whichever the model cited.
-        blocks = _whole([one for one in dict.fromkeys(facts.blocks) if one in blocks or one in facts.blocks[-3:]])
     return "\n\n".join(filter(None, [*blocks, canvas_library.compared(facts), said])) or NOTHING
+
+
+def _shown(facts, cited):
+    """The results that answer. The model's choice may add to them, but leaves out nothing of a short answer:
+    asked what came in and what went out, it may well name one of the two."""
+    every = _whole(list(dict.fromkeys(facts.blocks)))
+    documents = [one for one in every if one in facts.documents]
+    found = [one for one in every if one not in documents and not one.startswith("**没有查到")]
+    empty = [one for one in every if one not in documents and one not in found]
+    kept = {*cited, *documents, *(found if len(found) <= SHOWN else () if cited & {*found} else found[-SHOWN:]),
+            *(() if found else empty[-SHOWN:])}
+    return [one for one in every if one in kept]
