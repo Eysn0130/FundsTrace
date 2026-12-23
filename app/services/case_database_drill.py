@@ -2,6 +2,7 @@
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 import json
+import re
 from uuid import uuid4
 
 from .. import analysis_snapshot, principal_ledger, table_financial
@@ -11,7 +12,10 @@ from .decisions import evidence, import_identity
 
 # Always keep currencies apart. SQL identifiers below come only from this list.
 GROUPS = ("currency", "currency,way", "currency,amount", "currency,way,amount",
-          "currency,own_account,way", "currency,own_account,way,amount")
+          "currency,own_account,way", "currency,own_account,way,amount",
+          "currency,way,peer_account", "currency,way,peer_account,peer_name")
+# For the person's own questions only.
+CANVAS_GROUPS = (*GROUPS, "currency,way,month", "currency,way,summary")
 _FIELDS = frozenset({"trade_time", "trade_date", "time_part", "currency", *table_financial.MONEY_FIELDS,
                      *(field + "_unit" for field in table_financial.MONEY_FIELDS)})
 
@@ -34,16 +38,18 @@ class Place:
 
 
 def _selection(checked):
-    """Only an unmodified key projected from the base ledger. No joins, aggregates or partial pages."""
+    """Only stored columns of the base ledger, its key among them. No joins, aggregates or partial pages.
+
+    Columns beside the key change nothing: the selection is used by `flow_no` alone."""
     node = json.loads(checked.tree)["statements"][0]["node"]
     table = node.get("from_table") or {}
     columns = node.get("select_list") or []
     if (node["type"] != "SELECT_NODE" or table.get("type") != "BASE_TABLE"
             or table["table_name"].lower() != "ledger_rows" or table.get("column_name_alias")
             or node["cte_map"]["map"] or node["modifiers"] or node["group_sets"]
-            or node["having"] or node["qualify"] or len(columns) != 1
-            or columns[0]["class"] != "COLUMN_REF" or columns[0]["alias"]
-            or columns[0]["column_names"][-1].lower() != "flow_no"
+            or node["having"] or node["qualify"]
+            or any(c["class"] != "COLUMN_REF" or c["alias"] for c in columns)
+            or [c["column_names"][-1].lower() for c in columns].count("flow_no") != 1
             or _has_subquery(node["where_clause"])):
         raise database.QueryError("selection", "汇总请输入 SELECT flow_no FROM ledger_rows WHERE 条件，"
                                    "不含关联、计算列、子查询、分组、排序或分页。复杂查询请用 case_db_query 找线索。")
@@ -56,7 +62,7 @@ def _has_subquery(expr):
 
 
 def _read(snap, page, limit):
-    if page.by not in GROUPS:
+    if page.by not in CANVAS_GROUPS and page.group != ():
         raise database.QueryError("group", "请选择所列分组方式。")
     # A group key is rebound as original typed values, including SQL NULL,
     # never parsed from the short display or retyped by the model.
@@ -64,10 +70,12 @@ def _read(snap, page, limit):
         _selection(checked)
         params = [checked.tree]
         selection = """with chosen as (
-            select l.*, exists(select 1 from pending_members p where p.flow_no=l.flow_no) pending
+            select l.*, strftime(l."time",'%Y-%m') "month", exists(select 1 from pending_members p where p.flow_no=l.flow_no) pending
             from ledger_rows l semi join json_execute_serialized_sql(?) f on f.flow_no=l.flow_no
         ) """
         if page.group is None:
+            # Counterparties are listed largest first within a currency and way, so the first page answers "who most".
+            order = re.sub("(peer_account|summary)", r"total desc nulls last,observed desc nulls last,\1", page.by, count=1)
             sql = selection + f""", ranked as (
                 select *, row_number() over (partition by {page.by},fact_key order by flow_no) rn
                 from chosen
@@ -84,10 +92,10 @@ def _read(snap, page, limit):
                     then sum(fact_amount) filter (where rn=1 and fact_key is not null) end total,
                 sum(n) supports,count(*) filter (where pending) pending,
                 count(*) filter (where fact_key is null) excluded
-            from ranked join supports using(flow_no) group by {page.by} order by {page.by}"""
+            from ranked join supports using(flow_no) group by {page.by} order by {order}"""
             params.extend([list(principal_ledger.UNKNOWN_CURRENCIES)] * 2)
         else:
-            predicate = " and ".join(f"l.{key} is not distinct from ?" for key in page.by.split(","))
+            predicate = " and ".join(f"l.{key} is not distinct from ?" for key in page.by.split(",") if key) or "true"
             sql = selection + f"""select l.flow_no,l.fact_key,l.currency,l.way,l.amount,l."time",l.own_account,
                 l.payer_account,l.payee_account,l.trade_no,l.pending,s.disposition,s.source_time,s.time_precision,
                 s.file,s.header_row,
@@ -154,8 +162,8 @@ def _original(snap, place, limit):
 class Drill:
     """Short-lived handles live with one tool registration, never with the shared case snapshot."""
 
-    def __init__(self, permitted, rows, chars, *, log=False):
-        self.log = log
+    def __init__(self, permitted, rows, chars, *, log=False, by_number=False):
+        self.log, self.by_number = log, by_number
         self.permitted = permitted
         self.rows, self.chars = rows, chars
         self.links = OrderedDict()
@@ -167,8 +175,33 @@ class Drill:
             self.links.popitem(last=False)
         return handle
 
+    def _whole(self, snap, page):
+        """For the person's own question: the whole selection by currency and way, so that the answer is never a sum
+        the model made of the groups, and which side of the payment the counterparties are on."""
+        columns, rows = _read(snap, replace(page, by="currency,way", group=None, offset=0), self.rows)
+        parts = []
+        for row in rows:
+            one = dict(zip(columns, row))
+            total = "金额无法合计" if one["total"] is None else str(one["total"])
+            parts.append(f"{one['currency'] or '币种未写'} {one['way'] or '方向未定'} {one['transactions']} 笔 {total}"
+                         + (f"（另有 {one['excluded']} 条有冲突，未计入）" if one["excluded"] else "")
+                         + (f"（涉及 {one['pending']} 条待核）" if one["pending"] else ""))
+        text = "所选流水合计（已算好，直接引用，不要自行相加）：" + "；".join(parts) + "。"
+        if "peer" in page.by:
+            ways = {dict(zip(columns, row))["way"] for row in rows}
+            text += "".join(f"{way}：{said}。" for way, said in (
+                ("出", "本方付钱，对方收钱"), ("入", "对方付钱，本方收钱")) if way in ways)
+            if len(ways & {"出", "入"}) == 1:
+                text += "本次只选了这一个方向，请核对是否就是所问的方向。"
+        return text if len(text) <= 600 else "所选流水合计过长，未附，请缩小范围再汇总。"
+
     def read(self, snap, target):
-        if "handle" in target:
+        if target.get("handle", "").isdecimal():
+            # The person's own question may name one record of the ledger directly. Never lent to the background review.
+            if not self.by_number:
+                raise database.QueryError("handle", "请传回汇总给出的 G、P 或 D 编号。")
+            page = Page(f"SELECT flow_no FROM ledger_rows WHERE flow_no={int(target['handle'])}", "", ())
+        elif "handle" in target:
             page = self.links.get(target["handle"])
             if page is None:
                 raise database.QueryError("handle", "本次授权没有此下钻位置或已过期，请重新汇总。")
@@ -176,10 +209,13 @@ class Drill:
                 return _original(snap, page, self.chars)
         else:
             page = Page(target["sql"], target["by"])
+            if not self.by_number and page.by not in GROUPS:
+                raise database.QueryError("group", "请选择所列分组方式。")
         columns, rows = _read(snap, page, self.rows)
         grouping = page.group is None
         lines = ["handle | " + " | ".join(columns)]
-        used = len(lines[0])
+        whole = self._whole(snap, page) if self.log and grouping and rows else ""
+        used = len(lines[0]) + len(whole)
         clipped = False
         for row in rows[:self.rows]:
             cells = [database._cell(v, database.CELL_LIMIT) for v in row]
@@ -200,13 +236,15 @@ class Drill:
         if more and not listed:
             raise database.QueryError("wide", "行太宽，请缩小查询范围。")
         note = "按组内 fact_key 折计，组间不能累加。" if grouping else "每份支持一行，同 flow_no 勿重复计。"
+        if self.log and not grouping:
+            note += "原件由循迹保管，不在工作目录，用 D 编号回读原格。"
         note += f"从第{page.offset + 1}项列{listed}项。"
         if more:
             note += "未查完，下一页 " + self._save("P", replace(page, offset=page.offset + listed))
         if clipped:
             note += "有长格截断。"
-        lines.append(note)
+        lines.append(note + whole)
         if self.log:
             database.record(snap.case_id, digest_text=database.digest(page.sql),
                             tables=("ledger_rows", "source_records", "pending_members"), rows=listed, outcome="ok")
-        return evidence.Finding("\n".join(lines), {"listed": listed, "more": int(more)}, (), clipped or more)
+        return evidence.Finding("\n".join(lines), {"listed": listed, "more": int(more), **({"nothing": int(not rows and not page.offset)} if self.log else {})}, (), clipped or more)

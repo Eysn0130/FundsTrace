@@ -209,6 +209,7 @@ class DesktopBoundary:
             if self.canvas_queries is None:
                 from app.services.canvas_query import CanvasQueries
                 self.canvas_queries = CanvasQueries()
+                self.application.state.canvas_queries = self.canvas_queries
             return await self.canvas_queries.serve(receive, reply)
         return await self.application(scope, receive, secured_send)
 

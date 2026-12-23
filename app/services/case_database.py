@@ -30,7 +30,7 @@ from pathlib import Path
 import duckdb
 
 from .. import db, funds_projection, table_import, table_time_formats, time_precision
-from . import case_database_check as check, import_row_clock
+from . import case_database_check as check, case_money_guard, import_row_clock
 
 TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_members")
 
@@ -61,6 +61,8 @@ select c.source_id,c.record_no::varchar record_no,f.id::varchar flow_no,
     f.raw_self_account own_account,f.self_name own_name,f.self_source_card own_card,
     f.raw_payer_account payer_account,f.payer_name,f.payer_bank,
     f.raw_payee_account payee_account,f.payee_name,f.payee_bank,
+    case when f.self_account=f.payer_account then f.raw_payee_account when f.self_account=f.payee_account then f.raw_payer_account end peer_account,
+    case when f.self_account=f.payer_account then f.payee_name when f.self_account=f.payee_account then f.payer_name end peer_name,
     f.summary,f.channel,f.trade_no,f.trade_time_utc::varchar utc_time,
     case when em.status='conflict' then null when f.fact_event_id is not null then 'event:'||eg.member_no::varchar
          else 'flow:'||coalesce(f.fact_rep_id,f.id)::varchar end fact_key,
@@ -161,6 +163,7 @@ _SCHEMA = {
         own_account varchar, own_name varchar, own_card varchar,
         payer_account varchar, payer_name varchar, payer_bank varchar,
         payee_account varchar, payee_name varchar, payee_bank varchar,
+        peer_account varchar, peer_name varchar,
         summary varchar, channel varchar, trade_no varchar,
         utc_time timestamp, fact_key varchar, fact_amount decimal(18,2), fact_currency varchar,
         event_status varchar, event_reason varchar, primary key (source_id, record_no))""",
@@ -177,17 +180,18 @@ _SCHEMA = {
 
 # One sentence per column, shown by the schema tool (Chinese, the panel's language).
 DESCRIPTIONS = {
-    "ledger_rows": ("本案生效观察，每个 flow_no 一行。登记值，来源仅列首选项。同笔两侧可能都在", {
+    "ledger_rows": ("本案生效观察，每个 flow_no 一行、只有一个方向。登记值，来源仅列首选项。同笔两侧可能都在", {
         "source_id": "来源号", "record_no": "登记记录序号（不是物理行号）", "flow_no": "流水号",
         "file": "材料名", "sheet": "工作表或压缩包成员", "src_row": "原件物理行号",
         "time": "登记本地时间，缺时退到 UTC，精度见 source_records", "amount": "金额", "balance": "余额，未知为空", "currency": "币种",
         "way": "出、入，或空", "own_account": "本方账号（原件所写）", "own_name": "本方户名",
         "own_card": "本方卡号（原件所写）", "payer_account": "付款方账号（原件所写）", "payer_name": "付款方户名",
         "payer_bank": "付款方开户行", "payee_account": "收款方账号（原件所写）", "payee_name": "收款方户名",
-        "payee_bank": "收款方开户行", "summary": "摘要", "channel": "渠道", "trade_no": "交易流水号",
+        "payee_bank": "收款方开户行", "peer_account": "对方账号，出取收款方、入取付款方", "peer_name": "对方户名，取法同上",
+        "summary": "摘要", "channel": "渠道", "trade_no": "交易流水号",
         "utc_time": "有时区依据的 UTC 时刻", "fact_key": "普通统计同键计一次，冲突排除项为空",
         "fact_amount": "普通统计金额，须按 fact_key 去重", "fact_currency": "普通统计币种",
-        "event_status": "事件判定，conflict 为冲突，普通统计排除", "event_reason": "判定原因码"}),
+        "event_status": "事件判定，多数为空，conflict 为冲突。剔除冲突写 fact_key IS NOT NULL，这不等于去重", "event_reason": "判定原因码"}),
     "source_records": ("活动来源每个登记位置一行，主键 (source_id,record_no)。按 flow_no 找多份支持，勿联表累加金额", {
         "source_id": "来源号", "record_no": "登记序号", "flow_no": "关联观察，可空，未必生效",
         "file": "材料名", "sheet": "成员路径", "header_row": "已登记表头行，可空", "src_row": "物理行",
@@ -568,6 +572,21 @@ def _schema_text(snap):
     return "\n".join(lines)
 
 
+def extent(snap):
+    """What the case holds, in one line: how many records, over which time, in which currencies and own accounts."""
+    with snap.lock:
+        if snap.closed:
+            raise SnapshotError("snapshot_closed", "案件快照已关闭。")
+        count, first, last, currencies = snap.connection.execute(
+            """select count(*),min("time")::date::varchar,max("time")::date::varchar,
+                string_agg(distinct coalesce(currency,'未写'),'、' order by coalesce(currency,'未写')) from ledger_rows""").fetchone()
+        accounts = snap.connection.execute("select count(*) from accounts").fetchone()[0]
+    if not count:
+        return "本案还没有生效流水。"
+    span = f"时间 {first} 至 {last}" if first else "没有登记时间"
+    return f"本案共 {count} 条流水，{span}，币种 {currencies}，本方账户 {accounts} 个。"
+
+
 RESULT_NOTE = ("结果格式：每格里的竖线写成 ¦、换行写成空格，空值写 ∅，超过每格上限的截断并以 … 结尾；"
                "[source_id:record_no] 仅定位。SQL 计算、关联与汇总只作线索，不能证明原值。"
                "按币种统计，分组间同一 fact_key 不能累加。用唯一键排序后 LIMIT、OFFSET 按已列数补页，"
@@ -587,6 +606,8 @@ class Result:
     # a record of `ledger_rows`.
     cited: tuple = ()
     truncated: bool = False
+    # The one row that counts and totals give over no record at all.
+    empty: bool = False
 
 
 def digest(sql):
@@ -660,9 +681,16 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
 
 
 def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=CELL_LIMIT,
-          timeout=TIMEOUT_SECONDS, leads_only=False):
-    """Run one checked SELECT on the snapshot and return a fixed-order, bounded text result."""
+          timeout=TIMEOUT_SECONDS, leads_only=False, guard_totals=False):
+    """Run one checked SELECT on the snapshot and return a fixed-order, bounded text result.
+    With `guard_totals`, a total mixing currencies or counting a payment twice is refused."""
     with checked_read(snap, sql, timeout) as checked:
+        if guard_totals:
+            currencies, folded = snap.connection.execute(
+                """select list(distinct coalesce(currency,'') order by coalesce(currency,'')),
+                   count(fact_key)>count(distinct fact_key) from ledger_rows""").fetchone()
+            if refused := case_money_guard.refusal(checked.tree, currencies or (), folded):
+                raise QueryError("total", refused)
         # Fixed order: the statement's own ORDER BY, else every column left to right.
         wrapper = "select * from json_execute_serialized_sql(?)" + ("" if checked.ordered else " order by all")
         cursor = snap.connection.execute(wrapper, [checked.tree])
@@ -682,7 +710,15 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
                                       cell_limit=cell_limit, keyed=known is not None, clue=clue)
     # Each record once, in the order it first appears.
     cited = () if clue else tuple(dict.fromkeys(known[:listed]))
-    return Result(text, min(total, COUNT_LIMIT), listed, more, checked.tables, digest(sql), clue, cited, truncated)
+    return Result(text, min(total, COUNT_LIMIT), listed, more, checked.tables, digest(sql), clue, cited, truncated,
+                  len(kept) == 1 and all(value in (None, 0) for value in kept[0]) and _totals_only(checked.tree))
+
+
+def _totals_only(tree):
+    """Whether the one row is the count or total an ungrouped statement gives even over no record."""
+    node = json.loads(tree)["statements"][0]["node"]
+    return (node["type"] == "SELECT_NODE" and not node["group_expressions"] and not node["group_sets"]
+            and case_money_guard.totals(node["select_list"]))
 
 
 def _known_records(connection, columns, rows):

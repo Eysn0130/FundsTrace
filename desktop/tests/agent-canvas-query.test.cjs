@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const {randomUUID} = require('node:crypto');
 const {EventEmitter, once} = require('node:events');
 const http = require('node:http');
+const fs = require('node:fs');
+const vm = require('node:vm');
 const names = ['schema', 'query', 'summary', 'drill'].map(s => 'case_db_' + s);
 const address = 'http://127.0.0.1:42001/v1';
 const local = {provider:'fundstrace-local', model:'qwen35-9b'};
@@ -74,7 +76,7 @@ async function setup(t) {
       };
     }
     mountQueries(ctx, channel, {
-      createScope:(_ctx, agent) => ({dispose(){},ctx:{get(){},tools:{register(definition) {
+      createScope:(_ctx, agent) => ({dispose(){},ctx:{get(){},tools:{getAll:() => [],register(definition) {
         const owned = tools.get(agent) || new Map();
         tools.set(agent, owned);
         owned.set(definition.rawName, definition);
@@ -129,6 +131,48 @@ function session(host,id) {
     def.call({}, {agent:as,toolStep:{agent:as},signal});
   return {agent,claim,route,call};
 }
+
+test('expiration after a database read reports an unfinished turn without reissuing the question', async t => {
+  const {open,hosts,calls,registrations} = await setup(t);
+  const win = await open(1,'s1'), host = hosts[0];
+  host.canvas.enable(address);
+  const {claim,route,call,agent} = session(host,'s1');
+  const stopped = [];
+  agent.cancel = (cause,options) => stopped.push({cause,options});
+  const timer = t.mock.method(global,'setTimeout');
+  const tool = claim(await win.prompt());
+  route();
+  await call(tool);
+  const timers = timer.mock.calls.filter(c=>c.arguments[1]===1_800_000);
+  assert.equal(timers.length,1);
+  assert.equal(stopped.length,0);
+  timers[0].arguments[0]();
+  assert.equal(stopped.length,1);
+  assert.deepEqual(stopped[0].options,{keepInbox:true});
+  await assert.rejects(call(tool),/失效/);
+  assert.equal(registrations.length,1);
+  assert.equal(calls.length,1);
+
+  // Mount the embedded client's contribution up to the first DOM effect.
+  const client = fs.readFileSync(require.resolve('../harness/client/embed/client.js'),'utf8');
+  let plugin, render;
+  const mounted = Error('slots mounted');
+  vm.runInNewContext(client,{location:{hash:''},window:{__ModuleLoader__:{load(p){plugin=p;}}},
+    document:{documentElement:{dataset:{}}}});
+  const slots = {inject(name,register){register();},register({name},view){
+    if(name==='conversation.chat.turnTail')render=view;
+  }};
+  const react = {createElement:(tag,props,text)=>({tag,props,text})};
+  assert.throws(()=>plugin.factory(()=>react).apply({slots,effect(){throw mounted;}}),e=>e===mounted);
+  assert.equal(typeof render,'function');
+  const tail = reason => render({turn:{end:{data:{reason}}}});
+  const notice = tail({kind:'aborted',reason:stopped[0].cause});
+  assert.equal(notice.props.role,'status');
+  assert.match(notice.text,/到期.*未完成/);
+  for(const reason of [{kind:'user'},{kind:'hook',reason:'other'}])
+    assert.equal(tail({kind:'aborted',reason}),null);
+  assert.equal(tail({kind:'completed'}),null);
+});
 
 test('a shared case follows the originating window through canvas and case ABA, without reusing old work', async t => {
   const {open, hosts, calls, registrations, gateway, block} = await setup(t);

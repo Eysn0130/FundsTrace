@@ -655,7 +655,7 @@ def test_revoked_witness_never_returns_to_the_host_or_a_later_model_turn(monkeyp
         return ""
 
     monkeypatch.setattr(OfficialReviewProvider, "_request", tokenized)
-    done = _review([asks("P17")], script, source=Revoked(), fresh=fresh, window=8192)
+    done = _review([asks("P17")], script, source=Revoked(), fresh=fresh, window=16384)
     assert (done.answer, done.receipt, done.reads, statuses) == (None, None, ["P17"], [409])
     assert len(done.seen) == 1
     assert len(done.seen.tokenized) == (1 if revoke_at == "read" else 2)
@@ -1369,9 +1369,9 @@ def _rows_for_estimate_of(total):
 
 @pytest.mark.parametrize("over", [0, 1])
 def test_page_is_sized_by_the_estimate_of_the_hosts_model_client(over):
-    limit = 8192 - 256 - 4096
+    limit = 16384 - 256 - 4096
     done = _review([asks("P1"), says(ANSWER)], source=Source(_rows_for_estimate_of(limit + over)), offers=ONE_PAGE,
-                   window=8192, tokens_per_character=0.1)
+                   window=16384, tokens_per_character=0.1)
 
     if over:
         assert (done.answer, done.receipt, done.stage) == (None, None, "witness_over_budget")
@@ -1384,8 +1384,8 @@ def test_page_is_sized_by_the_estimate_of_the_hosts_model_client(over):
 
 
 def test_page_beyond_the_models_own_context_is_refused_before_the_model_reads_it():
-    done = _review([asks("P1"), says(ANSWER)], source=Source(_rows_for_witness_of(9000)), offers=ONE_PAGE,
-                   window=8192, tokens_per_character=1.0)
+    done = _review([asks("P1"), says(ANSWER)], source=Source(_rows_for_witness_of(17000)), offers=ONE_PAGE,
+                   window=16384, tokens_per_character=1.0)
 
     assert (done.answer, done.receipt, done.stage) == (None, None, "witness_over_budget")
     assert len(done.seen) == 1
@@ -1398,7 +1398,7 @@ def test_prompt_the_review_cannot_carry_never_reaches_the_host():
         started.append(1)
         return Session.review(session)
 
-    done = _review([says(ANSWER)], script, offers={}, window=8192, tokens_per_character=400.0)
+    done = _review([says(ANSWER)], script, offers={}, window=16384, tokens_per_character=900.0)
 
     assert (done.answer, done.receipt, done.stage, started, list(done.seen)) == (
         None, None, "prompt_over_budget", [], [])
@@ -1448,7 +1448,7 @@ def test_nothing_reaches_the_model_server_before_the_source_is_found_current():
     def stale():
         raise models.ProviderError("source changed")
 
-    done = _review([says(ANSWER)], offers=ONE_PAGE, fresh=stale, window=8192)
+    done = _review([says(ANSWER)], offers=ONE_PAGE, fresh=stale, window=16384)
 
     assert (done.answer, done.receipt) == (None, None)
     assert (list(done.seen), done.seen.tokenized) == ([], [])
@@ -1456,7 +1456,7 @@ def test_nothing_reaches_the_model_server_before_the_source_is_found_current():
 
 def test_expiry_during_preflight_is_an_interruption_before_any_model_request():
     with _model([says(ANSWER)]) as (port, seen):
-        provider = OfficialReviewProvider({MODEL: ("127.0.0.1", port)}, Host(Session.review, context_window=8192),
+        provider = OfficialReviewProvider({MODEL: ("127.0.0.1", port)}, Host(Session.review, context_window=16384),
                                           wire.CHAT)
 
         def expires():
@@ -1493,7 +1493,7 @@ def test_revocation_inside_connect_closes_the_socket_without_sending(monkeypatch
             raise models.ProviderError("synthetic source revoked")
 
     monkeypatch.setattr(models if tokenize else gateway, "HTTPConnection", RevokingConnection)
-    done = _review([says(ANSWER)], offers={}, fresh=fresh, window=8192 if tokenize else None)
+    done = _review([says(ANSWER)], offers={}, fresh=fresh, window=16384 if tokenize else None)
     assert actions == ["connected", "closed"]
     assert not done.seen and not done.seen.tokenized
     assert done.answer is done.receipt is None and done.stage != "terminal_matched"
@@ -1611,7 +1611,7 @@ def test_nothing_reaches_the_model_server_while_the_host_is_unavailable():
             return "review_isolation_unavailable"
 
     with _model([says(ANSWER)]) as (port, seen):
-        provider = OfficialReviewProvider({MODEL: ("127.0.0.1", port)}, Away(Session.review, context_window=8192),
+        provider = OfficialReviewProvider({MODEL: ("127.0.0.1", port)}, Away(Session.review, context_window=16384),
                                           wire.CHAT)
         with pytest.raises(models.ProviderError):
             provider.review_counterparty(PROMPT, {}, None, lambda: None, None)

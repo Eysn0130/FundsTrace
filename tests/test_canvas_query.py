@@ -64,7 +64,8 @@ def test_canvas_desktop_registration(books, client, desktop, make_case):
     for change in ({"caseKey": str(cid) + "-prior"}, {"canvasId": str(other)}, {"revision": "a" * 32}):
         send(desktop, {"method": "tools/list", **owner, **change}, 409)
     grant = register(desktop, owner)
-    assert "先用" in call(desktop, grant, "query", sql=RIVALS)
+    # A follow-up question may start with the query itself.
+    assert "SYN-Q1" in call(desktop, grant, "query", sql=RIVALS)
     assert "source_records" in call(desktop, grant, "schema")
     call(desktop, grant, "query", 400, sql=RIVALS, case_id=cid + 1)
     assert "SYN-Q1" in call(desktop, grant, "query", sql=RIVALS)
@@ -175,10 +176,11 @@ def test_registration_late_after_deadline_is_not_published(books, desktop, clien
 
 
 @pytest.mark.skipif(not os.environ.get("FT_HARNESS_STAGE"), reason="Requires local DSH runtime modules")
-def test_dsh_canvas_lifecycle(tmp_path):
+@pytest.mark.parametrize("name", ["lifecycle", "inference"])
+def test_dsh_canvas_lifecycle(tmp_path, name):
     import subprocess
     from pathlib import Path
 
-    subprocess.run([os.environ.get("FT_HARNESS_NODE", "node"), "desktop/harness/tests/canvas-lifecycle.mjs"],
+    subprocess.run([os.environ.get("FT_HARNESS_NODE", "node"), f"desktop/harness/tests/canvas-{name}.mjs"],
                    check=True, timeout=60, env={"PATH": os.environ["PATH"], "HOME": str(tmp_path),
                    "FT_HARNESS_STAGE": str(Path(os.environ["FT_HARNESS_STAGE"]).resolve())})

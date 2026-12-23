@@ -37,6 +37,7 @@ for (const [from,to] of [[child,channel],[channel,child]]) {
 await ctx.plugin({inject,apply(scope) { mountQueries(scope,channel,{createScope,createMcpToolDefinition}); }});
 const provider='fundstrace-local',model='qwen35-9b',address='http://127.0.0.1:49122/v1';
 const marker='SYNTHETIC-ONLY-41999', prefix='mcp__fundstrace__case_db_';
+const management='mcp__fundstrace__open_management_tools';
 const observed=[], issues=[], grants=new Map(), requests=[];
 let rejectQuery, blocked, pause, beforeSend, summary, tail, valid=true;
 ctx.on('agent/error',({error})=>issues.push(error.message));
@@ -63,8 +64,8 @@ class Receiver extends LlmAdapter {
       rejected:messages.includes('请核对工具名称和参数')});
     if (pause && text==='hold') { pause.started.resolve(); await pause.resume.promise; }
     const program=text?.startsWith('ptc ')&&opts.tools?.some(t=>t.name==='run_code');
-    if (!opts.purpose && (program || (tools && text?.startsWith('ask'))) && opts.messages.at(-1).role!=='tool') {
-      const id=randomUUID(), name=program?'run_code':prefix+'schema';
+    if (!opts.purpose && (program || (tools && (text?.startsWith('ask') || text?.startsWith('open')))) && opts.messages.at(-1).role!=='tool') {
+      const id=randomUUID(), name=program?'run_code':text.startsWith('open')?management:prefix+'schema';
       const code=text==='ptc follow'?'inspect(typeof printed === "undefined" ? "no state" : printed);':
         (text==='ptc ordinary'?'':'const printed=await tools.'+prefix+'schema({});inspect(printed);')+
         (text==='ptc success'?'':'throw new Error("synthetic ordinary error");');
@@ -171,6 +172,36 @@ async function scenario(label,run){
   }
 }
 try{
+  await scenario('management tools stay out until asked for, per question',async()=>{
+    const keep=['ask_user_question','pwsh','skill'], hidden=['schedule_create','subagent','workflow'];
+    const register=name=>ctx.tools.register({name,description:name,
+      parameters:{type:'object',properties:{}},output:{schema:{type:'string'},render:()=>[]},
+      async execute(){throw Error('unrequested tool');}});
+    const dispose=[...keep,...hidden].map(register);
+    const catalogs=[];
+    let loaded=false;
+    dispose.push(ctx.on('llm/stream',(request,next)=>{
+      catalogs.push(request.tools.map(t=>t.name).filter(n=>!n.startsWith(prefix)).sort());
+      // One of ours and one of a plugin's own, both loaded in the middle of the turn.
+      if(!loaded){loaded=true;dispose.push(register('plugin_manager'),register('wiki_search'));}
+      return next();
+    }));
+    try{
+      await ask('ask 一共花了多少');await drain();
+      const usual=[...keep,'wiki_search',management].sort(), all=[...usual,...hidden,'plugin_manager'].sort();
+      assert.deepEqual(catalogs.splice(0),[[...keep,management].sort(),usual]);
+      assert.deepEqual(observed.map(x=>[x.tools,x.skill,x.marked]),[[4,true,false],[4,true,true]]);
+      assert.equal(requests.length,1);
+      await ask('open 每天提醒我');await drain();
+      assert.deepEqual(catalogs.splice(0),[usual,all]);
+      await ask('ordinary');await drain();
+      assert.deepEqual(catalogs.splice(0),[usual]);
+      gateway.bindCanvas(1,{path});
+      await ask('ordinary');await drain();
+      assert.deepEqual(catalogs.splice(0),[all.filter(n=>n!==management)]);
+      assert.equal(requests.length,1);
+    }finally{for(const stop of dispose)stop();}
+  });
   const {formatSessionReferenceMention}=await sdk('dsh-session-reference');
   for (const kind of ['answer','summary','clean']) await scenario('reference '+kind,async()=>{
     const source=agent;
