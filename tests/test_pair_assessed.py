@@ -264,6 +264,28 @@ def test_what_a_third_ledger_pays_in_must_be_in_the_payer_s_own(
     assert _settled(client, cid, "pair")["reason"] == outcome and bool(_decisions(cid)) is (outcome is None)
 
 
+@pytest.mark.parametrize("onward,reason", [
+    (row("10:01:40", B, C, "借", 43, 500, "SN-R011"), None),
+    # The same holder's other number, and a number beside no name, may still be the payer.
+    ([*row("10:01:40", B, C, "借", 43, 500, "SN-R011")[:4], "合成甲", *row("10:01:40", B, C, "借", 43, 500, "SN-R011")[5:]],
+     "pair_return_open"),
+    ([*row("10:01:40", B, C, "借", 43, 500, "SN-R011")[:4], "", *row("10:01:40", B, C, "借", 43, 500, "SN-R011")[5:]],
+     "pair_return_open"),
+])
+def test_what_the_payee_pays_on_to_somebody_else_is_no_return(client, make_case, local, monkeypatch, onward, reason):
+    """The payer's ledger does not write its own holder: the payee's names it beside its number."""
+    cid = make_case("Synthetic paid on")
+    left = [row("09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
+            row("11:00:00", A, Z, "贷", 1, 958)]
+    for item in left:
+        item[2] = ""
+    ours = register(client, cid, book("debit.csv", left))
+    register(client, cid, book("credit.csv", [row("10:00:05", B, A, "贷", 43, 543, "SN-R009"), onward]))
+    _runtime(local, monkeypatch)
+    review(client, cid, int(ours["rows"][3]["flow_id"]))
+    assert _settled(client, cid, "pair")["reason"] == reason and bool(_decisions(cid)) is (reason is None)
+
+
 def test_a_receipt_that_may_be_its_own_payment_sent_back_is_left_open(client, make_case, local, monkeypatch):
     """Both ledgers whole: the payee paid the same amount before, the payer received it back long after."""
     cid, anchor, _ = _books(client, make_case, received=[row("08:00:00", B, A, "借", 43, 500, "SN-R001")])

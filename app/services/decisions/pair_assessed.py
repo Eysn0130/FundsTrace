@@ -223,7 +223,9 @@ def _unanswered(case_id, ledgers, row, low, high):
     third = [item for item in ledgers.get(None, ()) if item[other + "_account"] == row["self_account"]]
     back = moved([*ledgers[row[other + "_account"]], *third], paying, low - reach, high + reach)
     here = [item for item in moved(own, not paying, low - 2 * reach, high + 2 * reach) if item["trade_time"]]
-    names = _own_names(own)
+    # A ledger that does not write its own holder is known by the name the other one writes beside its number.
+    names = {*_own_names(own), *(item[end + "_name"] for item in ledgers[row[other + "_account"]]
+                                 for end in ("payer", "payee") if item[end + "_account"] == row["self_account"])}
     for item, elsewhere in zip(back, _naming_others(case_id, [(item, other, row["self_account"], names) for item in back])):
         if elsewhere:
             continue
