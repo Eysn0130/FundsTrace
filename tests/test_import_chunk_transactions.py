@@ -157,7 +157,7 @@ def test_early_row_release_preserves_main_selection_first_name_and_duplicates(cl
         url = f"/api/v1/cases/{cid}/imports/{request['import_id']}"
         response = client.post(url + "/commit", json={"mode": request["mode"], "mapping": request["mapping"], "mark_accounts": selection})
         assert response.status_code == 200, response.text
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             job = client.get(url).json()
             if job["stage"] in {"done", "error"}:

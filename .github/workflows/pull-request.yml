@@ -104,7 +104,7 @@ jobs:
           CI_SHARD: ${{ matrix.shard }}
         run: >-
           .venv/bin/python scripts/test.py -v --tb=short -o tmp_path_retention_policy=failed --durations=20
-          --ci-workers 4 --ci-shard "$CI_SHARD" --ci-shard-report "$RUNNER_TEMP/python-shard-report"
+          --ci-workers 3 --ci-shard "$CI_SHARD" --ci-shard-report "$RUNNER_TEMP/python-shard-report"
       - name: Check generated API and pinned G6
         if: matrix.shard == 1
         run: |
@@ -157,7 +157,7 @@ jobs:
           mapfile -t tests < <(grep . "$RUNNER_TEMP/tests" || true)
           if [ "${#tests[@]}" -gt 0 ]; then
             .venv/bin/python scripts/test.py -v --tb=short -o tmp_path_retention_policy=failed \
-              --durations=20 --ci-workers 4 "${tests[@]}"
+              --durations=20 --ci-workers 3 "${tests[@]}"
           else
             echo "::notice title=未选中用例::没有测试文件按名称对应本次改动，只检查了接口契约和固定 G6。"
           fi

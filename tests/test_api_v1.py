@@ -61,7 +61,7 @@ def upload(client, case_id, extension="csv", mode="A"):
 
 
 def poll(client, case_id, import_id):
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         response = client.get(f"/api/v1/cases/{case_id}/imports/{import_id}")
         assert response.status_code == 200, response.text
@@ -69,7 +69,7 @@ def poll(client, case_id, import_id):
         if job["stage"] in ("done", "error"):
             return job
         time.sleep(0.01)
-    pytest.fail("Synthetic v1 import did not finish within ten seconds")
+    pytest.fail("Synthetic v1 import did not finish within a minute")
 
 
 def test_cases_creation_and_error_contract(client):

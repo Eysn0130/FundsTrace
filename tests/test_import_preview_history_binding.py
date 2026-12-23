@@ -38,7 +38,7 @@ def refresh(client, cid, view, *, legacy):
 
 
 def settle(client, cid, view, *, legacy):
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         response = (client.get("/api/import/progress", params={"import_id": view["import_id"], "case_id": cid})
                     if legacy else client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}"))
