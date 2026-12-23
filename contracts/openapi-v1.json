@@ -3625,6 +3625,66 @@
         "title": "ImportColumnProfile",
         "type": "object"
       },
+      "ImportColumnReading": {
+        "additionalProperties": false,
+        "description": "A money unit or a day/month order this import read a column by where the original leaves it open.",
+        "properties": {
+          "column": {
+            "title": "Column",
+            "type": "integer"
+          },
+          "decided_by": {
+            "const": "rule",
+            "title": "Decided By",
+            "type": "string"
+          },
+          "header_row": {
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "proof_kind": {
+            "title": "Proof Kind",
+            "type": "string"
+          },
+          "proof_version": {
+            "title": "Proof Version",
+            "type": "string"
+          },
+          "reading": {
+            "enum": [
+              "unit",
+              "day_order"
+            ],
+            "title": "Reading",
+            "type": "string"
+          },
+          "receipt_id": {
+            "title": "Receipt Id",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reading",
+          "member_path",
+          "header_row",
+          "column",
+          "value",
+          "decided_by",
+          "proof_kind",
+          "proof_version",
+          "receipt_id"
+        ],
+        "title": "ImportColumnReading",
+        "type": "object"
+      },
       "ImportColumnSample": {
         "additionalProperties": false,
         "properties": {
@@ -7140,6 +7200,13 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Batch Id",
             "type": "string"
+          },
+          "column_readings": {
+            "items": {
+              "$ref": "#/components/schemas/ImportColumnReading"
+            },
+            "title": "Column Readings",
+            "type": "array"
           },
           "feedback": {
             "anyOf": [
