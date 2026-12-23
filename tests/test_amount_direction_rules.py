@@ -82,16 +82,17 @@ def test_d4_the_balance_chain_decides_a_flag_and_sign_conflict(client, make_case
     assert _money_flows(client, case_id) == [(A, C, "35.00"), (B, A, "50.00")]
 
 
-def test_d4_a_written_consistent_direction_is_not_overturned_by_the_chain(client, make_case):
-    case_id = make_case("D4 breakpoint")
+def test_d4_the_balances_read_a_negative_beside_a_flag(client, make_case):
+    """出 -20.00 that raises the balance by 20.00 is money received (2026-12-23; until then it was booked as paid)."""
+    case_id = make_case("D4 flagged negative")
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种"]
     view, job = _import(client, case_id, "breakpoint.csv", _csv(headers, [
         ["2030-02-01 09:00:00", A, B, "50.00", "进", "150.00", "CNY"],
         ["2030-02-01 10:00:00", A, C, "-20.00", "出", "170.00", "CNY"]]))
     assert job["result"]["ok"] == 2
     records = _records(client, case_id, view)
-    assert records[3]["details"]["balance_chain_breakpoint"]
-    assert _money_flows(client, case_id) == [(A, C, "20.00"), (B, A, "50.00")]
+    assert records[3]["details"]["direction_basis"] == "source_running_balance"
+    assert _money_flows(client, case_id) == [(B, A, "50.00"), (C, A, "20.00")]
 
 
 def test_ruling1_an_all_positive_table_without_flags_follows_the_chain_or_the_channel(client, make_case):
@@ -239,15 +240,17 @@ def test_booked_signed_rows_questions_and_pairs_survive_a_case_package(client, m
     case_id = make_case("Package round trip")
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", "交易流水号"]
     _import(client, case_id, "package.csv", _csv(headers, [
+        ["2030-02-01 08:00:00", A, B, "10.00", "进", "100.00", "CNY", "SYN-P0"],
         ["2030-02-01 09:00:00", A, B, "-20.00", "出", "80.00", "CNY", "SYN-P1"],
         ["2030-02-01 10:00:00", A, C, "-35.00", "进", "", "CNY", "SYN-P2"],
         ["2030-02-01 11:00:00", A, D, "-7.00", "进", "", "CNY", "SYN-P3"],
         ["2030-02-01 11:05:00", A, D, "7.00", "出", "", "CNY", "SYN-P3"]]))
+    # SYN-P1: 100.00 -> 80.00 proves 出 -20.00 a payment.
     # SYN-P3: -7.00 进 contradicts its sign (a question) and 7.00 出 reads out;
     # read in opposite directions they pair by D6 (review M1: a flagged row
     # pairs by its flag), so neither counts.
     before = (_money_flows(client, case_id), _totals(_stats(client, case_id)))
-    assert before == ([(A, B, "20.00")], {"CNY": "20.00"})
+    assert before == ([(A, B, "20.00"), (B, A, "10.00")], {"CNY": "30.00"})
     _, restored = export_import(client, case_id)
     assert (_money_flows(client, restored), _totals(_stats(client, restored))) == before
 
@@ -292,7 +295,8 @@ def test_ruling8_graph_exports_state_the_rows_whose_direction_is_undecided(clien
     ids = [row["id"] for row in client.get(f"/api/v1/cases/{case_id}/flows",
                                            params={"granularity": "observations"}).json()["items"]]
     png, pdf = descriptions(client, case_id, ids)
-    note = ("另有 1 条记录收付方向未能认定，本案 1 条两端式记录付收方向未能认定，本案 1 条记录是否动账未能认定，"
+    # 收 beside a minus leaves the ledger's minus unread: 出 -20.00 is open too.
+    note = ("另有 2 条记录收付方向未能认定，本案 1 条两端式记录付收方向未能认定，本案 1 条记录是否动账未能认定，"
             "均待判定，未计入资金统计")
     assert note in png and note in pdf
 
