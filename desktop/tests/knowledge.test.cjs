@@ -171,13 +171,14 @@ test('knowledge turns keep the original grant through polling, cancellation and 
   // The originals' own sentences: symbols stay text, and each sentence and file opens its own place.
   const quoted = await issue();
   const place = n => `general-v3-r${n}-b0-0-9-` + 'b'.repeat(64);
-  quoted.begin({ ...answer, text: 'SYN held', references: [], excerpts: { lead: 'SYN lead',
+  quoted.begin({ ...answer, text: 'SYN held', excerpts: { lead: 'SYN lead',
     rows: [{ text: 'A **1.00** ~x~ `a|b` [n](u) <i> #1', name: 'a_b.md · 第 1 行', ordinal: 0, position: [0, 0, 9], locator: place(0) }],
     notes: [{ text: 'SYN note', files: [{ name: 'c.md', ordinal: 1, locator: 'general-v3-r1-' + 'c'.repeat(64) }] }] } });
   const [, still] = await once(events, 'request');
   still(catalog);
   const listed = (await once(child, 'reply'))[0].text;
   assert.ok(listed.includes('- “A \\*\\*1.00\\*\\* \\~x\\~ \\`a\\|b\\` \\[n\\](u) \\<i\\> \\#1” [a\\_b.md · 第 1 行](ftkb:' + place(0) + ')'));
+  assert.ok(!listed.includes(answer.caption));
   assert.ok(listed.includes('SYN note\n\n[c.md](ftkb:general-v3-r1-') && listed.indexOf('SYN held') < listed.indexOf('SYN lead'));
 
   const late = await issue();

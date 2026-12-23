@@ -1188,8 +1188,8 @@ class KnowledgeService:
                     raise ValueError("Changed source registration")
                 references, cited = evidence.reference_links(documents, answer)
                 listed = answer.get("excerpts") and evidence.excerpt_links(documents, answer["excerpts"])
-                links = [*listed["rows"], *(f for note in listed["notes"] for f in note["files"])] if listed else (
-                    cited or references)
+                links = [*(cited or references), *(
+                    [*listed["rows"], *(f for note in listed["notes"] for f in note["files"])] if listed else [])]
                 if links:
                     if self.task is not task or self.current(session, workspace) != version:
                         raise HTTPException(409, STALE_QUESTION)
@@ -1207,7 +1207,7 @@ class KnowledgeService:
                         scope=scope, cited=[d["ordinal"] for d in cited], guarded=answer["blocked"],
                         positioned=len(answer["positions"]))
             return {"text": answer["text"], "binding": binding, "caption": "引用原文" if cited else "已查阅的原文",
-                    "scope": scope, "revision": version["sequence"], "references": [] if listed else links,
+                    "scope": scope, "revision": version["sequence"], "references": cited or references,
                     **({"excerpts": listed} if listed else {})}
 
     # -- versions

@@ -667,7 +667,9 @@ def test_a_held_answer_returns_the_originals_own_sentences_with_openable_positio
             break
         time.sleep(0.05)
     result = kb.service.home({**ticket, "op": "status"})
-    assert "77777" not in json.dumps(result) and result["references"] == []
+    assert "77777" not in json.dumps(result)
+    # Each file keeps its own link. A panel that shows the sentences does not repeat it.
+    assert [ref["ordinal"] for ref in result["references"]] == [0, 1] and all(ref["locator"] for ref in result["references"])
     rows = result["excerpts"]["rows"]
     # The second file was never retrieved, yet it states another amount for the same number.
     assert [row["text"] for row in rows] == ["合同编号：QH-HT-93", "本合同总价为人民币 125000.00 元。", texts[1]]
