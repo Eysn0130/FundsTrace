@@ -101,6 +101,9 @@ class Facts:
     earlier: object = None
 
 
+FEW = 5  # So few records are shown with their total: what each was for is part of the answer.
+
+
 class Refused(Exception):
     pass
 
@@ -330,8 +333,20 @@ class Flows:
             sql, values, _ = _where(turned)
             if leaders := self._leaders(self._grouped(db, "对方", sql, values), "对方"):
                 parts.append("反过来看，" + "；".join(leaders) + "。")
+        named = [name for name in ("payer", "payee") if given.get(name, OWN) not in OWN_WORDS]
+        if given.get("by", "不分组") == "不分组" and len(named) == 1 and "trade_no" not in given:
+            # One side of a dealing is easily taken for the whole of it.
+            swapped = {"payer": "payee", "payee": "payer"}
+            sql, values, _ = _where({swapped.get(k, k): v for k, v in given.items()})
+            back = [(self._total(one), self._shown(one, [one], "不分组")) for one in self._grouped(db, "不分组", sql, values)]
+            back = [f"{sides[1]} 付给 {sides[0]} {_text(t.currency)} {_money(t.amount)}（{t.count} 笔）" if t.way == "入" else
+                    f"{sides[0]} 付给 {sides[1]} {_text(t.currency)} {_money(t.amount)}（{t.count} 笔）" for t, sides in back if t.way]
+            if back:
+                parts.append("反过来看，" + "；".join(back) + "。")
         places = []
         order = ORDERS[given.get("order", "不列明细")]
+        if order is None and found <= FEW and given.get("by", "不分组") == "不分组":
+            order, given["limit"] = ORDERS["时间从早到晚"], FEW
         if order is None and ("trade_no" in given or given.get("original")):
             order = ORDERS["金额从大到小"]
         if order:
@@ -347,7 +362,13 @@ class Flows:
             try:
                 if not first:
                     raise canvas_dates.Unread("本案流水都没有登记时间，不能按时间查。")
-                given["when"] = canvas_dates.ranges(given["when"], first, last)
+                day, start, stop = canvas_dates.clocks(given["when"])
+                if start:
+                    given["clock_from"], given["clock_to"] = start, stop
+                if start and not day:
+                    del given["when"]
+                else:
+                    given["when"] = canvas_dates.ranges(day, first, last)
             except canvas_dates.Unread as error:
                 raise Refused(f"{error}{self._parties()}") from None
         out, into = bool(_PAID.search(asked)), bool(_RECEIVED.search(asked))

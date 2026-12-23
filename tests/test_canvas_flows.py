@@ -226,6 +226,21 @@ def test_the_program_reads_dates(words, spans):
     assert [f"{a} {b}" for a, b in found] == spans
 
 
+@pytest.mark.parametrize("words, found", [
+    ("22:00 到 23:59", ("", "22:00", "23:59")), ("晚上十点以后到凌晨一点之间", ("", "22:00", "01:00")),
+    ("晚上七点到九点半", ("", "19:00", "21:30")), ("下午 3 点以后", ("", "15:00", "23:59")), ("早上八点之前", ("", "00:00", "08:00")),
+    ("3月5日晚上十点", ("3月5日", "22:00", "22:59")), ("23:41:09", ("", "23:41", "23:41")), ("零点到凌晨5点", ("", "00:00", "05:00")),
+    ("三月", ("三月", None, None)), ("2026年3月5日", ("2026年3月5日", None, None)), ("2026-03-05 至 2026-04-01", ("2026-03-05 至 2026-04-01", None, None))])
+def test_a_time_of_day_is_read_apart_from_the_day(words, found):
+    assert canvas_dates.clocks(words) == found
+
+
+def test_few_records_are_listed_and_the_other_way_is_named(ask):
+    text = ask()(payer="合成戊咨询")
+    assert "服务费" in text and "反过来看，合成甲 付给 合成戊咨询 CNY 36,650.25（2 笔）。" in text
+    assert "反过来看" not in ask()(payee="合成丙物流")
+
+
 @pytest.mark.parametrize("words", ["周二", "星期三", "上个月", "最近", "2026年2月30日", "2026年13月", "合成丁", "", "5"])
 def test_what_is_no_date_is_refused(words):
     with pytest.raises(canvas_dates.Unread):

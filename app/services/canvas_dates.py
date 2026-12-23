@@ -59,6 +59,42 @@ def _point(text, year=None, month=None):
     return _days(year, int(match["m"]), *_PARTS.get(match["part"], (1, 31)))
 
 
+_PERIOD = "凌晨|清晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|深夜|半夜"
+_CLOCK = rf"(?:({_PERIOD})的?)?(\d{{1,2}})(?::(\d{{2}})(?::\d{{2}})?|[点时]钟?(?:(半)|(\d{{1,2}})分?)?)"
+_CLOCKS = re.compile(rf"(?:每天|从)?{_CLOCK}(?P<after>以后|之后|后|起)?(?:(?:到|至|~|～|-|—+)(?:第二天|次日)?{_CLOCK})?(?P<before>以前|之前|前)?(?:之间|期间)?")
+
+
+def _clock(period, hour, minute, half, minutes, inherited=None):
+    hour, minute = int(hour), 30 if half else int(minute or minutes or 0)
+    period = period or inherited or ""
+    if hour < 12 and (period in ("下午", "傍晚", "晚上", "夜里", "深夜") and not (hour < 5 and period in ("夜里", "深夜"))
+                      or period == "中午" and hour < 5):
+        hour += 12
+    elif hour in (12, 24) and period in ("凌晨", "晚上", "夜里", "深夜", "半夜") or hour == 24:
+        hour = 0
+    if hour > 23 or minute > 59:
+        raise Unread("钟点写得不对，请照 19:00 这样填 clock_from 和 clock_to。")
+    return f"{hour:02}:{minute:02}"
+
+
+def clocks(text):
+    """(the words left for the day, clock from or None, clock to or None)"""
+    plain = re.sub(r"\s+", "", _digits(text))
+    match = _CLOCKS.search(plain)
+    if not match:
+        return text, None, None
+    start, stop = match.groups()[:5], match.groups()[6:11]
+    rest = plain[:match.start()] + plain[match.end():]
+    begin = _clock(*start)
+    if stop[1]:
+        return rest, begin, _clock(*stop, inherited=start[0])
+    if match["after"]:
+        return rest, begin, "23:59"
+    if match["before"]:
+        return rest, "00:00", begin
+    return rest, begin, begin if start[2] or start[3] or start[4] else begin[:3] + "59"
+
+
 def ranges(text, first, last):
     """[(first day, last day)] the words mean within books that run from `first` to `last`."""
     plain = re.sub(r"\s+|的?时候|当天|那天|期间|之间|整个|全月", "", _digits(text))
@@ -88,4 +124,4 @@ def ranges(text, first, last):
                 found.append(_point(re.sub(r"^在|^于", "", plain), year))
         return found
     except (ValueError, TypeError, OverflowError):
-        raise Unread(f"读不出“{text}”是哪段时间，请照用户的原话写，{SAMPLES}。") from None
+        raise Unread(f"读不出“{text}”是哪段时间，请照用户的原话写，{SAMPLES}。钟点填 clock_from 和 clock_to。") from None
