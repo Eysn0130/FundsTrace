@@ -189,6 +189,15 @@ try{
     assert.equal(events.filter(e=>e.type==='user/message'&&e.data.source.kind==='fundstrace-recheck').length,1);
     recheck='read';
   });
+  await scenario('a title asks the model nothing',async()=>{
+    for(const [text,title] of [['Generate:\n'+JSON.stringify([{seq:1,text:'  他一共\n花了多少钱？'}]),'他一共 花了多少钱？'],['unreadable','案件问答']]){
+      let said='';
+      for await(const c of ctx.llm.stream({provider,model,purpose:'session-title',messages:[{role:'user',id:randomUUID(),
+        source:{kind:'user'},content:[{type:'text',text}]}]}))if(c.type==='text-delta')said+=c.text;
+      assert.equal(said,title);
+    }
+    assert.equal(observed.length,0);
+  });
   for(const [name,read] of [['after a read',true],['before any',false]])await scenario('the time limit '+name,async()=>{
     pause={started:Promise.withResolvers(),resume:Promise.withResolvers()};
     if(read)beforeSend=()=>child.send({type:'ftdb.late',id:offered});
@@ -203,7 +212,7 @@ try{
     assert.deepEqual(ends[0].data.reason,{kind:'aborted',reason:{kind:'hook',reason:'fundstrace/canvas-query-expired'}});
   });
   await scenario('management tools stay out until asked for, per question',async()=>{
-    const keep=['ask_user_question'], hidden=['pwsh','schedule_create','skill','subagent','workflow'];
+    const keep=[], hidden=['ask_user_question','pwsh','schedule_create','skill','subagent','workflow'];
     const register=name=>ctx.tools.register({name,description:name,
       parameters:{type:'object',properties:{}},output:{schema:{type:'string'},render:()=>[]},
       async execute(){throw Error('unrequested tool');}});

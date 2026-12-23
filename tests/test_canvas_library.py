@@ -82,7 +82,18 @@ def test_words_without_a_number_and_what_is_not_there(ask, filed):  # noqa: F811
     asked, text = _asked(ask, "合同约定在哪里交货？", "交货地点")
     assert "> 交货地点为合成市一号库。" in text and "验收" not in text
     assert "没有查到“付息”" in _asked(ask, "合同怎么约定付息？", "付息")[1]
-    assert "没有出现 QH-HT-21" in _asked(ask)[1]
+    asked, text = _asked(ask)
+    assert "没有出现 QH-HT-21" in text
+    # Other words for the same thing do not send the model round again.
+    assert "不要再换词查" in asked.tools["library_search"].run({"query": "协议"})[0]
+    assert asked.answer("").count("没有出现 QH-HT-21") == 1
+
+
+def test_the_same_passages_found_twice_are_shown_once(ask, filed):  # noqa: F811
+    filed([HEAD, PRICE, "第四条 交货地点为合成市一号库。"])
+    asked, _ = _asked(ask)
+    asked.tools["library_search"].run({"query": "QH-HT-21 交货地点"})
+    assert asked.answer("").count(PRICE) == 1 and "一号库" in asked.answer("")
 
 
 def test_a_base_that_is_missing_or_unreadable_is_said(ask, monkeypatch):  # noqa: F811

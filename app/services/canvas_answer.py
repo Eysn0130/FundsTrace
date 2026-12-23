@@ -245,6 +245,12 @@ def _reminder(facts):
     return f"本案出现过的对方有：{'、'.join(facts.parties)}。" if facts.parties else ""
 
 
+def _whole(blocks):
+    """Without the ones another carries whole, such as the same passages found by fewer words."""
+    return [one for one in blocks if not any(
+        one != other and (one in other or set(one.splitlines()) < set(other.splitlines())) for other in blocks)]
+
+
 def answer(facts, text):
     """The answer as the person is shown it."""
     cited = [int(number) for number in _CITED.findall(text)]
@@ -261,11 +267,11 @@ def answer(facts, text):
     blocks = list(dict.fromkeys(facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)))
     blocks = blocks or list(dict.fromkeys(facts.blocks))[-3:]
     # The same question asked again with the originals added carries the first result whole.
-    blocks = [one for one in blocks if not any(one != other and one in other for other in blocks)]
+    blocks = _whole(blocks)
     if not blocks and (listed := canvas_flows.listing(facts)):
         blocks = [listed]
     said = _Reader(facts).kept(text)
     if facts.library:
         # Both sides of the question are shown, whichever the model cited.
-        blocks = [one for one in dict.fromkeys(facts.blocks) if one in blocks or one in facts.blocks[-3:]]
+        blocks = _whole([one for one in dict.fromkeys(facts.blocks) if one in blocks or one in facts.blocks[-3:]])
     return "\n\n".join(filter(None, [*blocks, canvas_library.compared(facts), said])) or NOTHING

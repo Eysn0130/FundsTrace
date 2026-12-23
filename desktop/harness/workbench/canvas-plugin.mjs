@@ -23,8 +23,8 @@ const guidance = '问题提到合同、协议、笔录，用 case_library_search
 // The local model reads every tool's definition again with each question, on a
 // processor at some 26 tokens a second. A question about the case needs the case
 // tools; the rest of the catalog is one call away, whatever the wording. A
-// question that brings files keeps them all.
-const keptTools = ['ask_user_question'];
+// question that brings files keeps them all. Asking back goes with the rest: a
+// question on the books is answered for the whole case, never returned.
 const otherEntry = {name:'open_other_tools', inputSchema:{type:'object',properties:{},additionalProperties:false},
   description:'只在要读写文件、做文档或表格、运行命令、上网、定时任务、子代理或插件管理时调用，下一步即可使用这些工具。查账、查原件、查合同不需要。'};
 
@@ -195,9 +195,8 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
       // ToolStep captures the native registry afresh on every step. The
       // optional program registry owns its own bindings.
       const visible = scope.tools.getAll(agent).map(t => t.name);
-      const others = visible.filter(name => !keptTools.includes(name));
-      if (others.length && !visible.includes('run_code') && message.content.every(b => b.type === 'text')) {
-        const show = scope.tools.restrict({deny:others});
+      if (visible.length && !visible.includes('run_code') && message.content.every(b => b.type === 'text')) {
+        const show = scope.tools.restrict({deny:visible});
         task.remove.push(show, scope.tools.register(createMcpToolDefinition(scope, {
           ...otherEntry, rawName:otherEntry.name, name:prefix + otherEntry.name,
           call:async () => {
@@ -365,6 +364,24 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     const tool = content.type === 'tool-call-delta' ? content.name || content.argumentsDelta
       : content.type === 'tool-call' && content.name;
     if (text || tool) undelivered.delete(task.sessionId);
+  });
+  // A title is the question's own first words. Asking the local model for one
+  // costs a processor a minute and, in the single slot, everything the question
+  // itself had read: its next step would start over.
+  ctx.on('llm/stream', (request, next) => {
+    if (request.purpose !== 'session-title' || !local(request)) return next();
+    let text = '';
+    try {
+      const framed = request.messages.at(-1).content.map(b => b.text ?? '').join('');
+      text = JSON.parse(framed.slice(framed.indexOf('[')))[0].text;
+    } catch { /* The words below do. */ }
+    text = [...String(text ?? '').replace(/\s+/g, ' ').trim()].slice(0, 30).join('') || '案件问答';
+    return (async function* () {
+      yield {type:'block-start', index:0, blockType:'text'};
+      yield {type:'text-delta', index:0, text};
+      yield {type:'block-end', index:0, block:{type:'text', text}};
+      yield {type:'finish', reason:{kind:'stop'}};
+    })();
   });
   // An answer about the books is shown only after the sidecar has put the
   // program's own result first and held the model's words to it. The text of

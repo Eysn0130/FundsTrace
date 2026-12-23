@@ -25,7 +25,6 @@ class _Task:
         self.canvas = canvas
         self.expiry = monotonic() + 1800
         self.closed = Event()
-        self.prefix = Scope()
         self.ticket = None
         self.ticket_until = 0
         self.serial = Lock()  # A registration owns mutable schema and drill state.
@@ -108,6 +107,7 @@ class CanvasQueries:
     """Owned by one DesktopBoundary. Only Main gets the opaque registration id."""
     def __init__(self):
         self.tasks = {}
+        self.prefix = None, None  # One case's questions begin alike: (case, its scope in the model's one sequence).
         self.read = {}  # The last question's facts by session, for a follow-up that reads nothing more.
         self.lock = Lock()
 
@@ -145,6 +145,10 @@ class CanvasQueries:
                 earlier = self.read.get(key)
             task = _Task(body, earlier)
             task.key = key
+            with self.lock:
+                if self.prefix[0] != task.case_key:
+                    self.prefix = task.case_key, Scope()
+                task.prefix = self.prefix[1]
             grant = body["grant"]
             with self.lock:
                 # A stalled worker must not publish after Main has stopped waiting.

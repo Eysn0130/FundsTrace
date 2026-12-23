@@ -105,6 +105,13 @@ class Refused(Exception):
     pass
 
 
+def repeated(facts, block):
+    """A second look that finds the same is told so, in place of the same page to read once more."""
+    if block in facts.blocks:
+        return f"这项已经查过，结果与 [[R{facts.blocks.index(block) + 1}]] 相同。不要再换词查，用一两句话回答用户。"
+    return ""
+
+
 def _text(value):
     return database._cell(value, 60) if value is not None else "未写"
 
@@ -275,6 +282,8 @@ class Flows:
             block += (f"\n\n原件 {_text(place.member)} 第 {place.row} 行原格："
                       + "；".join(f"{_text(head)} = {_text(value)}" for _, head, value in cells["列号、原表头、原值"]))
         empty = block.startswith("**没有查到")
+        if again := repeated(self.facts, block):
+            return again, {"rows": block.count("\n| ")}
         self.facts.blocks.append(block)
         database.record(snap.case_id, digest_text=database.digest(json.dumps(target, ensure_ascii=False, sort_keys=True)),
                         tables=("ledger_rows", "source_records", "pending_members"), rows=block.count("\n| "), outcome="ok")

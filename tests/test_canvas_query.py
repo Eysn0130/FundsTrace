@@ -184,6 +184,21 @@ def test_verify_before_model_rechecks_revision_and_read_original(books, desktop,
     send(desktop, before, 409)
 
 
+def test_questions_of_one_case_share_what_the_model_has_read(books, desktop, client, make_case):
+    from app import analysis_snapshot
+    scope, _ = books
+    cid = make_case("Synthetic other")
+    other = dict(scope, case_id=cid, analysis_revision=analysis_snapshot.revision(cid))
+
+    def prefix(of):
+        grant = register(desktop, binding(client, of))
+        return desktop.app.canvas_queries.tasks[grant].prefix
+    first = prefix(scope)
+    assert prefix(scope) is first and prefix(other) is not first
+    # Coming back starts over: the model's one sequence held the other case in between.
+    assert prefix(scope) is not first
+
+
 def test_registration_late_after_deadline_is_not_published(books, desktop, client, monkeypatch):
     from app.services import canvas_query
     scope, _ = books
