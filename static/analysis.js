@@ -5,18 +5,17 @@ const $$ = selector => [...document.querySelectorAll(selector)];
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = (value, currency) => esc(FundsMoney.currency(value, currency));
 const count = value => FundsMoney.count(value);
-const sourceSummary = stats => stats?.funds && window.FundsFacts ? `${window.FundsFacts.count(stats.funds)} · ${window.FundsFacts.totals(stats.funds)}` : `${count(stats?.flows)} 笔`;
+// One count and one amount per currency, as currently decided: the same as the case page, canvas and Excel.
+const sourceSummary = stats => [stats?.flows == null ? stats?.funds ? `来源观察 ${count(stats.funds.observation_count)} 条` : '笔数待定' : `${count(stats.flows)} 笔`,
+  ...(stats?.amount_totals || []).map(total => total.amount == null ? `${total.currency || '未标注币种'} 金额待定` : money(total.amount, total.currency))].join(' · ');
 const percent = value => new Intl.NumberFormat('zh-CN', { style: 'percent', maximumSignificantDigits: 15, useGrouping: false }).format(value);
-const fundsMoney = (funds, amount, currency) => funds && window.FundsFacts ? esc(window.FundsFacts.totals(funds)) : money(amount, currency);
+const settledMoney = (amount, currency) => amount == null ? esc(`${currency || '未标注币种'} 金额待定`) : money(amount, currency);
+// Possible same payments a finding still counts apart; nothing when none is open.
+const undecidedNote = item => item.undecided_groups ? `<span class="hint">待认定 ${count(item.undecided_groups)} 组</span>` : '';
 const dimensionValue = row => {
   const dimension = row.dim || row.dimension;
-  if (row.metric_basis === 'observation_clue') {
-    if (dimension === 'total') return fundsMoney(row.funds);
-    if (dimension === 'cnt' && window.FundsFacts) return esc(window.FundsFacts.count(row.funds));
-    return `${dimension === 'avg_amount' ? money(row.observation_value, row.currency) : esc(row.observation_value)}（观察线索，待核）`;
-  }
-  if (['total', 'avg_amount'].includes(dimension)) return money(row.value, row.currency);
-  return esc(String(row.value)) + (['cnt', 'night', 'round'].includes(dimension) ? ' 笔' : dimension === 'counter_size' ? ' 个' : '');
+  if (['total', 'avg_amount'].includes(dimension)) return settledMoney(row.value, row.currency) + undecidedNote(row);
+  return esc(String(row.value)) + (['cnt', 'night', 'round'].includes(dimension) ? ' 笔' : dimension === 'counter_size' ? ' 个' : '') + undecidedNote(row);
 };
 const dimensionLabel = row => ({ cnt: '交易笔数异常多', night: '深夜交易笔数异常多', round: '整额交易笔数异常多',
   counter_size: '交易对手数异常多', total: '交易总额异常大', avg_amount: '单笔均额异常' }[row.dim || row.dimension] || row.explain || '统计维度');
@@ -114,20 +113,12 @@ narrowAnalysis?.addEventListener('change', () => {
   if (configOpen === null && !$('#panel').contains(document.activeElement)) showAnalysisConfig(null);
 });
 
-function syncPlan() {
-  const preview = analysisPhase === 'ready' && !renderedResults && caseId && String(currentStats?.flows) !== '0';
-  $('#analysisPlan').hidden = !preview;
-  $('#results').hidden = !!preview;
-  $('#resultTabs').hidden = !renderedResults && analysisPhase !== 'running';
-  $('#analysisResultTitle').textContent = preview ? '分析预览' : '分析结果';
-  if (!preview) return;
-  // Only echo configuration. Previewing a draft never runs an analysis or
-  // changes the frozen parameters used for a report.
-  const field = id => $('#' + id).value.trim() || $('#' + id).getAttribute('placeholder');
-  $('#planCycles').textContent = field('cycDays') + ' 天内回流';
-  $('#planFast').textContent = field('ffWin') + ' 分钟内 · 相差不超过 ' + field('ffTol') + '%';
-  $('#planPaths').textContent = !$('#pSrc').value.trim() || !$('#pDst').value.trim()
-    ? '需填写起点和终点' : '最多 ' + field('pHops') + ' 跳 · ' + ($('#pOrder').value === 'time' ? '时间优先' : '金额优先');
+// The header shows the current source. The finished run says so only when the
+// case has changed since: its own snapshot is counted on another basis, so no
+// second count or amount is printed beside the header's.
+function syncResultScope() {
+  if (!lastRun?.revision || !currentStats?.analysis_revision) return;
+  $('#resultScope').textContent = lastRun.revision === currentStats.analysis_revision ? '' : '案件数据已更新 · 原结果为历史快照，请重新运行';
 }
 function disposeResultTables(root = null) {
   for (const [element, control] of resultScrolls) if (!root || root.contains(element)) { control?.destroy(); resultScrolls.delete(element); }
@@ -136,19 +127,15 @@ function clearResults(message, detail = '') {
   resultRevision += 1; disposeResultTables();
   $('#results').removeAttribute('aria-labelledby');
   $('#analysisScopeNote').textContent = '';
-  $('#resultScope').textContent = '本地分析 · 全部导入流水';
+  $('#resultScope').textContent = '';
   $('#results').innerHTML = `<div class="analysis-empty"><span>${esc(message)}</span>${detail ? `<p>${esc(detail)}</p>` : ''}</div>`;
 }
 function syncAlgorithmFields() {
   const selected = new Set($$('.alg').filter(input => input.checked).map(input => input.value));
-  $('#methodCount').textContent = '已选 ' + selected.size + ' 项';
-  $('#planEmpty').hidden = selected.size > 0;
-  for (const row of $$('[data-plan]')) row.hidden = !selected.has(row.dataset.plan);
   for (const [id, enabled] of [['cycleParams', selected.has('cycles')], ['ffParams', selected.has('fast_flows')], ['pathParams', selected.has('paths')],
     ['subjectParams', ['cycles', 'fast_flows', 'outliers'].some(name => selected.has(name))]]) {
     $('#' + id).hidden = !enabled; $('#' + id).style.display = enabled ? '' : 'none';
   }
-  $('#outlierParams').hidden = !selected.has('outliers') || selected.has('cycles') || selected.has('fast_flows') || selected.has('paths');
   $('#pSrc').required = $('#pDst').required = selected.has('paths');
   $('#pSrc').setAttribute('aria-required', String(selected.has('paths'))); $('#pDst').setAttribute('aria-required', String(selected.has('paths')));
   syncAnalysisControls();
@@ -170,16 +157,16 @@ function syncAnalysisControls() {
   $('#results').setAttribute('aria-busy', String(analysisPhase === 'running'));
   const draft = hasAnalysisDraft();
   $('#draftStatus').textContent = draft ? '参数已修改' : '';
-  $('#reportHint').textContent = !lastRun ? '完成分析后可生成报告' :
-    draft ? '修改尚未运行，报告按上次参数重新计算' : '按本次结果参数重新计算';
-  syncPlan();
+  $('#reportHint').textContent = lastRun && draft ? '修改尚未运行，报告按上次参数重新计算' : '';
+  syncResultScope();
+  $('#resultTabs').hidden = !renderedResults && analysisPhase !== 'running';
   for (const tab of $$('.analysis-result-tab')) tab.disabled = blocked || !renderedAlgorithms.includes(tab.dataset.algorithm) || analysisPhase !== 'done';
 }
 function setAnalysisPhase(phase) {
   // Embedded data revisions also reset the phase without switching the case.
   for (const { picker } of analysisEntityPickers) picker.invalidate();
   analysisPhase = phase;
-  const labels = { loading: '读取中', ready: '待运行', running: '分析中', done: '已完成', error: '未完成', empty: '无案件' };
+  const labels = { loading: '读取中', ready: '', running: '分析中', done: '已完成', error: '未完成', empty: '无案件' };
   $('#runStatus').dataset.state = phase;
   $('#runStatus').innerHTML = `${['running', 'done'].includes(phase) ? `<img class="ui-icon" src="/static/ui-icons/${phase === 'done' ? 'check' : 'refresh'}.svg" alt="">` : ''}<span>${labels[phase] || ''}</span>`;
   syncAnalysisControls();
@@ -219,10 +206,9 @@ function selectAnalysisCase(id) {
   $('#caseStats').textContent = caseId ? '正在读取统计…' : '暂无案件'; $('#statsRetry').hidden = true;
   $('#reportStatus').textContent = ''; analysisError(); $('#analysisScopeNote').textContent = '';
   $('#pbar').hidden = true; $('#pbar').style.display = 'none';
-  clearResults(caseId ? '尚未运行分析' : '暂无案件', caseId ? '全部导入流水 · 本地计算' : '返回图谱新建案件');
+  clearResults(caseId ? '尚未运行分析' : '暂无案件', caseId ? '' : '返回图谱新建案件');
   draftBaseline = draftFingerprint(); setAnalysisPhase(caseId ? 'ready' : 'empty'); renderResultTabs(); syncAlgorithmFields();
   showAnalysisConfig(null);
-  $('#resultScope').textContent = '本地分析 · 全部导入流水';
   if (caseId) {
     // Only the host may change the saved case while an embedded view is loading.
     if (!embeddedAnalysis()) preferenceStorage.setItem('fund_case', String(caseId));
@@ -279,12 +265,12 @@ async function showStats() {
     const stats = await getJson(`/api/stats?case_id=${context.caseId}`);
     if (!isCurrentAnalysis(context) || request !== statsRequest) return;
     currentStats = stats;
-    $('#caseStats').textContent = `全部导入流水，${sourceSummary(stats)} · ${count(stats.accounts)} 个账户`;
+    $('#caseStats').textContent = `流水 ${sourceSummary(stats)} · ${count(stats.accounts)} 个账户`;
     if (!lastRun && analysisPhase !== 'running' && String(stats.flows) === '0') clearResults('当前案件暂无已导入流水');
-    syncPlan();
+    syncResultScope();
   } catch (error) {
     if (!isCurrentAnalysis(context) || request !== statsRequest) return;
-    currentStats = null; $('#caseStats').textContent = '统计读取未完成'; $('#statsRetry').hidden = false; syncPlan();
+    currentStats = null; $('#caseStats').textContent = '统计读取未完成'; $('#statsRetry').hidden = false; syncResultScope();
   }
 }
 function parameterError(message, id) { const error = new Error(message); error.field = id; throw error; }
@@ -338,17 +324,19 @@ async function run() {
   lastResults = lastRun = renderedResults = null; renderedAlgorithms = []; draftBaseline = draftFingerprint();
   analysisError(); $('#reportStatus').textContent = ''; $('#analysisScopeNote').textContent = '';
   for (const input of $$('#analysisParams [aria-invalid]')) input.removeAttribute('aria-invalid');
-  clearResults('正在分析', '全部导入流水 · 本地计算'); setAnalysisPhase('running'); renderResultTabs(); setBar();
+  clearResults('正在分析'); setAnalysisPhase('running'); renderResultTabs(); setBar();
   const feedback = startAnalysisFeedback('analysis', '全案分析', '正在按本次参数计算，完成时间暂无法确定。');
   try {
     const result = await api('/api/analysis/run', { case_id: context.caseId, params: frozenParams });
     if (!current()) return;
     validateAnalysisResult(result, algs, context);
-    lastResults = result; lastRun = { ...context, revision: result.analysis_revision, params: frozenParams, sourceStats: result.source_snapshot ? { ...result.source_snapshot } : null };
+    lastResults = result; lastRun = { ...context, revision: result.analysis_revision, params: frozenParams };
     render(result, algs); setAnalysisPhase('done');
     if (narrowAnalysis?.matches && !$('#panel').hidden) showAnalysisConfig(null);
     publishAnalysisFeedback(feedback, 'success', '分析已完成，可在全案分析页面查看本次结果。');
-    $('#resultScope').textContent = lastRun.sourceStats ? `本次结果 · 全部导入流水，${sourceSummary(lastRun.sourceStats)} · ${count(lastRun.sourceStats.accounts)} 个账户` : '本次结果 · 全部导入流水';
+    $('#resultScope').textContent = '';
+    // A run on newer data than the header shows means the header is the stale one: read it again before judging the result.
+    if (currentStats?.analysis_revision && result.analysis_revision && currentStats.analysis_revision !== result.analysis_revision) void showStats();
   } catch (error) {
     if (!current()) return;
     lastResults = lastRun = renderedResults = null; renderedAlgorithms = [];
@@ -368,7 +356,7 @@ function tableShell(table, label = '分析结果') {
 function tbl(head, rows, label = '分析结果') {
   if (Array.isArray(rows)) rows = rows.join('');
   if (!rows) return '<div class="analysis-empty">当前参数下未发现相关结果</div>';
-  const columns = head.map((heading, index) => `<th scope="col"${heading === '明细' ? ' class="analysis-table-action"' : index === 1 && label === '路径追踪' ? ' class="amt"' : ''}>${esc(heading)}</th>`);
+  const columns = head.map((heading, index) => `<th scope="col"${heading === '明细' ? ' class="analysis-table-action"' : ['转入', '短窗内转出', '转出合计 / 差额', '交易边金额合计', '回转比例'].includes(heading) ? ' class="amt"' : ''}>${esc(heading)}</th>`);
   return tableShell(`<table class="analysis-table workbench-table${label === '路径追踪' ? ' analysis-path-table' : ''}"><thead><tr>${columns.join('')}</tr></thead><tbody>${rows}</tbody></table>`, label);
 }
 function bindResultTables(root = $('#results')) {
@@ -383,13 +371,8 @@ function renderResultTabs() {
     const included = renderedAlgorithms.includes(name), waiting = analysisPhase === 'running' && $$('.alg').some(input => input.checked && input.value === name);
     const possible = included && renderedResults?.[name]?.possible_count ? ` · 可能 ${count(renderedResults[name].possible_count)}` : '';
     const value = included && renderedResults?.[name] ? count(renderedResults[name].count) + possible : waiting ? '待结果' : '未运行';
-    return `<button type="button" id="resultTab-${name}" class="analysis-result-tab" role="tab" data-algorithm="${name}" aria-controls="results" aria-selected="${name === activeResult}" tabindex="${name === activeResult ? '0' : '-1'}"${!included ? ' disabled' : ''}>${analysisMethods[name].label}<span class="analysis-tab-count">${value}</span></button>`;
+    return `<button type="button" id="resultTab-${name}" class="analysis-result-tab" role="tab" data-algorithm="${name}" aria-controls="results" aria-selected="${name === activeResult}" tabindex="${name === activeResult ? '0' : '-1'}"${!included ? ' disabled' : ''}>${analysisMethods[name].label}<span class="analysis-tab-count" data-alg-count="${name}">${value}</span></button>`;
   }).join('');
-  for (const element of $$('[data-alg-count]')) {
-    const value = renderedAlgorithms.includes(element.dataset.algCount) && renderedResults?.[element.dataset.algCount];
-    element.textContent = value ? count(value.count) : '—';
-    element.hidden = !value;
-  }
   syncAnalysisControls();
 }
 // Compact comparisons keep the table's column order and text. The wide
@@ -406,14 +389,14 @@ function pairedFlows(pairs) {
     const from = esc(incoming.from_display_account || incoming.from || incoming.from_acct_display_account || incoming.from_acct || '—');
     const entries = outgoing.map(flow => {
       const to = esc(flow.to_display_account || flow.to_acct_display_account || flow.to || flow.to_acct);
-      return `<div>${fundsMoney(flow.funds, flow.amount, flow.currency)}<span class="hint"> → ${to}${timeSourceNote(flow.time_source, '出账')}</span></div>`;
+      return `<div>${settledMoney(flow.amount, flow.currency)}<span class="hint"> → ${to}${timeSourceNote(flow.time_source, '出账')}</span></div>`;
     });
-    const difference = item.diff == null ? '差额待核' : `差额 ${money(item.diff, item.currency)}`;
+    const difference = `差额 ${settledMoney(item.diff, item.currency)}`;
     const cells = [
       ['mono', esc(item.display_account || item.account)],
-      ['amt', `${fundsMoney(incoming.funds, incoming.amount, incoming.currency)}<span class="hint">${from} ${esc(incoming.time || '')}${timeSourceNote(incoming.time_source, '入账')}</span>`],
+      ['amt', `${settledMoney(incoming.amount, incoming.currency)}<span class="hint">${from} ${esc(incoming.time || '')}${timeSourceNote(incoming.time_source, '入账')}</span>`],
       ['amt', entries.join('')],
-      ['amt', `${fundsMoney(item.out_funds, item.out_total, item.currency)}<span class="hint">${difference}</span>`],
+      ['amt', `${settledMoney(item.out_total, item.currency)}<span class="hint">${difference}</span>${undecidedNote(item)}`],
       ['analysis-delay', `${esc(item.max_delay_min)} 分钟`],
       ['analysis-table-action', '<button class="btn small btn-detail" type="button" aria-expanded="false">查看明细</button>'],
     ];
@@ -428,10 +411,10 @@ function renderResultCategory(name) {
   $('#results').dataset.algorithm = name;
   const res = renderedResults, value = res[name];
   const subjects = res.subjects?.length && name !== 'paths' ? ` · 对象：${esc((res.display_subjects || res.subjects).join('、'))}` : '';
-  $('#analysisScopeNote').textContent = `${name === 'paths' ? '按交易段累加，非去重本金。' : ''}${value.funds?.status && value.funds.status !== 'exact' ? '含未决观察；金额显示证据范围，排序与评分仅作线索。' : ''}`;
+  $('#analysisScopeNote').textContent = `${name === 'paths' ? '按交易段累加，非去重本金。' : ''}`;
   let content = '';
-  const deferredNote = value.unassessed_observations ? `${count(value.unassessed_observations)} 条观察缺少本规则所需的有效金额或时间，未参与候选计算。` : '';
-  const boundedScope = deferredNote + (value.truncated ? '搜索或显示已达上限；排序仅覆盖本次找到的有界候选，未显示结果不代表不存在。' : '排序仅覆盖本次有界搜索返回的候选。');
+  const deferredNote = value.unassessed_observations ? `${count(value.unassessed_observations)} 条流水缺少有效金额或时间，未参与分析。` : '';
+  const boundedScope = deferredNote + (value.truncated ? '已达上限，可能还有未列出的结果。' : '');
   if (name === 'cycles') {
     const days = esc(value.window_days ?? 7), possible = value.possible_cycles || [];
     const headings = ['序号', '环路路径', '跳数', '交易边金额合计', '回转比例', '时序（起 → 止）', '明细'];
@@ -453,7 +436,7 @@ function renderResultCategory(name) {
         ['analysis-sequence', index + 1],
         ['analysis-loop', esc(closed.join(' → '))],
         ['analysis-hops', `${esc(item.len)} 跳`],
-        ['amt', fundsMoney(item.funds, item.total, item.currency)],
+        ['amt', settledMoney(item.total, item.currency) + undecidedNote(item)],
         ['amt', ratio, ratioTitle],
         ['analysis-timing', timing + (item.temporal_status === 'unknown' ? '（时序未确定）' : '')],
         ['analysis-table-action', `<button class="btn small btn-detail" type="button" aria-expanded="false">查看明细</button><button class="btn small btn-track" type="button" data-canvas="${esc(canvasName)}" title="把这条闭环的 ${esc(item.len)} 笔流水放到独立画布（不与已有上图混在一起）">一键上图</button>`],
@@ -462,14 +445,14 @@ function renderResultCategory(name) {
     }).join(''), label);
     const definite = value.cycles.length ? cycleTable(value.cycles, '环路检测')
       : possible.length ? `<p class="analysis-result-principle">没有确定在 ${days} 天内走完的资金闭环。</p>`
-        : '<div class="analysis-empty">当前有界搜索未返回资金闭环线索</div>';
-    const maybe = possible.length ? `<h3 class="analysis-subheading">可能成环（时刻未知）· ${count(possible.length)} 个</h3><p class="analysis-result-principle">这些闭环里有只写日期或零点的记录，当天几点发生不明，记录跨度可能在 ${days} 天内，也可能超出，不计入上面的环路数。括号内为跨度的最短与最长天数。</p>${cycleTable(possible, '可能成环')}` : '';
-    content = card(`环路检测 · ${days} 天内按时序走完${subjects}`, `时序相容的闭环线索：每跳不早于上一跳；只写日期或零点的记录按当天任何时刻计算跨度；回转比例为近似值，时序与比例不证明同一笔本金或异常性质。${boundedScope}`,
+        : '<div class="analysis-empty">未发现资金闭环</div>';
+    const maybe = possible.length ? `<h3 class="analysis-subheading">可能成环（时刻未知）· ${count(possible.length)} 个</h3><p class="analysis-result-principle">部分记录没有具体时刻，跨度可能超出 ${days} 天，未计入上面的环路数。</p>${cycleTable(possible, '可能成环')}` : '';
+    content = card(`环路检测 · ${days} 天内按时序走完${subjects}`, boundedScope,
       definite + maybe, value.count);
   }
-  if (name === 'fast_flows') content = card(`快进快出 · ${esc(value.window_minutes)} 分钟内 ±${esc(percent(value.tolerance))}${subjects}`, `短窗口内按币种配对转入与转出，差额与时间仅作为复核线索。${deferredNote}`,
+  if (name === 'fast_flows') content = card(`快进快出 · ${esc(value.window_minutes)} 分钟内 ±${esc(percent(value.tolerance))}${subjects}`, deferredNote,
     value.pairs.length ? pairedFlows(value.pairs) : '<div class="analysis-empty">当前参数下未发现快进快出配对</div>', value.count);
-  if (name === 'outliers') content = card(`离群画像 · 偏离 > ${esc(value.sigma)}σ${subjects}`, `按币种比较账户与案件基准；均值与 Z 分数为近似统计值。${deferredNote}`,
+  if (name === 'outliers') content = card(`离群画像 · 偏离 > ${esc(value.sigma)}σ${subjects}`, deferredNote,
     value.outliers.length ? tbl(['账户', '币种', '异常维度', '数值', 'Z 分数（近似）'], value.outliers.map(item => `<tr><td>${esc(item.name || '')}<br><span class="mono">${esc(item.display_account || item.account)}</span></td><td>${esc(item.currency || '未知币种')}</td><td>${esc(dimensionLabel(item))}</td><td>${dimensionValue(item)}</td><td>${esc(item.z)}</td></tr>`).join(''), '离群画像') : '<div class="analysis-empty">当前参数下未发现离群账户</div>', value.count);
   if (name === 'paths') {
     const headings = ['序号', '交易边金额合计', '跳数', '首跳 → 末跳', '路径'];
@@ -479,16 +462,16 @@ function renderResultCategory(name) {
     content = card(`${matched(value.src_name || value.src_display_account || value.src, value.src_accounts)} → ${matched(value.dst_name || value.dst_display_account || value.dst, value.dst_accounts)} · 最大 ${esc(value.max_hops)} 跳 · ${timeOrder ? '时间优先' : '金额优先'}`, boundedScope,
       value.paths.length ? tbl(headings, value.paths.map((item, index) => {
         const span = `${esc(item.start_time || '—')} → ${esc(item.end_time || '—')}${timeOrder ? (item.continuous === true ? '（时序连续）' : item.continuous === false ? '（时序不连续）' : '（时序未确定）') + hopChecks(item) : ''}`;
-        const legs = item.path.map(leg => `<span class="analysis-path-leg">${esc(leg.from_name || leg.from_display_account || leg.from)}<span class="hint"> —${fundsMoney(leg.funds, leg.amount, leg.currency)}→ </span>${esc(leg.to_name || leg.to_display_account || leg.to)}</span>`).join('');
+        const legs = item.path.map(leg => `<span class="analysis-path-leg">${esc(leg.from_name || leg.from_display_account || leg.from)}<span class="hint"> —${settledMoney(leg.amount, leg.currency)}→ </span>${esc(leg.to_name || leg.to_display_account || leg.to)}</span>`).join('');
         const cells = [
           ['analysis-sequence', String(index + 1).padStart(2, '0')],
-          ['amt', fundsMoney(item.funds, item.total, item.currency)],
+          ['amt', settledMoney(item.total, item.currency) + undecidedNote(item)],
           ['analysis-hops', `${esc(item.hops)} 跳`],
           ['analysis-segment-times', span],
           ['analysis-legs', legs],
         ];
         return `<tr class="analysis-comparison analysis-path">${comparisonCells(headings, cells)}</tr>`;
-      }).join(''), '路径追踪') : '<div class="analysis-empty">当前有界搜索未返回可达路径</div>');
+      }).join(''), '路径追踪') : '<div class="analysis-empty">未找到可达路径</div>');
   }
   $('#results').innerHTML = content; $('#results').setAttribute('aria-labelledby', 'resultTab-' + name);
   renderResultTabs(); bindResultTables();
@@ -563,7 +546,7 @@ async function generateAnalysisReport() {
     const link = document.createElement('a'), url = URL.createObjectURL(blob);
     link.href = url; link.download = `资金分析报告_案件${run.caseId}.html`; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
-    $('#reportStatus').textContent = '报告已生成 · 已按本次参数重新计算';
+    $('#reportStatus').textContent = '';
     publishAnalysisFeedback(feedback, 'success', '报告已生成，已发起 HTML 文件下载。');
   } catch (error) { if (current()) {
     $('#reportStatus').textContent = '报告生成未完成：' + error.message;

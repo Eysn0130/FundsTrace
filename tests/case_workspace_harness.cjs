@@ -165,7 +165,7 @@ function harness({ withDialogs = false, autoOpenCreated = false, now } = {}) {
   assert.ok(dialog, 'the real page must expose a valid caseActions dialog');
   document.body.innerHTML = withDialogs ? page.match(/<body\b[^>]*>([\s\S]*)<\/body>/)[1]
     : page.match(/<button\b[^>]*id="btnCaseActions"[\s\S]*?<\/button>/)[0] + dialog[0] + page.match(/<input\b[^>]*id="casePkgFile"[^>]*>/)[0];
-  const downloads = [], timers = [], calls = Object.fromEntries(['summary', 'list', 'canvasList', 'create', 'import', 'delete', 'export', 'save', 'open', 'leave', 'download', 'notify'].map(name => [name, []]));
+  const downloads = [], timers = [], calls = Object.fromEntries(['summary', 'list', 'canvasList', 'create', 'import', 'delete', 'export', 'save', 'open', 'leave', 'download', 'notify', 'stats'].map(name => [name, []]));
   const states = [];
   const current = { caseId: 2, canvasId: 7, generation: 1, canvasGeneration: 1 };
   const summary = { name: '合成案件 <乙>', canvasName: '合成画布 & 七', flows: 123, accounts: 45, defaultCase: false };
@@ -175,7 +175,7 @@ function harness({ withDialogs = false, autoOpenCreated = false, now } = {}) {
     summary: () => ({ ...summary }), list: async () => cases.map(item => ({ ...item })), canvasList: async () => [{ id: 7, name: '合成画布七' }],
     create: async name => ({ id: 3, name }), import: async () => ({ case_id: 4, name: '合成导入案件', flows: 17 }),
     delete: async () => ({ deleted_flows: 123 }), export: async () => ({ blob: new Blob(['synthetic package']), filename: '合成案件.fundcase' }),
-    save: async () => {}, open: async (id, expected) => { if (!isCurrent(expected)) return false; current.caseId = id; current.canvasId = 0; current.generation += 1; current.canvasGeneration += 1; return true; },
+    stats: async () => ({ flows: 16 }), save: async () => {}, open: async (id, expected) => { if (!isCurrent(expected)) return false; current.caseId = id; current.canvasId = 0; current.generation += 1; current.canvasGeneration += 1; return true; },
     leave: async () => true, download: async () => {}, notify: () => {},
   };
   const window = new Element('#window'); window.appendChild(document.root);
@@ -197,6 +197,7 @@ function harness({ withDialogs = false, autoOpenCreated = false, now } = {}) {
     deleteCase: id => invoke('delete', [id]), exportCase: id => invoke('export', [id]),
     saveCanvas: (binding, name) => invoke('save', [binding, name], [clone(binding), name]),
     openCase: (id, binding, flags) => invoke('open', [id, binding, flags], [id, clone(binding), ...(flags ? [clone(flags)] : [])]),
+    caseStats: id => invoke('stats', [id]),
     canLeave: binding => invoke('leave', [binding], clone(binding)),
     download: (blob, filename) => invoke('download', [blob, filename]),
     notify: (message, type) => invoke('notify', [message, type]),
@@ -278,6 +279,26 @@ test('a pending package import shows the time spent and stops counting when it s
   pending.resolve({ case_id: 4, name: '合成导入案件', flows: 17 }); await submitting;
   assert.equal(h.element('caseBusy').hidden, true); assert.equal(busy(), '正在处理…');
   h.timers.at(-1).callback(); assert.equal(h.timers.length, scheduled, 'a settled import schedules no further tick');
+});
+
+test('an imported or deleted case is counted as the case itself counts, not by stored rows', async () => {
+  for (const [stats, text] of [[async () => ({ flows: 16 }), '「合成导入案件」已导入 · 16 笔流水'],
+    [async () => { throw new Error('合成读取失败'); }, '「合成导入案件」已导入']]) {
+    const h = harness(); h.io('stats', stats); await h.open(); await h.view('import'); await h.choose(file('synthetic.fundcase'));
+    await h.submit(); assert.equal(h.element('caseResultText').textContent, text); assert.deepEqual(h.calls.stats, [[4]]);
+  }
+  const h = harness(); h.io('delete', async () => ({ deleted_flows: 124 })); h.io('open', async () => true);
+  await h.open(); await h.view('delete'); await h.submit();
+  assert.equal(h.element('caseFeedback').textContent, '案件已删除 · 123 笔流水');
+});
+
+test('a slow case count never holds back an imported case', async () => {
+  const pending = deferred(), h = harness(); h.io('stats', () => pending.promise);
+  await h.open(); await h.view('import'); await h.choose(file('synthetic.fundcase')); await h.submit();
+  assert.equal(h.controller.status().pending, false);
+  assert.equal(h.element('caseResultText').textContent, '「合成导入案件」已导入');
+  pending.resolve({ flows: 16 }); await flush();
+  assert.equal(h.element('caseResultText').textContent, '「合成导入案件」已导入 · 16 笔流水');
 });
 
 test('closing and reopening a pending creation retains one global task and its submitted name', async () => {

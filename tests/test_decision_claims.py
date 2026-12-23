@@ -54,7 +54,7 @@ def test_an_earlier_status_string_is_still_a_check():
 
 def _entry(**changes):
     entry = calibration.Entry("pair", "PAIR-SAME", "closed_side", "mirror-claim-v1", "review-agent-v7", 0.8, 0.9,
-                              40, 0, DIGEST)
+                              300, 0, DIGEST)
     return entry._replace(**changes)
 
 
@@ -75,7 +75,7 @@ def test_an_entry_opens_exactly_its_own_unit():
 
 
 @pytest.mark.parametrize("changes", [
-    {"holdout_errors": 1}, {"holdout_adopted": 0}, {"first_threshold": 0}, {"review_threshold": 1.2},
+    {"holdout_errors": 1}, {"holdout_adopted": 0}, {"holdout_adopted": 299}, {"first_threshold": 0}, {"review_threshold": 1.2},
     {"set_sha256": "unsealed"}, {"domain": "canvas"}, {"action": "merge"}, {"question": ""},
 ])
 def test_an_entry_needs_a_clean_sealed_held_out_run(changes):
@@ -101,7 +101,7 @@ UNIT = ("trace", "syn-question:card-v4", "rt-synthetic:review-v1")
 
 
 def _unit_entry(**changes):
-    entry = calibration.Entry("trace", "TRACE-DEST", "synthetic_path", UNIT[1], UNIT[2], .75, .90, 40, 0, DIGEST)
+    entry = calibration.Entry("trace", "TRACE-DEST", "synthetic_path", UNIT[1], UNIT[2], .75, .90, 300, 0, DIGEST)
     return entry._replace(**changes)
 
 
@@ -276,7 +276,7 @@ def test_the_investigation_threshold_never_falls_below_the_routing_threshold(
     decision = _ask_split(client, make_case, lambda code: HELD if code == "C7" else "insufficient",
                           confidence, read=read)
     assert (decision.review_gate.passed, decision.review_gate.reason) == (passed, reason)
-    assert decision.payload == (entry if passed else None)
+    assert (decision.payload and decision.payload.entry) == (entry if passed else None)
     assert decision.counts["claim_rivals"] == decision.counts["claim_excluded"] == 1
 
 

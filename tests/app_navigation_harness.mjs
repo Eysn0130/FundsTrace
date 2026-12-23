@@ -257,6 +257,17 @@ test('case changes and rapid returns release the old surface while a frame loads
   assert.ok(!h.graph.inert && h.analysis.hidden);
 });
 
+test('a ready page is uncovered while the window paints no frames', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = harness(); h.sandbox.requestAnimationFrame = () => 0; // Minimised, locked or covered window.
+  h.sandbox.setTimeout = setTimeout; h.sandbox.clearTimeout = clearTimeout;
+  h.navigation.show('cases'); await h.ready();
+  t.mock.timers.tick(1000);
+  assert.ok(!h.frame.classList.contains('page-incoming'));
+  assert.equal(h.element('pageOpening').hidden, true);
+  assert.equal(h.graph.classList.contains('page-outgoing'), false);
+});
+
 test('a slow first page stays covered until its own ready or a return home', async () => {
   const h = harness(), status = h.element('pageOpening');
   let expire;
@@ -391,6 +402,22 @@ test('a non-owner data refresh cannot unlock a pending selection, including an e
   }
 });
 
+test('a case chosen while the workbench is still opening is opened once it is ready, also when the opening settled on another canvas', async () => {
+  for (const [settle, ok] of [[state => { state.canvasId = 7; state.canvasGeneration += 1; }, true], [() => {}, true],
+    [state => { state.caseId = 2; state.caseGeneration += 1; }, false], [null, false]]) {
+    const h = harness(), startup = deferred(); await h.ready();
+    h.state.firstScreen = { context: h.sandbox.caseContext(), startup: startup.promise };
+    const operation = h.receive(h.request({ requestId: 'opening' })); await flush();
+    assert.equal(replyFor(h, 'opening'), undefined, 'nothing is answered before the opening ends');
+    // The opening resolves its canvas (here: the one the case last showed), or fails, or the case changes under it.
+    if (settle) settle(h.state);
+    delete h.state.firstScreen; startup.resolve(settle !== null); await operation;
+    const result = replyFor(h, 'opening');
+    assert.equal(result.ok, ok, JSON.stringify(result));
+    if (ok) assert.deepEqual(h.calls.open.map(call => String(call[0] ?? call.id ?? call)), ['2']);
+    else { assert.equal(result.error, '工作台未就绪或已切换，请重新操作'); assert.equal(h.calls.open.length, 0); }
+  }
+});
 for (const action of ['select-case', 'open-canvas', 'track-cycle']) test(`${action} publishes owner pending and releases before its success or failure result`, async () => {
   for (const failed of [false, true]) {
     const h = harness(), gate = deferred(); await h.ready();

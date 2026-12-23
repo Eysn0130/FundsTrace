@@ -25,7 +25,7 @@ from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 
 from ... import paths as app_paths
-from . import engine as engine_files, evidence, intake, library, lookup, materials, notes, offline, organize, paths, review
+from . import agent, engine as engine_files, evidence, intake, library, lookup, materials, notes, offline, organize, paths, review
 from . import staging as staging_files, vault
 
 CHANGED = "当前案件或会话已经改变。"
@@ -213,6 +213,9 @@ class KnowledgeService:
         # A draft can change (including save then discard) without a publication.
         self.draft_changes = collections.Counter()
         self.home_key = secrets.token_bytes(32)
+        # Questions asked while the Harness tree is still being checked, by question id.
+        self.waiting = {}
+        self.harness_check = None
         self.lock = threading.RLock()
         self.active = {"generation": -1, "session": "", "request": 0, "window": None, "scope": "case",
                        "case": None, "seen": 0.0}
@@ -223,6 +226,9 @@ class KnowledgeService:
         self.journal = paths.knowledge_root() / "events.jsonl"
         self.journal_failed = False
         lookup.owners[paths.knowledge_root()] = self
+        # The library lock above is held, so no question of another process is using these.
+        if left := agent.sweep(paths.knowledge_root() / "scratch"):
+            self.record("scratch_left", folders=left)
 
     # -- bookkeeping
 
@@ -235,7 +241,36 @@ class KnowledgeService:
         except OSError:
             self.journal_failed = True
 
+    def prepared_harness(self, wait):
+        """The Harness locations or None, or False while they are still being checked.
+
+        Unpacking and checking the tree takes seconds after an installation. The page's status probe and the
+        Agent's request both have time limits, so the check runs on its own thread; a caller waits for at
+        most `wait` seconds."""
+        if not callable(self.harness):
+            return self.harness
+        check = self.harness_check
+        if check is None:
+            check = self.harness_check = {}
+
+            def run():
+                try:
+                    check["found"] = self.harness()
+                except Exception as error:
+                    check["error"] = error
+
+            check["thread"] = threading.Thread(target=run, name="knowledge-harness", daemon=True)
+            check["thread"].start()
+        check["thread"].join(wait)
+        if check["thread"].is_alive():
+            return False
+        self.harness_check = None
+        if "error" in check:
+            raise check["error"]
+        return check["found"]
+
     def invalidate(self, reason="superseded"):
+        self.waiting.clear()
         self.staging.clear()
         self.last_export.clear()
         if reason != "cancelled":
@@ -663,12 +698,7 @@ class KnowledgeService:
             payload["operation"] = secrets.token_hex(16)
         return payload
 
-    def begin(self, session, seq, action, model, *, scope=None, **args):
-        # A question needs the review's checked Harness tree; preparing it the first time can take a while,
-        # so it is looked up before the library lock.
-        harness = None
-        if action == "ask":
-            harness = self.harness() if callable(self.harness) else self.harness
+    def begin(self, session, seq, action, model, *, scope=None, harness=None, **args):
         with self.lock:
             if not scope:
                 scope = self.active["scope"]
@@ -784,6 +814,7 @@ class KnowledgeService:
                     if str(workspace) != payload["root"] or self.current(session, workspace) != payload["base"]:
                         raise RuntimeError("Stale answer")
                     work["answer"] = {"text": result["text"], "ids": result["ids"], "positions": result["positions"],
+                                      "excerpts": result.get("excerpts"),
                                       "blocked": result["trace"]["source_guard"], "model": payload["model"],
                                       "head": payload["base"]["head"]}
                     work["event"] = "answered"
@@ -1100,9 +1131,17 @@ class KnowledgeService:
             if op == "catalog":
                 return {"enabled": True, "case_key": case_key, "nine": self.nine(),
                         "binding": binding}
+            waiting = self.waiting.pop(key, None)
             if body.get("binding") != binding:
                 raise HTTPException(409, STALE_QUESTION)
             task = self.task
+            if waiting and op == "cancel":
+                return {"busy": False}
+            if waiting and op == "status":
+                body, op = waiting, "start"
+            elif op == "start" and self.harness_check and not self.harness_check["thread"].is_alive():
+                # Its question was withdrawn; what it found then may no longer hold.
+                self.harness_check = None
             if op == "start":
                 q = body.get("question")
                 if not isinstance(q, str) or not 1 <= len(q.strip()) <= 600:
@@ -1115,7 +1154,11 @@ class KnowledgeService:
                 skipped = body.get("skipped")
                 if type(skipped) is not int or not 0 <= skipped <= 10000:
                     raise HTTPException(400, "无效会话。")
-                self.begin(session, version["sequence"], "ask", body.get("model"), scope=scope,
+                harness = self.prepared_harness(0 if waiting else 0.5)
+                if harness is False:
+                    self.waiting[key] = body
+                    return {"busy": True}
+                self.begin(session, version["sequence"], "ask", body.get("model"), scope=scope, harness=harness,
                            question=q.strip(), home_id=key, home_binding=binding, skipped=skipped)
                 return {"busy": True}
             if (task.get("home_id") != key or task.get("session") != session or task.get("scope") != scope
@@ -1144,11 +1187,14 @@ class KnowledgeService:
                 if sources != task.get("home_sources"):
                     raise ValueError("Changed source registration")
                 references, cited = evidence.reference_links(documents, answer)
-                if references:
+                listed = answer.get("excerpts") and evidence.excerpt_links(documents, answer["excerpts"])
+                links = [*(cited or references), *(
+                    [*listed["rows"], *(f for note in listed["notes"] for f in note["files"])] if listed else [])]
+                if links:
                     if self.task is not task or self.current(session, workspace) != version:
                         raise HTTPException(409, STALE_QUESTION)
                     marker = _citation_key(self.workspaces["case"], issue=True)
-                    for ref in cited or references:
+                    for ref in links:
                         ordinal = ref["ordinal"]
                         ref["locator"] = _locator(marker, case, scope, version, ordinal, documents[ordinal],
                                                   ref.get("position"))
@@ -1161,7 +1207,8 @@ class KnowledgeService:
                         scope=scope, cited=[d["ordinal"] for d in cited], guarded=answer["blocked"],
                         positioned=len(answer["positions"]))
             return {"text": answer["text"], "binding": binding, "caption": "引用原文" if cited else "已查阅的原文",
-                    "scope": scope, "revision": version["sequence"], "references": cited or references}
+                    "scope": scope, "revision": version["sequence"], "references": cited or references,
+                    **({"excerpts": listed} if listed else {})}
 
     # -- versions
 

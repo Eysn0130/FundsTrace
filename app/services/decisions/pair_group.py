@@ -12,15 +12,15 @@ from types import SimpleNamespace
 from ... import (account_keys, balance_chain, counterparty, db, feedback_import, mirror_pairs,
                  table_import, time_precision, transaction_time)
 from .. import trace_review
-from . import card_queue, claims, evidence_pair, investigate, pending_clock, registry
+from . import calibration, card_queue, claims, evidence_pair, investigate, pair_assessed, pending_clock, registry
 from .evidence import Unavailable
 
 POLICY = "mirror-group-correspondence-v4"
 _MISSING = "pair_original_unavailable"
 registry.register_reasons({_MISSING}, kind="improvable")
-# Whether a model's answer could ever be adopted here. Its check (_proof: both ledgers closed, one full
-# assignment) is the rules' own closure, so a group still pending fails it whatever a model answers: no
-# question is asked (ruling of 2026-12-17). The machinery stays, for a check of the model's own.
+# Whether a model's answer may be adopted here. One payment and one receipt have a check of their own
+# (pair_assessed); larger groups only the rules' own closure, which a pending group fails. Shut until the
+# check has a calibrated unit: no question is asked meanwhile.
 MODEL_PATH = False
 
 
@@ -264,32 +264,41 @@ def _compact(records, originals, payer_ids, anchor):
             "行格式": "表号、原行、账本侧别、按该表所列顺序的原值。仅列交易相关列，缺格为 null。"}
 
 
-def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
-    pending = next((g for g in card.get("mirror_groups", ()) if g["verdict"] is None
-                    and str(anchor_id) in g["member_ids"]), None)
-    if not pending:
-        return
-    key, members = pending["group_key"], pending["member_ids"]
-    position = registry.pair_position(key)
-    body = SimpleNamespace(anchor_id=anchor_id, canvas_id=canvas_id, review_token=card["review"]["token"])
+_QUESTION = ("哪条对侧原行和锚点是同一笔账面收付？R 后数字与工具的记录号一致。核对双方账号、原时刻、币种、金额、"
+             "余额和独立引用，考虑组内每个竞争对手。仅同额、时间接近、同一流水号或排列顺序均不足。无法唯一确定选 DEFER。")
 
-    def unavailable(reason):
+
+def _undecided(case_id, key, members, flow_id):
+    """Whether the case still holds this very group, undecided. Under db._lock."""
+    live = mirror_pairs.groups_for_rows(case_id, [flow_id])
+    return bool(live and live[0]["group_key"] == key and live[0]["verdict"] is None
+                and live[0]["member_ids"] == members and not live[0]["facts"].get("reciprocal_balance_gaps"))
+
+
+def _ask(app, case_id, key, members, opened, revision, reason, *, oversize, require, body=None, owner=None,
+         validate=None, check_only=False):
+    """One undecided group's question, for an open card or in the background.
+
+    ``opened`` is the record the user opened, or any member. ``require`` raises (404, 409) once whatever
+    the question was asked for is gone; it runs under db._lock before every check of the originals."""
+    position = registry.pair_position(key)
+
+    def unavailable(code):
         if not check_only:
-            digest = sha256(card_queue._json([POLICY, position, current.revision, reason]).encode()).hexdigest()
-            registry.record(case_id, "pair", position, binding_sha256=digest, reason=reason,
-                            outcome="over_budget" if reason == "input_over_budget" else "undecided")
+            digest = sha256(card_queue._json([POLICY, position, revision, code]).encode()).hexdigest()
+            registry.record(case_id, "pair", position, binding_sha256=digest, reason=code,
+                            outcome="over_budget" if code == "input_over_budget" else "undecided")
         return {"domain": "pair", "position": position, "state": "unresolved"}
 
     with db._lock:
-        current = trace_review._require(body.review_token, case_id, canvas_id, anchor_id=anchor_id)
-        if pending["oversize"]:
+        require()
+        if oversize:
             return unavailable("input_over_budget")
-        if not set(map(int, members)) <= current.flow_ids or key != mirror_pairs.group_key(members):
-            return
         group = mirror_pairs._group_pairs(case_id, key)
         if not group or set(group.rows) != set(map(int, members)):
             return
-        if pending_clock.over_budget(case_id):
+        # One posting on each side has its own bounded check of the unread rows (unread_postings).
+        if (len(members) != 2 or not MODEL_PATH) and pending_clock.over_budget(case_id):
             return unavailable("input_over_budget")
         try:
             records = evidence_pair.load(case_id, members, neighbours=False).records
@@ -298,6 +307,8 @@ def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
         originals = evidence_pair.originals(case_id, records)
         if not originals:
             return unavailable(_MISSING)
+        # One payment and one receipt make one question, whichever of the two was opened.
+        [anchor_id] = group.payer_ids if len(members) == 2 and len(group.payer_ids) == 1 else [opened]
         materials, options, targets = {}, {}, {}
         for index, record in enumerate(records, 1):
             flow = int(record.id)
@@ -316,44 +327,61 @@ def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
                 options[alias] = f"{side} #{index}，原第 {entry['source_row']} 行"
                 targets[alias] = pair
         if not targets:
-            return
-        scope = {"case_id": case_id, "analysis_revision": current.revision, "policy": mirror_pairs.POLICY,
+            # In the background the position must end with a reason, or it would be asked for ever.
+            return unavailable("pair_shape_unsupported") if owner is None else None
+        scope = {"case_id": case_id, "analysis_revision": revision, "policy": mirror_pairs.POLICY,
                  "member_ids": members, "group_key": key}
         source = mirror_pairs._model_revision(case_id)
 
     def prove(code):
         with db._lock:
-            trace_review._require(body.review_token, case_id, canvas_id, anchor_id=anchor_id)
-            live = mirror_pairs.groups_for_rows(case_id, [anchor_id])
-            if (not live or live[0]["group_key"] != key or live[0]["verdict"] is not None
-                    or live[0]["member_ids"] != members or live[0]["facts"].get("reciprocal_balance_gaps")):
+            require()
+            if not _undecided(case_id, key, members, anchor_id):
                 return None
             reread = evidence_pair.originals(case_id, records)
             if not reread or reread != originals:
                 return None
             proof = _proof(case_id, group, targets[code], reread)
-            return proof if proof and proof["revision"] == source else None
+            if proof:
+                return proof if proof["revision"] == source else None
+            if len(members) != 2 or mirror_pairs._model_revision(case_id) != source:
+                return None
+            return pair_assessed.verify(case_id, group, targets[code], records, reread)
 
     def verify(code):
-        # Two records are one transfer when the closed ledgers leave no other assignment (ledger_closure).
-        if prove(code):
+        if len(members) == 2:
+            pair_assessed.prepare(case_id, group)
+        # Two records are one transfer when the closed ledgers leave no other assignment (ledger_closure), or,
+        # one on each side, when one closed ledger and both originals leave no other counterpart.
+        held = prove(code)
+        if isinstance(held, claims.Verified):
+            return held
+        if held:
             return claims.Verified("supported", claim="PAIR-SAME", path="ledger_closure")
         return claims.Verified("insufficient", claim="PAIR-SAME", reason="proof_failed")
 
-    def publish(code):
+    def publish(code, grant):
         proof = prove(code)
+        if isinstance(proof, claims.Verified):
+            if not claims.same_ground(grant.check, proof):
+                return False
+            proof = {"policy": pair_assessed.VERSION, "revision": source, "group_key": key, "records": 2,
+                     "basis": proof.path, "level": "assessed", "claim": proof.claim, "path": proof.path,
+                     "scope_digest": proof.scope_digest, "unit": calibration.unit_code(grant.entry),
+                     "witnesses": sorted(map(list, proof.facts[0].places))}
         if not proof:
             return False
         pair = targets[code]
-        result = mirror_pairs.decide(case_id, key, pair, "same", current.revision, scope="pair",
+        result = mirror_pairs.decide(case_id, key, pair, "same", revision, scope="pair",
                                      actor="model", model_proof=proof)
-        folded = mirror_pairs.groups_for_rows(case_id, [anchor_id])
+        folded = mirror_pairs.groups_for_rows(case_id, [opened])
         if not folded or folded[0]["verdict"] != "same" or folded[0]["group_key"] != mirror_pairs.group_key(pair):
             return False
-        current.pair_receipt.update(kind="mirror_pair", decision_id=result["decision_id"], position=position,
-                                    anchor_id=str(anchor_id), prior_revision=current.revision,
-                                    analysis_revision=result["analysis_revision"], group_key=folded[0]["group_key"],
-                                    member_ids=folded[0]["member_ids"])
+        if owner is not None:
+            owner.pair_receipt.update(kind="mirror_pair", decision_id=result["decision_id"], position=position,
+                                      anchor_id=str(opened), prior_revision=revision,
+                                      analysis_revision=result["analysis_revision"], group_key=folded[0]["group_key"],
+                                      member_ids=folded[0]["member_ids"])
         return True
 
     packet = {"锚点": anchor, "账簿原行": materials}
@@ -361,11 +389,79 @@ def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
     if over_budget:
         packet = _compact(records, originals, group.payer_ids, anchor)
     return card_queue._schedule(
-        app, "pair", position, body, current.revision, source, POLICY, packet,
-        "哪条对侧原行和锚点是同一笔账面收付？R 后数字与工具的记录号一致。核对双方账号、原时刻、币种、金额、"
-        "余额和独立引用，考虑组内每个竞争对手。仅同额、时间接近、同一流水号或排列顺序均不足。无法唯一确定选 DEFER。",
+        app, "pair", position, body, revision, source, POLICY, packet, _QUESTION,
         options, evidence_pair.TOOLS,
         {name: evidence_pair.schema(name, len(members)) for name in evidence_pair.TOOLS},
-        scope, verify, publish, check_only=check_only, review_owner=current,
-        versions=(evidence_pair.VERSION, investigate.VERSION),
-        model_path=MODEL_PATH, pending_reason=pending["facts"].get("reason"))
+        scope, verify, publish, check_only=check_only, review_owner=owner, validate=validate,
+        versions=(evidence_pair.VERSION, investigate.VERSION, pair_assessed.VERSION), precheck=True,
+        model_path=MODEL_PATH, pending_reason=reason)
+
+
+def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
+    """The question of an open card."""
+    pending = next((g for g in card.get("mirror_groups", ()) if g["verdict"] is None
+                    and str(anchor_id) in g["member_ids"]), None)
+    if not pending:
+        return
+    key, members = pending["group_key"], pending["member_ids"]
+    body = SimpleNamespace(anchor_id=anchor_id, canvas_id=canvas_id, review_token=card["review"]["token"])
+
+    def require():
+        return trace_review._require(body.review_token, case_id, canvas_id, anchor_id=anchor_id)
+
+    with db._lock:
+        current = require()
+        if not pending["oversize"] and (not set(map(int, members)) <= current.flow_ids
+                                        or key != mirror_pairs.group_key(members)):
+            return
+    return _ask(app, case_id, key, members, anchor_id, current.revision, pending["facts"].get("reason"),
+                oversize=pending["oversize"], require=require, body=body, owner=current, check_only=check_only)
+
+
+def feed(case_id):
+    """The positions of this case's undecided groups, in the order they are asked in the background: those
+    drawn on a canvas first, one payment and one receipt before larger groups, then by key. Reads the stored
+    groups only, never an original."""
+    if not MODEL_PATH:
+        return []
+    rows = db.q_raw("""select g.group_key from mirror_groups g
+        join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
+        left join (select distinct case_id,flow_id from tracked_flows where case_id=?) c
+            on c.case_id=m.case_id and c.flow_id=m.flow_id
+        where g.case_id=? and g.verdict is null and not coalesce(g.oversize,false)
+        group by g.group_key
+        order by count(c.flow_id)=count(*) desc, count(c.flow_id)>0 desc, count(*)>2, g.group_key""",
+                    [case_id, case_id])
+    return [registry.pair_position(row["group_key"]) for row in rows]
+
+
+def ask(app, case_id, position):
+    """The background question of one position `feed` named, without a card. Returns the state a card's
+    check does, or None when the group is gone or offers nothing to ask."""
+    from ... import analysis_snapshot
+    from ..cases import ServiceError
+
+    key = position.removeprefix("group:")
+    with db._lock:
+        revision = analysis_snapshot.revision(case_id)
+        stored = db.q_raw("""select m.flow_id from mirror_group_members m join mirror_groups g
+            on g.case_id=m.case_id and g.group_key=m.group_key
+            where m.case_id=? and m.group_key=? and g.verdict is null order by m.flow_id limit 1""", [case_id, key])
+        if not stored:
+            return
+        first = int(stored[0]["flow_id"])
+        live = next((g for g in mirror_pairs.groups_for_rows(case_id, [first]) if g["group_key"] == key), None)
+        if live is None or live["verdict"] is not None:
+            return
+
+    def standing():
+        with db._lock:
+            return (analysis_snapshot.revision(case_id) == revision
+                    and _undecided(case_id, key, live["member_ids"], first))
+
+    def require():
+        if analysis_snapshot.revision(case_id) != revision:
+            raise ServiceError(409, "analysis_revision_stale", "分析已更新")
+
+    return _ask(app, case_id, key, live["member_ids"], first, revision, live["facts"].get("reason"),
+                oversize=live.get("oversize", False), require=require, validate=standing)

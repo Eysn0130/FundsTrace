@@ -81,6 +81,10 @@ test('storage rejects arbitrary payloads and recovers from invalid state without
   assert.equal(store.removeItem('token'), false);
   assert.equal(store.setItem('fund_case', '2'), true);
   assert.equal(store.setItem('fund_case_file_pins', '["excel","terminal"]'), true);
+  assert.equal(store.setItem('fund_last_canvas', '3:12,2:7'), true);
+  for (const value of ['', '3', '3:0', '0:4', '3:12,', '3:12;2:7', '3:12,2:x', '{"3":12}', Array.from({ length: 17 }, (_, index) => `${index + 1}:1`).join(',')])
+    assert.equal(store.setItem('fund_last_canvas', value), false, value);
+  assert.equal(preferenceStore(directory).getItem('fund_last_canvas'), '3:12,2:7');
   const saved = JSON.parse(fs.readFileSync(file));
   assert.equal(saved.fund_case, '2');
   assert.equal(Object.hasOwn(saved, 'token'), false);

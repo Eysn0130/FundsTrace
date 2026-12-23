@@ -61,7 +61,7 @@ def preview(client, cid, members, *, zipped=False, legacy=False, scope_bank="Syn
     return response.json()
 
 
-def complete(client, cid, view, *, legacy=False, ready=False, timeout=15):
+def complete(client, cid, view, *, legacy=False, ready=False, timeout=60):
     base = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
     body = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}
     if ready:

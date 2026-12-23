@@ -39,6 +39,8 @@ def needs_for(*groups):
             group: {"result": "success" if group in groups else "skipped"}
             for group in GROUPS
         },
+        "affected": {"result": "skipped"},
+        "upgrade": {"result": "success" if "python" in groups else "skipped"},
     }
     if "python" in groups:
         needs["python"]["outputs"] = shard_outputs()
@@ -46,9 +48,17 @@ def needs_for(*groups):
 
 
 class ShardTests(unittest.TestCase):
-    def deal(self, items, shard, report=None):
+    def setUp(self):
+        # On CI this file runs inside a worker process; each case names the worker it plays.
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("PYTEST_XDIST_WORKER", None)
+
+    def deal(self, items, shard, report=None, name=None, directory=None, shards=regression.PYTHON_SHARDS):
         retained, deselected = list(items), []
-        options = {"--ci-shard": shard, "--ci-shard-report": report}
+        options = {"--ci-shard": shard, "--ci-shard-report": report, "--ci-pass": name,
+                   "--ci-pass-dir": directory, "--ci-shards": shards}
         config = SimpleNamespace(getoption=options.get,
             hook=SimpleNamespace(pytest_deselected=lambda items: deselected.extend(items)))
         regression.pytest_collection_modifyitems(config, retained)
@@ -72,6 +82,23 @@ class ShardTests(unittest.TestCase):
             self.assertEqual(list(map(id, shard)), [id(item) for item in items if id(item) in kept])
             self.assertEqual(sum(item.nodeid in slow for item in shard), 1)
 
+    def test_a_smaller_run_is_dealt_whole_to_its_own_number_of_machines(self):
+        items = [SimpleNamespace(nodeid=f"tests/test_a.py::test_case[{index}]") for index in range(9)]
+        parts = [self.deal(items, part, shards=4) for part in range(1, 5)]
+        self.assertEqual([len(part) for part in parts], [3, 2, 2, 2])
+        self.assertEqual(sorted(id(item) for part in parts for item in part), sorted(map(id, items)))
+        with self.assertRaisesRegex(ValueError, "shard 5 does not exist among 4"):
+            self.deal(items, 5, shards=4)
+        workflow = (ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8")
+        [matrix] = re.findall(r"^ +part: \[([0-9, ]+)\]$", workflow, re.MULTILINE)
+        numbers = [int(number) for number in matrix.split(",")]
+        self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
+        # Dealt to another number than the machines there are, tests would be lost without a failure.
+        affected = workflow.split("\n  affected:\n", 1)[1].split("\n  upgrade:\n", 1)[0]
+        self.assertIn("PART: ${{ matrix.part }}\n          PARTS: ${{ strategy.job-total }}\n", affected)
+        self.assertIn('--ci-shard "$PART" --ci-shards "$PARTS" "${tests[@]}"', affected)
+        self.assertEqual(re.findall(r"^ +if: matrix.*$", affected, re.MULTILINE), ["        if: matrix.part == 1"])
+
     def test_each_shard_reports_the_same_collection_and_its_own_count(self):
         items = [SimpleNamespace(nodeid=f"tests/test_\u5408\u6210.py::test_case[{index}]") for index in range(25)]
         with tempfile.TemporaryDirectory(prefix="funds-trace-ci-shard-") as temporary:
@@ -85,6 +112,72 @@ class ShardTests(unittest.TestCase):
         reordered = items[1:] + items[:1]
         self.assertNotEqual(regression.shard_report(reordered, 1, []).split()[0],
                             regression.shard_report(items, 1, []).split()[0])
+
+    def passes(self, items, shard, directory, finished=lambda name, count: count):
+        ran = []
+        for name in regression.PASSES:
+            selected = self.deal(items, shard, name=name, directory=directory)
+            for worker in ("gw0", "gw1") if name == "together" else ("main",):
+                with patch.dict(os.environ, {"PYTEST_XDIST_WORKER": worker}):
+                    self.assertEqual(self.deal(items, shard, name=name, directory=directory), selected)
+            (Path(directory) / f"{name}.finished").write_text(str(finished(name, len(selected))))
+            ran.append(selected)
+        return ran
+
+    def test_the_two_passes_split_every_shard_without_loss_or_repeat(self):
+        items = [SimpleNamespace(nodeid=f"{path}::test_case[{index}]") for index in range(60)
+                 for path in ("tests/test_a.py", "tests/test_validation_guard.py")]
+        for shard in (None, 1, regression.PYTHON_SHARDS):
+            with self.subTest(shard=shard), tempfile.TemporaryDirectory(prefix="funds-trace-ci-pass-") as temporary:
+                together, alone = self.passes(items, shard, temporary)
+                self.assertEqual({item.nodeid.split("::")[0] for item in together}, {"tests/test_a.py"})
+                self.assertEqual({item.nodeid.split("::")[0] for item in alone}, {"tests/test_validation_guard.py"})
+                self.assertEqual(sorted(map(id, together + alone)), sorted(map(id, self.deal(items, shard))))
+                self.assertEqual(regression.check_passes(temporary), len(together) + len(alone))
+
+    def test_a_lost_test_or_a_process_with_another_collection_fails_the_run(self):
+        items = [SimpleNamespace(nodeid=f"tests/test_a.py::test_case[{index}]") for index in range(9)]
+        with tempfile.TemporaryDirectory(prefix="funds-trace-ci-pass-") as temporary:
+            self.passes(items, None, temporary, lambda name, count: count - (name == "together"))
+            with self.assertRaisesRegex(ValueError, "finished 8 of 9"):
+                regression.check_passes(temporary)
+            self.passes(items, None, temporary)
+            with patch.dict(os.environ, {"PYTEST_XDIST_WORKER": "gw1"}):
+                self.deal(items[1:], None, name="together", directory=temporary)
+            with self.assertRaisesRegex(ValueError, "did not collect the same tests"):
+                regression.check_passes(temporary)
+
+    def test_the_two_passes_must_have_collected_the_same_ids(self):
+        items = [SimpleNamespace(nodeid=f"tests/test_a.py::test_case[{index}]") for index in range(9)]
+        renamed = [*items[1:], SimpleNamespace(nodeid="tests/test_a.py::test_case[other]")]
+        with tempfile.TemporaryDirectory(prefix="funds-trace-ci-pass-") as temporary:
+            self.passes(items, None, temporary)
+            self.deal(renamed, None, name="alone", directory=temporary)
+            with self.assertRaisesRegex(ValueError, "two passes"):
+                regression.check_passes(temporary)
+
+    def test_both_passes_run_and_any_failure_is_kept(self):
+        for codes, accounted, expected in (((0, 0), 3, 0), ((0, 5), 3, 0), ((1, 0), 3, 1), ((0, 2), 3, 2),
+                                           ((5, 5), 0, 5)):
+            calls = []
+            with self.subTest(codes=codes), patch.object(regression, "check_passes", return_value=accounted), \
+                    redirect_stdout(io.StringIO()):
+                left = list(codes)
+                run = lambda extra: (calls.append(extra), left.pop(0))[1]
+                self.assertEqual(regression.run_passes(run, 4, "synthetic"), expected)
+            self.assertEqual(calls[0][:4], ["-n", "4", "--dist", "worksteal"])
+            self.assertEqual(calls[1], ["--ci-pass=alone", "--ci-pass-dir=synthetic"])
+        with redirect_stderr(io.StringIO()), tempfile.TemporaryDirectory(prefix="funds-trace-ci-pass-") as temporary:
+            self.assertEqual(regression.run_passes(lambda extra: 0, 4, temporary), 1)
+
+    def test_ids_from_another_root_are_refused(self):
+        # Such IDs match no entry of ALONE, so timed tests would run beside others.
+        items = [SimpleNamespace(nodeid="../../tmp/passes/tests/test_a.py::test_case")]
+        with self.assertRaisesRegex(ValueError, "repository root"):
+            self.deal(items, 1)
+
+    def test_tests_that_run_alone_exist(self):
+        self.assertEqual([path for path in regression.ALONE if not (ROOT / path).is_file()], [])
 
     def test_the_workflow_runs_and_collects_every_shard(self):
         workflow = (ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8")
@@ -105,7 +198,6 @@ class ClassificationTests(unittest.TestCase):
             "docs/examples/resources/review-skills/demo/SKILL.md",
             "docs/brand/logo.svg", "docs/showcase/demo.mp4",
             "docs/brand/font.woff2", "docs/brand/licenses/NotoSansSC-OFL.txt",
-            "LICENSE",
         ]
         self.assertEqual(ci.classify(paths), flags())
         self.assertEqual(ci.classify([]), flags())
@@ -113,8 +205,14 @@ class ClassificationTests(unittest.TestCase):
     def test_source_boundaries_select_the_expected_groups(self):
         cases = {
             "app/importer.py": flags("python"),
-            "static/graph-view.js": flags("python"),
-            "static/vendor/G6-LICENSE": flags("python"),
+            # The React build bundles static files; desktop tests run static scripts.
+            "static/graph-view.js": flags(*GROUPS),
+            "static/vendor/G6-LICENSE": flags(*GROUPS),
+            "frontend/knowledge/citation.mjs": flags("react", "desktop"),
+            # Packaged with the installer and read by tests/test_desktop_resources.py and desktop/tests.
+            "LICENSE": flags("python", "desktop"),
+            "THIRD_PARTY_NOTICES.md": flags("python", "desktop"),
+            "docs/licensing.en.md": flags("python", "desktop"),
             "tests/test_cases.py": flags("python"),
             "benchmarks/runner.py": flags("python"),
             "run.py": flags("python"),
@@ -241,12 +339,41 @@ class GitDiffTests(unittest.TestCase):
             run.assert_not_called()
 
 
+class AffectedTests(unittest.TestCase):
+    def test_changed_tests_come_first_then_the_closest_to_each_source(self):
+        with tempfile.TemporaryDirectory(prefix="funds-trace-ci-affected-") as temporary:
+            root = Path(temporary)
+            (root / "tests").mkdir()
+            texts = {
+                "test_ci.py": "importer", "test_changed.py": "", "test_importer_rows.py": "importer",
+                "test_many.py": "importer " * 9, "test_some.py": "importer importer",
+                "test_few.py": "importer", "test_other.py": "myimporter importer_v2",
+                "test_view.py": "graph-view.js", "test_view_like.py": "big-graph-view.js",
+            }
+            for name, text in texts.items():
+                (root / "tests" / name).write_text(text, encoding="utf-8")
+            self.assertEqual(ci.affected_tests(
+                ["app/importer.py", "tests/test_changed.py", "tests/test_deleted.py", "tests/test_ci.py",
+                 "static/graph-view.js", "docs/importer.md"], root),
+                ["tests/test_changed.py", "tests/test_importer_rows.py", "tests/test_view.py",
+                 "tests/test_many.py", "tests/test_some.py"])
+            self.assertEqual(ci.affected_tests(["docs/a.md", "scripts/test.py"], root), [])
+            (root / "tests" / "test_desktop_resources.py").write_text("", encoding="utf-8")
+            (root / "tests" / "test_layout.py").write_text("layout_harness.mjs rows.csv", encoding="utf-8")
+            self.assertEqual(ci.affected_tests(["LICENSE", "tests/layout_harness.mjs", "tests/fixtures/rows.csv"], root),
+                             ["tests/test_desktop_resources.py", "tests/test_layout.py"])
+            for index in range(20):
+                (root / "tests" / f"test_part{index}.py").write_text(f"part{index}", encoding="utf-8")
+            self.assertEqual(len(ci.affected_tests([f"app/part{index}.py" for index in range(20)], root)),
+                             ci.RELATED_LIMIT)
+
+
 class GateTests(unittest.TestCase):
     def test_docs_only_and_every_required_group_combination_pass(self):
         for mask in range(8):
             groups = [group for index, group in enumerate(GROUPS) if mask & (1 << index)]
             with self.subTest(groups=groups):
-                ci.check_gate(needs_for(*groups))
+                self.assertIs(ci.check_gate(needs_for(*groups)), True)
 
     def test_plan_failure_cancellation_and_skip_fail(self):
         for result in ("failure", "cancelled", "skipped", None):
@@ -309,7 +436,7 @@ class GateTests(unittest.TestCase):
 
     def test_missing_jobs_and_malformed_outputs_fail(self):
         invalid_needs = [None, [], {}, {**needs_for(), "extra": {"result": "success"}}]
-        for group in ("plan", *GROUPS):
+        for group in ci.JOBS:
             needs = needs_for()
             del needs[group]
             invalid_needs.append(needs)
@@ -332,35 +459,72 @@ class GateTests(unittest.TestCase):
 
 
 class AwaitTrainTests(unittest.TestCase):
-    """Without a full run, Python changes never pass; other changes are unaffected."""
+    """Without a full run, Python changes never report "PR required"; other changes are unaffected."""
 
     def light(self, *groups):
         needs = needs_for(*groups)
         needs["plan"]["outputs"]["full"] = "false"
         if "python" in groups:
             needs["python"] = {"result": "skipped"}
+            needs["affected"] = {"result": "success"}
         return needs
 
-    def test_python_change_without_full_run_waits_for_a_train_after_other_checks_pass(self):
+    def gate(self, needs, name):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, {"CI_NEEDS": json.dumps(needs)}), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            return ci.main(["gate", "--check-name", name]), stdout.getvalue(), stderr.getvalue()
+
+    def test_python_change_without_full_run_passes_its_own_checks_but_not_the_required_one(self):
         for others in ((), ("react",), ("desktop",), ("react", "desktop")):
             with self.subTest(others=others):
-                with self.assertRaises(ci.AwaitTrain):
-                    ci.check_gate(self.light("python", *others))
+                needs = self.light("python", *others)
+                self.assertIs(ci.check_gate(needs), False)
+                self.assertEqual(self.gate(needs, "PR required")[0], 1)
+                code, output, _ = self.gate(needs, self.waiting_name())
+                self.assertEqual(code, 0)
+                self.assertTrue(output.startswith("::notice title=等待集成车次::"))
 
-    def test_failed_light_check_is_reported_as_a_failure_not_as_waiting(self):
-        needs = self.light("python", "desktop")
-        needs["desktop"]["result"] = "failure"
-        with self.assertRaises(ValueError) as caught:
-            ci.check_gate(needs)
-        self.assertNotIsInstance(caught.exception, ci.AwaitTrain)
+    def test_a_result_that_opens_main_is_reported_only_as_the_required_check(self):
+        for needs in (needs_for("python"), needs_for("react"), self.light("react"), self.light()):
+            self.assertEqual(self.gate(needs, "PR required")[0], 0)
+            self.assertEqual(self.gate(needs, self.waiting_name())[0], 1)
 
-    def test_python_must_not_run_or_count_without_a_full_run(self):
+    def test_every_light_job_must_succeed_while_waiting(self):
+        for job in ("affected", "upgrade", "react", "desktop"):
+            for result in ("failure", "cancelled", "skipped", None):
+                needs = self.light("python", "react", "desktop")
+                needs[job]["result"] = result
+                with self.subTest(job=job, result=result), self.assertRaises(ValueError):
+                    ci.check_gate(needs)
+
+    def test_the_prior_library_check_is_required_with_and_without_the_full_run(self):
+        for needs in (needs_for("python"), self.light("python")):
+            for result in ("failure", "cancelled", "skipped", None):
+                needs["upgrade"]["result"] = result
+                with self.subTest(result=result), self.assertRaisesRegex(ValueError, "upgrade must be success"):
+                    ci.check_gate(needs)
+
+    def test_the_affected_job_never_stands_in_for_the_full_run(self):
+        full = needs_for("python")
+        full["affected"] = {"result": "success"}
+        without = {**needs_for("python"), "python": {"result": "skipped"}, "affected": {"result": "success"}}
         # A Python job that somehow ran is rejected rather than taken as the full run.
-        needs = self.light("python")
-        needs["python"] = {"result": "success", "outputs": shard_outputs()}
-        with self.assertRaises(ValueError) as caught:
-            ci.check_gate(needs)
-        self.assertNotIsInstance(caught.exception, ci.AwaitTrain)
+        ran = {**self.light("python"), "python": {"result": "success", "outputs": shard_outputs()}}
+        for needs in (full, without, ran):
+            with self.assertRaises(ValueError):
+                ci.check_gate(needs)
+
+    def waiting_name(self):
+        """The workflow's other name, with the exact condition under which it is used."""
+        workflow = (ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8")
+        names = re.findall(r"^ +(?:name|CHECK_NAME): \$\{\{ needs\.plan\.outputs\.python == 'true' && "
+                           r"needs\.plan\.outputs\.full == 'false' && '([^']+)' \|\| 'PR required' \}\}$",
+                           workflow, re.MULTILINE)
+        self.assertEqual(len(names), 2)  # The job's name and the name the gate verifies.
+        self.assertEqual(names[0], names[1])
+        self.assertNotIn("PR required", names[0])
+        return names[0]
 
     def test_changes_without_python_pass_either_way(self):
         for groups in ((), ("react",), ("desktop",), ("react", "desktop")):
@@ -376,6 +540,7 @@ class AwaitTrainTests(unittest.TestCase):
         self.assertIn('--full "$FULL"', workflow)
         self.assertIn("full: ${{ steps.plan.outputs.full }}", workflow)
         self.assertIn("if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'true'", workflow)
+        self.assertIn("if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false'", workflow)
 
     def test_plan_rejects_a_full_flag_that_is_not_true_or_false(self):
         for value in ("", "True", "yes", "1"):
@@ -383,19 +548,12 @@ class AwaitTrainTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     ci.main(["plan", "--base", "a" * 40, "--head", "b" * 40, "--full", value])
 
-    def test_required_always_reports_on_all_four_jobs(self):
+    def test_required_always_reports_on_every_job(self):
         workflow = (ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8")
         required = workflow.split("  required:\n", 1)[1]
-        self.assertIn("name: PR required", required)
         self.assertIn("if: ${{ always() }}", required)
-        self.assertIn("needs: [plan, python, react, desktop]", required)
-
-    def test_gate_command_titles_the_wait_in_plain_words(self):
-        with patch.dict(os.environ, {"CI_NEEDS": json.dumps(self.light("python"))}):
-            stdout = io.StringIO()
-            with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
-                self.assertEqual(ci.main(["gate"]), 1)
-        self.assertTrue(stdout.getvalue().startswith("::error title=等待集成车次::等待集成车次"))
+        self.assertIn(f"needs: [{', '.join(ci.JOBS)}]", required)
+        self.assertIn('gate --check-name "$CHECK_NAME"', required)
 
 
 class CommandTests(unittest.TestCase):
@@ -418,7 +576,7 @@ class CommandTests(unittest.TestCase):
         for raw, expected in ((json.dumps(needs_for()), 0), ("not json", 1), ("{}", 1), ("", 1)):
             with self.subTest(raw=raw), patch.dict(os.environ, {"CI_NEEDS": raw}):
                 with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                    self.assertEqual(ci.main(["gate"]), expected)
+                    self.assertEqual(ci.main(["gate", "--check-name", "PR required"]), expected)
 
 
 if __name__ == "__main__":
