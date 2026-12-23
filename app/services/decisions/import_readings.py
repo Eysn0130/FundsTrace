@@ -382,7 +382,12 @@ def booked_days(case_id, region, factors):
 _NO_POSTING = re.compile(r"合计|小计|总计|累计|共计|期初|期末|上期|承前|过次|本页|结转余额")
 # A side of a posting, named in a cell above the heading: that cell may be the upper level of the heading.
 _SIDE_WORD = re.compile(r"对方|对手|对端|本方|我方|本端|双方|第三方|关联|收方|付方|收款|付款|汇款|转入|转出|汇入|汇出|受益|商户|户主|单位")
-_TITLE = re.compile(r"\S*(?:明细|流水|清单|对[账帐]单|报表)(?:表|单)?(?:[(（].*[)）])?")
+# The other side alone: a note may name the own side (本方账号：…) or a unit (单位：元), never this one.
+_OTHER_SIDE_WORD = re.compile("|".join(word for word in _SIDE_WORD.pattern.split("|")
+                                       if word not in ("本方", "我方", "本端", "单位")) + "|往来|他行")
+# A note listing column names (账号、户名) heads those columns.
+_LISTED_COLUMNS = re.compile(r"[:：].*(?:[账帐卡]号|[账帐]户|户名|姓名|名称)\s*(?:$|[、,，/和及])")
+_TITLE = re.compile(r"(?=\S*(?:交易|流水|收支|往来明细|对[账帐]|报表))\S*(?:明细|流水|清单|对[账帐]单|报表)(?:表|单)?(?:[(（].*[)）])?")
 _NOTE = re.compile(r"[^:：]+[:：]\s*\S.*|\S*说明")
 
 
@@ -390,7 +395,8 @@ def _title_or_note(text):
     """Whether a cell above a heading can only be the table's title or a note. Any other words may be the
     heading's upper level, which says whose the columns below it are, so they are never taken for a title."""
     text = unicodedata.normalize("NFKC", text).strip()
-    return bool(_NOTE.fullmatch(text) or _TITLE.fullmatch(text) and not _SIDE_WORD.search(text))
+    return bool(_NOTE.fullmatch(text) and not _OTHER_SIDE_WORD.search(text) and not _LISTED_COLUMNS.search(text)
+                or _TITLE.fullmatch(text) and not _SIDE_WORD.search(text))
 
 
 def _record(row, uses, width, scales):
