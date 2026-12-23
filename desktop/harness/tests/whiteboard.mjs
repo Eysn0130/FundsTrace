@@ -69,7 +69,10 @@ function App() {
   window.__reread = () => { setContent(null); setTimeout(() => setContent(whole()), 150); };
   // Or it builds the tab's body anew from the file.
   window.__rebuild = () => { setContent(whole()); setBuilt(count => count + 1); };
-  return <div style={{position: 'fixed', inset: 0}}>{mounted && <Body key={built} content={content} resourceAddress="dsh-resource://file/session/synthetic/board.canvas" />}</div>;
+  const address = 'dsh-resource://file/session/synthetic/board.canvas';
+  // The same file in two tabs side by side, neither reloaded by upstream (its per-tab automatic refresh turned off).
+  if (window.__twice) return <div style={{position: 'fixed', inset: 0, display: 'flex'}}>{['one', 'two'].map(name => <div key={name} className={name} style={{flex: 1, position: 'relative'}}><Body content={content} resourceAddress={address} /></div>)}</div>;
+  return <div style={{position: 'fixed', inset: 0}}>{mounted && <Body key={built} content={content} resourceAddress={address} />}</div>;
 }
 createRoot(document.getElementById('root')).render(<App />);
 `);
@@ -79,11 +82,11 @@ const script = await readFile(path.join(work, 'page.js'), 'utf8');
 
 const card = (id, x, y) => ({ id, type: 'text', x, y, width: 200, height: 80, text: id });
 const browser = await chromium.launch(process.env.FT_CHROMIUM_BINARY ? { executablePath: process.env.FT_CHROMIUM_BINARY } : {});
-async function open(doc, afterSave, lag) {
+async function open(doc, afterSave, lag, twice = false) {
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.setContent('<div id="root"></div>');
-  await page.evaluate(([text, after, lag]) => { window.__initial = text; window.__lag = lag; if (after && after !== '__real') window.__afterSave = () => window[after](); }, [JSON.stringify(doc), afterSave, lag || null]);
+  await page.evaluate(([text, after, lag, twice]) => { window.__initial = text; window.__lag = lag; window.__twice = twice; if (after && after !== '__real') window.__afterSave = () => window[after](); }, [JSON.stringify(doc), afterSave, lag || null, twice]);
   await page.addScriptTag({ content: script });
   if (afterSave === '__real') await page.evaluate(() => window.__real());
   await page.locator('.react-flow__node').first().waitFor();
@@ -245,6 +248,38 @@ try {
     await page.waitForTimeout(1500); await board.settled(true);
     const refused = /已在别处改动/.test(await page.locator('.ftc-state').innerText()), held = (await board.saved()).nodes.length;
     assert.ok(refused ? held === 2 : held === 3, `the other window's content is kept or built on, never written over unseen (refused ${refused}, ${held} cards)`);
+    assert.deepEqual(board.errors, []);
+    await page.close();
+  }
+  {
+    // A file someone else left unreadable is theirs: a board opened on what the tab had kept does not write over it.
+    const board = await open({ nodes: [card('甲', 0, 0)], edges: [] }, '__real', { watch: 60000 });
+    const { page } = board;
+    await page.waitForTimeout(500);
+    await page.getByRole('button', { name: '文字卡', exact: true }).click(); await page.waitForTimeout(1200);
+    assert.equal((await board.saved()).nodes.length, 2);
+    await page.evaluate(() => window.__leave());
+    const broken = (await page.evaluate(() => window.__file.text)).replace('"nodes": [', '"nodes": [,');
+    assert.throws(() => JSON.parse(broken));
+    await page.evaluate(text => window.__elsewhere(text), broken);
+    await page.evaluate(() => window.__back());
+    await page.locator('.react-flow__node').first().waitFor();
+    await page.getByRole('button', { name: '文字卡', exact: true }).click(); await page.waitForTimeout(2500);
+    assert.equal(await page.evaluate(() => window.__file.text), broken, 'the unreadable file is left exactly as it was');
+    assert.notEqual(await page.locator('.ftc-state').innerText(), '已保存');
+    assert.deepEqual(board.errors, []);
+    await page.close();
+  }
+  {
+    // The same file open twice: what one tab saved shows in the other before the other writes anything.
+    const board = await open({ nodes: [card('甲', 0, 0)], edges: [] }, null, null, true);
+    const { page } = board;
+    await page.locator('.two .react-flow__node').first().waitFor();
+    await page.locator('.one').getByRole('button', { name: '文字卡', exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.two .react-flow__node').length === 2, null, { timeout: 8000 });
+    await page.locator('.two').getByRole('button', { name: '分组', exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.one .react-flow__node').length === 3 && JSON.parse(window.__file.text).nodes.length === 3, null, { timeout: 8000 });
+    assert.deepEqual((await board.saved()).nodes.map(node => node.type), ['text', 'text', 'group']);
     assert.deepEqual(board.errors, []);
     await page.close();
   }

@@ -154,7 +154,8 @@ function Board({initial, resourceAddress, host}) {
     if (!next || typeof next !== 'object' || Array.isArray(next)) return;
     const read = fromCanvas(next), compact = compactOf(read.nodes, read.edges, next), h = history.current;
     doc.current = next; base.current = latest.hash; h.file = compact; h.sent = null; h.unsaved = false; h.restoring = false;
-    if (compact === h.last) return;
+    // The same file open in a second tab shares this history: the step can already be there while this board still shows the one before.
+    if (compact === h.last && compact === shown.current) return;
     step(h, compact);
     setNodes(read.nodes); setEdges(read.edges);
   }, []);
@@ -183,7 +184,8 @@ function Board({initial, resourceAddress, host}) {
       if (latest && typeof latest.text === 'string') {
         const there = normal(latest.text);
         if (there === wanted) { base.current = latest.hash; return done(); }
-        if (there !== h.file && there !== h.sent && latest.text.trim()) return elsewhere(latest);
+        // A file that no longer reads as a board was not left that way by this one.
+        if (latest.text.trim() && (there === null || there !== h.file && there !== h.sent)) return elsewhere(latest);
         base.current = latest.hash;
       }
     }
@@ -240,7 +242,7 @@ function Board({initial, resourceAddress, host}) {
       if (base.current !== null && (document.hidden || !board.current?.offsetParent)) return;
       // A step that failed to reach the file is tried again; the write itself checks what the file holds by now.
       const h = history.current;
-      if (h.unsaved && !h.restoring) { pending.current = JSON.stringify(JSON.parse(h.last), null, '\t') + '\n'; setState('正在保存…'); flush(); return; }
+      if (h.unsaved && !h.restoring && shown.current === h.last) { pending.current = JSON.stringify(JSON.parse(h.last), null, '\t') + '\n'; setState('正在保存…'); flush(); return; }
       const latest = await host.read(path, base.current);
       if (stopped || !latest || typeof latest.text !== 'string' || saving.current || pending.current !== null) return;
       if (base.current === null) { if (latest.text.trim()) adopt(latest); else base.current = latest.hash; }
