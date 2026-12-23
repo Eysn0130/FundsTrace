@@ -692,6 +692,36 @@ def test_a_changed_original_and_unseen_rows_are_reported():
     assert report.unverified == {"kept:rows_not_checked": 2}
 
 
+def test_kept_rows_that_cannot_be_fetched_are_unverified():
+    product = Altered(*registered(BOOK))
+    product.kept_pages = lambda *_: iter([None])
+    assert tool.check_file(product, "a.csv", BOOK).unverified == {"kept:page": 1, "kept:rows_not_checked": 3}
+
+
+def test_one_failing_file_does_not_hide_the_rest_or_pass(tmp_path, capsys, monkeypatch):
+    import contextlib
+    import os
+
+    import fastapi.testclient
+
+    for name in ("FUND_DATA_DIR", "MPLCONFIGDIR", "FUNDS_TRACE_LICENSE_SECRET"):    # main 会改写，测试后复原
+        monkeypatch.setenv(name, os.environ.get(name, str(tmp_path)))
+    monkeypatch.setattr(tool.sys, "path", list(tool.sys.path))
+    monkeypatch.setattr(fastapi.testclient, "TestClient", lambda *_, **__: contextlib.nullcontext())
+
+    def check(_product, _name, data):
+        if data == b"bad":
+            raise ValueError("SYN-SECRET")
+        return tool.Report()
+
+    monkeypatch.setattr(tool, "check_file", check)
+    (tmp_path / "a.csv").write_bytes(b"bad")
+    (tmp_path / "b.csv").write_bytes(b"longer")
+    assert tool.main([str(tmp_path)]) == 3
+    printed = capsys.readouterr().out
+    assert "'tool_error:ValueError': 1" in printed and '"files_fully_checked": 1' in printed and "SECRET" not in printed
+
+
 def test_exit_codes_and_failures_carry_no_names(tmp_path, capsys):
     secret = tmp_path / "secret-name"
     secret.mkdir()
@@ -910,6 +940,7 @@ def day_by_day(*rows):
     ([("借", "100.00", "100.00", "甲店"), ("借", "50.00", "150.00", "乙店"), ("贷", "150.00", "0.00", "丙")], ("信用卡对账单",), "liability"),
     ([("出", "1.00", "1000.00", ""), ("进", "100.00", "900.00", "甲"), ("进", "50.00", "850.00", "乙")], ("活期账户明细",), "asset"),
     ([("出", "1.00", "1000.00", ""), ("进", "100.00", "900.00", "取款"), ("进", "50.00", "850.00", "取款"), ("出", "60.00", "910.00", "消费")], (), "unclear"),
+    ([("出", "1.00", "1000.00", ""), ("出", "100.00", "1100.00", "消费贷到账"), ("出", "50.00", "1150.00", "消费贷到账")], (), "unclear"),
     ([("出", "1.00", "1000.00", ""), ("进", "100.00", "900.00", "取款"), ("进", "50.00", "850.00", "取款"), ("出", "60.00", "910.00", "消费退货")],
      (), "asset")])
 def test_savings_and_debt_are_told_apart_only_on_sufficient_grounds(rows, before, kind):
