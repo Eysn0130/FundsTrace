@@ -917,48 +917,27 @@ def test_an_attempt_that_ended_with_a_receipt_keeps_no_first_answers(make_queue,
     assert asked == ["d1-2b", "d3-nano"] * 2 and runtime.leases == [("d1-2b", "d3-nano")] * 2
 
 
-def test_background_work_of_a_case_stops_at_its_run_budget_but_the_users_click_does_not(
-        make_queue, make_case, monkeypatch):
+def test_a_case_past_its_share_goes_behind_the_others_but_is_asked_in_full(make_queue, make_case, monkeypatch):
     monkeypatch.setattr(decision_queue, "RUN_BUDGET_SECONDS", 0.2)
     queue = make_queue(Runtime())
     case, other = make_case(), make_case("Synthetic other case")
-    slow = Domain(case, "m1:h2:c5")
-    slow.during_answer = lambda: threading.Event().wait(0.3)
-    run(queue, slow.item())
-    assert slow.adopted and queue.spent(case) >= 0.2
-    # The rest of this case's background work is left unfinished, without a model call.
-    rest = Domain(case, "m1:h2:c6")
-    run(queue, rest.item())
-    assert rest.asked == [] and (receipt(rest)["outcome"], receipt(rest)["reason"]) == ("failed", "run_budget_exhausted")
-    assert registry.reason_class("run_budget_exhausted") == "unfinished"
-    # Another case has its own budget; the user's click is served and costs no budget.
-    elsewhere = Domain(other, "m1:h2:c5")
-    run(queue, elsewhere.item())
-    assert elsewhere.adopted
+    order = []
+
+    def named(case_id, position, seconds=0):
+        domain = Domain(case_id, position)
+        domain.during_answer = lambda: (order.append(position), threading.Event().wait(seconds))
+        return domain
+
+    slow, rest, clicked = named(case, "m1:h2:c5", 0.3), named(case, "m1:h2:c6"), named(case, "m1:h2:c7")
+    elsewhere = named(other, "m1:h2:c8")
+    run(queue, slow.item(), rest.item(), elsewhere.item())
+    assert order == ["m1:h2:c5", "m1:h2:c8", "m1:h2:c6"] and rest.adopted
+    # The user's click is served at once and costs no share. Switching away does not renew it.
     spent = queue.spent(case)
-    run(queue, rest.item(), front=True)
-    assert rest.adopted and queue.spent(case) == spent
-    # Switching away from the case does not renew its budget.
+    assert spent >= 0.2
+    run(queue, clicked.item(), front=True)
     queue.drop_case(case)
-    assert queue.spent(case) == spent
-
-
-def test_work_left_over_by_a_spent_budget_continues_in_the_next_run(make_queue, make_case, monkeypatch):
-    monkeypatch.setattr(decision_queue, "RUN_BUDGET_SECONDS", 0.2)
-    case = make_case()
-    first = make_queue(Runtime())
-    slow = Domain(case, "m1:h2:c5")
-    slow.during_answer = lambda: threading.Event().wait(0.3)
-    run(first, slow.item())
-    rest = Domain(case, "m1:h2:c6")
-    run(first, rest.item())
-    assert receipt(rest)["reason"] == "run_budget_exhausted"
-    # Within the same run a background trigger adds nothing; another failure would wait for the user too.
-    assert run(first, rest.item()) == [False]
-    first.close()
-    # The next run of the application: the same background trigger asks it again, on that run's budget.
-    second = make_queue(Runtime())
-    assert run(second, rest.item()) == [True] and rest.adopted
+    assert clicked.adopted and queue.spent(case) == spent
 
 
 def test_time_waiting_for_the_conversation_is_not_spent(make_queue, make_case, monkeypatch):
