@@ -6115,12 +6115,20 @@ def _cn_cells(rows, header_no, candidates):
         return frozenset()
     columns = {column for cells in rows if cells for column, cell in enumerate(cells)
                if cell and not (isinstance(cell, str) and len(cell) > 8) and _text(cell).upper() == "CN"}
+    if not columns:
+        return frozenset()
     named = {item["index"]: _text(rows[header_no][item["index"]]) for item in candidates.get("currency", ()) if "index" in item}
+    heads = [_text(cell) for cell in rows[header_no]]
+    # A header printed again ends the region, its currency cell blank or not.
+    again = {number for number, cells in enumerate(rows, 1) if cells and sum(
+        bool(head) and _text(cell) == head for head, cell in zip(heads, cells)) >= 3}
     found = set()
     for column in columns:
         waiting, proved, stated = [], [], False
         for number, cells in enumerate(rows, 1):
             text = _text(cells[column]) if cells and column < len(cells) else ""
+            if number in again and not text:
+                proved, waiting, stated = proved + (waiting if stated else []), [], False
             if not text:
                 continue
             if text == named.get(column) or _norm(text) in _KNOWN_CURRENCY_HEADINGS:

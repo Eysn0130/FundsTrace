@@ -350,7 +350,7 @@ def _notice(value):
 
 _MEASURE_WORD = re.compile(
     r"thousand|hundred|million|billion|yuan|jiao|qian|wan|dollar|pound|scale|unit|factor|amount|balance|rate|ratio|percent|"
-    r"times|multipl|divid|conver|curren|exchange", re.I)
+    r"times|multipl|divid|conver|curren|exchange|cents|penny|pence|mille|grand|lakh|crore|kilo|decimal|danwei|beilv|express", re.I)
 
 
 def _is_reference(token):
@@ -431,16 +431,19 @@ def _exchange_label(tail):
     return codes[1] if codes[0] != codes[1] and source._ISO_CURRENCIES.issuperset(codes) else None
 
 
+# Two typed letters, none of which starts a scale, a unit or a sub-unit (K W M B T Y Q F J H D S), and no country's code.
+_INITIALS = re.compile(r"(?!CC|CG|CL|CN|CR|CV|CX|CZ|GG|GL|GN|GP|GR|LC|LR|LV|NC|NG|NL|NP|NR|NZ|PG|PL|PN|PR|VC|VG|VN)[CGLNPRVXZ]{2}", re.I)
+_NO_PARTY = re.compile(r"\b(?:in|per|all|as|by|each|every|sen|hao|fen|li|total|figures?|sums?)\b", re.I)
+
+
 def _aside(tail, amount):
-    """A remark that is the row's own amount, a foreign party, or two to four letters none of which stands for a scale."""
+    """A remark that is the row's own amount, a foreign party, or two letters that can state no scale."""
     if re.fullmatch(r"[0-9]{4,12}", tail):
         return amount == Decimal(tail) and not _SMALL_SCALE.fullmatch(tail)
     party = re.fullmatch(r"[0-9]{6,16},([a-z][a-z .,&()'-]{7,60})", tail, re.I)  # an account number and a foreign name
     if party:
-        return not (_metered(party[1]) or _statement(tail) or _note_unit_cue(tail))
-    return bool(re.fullmatch(r"[a-z]{2,4}", tail, re.I) and not re.search("[kwmbt]", tail, re.I)
-                and not _SMALL_SCALE.fullmatch(tail) and not _names_code(tail) and not _METER.search(tail)
-                and not _MEASURE_WORD.search(tail) and not _statement(tail) and not _note_unit_cue(tail))
+        return not (_metered(party[1]) or _NO_PARTY.search(party[1]) or _statement(tail) or _note_unit_cue(tail))
+    return bool(_INITIALS.fullmatch(tail))
 
 
 def _printed_currencies(rows, candidates):

@@ -731,7 +731,9 @@ MEASURES = """以分计 按分计 单位：万元 金额单位：万元 SYN6584D
 US$ HK$ S$ 佰 拾 百 SYN6584D以K计 SYN6584D万 SYN6584D省略三位
 12500W 123456W 1234567K 12345678K SCALE1024 UNIT0100 AMOUNT0100 WANYUAN0001 THOUSAND0001 RATE7250 FACTOR0100 PERCENT0100
 USDTOHKD7800 CURRENCYHKD0001 CNYPERUSD7100 120000 125000 01000000 英磅 翻番 翻十番 精确到十 美纸 坡纸 十进 对半 半数
-数据已扩10000 数据增大10000 inK kilo tens""".split()
+数据已扩10000 数据增大10000 inK kilo tens
+US USA SG JP JPN EU CN CNH SEN HAO HUND 98765432,EXPRESSED-IN-SEN 98765432,ALL-IN-SEN 98765432,PER-MILLE
+CENTS1234 LAKH1234 CRORE1234 GRAND1234 KILO1234 DANWEI1234 BEILV0100 DECIMAL2024""".split()
 
 
 @pytest.mark.parametrize("tail", MEASURES)
@@ -906,6 +908,10 @@ def test_v3_a_later_region_proves_nothing_for_an_earlier_one():
     regions = [["CN"] * 30, ["CNY"] * 5 + ["CN"] * 25, ["CN"] * 10]
     lines = [line for part in regions for line in cn_member(part).decode().splitlines()]
     assert currency_held(("\n".join(lines) + "\n").encode())[1] == [*range(2, 32), *range(64, 74)]
+    # Nor where the second heading leaves its currency cell blank.
+    lines = lines[:62]
+    lines[31] = lines[31].replace("交易币种", "")
+    assert set(range(2, 32)) <= set(currency_held(("\n".join(lines) + "\n").encode())[1])
 
 
 @pytest.mark.parametrize("heading", ["账户币种", "结算币种", "币种名称", "原币种", "币种说明"])
