@@ -66,6 +66,8 @@ _UNIT = re.compile(r"[百千万亿][一-鿿]{0,3}元|\d\s*(?:[百千万亿]|分(
                    r"|单位\s*[百千万亿角分]|金额单位(?!\s*(?:为|[:(])\s*(?:人民币)?元)|\([百千万亿角分]元?\)|^[百千万亿角分]$"
                    r"|(?:以|按|均|都|皆)为?(?:[百千万亿]+元?|[角分])(?:为单位|计|$|[^一-鿿])")
 _OTHER_KIND = re.compile("冻结|查封|扣划|止付|措施|证件|开户|销户|任务流水|请求单|查询结果|反馈结果")
+# A heading that may be of money moved, though no column of the import's. An amount frozen has not moved.
+_MOVED = re.compile("^(?!.*(?:冻结|查封|止付)).*(?:额|借方|贷方|收入|支出|存入|支取|发生|付款|收款|记账)")
 # What a figure may be multiplied by: 分 and 角 up to 亿.
 _SCALES = tuple(Decimal(10) ** power for power in range(-2, 9))
 _CENT = Decimal("0.01")
@@ -119,7 +121,8 @@ def _another_kind(heading, profile):
     """Whether these headings, all written, are of a list of another kind: no time, amount or balance of a posting."""
     names = [_plain(heading.get(n, ("", ""))[1]) for n in range(1, max(heading, default=0) + 1)]
     columns = table_import._candidates(names, profile)
-    return (len(names) > 1 and all(names) and any(map(_OTHER_KIND.search, names)) and not any(
+    return (len(names) > 1 and all(names) and any(map(_OTHER_KIND.search, names))
+            and not any(map(_MOVED.search, names)) and not any(
         columns.get(role) for role in ("trade_time", "amount", "income_amt", "expense_amt", "balance")))
 
 
