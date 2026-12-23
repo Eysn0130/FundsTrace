@@ -52,6 +52,7 @@ Input, one ``Row`` per posting
     ``folds``    {key of a copy: key of the row it repeats}, as decided elsewhere (two exports of one ledger).
                  The copy is answered ``COPY`` and takes no part; the row it repeats must be given.
     ``unsettled``  keys whose repetition is undecided: they take part, and no interval holding one is closed.
+                   The rows about them are judged as if they stood.
     ``shared``   the key is known to hold several sub-accounts' balances. The rows are then told apart by balance
                  alone, and no answer is ``ONLY``: ``prior`` with the reason "one_continuation" is a lead (the
                  one series that can carry the row on; a row that begins another series may stand there by

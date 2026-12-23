@@ -11,8 +11,9 @@ themselves. Pure functions over a ``Ledger``; nothing is chosen, and what was no
     ``complete``  every way is in ``ways``. False: there may be others, and ``reasons`` says why ("limit",
                   "too_many", a row that could not be read or placed, "unsettled_copy", directions that may be
                   the wrong way round, "repeat_or_real": it may repeat a row that is not found here,
-                  "loose_edge": a round at an end or beside a gap, which a lost row could have turned).
-                  **Not complete is never "no gap"**, however the ways listed look.
+                  "loose_edge": a round at an end or beside a gap, which a lost row could have turned,
+                  "no_order": rows of one moment under a shared key).
+                  **Then only ``closed`` says "no gap"**, however the ways listed look.
     ``ways``      each a ``Joining``: ``chains`` of rows, and ``left_out``, the rows of the interval it takes
                   for another print of a row that stands. Rows alike in time, amount and balance may change
                   places: for an interval one naming is given, for a row every place that may be its own.
@@ -28,7 +29,9 @@ Which ways there are
     to leave out. Two kinds count: the orders with the fewest gaps when all rows are taken for real, and those
     with as few as leaving out prints can reach. So a print that closes only when it is left out is shown both ways:
     the balances do not say that it is one. A way too many may be listed where the other print is far off, never one
-    too few but for what ``ledger_sequences`` does not find either: a round printed again more than half a day later.
+    too few but for what ``ledger_sequences`` does not find either: a round printed again more than half a day
+    later, or that takes longer than that itself. ``closed`` may then hold for a row that could be left out with
+    such a round; no gap is hidden by it.
 
 A key known to hold several sub-accounts (``shared``)
     A way divides the rows into series, as few as the balances allow. A series that starts at a balance nobody left
@@ -357,7 +360,7 @@ def _parts(events):
 
 def _pairings(events, unmet, spent):
     """Every way to take up arrivals by later departures that leaves only ``unmet`` departures without one."""
-    if len(events) > SEARCH:
+    if len(events) > SEARCH // 4:           # each way open keeps its own list of what waits
         raise _TooMany
     waiting_for = [(0, (), unmet, None)]        # the pairs so far, each with those before it
     while waiting_for:
