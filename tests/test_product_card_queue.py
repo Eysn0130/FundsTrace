@@ -27,7 +27,7 @@ SYN_HELD = claims.Verified("supported", "SYN-AMOUNT", "synthetic_path")
 def calibrate(monkeypatch, runtime, domain, claim, path, question, first=.75, reviewed=.90):
     """Add one synthetic entry for this runtime's model configuration. Never a real unit's figures."""
     model = calibration.model_revision(runtime, review_round.REVIEW_VERSION)
-    entry = calibration.Entry(domain, claim, path, question, model, first, reviewed, 40, 0, "c" * 64)
+    entry = calibration.Entry(domain, claim, path, question, model, first, reviewed, 300, 0, "c" * 64)
     monkeypatch.setattr(calibration, "ENTRIES", (*calibration.ENTRIES, entry))
     return entry
 
@@ -187,7 +187,7 @@ def _test_card(client, cid, anchor, target, token=None, *, check_only=False, pro
             return "refuted"
         return SYN_HELD if proof == "supported" else proof
 
-    def publish(code):
+    def publish(code, _grant):
         if not claims.checked(verify(code)).supported:
             return False
         client.app.state.model_runtime.published.append((cid, target, token, owner.revision, code))
@@ -214,7 +214,7 @@ def test_revocation_during_proof_cannot_settle_the_next_card(client, make_case, 
     def enqueue(verify):
         return card_queue._schedule(
             client.app, "trace", "sample:7", None, "1", "syn", TEST_POLICY, {"row": 7}, "SYN",
-            {"C7": "SYN"}, {}, {}, {"case_id": cid}, verify, lambda code: runtime.published.append(code) or True,
+            {"C7": "SYN"}, {}, {}, {"case_id": cid}, verify, lambda code, _grant: runtime.published.append(code) or True,
             check_only=False, review_owner=object(), validate=lambda: live)
 
     assert enqueue(expired)["state"] == "pending"

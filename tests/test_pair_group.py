@@ -19,6 +19,10 @@ from test_product_card_queue import calibrate, local, _settled
 from test_trace_review import review
 
 
+# The closure proof refuses with its bare code; the check of one posting on each side names what is missing.
+REFUSED = {"proof_failed", "pair_text_objects", "pair_ledger_open", "pair_shape_unsupported"}
+
+
 def _books(client, make_case, mode="linked"):
     cid = make_case("Synthetic dual ledgers")
     paid = [row("10:00:00", A, B, "借", 43, 957, "SN-P008", "本次收款行交易流水号 SN-R009")]
@@ -70,8 +74,8 @@ def _books(client, make_case, mode="linked"):
 
 
 def _question():
-    from app.services.decisions import evidence_pair, investigate
-    return card_queue.question_version(pair_group.POLICY, evidence_pair.VERSION, investigate.VERSION)
+    from app.services.decisions import evidence_pair, investigate, pair_assessed
+    return card_queue.question_version(pair_group.POLICY, evidence_pair.VERSION, investigate.VERSION, pair_assessed.VERSION)
 
 
 def _runtime(local, monkeypatch, choice="R2", reviewed=None):
@@ -159,8 +163,10 @@ def test_clock_matching_must_be_forced_in_the_complete_closed_books(
     assert card["review"]["model_check"]["domain"] == "pair"
     result = _settled(client, cid, "pair")
     assert result["outcome"] == ("adopted" if accepted else "undecided")
-    assert len(runtime.seen) == 2
-    if mode in {"forced", "forced-empty", "ambiguous"}:
+    # Where the program could accept no answer at all, no model is asked.
+    asked = mode in {"forced", "forced-empty"} or accepted
+    assert len(runtime.seen) == (2 if asked else 0)
+    if mode in {"forced", "forced-empty"}:
         assert set(runtime.seen[0][2]) == {"R2", "R4", "DEFER"}
         assert len(json.loads(runtime.seen[0][1])["账簿原行"]) == 4
     if mode == "forced-empty":
@@ -178,11 +184,12 @@ def test_clock_matching_must_be_forced_in_the_complete_closed_books(
 
 def test_model_folds_expire_on_a_competing_import_and_source_withdrawal(client, make_case, local, monkeypatch):
     cid, anchor, peer, right = _books(client, make_case)
-    runtime = _runtime(local, monkeypatch, "R1")
+    runtime = _runtime(local, monkeypatch)
     review(client, cid, peer)
     assert _settled(client, cid, "pair")["outcome"] == "adopted"
     assert state(client, cid) == (5, "47.00", 0)
-    assert json.loads(runtime.seen[0][1])["锚点"] == "R2"
+    # One payment and one receipt are one question, whichever of them is opened.
+    assert json.loads(runtime.seen[0][1])["锚点"] == "R1"
     monkeypatch.delattr(client.app.state, "model_runtime")
     register(client, cid, book("extra.csv", [row("10:00:50", B, A, "贷", 43, 586, "SN-R012")]))
     assert state(client, cid) == (7, "133.00", 1)
@@ -431,7 +438,7 @@ def test_failed_proof_is_preserved_but_does_not_suppress_unmeasured_v4(client, m
         former.setattr(pair_group, "POLICY", prior)
         runtime.response = "R4"
         review(client, cid, anchor)
-        assert _settled(client, cid, "pair")["reason"] == "proof_failed"
+        assert _settled(client, cid, "pair")["reason"] in REFUSED
     assert pair_group.POLICY == "mirror-group-correspondence-v4"
     runtime.response = "R2"
     review(client, cid, anchor)
@@ -498,7 +505,7 @@ def test_the_entire_pair_and_both_bookends_must_exclude_every_gap(
     assert before[2] == 1
     _runtime(local, monkeypatch)
     assert review(client, cid, anchor)["review"]["model_check"]["domain"] == "pair"
-    assert _settled(client, cid, "pair")["reason"] == "proof_failed"
+    assert _settled(client, cid, "pair")["reason"] in REFUSED
     assert state(client, cid) == before
     assert not db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])
 
@@ -526,7 +533,7 @@ def test_a_journal_claim_cannot_exclude_a_rival_without_the_matching_local_cell(
     _, anchor, _, _ = _books(client, lambda _: cid)
     _runtime(local, monkeypatch)
     review(client, cid, anchor)
-    assert _settled(client, cid, "pair")["reason"] == "proof_failed"
+    assert _settled(client, cid, "pair")["reason"] in REFUSED
     assert state(client, cid) == (7, "92.00", 1)
 
 
@@ -545,7 +552,7 @@ def test_a_split_clock_cannot_supply_the_missing_day_even_if_its_digits_look_lik
     assert source["rows"][3]["disposition"] == "unresolved"
     _runtime(local, monkeypatch)
     review(client, cid, anchor)
-    assert _settled(client, cid, "pair")["reason"] == "proof_failed"
+    assert _settled(client, cid, "pair")["reason"] in REFUSED
     assert state(client, cid) == (7, "92.00", 1)
 
 
@@ -591,7 +598,7 @@ def test_gap_days_stream_past_the_page_limit_and_check_the_last_journal_batch(cl
 
 
 def test_over_budget_gaps_are_unfinished_and_never_excluded(client, make_case, local, monkeypatch):
-    cid, anchor, _, _ = _books(client, make_case)
+    cid, anchor, _, _ = _books(client, make_case, "forced")
     assert pending_clock.outside_window(cid, None, None)
     _gaps(client, cid, "20410101123456", "2041-06-01 11:34:22")
     assert not pending_clock.outside_window(cid, None, None)
@@ -603,12 +610,13 @@ def test_over_budget_gaps_are_unfinished_and_never_excluded(client, make_case, l
     monkeypatch.setattr(pending_clock, "MAX_PENDING", 1)
     assert pending_clock.over_budget(cid)
     assert not pending_clock.outside_window(cid, date(2041, 3, 1), date(2041, 3, 3))
+    before = state(client, cid)
     runtime = _runtime(local, monkeypatch)
     assert review(client, cid, anchor)["review"]["model_check"]["state"] == "unresolved"
     result = _settled(client, cid, "pair")
     assert (result["outcome"], result["reason"]) == ("over_budget", "input_over_budget")
     assert registry.reason_class(result["reason"]) == "unfinished"
-    assert not runtime.seen and state(client, cid) == (7, "92.00", 1)
+    assert not runtime.seen and state(client, cid) == before
 
 
 def test_two_gap_members_use_one_source_snapshot_and_their_own_physical_rows(client, make_case, monkeypatch):

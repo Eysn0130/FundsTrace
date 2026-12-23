@@ -4641,9 +4641,12 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         basis = {"facts": facts, "score_same": rows[0]["score_same"]}
         if actor == "model":
             if (not model_proof or scope != "pair" or verdict != "same"
-                    or frozenset(named) in standing or model_proof["revision"] != _model_revision(case_id)):
+                    or frozenset(named) in standing or model_proof["revision"] != _model_revision(case_id)
+                    or _user_paired(case_id, named)):
                 raise changed
             basis["model_proof"] = model_proof
+        else:
+            _pause_overturned(case_id, stated, verdict)
         basis = json.dumps(basis, ensure_ascii=False)
         now, decision_ids = datetime.now(timezone.utc).replace(tzinfo=None), []
         for offset, stated_members in enumerate(stated):
@@ -4662,6 +4665,33 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         revision = analysis_snapshot.revision(case_id)
     return {"decision_id": decision_id, "group_key": group, "verdict": verdict, "analysis_revision": revision}
+
+
+def _user_paired(case_id, named):
+    """Whether the user answered that one of these records is one transfer with some record. The answer may
+    be waiting (see _applies): it is still the user's, and a model never takes its record for another pair."""
+    decisions = _decisions(case_id)
+    rows = _present(case_id, {flow_id for item in decisions.values() for flow_id in item["sides"]})
+    return any(relation == "same" and pair & named and decisions[key]["actor"] == "user"
+               for pair, (relation, key) in pair_facts(case_id, decisions, rows).items())
+
+
+def _pause_overturned(case_id, stated, verdict):
+    """The user contradicts assessed conclusions: each one's unit writes nothing more on this computer.
+
+    Read from every recorded model answer, one an import has since set aside included: it was wrong all the
+    same. "Separate" contradicts the pair it names, "same" every other pair of its two records."""
+    from .services.decisions import calibration
+
+    rows = db.q_raw("""select d.decision_id,json_extract_string(try_cast(d.basis_json as json),'$.model_proof.unit') unit,
+            list(distinct m.flow_id) ids
+        from mirror_decisions d join mirror_decision_members m on m.case_id=d.case_id and m.decision_id=d.decision_id
+        where d.case_id=? and d.actor='model' group by all""", [case_id])
+    for row in rows:
+        pair = set(map(int, row["ids"]))
+        if row["unit"] and any(pair <= set(ids) if verdict == "separate" else pair & set(ids) and pair != set(ids)
+                               for ids in stated):
+            calibration.pause(row["unit"])
 
 
 OPEN_PAIR_LIMIT = 4096
