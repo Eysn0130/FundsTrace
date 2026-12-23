@@ -93,6 +93,11 @@ class ShardTests(unittest.TestCase):
         [matrix] = re.findall(r"^ +part: \[([0-9, ]+)\]$", workflow, re.MULTILINE)
         numbers = [int(number) for number in matrix.split(",")]
         self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
+        # Dealt to another number than the machines there are, tests would be lost without a failure.
+        affected = workflow.split("\n  affected:\n", 1)[1].split("\n  upgrade:\n", 1)[0]
+        self.assertIn("PART: ${{ matrix.part }}\n          PARTS: ${{ strategy.job-total }}\n", affected)
+        self.assertIn('--ci-shard "$PART" --ci-shards "$PARTS" "${tests[@]}"', affected)
+        self.assertEqual(re.findall(r"^ +if: matrix.*$", affected, re.MULTILINE), ["        if: matrix.part == 1"])
 
     def test_each_shard_reports_the_same_collection_and_its_own_count(self):
         items = [SimpleNamespace(nodeid=f"tests/test_\u5408\u6210.py::test_case[{index}]") for index in range(25)]
