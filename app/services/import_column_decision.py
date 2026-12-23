@@ -114,8 +114,12 @@ def supersede(request):
     current = request.get(KEY) or {}
     decisions = list(current.get("decisions", ()))
     if frozen_readings(request):
-        # They were proved with the columns the user now changes.
-        _store(request, decisions, list(current.get("superseded", ())), list(current.get("rejected", ())), [])
+        # Units and day orders were proved with the columns the user now changes. Which row is the
+        # heading was not, and without it there is no column for the user to choose.
+        from .decisions import import_readings
+
+        kept = [item for item in frozen_readings(request) if item["reading"] == import_readings.HEADER]
+        _store(request, decisions, list(current.get("superseded", ())), list(current.get("rejected", ())), kept)
     if decisions:
         _store(request, [], [*current.get("superseded", ()), *decisions][-64:], list(current.get("rejected", ())))
         # A confirmation the user went back on is not offered again, and a
@@ -455,8 +459,9 @@ def _reading(case_id, import_id, session, request, choice, revision, original):
     if staged["reading"] == import_readings.HEADER:
         rows = import_queue.member_rows(original(), session, scope["member_path"], staged["encoding"], staged["sheet"],
                                         scope["region_last_row"], profile) if bound else None
-        if (not rows or staged["proof"].get("version") != import_readings.HEADER_VERSION
-                or import_readings.header_row(rows, profile) != scope["header_row"]
+        find = {import_readings.HEADER_VERSION: import_readings.header_row,
+                import_readings.OPEN_HEADER_VERSION: import_readings.open_header}.get(staged["proof"].get("version"))
+        if (not rows or find is None or find(rows, profile) != scope["header_row"]
                 or staged["header_sha256"] != import_queue._header_digest(rows[scope["header_row"]])):
             raise ServiceError(422, "column_decision_unproven", "原件不足以核定这张表的表头行，请重新预览")
         return entry

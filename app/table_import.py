@@ -8840,6 +8840,8 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
             raise ModelColumnError("请在原表区核对列用途及计量单位")
         if field in _MODEL_CONFIRM_HEADINGS and basis != RULE_COLUMN_BASIS and (
                 field not in _model_confirm_headings(_text(headers[index]), profile, READING_PROFILES)
+                # The user may name the time or the amount of a table that has none, whatever its heading says.
+                and not (basis == "manual_override" and field in ("trade_time", "amount"))
                 or field == "trade_no" and query_owner):
             raise ModelColumnError("请在原表区核对列用途及计量单位")
         if any(candidates.get(covered) for covered in _MODEL_COVERS[field]):

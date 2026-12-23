@@ -38,6 +38,7 @@ DAY_PLACES, DAY_MONTHS = 5, 3
 _NEAR_DAYS = 5
 _WITNESS_ROWS = 3
 HEADER_VERSION = "header-row-aliases-v1"
+OPEN_HEADER_VERSION = "header-row-open-v1"
 # A heading row stands near the top; a later one belongs to a further table and stays open.
 HEADER_SCAN = 60
 _WORDS = {Decimal("0.01"): "分", Decimal("0.1"): "角", Decimal(1): "元", Decimal(1000): "千元", Decimal(10000): "万元"}
@@ -397,6 +398,14 @@ def _upper_level(text):
     return bool(_GROUP_LABEL.fullmatch(text) or _SIDE_WORD.search(text) or _PARTY_WORD.search(text) and not _TITLE_END.search(text))
 
 
+def _named(headings, profile):
+    """The uses the ordinary reading gives a heading row, in the words the reader itself knows."""
+    from app import table_structure_reading
+
+    with table_structure_reading.reading(True):
+        return table_import._candidates(headings, profile)
+
+
 def _record(row, uses, width, scales):
     """Whether one original row states a posting under `uses` {column: field}, every typed cell readable.
     `scales` {column: factor or None} is what each money heading names."""
@@ -493,7 +502,7 @@ def header_row(rows, profile):
                 or any(any(char.isdigit() for char in text) for text in names.values())):
             continue
         width = max(names)
-        known = table_import._candidates([names.get(n, "") for n in range(1, width + 1)], profile)
+        known = _named([names.get(n, "") for n in range(1, width + 1)], profile)
         uses = {item["index"] + 1: field for field, items in known.items() for item in items
                 if type(item.get("index")) is int}
         money = {n for n, field in uses.items() if field in table_import._MODEL_COVERS["amount"]}
@@ -515,7 +524,82 @@ def header_row(rows, profile):
     return fits[0] if len(fits) == 1 else None
 
 
-def staged(scope, headings, reading, column, value, parser):
+# What a posting names beside its time and its amount. A list of balances or of accounts names none.
+_MOVES = frozenset(("direction", "income_amt", "expense_amt"))
+_OTHER_SIDE = frozenset(("counter_name", "counter_account", "payer_name", "payer_account", "payee_name", "payee_account"))
+_ENTRY = frozenset(("summary", "trade_no", "balance"))
+# How much of a column has to be written in the missing item's form for it to be that item at all.
+_FORMED = Decimal("0.9")
+
+
+def open_header(rows, profile):
+    """The heading row of a ledger that names all but its time or its amount, or None.
+
+    Less is asked than of ``header_row`` because less follows: the row is taken for
+    the heading and nothing else, every row below stays held, and which column is
+    the missing one is left to the questions and to the user. A list that is no
+    ledger (balances, account details, a cover page) must not be opened so:
+
+    - the row names at least four uses the rules know, in distinct headings without digits, one of
+      them the time or the amount and not both;
+    - they are a posting's: a direction or a split amount, or the other party beside a summary, a number or a balance;
+    - a column no rule knows is written as the missing item throughout (dates, or money);
+    - the known time and money columns are written so too;
+    - no other row of the first lines could be the heading, one printed again excepted,
+      and none above it is an upper level."""
+    from . import import_queue
+
+    written = {number: {column: str(text).strip() for column, text in cells.items()
+                        if text is not None and str(text).strip()} for number, cells in sorted(rows.items())}
+    written = {number: cells for number, cells in written.items() if cells}
+
+    def dated(text):
+        return table_import._time(text) is not None
+
+    def money(text):
+        return not re.fullmatch(r"\d{8,}", text) and any(_scaled(text, one) is not None for one in _WORDS)
+
+    fits = []
+    for number, names in written.items():
+        if number > HEADER_SCAN:
+            break
+        if (len(names) < 5 or len(set(names.values())) != len(names)
+                or any(any(char.isdigit() for char in text) for text in names.values())):
+            continue
+        width = max(names)
+        known = _named([names.get(n, "") for n in range(1, width + 1)], profile)
+        uses = {item["index"] + 1: field for field, items in known.items() for item in items
+                if type(item.get("index")) is int}
+        given = set(uses.values())
+        amounts = {n for n, field in uses.items() if field in table_import._MODEL_COVERS["amount"]}
+        times = {n for n, field in uses.items() if field == "trade_time"}
+        if (bool(amounts) == bool(times) or len(given) < 4
+                or not (given & _MOVES or given & _OTHER_SIDE and given & _ENTRY)):
+            continue
+        body = [cells for below, cells in written.items() if below > number and cells != names]
+        entries = [cells for cells in body if len(cells) * 2 >= len(names)]
+
+        def formed(column, form):
+            texts = [cells[column] for cells in entries if cells.get(column)]
+            return bool(texts) and sum(map(form, texts)) >= _FORMED * len(texts) and len(texts) * 2 >= len(entries)
+
+        missing = dated if amounts else money
+        if (not entries or not all(formed(n, dated) for n in times)
+                or not any(formed(n, money) for n in amounts) and amounts
+                or not any(formed(n, missing) for n in names if n not in uses
+                           and not import_queue._private_identity(names[n]))):
+            continue
+        fits.append((number, names))
+    if not fits or any(names != fits[0][1] for _number, names in fits):
+        return None
+    number, names = fits[0]
+    above = [text for line, cells in written.items() if line < number for text in cells.values()]
+    if any(_upper_level(text) for text in above if not re.search(r"[:：]\s*\S", text)):
+        return None
+    return number
+
+
+def staged(scope, headings, reading, column, value, parser, *, opened=False):
     """What is kept of one settled reading: positions, the word and digests, no cell value."""
     from . import import_queue
 
@@ -524,5 +608,5 @@ def staged(scope, headings, reading, column, value, parser):
                                                   "region_last_row", "preview_revision")},
             "header_sha256": import_queue._header_digest(headings),
             "proof": {"kind": KIND, "parser": parser, **(
-                {"version": HEADER_VERSION} if reading == HEADER else
+                {"version": OPEN_HEADER_VERSION if opened else HEADER_VERSION} if reading == HEADER else
                 {"version": DAY_VERSION if reading == DAY else VERSION, "policy": import_balance_proof.POLICY})}}

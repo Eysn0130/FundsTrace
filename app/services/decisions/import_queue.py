@@ -156,14 +156,38 @@ def _open_fields(unique, reasons, present=frozenset(), *, hints=frozenset()):
     if timed and held & amounts:
         possible = set(import_columns.FIELDS) | hints
     elif held & amounts and "missing_time" in reasons:
-        possible = hints & {"trade_time"}
+        possible = {"trade_time"}
     elif _LEDGER_TIME in held and "missing_amount" in reasons:
-        possible = hints & {"amount"}
+        possible = {"amount"}
     else:
         return []
     return [field for field in import_columns.COLUMN_TARGETS
             if field in possible and not (held | present) & table_import._MODEL_COVERS[field]
             and (field not in _NEEDS or reasons & _NEEDS[field])]
+
+
+def _missing(fields):
+    """The one item a table cannot be booked without, where that is what it lacks, else None."""
+    return fields[0] if len(fields) == 1 and fields[0] in ("trade_time", "amount") else None
+
+
+def _lacks(region, field):
+    """Whether this is the one item without which the region books nothing: its column is told by what it
+    writes, and only the user, or a proof over the whole table, may place it under an unfamiliar heading."""
+    money = {"amount", "income_amt", "expense_amt"}
+    given = set(region.decided.values())
+    return (field == "trade_time" and "trade_time" not in given and bool(money & given)
+            or field == "amount" and "trade_time" in given and not money & given)
+
+
+def _written_as(field, column, cells, header):
+    """Whether an open column writes dates, or money, wherever it writes at all: what its heading does not say."""
+    texts = [text for row, found in cells.items() if row != header for cell in found if cell["column"] == column
+             and cell["value"] is not None and (text := str(cell["value"]).strip())]
+    if field == "trade_time":
+        return bool(texts) and all(table_import._time(text) is not None for text in texts)
+    return bool(texts) and not all(re.fullmatch(r"\d{8,}", text) for text in texts) and all(
+        _chain_money(text) is not None for text in texts)
 
 
 def _present_fields(summary):
@@ -372,7 +396,8 @@ def _layout(case_id, import_id, preview):
             continue
         askable = set(fields) - RULE_ONLY_FIELDS
         if not askable.intersection(import_columns.FIELDS):
-            targets = [n for n in targets if askable.intersection(hints[n])]
+            # The item a table cannot be booked without is asked of any open column written as one (plan).
+            targets = [n for n in targets if askable.intersection(hints[n]) or askable == {_missing(fields)}]
         open_cells.append((key, fields, targets, private))
     return session, manifest, revision, members, regions, reserved, open_cells
 
@@ -491,7 +516,8 @@ def plan(case_id, import_id, preview, *, layout=None):
             # Only extended roles require a compatible heading. In particular
             # a column of unfamiliar direction markers is still askable.
             roles = _column_roles(headings[n], profile)
-            choices = tuple(field for field in fields if field in import_columns.FIELDS or field in roles)
+            choices = tuple(field for field in fields if field in import_columns.FIELDS or field in roles
+                            or field == _missing(fields) and _written_as(field, n, cells, header))
             if not choices:
                 skipped.append((position, key, COLUMN_ROLE_CONFLICT))
             elif all_status_held and set(choices) <= {"summary", "channel"}:
@@ -1025,7 +1051,7 @@ def _field_shape(field, column, region, profile):
     on the user's repreview, including documentary units and row conflicts.
     """
     heading = region.headings.get(column, "")
-    if (column in region.decided or field not in _column_roles(heading, profile)
+    if (column in region.decided or field not in _column_roles(heading, profile) and not _lacks(region, field)
             or table_import._MODEL_COVERS[field].intersection(region.decided.values())):
         return "misfits"
     cells = region.cells.get(column, ())
@@ -1405,20 +1431,25 @@ def settle_headers(case_id, import_id, preview):
                     break
                 encoding, sheet = members[path]["encoding"], document.get("sheet", "")
                 rows = member_rows(source, session, path, encoding, sheet, last, profile)
-                if rows and (header := import_readings.header_row(rows, profile)) is not None:
-                    chosen.append((path, header, last, encoding, sheet, rows[header]))
+                if not rows:
+                    continue
+                opened = (header := import_readings.header_row(rows, profile)) is None
+                if opened:
+                    header = import_readings.open_header(rows, profile)
+                if header is not None:
+                    chosen.append((path, header, last, encoding, sheet, rows[header], opened))
     except (OSError, ServiceError):
         chosen = []
     before = preview
     try:
         for start in range(0, min(len(chosen), RULE_BATCH * RULE_ATTEMPTS), RULE_BATCH):
             receipts = []
-            for path, header, last, encoding, sheet, headings in chosen[start:start + RULE_BATCH]:
+            for path, header, last, encoding, sheet, headings, opened in chosen[start:start + RULE_BATCH]:
                 scope = {"source_sha256": session["sha256"], "member_path": path, "header_row": header,
                          "region_last_row": last, "preview_revision": revision}
                 position = f"{revision[:12]}:{ordinals.index(path)}:{header}:{import_readings.HEADER}"
                 _stage(case_id, import_id, revision, position, {
-                    **import_readings.staged(scope, headings, import_readings.HEADER, None, None, profile),
+                    **import_readings.staged(scope, headings, import_readings.HEADER, None, None, profile, opened=opened),
                     "encoding": encoding, "sheet": sheet})
                 receipts.append(position)
             try:
