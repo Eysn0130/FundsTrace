@@ -454,8 +454,8 @@ def run_sample(args):
                 funds_sheet = pd.read_excel(xlsx_path, sheet_name="资金统计", dtype=str)
                 require(len(funds_sheet) == 1 and funds_sheet.iloc[0]["币种"] == "CNY", "Excel funds currency differs")
                 part = funds_sheet.iloc[0]
-                require(pd.isna(part["精确事件金额"]) and part["已确认下界"] == "0.00" and to_cents(part["可能上界"]) == expected_export_total, "Excel funds money bounds differ")
-                require((part["事件数下界"], part["事件数上界"], part["所选原分录数"]) == ("0", str(len(excel_indices)), str(len(excel_indices))), "Excel funds count bounds differ")
+                require(to_cents(part["交易金额"]) == expected_export_total, "Excel funds money differs")
+                require((part["交易笔数"], part["所选原分录数"], part["待认定组数"]) == (str(len(excel_indices)), str(len(excel_indices)), "0"), "Excel funds counts differ")
                 require(isinstance(part["修订"], str) and len(part["修订"]) == 32, "Excel analysis revision is missing")
                 require(len(pd.read_excel(xlsx_path, sheet_name="待调取账号")) > 0, "Excel pending-account sheet is missing")
                 public_aggregates = {key: str(value) if key.endswith("_cents") else value for key, value in actual.items()}

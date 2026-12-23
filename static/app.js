@@ -7287,7 +7287,7 @@ async function submitSameSideDecision(selection, key, verdict, pair, scope = 'pa
       analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
     const scroll = $('#ctxTableScroll').scrollTop;
     await loadContext();
-    if (operation.current()) {
+    if (operation.reloaded()) {
       $('#ctxTableScroll').scrollTop = scroll;
       const again = (state.ctx.data?.same_side_groups || []).find(item => item.group_key === key);
       if (offset && again?.pair_page && offset < again.pair_page.total) {
@@ -7379,11 +7379,13 @@ function beginMirrorSubmission(selection, context) {
   const current = () => selection.mirrorSubmitting === token && contextIsCurrent(selection, context);
   return {
     current, round: mirrorJudgment.round,
+    // Reloading replaces state.ctx with a copy (workflow-ui.js) that carries this lock.
+    reloaded: () => state.ctx?.mirrorSubmitting === token && contextIsCurrent(state.ctx, context),
     canRefresh: () => isCurrentCase(context),
     release() {
-      if (selection.mirrorSubmitting !== token) return;
-      selection.mirrorSubmitting = false;
-      if (contextIsCurrent(selection, context)) syncContextSelection();
+      const held = [selection, state.ctx].filter(item => item?.mirrorSubmitting === token);
+      held.forEach(item => { item.mirrorSubmitting = false; });
+      if (held.length && contextIsCurrent(state.ctx, context)) syncContextSelection();
     },
   };
 }
@@ -7417,7 +7419,7 @@ async function submitMirrorDecision(selection, key, verdict, pair = null) {
       analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
     selection.keepPicks = picks;
     await loadContext();
-    if (operation.current()) {
+    if (operation.reloaded()) {
       $('#ctxTableScroll').scrollTop = scroll;
     }
   } catch (error) {
