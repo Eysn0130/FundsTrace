@@ -142,6 +142,24 @@ def test_a_short_card_ledger_is_known_by_the_banks_word_for_a_purchase(client, m
     assert _money_flows(client, case_id) == _flows(A, spent) and not _undecided(records)
 
 
+@pytest.mark.parametrize("lent,back,kind", [("放款", "收回", "个人消费贷款"), ("放款", "消费贷款收回", ""),
+                                            ("放款", "取现还款", ""), ("转账", "零售交易入账", "")])
+def test_what_comes_back_to_a_debt_is_no_spending(client, make_case, lent, back, kind):
+    """消费贷款 names the loan, 零售交易入账 the money returned: neither proves money held."""
+    movements = [("out", "900.00", lent), ("in", "5.00", back), ("in", "6.00", back), ("out", "500.00", lent),
+                 ("out", "400.00", lent), *[("in", f"{amount}.00", back) for amount in range(7, 37)]]
+    rows = [[*row, kind] for row in _book(A, movements, owed=True)]
+    case_id, _ = _read(client, make_case, rows, body=_csv([*HEADERS, "业务种类"], rows))
+    assert _money_flows(client, case_id) in ([], _flows(A, movements))
+
+
+def test_a_shops_sale_and_one_repayment_do_not_make_a_debt(client, make_case):
+    """A deposit whose flags are all wrong: two sales received, one repayment paid."""
+    movements = [("in", "50.00", "消费"), ("in", "70.00", "消费"), ("out", "30.00", "还款")]
+    case_id, _ = _read(client, make_case, _book(A, movements, wrong=True))
+    assert _money_flows(client, case_id) in ([], _flows(A, movements))
+
+
 def test_a_negative_in_a_debt_is_read_by_what_the_debt_does(client, make_case):
     """出 -30.00 in a card ledger lowers the debt: the purchase came back, money received."""
     spent = [("out", "20.00", "消费"), ("out", "30.00", "消费"), ("in", "30.00", "消费"), ("out", "8.00", "消费"),
