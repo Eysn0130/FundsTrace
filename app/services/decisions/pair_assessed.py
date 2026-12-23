@@ -20,13 +20,13 @@ from typing import NamedTuple
 import unicodedata
 
 from ... import (account_identity, account_keys, balance_chain, counterparty, db, mirror_pairs, source_ledger,
-                 table_import, transaction_time)
+                 table_import, transaction_time, time_precision)
 from . import claims, counterparty_numbers, registry, unread_postings
 
 CLAIM = "PAIR-SAME-ASSESSED"
 # Three calibrated paths. The payer's ledger closed over the whole reach: the receipt has a payment, and there
 # is one. The payee's: the payment has one receipt, if it was received at all. Closed around the pair only, a
-# partner booked days apart and missing stays conceivable, so the two must also stand within two minutes.
+# partner booked days apart and missing stays conceivable.
 PAYER_PATH, PAYEE_PATH, NEAR_PATH = "closed_reach_payer", "closed_reach_payee", "closed_around"
 VERSION = "pair-assessed-v3"
 # The three-day rule's own reach, in calendar days: a counterpart is not looked for beyond it.
@@ -38,7 +38,7 @@ claims.register_kinds({"pair_posting_cells", "pair_named_ends", "pair_closed_led
                        "pair_clock_order", "pair_silent_texts"})
 registry.register_reasons({
     "pair_shape_unsupported", "pair_cells_conflict", "pair_ends_unnamed", "pair_names_apart", "pair_order_unproved",
-    "pair_days_apart", "pair_text_objects", "pair_rival_open", "pair_ledger_open", "pair_ledger_short", "pair_unread_open"},
+    "pair_clocks_apart", "pair_text_objects", "pair_rival_open", "pair_ledger_open", "pair_ledger_short", "pair_unread_open"},
     kind="improvable")
 registry.register_reasons({"pair_unread_unchecked"})
 
@@ -96,12 +96,14 @@ def _posting(row, record, original):
             or not balance_chain.eligible_heading(balances[0]["header"])):
         raise Refused("pair_cells_conflict")
     balance, balance_error = table_import._money(balances[0]["value"], columns.get("balance", [{"factor": 1}])[0])
+    # A row that writes no currency was entered as CNY by the import's own rule, which held any foreign sign.
+    written = table_import._written_currency(values, columns)
     if (book["kind"] != "financial" or book.get("issues") or book["direction"] != way
             or book["reported_status"] not in {"unknown", "source_reported_success"}
             or error or amount is None or amount.copy_abs() != row["amount"] or Decimal(saved["amount"]) != row["amount"]
             or balance_error or balance is None or balance != row["balance"]
-            or not row["currency"] or book["source_currency"] != row["currency"]
-            or table_import._written_currency(values, columns) != row["currency"]
+            or not row["currency"] or book["source_currency"] != written
+            or (written or "CNY") != row["currency"]
             or table_import._written_direction(values, columns) != way
             or transaction_time.clock(saved) != record.time):
         raise Refused("pair_cells_conflict")
@@ -218,12 +220,14 @@ def _short_of_amount(case_id, row):
     rows = db.q_raw("""with own as (select id,trade_time,trade_time_utc is null bare,balance,
                 case when payer_account=self_account then -amount else amount end moved
             from effective_flows where case_id=? and self_account=? and currency=? and trade_time is not null)
-        select trade_time,bare,balance,moved from own
+        select id,trade_time,bare,balance,moved from own
         where trade_time>=coalesce((select max(trade_time) from own where trade_time<?),?)
           and trade_time<=coalesce((select min(trade_time) from own where trade_time>?),?) order by trade_time,id""",
                     [case_id, row["self_account"], row["currency"], low, low, high, high])
     if len({item["bare"] for item in rows}) > 1:
         return True  # Two time bases in one ledger: its order is not known.
+    if time_precision.whole_minutes(case_id, {item["id"]: item["trade_time"] for item in rows}):
+        return True  # Nor where a record of a day or a minute stands among those to the second.
     step = -row["amount"] if row["self_account"] == row["payer_account"] else row["amount"]
     last, moved = None, Decimal(0)
     for _, tied in groupby(rows, key=lambda item: item["trade_time"]):
@@ -305,8 +309,9 @@ def _check(case_id, group, target, records, originals):
             raise Refused("pair_names_apart")
     if mirror_pairs.posting_order(payer, payee, group.dated) != mirror_pairs.HOLDS:
         raise Refused("pair_order_unproved")
-    if (payee["trade_time"].date() - payer["trade_time"].date()).days > HORIZON_DAYS:
-        raise Refused("pair_days_apart")
+    if not mirror_pairs._may_meet(payer, payee, group.dated):
+        # Booked further apart than TOLERANCE. It may be one late transfer: the ledgers' own proof does not tell.
+        raise Refused("pair_clocks_apart")
     _texts(payer, payee, found, originals)
 
     rivals = competition(case_id, pair)
@@ -317,7 +322,7 @@ def _check(case_id, group, target, records, originals):
     held = balance_chain.closed_by_time(case_id, [*spans, *_reach(pair, spans)])
     closed = [side for side, near in zip(("payer", "payee"), held[:2]) if near]
     reach = [side for side, far in zip(("payer", "payee"), held[2:]) if far and side in closed]
-    if not reach and not (closed and mirror_pairs._may_meet(payer, payee, group.dated)):
+    if not closed:
         raise Refused("pair_ledger_open")
     if any(_short_of_amount(case_id, row) for row in pair):
         raise Refused("pair_ledger_short")

@@ -1,4 +1,5 @@
 """One payment and one receipt, one closed ledger: from the question to the receipt, readback and withdrawal."""
+import io
 import json
 
 import pytest
@@ -21,20 +22,43 @@ def model_path(monkeypatch):
 
 
 def _books(client, make_case, paid=(), received=(), after=(), summary=("", ""), kind=("转账", "转账"),
-           clocks=("10:00:00", "10:00:05"), wide=False, balance=543, extra=None, gap=None, name="Synthetic one closed ledger"):
-    """The payer's ledger closes around its 43, or over the whole reach if wide; the payee's stays open."""
+           clocks=("10:00:00", "10:00:05"), wide=False, balance=543, extra=None, gap=None, above="", currency=True,
+           name="Synthetic one closed ledger"):
+    """The payer's ledger closes around its 43, or over the whole reach if wide; the payee's stays open.
+
+    wide="payee": the payee's closes over the whole reach, and the payer's ends at the payment."""
     cid = make_case(name)
     left = [row("2041-02-20 09:00:00" if wide else "09:00:00", A, Z, "借", 1, 1000), *paid,
             row(clocks[0], A, B, "借", 43, 957, "SN-P008", summary[0], kind[0]),
             row("2041-03-20 11:00:00" if wide else "11:00:00", A, Z, "贷", 1, 958)]
+    if wide == "payee":
+        left.pop()
+        received = [row("2041-02-20 09:00:00", B, Z, "借", 1, 500), *received]
+        after = [*after, row("2041-03-20 11:00:00", B, Z, "借", 1, 542)]
     right = [*received, row(clocks[1], B, A, "贷", 43, balance, "SN-R009", summary[1], kind[1]), *after]
     head = [*HEAD, extra[0]] if extra else HEAD
     right = [[*item, extra[1]] for item in right] if extra else right
-    ours = register(client, cid, book("debit.csv", left))
-    theirs = register(client, cid, book("credit.csv", right, head=head))
+    ours_head = HEAD
+    if not currency:
+        at = HEAD.index("币种")
+        ours_head, head, left, right = HEAD[:at] + HEAD[at + 1:], head[:at] + head[at + 1:], *(
+            [[*item[:at], *item[at + 1:]] for item in rows] for rows in (left, right))
+    ours = register(client, cid, book("debit.csv", left, head=ours_head))
+    credit, blob = book("credit.csv", right, head=head)
+    theirs = register(client, cid, (credit, (above + "\n").encode() + blob if above else blob))
     if gap:
-        register(client, cid, book("gap.csv", gap[1], head=gap[0]))
-    return cid, int(ours["rows"][3 + len(paid)]["flow_id"]), int(theirs["rows"][2 + len(received)]["flow_id"])
+        head, rows, kind, title = (*gap, ".csv", "")[:4] if len(gap) < 4 else gap
+        gap_name, blob = book("gap.csv", rows, head=head)
+        if kind == ".xlsx":
+            from openpyxl import Workbook
+            workbook = Workbook()
+            for item in (head, *rows):
+                workbook.active.append(list(item))
+            stream = io.BytesIO()
+            workbook.save(stream)
+            gap_name, blob = "gap.xlsx", stream.getvalue()
+        register(client, cid, (gap_name, (title + "\n").encode() + blob if title else blob))
+    return cid, int(ours["rows"][3 + len(paid)]["flow_id"]), int(theirs["rows"][2 + bool(above) + len(received)]["flow_id"])
 
 
 def _unread(item):
@@ -107,15 +131,28 @@ def test_without_a_calibrated_unit_nothing_is_written(client, make_case, local, 
     ({"received": [row("09:30:00", B, Z, "借", 1, 457), row("10:00:05", B, Z, "借", 43, 457, "SN-R007")],
       "balance": 500}, "pair_ledger_short"),
     ({"extra": ("交易名称", "退款")}, "pair_text_objects"),
-    # Within two minutes, or one ledger closed over the whole reach.
-    ({"clocks": ("10:00:00", "10:30:00")}, "pair_ledger_open"),
-    ({"wide": True, "clocks": ("10:00:00", "2041-03-06 10:00:00")}, "pair_days_apart"),
+    # More than two minutes apart: perhaps one late transfer, which the ledgers do not prove.
+    ({"clocks": ("10:00:00", "10:30:00")}, "pair_clocks_apart"),
+    ({"wide": True, "clocks": ("10:00:00", "2041-03-04 10:00:00")}, "pair_clocks_apart"),
     # Rows never entered: the counterpart itself, and a payment with its return that balances hide.
     ({"after": [_unread(row("10:00:02", B, A, "贷", 43, 586, "SN-R010"))]}, "pair_unread_open"),
     ({"wide": True, "paid": [_unread(row("09:59:50", A, B, "借", 43, 957, "SN-P001")),
                              _unread(row("09:59:55", A, B, "贷", 43, 1000, "SN-P002"))]}, "pair_unread_open"),
     # A line never split into cells is kept as a note; it is the counterpart all the same.
     ({"after": [[",".join(row("10:00:02", B, A, "贷", 43, 586, "SN-R010"))]]}, "pair_unread_open"),
+    ({"after": [["2041-03-02 43.00 700.00 乙 贷"]]}, "pair_unread_open"),
+    # The same above the headings, or under a list of freezes.
+    ({"above": ",".join(row("10:00:02", B, A, "贷", 43, 586, "SN-R010"))}, "pair_unread_open"),
+    ({"gap": (["银行名称", "账号", "冻结金额", "冻结开始日期", "备注"], [["合成银行", "SYN-X-1", "1.00", "2040-01-01", "无"],
+                                                         row("10:00:02", B, A, "贷", 43, 586, "SN-R010")], ".xlsx")}, "pair_unread_open"),
+    # A date the import could not read, between two rows of January.
+    *[({"gap": (HEAD, [row("2041-01-01 09:00:00", Z, A, "贷", 2, 100), [stamp, "", *row("10:00:02", B, A, "贷", 43, 586)[2:]],
+                       row("2041-01-02 09:00:00", Z, A, "贷", 2, 102)])}, "pair_unread_open")
+      for stamp in ("2041-03-02 25:61:00", "02/03/2041 10:00:02")],
+    # 4300, its unit 分 declared above the headings.
+    ({"gap": (HEAD, [[*row("2040-10-01 09:00:00", Z, A, "贷", 2, 100)[:6], "200", *row("09:00:00", Z, A, "贷", 2, 100)[7:]],
+                     ["2041-03-02 10:00:02", "", *row("10:00:02", B, A, "贷", 43, 586)[2:6], "4300", *row("10:00:02", B, A, "贷", 43, 586)[7:]]],
+              ".csv", "本表交易金额单位：分")}, "pair_unread_open"),
     # 0.0043 beside its own unit, 万元.
     ({"gap": ([*HEAD, "金额单位"], [[*row("2040-10-01 09:00:00", Z, A, "贷", 2, 100), "元"],
                                 [*_unread(_other("2041-03-02 10:00:02", B, "贷", 586, "SN-R010", A, "合成甲", "0.0043")), "万元"]])},
@@ -140,7 +177,8 @@ def test_what_the_originals_leave_open_asks_no_model_and_keeps_its_own_reason(
     assert not runtime.seen and not _decisions(cid) and state(client, cid) == before
 
 
-@pytest.mark.parametrize("wide,path", [(True, pair_assessed.PAYER_PATH), (False, pair_assessed.NEAR_PATH)])
+@pytest.mark.parametrize("wide,path", [
+    (True, pair_assessed.PAYER_PATH), ("payee", pair_assessed.PAYEE_PATH), (False, pair_assessed.NEAR_PATH)])
 def test_each_path_writes_under_its_own_unit(client, make_case, local, monkeypatch, wide, path):
     cid, anchor, _ = _books(client, make_case, wide=wide)
     _runtime(local, monkeypatch, path=path)
@@ -157,6 +195,13 @@ def test_each_path_writes_under_its_own_unit(client, make_case, local, monkeypat
 ])
 def test_what_its_own_original_sets_aside_is_no_rival(client, make_case, local, monkeypatch, change):
     cid, anchor, _ = _books(client, make_case, **change)
+    _runtime(local, monkeypatch)
+    review(client, cid, anchor)
+    assert _settled(client, cid, "pair")["outcome"] == "adopted"
+
+
+def test_a_table_without_a_currency_is_held_in_yuan(client, make_case, local, monkeypatch):
+    cid, anchor, _ = _books(client, make_case, currency=False)
     _runtime(local, monkeypatch)
     review(client, cid, anchor)
     assert _settled(client, cid, "pair")["outcome"] == "adopted"
@@ -295,6 +340,8 @@ _MISMATCH, _UNREAD = {"column_count_mismatch"}, {"missing_identity"}
     (["A1", "1", "234", "567", "890.00", "x"], _MISMATCH, _SHORT, "1234567890", True),
     (["A1", "44.00", "x", "y"], _MISMATCH, _SHORT, "43", False),
     (["A1", "x"], _MISMATCH, _SHORT, "43", True),
+    (["A1", "合成分局", "4300", "工作单位"], _MISMATCH, _SHORT, "43", False),
+    (["A1", "0.0043万元", "x", "y"], _MISMATCH, _SHORT, "43", True),
     (["12", "0.0043", "x", "y"], _MISMATCH, ("交易流水号", "交易金额(万元)", "摘要"), "43", True),
     (["20410302", "43.00", "2010-05-01", "x", "y"], _MISMATCH, _SHORT, "43", True),
     # One cell: a line never split, words, or what is left of a row.
@@ -303,6 +350,11 @@ _MISMATCH, _UNREAD = {"column_count_mismatch"}, {"missing_identity"}
     (["2041-03-02,乙,贷,43,586"], {"unknown_table"}, _SHORT, "43", True),
     (["人民币肆拾叁元整"], {"unknown_table"}, _SHORT, "43", True),
     (["以下空白"], {"unknown_table"}, _SHORT, "43", False),
+    (["", "", "转账"], _UNREAD, _SHORT, "43", True),
+    (["2041-03-02 100.00 700.00 乙 贷"], {"unknown_table"}, _SHORT, "100", True),
+    (["乙 200543.00 贷"], {"unknown_table"}, _SHORT, "200543", True),
+    (["SN-R010,1,043.00,586.00 乙"], {"unknown_table"}, _SHORT, "1043", True),
+    (["乙 2041-03-02 10:00:02 44.00"], {"unknown_table"}, _SHORT, "10", False),
     (["SN-R010", "", ""], _UNREAD, _SHORT, "43", True),
     (["2041-03-02 10:00:02", "", ""], {"missing_amount"}, ("交易时间", "交易金额", "摘要"), "43", True),
 ])
@@ -316,25 +368,12 @@ def test_an_unread_row_is_set_aside_only_by_an_amount_positively_read(cells, iss
         return {n: ("text", text) for n, text in enumerate(texts, 1)}
 
     reading = unread_postings._read(as_cells(cells), as_cells(heads), table_import.IDENTITY_PROFILE, issues)
-    assert unread_postings._possible(reading, Decimal(amount), date(2041, 2, 26), date(2041, 3, 6), False) is possible
-
-
-def test_an_undated_row_is_placed_by_its_neighbours_only_in_a_file_in_time_order():
-    from datetime import date
-    from app.services.decisions import unread_postings
-
-    reading = unread_postings.Reading(frozenset(), False)
-    rows = ((3, frozenset({"missing_time"}), None),)
-    [placed] = unread_postings._bounded([reading], rows, [(2, "2041-01-01"), (4, "2041-01-02"), (5, "2041-01-05")])
-    assert placed.bounds == (date(2041, 1, 1), date(2041, 1, 2))
-    assert not unread_postings._possible(placed, 43, date(2041, 2, 26), date(2041, 3, 6), False)
-    for clocks in ([(2, "2041-01-01"), (4, "2041-01-05"), (5, "2041-01-02")], [(2, "2041-01-01")],
-                   [(4, "2041-01-02"), (5, "2041-01-05")]):
-        assert unread_postings._bounded([reading], rows, clocks)[0].bounds is None
+    assert unread_postings._possible(reading, Decimal(amount), date(2041, 2, 26), date(2041, 3, 6)) is possible
 
 
 @pytest.mark.parametrize("heads,other", [
     (("银行名称", "账号", "冻结金额", "冻结开始日期", "备注"), True),
+    (("序号", "记账日", "发生数", "对方", "说明"), False),
     (("交易时间", "账号", "备注"), False), (("账号", "交易金额", "备注"), False), (("账号", "", "备注"), False), ((), False),
 ])
 def test_only_headings_that_name_no_posting_make_another_kind_of_table(heads, other):
@@ -342,4 +381,4 @@ def test_only_headings_that_name_no_posting_make_another_kind_of_table(heads, ot
     from app.services.decisions import unread_postings
 
     heading = {n: ("text", text) for n, text in enumerate(heads, 1)}
-    assert unread_postings._other_table(heading, table_import.IDENTITY_PROFILE) is other
+    assert unread_postings._another_kind(heading, table_import.IDENTITY_PROFILE) is other
