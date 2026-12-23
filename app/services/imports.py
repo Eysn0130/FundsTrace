@@ -4267,6 +4267,10 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
                    ledger if ledger.get("kind") in {"ledger", "financial"} else None)
 
     old, new = plans
+    for plan in plans:
+        for document in plan["documents"]:
+            for key in (table_import.COLUMN_QUESTIONS, table_import.COLUMN_QUESTIONS + "_omitted"):
+                document.pop(key, None)  # where to look, not what was read
     return (all(old[field] == new[field] for field in ("mode", "mapping", "columns", "documents", "rows"))
             and list(recorded_outcomes(old)) == list(recorded_outcomes(new)))
 
