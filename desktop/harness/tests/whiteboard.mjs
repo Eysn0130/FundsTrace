@@ -1,9 +1,12 @@
 // Real browser check of 白板 (JSON Canvas) on its own: the board from src/ runs in Chromium against an in-memory file,
-// with the three ways upstream's document tab treats a board after a save. Synthetic content only. Run, after
+// with what upstream's document tab does to a board when its file changes: as upstream 0.2.3-alpha.4 does it (the body
+// is dropped at every new version of the file and built again from a read that was sent before the board's parting
+// save), and three simpler ways. Synthetic content only. Run, after
 // `npm ci --ignore-scripts` in desktop/harness/client/canvas:
 //   [FT_PLAYWRIGHT_MODULE=<playwright>] node desktop/harness/tests/whiteboard.mjs
 // Checks: a line's arrow points the way it was dragged, from and to each side; undo and redo keep working after
-// saves and reach the file; a change made elsewhere shows, becomes an undo step, and wins over an unsaved edit.
+// saves and reach the file, also clicked in a row and across leaving the tab; a change made elsewhere shows, becomes
+// an undo step, and wins over an unsaved edit, also one made the moment the board is opened again.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
@@ -40,11 +43,22 @@ function App() {
   const whole = () => ({kind: 'text', eof: true, text: file.text});
   const [content, setContent] = useState(whole);
   const [built, setBuilt] = useState(0);
+  const [mounted, setMounted] = useState(true);
+  // As upstream does it: a watcher sees the file's new version, the read for it goes out, the body is dropped (its
+  // parting save lands after that read), and the body is built again from what was read. The tab keeps that content.
+  window.__real = () => {
+    let seen = file.n;
+    const reload = () => { seen = file.n; const read = whole(); window.__kept = read; setMounted(false); setTimeout(() => { setContent(read); setMounted(true); }, 20); };
+    setInterval(() => { if (file.n !== seen && !window.__left) reload(); }, 20);
+    window.__kept = whole();
+    window.__leave = () => { window.__left = true; setMounted(false); };
+    window.__back = () => { window.__left = false; setContent(window.__kept); setMounted(true); };
+  };
   // Upstream re-reads the document after a save: the content is away for a moment, then whole again.
   window.__reread = () => { setContent(null); setTimeout(() => setContent(whole()), 150); };
   // Or it builds the tab's body anew from the file.
   window.__rebuild = () => { setContent(whole()); setBuilt(count => count + 1); };
-  return <div style={{position: 'fixed', inset: 0}}><Body key={built} content={content} resourceAddress="dsh-resource://file/session/synthetic/board.canvas" /></div>;
+  return <div style={{position: 'fixed', inset: 0}}>{mounted && <Body key={built} content={content} resourceAddress="dsh-resource://file/session/synthetic/board.canvas" />}</div>;
 }
 createRoot(document.getElementById('root')).render(<App />);
 `);
@@ -58,12 +72,22 @@ async function open(doc, afterSave) {
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.setContent('<div id="root"></div>');
-  await page.evaluate(([text, after]) => { window.__initial = text; if (after) window.__afterSave = () => window[after](); }, [JSON.stringify(doc), afterSave]);
+  await page.evaluate(([text, after]) => { window.__initial = text; if (after && after !== '__real') window.__afterSave = () => window[after](); }, [JSON.stringify(doc), afterSave]);
   await page.addScriptTag({ content: script });
+  if (afterSave === '__real') await page.evaluate(() => window.__real());
   await page.locator('.react-flow__node').first().waitFor();
   const saved = () => page.evaluate(() => JSON.parse(window.__file.text));
   // Everything shown has reached the file: nothing waits, and the board says so.
-  const settled = async () => { await page.waitForTimeout(700); await page.waitForFunction(() => document.querySelector('.ftc-state')?.textContent === '已保存'); await page.waitForTimeout(250); };
+  // The board is up, says so, and shows as many cards as the file holds, for a while.
+  const settled = async (orRefused = false) => {
+    await page.waitForTimeout(700);
+    for (let calm = 0, tries = 0; calm < 6; tries++) {
+      assert.ok(tries < 200, 'the board did not settle: ' + await page.evaluate(() => [document.querySelector('.ftc-state')?.textContent, document.querySelectorAll('.react-flow__node').length, JSON.parse(window.__file.text).nodes.length].join(' / ')));
+      calm = await page.evaluate(refused => (document.querySelector('.ftc-state')?.textContent === '已保存' || refused && /已在别处改动/.test(document.querySelector('.ftc-state')?.textContent || ''))
+        && document.querySelectorAll('.react-flow__node').length === JSON.parse(window.__file.text).nodes.length, orRefused) ? calm + 1 : 0;
+      await page.waitForTimeout(50);
+    }
+  };
   return { page, errors, saved, settled, shown: () => page.locator('.react-flow__node').count() };
 }
 
@@ -92,7 +116,7 @@ try {
   }
 
   // ---- Undo and redo after saves, whatever upstream does with the tab after each one ------------------------------
-  for (const afterSave of [null, '__reread', '__rebuild']) {
+  for (const afterSave of ['__real', null, '__reread', '__rebuild']) {
     const board = await open({ nodes: [card('甲', 0, 0)], edges: [] }, afterSave);
     const { page } = board, label = afterSave || 'kept';
     const press = async name => { await page.getByRole('button', { name, exact: true }).click(); await board.settled(); };
@@ -113,11 +137,55 @@ try {
     // Changed elsewhere at the same moment as an edit here: the file's content wins, the edit is not written over it.
     await page.evaluate(([extra]) => { const doc = JSON.parse(window.__file.text); doc.nodes.push(extra); window.__elsewhere(JSON.stringify(doc)); }, [card('同时', 900, 600)]);
     await page.getByRole('button', { name: '文字卡', exact: true }).click();
-    await page.waitForFunction(() => /已在别处改动/.test(document.querySelector('.ftc-state')?.textContent || ''), null, { timeout: 8000 });
+    // Upstream's own reload can bring the other content in before the edit is written; then both are kept. Otherwise
+    // the board says the edit was not saved.
+    if (afterSave === '__real') await board.settled(true);
+    else await page.waitForFunction(() => /已在别处改动/.test(document.querySelector('.ftc-state')?.textContent || ''), null, { timeout: 8000 });
     const kept = await board.saved();
-    assert.deepEqual(kept.nodes.map(node => node.id).slice(-2), ['别处', '同时'], label + ': the file keeps what was written elsewhere');
-    assert.equal(await board.shown(), 6, label + ': and the board shows it');
+    assert.deepEqual(kept.nodes.map(node => node.id).filter(id => id === '别处' || id === '同时'), ['别处', '同时'], label + ': the file keeps what was written elsewhere');
+    assert.equal(await board.shown(), kept.nodes.length, label + ': and the board shows it');
+    if (afterSave !== '__real') assert.equal(kept.nodes.length, 6, label);
     assert.deepEqual(board.errors, [], label);
+    await page.close();
+  }
+  // ---- As upstream does it: undo clicked in a row, across leaving the tab, and an edit on a board just opened again -----
+  for (const gap of [505, 520, 560, 150]) {
+    const board = await open({ nodes: [card('甲', 0, 0)], edges: [] }, '__real');
+    const { page } = board, click = name => page.getByRole('button', { name, exact: true }).click();
+    const both = async () => [await board.shown(), (await board.saved()).nodes.length];
+    for (let count = 2; count <= 6; count++) { await click('文字卡'); await board.settled(); }
+    // Each click can land while the last step is being saved or the body is being built again.
+    for (let times = 0; times < 4; times++) { await click('撤销'); await page.waitForTimeout(gap); }
+    await board.settled(); assert.deepEqual(await both(), [2, 2], `four undos ${gap}ms apart`);
+    await click('撤销'); await board.settled(); assert.deepEqual(await both(), [1, 1], `a fifth undo, ${gap}ms`);
+    for (let times = 0; times < 3; times++) { await click('重做'); await page.waitForTimeout(gap); }
+    await board.settled(); assert.deepEqual(await both(), [4, 4], `three redos ${gap}ms apart`);
+    assert.deepEqual(board.errors, []);
+    await page.close();
+  }
+  {
+    const board = await open({ nodes: [card('甲', 0, 0)], edges: [] }, '__real');
+    const { page } = board, click = name => page.getByRole('button', { name, exact: true }).click();
+    const both = async () => [await board.shown(), (await board.saved()).nodes.length];
+    for (let count = 2; count <= 5; count++) { await click('文字卡'); await board.settled(); }
+    // Undo, and leave the tab before the step is saved; the tab comes back with the content it had kept.
+    await click('撤销'); await page.waitForTimeout(100);
+    await page.evaluate(() => window.__leave()); await page.waitForTimeout(300); await page.evaluate(() => window.__back());
+    await board.settled(); assert.deepEqual(await both(), [4, 4], 'the undo made before leaving holds');
+    await click('重做'); await board.settled(); assert.deepEqual(await both(), [5, 5], 'and can be redone');
+    await click('撤销'); await board.settled(); await click('撤销'); await board.settled(); assert.deepEqual(await both(), [3, 3]);
+
+    // Changed elsewhere while the tab is away; back on the kept content, an edit made at once must not write over it.
+    await page.evaluate(() => window.__leave());
+    await page.evaluate(([extra]) => { const doc = JSON.parse(window.__file.text); doc.nodes.push(extra); window.__elsewhere(JSON.stringify(doc)); }, [card('离开时', 600, 600)]);
+    await page.evaluate(() => window.__back());
+    await page.locator('.react-flow__node').first().waitFor();
+    await click('文字卡');
+    await board.settled();
+    const kept = await board.saved();
+    assert.ok(kept.nodes.some(node => node.id === '离开时'), 'the file keeps what was written while the tab was away');
+    assert.equal(await board.shown(), kept.nodes.length);
+    assert.deepEqual(board.errors, []);
     await page.close();
   }
   console.log('whiteboard: ok');
