@@ -816,6 +816,8 @@ class _Ledger:
         (at, earlier), (then, later) = sorted(rows, key=lambda row: row[0])
         if at != then:
             return self.taken_back(later)
+        if len(self.ticks[at]) != 2:
+            return False  # Another row of that moment may be what brings the balance back.
         before = {self.balance(fact) for fact in self.ticks[at - 1]} - {None} if at else set()
         return any(self.taken_back(back) and self.balance(back) in before and self.balance(other) not in before
                    for back, other in ((earlier, later), (later, earlier)))

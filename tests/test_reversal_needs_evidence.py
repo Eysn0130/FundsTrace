@@ -1,5 +1,7 @@
 """One number and opposite directions are no reversal (2026-12-23): wording, a minus or the balances must say so."""
 
+from decimal import Decimal
+
 import pytest
 
 from test_amount_direction_rules import A, B, C, _csv, _import, _money_flows, _records
@@ -121,8 +123,24 @@ def test_a_minus_pairs_only_the_row_it_takes_back(client, make_case, rows, paire
     ([("出", "20.00", ""), ("出", "-20.00", "")], ("00", "01"), True),
 ])
 def test_a_minus_takes_back_only_what_was_paid_before_it(client, make_case, rows, clocks, paired):
-    found, _ = _signed(client, make_case, rows, clocks=clocks)
+    found, flows = _signed(client, make_case, rows, clocks=clocks)
     assert found == ({5, 6} if paired else set())
+    assert (A, B, "20.00") not in flows if paired else (A, B, "20.00") in flows
+
+
+@pytest.mark.parametrize("clock", ["2030-06-01 09:00:00", "2030-06-01"])
+@pytest.mark.parametrize("start,rows", [
+    ("90.00", [(C, "20.00", "70.00"), (B, "-20.00", "90.00"), (C, "-10.00", "100.00"), (B, "20.00", "80.00")]),  # returned first
+    ("105.00", [(C, "20.00", "85.00"), (B, "-20.00", "105.00"), (B, "20.00", "85.00")]),                       # either way
+])
+def test_a_third_row_of_that_moment_may_be_what_was_taken_back(client, make_case, clock, start, rows):
+    case_id = make_case("One moment")
+    plain = [[f"2030-05-0{n} 07:00:00", A, C, "1.00", "出", f"{Decimal(start) + 3 - n}", "CNY", f"SYN-P{n}", "转账"] for n in (1, 2, 3)]
+    view, _ = _import(client, case_id, "book.csv", _csv(HEADERS, [*plain, *[
+        [clock, A, other, amount, "出", balance, "CNY", "SYN-LONG-7" if other == B else f"SYN-{n}", "转账"]
+        for n, (other, amount, balance) in enumerate(rows)]]))
+    assert not [row for row, record in _records(client, case_id, view).items() if record["reason_code"] == "reversal_pair"]
+    assert (A, B, "20.00") in _money_flows(client, case_id)
 
 
 def test_a_debt_whose_purchase_comes_straight_back(client, make_case):
