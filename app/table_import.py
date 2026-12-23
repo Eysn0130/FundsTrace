@@ -872,11 +872,13 @@ def _preamble_amount_currency():
 
 
 def _own_number_currency_row(rows):
-    """The first preamble row whose own account number carries a foreign currency (账号：6222…/USD), else None (F81)."""
-    for number, before, after in table_structure_reading.beside_own_numbers(rows, _text):
-        mention = _foreign_currency_alternatives()
-        if (re.match(rf"[\s\-/_(\[]*(?:(?:人民币|(?i:cny|rmb))[\s/、]+)?{mention}(?![\u4e00-\u9fff]|[A-Za-z])", after)
-                or re.search(rf"(?<![\u4e00-\u9fffA-Za-z]){mention}[\s\-/_)\]]*$", before)):
+    """The first preamble row whose own account number is written with a foreign currency (账号：6222…/USD), else None (F81)."""
+    for number, note in table_structure_reading.beside_own_numbers(rows, _text):
+        note = _simplified(re.sub("[0-9*]", " ", note)).upper()
+        plain = _longest_first(_foreign_currency_names() - _NAME_LIKE_CURRENCIES)
+        use = "(?:现[汇钞]?|" + "|".join(_CURRENCY_ACCOUNT_WORDS) + ")*(?![\u4e00-\u9fff])"
+        if (re.search(rf"(?:{plain}){use}|{_foreign_currency_code()}", note)
+                or re.search(rf"(?<![\u4e00-\u9fffA-Z]){_foreign_currency_alternatives()}{use}", note)):
             return number
     return None
 
@@ -893,7 +895,8 @@ def _preamble_foreign_currency(rows):
     _stated_currency_level) and contradicts a cell written or left blank as
     CNY. The blank row also counts a list or numeric code naming a foreign
     currency, or many (币种:人民币/美元, 币种:840, 币种:多币种, 本外币), which only a
-    blank cell yields to. Other values (全部, 01, 156, 人民币 第1页) contradict nothing.
+    blank cell yields to. A foreign currency written with the own account
+    number above the header (账号：6222…/USD) is a foreign row too. Other values (全部, 01, 156, 人民币 第1页) contradict nothing.
     """
     texts = [[unicodedata.normalize("NFKC", _text(cell)).strip() for cell in row or ()] for row in rows]
     labels = _simplified_labels(texts)
@@ -3270,7 +3273,8 @@ def _reprint_continues(since, candidates, profile, headers, own_account):
         if any(_LEDGER_LABEL.search(unicodedata.normalize("NFKC", text)) for text in checked):
             stated, pending = _own_account_above([checked], candidates, profile, headers)
             name = ((stated or {}).get("candidates", {}).get("self_name") or [{}])[0].get("source_component")
-            if (pending is None and stated is not None and stated["cell"]["value"] == own_account["cell"]["value"]
+            if (pending is None and stated is not None and table_structure_reading.same_own_number(
+                        stated["cell"]["value"], own_account["cell"]["value"])
                     and (name is None or name == own_name)):
                 if record["reason_code"] not in quiet and not entry:
                     statements.append(record)

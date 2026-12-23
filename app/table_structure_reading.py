@@ -270,93 +270,146 @@ def _name_value(value):
     return 0 < len(value) <= 40 and not any(char.isdigit() for char in value)
 
 
-# F81: the own number written after its label.
+# F81: the own number written after its label. What the label states is read as
+# far as the next label, and at most this many characters (a cell may hold a page).
+_STATED_LENGTH = 200
 _DASHES = re.compile("[\u2010-\u2015\u2212\ufe58\ufe63]")
 _INVISIBLE = re.compile("[\u200b-\u200f\u2060\ufeff]")
-_LABEL_START = {kind: re.compile("(" + "|".join(sorted(labels, key=len, reverse=True)) + r")\s*:")
+_LABEL_START = {kind: re.compile("(" + "|".join(sorted(labels, key=len, reverse=True)) + r")\s{0,20}:")
                 for kind, labels in (("account", _ACCOUNT_LABELS), ("query", _QUERY_LABELS))}
-# The next label of the same cell ends what a label states.
-_NEXT_LABEL = re.compile(r"[^\s,;|:]*[^\s,;|:\d]\s*:")
-_WRITTEN_DAY = r"(?:19|20)\d\d([-/.年])\d{1,2}[-/.月]\d{1,2}日?(?:\s*\d{1,2}:\d{2}(?::\d{2})?)?"
-_WRITTEN_TIME = re.compile(rf"(?<![0-9*\-])(?:19|20)\d{{6}}\s*[-~至到]\s*(?:19|20)\d{{6}}(?![0-9*\-])|(?<![0-9*\-]){_WRITTEN_DAY}(?![0-9*])|(?<![0-9*:])\d{{1,2}}:\d{{2}}(?::\d{{2}})?(?![0-9*:])")
-_CURRENCY_NAMES = ("CNY|RMB|CNH|USD|HKD|EUR|JPY|GBP|AUD|CAD|SGD|NZD|CHF|KRW|THB|MYR|MOP|TWD|RUB|INR|BRL|ZAR|AED|SAR|SEK|"
-                   "NOK|DKK|PLN|CZK|HUF|TRY|IDR|PHP|VND|MXN|ILS")
-_CURRENCY_SUFFIX = re.compile(rf"[\s\-/_]*(?:{_CURRENCY_NAMES})(?![0-9A-Za-z])", re.IGNORECASE)
-# Digits, letters and masks, in groups divided by spaces or hyphens.
-_NUMBER_RUN = re.compile(r"[0-9A-Za-z*]+(?:(?:\s*-\s*|\s+)[0-9*]+)*")
-_WRITTEN_NUMBER = re.compile(r"[0-9*]+(?:[ \-][0-9*]+)*")
-# A number after one of these words is another kind of number.
-_OTHER_NUMBER = re.compile(r"(?:对方|对手|对端|证件|身份证|电话|手机|联系|客户号|行号|流水|编号|单号|机构|网点|柜员|合同|凭证|序号|代码)"
-                           r"[^0-9*]*$")
-_SHORTEST_ACCOUNT, _SHORTEST_GROUPED, _LONGEST_ACCOUNT = 8, 10, 25
+# A label has no digit, bracket or separator, so it never takes the number's last group.
+_NEXT_LABEL = re.compile(r"[^\s,;|:/()\[\]{}<>【】*\-_0-9]{1,20}\s{0,20}:")
+_MONEY_SIGNS = {"US$": "USD", "HK$": "HKD", "NT$": "TWD", "MOP$": "MOP", "C$": "CAD", "A$": "AUD", "S$": "SGD"}
+_MONEY_SIGN = re.compile("|".join(re.escape(sign) for sign in _MONEY_SIGNS), re.IGNORECASE)
+_CODES = ("CNY|RMB|CNH|USD|HKD|EUR|JPY|GBP|AUD|CAD|SGD|NZD|CHF|KRW|THB|MYR|MOP|TWD|RUB|INR|BRL|ZAR|AED|SAR|SEK|"
+          "NOK|DKK|PLN|CZK|HUF|TRY|IDR|PHP|VND|MXN|ILS")
+_CODE_BEFORE = re.compile(rf"(?:{_CODES})[-_]?(?=[0-9*])", re.IGNORECASE)
+_CODE_AFTER = re.compile(rf"(?<=[0-9*])[-_]?(?:{_CODES})$", re.IGNORECASE)
+_CODE_NEXT = re.compile(rf"(?:{_CODES})(?![0-9A-Za-z])", re.IGNORECASE)
+# A day, month, time or range written as such, and a number of pages or entries, are no part of a number.
+_DAY = r"(?:19|20)[0-9]{2}(?:-[0-9]{1,2}-|/[0-9]{1,2}/|\.[0-9]{1,2}\.)[0-9]{1,2}"
+_CLOCK = r"[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?"
+_WRITTEN_TIME = re.compile(
+    rf"(?<![0-9*\-]){_DAY}(?:\s{{0,5}}{_CLOCK})?(?:\s{{0,5}}[-~至到]\s{{0,5}}{_DAY}(?:\s{{0,5}}{_CLOCK})?)?(?!\s{{0,5}}-|[0-9*])"
+    r"|(?<![0-9*\-])(?:19|20)?[0-9]{2}\s?年(?:度|\s?[0-9]{1,2}\s?月(?:\s?[0-9]{1,2}\s?日)?)?"
+    rf"|(?<![0-9*:]){_CLOCK}(?![0-9*:])"
+    r"|(?<![0-9*\-])[0-9]{1,6}[笔页]")
+_COMPACT_DAYS = re.compile(r"((?:19|20)[0-9]{6})(?:\s?[-~至到]?\s?((?:19|20)[0-9]{6}))?")
+_COMPACT_MONTH = re.compile(r"(?:19|20)[0-9]{2}-?(?:0[1-9]|1[0-2])")
+_WORD = re.compile(r"[0-9A-Za-z*]+(?:[-_][0-9A-Za-z*]+)*")
+_SPACED_SUFFIX = re.compile(r"\s{0,5}-\s{0,5}[0-9*]+(?![0-9A-Za-z*_])")
+_WRITTEN_NUMBER = re.compile(r"[0-9*]+(?:(?:\s{1,5}|-)[0-9*]+)*")
+# A number right after one of these words is another kind of number.
+_OTHER_NUMBER = re.compile(r"(?:(?:对方|对手|对端)[^0-9*]{0,12}|(?:证件|身份证|电话|手机|热线)(?:号码?)?"
+                           r"|(?:客户|行|流水|凭证|合同|机构|网点|柜员|订单)(?:号码?|编号|代码)|编号|单号|序号|代码)[\s:.()]*$")
+_CHILD_NUMBER = re.compile(r"\W*(?:子账|子帐|子户|分户|分账|分帐|序号|册号|笔号)[^0-9]{0,6}[0-9]")
+# Letters a bank writes before an account number.
+_ACCOUNT_PREFIX = re.compile(r"(?:NRA|OSA|FT[A-Z])[0-9]+")
+_SHORTEST_ACCOUNT, _SHORTEST_GROUPED, _WHOLE_NUMBER, _LONGEST_ACCOUNT = 8, 10, 12, 25
 
 
 def _digits(value):
-    return sum(char.isdigit() or char == "*" for char in value)
+    return len(re.sub(r"[^0-9*]", "", value))
 
 
-def _one_number(run):
-    """A written run of digit groups as one account number, else None (several numbers, a part, no even groups)."""
-    if re.search(r"\d[xX]{3,}\d", run):
+def _lettered(word):
+    """A word of letters and digits as an account (SYN-0001), or None: a mask, or a name or note written onto digits."""
+    if ("_" in word or not _account_value(word) or re.search(r"[0-9][xX]{3,}[0-9]", word)
+            or "-" not in word and _digits(word) < _SHORTEST_ACCOUNT):
         return None
-    if re.search(r"[A-Za-z]", run):
-        # A number with letters is one unbroken word, as before (SYN-0001).
-        return run if not re.search(r"\s", run) and _account_value(run) else None
-    chunks = [_digits(chunk) for chunk in re.split(r"\s*-\s*|\s+", run)]
-    spaced = [_digits(chunk) for chunk in re.split(r"(?<!-)\s+(?!-)", run)]
-    if not (_SHORTEST_ACCOUNT if len(chunks) == 1 else _SHORTEST_GROUPED) <= sum(chunks) <= _LONGEST_ACCOUNT:
+    if re.search(r"[0-9*]{10}[A-Za-z]|[A-Za-z][0-9*]{10}", word) and not _ACCOUNT_PREFIX.fullmatch(word):
         return None
-    if len(chunks) == 1 and len(run) == 8 and _calendar(run + run):
-        return None  # a day written without separators
-    if len(spaced) > 1:
-        lines = [_digits(line) for line in re.split(r"\s*\n\s*", run)]
-        if (max(spaced) >= _SHORTEST_GROUPED                              # a whole number and more digits
-                or len(lines) > 1 and max(lines) >= _SHORTEST_GROUPED     # one number a line
-                or len(set(chunks)) > 1 and chunks[:len(chunks) // 2] == chunks[len(chunks) // 2:]
-                and sum(chunks) >= 2 * _SHORTEST_GROUPED):                # the same grouping twice
-            return None
-    elif sum(size >= _SHORTEST_GROUPED for size in chunks) > 1:
+    return word
+
+
+def _grouped(chunks):
+    """Digit groups divided by spaces as one account number, or None.
+
+    The groups are as a card prints them: all of one size, the last one
+    possibly shorter (6222 0000 0000 0018 001). Anything else may be two
+    numbers, or a number and a note.
+    """
+    last, _, suffix = chunks[-1].partition("-")
+    groups = [*chunks[:-1], last]
+    if _COMPACT_MONTH.fullmatch(chunks[-1]) and suffix or "-" in suffix or len(suffix) > 4 or any("-" in group for group in groups):
         return None
-    return re.sub(r"\s*-\s*", "-", re.sub(r"\s+", " ", run))
+    size, total = len(groups[0]), sum(map(len, groups))
+    if (not 3 <= size <= _SHORTEST_ACCOUNT or any(len(group) != size for group in groups[:-1])
+            or not 3 <= len(groups[-1]) <= size or not _SHORTEST_GROUPED <= total <= _LONGEST_ACCOUNT):
+        return None
+    if size != 4 and len(groups) % 2 == 0 and total >= 2 * _SHORTEST_ACCOUNT and len(groups[-1]) == size:
+        return None  # as well two numbers in the same groups
+    return " ".join(chunks)
+
+
+def _one_number(written):
+    """The digits, masks, spaces and hyphens ``written`` as one account number, or None."""
+    lines = [line for line in re.split(r"\s*\n\s*", written) if line]
+    if len(lines) > 1 and max(map(_digits, lines)) >= _SHORTEST_GROUPED:
+        return None  # one number a line
+    chunks = re.sub(r"\s*-\s*(?=[0-9*]{1,4}$)", "-", written).split()
+    while len(chunks) > 1 and _digits(" ".join(chunks[:-1])) >= _WHOLE_NUMBER and (
+            (day := _COMPACT_DAYS.fullmatch(chunks[-1])) and all(_calendar(part * 2) for part in day.groups() if part)
+            or len(chunks) == 2 and _COMPACT_MONTH.fullmatch(chunks[-1])
+            or len(chunks[-1]) == 6 and _COMPACT_MONTH.fullmatch(chunks[-1])):
+        chunks.pop()  # the days or month the statement covers
+    if len(chunks) > 1:
+        return _grouped(chunks)
+    [number] = chunks
+    parts = number.split("-")
+    if "" in parts or not (_SHORTEST_ACCOUNT if len(parts) == 1 else _SHORTEST_GROUPED) <= _digits(number) <= _LONGEST_ACCOUNT:
+        return None
+    if sum(len(part) >= _SHORTEST_GROUPED for part in parts) > 1 or len(number) == 8 and _calendar(number * 2):
+        return None
+    return number
 
 
 def _whole_number(written):
-    """(value, whole, before, after) of the own number ``written`` after its label, or None where it states none (F81).
+    """(value, whole, note) of the own number ``written`` after its label, or None where it states none (F81).
 
     The value keeps the source's groups and suffix. Where the number cannot be
     read whole, or a second one is written, it is the text as written and
-    ``whole`` is False: nothing is registered from it. ``before`` and ``after``
-    are the words written beside it.
+    ``whole`` is False: nothing is registered from it. ``note`` is what is
+    written beside the number.
     """
-    written = _INVISIBLE.sub("", _DASHES.sub("-", written))
-    if following := _NEXT_LABEL.search(_WRITTEN_TIME.sub(lambda found: "0" * len(found[0]), written)):
-        written = written[:following.start()]
-    written = written.strip()
-    said = _WRITTEN_TIME.sub("；", written)
+    written = _INVISIBLE.sub("", _DASHES.sub("-", written[:_STATED_LENGTH]))
+    said = _WRITTEN_TIME.sub(lambda found: "；" + "\n" * found[0].count("\n"), written)
+    if following := _NEXT_LABEL.search(said):
+        said = said[:following.start()]
+    said = _MONEY_SIGN.sub(lambda found: _MONEY_SIGNS[found[0].upper()], said).strip()
     if _digits(said) < 4:
         return None
-    held = (re.sub(r"\s+", " ", written)[:64], False, "", "")
-    # Before the number only words without digits (a name, a currency).
-    start = re.search(r"[0-9*]", said).start()
-    lead = re.search(r"[0-9A-Za-z*\-]*$", said[:start])
-    run = _NUMBER_RUN.match(said, lead.start() + len(lead[0]) - len(lead[0].lstrip("-")))
-    if run is None or _OTHER_NUMBER.search(said[:start]):
+    if following := _NEXT_LABEL.search(written):
+        written = written[:following.start()]
+    held = (re.sub(r"\s+", " ", written).strip()[:64], False, said)
+    first = re.search(r"[0-9*]", said).start()
+    word = next(found for found in _WORD.finditer(said) if found.end() > first)
+    before, start, end = said[:word.start()], word.start(), word.end()
+    if _OTHER_NUMBER.search(before):
         return held
-    number, rest = run[0], said[run.end():]
-    if currency := re.fullmatch(rf"([0-9* \-]*[0-9*])({_CURRENCY_NAMES})", number, re.IGNORECASE):
-        number, rest = currency[1], currency[2] + rest
-    before, after = said[:start], rest
-    if lead[0] and (currency := re.match(rf"(?:{_CURRENCY_NAMES})-?(?=[0-9*])", number, re.IGNORECASE)):
-        number = number[currency.end():]
-    rest = rest[currency.end():] if (currency := _CURRENCY_SUFFIX.match(rest)) else rest
-    value = _one_number(number)
+    text = word[0]
+    if code := _CODE_BEFORE.match(text):
+        text, start = text[code.end():], start + code.end()
+    if code := _CODE_AFTER.search(text):
+        text, end = text[:code.start()], end - len(code[0])
+    if re.search("[A-Za-z_]", text):
+        value = _lettered(text)
+    else:
+        run = _WRITTEN_NUMBER.match(said, start) if end == word.end() else None
+        tail = _SPACED_SUFFIX.match(said, run.end()) if run else None
+        end = tail.end() if tail else run.end() if run else end
+        value = _one_number(said[start:end])
+        if re.match("[A-Za-z_]", said[end:]) and not _CODE_NEXT.match(said, end):
+            value = None
+    rest = said[word.end():] if end < word.end() else said[end:]
     # Digits that no word divides from the number may be its rest or another number.
-    if value is None or re.match(r"[^\w；*]*[0-9*]", rest):
+    if value is None or len(written) == _STATED_LENGTH and end == len(said) or re.match(r"[^\w；]*[0-9*]|[ \t]*[-_][A-Za-z]*[0-9]", rest) or _CHILD_NUMBER.match(rest):
         return held
     for other in _WRITTEN_NUMBER.finditer(rest):
-        if 12 <= _digits(other[0]) and not _OTHER_NUMBER.search(rest[:other.start()]):
+        if (_digits(other[0]) >= _SHORTEST_ACCOUNT and not _COMPACT_DAYS.fullmatch(other[0])
+                and not re.match(r"[.,][0-9]", rest[other.end():]) and not _OTHER_NUMBER.search(rest[:other.start()])):
             return held
-    return value, True, before, after
+    return value, True, said[:start] + " ； " + (said[end:word.end()] if end < word.end() else "") + rest
 
 
 def _stated_numbers(rows, text, kind):
@@ -365,22 +418,36 @@ def _stated_numbers(rows, text, kind):
     for number, row in enumerate(rows, 1):
         cells = [unicodedata.normalize("NFKC", text(cell)).strip() for cell in row or ()]
         for column, cell in enumerate(cells, 1):
-            places = [(column, cell[match.end():], match[1]) for match in _LABEL_START[kind].finditer(cell)
+            places = [(column, cell[match.end():match.end() + _STATED_LENGTH], match[1]) for match in _LABEL_START[kind].finditer(cell)
                       if match.start() == 0 or cell[match.start() - 1].isspace() or cell[match.start() - 1] in ",;|"]
             label = cell.rstrip(":").strip()
             if label in _BARE[kind]:
                 places = [(index, value, label) for index, value in enumerate(cells[column:], column + 1) if value][:1]
             for index, written, label in places:
                 if read := _whole_number(written):
-                    found.append({"row": number, "column": index, "value": read[0], "label": label, "whole": read[1],
-                                  "before": read[2], "after": read[3]})
+                    found.append({"row": number, "column": index, "value": read[0], "label": label, "whole": read[1], "note": read[2]})
     return found
 
 
 def beside_own_numbers(rows, text):
-    """[(row, words before, words after)] of each own or query number above the header read whole (F81)."""
-    return [(cell["row"], cell["before"], cell["after"]) for kind in ("account", "query")
-            for cell in _stated_numbers(rows, text, kind) if cell["whole"]] if whole_own_number() else []
+    """[(row, what is written beside it)] of each own or query number above the header (F81)."""
+    return [(cell["row"], cell["note"]) for kind in ("account", "query")
+            for cell in _stated_numbers(rows, text, kind)] if whole_own_number() else []
+
+
+def _without_fragments(cells):
+    """The stated numbers without a remark that only shows part of the one whole number (尾号0018) or a year (2023版)."""
+    whole = {_number_key(cell["value"]) for cell in cells if cell["whole"]}
+    if len(whole) != 1:
+        return cells
+    [number] = whole
+
+    def remark(cell):
+        part = re.sub("[^0-9*]", "", cell["note"])
+        return (not cell["whole"] and "*" not in part and len(part) < _SHORTEST_ACCOUNT
+                and (number.endswith(part) or number.startswith(part)
+                     or re.search("[\u4e00-\u9fff]", cell["note"]) and not re.search("[尾末后]", cell["note"])))
+    return [cell for cell in cells if not remark(cell)]
 
 
 def _stated(rows, text, kind):
@@ -423,6 +490,8 @@ def own_account(rows, text):
         cells = stated(rows, text, "query")
     if not cells:
         return None
+    if whole_own_number():
+        cells = _without_fragments(cells)
     if not all(cell.get("whole", True) for cell in cells):
         return {"status": "pending", "cells": [{key: cell[key] for key in ("row", "column", "value")} for cell in cells]}
     numbers = {_number_key(cell["value"]) for cell in cells}
@@ -443,6 +512,11 @@ def own_account(rows, text):
     names = _stated(rows, text, "name")
     return {"status": "one", "account": cells[0], "query": query, "card": card,
             "name": names[0] if len({cell["value"] for cell in names}) == 1 else None}
+
+
+def same_own_number(first, second):
+    """Whether two stated own numbers are one, however grouped (F81); before v9, as written."""
+    return first == second or whole_own_number() and _number_key(first) == _number_key(second)
 
 
 def _number_key(value):

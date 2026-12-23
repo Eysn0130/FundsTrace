@@ -1,8 +1,10 @@
 """F81 (table-structure-reading-v9): the own number stated above a header is read
 whole, or not at all. All numbers are synthetic; expected values are written by hand."""
+import time
+
 import pytest
 
-from app import table_structure_reading
+from app import table_import, table_structure_reading
 from app.services import upgrade_reread
 from test_table_structure_reading import OWN_HEAD, OWN_ROWS, committed, lines, preview
 from test_upgrade_reread import revert_current, status
@@ -34,6 +36,17 @@ def stated(*rows, version=True):
     ("ZHANG SAN " + CARD, CARD), (CARD + " 2024-01-01至2024-03-01", CARD), (CARD + " 20240101-20240331", CARD),
     (SPACED + " 证件号码:110101199001010011", SPACED), (CARD + " 对方账号 " + OTHER, CARD),
     (SPACED + "\n户名:张三\n打印时间:2024-01-01 10:00:00", SPACED),
+    # Whatever stands right beside its last group.
+    (f"{SPACED}(户名：张三)", SPACED), (f"{SPACED}户名：张三", SPACED), (f"{CARD}户名：张三", CARD), (f"{CARD}(户名：张三)", CARD),
+    (f"{SPACED}/户名：张三", SPACED), (f"{SPACED}（开户行：合成行）", SPACED), (f"{SPACED}币种:人民币", SPACED),
+    (f"{SPACED}对方账号:{OTHER}", SPACED), (f"{SPACED}张三", SPACED), (f"{SPACED}个人账户", SPACED), (f"{SPACED} 户名 张三", SPACED),
+    (f"{SPACED} 2024年1月", SPACED), (f"{SPACED} 2024年度", SPACED), (f"{SPACED} 20240101", SPACED), (f"{SPACED} 202401", SPACED),
+    (f"{SPACED} 10笔", SPACED), (f"{CARD} 2024-01", CARD), (f"{CARD} 20240101 20240331", CARD), (f"{CARD} 第1页", CARD),
+    # Letters and hyphens written into the number stay in it; a number that looks like days is one.
+    (CARD + "-A1", CARD + "-A1"), (CARD + "-001A", CARD + "-001A"), ("1234-5678-90AB", "1234-5678-90AB"),
+    ("6222-0000-0000-001X", "6222-0000-0000-001X"), ("SYN-0001-A", "SYN-0001-A"), ("ABC-DE-12345678", "ABC-DE-12345678"),
+    ("NRA" + CARD, "NRA" + CARD), ("2012-10-12-12345678", "2012-10-12-12345678"),
+    ("2010-01-05-123456789012", "2010-01-05-123456789012"), ("20001234-20005678", "20001234-20005678"),
     ("SYN-0001", "SYN-0001"), ("SYN-0001 张三", "SYN-0001"), ("'" + CARD, CARD), (f'="{CARD}"', CARD),
 ])
 def test_the_number_is_read_whole(written, value):
@@ -47,6 +60,12 @@ def test_the_number_is_read_whole(written, value):
     f"{CARD} {OTHER}", f"{CARD}、{OTHER}", f"{CARD}/{OTHER}", f"{CARD}，{OTHER}", f"{CARD}-{OTHER}", f"{CARD} 张三 {OTHER}",
     f"{SPACED} 6222 0000 0000 0026", f"{SPACED}\n6222 0000 0000 0026", "01234 56789\n01234 56780",
     CARD + " 1", CARD + "/1", "6222****0018", "6222 **** **** 0018", "6222XXXXXXXX0018", "6.222E+15",
+    f"{SPACED} 1", f"{SPACED} 01", f"{SPACED} 2024-01", f"{SPACED} 24-01-01", f"{SPACED} 2024 01 01", f"{SPACED} 100000",
+    f"01 {SPACED}", f"001 {SPACED}", f"张三2 {SPACED}", "12345678 20240101",
+    CARD + "_1", CARD + "子账户1", CARD + " 序号 2", SPACED + "A", CARD + "A", "Zhang San" + CARD, CARD + "ZHANG SAN", "VISA0018",
+    "12345678 12345679", "123456789 123456780", "01234 56789 01234 56780", "123 456 789 123 456 780",
+    "12345678901 李四 12345678902", "1234567890和1234567891", f"{CARD} 和 12345678901",
+    f"{CARD} 李四 6222  0000  0000  0026", f"{CARD} 李四 6222\t0000\t0000\t0026", f"{CARD} 某培训机构 {OTHER}",
     "6222.0000.0000.0018", "6222…0018", "OSA6222 0000 0000 0018", "GB29 NWBK 6016 1331 9268 19",
 ])
 def test_a_part_of_a_number_or_one_of_several_is_never_taken(written):
@@ -57,6 +76,24 @@ def test_a_part_of_a_number_or_one_of_several_is_never_taken(written):
 def test_no_number_states_no_account():
     assert stated(["账号：见附件1"]) is None and stated(["账号：2024-01-01"]) is None
     assert stated(["对方账号：" + SPACED]) is None
+
+
+def test_a_remark_beside_the_whole_number_holds_nothing():
+    for remark in ("账户：个人账户(2023版)", "账户：活期 2024年1月", "卡号：尾号0018", "卡号：共12345张", "账户：❶工资❷奖金❸津贴❹其他"):
+        assert stated(["账号：" + SPACED, remark]) == SPACED, remark
+    assert stated(["账号：" + SPACED, "卡号：尾号0026"]) == "pending"
+
+
+def test_a_number_the_read_length_cuts_is_not_taken():
+    for lead in range(180, 200):
+        assert stated(["账号：" + "字" * lead + CARD]) in ("pending", None, CARD)
+
+
+def test_a_page_of_text_after_the_label_is_read_at_once():
+    began = time.perf_counter()
+    for text in ("字" * 32_000, "Ab" * 16_000, "1 " * 16_000, "字1" * 16_000, "-" * 32_000):
+        stated(["账号：" + text])
+    assert time.perf_counter() - began < 1
 
 
 def test_an_account_beside_a_card_and_one_number_written_twice():
@@ -100,12 +137,33 @@ def test_a_foreign_suffix_never_becomes_a_cny_default(client, make_case):
     at = OWN_HEAD.index("币种")
     head, *rows = [[cell for index, cell in enumerate(row) if index != at] for row in (OWN_HEAD, *OWN_ROWS)]
     plain = [["账号：" + SPACED + "/CNY"], ["账号：" + CARD + "-1", "对方账号：" + OTHER + "/USD"]]
-    for above in ([f"账号：{SPACED}/USD"], ["账号", f"{CARD}-USD"], [f"账号：{CARD}港币"], [f"账号：USD {SPACED}"], *plain):
+    for above in ([f"账号：{SPACED}/USD"], ["账号", f"{CARD}-USD"], *plain):
         summary = preview(client, make_case(str(above)), lines(above, head, *rows))["table_summary"]
         assert summary["currency_totals"] == ({"CNY": "120.00"} if above in plain else {}), above
     # A CNY column beside it is a contradiction, as 币种：美元 is.
     summary = preview(client, make_case("column"), lines([f"账号：{SPACED}/USD"], OWN_HEAD, *OWN_ROWS))["table_summary"]
     assert summary["currency_totals"] == {}
+
+
+@pytest.mark.parametrize("beside,foreign", [
+    ("{}/usd", True), ("{} 张三 USD", True), ("{}(张三)美元", True), ("{} 现汇美元", True), ("{}，USD", True), ("{}、美元", True),
+    ("{}:USD", True), ("{}USD户", True), ("张三美元{}", True), ("张三USD {}", True), ("{}/歐元", True), ("{}/美元現匯", True),
+    ("{}US$", True), ("{}港币", True), ("USD {}", True), ("USD{}", True), ("usd-{}", True), ("{}/CNY", False), ("{} 张福林", False), ("{} 不办理美元业务", False),
+    ("{} 人民币户", False), ("{} 户名：美元张", False),
+])
+def test_a_foreign_currency_written_beside_the_number(beside, foreign):
+    for number in (CARD, SPACED, "6222"):
+        with table_structure_reading.reading(True):
+            assert bool(table_import._own_number_currency_row([["账号：" + beside.format(number)]])) is foreign, number
+        with table_structure_reading.reading(8):
+            assert not table_import._own_number_currency_row([["账号：" + beside.format(number)]])
+
+
+def test_a_reprint_grouped_otherwise_is_the_same_account():
+    with table_structure_reading.reading(True):
+        assert table_structure_reading.same_own_number(SPACED, CARD) and not table_structure_reading.same_own_number(CARD, OTHER)
+    with table_structure_reading.reading(8):
+        assert not table_structure_reading.same_own_number(SPACED, CARD)
 
 
 def test_an_upgrade_rereads_a_cut_account_and_reverts(client, database, make_case, monkeypatch):
@@ -115,7 +173,9 @@ def test_an_upgrade_rereads_a_cut_account_and_reverts(client, database, make_cas
         view = preview(client, case, lines(["账号：" + SPACED], OWN_HEAD, *OWN_ROWS))
         _job, flows, _stats = committed(client, case, view)
     assert own_accounts(flows) == {"6222"}
-    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
+    # The source as v8 registered it.
+    database.x("update import_sources set readings_json=replace(readings_json,?,?) where case_id=?",
+               [table_structure_reading.POLICY, "table-structure-reading-v8", case])
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
 
     def current():
