@@ -120,20 +120,22 @@ from .cases import ServiceError
 #      with a suffix of its own side (借方发生额_取, 贷方发生额_存) is that column.
 #  25  table-structure-reading-v8 (F80): a counterparty account written as the
 #      row's own account names no counterparty; the row is no longer its own payer and payee.
-#  26  unit-statement-reading-v3: one bank notice (账户…，余额请以账户余额为主/…) repeated
+#  27  unit-statement-reading-v3: one bank notice (账户…，余额请以账户余额为主/…) repeated
 #      word for word in one column before at least three different business
 #      descriptions separates the notice from what follows it. Only closed
 #      forms of a description are let go; one not recognised that names no
 #      measure holds its own row where the balance chain proves the scale.
 #      A currency cell written CN is CNY where its column writes CNY too and
-#      nothing else.
-REREAD_GENERATION = 26
+#      nothing else. A number inside a longer identifier of a running remark
+#      (GW…R4287X7) is no reference to a row where the row's balance follows.
+#      (26 is the direction reading of another change.)
+REREAD_GENERATION = 27
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {26: "68412cc8705a6f7131e1bc447a2bcd9e"}
+READINGS_PINNED = {27: "68412cc8705a6f7131e1bc447a2bcd9e"}
 
 
 def readings_digest():

@@ -1,5 +1,5 @@
 """Exclude source-reported applications and non-postings from bank cash."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from bisect import bisect_right
 from datetime import datetime, timedelta
 import json
@@ -172,7 +172,23 @@ def complete_event_statement(value):
     return len(events) == 1 and _assertion(text, events[0]) is not None
 
 
-def _claims(value, row, *, statement_field=True, mention=True, failure_word=True):
+# Words that may speak of whether a posting stands, or point at another one. Deliberately wide.
+_STATUS_HINT = re.compile(
+    r"拒|未|失败|撤|冲|退|申请|授权|取消|作废|无效|关闭|待|异常|止付|挂[账帐]|冻结|不|没|非|无|差错|调[账帐]|抹|更正|补|错|重|"
+    r"中止|终止|暂|驳回|否|见|参|对应|同|上述|第|此|该|原|前|另|受理|处理|审核|核实|确认|状态|成功|完成|预|虚|假|测试|模拟|样|例|"
+    r"fail|reject|refus|cancel|revers|refund|return|pending|void|declin|error|null|invalid|hold|unpaid|not|test|status|see|row|line", re.I)
+# A running or gateway text: identifiers and separators beside the plain name of a business, a bank or a product.
+_RUNNING_TEXT = re.compile(r"[A-Za-z0-9_一-鿿()\[\]<>:;,.·、\-—=/\\|@#&*+%$!。\"“”{}【】\s]+")
+
+
+def _plain_identifier(text, identifier):
+    """Whether the R123 inside ``identifier`` is only part of a number: the cell is a running text with no word on
+    a posting's effect, and the identifier is long enough to be one (R12 with a letter before it may be a place)."""
+    return bool(len(identifier) >= 8 and sum(char.isdigit() for char in identifier) >= 4
+                and _RUNNING_TEXT.fullmatch(text) and not _STATUS_HINT.search(text))
+
+
+def _claims(value, row, *, statement_field=True, mention=True, failure_word=True, identifiers=False):
     text = unicodedata.normalize("NFKC", value).replace("\r\n", "\n")
     inherited = None
     previous_end = 0
@@ -189,8 +205,9 @@ def _claims(value, row, *, statement_field=True, mention=True, failure_word=True
                          and not _ROW_LIKE.fullmatch(m[0]) and not _SUBJECT.fullmatch(m[0])), None)
         if statement_field and compound and sentence != compound[0] and not events:
             # An identifier doesn't designate a source row. Its remaining
-            # free text still needs independent evidence for its own use.
-            yield "row", row, "pending"
+            # free text still needs independent evidence for its own use: a
+            # plain running text leaves that to the row's balance.
+            yield "row", row, "identifier" if identifiers and _plain_identifier(text, compound[0]) else "pending"
             inherited = None
             continue
         # Test each possible event argument against BOTH sides of its span.
@@ -280,12 +297,40 @@ def _prior_witnesses(ledger, claims, records):
     return best, domain
 
 
+def _off_chain(entries, rows):
+    """Those of ``rows`` whose balance, where the table prints one, does not follow from another row's by their amount.
+
+    ``entries`` are one table's booked rows. A posting that never happened
+    leaves the balance where it was, so its own opening balance is nowhere;
+    nor is that of a ledger's first posting, which waits too.
+    """
+    ledgers = defaultdict(list)
+    for entry in entries:
+        own = entry["self_account"]
+        side = (entry["payee_account"] == own) - (entry["payer_account"] == own) if own else 0
+        ledgers[own, entry["currency"]].append((entry["_source_row"], side * entry["amount"], entry.get("balance")))
+    off = set()
+    for ledger in ledgers.values():
+        asked = [number for number, (row, _, _) in enumerate(ledger) if row in rows]
+        if not asked or all(balance is None for _, _, balance in ledger):
+            continue
+        closings = Counter(balance for _, _, balance in ledger if balance is not None)
+        def follows(entry, turn):
+            _, moved, balance = entry
+            return bool(moved) and balance is not None and bool(closings[balance - turn * moved])
+        # The balance of a credit account is a debt and runs the other way.
+        turn = max((1, -1), key=lambda turn: sum(follows(entry, turn) for entry in ledger))
+        off.update(ledger[number][0] for number in asked if not follows(ledger[number], turn))
+    return off
+
+
 class PostingEvidence:
     """Read original cells as the member reader consumes them, before staging."""
     def __init__(self, selection=None):
         self.selection=selection
         self.sections = {}
         self.claims = defaultdict(list)
+        self.identifiers = defaultdict(list)
         self.success = set()
 
     def observe(self, path, header_row, headings, row, number, *, is_header=False, bound_columns=()):
@@ -326,7 +371,8 @@ class PostingEvidence:
             # 未入账. It is not the row's status field, and a cell that only
             # names a bank, this row or this table withholds nothing.
             for scope,target,kind in _claims(raw,number,statement_field=nominated or header_row is None,
-                                             mention=False,failure_word=i not in notes or i in statuses):
+                                             mention=False,failure_word=i not in notes or i in statuses,
+                                             identifiers=i in notes):
                 if (choice.startswith("BOOK_C") and kind=="pending" and scope=="row" and target==number
                         and aligned and not is_header and i in notes):
                     col=int(choice.removeprefix("BOOK_C"))
@@ -344,6 +390,12 @@ class PostingEvidence:
                     # The raw physical statement can veto a posting, even
                     # when a header binding or formula result isn't proved.
                     kind="pending"
+                if kind == "identifier":
+                    if is_header:
+                        kind = "pending"
+                    else:
+                        self.identifiers[path].append((header_row,number,i+1))
+                        continue
                 self.claims[path].append((header_row,number,i+1,scope,target,kind))
 
     def constrain(self, plan):
@@ -355,6 +407,12 @@ class PostingEvidence:
                     if scope in {"section","sheet","prior"} or scope=="row" and target==n:
                         origins[str(n)].add((r,c))
             plan["_posting_claim_origins"] = {n:sorted([list(pair) for pair in coords]) for n, coords in origins.items()}
+        for path, cells in self.identifiers.items():
+            places = {record["record_no"]: record["source_row"] for record in plan["records"] if record["member_path"] == path}
+            off = _off_chain([{**entry, "_source_row": places[entry["_source_row"]]} for entry in plan["rows"]
+                              if entry["_source_row"] in places], {number for _, number, _ in cells})
+            self.claims[path].extend((section, number, column, "row", number, "pending")
+                                     for section, number, column in cells if number in off)
         if not plan["rows"] or not self.claims:
             return
         needed = {(path, n) for path, claims in self.claims.items()
