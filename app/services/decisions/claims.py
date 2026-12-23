@@ -18,6 +18,9 @@ _RIVAL = re.compile(r"[a-z][a-z0-9_]{0,31}:[A-Za-z0-9_.-]{1,64}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 # The kinds of fact a domain may cite: registered once, by the module that recomputes them.
 _KINDS: set[str] = set()
+# A conclusion the rules could not prove and the program could only check around a model's answer. Its
+# calibration never shares a unit with the proved form of the same conclusion.
+ASSESSED = "-ASSESSED"
 
 
 def register_kinds(kinds):
@@ -117,9 +120,22 @@ def checked(value):
             raise ValueError("a supported claim leaves no rival standing and gives no refusal")
         if value.path is not None and value.claim is None:
             raise ValueError("a path belongs to a claim type")
+        if assessed(value) and not (value.path and value.facts and value.scope_digest and value.exclusions):
+            raise ValueError("an assessed claim names its path, its facts and the whole competition it excluded")
     elif value.path is not None:
         raise ValueError("only a supported claim names the path that held")
     return value
+
+
+def assessed(value):
+    """Whether this check is of the assessed level."""
+    return value.claim is not None and value.claim.endswith(ASSESSED)
+
+
+def same_ground(one, other):
+    """Whether two supported checks rest on the same conclusion type, path and competition."""
+    return (one.supported and other.supported
+            and (one.claim, one.path, one.scope_digest) == (other.claim, other.path, other.scope_digest))
 
 
 def counts(value):

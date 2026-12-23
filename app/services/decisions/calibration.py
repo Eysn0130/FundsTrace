@@ -19,6 +19,8 @@ from . import registry
 
 # "write": adopt at the original position. "suggest": prefill for the user's confirmation.
 ACTIONS = ("write", "suggest")
+# The least sealed questions a unit needs before anything it concludes is written back.
+HOLDOUT_MINIMUM = 300
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _CLAIM = re.compile(r"[A-Z][A-Z0-9-]{0,31}")
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:=-]{0,127}")
@@ -60,9 +62,9 @@ def _checked(entry):
     thresholds = [entry.first_threshold] + ([] if entry.review_threshold is None else [entry.review_threshold])
     if not all(type(value) in (int, float) and 0 < value <= 1 for value in thresholds):
         raise ValueError("calibrated thresholds are in (0, 1]")
-    if (type(entry.holdout_adopted) is not int or entry.holdout_adopted < 1
+    if (type(entry.holdout_adopted) is not int or entry.holdout_adopted < HOLDOUT_MINIMUM
             or type(entry.holdout_errors) is not int or entry.holdout_errors != 0):
-        raise ValueError("an entry needs a held-out run with adoptions and no wrong one")
+        raise ValueError("an entry needs a full held-out run and no wrong adoption")
     if type(entry.set_sha256) is not str or not _DIGEST.fullmatch(entry.set_sha256):
         raise ValueError("an entry names its sealed held-out set")
     if entry.action not in ACTIONS:
@@ -118,6 +120,29 @@ def unit_entries(domain, question, model, *, entries=None):
     found = _index(ENTRIES if entries is None else entries)
     return sorted((entry for key, entry in found.items() if key[0] == domain and key[3:] == (question, model)),
                   key=lambda entry: entry[:5])
+
+
+def unit_code(entry):
+    """The digest that names one entry outside this table: its unit and the run behind it. A new
+    calibration of the same unit is another code, so what was paused under the old one starts afresh."""
+    return sha256(json.dumps(list(entry), separators=(",", ":")).encode()).hexdigest()
+
+
+def pause(code):
+    """The user overturned a conclusion of this unit: it writes nothing more on this computer."""
+    from datetime import datetime, timezone
+    from ... import db
+
+    if type(code) is not str or not _DIGEST.fullmatch(code):
+        raise ValueError("a paused unit is named by its digest")
+    db.x("""insert into paused_decision_units(unit_sha256, paused_at) values (?,?)
+            on conflict (unit_sha256) do nothing""", [code, datetime.now(timezone.utc).replace(tzinfo=None)])
+
+
+def paused(entry):
+    from ... import db
+
+    return bool(db.q_raw("select 1 from paused_decision_units where unit_sha256=?", [unit_code(entry)]))
 
 
 def binding(domain, question, model, *, entries=None):
