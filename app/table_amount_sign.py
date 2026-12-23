@@ -312,12 +312,14 @@ def _stated(text):
 
 
 def balance_kind(cells):
-    """What the header or preamble says the balances are: "held", "owed" or None."""
+    """What the header or preamble says the balances are: "held", "owed", "unclear" or None. Only a deposit no
+    word speaks against is "held": whatever names a debt, wherever it stands (代扣贷款账户), leaves it "unclear"."""
     texts = [_BANK_NAME.sub("", _stated(text)) for text in cells if isinstance(text, str) and text]
-    # What a repayment is paid from is no deposit's title; a loan named before it (信用贷款…自动扣款) stays one.
     held = any(_HELD_TABLE.search(_PAID_BY.sub("", _PAID_FROM.sub("", text))) for text in texts)
     owed = any(_OWED_TABLE.search(_PAID_BY.sub("", text)) for text in texts)
-    return None if held == owed else "held" if held else "owed"
+    if owed and not held:
+        return "owed"
+    return "unclear" if any(_DEBT.search(text) for text in texts) else "held" if held else None
 
 
 def repayment_only(text):
@@ -358,7 +360,8 @@ _EARNED = re.compile("结息|入息|收息|利息收入|存款利息")
 _NOT_EARNED = re.compile("扣|税|付|支出|转出|划出|代缴|贷|借|透支|还|欠|罚|退|冲|未|不")
 _HELD_TABLE = re.compile("储蓄|活期|借记卡")
 _OWED_TABLE = re.compile("(?<!存)贷款|(?<=[一-龥])(?<![借存])贷账?户|贷记卡|信用卡")
-_BANK_NAME = re.compile("储蓄(?:银行|所|网点|支行|分行)")
+_DEBT = re.compile("贷款|贷记|贷账?户|透支|信用|授信|融资|借款|欠款|垫款|按揭")
+_BANK_NAME = re.compile("储蓄(?:银行|所|网点|支行|分行)|信用(?:合作)?(?:联合)?(?:联)?社")
 _NOT_HERE = re.compile("(?:不含|不包括|不包含|除外|非)[^，,。；;、)）]*")
 # The headings of a bank's own classification of a posting: read before its free summary.
 KIND_HEADINGS = frozenset(("交易类型", "交易种类", "交易类别", "业务类型", "业务种类", "业务类别"))
@@ -1003,11 +1006,12 @@ def _balance_meaning(ledger, moved):
 
     The table's own heading and the spending rows (two at least, one in ten
     at most the other way) must not contradict each other; interest speaks
-    where neither does. The bank's own classification column is read before
+    where neither does. Nothing proves money held where a debt is named. The bank's own classification column is read before
     the free summary, where 消费 may also name a sale received.
     """
     said = {fact.get("balance_kind") for fact in ledger} | {"owed" for fact in ledger if fact.get("card_ledger")}
-    said -= {None}
+    unclear = "unclear" in said
+    said -= {None, "unclear"}
     if len(said) > 1:
         return "conflict", True
     heading = said.pop() if len(said) == 1 else None
@@ -1023,6 +1027,8 @@ def _balance_meaning(ledger, moved):
         return "conflict", True
     if not shown and not spent["in"] and heading != "owed" and _deposit_interest(ledger, moved):
         shown = "held"
+    if unclear and (heading or shown) == "held":
+        return "conflict", True
     return heading or shown, bool(shown)
 
 

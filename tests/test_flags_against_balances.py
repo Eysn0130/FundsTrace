@@ -511,10 +511,22 @@ def test_interest_at_no_deposits_rate_turns_nothing(client, make_case, kind, wor
     assert _money_flows(client, case_id) == []
 
 
+@pytest.mark.parametrize("beside,turned", [
+    ("", True), ("开户机构：合成农村信用合作联社", True), ("不含信用卡交易", True), ("可透支", False), ("信用", False),
+    ("授信额度内", False), ("融资户", False), ("代扣贷款", False), ("借款人：甲", False),
+])
+def test_only_a_deposit_beside_no_word_of_debt_is_turned(client, make_case, beside, turned):
+    body = _csv(["个人活期账户明细", beside, *[""] * 6], [HEADERS, *_book(A, SAVINGS, wrong=True)])
+    case_id, _ = _read(client, make_case, None, body=body)
+    assert _money_flows(client, case_id) == (_flows(A, SAVINGS) if turned else [])
+
+
 @pytest.mark.parametrize("title,beside,read", [
     ("个人信用贷款账户明细（每月20日自动扣款）", "签约账户类型：活期", False),
     ("信用贷款账户明细 约定代扣", "借记卡号：SYN-9", False), ("以下贷款账户每月自动扣款", "储蓄卡号：SYN-9", False),
-    ("个人信用贷款账户明细（每月20日自动扣款）", "", True), ("个人信用贷款还款明细", "储蓄卡号：SYN-9", None),
+    ("个人信用贷款账户明细（每月20日自动扣款）", "", True), ("个人信用贷款还款明细", "储蓄卡号：SYN-9", True),
+    ("代扣贷款账户明细", "储蓄卡号：SYN-9", False), ("关联贷款账户明细", "储蓄卡号：SYN-9", False),
+    ("约定利率贷款账户明细", "储蓄卡号：SYN-9", False), ("自动扣款个人贷款明细", "储蓄卡号：SYN-9", False),
     ("个人信用贷款还款明细 储蓄卡号：SYN-9", "", True),
 ])
 def test_a_loan_repaid_from_a_deposit_card_keeps_its_flags(client, make_case, title, beside, read):
@@ -523,8 +535,7 @@ def test_a_loan_repaid_from_a_deposit_card_keeps_its_flags(client, make_case, ti
     body = _csv([title, beside, *[""] * 6], [HEADERS, *_book(A, movements, owed=True)])
     case_id, _ = _read(client, make_case, None, body=body)
     flows = _money_flows(client, case_id)
-    print(title, beside, len(flows))
-    assert flows == _flows(A, movements) or not read and flows == []
+    assert flows == (_flows(A, movements) if read else [])
 
 
 @pytest.mark.parametrize("words", [("扣息", "利息税"), ("结息扣税", "支付利息"), ("转账", "货款")])
