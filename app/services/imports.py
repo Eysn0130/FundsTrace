@@ -3660,17 +3660,18 @@ def _run(import_id, prepared=None, *, defer_events=False):
         # No other write may run between the data commit and the completion
         # report: another import reading this session as still active would
         # persist a schedule-dependent review decision.
-        completing.enter_context(db._lock)
         # A re-read already owns its transaction and memory budget. Ordinary
-        # imports need the same bounded headroom until the receipt commits.
+        # imports need the same bounded headroom until the receipt commits, and
+        # borrow it before the writers' lock (db._loans), through the completion report.
         from . import upgrade_reread
         budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
             "import", relieve=upgrade_reread.large_write(session["case_id"], incoming=processed_total))
+        limit = completing.enter_context(budget)
+        completing.enter_context(db._lock)
         # The final ledger rebuild reads the entire case, not just the
         # new batch. Use the same worker budget as an upgrade re-read.
-        with (budget as limit,
-              db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
-                  session["case_id"], limit, incoming=processed_total)) as con):
+        with db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
+                session["case_id"], limit, incoming=processed_total)) as con:
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
                 return
@@ -3936,6 +3937,10 @@ def _run(import_id, prepared=None, *, defer_events=False):
         if not getattr(db._transaction_state, "depth", 0):
             with _unreported_lock:
                 _unreported[import_id] = threading.current_thread()
+            # Which numbers are one ledger is read from the whole case, in a transaction of its own
+            # that cannot undo the import, before the tracing below and the completion report.
+            from .. import account_identity
+            account_identity.read_now(session["case_id"])
         # The serial re-read path admits no main accounts or trace state.
         if not defer_events:
             # Destinations between main accounts the rule proves are drawn without a
@@ -4815,16 +4820,23 @@ def source_metadata(case_id, source_id):
 def _withdrawal(case_id):
     """A withdrawal rebuilds the same ledgers as an import, even for a tiny batch."""
     from . import upgrade_reread
-    with db._lock, ExitStack() as stack:
-        # A graph reader may keep its old snapshot until the withdrawal
-        # returns. Never wait for that reader to change global settings.
-        if getattr(db._transaction_state, "depth", 0) or not db._read_admission.acquire(blocking=False):
+    with ExitStack() as stack:
+        if getattr(db._transaction_state, "depth", 0):
             stack.enter_context(db.transaction())
             yield _cid(case_id)
             return
+        cid = _cid(case_id)
+        # A graph reader may keep its old snapshot until the withdrawal
+        # returns. Never wait for that reader to change global settings:
+        # the loan (taken before the writers' lock, db._loans) is then None.
+        limit = stack.enter_context(db.memory_headroom(
+            "import", relieve=upgrade_reread.large_write(cid), wait=False))
+        stack.enter_context(db._lock)
+        if limit is None or not db._read_admission.acquire(blocking=False):
+            stack.enter_context(db.transaction())
+            yield cid
+            return
         try:
-            cid = _cid(case_id)
-            limit = stack.enter_context(db.memory_headroom("import", relieve=upgrade_reread.large_write(cid)))
             stack.enter_context(db.import_transaction(single_thread=upgrade_reread.serial_write(cid, limit)))
         finally:
             db._read_admission.release()

@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v1``).
+"""Which identifiers name one ledger (``ledger-identity-v2``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -26,16 +26,20 @@ no rule joins it, and the records that state one leg more than once.
 from bisect import bisect_left
 from collections import Counter
 from contextlib import nullcontext
+from datetime import time
 from decimal import Decimal
 import os
 import re
 import threading
+from time import monotonic
 from typing import NamedTuple
 import unicodedata
 
 from . import balance_chain, counterparty
 
-POLICY = "ledger-identity-v1"
+# v2: the identities are read by effective_flows and the repeated legs counted once in
+# same_side_folds; a case read under v1 (stored only) is read again.
+POLICY = "ledger-identity-v2"
 
 
 class Bar(NamedTuple):
@@ -62,6 +66,12 @@ BAR = Bar(rows=50, placed_rows=100, balances=20, counters=5, each_way=5, days=7,
 # Equal legs under two numbers, as a share of the legs the two exports can be compared on, above which
 # they are no stray difference of writing but two numberings of two ledgers.
 TWIN_SHARE = Decimal("0.01")
+# Advisor ruling of 2026-12-16 (evening): two exports that state the same rows, balances included,
+# over the days both cover, are one ledger without the bar where at least this many debits carry a
+# serial the bank issued, each written once in its export and alike in both. Two accounts paid alike
+# by one payer differ in what they pay out; a batch number stands on many rows of its export.
+ISSUED_DEBITS = 3
+ISSUED_LENGTH = 8
 # The days by which two exports may date one posting apart (a value date and a booking date).
 DATE_SHIFT = 1
 # Choices tried beyond one per row when legs of one instant can be ordered in
@@ -238,6 +248,12 @@ def _serial(leg):
     return (leg.serial or "").strip()
 
 
+def _issued(serial):
+    """Whether a serial reads as a number a bank issued: it holds a letter or at least eight
+    characters. A short integer may count the rows of a table, and a filtered table leaves gaps."""
+    return any(character.isalpha() for character in serial) or len(serial) >= ISSUED_LENGTH
+
+
 def _shown(legs):
     """What legs of an amount show of each thing a ``Bar`` asks."""
     legs = [leg for leg in legs if leg.amount]
@@ -324,6 +340,13 @@ def copies(left, right, *, bar=BAR):
       (``copy_twin_serials``), and where no leg is numbered alike the two
       exports are two numberings, left to a later judgement
       (``copy_two_numberings``).
+
+    Without the bar (``ISSUED_DEBITS``): over the days both cover, both
+    exports state the same rows and nothing else, balance included (no row
+    without one, none written or dated two ways), and at least that many
+    debits carry a serial each export writes once and both alike, and
+    that reads as issued (``_issued``). The detail ends
+    with ``bar=issued``.
 
     The caller still applies what no pair of exports can show: names,
     members paying each other and another ledger that posts to each of the
@@ -428,6 +451,11 @@ def copies(left, right, *, bar=BAR):
     if any(leg.balance is None for leg in (*left, *right)):
         return verdict("open", "copy_balance_missing")
     alike = [*held.elements(), *twins]
+    if not (only[0] or only[1] or twins or written or shifted) and sum(
+            1 for leg in held if leg.direction < 0 and leg in alone[0] and leg in alone[1]
+            and _issued(_serial(leg))) >= ISSUED_DEBITS:
+        joined = verdict("same", legs=alike, placed=set(alike))
+        return joined._replace(detail=joined.detail + " bar=issued")
     if reason := short(alike, set(alike)):
         return verdict("open", reason, alike)
     rest = [(leg, 2) for leg in alike] + [(leg, 0) for side in only for leg in side]
@@ -483,12 +511,18 @@ def copies(left, right, *, bar=BAR):
 # such a pair is dissolved.
 CLASHES = frozenset({"copy_union_open", "copy_serial_differs", "copy_twin_serials", "names_differ", "members_transact",
                      "counter_posts_twice"})
+# Checks a pair the rule joins must also pass, each ``(left legs, right legs) -> reason or None``: a
+# reason keeps the two keys apart, and their class with them, and the nodes are marked as possibly
+# counted twice. Each reason starts with ``_SET_APART``. A check reads what the exports state, never
+# a number of a case. None stands for this release.
+SET_APART = ()
+_SET_APART = "set_apart_"
 # A leg that more ledgers than this state alike is a batch leg (one payer, one
 # number, many payees): its ledgers are not compared for it.
 PAIR_FAN = 16
 
 _OWN = """select id,self_account k,raw_self_account raw_k,coalesce(trim(trade_no),'') serial,trade_time,trade_time_utc,
-        amount,currency,balance,
+        amount,currency,balance,payer_account payer,payee_account payee,
         case when payee_account=self_account and payer_account<>self_account then 1
              when payer_account=self_account and payee_account<>self_account then -1 end dir,
         coalesce(case when payee_account=self_account then raw_payer_account else raw_payee_account end,'') counter,
@@ -591,6 +625,17 @@ def _leg(row):
                row["counter"] if counterparty.given(row["counter"]) else "", bool(stamp.second or stamp.microsecond))
 
 
+def _query(sql, params=None):
+    """One statement of the comparison. Outside a transaction it runs in a short one of its own, as the
+    reading runs them (one thread, joins in the written order): the writers' lock is held for that
+    statement alone, and writers and readers go between two (``_read``)."""
+    from . import db
+    if getattr(db._transaction_state, "depth", 0):
+        return db.q_raw(sql, params)
+    with db.import_transaction(single_thread=True):
+        return db.q_raw(sql, params)
+
+
 def _coinciding(case_id):
     """``{(left, right): records}``: the pairs of ledger keys that state a leg alike.
 
@@ -601,9 +646,9 @@ def _coinciding(case_id):
     from . import db
     pairs = Counter()
     # Two statements: one that reads the records twice builds every join of the view twice at once.
-    twice = [row["h"] for row in db.q_raw(f"""select hash({_LEG}) h from ({_OWN}) where {_COUNTED}
+    twice = [row["h"] for row in _query(f"""select hash({_LEG}) h from ({_OWN}) where {_COUNTED}
         group by h having min(hash(k))<>max(hash(k))""", [case_id])]
-    for row in twice and db.q_raw(f"""select ks,count(*) shared from (
+    for row in twice and _query(f"""select ks,count(*) shared from (
             select list(distinct k order by k) ks from ({_OWN})
             where {_COUNTED} and hash({_LEG}) in (select unnest(?::ubigint[]))
             group by {_LEG} having count(distinct k)>1)
@@ -635,11 +680,11 @@ def _joined(case_id):
         parent[find(left)] = find(right)
     keys = sorted(parent)
     parts = {root: number for number, root in enumerate(sorted({find(key) for key in keys}))}
-    cards = {row["own_card"] for row in db.q_raw(
+    cards = {row["own_card"] for row in _query(
         "select distinct own_card from flow_source_cards where case_id=? and own_card in (select unnest(?::varchar[]))",
         [case_id, keys])}
     between = {}
-    for row in db.q_raw(
+    for row in _query(
             """select payer_account,payee_account,self_account,trade_time,trade_time_utc,amount,balance,
                  case when payee_account=self_account then 1 else -1 end dir from ledger_key_flows where case_id=?
                  and payer_account in (select unnest(?::varchar[])) and payee_account in (select unnest(?::varchar[]))
@@ -652,7 +697,7 @@ def _joined(case_id):
     # a ledger, or on ledgers that name none of the keys, tells nothing here: ``copies`` reads such rows
     # as rows without a number.
     posted = {}
-    for row in db.q_raw("""select serial,list(other) others,list(trade_time) stamps,list(amount) amounts,
+    for row in _query("""select serial,list(other) others,list(trade_time) stamps,list(amount) amounts,
             list(balance) balances
         from (select coalesce(trim(trade_no),'') serial,self_account k,trade_time,amount,balance,
                 case when payee_account=self_account then payer_account else payee_account end other,
@@ -689,6 +734,7 @@ def _joined(case_id):
                 reason = "counter_posts_twice" if any(
                     posted_apart(posted[serial], (left, numbered[0][serial]), (right, numbered[1][serial]))
                     for serial in numbered[0].keys() & numbered[1].keys() & posted.keys()) else apart(left, right)
+                reason = reason or next(filter(None, (check(legs[left], legs[right]) for check in SET_APART)), None)
             verdicts[(left, right)] = (reason, verdict.shared or pairs[(left, right)], verdict.detail)
             if reason is None:
                 classed[find_class(left)] = find_class(right)
@@ -703,7 +749,7 @@ def _joined(case_id):
             # post as one ledger, or that the case keeps apart, dissolves it.
             clash = next((reason for left in members for right in members if left < right
                           for reason in [verdicts.get((left, right), (apart(left, right),))[0]]
-                          if reason in CLASHES), None)
+                          if reason in CLASHES or (reason or "").startswith(_SET_APART)), None)
             inside = [pair for pair, verdict in verdicts.items() if verdict[0] is None and pair[0] in members]
             if clash:
                 for pair in inside:
@@ -740,7 +786,7 @@ def _joined(case_id):
     for pair in pairs:
         compared.setdefault(parts[find(pair[0])], []).append(pair)
     # One pass reads the records of every coinciding key, a component at a time.
-    with db.raw_rows(f"""select o.*,c.part from ({_OWN}) o
+    with db.raw_rows(f"""select o.* exclude(payer,payee),c.part from ({_OWN}) o
             join (select unnest(?::varchar[]) k,unnest(?::integer[]) part) c using (k)
             where o.trade_time is not null order by c.part""",
                      [case_id, keys, [parts[find(key)] for key in keys]]) as rows:
@@ -767,7 +813,8 @@ def _joined(case_id):
 
 
 def _leg_folds(case_id, joined, links=()):
-    """``{flow: (leg, held)}``: records of one ledger that state one leg more than once.
+    """``{flow: (leg, held, ledger, payer, payee)}``: records of one ledger that state one leg more than
+    once, and for a record counted with another the ends that record states (``_ends``).
 
     One serial, instant, direction, amount, currency and balance on one
     ledger is one leg where the balance is a running one: it holds no second
@@ -816,15 +863,19 @@ def _leg_folds(case_id, joined, links=()):
         left join (select unnest(?::varchar[]) member,unnest(?::varchar[]) ledger) l on l.member=o.k"""
     scope = [case_id, members, [joined[member][0] for member in members]]
     posting = "k,serial,trade_time,trade_time_utc,amount,currency,balance,dir"
-    repeated = db.q_raw(f"""select hash({posting}) h,any_value(hash(k,currency)) book from ({own}) where {_COUNTED}
+    repeated = _query(f"""select hash({posting}) h,any_value(hash(k,currency)) book from ({own}) where {_COUNTED}
         group by h having count(*)>1
             and (min(hash(raw_k,member))<>max(hash(raw_k,member)) or min(hash(counter))<>max(hash(counter)))""", scope)
     if not repeated:
-        return _linked({}, links)
+        found, written, stands = {}, {}, {}
+        _own_named(case_id, own, scope, joined, found, written, stands)
+        return {flow_id: (leg, held, ledger, *(stands.get(leg, (None, None)) if held is None and leg != flow_id
+                                                 else (None, None)))
+                for flow_id, (leg, held, ledger) in _linked(found, links, written).items()}
     groups = []
 
-    def close(instants, stated):
-        """The repeated legs of one ledger and currency: ``(records, first instant, runs in, runs out)``."""
+    def close(ledger, instants, stated, contents):
+        """The repeated legs of one ledger and currency: ``(records, first instant, runs in, runs out, ledger)``."""
         _step()
         ordered = None
         for (_, stamp, _, amount, balance, direction), records in stated.items():
@@ -834,46 +885,63 @@ def _leg_folds(case_id, joined, links=()):
             ordered = ordered or sorted(instants)
             at = bisect_left(ordered, stamp)
             before, after = ordered[at - 1] if at else None, ordered[at + 1] if at + 1 < len(ordered) else None
+            stated_here = contents[stamp]
+            if sum(sum(members.values()) for members in stated_here.values()) <= len(records):
+                runs_in = any(balance - direction * amount in instants[instant][0]
+                              for instant in (before, stamp) if instant is not None)
+                runs_out = any(balance in instants[instant][1] for instant in (after, stamp) if instant is not None)
+            else:
+                # Records of the instant other than these may run between them: the instant shows no
+                # order. The whole instant is accounted for from the balance the ledger reaches it
+                # with to the one it leaves it with; one posting where that is the one solution.
+                runs_in = runs_out = _once(instants, before, after, stated_here, (amount, balance, direction))
             groups.append(({flow_id: (key, member) for flow_id, key, _, member in records}, before is None,
-                           any(balance - direction * amount in instants[instant][0]
-                               for instant in (before, stamp) if instant is not None),
-                           any(balance in instants[instant][1] for instant in (after, stamp) if instant is not None)))
+                           runs_in, runs_out, ledger))
 
     aside = {aside for *_, aside in links if aside is not None}
-    with db.raw_rows(f"""select k,currency,trade_time,balance,dir,amount,hit,id,
-            case when hit then serial end serial,case when hit then trade_time_utc end utc,
-            case when hit then raw_k end raw_k,case when hit then counter end counter,
-            case when hit then member end member
-        from (select *,({_COUNTED}) and hash({posting}) in (select unnest(?::ubigint[])) hit from ({own})
+    linked = sorted({flow_id for one, other, _ in links for flow_id in (one, other)})
+    written, stands = {}, {}
+    with db.raw_rows(f"""select k,currency,trade_time,balance,dir,amount,hit,id,member mem,
+            case when hit or tied then serial end serial,case when hit or tied then trade_time_utc end utc,
+            case when hit then raw_k end raw_k,case when hit or tied then counter end counter,
+            case when hit or tied then member end member,
+            case when hit or tied then payer end payer,case when hit or tied then payee end payee
+        from (select *,({_COUNTED}) and hash({posting}) in (select unnest(?::ubigint[])) hit,
+                id in (select unnest(?::bigint[])) tied from ({own})
             where trade_time is not null and hash(k,currency) in (select unnest(?::ubigint[])))
-        order by k,currency""", [[row["h"] for row in repeated], *scope,
+        order by k,currency""", [[row["h"] for row in repeated], linked, *scope,
                                  sorted({row["book"] for row in repeated})]) as rows:
         # Kept of a ledger: the balances its records leave and start from at each instant, and its repeated legs.
-        book, instants, stated = None, {}, {}
+        book, instants, stated, contents = None, {}, {}, {}
         for row in rows:
             if (row["k"], row["currency"]) != book:
-                close(instants, stated)
-                book, instants, stated = (row["k"], row["currency"]), {}, {}
+                close(book and book[0], instants, stated, contents)
+                book, instants, stated, contents = (row["k"], row["currency"]), {}, {}, {}
             if row["id"] not in aside:
+                contents.setdefault(row["trade_time"], {}).setdefault(
+                    (row["amount"], row["balance"], row["dir"]), Counter())[row["mem"]] += 1
                 ends, starts = instants.setdefault(row["trade_time"], (set(), set()))
                 ends.add(row["balance"])
                 if row["dir"] is not None and row["balance"] is not None:
                     starts.add(row["balance"] - row["dir"] * row["amount"])
+            if row["member"] is not None:
+                written[row["id"]] = _fullness(row)
+                stands[row["id"]] = _ends(row, joined)
             if row["hit"]:
                 stated.setdefault((row["serial"], row["trade_time"], row["utc"], row["amount"], row["balance"],
                                    row["dir"]), []).append((row["id"], row["raw_k"], row["counter"], row["member"]))
-        close(instants, stated)
+        close(book and book[0], instants, stated, contents)
     del repeated
     tables = {}
     flows = sorted(flow_id for records, *_ in groups for flow_id in records)
     for start in range(0, len(flows), 16384):
-        for row in db.q_raw("""select fs.flow_id,fs.source_id,r.member_path from flow_sources fs
+        for row in _query("""select fs.flow_id,fs.source_id,r.member_path from flow_sources fs
                 join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
                 where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))""",
                             [case_id, flows[start:start + 16384]]):
             tables.setdefault(row["flow_id"], []).append((row["source_id"], row["member_path"]))
     found = {}
-    for records, opening, continues, continued in groups:
+    for records, opening, continues, continued, ledger in groups:
         stated = Counter((table, key) for flow_id, (key, _) in records.items() for table in tables.get(flow_id, ()))
         if max(stated.values(), default=2) > 1:
             held = None if continues and continued else "leg_repeats_in_source"
@@ -881,14 +949,126 @@ def _leg_folds(case_id, joined, links=()):
             held = None
         else:
             held = None if continues or opening and continued else "leg_no_prior_balance"
-        found.update({flow_id: (min(records), held) for flow_id in records})
-    return _linked(found, links)
+        found.update({flow_id: (min(records), held, ledger) for flow_id in records})
+    _own_named(case_id, own, scope, joined, found, written, stands)
+    return {flow_id: (leg, held, ledger, *(stands.get(leg, (None, None)) if held is None and leg != flow_id
+                                             else (None, None)))
+            for flow_id, (leg, held, ledger) in _linked(found, links, written).items()}
 
 
-def _linked(found, links):
-    """``found`` with the groups that ``links`` join made one, each named by its first record."""
+# Ways an instant's postings may be counted that ``_once`` tries before it holds the instant.
+ONCE_LIMIT = 4096
+
+
+def _once(instants, before, after, stated, leg):
+    """Whether the records of ``leg`` (amount, balance, direction) at one instant state one posting,
+    the instant read whole.
+
+    The balance the ledger reaches the instant with is the one the latest
+    earlier instant leaves (``before``: of the balances its records leave,
+    the one no other of its records starts from), and the one it leaves
+    with is the one the next instant starts from (``after``, alike); each
+    must be one. The instant's records alike in amount, balance and
+    direction are one group, stated at most as often as one export (one own
+    number as written) states it and at least once. One posting where
+    exactly one count of each group takes the first balance to the second,
+    and in it ``leg`` counts once. A record without a direction, or more
+    ways than ``ONCE_LIMIT``, decides nothing.
+    """
+    from itertools import product
+    if before is None or after is None or any(direction is None or balance is None
+                                              for _, balance, direction in stated):
+        return False
+    reached = instants[before][0] - instants[before][1]
+    left = instants[after][1] - instants[after][0]
+    if len(reached) != 1 or len(left) != 1:
+        return False
+    keys = sorted(stated, key=repr)
+    most = [max(stated[key].values()) for key in keys]
+    ways = 1
+    for count in most:
+        ways *= count
+        if ways > ONCE_LIMIT:
+            return False
+    (start,), (end,) = reached, left
+    solutions = [counts for counts in product(*(range(1, count + 1) for count in most))
+                 if start + sum(count * direction * amount for count, (amount, _, direction) in zip(counts, keys)) == end]
+    return len(solutions) == 1 and solutions[0][keys.index(leg)] == 1
+
+
+def _ends(row, joined):
+    """The ends of a record as every record of its leg is read, by the keys the case held before
+    the ledgers were joined: a counterparty that is another number of the record's own ledger is
+    no counterparty."""
+    payer, payee = row["payer"], row["payee"]
+    if payer != payee and joined.get(payer, (payer,))[0] == joined.get(payee, (payee,))[0]:
+        return (payer, "") if payer == row["member"] else ("", payee)
+    return payer, payee
+
+
+def _own_named(case_id, own, scope, joined, found, written, ends):
+    """Add to ``found`` the records of joined ledgers that name their own number on both ends.
+
+    Such a record states no direction (the account export of a ledger
+    writing its own number as the counterparty), so it is no leg above. The
+    other export states the same posting with a direction, the counterparty
+    another number of the ledger: equal in serial, time, amount, currency and
+    balance, the two are one posting, read as that record states it. Equal to
+    records of more than one leg, it is held (``leg_names_own_number``).
+    """
+    from . import db
+    if not joined:
+        return
+    posting = "k,serial,trade_time,trade_time_utc,amount,currency,balance"
+    ledgers = sorted({ledger for ledger, _ in joined.values()})
+    named = _query(f"""select id,hash({posting}) h,{posting} from ({own})
+        where dir is null and payer=payee and payer=member and trade_time is not null and balance is not null
+            and amount>0 and k in (select unnest(?::varchar[]))""", [*scope, ledgers])
+    if not named:
+        return
+    stated = {}
+    for row in _query(f"""select id,member,payer,payee,{posting} from ({own})
+            where {_COUNTED} and hash({posting}) in (select unnest(?::ubigint[]))""",
+                        [*scope, sorted({row["h"] for row in named})]):
+        payer, payee = _ends(row, joined)
+        if "" in (payer, payee):
+            ends[row["id"]] = payer, payee
+            stated.setdefault(tuple(row[name] for name in posting.split(",")), []).append(row["id"])
+    for row in named:
+        records = stated.get(tuple(row[name] for name in posting.split(",")), ())
+        legs = {found[flow_id][0] if flow_id in found else flow_id for flow_id in records}
+        if len(legs) == 1:
+            [leg] = legs
+            for flow_id in records:
+                found.setdefault(flow_id, (leg, None, row["k"]))
+                # The record that states the direction is the one the posting is read by.
+                written.setdefault(flow_id, (0,))
+            found[row["id"]] = (leg, found[leg][1] if leg in found else None, row["k"])
+        elif legs:
+            found[row["id"]] = (row["id"], "leg_names_own_number", row["k"])
+
+
+def _fullness(row):
+    """How much of its posting a record states, least first for the fullest: the time to the second
+    before the minute before the day, a serial, a counterparty, and then the number the ledger is
+    named by before its other numbers, so that the postings of one ledger are read from one of its
+    exports wherever the exports say as much. The counterparty as written decides between records
+    of one number."""
+    stamp = row["utc"] or row["trade_time"]
+    coarse = 0 if stamp.second or stamp.microsecond else 1 if row["utc"] is not None or stamp.time() != time.min else 2
+    return (coarse, not row["serial"], not counterparty.given(row["counter"]), row["member"] != row["k"],
+            row["member"], row["counter"])
+
+
+def _linked(found, links, written):
+    """``found`` with the groups that ``links`` join made one, each named by the record that states
+    the posting most fully (``_fullness``; a record nothing was read of comes last)."""
+    last = (3,)
     if not links:
-        return found
+        named = {}
+        for flow_id, (leg, *_) in found.items():
+            named[leg] = min(named.get(leg, flow_id), flow_id, key=lambda one: (written.get(one, last), one))
+        return {flow_id: (named[leg], *rest) for flow_id, (leg, *rest) in found.items()}
     parent = {}
 
     def find(key):
@@ -896,12 +1076,14 @@ def _linked(found, links):
             parent[key] = key = parent[parent[key]]
         return key
 
-    for one, other, *_ in (*((flow_id, leg) for flow_id, (leg, _) in found.items()), *links):
+    for one, other, *_ in (*((flow_id, leg) for flow_id, (leg, *_) in found.items()), *links):
         parent[find(one)] = find(other)
     groups = {}
     for flow_id in sorted(parent):
         groups.setdefault(find(flow_id), []).append(flow_id)
-    return {flow_id: (records[0], next((found[one][1] for one in records if one in found and found[one][1]), None))
+    return {flow_id: (min(records, key=lambda one: (written.get(one, last), one)),
+                      next((found[one][1] for one in records if one in found and found[one][1]), None),
+                      next((found[one][2] for one in records if one in found), None))
             for records in groups.values() for flow_id in records}
 
 
@@ -923,37 +1105,97 @@ def _store(case_id, table, columns, after):
     return True
 
 
-def refresh(case_id):
-    """Store the case's ledger identities, open pairs and repeated legs; True when any changed."""
-    from . import db
+def _compared(case_id):
+    """The case's ledger identities, open pairs, and repeated legs read under them."""
     found, held, links = _joined(case_id)
+    _step()
+    return found, held, _leg_folds(case_id, found, links)
+
+
+def refresh(case_id, compared=None):
+    """Store the case's ledger identities, open pairs and repeated legs (``compared``, else read now);
+    True when any changed."""
+    from . import db
+    found, held, folds = compared or _compared(case_id)
     changed = _store(case_id, "ledger_identities", (("member", "varchar"), ("ledger", "varchar"), ("basis", "varchar")), found)
     changed |= _store(case_id, "ledger_identity_pairs", (
         ("left_key", "varchar"), ("right_key", "varchar"), ("verdict", "varchar"), ("shared", "bigint"),
         ("detail", "varchar")), held)
-    _step()
     # Two exports repeat a leg only once they are one ledger: the repeated legs are read under the identities.
-    changed |= _store(case_id, "ledger_leg_folds", (("flow_id", "bigint"), ("leg", "bigint"), ("held", "varchar")),
-                      _leg_folds(case_id, found, links))
-    db.x("insert into ledger_identity_state(case_id,policy) values (?,?) "
-         "on conflict(case_id) do update set policy=excluded.policy", [case_id, POLICY])
+    changed |= _store(case_id, "ledger_leg_folds", (("flow_id", "bigint"), ("leg", "bigint"), ("held", "varchar"),
+                                                    ("ledger", "varchar"), ("payer", "varchar"), ("payee", "varchar")),
+                      folds)
+    # Identities that stood through the write and read the same need not be taken up again.
+    standing = mode() == "on" and not changed and bool(db.q_raw(
+        "select 1 from ledger_identity_state where case_id=? and policy=?", [case_id, POLICY]))
+    db.x("insert into ledger_identity_state(case_id,policy,print,recheck) values (?,?,?,null) "
+         "on conflict(case_id) do update set policy=excluded.policy,print=excluded.print,recheck=null",
+         [case_id, _reading() + ("" if standing or mode() != "on" else _TAKING_UP), _print(case_id)])
     return changed
 
 
-# While nothing reads the identities, they are read only where the switch asks for it: a measurement
-# sets FUND_LEDGER_IDENTITY=shadow. One worker reads the cases that wait, one at a time.
+def _print(case_id):
+    """A digest of every record of the case that names a number already joined or counted as one leg,
+    in any role, under the number it is read as: a write that leaves it unchanged touched none of them
+    (``read_later``). Records added, removed or read under another number all change it."""
+    from . import db
+    if not db.q_raw("""select 1 from ledger_identities where case_id=?
+            union all select 1 from ledger_leg_folds where case_id=? and ledger is not null limit 1""",
+                    [case_id, case_id]):
+        # Nothing joined or counted as one leg: no record names such a number (the digest of none).
+        return "0:None"
+    rows = db.q_raw("""with marked as (
+            select member number from ledger_identities where case_id=?
+            union select ledger from ledger_identities where case_id=?
+            union select ledger from ledger_leg_folds where case_id=? and ledger is not null)
+        select count(*) records, sum(hash(f.id, f.trade_no, f.trade_time, f.payer_account, f.payee_account,
+                 f.self_account, f.amount, f.balance, f.currency, f.payer_name, f.payee_name, f.self_name)::hugeint) digest
+        from ledger_key_flows f
+        where f.case_id=? and (f.self_account in (select number from marked)
+          or f.payer_account in (select number from marked) or f.payee_account in (select number from marked))""",
+        [case_id, case_id, case_id, case_id])
+    return f"{rows[0]['records']}:{rows[0]['digest']}"
+
+
+# A case is read after each write that changes its records, in a transaction of its own: the
+# comparison reads the whole case, which the write that changed it cannot afford to wait for or
+# to fail with. Until then its identities stand for no reader (``read_later``) and each record
+# counts as written. One worker reads the cases that wait, one at a time. FUND_LEDGER_IDENTITY
+# chooses what the reading is for: ``shadow`` stores it and no reader uses it (a measurement),
+# ``off`` reads nothing.
 _guard = threading.Lock()
 _pending = {}  # the cases that wait for the worker, in order; guarded by _guard
+_retried = set()  # cases a start tries again after a read that ran short of memory; guarded by _guard
+# Cases read since their last write, or since the start queued them: the writer and the worker both
+# come to read a written case, and whichever comes second does not try a read that failed again.
+_tried = set()  # guarded by _guard
 _worker = None  # guarded by _guard
 _cancel = threading.Event()
+# The policy stored for a case whose last read failed, before the reason.
+_UNREAD = "unread:"
+# After the policy of a case whose identities are stored and wait to be taken up by its readers.
+_TAKING_UP = "+taking-up"
+# After "memory" once a start has tried the case again and run short again: only a write tries it next.
+_AGAIN = "+again"
 
 
 class _Cancelled(Exception):
     """The worker was asked to stop: the case it was reading stays unread."""
 
 
+def mode():
+    value = os.environ.get("FUND_LEDGER_IDENTITY", "")
+    return value if value in ("off", "shadow") else "on"
+
+
 def enabled():
-    return os.environ.get("FUND_LEDGER_IDENTITY", "") == "shadow"
+    return mode() != "off"
+
+
+def _reading():
+    """The policy a case read now is stored under: only ``POLICY`` itself stands for readers
+    (``standing_ledger_identities`` in ``db``)."""
+    return POLICY if mode() == "on" else f"{POLICY}+{mode()}"
 
 
 def _step():
@@ -962,19 +1204,171 @@ def _step():
 
 
 def _read(case_id):
-    """Read one case in a transaction of its own, where it was last read under another policy or never."""
+    """Read one case where it was last read under another policy or never.
+
+    Two transactions where the write hid the identities: the first stores
+    them, the second derives the case again under them and only then lets
+    them stand. Where they stood through the write, one: the identities and
+    what is derived under them change together or not at all. A write of the
+    case between the two marks it unread (``read_later``): the second does
+    nothing and the case is read again. Until the second commits, readers
+    count each record as written.
+    """
     from . import db
-    budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom("ledger_identity")
-    with budget, db.import_transaction(single_thread=True):
+    from .services import upgrade_reread
+    # Asked to stop, the worker touches the database no more: it may be closing (``stop``).
+    _step()
+    # As much memory as the import that wrote the case: a large case has the local models make way.
+    budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
+        "ledger_identity", relieve=upgrade_reread.large_write(case_id))
+    with budget:
+        with db.transaction():
+            _step()
+            if not db.q_raw("""select 1 from cases c left join ledger_identity_state s on s.case_id=c.id
+                    where c.id=? and (coalesce(s.policy,'')<>? or s.recheck is not null)""", [case_id, _reading()]):
+                return
+            with _guard:
+                if case_id in _tried:
+                    return
+                _tried.add(case_id)
+            begun = _written(case_id)
+        # The comparison reads the whole case one statement at a time, each in a short transaction of
+        # its own: writers and readers go between two. What it read is stored only where no write came
+        # between (the analysis revision and the state the case was read from are as they were).
+        compared = _compared(case_id)
         _step()
-        if db.q_raw("""select 1 from cases c left join ledger_identity_state s on s.case_id=c.id
-                where c.id=? and coalesce(s.policy,'')<>?""", [case_id, POLICY]):
-            refresh(case_id)
+        with db.import_transaction(single_thread=True):
+            _step()
+            if _written(case_id) != begun:
+                # Compared across a write: the case is read again from the start.
+                with _guard:
+                    _tried.discard(case_id)
+                _queue([case_id])
+                return
+            # Identities that stood through the write (it touched none of their numbers) stand on until
+            # those read now are taken up: both in this one transaction, so that a failure leaves the
+            # identities and everything derived under them as they were.
+            stood = bool(db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?",
+                                  [case_id, POLICY]))
+            former = _marked(case_id) if stood else set()
+            refresh(case_id, compared)
+            if stood and _taking_up(case_id):
+                _take_up(case_id, former)
+                return
+        if mode() != "on":
+            return
+        _step()
+        with db.import_transaction(single_thread=True):
+            _step()
+            if _taking_up(case_id):
+                _take_up(case_id)
+
+
+def _written(case_id):
+    """What a write of the case moves: its analysis revision (every public writer invalidates it) and
+    the state it was read from (``read_later``, ``readings_changed``)."""
+    from . import db
+    revision = db.q_raw("select revision from analysis_state where case_id=?", [case_id])
+    state = db.q_raw("select policy,print,recheck from ledger_identity_state where case_id=?", [case_id])
+    return revision, state
+
+
+def _taking_up(case_id):
+    """Let the identities stored for the case stand, in the caller's transaction, where they wait to."""
+    from . import db
+    if not db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?",
+                    [case_id, POLICY + _TAKING_UP]):
+        return False
+    db.x("update ledger_identity_state set policy=? where case_id=?", [POLICY, case_id])
+    return True
+
+
+def _marked(case_id):
+    """The numbers the case's identities and repeated legs name: joined keys, their ledgers, and the
+    ledgers whose legs count once."""
+    from . import db
+    return {row["number"] for row in db.q_raw("""
+        select member number from ledger_identities where case_id=?
+        union select ledger from ledger_identities where case_id=?
+        union select ledger from ledger_leg_folds where case_id=? and ledger is not null""",
+        [case_id, case_id, case_id])}
+
+
+def _sources(case_id, numbers):
+    """The sources with a record naming any of ``numbers``, in any role, as its keys read them."""
+    from . import db
+    return sorted(row["source_id"] for row in db.q_raw("""
+        select distinct fs.source_id from ledger_key_flows f
+        join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
+        where f.case_id=? and (f.self_account in (select unnest(?::varchar[]))
+          or f.payer_account in (select unnest(?::varchar[])) or f.payee_account in (select unnest(?::varchar[])))""",
+        [case_id, *[sorted(numbers)] * 3]))
+
+
+def _take_up(case_id, former=frozenset()):
+    """Have the case's readers count under the identities just read, in the transaction that lets them stand.
+
+    The write that changed the case derived its events and folds while no
+    identity stood, each record as written, or under ``former`` identities. Where keys are now one ledger or
+    records one leg, those are derived again; where only a mark changed (a
+    pair that coincides and is not joined, a group held), the revision moves
+    so that a reader fetches it.
+    """
+    from . import analysis_snapshot, db, event_resolution
+    numbers = _marked(case_id) | set(former)
+    if numbers:
+        _step()
+        # Only the records of those numbers read otherwise now (``former``: the identities that stood
+        # until this read): the events of their sources are derived again, the rest stay. A delta the
+        # event cache cannot take derives every event, as before.
+        event_resolution.rebuild(case_id, ledgers_read=True, changed_sources=_sources(case_id, numbers))
+    elif not db.q_raw("select 1 from ledger_identity_pairs where case_id=? limit 1", [case_id]):
+        return
+    analysis_snapshot.invalidate(case_id, refresh_source_index=False)
+
+
+def _failed(case_id, error):
+    """The read of a case failed and was rolled back whole: record it, and say on the case why
+    nothing is joined (``unread``). Each record of the case counts as written."""
+    from . import db, diagnostics
+    short = isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException))
+    with _guard:
+        again = case_id in _retried
+        _retried.discard(case_id)
+    diagnostics.record("ledger_identity_failed", error=error, code="memory" if short else "failed")
+    try:
+        with db.transaction():
+            reason = ("memory" + (_AGAIN if again else "")) if short else "failed"
+            if db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?", [case_id, POLICY]):
+                # Identities that stood through the write stand on; the records since are not joined.
+                db.x("update ledger_identity_state set recheck=? where case_id=?", [reason, case_id])
+            elif db.q_raw("select 1 from cases where id=?", [case_id]):
+                db.x("insert into ledger_identity_state(case_id,policy,recheck) values (?,?,null) "
+                     "on conflict(case_id) do update set policy=excluded.policy,recheck=null",
+                     [case_id, _UNREAD + reason])
+    except Exception as marking:  # noqa: BLE001 - without the mark the case is unread all the same
+        diagnostics.record("ledger_identity_mark_failed", error=marking)
+
+
+def unread(case_id):
+    """Why no identity of the case stands, else None: ``"pending"`` while the case waits to be read
+    (or its identities wait to be taken up), ``"memory"`` or ``"failed"`` after a read that did not
+    complete. The canvas says that exports of one ledger are not joined and may count twice; the
+    revision moves once they are. The next write or start reads a failed case again."""
+    from . import db
+    if not enabled() or mode() == "shadow":
+        return None
+    rows = db.q_raw("select policy,recheck from ledger_identity_state where case_id=?", [case_id])
+    policy = rows[0]["policy"] if rows else None
+    if policy == POLICY:
+        return rows[0]["recheck"] and rows[0]["recheck"].removesuffix(_AGAIN)
+    if policy is not None and policy.startswith(_UNREAD):
+        return policy[len(_UNREAD):].removesuffix(_AGAIN)
+    return "pending" if db.q_raw("select 1 from flows where case_id=? limit 1", [case_id]) else None
 
 
 def _work():
     global _worker
-    from . import diagnostics
     while True:
         with _guard:
             if _cancel.is_set() or not _pending:
@@ -983,13 +1377,23 @@ def _work():
                 return
             case_id = next(iter(_pending))
             del _pending[case_id]
+            if case_id in _tried:
+                # Its writer read it once its write committed (read_now).
+                continue
         try:
             # A write of the case holds the database until it has committed: the read starts after it.
             _read(case_id)
         except _Cancelled:
-            pass
+            with _guard:
+                _tried.discard(case_id)
         except Exception as error:  # noqa: BLE001 - the case stays unread; the next write or start tries again
-            diagnostics.record("ledger_identity_failed", error=error)
+            if _cancel.is_set():
+                # Stopped: the database may have closed under the read. Nothing failed, and nothing
+                # is written to a database that may be closed.
+                with _guard:
+                    _tried.discard(case_id)
+            else:
+                _failed(case_id, error)
 
 
 def _queue(case_ids):
@@ -1005,32 +1409,177 @@ def _queue(case_ids):
 def read_later(case_id):
     """Mark the case unread in the caller's transaction and read it once that has committed, in the background.
 
-    While nothing reads the identities, reading them must never fail the
-    write that changed the case: a failure here would roll the import back.
-    A case that fails to read stays unread, with the failure recorded, and
-    is tried again by the next write or start.
+    Where the write added, removed or re-read a record naming a number that
+    is joined or counted as one leg (``_print``), from here until the read no
+    identity of the case stands: what the write derives next counts each
+    record as written, as does a reader that comes before the read. Where it
+    touched none, those identities stand on and the read only checks them. Reading must never fail the write that changed
+    the case: a failure here would roll the import back. A case that fails
+    to read stays unread, with the failure recorded, and is tried again by
+    the next write or start.
     """
     from . import db
-    db.x("delete from ledger_identity_state where case_id=?", [case_id])
+    rows = db.q_raw("select print from ledger_identity_state where case_id=? and policy=?", [case_id, POLICY])
+    if rows and rows[0]["print"] == _print(case_id):
+        # The write touched no number joined or counted as one leg: those stand until the read.
+        db.x("update ledger_identity_state set recheck='pending' where case_id=?", [case_id])
+    else:
+        db.x("delete from ledger_identity_state where case_id=?", [case_id])
+    with _guard:
+        _tried.discard(case_id)
     if enabled():
         _queue([case_id])
+
+
+def readings_changed(case_id):
+    """In the caller's transaction: the numbers the case's records are read as changed under
+    identities that stand (a card the user's answer ties to an account, or no longer). Hide them
+    as a write that touches them would and read the case after the transaction; True where they
+    stood, and what was derived under them is to be derived again."""
+    from . import db
+    if not db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?", [case_id, POLICY]):
+        return False
+    db.x("delete from ledger_identity_state where case_id=?", [case_id])
+    with _guard:
+        _tried.discard(case_id)
+    if enabled():
+        _queue([case_id])
+    return True
 
 
 def ensure_all():
     """After start: queue each case not read under this policy.
 
-    A case that fails keeps what it had (nothing, after an upgrade) and is
-    tried again at the next start; the failure is recorded."""
+    A case whose read failed counts each record as written, says why, and is
+    tried again at the next start. One that ran out of memory is tried at the
+    next start once (models load on demand, so a start is when most memory is
+    free); short again, only its next write tries it, so that a machine short
+    of memory does not spend each start on a read that fails again."""
     from . import db
     if enabled():
-        _queue([row["id"] for row in db.q_raw(
-            """select c.id from cases c left join ledger_identity_state s on s.case_id=c.id
-               where coalesce(s.policy,'')<>? and exists(select 1 from flows f where f.case_id=c.id) order by c.id""",
-            [POLICY])])
+        rows = db.q_raw(
+            """select c.id, s.policy=? or s.recheck='memory' short
+               from cases c left join ledger_identity_state s on s.case_id=c.id
+               where (coalesce(s.policy,'')<>? or coalesce(s.recheck,'')<>'')
+                 and coalesce(s.policy,'')<>? and coalesce(s.recheck,'')<>?
+                 and exists(select 1 from flows f where f.case_id=c.id) order by c.id""",
+            [_UNREAD + "memory", _reading(), _UNREAD + "memory" + _AGAIN, "memory" + _AGAIN])
+        with _guard:
+            _retried.update(row["id"] for row in rows if row["short"])
+            _tried.difference_update(row["id"] for row in rows)
+        _queue([row["id"] for row in rows])
+
+
+PAGE = 200
+
+
+def repeats(case_id, account, other=None, *, offset=0, limit=PAGE):
+    """The records behind a node's possible repeats, read only.
+
+    With ``other``: the records of the two nodes that state one leg alike
+    (``node_marks`` "accounts"), paired in the order of their records:
+    ``{"pairs": [[[ids of account], [ids of other]], ...], "total"}``, a pair
+    a leg. Without: the groups of the node's ledger that state one leg more
+    than once and are held (``legs``):
+    ``{"groups": [{"held", "ids"}], "total"}``. IDs are strings.
+    """
+    from . import db
+    if other is None:
+        rows = db.q_raw("""select leg,any_value(held) held,list(flow_id order by flow_id) ids,count(*) over () total
+            from standing_ledger_leg_folds where case_id=? and ledger=? and held is not null
+            group by leg order by leg limit ? offset ?""", [case_id, account, limit, offset])
+        return {"groups": [{"held": row["held"], "ids": [str(flow_id) for flow_id in row["ids"]]} for row in rows],
+                "total": rows[0]["total"] if rows else 0}
+    members = {row["member"]: row["ledger"] for row in db.q_raw(
+        "select member,ledger from standing_ledger_identities where case_id=? and ledger in (?,?)",
+        [case_id, account, other])}
+    sides = {account: {account} | {member for member, ledger in members.items() if ledger == account},
+             other: {other} | {member for member, ledger in members.items() if ledger == other}}
+    rows = db.q_raw(f"""with own as (select id,k,hash({_LEG}) h from ({_OWN}) where {_COUNTED}
+                and k in (select unnest(?::varchar[]))),
+            stated as (select h,list(id order by id) filter (where k in (select unnest(?::varchar[]))) mine,
+                    list(id order by id) filter (where k in (select unnest(?::varchar[]))) theirs
+                from own group by h)
+        select mine,theirs,count(*) over () total from stated where len(mine)>0 and len(theirs)>0
+        order by mine[1] limit ? offset ?""",
+                    [case_id, sorted(sides[account] | sides[other]), sorted(sides[account]), sorted(sides[other]),
+                     limit, offset])
+    return {"pairs": [[[str(flow_id) for flow_id in row["mine"]], [str(flow_id) for flow_id in row["theirs"]]]
+                      for row in rows], "total": rows[0]["total"] if rows else 0}
+
+
+def node_marks(case_id, accounts):
+    """What the identities say of these canvas nodes, ``{account: {"basis", "accounts", "legs"}}``.
+
+    ``basis``: sentences for the node's details, why another number is read
+    on it and what may be counted twice. ``accounts``: the nodes whose
+    records coincide with this one's leg for leg while no rule joins the two
+    (each record still counts where it is written), with the number of such
+    records. ``legs``: the legs its ledger states more than once that are
+    not shown to be one posting. The last two are what the canvas marks on
+    the node as possibly counted twice.
+    """
+    from . import db
+    found = {}
+    if not accounts:
+        return found
+
+    def of(account):
+        return found.setdefault(account, {"basis": [], "accounts": [], "legs": 0})
+
+    scope = [case_id, sorted(accounts)]
+    for row in db.q_raw("""select ledger,member from standing_ledger_identities
+            where case_id=? and member<>ledger and ledger in (select unnest(?::varchar[])) order by ledger,member""", scope):
+        of(row["ledger"])["basis"].append(f"号码 {row['member']} 的流水与本账号逐笔相同、余额接续为一本账，按同一账户合并（规则）")
+    for row in db.q_raw("""select one,other,sum(shared) records from (
+                select coalesce(l.ledger,p.left_key) one,coalesce(r.ledger,p.right_key) other,p.shared
+                from standing_ledger_identity_pairs p
+                left join standing_ledger_identities l on l.case_id=p.case_id and l.member=p.left_key
+                left join standing_ledger_identities r on r.case_id=p.case_id and r.member=p.right_key
+                where p.case_id=? and p.verdict<>'same')
+            where one<>other and (one in (select unnest(?::varchar[])) or other in (select unnest(?::varchar[])))
+            group by one,other order by one,other""", [*scope, scope[1]]):
+        for account, other in ((row["one"], row["other"]), (row["other"], row["one"])):
+            if account in accounts:
+                of(account)["accounts"].append({"account": other, "records": int(row["records"])})
+                of(account)["basis"].append(f"与号码 {other} 有 {int(row['records'])} 笔逐笔相同，未能确认是同一账户，可能重复")
+    for row in db.q_raw("""select ledger,count(distinct leg) legs from standing_ledger_leg_folds
+            where case_id=? and held is not null and ledger in (select unnest(?::varchar[])) group by ledger""", scope):
+        of(row["ledger"])["legs"] = int(row["legs"])
+        of(row["ledger"])["basis"].append(f"有 {int(row['legs'])} 笔在流水中重复写出，未能确认是一笔还是多笔，可能重复")
+    return found
+
+
+def read_now(case_id):
+    """Read the case in the writer's own thread once its write has committed, so that what the
+    writer does and reports next counts under the identities.
+
+    The worker reads every written case; a writer that reports to the user
+    (an import, a withdrawal, a restored package) does not leave that to the
+    order in which threads reach the database. Whichever comes second finds
+    the case read. Inside a transaction nothing is read: it would join the
+    write. A failure is recorded and leaves each record counted as written,
+    for the next write or start to try again.
+    """
+    from . import db
+    if not enabled() or getattr(db._transaction_state, "depth", 0):
+        return
+    try:
+        _read(case_id)
+    except Exception as error:  # noqa: BLE001 - the write stands
+        _failed(case_id, error)
+
+
+def _outside_transaction():
+    from . import db
+    if getattr(db._transaction_state, "depth", 0):
+        # The worker waits for this transaction to end: waiting for the worker in it waits for ever.
+        raise RuntimeError("The ledger identity worker cannot be awaited within a transaction")
 
 
 def wait_idle(timeout=None):
     """Wait for the worker to have read what waits; True when none is left running."""
+    _outside_transaction()
     worker = _worker
     if worker is not None:
         worker.join(timeout)
@@ -1040,8 +1589,22 @@ def wait_idle(timeout=None):
 def stop(timeout=None):
     """Before the database closes: drop the cases that wait, end the one being read at its next step
     (it stays unread) and wait for the worker; True when none is left running."""
+    from . import db
+    _outside_transaction()
     with _guard:
         _pending.clear()
+        _tried.clear()
+        _retried.clear()
         if _worker is not None:
             _cancel.set()
-    return wait_idle(timeout)
+    # A statement of a large case can run for minutes: while the worker holds the writers' lock the
+    # statement on the shared connection is its own, and is ended (it rolls back, the case stays unread).
+    deadline = None if timeout is None else monotonic() + timeout
+    while (worker := _worker) is not None:
+        if db._lock.owner == worker.ident:
+            db.interrupt()
+        left = 0.1 if deadline is None else min(0.1, deadline - monotonic())
+        if left <= 0:
+            break
+        worker.join(left)
+    return _worker is None
