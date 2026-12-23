@@ -1,16 +1,17 @@
 """The program's check of one payment and one receipt a model reads as one transfer.
 
 The rules fold such a pair only when both ledgers close around it. Here one
-closed ledger is enough, because the closed one accounts for every posting of
-its account in the window the other posting can belong to. Everything else is
-required of the originals: both ends name each other in their own cells, the
-clocks run from payment to receipt, neither text speaks of another posting,
-and no third posting of the amount could be either one's counterpart.
+closed ledger is enough, with everything else required of the originals: both
+ends name each other in their own cells, the clocks run from payment to
+receipt, no text cell speaks of another posting, no third posting of the
+amount could be either one's counterpart, no row the case could not enter
+could be one, and neither ledger's own balances show one missing.
 
 A model's agreement supplies none of these. ``competition`` lists what stands
 against the pair and is the only list, for the question and the check alike.
 """
-from datetime import timedelta
+from datetime import datetime, time, timedelta
+from itertools import groupby
 from decimal import Decimal
 from hashlib import sha256
 import json
@@ -20,22 +21,23 @@ import unicodedata
 
 from ... import (account_identity, account_keys, balance_chain, counterparty, db, mirror_pairs, source_ledger,
                  table_import, transaction_time)
-from . import claims, counterparty_numbers, registry
+from . import claims, counterparty_numbers, registry, unread_postings
 
 CLAIM = "PAIR-SAME-ASSESSED"
-# Three calibrated paths. One ledger closed over the whole reach of a counterpart leaves the other posting no
-# second partner, read or unread. Closed around the pair only, a partner booked days apart stays conceivable.
-# Where neither closes, both books must write one serial that no other posting of the case writes.
-REACH_PATH, NEAR_PATH, SERIAL_PATH = "closed_reach", "closed_around", "shared_serial"
-VERSION = "pair-assessed-v1"
-# A receipt booked later than this after its payment is not looked for: the three-day rule's own reach.
-HORIZON = timedelta(days=3)
+# Two calibrated paths. One ledger closed over the whole reach of a counterpart leaves the other posting no
+# second partner. Closed around the pair only, a partner booked days apart and missing stays conceivable.
+REACH_PATH, NEAR_PATH = "closed_reach", "closed_around"
+VERSION = "pair-assessed-v2"
+# The three-day rule's own reach, in calendar days: a counterpart is not looked for beyond it.
+HORIZON_DAYS = 3
 
 claims.register_kinds({"pair_posting_cells", "pair_named_ends", "pair_closed_ledger", "pair_no_other_posting",
-                       "pair_clock_order", "pair_silent_texts", "pair_shared_serial"})
+                       "pair_clock_order", "pair_silent_texts"})
 registry.register_reasons({
     "pair_shape_unsupported", "pair_cells_conflict", "pair_ends_unnamed", "pair_names_apart", "pair_order_unproved",
-    "pair_text_objects", "pair_rival_open", "pair_ledger_open"}, kind="improvable")
+    "pair_text_objects", "pair_rival_open", "pair_ledger_open", "pair_ledger_short", "pair_unread_open"},
+    kind="improvable")
+registry.register_reasons({"pair_unread_unchecked"})
 
 
 class Refused(Exception):
@@ -50,7 +52,12 @@ class Rival(NamedTuple):
 
 
 # Words that make a posting the return, the correction or somebody else's payment of another one.
-_OTHER_EVENT = re.compile("退回|退款|退汇|冲正|冲账|撤销|撤消|抹账|更正|调账|失败|未入账|挂账|代付|代收|代发|代扣|代缴|委托|垫付|代理|代办|代转|第三方")
+_OTHER_EVENT = re.compile(
+    "退回|退款|退汇|退票|退还|返还|冲正|冲账|冲红|红冲|冲回|冲销|冲抵|撤销|撤消|撤回|抹账|更正|调账|失败|未入账|挂账"
+    "|代付|代收|代发|代扣|代缴|代转|代理|代办|委托|垫付|第三方|refund|revers|chargeback|cancel|returned", re.I)
+# Cells that write a holder, a bank or a number: such a word there is part of a name.
+_NAMING = re.compile("(?:_name|_account|_card|_bank|_branch)$")
+_NAMING_HEADING = re.compile("户名|名称|姓名|行名|网点|机构|开户|柜员")
 
 
 def _digest(value):
@@ -59,7 +66,7 @@ def _digest(value):
 
 
 def _compact(text):
-    return "".join(unicodedata.normalize("NFKC", text or "").split())
+    return "".join(unicodedata.normalize("NFKC", text or "").split()).replace("帐", "账").replace("賬", "账")
 
 
 def _cells(cells, *roles):
@@ -121,50 +128,118 @@ def _span(pair, dated):
     return found
 
 
+def _days(row, margin=0):
+    """The calendar days, as whole days, on which the other booking of `row`'s transfer can be dated."""
+    day, reach = row["trade_time"].date(), timedelta(days=HORIZON_DAYS + margin)
+    return (datetime.combine(mirror_pairs._shift(day, -reach), time.min),
+            datetime.combine(mirror_pairs._shift(day, reach), time.max))
+
+
 def _reach(pair, spans):
     """Each ledger's interval widened to wherever the other posting's counterpart could be booked in it."""
     (payer, payee), (pay, receive) = pair, spans
-    return [(*pay[:2], min(pay[2], mirror_pairs._clamped(payer["trade_time"], -HORIZON)), pay[3]),
-            (*receive[:2], receive[2], max(receive[3], mirror_pairs._clamped(payee["trade_time"], HORIZON)))]
+    return [(*pay[:2], min(pay[2], _days(payer)[0], _days(payee)[0]), pay[3]),
+            (*receive[:2], receive[2], max(receive[3], _days(payer)[1], _days(payee)[1]))]
+
+
+def _holders(case_id, account):
+    """The names the ledger of this account writes for itself."""
+    return {row["name"] for row in db.q_raw("""select distinct case when payer_account=self_account then payer_name
+            else payee_name end as name from effective_flows where case_id=? and self_account=?""",
+                                            [case_id, account]) if row["name"]}
 
 
 def competition(case_id, pair):
     """Every other posting of this amount and direction in either ledger that could be a counterpart here.
 
-    Only a posting naming somebody else is excluded, by its own number. One already paired elsewhere is not:
-    that pair may be answered anew or withdrawn, and this conclusion would stand on it unseen. A blank,
-    masked or conflicting other end excludes nothing."""
-    rivals = []
+    Only a posting that names somebody else is excluded: by a complete number, as written, whose holder
+    (written beside it, or by that number's own ledger in this case) cannot be the peer. A number alone does
+    not: it may be the peer's other card. One already paired elsewhere is not excluded either, since that pair
+    may be answered anew or withdrawn, and this conclusion would stand on it unseen."""
+    rivals, holders = [], {}
+
+    def names(account):
+        if account not in holders:
+            holders[account] = _holders(case_id, account)
+        return holders[account]
+
     for row in pair:
         paying = row["self_account"] == row["payer_account"]
         side, other = ("payer", "payee") if paying else ("payee", "payer")
-        rows = db.q_raw(f"""select f.id,f.{other}_account named,f.raw_{other}_account raw
+        peer = row[other + "_account"]
+        low, high = _days(row)
+        wide_low, wide_high = _days(row, 1)
+        rows = db.q_raw(f"""select f.id,f.{other}_account named,f.raw_{other}_account raw,f.{other}_name name
             from {db.case_flows(case_id)} f where f.case_id=? and f.self_account=? and f.{side}_account=?
               and (f.currency=? or coalesce(f.currency,'')='') and f.amount=? and f.id<>?
-              and (f.trade_time is null or f.trade_time between ? and ?) order by f.id""",
+              and (f.trade_time is null or f.trade_time between ? and ?
+                   -- One written in UTC and one in local time can be a day further apart.
+                   or (f.trade_time_utc is null)<>? and f.trade_time between ? and ?) order by f.id""",
             [case_id, row["self_account"], row["self_account"], row["currency"], row["amount"], row["id"],
-             mirror_pairs._clamped(row["trade_time"], -HORIZON), mirror_pairs._clamped(row["trade_time"], HORIZON)])
+             low, high, row["trade_time_utc"] is None, wide_low, wide_high])
+        written = {item["name"] for item in db.q_raw(
+            f"select {other}_name as name from effective_flows where case_id=? and id=?", [case_id, row["id"]])}
         for item in rows:
-            unnamed = (not item["named"] or counterparty.is_placeholder(item["named"])
-                       or account_keys.unusable_identifier(item["named"]) or account_keys.partial_number(item["named"]))
-            why = "names_another" if not unnamed and item["named"] != row[other + "_account"] else None
-            rivals.append(Rival(int(item["id"]), "payer" if paying else "payee", why))
+            complete = all(number and not counterparty.is_placeholder(number)
+                           and not account_keys.unusable_identifier(number) and not account_keys.partial_number(number)
+                           for number in (item["named"], item["raw"]))
+            elsewhere = (complete and item["named"] != peer and account_identity.names_apart(
+                {name for name in ({item["name"]} | names(item["named"])) if name},
+                {name for name in (written | names(peer)) if name}))
+            rivals.append(Rival(int(item["id"]), "payer" if paying else "payee",
+                                "names_another" if elsewhere else None))
     return tuple(rivals)
 
 
-def _shared_serial(case_id, payer, payee):
-    """One transaction number, written alike by both books and by no other posting of the case."""
-    serial = mirror_pairs._plain_serial(payer)
-    return bool(serial and serial == mirror_pairs._plain_serial(payee) and len(serial) >= 6
-                and any(char.isdigit() for char in serial)
-                and db.q_raw(f"select count(*) n from {db.case_flows(case_id)} where case_id=? and trade_no=?",
-                             [case_id, serial])[0]["n"] == 2)
+def _short_of_amount(case_id, row):
+    """Whether this ledger's own balances miss this very movement once more, within the reach of a counterpart."""
+    low, high = _days(row)
+    rows = db.q_raw("""with own as (select id,trade_time,balance,
+                case when payer_account=self_account then -amount else amount end moved
+            from effective_flows where case_id=? and self_account=? and currency=? and trade_time is not null)
+        select trade_time,balance,moved from own
+        where trade_time>=coalesce((select max(trade_time) from own where trade_time<?),?)
+          and trade_time<=coalesce((select min(trade_time) from own where trade_time>?),?) order by trade_time,id""",
+                    [case_id, row["self_account"], row["currency"], low, low, high, high])
+    step = -row["amount"] if row["self_account"] == row["payer_account"] else row["amount"]
+    last, moved = None, Decimal(0)
+    for _, tied in groupby(rows, key=lambda item: item["trade_time"]):
+        tied = list(tied)
+        moved += sum(item["moved"] for item in tied)
+        balances = {item["balance"] for item in tied if item["balance"] is not None}
+        if not balances:
+            continue
+        # The order inside one instant is not known: any of its balances may be the last.
+        gaps = {now - before - moved for now in balances for before in last or ()}
+        if 0 not in gaps and any(gap / step >= 1 and gap % step == 0 for gap in gaps):
+            return True
+        last, moved = balances, Decimal(0)
+    return False
 
 
-def _texts(payer, payee, found):
+def _texts(payer, payee, found, originals):
+    """No text of either row, in a mapped column or not, speaks of a return, a correction or a third party."""
+    cells = [cell for row in (payer, payee) for cell in originals[row["id"]][1] if cell["present"]
+             and not any(_NAMING.search(field) for field in cell["fields"])
+             and (cell["fields"] or not _NAMING_HEADING.search(_compact(cell["header"])))]
     if (found["reference_conflict"] or found["order_conflict"] or not mirror_pairs._silent(payer, payee)
-            or any(_OTHER_EVENT.search(_compact(row.get("summary"))) for row in (payer, payee))):
+            or any(_OTHER_EVENT.search(_compact(str(cell["value"] or ""))) for cell in cells)):
         raise Refused("pair_text_objects")
+
+
+def _unread_days(pair):
+    days = [row["trade_time"].date() for row in pair]
+    reach = timedelta(days=HORIZON_DAYS + 1)
+    return mirror_pairs._shift(min(days), -reach), mirror_pairs._shift(max(days), reach)
+
+
+def prepare(case_id, group):
+    """Read the case's unread rows near this pair ahead of the check, outside db._lock."""
+    if len(group.payers) == len(group.payees) == 1:
+        try:
+            unread_postings.open_rows(case_id, group.payers[0]["amount"], *_unread_days((group.payers[0], group.payees[0])))
+        except unread_postings.Unread:
+            pass  # The check meets it again and names it.
 
 
 def _check(case_id, group, target, records, originals):
@@ -205,31 +280,36 @@ def _check(case_id, group, target, records, originals):
     if (mirror_pairs.posting_order(payer, payee, group.dated) != mirror_pairs.HOLDS
             or not mirror_pairs._may_meet(payer, payee, group.dated)):
         raise Refused("pair_order_unproved")
-    _texts(payer, payee, found)
+    _texts(payer, payee, found, originals)
 
     rivals = competition(case_id, pair)
     if any(rival.why is None for rival in rivals):
         raise Refused("pair_rival_open")
     spans = _span(pair, group.dated)
-    closed = [side for side, held in zip(("payer", "payee"), balance_chain.closed_by_time(case_id, spans)) if held]
-    serial = _shared_serial(case_id, payer, payee)
-    if not closed and not serial:
+    # Around the pair, then over the whole reach of a counterpart: one read of the two ledgers.
+    held = balance_chain.closed_by_time(case_id, [*spans, *_reach(pair, spans)])
+    closed = [side for side, near in zip(("payer", "payee"), held[:2]) if near]
+    reach = [side for side, far in zip(("payer", "payee"), held[2:]) if far and side in closed]
+    if not closed:
         raise Refused("pair_ledger_open")
-    # Records the case could not read cannot break this: the closed ledger balances without them, and one of
-    # the open ledger would leave this ledger's own posting as the only partner of the other all the same.
-    reach = [side for side, held in zip(("payer", "payee"), balance_chain.closed_by_time(case_id, _reach(pair, spans)))
-             if held and side in closed]
-    path = REACH_PATH if reach else NEAR_PATH if closed else SERIAL_PATH
+    if any(_short_of_amount(case_id, row) for row in pair):
+        raise Refused("pair_ledger_short")
+    try:
+        if unread_postings.open_rows(case_id, payer["amount"], *_unread_days(pair)):
+            raise Refused("pair_unread_open")
+    except unread_postings.Unread:
+        raise Refused("pair_unread_unchecked") from None
+    path = REACH_PATH if reach else NEAR_PATH
 
-    scope = _digest([VERSION, case_id, ids, [list(rival) for rival in rivals], spans, closed, path, places, sorted(ends),
+    scope = _digest([VERSION, case_id, ids, [list(rival) for rival in rivals], spans, closed, reach, path, places, sorted(ends),
                      [entry[0]["sha256"] for entry in (originals[key] for key in ids)]])
     cited = tuple(places)
     facts = (claims.Fact("pair_posting_cells", cited, {"records": 2}, scope),
              claims.Fact("pair_named_ends", tuple(ends), {"cells": len(ends)}, scope),
              claims.Fact("pair_clock_order", cited, {"records": 2}, scope),
              claims.Fact("pair_silent_texts", cited, {"records": 2}, scope),
-             claims.Fact("pair_closed_ledger", cited, {"ledgers": len(closed)}, scope) if closed else
-             claims.Fact("pair_shared_serial", cited, {"records": 2}, scope))
+             claims.Fact("pair_closed_ledger", cited, {"ledgers": len(closed), "payer": int("payer" in (reach or closed))},
+                         scope))
     alone = claims.Fact("pair_no_other_posting", cited, {"rivals": len(rivals)}, scope)
     return facts, (claims.Exclusion("two:separate", facts[4]), claims.Exclusion("outside:rows", alone)), scope, path
 

@@ -20,7 +20,8 @@ from test_trace_review import review
 
 
 # The closure proof refuses with its bare code; the check of one posting on each side names what is missing.
-REFUSED = {"proof_failed", "pair_text_objects", "pair_ledger_open", "pair_shape_unsupported"}
+REFUSED = {"proof_failed", "pair_text_objects", "pair_ledger_open", "pair_shape_unsupported", "pair_unread_open",
+           "pair_unread_unchecked"}
 
 
 def _books(client, make_case, mode="linked"):

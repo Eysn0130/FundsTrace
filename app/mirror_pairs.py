@@ -3533,7 +3533,7 @@ def _model_revision(case_id):
     return hashlib.sha256(json.dumps([case_id, POLICY, sources, state], sort_keys=True).encode()).hexdigest()
 
 
-def _decisions(case_id):
+def _decisions(case_id, absent=False):
     """Every recorded decision with its members' sides, by decision id.
 
     A member names the record it was given on while that record exists. A
@@ -3541,24 +3541,30 @@ def _decisions(case_id):
     record: the member is found again through the original row it was read
     from, by the digest of its member's bytes and its physical row, when
     exactly one record holds such a row now (review of b57bdd9, as the
-    same-side answers are found again); otherwise it names no record."""
+    same-side answers are found again); otherwise it names no record.
+
+    With ``absent``, what was once answered is asked for, not what applies now: model answers a change has
+    set aside are listed too, and a member whose record is gone keeps a negative id of its original row."""
     rows = db.q_raw("""select d.decision_id,d.seq,d.verdict,d.actor,m.flow_id,m.side,m.source_id,m.source_row,
             f.id is not null present,
             case when d.actor='model' then json_extract_string(try_cast(d.basis_json as json),'$.model_proof.revision') end proof_revision
         from mirror_decisions d join mirror_decision_members m on m.case_id=d.case_id and m.decision_id=d.decision_id
         left join flows f on f.case_id=m.case_id and f.id=m.flow_id
         where d.case_id=?""", [case_id])
-    if any(row["actor"] == "model" for row in rows):
+    if not absent and any(row["actor"] == "model" for row in rows):
         revision = _model_revision(case_id)
         rows = [row for row in rows if row["actor"] != "model"
                 or row["present"] and row["proof_revision"] == revision]
     found = _rebound(case_id, {(row["source_id"], int(row["source_row"])) for row in rows
                                if not row["present"] and row["source_id"]})
-    grouped = {}
+    grouped, gone = {}, {}
     for row in rows:
         item = grouped.setdefault(row["decision_id"], {"seq": row["seq"], "verdict": row["verdict"], "actor": row["actor"],
                                                        "sides": {}})
         flow_id = int(row["flow_id"]) if row["present"] else found.get((row["source_id"], int(row["source_row"])))
+        if flow_id is None and absent:
+            origin = (row["source_id"], int(row["source_row"])) if row["source_id"] else ("", int(row["flow_id"]))
+            flow_id = gone.setdefault(origin, -len(gone) - 1)
         if flow_id is not None:
             item["sides"][flow_id] = row["side"]
     return grouped
@@ -4668,12 +4674,16 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
 
 
 def _user_paired(case_id, named):
-    """Whether the user answered that one of these records is one transfer with some record. The answer may
-    be waiting (see _applies): it is still the user's, and a model never takes its record for another pair."""
-    decisions = _decisions(case_id)
-    rows = _present(case_id, {flow_id for item in decisions.values() for flow_id in item["sides"]})
-    return any(relation == "same" and pair & named and decisions[key]["actor"] == "user"
-               for pair, (relation, key) in pair_facts(case_id, decisions, rows).items())
+    """Whether the user's last word on one of these records is that it is one transfer with some record, there
+    now or not. The answer may be waiting (see _applies) or its other record withdrawn: it is still the
+    user's, and a model never takes its record for another pair."""
+    decisions = {key: item for key, item in _decisions(case_id, absent=True).items() if item["actor"] == "user"}
+    rows = _present(case_id, {flow_id for item in decisions.values() for flow_id in item["sides"] if flow_id > 0})
+    if any(relation == "same" and pair & named for pair, (relation, _) in pair_facts(case_id, decisions, rows).items()):
+        return True
+    # An old answer over several records names its pairs only while all are there: without them, all count.
+    return any(item["verdict"] == "same" and len(item["sides"]) > 2 and named & item["sides"].keys()
+               and any(flow_id not in rows for flow_id in item["sides"]) for item in decisions.values())
 
 
 def _pause_overturned(case_id, stated, verdict):
@@ -4683,13 +4693,13 @@ def _pause_overturned(case_id, stated, verdict):
     same. "Separate" contradicts the pair it names, "same" every other pair of its two records."""
     from .services.decisions import calibration
 
-    rows = db.q_raw("""select d.decision_id,json_extract_string(try_cast(d.basis_json as json),'$.model_proof.unit') unit,
-            list(distinct m.flow_id) ids
-        from mirror_decisions d join mirror_decision_members m on m.case_id=d.case_id and m.decision_id=d.decision_id
-        where d.case_id=? and d.actor='model' group by all""", [case_id])
+    rows = db.q_raw("""select decision_id,json_extract_string(try_cast(basis_json as json),'$.model_proof.unit') unit
+        from mirror_decisions where case_id=? and actor='model'""", [case_id])
+    answered = _decisions(case_id, absent=True) if any(row["unit"] for row in rows) else {}
     for row in rows:
-        pair = set(map(int, row["ids"]))
-        if row["unit"] and any(pair <= set(ids) if verdict == "separate" else pair & set(ids) and pair != set(ids)
+        # A record imported again is the same original row under another id.
+        pair = set(answered.get(row["decision_id"], {"sides": ()})["sides"])
+        if pair and row["unit"] and any(pair <= set(ids) if verdict == "separate" else pair & set(ids) and pair != set(ids)
                                for ids in stated):
             calibration.pause(row["unit"])
 

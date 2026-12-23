@@ -18,9 +18,9 @@ from .evidence import Unavailable
 POLICY = "mirror-group-correspondence-v4"
 _MISSING = "pair_original_unavailable"
 registry.register_reasons({_MISSING}, kind="improvable")
-# Whether a model's answer could ever be adopted here. Its check (_proof: both ledgers closed, one full
-# assignment) is the rules' own closure, so a group still pending fails it whatever a model answers: no
-# question is asked (ruling of 2026-12-17). The machinery stays, for a check of the model's own.
+# Whether a model's answer may be adopted here. One payment and one receipt have a check of their own
+# (pair_assessed); larger groups only the rules' own closure, which a pending group fails. Shut until the
+# check has a calibrated unit: no question is asked meanwhile.
 MODEL_PATH = False
 
 
@@ -297,8 +297,8 @@ def _ask(app, case_id, key, members, opened, revision, reason, *, oversize, requ
         group = mirror_pairs._group_pairs(case_id, key)
         if not group or set(group.rows) != set(map(int, members)):
             return
-        # One posting on each side is checked without reading every unread record of the case (pair_assessed).
-        if len(members) != 2 and pending_clock.over_budget(case_id):
+        # One posting on each side has its own bounded check of the unread rows (unread_postings).
+        if (len(members) != 2 or not MODEL_PATH) and pending_clock.over_budget(case_id):
             return unavailable("input_over_budget")
         try:
             records = evidence_pair.load(case_id, members, neighbours=False).records
@@ -349,6 +349,8 @@ def _ask(app, case_id, key, members, opened, revision, reason, *, oversize, requ
             return pair_assessed.verify(case_id, group, targets[code], records, reread)
 
     def verify(code):
+        if len(members) == 2:
+            pair_assessed.prepare(case_id, group)
         # Two records are one transfer when the closed ledgers leave no other assignment (ledger_closure), or,
         # one on each side, when one closed ledger and both originals leave no other counterpart.
         held = prove(code)
