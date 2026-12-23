@@ -1846,7 +1846,8 @@ def _balance_back(one, two):
 
 
 def _same_party(one, two):
-    """两行的对方是否相同：先比账号，账号没有写全的比户名；没有可比的为 None。"""
+    """两行的对方是否相同；没有可比的为 None。两边都写了账号且不同的，户名相同也不算同一对方；一边没写账号的比户名。
+    账号带星号或只有尾号的，对得上的部分不冲突、户名也不冲突就算相同。"""
     accounts, names = [], []
     for number, area in (one, two):
         out = area._read_row(number)
@@ -1854,7 +1855,12 @@ def _same_party(one, two):
         accounts.append({account_text(cell.text) for cell in out.peer or (*out.payer, *out.payee)} - own)
         names.append({squash(row[index].text) for index, name in enumerate(area.names) if index < len(row)
                       and re.search(r"(对方|对手|交易对手).*(户名|姓名|名称)", squash(name))} - {""})
-    return next((bool(first & second) for first, second in (accounts, names) if first and second), None)
+    same_name = bool(names[0] & names[1]) if all(names) else None
+    if not all(accounts):
+        return same_name
+    partly = any(_same_name(first, second) or min(len(first), len(second)) in range(3, 9) and (first.endswith(second) or second.endswith(first))
+                 for first in accounts[0] for second in accounts[1])
+    return bool(accounts[0] & accounts[1]) or partly and same_name is not False
 
 
 def _paid_and_returned(one, two):
