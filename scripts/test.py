@@ -14,22 +14,24 @@ import tempfile
 
 
 PYTHON_SHARDS = 24
-# These measure elapsed time, memory or their own process tree, or give a child process a
-# time limit of which one undisturbed run already used a fifth, so nothing else may run
-# beside them on a CI machine.
+# These measure elapsed time, memory or their own process tree, wait only a second or two
+# for another thread, or give a child process a time limit of which one undisturbed run
+# already used a fifth, so nothing else may run beside them on a CI machine.
 ALONE = frozenset(f"tests/test_{name}.py" for name in (
     "account_workspace", "agent_model", "analysis_link", "analysis_workspace", "api_v1",
     "bank_pair_scope_payload", "benchmarks", "canvas_editor", "capture_budget", "case_headroom",
     "case_workspace", "context_workspace", "db_spill_guard", "db_thread_budget", "desktop_backend",
-    "first_screen_refresh", "graph_benchmark", "graph_expansion_layout", "graph_interaction",
+    "desktop_model_trial", "first_screen_refresh", "flow_read_snapshot", "funds_page_payload",
+    "graph_benchmark", "graph_expansion_layout", "graph_interaction", "graph_read_snapshot",
     "graph_routing", "graph_structure_layout", "import_auto_resume", "import_completion_report",
-    "import_preview_cache", "import_process_recovery", "import_queue_benchmark",
-    "import_upload_benchmark", "intake_formats", "intake_markup_safety", "knowledge_desktop",
-    "knowledge_service", "legacy_navigation", "mirror_pending_groups", "model_runtime",
-    "official_review_archive", "official_review_runtime", "reread_memory_headroom",
-    "reread_probe_cents", "reread_revision_guard", "table_cancellation_container",
-    "table_container_identity", "table_workspace", "trace_anchor_ui", "upgrade_case_retention",
-    "validation_guard",
+    "import_preview_cache", "import_process_recovery", "import_progress_snapshot",
+    "import_queue_benchmark", "import_tasks", "import_upload_benchmark", "intake_formats",
+    "intake_markup_safety", "knowledge_desktop", "knowledge_service", "legacy_money",
+    "legacy_navigation", "mirror_pending_groups", "model_runtime", "official_review_archive",
+    "official_review_runtime", "official_review_tools", "reread_memory_headroom",
+    "reread_probe_cents", "reread_revision_guard", "shared_funds_page",
+    "table_cancellation_container", "table_container_identity", "table_workspace",
+    "trace_anchor_ui", "unit_suspicion", "upgrade_case_retention", "validation_guard",
 ))
 PASSES = ("together", "alone")
 _finished = 0
