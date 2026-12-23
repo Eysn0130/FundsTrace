@@ -618,10 +618,11 @@ def group_competition(case_id, account, observations):
     return spans, list(_opposing_spans(case_id, timed, anchor.get("trade_time_utc") is not None)), unknown
 
 
-def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount):
+def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount, *, bare=False):
+    """``bare``: records with no own column are never the account's own, whatever their event or fold joins them to."""
     clock = transaction_time.sql_clock("f")
     # Records with no own column are another clock when the account keeps its own ledger (v21, T4).
-    bare = " or coalesce(f.self_account,'')=''" if _keeps_ledger(case_id, account) else ""
+    apart = " or coalesce(f.self_account,'')=''" if bare or _keeps_ledger(case_id, account) else ""
 
     def margins(low, high):
         start = None if low is None else (low.date() - timedelta(days=2)).isoformat() if low.year > 1 else None
@@ -634,7 +635,7 @@ def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount):
             select id,self_account,payer_account,payee_account,currency,amount,trade_time,trade_time_utc
             from effective_flows where case_id=? and (self_account=? or payer_account=? or payee_account=?
                 or id in (select unnest(?::bigint[])))),
-        own as (select id from related where self_account=? or coalesce(self_account,'')=''
+        own as (select id from related where self_account=?{"" if bare else " or coalesce(self_account,'')=''"}
             or id in (select unnest(?::bigint[]))),
         joined as (
             select m.flow_id from fact_fold_members m join fact_fold_members o on o.case_id=m.case_id and o.kept_id=m.kept_id
@@ -643,7 +644,7 @@ def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount):
             select m.flow_id from event_members m join event_members o on o.case_id=m.case_id and o.event_id=m.event_id
             where m.case_id=? and m.status='confirmed' and o.status='confirmed' and o.flow_id in (select id from own))
         select f.id,f.trade_time_utc,cast({clock} as varchar) stamp from related f
-        where (coalesce(f.self_account,'')<>'' and f.self_account<>?{bare})
+        where (coalesce(f.self_account,'')<>'' and f.self_account<>?{apart})
         and (f.payer_account=? or f.payee_account=?) and f.payer_account is distinct from f.payee_account
         and f.currency=? and f.id not in (select flow_id from joined) and f.id not in (select unnest(?::bigint[])){' and f.amount=cast(? as decimal(18,2))' if amount is not None else ''}
         -- A coarse cut by date (two days' margin covers a whole day, a zone and the skew); the exact reading follows.
@@ -675,10 +676,13 @@ def _retained_until(ledger, anchor_span):
     clocks, own = _once(("own", case_id, account, ledger.currency), lambda: _own_ledger(case_id, account, ledger.currency))
     start = transaction_time.clock(anchor)
     first = bisect_left(clocks, start)
-    debit = next((row for row in own[first:] if row["payer_account"] == account), None)
-    if debit is None or debit["_clock"] <= anchor_span[1] or debit["payee_account"] == account:
+    debit = next((row for row in own[first:] if row["payer_account"] == account != row["payee_account"]), None)
+    if debit is None or debit["_clock"] <= anchor_span[1]:
         return None
     end = debit["_clock"]
+    # A transfer to the account's own number is a debit too; at the very time of the next one it takes nothing before it.
+    if any(row["payer_account"] == account for row in own[first:bisect_left(clocks, end)]):
+        return None
     rows = own[first:bisect_right(clocks, end)]
     written = next((row["trade_time"] for row in rows if row["id"] == anchor["id"]), None)
     if written is None or _dated(case_id, [debit]):
@@ -695,8 +699,11 @@ def _retained_until(ledger, anchor_span):
     if not db.q_raw(f"select 1 from flows f where f.case_id=? and f.id=? and {_NOT_THE_ANCHOR}",
                     [case_id, debit["id"], anchor["id"], case_id, anchor["id"], case_id, anchor["id"]]):
         return None
-    others = ledger.others if ledger.others is not None else _once(("others", case_id, account, ledger.currency), lambda: (
-        _other_ledger_rows(case_id, account, {"currency": ledger.currency}, None, None, [], None)))
+    # Records with no own column stand beside the anchor's own ledger even where its file spells the number otherwise
+    # than they do (_keeps_ledger compares the spellings, and ledger.others follows it).
+    others = ledger.others if ledger.others is not None and _keeps_ledger(case_id, account) else _once(
+        ("others", case_id, account, ledger.currency), lambda: _other_ledger_rows(
+            case_id, account, {"currency": ledger.currency}, None, None, [], None, bare=True))
     if _other_ledgers_between(case_id, account, anchor, anchor_span[0], end, [int(anchor["id"])], others=others):
         return None
     span = written, debit["trade_time"]

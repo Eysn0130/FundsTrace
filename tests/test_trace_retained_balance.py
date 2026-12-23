@@ -161,6 +161,36 @@ def test_a_transfer_to_the_accounts_own_card_is_still_a_debit(client, make_case,
     assert _step(client, cid, anchor)["rule"] == "window_empty"
 
 
+@pytest.mark.parametrize("card_first", [True, False])
+def test_a_transfer_to_the_own_card_at_the_time_of_the_next_debit_does_not_depend_on_the_order(client, make_case, monkeypatch, card_first):
+    monkeypatch.setitem(NAMES, CARD, NAMES[A])
+    tied = ([("11:00:00", CARD, "出", "3.00", "246.00"), ("11:00:00", D, "出", "120.00", "126.00")] if card_first else
+            [("11:00:00", D, "出", "120.00", "129.00"), ("11:00:00", CARD, "出", "3.00", "126.00")])
+    cid = make_case("SYN own card tied")
+    anchor = _start(client, cid, [*_ROWS[:3], *tied, ("12:00:00", E, "出", "1.00", "125.00")])
+    imported(client, cid, _carded(statement(A, ("2025-01-02 09:00:00", E, "出", "9.00"))), "card.csv")
+    trace(client, cid, anchor)
+    assert _step(client, cid, anchor) == _UNTIL
+
+
+@pytest.mark.parametrize("raw", [A, " ".join(A[i:i + 4] for i in range(0, len(A), 4))], ids=["plain", "spaced"])
+@pytest.mark.parametrize("receipt", [False, True])
+def test_a_payment_in_a_table_with_no_own_column_refuses_however_the_own_file_spells_the_number(client, make_case, raw, receipt):
+    cid = make_case("SYN no own column")
+    imported(client, cid, _book(*_ROWS).replace(A.encode(), raw.encode()), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": raw}).raise_for_status()
+    [row] = db.q_raw("select id from effective_flows where case_id=? and payer_account=? and amount=100", [cid, B])
+    trace(client, cid, row["id"])
+    assert _step(client, cid, row["id"]) == _UNTIL
+    imported(client, cid, f"交易时间,付款账号,收款账号,交易金额\n2026-05-19 10:30:00,{A},{C},80.00\n".encode(), "two.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    if receipt:
+        # The payee's own statement shows the same payment; the two become one event.
+        imported(client, cid, statement(C, ("2026-05-19 10:30:00", A, "进", "80.00")), "c.csv")
+    trace(client, cid, row["id"])
+    assert _step(client, cid, row["id"])["rule"] == "window_empty"
+
+
 @pytest.mark.parametrize("own,counter,blocked", [(CARD, E, True), (D, CARD, True), (A, E, True), (D, E, False)])
 def test_untimed_rows_are_the_accounts_under_any_number_it_is_known_by(client, make_case, monkeypatch, own, counter, blocked):
     monkeypatch.setitem(NAMES, CARD, NAMES[A])
