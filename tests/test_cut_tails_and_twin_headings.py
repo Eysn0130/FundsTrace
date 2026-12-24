@@ -13,8 +13,10 @@ from openpyxl import Workbook
 import pytest
 
 from app import table_import, table_structure_reading
+from app.services import imports, upgrade_reread
 from test_automatic_table_import import preview
 from test_short_tab_prefix import CASES, cut_case, encoded, split_clock
+from test_upgrade_reread import revert_current, status
 
 _CASES = count(1)
 OWN = "10010000000000000018"
@@ -268,3 +270,43 @@ def test_an_earlier_reading_reads_as_it_did():
             plan = table_import.parse(io.BytesIO(content), suffix=".tsv", profile=table_import.VOUCHER_REFERENCE_PROFILE,
                                       _structure_reading=version)
             assert plan["stats"]["accepted"] == kept
+
+
+@pytest.mark.parametrize("content,before,money", [
+    (tsv(A_HEAD, *A_ROWS, cut=1), 0, A_MONEY), (tsv(A_HEAD, *A_ROWS), 0, A_MONEY), (tsv(C_HEAD, *C_ROWS, cut=2), 0, MONEY),
+    (tsv(D_HEAD, *D_ROWS, cut=6), 0, MONEY), (tsv(E_HEAD, *E_ROWS), 1, MONEY), (encoded(split_clock()), 3, None)],
+    ids=["A", "A whole", "C", "D", "E", "short tab"])
+def test_an_upgrade_books_what_was_left_out_and_reverts(client, database, make_case, monkeypatch, content, before, money):
+    with monkeypatch.context() as former:
+        former.setattr(table_structure_reading, "cut_tails_and_twin_headings", lambda: False)
+        summary, case, view = read(client, make_case, content)
+        assert summary["accepted"] == before
+        assert len(booked(client, case, view)) == before
+    # The source as v10 registered it.
+    database.x("update import_sources set readings_json=replace(readings_json,?,?) where case_id=?",
+               [table_structure_reading.POLICY, "table-structure-reading-v10", case])
+    [request] = database.q_raw("select request_json from import_sessions where case_id=?", [case])
+    database.x("update import_sessions set request_json=? where case_id=?",
+               [json.dumps({**json.loads(request["request_json"]), imports.GENERATION_KEY: 30}), case])
+    upgrade_reread.run_pending()
+
+    def current():
+        items = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
+        return {("in" if flow["payee_account"] in {OWN, CARD} else "out", flow["amount"]) for flow in items}
+    state = status(client, case)
+    if not before:
+        # Nothing was mapped then: what the new reading maps waits for the user, as for any changed mapping.
+        assert [item["reason"] for item in state["needs_review"]] == ["reread_needs_review"] and not current()
+        return
+    assert current() == money if money else len(current()) == 4
+    assert state["revert_available"] and revert_current(client, case).status_code == 200
+    assert len(current()) == before
+
+
+def test_a_package_carries_the_reading(client, make_case):
+    _summary, case, view = read(client, make_case, tsv(C_HEAD, *C_ROWS, cut=2))
+    booked(client, case, view)
+    pack = client.get(f"/api/cases/{case}/export").raise_for_status().content
+    response = client.post("/api/cases/import", files={"file": ("合成.fundcase", pack)})
+    assert response.status_code == 200, response.text
+    assert client.get(f"/api/v1/cases/{response.json()['case_id']}/flows").json()["total"] == 4
