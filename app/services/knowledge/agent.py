@@ -201,11 +201,13 @@ def ask(store, provider, question, *, harness, cli, scratch, concise=False, scop
         stats["guard_reason"] = "unsupported_qualification"
     if guard and stats.get("guard_reason") in excerpts.REASONS:
         # The model's words stay out. The original's sentences about the asked number are listed instead.
-        if listed := excerpts.collect(store.root, documents, question, [doc["id"] for doc, _ in matched]):
+        hit = [doc["id"] for doc, _ in matched]
+        if listed := (excerpts.collect(store.root, documents, question, hit, statement=stats["guard_reason"] == "statement")
+                      or excerpts.nearest(store.root, documents, question, hit)):
             if stats["guard_reason"] == excerpts.UNSEARCHED:
                 # The notice says the originals lack the number. They do not: the search missed them.
                 answer = excerpts.MISSED.format("、".join(missing))
-            provider.excerpts = {"lead": excerpts.LEAD, **listed}
+            provider.excerpts = {"lead": excerpts.LEAD, **excerpts.ranked(listed, documents, question)}
             refs = list(dict.fromkeys([*refs, *(row["id"] for row in listed["rows"]),
                                        *(i for _, ids in listed["notes"] for i in ids)]))
             stats.update(excerpts=len(listed["rows"]), excerpt_notes=len(listed["notes"]))
