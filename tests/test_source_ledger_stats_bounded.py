@@ -415,9 +415,9 @@ def test_link_multiplicity_and_source_order_keep_full_dto(client, database, make
 
 
 def test_small_visible_selection_does_not_materialize_the_full_wide_book():
-    import duckdb
+    from app import duckdb_engine
 
-    with duckdb.connect(config={"memory_limit": "32MiB", "threads": 1, "temp_directory": ""}) as conn:
+    with duckdb_engine.connect(config={"memory_limit": "32MiB", "threads": 1, "temp_directory": ""}) as conn:
         conn.execute("set enable_external_access=false")
         conn.execute("""create view flows as
             select 1 case_id, i id, 'SYN-' || repeat(md5(i::varchar), 32) payload from range(65536) t(i)""")
