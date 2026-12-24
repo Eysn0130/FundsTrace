@@ -11,7 +11,7 @@ import zipfile
 import pytest
 
 from test_historical_posting_support import _withdraw
-from test_posting_prints import ACCOUNT, CARD, HEAD, SECOND, asked, carried, counted, load, money
+from test_posting_prints import ACCOUNT, CARD, HEAD, SECOND, asked, carried, counted, load, money, table
 from test_table_structure_reading import workbook_bytes
 
 WIDE = [*HEAD, "交易类型", "交易网点名称", "备注"]
@@ -120,3 +120,45 @@ def test_what_two_exports_write_otherwise(client, make_case, change, expected):
     for upload in carried("csv", [(HEAD, [row[:len(HEAD)] for row in ledger(3, **cells)]) for cells in (plain, change)]):
         load(client, case, upload)
     assert (counted(client, case)[0], asked(client, case)) == expected
+
+
+def alike(balance, **cells):
+    """One receipt of 10.00 of one second; ``cells`` are written otherwise."""
+    [row] = ledger(1, **{"交易流水号": "", "交易后余额": balance, **cells})
+    return row[:len(HEAD)]
+
+
+@pytest.mark.parametrize("kind", ["csv", "zip"])
+@pytest.mark.parametrize("first,second,count", [
+    # One posting printed for each of two cards is no witness of a balance that never moves.
+    ([alike("1010.00")], [alike("1010.00", 摘要="往来"), alike("1010.00", 摘要="往来", 交易卡号=SECOND)], 1),
+    ([alike("")], [alike(""), alike("", 摘要="往来")], 2),
+    ([alike(""), alike("", 摘要="别")], [alike(""), alike("")], 2),
+    ([alike("0.00"), alike("0.00", 摘要="别")], [alike("0.00"), alike("0.00")], 2),
+    ([alike("")], [alike("")] * 2 + [alike("", 摘要="别")], 3),
+])
+def test_what_two_exports_print_is_what_the_fuller_prints(client, make_case, kind, first, second, count):
+    for turn, files in enumerate(([first, second], [second, first])):
+        case = make_case(f"order {turn}")
+        for upload in carried(kind, [(HEAD, rows) for rows in files]):
+            load(client, case, upload)
+        assert counted(client, case)[0] == count
+
+
+@pytest.mark.parametrize("change", [{"对方账号": ""}, {"对方户名": "合*"}, {"摘要": "往来"}, {"交易流水号": ""}], ids=lambda change: next(iter(change)))
+@pytest.mark.parametrize("again", ["csv", "zip"])
+def test_one_original_imported_again_carries_its_postings_alone(client, make_case, change, again):
+    """The second copy of an original is no conflict with what the first was booked under, and keeps the money when
+    the others are withdrawn."""
+    case, plain = make_case(), [row[:len(HEAD)] for row in ledger(3)]
+    other = [plain[0], dict_row(plain[1], change), plain[2]]
+    results = [load(client, case, upload) for upload in (
+        ("a.csv", table(other)), ("b.csv", table(plain)), (f"b2.{again}", carried(again, [(HEAD, plain)])[0][1]))]
+    assert [result["table_summary"]["unresolved"] for result in results] == [0, 0, 0]
+    for result in results[:2]:
+        _withdraw(client, case, result)
+        assert counted(client, case) == (3, [("CNY", money(3))])
+
+
+def dict_row(row, change):
+    return [change.get(name, cell) for name, cell in zip(HEAD, row)]
