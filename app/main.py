@@ -49,6 +49,7 @@ from .api.models import FundsProjection
 from .main_account_routes import CaseIdIn, router as main_account_router
 from .money import money_decimal, money_string, money_display
 from .import_coverage import import_coverage
+from .workbook_export import TableWorkbook
 
 _CASES_WITHOUT_REVISION = """select c.id from cases c where not exists
     (select 1 from analysis_state a where a.case_id=c.id)"""
@@ -506,7 +507,12 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
     def like(v):
         return f"%{v.strip()}%"
 
-    if account.strip():
+    if account_exact and account.startswith(counterparty.LEAF_PREFIX):
+        # A canvas's counterparty known by name only: the records its leaf stands for, under its own account alone.
+        conds.append(f"""id in (select f.id from ({counterparty.leaf_source("select * from effective_flows where case_id=?")}) f
+            where f.payer_account=? or f.payee_account=?)""")
+        params += [case_id, account, account]
+    elif account.strip():
         conds.append("(payer_account = ? or payee_account = ? or self_account = ? or raw_self_account = ?)" if account_exact else """(payer_account ilike ? or payee_account ilike ? or self_account ilike ? or raw_self_account ilike ? or payer_display_account ilike ? or payee_display_account ilike ?
             or exists (select 1 from flow_source_card_aliases c where c.case_id=flows.case_id
                 and c.flow_id=flows.id and c.own_card ilike ?)
@@ -823,15 +829,12 @@ def graph_view(body: canvas_investigation.TimeInvestigationIn) -> dict:
 
 
 def _decorate_name_leaves(nodes, source, params):
-    """Mark the leaf nodes: no account number, the own account they hang from."""
+    """Mark the leaf nodes of a leaf-keyed ``source``: no account number, the own account they hang from."""
     from . import counterparty
-    leaves = {}
-    for row in db.q(f"""select distinct coalesce(nullif(f.payer_account,''),f.payee_account) as own_account,
-            trim(case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end) as leaf_name
-            from ({source}) f where (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='')
-              and {counterparty.sql_given("case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end", name=True)}""",
-                    params):
-        leaves[counterparty.leaf_key(row["own_account"], row["leaf_name"])] = row
+    leaves = {row["leaf"]: row for row in db.q(f"""select distinct leaf,own_account,trim(name) as leaf_name from (
+            select payer_account leaf,payee_account own_account,payer_name as name from ({source}) f
+            union all select payee_account,payer_account,payee_name from ({source}) f)
+            where starts_with(leaf,'{counterparty.LEAF_PREFIX}')""", [*params, *params])}
     for node in nodes:
         if (leaf := leaves.get(node["account"])) is not None:
             node.update(name=leaf["leaf_name"], display_account="", account_number="", is_same_name=0,
@@ -841,7 +844,7 @@ def _decorate_name_leaves(nodes, source, params):
 # Subtotal lines on an own node, in display order (F37).
 _TERMINAL_LABELS = {("cash", "out"): "取现", ("cash", "in"): "存现", ("fee", "out"): "费用", ("fee", "in"): "费用退回",
                     ("interest", "in"): "利息", ("interest", "out"): "利息支出",
-                    ("other", "out"): "其他支出", ("other", "in"): "其他收入"}
+                    ("other", "out"): "无对手方支出", ("other", "in"): "无对手方收入"}
 
 
 def _terminal_records(source):
@@ -895,15 +898,12 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
 
     ``figures_only`` leaves out what a time window and its frames do not redraw: source postings, which
     they show none of, and the pending marks, which stay the whole canvas's."""
-    from . import funds_projection, event_resolution, analysis_snapshot
-    canvas_source = """select f.* from effective_flows f join tracked_flows t
-        on t.case_id=f.case_id and t.flow_id=f.id
-        where f.case_id=? and t.canvas_id=?"""
+    from . import canvas_totals, funds_projection, event_resolution, analysis_snapshot
     # A counterparty known by name only ends at a grey leaf under its own
     # account (F37): the leaf key stands for the empty side in the drawing and
     # in a view's relation filter, never in the facts.
-    source = f"select f.* from ({counterparty.leaf_source(canvas_source)}) f where true"
-    params = [case_id, canvas_id]
+    canvas_source, canvas_params = canvas_totals.records(case_id, canvas_id)
+    source, params = f"select f.* from ({canvas_source}) f where true", list(canvas_params)
     windowed_sql, windowed_params = "", []
     if view is not None:
         if view.scope == "visible":
@@ -933,12 +933,14 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         clauses, clause_params = ([time_clause], list(time_params)) if time_clause else ([], [])
         if view.until is not None:
             # A playback frame cumulates the window's records on the clock they share. The basis is
-            # judged on the records the timeline places, those naming both accounts, as the time
-            # projection judges it; a one-sided record of the other basis only stays out of the frame.
+            # judged on the records naming two accounts, as the time projection judges it
+            # (canvas_investigation._on_one_clock); another record of the other basis only stays out of the frame.
             windowed = source + (" and (" + time_clause + ")" if time_clause else "")
             other = "is null" if view.until.tzinfo is not None else "is not null"
             if db.q_raw("select 1 from (" + windowed + ") s where trade_time is not null"
                         " and coalesce(payer_account,'')<>'' and coalesce(payee_account,'')<>''"
+                        f" and not starts_with(payer_account,'{counterparty.LEAF_PREFIX}')"
+                        f" and not starts_with(payee_account,'{counterparty.LEAF_PREFIX}')"
                         " and trade_time_utc " + other + " limit 1", params + list(time_params)):
                 raise HTTPException(422, {"code": "time_basis_incomparable",
                                           "message": "播放时刻须与窗口内记录同为UTC或同为来源壁钟；含有区与未标时区记录的范围不能播放"})
@@ -952,11 +954,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
             if unsettled:
                 clauses.append("f.id not in (select unnest(?::bigint[]))")
                 clause_params.append(unsettled)
-        if clauses:
-            windowed_sql = " and ((" + " and ".join(clauses) + ")" + (" or f.trade_time is null)" if view.include_undated else ")")
-            windowed_params = clause_params
-        elif not view.include_undated:
-            windowed_sql = " and f.trade_time is not null"
+        windowed_sql, windowed_params = canvas_totals.within(clauses, clause_params, view.include_undated)
         source += windowed_sql
         params += windowed_params
     # Names, endpoints and original row IDs only depend on the selected observations.
@@ -1000,13 +998,11 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         present = {node["account"] for node in nodes}
         missing = [account for account in view.visible_accounts if account not in present]
         if missing:
-            nodes.extend(db.q("""with canvas as (
-                select f.* from effective_flows f join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
-                where f.case_id=? and t.canvas_id=?), subjects as (
+            nodes.extend(db.q(f"""with canvas as ({canvas_source}), subjects as (
                 select payer_account account,payer_name as name from canvas
                 union all select payee_account,payee_name from canvas)
                 select account,max(name) as name from subjects where account in (select unnest(?::varchar[]))
-                group by account""", [case_id, canvas_id, missing]))
+                group by account""", [*canvas_params, missing]))
     # sql_bounds already returns the original clock domain and formatted text.
     edges = db.q_raw(prefix + f"""select payer_account as source,list(distinct payer_name) as source_names,
         payee_account as target,list(distinct payee_name) as target_names,{transaction_time.sql_bounds()},
@@ -1075,7 +1071,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
              for r in db.q("select account,scale from focus_nodes where case_id=?", [case_id])]
     evidence_resolution.decorate_accounts(case_id, nodes, source_sql=source, params=params)
     if any(node["account"].startswith(counterparty.LEAF_PREFIX) for node in nodes):
-        _decorate_name_leaves(nodes, canvas_source, [case_id, canvas_id])
+        _decorate_name_leaves(nodes, canvas_source, canvas_params)
     cards = sorted({card for node in nodes for card in (node.get("cards") or []) if card})
     shared = {}
     if cards:
@@ -1143,12 +1139,14 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         result["trace_stale"] = tracing.needs_refresh(case_id)
     source_ledger.attach_reversal_suspects(case_id, result)
     # Tracked records with nothing to draw are counted, never silently lost (B1); a window counts its own.
-    undrawn = db.q(f"""select f.currency,count(*) n,sum(f.amount) amount from effective_visible_flows f
+    undrawn = db.q(f"""select f.currency,count(*) n,case when count(f.amount)=count(*) then sum(f.amount) end amount
+        from effective_visible_flows f
         join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
         where f.case_id=? and t.canvas_id=? and not {_DRAWABLE}{windowed_sql} group by f.currency order by f.currency""",
                    [case_id, canvas_id, *windowed_params])
     result["undrawn"] = {"count": sum(row["n"] for row in undrawn),
-                         "amount_totals": [{"currency": row["currency"], "amount": money_string(row["amount"])}
+                         "amount_totals": [{"currency": row["currency"],
+                                            "amount": None if row["amount"] is None else money_string(row["amount"])}
                                            for row in undrawn]}
     return result
 
@@ -2391,8 +2389,9 @@ class GraphOpenDay(GraphFrameFacts):
 def _frame_totals(totals):
     """Totals written as the canvas writes them (static/money.js), currencies never added."""
     def one(row):
-        amount = money_display(row.amount) if row.amount is not None else "—"
-        return ("¥" if row.currency == "CNY" else f"{row.currency} " if row.currency else "未标注币种 ") + amount
+        if row.amount is None:
+            return f"{row.currency or '未标注币种'} 金额待定"
+        return ("¥" if row.currency == "CNY" else f"{row.currency} " if row.currency else "未标注币种 ") + money_display(row.amount)
     return " / ".join(one(row) for row in totals) or "—"
 
 
@@ -2676,7 +2675,7 @@ def _html_money(value, code="CNY"):
     code = "" if code is None else str(code)
     prefix = "¥" if code == "CNY" else f"{code} " if code else "未标注币种 "
     if value is None or value == "":
-        return prefix + "—"
+        return f"{code or '未标注币种'} 金额待定"
     if type(value) is int and abs(value) <= 2**53 - 1:
         value = str(value)
     match = re.fullmatch(r"([+-]?)([0-9]+)(?:\.([0-9]{1,2}))?", value) if isinstance(value, str) else None
@@ -3108,15 +3107,15 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
     df["交易金额"] = df["交易金额"].map(lambda value: money_string(value) if value is not None and not pd.isna(value) else None)
     df["流水ID"] = df["流水ID"].map(str)
     buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine="openpyxl") as w:
-        df.to_excel(w, index=False, sheet_name="追踪流水")
+    with TableWorkbook(buf) as w:
+        df.pipe(w.add, "追踪流水")
         if snapshot and "funds" in snapshot:
             pd.DataFrame([{"币种": item["currency"] or "币种待定", "交易笔数": item["count"], "交易金额": item["amount"],
                            "所选原分录数": item["observations"], "待认定组数": snapshot["undecided"].get(item["currency"], 0),
                            "修订": snapshot["analysis_revision"]}
                           for item in snapshot["transactions"]],
                          columns=["币种", "交易笔数", "交易金额", "所选原分录数", "待认定组数", "修订"],
-                         ).to_excel(w, index=False, sheet_name="资金统计")
+                         ).pipe(w.add, "资金统计")
             originals = snapshot["observations"]
             if any(row.get("trade_time_utc") is not None for row in originals):
                 originals = [{**row, **transaction_time.public(row)} for row in originals]
@@ -3135,13 +3134,13 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 original[key] = original[key].map(lambda value: money_string(value) if value is not None and not pd.isna(value) else None)
             original["id"] = original["id"].map(str)
             original["trade_time"] = original["trade_time"].map(timestamp_text)
-            original[list(original_cols)].rename(columns=original_cols).to_excel(w, index=False, sheet_name="原始账簿观察")
+            original[list(original_cols)].rename(columns=original_cols).pipe(w.add, "原始账簿观察")
         # 待调取账号：当前画布出现、但尚未导入其本人流水的对手账户。
         pending = pending.copy()
         for column in ("首次交易", "末次交易"):
             if column in pending:
                 pending[column] = pending[column].map(timestamp_text)
-        pending.to_excel(w, index=False, sheet_name="待调取账号")
+        pending.pipe(w.add, "待调取账号")
         # 账户卡号：画布标签用最近交易的卡号，其余卡号只在悬停和节点详情里看得到；这里逐账户列出，不改口径。
         cards = []
         for item in sorted(registry.values(), key=lambda item: str(item.get("account_number") or item.get("account"))):
@@ -3152,7 +3151,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
             cards.append({"账号": item.get("account_number") or item.get("account"), "户名": "、".join(item.get("names") or []),
                           "显示卡号": shown, "其余卡号": "\n".join(sorted({card for card in listed if card != shown}))})
         if cards:
-            pd.DataFrame(cards).to_excel(w, index=False, sheet_name="账户卡号")
+            pd.DataFrame(cards).pipe(w.add, "账户卡号")
         if snapshot:
             events = snapshot.get("case_event_summary")
             pd.DataFrame([
@@ -3161,7 +3160,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 ("事件统计范围", "当前画布选择中的有效交易进入资金统计；来源记账另列，原始账簿观察完整保留各自金额和余额。"),
                 ("统一资金投影", json.dumps(snapshot.get("funds"), ensure_ascii=False)),
                 ("事件证据", json.dumps(events, ensure_ascii=False) if events else "无可确认事件作用域"),
-            ], columns=["项目", "说明"]).to_excel(w, index=False, sheet_name="分析修订")
+            ], columns=["项目", "说明"]).pipe(w.add, "分析修订")
         if coverage is not None:
             pd.DataFrame([
                 ("流水口径", "当前画布的有效追踪流水；已匹配的冲正／撤销双方退出统计，普通退款仍保留，不代表结算净额或完整清算结果。"),
@@ -3176,14 +3175,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
             ] + ([("同笔待认定", mirror_note)] if mirror_note else [])
               + ([("同侧待认定", same_side_note)] if same_side_note else [])
               + ([("解析修订", current_resolution["revision"]),
-                   ("账务记录口径", "相同有据原件副本共享记录；两侧账本的同一笔（120 秒内或按日期规则）计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).to_excel(w, index=False, sheet_name="统计口径")
-        # openpyxl otherwise interprets user strings beginning '=' as formulas
-        # (and strings such as '#N/A' as errors). Preserve their literal value.
-        for sheet in w.sheets.values():
-            for row in sheet:
-                for cell in row:
-                    if isinstance(cell.value, str):
-                        cell.data_type = "s"
+                   ("账务记录口径", "相同有据原件副本共享记录；两侧账本的同一笔（120 秒内或按日期规则）计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).pipe(w.add, "统计口径")
     fname = f"追踪流水_案件{case_id}.xlsx"
     return Response(
         buf.getvalue(),

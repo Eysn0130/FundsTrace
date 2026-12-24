@@ -101,7 +101,9 @@ def test_cancellation_and_non_graphable_rows_do_not_enter_investigation(client, 
                                    {"payer_account": "", "payer_name": "", "payee_account": "", "payee_name": ""}])
     source(database, case_id, ids[0], cancelled=True)
     result = request(client, case_id)
-    assert {flow["id"]: flow["amount"] for flow in result["flows"]} == {str(ids[1]): "0.10", str(ids[2]): None}
+    assert {flow["id"]: flow["amount"] for flow in result["flows"]} == {
+        str(ids[1]): "0.10", str(ids[2]): None, str(ids[3]): "0.10"}
+    assert result["funds"] == unresolved_funds(3, ("CNY", None))
     # The record with one end has no relation: it is the subtotal of that end, as on the whole canvas (F37).
     assert [edge["cnt"] for edge in result["edges"]] == [1]
     [node] = [node for node in result["nodes"] if node["account"] == "SYN-B"]

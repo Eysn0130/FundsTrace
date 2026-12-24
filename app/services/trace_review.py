@@ -13,7 +13,7 @@ import zipfile
 
 from fastapi import HTTPException
 
-from .. import account_keys, analysis_snapshot, bank_posting_pairs, counterparty, db, event_resolution, feedback_import, funds_projection
+from .. import account_keys, analysis_snapshot, bank_posting_pairs, canvas_totals, counterparty, db, event_resolution, feedback_import, funds_projection
 from .. import import_originals, ledger_navigation, principal_evidence, source_ledger, source_transaction_status
 from .. import table_import, time_precision, transaction_time
 from ..table_mapping import ACCOUNT_CARD_FIELDS, identity_field
@@ -1400,16 +1400,12 @@ def _counted_elsewhere(case_id, canvas_id, rows, ids):
     the canvas says that; a claim its records do not bear out is refused."""
     if not ids:
         return frozenset()
-    stated = db.q_raw(f"""with payments as (
-            select flow_id,'event '||event_id::varchar payment from event_members where case_id=? and status='confirmed'
-            union all select unnest([flow_id,kept_id]),'record '||kept_id::varchar from fact_fold_members where case_id=?),
-        drawn as (select f.id,f.payer_account,f.payee_account,p.payment
-            from ({counterparty.leaf_source("select * from effective_flows where case_id=?")}) f
-            join payments p on p.flow_id=f.id join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
-            where t.canvas_id=?)
+    drawn, params = canvas_totals.records(case_id, canvas_id)
+    stated = db.q_raw(f"""with payments as ({canvas_totals.PAYMENTS}), drawn as (
+            select f.id,f.payer_account,f.payee_account,p.payment from ({drawn}) f join payments p on p.flow_id=f.id)
         select distinct a.id from drawn a join drawn b on b.payment=a.payment
             and (b.payer_account is distinct from a.payer_account or b.payee_account is distinct from a.payee_account)
-        where a.id in (select unnest(?::bigint[]))""", [case_id, case_id, case_id, canvas_id, ids])
+        where a.id in (select unnest(?::bigint[]))""", [case_id, case_id, *params, ids])
     if not set(ids) <= rows.keys() & {row["id"] for row in stated}:
         raise HTTPException(409, "所选关系已变更，请刷新图谱后重新打开核对")
     return frozenset(ids)
