@@ -55,6 +55,18 @@ test('explicit collapse scales a complete graph with the available width and exp
   near(h.api.getTransform().scale, 1); near(h.api.getTransform().x, 0); near(h.api.getTransform().y, 0);
 });
 
+test('each receipt carries the camera as it was before, so a followed picture is told from a moved one', () => {
+  const h = harness({ bounds: { minX: 0, minY: 0, maxX: 400, maxY: 200 }, panX: 240, panY: 260 });
+  let fitted = [...h.graph.group.getMatrix()];
+  const follow = receipt => { const same = receipt.before.every((value, at) => value === fitted[at]); if (same) fitted = [...h.graph.group.getMatrix()]; return same; };
+  h.api.beginSidebar({ collapsed: true });
+  for (const left of [520, 300, 0]) assert.equal(follow(h.move(left)), true);
+  h.api.endSidebar();
+  assert.equal(follow(h.move(40)), true, 'a plain shift is followed as well');
+  h.camera.x += 30;
+  assert.equal(follow(h.move(80)), false, 'a pan by hand is not');
+});
+
 test('hidden canonical labels cannot misclassify an actually complete fitted graph as right overflow', () => {
   const h = harness({ left: 390, width: 326, height: 720, panX: 38, panY: 100,
     bounds: { minX: -70, minY: 0, maxX: 320, maxY: 100 },
