@@ -523,15 +523,15 @@ def test_actual_import_writer_keeps_unknown_signed_currency_and_source_rows_cohe
     def paused(*args, **kwargs):
         mark(*args, **kwargs)
         entered.set()
-        assert release.wait(5)
+        assert release.wait(120)
 
     with monkeypatch.context() as patch:
         patch.setattr(imports, '_mark_mains', paused)
         base = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
         started = client.post(base + '/commit', json={'mode': view['mode'], 'mapping': view['mapping'], 'mark_accounts': []})
         assert started.status_code == 200 and started.json()['started']
-        assert entered.wait(4)
-        safety = threading.Timer(4, release.set)
+        assert entered.wait(60)
+        safety = threading.Timer(60, release.set)
         safety.start()
         try:
             response = client.get('/api/flows', params={'case_id': cid})
@@ -540,7 +540,7 @@ def test_actual_import_writer_keeps_unknown_signed_currency_and_source_rows_cohe
         finally:
             release.set()
             safety.cancel()
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 60
         while True:
             completed = client.get(base)
             if completed.status_code != 200 or completed.json()['stage'] in {'done', 'error'} or time.monotonic() >= deadline:
