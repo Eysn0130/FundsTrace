@@ -2353,7 +2353,8 @@ _LATE_TIME_ROLES = {**dict.fromkeys(("交易时间戳", "交易时点", "本笔�
 _LATE_TAKEN = {"trade_time": ("trade_time",), "amount": ("amount", "income_amt", "expense_amt"),
                "income_amt": ("amount", "income_amt"), "expense_amt": ("amount", "expense_amt"),
                "counter_name": ("counter_name", "payer_name", "payee_name")}
-_SUM_WORD = re.compile(_MONEY_WORD.pattern + r"|原币|外币|本币|折算|折合|折人民币|汇率|amount|amt|rate")
+_SUM_WORD = re.compile(_MONEY_WORD.pattern + r"|原币|外币|本币|折算|折合|折人民币|汇率|amount|amt|rate"
+                       r"|^(?:人民币|美元|港币|港元|欧元|日元|外汇)$")
 _NOT_THE_SUM = re.compile(r"币别|币种|货币|currency|ccy|余额|balance|手续费|工本费|fee")
 
 
@@ -7957,6 +7958,7 @@ def _sign_used(reading, feature):
 
 
 ACCOUNT_CURRENCY_HEADINGS = frozenset(("账户币种", "账户币别", "帐户币种"))
+PLAIN_CURRENCY_HEADINGS = frozenset(("币种", "币别", "货币", "货币种类"))
 _DECLARED_ACCOUNT_CURRENCY = re.compile(r"^(?:账户|帐户)?币[种别][:：]\s*(\S+)$")
 
 
@@ -7981,9 +7983,12 @@ def _booked_amount(row, headers, candidates, declared=None):
     currencies = [index for index, name in enumerate(names) if name in BOOKED_CURRENCY_HEADINGS]
     if len(amounts) != 1 or len(currencies) > 1 or amounts[0] >= len(row):
         return None
-    if (table_structure_reading.near_headings() and not currencies
-            and any(item["index"] == amounts[0] for item in candidates["amount"])):
-        # The only amount of the row, taken for its transaction amount: the row's own currency is its currency.
+    account = [index for index, name in enumerate(names) if name in ACCOUNT_CURRENCY_HEADINGS]
+    if (table_structure_reading.near_headings() and not currencies and not account and not declared
+            and any(item["index"] == amounts[0] for item in candidates["amount"])
+            and any(item.get("index") is not None and names[item["index"]] in PLAIN_CURRENCY_HEADINGS
+                    for item in candidates.get("currency", ()))):
+        # The only amount of the row beside a plain 币种: that is its currency. 交易币种 is the transaction's.
         return None
     amount, issue = _money(row[amounts[0]], {"factor": Decimal(1)})
     if issue or amount is None or amount == 0:
@@ -7991,7 +7996,6 @@ def _booked_amount(row, headers, candidates, declared=None):
     # L9: without a booked-currency column the account's declared currency
     # (an account-currency cell or a pre-table label), else CNY; never the
     # transaction currency.
-    account = [index for index, name in enumerate(names) if name in ACCOUNT_CURRENCY_HEADINGS]
     column = currencies[0] if currencies else account[0] if len(account) == 1 else None
     raw = _text(row[column]) if column is not None and column < len(row) else ""
     currency = _source_currency(raw) if raw else (declared if not currencies and declared else "CNY")
@@ -8002,6 +8006,10 @@ def _booked_amount(row, headers, candidates, declared=None):
 
 _ORIGINAL_AMOUNTS = frozenset(("原币金额", "原币发生额", "原币交易金额", "原币种金额", "原币币种金额", "原始币种金额"))
 _FOREIGN_AMOUNTS = frozenset(("外币金额", "外币发生额"))
+# Read from v13 on. A bare 原币 or 外币 may head a currency's name: it is the amount only where it writes one.
+_BARE_AMOUNTS = frozenset(("原币", "外币"))
+_NEAR_ORIGINAL_AMOUNTS = _ORIGINAL_AMOUNTS | {"原币数额", "原币额", "原币交易额", "原币交易数额", "原币"}
+_NEAR_FOREIGN_AMOUNTS = _FOREIGN_AMOUNTS | {"外币数额", "外币额", "外币交易额", "外币交易金额", "外币"}
 ORIGINAL_AMOUNT_REASON = "本行两个金额不同，原表只写了原币金额的币种，余额也证明不了记账的是哪一个，已按原币金额和它的币种计入"
 _ORIGINAL_PAIR = "“{original}”与“{currency}”是一对，"
 
@@ -8030,7 +8038,7 @@ class _OriginalPair:
         self.times = [item for item in candidates.get("trade_time", ()) if item.get("index") is not None]
         self.ends = () if self.accounts or self.cards else [
             items for field in ("payer_account", "payee_account") if (items := candidates.get(field))]
-        self.written = False
+        self.written, self.bare = False, _norm(original["source_name"]) in _BARE_AMOUNTS
 
     @staticmethod
     def figure(row, item, *, rounded=False):
@@ -8157,7 +8165,7 @@ class _OriginalPair:
         self.yen = declared == "JPY" or any(
             fact.stated == "JPY" or fact.currency == "JPY" and fact.amount and fact.amount == fact.original for fact in facts)
         # A 原币金额 column nobody filled in says nothing: the currency is the other amount's.
-        self.written = any(fact.unread or _text(_value(cells, self.original))
+        self.written = any((fact.unread or _text(_value(cells, self.original))) if not self.bare else fact.original
                            for fact, (_, cells) in zip(facts, postings) if self.dated(cells))
         self.meanings = original_currency.meanings(facts, named=self.named, declared=declared) if self.written else {}
 
@@ -8169,8 +8177,10 @@ def _original_pair(headers, candidates, profile):
     """The pair of a header, or None where it has none or its headings pair the currency otherwise."""
     names = [_norm(_text(value)) for value in headers]
     parts = [_header_parts(value, profile) for value in headers]
-    originals = ([index for index, part in enumerate(parts) if part[0] in _ORIGINAL_AMOUNTS]
-                 or [index for index, part in enumerate(parts) if part[0] in _FOREIGN_AMOUNTS])
+    near = table_structure_reading.near_headings()
+    own, foreign = ((_NEAR_ORIGINAL_AMOUNTS, _NEAR_FOREIGN_AMOUNTS) if near else (_ORIGINAL_AMOUNTS, _FOREIGN_AMOUNTS))
+    originals = ([index for index, part in enumerate(parts) if part[0] in own]
+                 or [index for index, part in enumerate(parts) if part[0] in foreign])
     money = [(field, item) for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ())]
     currencies = candidates.get("currency", ())
     if (len(originals) != 1 or not money or not currencies or any(item.get("index") is None for item in currencies)
@@ -8192,7 +8202,7 @@ def _original_pair(headers, candidates, profile):
     named = {item.get("unit_currency") or "" for _, item in money}
     return _OriginalPair(money, original, currencies, balances[0] if len(balances) == 1 and _chain_columns(
         candidates, headers) else None, [_text(value) for value in headers], named.pop() if len(named) == 1 else "",
-        part[0] in _FOREIGN_AMOUNTS, candidates)
+        part[0] in foreign, candidates)
 
 
 class _PairReading(typing.NamedTuple):

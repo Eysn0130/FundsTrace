@@ -546,3 +546,21 @@ def test_an_account_stated_cell_by_cell_parts_the_book(rest):
     plan = book(ledger(), second)
     assert flows(plan)[-6:] == [(value, "USD") for value in column(second, "原币金额")] and len(questions(plan)) == 6
     assert "HKD" not in {currency for _, currency in flows(book(ledger(own="HKD"), second))[-6:]}
+
+
+@pytest.mark.parametrize("original", ("原币数额", "原币额", "原币", "外币数额", "外币"))
+def test_other_ways_to_head_the_original_amount_pair_with_the_currency_too(original):
+    proved, open_ = ledger(original=original, equal=False), ledger(original=original, equal=False, balance=False)
+    assert flows(read(proved)) == [(value, "CNY") for value in column(proved, "变动金额")]
+    plan = read(open_)
+    assert flows(plan) == [(value, "USD") for value in column(open_, original)] and len(questions(plan)) == 12
+    # Version 12 knew the headings of 原币金额 alone.
+    assert {currency for _, currency in flows(read(proved, 12))} == {"USD"}
+
+
+def test_a_bare_original_that_writes_a_currency_name_is_no_amount():
+    rows = ledger(original="原币")
+    for row in rows[1:]:
+        row[4], row[5] = "USD", "CNY"
+    plan = read(rows)
+    assert flows(plan) == flows(read(rows, 12)) and len(plan["rows"]) == 12 and not questions(plan)

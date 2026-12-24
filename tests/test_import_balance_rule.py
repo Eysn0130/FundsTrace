@@ -239,3 +239,40 @@ def test_a_chain_names_the_amount_of_a_table_opened_without_one_unless_the_curre
     assert view["table_summary"]["documents"][0]["header_row"] == 1
     assert evidence(view, "amount") == ([(2, "rule_verified")] if proved else [])
     assert view["table_summary"]["accepted"] == (24 if proved else 0)
+
+
+def _seven(amount, value):
+    return [str(amount * 7 + 3) if item is None else item for item in value]
+
+
+@pytest.mark.parametrize("amount, extra, value, booked", [
+    # What the chain moves by says itself that it is converted, or another column of figures may be what USD names.
+    ("折人民币", "钱数,币种", (None, "USD"), 0), ("人民币", "钱数,币种", (None, "USD"), 0),
+    ("折人民币金额", "交易数值,币种", (None, "USD"), 0), ("本币数额", "款项,币种", (None, "USD"), 0),
+    ("钱数", "外汇,币种", (None, "USD"), 0), ("折人民币金额", "币种", ("USD",), 0),
+    # The account's own currency is written, and differently.
+    ("钱数", "交易币种,账户币种", ("USD", "CNY"), 0),
+    # A row number is no sum, and CNY says nothing foreign.
+    ("钱数", "序号,币种", ("12", "USD"), 24), ("钱数", "款项,币种", (None, "CNY"), 24)])
+def test_a_chain_never_books_an_amount_in_a_currency_that_may_be_another_sums(
+        client, make_case, amount, extra, value, booked):
+    raw = ledger(f"交易时间,{amount},收付标志,账号,对方,余额,{extra}", extra=lambda n, a, side, balance: _seven(a, value))
+    view = preview(client, make_case(f"{amount} {extra}"), raw)
+    assert view["table_summary"]["accepted"] == booked
+
+
+@pytest.mark.parametrize("amount", ("变动金额", "交易金额"))
+def test_a_balance_alone_is_still_named_beside_the_original_amount(client, make_case, amount):
+    raw = ledger(f"交易时间,{amount},收付标志,账号,对方,账面余额,原币金额,币种",
+                 extra=lambda n, a, side, balance: _seven(a, (None, "USD")))
+    view = preview(client, make_case(amount), raw)
+    assert evidence(view, "balance") == [(6, "rule_verified")]
+    assert set(view["table_summary"]["currency_totals"]) == {"CNY"}
+
+
+@pytest.mark.parametrize("extra, value, currency", [
+    ("交易币种,账户币种", ("USD", "CNY"), "CNY"), ("交易币种", ("USD",), "CNY"), ("币种", ("USD",), "USD")])
+def test_the_booked_amount_a_chain_names_is_in_the_account_currency(client, make_case, extra, value, currency):
+    raw = ledger(f"交易时间,记账金额,收付标志,账号,对方,余额,{extra}", extra=lambda n, a, side, balance: value)
+    view = preview(client, make_case(extra), raw)
+    assert set(view["table_summary"]["currency_totals"]) == {currency} and view["table_summary"]["accepted"] == 24

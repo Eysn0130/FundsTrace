@@ -1144,6 +1144,33 @@ def _chain_flag(text):
     return "in" if marker in table_import._IN else "out" if marker in table_import._OUT else None
 
 
+_CONVERTED = re.compile(r"折|本币|本位币|人民币|RMB|CNY", re.I)
+_COUNTED = re.compile(r"号|码|次|笔数|页|id|no", re.I)
+
+
+def _may_be_of_another_sum(region, moved, currency, money):
+    """Whether the currency column may name another sum than the `moved` one the chain chose by its figures:
+    beside another sum by its heading, or, where it writes a foreign currency, another column of figures,
+    a heading that says the sum is converted, or the account's own currency written differently."""
+    if not import_assessed.one_sum(region, moved):
+        return True
+    said = [table_import._source_currency(str(text or "").strip()) for text in region.cells.get(currency, ())]
+    if not set(said) - {"", "CNY"}:
+        return False
+    names = {column: table_import._norm(heading) for column, heading in region.headings.items()}
+    if any(_CONVERTED.search(names.get(column, "")) for column in moved):
+        return True
+    if any(column not in moved and not _COUNTED.search(names.get(column, ""))
+           and not table_import._NOT_THE_SUM.search(names.get(column, "")) for column in money):
+        return True
+    if all(names.get(column) in table_import.BOOKED_AMOUNT_HEADINGS for column in moved):
+        return False  # Read in the account's currency by its own rule (_booked_amount).
+    return any(name in table_import.ACCOUNT_CURRENCY_HEADINGS and column != currency and any(
+        own and code and table_import._source_currency(own) != code
+        for own, code in zip((str(text or "").strip() for text in region.cells.get(column, ())), said))
+        for column, name in names.items())
+
+
 def balance_rule(region, fields, profile):
     """{field: column} the import's balance-chain rule proves in one region, the proof, or ({}, None).
 
@@ -1205,7 +1232,8 @@ def balance_rule(region, fields, profile):
     if proof is None:
         return {}, None
     moved = {column for column in proof.combination[:3] if column is not None}
-    if "currency" in by_field and not import_assessed.one_sum(region, moved):
+    if "currency" in by_field and moved - decided.keys() and _may_be_of_another_sum(
+            region, moved, by_field["currency"], [c for c in money if c != proof.combination.balance]):
         # The chain is in the account's money; the currency column may name the other sum's.
         return {}, None
     # A direction column is decided with them where it is the one flag
