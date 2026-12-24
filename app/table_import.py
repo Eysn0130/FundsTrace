@@ -6008,9 +6008,11 @@ def _party_marks(candidates, field, own, party):
 
 
 def _rival_marks(row, candidates, taken):
-    """The counterparty, payer or payee columns that write another number of the kind the row counts under."""
+    """The columns of one party that write another number of the kind the row counts under.
+
+    Own columns read by tier are marked there (_ranked_identity); a repeated own heading is not read by tier."""
     marks = []
-    for field in ("counter_account", "payer_account", "payee_account"):
+    for field in (*(() if _ranked(candidates) else ("self_account",)), "counter_account", "payer_account", "payee_account"):
         for items, value in zip(_identity_columns(candidates, field), taken.get(field, ("", ""))):
             for item in items if value and len(items) > 1 else ():
                 text = _field(row, {field: [item]}, field, [])
@@ -8537,6 +8539,22 @@ def _recheck_direction(row, headers, candidates, outcome, declarations, *, heade
     return (None, "unresolved", reason, details), excerpts
 
 
+def _kept_entry(details, merged, party_fields):
+    """``details`` with the kept source entry naming the parties as the merged row does.
+
+    Under a fixed heading two writings of one party no longer hold the row (F84): the row takes the party's own
+    column, and the entry has to say the same, or a package of the case is refused."""
+    from . import source_ledger as ledger
+    if ledger.FIELD not in details or not table_structure_reading.fixed_headings():
+        return details
+    entry = json.loads(details[ledger.FIELD])
+    stated = {field: merged.get(field) or "" for field in party_fields}
+    if entry["kind"] != "financial" or stated == {field: entry["row"][field] for field in party_fields}:
+        return details
+    entry["row"].update(stated)
+    return {**details, ledger.FIELD: json.dumps(entry, ensure_ascii=False, sort_keys=True, separators=(",", ":"))}
+
+
 def _interpret_candidates(row, candidates, mode, *, reference_policy=None, financial=False, source_contract=None,
                           source_roles=False, retain_endpoint_role=False, sign_contract=None, source_ledger=False,
                           corroborate_trade_clock=False, compact_dated_clock=False, bind_named_ledger_parties=False, transaction_status_policy=None,
@@ -8598,7 +8616,8 @@ def _interpret_candidates(row, candidates, mode, *, reference_policy=None, finan
         # particular, signed negatives rejected in A do not become B successes.
         issues = set(filter(None, selected[3].get("validation_issues", "").split(",")))
         if selected[0] is not None or selected[1] == "unresolved" and issues and issues <= {"missing_identity", "conflicting_direction"}:
-            return merged, "accepted", "transaction_valid", {**peer[3], "flow_sha256": flow_digest(merged)}
+            return merged, "accepted", "transaction_valid", {
+                **_kept_entry(peer[3], merged, party_fields), "flow_sha256": flow_digest(merged)}
         return selected
     if selected[0] is None or mode != "A":
         return selected

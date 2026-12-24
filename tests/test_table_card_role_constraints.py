@@ -282,23 +282,27 @@ def test_card_role_conflicts_complete_automatically_with_source_report_and_packa
         ["2026-01-04", "SYN-CARD", "SYN-OTHER", "SYN-OWN-ACCOUNT", "SYN-DIFFERENT-CARD", "SYN-OTHER", "out", "4.56", "SYN-T4"],
     ])
     view = preview(client, cid, data)
-    assert view["automatic"] and (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (2, 2)
+    # Two numbers of one party change neither the money nor its way: each row counts under the number the ledger's
+    # own heading for that side writes, and the other is marked (F85, ruling of 2026-12-24).
+    assert view["automatic"] and (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (4, 0)
     job = complete(client, cid, view)
-    assert job["stage"] == "done" and (job["result"]["ok"], job["done"], job["total"]) == (2, 4, 4)
+    assert job["stage"] == "done" and (job["result"]["ok"], job["done"], job["total"]) == (4, 4, 4)
     before = facts(database, cid)
-    assert [(flow["payer_account"], flow["self_account"], flow["amount"]) for flow in before] == [
-        ("SYN-CARD", "SYN-CARD", Decimal("1.23")),
-        ("SYN-OWN-ACCOUNT", "SYN-OWN-ACCOUNT", Decimal("3.45")),
+    assert [(flow["payer_account"], flow["payee_account"], flow["self_account"], flow["amount"]) for flow in before] == [
+        ("SYN-CARD", "SYN-OTHER", "SYN-CARD", Decimal("1.23")),
+        ("SYN-CARD", "SYN-OTHER", "SYN-CARD", Decimal("2.34")),
+        ("SYN-OWN-ACCOUNT", "SYN-OTHER", "SYN-OWN-ACCOUNT", Decimal("3.45")),
+        ("SYN-OWN-ACCOUNT", "SYN-OTHER", "SYN-OWN-ACCOUNT", Decimal("4.56")),
     ]
     records = source_records(client, cid, view["import_id"])
-    assert [record["disposition"] for record in records] == ["imported", "unresolved", "imported", "unresolved"]
-    assert records[1]["reason_code"] == "conflicting_field" and records[1]["flow_id"] is None
+    assert [record["disposition"] for record in records] == ["imported"] * 4
+    assert ["identity_conflict" in record["details"] for record in records] == [False, True, False, True]
     assert records[0]["details"]["source_account_column"] == "本方卡号"
     assert records[2]["details"]["source_account_column"] == "payer_account"
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").content == data
     repeated = complete(client, cid, preview(client, cid, data, "repeat.csv"))
-    assert repeated["stage"] == "done" and (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 2)
-    assert facts(database, cid) == before and coverage(client, cid)["unresolved_records"] == 2
+    assert repeated["stage"] == "done" and (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 4)
+    assert facts(database, cid) == before and coverage(client, cid)["unresolved_records"] == 0
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
     assert facts(database, restored) == before and coverage(client, restored) == coverage(client, cid)
 
