@@ -7683,6 +7683,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                  for item in candidates.get(field, ()) if "index" in item]
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"as_listed", "reversed"}, cells, table_amount_sign.TWO_ENDED_REASON, field="orientation")
+        notes.update(_asked_currency(row, candidates))
         notes["reason"] = table_amount_sign.TWO_ENDED_REASON + "。" + table_amount_sign.MODEL_NOTE
     if reversal_role and reversal_role.get("suspect"):
         # F69: a reversal whose original is not found counts by its proven
@@ -7898,12 +7899,16 @@ _SIGN_QUESTION_ISSUES = frozenset((table_amount_sign.CONFLICT, "conflicting_dire
                                    "unknown_status"))
 
 
-def _typed_hold(row, candidates, reading):
-    """Why a row left out for the bank's own type alone is, and the question it leaves for 2+1, in its currency."""
+def _asked_currency(row, candidates):
+    """The currency of a row that is asked about and becomes no flow: CNY where none is written, nothing where it is unclear."""
     written = {_source_currency(value) for item in candidates.get("currency", ())
                if (value := _text(_value(row, item))) and not _no_entry(value)} or {"CNY"}
-    return {"financial_effect": "not_a_flow", "reason": table_status.TYPED_REASON,
-            **({table_amount_sign.CURRENCY_FIELD: next(iter(written))} if len(written) == 1 and written <= _ISO_CURRENCIES else {}),
+    return {table_amount_sign.CURRENCY_FIELD: next(iter(written))} if len(written) == 1 and written <= _ISO_CURRENCIES else {}
+
+
+def _typed_hold(row, candidates, reading):
+    """Why a row left out for the bank's own type alone is, and the question it leaves for 2+1, in its currency."""
+    return {"financial_effect": "not_a_flow", "reason": table_status.TYPED_REASON, **_asked_currency(row, candidates),
             table_amount_sign.QUESTION: table_amount_sign.question(
                 {"counted", "not_counted"}, _question_cells(row, candidates, reading.get("status_columns", ())),
                 table_status.TYPED_REASON, field="status")}

@@ -461,6 +461,8 @@ def titles(cells, *, whole=False):
 
 
 _FLAG_NOTE = re.compile(r"^(?P<main>[^()（）]+)[(（](?P<note>[^()（）]+)[)）]$")
+# A bank's own code beside the word it stands for (0-借, 01:贷, D借, 贷-1).
+_FLAG_CODED = re.compile(r"(?P<code>[0-9A-Z]{1,3})(?P<mark>[-_:：.．、|~—–/]*)(?P<word>\D+)|(?P<word2>\D+?)(?P<mark2>[-_:：.．、|~—–/]*)(?P<code2>[0-9A-Z]{1,3})", re.I)
 
 
 def flag_word(value):
@@ -477,8 +479,17 @@ def flag_word(value):
         return plain(found["main"])
     # 贷/收, 借/付: two words of one meaning, under a heading that asks for it.
     from .table_structure_reading import fixed_headings
-    parts = {plain(part) for part in (value or "").split("/")} if "/" in (value or "") and fixed_headings() else ()
-    return next(iter(parts)) if len(parts) == 1 else None
+    if not fixed_headings():
+        return None
+    parts = {plain(part) for part in (value or "").split("/")} if "/" in (value or "") else ()
+    if len(parts) == 1:
+        return next(iter(parts))
+    found = _FLAG_CODED.fullmatch(re.sub(r"\s+", "", value or ""))
+    if not found:
+        return None
+    code, mark, said = (found["code"], found["mark"], found["word"]) if found["code"] else (found["code2"], found["mark2"], found["word2"])
+    # A code that is a flag of its own (D) must name the same; letters run together (1D, ABC) are one code.
+    return plain(said) if plain(code) in {None, plain(said)} and (mark or not said.isascii()) else None
 
 
 def perspective_note(texts):
@@ -1248,25 +1259,87 @@ def _code_meanings(facts, unlocated, proven):
 
     A code means a direction when every row carrying it whose balance chain
     decides reads that direction, at least one does, and no two codes read
-    the same direction. A word no reader knows gets no such meaning: only the
-    balances of its own row read it."""
+    the same direction. Where the chain leaves a code
+    open, ``_two_codes`` reads the file's balances for both of its codes
+    together. A word no reader knows gets no such meaning: only the balances
+    of its own row read it."""
     regions = defaultdict(list)
     for fact in facts:
         regions[fact["path"], fact["header"]].append(fact)
-    votes = defaultdict(set)
+    votes, read = defaultdict(Counter), []
     for region, members in regions.items():
         coded = [fact for fact in members if (fact.get("code") or "").isdigit()]
         if region in unlocated or not coded:
             continue
         card = _card_region(members)
+        read.append((members, card))
         for fact in coded:
             direction, _ = chain_direction(fact, proven, liability=card)
             if direction:
-                votes[fact["code"]].add(direction)
+                votes[fact["code"]][direction] += 1
     meanings = {code: next(iter(found)) for code, found in votes.items() if len(found) == 1}
     if len(set(meanings.values())) != len(meanings):
         return {}
+    codes = sorted({fact["code"] for fact in facts if (fact.get("code") or "").isdigit()})
+    if len(codes) == 2 and len(meanings) < 2 and all(len(found) == 1 for found in votes.values()):
+        return _two_codes(read, codes) or meanings
     return meanings
+
+
+def _two_codes(regions, codes):
+    """The one meaning of a file's two codes that its balances allow, or {}.
+
+    The rows of one moment may run down the page or up it: they run as the codes keep one meaning. At least two
+    rows must show it, none may show the other, and a code no row shows only opens its ledgers: then it means
+    what the other does not."""
+    ledgers = defaultdict(list)
+    for members, card in regions:
+        for fact in sorted(members, key=lambda fact: fact["row"]):
+            ledgers[fact["path"], fact["header"], fact["currency"], fact["own"], fact["card"], card].append(fact)
+    allowed = []
+    for ways in (("in", "out"), ("out", "in")):
+        meaning, shown, open_codes = dict(zip(codes, ways)), Counter(), set()
+        for (*_, card), ledger in ledgers.items():
+            orders = [found for order in _orders(ledger) if (found := _shown(order, meaning, card)) is not None]
+            if not orders:
+                break
+            rows, left = max(orders, key=lambda found: found[0].total())
+            shown += rows
+            open_codes |= left
+        else:
+            if shown.total() >= 2 and all(shown[code] or code not in open_codes for code in codes):
+                allowed.append(meaning)
+    return allowed[0] if len(allowed) == 1 else {}
+
+
+def _orders(ledger):
+    """A ledger's rows down the page and up it, as far as their clock allows."""
+    if not all(fact.get("time") for fact in ledger) or len({bool(fact.get("utc")) for fact in ledger}) > 1:
+        return [ledger, ledger[::-1]]
+    times = [_clock(fact) for fact in ledger]
+    if any(fact.get("midnight") for fact in ledger):
+        times = [moment.date() for moment in times]
+    pairs = list(zip(times, times[1:]))
+    return [order for order, runs in ((ledger, all(one <= two for one, two in pairs)),
+                                      (ledger[::-1], all(one >= two for one, two in pairs))) if runs]
+
+
+def _shown(rows, meaning, card):
+    """(how many rows of each code move the balance before them as it means, the codes of rows whose balance no
+    amount explains), or None where a row moves it the other way."""
+    shown, left = Counter(), set()
+    for one, two in zip(rows, rows[1:]):
+        if two.get("code") not in meaning or not two["amount"] or not Decimal(two["amount"]) or any(
+                fact.get("balance") is None or not fact.get("chain_balance") for fact in (one, two)):
+            continue
+        moved, amount = Decimal(two["balance"]) - Decimal(one["balance"]), Decimal(two["amount"])
+        if abs(moved) != amount:
+            left.add(two["code"])
+        elif (moved > 0) != ((meaning[two["code"]] == "in") != card):
+            return None
+        else:
+            shown[two["code"]] += 1
+    return shown, left
 
 
 def _written(fact):

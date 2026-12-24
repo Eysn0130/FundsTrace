@@ -253,3 +253,58 @@ def test_a_debt_beside_a_deposit_speaks_for_its_own_signs_only():
             for flow in plan["rows"]]
     assert paid == [("100.00", "out", "1111"), ("50.00", "out", "1111"), ("30.00", "out", "1111"), ("20.00", "out", "1111"),
                     ("120.00", "in", "1111"), ("100.00", "out", "0022"), ("50.00", "out", "0022"), ("70.00", "in", "0022")]
+
+
+FLAGGED = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额"]
+
+
+@pytest.mark.parametrize("word,way", [
+    ("0-借", "out"), ("1-贷", "in"), ("01:贷", "in"), ("01：贷", "in"), ("D借", "out"), ("贷-1", "in"), ("0 借", "out"), ("1.贷", "in"),
+    ("0/借", "out"), ("CR贷", "in"), ("1-收入", "in"), ("1-D", "out")])
+def test_a_flag_that_writes_its_code_beside_its_word_says_what_the_word_says(word, way):
+    assert read(FLAGGED, plain((word, "5.00"))) == [(way, "5.00", "CNY", None)]
+
+
+@pytest.mark.parametrize("word", ["C借", "D-贷", "1D", "A1", "2-冲正", "借贷", "0-", "1-其他"])
+def test_a_code_beside_no_word_or_another_one_is_no_flag(word):
+    assert read(FLAGGED, plain((word, "5.00")))[0][0] == "invalid_direction"
+
+
+def moved(*moves, codes=("0", "1"), day="", up=False, own="SYN-OWN", start=1000):
+    """Rows whose balances close, received as the first code and paid as the second."""
+    rows = []
+    for place, move in enumerate(moves, 1):
+        start += move
+        rows.append([day or f"2024-01-{place:02d} 10:00:00", own, "SYN-PEER", codes[move < 0], f"{abs(move)}.00", f"{start}.00"])
+    return rows[::-1] if up else rows
+
+
+@pytest.mark.parametrize("up", [False, True])
+@pytest.mark.parametrize("day", ["", "2024-01-01", "2024-01-01 10:00:00"])
+@pytest.mark.parametrize("moves", [(5, -3, -7, 9), (5, 5, -5, -5), (5, -5, 5, -5), (-5, 8, -7)])
+def test_a_few_rows_whose_balances_close_tell_what_two_codes_mean(moves, day, up):
+    """Equal amounts in one moment close down the page and up it: the codes keep one meaning in one order only."""
+    expected = [("in" if move > 0 else "out", f"{abs(move)}.00", "CNY", None) for move in moves]
+    assert read([*FLAGGED, "余额"], moved(*moves, day=day, up=up)) == (expected[::-1] if up else expected)
+
+
+def test_two_codes_wait_where_the_balances_leave_a_choice_or_do_not_close():
+    head, waits = [*FLAGGED, "余额"], ("missing_direction", "direction")
+    # One code and one moment: 5 paid twice reads as well as 5 received twice from the other end.
+    assert set(read(head, moved(-5, -5, -5, day="2024-01-01"))) == {waits}
+    # One row alone reads itself and no other.
+    gap = moved(5, -3, 9)
+    gap[2][5] = "7777.00"
+    assert read(head, gap) == [waits, ("out", "3.00", "CNY", None), waits]
+    # A code whose rows no balance explains gets no meaning from the other's.
+    odd = moved(-3, -7, -2, 9, 4)
+    odd[3][5], odd[4][5] = "7000.00", "9000.00"
+    assert [row[0] for row in read(head, odd)] == ["out", "out", "out", "missing_direction", "missing_direction"]
+
+
+def test_a_row_of_two_parties_that_waits_names_its_currency():
+    head = ["交易时间", "付款账号", "收款账号", "交易金额", "币种"]
+    plan = table_import.parse(lines(head, *(["2024-01-01 10:00:00", "SYN-A", "SYN-B", "-5.00", coin] for coin in ("人民币", "", "美元", "未知"))),
+                              suffix=".csv", _structure_reading=True, _auto_event_profile=True, _amount_sign=True)
+    found = [(record["reason_code"], record["details"].get("canonical_currency")) for record in plan["records"]]
+    assert found[:2] == [("negative_amount", "CNY")] * 2 and {coin for _, coin in found[2:]} <= {None, "USD"}
