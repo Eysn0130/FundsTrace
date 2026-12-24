@@ -424,6 +424,14 @@ HELD = {
     "the balance and a copy of the amount in the places of the amount and the balance": (
         [*WHOLE, "原币金额", "摘要", "备注", "渠道"], _with(OLDEST_FIRST, ["1000.00", "转存", "甲", "网银"], ["50.00", "消费", "", "网银"]),
         ["2024-01-05", OWN, "借", "850.00", "100.00", "", "乙"]),
+    "a copy of the amount after a row of nothing": (
+        [*WHOLE, "原币金额", "摘要", "备注", "渠道"],
+        [["2024-01-03", OWN, "贷", "1000.00", "1000.00", "1000.00", "转存", "甲", "网银"], ["2024-01-04", OWN, "借", "0.00", "1000.00", "0.00", "", "", "网银"]],
+        ["2024-01-05", OWN, "借", "900.00", "100.00", "", "乙"]),
+    "copies of the amount and the balance by turns": (
+        [*WHOLE, "原币金额", "可用余额", "折算金额", "摘要", "备注"],
+        _with(OLDEST_FIRST, ["1000.00", "1000.00", "1000.00", "转存", "甲"], ["50.00", "950.00", "50.00", "", ""]),
+        ["2024-01-05", OWN, "借", "850.00", "100.00", "850.00", "100.00"]),
     "the counterparty, another own account, in the own one's place": (
         ["交易日期", "借贷标志", "交易金额", "余额", "本方账号", "对方账号", "备注"],
         [["2024-01-03", "贷", "300.00", "300.00", PARTY, OWN, ""], ["2024-01-04", "贷", "1000.00", "1000.00", OWN, PARTY, ""],
@@ -446,6 +454,13 @@ def test_a_balance_that_goes_on_never_books_what_moved_or_was_lost(case):
     for end in ("\n", ""):
         record, _ = _last_record(head, rows, last, end)
         assert (record["disposition"], record["reason_code"]) == ("unresolved", "row_width"), end
+
+
+@pytest.mark.parametrize("right,last", [("可用余额", "900.00"), ("原币金额", "100.00")])
+def test_the_first_balance_equals_its_amount_and_a_copy_is_of_either(right, last):
+    record, _ = _last_record([*WHOLE, right, "摘要", "备注"], _with(OLDEST_FIRST[:1], ["1000.00", "", ""]),
+                             ["2024-01-05", OWN, "借", "100.00", "900.00", last])
+    assert record["disposition"] == "accepted"
 
 
 def test_a_copy_of_either_split_amount_is_a_copy():
