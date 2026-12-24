@@ -187,7 +187,7 @@ _REVOKED = re.compile(r"撤销|撤銷")
 # A refund reversed (退货撤销) is a reversal, not a refund.
 _REFUND_REVOKED = re.compile("(?:" + "|".join(REFUND_WORDS) + r")\s*(?:撤销|撤銷)")
 _REFUND = re.compile("|".join(REFUND_WORDS))
-_NEGATED = re.compile(r"(?:未|非|不|无|無|没有|沒有|没|沒|并未|尚未|未经|未經|未被)\s*(?:" + "|".join(REVERSAL_WORDS + REFUND_WORDS) + ")")
+_NEGATED = re.compile(r"(?:(?:未|非|不|没有|沒有|没|沒|并未|尚未|未经|未經|未被)\s*|无|無)(?:" + "|".join(REVERSAL_WORDS + REFUND_WORDS) + ")")
 # F69: the original a reversal names in its own text (原交易流水号：…, 原流水号…).
 _ORIGINAL_NUMBER = re.compile(r"原(?:交易)?流水号?\s*[:：=]?\s*([0-9A-Za-z][0-9A-Za-z_./-]*)")
 _BLOCK = {True: re.compile("|".join(BLOCK_NEGATIVE)), False: re.compile("|".join(BLOCK_POSITIVE))}
@@ -725,8 +725,8 @@ def _reversal_pairs(facts, ledgers, taken=()):
     that does not is none, whatever its number, its minus or the balances, and counts. The original is a row of
     the same book and amount, before it or at its moment, with the same counterparty or one side blank, and
     that the balances do not deny: the row whose number the text names, else one of the reversal's own number,
-    else the nearest. Where rows of one moment and two parties fit alike, or only a row days before that nothing
-    but its amount ties to the reversal, none is taken: the reversal then counts and is marked for 2+1."""
+    else the nearest; more than a day before, with nothing but amount and party to tie it, only the one there is
+    and only where both rows name that party. Where none can be told, the reversal counts and is marked for 2+1."""
     found, taken = {}, set(taken)
     books = defaultdict(list)
     for fact in facts:
@@ -743,14 +743,22 @@ def _reversal_pairs(facts, ledgers, taken=()):
         number = fact["number"]
         return None if placeholder_number(number) else (number, None if _serial(number) else fact["time"][:10])
 
+    def tied(original, back):
+        return (original["number"] and original["number"] == named(back)
+                or numbered(original) and numbered(original) == numbered(back))
+
     def unlikely(original, back):
-        """Rows that share no number, where the page puts the original last, the balance says that what was taken
-        back is not in the table, or more than a day apart with rows between and no balance returned to (2026-12-24)."""
-        if original["number"] and original["number"] == named(back) or numbered(original) and numbered(original) == numbered(back):
-            return False
-        apart = abs((date.fromisoformat(back["time"][:10]) - date.fromisoformat(original["time"][:10])).days)
-        return ledgers.behind(original, back) or ledgers.unmoved(original, back) or (
-            apart > 1 and not ledgers.returned(original, back) and abs(ledgers.place(original) - ledgers.place(back)) != 1)
+        """A row with a later clock than its reversal; and of rows that share no number, where the page puts the
+        original last or the balance says that what was taken back is not in the table (2026-12-24)."""
+        if original["time"] > back["time"] and not original.get("midnight") and not back.get("midnight"):
+            return True
+        return not tied(original, back) and (ledgers.behind(original, back) or ledgers.unmoved(original, back))
+
+    def apart(original, back):
+        """More than a day apart, with rows between, no number shared and no balance returned to."""
+        days = (date.fromisoformat(back["time"][:10]) - date.fromisoformat(original["time"][:10])).days
+        return (days > 1 and not tied(original, back) and not ledgers.returned(original, back)
+                and ledgers.place(back) - ledgers.place(original) != 1)
 
     def nearest(back, stacks):
         # Of one day, the row the balance returns past comes first, then one written the other way: some banks
@@ -763,7 +771,7 @@ def _reversal_pairs(facts, ledgers, taken=()):
                 stack.pop()
             for original in islice(reversed(stack), REACH):
                 moment = ledgers.moment(original)
-                if best and moment[:10] < best[0]:
+                if best and moment[:10] < best[0] and not apart(near[0], back):
                     break
                 other_way = ledgers.way(original) != written
                 if (original is back or (original["path"], original["row"]) in taken or went and not other_way
@@ -779,6 +787,9 @@ def _reversal_pairs(facts, ledgers, taken=()):
         # Several alike in all that is counted: whichever is taken, the same money stays.
         if len({(fact["counter"], fact["counter_name"], fact.get("sub")) for fact in near}) == 1:
             near = [min(near, key=lambda fact: abs(fact["row"] - back["row"]))]
+        if near and apart(near[0], back) and not (
+                _party(back) and all(_party(other) == _party(back) for _, other in seen)):
+            return None
         if len(near) != 1 or len(best[-1]) == 10:  # Of one day without clocks, the page orders the rows.
             return near[0] if len(near) == 1 else None
         # The balance returns past the last of several payments of one moment whichever of them came back: to
@@ -926,9 +937,13 @@ class _Ledgers:
 
     def unmoved(self, original, back):
         """Whether the reversal leaves the balance the row above it left: what it took back is a row left out, not
-        an original with rows between."""
-        left = self.balance(back)
-        return left is not None and left == self.above(back) and self.place(back) - self.place(original) > 1
+        an original with rows between. No evidence where rows leave theirs both after the original and before the
+        reversal, as where a bank writes 0 on every row."""
+        def still(fact):
+            return self.balance(fact) is not None and self.balance(fact) == self.above(fact)
+        rows, first, last = self.rows[_book(back)], self.place(original), self.place(back)
+        return last - first > 1 and still(back) and not (
+            any(map(still, rows[first:min(first + 8, last)])) and any(map(still, rows[max(first, last - 8):last])))
 
     def went(self, fact):
         """The way a row went by its balance, or None."""
@@ -1445,6 +1460,8 @@ def flag_outcomes(books, proven, paired):
                 direction = "out", "explicit_direction", proved[key] == "in"
             elif verdict == "question" or steady and proved[key] == "in" and (not taken_back or plain["out"] > plain["in"] or fact["flag"] == "in"):
                 direction = None
+            elif fact.get("reversal") and not proved[key]:
+                direction = _turned(fact["flag"]), "explicit_direction"  # It takes back what its flag names.
             elif minus_is_out and not proved[key] and set(peers) == {"in"}:
                 direction = None
             elif proved[key]:
@@ -1457,8 +1474,6 @@ def flag_outcomes(books, proven, paired):
                 # No balance reads the minus: it agrees with 出 (2026-12-04), unless a like row was money
                 # back, or the ledger writes balances and paid the same amount, which this row may take back.
                 direction = "out", "explicit_direction"
-            elif fact.get("reversal") and verdict != "question":
-                direction = _turned(fact["flag"]), "explicit_direction"  # It takes back what its flag names.
             else:
                 direction = None
             outcomes[key] = (("direction", *direction) if direction else
