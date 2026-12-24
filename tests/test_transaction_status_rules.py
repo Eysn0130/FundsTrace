@@ -584,3 +584,33 @@ def test_one_code_on_every_row_leaves_a_standing_book_its_pairs(client, make_cas
         ("09:00", "进", "1000.00", "0.00", "00", ""), ("10:00", "出", "100.00", "0.00", "00", ""), ("10:10", "出", "50.00", "0.00", "00", ""),
         ("10:20", "出", "60.00", "0.00", "00", ""), ("10:30", "进", "100.00", "0.00", "00", "冲正"), ("11:00", "出", "10.00", "0.00", "00", "")])
     assert booked == ["10.00", "1000.00", "50.00", "60.00"]  # A balance of 0 on every row shows of none that it did not move.
+
+
+def _coded(client, make_case, name, rows):
+    headers = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "余额", "交易币种", "交易状态"]
+    case_id = make_case(name)
+    _import(client, case_id, "coded.csv", _csv(headers, [
+        [f"2030-04-01 09:{at:02d}:00", own, PEER, flag, amount, balance, "CNY", state] for at, (own, flag, amount, balance, state) in enumerate(rows)]))
+    return sorted(amount for *_, amount in _money_flows(client, case_id))
+
+
+def test_a_table_of_zero_balances_and_one_code_counts_every_account_of_it(client, make_case):
+    """Three accounts of two rows each: no one of them is long, the table is."""
+    booked = _coded(client, make_case, "zero table", [
+        (f"SYN-OWN-{own}", "出", f"{own}{at}.00", "0.00", "00") for own in (1, 2, 3) for at in (1, 2)])
+    assert booked == ["11.00", "12.00", "21.00", "22.00", "31.00", "32.00"]
+
+
+@pytest.mark.parametrize("state", ["成功", "0", "9"])
+def test_a_balance_that_stands_still_beside_books_that_move_leaves_its_rows_out(client, make_case, state):
+    """The other account's balances follow its rows, so the table prints true ones."""
+    booked = _coded(client, make_case, f"beside {state}", [
+        *(("SYN-OWN-B", flag, amount, balance, state) for flag, amount, balance in (
+            ("进", "1000.00", "1000.00"), ("出", "100.00", "900.00"), ("出", "50.00", "850.00"), ("出", "51.00", "799.00"))),
+        *(("SYN-OWN-A", "出", amount, "1000.00", "9") for amount in ("310.00", "320.00", "330.00"))])
+    assert booked == ["100.00", "1000.00", "310.00", "50.00", "51.00"]
+
+
+def test_one_code_beside_one_balance_that_is_not_zero_shows_nothing_moved(client, make_case):
+    booked = _coded(client, make_case, "still", [("SYN-OWN-A", "出", amount, "1000.00", "9") for amount in ("310.00", "320.00", "330.00")])
+    assert booked == ["310.00"]

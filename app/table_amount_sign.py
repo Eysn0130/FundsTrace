@@ -655,13 +655,19 @@ def _standing(facts, unlocated, proven):
                     found.update((fact["path"], fact["row"]) for fact in stretch)
         return found
 
+    # A table that writes one code and a balance of 0 on every row, whoever's it is: a bank that prints neither. It
+    # shows of no row that it moved nothing. Another balance that never moves may be one.
+    tables = defaultdict(list)
+    for fact in facts:
+        tables[fact["path"], fact.get("columns")].append(fact)
+    blank = {table for table, rows in tables.items() if len(rows) > 2 and rows[0].get("state")
+             and all(fact.get("state") == rows[0]["state"] and balance(fact) == 0 for fact in rows)}
     found = set()
     for members in _scopes([fact for fact in facts if (fact["path"], fact["header"]) not in unlocated]):
         if not any(fact.get("doubt") for fact in members):
             continue
-        states = {fact.get("state") for fact in members}
-        if len(members) > 2 and len(states) == 1 and None not in states and len({fact.get("balance") for fact in members}) == 1:
-            continue  # One code and one balance (0) on every row: a bank that prints neither tells no row from another.
+        if (members[0]["path"], members[0].get("columns")) in blank:
+            continue
         days = {fact["time"][:10] for fact in members if fact.get("midnight")}
         page = sorted(members, key=lambda fact: fact["row"])
         falls = sum((one["time"] > two["time"]) - (one["time"] < two["time"]) for one, two in zip(page, page[1:]))

@@ -1661,7 +1661,8 @@ def con():
                     left join standing_ledger_identities ls on ls.case_id=k.case_id and ls.member=k.self_account)
                     select j.* exclude(ledger_payer_,ledger_payee_,ledger_self_,one_ledger_,payee_is_self_,restated_) replace(
                       -- A leg whose other print names another party is no move inside the account (own_transfers).
-                      case when restated_ and ledger_payer_ is distinct from ledger_payee_ then null else _moved end as _moved,
+                      case when restated_ and coalesce(ledger_payer_,'')<>'' and coalesce(ledger_payee_,'')<>''
+                        and ledger_payer_<>ledger_payee_ then null else _moved end as _moved,
                       case when one_ledger_ and payee_is_self_ then '' else ledger_payer_ end as payer_account,
                       case when one_ledger_ and not payee_is_self_ then '' else ledger_payee_ end as payee_account,
                       ledger_self_ as self_account)
