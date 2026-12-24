@@ -295,6 +295,7 @@ class Snapshot:
     reserved: frozenset
     rows: dict
     built_seconds: float
+    registry: str = ""  # The registered names it was built with (`_registry`).
     documents: dict = field(default_factory=dict)
     # Whether the clock columns of `source_records` are still to be read (`clocks`).
     unread: bool = False
@@ -524,7 +525,7 @@ def _clocks(connection, documents, flows=None, stop=lambda: False):
 
 
 def _load(connection, case_id):
-    """Fill the snapshot from one committed read of the case; returns the revision it belongs to and the registered layouts."""
+    """Fill the snapshot from one committed read of the case; returns the revision it belongs to, the registered names and the registered layouts."""
     from .. import analysis_snapshot
     for table in (*_SCHEMA.values(), *canvas_sums.TABLES.values()):
         connection.execute(table)
@@ -532,7 +533,7 @@ def _load(connection, case_id):
     folder.mkdir(parents=True)
     try:
         with analysis_snapshot.case_read_snapshot(case_id):
-            revision = analysis_snapshot.revision(case_id)
+            revision, registry = _now(case_id)
             parts = _take(folder, case_id)
             _copy(connection, "pending_members", _PENDING_SQL, [case_id])
             _copy(connection, "pairs_known", _PAIRS_SQL, [case_id])
@@ -581,7 +582,7 @@ def _load(connection, case_id):
     for table in ("main_marks", "chosen", "event_labels"):
         connection.execute(f"drop table {table}")
     canvas_sums.load(connection, _insert, registered)
-    return revision, documents
+    return revision, registry, documents
 
 
 def _bound(connection, memory):
@@ -619,7 +620,7 @@ def build(case_id, *, store="memory"):
         connection = duckdb_engine.connect()
     try:
         _bound(connection, _memory_budget())
-        revision, documents = _load(connection, case_id)
+        revision, registry, documents = _load(connection, case_id)
         if not (later := connection.execute("select count(*) from ledger_rows").fetchone()[0] > LARGE):
             _clocks(connection, documents)
         if path is not None:
@@ -635,7 +636,18 @@ def build(case_id, *, store="memory"):
         if isinstance(error, duckdb.OutOfMemoryException):
             raise SnapshotError("memory", "本案流水太多，超出内存上限，没有读成。") from None
         raise
-    return Snapshot(case_id, revision, store, connection, path, reserved, rows, time.monotonic() - started, documents, later)
+    return Snapshot(case_id, revision, store, connection, path, reserved, rows, time.monotonic() - started, registry, documents, later)
+
+
+def _registry(case_id):
+    """What the case's accounts are registered as. A name changed there is no new revision of the case, but answers use it."""
+    rows = db.q_raw("select account,name,source from main_accounts where case_id=? order by all", [case_id])
+    return hashlib.sha256(repr([tuple(row.values()) for row in rows]).encode()).hexdigest()
+
+
+def _now(case_id):
+    from .. import analysis_snapshot
+    return analysis_snapshot.revision(case_id), _registry(case_id)
 
 
 _cache: dict = {}
@@ -643,31 +655,31 @@ _cache_lock = threading.Lock()
 
 
 def snapshot(case_id, *, store=None):
-    """The case's snapshot at its current revision: reused within a revision, rebuilt when it changes."""
+    """The case's snapshot at its current revision: reused within a revision, rebuilt when it or a registered name changes."""
     from .. import analysis_snapshot
     store = store or ("file" if _large(case_id) else "memory")
-    current = analysis_snapshot.revision(case_id)
+    current = _now(case_id)
     key = case_id, store
     with _cache_lock:
         found = _cache.get(key)
-        if found is not None and found.revision == current and not found.closed:
+        if found is not None and (found.revision, found.registry) == current and not found.closed:
             found.used = time.monotonic()
             return found
     fresh = build(case_id, store=store)
     try:
-        current = analysis_snapshot.revision(case_id)
+        current = _now(case_id)
     except BaseException:
         fresh.close()  # Of a case deleted meanwhile nothing is kept.
         raise
     with _cache_lock:
         # Another caller may have been done first, with this revision or, where the case changed meanwhile, a later one.
-        newer = next((item for one, item in _cache.items() if one[0] == case_id and item.revision == current and not item.closed
-                      and (one == key or fresh.revision != current)), None)
+        newer = next((item for one, item in _cache.items() if one[0] == case_id and (item.revision, item.registry) == current and not item.closed
+                      and (one == key or (fresh.revision, fresh.registry) != current)), None)
         if newer is not None:
             newer.used = time.monotonic()
         else:
             # An earlier revision goes however it was kept: the case may have been a large one then.
-            stale = [_cache.pop(one) for one in [*_cache] if one == key or one[0] == case_id and _cache[one].revision != fresh.revision]
+            stale = [_cache.pop(one) for one in [*_cache] if one == key or one[0] == case_id and (_cache[one].revision, _cache[one].registry) != (fresh.revision, fresh.registry)]
             _cache[key] = fresh
             expired = _expire_locked()
     if newer is not None:
