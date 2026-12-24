@@ -27,7 +27,7 @@ from urllib.parse import urlencode
 
 import anyio
 
-from app import db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
+from app import analysis_snapshot, db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import table_amount_sign
 from app import table_structure_reading
@@ -5230,8 +5230,9 @@ def _record_items(cid, source_id, *, disposition=None, member_path=None, source_
             for r in rows]
 
 
+@analysis_snapshot.beside_writes("import_records")
 def list_records(case_id, source_id, page=1, page_size=100, disposition=None, member_path=None, include_preview=False, source_row=None, *, pdf_page=None):
-    with db._lock:
+    with db.read_lock():
         cid, _ = _journal_source(case_id, source_id, include_pdf=True)
         condition, params = (" and disposition=?", [disposition]) if disposition is not None else ("", [])
         if member_path is not None:
@@ -5551,9 +5552,14 @@ def _source_references(source_id):
 
 
 def list_sessions(case_id, limit=100, import_id=None):
+    _report_committed(wait=False)
+    return _list_sessions(case_id, limit, import_id)
+
+
+@analysis_snapshot.beside_writes("import_sessions")
+def _list_sessions(case_id, limit, import_id):
     from .decisions.import_queue import COMMITTED_REVISION
 
-    _report_committed(wait=False)
     cid = _cid(case_id)
     limit = max(1, min(int(limit), 200))
     if import_id is None:

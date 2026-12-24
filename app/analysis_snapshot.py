@@ -6,6 +6,7 @@ readers hold db._lock, or use a complete committed case read snapshot.
 Missing generations retain locked initialization and reading.
 """
 from uuid import uuid4
+import functools
 import hashlib
 from contextlib import contextmanager
 
@@ -41,6 +42,32 @@ def revision(case_id, expected=None):
     if expected is not None and expected != current:
         raise HTTPException(409, "来源或关联已更新，请重新分析后导出")
     return current
+
+
+def beside_writes(reason):
+    """Decorates a page's read of one case (its first argument), which then never waits for a writer.
+
+    It reads the committed state in one private snapshot: what an import, a withdrawal or a rebuild
+    has not committed is not there yet, what it has committed always is. It takes the writers' lock, and
+    the memory only a writer can borrow, as it always did for a case that has no revision yet and
+    when the budget beside a running write is too short.
+    """
+    def decorate(read):
+        @functools.wraps(read)
+        def reading(case_id, *args, **options):
+            if db.in_read_snapshot() or getattr(db._transaction_state, "depth", 0):
+                return read(case_id, *args, **options)
+            try:
+                with db.read_snapshot():
+                    if not db.q_raw("""select 1 from cases c where cast(c.id as varchar)=? and not exists
+                            (select 1 from analysis_state a where a.case_id=c.id)""", [str(case_id)]):
+                        return read(case_id, *args, **options)
+            except db.duckdb.OutOfMemoryException:
+                pass
+            with db.memory_headroom(reason), db._lock:
+                return read(case_id, *args, **options)
+        return reading
+    return decorate
 
 
 @contextmanager

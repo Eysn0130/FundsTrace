@@ -1,10 +1,9 @@
 """Read-only account registries; account identity never implies a person merge."""
 
 from collections import defaultdict
-from contextlib import nullcontext
 import unicodedata
 
-from app import db, transaction_time, evidence_resolution
+from app import analysis_snapshot, db, transaction_time, evidence_resolution
 from .cases import ServiceError, require_case
 
 
@@ -65,7 +64,6 @@ _RANKING = None
 
 def _ranking(cid, sort, currency):
     global _RANKING
-    from app import analysis_snapshot
     key = str(db.DB_PATH), cid, analysis_snapshot.revision(cid), sort, currency
     held = _RANKING
     if held is None or held[0] != key:
@@ -128,11 +126,11 @@ def _with_activity(cid, rows):
     return items
 
 
+@analysis_snapshot.beside_writes("account_activity")
 def list_registry(case_id, source="flows", q="", page=1, page_size=30, account_exact=False,
                   sort="account", order=None, currency=None, with_activity=False):
     """``with_activity`` adds each listed account's transactions; a large case reads them slower than the list."""
-    # Summing an account or ranking a whole large case needs more than the resting budget (see cases.stats).
-    with (db.memory_headroom("account_activity") if with_activity or sort != "account" else nullcontext()), db._lock:
+    with db.read_lock():
         cid = require_case(str(case_id))
         if source not in {"flows", "identity"}:
             raise ServiceError(422, "invalid_account_source", "账户来源无效")
@@ -197,8 +195,9 @@ def _ranked_page(cid, source, accounts, sort, descending, currency, page, page_s
             "page_size": page_size, "items": _with_activity(cid, rows) if with_activity else [_item(row) for row in rows]}
 
 
+@analysis_snapshot.beside_writes("account_profile")
 def account_profile(case_id, account):
-    with db._lock:
+    with db.read_lock():
         cid = require_case(str(case_id))
         account = account.strip()
         # Metadata-only accounts are known without fabricating a transaction or node.
@@ -218,7 +217,7 @@ def account_profile(case_id, account):
             **{key: 0.5 if metadata[key] is None else metadata[key]
                for key in ("crop_cx", "crop_cy", "crop_r")},
         }
-        from app import funds_projection, analysis_snapshot
+        from app import funds_projection
         source = "select * from effective_flows where case_id=? and (trim(payer_account)=? or trim(payee_account)=?)"
         selection = [cid, account, account]
         rollups = funds_projection.profile_summaries(source, selection, account)
