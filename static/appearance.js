@@ -160,7 +160,9 @@
     const text = dialog.querySelector('[data-update-state]'), button = dialog.querySelector('[data-check-updates]');
     const version = dialog.querySelector('[data-product-version]');
     if (typeof state?.currentVersion === 'string' && state.currentVersion.length < 80) version.textContent = `循迹 FundsTrace ${state.currentVersion} · 预览版`;
-    const labels = { idle: '可检查桌面更新。', current: '当前已是最新版本。', checking: '正在检查更新…', available: '有可用更新。', downloading: '正在下载更新…', ready: '更新已就绪，重启后安装。', installing: '正在重启安装…', error: '更新未完成，可重试检查。', unavailable: '当前运行环境未启用桌面自动更新。' };
+    const labels = { idle: '可检查桌面更新。', current: '当前已是最新版本。', checking: '正在检查更新…', available: '有可用更新。', downloading: '正在下载更新…', ready: '更新已就绪，重启后安装。', installing: '正在重启安装…', error: '没有检查到更新结果，请重试。', unavailable: '当前运行环境未启用桌面自动更新。' };
+    // A found version is still known when its download or installation fails.
+    if (state?.version) labels.error = '更新未完成，请重试。';
     text.textContent = labels[state?.phase] || '无法读取更新状态，请重试。';
     button.dataset.action = state?.phase === 'available' ? 'download' : state?.phase === 'ready' ? 'install' : 'check';
     button.textContent = state?.phase === 'available' ? '下载更新' : state?.phase === 'ready' ? '重启并更新' : '检查更新';
@@ -321,7 +323,7 @@
       const button = event.currentTarget, updates = root.FundsDesktopUpdates, action = button.dataset.action;
       if (!updates || !['check','download','install'].includes(action) || typeof updates[action] !== 'function') return;
       button.disabled = true; const epoch = updateEpoch;
-      try { const state = await updates[action](); if (epoch === updateEpoch) renderUpdate(state); } catch (_) { if (epoch === updateEpoch) renderUpdate({ phase: 'error' }); }
+      try { const state = await updates[action](); if (epoch === updateEpoch) renderUpdate(state); } catch (_) { if (epoch === updateEpoch) renderUpdate({ phase: 'error', version: action === 'check' ? '' : action }); }
     };
   }
   function openSettings(section = 'appearance') {

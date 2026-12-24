@@ -196,6 +196,8 @@ from .cases import ServiceError
 #      (amount-sign-reading-v10): the row is not counted unless the balances show that it
 #      moved money. Where no such code stands, only a balance that repeats the one before
 #      it leaves the row out.
+#      A currency cell nobody can read (01, XYZ) keeps no row out: it counts, its currency open and asked about once.
+#      A later header's 单位 column reads alike in an archive, a folder and a file of its own.
 #  42  amount-sign-reading-v11: a row that writes no direction, among rows of one
 #      moment printed the other way round, moves as the balances of its whole
 #      ledger prove; a written zero without a direction is a zero, not a question;
@@ -210,7 +212,7 @@ REREAD_GENERATION = 43
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {43: "ac37313ce4dff43753a4cbcc834e4dad"}
+READINGS_PINNED = {43: "1603317e99f1b224f4965897dcd78a4c"}
 
 
 def readings_digest():

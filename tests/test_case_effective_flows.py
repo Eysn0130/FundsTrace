@@ -7,7 +7,12 @@ def _same(case_id):
     macro = db.q_raw("select * from case_effective_flows(?) order by id", [case_id])
     source = db.q_raw("select * from source_effective_flows where case_id=? order by id", [case_id])
     scoped = db.q_raw("select * from case_source_effective_flows(?) order by id", [case_id])
-    return view == macro and source == scoped, len(view)
+    # So are the records asked for one by one, and those of the page of the ledger that shows them.
+    ids = [row["id"] for row in db.q_raw("select id from flows where case_id=?", [case_id])]
+    alone = db.q_raw("select * from effective_flows_among(?,?) order by id", [case_id, ids])
+    shown = db.q_raw("select * from effective_visible_flows where case_id=? order by id", [case_id])
+    page = db.q_raw("select * from visible_flow_rows(?,?) order by id", [case_id, ids])
+    return view == macro == alone and source == scoped and shown == page, len(view)
 
 
 def test_one_case_reads_as_the_whole_filtered(database, make_case):

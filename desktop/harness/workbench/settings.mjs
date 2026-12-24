@@ -83,7 +83,7 @@ const seededIn = async home => (await Promise.all(SEEDS.map(seed => exists(path.
 // The settings Host runs on demand: started by the settings page (or a case before the defaults exist) and stopped
 // after it has been idle for idleMs. settingsHome is its home folder (homeFor in host.mjs, same identity).
 export function workbenchSettings({startHost, onChange, settingsHome, idleMs = 120000}) {
-  let opening, active, retired = false, controller, idle, busy = 0, stopping = null;
+  let opening, active, retired = false, controller, idle, busy = 0, stopping = null, inUse = 0, gate = Promise.resolve();
   const arm = () => {
     clearTimeout(idle);
     idle = setTimeout(() => {
@@ -117,6 +117,8 @@ export function workbenchSettings({startHost, onChange, settingsHome, idleMs = 1
     return record;
   }
   async function get() {
+    // A write to the profile from outside (exclusive) is let finish first.
+    await gate;
     if (retired) throw Error('Harness stopped');
     if (active) return active;
     if (!opening) opening = launch().finally(() => { opening = undefined; });
@@ -124,7 +126,11 @@ export function workbenchSettings({startHost, onChange, settingsHome, idleMs = 1
   }
   async function using(work) {
     busy++;
-    try { return await work(await get()); } finally { busy--; arm(); }
+    try {
+      const record = await get();
+      inUse++;
+      try { return await work(record); } finally { inUse--; }
+    } finally { busy--; arm(); }
   }
   return {
     // The profile a case Host starts from (the settings Host runs once first if the defaults are not written yet).
@@ -137,6 +143,25 @@ export function workbenchSettings({startHost, onChange, settingsHome, idleMs = 1
       if (!await seededIn(settingsHome)) await using(async () => {});
       if (!await seededIn(settingsHome)) throw Error('Settings unavailable');
       return path.join(settingsHome, 'dsh', 'profiles', 'web');
+    },
+    // Run work while no settings Host has the profile open: a Host starting is waited for, requests under way
+    // finish, a running Host is stopped (the next request starts a new one, on the profile as work left it).
+    exclusive(work) {
+      const run = gate.then(async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        if (opening) await opening.catch(() => {});
+        while (inUse) await new Promise(resolve => setTimeout(resolve, 50));
+        if (stopping) await stopping;
+        const record = active;
+        if (record && !retired) {
+          active = undefined;
+          record.service.close();
+          await record.host.stop().catch(() => {});
+        }
+        return work();
+      });
+      gate = run.catch(() => {});
+      return run;
     },
     async request(action, value, isCurrent) {
       if (!isCurrent()) throw Error('Settings client is no longer available');

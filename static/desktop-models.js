@@ -9,6 +9,7 @@
   const notices = { IMPORTED: '已导入', IMPORT_PARTIAL: '部分文件已导入', IMPORT_MISMATCH: '文件校验未通过',
     IMPORT_UNKNOWN: '不是所需的模型文件', ENOSPC: '磁盘空间不足', IO: '导入失败' };
   const percentOf = value => Math.floor(Math.max(0, Math.min(100, Number(value?.percent) || 0)));
+  const sizeText = bytes => `${(bytes / 1e9).toFixed(2)} GB`;
   function describe(value) {
     switch (value.phase) {
       case 'downloading': return `下载中 ${percentOf(value)}%`;
@@ -27,7 +28,7 @@
   root.customElements.define('funds-desktop-models', class extends HTMLElement {
     connectedCallback() {
       const doc = this.ownerDocument || document;
-      const make = (tag, className, text) => {
+      const make = this.make = (tag, className, text) => {
         const element = doc.createElement(tag);
         if (className) element.className = className;
         if (text) element.textContent = text;
@@ -47,6 +48,7 @@
       this.announcer = make('span', 'funds-model-sr'); this.announcer.setAttribute('role', 'status');
       this.progress = make('progress', 'funds-model-progress'); this.progress.max = 100;
       this.progress.setAttribute('aria-labelledby', 'fundsModelTitle');
+      this.files = make('dl', 'funds-model-files'); this.listed = 0;
       this.notice = make('p', 'funds-model-notice');
       const actions = this.actions = make('div', 'funds-model-actions');
       this.primary = make('button', 'btn small primary'); this.primary.type = 'button';
@@ -55,7 +57,7 @@
       this.autoRow = make('label', 'funds-model-auto');
       this.autoInput = make('input'); this.autoInput.type = 'checkbox'; this.autoInput.setAttribute('role', 'switch');
       this.autoRow.append(make('span', '', '自动下载'), this.autoInput);
-      this.panel.append(title, this.statusLine, this.announcer, this.progress, this.notice, actions, this.autoRow);
+      this.panel.append(title, this.statusLine, this.announcer, this.progress, this.files, this.notice, actions, this.autoRow);
       this.replaceChildren(this.button, this.panel);
       // A native invoker gives toggle, light dismiss and focus return without script positioning.
       this.button.popoverTargetElement = this.panel;
@@ -89,6 +91,14 @@
       const unsupported = value.phase === 'unsupported';
       this.panel.dataset.phase = value.phase;
       this.actions.hidden = unsupported; this.autoRow.hidden = unsupported;
+      const files = !unsupported && Array.isArray(value.files) ? value.files : [];
+      this.files.hidden = !files.length;
+      if (this.listed !== files.length) {
+        this.listed = files.length;
+        const rows = files.map(({ name, bytes }) => [name.replace(/\.gguf$/, ''), bytes]);
+        rows.push(['合计', files.reduce((sum, file) => sum + file.bytes, 0)]);
+        this.files.replaceChildren(...rows.flatMap(([name, bytes]) => [this.make('dt', '', name), this.make('dd', '', sizeText(bytes))]));
+      }
       if (unsupported) {
         // A neutral, read-only explanation: no ring, no warning dot and no actions.
         this.button.dataset.phase = 'unsupported';

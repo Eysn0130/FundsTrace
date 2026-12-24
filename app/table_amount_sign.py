@@ -88,8 +88,8 @@ RECEIPT_KEY = "amount_sign"
 # 32-column table, a standalone one included (v2 on, F65/F69).
 STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3", "amount-sign-reading-v4",
                              "amount-sign-reading-v5", "amount-sign-reading-v6",
-                             "amount-sign-reading-v7", "amount-sign-reading-v9", "amount-sign-reading-v10",
-                             "amount-sign-reading-v11"))
+                             "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9",
+                             "amount-sign-reading-v10", "amount-sign-reading-v11"))
 
 
 def session_read(request):
@@ -1908,16 +1908,17 @@ def _takes_back(fact, likes, signs):
 
 def _refunded(ledger, likes):
     """The rows of ``likes`` that a row saying it is a refund gives back, each taken out of them: a minus beside
-    the row's own flag, or money the other way."""
-    given = defaultdict(list)
+    the row's own flag, or money the other way. And the refunds that found one."""
+    given, refunds = defaultdict(list), set()
     for fact in sorted((fact for fact in ledger if fact["flag"] and fact["time"] and (fact["held"] or fact["refund"])),
                        key=lambda fact: (fact["time"], fact["row"])):
         flag = fact["flag"] if fact["sign"] == "-" else _turned(fact["flag"])
         if (back := _last_like(fact, likes.get((flag, fact["amount"]), ()))) is not None:
             given[flag, fact["amount"]].append(back)
+            refunds.add((fact["path"], fact["row"]))
     for rows in given.values():
         rows.sort(key=lambda fact: (fact["time"], fact["row"]))
-    return given
+    return given, refunds
 
 
 def flag_outcomes(books, proven, paired, taken, spent=(), folded=()):
@@ -2016,7 +2017,9 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=()):
         until = None if balanced or not stated_out else _spelled(firsts, printed)
         likes, turns = _likes(firsts, spent), {flag: _turns(firsts, flag) for flag in ("in", "out")}
         received = {(fact["amount"], fact["time"]) for rows in likes.values() for fact in rows if fact["flag"] == "in"}
-        refunded = _refunded([fact for fact in firsts if (fact["path"], fact["row"]) not in spent], likes)
+        refunded, refunds = _refunded([fact for fact in firsts if (fact["path"], fact["row"]) not in spent], likes)
+        written_minus = any(fact["flag"] == "out" and fact["sign"] == "-" and not fact["held"] and not fact.get("reversal")
+                            for fact in ledger)
         for fact in ledger:
             key = fact["path"], fact["row"]
             if key not in proved or copies.get(key) in proved:
@@ -2032,7 +2035,9 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=()):
             elif verdict == "question" or steady and proved[key] == "in" and (not taken_back or plain["out"] > plain["in"] or fact["flag"] == "in"):
                 direction = None
             elif fact.get("reversal") and not proved[key]:
-                direction = _turned(fact["flag"]), "explicit_direction"  # It takes back what its flag names.
+                # It takes back what its flag names, unless the ledger writes every payment 出 with a minus.
+                usual = fact["flag"] == "out" and written_minus and not signs["out", "+"]
+                direction = "out" if usual else _turned(fact["flag"]), "explicit_direction"
             elif minus_is_out and not proved[key] and set(peers) == {"in"}:
                 direction = None
             elif proved[key]:
@@ -2042,6 +2047,8 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=()):
             elif bare and fact["flag"] == "in" and until and fact["time"] <= until:
                 # The turn of the notation may print one row both ways: then the other one counts.
                 direction = None if (fact["amount"], fact["time"]) in received else ("in", "explicit_direction")
+            elif bare and key in refunds:
+                direction = None if turns[fact["flag"]] else (_turned(fact["flag"]), "explicit_direction")
             elif bare and (back := _takes_back(fact, likes, printed)) is not None:
                 direction = taken[key] = None
                 if not turns[fact["flag"]] and not back.get("doubt"):

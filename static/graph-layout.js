@@ -574,6 +574,9 @@
     for (const block of blocks) for (let n = 0; n < block.count; n++) { if (result.length) shift += gaps[result.length]; result.push(block.value + shift); }
     return result;
   }
+  // The space inside the canvas, seen in the direction being read. Cases too
+  // large to be shown at once use one fixed shape.
+  const shapeOf = graph => graph.window ? [Math.max(240, graph.window.width - 48), Math.max(240, graph.window.height - 48)] : graph.mirrored ? [720, 1200] : [1200, 720];
   // A closed loop is shown as one: out along the top, back along the bottom.
   function loopPart(graph, members) {
     if (members.length < 4 || members.some(i => graph.adj[i].length !== 2)) return null;
@@ -587,9 +590,13 @@
     let width = 0, height = 0, along = 0, across = 0, reachX = 0, reachY = 0;
     for (const i of members) { const d = graph.dim[i]; reachX = Math.max(reachX, d.width / 2 + Math.abs(d.offsetX)); reachY = Math.max(reachY, d.height / 2 + Math.abs(d.offsetY)); width = Math.max(width, d.width); height = Math.max(height, d.height);
       for (const e of graph.edgeOut[i]) { along = Math.max(along, e.labelWidth); across = Math.max(across, e.labelWidth ? e.labelHeight : 0); } }
-    const X = Math.max(width + 24, reachX * 2) + along + 20, Y = Math.max(height + 20, reachY * 2) + across + 14, n = ring.length, shape = graph.mirrored ? [720, 1200] : [1200, 720];
-    let columns = 0, best = -1;
-    for (let c = Math.max(2, Math.ceil((n + 1) / 4)); c <= Math.ceil(n / 2); c++) { const side = Math.ceil((n - c * 2) / 2), zoom = Math.min(1.6, shape[0] / (c * X), shape[1] / ((side + 2) * Y)); if (zoom > best + 1e-9) { best = zoom; columns = c; } }
+    const n = ring.length, shape = shapeOf(graph), body = maximum(members.map(i => graph.source[i].size > 0 ? graph.source[i].size : 48));
+    // Full names clear full amounts, or, where that would shrink the picture,
+    // names and amounts share the direction names do not hang in.
+    const roomy = [Math.max(width + 24, reachX * 2) + along + 20, Math.max(height + 20, reachY * 2) + across + 14];
+    const close = graph.mirrored ? [roomy[0], Math.max(height + 20, reachY * 2, body + across + 14)] : [Math.max(width + 24, reachX * 2, body + along + 14), roomy[1]];
+    let columns = 0, best = -1, [X, Y] = roomy;
+    for (const [x, y] of [roomy, close]) for (let c = 2; c <= Math.ceil(n / 2); c++) { const side = Math.ceil((n - c * 2) / 2), zoom = Math.min(1.6, shape[0] / (c * x), shape[1] / ((side + 2) * y)); if (zoom > best * 1.02) { best = zoom; columns = c; X = x; Y = y; } }
     // The top takes one account more when the loop has an odd count.
     const rest = n - columns, right = Math.max(0, Math.ceil((n - columns * 2) / 2)), left = Math.max(0, Math.floor((n - columns * 2) / 2)), bottom = rest - right - left, rows = right + 1;
     const points = new Map(), put = (at, x, y) => { const d = graph.dim[ring[at]]; points.set(ring[at], { x: x * X - d.offsetX, y: y * Y - d.offsetY }); };
@@ -655,11 +662,32 @@
     }
     layers.forEach((_, l) => { layers[l] = kept[l]; }); number();
     const half = c => c.item < 0 ? 9 : graph.dim[c.item].height / 2;
+    const breadth = layers.map(layer => maximum(layer.map(c => c.item < 0 ? 0 : graph.dim[c.item].width)));
+    const gapAfter = layers.map(() => 56), between = layers.map(() => 0);
+    for (const link of links) { const a = cellOf.get(link.from).layer; if (cellOf.get(link.to).layer === a + 1) { between[a] = Math.max(between[a], link.along); gapAfter[a] = Math.max(gapAfter[a], link.along + 28); } }
+    // The amount rests halfway between the two bodies. Text drawn to one side
+    // of a body therefore needs its reach twice before that middle is clear.
+    const reach = (layer, sign) => maximum(layer.map(c => c.item < 0 ? 0 : graph.dim[c.item].width / 2 + sign * graph.dim[c.item].offsetX));
+    const lean = layers.map(layer => maximum(layer.map(c => c.item < 0 ? 0 : graph.dim[c.item].offsetX), 0));
+    for (let l = 0; l + 1 < layers.length; l++) {
+      const amount = between[l];
+      if (amount) gapAfter[l] = Math.max(gapAfter[l], 2 * Math.max(reach(layers[l], 1), reach(layers[l + 1], -1)) + amount + 12 - (breadth[l] + breadth[l + 1]) / 2 + lean[l + 1] - lean[l]);
+    }
+    // Names hang below the accounts, so left to right an amount only has to
+    // clear the bodies. A canvas too small for the roomy spacing gives that
+    // spare room up first, and no more of it than the picture needs.
+    const [wideSpace, highSpace] = shapeOf(graph), sum = list => list.reduce((a, b) => a + b, 0), along = sum(breadth) + sum(gapAfter.slice(0, -1));
+    const body = layer => maximum(layer.map(c => c.item < 0 ? 0 : (graph.source[c.item].size > 0 ? graph.source[c.item].size : 48) / 2));
+    const floors = gapAfter.slice(0, -1).map((gap, l) => graph.mirrored ? gap : Math.min(gap, Math.max(34, between[l] ? body(layers[l]) + body(layers[l + 1]) + between[l] + 7.75 - (breadth[l] + breadth[l + 1]) / 2 + lean[l + 1] - lean[l] : 0)));
+    const tightZoom = Math.min(1.6, wideSpace / (sum(breadth) + sum(floors)));
     // Amounts of siblings sit halfway to their shared account, where the
     // spokes are half as far apart. Short fans get room for that text.
     const labelAcross = maximum(links.map(link => link.across));
     const gaps = layers.map(layer => { const roomy = layer.filter(c => c.item >= 0).length <= 8;
-      return layer.map((c, at) => !at ? 0 : Math.max(half(c) + half(layer[at - 1]) + 20, roomy && c.item >= 0 && layer[at - 1].item >= 0 ? labelAcross * 2 + 8 : 0)); });
+      const apart = (c, at, text) => !at ? 0 : Math.max(half(c) + half(layer[at - 1]) + 20, roomy && c.item >= 0 && layer[at - 1].item >= 0 ? text : 0);
+      const full = layer.map((c, at) => apart(c, at, labelAcross * 2 + 8)), close = layer.map((c, at) => apart(c, at, labelAcross + 8));
+      const excess = sum(full) + (layer.length ? half(layer[0]) + half(layer[layer.length - 1]) : 0) - highSpace / tightZoom, spare = sum(full) - sum(close);
+      const share = excess > 0 && spare > 0 ? Math.min(1, excess / spare) : 0; return full.map((gap, at) => gap - (gap - close[at]) * share); });
     layers.forEach((layer, l) => { let y = 0; layer.forEach((c, at) => { y += gaps[l][at]; c.y = y; }); for (const c of layer) c.y -= y / 2; });
     // A relation passing other accounts is drawn straight: its ends line up
     // with the free lane, not with the accounts it passes.
@@ -673,17 +701,9 @@
       }
       yield;
     }
-    const breadth = layers.map(layer => maximum(layer.map(c => c.item < 0 ? 0 : graph.dim[c.item].width)));
-    const gapAfter = layers.map(() => 56), between = layers.map(() => 0);
-    for (const link of links) { const a = cellOf.get(link.from).layer; if (cellOf.get(link.to).layer === a + 1) { between[a] = Math.max(between[a], link.along); gapAfter[a] = Math.max(gapAfter[a], link.along + 28); } }
-    // The amount rests halfway between the two bodies. Text drawn to one side
-    // of a body therefore needs its reach twice before that middle is clear.
-    const reach = (layer, sign) => maximum(layer.map(c => c.item < 0 ? 0 : graph.dim[c.item].width / 2 + sign * graph.dim[c.item].offsetX));
-    const lean = layers.map(layer => maximum(layer.map(c => c.item < 0 ? 0 : graph.dim[c.item].offsetX), 0));
-    for (let l = 0; l + 1 < layers.length; l++) {
-      const amount = between[l];
-      if (amount) gapAfter[l] = Math.max(gapAfter[l], 2 * Math.max(reach(layers[l], 1), reach(layers[l + 1], -1)) + amount + 12 - (breadth[l] + breadth[l + 1]) / 2 + lean[l + 1] - lean[l]);
-    }
+    const tall = maximum(layers.map(layer => maximum(layer.map(c => c.y + half(c)), 0) - Math.min(...layer.map(c => c.y - half(c)))), 1);
+    const excess = along - wideSpace / Math.min(1.6, highSpace / tall), spare = along - sum(breadth) - sum(floors);
+    if (excess > 0 && spare > 0) floors.forEach((gap, l) => { gapAfter[l] -= (gapAfter[l] - gap) * Math.min(1, excess / spare); });
     const xs = [0]; for (let l = 1; l < layers.length; l++) xs[l] = xs[l - 1] + (breadth[l - 1] + breadth[l]) / 2 + gapAfter[l - 1];
     const points = new Map();
     for (const c of cells) if (c.item >= 0) { const d = graph.dim[c.item]; points.set(c.item, { x: xs[c.layer] - d.offsetX, y: c.y - d.offsetY }); }
@@ -694,7 +714,7 @@
       // too wide to read. Each bend keeps consecutive accounts adjacent.
       const step = maximum(breadth) + maximum(gapAfter.slice(0, -1)), box = unionBounds([...points].map(([i, p]) => nodeBounds(p, graph.dim[i])));
       const height = box.maxY - box.minY, turn = height + Math.max(48, maximum(links.map(link => link.across)) * 2 + 20);
-      const shape = graph.mirrored ? [720, 1200] : [1200, 720], zoom = (w, h) => Math.min(1.6, shape[0] / w, shape[1] / h);
+      const shape = shapeOf(graph), zoom = (w, h) => Math.min(1.6, shape[0] / w, shape[1] / h);
       let best = zoom(box.maxX - box.minX, height);
       for (let count = 2; count <= Math.ceil(layers.length / 3); count++) {
         const columns = Math.ceil(layers.length / count), score = zoom(columns * step, turn * count);
@@ -731,11 +751,14 @@
   // cells, so a wide account label automatically widens the ring.
   // Slightly squared rings leave the same clearance on the diagonals as on the
   // axes, which packs rectangular labels closer than circles would.
-  const ringPoint = (angle, r) => { const c = Math.cos(angle), s = Math.sin(angle), k = r / Math.cbrt(Math.abs(c) ** 3 + Math.abs(s) ** 3); return { x: c * k, y: s * k }; };
-  const RING_STEP = 1.24, RING = [0];
-  for (let a = 1; a <= 720; a++) { const p = ringPoint((a - 1) * Math.PI / 360, 1), q = ringPoint(a * Math.PI / 360, 1); RING[a] = RING[a - 1] + Math.max(Math.abs(p.x - q.x), Math.abs(p.y - q.y)); }
-  const ringCapacity = (radius, open = 1) => Math.max(1, Math.floor(RING[720] * radius * open * .96));
-  function ringAngles(count, blocked, turn) {
+  // A narrow canvas stretches them upwards by the same factor they lose in width.
+  const ringPoint = (angle, r, stretch = 1) => { const c = Math.cos(angle), s = Math.sin(angle), k = r / Math.cbrt(Math.abs(c) ** 3 + Math.abs(s) ** 3); return { x: c * k / stretch, y: s * k * stretch }; };
+  const RING_STEP = 1.24;
+  function ringLengths(stretch) { const RING = [0];
+    for (let a = 1; a <= 720; a++) { const p = ringPoint((a - 1) * Math.PI / 360, 1, stretch), q = ringPoint(a * Math.PI / 360, 1, stretch); RING[a] = RING[a - 1] + Math.max(Math.abs(p.x - q.x), Math.abs(p.y - q.y)); }
+    return RING; }
+  const ringCapacity = (RING, radius, open = 1) => Math.max(1, Math.floor(RING[720] * radius * open * .96));
+  function ringAngles(RING, count, blocked, turn) {
     const open = []; let total = 0;
     for (let a = 0; a < 720; a++) {
       const angle = (a + .5) * Math.PI / 360;
@@ -744,7 +767,7 @@
     }
     const angles = [];
     // Relations all around leave no side free. The ring is then shared.
-    if (!open.length) return blocked.length ? ringAngles(count, [], turn) : angles;
+    if (!open.length) return blocked.length ? ringAngles(RING, count, [], turn) : angles;
     for (let n = 0, at = 0; n < count; n++) {
       const wanted = ((n + turn) / count) % 1 * total;
       if (at && open[at].from > wanted) at = 0;
@@ -763,7 +786,7 @@
       query(box) { const found = [], mark = ++stamp; each(box, k => { for (const entry of cells.get(k) || []) if (entry.seen !== mark) { entry.seen = mark; if (intersects(box, entry.box)) found.push(entry.item); } }); return found; } };
   }
   const THROUGH = 2.5;
-  function* gatheredPart(graph, members) {
+  function* gatheredPart(graph, members, tight = null) {
     const degree = i => graph.adj[i].length, centers = chooseCenters(graph, members), centerSet = new Set(centers);
     const items = [], itemOf = new Map(), parent = new Map(); let work = 0;
     for (const center of centers) { const item = { center, members: [], key: graph.source[center].id }; itemOf.set(center, item); items.push(item); }
@@ -790,6 +813,7 @@
       return { width, height, labelWidth, labelHeight };
     };
     const others = members.filter(i => !centerSet.has(i)), world = cellSize(others.length ? others : members), CW = world.width + 18, CH = world.height + 14;
+    const [wide, high] = shapeOf(graph), stretch = tight?.stretched ? Math.max(1 / 1.5, Math.min(1.5, Math.sqrt(CW / CH * high / wide))) : 1, RING = ringLengths(stretch);
     items.forEach((item, at) => { item.at = at; item.near = new Map(); });
     for (const i of members) for (const j of graph.out[i]) {
       const a = itemOf.get(i), b = itemOf.get(j); if (!b || a === b) continue;
@@ -805,28 +829,31 @@
         item.hw = item.columns * item.cw / 2 / CW; item.hh = item.rows * item.ch / 2 / CH; item.size = Math.max(item.hw, item.hh);
       } else {
         const direct = item.members.filter(i => !parent.has(i)), c = cellSize(item.members.length ? item.members : [item.center]), hub = graph.dim[item.center], few = direct.length <= 16;
-        item.direct = direct; item.cw = Math.max(c.width + 18, few ? c.labelWidth * 1.6 : 0); item.ch = c.height + 14;
+        item.direct = direct; item.cw = Math.max(c.width + 18, few ? c.labelWidth * (tight ? .8 : 1.6) : 0); item.ch = c.height + 14;
         const weights = [...item.near].map(([other]) => other.center < 0 ? .13 : .05), total = weights.reduce((a, b) => a + b, 0);
         item.reserve = Math.min(.5, total); item.reserveScale = total ? item.reserve / total : 0;
-        const least = Math.max((c.labelWidth + (c.width + hub.width) / 2 + 16) / item.cw, (c.labelHeight * 2 + (c.height + hub.height) / 2 + 10) / item.ch, 1.3);
+        const least = tight ? Math.max((c.labelWidth + 60) / item.cw * stretch, (c.labelHeight + (c.height + hub.height) / 2 + 6) / item.ch / stretch, 1.3)
+          : Math.max((c.labelWidth + (c.width + hub.width) / 2 + 16) / item.cw, (c.labelHeight * 2 + (c.height + hub.height) / 2 + 10) / item.ch, 1.3);
         let radius = least, rings = [];
         // The rings stay between R and 2R. The middle of every spoke then
         // falls in the clear band around the center, where amounts are read.
-        if (direct.length) for (;; radius += .08) {
-          rings = []; let room = 0;
-          for (let r = radius; room < direct.length && (r === radius || r <= radius * 2 - .5); r += RING_STEP) { rings.push(r); room += ringCapacity(r, 1 - item.reserve); }
-          if (room >= direct.length) break;
+        if (direct.length) for (let first = null;; radius += .08) {
+          let room = 0; rings = [];
+          for (let r = radius; room < direct.length && (r === radius || r <= radius * 2 - .5); r += RING_STEP) { rings.push(r); room += ringCapacity(RING, r, 1 - item.reserve); }
+          // One ring a little further out can be smaller than two.
+          if (room >= direct.length && (!tight || rings.length === 1)) { if (first && rings[0] >= first[first.length - 1]) rings = first; break; }
+          if (room >= direct.length) first ||= rings;
         }
         item.rings = rings;
         const outer = rings.length ? rings[rings.length - 1] : 0, tail = item.members.length - direct.length;
         const reach = tail ? Math.max(outer + RING_STEP, Math.sqrt(outer * outer + tail / 2)) : outer;
-        item.radius = Math.max(.6, reach + .55); item.hw = Math.max(item.radius * item.cw, hub.width / 2 + 9) / CW; item.hh = Math.max(item.radius * item.ch, hub.height / 2 + 7) / CH; item.size = Math.max(item.hw, item.hh);
+        item.radius = Math.max(.6, reach + .55); item.hw = Math.max(item.radius / stretch * item.cw, hub.width / 2 + 9) / CW; item.hh = Math.max(item.radius * stretch * item.ch, hub.height / 2 + 7) / CH; item.size = Math.max(item.hw, item.hh);
       }
       if (++work % 32 === 0) yield;
     }
     // Place the largest neighbourhood, then always the one most connected to
     // what is already drawn, at the nearest clear place beside its relations.
-    const mx = Math.min(1.2, world.labelWidth / CW * .7) + .15, my = Math.min(1.2, world.labelHeight / CH) + .15;
+    const mx = Math.min(1.2, world.labelWidth / CW * (tight ? .3 : .7)) + .15, my = Math.min(1.2, world.labelHeight / CH) + .15;
     let grid, pull, waiting, placed, spread = 0;
     const boxOf = (item, x, y, wide = 0, high = 0) => ({ minX: x - item.hw - wide, maxX: x + item.hw + wide, minY: y - item.hh - high, maxY: y + item.hh + high });
     const clash = (item, x, y) => grid.query(boxOf(item, x, y, mx, my)).some(other => {
@@ -836,11 +863,14 @@
       if (!round) return true;
       return Math.hypot(Math.max(0, dx - flat.hw) / (round.hw + mx), Math.max(0, dy - flat.hh) / (round.hh + my)) < 1;
     });
-    const frame = graph.mirrored ? { x: Math.sqrt(3 / 5) * CW, y: Math.sqrt(5 / 3) * CW } : { x: Math.sqrt(5 / 3) * CW, y: Math.sqrt(3 / 5) * CW };
+    const frame = { x: Math.sqrt(wide / high) * CW, y: Math.sqrt(high / wide) * CW };
     // Where nearly everything relates to everything no place is out of the way.
     // Counted, never timed, so one case always takes the same path.
     const between = items.reduce((sum, item) => sum + item.near.size, 0) / 2, tangled = between > Math.max(130, items.length * 1.2);
     const crowded = items.length > 400 || tangled, angles = crowded ? 12 : 24;
+    // Every relation between two neighbourhoods, listed once for all searches.
+    const links = [], passing = []; let passed = 0;
+    if (items.length <= 80 && !tangled) for (const o of items) for (const b of o.near.keys()) if (b.at > o.at) { links.push([o, b]); passing.push({ a: null, b: null, minX: 0, maxX: 0, minY: 0, maxY: 0 }); }
     let sumX = 0, sumY = 0, area = 0;
     const settle = item => { grid.add(boxOf(item, item.x, item.y), item);
       const mass = item.hw * item.hh; sumX += item.x * mass; sumY += item.y * mass; area += mass; };
@@ -848,12 +878,14 @@
     const search = item => {
       const near = [...item.near].filter(([other]) => other.entry).sort((a, b) => b[1].weight - a[1].weight || compareId(a[0].key, b[0].key));
       const seeds = near.length ? near.slice(0, crowded ? 2 : 3) : [[placed.find(o => o.entry), { weight: 1, flow: 0 }]], heart = { x: sumX / area, y: sumY / area };
-      const extent = boxOf(placed.find(o => o !== item), 0, 0), passing = [];
+      const extent = boxOf(placed.find(o => o !== item), 0, 0);
       extent.minX = extent.minY = Infinity; extent.maxX = extent.maxY = -Infinity;
       for (const o of placed) if (o !== item) {
         extent.minX = Math.min(extent.minX, o.x - o.hw); extent.maxX = Math.max(extent.maxX, o.x + o.hw); extent.minY = Math.min(extent.minY, o.y - o.hh); extent.maxY = Math.max(extent.maxY, o.y + o.hh);
-        if (items.length <= 80 && !tangled) for (const b of o.near.keys()) if (b !== item && b.at > o.at && b.entry) passing.push([o, b]);
       }
+      passed = 0;
+      for (const [a, b] of links) if (a !== item && b !== item && a.entry && b.entry) { const line = passing[passed++]; line.a = a; line.b = b;
+        line.minX = Math.min(a.x, b.x); line.maxX = Math.max(a.x, b.x); line.minY = Math.min(a.y, b.y); line.maxY = Math.max(a.y, b.y); }
       const measure = (x, y, limit = Infinity) => { let score = Math.hypot(x - heart.x, y - heart.y) * .6;
         // Fill the shape of the canvas instead of reaching out of it.
         score += spread * Math.max((Math.max(extent.maxX, x + item.hw) - Math.min(extent.minX, x - item.hw)) * CW / frame.x, (Math.max(extent.maxY, y + item.hh) - Math.min(extent.minY, y - item.hh)) * CH / frame.y);
@@ -861,7 +893,8 @@
         if (score >= limit) return score;
         // Keep out from under relations that already run past.
         const own = { minX: x - item.hw * .8, maxX: x + item.hw * .8, minY: y - item.hh * .8, maxY: y + item.hh * .8 };
-        for (const [a, b] of passing) if (segmentHitsBox(a, b, own) && (score += (item.size + 1) * THROUGH) >= limit) return score;
+        for (let n = 0; n < passed; n++) { const line = passing[n];
+          if (line.minX <= own.maxX && line.maxX >= own.minX && line.minY <= own.maxY && line.maxY >= own.minY && segmentHitsBox(line.a, line.b, own) && (score += (item.size + 1) * THROUGH) >= limit) return score; }
         for (const [o, l] of near.slice(0, crowded ? 2 : 4)) {
           if (score >= limit) return score;
           const scale = item.size + o.size + 1, dx = x - o.x, dy = y - o.y, length = Math.hypot(dx, dy) || 1, flow = Math.sign(-l.flow);
@@ -910,9 +943,9 @@
     // Relations alone would string neighbouring centers out in one line. Lean
     // towards the canvas shape only as far as it visibly enlarges the picture.
     let chosen = null;
-    for (const weight of items.length < 4 ? [1] : tangled || items.length > 150 ? [6] : items.length > 60 ? [4, 10] : [1, 3, 6, 12]) {
+    for (const weight of tight?.weight ? [tight.weight] : items.length < 4 ? (tight ? [1, 6] : [1]) : tangled || items.length > 150 ? [6] : items.length > 60 ? [4, 10] : [1, 3, 6, 12]) {
       const option = yield* arrange(weight);
-      if (!chosen || option.extent * 1.08 < chosen.extent) chosen = option;
+      if (!chosen || option.extent * (tight ? 1 : 1.08) < chosen.extent) chosen = { ...option, weight };
     }
     placed = chosen.order; items.forEach((o, at) => Object.assign(o, chosen.places[at]));
     const points = new Map(), put = (i, x, y) => { const d = graph.dim[i]; points.set(i, { x: x - d.offsetX, y: y - d.offsetY }); };
@@ -929,9 +962,9 @@
       const toward = other => Math.atan2((other.y * CH - Y) / item.ch, (other.x * CW - X) / item.cw);
       const blocked = [...item.near.keys()].map(other => ({ angle: toward(other), half: Math.max(.05, (other.center < 0 ? .13 : .05) * item.reserveScale * Math.PI) }));
       const openShare = 1 - item.reserve, slots = []; let left = item.direct.length;
-      let room = item.rings.reduce((sum, r) => sum + ringCapacity(r, openShare), 0);
-      item.rings.forEach((r, ring) => { const capacity = ringCapacity(r, openShare), count = Math.min(capacity, Math.ceil(left * capacity / room)); left -= count; room -= capacity;
-        for (const angle of ringAngles(count, blocked, ring % 2 ? 0 : .5)) { const p = ringPoint(angle, r); slots.push({ r, ring, angle, x: Math.round(p.x * 1e6) / 1e6, y: Math.round(p.y * 1e6) / 1e6, free: true }); } });
+      let room = item.rings.reduce((sum, r) => sum + ringCapacity(RING, r, openShare), 0);
+      item.rings.forEach((r, ring) => { const capacity = ringCapacity(RING, r, openShare), count = Math.min(capacity, Math.ceil(left * capacity / room)); left -= count; room -= capacity;
+        for (const angle of ringAngles(RING, count, blocked, ring % 2 ? 0 : .5)) { const p = ringPoint(angle, r, stretch); slots.push({ r, ring, angle, x: Math.round(p.x * 1e6) / 1e6, y: Math.round(p.y * 1e6) / 1e6, free: true }); } });
       const side = i => { const pays = graph.out[i].includes(item.center), gets = graph.inc[i].includes(item.center); return pays === gets ? 0 : pays ? -1 : 1; };
       const cells = new Map(), cellKey = (x, y) => (x + 1048576) * 2097152 + y + 1048576, occupy = (x, y) => { const key = cellKey(Math.round(x), Math.round(y)), list = cells.get(key); if (list) list.push({ x, y }); else cells.set(key, [{ x, y }]); };
       const free = (x, y) => { for (let a = Math.round(x) - 1; a <= Math.round(x) + 1; a++) for (let b = Math.round(y) - 1; b <= Math.round(y) + 1; b++) { const list = cells.get(cellKey(a, b)); if (list) for (const p of list) if (Math.abs(p.x - x) < .999 && Math.abs(p.y - y) < .999) return false; } return true; };
@@ -972,10 +1005,10 @@
       if (!found) { p.x = right + d.width; p.y = home.y; box = nodeBounds(p, d, 5); }
       taken.add(box); right = Math.max(right, box.maxX); if (++work % 256 === 0) yield;
     }
-    return { points, method: 'gathered-centers', details: { centerIds: centers.map(i => graph.source[i].id), sharedGroups: shared.size } };
+    return { points, method: 'gathered-centers', details: { centerIds: centers.map(i => graph.source[i].id), sharedGroups: shared.size }, effort: { between, weight: chosen.weight } };
   }
-  // The reference window keeps one case from changing its whole arrangement
-  // because a side panel was opened. Packing alone adapts to the real canvas.
+  // Every arrangement is judged by the size it reaches in the canvas it will be
+  // shown in, along the direction it is read.
   function* readingPart(graph, members, options) {
     const flip = options.vertical, view = flip ? options.mirrored : graph;
     const turn = part => { if (flip) for (const [i, p] of part.points) part.points.set(i, mirrorPoint(p)); return { ...part, details: { ...part.details, direction: flip ? 'TB' : 'LR' } }; };
@@ -986,15 +1019,23 @@
       const centers = new Set(chooseCenters(graph, members)), own = new Map(), small = members.length <= 60;
       for (const i of members) if (!centers.has(i)) { const near = graph.adj[i].filter(j => centers.has(j)); if (near.length === 1) own.set(near[0], (own.get(near[0]) || 0) + 1); }
       const gathered = [...own.values()].reduce((sum, n) => sum + (n >= 4 ? n : 0), 0) / members.length >= .4;
-      if (!small && (gathered || members.length > 3000)) return turn(yield* gatheredPart(view, members));
-      const zoom = part => { const box = unionBounds([...part.points].map(([i, p]) => nodeBounds(p, graph.dim[i]))); return Math.min(1.2, 1200 / (box.maxX - box.minX), 720 / (box.maxY - box.minY)); };
-      // Always judged left to right, so turning the reading never swaps kernels.
-      const layers = yield* directedPart(graph, members), layerZoom = zoom(layers);
-      if (small && layerZoom < .6) {
-        const round = yield* gatheredPart(graph, members);
-        if (zoom(round) > layerZoom * 1.1) return turn(flip ? yield* gatheredPart(view, members) : round);
-      }
-      if (!flip) return turn(layers);
+      const zoom = part => { const box = unionBounds([...part.points].map(([i, p]) => nodeBounds(p, view.dim[i]))), [wide, high] = shapeOf(view); return Math.min(1.2, wide / (box.maxX - box.minX), high / (box.maxY - box.minY)); };
+      // Amounts keep clear of names while the picture stays readable. Below
+      // that, larger text is worth more than the clearance.
+      const gather = function* () {
+        const roomy = yield* gatheredPart(view, members); if (members.length > 400 || zoom(roomy) >= 1) return roomy;
+        let best = roomy, most = zoom(roomy) * 1.1;
+        // Counted, never timed: closely related centers get one more attempt with the balance already found.
+        const { between, weight } = roomy.effort;
+        for (const stretched of members.length > 150 || between > 30 ? [true] : [true, false]) { const tight = yield* gatheredPart(view, members, { stretched, weight: between > 30 ? weight : 0 }), size = zoom(tight); if (size > most) { best = tight; most = size; } }
+        return best;
+      };
+      if (!small && (gathered || members.length > 3000)) return turn(yield* gather());
+      const layers = yield* directedPart(view, members), layerZoom = zoom(layers);
+      // Past sixty accounts only a sparse case, such as a deep tree, gains by it.
+      const sparse = () => members.length <= 400 && members.reduce((sum, i) => sum + graph.adj[i].length, 0) / 2 <= members.length * 1.1;
+      if (layerZoom < .6 && (small || sparse())) { const round = yield* gather(); if (zoom(round) > layerZoom * (small ? 1.1 : 1.5)) return turn(round); }
+      return turn(layers);
     }
     return turn(yield* directedPart(view, members));
   }
@@ -1136,8 +1177,8 @@
     const many = input.kind === 'auto' && input.nodes.length >= 8000;
     if (many) { const gathered = yield* gatheredOverview(input, 6000); return gathered || largeOverview(input); }
     let graph = graphModel(input); const parts = []; yield;
-    if (input.kind !== 'partition') graph = wholePixels(graph);
-    const vertical = input.direction === 'TB', reading = { vertical, mirrored: vertical ? { ...mirrorGraph(graph), mirrored: true } : null, layersOnly: input.kind === 'dagre' };
+    if (input.kind !== 'partition') graph = { ...wholePixels(graph), window: { width: input.width || 900, height: input.height || 600 } };
+    const vertical = input.direction === 'TB', reading = { vertical, mirrored: vertical ? { ...mirrorGraph(graph), mirrored: true, window: graph.window && { width: graph.window.height, height: graph.window.width } } : null, layersOnly: input.kind === 'dagre' };
     for (const members of graph.components) {
       if (input.kind === 'partition') parts.push(...yield* partitionParts(input, graph, members));
       else parts.push(yield* readingPart(graph, members, reading));

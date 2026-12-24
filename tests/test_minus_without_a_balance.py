@@ -170,7 +170,7 @@ def test_a_row_of_a_reversal_is_not_taken_back(why, like):
 @pytest.mark.parametrize("refund", [_row(5, B, "20.00", "进", text="退款"), _row(5, B, "-20.00", "出", text="退款")])
 def test_a_payment_a_refund_gave_back_is_not_taken_back_again(refund):
     paid, minus = _row(4, B, "20.00", "出"), _row(6, B, "-20.00", "出")
-    assert _back([*PLAIN, _row(3, C, "5.00", "出"), paid, refund, minus], 6) == [(None, False)]
+    assert _back([*PLAIN, _row(3, C, "5.00", "出"), paid, refund, minus], 5, 6) == [("in", False), (None, False)]
     # Another payment like it is still there to be taken back.
     read = _read([*PLAIN, _row(3, B, "20.00", "出"), paid, refund, minus])
     assert read[6][1] == "in" and read[6][2]["possible_reversal_pair"] == "4"
@@ -238,13 +238,14 @@ def test_a_bank_feedback_minus_does_not_take_back_what_a_reversal_did(client, ma
         assert ("SYN-COUNTER", "SYN-OWN", "10.00") not in _raw_flows(client, case_id), carrier
 
 
-@pytest.mark.parametrize("status", ["", "处理中"])
-def test_a_minus_waits_with_the_payment_nobody_knows_went_through(status):
+@pytest.mark.parametrize("status,minus", [("", "accepted"), ("处理中", "unresolved")])
+def test_a_minus_waits_where_nobody_knows_that_the_payment_went_through(status, minus):
+    """A blank status is no record (2026-12-24): that payment went through."""
     from app import table_import
     rows = [[*row, "成功"] for row in (*PLAIN, _row(3, B, "20.00", "出"), _row(4, B, "-20.00", "出"))]
     rows[2][-1] = status
     plan = table_import.parse(_csv([*HEADERS, "交易是否成功"], rows), suffix=".csv", _amount_sign=True, _structure_reading=True)
-    assert [record["disposition"] for record in plan["records"]] == ["accepted", "accepted", "unresolved", "unresolved"]
+    assert [record["disposition"] for record in plan["records"]] == ["accepted", "accepted", "accepted", minus]
 
 
 def test_a_row_taken_back_is_dotted_and_counted_in_exports_and_survives_a_case_package(client, make_case):

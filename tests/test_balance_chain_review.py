@@ -422,6 +422,8 @@ def test_a_reversal_of_another_account_breaks_only_its_own(client, make_case, ot
     view, _ = imported(client, cid, source(rows)[0])
     found = records(client, cid, view)
     assert found[3]["disposition"] == ("unresolved" if other else "imported") and found[4]["disposition"] == "imported"
+    if not other:
+        assert found[3]["details"]["reversal_note"] == "冲正行，原交易未定" and "possible_reversal_pair" in found[3]["details"]
     flows = {row["trade_no"]: row for row in observations(client, cid)}
     assert flows["SYN-AFTER"]["amount"] == "5.00" and flows["SYN-AFTER"]["payer_account"] == "SYN-OWN"
     metadata = event_resolution.ledger_metadata(cid, [int(flows["SYN-AFTER"]["id"])])
