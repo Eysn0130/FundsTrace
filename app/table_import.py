@@ -7953,7 +7953,8 @@ def _domestic_cells(rows, header_no, candidates, proved_codes={}, open_codes=())
         return proved, read, asked
     heads = [_text(cell) for cell in rows[header_no]]
     amounts = [item for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ()) if "index" in item]
-    named = {index: re.sub(r"\([^()]*\)|单位.{0,3}$", "", name) for index, head in enumerate(heads) if _YUAN_AMOUNT.search(name := _norm(head))}
+    named = {index: re.sub(r"\([^()]*\)|单位.{0,3}$", "", name) for index, head in enumerate(heads)
+             if _YUAN_AMOUNT.search(name := _norm(head)) and not re.search("备注|摘要|说明|附言|用途|渠道", name)}
     yuan = [index for index, name in named.items() if not _YUAN_FEE.search(name) and not _YUAN_BALANCE.search(name)]
     labels = {index for index in yuan if _YUAN_LABEL.search(named[index])}
     yuan_balances = {index for index, name in named.items() if _YUAN_BALANCE.search(name)

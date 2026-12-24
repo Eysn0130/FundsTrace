@@ -251,6 +251,14 @@ def test_a_yuan_balance_denies_the_code_only_where_it_differs(heading):
     assert read("￥648.00", "￥504.00") == read("RMB648.00", "人民币504.00") == []
 
 
+def test_a_remark_says_nothing_of_the_code():
+    plan = _read([*HEAD, "余额", "人民币余额", "人民币备注"],
+                 ["2024-01-03 10:00:00", OWN, OTHER, "出", "001", "10.00", "90.00", "648.00", ""],
+                 ["2024-01-04 10:00:00", OWN, OTHER, "出", "001", "20.00", "70.00", "", "付20.00"])
+    assert _money(plan) == []
+    assert _money(_codes(("001", "10.00", "第1期"), beside="人民币备注")) == [("CNY", "10.00", "out")]
+
+
 def test_two_yuan_balances_do_not_vouch_for_each_other():
     plan = _read([*HEAD, "余额", "外币折人民币余额", "人民币余额"], ["2024-01-03 10:00:00", OWN, OTHER, "出", "001", "10.00", "90.00", "648.00", "648.00"])
     assert _money(plan) == [] and _held(plan) == [(2, "invalid_currency")]
