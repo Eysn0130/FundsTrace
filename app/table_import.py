@@ -1345,6 +1345,20 @@ def _note_row(row):
 _YEN_MENTION = re.compile(r"日[元圆](?![旦宵])|円|(?<![A-Za-z0-9])JPY(?![A-Za-z0-9])|(?<![A-Za-z])JP¥", re.I)
 
 
+_CURRENCY_LINE = []
+
+
+def _currency_line(row, open_columns):
+    """Whether a row holds one cell, not where the parties write their words, that says no more than a foreign
+    currency's account (美元账户, 港币户): a line about the rows below it, under whatever heading it stands."""
+    said = [(column, _text(cell)) for column, cell in enumerate(row or ()) if _cell_present(cell)]
+    if len(said) != 1 or said[0][0] not in open_columns:
+        return False
+    if not _CURRENCY_LINE:
+        _CURRENCY_LINE.append(re.compile(rf"[(\[【]?{_foreign_currency_alternatives()}(?:账户|户|币种|明细|交易明细|部分)?[)\]】]?[:：]?"))
+    return bool(_CURRENCY_LINE[0].fullmatch(re.sub(r"\s+", "", _simplified(unicodedata.normalize("NFKC", said[0][1])))))
+
+
 def _yen_note_row(rows, transactions=()):
     """The first note row naming the yen (日元, 日圆, 日圓, 円, JPY, JP¥), in the scope the strict reading reads.
 
@@ -6422,9 +6436,11 @@ def _party_marks(candidates, field, own, party):
 
 
 def _rival_marks(row, candidates, taken):
-    """The counterparty, payer or payee columns that write another number of the kind the row counts under."""
+    """The columns of one party that write another number of the kind the row counts under.
+
+    Own columns read by tier are marked there (_ranked_identity); a repeated own heading is not read by tier."""
     marks = []
-    for field in ("counter_account", "payer_account", "payee_account"):
+    for field in (*(() if _ranked(candidates) else ("self_account",)), "counter_account", "payer_account", "payee_account"):
         for items, value in zip(_identity_columns(candidates, field), taken.get(field, ("", ""))):
             for item in items if value and len(items) > 1 else ():
                 text = _field(row, {field: [item]}, field, [])
@@ -8968,6 +8984,22 @@ def _recheck_direction(row, headers, candidates, outcome, declarations, *, heade
     return (None, "unresolved", reason, details), excerpts
 
 
+def _kept_entry(details, merged, party_fields):
+    """``details`` with the kept source entry naming the parties as the merged row does.
+
+    Under a fixed heading two writings of one party no longer hold the row (F84): the row takes the party's own
+    column, and the entry has to say the same, or a package of the case is refused."""
+    from . import source_ledger as ledger
+    if ledger.FIELD not in details or not table_structure_reading.fixed_headings():
+        return details
+    entry = json.loads(details[ledger.FIELD])
+    stated = {field: merged.get(field) or "" for field in party_fields}
+    if entry["kind"] != "financial" or stated == {field: entry["row"][field] for field in party_fields}:
+        return details
+    entry["row"].update(stated)
+    return {**details, ledger.FIELD: json.dumps(entry, ensure_ascii=False, sort_keys=True, separators=(",", ":"))}
+
+
 def _interpret_candidates(row, candidates, mode, *, reference_policy=None, financial=False, source_contract=None,
                           source_roles=False, retain_endpoint_role=False, sign_contract=None, source_ledger=False,
                           corroborate_trade_clock=False, compact_dated_clock=False, bind_named_ledger_parties=False, transaction_status_policy=None,
@@ -9029,7 +9061,8 @@ def _interpret_candidates(row, candidates, mode, *, reference_policy=None, finan
         # particular, signed negatives rejected in A do not become B successes.
         issues = set(filter(None, selected[3].get("validation_issues", "").split(",")))
         if selected[0] is not None or selected[1] == "unresolved" and issues and issues <= {"missing_identity", "conflicting_direction"}:
-            return merged, "accepted", "transaction_valid", {**peer[3], "flow_sha256": flow_digest(merged)}
+            return merged, "accepted", "transaction_valid", {
+                **_kept_entry(peer[3], merged, party_fields), "flow_sha256": flow_digest(merged)}
         return selected
     if selected[0] is None or mode != "A":
         return selected
@@ -14129,7 +14162,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # An account row (开户日期, 余额 elsewhere) is not.
                 sheet_transactions.add(index)
             elif _note_row(row) is not None or index - 1 in kept_notes:
-                if index - 1 in kept_notes or _note_row(stated) is not None:
+                if layout is not None and layout[0] == section and _currency_line(row, layout[1].others):
+                    kept_notes[index] = list(row)
+                elif index - 1 in kept_notes or _note_row(stated) is not None:
                     kept_notes[index] = list(stated)
             member_count += 1
         if len(document["header_rows"]) > 1:

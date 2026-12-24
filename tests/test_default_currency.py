@@ -703,18 +703,30 @@ def test_any_foreign_name_in_another_file_withholds_cny(client, make_case):
 
 
 @pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
-@pytest.mark.parametrize("name,booked", [("张福林", "1.03"), ("美元账户", None)])
-def test_a_table_row_that_is_not_a_transaction_is_read_by_the_same_rule(client, make_case, suffix, name, booked):
-    # A row without its time is a note row; its counterparty 张福林 is a name,
-    # 美元账户 states a currency. The transaction row's own 罗美金 is never read.
+@pytest.mark.parametrize("name", ["张福林", "美元账户"])
+def test_the_party_of_a_payment_without_its_time_names_no_currency(client, make_case, suffix, name):
+    # A row with an account, a side and money is a payment, held or not: what stands under 对方户名 is
+    # its party's name (a heading fixes what its column means, ruling of 2026-12-24).
     cid = make_case(f"Synthetic held row {name}")
     head = [*LEDGER_HEAD.split(","), "对方户名"]
     rows = [head, [*_ledger_row("2026-01-02 10:00:00", "1.03", "98.97").split(","), "罗美金"],
             ["", "SYN-OWN-0001", "SYN-OTHER-0003", "借", "2.05", "96.92", name]]
     source = register(client, cid, ("sheet" + suffix, _encode(rows, suffix)))
     assert source["rows"][3]["reason_code"] == "missing_time"
-    expected = (1, [{"currency": "CNY", "amount": booked}]) if booked else (0, [])
-    assert funds(client, cid) == expected
+    assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "1.03"}])
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+@pytest.mark.parametrize("column", [0, 6], ids=["first cell", "party cell"])
+@pytest.mark.parametrize("name,booked", [("张福林", "1.03"), ("罗美金账户", "1.03"), ("美元账户", None), ("【港币户】", None)])
+def test_a_line_of_the_table_that_only_names_a_currency_withholds_cny(client, make_case, suffix, column, name, booked):
+    # No time, account or money: a line of the table's own, which says what follows is in dollars.
+    cid = make_case(f"Synthetic section line {name}")
+    head, line = [*LEDGER_HEAD.split(","), "对方户名"], [""] * 7
+    line[column] = name
+    rows = [head, line, [*_ledger_row("2026-01-02 10:00:00", "1.03", "98.97").split(","), "罗美金"]]
+    register(client, cid, ("sheet" + suffix, _encode(rows, suffix)))
+    assert funds(client, cid) == ((1, [{"currency": "CNY", "amount": booked}]) if booked else (0, []))
 
 
 @pytest.mark.parametrize("note,booked", [("户名：张福林\n", "1.03"), ("交易明细（美元）\n", None)])
