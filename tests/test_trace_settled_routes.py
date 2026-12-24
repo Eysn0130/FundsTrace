@@ -175,6 +175,7 @@ def test_other_rows_and_books_which_name_no_one(client, make_case, which):
     ({"extra": ("对方标识", C)}, "peer_in_unread_column"),
     ({"extra": ("对方户名/备注", "丙" + C)}, "peer_in_unread_column"),
     ({"extra": ("待核列", C)}, "peer_in_unread_column"),
+    ({"extra": ("交易渠道", "网银6222****0003")}, "peer_in_unread_column"),
 ])
 def test_a_party_written_anywhere_else_stays_open(client, make_case, local, written, reason):
     cid, ids, _ = _case(client, make_case, _unnamed(**written))
@@ -215,13 +216,30 @@ def _reads(value, *, fields=(), heading=""):
 
 
 @pytest.mark.parametrize("written", [
-    "6222000030000003", "6222 0000 3000 0003", "6222****0003", "6222*0003", "6222...0003", "6222…0003", "6222##0003",
-    "6222——0003", "6222●●0003", "*6222000030000003", "6222xxxx0003", "尾号0003", "末四位0003", "(0003)", "NO6222000030000003",
-    "6222000030000003.00", "6.222E+15"])
-def test_a_number_written_with_a_name_or_a_bank_is_the_party(written):
+    C, "6222 0000 3000 0003", "6222,0000,3000,0003", "6222****0003", "6222*0003", "6222...0003", "6222…0003", "6222⋯0003",
+    "6222##0003", "6222——0003", "6222●●0003", "6222-****-0003", "6222(***)0003", "*" + C, "6222xxxx0003", "6222…", "6222*",
+    "…0003", "*0003", "尾号0003", "尾数0003", "末四位0003", "(0003)尾号", "NO" + C, "NRA" + C, C + ".00", "6.222E+15"])
+def test_a_number_written_in_any_column_is_the_party(written):
+    """Whole, masked, or its last digits only; the import read the column as a name, a bank or nothing."""
     assert _reads("丙" + written, fields=["counter_name"]) == "peer_unverified"
     assert _reads("工行" + written, fields=["counter_bank"]) == "peer_unverified"
-    assert _reads(written, heading="对方账号/摘要") == _reads(written, heading="往来户") == "peer_in_unread_column"
+    for heading in ("对方标识", "账号标识", "账号", "往来户", "待核列", "交易类型", "", "标识号", "渠道标识", "客户信息"):
+        assert _reads(written, heading=heading) == "peer_in_unread_column", heading
+    # The import reads these two as the channel, which the bank fills in, not the parties.
+    for heading in ("交易类型", "交易渠道"):
+        assert _reads("网银 " + written, fields=["channel"], heading=heading) == "peer_in_unread_column"
+
+
+@pytest.mark.parametrize("heading", [
+    "对方户名/备注", "对方户名 备注", "对方户名-备注", "对方户名\n备注", "对方户名_备注", "对方户名+备注", "备注【对方账号】", "备注[对方账号]",
+    "摘要及对方账号", "用途:收款人", "对方账户标识", "对方户名备注", "对方账号备注", "对方姓名备注", "对方信息备注", "对方账号\\摘要"])
+def test_each_part_of_a_joint_heading_is_read(heading):
+    assert _reads("丙" + C, heading=heading) == "peer_in_unread_column"
+
+
+def test_a_free_text_column_asks_for_the_party_only_by_its_heading():
+    assert _reads(C, fields=["remarks"], heading="备注【对方账号】") == "peer_in_unread_column"
+    assert _reads("付丙 " + C, fields=["remarks"], heading="备注") is None
 
 
 @pytest.mark.parametrize("value,where", [
@@ -229,9 +247,16 @@ def test_a_number_written_with_a_name_or_a_bank_is_the_party(written):
     ("中国工商银行北京分行", {"fields": ["counter_bank"]}), ("102100099996", {"fields": ["counter_bank"]}),
     ("转账 " + C, {"fields": ["summary"]}), ("付丙 " + C, {"heading": "收款备注"}), ("付丙 " + C, {"heading": "摘要/用途"}),
     ("个人", {"heading": "对方类型"}), ("转账", {"heading": "付款方式"}), ("贷", {"heading": "交易方向"}),
-    ("2026-05-01 10:00:00", {"heading": "收款时间"}), ("20.01", {"heading": "付款金额"}),
+    ("转账", {"heading": "收款/付款方式"}), ("转出", {"heading": "转入/转出标志"}), ("20.01", {"heading": "收款/付款金额"}),
+    ("2026-05-01 10:00:00", {"heading": "收款时间"}), ("2026-05-01 10:00:00", {"heading": "入账日"}), ("20260501", {"heading": "起息日"}),
+    ("12,345,678.90", {"heading": "税费"}), ("10.0.10.12", {"heading": "登录地"}), ("00-1B-44-11-3A-07", {"heading": "网卡"}),
     ("202605010000123456", {"heading": "凭证号"}), ("8800123456", {"heading": "客户号"}), ("0001", {"heading": "子账户序号"}),
-    ("10.0.0.12", {"heading": "IP地址"}), (A, {"heading": "收款账号"}), ("无", {"heading": "对方账号"})])
+    ("202605010000123456", {"heading": "参考号"}), ("202605010000123456", {"heading": "商户订单号"}),
+    ("202605010000123456", {"heading": "汇款流水号"}), ("20260501 10:00:00", {"heading": "交易时点"}),
+    ("2026-05-01", {"heading": "付款日"}), ("1000000000", {"heading": "可用额度"}), ("20.01", {"heading": "转出额"}),
+    ("网银", {"heading": "交易渠道", "fields": ["channel"]}), ("转账0102", {"heading": "交易类型", "fields": ["channel"]}),
+    ("1001", {"heading": "账户类型"}), ("TX1002", {"heading": "交易代码"}), ("102100099996", {"heading": "开户行号"}),
+    (A, {"heading": "收款账号"}), (A, {"heading": "待核列"}), ("无", {"heading": "对方账号"})])
 def test_what_names_no_account_is_no_party(value, where):
     assert _reads(value, **where) is None
 
@@ -262,18 +287,21 @@ def test_a_same_amount_receipt_elsewhere_may_be_the_other_side(client, make_case
 
 
 @pytest.mark.parametrize("name,holder,before,after", [("丙", "甲", "proven", "pending"), ("", "丙", "pending", "proven")])
-def test_the_holder_told_by_the_numbers_own_ledger_decides_the_step_again(client, make_case, name, holder, before, after):
+@pytest.mark.parametrize("card", [None, "6222000055550003"], ids=["account", "card"])
+def test_the_holder_told_by_the_numbers_own_ledger_decides_the_step_again(client, make_case, card, name, holder, before, after):
     cid, ids, _ = _case(client, make_case, _unnamed())
     anchor = ids[B, A, "100.03"]
     _, drawn = _ends(ids, anchor)
     trace(client, cid, anchor)
     canvas = {"proven": drawn, "pending": {int(anchor)}}
     raw = statement(E, ("2026-05-03 10:00:00", "PAYER", "进", "20.01"), ("2026-05-03 11:00:00", B, "进", "7.00"))
-    imported(client, cid, raw.replace(b",PAYER,,", f",{C},{name},".encode()), "other.csv")
+    imported(client, cid, raw.replace(b",PAYER,,", f",{card or C},{name},".encode()), "other.csv")
     assert _step(client, cid, anchor)["status"] == before and _drawn(client, cid) == canvas[before]
     # Neither its amounts nor its days are near the step's.
     raw = statement(C, ("2026-01-05 10:00:00", B, "进", "55.00"), ("2026-01-06 11:00:00", B, "进", "56.00"))
-    last = imported(client, cid, raw.replace("丙".encode(), holder.encode()), "holder.csv")["result"]
+    lines = raw.decode().replace("丙", holder).splitlines()
+    raw = "\n".join([lines[0] + ",本方卡号", *(f"{line},{card or ''}" for line in lines[1:])]) + "\n"
+    last = imported(client, cid, raw.encode(), "holder.csv")["result"]
     assert _step(client, cid, anchor)["status"] == after and _drawn(client, cid) == canvas[after]
     _withdraw(client, cid, last)
     assert _step(client, cid, anchor)["status"] == before and _drawn(client, cid) == canvas[before]

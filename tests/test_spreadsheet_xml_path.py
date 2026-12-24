@@ -30,6 +30,7 @@ sandbox = tempfile.mkdtemp(prefix="funds-trace-xml-path-")
 os.environ["FUND_DATA_DIR"] = str(Path(sandbox) / "data")
 os.environ["MPLCONFIGDIR"] = str(Path(sandbox) / "matplotlib")
 from app import table_import
+from app.workbook_export import TableWorkbook
 import openpyxl.xml
 import pandas as pd
 from openpyxl import Workbook
@@ -72,8 +73,8 @@ read = {name: plain(table_import._excel(base64.b64decode(blob), ".xlsx")) for na
 written = {name: base64.b64encode(book(build)).decode() for name, build in (("ledger", ledger), ("wide", wide))}
 frame = pd.DataFrame({"流水ID": ["1", "2"], "交易金额": ["120.50", None], "摘要": ["=SUM(A1)", "合成"]})
 stream = io.BytesIO()
-with pd.ExcelWriter(stream, engine="openpyxl") as writer:
-    frame.to_excel(writer, index=False, sheet_name="追踪流水")
+with TableWorkbook(stream) as writer:
+    writer.add(frame, "追踪流水")
 exported = {}
 with zipfile.ZipFile(io.BytesIO(stream.getvalue())) as archive:
     for member in archive.infolist():
