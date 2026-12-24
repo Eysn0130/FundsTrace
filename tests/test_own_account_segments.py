@@ -38,6 +38,7 @@ def of(first=None, second=None):
     [["账号：" + SECOND, "户名：乙"]],
     [["账号：" + SECOND, "户名：乙"], HEAD],
     [["合成银行对账单"], ["账号：" + SECOND], ["户名：乙"], HEAD],
+    [["账号", SECOND]], [["户名：甲", "", "", "", "账号：" + FIRST], ["账号：", SECOND, "户名：乙"]],
     [["账号：" + FIRST, "合计"], ["账号：" + SECOND]],
 ])
 def test_each_statement_takes_its_own_account(own, between):
@@ -111,6 +112,15 @@ def test_a_holder_first_named_between_the_rows_is_the_accounts():
 
 def test_a_card_right_below_the_heading_is_the_accounts():
     assert owners(TOP, HEAD, ["卡号：" + SECOND], *ONE, *TWO) == of("1", "1")
+
+
+def test_every_carrier_reads_the_units_of_a_later_table_alike(client, make_case):
+    rows = [[*TOP, *[""] * 5], [*HEAD, ""], [*ONE[0], ""], ["账号：" + SECOND, *[""] * 6], [*HEAD, "单位"],
+            [*flow(3, "进", "50.00", ""), "万元"], [*flow(4, "出", "5.00", ""), "万元"]]
+    text = io.StringIO()
+    csv.writer(text).writerows(rows)
+    for carrier, (*_rest, flows) in carried(client, make_case, "单位.csv", text.getvalue().encode()).items():
+        assert sorted(float(flow[2]) for flow in flows) == [100, 50000, 500000], carrier
 
 
 def test_every_carrier_reads_the_accounts_alike(client, make_case):
