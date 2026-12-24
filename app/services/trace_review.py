@@ -747,7 +747,8 @@ def _reported_debit(case_id, own, locator, physical, candidates, postings, rows,
     debit = by_position[target]
     if (debit["self_account"] != debit["payer_account"]
             or (debit["raw_payee_account"] != peer["value"].strip() if source_navigation
-                else debit["self_account"] != debit["payee_account"])):
+                # The cell bears the own number (read above): one posting of the account, its other end blank (own_transfers).
+                else debit["payee_account"] not in (None, "", debit["self_account"]))):
         return None
     for number, row in by_position.items():
         if row["id"] not in rows:

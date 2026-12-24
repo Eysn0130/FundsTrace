@@ -1450,7 +1450,6 @@ def con():
                     from source_effective_flows f
                     {endpoint_joins}
                     {key_joins}""")
-                own_transfers.refresh(candidate)
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 # One case's effective flows, computed from that case's rows alone: a reader of one case
                 # passes it here instead of filtering effective_flows, whose lookups run over every case.
@@ -1509,6 +1508,7 @@ def con():
                       select *,row_number() over(partition by case_id,account order by
                         source='manual' desc,marked_at desc,raw_account) choice from effective_main_account_declarations
                     ) select case_id,account,name,source,marked_at,raw_account from ranked where choice=1""")
+                own_transfers.refresh(candidate)
                 # Every record a fold joins, with the record that represents its
                 # fact: a same-side payment judged one (same_side_folds) joins its
                 # kept record, and that record its two-ledger mirror (mirror_pairs).

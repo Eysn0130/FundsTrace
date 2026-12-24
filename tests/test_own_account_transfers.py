@@ -412,3 +412,121 @@ def test_the_canvas_its_window_and_the_relation_sums_state_what_the_account_page
         assert [node[key] for key in ("in_totals", "out_totals", "terminal_subtotals")] == [
             drawn[key] for key in ("in_totals", "out_totals", "terminal_subtotals")]
         assert (shown["summary"]["selected_count"], shown["summary"]["excluded_non_graphable_count"]) == (6, 0)
+
+
+def _alike(rows, head=FLAGGED):
+    """A bank table of A whose counterparty cell bears A itself, as kept before F80: both ends are A."""
+    return _csv(head, [[row[0], A, SHOP if row[1] == SHOP else A, *row[2:]] for row in rows])
+
+
+# 出 beside a minus. The last two of the day share a second, so no step of the balances stands alone (_BY_BALANCE).
+TAKEN_BACK = [["2026-01-05 10:00:00", SHOP, "进", "1000.00", "1000.00", "CNY", "转账"],
+              ["2026-01-06 10:00:00", A, "出", "300.00", "700.00", "CNY", "转账"],
+              ["2026-01-07 10:00:00", SHOP, "出", "20.00", "680.00", "CNY", "消费"],
+              ["2026-01-08 10:00:00", A, "出", "-50.00", "730.00", "CNY", "转账"],
+              ["2026-01-08 10:00:00", SHOP, "出", "7.00", "723.00", "CNY", "消费"],
+              ["2026-01-09 10:00:00", SHOP, "进", "10.00", "733.00", "CNY", "转账"]]
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+def test_a_negative_the_reading_took_by_the_balance_counts_that_way(client, database, make_case, monkeypatch, newest_first):
+    """733 = 1,000 + 50 + 10 - 300 - 20 - 7. The record names its basis only; the ends say nothing."""
+    from app import table_structure_reading
+    monkeypatch.setattr(table_structure_reading, "own_counterparty", lambda: False)
+    case_id = make_case("SYN inside, negative")
+    _import(client, case_id, "book.csv", _alike(TAKEN_BACK[::-1] if newest_first else TAKEN_BACK))
+    assert database.q("select count(*) n from flows where case_id=? and payer_account=payee_account", [case_id])[0]["n"] == 2
+    assert _sums(client, case_id) == (6, "1060.00", "327.00", {SHOP: ("1010.00", "27.00")})
+
+
+def test_a_sign_alone_says_the_way_of_a_row_stored_alike(client, database, make_case, monkeypatch):
+    """No flag column: -300 left, 50 came back."""
+    from app import table_structure_reading
+    monkeypatch.setattr(table_structure_reading, "own_counterparty", lambda: False)
+    case_id = make_case("SYN inside, signs")
+    rows = [["2026-01-05 10:00:00", SHOP, "1000.00", "CNY"], ["2026-01-06 10:00:00", A, "-300.00", "CNY"],
+            ["2026-01-07 10:00:00", SHOP, "-20.00", "CNY"], ["2026-01-08 10:00:00", A, "50.00", "CNY"]]
+    _import(client, case_id, "book.csv", _alike(rows, ["交易时间", "本方账号", "对方账号", "带符号交易金额", "币种"]))
+    assert database.q("select count(*) n from flows where case_id=? and payer_account=payee_account", [case_id])[0]["n"] == 2
+    assert _sums(client, case_id) == (4, "1050.00", "320.00", {SHOP: ("1000.00", "20.00")})
+
+
+NAMED = ["交易时间", "本方账号", "对方账号", "对方户名", "收付标志", "交易金额", "余额", "币种"]
+JIA = [["2026-01-05 10:00:00", A, SHOP, "乙", "进", "1000.00", "1000.00", "CNY"],
+       ["2026-01-06 10:00:00", A, A, "甲", "出", "300.00", "700.00", "CNY"],
+       ["2026-01-08 10:00:00", A, A, "甲", "进", "50.00", "750.00", "CNY"]]
+
+
+def _found(database, case_id):
+    return [(row["direction"], row["own"]) for row in database.q(
+        "select direction,own from own_transfers where case_id=? order by flow_id", [case_id])]
+
+
+@pytest.mark.parametrize("raw", [_csv(FLAGGED, BOOK), _csv(FLAGGED, [[*row[:2], A if row[2] == CARD else row[2], *row[3:]] for row in BOOK]),
+                                 _fixed(CARD)], ids=["card", "account", "fixed"])
+def test_a_restored_case_states_the_same_moves(client, database, make_case, raw):
+    from test_mirror_pending_groups import export_import
+    case_id = make_case("SYN inside, restored")
+    _import(client, case_id, "book.zip" if raw[:2] == b"PK" else "book.csv", raw)
+    if raw[:2] != b"PK":
+        _card_stated(client, case_id)
+    found, sums, drawn = _found(database, case_id), _sums(client, case_id), _drawn(client, case_id)[:2]
+    assert found == [("out", True), ("in", True)]
+    _, restored = export_import(client, case_id)
+    assert database.q("select 1 from import_identity_cells where case_id=?", [restored]) == []
+    assert (_found(database, restored), _sums(client, restored), _drawn(client, restored)[:2]) == (found, sums, drawn)
+
+
+def test_a_main_account_that_names_the_holder_is_read_at_once(client, database, make_case):
+    """甲 is another party's name until the main account says A is 甲's."""
+    case_id = make_case("SYN inside, main account")
+    _import(client, case_id, "book.csv", _csv(NAMED, JIA))
+    revision = lambda: database.q("select revision from analysis_state where case_id=?", [case_id])[0]["revision"]
+    assert _found(database, case_id) == [("out", False), ("in", False)]
+    before = revision()
+    body = {"case_id": case_id, "account": A, "name": "甲"}
+    assert client.post("/api/main-accounts", json=body).status_code == 200
+    assert _found(database, case_id) == [("out", True), ("in", True)] and revision() != before
+    before = revision()
+    assert client.request("DELETE", "/api/main-accounts", json={"case_id": case_id, "account": A}).status_code == 200
+    assert _found(database, case_id) == [("out", False), ("in", False)] and revision() != before
+
+
+def test_a_card_marked_before_a_table_says_whose_it_is_names_the_holder(client, database, make_case):
+    case_id = make_case("SYN inside, card marked first")
+    _import(client, case_id, "book.csv", _csv(NAMED, [*JIA, ["2026-01-09 10:00:00", A, CARD, "甲", "出", "5.00", "745.00", "CNY"]]))
+    body = {"case_id": case_id, "account": CARD, "name": "甲"}
+    assert client.post("/api/main-accounts", json=body).status_code == 200
+    assert _found(database, case_id) == [("out", False), ("in", False)]
+    _card_stated(client, case_id)
+    assert _found(database, case_id) == [("out", True), ("in", True), ("out", True)]
+
+
+@pytest.mark.parametrize("holder,own", [("甲", True), ("丙", False)])
+def test_the_account_table_names_the_holder(client, database, make_case, holder, own):
+    """The fixed bank table has no column for the own name; 账户资料表 beside it has."""
+    from test_folder_evidence import accepted, account
+    case_id = make_case("SYN inside, account table")
+    book = table("transaction", [transaction(**{
+        "交易账号": A, "交易卡号": CARD, "交易时间": row[0], "收付标志": row[4], "交易金额": row[5], "交易余额": row[6],
+        "交易对手账卡号": row[2], "对手户名": row[3], "交易流水号": f"SYN-{number}"}) for number, row in enumerate(JIA)])
+    accepted(client, case_id, [("syn/流水.csv", book),
+                               ("syn/账户.csv", table("account", [account(A, CARD, **{"账户开户名称": holder})]))])
+    assert _found(database, case_id) == [("out", own), ("in", own)]
+    # Each record counts once in A's ledger, whatever it names.
+    entry = next(item for item in _get(client, "/api/account-registry", case_id=case_id, with_activity=True)["items"] if item["cnt"] == 3)
+    assert (entry["in_totals"][0]["amount"], entry["out_totals"][0]["amount"]) == ("1050.00", "300.00")
+
+
+def test_a_named_own_number_counts_once_in_a_workbook_inside_an_archive(client, make_case):
+    """There the identity evidence fills both ends with A again: 丁 paid nothing twice."""
+    import openpyxl
+    from test_folder_evidence import archive as packed
+    case_id = make_case("SYN inside, workbook in an archive")
+    book, stream = openpyxl.Workbook(), io.BytesIO()
+    for row in [NAMED, *([*row[:3], "丁" if row[3] == "甲" else row[3], *row[4:]] for row in JIA)]:
+        book.active.append(row)
+    book.save(stream)
+    _import(client, case_id, "book.zip", packed([("syn/流水.xlsx", stream.getvalue())]))
+    entry = next(item for item in _get(client, "/api/account-registry", case_id=case_id, with_activity=True)["items"] if item["cnt"] == 3)
+    assert (entry["in_totals"][0]["amount"], entry["out_totals"][0]["amount"]) == ("1050.00", "300.00")
