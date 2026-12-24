@@ -11,6 +11,7 @@ by hand from these rows.
 """
 import csv
 import io
+import json
 
 import pytest
 
@@ -286,7 +287,11 @@ def test_a_narrower_view_names_its_frame_figures_as_the_whole_canvas(client, mak
     cid, _ = scene(client, make_case)
     # The first frame draws A paying D; the view keeps A alone, as a neighborhood can.
     shown, answers = played_in_controller(client, cid, tmp_path, start="", end="", scope_accounts=["SYN-A"])
-    assert any(key.startswith("/api/graph/view\n") for key in answers)
+    # The narrower view was asked for on its own, and its frame equals that moment read from the database.
+    frames = [json.loads(body) for path, body in (key.split("\n", 1) for key in answers) if path.endswith("/frame")]
+    [narrower] = [body for body in frames if body.get("scope") == "visible"]
+    assert (narrower["visible_accounts"], narrower["until"]) == (["SYN-A"], "2026-03-04 09:00:00")
+    assert playback_frames.view(client, narrower).status_code == 200
     assert shown["errors"] == []
     sentence = "全画布本帧：" + SENTENCE + "（可能大于当前可见子图）"
     frame, description, html = frame_sentences(client, shown)
