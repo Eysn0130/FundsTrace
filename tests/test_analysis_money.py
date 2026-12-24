@@ -192,19 +192,19 @@ def test_all_algorithms_and_report_overview_share_one_source_snapshot(client, da
     case = make_case()
     insert_flow(database, case, "IN", "HUB", "1000.01")
     insert_flow(database, case, "HUB", "OUT", "1000.01", minute=1)
-    original_query = analytics.db_q
+    original_read = analytics._read_facts
     loads = []
 
-    def read_then_concurrent_import(sql, params):
-        rows = original_query(sql, params)
-        loads.append(params[0])
+    def read_then_concurrent_import(case_id):
+        rows = original_read(case_id)
+        loads.append(case_id)
         # The completed read is the analysis snapshot; later imports must not
         # change only some algorithms or the report's overview.
         insert_flow(database, case, "LATER", "HUB", "1000.02", minute=2)
         insert_flow(database, case, "HUB", "LATE-OUT", "1000.02", minute=3)
         return rows
 
-    monkeypatch.setattr(analytics, "db_q", read_then_concurrent_import)
+    monkeypatch.setattr(analytics, "_read_facts", read_then_concurrent_import)
     response = client.post("/api/analysis/report", json={"case_id": case, "params": {"ff_tolerance": 0}})
     assert response.status_code == 200
     encoded = re.search(r'<script type="application/json" id="funds-trace-report-data">(.*?)</script>', response.text, re.S)

@@ -376,7 +376,8 @@ def _headroom(reason):
             # increase. Restore before this write uses the old high limit.
             _set_memory_limit(c, previous)
             _headroom_text = None
-    _active_headroom, _headroom_thread = (target, workers), threading.get_ident()
+        # Set before a snapshot can open: a page beside this write reads it (analysis_snapshot.beside_writes).
+        _active_headroom, _headroom_thread = (target, workers), threading.get_ident()
     try:
         yield target
     finally:
