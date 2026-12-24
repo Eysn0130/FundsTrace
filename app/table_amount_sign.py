@@ -876,8 +876,8 @@ class _Ledgers:
         return day if (_book(fact), day) in self.days else fact["time"]
 
     def follows(self, rows):
-        """How many of the rows move the balance of the one before to their own."""
-        return sum(None not in (self.balance(one), self.balance(two)) and self.balance(one) + self.change(
+        """How many of the rows move the balance of the one before to their own; one without an amount moves none."""
+        return sum(None not in (self.balance(one), self.balance(two), two["amount"]) and self.balance(one) + self.change(
             two, _read(two, self.majorities)) == self.balance(two) for one, two in zip(rows, rows[1:]))
 
     def place(self, fact):
