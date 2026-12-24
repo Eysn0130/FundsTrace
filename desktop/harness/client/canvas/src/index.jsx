@@ -187,7 +187,8 @@ function Board({initial, resourceAddress, slot, host}) {
   // A newer file (the Agent drew on it, another window saved) replaces what is shown; it becomes an undo step.
   const adopt = useCallback(latest => {
     let next;
-    try { next = JSON.parse(latest.text); } catch { return; }
+    // An empty file is an empty board, as it is when opened and when merged (normal).
+    try { next = latest.text.trim() ? JSON.parse(latest.text) : {nodes: [], edges: []}; } catch { return; }
     if (!next || typeof next !== 'object' || Array.isArray(next)) return;
     const read = fromCanvas(next), compact = compactOf(read.nodes, read.edges, next), h = history.current;
     doc.current = next; base.current = latest.hash; h.file = compact; h.sent = null; h.unsaved = false; h.restoring = false;
@@ -445,7 +446,7 @@ export function makeBody(host) {
     if (ready && !opened.current?.initial.doc) {
       let initial;
       try { initial = {text: content.text, doc: content.text.trim() ? JSON.parse(content.text) : {nodes: [], edges: []}}; } catch { initial = {error: true}; }
-      opened.current = {address: resourceAddress, initial};
+      opened.current = {initial};
     }
     const initial = opened.current?.initial;
     if (initial?.error) return <div className="ftc-failed">这个白板文件不是有效的 JSON Canvas，未作改动。</div>;

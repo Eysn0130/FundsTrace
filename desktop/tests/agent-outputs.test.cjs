@@ -126,6 +126,10 @@ test('a board named in full is found inside its case folder on either platform, 
   for (const outside of ['D:/b.canvas', 'D:/a/../b.canvas', 'D:/ab/b.canvas', 'D:/a', 'E:/a/b.canvas', '//server/share/a/b.canvas',
     '\\\\server\\share\\b.canvas', '/a/b.canvas', 'D:/a/../../b.canvas']) assert.equal(caseRelative('D:\\a', outside, win), '', outside);
   assert.equal(caseRelative('\\\\server\\share\\a', '//server/share/a/b.canvas', win), 'b.canvas');
+  for (const outside of ['\\\\?\\D:\\a\\b.canvas', '//?/D:/a/b.canvas', '\\\\.\\D:\\a\\b.canvas', 'D:/a/']) assert.equal(caseRelative('D:\\a', outside, win), '', outside);
+  assert.equal(caseRelative('D:\\a', 'D:/a/图/b.canvas/', win), '图/b.canvas');
+  // Drive-relative names are not absolute: they stay as written and resolveOutput refuses them.
+  for (const relative of ['D:', 'D:b.canvas']) assert.equal(caseRelative('D:\\a', relative, win), relative);
   assert.equal(caseRelative('/work/a', '/work/a/图/b.canvas', posix), '图/b.canvas');
   for (const outside of ['/work/b.canvas', '/work/a/../b.canvas', '/work/ab/b.canvas', '/work/a', '/work/A/b.canvas'])
     assert.equal(caseRelative('/work/a', outside, posix), '', outside);

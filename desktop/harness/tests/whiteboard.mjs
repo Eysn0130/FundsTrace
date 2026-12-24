@@ -6,7 +6,7 @@
 //   [FT_PLAYWRIGHT_MODULE=<playwright>] node desktop/harness/tests/whiteboard.mjs
 // Checks: a line's arrow points the way it was dragged, from and to each side; undo and redo keep working after
 // saves and reach the file, also clicked in a row and across leaving the tab; a change made elsewhere shows, becomes
-// an undo step, and is kept under an unsaved edit (cards just added here go on top of it, anything else gives way),
+// an undo step, and is kept under an unsaved edit (merged card by card: what only this board changed stays, the file wins where both did),
 // also one made the moment the board is opened again; two panes on one file follow each other and lose no card; the
 // view stays put across saves; new cards do not pile up; a line's text follows the theme.
 import assert from 'node:assert/strict';
@@ -44,6 +44,7 @@ const host = {
   async read(id, known) {
     await wait(lag.read);
     const now = hash(), text = file.text;
+    window.__afterRead?.(text);
     await wait(lag.read);
     return known === now ? {hash: now} : {hash: now, text};
   },
@@ -301,6 +302,31 @@ try {
     await page.getByRole('button', { name: '文字卡', exact: true }).click(); await page.waitForTimeout(2500);
     assert.equal(await page.evaluate(() => window.__file.text), broken, 'the unreadable file is left exactly as it was');
     assert.notEqual(await page.locator('.ftc-state').innerText(), '已保存');
+    assert.deepEqual(board.errors, []);
+    await page.close();
+  }
+  for (const restored of [true, false]) {
+    // Something else rewrites the file by emptying it first. A card added here meanwhile meets the empty file: once
+    // the file is whole again every card is there with the new one, and a file left empty is written once, not in a loop.
+    const board = await open({ nodes: [card('甲', 0, 0), card('乙', 0, 300), card('丙', 400, 150)], edges: [] });
+    const { page } = board;
+    await page.locator('.react-flow__node').nth(2).waitFor(); await page.waitForTimeout(600);
+    const states = []; await page.exposeFunction('__state', text => { if (states.at(-1) !== text) states.push(text); });
+    await page.evaluate(() => new MutationObserver(() => window.__state(document.querySelector('.ftc-state')?.textContent ?? '')).observe(document.body, { subtree: true, childList: true, characterData: true }));
+    // The file is whole again right after the board has read it empty.
+    await page.evaluate(([restored, whole]) => {
+      window.__writes = 0; window.__elsewhere('');
+      window.__afterRead = text => { if (restored && text === '') { window.__afterRead = null; window.__elsewhere(whole); } };
+    }, [restored, JSON.stringify({ nodes: [card('甲', 0, 0), card('乙', 0, 300), card('丙', 400, 150), card('别处', 700, 0)], edges: [] })]);
+    await page.getByRole('button', { name: '文字卡', exact: true }).click();
+    await page.waitForFunction(() => window.__writes >= 1, null, { timeout: 8000 });
+    await page.waitForTimeout(5000);
+    const ids = (await board.saved()).nodes.map(node => node.id);
+    if (restored) { assert.equal(ids.length, 5, ids.join()); for (const id of ['甲', '乙', '丙', '别处']) assert.ok(ids.includes(id), id + ' is kept: ' + ids.join()); }
+    else assert.equal(ids.length, 1, 'the emptied file holds the card added here: ' + ids.join());
+    assert.equal(await page.locator('.react-flow__node').count(), ids.length);
+    assert.ok(await page.evaluate(() => window.__writes) <= 2 && states.length <= 6, `settles: ${await page.evaluate(() => window.__writes)} writes, ${states.join('>')}`);
+    assert.equal(await page.locator('.ftc-state').innerText(), '已保存');
     assert.deepEqual(board.errors, []);
     await page.close();
   }
