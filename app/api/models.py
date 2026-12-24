@@ -1353,7 +1353,7 @@ class SameSidePairCandidate(ContractModel):
     # match only in part ("related", F47); the same numbers on rows of two files
     # that a source read through its originals does not prove one row
     # ("unproved", ruling 2026-12-04 item 1).
-    relation: Literal["possible", "related", "unproved"]
+    relation: Literal["possible", "related", "unproved", "shared"]
     # "excluded": one record is already judged the same payment as a record
     # whose number differs from the other's part by part.
     judged: Literal["same", "separate", "excluded"] | None

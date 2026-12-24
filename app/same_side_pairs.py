@@ -74,7 +74,7 @@ VERDICTS = ("same", "separate", "open")
 # blank or placeholder beside a stated number is "possible", two stated
 # numbers that differ are "distinct".
 # v10: one unused optional description cannot hide a B1 number question.
-RELATIONS = {"possible": "编号写法可能相同", "related": "关联编号对应、事实部分相符",
+RELATIONS = {"possible": "编号写法可能相同", "shared": "流水号还写在别的交易上，不能证明是不是同一笔", "related": "关联编号对应、事实部分相符",
              "unproved": "编号相同、原件比对未能证明是同一行"}
 # F47 ruling item 4: two observations a related number links are one payment
 # when the times are at most this many seconds apart (and the rest equal).
@@ -386,6 +386,43 @@ def _links(case_id):
     return full, pairs - full, rows
 
 
+def _shared_numbers(case_id):
+    """``(pairs, rows)``: flows of equal facts whose differing transaction numbers prove no second payment.
+
+    The import marks such a row (``import_posting_overlap.NUMBER_QUESTION``): its number, or the registered row's,
+    stands beside other payments too, or is a voucher's, and no balance says more. Both count, a pending pair.
+    Two flows one file states apart are two payments (ruling D3), whatever their numbers."""
+    marked = [row["flow_id"] for row in db.q_raw("""
+            select distinct fs.flow_id from import_records r
+            join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+            where r.case_id=? and r.disposition='imported' and contains(r.details_json,?)""",
+                                             [case_id, f'"{import_posting_overlap.NUMBER_QUESTION}"'])]
+    if not marked:
+        return set(), {}
+    found = db.q_raw(f"""
+            with asked as materialized (select * from flows where case_id=? and id in (select unnest(?::bigint[])))
+            select a.id as asked,f.id from flows f join asked a on f.case_id=a.case_id and f.id<>a.id
+              and f.amount=a.amount and f.currency=a.currency
+              and (f.trade_time_utc is not null)=(a.trade_time_utc is not null)
+              and coalesce(f.trade_time_utc,f.trade_time)=coalesce(a.trade_time_utc,a.trade_time)
+              and coalesce(f.payer_account,'')=coalesce(a.payer_account,'')
+              and coalesce(f.payee_account,'')=coalesce(a.payee_account,'')
+              and coalesce(f.self_account,'')=coalesce(a.self_account,'')
+              and coalesce(f.trade_no,'')<>coalesce(a.trade_no,'')
+              and (f.balance is null or a.balance is null)
+            where f.id in (select id from {db.case_source_flows(case_id)} where case_id=?)
+              and a.id in (select id from {db.case_source_flows(case_id)} where case_id=?)""",
+                    [case_id, marked, case_id, case_id])
+    pairs = {(min(row["asked"], row["id"]), max(row["asked"], row["id"])) for row in found}
+    rows = _rows(case_id, {flow_id for pair in pairs for flow_id in pair}) if pairs else {}
+    files = {flow_id: {row["member_sha256"] for row in listed} for flow_id, listed in rows.items()}
+    confirmed = _confirmed(case_id, list(rows))
+    pairs = {(left, right) for left, right in pairs if left in files and right in files
+             and not files[left] & files[right] and not {left, right} & set(confirmed)}
+    return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
+
+
 # The key the mapped transaction number takes in a row's number vector (F77):
 # an own number, as an unmapped 交易流水号 cell of another file would be.
 TRADE_KEY = "交易流水号"
@@ -574,6 +611,9 @@ def _groups(case_id):
     summary_scope = {}
     candidates = _candidates(case_id, summary_scope)
     full, partial, link_rows = _links(case_id)
+    shared, shared_rows = _shared_numbers(case_id)
+    partial = {**dict.fromkeys(shared, "shared"), **dict.fromkeys(partial, "related")}
+    link_rows = {**shared_rows, **link_rows}
     rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
     for flow_id, found in link_rows.items():
         rows.setdefault(flow_id, found)
@@ -648,14 +688,14 @@ def _with_links(groups, full, partial, rows):
     for group in groups:
         for flow_id in group["members"]:
             joined.union(group["members"][0], flow_id)
-    for left, right in full | partial:
+    for left, right in full | partial.keys():
         joined.union(left, right)
     parts = defaultdict(list)
     for index, group in enumerate(groups):
         parts[joined.find(group["members"][0])].append((index, group))
     linked, ruled = defaultdict(dict), defaultdict(set)
-    for pair in partial:
-        linked[joined.find(pair[0])][frozenset(pair)] = "related"
+    for pair, relation in partial.items():
+        linked[joined.find(pair[0])][frozenset(pair)] = relation
     for pair in full:
         ruled[joined.find(pair[0])].add(pair)
     for root in (*linked, *ruled):
@@ -1338,7 +1378,7 @@ def note(count, outside=0):
     """The export sentence for same-side groups still open, or ""."""
     parts = []
     if count:
-        parts.append(f"另有同侧可能重复的记录 {count} 组（编号写法可能相同，关联编号对应而事实部分相符，或编号相同而原件比对未能证明是同一行），暂按原始记录分别计，待认定")
+        parts.append(f"另有同侧可能重复的记录 {count} 组（编号写法可能相同，关联编号对应而事实部分相符，编号相同而原件比对未能证明是同一行，或流水号还写在别的交易上），暂按原始记录分别计，待认定")
     if outside:
         parts.append(f"另有 {outside} 组同侧可能重复的记录只有一条在本图中，与之可能重复的记录不在本图，暂按原始记录分别计，待认定")
     return "；".join(parts)
