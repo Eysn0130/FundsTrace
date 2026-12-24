@@ -52,7 +52,22 @@ const history = {
     return {...state,pending};
   },
 };
-const read = session => session?.readonlyView().evaluateState(history);
+// The released session API also exposes the immutable ordered log.
+// Fail closed if any part of the inherited prefix cannot be read.
+function read(session) {
+  if (!session) return;
+  const view = session.readonlyView();
+  if (typeof view.evaluateState === 'function') return view.evaluateState(history);
+  const end = session.seq;
+  if (!Number.isSafeInteger(end) || end < 0) throw Error('Incomplete session log');
+  let state = history.init();
+  for (let seq = 0; seq < end; ++seq) {
+    const event = session.eventAt(seq);
+    if (!event || event.seq !== seq) throw Error('Incomplete session event');
+    state = history.apply(state, event);
+  }
+  return state;
+}
 
 export function protectHistory(ctx, {local, unavailable, current, verify}) {
   const lookup = id => id && ctx.get('sessions').get(id);

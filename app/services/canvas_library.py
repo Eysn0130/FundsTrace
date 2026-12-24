@@ -1,0 +1,173 @@
+"""One case tool for the canvas: what the case's own documents say, quoted by the program.
+
+A question often sets the books against a contract. The model names the contract or the words to look for; the
+documents, the clauses and how the agreed price and what was paid differ are the program's. No amount or conclusion about a document is taken from the model's words.
+"""
+from dataclasses import dataclass
+from decimal import Decimal
+import re
+
+from .canvas_flows import plain
+from .knowledge import library, lookup
+
+NAME = "case_library_search"
+DESCRIPTION = ("查本案知识库里的合同、协议、笔录等文字资料，返回资料名和原文。问题提到合同、编号或约定时用它，不要用命令或读文件去找。"
+               "钱实际转了多少仍用 case_db_summary。两边是否一致由程序比对。")
+SCHEMA = {"type": "object", "additionalProperties": False, "required": ["query"], "properties": {
+    "query": {"type": "string", "minLength": 1, "maxLength": 120,
+              "description": "合同编号和要找的内容，用空格隔开，如 HT-001 价款"}}}
+NUMBER = re.compile(r"(?<![A-Za-z0-9])(?=[A-Za-z0-9_/-]*\d)[A-Za-z]{1,8}[A-Za-z0-9]*(?:[-_/][A-Za-z0-9]+)+(?![A-Za-z0-9])")
+ABOUT = re.compile(r"合同(?!款)|协议|笔录|知识库|资料里|约定")
+_PRICE = re.compile(r"(?:合同|协议)?(?:总?价款|总价|总金额|总额)|合同金额|协议金额")
+# A price that is still open, partial or of another agreement settles nothing.
+_OPEN = re.compile(r"暂定|暂估|预计|不超过|不低于|以上|以下|约为|变更|调整|原定|原价|修订|补充|另行|若|如果|违约|赔偿|已付|未付|支付至|尾款|首付|预付|定金|%|％|不含|除外")
+# Said beside the price or anywhere else, these may change or divide it. The person is told which.
+_CHANGED = re.compile(r"第[一二三四五六七八九十\d]+[期次笔批]|分期|每[年季月周日天吨台件个次套米]|单价|改为|更改|变更|调整|作废|取消|无效|失效|草稿|解除|终止"
+                      r"|折|优惠|减免|减价|下调|上调|扣减|抵扣|抵销|另付|另计|增加|追加|修订|补充协议|协商|结算")
+CLAUSES, WIDTH, DOCUMENTS = 6, 220, 3
+
+
+@dataclass(frozen=True)
+class Agreed:
+    """The one price a single document gives for the one contract asked about."""
+    number: str
+    document: str
+    amount: Decimal
+    currency: str
+    text: str
+    open: str = ""  # Why this price is set against nothing.
+    hints: str = ""
+
+
+def numbers(text):
+    return list(dict.fromkeys(match[0].upper() for match in NUMBER.finditer(text)))
+
+
+# The number of a payment reads like a contract's.
+_PAYMENT = re.compile(rf"(?:流水|交易|订单|凭证|单)(?:编?号码?)?(?:是|为|[：:])?\s*(?:{NUMBER.pattern})", NUMBER.flags)
+
+
+def contracts(question):
+    return numbers(_PAYMENT.sub(" ", question))
+
+
+def _clauses(text):
+    return [one.strip() for one in re.split(r"(?<=[。；;])|\n+", text) if one.strip()]
+
+
+def _agreed(number, documents):
+    from .canvas_answer import amounts_of
+
+    def left(why):
+        return Agreed(number, "", None, "", "", why)
+
+    if not documents:
+        return None
+    if len(documents) != 1:
+        return left("写有这个编号的资料不止一份")
+    doc, clauses = documents[0]
+    text = "\n".join(clauses)
+    if doc.get("scans"):
+        return left("合同是图像识别稿，数字以原图为准")
+    if numbers(text) != [number]:
+        return left("资料里还写有别的合同编号")
+    priced = [one for one in clauses if _PRICE.search(one) and re.search(r"\d|[壹贰叁肆伍陆柒捌玖拾佰仟]", one)]
+    found = set()
+    for one in priced:
+        amounts = set(amounts_of(one))
+        if _OPEN.search(one) or len(amounts) != 1 or not next(iter(amounts))[1]:
+            return left("合同价款写得不确定")
+        found |= amounts
+    if len(found) != 1:
+        return left("合同里没有读到唯一的价款")
+    (amount, currency), = found
+    # What a late delivery costs is in every contract and changes nothing of its price.
+    rest = [one for one in clauses if not re.search(r"违约|逾期|滞纳|赔偿", one)]
+    hints = list(dict.fromkeys(match[0] for one in rest for match in _CHANGED.finditer(one)))[:4]
+    if any(set(amounts_of(one)) - found for one in rest):
+        hints.append("别的金额")
+    return Agreed(number, doc["name"], amount, currency, text, hints="、".join(hints))
+
+
+def _names(text, name):
+    """Whether the contract names this party itself, not one whose name only begins alike."""
+    return bool(re.search(re.escape(name) + r"(?:(?!\w)|(?=[与和及向给应的为是在将需须按于付支]))", text))
+
+
+def _quoted(doc, clauses):
+    clauses = [plain(one) for one in clauses]
+    cut = [one if len(one) <= WIDTH else one[:WIDTH] + "……" for one in clauses[:CLAUSES]]
+    name = re.sub(r"[\r\n*`\[\]<>|]", " ", doc["name"])
+    return "\n".join([f"**资料《{name}》**" + ("（图像识别稿，数字以原图为准）" if doc.get("scans") else ""), "",
+                      *("> " + one.replace("\n", " ") + "\n>" for one in cut)]).removesuffix("\n>")
+
+
+def look(case, query, facts):
+    """The quoted passages, as one block of the answer."""
+    facts.used = True
+    grant = lookup.bind(case)
+    facts.absent = {*contracts(facts.question)}
+    if grant is None or not grant.head:
+        return "**本案知识库里还没有资料**，合同、笔录等文字内容无从查起。"
+    documents = library.snapshot(grant.root, grant.head)["documents"]
+    # The person's own words decide which contract is meant, over a number the model may have mistyped.
+    asked = numbers(facts.question) or numbers(query)
+    words = [one for one in re.split(r"[\s，、,]+", NUMBER.sub(" ", query)) if len(one) > 1]
+    found = []
+    if asked:
+        for doc in documents:
+            clauses = list(dict.fromkeys(one for chunk in doc["chunks"] for one in _clauses(chunk["content"])))
+            if set(asked) & set(numbers("\n".join([doc["name"], *clauses]))):
+                found.append((doc, clauses))
+        blocks = [_quoted(doc, [one for one in clauses if set(asked) & set(numbers(one)) or _PRICE.search(one)
+                                or any(word in one for word in words)])
+                  for doc, clauses in found[:DOCUMENTS]]
+        if len(asked) == 1:
+            facts.agreed = _agreed(asked[0], found)
+        missing = [one for one in asked if not any(one in numbers("\n".join([doc["name"], *clauses])) for doc, clauses in found)]
+        facts.absent = set() if found else facts.absent
+        if missing:
+            blocks.append(f"**本案知识库里没有出现 {'、'.join(missing)}**。")
+        if len(found) > DOCUMENTS:
+            blocks.append(f"另有 {len(found) - DOCUMENTS} 份资料也写有这个编号，未列。")
+    else:
+        by_id = {doc["id"]: doc for doc in documents}
+        hits = {}
+        for hit in lookup.search(case, query, 4, binding=grant):
+            hits.setdefault(hit["document"], []).extend(
+                [one for one in _clauses(hit["text"]) if any(word in one for word in words)] or _clauses(hit["text"])[:2])
+        blocks = [_quoted(by_id[key], list(dict.fromkeys(clauses))) for key, clauses in hits.items()]
+        blocks = blocks or [f"**本案知识库里没有查到“{' '.join(words) or query}”**。"]
+    if lookup.bind(case) != grant:
+        raise lookup.Unavailable("Knowledge binding changed during lookup")
+    return "\n\n".join(blocks)
+
+
+def compared(facts):
+    """The two numbers side by side, and by how much they differ. Whether they are one and the same money is the
+    person's to say: no wording of a contract is read for that."""
+    agreed = facts.agreed
+    if not agreed or not facts.found():
+        return ""
+    if not facts.paid:
+        return f"没有比对合同 {agreed.number} 与流水的金额：查到的不是双方之间全部往来的合计。"
+    lines = []
+    if not agreed.open:
+        for (payer, payee), sums in facts.paid.items():
+            if not (_names(agreed.text, payer) and _names(agreed.text, payee)):
+                continue
+            for paid in sums:
+                if paid is None:
+                    lines.append(f"流水里 {payer} 付给 {payee} 的合计还不确定，有待核或没有计入的，没有与合同比对。")
+                    continue
+                said = f"流水里 {payer} 付给 {payee} 合计 {paid.currency} {paid.amount:,.2f}（{paid.count} 笔），"
+                if paid.currency.upper() != agreed.currency:
+                    lines.append(said + "与合同币种不同，没有比对。")
+                    continue
+                gap = paid.amount - agreed.amount
+                lines.append(said + ("与合同价款**两数相等**。" if not gap else
+                                     f"比合同价款{'多' if gap > 0 else '少'} {paid.currency} {abs(gap):,.2f}，**两数不相等**。"))
+    if not lines:
+        return f"没有比对合同 {agreed.number} 与流水的金额：{agreed.open or '合同双方与查到的收付双方对不上'}。请对照上面两边的原文。"
+    return "\n\n".join([f"合同 {agreed.number} 写的价款是 {agreed.currency} {agreed.amount:,.2f}。", *lines,
+                        (f"合同里还写有“{agreed.hints}”，" if agreed.hints else "") + "这里只比数字，是不是同一笔款请看合同原文。"])

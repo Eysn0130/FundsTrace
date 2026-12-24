@@ -57,14 +57,14 @@ describe('table reference policy choice', () => {
     expect(client.repreview).toHaveBeenNthCalledWith(1, preview.import_id,
       { mode: preview.mode, mapping: preview.mapping, reference_policy: policy }, expect.any(AbortSignal));
     expect((screen.getByLabelText(label) as HTMLInputElement).checked).toBe(true);
-    expect(screen.getByLabelText('表格自动识别与全量校验汇总').textContent).toContain('可靠识别流水 1 条');
+    expect(screen.getByLabelText('表格自动识别与全量校验汇总').textContent).toContain('计入笔数1');
     fireEvent.click(screen.getByLabelText(label));
     fireEvent.click(screen.getByRole('button', { name: '按当前映射重新预览' }));
     await waitFor(() => expect((screen.getByRole('button', { name: '开始导入' }) as HTMLButtonElement).disabled).toBe(false));
     expect(client.repreview).toHaveBeenNthCalledWith(2, preview.import_id,
       { mode: preview.mode, mapping: preview.mapping, reference_policy: null }, expect.any(AbortSignal));
     expect((screen.getByLabelText(label) as HTMLInputElement).checked).toBe(false);
-    expect(screen.getByLabelText('表格自动识别与全量校验汇总').textContent).toContain('可靠识别流水 0 条');
+    expect(screen.getByLabelText('表格自动识别与全量校验汇总').textContent).toContain('计入笔数0');
     expect(client.commit).not.toHaveBeenCalled();
   });
 
