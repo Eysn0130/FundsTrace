@@ -466,6 +466,21 @@ def _cut_sheet(raw):
     return packed.getvalue()
 
 
+def _damaged_value(raw, rows):
+    """A stored workbook of ``rows`` ledger rows without stated dimensions, one byte of an amount changed after packing.
+
+    Python alone meets the checksum when it opens the workbook, Rust meets the amount first in a sheet read in parts."""
+    packed, body = io.BytesIO(), b"".join(
+        b'<row><c t="inlineStr"><is><t>SYN</t></is></c><c><v>1.25</v></c></row>' for _ in range(rows))
+    with zipfile.ZipFile(io.BytesIO(raw)) as old, zipfile.ZipFile(packed, "w") as new:
+        for name in old.namelist():
+            part = old.read(name)
+            if name.endswith("sheet1.xml"):
+                part = re.sub(rb"<dimension[^>]*/>", b"", re.sub(rb"<sheetData>.*</sheetData>", lambda _: b"<sheetData>" + body + b"</sheetData>", part))
+            new.writestr(name, part)
+    return packed.getvalue().replace(b"<v>1.25</v>", b"<v>1x25</v>", 1)
+
+
 def _files():
     book = Workbook()
     for row in LEDGER:
@@ -479,7 +494,7 @@ def _files():
         sheet_at = archive.getinfo("xl/worksheets/sheet1.xml")
     wrong[sheet_at.header_offset + 30 + len(sheet_at.filename) + sheet_at.compress_size // 2] ^= 0xFF
     return {"whole.xlsx": xlsx, "whole.xls": xls, "cut.xlsx": xlsx[:len(xlsx) // 2], "half a sheet.xlsx": _cut_sheet(xlsx),
-            "wrong byte.xlsx": bytes(wrong), "empty.xlsx": b"", "text.xlsx": "不是工作簿".encode(), "cut.xls": xls[:len(xls) // 2],
+            "wrong byte.xlsx": bytes(wrong), "wrong amount.xlsx": _damaged_value(xlsx, 6000), "empty.xlsx": b"", "text.xlsx": "不是工作簿".encode(), "cut.xls": xls[:len(xls) // 2],
             "xls named.xlsx": xls, "xlsx named.xls": xlsx}
 
 
