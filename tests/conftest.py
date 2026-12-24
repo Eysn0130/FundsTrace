@@ -63,6 +63,9 @@ def _reset_first_screen():
     # must not hold a later test's redo back for the full limit.
     from app.services import imports
     imports._activity.update(page=None, expected=False, done=set())
+    # Nor does the user of an earlier test hold back a later test's upgrade re-read.
+    from app import foreground
+    foreground.reset()
 
 
 @pytest.fixture
@@ -78,6 +81,10 @@ def former_amount_sign_reading(monkeypatch):
 def database(tmp_path, monkeypatch):
     """One database per test, with no checkpoint thread sharing a closed handle."""
     _reset_first_screen()
+    # A re-read starts at once after a test's own requests; the pauses have tests of their own.
+    from app import foreground
+    monkeypatch.setattr(foreground, "AFTER_WRITE", 0.0)
+    monkeypatch.setattr(foreground, "AFTER_IMPORT", 0.0)
     with db._lock:
         if db._con is not None:
             db._con.close()

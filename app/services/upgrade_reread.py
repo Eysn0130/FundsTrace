@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 
-from .. import analysis_snapshot, db, diagnostics
+from .. import analysis_snapshot, db, diagnostics, foreground
 from . import tracing
 from .cases import ServiceError
 
@@ -1674,8 +1674,25 @@ def _mark_due():
                 _set(case_id, state="pending", progress_done=0, progress_total=len(_eligible(case_id)))
 
 
+# Files still listed hold the next case back this long after the import was last at work: a list the
+# user left behind (its window closed, a question unanswered) does not put the re-read off for good.
+QUEUED_IMPORT_LIMIT = 300.0
+
+
+def _yield_to_user():
+    """Before a case is taken: wait while the user writes, waits for an answer or imports.
+
+    A case holds the write lock from withdrawing its old readings to its commit, and this worker
+    would take the lock again before a request that waited for the last case got it.
+    """
+    from . import import_intake_queue
+    while foreground.busy() or (time.monotonic() - foreground.imported_at < QUEUED_IMPORT_LIMIT
+                                and import_intake_queue.unread()):
+        time.sleep(0.1)
+
+
 def _drain():
-    """Re-read every due case, one at a time, until none is due.
+    """Re-read every due case, one at a time, until none is due; the user goes before each (``_yield_to_user``).
 
     A case the user asks to re-read again while this runs ("apply") is taken
     up again even when this run already passed it; whether to stop is decided
@@ -1698,7 +1715,10 @@ def _drain():
                     _running = None
                 return counts
         for case_id in due:
+            _yield_to_user()
             seen.add(case_id)
+            if not db.q_raw("select 1 from cases where id=?", [case_id]):
+                continue  # deleted meanwhile
             outcome = reread_case(case_id)
             counts["reread" if outcome in ("current", "unchanged") else "skipped"] += 1
 
