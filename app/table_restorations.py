@@ -265,13 +265,15 @@ class _Book:
     def _whole(self, ledger, turned, share):
         """Whether the balances, read as money held, bear the flags out from end to end: then nothing is left out
         where one is denied. Money owed moves the other way, and joins nothing read so."""
-        joined = Counter(proof.move > 0 for row, proof in ledger.proofs.items() if proof.move and row not in turned)
-        # Where a few amounts come again and again the ledger may join a row in several ways, and names no gap.
-        broken = max(sum(proof.verdict == sequences.NONE or proof.stretch is None for proof in ledger.proofs.values()),
-                     sum(self._balanced(fact) and not any(self._left(fact, move) for move in self._row(fact, turned).moves)
-                         for fact in self.rows))
+        proofs = [(fact, ledger.proofs[fact["row"]]) for fact in self.rows]
+        joined = Counter(proof.move > 0 for fact, proof in proofs if proof.move and fact["row"] not in turned)
+        # Where a few amounts come again and again the ledger joins a row in several ways and may name no gap: there
+        # the balance the row starts from is looked for beside it.
+        broken = sum(proof.verdict == sequences.NONE or proof.stretch is None or proof.verdict == sequences.SEVERAL
+                     and self._balanced(fact) and not any(self._left(fact, move) for move in self._row(fact, turned).moves)
+                     for fact, proof in proofs)
         return (sum(joined.values()) >= LEAST and min(joined[True], joined[False]) >= EITHER
-                and broken - 1 <= len(ledger.proofs) * share)    # nothing stands before the first row
+                and broken - 1 <= len(proofs) * share)    # nothing stands before the first row
 
 
 def _change(fact, way):
