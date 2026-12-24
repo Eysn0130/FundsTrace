@@ -1,3 +1,4 @@
+import { orderOf } from './types';
 import type { AccountPage, AccountProfile, AccountRegistryApi, AccountRow, AccountSuggestions, CurrencyTotal } from './types';
 
 async function get(path: string, query: Record<string, string>, signal: AbortSignal): Promise<unknown> {
@@ -57,13 +58,13 @@ export function isAccountSuggestions(value: unknown): value is AccountSuggestion
 /** Account registry reads only. The parent owns every write and bulk operation. */
 export const accountRegistryApi: AccountRegistryApi = {
   async list(caseId, query, signal) {
-    const result = await get('/api/account-registry', { case_id: caseId, source: query.source, q: query.q, page: String(query.page), page_size: String(query.pageSize), ...(query.accountExact ? { account_exact: 'true' } : {}) }, signal);
+    const result = await get('/api/account-registry', { case_id: caseId, source: query.source, q: query.q, page: String(query.page), page_size: String(query.pageSize), ...(query.accountExact ? { account_exact: 'true' } : {}), ...orderOf(query) }, signal);
     if (!isAccountPage(result) || result.case_id !== caseId || result.source !== query.source || result.page !== query.page
       || (query.accountExact && (result.total > 1 || result.items.some(item => item.account !== query.q)))) throw new Error('账户列表响应不完整或案件不一致，请重新加载。');
     return result;
   },
   async activity(caseId, query, signal) {
-    const result = await get('/api/account-registry', { case_id: caseId, source: query.source, q: query.q, page: String(query.page), page_size: String(query.pageSize), ...(query.accountExact ? { account_exact: 'true' } : {}), with_activity: 'true' }, signal);
+    const result = await get('/api/account-registry', { case_id: caseId, source: query.source, q: query.q, page: String(query.page), page_size: String(query.pageSize), ...(query.accountExact ? { account_exact: 'true' } : {}), ...orderOf(query), with_activity: 'true' }, signal);
     if (!isAccountPage(result) || result.case_id !== caseId || result.source !== query.source || result.page !== query.page
       || (query.accountExact && (result.total > 1 || result.items.some(item => item.account !== query.q)))) throw new Error('账户列表响应不完整或案件不一致，请重新加载。');
     return result;

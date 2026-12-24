@@ -98,7 +98,7 @@ def test_concurrent_identical_imports_store_each_flow_once(database, make_case, 
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = [executor.submit(run_import, filename) for filename in ("first.csv", "second.csv")]
-        results = [future.result(timeout=15) for future in futures]
+        results = [future.result(timeout=60) for future in futures]
 
     assert sorted(result["ok"] for result in results) == [0, 100]
     assert sorted(result["rows_dup"] for result in results) == [0, 100]

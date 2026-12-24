@@ -1754,10 +1754,19 @@ def test_workflow_keeps_recheck_read_only_separate_and_original_fresh_reports_in
     assert "build-windows.ps1" not in recheck and "transfer_windows_candidate.py" not in recheck
     assert recheck.count("GH_TOKEN:") == 1
     assert workflow.count("源码 FundsTrace/build/desktop/fresh-standard-user/") >= 3
-    for job in ("update-fixture-probe", "windows-candidate", "transfer-verified-candidate", "published-upgrade"):
+    for job in ("update-fixture-probe", "source-regressions", "windows-candidate", "transfer-verified-candidate", "published-upgrade"):
         section = workflow.split(f"\n  {job}:\n", 1)[1].split("    runs-on:", 1)[0]
         assert all(f"inputs.{field} == ''" in section for field in
                    ("candidate_recheck_run_id", "candidate_recheck_sha256", "candidate_recheck_bytes"))
+
+
+def test_a_candidate_is_built_only_after_the_source_regressions_pass():
+    workflow = (ROOT / ".github/workflows/windows-candidate.yml").read_text(encoding="utf-8")
+    regressions = workflow.split("\n  source-regressions:\n", 1)[1].split("\n  windows-candidate:\n", 1)[0]
+    candidate = workflow.split("\n  windows-candidate:\n", 1)[1].split("\n    steps:\n", 1)[0]
+    assert "needs: [validate-inputs, source-regressions, vc-runtime, knowledge-engine]" in candidate
+    assert "always()" not in candidate and "continue-on-error" not in regressions
+    assert "tests/test_import_process_recovery.py" in regressions and "Parser]::ParseFile" in regressions
 
 
 def test_recheck_cache_environment_is_initialized_after_checkout_for_all_later_steps():

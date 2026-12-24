@@ -184,6 +184,20 @@ def test_a_grouped_and_a_plain_writing_are_one_account(client, make_case):
     assert len(flows) == 4 and own_accounts(flows) == {CARD}
 
 
+def test_a_book_under_a_grouped_number_is_one_book_to_its_balances(client, make_case):
+    """The flags of a whole book against its balances are judged by its own account, read whole."""
+    from test_flags_against_balances import HEADERS, SAVINGS, _book, _flows, _read
+    from test_signed_amount_direction import _money_flows
+
+    own = HEADERS.index("本方账号")
+    drop = lambda row: [cell for index, cell in enumerate(row) if index != own]
+    body = lines(["账号：" + SPACED], drop(HEADERS), *map(drop, _book(SPACED, SAVINGS, wrong=True)))
+    case, records = _read(client, make_case, None, body=body)
+    assert _money_flows(client, case) == _flows(SPACED, SAVINGS)
+    assert {record["details"].get("direction_basis") for record in records.values()
+            if record["disposition"] == "imported"} == {"source_flag_reversed_by_balances"}
+
+
 def test_a_foreign_suffix_never_becomes_a_cny_default(client, make_case):
     at = OWN_HEAD.index("币种")
     head, *rows = [[cell for index, cell in enumerate(row) if index != at] for row in (OWN_HEAD, *OWN_ROWS)]

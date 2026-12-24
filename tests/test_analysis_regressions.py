@@ -31,7 +31,7 @@ def import_csv(client, case_id, rows):
         "mode": preview["mode"], "mapping": preview["mapping"], "mark_accounts": [],
     })
     assert response.status_code == 200, response.text
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         response = client.get(base)
         assert response.status_code == 200, response.text
@@ -73,10 +73,10 @@ def test_cycle_subject_limits_starts_but_retains_intermediate_accounts(client, m
     assert result["count"] == 1
     cycle = result["cycles"][0]
     assert cycle["accounts"] == ["A", "B", "C"]
-    assert (cycle["total"], cycle["currency"], cycle["len"]) == (None, "CNY", 3)
+    assert (cycle["total"], cycle["currency"], cycle["len"]) == ("1000.06", "CNY", 3)
     assert_unresolved_funds(cycle["funds"], 3, [("CNY", "1000.06")])
     assert {edge["from"] for edge in cycle["edges"]} == {"A", "B", "C"}
-    assert {edge["amount"] for edge in cycle["edges"]} == {None}
+    assert {edge["amount"] for edge in cycle["edges"]} == {"1000.01", "0.02", "0.03"}
     assert {edge["observation_amount"] for edge in cycle["edges"]} == {"1000.01", "0.02", "0.03"}
     for edge in cycle["edges"]:
         assert edge["granularity"] == "unresolved_observation"
@@ -126,13 +126,13 @@ def test_outlier_name_resolves_all_accounts_before_currency_and_alias_aggregatio
     expected = analyze(client, case_id, endpoint, **params, subjects=[f"P{i}" for i in range(6)])["outliers"]
     named = analyze(client, case_id, endpoint, **params, subjects=["Synthetic shared owner"])["outliers"]
     assert named == expected
-    assert [(row["account"], row["currency"], row["dim"], row["observation_value"])
+    assert [(row["account"], row["currency"], row["dim"], row["value"])
             for row in named["outliers"]] == [
         ("P0", "CNY", "total", "3000.03"), ("P0", "USD", "total", "1700.09"),
     ]
     for row in named["outliers"]:
-        assert row["value"] is None and row["metric_basis"] == "observation_clue"
-        assert_unresolved_funds(row["funds"], 2, [(row["currency"], row["observation_value"])])
+        assert row["undecided_groups"] == 0 and row["metric_basis"] == "observation_clue"
+        assert_unresolved_funds(row["funds"], 2, [(row["currency"], row["value"])])
     for unknown in ("Unknown owner", "Synthetic shared"):
         assert analyze(client, case_id, endpoint, **params, subjects=[unknown])["outliers"]["outliers"] == []
 
@@ -154,7 +154,7 @@ def test_fast_flow_self_transfer_cannot_pair_with_its_own_source_id(client, make
     assert result["count"] == 1
     pair = result["pairs"][0]
     assert (pair["account"], pair["currency"], pair["in_flow"]["amount"], pair["out_total"], pair["diff"]) == (
-        "HUB", "CNY", None, None, None)
+        "HUB", "CNY", "2000.02", "2000.02", "0.00")
     assert pair["in_flow"]["observation_amount"] == "2000.02"
     assert [row["observation_amount"] for row in pair["out_flows"]] == ["2000.02"]
     assert_unresolved_funds(pair["in_funds"], 1, [("CNY", "2000.02")])

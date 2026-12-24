@@ -378,7 +378,7 @@
       && sameDocument(source, sender);
     if (switching && (!sameSource() || (message.instanceId !== undefined && message.instanceId !== source.id))) return;
     const owner = { source };
-    const original = switching && caseContext();
+    let original = switching && caseContext();
     const ownsNavigation = () => busyOwner === owner && sameSource();
     const canSwitch = () => ownsNavigation() && isCurrentCase(original);
     const release = () => {
@@ -405,7 +405,12 @@
       if (switching) {
         acquire();
         const startup = state.firstScreen?.startup;
-        if (startup && (!await startup || !canSwitch())) throw new Error('工作台未就绪或已切换，请重新操作');
+        if (startup) {
+          if (!await startup || !ownsNavigation() || !isCurrentCase(original, false)) throw new Error('工作台未就绪或已切换，请重新操作');
+          // The opening settles on a canvas of its own (a scoped book, a link's, the one the case last showed) after
+          // this request was made. The request is for the case, and goes on from the canvas the opening arrived at.
+          original = caseContext();
+        }
       }
       if (message.action==='source-copy') {
         const native=window.FundsDesktopSources, binding=caseContext(), payload=message.payload;

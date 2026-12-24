@@ -785,7 +785,7 @@ def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False,
         app, "trace", registry.trace_position(canvas_id, anchor_id, "target"), None, revision, binding, POLICY,
         _review_material(material, options), _QUESTION, options, tools,
         {name: tool.target_schema for name, tool in tools.items()}, scope,
-        verify, lambda code: check(code, publish=True) == "supported",
+        verify, lambda code, _grant: check(code, publish=True) == "supported",
         check_only=check_only, review_owner=owner, validate=active,
         versions=(evidence_trace.VERSION, investigate.VERSION),
         model_path=MODEL_PATH, pending_reason=ticket["reason"])

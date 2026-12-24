@@ -502,7 +502,7 @@ test('public source readback follows the new IDs but requires each original reco
 test('each old package restores its own flows, batch, tracking and both same-name canvases', () => {
   const amounts = ['9999999999999999.99','0.01','0.02','20.10','30.20'];
   const rows = amounts.map((amount, i) => ({ id:String(i+1), case_id:'3', batch_id:'7', trade_no:'SYN-UP-' + (i+1),
-    amount, currency:i<3?'CNY':'USD' }));
+    trade_time:`2026-01-01 10:0${i}:00`, amount, currency:i<3?'CNY':'USD' }));
   const ids = ['1','2','3'];
   const prior = { caseId:'3', rows, mains:[{account:'A'}], identities:[{account:'A',id_no:'000'}],
     stats:{case_id:'3',flows:5,accounts:3,batches:1,import_coverage:{unresolved_records:0},amount_totals:[{currency:'CNY',amount:'10000000000000000.02'},
@@ -510,6 +510,8 @@ test('each old package restores its own flows, batch, tracking and both same-nam
     canvases:[{ id:'2', name:'SYN prior compatibility saved canvas', trackedIds:ids, snapshot:canvasSnapshot(rows) }] };
   const expected = restoredExpectation(prior,{caseId:'8',canvases:[{id:'4'}],stats:{analysis_revision:'a'.repeat(32)}},'5');
   const actual = structuredClone(expected);
+  Object.assign(actual.stats, {currency_counts:[{currency:'CNY',count:3},{currency:'USD',count:2}],
+    tmin:'2026-01-01 10:00:00',tmax:'2026-01-01 10:04:00',time_basis:'unqualified',undecided_groups:[]});
   for (const row of actual.rows) { row.id = '9'+row.id; row.batch_id='42'; }
   actual.defaultTrackedIds = ids.map(id => '9'+id);
   for (const canvas of actual.canvases) {
@@ -520,6 +522,7 @@ test('each old package restores its own flows, batch, tracking and both same-nam
   for (const change of [
     item => { item.rows[1].amount = '900.01'; }, // keep aggregate totals unchanged
     item => { item.stats.analysis_revision = 'b'.repeat(32); }, item => { item.stats.import_coverage.unresolved_records++; },
+    item => { item.stats.currency_counts[1].count = 3; }, item => { item.stats.tmax = '2026-01-01 10:02:00'; },
     item => { item.rows[0].case_id = '3'; }, item => { item.rows[2].batch_id = '99'; },
     item => { item.rows[1].currency = 'USD'; }, item => { item.defaultTrackedIds.pop(); },
     item => { item.canvases[0].trackedIds.pop(); }, item => { item.canvases[1].snapshot.edges[1].data.ids = ['91']; },

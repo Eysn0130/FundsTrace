@@ -1848,6 +1848,61 @@ def test_under_the_amount_sign_reading_a_reread_is_reverted_exactly(client, data
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
 
 
+def test_a_ledger_imported_with_its_flags_the_wrong_way_round_is_corrected_and_reverted(
+        client, database, make_case, monkeypatch):
+    """Generation 26: a ledger committed by its written flags is read again by its balances."""
+    monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", True)
+    rows = [("100.00", "支", "1100.00", "转账"), ("20.00", "收", "1080.00", "消费"), ("30.00", "收", "1050.00", "取现"),
+            ("45.00", "收", "1005.00", "手续费"), ("55.00", "支", "1060.00", "转账"), ("12.00", "支", "1072.00", "转账"),
+            *[(f"0.3{n}", "支", f"{1072 + Decimal(total):.2f}", "结息") for n, total in ((0, "0.30"), (1, "0.61"), (2, "0.93"))]]
+    text = "交易时间,本方账号,对方账号,交易金额,收付标志,余额,币种,摘要\n" + "".join(
+        f"2026-0{month}-01 10:00:00,000101,000202,{amount},{flag},{balance},CNY,{note}\n"
+        for month, (amount, flag, balance, note) in enumerate(rows, 1))
+    cid = make_case("Synthetic ledger with its flags the wrong way round")
+
+    def sides():
+        return database.q_raw("""select cast(amount as varchar) amount,payer_account payer from flows
+            where case_id=? order by flows.amount""", [cid])
+
+    with monkeypatch.context() as former:
+        former.setattr(table_amount_sign, "flagged_books", lambda facts: [])
+        former.setattr(table_amount_sign, "READING", "amount-sign-reading-v3")
+        load(client, cid, text)
+    before, wrong = facts(database, cid), sides()
+    assert [row["payer"] for row in wrong] == [*["000101"] * 4, *["000202"] * 3, "000101", "000101"]
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert [row["payer"] for row in sides()] == [*["000202"] * 4, *["000101"] * 3, "000202", "000202"]
+    assert counted(client, cid) == (9, "262.93")
+    assert status(client, cid)["revert_available"] is True
+    assert revert_current(client, cid).status_code == 200
+    assert sides() == wrong and facts(database, cid) == before
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+
+
+def test_a_minus_beside_a_flag_is_read_again_by_its_balance_and_reverted(client, database, make_case, monkeypatch):
+    """Generation 26: 支 -20.00 that raised the balance was booked as a payment; it is a payment taken back."""
+    monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", True)
+    rows = [("100.00", "收", "1100.00"), ("30.00", "支", "1070.00"), ("-20.00", "支", "1090.00"), ("45.00", "支", "1045.00")]
+    text = "交易时间,本方账号,对方账号,交易金额,收付标志,余额,币种\n" + "".join(
+        f"2026-03-0{day} 10:00:00,000101,000202,{amount},{flag},{balance},CNY\n"
+        for day, (amount, flag, balance) in enumerate(rows, 1))
+    cid = make_case("Synthetic minus beside a flag")
+
+    def payer():
+        return database.q_raw("select payer_account from flows where case_id=? and amount=20", [cid])[0]["payer_account"]
+
+    with monkeypatch.context() as former:
+        former.setattr(table_amount_sign, "flagged_books", lambda facts: [])
+        former.setattr(table_amount_sign, "READING", "amount-sign-reading-v3")
+        load(client, cid, text)
+    before = facts(database, cid)
+    assert payer() == "000101"
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert payer() == "000202"
+    assert revert_current(client, cid).status_code == 200
+    assert payer() == "000101" and facts(database, cid) == before
+
+
 def test_under_the_amount_sign_reading_a_source_mapped_by_hand_waits_for_review(
         client, database, make_case, monkeypatch):
     monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", True)
