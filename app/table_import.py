@@ -41,6 +41,7 @@ from . import reported_account_material, source_transaction_status, table_counte
 from . import table_structure_reading
 from . import feedback_limits, long_number_reading
 from . import unit_statement_reading
+from . import pdf_ledger, pdf_tables
 from . import identity_complement
 from .account_keys import spelling_key as _spelling_key
 from . import same_ledger_repeat
@@ -571,6 +572,7 @@ REASONS = {
     "balance_amount_conflict": "本笔交易前后账面余额差与金额不一致，未计入资金统计",
     "balance_direction_conflict": "余额变化与收支方向矛盾，未计入资金统计",
     "row_width": "来源记录列数与表头不同，未计入资金统计",
+    pdf_ledger.REASON: "PDF 中的余额、小计或合计不能证明本行，未计入资金统计",
     "zero_amount": "零金额记录不计入资金统计",
     "blank_record": "空白记录不计入资金统计",
     "preamble": "表头前说明记录不计入资金统计",
@@ -1512,6 +1514,8 @@ _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交�
 DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row",
                             table_structure_reading.TOTAL_QUESTION_FIELD, identity_complement.COLUMNS_FIELD,
                             identity_complement.CONFLICT_FIELD, identity_complement.BALANCE_FIELD,
+                            # Where a row stands in its PDF: page, and data row on that page.
+                            "document_page", "document_line",
                             # The proof of a row written as a same-ledger repeat (I7).
                             same_ledger_repeat.DETAIL_FIELD, feedback_limits.DETAIL_FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
@@ -2214,6 +2218,9 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
             fields, basis = ["currency"], "exact_header_alias"
         if declared_time:
             basis = "explicit_time_format"
+        if reading and (field := pdf_tables.heading_field(_norm(_text(header)))):
+            # Headings printed in PDF ledgers only; 收入/支出金额 is one signed column, not a unit.
+            fields, basis, factor, unit = [field], table_structure_reading.SYNONYM_BASIS, Decimal(1), "元/默认基础单位"
         if not fields and reading and (field := _READING_FIELDS.get(base)):
             fields, basis = [field], table_structure_reading.SYNONYM_BASIS
         if (not fields and reading and table_structure_reading.split_suffixes() and not split_contradicted
@@ -4724,18 +4731,18 @@ def archive_workbook_path(member_path):
     return worksheet[1] if worksheet else None
 
 
-def _excel(raw, suffix, *, mark_errors=False):
+def _excel(raw, suffix, *, mark_errors=False, pdf=False):
     if suffix == ".xls":
         from .table_xls import read_workbook
-        return read_workbook(raw)
+        return read_workbook(raw, pdf=pdf)
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
             info = archive.infolist()
             if len(info) > 2048 or sum(member.file_size for member in info) > 300 * 1024 * 1024:
                 raise TableImportError("工作簿展开大小超出安全处理范围")
-        from openpyxl import load_workbook
         from openpyxl.styles.numbers import is_datetime
-        workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False)
+        from . import xlsx_cells
+        workbook = xlsx_cells.load(raw)
         sheets, stored_books = [], []
         try:
             digest = hashlib.sha256(raw).hexdigest()
@@ -4749,32 +4756,28 @@ def _excel(raw, suffix, *, mark_errors=False):
                 direction_error_cells = set()
                 stored = _StoredResults(raw, stored_books, index)
 
-                def values():
-                    for row_no, cells in enumerate(sheet.iter_rows(values_only=False), 1):
-                        row = []
-                        for column_index, cell in enumerate(cells):
-                            value = cell.value
-                            cell_type = getattr(cell, "data_type", "")
-                            formula = cell_type == "f"
-                            result = stored.result(row_no, column_index) if formula else None
-                            if cell_type == "e" and table_direction_recheck.could_be_literal(value):
-                                # Preserve historical cell values while withholding
-                                # declaration authority from typed Excel errors.
-                                direction_error_cells.add((row_no, column_index))
-                            if mark_errors and cell_type == "e" and isinstance(value, str):
-                                value = _XlsxError(value)
-                            if formula or isinstance(value, (int, float, dt.date, dt.time)):
-                                fmt = getattr(cell, "number_format", "General")
-                                # A formula keeps its text as the cell value; the result
-                                # Excel stored is offered to the transaction fields (F24).
-                                kept = None if result is None else _WorkbookValue(
-                                    result, fmt, False, _shown_date_only(result, fmt, is_datetime),
-                                    formula_text=value if isinstance(value, str) and value else "=")
-                                value = _WorkbookValue(value, fmt, formula, _shown_date_only(value, fmt, is_datetime), stored=kept)
-                            row.append(value)
-                        yield row
+                def read(row_no, column_index, cell):
+                    value = cell.value
+                    cell_type = getattr(cell, "data_type", "")
+                    formula = cell_type == "f"
+                    result = stored.result(row_no, column_index) if formula else None
+                    if cell_type == "e" and table_direction_recheck.could_be_literal(value):
+                        # Preserve historical cell values while withholding
+                        # declaration authority from typed Excel errors.
+                        direction_error_cells.add((row_no, column_index))
+                    if mark_errors and cell_type == "e" and isinstance(value, str):
+                        value = _XlsxError(value)
+                    if formula or isinstance(value, (int, float, dt.date, dt.time)):
+                        fmt = getattr(cell, "number_format", "General")
+                        # A formula keeps its text as the cell value; the result
+                        # Excel stored is offered to the transaction fields (F24).
+                        kept = None if result is None else _WorkbookValue(
+                            result, fmt, False, _shown_date_only(result, fmt, is_datetime),
+                            formula_text=value if isinstance(value, str) and value else "=")
+                        value = _WorkbookValue(value, fmt, formula, _shown_date_only(value, fmt, is_datetime), stored=kept)
+                    return value
 
-                rows = _collect_rows(values(), previous_count=count)
+                rows = _collect_rows(xlsx_cells.rows(sheet, read, _WorkbookValue), previous_count=count)
                 width = max((len(row) for row in rows), default=0)
                 # XLSX omits trailing empty cells; unlike malformed CSV widths,
                 # missing XML cells are a defined empty worksheet coordinate.
@@ -8301,11 +8304,9 @@ MODEL_COLUMN_BASIS = "model_verified"
 # A column use the import's balance-chain rule proved (import_balance_proof), not a model's.
 RULE_COLUMN_BASIS = "rule_verified"
 MODEL_COLUMN_FIELDS = frozenset({"direction", "self_account", "self_name", "counter_account", "counter_name"})
-# The write entry issues this only for a complete summary proof. A basis
-# string on its own cannot lift the ordinary confirmation requirement.
-AGREED_SUMMARY = object()
-# Likewise for any other use proved over its whole column: regions() of the frozen decisions
-# issues it only after that proof. The evidence still reads MODEL_COLUMN_BASIS.
+# The write entry (regions() of the frozen decisions) issues this only for a use proved over
+# its whole column. A basis string on its own cannot lift the ordinary confirmation
+# requirement. The evidence still reads MODEL_COLUMN_BASIS.
 ADMITTED_COLUMN = object()
 _MODEL_COLUMNS = contextvars.ContextVar("model_columns", default=None)
 
@@ -8663,12 +8664,7 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
         index = column - 1
         if field not in _MODEL_COVERS or not 0 <= index < len(headers) or not labels[index]:
             raise ModelColumnError("所选列超出本表区")
-        if basis is AGREED_SUMMARY:
-            if (field != "summary" or len(chosen) != 1 or not summary_heading(headers[index])
-                    or [i for i, h in enumerate(headers) if "summary" in _model_confirm_headings(_text(h), profile)] != [index]):
-                raise ModelColumnError("无法核证唯一的本笔交易摘要列")
-            basis = "model_agreed"
-        elif basis == RULE_COLUMN_BASIS:
+        if basis == RULE_COLUMN_BASIS:
             # Proved by the balance chain over the whole region, by value, not by heading:
             # an amount, an income or expense amount and a balance under a plain unit,
             # and the direction column whose markers read them.
@@ -10353,17 +10349,21 @@ def confirmed_plan_sha256(plan):
 SOURCE_POSTING_HOLDS_KEY = "_source_posting_holds_v1"
 
 
-def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=True, _unit_statement=None, **options):
+def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=True, _unit_statement=None, _pdf=True, **options):
     """Interpret a table; ``_structure_reading`` applies table_structure_reading.
 
     The reading is for a new or re-made ordinary preview and the sessions it
     prepared. Trial, confirmed-layout and archive parses keep their own rules.
+    ``_pdf``: a text PDF alone is read as its tables, whose rows then answer to
+    the page's own balances and totals (pdf_ledger); an archive member is not.
     """
+    pdf_raw = _pdf_original(source, options["suffix"]) if _pdf else None
     profile = options.get("profile") or (TIME_ROLE_XLS_PROFILE if options["suffix"].lower() == ".xls" else PROFILE)
     enabled = profile in READING_PROFILES and not any(options.get(key) for key in (
         "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout")) and _structure_reading
     with (table_structure_reading.reading(enabled, _source_name), long_number_reading.reading(_long_numbers),
-          long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement)):
+          long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement),
+          pdf_tables.headings(pdf_raw is not None)):
         plan = _parse_entry(source, **options)
         unit_read = unit_statement_reading.version()
     if isinstance(plan, dict):
@@ -10379,7 +10379,25 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
         plan[unit_statement_reading.PLAN_FLAG] = unit_read
         if long_numbers[0]:
             plan[long_number_reading.AFFECTED] = True
+        if pdf_raw is not None:
+            pdf_ledger.settle(plan, pdf_tables.result(pdf_raw))
     return plan
+
+
+def _pdf_original(source, suffix):
+    """The bytes of an original read as a PDF, or None."""
+    if suffix.lower() != ".xls":
+        return None
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        return bytes(source) if pdf_tables.is_pdf(source) else None
+    source.seek(0)
+    head = source.read(1024)
+    source.seek(0)
+    if not pdf_tables.is_pdf(head):
+        return None
+    raw = _bytes(source)
+    source.seek(0)
+    return raw
 
 
 def _parse_entry(source, *, suffix, mode=None, mapping=None, reference_policy=None, voucher_reference=False,
@@ -10937,7 +10955,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     else:
         mark_errors = scan_tiers or profile in TRIAL_XLSX_PROFILES | BANK_FEEDBACK39_WORKBOOK_PROFILES | {PAYMENT_SOURCE_PROFILE}
         try:
-            sheets = _excel(raw, suffix, mark_errors=mark_errors) if suffix in {".xlsx", ".xls"} else _csv(raw, suffix, profile)
+            sheets = _excel(raw, suffix, mark_errors=mark_errors, pdf=pdf_tables.reading()) if suffix in {".xlsx", ".xls"} else _csv(raw, suffix, profile)
         except _CSVRecordSyntaxError:
             if (physical_source and ordinary_source_posting and posting_selection is None and not source_column_edits
                     and (sheet := _literal_tab_sheet(raw)) is not None):
