@@ -88,6 +88,12 @@ class Sum:
         return self.count, dict(sorted(self.money.items()))
 
 
+def standing(fact, records):
+    """The record that stands for a payment: the one kept for it, or without it the lowest number."""
+    kind, key = fact
+    return next((row for row in records if kind == "record" and row["id"] == key), min(records, key=lambda row: row["id"]))
+
+
 def expected(selected):
     """What a canvas holding exactly these records must show."""
     payments = defaultdict(list)
@@ -95,9 +101,8 @@ def expected(selected):
         payments[row["fact"]].append(row)
     edges, incoming, outgoing, subtotals, relations = (defaultdict(Sum) for _ in range(5))
     total, undrawn, accounts, elsewhere = Sum(), Sum(), set(), defaultdict(int)
-    for (kind, key), records in payments.items():
-        # The record kept for the payment stands for it; without it, the lowest number does.
-        shown = next((row for row in records if kind == "record" and row["id"] == key), min(records, key=lambda row: row["id"]))
+    for fact, records in payments.items():
+        shown = standing(fact, records)
         payer, payee = shown["payer_end"], shown["payee_end"]
         for row in records:
             accounts |= {end for end in (row["payer_end"], row["payee_end"]) if end}
