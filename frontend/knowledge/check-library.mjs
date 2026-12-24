@@ -373,6 +373,13 @@ await opened(from,'fifth')
 checks.push('a_refused_citation_does_not_spoil_the_next')
 await until(live)
 handlers.shown(false)
+const last=w.fetch
+let left=null
+w.fetch=async(path,init)=>path.endsWith('/leave')?(left={...JSON.parse(init.body),keepalive:init.keepalive},reply({ok:true})):last(path,init)
+w.dispatchEvent(new w.Event('pagehide'))
+await until(()=>left)
+assert.deepEqual(left,{window:w.FTKB.window,keepalive:true})
+checks.push('a_page_going_away_lets_the_library_go')
 w.close()
 console.log('Library interaction checks',checks.length,'passed')
 window.close()
