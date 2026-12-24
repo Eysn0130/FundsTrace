@@ -1502,7 +1502,7 @@ def _joined(case_id, withheld):
             named.setdefault(other, []).append(tuple(leg))
         posted.setdefault((row["currency"], row["serial"]), []).append(named)
     found, held, links = {}, {}, []
-    tables = _tables(case_id, keys)
+    tables, written, cells_read = _tables(case_id, keys), {}, set()
 
     def one_table(left, right):
         """Whether a table that states one of two keys states the other as well, for all but a few of its rows."""
@@ -1515,8 +1515,13 @@ def _joined(case_id, withheld):
         the own number. A row whose original cannot be read is not shown to."""
         from .services import import_reprints
         shorter, other = sorted((flows.get(left, {}), flows.get(right, {})), key=lambda side: sum(map(len, side.values())))
-        written = import_reprints.beside_own_number(case_id, {
-            flow for posting, records in shorter.items() for flow in (*records, *other.get(posting, ()))})
+        if missing := [key for key in (left, right) if key not in cells_read]:
+            # Every other number of the component whose balance hardly moves will be asked for as well.
+            missing += [key for key, side in flows.items() if key not in cells_read and key not in missing
+                        and len({posting.balance for posting in side} - {None, 0}) < CONTAINED_BALANCES]
+            written.update(import_reprints.beside_own_number(case_id, {
+                flow for key in missing for records in flows.get(key, {}).values() for flow in records}))
+            cells_read.update(missing)
         for posting, records in shorter.items():
             free = list(other.get(posting, ()))
             for flow in records:

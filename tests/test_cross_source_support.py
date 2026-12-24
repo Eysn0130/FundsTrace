@@ -165,15 +165,17 @@ def test_a_different_independent_number_stays_a_separate_observation(client, mak
     {"交易网点名称": "只更改公开原网点"},                 # a shared original column differs
     {"交易流水号": "", "凭证号": "VOUCHER-219"},          # a voucher is not the transaction number
 ])
-def test_row_without_complete_own_proof_stays_pending(client, make_case, change):
+def test_row_without_complete_own_proof_is_told_by_number_and_balance(client, make_case, change):
     cid = make_case("Synthetic incomplete proof")
     rows = base_rows()
     rows[0].update(change)
     first, second = pair(client, cid, True, rows)
-    assert second["rows"][2]["disposition"] == "unresolved" and not second["rows"][2]["flow_id"]
-    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
+    if "凭证号" in change:  # each row writes a number of its own, and the two differ
+        assert second["rows"][2]["disposition"] == "imported" and funds(client, cid)[0] == 5
+    else:
+        assert second["rows"][2]["disposition"] == "duplicate" and second["rows"][2]["flow_id"] == first["rows"][2]["flow_id"]
+        assert supports(client, cid, first["rows"][2]["flow_id"]) == 2 and funds(client, cid) == (4, CNY_USD)
     assert [second["rows"][n]["disposition"] for n in (3, 4, 5)] == ["duplicate"] * 3
-    assert funds(client, cid) == (4, CNY_USD)
 
 
 @pytest.mark.parametrize("position,note", [
@@ -188,34 +190,35 @@ def test_row_without_complete_own_proof_stays_pending(client, make_case, change)
     (1, "本笔流水号仅供查询"),
 ])
 @pytest.mark.parametrize("both_carriers", [True, False])
-def test_identifier_cited_by_another_cell_cannot_prove_the_row(client, make_case, position, note, both_carriers):
+def test_identifier_cited_by_another_cell_does_not_make_a_second_row(client, make_case, position, note, both_carriers):
     cid = make_case("Synthetic cited identifier")
     rows = base_rows()
     rows[position]["备注"] = note
     first = register(client, cid, csv_carrier(rows if both_carriers else base_rows()))
     admitted = funds(client, cid)
     second = register(client, cid, workbook_carrier(rows))
-    assert second["rows"][3]["disposition"] == "unresolved" and not second["rows"][3]["flow_id"]
+    assert second["rows"][3]["disposition"] == "duplicate"
     if first["rows"][3]["flow_id"]:
-        assert supports(client, cid, first["rows"][3]["flow_id"]) == 1
+        assert supports(client, cid, first["rows"][3]["flow_id"]) == 2
     assert funds(client, cid) == admitted
 
 
-def test_identifier_reused_on_another_row_cannot_prove_the_row(client, make_case):
+def test_identifier_reused_on_another_row_does_not_make_a_second_row(client, make_case):
     cid = make_case("Synthetic reused identifier")
     rows = base_rows() + [posting("PUBLIC-2", "2032-06-07 09:20:00", "40.21", "收")]
     first, second = pair(client, cid, True, rows)
-    assert second["rows"][2]["disposition"] == "unresolved" and not second["rows"][2]["flow_id"]
-    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
+    assert second["rows"][2]["disposition"] == "duplicate" and second["rows"][2]["flow_id"] == first["rows"][2]["flow_id"]
+    assert supports(client, cid, first["rows"][2]["flow_id"]) == 2
 
 
-def test_repeated_identifier_in_the_later_carrier_keeps_both_rows_pending(client, make_case):
+def test_another_number_in_the_later_carrier_is_another_posting(client, make_case):
+    """The number of row 3 reads as that of row 2 in the later carrier: row 2 is told, row 3 states another number."""
     cid = make_case("Synthetic repeated identifier")
     rows = base_rows()
     rows[1]["交易流水号"] = " PUBLIC-2 "
     first, second = pair(client, cid, True, rows)
-    assert second["rows"][2]["disposition"] == "unresolved" and second["rows"][3]["disposition"] == "unresolved"
-    assert supports(client, cid, first["rows"][2]["flow_id"]) == supports(client, cid, first["rows"][3]["flow_id"]) == 1
+    assert (second["rows"][2]["disposition"], second["rows"][3]["disposition"]) == ("duplicate", "imported")
+    assert (supports(client, cid, first["rows"][2]["flow_id"]), supports(client, cid, first["rows"][3]["flow_id"])) == (2, 1)
 
 
 def test_blank_own_card_on_both_carriers_still_supports(client, make_case):
@@ -337,31 +340,31 @@ def test_a_number_shared_by_whole_matching_groups_is_released_together(client, m
     assert funds(client, cid) == (4, CNY_USD)
 
 
-def test_a_shared_number_with_an_unmatched_member_keeps_the_whole_group_pending(client, make_case):
+def test_a_batch_number_paid_to_another_counterparty_is_another_posting_where_no_balance_tells(client, make_case):
     cid = make_case("Synthetic batch payout")
     first = register(client, cid, csv_carrier(base_rows()))
     later = base_rows() + [posting("PUBLIC-2", "2032-06-07 09:00:00", "40.21", "收", counter="20002")]
     second = register(client, cid, workbook_carrier(later))
-    assert second["rows"][2]["disposition"] == "unresolved" and not second["rows"][2]["flow_id"]
-    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
+    assert second["rows"][2]["disposition"] == "duplicate" and second["rows"][6]["disposition"] == "imported"
+    assert funds(client, cid)[0] == 5
 
 
-def test_a_group_larger_on_the_registered_side_stays_pending(client, make_case):
+def test_a_group_larger_on_the_registered_side_leaves_its_rows_told(client, make_case):
     cid = make_case("Synthetic unequal groups")
     first = register(client, cid, csv_carrier(two_postings_one_number()))
     later = [row for n, row in enumerate(two_postings_one_number()) if n != 1]
     second = register(client, cid, workbook_carrier(later))
-    assert second["rows"][2]["disposition"] == "unresolved"
-    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
+    assert second["rows"][2]["disposition"] == "duplicate"
+    assert funds(client, cid) == (4, CNY_USD)
 
 
-def test_a_number_repeated_in_another_column_stays_pending(client, make_case):
+def test_a_number_repeated_in_another_column_tells_nothing_against_the_row(client, make_case):
     cid = make_case("Synthetic other column")
     rows = base_rows()
     rows[2]["传票号"] = "PUBLIC-2"
     first = register(client, cid, csv_carrier(rows))
     second = register(client, cid, workbook_carrier(rows))
-    assert second["rows"][2]["disposition"] == "unresolved"
+    assert second["rows"][2]["disposition"] == "duplicate"
     assert second["rows"][3]["disposition"] == "duplicate"
 
 
@@ -373,13 +376,12 @@ def test_a_voucher_repeated_only_in_its_column_does_not_hold_the_row(client, mak
     assert [second["rows"][n]["disposition"] for n in (2, 3, 4, 5)] == ["duplicate"] * 4
 
 
-def test_a_short_number_stays_pending_with_its_reason(client, make_case):
+def test_a_short_number_with_its_balance_is_that_row(client, make_case):
     cid = make_case("Synthetic short number")
     rows = base_rows()
     rows[0]["交易流水号"] = "P2"
     first = register(client, cid, csv_carrier(rows))
     second = register(client, cid, workbook_carrier(rows))
-    assert second["rows"][2]["disposition"] == "unresolved"
-    assert "原号不足四位" in second["rows"][2]["details"]["reason"]
+    assert second["rows"][2]["disposition"] == "duplicate"
     assert [second["rows"][n]["disposition"] for n in (3, 4, 5)] == ["duplicate"] * 3
-    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
+    assert supports(client, cid, first["rows"][2]["flow_id"]) == 2

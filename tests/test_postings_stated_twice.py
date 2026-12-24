@@ -189,3 +189,35 @@ def test_a_remark_column_does_not_keep_an_open_row_out(client, make_case, extra,
         line = [cells.get(name, cell) for name, cell in zip(HEAD, row)] + [cell for _, cell in extra]
         load(client, case, (f"{turn}.csv", table([line], head)))
     assert (counted(client, case)[0], asked(client, case)) == (2, 1)
+
+
+@pytest.mark.parametrize("how", ["one zip", "csv then zip", "zip then csv", "two zip"])
+def test_an_open_row_of_an_archive_counts_and_is_asked(client, make_case, how):
+    head, row = [*HEAD, "备注"], ledger(1)[0]
+    files = [(head, [["" if name == blank else cell for name, cell in zip(HEAD, row)] + ["甲"]]) for blank in ("交易流水号", "交易后余额")]
+    if how == "one zip":
+        uploads = carried("zip", files)
+    else:
+        kinds = ("csv", "zip") if how == "csv then zip" else ("zip", "csv") if how == "zip then csv" else ("zip", "zip")
+        uploads = [carried(kind, [file])[0] for kind, file in zip(kinds, files)]
+    case = make_case("SYN open archive")
+    for upload in uploads:
+        load(client, case, upload)
+    assert (counted(client, case)[0], asked(client, case)) == (2, 1)
+
+
+@pytest.mark.parametrize("form", ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"])
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_row_listed_again_between_payments_of_one_amount_counts_once(client, make_case, form, turned):
+    """Three payments of 50 within one written time, each with its number and balance; the second is listed again."""
+    from datetime import datetime
+    first, then = datetime(2025, 1, 3, 10, 0, 5), datetime(2025, 1, 4, 10, 0, 5)
+    template = dict(zip(HEAD, ledger(1)[0]))
+    rows = [[{**template, "交易时间": f"{stamp:{form}}", "收付标志": side, "交易金额": amount, "交易后余额": balance,
+              "交易流水号": number, "摘要": text}[name] for name in HEAD] for stamp, side, amount, balance, number, text in (
+        (first, "收", "300.00", "300.00", "SN0", "货款"), (then, "付", "50.00", "250.00", "SN1", "货款"),
+        (then, "付", "50.00", "200.00", "SN2", "货款"), (then, "付", "50.00", "200.00", "SN2", "往来"),
+        (then, "付", "50.00", "150.00", "SN3", "货款"))]
+    case = make_case("SYN between payments")
+    load(client, case, ("a.csv", table(rows[::-1] if turned else rows, HEAD)))
+    assert (counted(client, case), asked(client, case)) == ((4, [("CNY", "450.00")]), 0)

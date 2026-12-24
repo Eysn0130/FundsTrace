@@ -296,7 +296,8 @@ def _several(plan, groups, by_position, numbers):
         moments, ordered, at = books[book(one)], order[book(one)], str(by_position[one]["trade_time"])
         place = bisect_left(ordered, at)
         before = {left for left, _ in moments[ordered[place - 1]]} if place else set()
-        if balance - change not in before and any(balance - count * change in before for count in range(2, size[one] + 1)):
+        # Another posting of the moment may have left the balance this one starts from.
+        if balance - change not in before | {left for left, _ in moments[at]} and any(balance - count * change in before for count in range(2, size[one] + 1)):
             return True
         return (balance - change, -change) in moments[at] and None not in (mine := numbers(one), theirs := numbers(other)) and (
             overlap._shared_relation(mine, theirs) == "distinct")

@@ -2747,7 +2747,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         return bool(stated_trade_no(item) or fid not in vouchered
                     or collision_records[item["_source_row"]].verified)
 
-    # Rows held beside a registered row of the same facts for no reason of their own.
+    # Rows held beside another of the same facts, registered or of this upload, for no reason of their own.
     undecided = set()
     for key in collisions:
         group = incoming[key]
@@ -3368,6 +3368,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 if unreadable_member and (member in unreadable_here or peer_member in unreadable_here):
                     hold_reasons[pos] = UNREADABLE_REASON
                 held.add(item["_source_row"])
+                undecided.add(pos)
                 separate.pop(pos, None)
                 break
             if item["_source_row"] in held:
@@ -3869,20 +3870,36 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         plan.setdefault("_card_existing_postings", {})[pos] = fid
         details = plan["records"][pos - 1]["details"]
         details["reason"] = (details.get("reason", "") + " " + reason).strip()
-        waiting.discard(pos)
     # What nothing tells to be a registered posting, nor to be another, counts and is asked beside it. A row of the
     # same original read another way is that row and stays out, and so does one whose registered row cannot be read.
-    for pos in sorted(waiting & undecided):
-        if (container or evidence or pos in hold_reasons
+    for pos in sorted(held & undecided):
+        if (pos in hold_reasons
                 or pos in plan.get("_card_conflict_notes", {}) or pos in plan.get(_REFERENCE_HOLDS, {})):
             continue
         held.discard(pos)
-        plan.setdefault("_card_posting_keys", {})[pos] = (
-            DISTINCT_REFERENCE, hashlib.sha256(json.dumps(["v14-open", by_position[pos]["_record_key"]]).encode()).hexdigest(),
-            None, pos)
+        # Alike in every field, and no number of either says otherwise: each such row of a file is one such flow.
+        row, own, linked = by_position[pos], numbers_of(pos), plan.setdefault("_card_existing_postings", {})
+        path = file_of(collision_records[pos].member)
+        taken = {linked.get(other["_source_row"]) for other in incoming.get(_key(row), ())
+                 if file_of(collision_records[other["_source_row"]].member) == path}
+        facts = importer._row_key(row, default_currency="CNY"), row.get("self_account") or ""
+        same = {entry[0] for entry in history.get(_key(row), ()) if entry[0] not in taken
+                and (importer._row_key(entry[1], default_currency="CNY"), entry[1].get("self_account") or "") == facts
+                and "distinct" != (_shared_relation(own, stored) if own is not None and (
+                    stored := (registered_numbers(entry) or (None, None))[1]) is not None else None)}
+        if same:
+            linked[pos] = next(iter(in_stable_order(same)))
+            details = plan["records"][pos - 1]["details"]
+            details["reason"] = (details.get("reason", "") + " " + (
+                "本案已登记来源有一笔各栏全部相同的流水，是同一笔的另一份导出，不新增资金。")).strip()
+            continue
+        if not container and not evidence:
+            plan.setdefault("_card_posting_keys", {})[pos] = (
+                DISTINCT_REFERENCE, hashlib.sha256(json.dumps(["v14-open", by_position[pos]["_record_key"]]).encode()).hexdigest(),
+                None, pos)
         details = plan["records"][pos - 1]["details"]
         details["reason"] = (details.get("reason", "") + " " + (
-            "本案已登记来源有同一时间、同金额、同方向的一笔，两行所写不足以证明是同一笔，也不足以证明是两笔："
+            "本案另有同一时间、同金额、同方向的一笔，两行所写不足以证明是同一笔，也不足以证明是两笔："
             "本行照常计入，与那一笔同侧待核。")).strip()
     # Rows of one own ledger at one moment the balance proves repeats of one
     # posting follow their kept row (I7), before copies follow theirs.
