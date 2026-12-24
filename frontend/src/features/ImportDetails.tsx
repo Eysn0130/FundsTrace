@@ -61,6 +61,7 @@ const feedbackReasons: Record<string, string> = {
   missing_identity: '缺少必要的本方或双边身份', conflicting_field: '同一字段的多个候选列不一致',
   overlap_number_unknown: '已登记的同一行缺少编号证据，无法判断是否同一笔，本行待核',
   registered_original_unreadable: '已登记原件按其读法回读失败，无法与本行比对，本行待核',
+  pdf_unverified: 'PDF 中的余额、小计或合计不能证明本行',
   row_width: '来源记录列数与表头不同', column_count_mismatch: '来源记录列数与表头不同',
   blank_record: '空白记录，未作为交易', preamble: '表头前说明，未作为交易',
   footer_note: '表尾说明行（打印时间、以下空白等），未作为交易',
@@ -84,6 +85,9 @@ const feedbackReasons: Record<string, string> = {
   cancellation_historical_conflict: '冲回证据与本案历史流水冲突，未自动排除',
 };
 export const feedbackReason = (reason: string) => feedbackReasons[reason] || '其他自动分类结果，详见完整处理报告';
+/** Where a record stands in its original: page and row of a PDF, else the row of its table. */
+export const originalPlace = (row: { source_row?: number | null; details?: Record<string, string> | null }) => row.details?.document_page
+  ? `PDF 第 ${row.details.document_page} 页第 ${row.details.document_line} 笔` : `原始第 ${row.source_row} 行`;
 const feedbackRoles: Record<string, string> = { attachment: '未导入成员', transaction: '交易明细', account: '账户信息', client: '客户资料', subaccount: '子账户', address: '地址', phone: '联系方式', task: '查询任务', freeze: '冻结信息' };
 export const unresolvedCount = (feedback: NonNullable<ImportPreview['feedback']>) => (feedback.unresolved ?? 0) + (feedback.review ?? 0);
 
@@ -143,7 +147,7 @@ export function TableSummary({ summary, complete = false, uncertain = false }: {
     {Object.keys(summary.reason_counts).length > 0 && <details open><summary>全量校验与未计入原因</summary><ul>{Object.entries(summary.reason_counts).map(([reason, count]) => <li key={reason}>{feedbackReason(reason)}：{count} 条</li>)}</ul></details>}
     {examples.length > 0 && <details><summary>未计入记录的来源位置</summary><ul>{examples.map((row, index) => {
       const attachment = attachmentPaths.has(row.member_path);
-      return <li key={index}>{shown(row.member_path)}{!attachment && ` · 原始第 ${row.source_row} 行`} · {feedbackReason(row.reason_code)}{!attachment && <SourceFieldEvidence details={row.details} />}</li>;
+      return <li key={index}>{shown(row.member_path)}{!attachment && ` · ${originalPlace(row)}`} · {feedbackReason(row.reason_code)}{!attachment && <SourceFieldEvidence details={row.details} />}</li>;
     })}</ul></details>}
     {documents.length > 0 && <details><summary>已检查的来源文件与工作表（共 {documents.length} 项）</summary><ul>{documents.slice(0, 50).map((item, index) => <li key={index}>{documentExplanation(item, attachmentPaths.has(String(item.member_path)), shown)}</li>)}</ul>{documents.length > 50 && <p>显示前50项，完整清单见处理报告。</p>}</details>}
   </section>;
@@ -160,7 +164,7 @@ export function FeedbackSummary({ feedback, complete = false, uncertain = false 
     {complete && (feedback.excluded_flows ?? 0) > 0 && <p>本案有 {feedback.excluded_flows} 条留存来源流水未计入有效统计。</p>}
     {Object.entries(feedback.currency_totals).length ? <><p>来源已接纳流水金额合计（按币种，含重复记录，已排除配对冲正/撤销双方；非本次新增金额或净结算金额）：</p><ul>{Object.entries(feedback.currency_totals).map(([currency, amount]) => <li key={currency} className="mono">{formatMoney(amount)} {currency || '未标注币种'}</li>)}</ul></> : <p>当前没有来源已接纳流水金额。</p>}
     {Object.entries(feedback.reason_counts).length > 0 && <details open><summary>自动分类依据</summary><ul>{Object.entries(feedback.reason_counts).map(([reason, count]) => <li key={reason}>{feedbackReason(reason)}：{count} 条</li>)}</ul></details>}
-    {examples.length > 0 && <details><summary>未计入记录的来源示例（前 {examples.length} 条）</summary><ul>{examples.map((row, index) => <li key={index}>{row.member_path} · 原始第 {row.source_row} 行 · {feedbackReason(row.reason_code)}</li>)}</ul></details>}
+    {examples.length > 0 && <details><summary>未计入记录的来源示例（前 {examples.length} 条）</summary><ul>{examples.map((row, index) => <li key={index}>{row.member_path} · {originalPlace(row)} · {feedbackReason(row.reason_code)}</li>)}</ul></details>}
     <details><summary>包内来源文件与校验信息</summary><div className="preview-wrap"><table className="preview-table"><thead><tr><th>来源文件</th><th>记录类型</th><th>记录数</th><th>字节数</th><th>编码</th><th>SHA-256</th></tr></thead><tbody>{feedback.members.map(member => <tr key={member.member_path}><td>{member.member_path}</td><td>{feedbackRoles[member.role] || member.role}</td><td>{member.row_count}</td><td>{member.size_bytes}</td><td>{member.encoding || '—'}</td><td className="mono">{member.sha256}</td></tr>)}</tbody></table></div></details>
   </section>;
 }
@@ -210,7 +214,7 @@ export function ImportRecordEvidence({ caseId, sourceId, client, scopeSignal, me
     {data && data.items.some(row => row.preview) && <ImportDataPreview memberNames={memberNames} rows={data.items.flatMap(row => row.preview ? [row.preview] : [])}
       filename={memberPath ? memberNames?.[memberPath] ?? memberPath : '当前来源'} heading="来源行数据预览" note="当前留存流水值 · 原始值与处置见下方" ariaLabel="来源行数据预览，可上下左右滚动" />}
     {data && <div className="ft-record-scroll" ref={recordsElement} role="region" tabIndex={0} aria-label="来源记录预览，可上下左右滚动">{data.items.map(row => <article key={row.record_no} data-focused={row.source_row === focusRow}>
-      <p>{memberNames?.[row.member_path] ?? row.member_path} · {pdfPage === undefined ? `原始第 ${row.source_row} 行` : `页内第 ${row.details.pdf_row} 条`} · {feedbackReason(row.reason_code)}</p>
+      <p>{memberNames?.[row.member_path] ?? row.member_path} · {pdfPage === undefined ? originalPlace(row) : `页内第 ${row.details.pdf_row} 条`} · {feedbackReason(row.reason_code)}</p>
       <SourceFieldEvidence details={row.details} expanded={pdfPage !== undefined || row.source_row === focusRow} />
     </article>)}</div>}
     {data && data.total === 0 && <p>未保留可查询的来源记录。</p>}

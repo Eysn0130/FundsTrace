@@ -1,0 +1,420 @@
+"""Text PDF ledgers through the ordinary table import: layouts, page evidence and refusals. All data is invented."""
+import datetime as dt
+from decimal import Decimal
+import io
+
+import pytest
+
+from app import pdf_glyphs, pdf_tables, table_import
+from app.services import imports
+from pdf_forms import Page, document, width
+from pdf_ledgers import Ledger, money
+
+CARD, ACCOUNT, OTHER = "6222020200011112222", "0200011101020304050", "6222021234567890123"
+
+
+def plan_of(raw, name="流水.pdf"):
+    parsed = imports._parse(
+        io.BytesIO(raw), suffix=".xls", table_profile=table_import.VOUCHER_REFERENCE_XLS_PROFILE, _auto_event_profile=True,
+        reported_bank_name_roles=True, recognize_material_feedback=True, direction_alternatives=True,
+        reported_direction_codes=True, retain_physical_csv=True, transaction_text_columns=True, source_name=name,
+        structure_reading=True, amount_sign=True)
+    return parsed[0].attrs["table_plan"]
+
+
+def flows(plan):
+    """``(time, signed cents, balance cents, counter account)`` of each accepted row."""
+    result = []
+    for row in plan["rows"]:
+        out = row["payer_account"] == row["self_account"]
+        result.append((row["trade_time"], int(row["amount"] * 100) * (-1 if out else 1),
+                       None if row["balance"] is None else int(row["balance"] * 100),
+                       row["payee_account"] if out else row["payer_account"]))
+    return result
+
+
+def reasons(plan):
+    return [record["details"]["reason"] for record in plan["records"] if record["reason_code"] == "pdf_unverified"]
+
+
+def assert_whole_hold(raw, words):
+    plan = plan_of(raw)
+    assert not plan["rows"]
+    held = reasons(plan)
+    assert held and all(words in reason for reason in held), held[:1]
+    return plan
+
+
+def entries(count, start=100_000, day=dt.datetime(2024, 1, 2, 9, 0, 5)):
+    """Invented movements ``(time, signed cents, balance cents)``, never twice the same amount."""
+    result, balance = [], start
+    for index in range(count):
+        change = (1 if index % 3 else -1) * (1_234 + index * 77)
+        balance += change
+        result.append((day + dt.timedelta(hours=7 * index), change, balance))
+    return result
+
+
+def expected(items, counter=OTHER, clock=True):
+    return [(time if clock else dt.datetime.combine(time, dt.time()), change, balance, counter)
+            for time, change, balance in items]
+
+
+# The layouts below follow the shapes common bank statements print; no bank's own form is copied.
+
+def signed_grid(items, **options):
+    """Ruled, one signed amount column, every cell centred vertically, date and account on two lines."""
+    ledger = Ledger([
+        ("交易日期", 20, 80, "left"), ("账号", 80, 150, "left"), ("储种", 150, 180, "left"), ("序号", 180, 210, "left"),
+        ("币种", 210, 245, "left"), ("钞汇", 245, 270, "left"), ("摘要", 270, 320, "left"), ("地区", 320, 350, "left"),
+        ("收入/支出金额", 350, 430, "right"), ("余额", 430, 510, "right"), ("对方户名", 510, 590, "left"),
+        ("对方账号", 590, 680, "left"), ("渠道", 680, 760, "left")],
+        **{"ruled": True, "valign": "middle", "per_page": 12, **options},
+        head=lambda number, count: [[(300, "借记账户历史明细（电子版）")],
+                                    [(20, f"卡号 {CARD}"), (300, "户名：测试甲"), (500, "起止日期：2024-01-01 — 2024-12-31")]],
+        foot=lambda number, count: [[(350, f"第 {number} 页/共 {count} 页")]])
+    rows = [[f"{time:%Y-%m-%d}\n{time:%H:%M:%S}", f"{ACCOUNT[:13]}\n{ACCOUNT[13:]}", "活期", f"{index:05d}", "人民币", "钞",
+             "转账" if change > 0 else "消费", "0200", money(change, "+"), money(balance),
+             "测试乙" if index % 4 else "测试丙科技有限\n公司", f"{OTHER[:13]}\n{OTHER[13:]}", "快捷支付"]
+            for index, (time, change, balance) in enumerate(items)]
+    return ledger, rows
+
+
+def plain_list(items, **options):
+    """No rules, narrow blanks between columns, long names on a second line under the first."""
+    ledger = Ledger([
+        ("交易日期", 20, 75, "left"), ("交易时间", 75, 120, "left"), ("交易摘要", 120, 170, "left"),
+        ("交易金额", 170, 235, "right"), ("本次余额", 235, 305, "right"), ("对方户名", 312, 380, "left"),
+        ("对方账号", 385, 480, "left"), ("日志号", 485, 540, "left"), ("交易附言", 545, 640, "left")],
+        **{"per_page": 14, **options},
+        head=lambda number, count: [[(320, "账户活期交易明细清单")],
+                                    [(20, "户名：测试甲"), (200, f"账户：{CARD}"), (420, "币种：人民币")]],
+        foot=lambda number, count: [[(20, "温馨提示：本清单仅供参考"), (600, f"第{number}页，共{count}页")]])
+    rows = [[f"{time:%Y%m%d}", f"{time:%H%M%S}", "转存" if change > 0 else "消费", money(change, "+"), money(balance),
+             "测试乙" if index % 5 else "测试丁贸易有\n限公司", OTHER, f"{100000 + index}", "货款 3 万元" if index % 2 else "财付通"]
+            for index, (time, change, balance) in enumerate(items)]
+    return ledger, rows
+
+
+SPLIT = [("交易日期", 20, 80, "left"), ("凭证号", 80, 130, "left"), ("摘要", 130, 210, "left"),
+         ("借方发生额", 210, 290, "right"), ("贷方发生额", 290, 370, "right"), ("余额", 370, 450, "right"),
+         ("对方户名", 455, 540, "left"), ("对方账号", 545, 650, "left")]
+
+
+def split_book(items, start=100_000, per_page=8, ruled=True, **options):
+    """Debit and credit columns with carried balances, page subtotals and a running total."""
+    ledger = Ledger(SPLIT, ruled=ruled, per_page=10_000, **options)
+    pages, before, spent, earned = [], start, 0, 0
+    count = -(-len(items) // per_page)
+    for number in range(count):
+        chunk = items[number * per_page:(number + 1) * per_page]
+        out, came = sum(-change for _t, change, _b in chunk if change < 0), sum(change for _t, change, _b in chunk if change > 0)
+        spent, earned = spent + out, earned + came
+        rows = [["", "", "承前页", "", "", money(before), "", ""]]
+        rows += [[f"{time:%Y-%m-%d}", f"{index:03d}", "往来", money(-change) if change < 0 else "", money(change) if change > 0 else "",
+                  money(balance), "测试乙公司", OTHER] for index, (time, change, balance) in enumerate(chunk, number * per_page)]
+        before = chunk[-1][2]
+        rows += [["", "", "本页小计", money(out), money(came), "", "", ""], ["", "", "过次页", "", "", money(before), "", ""]]
+        if number == count - 1:
+            rows[-1] = ["", "", "累计", money(spent), money(earned), money(before), "", ""]
+        ledger.head = [[(300, "账户明细对账单")], [(20, f"账号：{ACCOUNT}"), (220, "户名：测试甲公司"), (420, "币种：人民币"), (560, "单位：元")]]
+        ledger.foot = [[(320, f"第 {number + 1} 页"), (380, f"共 {count} 页")]]
+        pages += ledger.pages(rows)
+    return pages
+
+
+@pytest.mark.parametrize("options", [{}, {"valign": "top"}, {"valign": "bottom"}, {"ruled": False}, {"ruled": False, "valign": "bottom"},
+                                     {"heading": "first"}])
+def test_signed_amounts_in_every_alignment(options):
+    items = entries(30)
+    ledger, rows = signed_grid(items, **options)
+    plan = plan_of(ledger.raw(rows))
+    assert flows(plan) == expected(items)
+    assert not [record for record in plan["records"] if record["disposition"] == "unresolved"]
+    names = {row["payer_name"] for row in plan["rows"]} | {row["payee_name"] for row in plan["rows"]}
+    assert "测试丙科技有限公司" in names
+    last = plan["records"][-1]["details"]
+    assert (last["document_page"], last["document_line"]) == ("3", "6")
+
+
+@pytest.mark.parametrize("valign", ["top", "middle"])
+def test_an_unruled_list_with_wrapped_names(valign):
+    items = entries(40)
+    ledger, rows = plain_list(items, valign=valign)
+    plan = plan_of(ledger.raw(rows))
+    assert flows(plan) == expected(items)
+    assert {row["self_account"] for row in plan["rows"]} == {CARD}
+
+
+def test_newest_first_reads_the_same_rows():
+    items = entries(20)[::-1]
+    ledger, rows = plain_list(items)
+    assert flows(plan_of(ledger.raw(rows))) == expected(items)
+
+
+@pytest.mark.parametrize("ruled", [True, False])
+def test_split_columns_with_carried_balances_and_subtotals(ruled):
+    items = entries(20)
+    plan = plan_of(document(split_book(items, ruled=ruled)))
+    assert flows(plan) == expected(items, clock=False)
+    # Carried balances and subtotals are no records of their own.
+    assert plan["stats"]["reason_counts"] == {"preamble": 2, "transaction_valid": 20}
+
+
+@pytest.mark.parametrize("same_line", [False, True])
+def test_a_bilingual_heading(same_line):
+    items = entries(16)
+    second = ["Date", "Currency", "Transaction Amount", "Balance", "Transaction Type", "Counter Party"]
+    names = ["记账日期", "货币", "交易金额", "联机余额", "交易摘要", "对手信息"]
+    columns = [(name, 20 + index * 125, 135 + index * 125, "left") for index, name in enumerate(names)]
+    titles = [f"{name} {other}" for name, other in zip(names, second)] if same_line else [f"{a}\n{b}" for a, b in zip(names, second)]
+    ledger = Ledger(columns, titles=titles, per_page=9, head=[[(20, "户    名：测试甲"), (220, f"账号：{CARD}")]],
+                    foot=lambda number, count: [[(380, f"{number}/{count}")]])
+    rows = [[f"{time:%Y-%m-%d}", "CNY", money(change), money(balance), "快捷支付", f"测试乙 {OTHER}"] for time, change, balance in items]
+    plan = plan_of(ledger.raw(rows))
+    assert [item[:3] for item in flows(plan)] == [item[:3] for item in expected(items, clock=False)]
+    assert plan["documents"][0]["columns"] == names
+
+
+def test_a_direction_column_beside_one_amount():
+    items = entries(15)
+    columns = [("交易时间", 20, 110, "left"), ("借贷标志", 115, 160, "center"), ("交易金额", 165, 240, "right"),
+               ("账户余额", 245, 320, "right"), ("摘要", 330, 420, "left"), ("对方账号", 430, 540, "left")]
+    ledger = Ledger(columns, head=[[(20, f"账号：{CARD}"), (300, "币种：人民币")]])
+    rows = [[f"{time:%Y-%m-%d %H:%M:%S}", "贷" if change > 0 else "借", money(abs(change)), money(balance), "往来", OTHER]
+            for time, change, balance in items]
+    assert flows(plan_of(ledger.raw(rows))) == expected(items)
+
+
+def test_several_accounts_in_one_original():
+    first, second = entries(11), entries(9, start=5_000_000)
+    ledger, rows = plain_list(first)
+    other, more = plain_list(second)
+    other.head = lambda number, count: [[(320, "账户活期交易明细清单")], [(20, "户名：测试甲"), (200, f"账户：{ACCOUNT}"), (420, "币种：人民币")]]
+    plan = plan_of(document(ledger.pages(rows) + other.pages(more)))
+    assert flows(plan) == expected(first) + expected(second)
+    assert [row["self_account"] for row in plan["rows"]] == [CARD] * 11 + [ACCOUNT] * 9
+    assert len(plan["documents"]) == 2
+
+
+def test_a_row_cut_by_the_page_end_is_one_row():
+    items = entries(8)
+    ledger, rows = signed_grid(items, valign="top")
+    first, second = [list(row) for row in rows[:4]], rows[4:]
+    # The fourth row's counterparty goes on at the top of the next page, under a repeated heading.
+    first[3][10], rest = "测试戊科", "技有限公司"
+    ledger.head = ledger.foot = []
+    pages = ledger.pages(first) + ledger.pages([[None] * 10 + [rest, None, None]] + second)
+    plan = plan_of(document(pages))
+    assert [item[:3] for item in flows(plan)] == [item[:3] for item in expected(items)]
+    assert "测试戊科技有限公司" in {row["payer_name"] for row in plan["rows"]} | {row["payee_name"] for row in plan["rows"]}
+
+
+def test_rotation_watermark_and_double_struck_text_change_nothing():
+    items = entries(10)
+    ledger, rows = plain_list(items)
+    upright = ledger.pages(rows)
+    for page in upright:
+        page.text(250, 400, "仅供参考", 40, matrix=(.7, .7, -.7, .7))
+        page.ops += [op.replace(" Tm ", " Tm ") for op in page.ops if "Tj" in op][:20]
+    assert flows(plan_of(document(upright))) == expected(items)
+    for page in upright:
+        page.rotate = 90
+    assert flows(plan_of(document(upright))) == expected(items)
+
+
+def test_radical_characters_read_as_the_characters_they_look_like():
+    items = entries(6)
+    ledger, rows = plain_list(items)
+    ledger.titles = [title.replace("日", "⽇").replace("户", "⼾").replace("金", "⾦") for title in ledger.titles]
+    assert flows(plan_of(ledger.raw(rows))) == expected(items)
+
+
+def test_a_heading_on_two_lines_and_characters_placed_one_by_one():
+    items = entries(12)
+    ledger, rows = plain_list(items)
+    ledger.titles = ["交易\n日期", "交易\n时间", "交易\n摘要", "交易\n金额", "本次\n余额", "对方\n户名", "对方\n账号", "日志号", "交易\n附言"]
+    pages = ledger.pages(rows)
+    for page in pages:
+        placed, page.ops = page.ops, []
+        for op in placed:
+            head, _, text = op.partition(" Tm <")
+            parts, text = head.split(), bytes.fromhex(text.removesuffix("> Tj ET")).decode("utf-16-be")
+            x, size = float(parts[-2]), float(parts[2])
+            for char in text:
+                if char != " ":
+                    page.text(x, page.size[1] - float(parts[-1]), char, size)
+                x += width(char, size)
+    assert flows(plan_of(document(pages))) == expected(items)
+
+
+@pytest.mark.parametrize("ruled", [True, False])
+def test_a_foreign_name_wrapped_in_the_first_row_is_no_second_heading(ruled):
+    items = entries(9)
+    ledger, rows = plain_list(items, ruled=ruled, valign="bottom", per_page=3)
+    for row in rows:
+        row[5] = "ABC TRADING C\nO LTD"
+    plan = plan_of(ledger.raw(rows))
+    assert flows(plan) == expected(items)
+    names = {row["payee_name"] if row["payer_account"] == CARD else row["payer_name"] for row in plan["rows"]}
+    assert {name.replace(" ", "") for name in names} == {"ABCTRADINGCOLTD"}
+
+
+def test_many_pages_keep_every_row_and_its_place():
+    items = entries(3000)
+    ledger, rows = plain_list(items, per_page=25)
+    table, = pdf_tables.read(ledger.raw(rows))["tables"]
+    assert not table["holds"] and not table["doubts"]
+    data = table["rows"][table["header"] + 1:]
+    assert [row[4] for row in data] == [money(balance) for _time, _change, balance in items]
+
+
+def test_a_reader_left_early_leaves_no_process_behind(monkeypatch):
+    started = []
+    popen = pdf_glyphs.subprocess.Popen
+    monkeypatch.setattr(pdf_glyphs.subprocess, "Popen", lambda *args, **options: started.append(popen(*args, **options)) or started[-1])
+    ledger, rows = plain_list(entries(400), per_page=10)
+    pages = pdf_glyphs.pages(ledger.raw(rows))
+    assert next(pages)["number"] == 1
+    pages.close()
+    assert started[0].returncode is not None
+
+
+# What the page does not prove stays unresolved.
+
+def test_a_time_cut_beside_another_column_is_never_completed_by_guess():
+    items = entries(12)
+    columns = [("交易时间", 20, 70, "left"), ("摘要", 70, 130, "left"), ("交易金额", 130, 200, "right"), ("账户余额", 200, 280, "right"),
+               ("对方账号", 285, 390, "left")]
+    ledger = Ledger(columns, valign="bottom", head=[[(20, f"账号：{CARD}"), (300, "币种：人民币")]])
+    rows = [[f"{time:%Y-%m-%d %H}\n{time:%M:%S}", "往来", money(change, "+"), money(balance), OTHER] for time, change, balance in items]
+    pages = ledger.pages(rows)
+    assert set(flows(plan_of(document(pages)))) <= set(expected(items))
+
+CROWDED = [("交易时间", 20, 100, "left"), ("摘要", 100, 160, "left"), ("交易金额", 160, 230, "right"), ("账户余额", 230, 300, "right"),
+           ("对方账号", 300, 400, "left"), ("对方户名", 400, 480, "left")]
+
+
+@pytest.mark.parametrize("ruled", [True, False])
+@pytest.mark.parametrize("column, text", [(3, "{}ABC"), (1, "转账转账转账转账12"), (4, "ABC{}"), (0, "{} 9")])
+def test_text_run_into_the_next_column_never_enters_wrong(ruled, column, text):
+    items = entries(12)
+    ledger = Ledger(CROWDED, ruled=ruled, head=[[(20, f"账号：{CARD}"), (300, "币种：人民币")]])
+    rows = [[f"{time:%Y-%m-%d %H:%M:%S}", "往来", money(change, "+"), money(balance), OTHER, "测试乙"] for time, change, balance in items]
+    rows[5][column] = text.format(rows[5][column])
+    plan = plan_of(ledger.raw(rows))
+    assert set(flows(plan)) <= set(expected(items))
+    if plan["rows"]:
+        assert flows(plan) in (expected(items), expected(items[:5] + items[6:]))
+
+
+def broken(change_rows):
+    items = entries(24)
+    ledger, rows = signed_grid(items)
+    change_rows(rows)
+    return ledger.raw(rows)
+
+
+@pytest.mark.parametrize("change", [
+    lambda rows: rows.pop(7),
+    lambda rows: rows[9].__setitem__(8, "+9.99"),
+    lambda rows: rows[13].__setitem__(9, "1.00"),
+    lambda rows: rows.insert(5, list(rows[5])),
+], ids=["row missing", "amount", "balance", "row twice"])
+def test_a_broken_balance_chain_holds_the_original(change):
+    assert_whole_hold(broken(change), "整份待核")
+
+
+def test_a_side_the_balance_disproves_is_read_by_the_balance():
+    items = entries(24)
+    raw = broken(lambda rows: rows[9].__setitem__(8, rows[9][8].translate(str.maketrans("+-", "-+"))))
+    # The ordinary import settles the side by the closed balance chain, as it does for a workbook.
+    assert flows(plan_of(raw)) == expected(items)
+
+
+def test_a_wrong_subtotal_holds_the_original():
+    items = entries(12)
+    pages = split_book(items)
+    wrong = money(sum(-change for _t, change, _b in items[:8] if change < 0))
+    for index, op in enumerate(pages[0].ops):
+        if wrong.encode("utf-16-be").hex() in op:
+            pages[0].ops[index] = op.replace(wrong.encode("utf-16-be").hex(), "1.23".encode("utf-16-be").hex())
+    assert_whole_hold(document(pages), "本页小计")
+
+
+def test_a_missing_page_holds_the_original():
+    ledger, rows = plain_list(entries(40))
+    pages = ledger.pages(rows)
+    assert_whole_hold(document([pages[0], pages[2]]), "页")
+
+
+def test_without_balance_or_totals_nothing_is_counted():
+    items = entries(6)
+    columns = [("交易日期", 20, 80, "left"), ("支出金额", 90, 160, "right"), ("收入金额", 170, 240, "right"), ("对方账号", 250, 350, "left")]
+    rows = [[f"{time:%Y-%m-%d}", money(-change) if change < 0 else "", money(change) if change > 0 else "", OTHER]
+            for time, change, _balance in items]
+    ledger = Ledger(columns, head=[[(20, f"账号：{CARD}"), (200, "币种：人民币")]])
+    plan = plan_of(ledger.raw(rows))
+    assert not plan["rows"] and all("没有可核对" in reason for reason in reasons(plan))
+    out, came = sum(-change for _t, change, _b in items if change < 0), sum(change for _t, change, _b in items if change > 0)
+    plan = plan_of(ledger.raw([*rows, ["合计", money(out), money(came), ""]]))
+    assert [item[:2] for item in flows(plan)] == [item[:2] for item in expected(items, clock=False)]
+    assert_whole_hold(ledger.raw([*rows, ["合计", money(out + 1), money(came), ""]]), "合计")
+
+
+def test_one_row_alone_does_not_hold_the_other_accounts():
+    first, second = entries(11), entries(1, start=5_000_000)
+    ledger, rows = plain_list(first)
+    other, more = plain_list(second)
+    other.head = lambda number, count: [[(20, "户名：测试甲"), (200, f"账户：{ACCOUNT}"), (420, "币种：人民币")]]
+    plan = plan_of(document(ledger.pages(rows) + other.pages(more)))
+    assert flows(plan) == expected(first)
+    assert plan["stats"]["unresolved"] == 1
+
+
+def test_money_under_the_table_that_is_no_total_holds_the_original():
+    ledger, rows = plain_list(entries(6))
+    ledger.foot = [[(20, "调整"), (180, "88.00")]]
+    assert_whole_hold(ledger.raw(rows), "整份待核")
+
+
+@pytest.mark.parametrize("spoil, words", [
+    (lambda pages: pages.insert(1, Page().image()), "图片"),
+    (lambda pages: setattr(pages[0], "field", "100.00"), "表单"),
+])
+def test_content_outside_the_text_holds_the_original(spoil, words):
+    ledger, rows = plain_list(entries(6))
+    pages = ledger.pages(rows)
+    spoil(pages)
+    assert_whole_hold(document(pages), words)
+
+
+def test_a_remark_never_changes_money_or_unit():
+    items = entries(8)
+    ledger, rows = plain_list(items)
+    for row in rows:
+        row[8] = "金额 9,999.99 万元"
+    assert flows(plan_of(ledger.raw(rows))) == expected(items)
+
+
+@pytest.mark.parametrize("raw, message", [
+    (lambda ledger, rows: document([Page().image(), Page().image()]), pdf_tables.NO_TEXT),
+    (lambda ledger, rows: ledger.raw(rows, encrypt=True), pdf_glyphs.PASSWORD),
+    (lambda ledger, rows: ledger.raw(rows)[:900], pdf_glyphs.DAMAGED),
+    (lambda ledger, rows: ledger.raw(rows, to_unicode=False), pdf_tables.NO_CODES),
+    (lambda ledger, rows: document([Page().text(50, 50, "关于开户事项的说明")]), pdf_tables.NO_TABLE),
+], ids=["scan", "password", "cut off", "no codes", "no table"])
+def test_an_original_without_a_readable_ledger_is_refused(raw, message):
+    ledger, rows = plain_list(entries(4))
+    with pytest.raises(Exception) as caught:
+        plan_of(raw(ledger, rows))
+    assert message in str(getattr(caught.value, "message", caught.value))
+
+
+def test_amounts_keep_every_cent():
+    items = [(dt.datetime(2024, 1, 2, 9), 1, 10**12 + 1), (dt.datetime(2024, 1, 3, 9), 987_654_321_099, 10**12 + 987_654_321_100),
+             (dt.datetime(2024, 1, 4, 9), -7, 10**12 + 987_654_321_093), (dt.datetime(2024, 1, 5, 9), -99, 10**12 + 987_654_320_994)]
+    ledger, rows = plain_list(items)
+    plan = plan_of(ledger.raw(rows))
+    assert flows(plan) == expected(items)
+    assert sum(row["amount"] for row in plan["rows"]) == Decimal("9876543212.06")

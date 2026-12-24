@@ -31,6 +31,7 @@ from app import db, importer, feedback_import, table_import, table_archive, impo
 from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import table_amount_sign
 from app import table_structure_reading
+from app import pdf_ledger, pdf_tables
 from app import long_number_reading
 from app import unit_statement_reading
 from app import identity_complement as identity_reading
@@ -113,7 +114,7 @@ _PDF_TEXT_READERS = {
 _PDF_PROFILES = (pdf_import.PROFILE, *_PDF_TEXT_READERS)
 _extensions = {".csv", ".txt", ".tsv", ".xlsx", ".xls", ".zip", ".rar", ".7z"}
 # Spreadsheet names whose reader is chosen by the leading bytes (table_xls.detected_suffix).
-_workbook_names = {".xlsm", ".et", ".html", ".htm", ".docx", ".dat"}
+_workbook_names = {".xlsm", ".et", ".html", ".htm", ".docx", ".dat", ".pdf"}
 _max_upload = 300 * 1024 * 1024
 _preview_lock = threading.Lock()
 # First previews waiting for the one admitted slot, in arrival order.
@@ -136,6 +137,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "balance_reading_repreview": "余额的读法已更新（读不懂的余额不再扣住本行、写明的方向不因本行余额对不上而推翻、余额链可认定未写的方向或超过两位小数的金额），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
+           pdf_tables.REPREVIEW: pdf_tables.REPREVIEW_MESSAGE,
            long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
            unit_statement_reading.REPREVIEW: unit_statement_reading.REPREVIEW_MESSAGE,
            identity_reading.REPREVIEW: identity_reading.REPREVIEW_MESSAGE,
@@ -2334,13 +2336,20 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     is_pdf = suffix == ".pdf" and intake_trial and surface == "v1"
     pdf_member_observations = intake_trial and suffix in {".zip", ".rar", ".7z"}
     if suffix not in _extensions | _workbook_names and not is_pdf:
-        raise ServiceError(400, "unsupported_file_type", "请上传 CSV、TXT、TSV、DAT、Excel、WPS 表格、网页或 Word 表格、ZIP、RAR 或 7z 文件")
+        raise ServiceError(400, "unsupported_file_type", "请上传 CSV、TXT、TSV、DAT、Excel、WPS 表格、网页或 Word 表格、文字型 PDF、ZIP、RAR 或 7z 文件")
     # A workbook is read by its leading bytes: HTML or XML saved as .xls, a
     # renamed XLSX, macro-enabled .xlsm (macros are never run) and WPS .et.
     # The display name keeps the real extension.
     from app import table_xls
-    reading = None if suffix in {".zip", ".rar", ".7z", ".pdf"} else table_xls.reading_kind(source, suffix)
-    suffix = table_xls.detected_suffix(source.read(4096), suffix)
+    head = source.read(4096)
+    if not is_pdf and suffix in {".pdf", ".xls"} and pdf_tables.is_pdf(head):
+        # A text PDF alone is read as its tables, in the .xls reading family like a page or a document.
+        reading, suffix = pdf_tables.READING, ".xls"
+    elif suffix == ".pdf" and not is_pdf:
+        raise ServiceError(400, "table_invalid", "这不是 PDF 文件，未导入")
+    else:
+        reading = None if suffix in {".zip", ".rar", ".7z", ".pdf"} else table_xls.reading_kind(source, suffix)
+        suffix = table_xls.detected_suffix(head, suffix)
     source.seek(0)
     if is_pdf and cid is None:
         raise ServiceError(422, "pdf_case_required", "请先选择案件，再上传 PDF")
@@ -2615,7 +2624,7 @@ def _preview_needs_confirmation(result, request, *, reference_basis=None, refere
                   or _stored_direction_alternatives(request)
                   or bool(request.get(table_import.SOURCE_POSTING_HOLDS_KEY)))
     if (summary.get("unresolved") and not summary.get("accepted")
-            and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict"}.intersection(
+            and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict", pdf_ledger.REASON}.intersection(
                 summary.get("reason_counts", {}))):
         deliberate = True
     return deliberate or reference_basis is not None or bool(
@@ -3619,6 +3628,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
         if financial_scope:
             posting_owner.require_current(session,financial_scope,request.get("ready_revision"),ready=False)
         layout = request.get(_CONFIRMED_LAYOUT)
+        if str(request.get(_READING, "")).startswith("pdf-") and request[_READING] != pdf_tables.READING:
+            raise ServiceError(409, pdf_tables.REPREVIEW, pdf_tables.REPREVIEW_MESSAGE)
         profile = _table_profile(session)
         is_pdf_review = profile == pdf_import.PROFILE
         is_pdf_text = profile == pdf_text_import.PROFILE

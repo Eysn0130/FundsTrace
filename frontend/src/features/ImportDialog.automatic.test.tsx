@@ -196,8 +196,8 @@ describe('automatic table import', () => {
   it('keeps every existing file suffix and advertises XLS and RAR in the file picker', () => {
     show(clientFor());
     const input = screen.getByLabelText('选择流水文件') as HTMLInputElement;
-    expect(input.accept.split(',')).toEqual(['.csv', '.tsv', '.txt', '.dat', '.xlsx', '.xls', '.xlsm', '.et', '.html', '.htm', '.docx', '.zip', '.rar', '.7z']);
-    expect(screen.getByText('Excel · CSV · ZIP · RAR')).toBeTruthy();
+    expect(input.accept.split(',')).toEqual(['.csv', '.tsv', '.txt', '.dat', '.xlsx', '.xls', '.xlsm', '.et', '.html', '.htm', '.docx', '.pdf', '.zip', '.rar', '.7z']);
+    expect(screen.getByText('Excel · CSV · PDF · ZIP · RAR')).toBeTruthy();
   });
 
   it('previews the same XLS File and completes one automatic commit without remapping', async () => {
