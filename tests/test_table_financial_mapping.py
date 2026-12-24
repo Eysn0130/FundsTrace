@@ -83,7 +83,8 @@ def test_complete_slash_direction_aliases_import_with_monetary_slash_unit(client
     ("currency", "currency", "交易币种", "CNY", "人民币", None),
     ("currency", "currency", "交易币种", "CNY", "USD", "invalid_currency"),
     ("status", "status", "交易状态", "success", "成功", None),
-    ("status", "status", "交易状态", "success", "failed", "unknown_status"),
+    # No balance says which of the two holds: the row counts and is asked about (rulings of 2026-12-24).
+    ("status", "status", "交易状态", "success", "failed", None),
 ])
 def test_advanced_mapping_preserves_all_currency_and_status_candidates(client, database, make_case, field, primary, other, selected, value, issue):
     cid = make_case("Synthetic mapped financial candidates")
@@ -402,9 +403,9 @@ def test_public_automatic_financial_import_retains_gaps_reimports_and_package(cl
     report = client.get(f"/api/v1/cases/{cid}/sources/{source}/report").json()
     assert [record["source_row"] for record in report["items"]] == source_rows
     assert [record["disposition"] for record in report["items"]] == ["imported", "imported", "unresolved", "unresolved", "unresolved"]
-    for record, issue in zip(report["items"][2:], ("negative_amount", "missing_amount", "missing_time")):
+    for record, issue in zip(report["items"][2:], ("sign_direction_conflict", "missing_amount", "missing_time")):
         assert_unresolved(record, issue)
-        assert (record["flow_id"] is not None) == (issue == "negative_amount")
+        assert (record["flow_id"] is not None) == (issue == "sign_direction_conflict")
     assert client.get(f"/api/v1/cases/{cid}/sources/{source}/file").content == content
     before = client.get(f"/api/v1/cases/{cid}/stats").json()["import_coverage"]
     assert before["unresolved_records"] == 3
