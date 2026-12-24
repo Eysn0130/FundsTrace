@@ -428,7 +428,8 @@ def test_small_visible_selection_does_not_materialize_the_full_wide_book():
             (1, 1, 'SYN-both', '', ''), (1, 2, 'SYN-ledger', '', ''), (2, 3, 'SYN-other', '', '')""")
         conn.execute("create table flow_source_card_projection(case_id integer, flow_id bigint, self_card varchar)")
         conn.execute("create table resolved_endpoints(case_id integer, flow_id bigint, role varchar, entity_id varchar)")
-        source_ledger.install_visible_view(conn, "select f.* from source_effective_flows f")
+        source_ledger.install_visible_view(conn, """select f.*,c.self_card self_source_card from source_effective_flows f
+            left join flow_source_card_projection c on c.case_id=f.case_id and c.flow_id=f.id""")
         rows = conn.execute("""select id, source_counter_account, length(payload) from effective_visible_flows
             where case_id = 1 and id in (select unnest(?::bigint[])) order by id""", [[1, 2, 3, 4]]).fetchall()
         assert rows == [(1, "SYN-both", 1028), (2, "SYN-ledger", 1028), (4, "", 1028)]
