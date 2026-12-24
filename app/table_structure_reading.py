@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v9).
+"""Ordinary statement structures read by rule (table-structure-reading-v10).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -31,6 +31,15 @@ decision and is never shown as a pending layout.
   number, or a vertically merged number cell) whose cells complement each
   other into one transaction are read as that transaction; the other rows
   are recorded as its parts. Complete rows are never joined.
+- F82 (v10, 2026-12-23): counting a total as a payment counts the whole
+  table's money twice. A row whose text says it is a total (收入合计, 本月累计,
+  本页合计 ...), naming no counterparty or number, is never counted while its
+  balance is blank or unmoved; without a balance to tell, one that closes the
+  table or its page and has no clock of its own is held. A row whose balance
+  moves by its own amount is a payment, whatever it says.
+  A two-row header whose upper cell names a party (对方信息, 本方信息, 付款方信息)
+  gives the plain party labels below it (账号, 户名, 开户行) to that party: over
+  a merge the merged columns, else the run of such labels from that cell on.
 - F81 (v9, 2026-12-23): the own number stated above the header is read whole:
   written in groups (spaces, tabs, hyphens, line breaks), beside the holder's
   name, or followed by a currency. A suffix (-1) stays part of the number as
@@ -65,8 +74,8 @@ import re
 import unicodedata
 
 
-VERSION = 9
-POLICY = "table-structure-reading-v9"
+VERSION = 10
+POLICY = "table-structure-reading-v10"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -81,12 +90,14 @@ PLAN_FLAG = "_table_structure_read"
 # income or expense heading with its matching deposit or withdrawal suffix (F79).
 # v8 does not take the row's own account as its counterparty (F80).
 # v9 reads the own number stated above the header whole (F81).
+# v10 reads totals by the balance and party headings of two rows (F82).
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = (2, 3, 4, 5, 6, 7, 8)
+_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9)
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
             "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6",
-            "table-structure-reading-v7", "table-structure-reading-v8", POLICY)
+            "table-structure-reading-v7", "table-structure-reading-v8", "table-structure-reading-v9",
+            POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -124,32 +135,36 @@ def session_reading(version):
 
 
 def role_headers():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7, 8)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7, 8, 9)
 
 
 def holder_names():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7, 8)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7, 8, 9)
 
 
 def summary_descriptions():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7, 8)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7, 8, 9)
 
 
 def split_suffixes():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (7, 8)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (7, 8, 9)
 
 
 def own_counterparty():
-    return _ACTIVE.get() is True or _ACTIVE.get() == 8
+    return _ACTIVE.get() is True or _ACTIVE.get() in (8, 9)
 
 
 def whole_own_number():
-    """F81 reads only under the current version."""
+    return _ACTIVE.get() is True or _ACTIVE.get() == 9
+
+
+def stated_totals_and_parties():
+    """F82 reads only under the current version."""
     return _ACTIVE.get() is True
 
 
 def own_identity_headings():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7, 8)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7, 8, 9)
 
 
 SUMMARY_DESCRIPTION = "摘要描述"
@@ -183,6 +198,10 @@ TOTAL_QUESTION_COUNT = "_total_line_questions"
 # A total its page's counted and listed rows both miss, beside rows read but
 # not counted: held, never counted (F75).
 TOTAL_PENDING_REASON = "total_line_pending"
+TOTAL_UNMOVED_TEXT = "本行余额空缺或没有按本行金额变动，又与各行之和对不上"
+TOTAL_UNORDERED_TEXT = "本行余额像按本行金额变动，但表内看不出流水是先旧后新，不能证明动过账"
+TOTAL_ONE_SIDE_TEXT = "本行余额只与上下相邻流水中的一行接得上，不能证明动过账，也不能证明没有动账"
+TOTAL_ONE_ROW_TEXT = "只与一行流水同额，看不出是合计还是另一笔"
 TOTAL_PENDING_TEXT = "像合计行待核：{heading}写明「{word}」，金额（{amounts}）{why}{rows}，本行不计入"
 SUMMARY_ROW_REASON = "summary_row"
 SUMMARY_ROW_DEFAULT = "汇总行，未计入：与同一工作簿明细表当天同方向同币种各行之和相等"
@@ -209,7 +228,7 @@ def source_name():
 
 
 def active():
-    """False when off, True for current, or 2-8 on replay (including archive members)."""
+    """False when off, True for current, or 2-9 on replay (including archive members)."""
     return _ACTIVE.get()
 
 
@@ -829,6 +848,149 @@ def combined_header(upper, lower, upper_row, merges, text):
     return labels if sides == {"in", "out"} else None
 
 
+# F82 party headings over two rows -----------------------------------------
+
+_PARTY_GROUPS = {label + rest: party for party, labels in {
+    "本方": ("本方", "我方", "本端"), "对方": ("对方", "对手", "对手方", "对端", "交易对手", "交易对手方", "交易对方"),
+    "付款方": ("付款方", "付款人"), "收款方": ("收款方", "收款人")}.items()
+    for label in labels for rest in ("", "信息", "资料", "账户", "帐户", "账户信息", "帐户信息", "账号信息")}
+_PARTY_ACCOUNTS = frozenset(("账号", "帐号", "账户", "帐户", "账户号", "帐户号", "账户号码", "账号/卡号", "卡号/账号", "账卡号",
+                             "卡号"))
+_PARTY_LEAVES = _PARTY_ACCOUNTS | {"户名", "姓名", "名称", "账户名", "帐户名", "账户名称", "帐户名称", "开户行", "开户银行",
+                                   "开户机构", "开户网点", "开户行名称", "银行", "银行名称", "行名", "行号", "开户行号",
+                                   "证件号", "证件号码", "证件类型"}
+# Two spellings the party's own heading is not known by.
+_PARTY_SPELLINGS = {"账号/卡号": "账号", "卡号/账号": "账号", "账卡号": "账号", "银行": "开户行"}
+# A plain account beside a party label that may or may not cover it: no own
+# account is read from it.
+PARTY_UNTOLD = "(归属待定)"
+
+
+# A short label speaking of the other party in words the groups do not know
+# (对方客户信息, 收付款方): whose the accounts below it are stays untold.
+_OTHER_PARTY_HEADING = re.compile(r"对方|对手|对端|收付款[方人]")
+_LABEL = re.compile(r"[^\d:：,，。;；!！?？]{2,20}")
+
+
+def _names_party(label):
+    return label in _PARTY_GROUPS or bool(_OTHER_PARTY_HEADING.search(label) and _LABEL.fullmatch(label))
+
+
+# A title that speaks of the other party (交易对手明细表) groups no columns.
+_PARTY_TITLE = re.compile(r"(?:明细|流水|表|清单|账单|帐单|对账单|对帐单|记录|情况|报告)(?:[(（][^()（）]*[)）])?")
+_ATTRIBUTED_ACCOUNT = re.compile(r"(?:交易)?(?:对方|对手|对端|对手方)(?:账号|帐号|账户|帐户|卡号|账卡号|账户号|帐户号)")
+_LEAF_KINDS = (_PARTY_ACCOUNTS, frozenset(("户名", "姓名", "名称", "账户名", "帐户名", "账户名称", "帐户名称")),
+               frozenset(("开户行", "开户银行", "开户机构", "开户网点", "开户行名称", "银行", "银行名称", "行名", "行号", "开户行号")),
+               frozenset(("证件号", "证件号码", "证件类型")))
+
+
+def _party_title(label, column, above, below, spans):
+    """Whether a label naming the other party is the table's title: alone, at the start of its row, over a table that
+    names that party's account itself (else a plain 账号 below may be that party's). A cell merged over plain party
+    labels alone is their group, never a title."""
+    if column in spans and all(leaf in _PARTY_LEAVES for leaf in below[column - 1:spans[column]] if leaf):
+        return False
+    words = [match.end() for match in _PARTY_TITLE.finditer(label)]
+    return (label not in _PARTY_GROUPS and _names_party(label) and len(label) in words
+            and column == 1 and sum(map(bool, above)) == 1 and any(_ATTRIBUTED_ACCOUNT.fullmatch(leaf) for leaf in below))
+
+
+def _leaf_kinds(leaves):
+    return {number for number, kind in enumerate(_LEAF_KINDS) if kind.intersection(leaves)}
+
+
+def party_upper_row(row, lower, text):
+    """Whether a row holds a cell naming a party and the next row plain party labels."""
+    return (any(_names_party(plain(text(cell))) for cell in row or ())
+            and any(plain(text(cell)) in _PARTY_LEAVES for cell in lower or ()))
+
+
+def party_header(upper, lower, upper_row, merges, text):
+    """The labels of a header whose upper row names parties over plain labels (F82), else None.
+
+    A merged cell covers its merge; without one, the plain party labels from
+    its own column up to the next written upper cell, another label or a
+    label already taken. Where an unclaimed account stands to its left, the
+    label may as well be centred: neither side is assigned. So with a label
+    of words not known, and with every label when the merges cannot be read
+    (``merges`` None). A lower cell left blank keeps the upper label, and a
+    movement parent keeps its sides (发生额·收入).
+    """
+    width = max(len(upper), len(lower))
+    above = [plain(text(upper[index])) if index < len(upper) else "" for index in range(width)]
+    below = [plain(text(lower[index])) if index < len(lower) else "" for index in range(width)]
+    spans = {left: right for left, first, right, last in merges or () if first == last == upper_row and left < right}
+    above = ["" if _party_title(label, column, above, below, spans) else label for column, label in enumerate(above, 1)]
+    if not any(map(_names_party, above)) or not any(leaf in _PARTY_LEAVES for leaf in below):
+        return None
+    parent, reach = {}, []
+    if merges is None:
+        parent.update((column, None) for column, leaf in enumerate(below, 1) if leaf in _PARTY_LEAVES)
+        above = [""] * width
+    for column, label in enumerate(above, 1):
+        if column in spans:
+            covered = range(column, min(spans[column], width) + 1)
+            if label in _PARTY_GROUPS or not _names_party(label):
+                parent.update((place, label) for place in covered)
+            elif len(covered) >= sum(map(bool, below)):
+                # A title over the whole table names no group of columns.
+                continue
+            else:
+                parent.update((place, None) for place in covered if below[place - 1] in _PARTY_LEAVES)
+        elif _names_party(label):
+            taken = set()
+            for covered in range(column, width + 1):
+                leaf = below[covered - 1]
+                if covered > column and above[covered - 1] or leaf not in _PARTY_LEAVES or leaf in taken:
+                    break
+                taken.add(leaf)
+                parent[covered] = label if label in _PARTY_GROUPS else None
+            reach.append((column, len(taken)))
+            # The label may stand over the middle or the end of its columns.
+            left, seen = [], {below[column - 1]}
+            for covered in range(column - 1, 0, -1):
+                leaf = below[covered - 1]
+                if not taken or above[covered - 1] or parent.get(covered) or leaf not in _PARTY_LEAVES - seen:
+                    break
+                seen.add(leaf)
+                left.append(covered)
+            if any(below[covered - 1] in _PARTY_ACCOUNTS for covered in left):
+                parent.update((covered, None) for covered in left)
+                parent.update((covered, None) for covered in range(column, column + len(taken)))
+            else:
+                # Beside an account of its own, only what the label's columns lack may be its first.
+                theirs = _leaf_kinds(taken) if taken & _PARTY_ACCOUNTS else set()
+                parent.update((covered, None) for covered in left if not _leaf_kinds((below[covered - 1],)) & theirs)
+        elif label in _MOVEMENT_PARENTS:
+            for covered in range(column, width + 1):
+                if covered > column and above[covered - 1] or _child_side(below[covered - 1]) is None:
+                    break
+                parent[covered] = label
+    for (start, size), (following, further) in zip(reach, reach[1:]):
+        # A column up to the next label, of a kind that label's own columns lack, may as well be its first.
+        if start + size == following:
+            theirs = _leaf_kinds(below[following - 1:following - 1 + further])
+            parent.update((place, None) for place in range(start + 1, following)
+                          if not _leaf_kinds((below[place - 1],)) & theirs)
+    labels, bound = [], False
+    for column in range(1, width + 1):
+        leaf, label = below[column - 1], parent.get(column, "")
+        written = text(lower[column - 1]) if column <= len(lower) else ""
+        if not leaf:
+            labels.append(text(upper[column - 1]) if column <= len(upper) else "")
+        elif label is None:
+            bound = True
+            labels.append(written + PARTY_UNTOLD)
+        elif label in _PARTY_GROUPS and leaf in _PARTY_LEAVES:
+            bound = True
+            labels.append(_PARTY_GROUPS[label] + _PARTY_SPELLINGS.get(leaf, leaf))
+        elif label in _MOVEMENT_PARENTS and _child_side(leaf):
+            labels.append(f"{label}·{leaf}")
+        else:
+            labels.append(written)
+    return labels if bound else None
+
+
 # F19 footer lines -------------------------------------------------------
 
 _TOTAL_WORDS = ("本页合计", "本页小计", "合计", "小计", "总计", "累计")
@@ -856,8 +1018,27 @@ _TOTAL_CELL = re.compile("(?:" + "|".join(sorted(_ROW_TOTAL_WORDS, key=len, reve
 TOTAL_ROW_TEXT = "合计行，未计入：{heading}写明「{word}」，金额等于本页收付为「{side}」的各行之和（{amounts}）"
 
 
+# F82: a total named by what it closes or by its side (收入合计, 本月合计, 合计收入, 本年累计).
+_TOTAL_SCOPE = "本页|本日|当日|每日|本月|当月|本季|本期|当期|本年|当年|年度|全年|全部|以上|上述|整表|本表|账户|人民币|日|月|季|年"
+_TOTAL_SIDE = ("收入|支出|借方|贷方|收方|付方|收款|付款|收付|收支|借贷|存入|支取|存款|取款|转入|转出|流入|流出|进账|出账|交易|"
+               "发生额?|金额|笔数")
+_STATED_TOTAL = re.compile(rf"(?:{_TOTAL_SCOPE})*(?:{_TOTAL_SIDE})*(?:合计|小计|总计|累计)(?:{_TOTAL_SIDE})*"
+                           r"(?:\((?:元|人民币|人民币元|收入|支出|借方|贷方)\))?(?:共?\d{1,9}笔)?:?")
+
+
 def total_cell(text):
-    """Whether a cell (a summary) says nothing but 合计, 小计 or 本页合计 (合计：, 本页合计金额)."""
+    """Whether a cell (a summary) says nothing but 合计, 小计 or 本页合计 (合计：, 本页合计金额).
+
+    Since F82 also a total named by its side or period (收入合计, 本月累计); a plain
+    timed 总计 or 累计 stays apart (running_total_cell).
+    """
+    text = plain(text)
+    return bool(_TOTAL_CELL.fullmatch(text) or stated_totals_and_parties() and len(text) <= 40
+                and not _RUNNING_TOTAL_CELL.fullmatch(text) and _STATED_TOTAL.fullmatch(text))
+
+
+def plain_total_cell(text):
+    """Whether a cell says only 合计, 小计 or 本页合计, as before F82."""
     return bool(_TOTAL_CELL.fullmatch(plain(text)))
 
 
