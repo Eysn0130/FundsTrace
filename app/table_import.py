@@ -7953,12 +7953,12 @@ def _domestic_cells(rows, header_no, candidates, proved_codes={}, open_codes=())
         return proved, read, asked
     heads = [_text(cell) for cell in rows[header_no]]
     amounts = [item for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ()) if "index" in item]
-    named = {index: re.sub(r"\([^()]*\)|单位.{0,3}$", "", name) for index, head in enumerate(heads)
-             if _YUAN_AMOUNT.search(name := _norm(head)) and not re.search("备注|摘要|说明|附言|用途|渠道", name)}
+    named = {index: name for index, head in enumerate(heads) if _YUAN_AMOUNT.search(_norm(head))
+             and not re.search("(?:备注|摘要|说明|附言|用途|渠道)$", name := re.sub(r"\([^()]*\)|单位.{0,3}$", "", _norm(head)))}
     yuan = [index for index, name in named.items() if not _YUAN_FEE.search(name) and not _YUAN_BALANCE.search(name)]
     labels = {index for index in yuan if _YUAN_LABEL.search(named[index])}
     yuan_balances = {index for index, name in named.items() if _YUAN_BALANCE.search(name)
-                     and (re.search("人民币|本位币|本币|rmb|cny", name) or not _currency_mention().search(_simplified(heads[index]).upper()))}
+                     and (re.search("人民币|rmb|cny|折[算合成]?(?:本位币|本币)", _norm(heads[index])) or not _currency_mention().search(_simplified(heads[index]).upper()))}
     balances = [(item["index"], item.get("factor")) for item in candidates.get("balance", ())
                 if "index" in item and item["index"] not in yuan_balances]
     # 原币余额, 当前余额 and the like stand in no role, yet show as well what the row's currency is.

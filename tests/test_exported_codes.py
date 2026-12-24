@@ -234,13 +234,13 @@ def test_what_is_no_yuan_amount_denies_nothing(heading, value):
 
 
 @pytest.mark.parametrize("heading", ["账户人民币", "账户本位币", "入账日人民币", "本行人民币", "按汇率人民币", "人民币金额含手续费", "人民币金额不含费",
-                                     "折算人民币-入账日", "人民币入账户", "人民币金额/汇率"])
+                                     "折算人民币-入账日", "人民币入账户", "人民币金额/汇率", "人民币金额(含渠道费)", "渠道人民币金额"])
 def test_an_amount_under_a_label_still_denies_the_code(heading):
     assert _money(_codes(("001", "10.00", "72.00"), beside=heading)) == []
 
 
 @pytest.mark.parametrize("heading", ["人民币余额", "折人民币余额", "余额折人民币", "余额(折人民币)", "账户余额折算人民币",
-                                     "外币折人民币余额", "美元折人民币余额", "人民币余额(美元折算)"])
+                                     "外币折人民币余额", "美元折人民币余额", "人民币余额(美元折算)", "外币余额(折人民币)", "余额(美元折人民币)"])
 def test_a_yuan_balance_denies_the_code_only_where_it_differs(heading):
     def read(*yuan):
         return _money(_read([*HEAD, "余额", heading], *[
@@ -259,8 +259,9 @@ def test_a_remark_says_nothing_of_the_code():
     assert _money(_codes(("001", "10.00", "第1期"), beside="人民币备注")) == [("CNY", "10.00", "out")]
 
 
-def test_two_yuan_balances_do_not_vouch_for_each_other():
-    plan = _read([*HEAD, "余额", "外币折人民币余额", "人民币余额"], ["2024-01-03 10:00:00", OWN, OTHER, "出", "001", "10.00", "90.00", "648.00", "648.00"])
+@pytest.mark.parametrize("heading", ["外币折人民币余额", "外币余额(折人民币)"])
+def test_two_yuan_balances_do_not_vouch_for_each_other(heading):
+    plan = _read([*HEAD, "余额", heading, "人民币余额"], ["2024-01-03 10:00:00", OWN, OTHER, "出", "001", "10.00", "90.00", "648.00", "648.00"])
     assert _money(plan) == [] and _held(plan) == [(2, "invalid_currency")]
 
 
