@@ -7,27 +7,24 @@ from app import analysis_snapshot, db, transaction_time, evidence_resolution
 from .cases import ServiceError, require_case
 
 
+# The case's records are projected once, and of what they name each account keeps its distinct names: a row per
+# record, held beside the projection, is more than the interactive budget has for a large case.
 _FLOW_ACCOUNTS = """
-with case_flows as materialized (
-    select case_id,id,payer_account,payer_name,payee_account,payee_name,self_account,self_name,source_counter_id,source_counter_name
-    from effective_visible_flows where case_id=?
+with flow_names as materialized (
+    select distinct party.account, party.name from (
+        select unnest([{account: trim(f.payer_account), name: trim(coalesce(f.payer_name, ''))},
+                       {account: trim(f.payee_account), name: trim(coalesce(f.payee_name, ''))},
+                       {account: case when (l.flow_id is not null or f.own_transfer='unknown') and f.self_account<>'' then trim(f.self_account) end,
+                        name: trim(coalesce(nullif(f.self_name,''), case when f.own_transfer='unknown' then f.payer_name end, ''))},
+                       {account: nullif(f.source_counter_id, ''), name: f.source_counter_name}]) as party
+        from effective_visible_flows f left join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
+        where f.case_id=?)
+    where party.account is not null
 ), own_card_names as (
+    -- effective_visible_flows leaves out no record of source_visible_flows, which names no account.
     select c.account, list(distinct c.own_card) as cards
-    from effective_visible_flows f
-    join flow_source_card_aliases c on c.case_id=f.case_id and c.flow_id=f.id
-    where f.case_id=? group by c.account
-), flow_names as (
-    select trim(payer_account) as account, trim(coalesce(payer_name, '')) as name
-    from case_flows where payer_account is not null
-    union all
-    select trim(payee_account), trim(coalesce(payee_name, ''))
-    from case_flows where payee_account is not null
-    union all
-    select trim(f.self_account), trim(coalesce(f.self_name, ''))
-    from case_flows f join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
-    where coalesce(f.self_account,'')<>''
-    union all
-    select source_counter_id,source_counter_name from case_flows where source_counter_id<>''
+    from flow_source_card_aliases c semi join source_visible_flows f on f.case_id=c.case_id and f.id=c.flow_id
+    where c.case_id=? group by c.account
 ), flow_accounts as (
     select account, max(name) as name from flow_names where account<>'' group by account
 )
@@ -231,8 +228,9 @@ def account_profile(case_id, account):
                for key in ("crop_cx", "crop_cy", "crop_r")},
         }
         from app import funds_projection
-        source = "select * from effective_flows where case_id=? and (trim(payer_account)=? or trim(payee_account)=?)"
-        selection = [cid, account, account]
+        source = """select * from effective_flows where case_id=?
+            and (trim(payer_account)=? or trim(payee_account)=? or own_transfer='unknown' and trim(self_account)=?)"""
+        selection = [cid, account, account, account]
         rollups = funds_projection.profile_summaries(source, selection, account)
         funds = rollups[(15, None)]
         sources = funds_projection.profile_summaries(source, selection, account, selected=True)

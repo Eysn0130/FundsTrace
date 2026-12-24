@@ -1138,9 +1138,10 @@ def own_account_source(accounts=None):
     chosen = " and account in (select unnest(?::varchar[]))" if accounts is not None else ""
     return f"""select f.*,own.account _own_account,
             trim(f.payer_account)=own.account _own_payer,trim(f.payee_account)=own.account _own_payee
-        from (select case_id,id,amount,currency,balance,trade_time,trade_time_utc,payer_account,payee_account,payer_bank,payee_bank
+        from (select case_id,id,amount,currency,balance,trade_time,trade_time_utc,payer_account,payee_account,payer_bank,payee_bank,
+                     case when own_transfer='unknown' then self_account end inside_account
               from effective_flows where case_id=?) f,
-            lateral (select distinct account from (select unnest([trim(f.payer_account),trim(f.payee_account)]) account)
+            lateral (select distinct account from (select unnest([trim(f.payer_account),trim(f.payee_account),trim(f.inside_account)]) account)
                      where account<>''{chosen}) own"""
 
 

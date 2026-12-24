@@ -88,9 +88,11 @@ def _playback(body, draw, *, again=False):
 
 
 def _ends(row):
-    """The accounts a record stands on, and its relation where it has both."""
+    """The accounts a record stands on, and its relation where it has both.
+
+    A move inside an account that states no way (own_transfers) has neither end: it stands on the account alone."""
     payer, payee = row["payer_account"] or None, row["payee_account"] or None
-    return payer, payee, (payer, payee) if payer and payee else None
+    return payer, payee or (None if payer else row["_terminal_own"]), (payer, payee) if payer and payee else None
 
 
 def _text(value):
@@ -192,15 +194,15 @@ class _Playback:
             row["id"]: row["trade_time"] for row in rows
             if row.get("trade_time_utc") is None and row["trade_time"] == midnight}) if midnight is not None else set()
         self.date_only |= possible
-        kind = counterparty.sql_terminal_kind("summary", "channel")
         self.records = db.q_raw(funds_projection.cte(f"""select f.*,(true{condition}) _in_window from ({source}) f
                 where (true{condition}) or f.id in (select unnest(?::bigint[]))""") + f"""
             select id,payer_account,payee_account,payer_name,payee_name,summary,trade_time,trade_time_utc,
                 fact_amount,fact_currency,fact_status,fact_pending_reference,coalesce(fact_pair_pending,false) fact_pair_pending,
                 coalesce(fact_time_pending,false) and fact_pending_reference is null _pending,_funds_rank,_in_window,
                 coalesce(fact_event_id,'record '||coalesce(fact_rep_id,id)::varchar) _fact,
-                case when (coalesce(payer_account,'')='')<>(coalesce(payee_account,'')='') then {kind} end _kind
-            from _funds_ranked order by id""", [*bounds, *params, *bounds, sorted(possible)])
+                _terminal_own,_terminal_direction,_terminal_kind
+            from _funds_ranked left join (select id,_terminal_own,_terminal_direction,_terminal_kind
+                from ({counterparty.terminal_records("select * from _funds_ranked")}) t) using(id) order by id""", [*bounds, *params, *bounds, sorted(possible)])
         self.undrawn = db.q_raw(f"""select f.id,f.currency,f.amount,f.trade_time,f.trade_time_utc from effective_visible_flows f
             join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
             where f.case_id=? and t.canvas_id=? and not {counterparty.SQL_DRAWABLE}{condition}""",
@@ -296,7 +298,7 @@ class _Playback:
         view = self.views.get(key)
         if view is None:
             view = _View(self, [row for row in self.records if (
-                pair in relations if (pair := _ends(row)[2]) else (row["payer_account"] or row["payee_account"]) in accounts)],
+                pair in relations if (pair := _ends(row)[2]) else not accounts.isdisjoint(_ends(row)[:2]))],
                 accounts, alone=True)
             self.views[key] = view
             while len(self.views) > _MAX_OPEN:
@@ -447,26 +449,27 @@ class _View:
         marks, present = defaultdict(list), account in self.kept
 
         def alone(row):
-            return row["_kind"] is not None and reached(row)
+            return row["_terminal_kind"] is not None and reached(row)
 
         def line(row):
-            return row["_kind"], "out" if row["payer_account"] else "in"
+            return row["_terminal_kind"], row["_terminal_direction"]
 
         with localcontext() as context:
             context.prec = 50
             for members in facts.values():
                 shown, pending = members[0], self._pending(members[0], reached)
-                present = present or any(account in (row["payer_account"], row["payee_account"]) for row in members)
+                present = present or any(account in _ends(row)[:2] for row in members)
                 if shown["payee_account"] == account:
                     incoming.add(shown, len(members), pending)
                 if shown["payer_account"] == account:
                     outgoing.add(shown, len(members), pending)
                 # The subtotals of records with no counterparty are a selection of their own.
-                single = [row for row in members if row["_kind"] is not None]
-                if single and account in (single[0]["payer_account"], single[0]["payee_account"]):
+                single = [row for row in members if row["_terminal_kind"] is not None]
+                if single and single[0]["_terminal_own"] == account:
                     lines[line(single[0])].add(single[0], len(single), self._pending(single[0], alone))
                 for row in single:
-                    if str(row["id"]) in playback.anchors and account in (row["payer_account"], row["payee_account"]):
+                    # A move inside the account with no way stated always carries the dot that opens it.
+                    if row["_terminal_own"] == account and (row["_terminal_direction"] == "unknown" or str(row["id"]) in playback.anchors):
                         marks[line(row)].append(str(row["id"]))
         if not present:
             return None

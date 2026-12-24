@@ -312,7 +312,8 @@ def hop_checks(flows, accounts=None):
 # spellings (raw, display) are kept only where they differ from its key.
 _ROW_COLUMNS = ("id", "case_id", "payer_account", "payee_account", "self_account", "payer_name", "payee_name",
                 "raw_payer_account", "raw_payee_account", "payer_display_account", "payee_display_account",
-                "amount", "currency", "trade_no", "trade_time", "trade_time_utc", "trade_time_original", "trade_time_offset")
+                "amount", "currency", "trade_no", "trade_time", "trade_time_utc", "trade_time_original", "trade_time_offset",
+                "own_transfer")
 
 
 @db.read_lock()
@@ -369,7 +370,7 @@ def _fact_row(record, fact, entities, texts):
                 row[field] = fact[field]
         if fact["observation_count"] >= 2 and fact["fact_rep_id"] is not None:
             row["fact_rep_id"] = fact["fact_rep_id"]
-    for field in transaction_time.FIELDS:
+    for field in (*transaction_time.FIELDS, "own_transfer"):
         if record[field] is not None:
             row[field] = record[field]
     for side in ("payer", "payee"):
@@ -550,6 +551,8 @@ def _grouped(flows, algorithm, result_key, **options):
 def _name_leaf(flow):
     """(payer, payee) with a name-only counterparty keyed by its leaf under the own account (F37)."""
     payer, payee = flow["payer_account"], flow["payee_account"]
+    if flow.get("own_transfer"):
+        return None  # A move inside one account (own_transfers).
     if not payer and payee and counterparty.given(flow.get("payer_name"), name=True):
         return counterparty.leaf_key(payee, flow["payer_name"]), payee
     if not payee and payer and counterparty.given(flow.get("payee_name"), name=True):
