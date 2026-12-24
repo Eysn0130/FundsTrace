@@ -171,6 +171,15 @@ def test_the_days_of_a_book_without_clocks_run_down_the_page(client, make_case):
     assert paired == {4, 5} and [flow for flow in flows if B in flow] == [BACK]
 
 
+def test_a_table_printed_twice_pairs_each_copy(client, make_case):
+    """The copy of the reversal above it is no row whose balance it left as it was."""
+    rows = [["2030-06-01 09:00:00", A, B, "20.00", "出", "85.00", "CNY", "SYN-LONG-7", "转账"],
+            ["2030-06-01 09:00:20", A, C, "3.00", "出", "82.00", "CNY", "SYN-8", "转账"],
+            ["2030-06-01 09:00:40", A, B, "20.00", "进", "102.00", "CNY", "", "冲正"]]
+    paired, flows, _ = _read(client, make_case, rows + rows)
+    assert paired == {2, 4, 5, 7} and not [flow for flow in flows if B in flow]
+
+
 @pytest.mark.parametrize("carrier", ["csv", "xlsx"])
 def test_a_file_imported_again_by_another_reading_never_adds_a_row_a_pair_took_out(client, database, make_case, monkeypatch, carrier):
     """The pair stays out when the same file comes again and is read without its reversal (review of 9c16600a, 2)."""

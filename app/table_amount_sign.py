@@ -884,8 +884,12 @@ class _Ledgers:
         return self.line[fact["path"], fact["row"]]
 
     def above(self, fact):
-        """The balance of the row the page puts just before this one."""
-        return self.balance(self.rows[_book(fact)][self.place(fact) - 1]) if self.place(fact) else None
+        """The balance of the row the page puts just before this one, past the same row printed again."""
+        rows, place = self.rows[_book(fact)], self.place(fact)
+        alike = ("time", "counter", "amount", "sign", "flag", "number", "balance")
+        while place and all(rows[place - 1].get(key) == fact.get(key) for key in alike):
+            place -= 1
+        return self.balance(rows[place - 1]) if place else None
 
     def behind(self, original, back):
         """Whether the page puts the original after its reversal and the balances do not say it is the other way."""
