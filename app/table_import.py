@@ -7956,11 +7956,12 @@ def _domestic_cells(rows, header_no, candidates, proved_codes={}, open_codes=())
     named = {index: re.sub(r"\([^()]*\)|单位.{0,3}$", "", name) for index, head in enumerate(heads) if _YUAN_AMOUNT.search(name := _norm(head))}
     yuan = [index for index, name in named.items() if not _YUAN_FEE.search(name) and not _YUAN_BALANCE.search(name)]
     labels = {index for index in yuan if _YUAN_LABEL.search(named[index])}
-    yuan_balances = {index for index, name in named.items() if _YUAN_BALANCE.search(name)}
+    yuan_balances = {index for index, name in named.items() if _YUAN_BALANCE.search(name)
+                     and not _currency_mention().search(_simplified(heads[index]).upper())}
     balances = [(item["index"], item.get("factor")) for item in candidates.get("balance", ())
                 if "index" in item and item["index"] not in yuan_balances]
     # 原币余额, 当前余额 and the like stand in no role, yet show as well what the row's currency is.
-    balances += [(index, 1) for index, head in enumerate(heads) if re.search("(?:余额|结余)$", name := re.sub(r"\([^()]*\)", "", _norm(head)))
+    balances += [(index, 1) for index, head in enumerate(heads) if re.search("(?:余额|结[余存])$", name := re.sub(r"\([^()]*\)", "", _norm(head)))
                  and index not in {*yuan_balances, *(place for place, _factor in balances)} and not _OTHER_BALANCE.search(name)]
     # A heading that names another currency too (折算金额(美元), 非人民币金额) proves nothing.
     foreign = [index for index in yuan if "非人民币" in _text(heads[index]) or _currency_mention().search(_simplified(heads[index]).upper())]
@@ -7968,10 +7969,10 @@ def _domestic_cells(rows, header_no, candidates, proved_codes={}, open_codes=())
     def figures(cells, places):
         found = set()
         for index, factor in places:
-            text = re.sub(r"\s*(?:元|[CD]R)$", "", _text(cells[index]).replace(",", "")) if index < len(cells) else ""
-            if index in labels and not re.fullmatch(r"[+-]?\d+\.\d\d", text):
-                continue
-            if _MONEY_TEXT.match(text) and (figure := abs(Decimal(re.sub("[¥$]", "", text)) * (factor or 1))):
+            # The one number of the cell, whatever is written about it: ￥720.00, RMB 720.00, 720.00元, 720.00 CR.
+            text = unicodedata.normalize("NFKC", _text(cells[index])).replace(",", "") if index < len(cells) else ""
+            written = re.fullmatch(r"[^\d.]*(\d+(?:\.\d+)?|\.\d+)[^\d.]*", text)
+            if written and (index not in labels or re.search(r"\.\d\d$", written[1])) and (figure := Decimal(written[1]) * (factor or 1)):
                 found.add(figure)
         return found
     for column in {item["index"] for item in candidates.get("currency", ()) if "index" in item and not item.get("coded_bank_csv")}:
@@ -7984,7 +7985,7 @@ def _domestic_cells(rows, header_no, candidates, proved_codes={}, open_codes=())
                 own = own or other
                 left = figures(cells, balances)
                 worth = figures(cells, [(index, 1) for index in yuan_balances if not _OTHER_BALANCE.search(named[index])])
-                if own and other and own != other or left and worth and left != worth or (column, text) in open_codes:
+                if own and other and own != other or left and worth and not left & worth or (column, text) in open_codes:
                     denied.add(text)
                     asked.add((number, column))
                 elif own and other and not foreign:

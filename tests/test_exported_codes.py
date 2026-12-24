@@ -247,9 +247,16 @@ def test_a_yuan_balance_denies_the_code_only_where_it_differs(heading):
             for day, amount, balance, beside in zip((3, 4), ("10.00", "20.00"), ("90.00", "70.00"), yuan)]))
     assert read("90.00", "70.00") == [("CNY", "10.00", "out"), ("CNY", "20.00", "out")]
     assert read("648.00", "504.00") == read("648.00", "") == read("648.00元", "504.00CR") == []
+    assert read("￥648.00", "￥504.00") == read("RMB648.00", "人民币504.00") == []
 
 
-@pytest.mark.parametrize("heading", ["余额", "原币余额", "外币余额", "当前余额", "账户结余"])
+@pytest.mark.parametrize("heading", ["账面余额", "当前余额", "折算余额(美元)"])
+def test_another_balance_beside_equal_ones_denies_nothing(heading):
+    plan = _read([*HEAD, "余额", heading, "人民币余额"], ["2024-01-03 10:00:00", OWN, OTHER, "出", "001", "10.00", "90.00", "85.00", "90.00"])
+    assert _money(plan) == [("CNY", "10.00", "out")]
+
+
+@pytest.mark.parametrize("heading", ["余额", "原币余额", "外币余额", "当前余额", "账户结余", "账户结存"])
 def test_an_account_emptied_reads_as_its_other_rows(heading):
     def read(*yuan):
         return _money(_read([*HEAD, heading, "可用余额", "人民币余额"], *[
