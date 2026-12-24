@@ -3677,15 +3677,21 @@ def _run(import_id, prepared=None, *, defer_events=False):
         completing.enter_context(db._lock)
         # The final ledger rebuild reads the entire case, not just the
         # new batch. Use the same worker budget as an upgrade re-read.
+        from . import tracing
+        watched = None
+        # A replaced registration leaves the case waiting (upgrade_reread.hold_replacement).
+        if not defer_events and not request.get(REREAD_REPLACES_KEY):
+            try:
+                watched = tracing.watch(session["case_id"])
+            except Exception as error:
+                # Outside the import's transaction: the import goes on, and its case waits to be decided whole.
+                diagnostics.record("import_trace_failed", error=error, import_id=import_id)
         with db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
                 session["case_id"], limit, incoming=processed_total)) as con:
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
                 return
             import_column_decision.check_summary_overlap(session["case_id"], request, rows)
-            from . import tracing
-            # A replaced registration leaves the case waiting (upgrade_reread.hold_replacement).
-            watched = None if defer_events or request.get(REREAD_REPLACES_KEY) else tracing.watch(session["case_id"])
             if replaced := request.get(REREAD_REPLACES_KEY):
                 # The user confirmed a new reading of this original: its registration goes with this
                 # write, and canvas references and verdicts follow its rows (review H-2).

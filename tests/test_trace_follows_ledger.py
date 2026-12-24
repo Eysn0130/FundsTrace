@@ -134,6 +134,21 @@ def test_answers_within_another_transaction_are_followed_together_after_it(clien
     assert canvas(client, database, cid)[1] == []
 
 
+def test_an_import_stands_when_its_tracing_cannot_be_read_before_it(client, database, make_case, monkeypatch):
+    cid = two_books(client, make_case, "SYN failed watching")
+    trace_all(client, cid)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("synthetic failure")
+    with monkeypatch.context() as patched:
+        patched.setattr(tracing, "watch", broken)
+        patched.setattr(tracing, "refresh_later", lambda case_id: None)
+        imported(client, cid, statement(B, (DAY + "09:30:00", D, "出", "100.00")), "rival.csv")
+        assert graph(client, cid)["trace_stale"] is True
+    client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
+    assert [reason for _, _, reason in canvas(client, database, cid)[1]] == ["several_exact_amounts"]
+
+
 @pytest.mark.parametrize("name", ["watch", "_differ", "rederive"])
 @pytest.mark.parametrize("nested", [False, True])
 def test_an_answer_stands_when_its_tracing_fails(client, database, make_case, monkeypatch, name, nested):
@@ -212,6 +227,38 @@ def test_a_source_that_says_whose_a_number_is_changes_the_steps_of_records_alrea
     if withdrawn:
         client.delete(f"/api/batches/{batches[tied]}", params={"case_id": first}).raise_for_status()
         assert canvas(client, database, first)[0] == []
+
+
+@pytest.mark.parametrize("withdrawn", [False, True])
+def test_a_card_that_becomes_another_accounts_has_its_steps_read_in_that_ledger(client, database, make_case, withdrawn):
+    """Only the card's ledger is traced: 100 in, 100 to D. A file of other days says the card is C's, whose own
+    ledger pays 100 to E the same day: which of the two is no longer known. Withdrawn, the card stands alone."""
+    card = "6228480000000000917"
+    book = "\n".join([HEADER, f"{DAY}09:00:00,{card},丙,{B},乙,进,100.00,CNY,转账",
+                      f"{DAY}10:00:00,{card},丙,{D},丁,出,100.00,CNY,转账", ""]).encode()
+    account = statement(C, ("2026-06-10 09:00:00", E, "进", "3.00"), ("2026-06-10 10:00:00", E, "出", "1.00"),
+                        (DAY + "11:00:00", E, "出", "100.00"), ("2026-06-25 09:00:00", E, "进", "4.00"))
+    head = HEADER.replace("本方账号,", "本方账号,本方卡号,")
+    tied = f"{head}\n2026-01-05 10:00:00,{C},{card},丙,{E},戊,进,7.00,CNY,转账\n".encode()
+    followed, fresh = make_case("SYN card tied while traced"), make_case("SYN card as it stands")
+    for cid in (followed, fresh):
+        imported(client, cid, book, "card.csv")
+        imported(client, cid, account, "account.csv")
+    if withdrawn:
+        batch = imported(client, followed, tied, "tied.csv")["result"]["batch_id"]
+    marked(client, followed, C if withdrawn else card)
+    trace(client, followed, flow(client, followed, B, card, card))
+    before = canvas(client, database, followed)
+    if withdrawn:
+        client.delete(f"/api/batches/{batch}", params={"case_id": followed}).raise_for_status()
+        # The user marked C, and the card is not C's any more.
+        marked(client, fresh, C)
+    else:
+        imported(client, followed, tied, "tied.csv")
+        imported(client, fresh, tied, "tied.csv")
+        marked(client, fresh, C)
+    trace(client, fresh, flow(client, fresh, B, card, card))
+    assert canvas(client, database, followed) == canvas(client, database, fresh) != before
 
 
 def test_a_same_side_answer_settles_the_case_for_its_steps(client, database, make_case):
@@ -318,6 +365,48 @@ def test_a_cancellation_another_batch_proves_changes_the_steps_while_it_is_there
     assert (len(drawn), dots) == (2, []) and ("SYN-OWN", "SYN-OTHER", "3.21", 1) in edges
     client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
     assert canvas(client, database, cid) == before
+
+
+@pytest.mark.parametrize("change", ["rival arrives", "rival withdrawn", "answer", "rival arrives and the case is decided whole"])
+def test_an_anchor_put_back_on_the_canvas_is_decided_on_the_ledger_as_it_is(client, database, make_case, change):
+    """The user takes the anchor off, the ledger changes, and the user puts it back."""
+    followed, fresh = make_case("SYN anchor away"), make_case("SYN anchor traced last")
+    batches = {}
+    for cid in (followed, fresh):
+        if change == "answer":
+            imported(client, cid, statement(B, (DAY + "09:00:00", A, "进", "100.00"), (DAY + "10:00:00", C, "出", "100.00")), "b.csv")
+            imported(client, cid, statement(C, (DAY + "10:20:00", B, "进", "100.00")), "c.csv")
+        else:
+            imported(client, cid, statement(B, (DAY + "09:00:00", A, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00")), "b.csv")
+        if change == "rival withdrawn":
+            batches[cid] = imported(client, cid, statement(B, (DAY + "09:30:00", E, "出", "100.00")), "rival.csv")["result"]["batch_id"]
+        marked(client, cid, B)
+
+    def alter(cid):
+        if change == "answer":
+            pair(client, cid, "same")
+        elif change == "rival withdrawn":
+            client.delete(f"/api/batches/{batches[cid]}", params={"case_id": cid}).raise_for_status()
+        else:
+            imported(client, cid, statement(B, (DAY + "09:30:00", E, "出", "100.00")), "rival.csv")
+    anchor = int(flow(client, followed, A, B, B))
+    trace(client, followed, anchor)
+    before = canvas(client, database, followed)
+    client.request("DELETE", "/api/track", json={"case_id": followed, "flow_ids": [anchor]}).raise_for_status()
+    alter(followed)
+    if change.endswith("whole"):
+        with database.transaction():
+            analysis_snapshot.invalidate(followed)
+        client.post("/api/track/refresh", json={"case_id": followed}).raise_for_status()
+    if change == "rival withdrawn":
+        # As undo does it: the answer names what is on the canvas, the destination it draws now included.
+        response = client.put("/api/track/state", json={"case_id": followed, "canvas_id": 0, "expected_ids": [], "desired_ids": [anchor]})
+        assert response.json()["tracked_ids"] == graph(client, followed)["tracked_ids"]
+    else:
+        client.post("/api/track", json={"case_id": followed, "flow_ids": [anchor]}).raise_for_status()
+    alter(fresh)
+    trace(client, fresh, flow(client, fresh, A, B, B))
+    assert canvas(client, database, followed) == canvas(client, database, fresh) != before
 
 
 # ---- a new reading of an original (upgrade re-read; a replaced registration shares its carry-over) ----

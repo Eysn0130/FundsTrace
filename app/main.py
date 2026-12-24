@@ -1394,9 +1394,9 @@ def track(body: TrackIn):
                  f"select ?,id,? from effective_visible_flows where case_id=? and id in ({marks})",
                  [body.case_id, body.canvas_id, body.case_id, *ids])
             from .services import tracing
-            tracing.restored(body.case_id, body.canvas_id, ids)
+            back = tracing.restored(body.case_id, body.canvas_id, ids)
             tracing.affirmed(body.case_id, body.canvas_id, ids)
-            tracing.reconsider(body.case_id, body.canvas_id, ids)
+            tracing.reconsider(body.case_id, body.canvas_id, ids, back=back)
             after = db.q("select count(*) n from tracked_flows where case_id=? and canvas_id=?", [body.case_id, body.canvas_id])[0]["n"]
             return {"ok": True, "added": after - before, **_undrawable_note(len(undrawable))}
         return {"ok": True, "added": 0, **_undrawable_note(len(undrawable))}
@@ -1440,7 +1440,6 @@ def restore_track_state(body: TrackStateIn):
         _require_flows(body.case_id, added, effective=True)
         undrawable = _undrawable(body.case_id, added)
         added = [flow_id for flow_id in added if flow_id not in undrawable]
-        desired -= undrawable
         if removed:
             marks = ",".join("?" for _ in removed)
             db.x(f"delete from tracked_flows where case_id=? and canvas_id=? and flow_id in ({marks})",
@@ -1452,14 +1451,17 @@ def restore_track_state(body: TrackStateIn):
                  [body.case_id, body.canvas_id, body.case_id, *added])
         from .services import tracing
         tracing.removed(body.case_id, body.canvas_id, removed)
-        tracing.restored(body.case_id, body.canvas_id, added)
+        back = tracing.restored(body.case_id, body.canvas_id, added)
         tracing.affirmed(body.case_id, body.canvas_id, added)
         # Records chosen in the review opened at an anchor are the user's
         # judgment on its step; other records only have steps decided again.
         if review is not None:
             tracing.judged(body.case_id, body.canvas_id, review.anchor_id, added)
-        tracing.reconsider(body.case_id, body.canvas_id, added)
-        return {"ok": True, "tracked_ids": sorted(desired), **_undrawable_note(len(undrawable))}
+        tracing.reconsider(body.case_id, body.canvas_id, added, back=back)
+        # A step whose anchor came back draws what the ledger proves now.
+        tracked_ids = [row["flow_id"] for row in db.q(
+            "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id", [body.case_id, body.canvas_id])]
+        return {"ok": True, "tracked_ids": tracked_ids, **_undrawable_note(len(undrawable))}
 
 
 @app.delete("/api/graph")
@@ -1614,12 +1616,13 @@ def track_bulk(body: BulkTrackIn):
 
         if pick_ids:
             from .services import tracing
-            tracing.restored(body.case_id, body.canvas_id, pick_ids)
+            back = tracing.restored(body.case_id, body.canvas_id, pick_ids)
             ids2 = ",".join(str(i) for i in pick_ids)
             db.x(f"insert or ignore into tracked_flows(case_id, flow_id, canvas_id) "
                  f"select ?, f.id, ? from effective_flows f where f.case_id = ? and f.id in ({ids2}) and {_DRAWABLE}",
                  [body.case_id, body.canvas_id, body.case_id])
-            tracing.reconsider(body.case_id, body.canvas_id, pick_ids, skip=[row["id"] for row in anchors])
+            tracing.reconsider(body.case_id, body.canvas_id, pick_ids, skip=[row["id"] for row in anchors],
+                               back=back, direction=body.direction)
         tracked_ids = [row["flow_id"] for row in db.q(
             "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id",
             [body.case_id, body.canvas_id])]
