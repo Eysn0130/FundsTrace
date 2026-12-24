@@ -189,6 +189,8 @@ REVERSAL_MARK_VALUES = frozenset(("是", "y", "yes"))
 _REVOKE = ("撤销", "撤銷")
 # How many earlier rows of one amount and party a reversal is held against.
 REACH = 512
+# The days a 冲正 may stand after the row just before it, whose balance it returns.
+ADJACENT_DAYS = 7
 _REVERSAL = re.compile("|".join(word for word in REVERSAL_WORDS if word not in _REVOKE))
 NON_TRANSACTION_REVOCATIONS = ("预约", "委托", "账户", "帐户", "挂失", "授权", "止付", "圈存", "冻结", "签约", "绑定",
                                "申请", "登记", "协议", "合同", "额度", "限额", "授信")
@@ -756,8 +758,8 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
     that does not is none, whatever its number, its minus or the balances, and counts. The original is a row of
     the same book and amount, before it or at its moment, with the same counterparty or one side blank, and
     that the balances do not deny: the row whose number the text names, else one of the reversal's own number,
-    else the nearest; of an earlier day, with nothing but amount and party to tie it, only where both rows name
-    that party, and of more than a day before only where every row of the amount does. Where none can be told, the
+    else the nearest; of an earlier day, with nothing but amount and party to tie it, only where it stands just
+    before the reversal, at most a week, and the balance returns to what it was, or where both rows name that party, and of more than a day before only where every row of the amount does. Where none can be told, the
     reversal counts and is marked for 2+1. ``doubts`` receives {(path, row): the row it may take back} of each 冲账
     whose original only the party speaks against."""
     found, taken, apart_from = {}, set(taken), {}
@@ -788,10 +790,13 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         return not tied(original, back) and (ledgers.behind(original, back) or ledgers.unmoved(original, back))
 
     def apart(original, back):
-        """How many days apart, with no number to tie them and no balance returned to across the rows between. Where none
-        are between, equal amounts always return it, which says nothing; and a bank gives a number out again, so
-        beyond the next day only the one the text names ties them."""
+        """How many days apart, with no number to tie them and no balance returned to. Where no row is between, equal
+        amounts always return it: that ties a row that says 冲正 to one of the week before, never a 冲账. A bank gives
+        a number out again, so beyond the next day only the one the text names ties them."""
         days = _days(original, back)
+        if (back.get("reversal") and days <= ADJACENT_DAYS and ledgers.place(back) - ledgers.place(original) == 1
+                and ledgers.returned(original, back)):
+            return 0
         if (tied(original, back) if days == 1 else original["number"] and original["number"] == named(back)) or (
                 ledgers.place(back) - ledgers.place(original) != 1 and ledgers.returned(original, back)):
             return 0
@@ -1785,7 +1790,7 @@ def flag_outcomes(books, proven, paired):
     """
     outcomes = {}
     for ledger, moved, verdict, against in books:
-        proofs, signs, proved = defaultdict(Counter), Counter(), {}
+        proofs, signs, proved, owed = defaultdict(Counter), Counter(), {}, set()
         agreed = Counter(chain_direction(fact, proven)[0] == fact["flag"] for fact in ledger if _plain_flag(fact)
                          and not fact.get("reversal") and not fact["refund"] and chain_direction(fact, proven)[0])
         for fact in ledger:
@@ -1820,6 +1825,7 @@ def flag_outcomes(books, proven, paired):
                 if (worded and verdict in {"stand", "rows"} and agreed[False] and not agreed[True]
                         and not fact.get("witness")):
                     direction = None  # The plain rows all move the other way: this may be a debt.
+                    owed.add(key)
                 if verdict == "owing" and direction:
                     direction = _turned(direction)
                 elif verdict == "unshown":
@@ -1844,7 +1850,7 @@ def flag_outcomes(books, proven, paired):
             plain = proofs[fact["flag"], False]
             # 退款 in a summary or a remark decides no direction (maintainer, 2026-12-24): where no balance proves the
             # row, it is read as the same row without the word. In the bank's own kind of posting it stands.
-            remark = (fact["held"] and fact["refund"] and not proved[key] and fact["flag"] == "out"
+            remark = (fact["held"] and fact["refund"] and not proved[key] and key not in owed and fact["flag"] == "out"
                       and not fact.get("reversal") and not fact.get("marked") and not fact.get("kind_refund"))
             held, decided = fact["held"] and not remark, fact["status"] == DECIDED or remark
             peers = plain + proofs[fact["flag"], True] if held else plain
