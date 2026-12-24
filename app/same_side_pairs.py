@@ -54,7 +54,7 @@ from . import db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
-POLICY = "same-side-pending-v10"
+POLICY = "same-side-pending-v11"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -975,6 +975,44 @@ def stable_keys(case_id, flow_ids):
     return keys
 
 
+def _printed_again(case_id, asked):
+    """``[(flow, kept)]``: the records of one account that its bank printed under several of its numbers.
+
+    One ledger comes once headed by the account and once by its card. Rows of the two that state the same
+    moment, direction, amount, balance and transaction number are one record, counted once without asking;
+    each number holds it once. A row that lacks one of them proves nothing here. ``asked``: flows a group or
+    an answer already speaks for. The kept record names its counterparty if any does, then stands under the
+    account, whatever the order of import.
+    """
+    if not db.q_raw("""select 1 from flows f left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account
+            join card_account_aliases a on a.case_id=f.case_id and a.card=coalesce(s.account,f.self_account)
+            where f.case_id=? limit 1""", [case_id]):
+        return []
+    return [(row["id"], row["kept"]) for row in db.q_raw(f"""
+        with aliases as materialized (select card,account from card_account_aliases where case_id=$case),
+        numbered as materialized (
+            select f.id,f.trade_time,f.trade_time_utc,f.amount,f.currency,f.balance,trim(f.trade_no) trade_no,
+                f.self_account is not distinct from f.payer_account pays,
+                coalesce(case when f.self_account is not distinct from f.payer_account then f.payee_account else f.payer_account end,'')<>'' named,
+                coalesce(s.account,f.self_account) printed,coalesce(e.entity_id,a.account,s.account,f.self_account) own
+            from flows f left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account
+            left join aliases a on a.card=coalesce(s.account,f.self_account)
+            left join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='self'
+            where f.case_id=$case and coalesce(f.self_account,'')<>'' and f.trade_time is not null and f.balance is not null
+              and trim(coalesce(f.trade_no,''))<>'' and coalesce(e.entity_id,a.account,s.account,f.self_account) in (select account from aliases)
+              and f.id in (select id from {db.case_source_flows(case_id)} where case_id=$case)
+              and f.id not in (select unnest($asked::bigint[]))
+              and not exists(select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id and m.status='confirmed')),
+        copies as (
+            select id,first_value(id) over (partition by own,trade_time,trade_time_utc,pays,amount,currency,balance,trade_no
+                    order by named desc,printed<>own,printed) kept,
+                count(*) over same_record copies,count(distinct printed) over same_record numbers
+            from numbered
+            window same_record as (partition by own,trade_time,trade_time_utc,pays,amount,currency,balance,trade_no))
+        select id,kept from copies where copies>1 and copies=numbers order by id""",
+                                                        {"case": case_id, "asked": sorted(asked)})]
+
+
 def rebuild(case_id):
     """Recompute groups, pair states and folds from the active rows; True when counts or groups changed."""
     groups, rows = _groups(case_id)
@@ -1005,6 +1043,7 @@ def rebuild(case_id):
                 if relation is None:
                     continue
                 pairs.append((group["key"], left, right, relation, _judged(rows, classes, left, right, apart)))
+    folds += _printed_again(case_id, {flow_id for group in groups for flow_id in group["members"]})
     before = (
         {(row["group_key"], row["flow_id"]) for row in db.q_raw(
             "select group_key,flow_id from same_side_group_members where case_id=?", [case_id])},

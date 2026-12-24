@@ -242,19 +242,25 @@ def install_source_views(connection):
     # A card a table states beside its own account, and beside no other
     # account, is that account's card (F34): flows naming the card are read on
     # the account. A card stated beside two accounts names neither (a binding,
-    # F48). Sources with typed endpoints keep their own card relations
-    # (evidence_resolution), so their rows state no alias here.
+    # F48). A number that is itself the account of another card stays its own.
+    # A case with typed sources judges each number once for every table
+    # (card_accounts, evidence_resolution), so its rows are read there.
     # A user's "same" answer about a payment to such a number and the receipt
     # on an own account states the alias too (mirror_card_aliases, F34 ruling
     # of 2026-12-04); with the answer withdrawn or replaced, it is gone.
     # Both numbers are read by their spelling key (F15, account_keys).
-    connection.execute("""create or replace view card_account_bindings as
+    connection.execute("""create or replace view card_account_statements as
         select distinct c.case_id,coalesce(k.account,c.own_card) card,coalesce(a.account,c.own_account) account
         from flows f join flow_source_cards c on f.case_id=c.case_id and f.id=c.flow_id
         left join account_spellings k on k.case_id=c.case_id and k.raw=c.own_card
         left join account_spellings a on a.case_id=c.case_id and a.raw=c.own_account
         where coalesce(k.account,c.own_card)<>coalesce(a.account,c.own_account) and c.own_account=f.self_account
-          and not exists(select 1 from resolved_endpoints e where e.case_id=c.case_id and e.flow_id=c.flow_id)""")
+          and not exists(select 1 from resolution_state r where r.case_id=c.case_id)""")
+    connection.execute("""create or replace view card_account_bindings as
+        select case_id,card,account from card_accounts
+        union all select case_id,card,account from card_account_statements
+        union all select distinct s.case_id,s.card,s.card from card_account_statements s
+            join card_account_statements a on a.case_id=s.case_id and a.account=s.card""")
     connection.execute("""create or replace view card_account_aliases as
         select case_id,card,min(account) account from (
             select case_id,card,account from card_account_bindings

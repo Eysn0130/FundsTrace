@@ -1009,6 +1009,12 @@ create table if not exists resolved_endpoints (
 create table if not exists resolution_projection_versions (
     case_id integer primary key, card_version varchar not null
 );
+-- Every number judged to be a card or a subaccount, once for the case (evidence_resolution): one row names
+-- its node, several are the accounts it may be of, itself included.
+create table if not exists card_accounts (
+    case_id integer not null, card varchar not null, account varchar not null,
+    primary key (case_id, card, account)
+);
 create table if not exists resolution_subject_aliases (
     case_id integer not null, raw_account varchar not null, account varchar not null,
     primary key (case_id, raw_account)
