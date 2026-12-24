@@ -16,6 +16,9 @@ from .cases import ServiceError
 _KEY = "_ready_evidence_v1"
 _SOURCE_BALANCE_ROLES = "_source_balance_roles_v1"
 _MAX_MANIFEST_BYTES = 256 * 1024
+# The tables of a package past the preview's sample: what the background reading needs to find them.
+FURTHER = "further_regions"
+_MAX_FURTHER_BYTES = 128 * 1024
 _DIRECT_RULES = {"exact_header_alias", "explicit_identity_role", "role_qualified_header", "verified_region_header"}
 _ROLE_FIELDS = ACCOUNT_CARD_FIELDS | {"self_name", "counter_name", "payer_name", "payee_name"}
 _POSITIONAL_ROLES = {
@@ -122,6 +125,38 @@ def _layout_members(summary, session):
     ]
 
 
+def _further_regions(summary, manifest):
+    """The table regions no sampled row and no layout names, tables with held rows first, within a fixed size.
+
+    An archive or a directory shows sample rows of its first members only.
+    Its later tables take the same rules and background questions. These
+    entries grant the reader of a preview nothing: they are not among its
+    scopes, and each region is read back by its own checked entry.
+    """
+    named = {(entry["scope"]["member_path"], entry["scope"]["header_row"]) for entry in manifest["regions"]}
+    encodings = {member["member_path"]: member["encoding"] for member in summary["members"] if member["role"] == "table"}
+    found, size = [], 0
+    documents = [document for document in summary["documents"]
+                 if document["member_path"] in encodings and type(document.get("source_rows")) is int
+                 and not document.get("tier_parent_rows")]
+    for document in sorted(documents, key=lambda document: not document.get(table_import.COLUMN_QUESTIONS)):
+        headers = document["header_rows"]
+        for header, following in zip(headers, [*headers[1:], document["source_rows"] + 1]):
+            if (document["member_path"], header) in named or following - header < 2:
+                continue
+            entry = {"scope": {"member_path": document["member_path"], "sheet": document["sheet"], "header_row": header,
+                               "header_rows": [header], "sample_rows": [header + 1]},
+                     "encoding": encodings[document["member_path"]], "rules": {},
+                     "document": {**{key: document[key] for key in ("header_row", "columns", "sheet", "csv_delimiter",
+                                                                    source_column_use.SCOPE) if key in document},
+                                  "header_rows": [header], "tier_parent_rows": []}}
+            size += len(json.dumps(entry, ensure_ascii=False).encode("utf-8"))
+            if size > _MAX_FURTHER_BYTES:
+                return found
+            found.append(entry)
+    return found
+
+
 def layout_access(manifest):
     if members := manifest.get("layout_members"):
         return {"revision": manifest["revision"], "members": [entry["scope"] for entry in members]}
@@ -163,6 +198,8 @@ def remember_preview(import_id, result):
                 and not request.get(imports._CONFIRMED_LAYOUT)
                 and (columns := import_direction_role_decision.pending_scope(summary, layout_members, mode=result["mode"]))):
             manifest[import_direction_role_decision._PENDING] = columns
+    elif manifest["regions"] and (further := _further_regions(summary, manifest)):
+        manifest[FURTHER] = further
     # The question position uses the original member index. Layouts may
     # omit empty sheets, so their iteration order cannot reconstruct it.
     ordinal = {m["member_path"]: i for i, m in enumerate(summary["members"])}
@@ -174,7 +211,7 @@ def remember_preview(import_id, result):
                 labels = doc["columns"]
             if isinstance(labels, list):
                 sizes[str(header)] = len(labels)
-    for entry in (*manifest["regions"], *layout_members):
+    for entry in (*manifest["regions"], *layout_members, *manifest.get(FURTHER, ())):
         member = entry["scope"]["member_path"]
         entry["member_index"] = ordinal[member]
         # A member can have a later, wider table. Store sizes, never
@@ -186,9 +223,20 @@ def remember_preview(import_id, result):
     import_balance_trial.remember_source_roles(stored, request, manifest, summary["profile"])
     import_source_money.remember(stored, request, manifest, summary["profile"])
     request.pop(_KEY, None)
-    if manifest["regions"] or layout_members or party_scope or name_scope or complete_address_scope or measure_scope:
+    # Without any region or layout, a table member no heading was found in still binds one
+    # revision: only the rule that finds its heading row uses it (decisions/import_readings).
+    tables = {member["member_path"] for member in summary["members"] if member["role"] == "table"}
+    unrecognized = not (manifest["regions"] or layout_members or request.get("_table_overrides")) and [
+        doc["member_path"] for doc in summary["documents"] if doc["member_path"] in tables and not doc["header_rows"]]
+    if unrecognized:
+        manifest["unrecognized_members"] = unrecognized
+    if (manifest["regions"] or layout_members or unrecognized
+            or party_scope or name_scope or complete_address_scope or measure_scope):
         request[_KEY] = manifest
     encoded = json.dumps(request, ensure_ascii=False, separators=(",", ":"))
+    if FURTHER in manifest and len(encoded.encode("utf-8")) > _MAX_MANIFEST_BYTES:
+        manifest.pop(FURTHER)  # never at the cost of the preview's own regions
+        encoded = json.dumps(request, ensure_ascii=False, separators=(",", ":"))
     if layout_members and len(encoded.encode("utf-8")) > _MAX_MANIFEST_BYTES:
         manifest.pop("layout_members")
         manifest.pop("layout_source_rows")
@@ -211,6 +259,16 @@ def remember_preview(import_id, result):
         request.pop(import_source_money.RECEIPT_KEY, None)
         encoded = json.dumps(request, ensure_ascii=False, separators=(",", ":"))
     db.x("update import_sessions set request_json=? where import_id=?", [encoded, import_id])
+
+
+def forget_unrecognized(import_id):
+    """Drop a revision kept only for the heading rule once that rule has run: no caller was told of it."""
+    stored = db.q_raw("select request_json from import_sessions where import_id=?", [import_id])[0]
+    request = json.loads(stored["request_json"] or "{}")
+    if (request.get(_KEY) or {}).get("unrecognized_members"):
+        request.pop(_KEY)
+        db.x("update import_sessions set request_json=? where import_id=? and stage='ready'",
+             [json.dumps(request, ensure_ascii=False, separators=(",", ":")), import_id])
 
 
 def requires_revision(session, request):

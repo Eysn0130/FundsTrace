@@ -3776,11 +3776,29 @@
       },
       "ImportColumnReading": {
         "additionalProperties": false,
-        "description": "A money unit or a day/month order this import read a column by where the original leaves it open.",
+        "description": "A money unit or a day/month order this import read a column by, or the heading row it read a table by\n(no column, no value), where the original leaves it open.",
         "properties": {
+          "basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis"
+          },
           "column": {
-            "title": "Column",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column"
           },
           "decided_by": {
             "const": "rule",
@@ -3806,7 +3824,8 @@
           "reading": {
             "enum": [
               "unit",
-              "day_order"
+              "day_order",
+              "header_row"
             ],
             "title": "Reading",
             "type": "string"
@@ -3816,8 +3835,15 @@
             "type": "string"
           },
           "value": {
-            "title": "Value",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
           }
         },
         "required": [
@@ -4944,6 +4970,42 @@
           "reason"
         ],
         "title": "ImportMemberFailure",
+        "type": "object"
+      },
+      "ImportMemberRepeat": {
+        "additionalProperties": false,
+        "description": "A table whose bytes this case had already imported: it adds no flow.",
+        "properties": {
+          "archive": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "source_member": {
+            "title": "Source Member",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_path",
+          "filename",
+          "source_member"
+        ],
+        "title": "ImportMemberRepeat",
         "type": "object"
       },
       "ImportMemberResult": {
@@ -12818,6 +12880,13 @@
             },
             "title": "Member Names",
             "type": "object"
+          },
+          "member_repeats": {
+            "items": {
+              "$ref": "#/components/schemas/ImportMemberRepeat"
+            },
+            "title": "Member Repeats",
+            "type": "array"
           },
           "members": {
             "items": {

@@ -22,6 +22,7 @@ from . import pdf_tables
 
 REASON = "pdf_unverified"
 BASIS = "pdf_page_evidence"
+BARE = "pages_without_rows"  # On the first table's document: pages with text and no row.
 _ZERO = Decimal(0)
 _VALUE = r"([+\-]?[¥￥]?[+\-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)"
 _OUT, _IN = r"(?:支出|借方|转出|支取|取出|付款|付出|出账)", r"(?:收入|贷方|转入|存入|收款|进账|入账)"
@@ -394,8 +395,21 @@ def _plain(account):
     return re.sub(r"[^0-9A-Za-z]", "", account).upper()
 
 
+def _ranges(numbers):
+    """1, 5, 6, 7 as 1、5-7."""
+    spans = []
+    for number in numbers:
+        if spans and spans[-1][1] == number - 1:
+            spans[-1][1] = number
+        else:
+            spans.append([number, number])
+    return "、".join(str(first) if first == last else f"{first}-{last}" for first, last in spans)
+
+
 def settle(plan, result):
     """Mark where each row stands in the PDF, and hold what the PDF does not prove."""
+    if result["bare"] and plan["documents"]:
+        plan["documents"][0][BARE] = _ranges(result["bare"])
     flows = {row["_source_row"]: row for row in plan["rows"]}
     places = {(record["member_path"], int(record["source_row"])): record for record in plan["records"]}
     held, whole, tables = {}, list(result["holds"]), []
