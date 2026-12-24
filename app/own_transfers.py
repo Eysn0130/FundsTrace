@@ -77,28 +77,44 @@ def refresh(connection, case_id=None):
         where (coalesce(f.payer_account,'')<>'' or coalesce(f.payee_account,'')<>'')
           and (coalesce(f.payer_account,'')='' or coalesce(f.payee_account,'')='' or f.raw_self_account in (f.raw_payer_account,f.raw_payee_account))
           and not exists(select 1 from _own_moves m where m.case_id=f.case_id and m.flow_id=f.id)""" + where, [*scope, _LEFT_OUT, *scope])
-    # A card the account table (账户资料表) gives this account number alone, where no table says otherwise and no
-    # ledger is kept under the card: the account's own, though the two are not read as one party's number.
-    if connection.execute("select 1 from resolution_entities f where f.kind='account'" + where + " limit 1", scope).fetchone():
+    # Another card the account table (账户资料表) gives this account, one account of one bank, alone: the account's
+    # own, though the two ends are not read as one party. An end already read as some other account (an answer, another
+    # bank's account of the number), a card another table disputes or one with a ledger of its own stays as it is.
+    if connection.execute("select 1 from resolution_entities f where f.kind='account' and f.bank<>''" + where + " limit 1", scope).fetchone():
         connection.execute("""insert into _own_moves
-            with registered as (
-                select case_id,card,min(account_number) account from (
-                    select f.case_id,f.account_number,unnest(json_extract_string(f.details_json,'$.reliable_cards[*]')) card
-                    from resolution_entities f where f.kind='account'""" + where + """)
-                where coalesce(account_number,'')<>'' group by case_id,card having count(distinct account_number)=1
+            with entities as materialized (
+                select f.case_id,f.entity_id,f.kind,f.account_number number,coalesce(f.bank,'') bank,f.details_json
+                from resolution_entities f where true""" + where + """
+            ), registered as (
+                select case_id,card,min(entity_id) entity,min(number) number from (
+                    select case_id,entity_id,number,unnest(json_extract_string(details_json,'$.reliable_cards[*]')) card
+                    from entities where kind='account' and bank<>'' and number<>'')
+                group by case_id,card having count(distinct entity_id)=1
+            ), alone as (
+                select case_id,number from entities where kind='account' and bank<>'' group by all having count(*)=1
             ), cards as (
                 select * from registered c where not exists(select 1 from card_account_conflicts x where x.case_id=c.case_id and x.card=c.card)
-                  and not exists(select 1 from card_account_bindings b where b.case_id=c.case_id and b.card=c.card and b.account<>c.account)
+                  and not exists(select 1 from card_account_bindings b where b.case_id=c.case_id and b.card=c.card and b.account<>c.number)
+            ), keyed as materialized (
+                select f.case_id,f.id,f.self_account,f.payer_account,f.payee_account,f.raw_self_account own,
+                    f.raw_payer_account,f.raw_payee_account from ledger_key_flows f where true""" + where + """
+            ), kept as materialized (
+                select distinct case_id,self_account account,regexp_replace(own,'[\\s-]','','g') number from keyed
             ), ends as (
-                select f.case_id,f.id,f.self_account,f.raw_self_account own,case when f.raw_self_account=f.raw_payer_account then 'out' else 'in' end way,
-                    case when f.raw_self_account=f.raw_payer_account then f.raw_payee_account else f.raw_payer_account end other
-                from ledger_key_flows f where f.raw_self_account in (f.raw_payer_account,f.raw_payee_account)
-                  and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''""" + where + """
+                select case_id,id,own,self_account own_key,'out' way,raw_payee_account other,payee_account other_key
+                    from keyed where own=raw_payer_account and own<>raw_payee_account
+                union all select case_id,id,own,self_account,'in',raw_payer_account,payer_account
+                    from keyed where own=raw_payee_account and own<>raw_payer_account
             )
-            select e.case_id,e.id,e.self_account,e.way from ends e join cards c on c.case_id=e.case_id and c.card=e.other
+            select e.case_id,e.id,e.own_key,e.way from ends e join cards c on c.case_id=e.case_id and c.card=e.other
                 left join cards o on o.case_id=e.case_id and o.card=e.own
-            where e.own<>e.other and c.account=coalesce(o.account,e.own)
-              and not exists(select 1 from flows k where k.case_id=e.case_id and k.self_account=e.other)
+                left join entities own on own.case_id=e.case_id and own.entity_id=e.own_key
+                left join entities far on far.case_id=e.case_id and far.entity_id=e.other_key
+            where (e.other_key in (e.other,c.entity) or far.kind='identifier' and far.number=e.other)
+              and (e.own_key=c.entity or (e.own=c.number or o.entity=c.entity)
+                and (e.own_key in (e.own,c.number) or own.bank='' and own.number in (e.own,c.number))
+                and exists(select 1 from alone a where a.case_id=e.case_id and a.number=c.number))
+              and not exists(select 1 from kept k where k.case_id=e.case_id and (k.account=e.other_key or k.number=e.other))
               and not exists(select 1 from _own_moves m where m.case_id=e.case_id and m.flow_id=e.id)""", scope * 2)
     connection.execute(f"""create or replace temp table _own_ways as
         select m.case_id,m.flow_id,s.source_id,r.member_path,m.account,{_STATED} direction,
