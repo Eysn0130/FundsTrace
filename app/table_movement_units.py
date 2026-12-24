@@ -192,36 +192,39 @@ def _record_row(row, columns):
     return False
 
 
-_LABEL = re.compile(r"[一-鿿]{2,12}\s*[:：]")
 _COUNTED = re.compile(r"[0-9]{1,4}|(?:共|共计|总计|合计|第)?[0-9]{1,6}[笔条页张次户个份](?:/?共[0-9]{1,6}[笔条页张次户个份])?")
-_FLAG_CODE = re.compile(r"[0-9A-Za-z+-]{1,2}")
 _NO_NUMBER = re.compile(r"null|none|nan|nil|n/?a|#n/a|[*]+", re.I)
-_CLOCK_WORDS = re.compile(r"[年月日号时点分秒]|[上下中]午|凌晨|早上|晚上|(?:星期|周)[一二三四五六日天]")
-_ENDS = tuple((f"{side}_account", f"{side}_card") for side in ("counter", "payer", "payee"))
+_DAY = re.compile(r"[0-9]{1,4}([-/.])[0-9]{1,2}\1[0-9]{1,4}(?:[ t].*)?")
+_ENDS = tuple(f"{side}_{what}" for side in ("counter", "payer", "payee") for what in ("account", "card"))
 
 
-def entry_row(row, candidates, column=None):
-    """Whether a row below a heading is a transaction (True), a total or note of the table (False), or not provably
-    either (None); read from the shape of its cells, without the one at ``column`` (from 0) (v3).
+_CLOCK = re.compile(r"[0-9]{1,2}[:时][0-5][0-9]|[0-9]{14}")
+_SUMMED = re.compile("(?:总额|總額|总计|总数|合计|小计|累计|发生额|余额|过次页|承前页)$")
+_DATE_WORDS = re.compile("[年月日号时点分秒上下午早晚星期周]")
 
-    What a transaction says of units outside its own amount, currency and unit columns is a remark and sets
-    nothing; what a total or a closing note says is the table's own. A transaction names its side (a known word,
-    income or expense apart, or an account at both ends) and two of a time, an amount and accounts in figures, or
-    has three of these and its number without a side, or a time and an amount with a clock, decimals, a currency or
-    a balance. A label beside its content (查询日期, a date; 账号, a number) names no side; NULL is no number. A cell that is nothing but a total makes the row a total unless a counterparty's or the row's
-    own number is written; with a time and an amount it may still be a payment."""
+
+def line_kind(row, candidates, column=None):
+    """What a row below a heading is, read without the cell at ``column`` (from 0): a "posting", whole or broken,
+    a "note" that writes nothing else, or "unclear" (a total, labels, a footer) (v3).
+
+    What a posting says of units outside its own amount, currency and unit columns is a remark: it sets nothing
+    and holds no other row (the user's rulings of 2026-12-24). A line of its own speaks for the table. Whatever
+    lies between scales nothing and holds the table for a question.
+
+    A posting shows itself by its time and its amount with one thing more (a side, a number, a balance, decimals,
+    a sign, a clock), by one of the two beside a side and a number, or, broken, by a number of its own or of the
+    other side beside anything else read. A total, or words where the time belongs, is none."""
     reading = source.table_structure_reading
 
     def cells(*fields):
-        return [row[item["index"]] for field in fields for item in candidates.get(field, ())
-                if "index" in item and item["index"] < len(row) and item["index"] != column]
+        # A formula is read by the result the workbook stored, as the row's fields are.
+        found = [row[item["index"]] for field in fields for item in candidates.get(field, ())
+                 if "index" in item and item["index"] < len(row) and item["index"] != column]
+        return [cell.stored if isinstance(cell, source._WorkbookValue) and cell.formula and cell.stored is not None else cell
+                for cell in found]
 
     def text(cell):
         return unicodedata.normalize("NFKC", source._text(cell)).strip()
-
-    def figure(cell):
-        return isinstance(cell, source._WorkbookValue) and bool(cell.formula) or (
-            not _LABEL.match(text(cell)) and bool(re.search("[0-9]", text(cell))))
 
     def number(cell):
         value = text(cell).replace(" ", "")
@@ -231,33 +234,44 @@ def entry_row(row, candidates, column=None):
 
     def flag(cell):
         value = source._enum(source._raw(cell))
-        return bool(value) and (value in source._IN or value in source._OUT
-                                or bool(source.table_amount_sign.flag_word(value)) or bool(_FLAG_CODE.fullmatch(value)))
+        return bool(value) and (value in source._IN or value in source._OUT or bool(source.table_amount_sign.flag_word(value)))
 
-    def named(*fields):
-        return any(map(number, cells(*fields)))
+    def money(cell):
+        return bool(text(cell)) and source._money_cell(cell)
 
-    times, amounts = cells("trade_time"), cells(*_MOVEMENT)
-    timed = any(figure(cell) and not re.search("[一-鿿]", _CLOCK_WORDS.sub("", text(cell))) for cell in times)
-    valued = any(map(figure, amounts))
-    ends = [named(*end) for end in _ENDS]
-    own, serial = named("self_account", "self_card"), named("trade_no")
-    if not serial and not any(ends) and any(
-            reading.total_cell(text(cell)) or reading.running_total_cell(text(cell))
-            for index, cell in enumerate(row) if index != column and text(cell)):
-        return None if timed and valued else False
-    side = (any(map(flag, cells("direction"))) or any(map(figure, cells("income_amt", "expense_amt")))
-            or own and any(ends) or ends[1] and ends[2])
-    found = timed + valued + own + sum(ends)
-    if side and found >= 2 or found + serial >= 3:
-        return True
-    if timed and valued and (
-            any(re.search("[0-9][:时点][0-9]", text(cell)) for cell in times) or any(re.search("[.][0-9]", text(cell)) for cell in amounts)
-            or any(map(figure, cells("balance"))) or any(map(text, cells("currency")))
-            or not any(candidates.get(field) for field in ("direction", "self_account", "self_card", "trade_no",
-                                                           *(name for end in _ENDS for name in end)))):
-        return True
-    return None if side or found + serial >= 2 else False
+    others = [cell for index, cell in enumerate(row) if index != column and text(cell)]
+    if not others:
+        return "note"
+    if any(reading.total_cell(text(cell)) or reading.running_total_cell(text(cell)) for cell in others):
+        return "unclear"
+    times = cells("trade_time", "time_part")
+    linked = any(map(number, cells("trade_no", *_ENDS)))
+    side = any(map(flag, cells("direction"))) or any(map(money, cells("income_amt", "expense_amt")))
+    if not (linked and side) and any(re.search("[一-鿿]", _DATE_WORDS.sub("", text(cell))) for cell in times):
+        return "unclear"  # 过次页, 期末余额, 打印日期: a label stands where the time belongs
+    timed = any(source._time(cell) is not None or _DAY.fullmatch(text(cell).casefold()) for cell in times)
+    if not timed and any(_SUMMED.search(text(cell)) for cell in others):
+        return "unclear"  # 贷方总额 beside an amount and no time: a total's line
+    clocked = timed and any(isinstance(value := source._raw(cell), datetime.datetime) and value.time() != datetime.time()
+                            or isinstance(value, datetime.time) or _CLOCK.search(text(cell)) for cell in times)
+    amounts = cells(*_MOVEMENT)
+    valued = any(map(money, amounts))
+    named = linked or any(map(number, cells("self_account", "self_card")))
+    balanced = any(map(money, cells("balance")))
+    # A date beside a bare count (2026-08-01, 4) shows nothing more than a footer does.
+    if (timed and valued and (clocked or named or side or balanced
+                              or any(re.search(r"[.][0-9]|^[-+(]|-$", text(cell)) for cell in amounts))
+            or (timed or valued) and side and named
+            or clocked and (named or side)
+            or linked and (timed or valued or side)):
+        return "posting"
+    return "unclear"
+
+
+def stated_amounts(candidates):
+    """Whether every income, expense or amount column has its unit written, by its heading or its own unit column."""
+    columns = [(field, item) for field in _MOVEMENT for item in candidates.get(field, ())]
+    return bool(columns) and all(item.get("unit") != "元/默认基础单位" or candidates.get(field + "_unit") for field, item in columns)
 
 
 def unit_places(candidates, headings):
@@ -271,7 +285,30 @@ def unit_places(candidates, headings):
 def remarked(row, column, candidates, headings):
     """Whether what a cell (its column from 0) says of units is a transaction's remark, which sets nothing (v3)."""
     return (unit_statement_reading.version() >= 3 and column not in unit_places(candidates, headings)
-            and entry_row(row, candidates, column) is True)
+            and line_kind(row, candidates, column) == "posting")
+
+
+def outweighed(row, column, candidates, headings):
+    """Whether an answered unit stands whatever this cell says: a transaction's remark, or the words of a line that
+    speaks of itself alone (本笔, 本行), which hold that line in ``collect`` (v3)."""
+    if unit_statement_reading.version() < 3 or column in unit_places(candidates, headings):
+        return False
+    value = source._raw(row[column])
+    return line_kind(row, candidates, column) == "posting" or (
+        isinstance(value, str) and (_statement(value) or ("",))[0] in {"本行", "本笔"})
+
+
+def currency_headings(candidates):
+    """``candidates`` with a heading that writes a currency and no unit (交易金额(人民币), 交易金额(CNY)) read as one
+    that writes no unit: yuan unless a unit column or a note states another, which then is no contradiction (v3)."""
+    if unit_statement_reading.version() < 3:
+        return candidates
+    def read(item):
+        if (item.get("unit") not in {"人民币元", "cny"} or item.get("currency_only") or item.get("unit_stated")
+                or not re.search(r"(?:人民[币幣]|rmb|cny)\s*[)）\]】]?\s*$", source._text(item.get("source_name")), re.I)):
+            return item
+        return {**item, "unit": "元/默认基础单位", "unit_currency": "CNY", "currency_only": True}
+    return {field: [read(item) for item in items] if field in _MONEY else items for field, items in candidates.items()}
 
 
 _INSPECTION = re.compile(r"(?:19|20)[0-9]{2}年计量器具([一-鿿]{0,4})检(?:费)?")
@@ -440,6 +477,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
     bound = {(proof["parent_row"], column) for proof in (tiers or {}).values()
              if proof["version"] == 2 and proof["status"] == "verified"
              for column, _, _, role, unit in proof["columns"] if role in _MONEY and unit}
+    initial = currency_headings(initial)
     claims, texts = [], {}
     separate_effects = profile in source.CSV_DIRECT_ORIGINAL_PROFILES
     if separate_effects:
@@ -500,11 +538,12 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             continue
         if pos in sections or source._later_header(row, candidates, profile):
             boundaries.append(pos)
-            candidates = source._candidates(row, profile)
+            candidates = currency_headings(source._candidates(row, profile))
             scalar_columns[pos] = unit_columns(candidates)
             record_scopes[pos] = record_columns(candidates)
             mapped[pos] = mapped_columns(candidates)
-            maps[pos] = candidates
+            # The same heading printed again keeps the columns named for the first.
+            maps[pos] = initial if [*map(source._text, row)] == [*map(source._text, rows[first])] else candidates
     preamble_cells = sum(bool(source._text(cell)) for row in rows[:first] for cell in row or ())
     by_region = defaultdict(list)
     release = unit_statement_reading.active()
@@ -531,13 +570,12 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         if pos > region and remarked(rows[pos - 1], col - 1, maps[region], rows[region - 1]):
             continue
         if (unit_statement_reading.version() >= 3 and pos > region and col - 1 not in unit_places(maps[region], rows[region - 1])
-                and entry_row(rows[pos - 1], maps[region], col - 1) is None):
-            # A total or a payment, the row does not say which: its words scale nothing, and hold
-            # the table only where neither its headings nor a unit column state the unit.
-            if any(field.endswith("_unit") and items or field in _MOVEMENT and any(
-                    item.get("unit") != "元/默认基础单位" for item in items) for field, items in maps[region].items()):
+                and line_kind(rows[pos - 1], maps[region], col - 1) == "unclear"):
+            # Neither a posting nor a line of its own: its words scale nothing, and hold the table for
+            # a question unless every amount column has its unit written; 本笔 and 本行 hold their own row.
+            if stated_amounts(maps[region]):
                 continue
-            scope, subject = "", ""
+            scope, subject = scope if scope in {"本行", "本笔"} else "", ""
         # R1 (unit_statement_reading; advisor's ruling on 8b303ad): in a valid
         # record row, an unmapped or summary cell whose cue the former reading
         # no longer finds once its closed narrative phrases are removed states

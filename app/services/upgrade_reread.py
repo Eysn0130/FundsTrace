@@ -148,6 +148,7 @@ from .cases import ServiceError
 #      F85: the other party's account under a heading of no known meaning (往来单位代码) is told by the heading
 #      and the values together; one query-account column with no other account is the own one. A row of amount 0
 #      whose balance is proved not to move is settled without its direction or status.
+#      A broken posting's remark holds no table; (人民币) or (CNY) in a heading names a currency, no unit.
 REREAD_GENERATION = 30
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

@@ -67,7 +67,9 @@ def amounts(raw, suffix=".csv"):
 @pytest.mark.parametrize("time", ["", "07/02/2026 10:02:00", "2026-07-04 10:00:00", "未知"])
 @pytest.mark.parametrize("money", ["", "CNY20.00", "RMB 20", "20.00-", "未知"])
 def test_a_badly_written_posting_scales_no_other(note, time, money):
-    assert amounts(table(f"{time},SYN-BOOK,SYN-PEER,出,{money},CNY,{note}"))[:3] == ["30.00", "50.00", "10.00"]
+    """The user's ruling of 2026-12-24: a remark holds no other row; a broken posting waits alone."""
+    read = amounts(table(f"{time},SYN-BOOK,SYN-PEER,出,{money},CNY,{note}"))
+    assert read[:3] == ["30.00", "50.00", "10.00"]
 
 
 @pytest.mark.parametrize("line", [
@@ -189,3 +191,95 @@ def test_filled_blanks_and_labelled_codes_make_no_posting(line, note):
 def test_a_total_that_may_be_a_payment_holds_nothing_where_the_heading_states_the_unit():
     raw = ledger("2026-07-04 10:00:00,SYN-BOOK,,,出,20.00,70.00,CNY,,收款合计,金额单位：万元").replace("交易金额".encode(), "交易金额(元)".encode(), 1)
     assert amounts(raw)[:3] == ["30.00", "50.00", "10.00"]
+
+
+# Review of 47856e62: what is neither a posting nor a line of its own scales nothing and holds the table for a question.
+@pytest.mark.parametrize("time,amount", [("", "-10.00"), ("同上", "-10.00"), ("2026-07-03 10:00:00", ""), ("2026-07-03", "未知"), ("", "")])
+@pytest.mark.parametrize("note", TABLE_NOTES)
+def test_a_broken_line_of_a_personal_statement_never_scales_the_others(time, amount, note):
+    raw = "\n".join(("账号：6217000000000001001", "交易时间,交易金额,余额,对方账号,对方户名,摘要,备注", "2026-07-01 10:00:00,-30.00,170.00,,,取现,",
+                     "2026-07-02 10:00:00,-50.00,120.00,,,取现,", f"{time},{amount},110.00,,,取现,{note}", "")).encode()
+    plan = table_import.parse(raw, suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE, _structure_reading=True, _amount_sign=True)
+    assert plan["rows"] == []
+    # The reason names the very line, and the unit is asked.
+    assert any("R5C7" in str(record["details"]) for record in plan["records"] if record["source_row"] == 3)
+    assert [(item["field"], item["reason_code"]) for item in plan["documents"][0][table_import.COLUMN_QUESTIONS]] == [("amount", "unknown_unit")]
+
+
+@pytest.mark.parametrize("line", ["2026-08-01 12:00:00,,,,,共4笔,,,,", "2026-08-01,,,,,共4笔,,CNY,,", "2026-08-01,,,,,4,,NULL,,", "2026-08-01,,,,,4,,,,"])
+@pytest.mark.parametrize("note", TABLE_NOTES)
+def test_a_count_beside_a_date_is_no_posting(line, note):
+    assert not {"30.00", "50.00", "10.00"} & set(amounts(ledger(f"{line},{note}")))
+
+
+@pytest.mark.parametrize("unit,booked", [("余额单位", False), ("金额单位", True)])
+def test_only_a_unit_written_for_the_amounts_themselves_settles_an_unclear_line(unit, booked):
+    header = WITH_BALANCE.replace("交易币种", unit)
+    plain = [f"2026-07-0{day} 10:00:00,SYN-BOOK,SYN-PEER,合成乙,出,{amount},70.00,元,SYN-N{day},," for day, amount in ((1, "30.00"), (2, "50.00"))]
+    raw = "\n".join((header, *plain, "2026-08-01,,收入合计,,,80.00,,,,,金额单位：万元", "")).encode()
+    plan = table_import.parse(raw, suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE, _structure_reading=True)
+    assert [str(row["amount"]) for row in plan["rows"]] == (["30.00", "50.00"] if booked else [])
+
+
+@pytest.mark.parametrize("place", [0, 5, 10])
+def test_a_line_of_its_own_speaks_for_the_table(place):
+    line = ",".join("本表金额以万元列示" if index == place else "" for index in range(11))
+    assert amounts(ledger(line)) in (["300000.00", "500000.00", "100000.00"], [])
+
+
+# Review of eb79e5ba: a formula is read by the result the workbook stored.
+@pytest.mark.parametrize("note", TABLE_NOTES)
+def test_an_amount_written_as_a_formula_is_an_amount(note):
+    from test_formula_results import _workbook
+
+    def read(last):
+        rows = [["账号：6217000000000001001"], ["交易时间", "交易金额", "余额", "对方账号", "对方户名", "摘要", "备注"],
+                ["2026-07-01 10:00:00", -30.5, 170, "", "", "取现", ""], ["2026-07-02 10:00:00", -50.5, 119.5, "", "", "取现", ""],
+                ["2026-07-03 10:00:00", "=0-10.5", "=C4-10.5", "", "", "取现", last]]
+        plan = table_import.parse(_workbook(rows, {"B5": ("", "-10.5"), "C5": ("", "109")}), suffix=".xlsx",
+                                  profile=table_import.VOUCHER_REFERENCE_PROFILE, _structure_reading=True, _amount_sign=True)
+        return [str(row["amount"]) for row in plan["rows"]]
+    assert len(read("")) == 3 and read(note) == read("")
+
+
+# The follow-up of 70d8aa79: whole amounts need no decimals beside a clock or a sign, and a label is no posting.
+@pytest.mark.parametrize("time,amount", [("2026-07-0{} 09:00:00", "-{}0"), ("2026-07-0{}", "-{}0"), ("2026-07-0{} 09:00", "{}0")])
+@pytest.mark.parametrize("note", TABLE_NOTES)
+def test_a_whole_amount_beside_a_clock_or_a_sign_is_a_posting(time, amount, note):
+    def read(last):
+        rows = [f"{time.format(day)},{amount.format(day)},,,取现,{last if day == 3 else ''}" for day in (1, 2, 3)]
+        raw = "\n".join(("账号：6217000000000001001", "交易时间,交易金额,对方账号,对方户名,摘要,备注", *rows, "")).encode()
+        plan = table_import.parse(raw, suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE,
+                                  _structure_reading=True, _amount_sign=True)
+        return [str(row["amount"]) for row in plan["rows"]]
+    assert len(read("")) == (3 if "-" in amount else 0) and read(note) == read("")
+
+
+@pytest.mark.parametrize("line", [
+    "过次页,,,,,90.00,70.00,,,", "承前页,SYN-BOOK,,,,90.00,70.00,,,", "本期发生额,SYN-BOOK,,,收,90.00,,,,", "期末余额,SYN-BOOK,,,,,70.00,,,",
+    "第1页,,,,,,,,1/3,", "打印日期,,,,,,,,T0012,", ",SYN-BOOK,,,贷,90.00,,,,贷方总额", ",,,,,90.00,70.00,,,过次页"])
+@pytest.mark.parametrize("note", ["金额单位：万元", "本表金额以万元列示"])
+def test_a_label_where_the_time_belongs_is_no_posting(line, note):
+    assert not {"30.00", "50.00", "10.00"} & set(amounts(ledger(f"{line},{note}")))
+
+
+# The coordinator's ruling of 2026-12-24: (人民币) and (CNY) name the currency; yuan unless a unit is written elsewhere.
+@pytest.mark.parametrize("word", ["(人民币)", "（人民币）", "(CNY)", "(RMB)", "/人民币"])
+@pytest.mark.parametrize("above,column,booked", [
+    ("", "", ["30.00", "50.00"]), ("本表金额以万元列示", "", ["300000.00", "500000.00"]), ("金额单位：元", "", ["30.00", "50.00"]),
+    ("", "万元", ["300000.00", "500000.00"]), ("", "元", ["30.00", "50.00"])])
+def test_a_currency_in_the_heading_is_no_unit(word, above, column, booked):
+    header = WITH_BALANCE.replace("交易金额", "交易金额" + word).replace("交易余额", "交易余额" + word)
+    if column:
+        header = header.replace("交易币种", "金额单位")
+    plain = [f"2026-07-0{day} 10:00:00,SYN-BOOK,SYN-PEER,合成乙,出,{amount},,{column},SYN-N{day},," for day, amount in ((1, "30.00"), (2, "50.00"))]
+    plan = table_import.parse("\n".join((*([above] if above else ()), header, *plain, "")).encode(), suffix=".csv",
+                              profile=table_import.VOUCHER_REFERENCE_PROFILE, _structure_reading=True)
+    assert [(str(row["amount"]), row["currency"]) for row in plan["rows"]] == [(amount, "CNY") for amount in booked]
+
+
+@pytest.mark.parametrize("above", ["本表金额以万元列示", "本表金额以分列示"])
+def test_a_unit_in_the_heading_still_contradicts_another(above):
+    header = WITH_BALANCE.replace("交易金额", "交易金额(人民币元)")
+    raw = "\n".join((above, header, "2026-07-01 10:00:00,SYN-BOOK,SYN-PEER,合成乙,出,30.00,,CNY,SYN-N1,,", "")).encode()
+    assert amounts(raw) == []

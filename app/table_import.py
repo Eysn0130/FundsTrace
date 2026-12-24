@@ -6517,7 +6517,7 @@ def _financial_candidates(row, candidates):
                 elif len(factors) > 1:
                     issues.append("conflicting_unit")
                 elif not factors:
-                    if not explicit:
+                    if not explicit and not item.get("currency_only"):
                         issues.append("unknown_unit")
                 else:
                     factor = next(iter(factors))
@@ -8990,9 +8990,9 @@ def _unit_speech(rows, header_rows, places, headers, first, candidates):
     and, where a figure itself says yuan, in the money columns (``_unit_places``); None among them for
     text that may name a scale and is not read whole. A row with a value in its money or its time column
     only may be a note that happens to stand there: its text counts too, and in a whole record what opens
-    by stating the unit or stands as one in the currency column. A transaction's remark never does
-    (table_movement_units.remarked). Read once for all regions of one layout."""
-    from .table_movement_units import _record_row, remarked
+    by stating the unit or stands as one in the currency column. The remark of a
+    transaction, whole or broken, never does, nor what a line says of itself alone (table_movement_units.outweighed). Read once for all regions of one layout."""
+    from .table_movement_units import _record_row, outweighed
     named = headers
     money, times, columns, currencies = places
     records = money | times
@@ -9014,7 +9014,7 @@ def _unit_speech(rows, header_rows, places, headers, first, candidates):
                                    or index in currencies and _names_currency(cell)):
                 continue  # a unit read above, a figure, or a currency
             if ((_UNIT_STATEMENT if whole and index not in currencies else _UNIT_SPEECH).search(text)
-                    and not (number > first and remarked(row, index, candidates, named))):
+                    and not (number > first and outweighed(row, index, candidates, named))):
                 found.add(_noted_factor(text))
     return found
 
@@ -9027,11 +9027,11 @@ def _unit_contradicted(row, candidates, headers, speech):
     if not answered:
         return False
     factors = {item["factor"] for item in answered}
-    from .table_movement_units import remarked
+    from .table_movement_units import outweighed
     currencies = _currency_columns(candidates)
     noted = {factor for index, cell in enumerate(row) if isinstance(_raw(cell), str)
              and not (index in currencies and _names_currency(cell))
-             and (factor := _noted_factor(_raw(cell))) is not None and not remarked(row, index, candidates, headers)}
+             and (factor := _noted_factor(_raw(cell))) is not None and not outweighed(row, index, candidates, headers)}
     return any(found - factors or len(factors) > 1 for found in (noted, speech()) if found)
 
 
@@ -9120,6 +9120,8 @@ def _units_stated(path):
 
 def _stated_units(candidates, path, header_row, headers):
     """``candidates`` with the frozen units of this region's money columns."""
+    from .table_movement_units import currency_headings
+    candidates = currency_headings(candidates)
     readings = _REGION_READINGS.get()
     if not readings or not readings.units:
         return candidates
@@ -9244,15 +9246,16 @@ def _chosen_money_parts(heading, profile):
         token = _unit_token(declared)
         if token in _UNIT:
             return _norm(parts[1]), _UNIT[token], token
-        if _CHOSEN_UNIT.search(declared) or _names_currency(declared):
+        if not declared or _CHOSEN_UNIT.search(declared) or _names_currency(declared):
             return _norm(parts[1]), None, token
         return base, factor, unit
     token = _unit_token(text)
+    # Before the units: 款项美元 ends with 元 and is no yuan.
+    if any(_names_currency(token[place:]) for place in range(1, len(token) - 1)):
+        return base, None, token
     for word in sorted(_UNIT, key=len, reverse=True):
         if token.endswith(word) and len(token) > len(word):
             return _norm(token[:-len(word)]), _UNIT[word] if len(word) > 1 or word == "元" else None, word
-    if any(_names_currency(token[place:]) for place in range(1, len(token) - 1)):
-        return base, None, token
     return base, factor, unit
 
 

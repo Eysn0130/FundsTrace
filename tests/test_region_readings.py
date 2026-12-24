@@ -484,7 +484,7 @@ def test_a_named_amount_column_is_read_on_the_scale_its_heading_writes(heading, 
     content = _table(head, _record("5.00", "N0", ""), _record("7.00", "N1", ""))
     try:
         plan = _read(content, header_rows={"table.csv": [1]}, model_columns={("table.csv", 1): {
-            "trade_time": (2, table_import.ADMITTED_COLUMN), "amount": (3, table_import.ADMITTED_COLUMN)}})
+            "trade_time": (2, "manual_override"), "amount": (3, "manual_override")}})
     except ServiceError:
         assert not booked
         return
@@ -496,3 +496,25 @@ def test_an_opened_heading_is_refused_above_a_second_table():
     content = _table(UNREAD, _record("5.00", "N0", ""), other, (ACCOUNT, "合成", "人民币", "9.00", "2026-03-01", "", ""))
     with pytest.raises(ServiceError):
         _read(content, header_rows={"table.csv": [1]}, model_columns={("table.csv", 1): CHOSEN})
+
+
+@pytest.mark.parametrize("note", ["本表金额单位为万元", "金额单位：万元", "漏万，金额单位见附页"])
+def test_a_broken_postings_remark_speaks_neither_before_an_answer_nor_after(note):
+    broken = (ACCOUNT, "", "", "收入", OTHER, "N9", note)
+    content = _table(NOTED, _record("1250", "N1", ""), broken, _record("1250", "N2", ""))
+    assert _rows(_read(content), "table.csv")[1] == [("1250.00", "2026-03-01")] * 2
+    for word, amount in (("元", "1250.00"), ("分", "12.50"), ("万元", "12500000.00")):
+        assert _rows(_read(content, units={("table.csv", 1): {3: word}}), "table.csv")[1] == [(amount, "2026-03-01")] * 2
+
+
+def test_an_unclear_line_must_agree_with_the_answer():
+    content = _table(NOTED, _record("1250", "N1", ""), (ACCOUNT, "", "", "", "", "", "金额单位：万元"))
+    assert _rows(_read(content), "table.csv")[1] == [] == _rows(_read(content, units={("table.csv", 1): {3: "元"}}), "table.csv")[1]
+    assert _rows(_read(content, units={("table.csv", 1): {3: "万元"}}), "table.csv")[1] == [("12500000.00", "2026-03-01")]
+
+
+@pytest.mark.parametrize("line", [(ACCOUNT, "", "", "", "", ""), ("合计", "", "2500", "", "", ""), ("", "", "", "", "", "")], ids=["broken", "total", "alone"])
+def test_a_line_speaking_of_itself_holds_only_itself_answered_or_not(line):
+    content = _table(NOTED, _record("1250", "N1", ""), (*line, "本笔金额以万元列示"), _record("1250", "N2", ""))
+    for units in ({}, {"units": {("table.csv", 1): {3: "元"}}}):
+        assert _rows(_read(content, **units), "table.csv")[1] == [("1250.00", "2026-03-01")] * 2
