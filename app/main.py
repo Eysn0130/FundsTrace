@@ -71,6 +71,14 @@ async def application_lifespan(application):
         import_service.recover_interrupted()
         # What the last run left of the cases it read for questions.
         case_database.sweep_orphans()
+        # The libraries of deleted cases, before the host empties knowledge/removed at readiness and before the
+        # background work below can hold the writer lock.
+        knowledge = getattr(application.state, "knowledge", None)
+        if knowledge is not None:
+            try:
+                knowledge.retire_deleted()
+            except OSError:
+                pass
         from .services import import_intake_queue
         try:
             import_intake_queue.sweep(startup=True)  # kept copies of selected files that no entry still needs
