@@ -14,6 +14,7 @@ import pytest
 from app import balance_chain, db, mirror_pairs
 from test_card_ledger_direction import _csv
 from test_cross_source_support import register
+from test_mirror_pending_groups import export_import
 
 SAVINGS, CARD, SHOP, OTHER = "1100000000000000011", "6250000000000000019", "1100000000000000035", "1100000000000000042"
 REPAID = "还款"
@@ -93,7 +94,8 @@ def _expected(savings, card, folded=True):
 def test_a_repayment_written_in_both_books_counts_once(client, make_case, seed):
     rng = random.Random(seed)
     savings, card = _events(rng)
-    title, signed = rng.choice(["信用卡账单（合成）", "贷记卡交易明细（合成）", "准贷记卡对账单（合成）"]), seed % 2 == 1
+    signed = seed % 2 == 1  # signs alone need a title names_card knows, which 准贷记卡 is not
+    title = rng.choice(["信用卡账单（合成）", "贷记卡交易明细（合成）", *([] if signed else ["准贷记卡对账单（合成）"])])
     for owed in (True, False):
         case_id, *counted = _counted(client, make_case, savings, _table(CARD, card, owed=owed, signed=signed, title=title))
         assert tuple(counted) == _expected(savings, card), owed
@@ -103,6 +105,10 @@ def test_a_repayment_written_in_both_books_counts_once(client, make_case, seed):
         assert {tuple(sorted((when[row["kept_id"]], when[row["flow_id"]]))) for row in db.q_raw(
             "select kept_id,flow_id from mirror_pairs where case_id=? and flow_id<>kept_id", [case_id])} == set(zip(
                 [row[0] for row in savings if row[3] == CARD], [row[0] for row in card if row[4] == REPAID]))
+        if seed == 1:  # what named the book travels with the case
+            _, restored = export_import(client, case_id)
+            assert balance_chain.owed_ledgers(restored) == balance_chain.owed_ledgers(case_id)
+            assert client.get("/api/stats", params={"case_id": restored}).json()["flows"] == counted[0]
 
 
 @pytest.mark.parametrize("ways,amount", [("进进", 500), ("进进进出进", 200)])
@@ -175,10 +181,14 @@ def test_ways_read_from_the_balances_beside_a_row_prove_no_debt(client, make_cas
     assert (count, total) == (7, Decimal(6000 + 500 + 12 + 700 + 90 + 500 + 33))
 
 
-@pytest.mark.parametrize("title", ["个人活期账户明细（贷款还款账户）", "信用卡账单（合成）"])
-@pytest.mark.parametrize("moves", [
-    [(-700, "转账"), (3, "利息"), (-90, "转账"), (4, "利息"), (5, "利息"), (-60, "转账"), (-500, "转账"), (-33, "转账")],
-    [(-700, "还款"), (-90, "还款"), (-60, "还款"), (-500, "转账"), (-33, "还款")]])
+PAID_BACK, BILL = "个人活期账户明细（贷款还款账户）", "信用卡账单（合成）"
+INTEREST = [(-700, "转账"), (3, "利息"), (-90, "转账"), (4, "利息"), (5, "利息"), (-60, "转账"), (-500, "转账"), (-33, "转账")]
+LOAN = [(-700, "还款"), (-90, "还款"), (-60, "还款"), (-500, "转账"), (-33, "还款")]
+SHOP_SALES = [(-700, "转账"), (300, "POS消费"), (-90, "转账"), (410, "POS消费"), (55, "手续费返还"), (-500, "转账"), (-33, "手续费")]
+
+
+@pytest.mark.parametrize("title,moves", [(PAID_BACK, INTEREST), (BILL, INTEREST), (PAID_BACK, LOAN), (BILL, LOAN),
+                                         (PAID_BACK, SHOP_SALES), ("存款账户交易明细（信用卡还款账户）", SHOP_SALES)])
 def test_a_deposit_whose_signs_read_like_a_cards_is_no_debt(client, make_case, title, moves):
     """Money held, a minus for money paid. A card's bill writes interest as plus and a repayment as minus, for the other
     way: read so, the payment of 500 to the savings account would meet the 500 it sent a minute before."""

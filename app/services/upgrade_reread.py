@@ -201,7 +201,9 @@ from .cases import ServiceError
 #      number proves; of one day a reversal pairs with the one payment its balance
 #      returns past though the two name the party differently. (37 to 45 are taken by
 #      changes that enter main beside this one.)
-REREAD_GENERATION = 46
+#  47  a liability book whose title names it a credit card's bill says so on its records
+#      (source_book_named_by); no direction, amount or count changes in the reading.
+REREAD_GENERATION = 47
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program

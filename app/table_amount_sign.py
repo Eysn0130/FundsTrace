@@ -140,6 +140,10 @@ NOTATION_CONVENTION = "收入／支出列整列同号，符号只是写法，按
 # (value LIABILITY_BOOK); a deposit-type balance chain does not read them.
 BOOK_KIND_FIELD = "source_book_kind"
 LIABILITY_BOOK = "liability"
+# What names that book a card's bill (BOOK_TITLE: a title above the table, names_card). Absent where the header or
+# preamble only mentions a card or a repayment, as a deposit's that pays one does.
+BOOK_NAMED_FIELD = "source_book_named_by"
+BOOK_TITLE = "title"
 # Review H1: a pair the strict pairing refused is counted by its proven
 # directions and marked on both rows (the partner row and the reason).
 SUSPECT_FIELD = "possible_reversal_pair"
@@ -160,7 +164,7 @@ CURRENCY_FIELD = "canonical_currency"
 # Detail keys the reading gate compares (what a preview shows as dots,
 # pairs and questions); explanatory text is not compared.
 DETAILS_FIELDS = frozenset(("source_signed_amount", QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
-                            "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD,
+                            "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD, BOOK_NAMED_FIELD,
                             SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD, CURRENCY_FIELD))
 COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD))
 FACT = "_amount_sign_fact"

@@ -149,6 +149,8 @@ REVERSAL_ROLES = frozenset(("reversal", "reversed", "possibly_reversed"))
 REVERSAL_DETAILS = ("reversal_role", "reversal_pair_row", "possible_reversal_pair", "cancellation_role")
 # table_amount_sign.BOOK_KIND_FIELD / LIABILITY_BOOK (F53).
 BOOK_KIND_FIELD, LIABILITY_BOOK = "source_book_kind", "liability"
+# table_amount_sign.BOOK_NAMED_FIELD: what names the book a card's bill, and not only mentions a card.
+BOOK_NAMED_FIELD = "source_book_named_by"
 SIGNED_AMOUNT_FIELD = "source_signed_amount"
 ACCOUNT_KEY_POLICY = "balance-chain-account-v1"
 _ORDINARY = frozenset(("余额", "账户余额", "合约账户余额", "交易余额", "交易后余额", "账面余额", "联机余额", "当前余额", "结存余额",
@@ -901,20 +903,22 @@ _SPENT = re.compile("消费|取现|年费|手续费")
 
 def _written_ways(case_id, flow_ids):
     """(plain, worded) of these records: those whose way a flag, a column of its own or a plus beside the word for
-    spending states, and those whose way a sign states beside another word than interest. Every other way
+    spending states, and those whose way a sign states beside another word than interest. A sign is read as a card's
+    bill writes it only in a book named as one (``source_book_named_by``). Every other way
     (direction_basis) is left out: it is told by balances or by the reading of a whole table."""
     from . import db
     plain, worded, signed = set(), set(), f"$.{SIGNED_AMOUNT_FIELD}"
     for row in db.q_raw("""select f.id,f.self_account=f.payer_account paid,concat_ws(' ',f.summary,f.channel) words,
                 json_extract_string(r.details_json,'$.direction_basis') basis,
-                coalesce(json_extract_string(r.details_json,?),'') signed
+                coalesce(json_extract_string(r.details_json,?),'') signed,
+                json_extract_string(r.details_json,?) named
             from flows f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
             join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
-            where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [signed, case_id, flow_ids]):
+            where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [signed, f"$.{BOOK_NAMED_FIELD}", case_id, flow_ids]):
         if row["basis"] in ("explicit_direction", "split_amount"):
             if not row["signed"].startswith("-"):  # a negative beside a flag is read by the rest of its table
                 plain.add(row["id"])
-        elif row["basis"] == "source_card_action" and "利息" not in row["words"]:
+        elif row["basis"] == "source_card_action" and row["named"] and "利息" not in row["words"]:
             spent = row["paid"] and _SPENT.search(row["words"])
             (plain if spent else worded).add(row["id"])
     told = read_from_balances(case_id, flow_ids)

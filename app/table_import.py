@@ -8101,6 +8101,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if reading is not None and reading.get("card"):
         # F53: a liability book; a deposit-type balance chain must not read it.
         notes[table_amount_sign.BOOK_KIND_FIELD] = table_amount_sign.LIABILITY_BOOK
+        if (reading.get("book") or {}).get("card"):
+            notes[table_amount_sign.BOOK_NAMED_FIELD] = table_amount_sign.BOOK_TITLE
     if reading is not None:
         _amount_sign_fact(row, candidates, notes, sign, issues, amount=amount, fields=fields,
                           # M6: a blank currency counts as CNY for the chain as for booking.
