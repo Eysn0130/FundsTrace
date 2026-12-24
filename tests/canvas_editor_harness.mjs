@@ -226,7 +226,7 @@ function minimapChrome(f) {
 }
 
 test('undo measures the finished canvas before its accounts start to travel', async () => {
-  const f = ), log = [];
+  const f = editor(), log = [];
   await f.h.run('trackFlows([2])');
   f.env.window.FundsGraphMotion = { capture: () => new Map([['SYN-A', { x: 0, y: 0, scale: 1 }]]), play: () => log.push('play'), finish() {}, moving: () => false };
   f.env.applyGraphViewport = () => log.push('measure');
