@@ -45,6 +45,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from datetime import date, datetime
 from decimal import Decimal
+from functools import lru_cache
 import hashlib
 from itertools import groupby, islice
 import json
@@ -83,10 +84,11 @@ SESSION_KEY = "_amount_sign_interpretation"
 # round proves, a written zero without one is a zero, not a question, and a
 # minus no balance reads is notation or money that came back (flag_outcomes).
 # A row that a mark column calls 已冲正 is a payment taken back (_told_pairs).
-VERSION = 13
+# 14: a flag of several parts (借-人民币, 贷-冲正) states what each of them writes out (compound_flag).
+VERSION = 14
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v13"
+READING = "amount-sign-reading-v14"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -95,7 +97,7 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v5", "amount-sign-reading-v6",
                              "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9",
                              "amount-sign-reading-v10", "amount-sign-reading-v11", "amount-sign-reading-v12",
-                             "amount-sign-reading-v13"))
+                             "amount-sign-reading-v13", "amount-sign-reading-v14"))
 
 
 def session_read(request):
@@ -561,6 +563,67 @@ _FLAG_NOTE = re.compile(r"^(?P<main>[^()（）]+)[(（](?P<note>[^()（）]+)[)�
 _FLAG_CODED = re.compile(r"(?P<code>[0-9A-Z]{1,3})(?P<mark>[-_:：.．、|~—–/]*)(?P<word>\D+)|(?P<word2>\D+?)(?P<mark2>[-_:：.．、|~—–/]*)(?P<code2>[0-9A-Z]{1,3})", re.I)
 
 
+# What a flag may write beside its direction and say nothing of it: the kind of posting, or (_FLAG_ORDINARY) that it
+# is an ordinary one, which no reversal is.
+_FLAG_BESIDE = frozenset(("转账", "轉賬", "转帐", "汇款", "现金", "現金", "现钞", "现汇", "钞", "汇", "交易", "记账",
+                          "本行", "他行", "跨行", "同城", "异地", "网银", "柜面", "柜台"))
+_FLAG_ORDINARY = frozenset(("正常", "普通", "入账成功"))
+_FLAG_MARKED = re.compile(f"((?:已经?被?|被)?{_MARKED}(?:交易)?)")
+_FLAG_FOREIGN = re.compile(  # A name of a foreign currency, or its number in ISO 4217 (156 is the yuan's): a
+    # bank's own code of that number raises a question, and nothing else.
+    r"(?:[^\W\d_]{0,3}(?:[元圆圜币镑盾铢郎$€£₩]|卢布|卢比|坚戈|外汇|令吉|第纳尔|先令|雷亚尔)|港纸|美[钞汇]|图格里克|基普|索姆|其[他它]币种|离岸|CNH|NTD|YEN|MNT|UAH"
+    r"|036|124|344|360|392|398|410|446|458|496|554|608|643|702|704|756|764|784|826|840|901|978)(?:现汇|现钞|[钞汇户])?")
+_FLAG_OWN_CURRENCY = re.compile(
+    r"(?:元|圆|[角分万]元?|本币|本位币|本位货币|原币|记账币|人民币元?|数币|数字货币|硬币|纸币|万元)(?:现汇|现钞|[钞汇户])?")
+_FLAG_PARTS = re.compile(r"[-\u2010-\u2015\u2212~_:：.．·、,，;；|/\\()（）<>《》\[\]【】+\s]+")
+
+
+@lru_cache(4096)
+def compound_flag(value):
+    """What each part of a flag of several parts writes out (借-人民币, C-贷-CNY, 贷-冲正, 借:转账); None for one part.
+
+    currencies: every currency a part names, None among them for one that is foreign and not read (韩元, US$).
+    direction and mark (as marked() reads it): None unless every part is known and none contradicts another, so
+    借-待定, 借-未冲正, 贷-冲正:N and C-借-USD leave the direction to the balances."""
+    from .table_import import _CURRENCY, _ISO_CURRENCIES, _format_text_names_other_currency, _simplified
+    names = {**dict.fromkeys(_ISO_CURRENCIES), **_CURRENCY}
+    text = _simplified(unicodedata.normalize("NFKC", value or "")).strip().upper()
+    named = "|".join(re.escape(name) if not name.isascii() else rf"(?<![A-Z]){name}(?![A-Z])"
+                     for name in sorted(names, key=len, reverse=True))
+    text = re.sub(rf"非[\W_]*(?:{named})", "|其他币种|", text)
+    parts = [part for part in _FLAG_PARTS.split(re.sub(f"({named})", r"|\1|", _FLAG_MARKED.sub(r"|\1|", text))) if part]
+
+    def foreign(part):
+        way = "(?:[借贷](?:方|记)?|收入|支出|[收付](?:款|方)?|[支出入进]|转[入出]|[DC](?=[0-9])|(?<=[0-9])[DC])"
+        name = re.sub(f"(?<=.){way}$", "", re.sub(f"^{way}(?=.)", "", part))
+        return (_format_text_names_other_currency(part)
+                or not _FLAG_OWN_CURRENCY.fullmatch(name) and bool(_FLAG_FOREIGN.fullmatch(name)))
+
+    if len(parts) < 2 and (text.isdigit() or not any(map(foreign, parts))):
+        return None
+    sides, currencies, marks, known, coded = set(), set(), set(), True, False
+    # A letter that is no flag (the A of A/C) is a bank's code only beside a word.
+    code = r"[A-Z]|[0-9]{1,3}" if any(flag_word(part, beside=False) for part in parts if not part.isascii()) else r"[0-9]{1,3}"
+    for part in parts:
+        if side := flag_word(part.lower(), beside=False):
+            sides.add(side)
+        elif part in names:
+            currencies.add(names[part] or part)
+        elif mark := _FLAG_MARKED.fullmatch(part) and marked("冲正标志", part):
+            marks.add(mark)
+        elif part in _FLAG_ORDINARY or re.fullmatch(code, part) and not foreign(part):
+            coded = True
+        elif foreign(part):
+            currencies.add(None)
+            known &= bool(_FLAG_FOREIGN.fullmatch(part))  # No more than the currency: 韩元, US$; not 韩元未付.
+        elif part not in _FLAG_BESIDE:
+            known = False  # Neither a word above nor a bank's own code.
+    # Beside a word of reversal a code may be its answer: 冲正:N, 冲正0.
+    known = known and len(sides) == 1 and len(currencies) < 2 and len(marks) < 2 and not (marks and coded)
+    return {"direction": next(iter(sides)) if known else None, "mark": next(iter(marks), None) if known else None,
+            "currencies": tuple(sorted(currencies, key=str))}
+
+
 def flag_word(value, *, beside=None):
     """'in' or 'out' for a flag writing the established words miss, or None.
 
@@ -580,8 +643,10 @@ def flag_word(value, *, beside=None):
     if not (fixed_headings() if beside is None else beside):
         return None
     parts = {plain(part) for part in (value or "").split("/")} if "/" in (value or "") else ()
-    if len(parts) == 1:
+    if len(parts) == 1 and None not in parts:
         return next(iter(parts))
+    if (stated := compound_flag(value)) and (stated["direction"] or stated["currencies"] or _FLAG_MARKED.search(value)):
+        return stated["direction"]
     found = _FLAG_CODED.fullmatch(re.sub(r"\s+", "", value or ""))
     if not found:
         return None

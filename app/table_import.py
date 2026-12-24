@@ -6268,6 +6268,81 @@ def _no_entry(text):
     return word in _NO_ENTRY or bool(re.fullmatch(r"[-\u2010-\u2015\u2212_/\\.·\s]+", word))
 
 
+def _printed_header(row):
+    """A header as it is compared with one printed again: whatever its spacing and its blank end."""
+    names = [_norm(_text(cell)) for cell in row or ()]
+    while names and not names[-1]:
+        names.pop()
+    return names
+
+
+def _flags_name_foreign(rows, index, candidates, profile, headers_at=(), known=None):
+    """Whether a flag of the region under the header of row ``index`` writes a currency that is not yuan.
+
+    Read to the next header, told as the reader tells one (``headers_at``: the rows the user or the source names as
+    headers); a page that prints the same header again is the same region. ``known`` keeps, for the sheet, the rows
+    that write one, so that a header on every page reads the flags once."""
+    if not index or not table_structure_reading.fixed_headings():
+        return False
+    columns = frozenset(item["index"] for item in candidates.get("direction", ()) if item.get("index") is not None)
+    known = {} if known is None else known
+    if columns not in known:
+        known[columns] = [number for number, row in enumerate(rows) if any(
+            column < len(row or ()) and _writes_foreign(_enum(row[column])) for column in columns)]
+    first = next((number for number in known[columns] if number >= index), None)
+    if first is None:
+        return False
+    # Of a header in two rows either may be printed again.
+    same = [_printed_header(row) for row in rows[max(index - 2, 0):index]]
+    return not any((place + 1 in headers_at or row and _later_header(row, candidates, profile))
+                   and _printed_header(row) not in same
+                   and not re.match("(?:本页|本期|累计)?(?:小计|合计|总计)", next(filter(None, map(_norm, map(_text, row))), ""))
+                   for place, row in enumerate(rows[index:first + 1], index))
+
+
+def _writes_foreign(text):
+    stated = table_amount_sign.compound_flag(text) if text and len(text) <= 40 else None
+    return bool(stated and set(stated["currencies"]) - {"CNY"})
+
+
+# What a currency cell read off a flag holds where the flag names none, or none this reader knows: no currency.
+_FLAG_WITHOUT_CURRENCY = "收付标志未写明币种"
+
+
+def _flag_currency_candidates(row, candidates, headers, cache, foreign):
+    """This row's candidates, the currency its flag writes (贷-美元) added like a currency cell's.
+
+    In a table that has a foreign flag, a row whose flag and currency column write none is not known to be yuan: it is
+    asked about. A currency-like column left unbound (账户币种) must write what the flag does."""
+    found = [(item, currency or _FLAG_WITHOUT_CURRENCY) for item in candidates.get("direction", ())
+             if (stated := table_amount_sign.compound_flag(_enum(_value(row, item)))) for currency in stated["currencies"]]
+    if not found and not foreign:
+        return candidates
+    bound = {_source_currency(text) for item in candidates.get("currency", ())
+             if (text := _text(_value(row, item))) and not _no_entry(text)}
+    if bound and bound == {currency for _, currency in found}:
+        return candidates  # The row's own currency column says the same.
+    unbound = [_text(row[column - 1]) for column, _ in _unbound_currency_cells(row, headers, candidates, cache, deselected=True)]
+    beside = [text for text in unbound if text and not _no_entry(text)]
+    if found:
+        found += [(found[0][0], text) for text in beside]
+    elif not beside and not bound:
+        found = [(item, _FLAG_WITHOUT_CURRENCY) for item in candidates.get("direction", ())[:1]]
+    if not found:
+        return candidates
+    return {**candidates, "currency": [*candidates.get("currency", ()), *(
+        {"index": None, "source_component": text, "source_name": item.get("source_name", ""), "factor": Decimal(1),
+         "unit": "", "signed": False} for item, text in found)]}
+
+
+def _flag_mark(row, candidates):
+    """What the row's own flag says of a reversal (贷-冲正), as a mark column would."""
+    if not table_structure_reading.fixed_headings():
+        return None
+    stated = (table_amount_sign.compound_flag(_enum(_value(row, item))) for item in candidates.get("direction", ()))
+    return next((found["mark"] for found in stated if found and found["mark"]), None)
+
+
 def _sign_words(row, candidates):
     """The summary and type cells the amount-sign reading takes its words from."""
     cells = ((_norm(item.get("source_name", "")), _text(_value(row, item)))
@@ -8888,7 +8963,7 @@ def _question_cells(row, candidates, status_columns=None, currency=False):
                             ("amount", "amount"), ("income", "income_amt"), ("expense", "expense_amt"),
                             ("flag", "direction"), ("balance_before", "balance_before"), ("balance", "balance"),
                             ("summary", "summary"), ("channel", "channel"), ("currency", "currency"))
-        for item in candidates.get(field, ()) if "index" in item and (field != "currency" or currency)]
+        for item in candidates.get(field, ()) if item.get("index") is not None and (field != "currency" or currency)]
 
 
 def _role_conflict(outcome):
@@ -13161,6 +13236,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         combined_column = table_counterparty.source_column(header_names) if profile == BANK_COMPONENT_TRIAL_PROFILE else None
         # What the source writes on units is looked for in every row, also those the reading lets go of.
         cn_cells, cny_codes = _cn_cells(raw_rows, header_no, candidates), _coded_cny(raw_rows, header_no, candidates)
+        foreign_rows = {}
+        foreign_flags = bool(sign_reading and header_no is not None) and _flags_name_foreign(
+            raw_rows, header_no + 1, candidates, profile, {*sections, *stated_headers}, foreign_rows)
+        flag_header = _printed_header(raw_rows[header_no]) if header_no is not None else []
         unit_speech, unit_rows = {}, list(raw_rows) if _units_stated(sheet["path"]) else ()
         movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
             raw_rows, header_no, candidates, profile, {*sections, *stated_headers} if stated_headers else sections,
@@ -13339,6 +13418,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     voucher_reference=voucher_reference, profile=profile, tiered_proof=tier_boundary,
                     manual_mapping_evidence=manual_mapping_evidence, currency_deselected=currency_deselected,
                     reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
+                # A page may print the same two rows again: a foreign flag of the one before goes on, and only asks.
+                foreign_flags = foreign_flags or bool(sign_reading) and _flags_name_foreign(
+                    raw_rows, pending_leaf, candidates, profile, {*sections, *stated_headers}, foreign_rows)
+                flag_header = _printed_header(headers)
                 source_contract = table_contracts.compile_contract(candidates)
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
                 fixed_layout = _registered_feedback_layout(headers, profile)
@@ -13377,6 +13460,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                   and _later_header(reprinted, candidates, profile)):
                 disposition, reason = "non_transaction", table_structure_reading.UPPER_HEADER_REASON
                 structure_notes["upper_header"] = {"row": index, "labels": reprinted}
+                foreign_flags = foreign_flags or bool(sign_reading) and _flags_name_foreign(
+                    raw_rows, index, candidates, profile, {*sections, *stated_headers}, foreign_rows)
             elif header_no is not None and index < header_no + 1:
                 if ambiguous_layouts:
                     disposition, reason = "unresolved", "ambiguous_region_header"
@@ -13454,6 +13539,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     model_columns=_model_region(sheet["path"], index),
                     region_rows=(raw_rows, index) if structure else None)
                 candidates = _stated_units(candidates, sheet["path"], index, headers, raw_rows, profile, unit_words)
+                # A page may print again both rows of a header or the lower one alone: a foreign flag before it goes on.
+                again = _printed_header(former) == _printed_header(headers) or flag_header == _printed_header(row)
+                foreign_flags = again and foreign_flags or bool(sign_reading) and _flags_name_foreign(
+                    raw_rows, index, candidates, profile, {*sections, *stated_headers}, foreign_rows)
+                flag_header = _printed_header(row)
                 if [_text(cell) for cell in former] != [_text(cell) for cell in headers]:
                     merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix)
                     merged_own = (_merged_own(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix)
@@ -13571,6 +13661,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 row_money_candidates = _day_month_candidates(row_money_candidates, row, sheet["path"], headers,
                                                              day_month_orders, day_month_proofs, region_days)
                 row_money_candidates = _cn_candidates(row_money_candidates, index, cn_cells, cny_codes)
+                if sign_reading and table_structure_reading.fixed_headings():
+                    row_money_candidates = _flag_currency_candidates(row, row_money_candidates, headers, unbound_currency, foreign_flags)
                 interpreted = True
                 if own_account:
                     # The own account stated above the header (F3), cited per row.
@@ -13621,7 +13713,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
                                  "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)),
                                  "mark": next(filter(None, (table_amount_sign.marked(_norm(headers[column]), _text(row[column]))
-                                                            for column in _reversal_mark_columns(headers) if column < len(row))), None)}
+                                                            for column in _reversal_mark_columns(headers) if column < len(row))),
+                                              _flag_mark(row, row_money_candidates))}
                                 if sign_reading else None)
 
                 def read_row(reading, chain_direction=None):

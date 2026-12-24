@@ -218,13 +218,15 @@ from .cases import ServiceError
 #      so, or money back from a like row before it; it is no refused reversal.
 #  50  a reversal or a 冲账 left alone in its file, both rows of a pair, and a row recorded as not
 #      successful keep their posting (reversal_posting), which the case-wide pairing reads (case_reversals).
-REREAD_GENERATION = 50
+#  51  amount-sign-reading-v14: a flag of several parts (借-人民币, C-贷-CNY, 贷-冲正) states the direction, the
+#      currency and the reversal it writes out; one with a part of no known meaning is left to the balances.
+REREAD_GENERATION = 51
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {50: "12b4d81e88ddc6180da12c155ee3156c"}
+READINGS_PINNED = {51: "b312eb17deb8a03ce3caf41607ff718c"}
 
 
 def readings_digest():
