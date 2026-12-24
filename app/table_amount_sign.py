@@ -747,7 +747,7 @@ def _reversal_pairs(facts, ledgers, taken=()):
     that party, and of more than a day before only where every row of the amount does. Where none can be told, the
     reversal counts and is marked for 2+1."""
     found, taken = {}, set(taken)
-    books = defaultdict(list)
+    books, copies = defaultdict(list), defaultdict(list)
     for fact in facts:
         if _pairable(fact):
             books[_book(fact), fact["amount"]].append(fact)
@@ -832,13 +832,13 @@ def _reversal_pairs(facts, ledgers, taken=()):
         party, alike = _party(near[0]), (*best[:2], *best[3:])
         return near[0] if all(_party(other) == party for rank, other in seen if (*rank[:2], *rank[3:]) == alike) else None
 
-    def written_otherwise(back, rows):
+    def written_otherwise(back, day):
         """The one row of the day that moved the amount the other way before the reversal, whoever the two name: the
         balance returns past it, or it stands just before and no balance is written."""
         went = ledgers.went(back) or ledgers.way(back)
         before = [] if named(back) else [
-            original for original in rows if (original["path"], original["row"]) not in taken and not _says(original)
-            and _days(original, back) == 0 and ledgers.moment(original) <= ledgers.moment(back)
+            original for original in day if (original["path"], original["row"]) not in taken and not _says(original)
+            and ledgers.moment(original) <= ledgers.moment(back)
             and ledgers.way(original) != went and not ledgers.refuted(original, back) and not ledgers.kept(original, back)
             and not unlikely(original, back)]
         if len({_printed(original) for original in before}) != 1:
@@ -847,10 +847,10 @@ def _reversal_pairs(facts, ledgers, taken=()):
         return before[0] if ledgers.returned(before[0], back) or (
             blank and ledgers.place(back) - ledgers.place(before[-1]) == 1) else None
 
-    def pair(back, original, rows):
+    def pair(back, original):
         """Of a row printed again, the copy nearest the reversal is taken: each printing keeps its own pair."""
-        original = min((other for other in rows if (other["path"], other["row"]) not in taken and other is not back
-                        and _says(other) == _says(original) and _printed(other) == _printed(original)),
+        original = min((other for other in copies[_book(original), _says(original), _printed(original)]
+                        if (other["path"], other["row"]) not in taken and other is not back),
                        key=lambda other: abs(other["row"] - back["row"]))
         for one, other in ((original, back), (back, original)):
             found[one["path"], one["row"]] = other["row"]
@@ -870,20 +870,27 @@ def _reversal_pairs(facts, ledgers, taken=()):
                     continue
                 original = nearest(back, [waiting[key] for key in wanted(back) if key in waiting], rows, numbers)
                 if original is not None:
-                    pair(back, original, rows)
+                    pair(back, original)
+
     for rows in books.values():
         if len(rows) < 2 or not any(map(_says, rows)):
             continue
         rows.sort(key=lambda fact: (ledgers.moment(fact), fact["row"]))
+        for fact in rows:
+            copies[_book(fact), _says(fact), _printed(fact)].append(fact)
         sweep(rows, lambda fact: (fact["number"],), lambda back: (named(back),) if named(back) else ())
         for worded in (False, True):
             sweep(rows, lambda fact: (numbered(fact),), lambda back: (numbered(back),) if numbered(back) and not named(back) else (),
                   worded, numbers=True)
         sweep(rows, lambda fact: (None, fact["counter"]),
               lambda back: () if named(back) else (back["counter"], "") if back["counter"] else (None,))
-        for back in rows:
-            if _says(back) and (back["path"], back["row"]) not in taken and (original := written_otherwise(back, rows)):
-                pair(back, original, rows)
+        left = [fact for fact in rows if _says(fact) and (fact["path"], fact["row"]) not in taken]
+        days = defaultdict(list)
+        for fact in rows if left else ():
+            days[fact["time"][:10]].append(fact)
+        for back in left:
+            if original := written_otherwise(back, days[back["time"][:10]]):
+                pair(back, original)
     return found
 
 
@@ -1127,7 +1134,7 @@ def _one_party(first, second):
 
 
 def _printed(fact):
-    return tuple(fact.get(key) for key in ("time", "counter", "counter_name", "amount", "sign", "flag", "number", "balance"))
+    return tuple(fact.get(key) for key in ("time", "sub", "counter", "counter_name", "amount", "sign", "flag", "number", "balance"))
 
 
 def _same_party(first, second):
