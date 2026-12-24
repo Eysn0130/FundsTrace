@@ -221,3 +221,27 @@ def test_a_row_listed_again_between_payments_of_one_amount_counts_once(client, m
     case = make_case("SYN between payments")
     load(client, case, ("a.csv", table(rows[::-1] if turned else rows, HEAD)))
     assert (counted(client, case), asked(client, case)) == ((4, [("CNY", "450.00")]), 0)
+
+
+@pytest.mark.parametrize("form", ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d"])
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("moment,count,total", [
+    ([("付", "800.00", "SNB", "货款"), ("付", "800.00", "SNB", "往来"), ("收", "900.00", "SNX", "退")], 5, "1330.00"),
+    ([("付", "900.00", "SNX", "费"), ("付", "700.00", "SNB", "货款"), ("付", "700.00", "SNB", "往来")], 5, "1330.00"),
+    ([("付", "800.00", "SNB", "货款"), ("付", "800.00", "SNB", "往来"), ("收", "900.00", "SNX", "退"),
+      ("付", "800.00", "SNY", "货款")], 6, "1430.00"),
+    ([("付", "900.00", "SNB", "货款"), ("付", "900.00", "SNB", "往来"), ("付", "800.00", "SNX", "货款")], 4, "1230.00"),
+], ids=["money back after the batch", "a payment before the batch", "both", "one posting listed twice"])
+def test_rows_of_one_batch_count_as_often_as_the_balances_of_the_moment_need(client, make_case, form, turned, moment, count, total):
+    """Payments of 100 from 1,000 within one written time, two of them under one number with the balance after the
+    batch: what the other rows of the moment leave tells whether the account paid once or twice."""
+    from datetime import datetime
+    template = dict(zip(HEAD, ledger(1)[0]))
+    rows = [[{**template, "交易时间": f"{datetime(2025, 1, day, 10, 0, 5):{form}}", "收付标志": side, "交易金额": amount,
+              "交易后余额": balance, "交易流水号": number, "摘要": text}[name] for name in HEAD]
+            for day, side, amount, balance, number, text in (
+                (3, "收", "1000.00", "1000.00", "SN0", "货款"), *((4, side, "100.00", *rest) for side, *rest in moment),
+                (5, "付", "30.00", f"{float(moment[-1][1]) - 30:.2f}", "SN3", "货款"))]
+    case = make_case("SYN batch of the moment")
+    load(client, case, ("a.csv", table(rows[::-1] if turned else rows, HEAD)))
+    assert (counted(client, case), asked(client, case)) == ((count, [("CNY", total)]), 0)
