@@ -365,3 +365,42 @@ def test_the_balance_after_a_reversal_of_the_number_of_a_failed_row_says_whether
             _row("09:02:00", "20.00", "进", number="SYN-LONG-7", text="冲正", status=done), _row("23:00:00", "1.00", balance=last, party=C, status=done)]
     _, flows, records = _read(client, make_case, rows, headers)
     assert flows.count((B, A, "20.00")) == int(counts) and (not counts or _open(records[4]))
+
+
+@pytest.mark.parametrize("not_done", ["失败", "2"])
+@pytest.mark.parametrize("why,failed,back,last,between", [
+    ("the reversal writes its balance", "", "105.00", "104.00", False),
+    ("only the row after it does", "", "", "104.00", False),
+    ("another failed row stands between", "", "105.00", "104.00", True),
+    ("the failed payment was debited and returned", "85.00", "", "104.00", False),
+])
+def test_a_failed_row_is_no_movement_of_the_balances(client, make_case, not_done, why, failed, back, last, between):
+    done, headers = ("成功", HEADERS) if not_done == "失败" else ("1", CODED)
+    rows = [_row("08:00:00", "5.00", "进", "105.00", party=C, status=done),
+            _row("09:00:00", "20.00", balance=failed, number="SYN-LONG-7", status=not_done),
+            *([_row("09:01:00", "33.00", number="SYN-LONG-8", party=C, status=not_done)] if between else []),
+            _row("09:02:00", "20.00", "进", back, "SYN-LONG-7", "冲正", status=done), _row("23:00:00", "1.00", balance=last, party=C, status=done)]
+    _, flows, _ = _read(client, make_case, rows, headers)
+    assert (B, A, "20.00") not in flows and (A, B, "20.00") not in flows, why
+
+
+@pytest.mark.parametrize("not_done", ["失败", "2"])
+def test_a_long_number_days_old_leaves_open_what_a_balance_does_not_show(client, make_case, not_done):
+    done, headers = ("成功", HEADERS) if not_done == "失败" else ("1", CODED)
+    rows = [_row("09:00:00", "20.00", number="SYN-LONG-3", day="2030-05-30", status=not_done),
+            _row("08:00:00", "5.00", "进", "105.00", party=C, status=done), _row("09:00:00", "20.00", number="SYN-LONG-5", status=done),
+            _row("09:01:00", "7.00", number="SYN-LONG-7", party=C, status=done),
+            _row("09:02:00", "20.00", "进", "98.00", "SYN-LONG-3", "冲正", status=done)]
+    found, flows, records = _read(client, make_case, rows, headers)
+    assert not found and (A, B, "20.00") in flows and (B, A, "20.00") in flows and _open(records[6])
+
+
+@pytest.mark.parametrize("not_done", ["失败", "2"])
+@pytest.mark.parametrize("why,day,flag", [("a receipt of the day before", "2030-05-31", "进"), ("a payment of the next day", "2030-06-02", "出"),
+                                          ("a payment of a week before", "2030-05-25", "出")])
+def test_a_short_number_given_again_does_not_hide_the_failed_row(client, make_case, not_done, why, day, flag):
+    done, headers = ("成功", HEADERS) if not_done == "失败" else ("1", CODED)
+    rows = sorted([_row("09:00:00", "20.00", number="3", status=not_done), _row("09:02:00", "20.00", "进", number="3", text="冲正", status=done),
+                   _row("10:00:00", "20.00", flag, number="3", day=day, status=done)])
+    _, flows, _ = _read(client, make_case, rows, headers)
+    assert flows == [(A, B, "20.00") if flag == "出" else (B, A, "20.00")], why

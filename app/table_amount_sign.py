@@ -1473,10 +1473,10 @@ def _serial(number):
 
 class _Ledgers:
     """What the balances of every own ledger of the facts say about a pair in it. ``owing``: the (path, row) of
-    ledgers whose balance falls with money in, as a debt does."""
+    ledgers whose balance falls with money in, as a debt does. ``idle``: those of the facts recorded as not successful."""
 
-    def __init__(self, facts, majorities, owing=frozenset(), failed=()):
-        self.majorities, self.owing = majorities, owing
+    def __init__(self, facts, majorities, owing=frozenset(), failed=(), idle=()):
+        self.majorities, self.owing, self.unpaid = majorities, owing, {(fact["path"], fact["row"]) for fact in idle}
         # The rows that bear each number, and those the table could not place in an account or a time.
         self.bearing, self.loose = defaultdict(set), defaultdict(list)
         for fact in (*facts, *failed):
@@ -1652,6 +1652,7 @@ class _Ledgers:
         """Whether a row is a payment or a receipt that went through and takes nothing back. A code
         nobody explains, the same on every row of the book (00), tells none from another; 处理中 on this one does."""
         return (fact["sign"] in {"+", "-"} and not _says(fact) and fact["status"] != "other"
+                and (fact["path"], fact["row"]) not in self.unpaid
                 and (not fact.get("doubt") or fact["doubt"] == "status" and self.one_code(_book(fact))))
 
     def one_code(self, book):
@@ -1698,7 +1699,9 @@ class _Ledgers:
         def on(running, between):
             return running + sum(self.change(fact, self.way(fact)) for fact in between if self.ordinary(fact))
         rows, place = self.rows[_book(back)], self.place(back)
-        start = next((at for at in range(place - 1, max(place - 65, -1), -1) if self.balance(rows[at]) is not None), None)
+        # What a failed row prints may be the debit it was given back.
+        start = next((at for at in range(place - 1, max(place - 65, -1), -1)
+                      if self.balance(rows[at]) is not None and (rows[at]["path"], rows[at]["row"]) not in self.unpaid), None)
         stands = set() if start is None else {on(self.balance(rows[start]), rows[start + 1:place])}
         since = next((at for at in range(place, -1, -1) if not at or rows[at - 1]["time"] <= failed["time"]), 0)
         if self.balance(failed) is not None and place - since < 65:
@@ -2705,8 +2708,11 @@ def _never_moved(facts, refused):
     moved comes back by moving). A reversal whose balance moved, or whose number a successful row bears, is none.
     ``open``: those with neither a number nor a balance to tell by that follow a row not successful more closely than
     a successful one; they take back neither, and are marked."""
-    ledgers, found, unclear = _Ledgers([*facts, *refused], _column_majorities(facts)[0]), {}, set()
-    waiting, numbers = defaultdict(list), {(_book(fact), fact["amount"], fact["number"]) for fact in facts if not fact.get("reversal")}
+    ledgers, found, unclear = _Ledgers([*facts, *refused], _column_majorities(facts)[0], idle=refused), {}, set()
+    waiting, numbers = defaultdict(list), defaultdict(list)
+    for fact in facts:
+        if not fact.get("reversal") and fact["time"] and not placeholder_number(fact["number"]):
+            numbers[_book(fact), fact["amount"], fact["number"]].append(fact)
     for fact in refused:
         if not fact.get("reversal") and _pairable(fact):
             waiting[_book(fact), fact["amount"]].append(fact)
@@ -2714,7 +2720,10 @@ def _never_moved(facts, refused):
         rows = [fact for fact in waiting[_book(back), back["amount"]] if (fact["path"], fact["row"]) not in found
                 and ledgers.place(fact) < ledgers.place(back) and _one_party(fact, back)]
         number = back.get("original_number") or back["number"]
-        if not rows or ledgers.went(back) or (_book(back), back["amount"], number) in numbers and not placeholder_number(number):
+        if not rows or ledgers.went(back) or any(  # A short counter starts again each day; a receipt is no original.
+                ledgers.place(fact) < ledgers.place(back) and _number_reach(fact, back)
+                and (_read(fact, ledgers.majorities) != ledgers.way(back) or fact["sign"] != back["sign"])
+                for fact in numbers.get((_book(back), back["amount"], number), ())):
             continue
         alike = [] if placeholder_number(number) else [fact for fact in rows if fact["number"] == number]
         same = [fact for fact in alike if _number_reach(fact, back) == "own"]
@@ -2726,11 +2735,11 @@ def _never_moved(facts, refused):
                 unclear.add((back["path"], back["row"]))
                 continue
             found[original["path"], original["row"]], found[back["path"], back["row"]] = back["row"], original["row"]
-        elif ledgers.balance(back) is None:
+        elif (far := any(_number_reach(fact, back) for fact in alike)) or ledgers.balance(back) is None:
             last = max(map(ledgers.place, rows))
             paid = [ledgers.place(fact) for fact in facts if not fact.get("reversal") and _pairable(fact) and fact["amount"] == back["amount"]
                     and _book(fact) == _book(back) and ledgers.place(fact) < ledgers.place(back) and _one_party(fact, back)]
-            if paid and (max(paid) < last or any(_number_reach(fact, back) for fact in alike)):
+            if paid and (far or max(paid) < last):
                 unclear.add((back["path"], back["row"]))
     return found, unclear
 
