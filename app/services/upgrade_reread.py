@@ -123,9 +123,10 @@ from .cases import ServiceError
 #  26  amount-sign-reading-v4: a negative beside a written flag is read by its
 #      balances and its own ledger's usage, and an own ledger whose flags all
 #      stand against its balances by the balances.
-#  27  amount-sign-reading-v5: two rows with one number and opposite directions
-#      are a reversal only where wording, a minus or the balances say so;
-#      the others count again.
+#  27  amount-sign-reading-v5: a row is a reversal where its summary, remark,
+#      kind or mark column says 冲正, 撤销, 冲销 or 抹账 and nowhere else; rows
+#      left out for one number, a minus or their balances count again, and so
+#      do remittances returned (退汇).
 #  28  table-structure-reading-v9 (F81): the own number stated above the header
 #      is read whole (written in groups, beside a name, with a currency); a part
 #      of a number, or one of several, is never registered as the own account.
@@ -148,7 +149,7 @@ from .cases import ServiceError
 #      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
 #  31  taken by a change that enters main before this one.
 #  32  amount-sign-reading-v6: money that came back in a row writing the payment's
-#      own flag counts as it moved, where the balances of a whole ledger prove it.
+#      own flag counts as it moved, where the balances of its ledger prove it.
 REREAD_GENERATION = 32
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

@@ -262,11 +262,11 @@ def test_two_subaccounts_keep_two_balances():
 def test_a_reversal_without_its_original_counts_as_the_money_moved_and_is_asked_about():
     pairs, flows, details = _read(100, _back(balance="120.00", text="冲正"), after=120)
     assert not pairs and flows == {1: BACK} and details[1]["reversal_role"] == "reversal"
-    # The money of its party it may take back moved the other way: then the flag may be right.
+    # So it does where a movement of its party the other way is too far off to say it was the one.
     received = _row("08:00:00", B, "20.00", "进", "120.00")
     paid = _row("09:00:00", C, "20.00", "出", "100.00")
     pairs, flows, details = _read(100, received, paid, _back("12:00:00", balance="120.00", text="冲正"), after=120)
-    assert 2 not in pairs and flows.get(3, OUT) == OUT and MARKS & details[3].keys()
+    assert not pairs and flows[3] == BACK and details[3]["reversal_role"] == "reversal"
 
 
 NAMED = {"text": "冲正", "party": "", "balance": "80.00"}
@@ -287,9 +287,7 @@ def test_two_payments_of_one_moment_and_batch_leave_the_original_open(behind):
     batch = LONG + "7"
     rows = [[*PAID[:7], batch, "转账"], _row("09:00:00", C, "20.00", "出", "60.00", batch)]
     pairs, flows, details = _read(100, *rows, _back(**{**NAMED, "number": batch}), *behind, after=100 if behind else 80)
-    # Behind it a balance nothing explains leaves the ledger open, and the flag stands.
-    assert not pairs and [flows[row] for row in (1, 2, 3)] == [
-        OUT, (A, C, "20.00"), (A, "", "20.00") if behind else ("", A, "20.00")]
+    assert not pairs and [flows[row] for row in (1, 2, 3)] == [OUT, (A, C, "20.00"), ("", A, "20.00")]
     assert details[3]["reversal_role"] == "reversal" and "possible_reversal_pair" in details[3]
     # A number of its own tells the one of them.
     rows[1][7] = LONG + "4"
@@ -383,7 +381,6 @@ def test_a_complete_32_column_table_reads_its_words_alike(client, make_case, car
     assert len(_raw_flows(client, case_id)) == (1 if paired else 3)
 
 
-@pytest.mark.xfail(strict=True, reason="_reversal_pairs takes a row of the same day whose balances never fell back")
 def test_a_reversal_whose_original_was_left_out_takes_back_no_other_row():
     """20.00 paid to B at 11:00:20 is missing from the export. Were the receipt of 09:00 what the reversal took
     back, the balance would have fallen to 50.00."""

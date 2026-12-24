@@ -2,8 +2,8 @@
 
 A failed transfer is often booked twice: 出 20.00, then 出 20.00 once more (or 出 -20.00) with the balance back where
 it was. Read as written the second row is another payment. This module finds such rows and says how their money moved;
-it names no reversal. A row that says 冲正 is paired with what it takes back by ``table_amount_sign._reversal_pairs``;
-one left without its original, and every row that says nothing of the kind, 退款 included, is a posting and counts.
+it names no reversal. A row that says 冲正 is no concern of it: ``table_amount_sign`` pairs it with what it takes back,
+or counts it as the balances say. Every other row, one that says 退款 included, is a posting and counts.
 
 A flag gives way to the balances only where all of this holds:
 
@@ -11,8 +11,7 @@ A flag gives way to the balances only where all of this holds:
   among them, and no more than ``BROKEN`` of its rows join nothing;
 * the row joins the rows on both sides of it the other way round, and none beside it as written;
 * the amount was paid shortly before: a row of the same direction, amount and party, that the second row's minus or
-  own balance before it, 120 seconds at most, or one long number no other row of that day bears, ties to it. A row
-  that says 冲正 needs none, unless a movement the other way that it may take back stands in the ledger.
+  own balance before it, 120 seconds at most, or one long number no other row of that day bears, ties to it.
 
 出 -20.00 in a ledger that writes its payments 出 20.00 says nothing the balances would have to deny. Where they join on
 both sides of it, no row like it moved as its flag says and ``TORN`` of the ledger at most joins nothing, it is read by
@@ -135,36 +134,31 @@ class _Book:
         a balance written beside them, and as written from none."""
         found, spent = {}, set()
         for back in self.rows:
-            if not self._usable(back) or not self._balanced(back) or back["row"] in self.fixed:
+            if back.get("reversal") or not self._usable(back) or not self._balanced(back) or back["row"] in self.fixed:
                 continue
             turned = signs._turned(back["flag"])
             if not self._starts_from(back, turned) or self._starts_from(back, back["flag"]):
                 continue    # What the rows beside it say; the whole ledger is asked in ``settle``.
-            paid = None
-            if back.get("reversal"):
-                if any(signs._one_party(other, back) and not other.get("reversal") for other in self._earlier(back, turned)):
-                    continue    # It may take that one back, moving as it is written.
-            else:
-                near = [fact for fact in self._earlier(back, back["flag"]) if fact["row"] not in spent and fact["row"] not in found]
-                paid = next((fact for fact in near if self.tied(fact, back)), None)
-                if paid is not None:
-                    spent.add(paid["row"])
-                elif not self.signed(back) or any(fact["sign"] == "-" and signs._one_party(fact, back) for fact in near):
-                    continue
+            near = [fact for fact in self._earlier(back) if fact["row"] not in spent and fact["row"] not in found]
+            paid = next((fact for fact in near if self.tied(fact, back)), None)
+            if paid is not None:
+                spent.add(paid["row"])
+            elif not self.signed(back) or any(fact["sign"] == "-" and signs._one_party(fact, back) for fact in near):
+                continue
             if not self.filled(paid or back, back):
                 found[back["row"]] = back, paid
         return found
 
-    def _earlier(self, back, way):
-        """The payments of its amount written ``way``, a day before ``back`` at most or on its date, nearest first."""
-        key, (start, _) = (way, Decimal(back["amount"])), _span(back)
+    def _earlier(self, back):
+        """The payments of its flag and amount, a day before ``back`` at most or on its date, nearest first."""
+        key, (start, _) = (back["flag"], Decimal(back["amount"])), _span(back)
         dated, facts = back.get("midnight"), self.alike.get(key, ())
         end = bisect_right(self.starts.get(key, ()), back["time"][:10] + "~" if dated else back["time"])
         near = []
         for fact in reversed(facts[max(end - REACH, 0):end]):
             if start - _span(fact)[0] > DAY:
                 break
-            if fact is not back and (not (dated or fact.get("midnight")) or fact["time"][:10] == back["time"][:10]):
+            if fact is not back and not fact.get("reversal") and (not (dated or fact.get("midnight")) or fact["time"][:10] == back["time"][:10]):
                 near.append(fact)
         # Of one moment, the row printed next to it.
         return sorted(near, key=lambda fact: (fact["time"], -abs(fact["row"] - back["row"])), reverse=True)
