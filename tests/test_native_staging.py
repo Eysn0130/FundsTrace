@@ -272,3 +272,11 @@ except Exception as error:
         environment[native.SETTING] = setting
     result = subprocess.run([sys.executable, "-c", code], env=environment, capture_output=True, text=True, timeout=60)
     assert result.stdout.strip().startswith(expected) or expected == "ImportError" and result.stdout.strip() == "ModuleNotFoundError"
+
+
+@needs_rust
+def test_a_module_built_from_other_sources_counts_as_missing(monkeypatch):
+    monkeypatch.setattr(code_identity, "native_sources", lambda: "0" * 64)
+    assert native._load(None) is None
+    with pytest.raises(ImportError, match="build_native"):
+        native._load("1")
