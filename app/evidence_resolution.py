@@ -1353,7 +1353,7 @@ def ensure_card_projection():
         # One case per transaction: a startup stopped midway keeps the cases
         # already done (their version mark commits with them).
         for case_id in cases:
-            with db.case_headroom("card_projection_policy", case_id), db.transaction():
+            with db.case_headroom("card_projection_policy", case_id), db.case_transaction(case_id):
                 if case_id in former:
                     # The rebuild below replaces every projection row of a case
                     # with typed sources and leaves any other case untouched.

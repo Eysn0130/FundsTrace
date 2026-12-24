@@ -4872,14 +4872,16 @@ def _withdrawal(case_id):
     """A withdrawal rebuilds the same ledgers as an import, even for a tiny batch."""
     from . import upgrade_reread
     with db._lock, ExitStack() as stack:
+        cid = _cid(case_id)
         # A graph reader may keep its old snapshot until the withdrawal
-        # returns. Never wait for that reader to change global settings.
-        if getattr(db._transaction_state, "depth", 0) or not db._read_admission.acquire(blocking=False):
+        # returns. Never wait for that reader to change global settings, unless
+        # the case is too large for the resting ones: then for a while only.
+        wait = 30 if upgrade_reread.large_write(cid) else 0
+        if getattr(db._transaction_state, "depth", 0) or not db._read_admission.acquire(timeout=wait):
             stack.enter_context(db.transaction())
-            yield _cid(case_id)
+            yield cid
             return
         try:
-            cid = _cid(case_id)
             limit = stack.enter_context(db.memory_headroom("import", relieve=upgrade_reread.large_write(cid)))
             stack.enter_context(db.import_transaction(single_thread=upgrade_reread.serial_write(cid, limit)))
         finally:

@@ -1,6 +1,10 @@
-"""Whole-case rebuilds outside an import borrow write headroom (P5, 2026-12-16)."""
-from app import db
+"""Whole-case rebuilds outside an import borrow write headroom (P5, 2026-12-16), and a large case's run as an import's."""
+import pytest
+
+from app import db, evidence_resolution, mirror_pairs
 from app.services import upgrade_reread
+from test_cross_source_support import withdraw
+from test_mirror_pending_groups import LATER, decide, pending, setup
 
 
 def test_a_whole_case_rebuild_borrows_headroom_unless_an_operation_owns_it(database, make_case, monkeypatch):
@@ -37,7 +41,99 @@ def test_user_and_startup_rebuild_entries_take_case_headroom():
     for function in (mirror_pairs.decide, same_side_pairs.decide, same_side_pairs.ensure,
                      evidence_resolution.ensure_card_projection, event_resolution.ensure_bank_projection,
                      trial_pair_decision.adopt):
-        assert "db.case_headroom(" in inspect.getsource(function), function.__qualname__
+        source = inspect.getsource(function)
+        assert "db.case_headroom(" in source and "db.case_transaction(" in source, function.__qualname__
+
+
+def test_no_operation_borrows_for_a_whole_case_and_then_opens_a_plain_transaction():
+    """Whatever borrows for a rebuild takes its transaction from ``case_transaction``, the review queue included."""
+    import re
+    from pathlib import Path
+
+    found = []
+    for path in Path(db.__file__).parent.rglob("*.py"):
+        for with_ in re.findall(r"^ *with [^\n]*case_headroom\((?:[^\n]*\n)*?[^\n]*:\n", path.read_text(encoding="utf-8"), re.M):
+            found.append(path.name)
+            assert "db.case_transaction(" in with_ and "db.transaction()" not in with_, (path, with_)
+    assert len(found) == 7
+
+
+LARGE_CASE = ("1", {"join_order", "build_side_probe_side"})
+
+
+@pytest.fixture
+def policies(database, monkeypatch):
+    """(threads, optimizers off) at each rebuild of the two-ledger pairs."""
+    seen, rebuild = [], mirror_pairs.rebuild
+
+    def spy(case_id):
+        threads, off = db.con().execute(
+            "select current_setting('threads')::varchar,current_setting('disabled_optimizers')").fetchone()
+        seen.append((threads, set(off.split(",")) & LARGE_CASE[1]))
+        return rebuild(case_id)
+
+    monkeypatch.setattr(mirror_pairs, "rebuild", spy)
+    return seen
+
+
+def _stale_card_projection(cid):
+    db.x("update resolution_projection_versions set card_version='' where case_id=?", [cid])
+    evidence_resolution.ensure_card_projection()
+
+
+@pytest.mark.parametrize("large", [True, False])
+@pytest.mark.parametrize("operation", ["card_projection", "pairs_policy", "pair_decision", "withdrawal"])
+def test_a_large_cases_rebuild_runs_as_an_imports_does(client, make_case, monkeypatch, policies, operation, large):
+    cid, sources = setup(client, make_case, "Synthetic large rebuild", ["2026-01-02 10:00:00"], [LATER])
+    [group] = pending(client, cid)["mirror_pending"]
+    resting = db.con().execute("select current_setting('threads')::varchar").fetchone()[0]
+    assert resting != LARGE_CASE[0]
+    if large:
+        monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: 10**7)
+    policies.clear()
+    if operation == "card_projection":
+        _stale_card_projection(cid)
+    elif operation == "pairs_policy":
+        db.x("update mirror_state set policy='' where case_id=?", [cid])
+        mirror_pairs.ensure()
+    elif operation == "pair_decision":
+        assert decide(client, cid, group, "same").status_code == 200
+    else:
+        assert withdraw(client, cid, sources[0]) == 200
+    assert policies
+    if large or operation == "pairs_policy":
+        assert policies == [LARGE_CASE] * len(policies)
+    elif operation != "withdrawal":
+        assert policies == [(resting, set())] * len(policies)
+    assert db.con().execute("select current_setting('threads')::varchar").fetchone()[0] == resting
+
+
+@pytest.mark.parametrize("busy", [True, False])
+def test_a_large_withdrawal_waits_a_while_for_a_reader_and_then_goes_on(client, make_case, monkeypatch, policies, busy):
+    """A reader that ends lets it take the settings a large case needs; one that does not never stops it."""
+    cid, sources = setup(client, make_case, "Synthetic large withdrawal", ["2026-01-02 10:00:00"], [LATER])
+    monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: 10**7)
+    waited, admission = [], db._read_admission
+
+    class Admission:
+        def acquire(self, blocking=True, timeout=-1):
+            waited.append(timeout)
+            return False if busy else admission.acquire(blocking, timeout)
+
+        def __getattr__(self, name):
+            return getattr(admission, name)
+
+        def __enter__(self):
+            return admission.__enter__()
+
+        def __exit__(self, *args):
+            return admission.__exit__(*args)
+
+    policies.clear()
+    monkeypatch.setattr(db, "_read_admission", Admission())
+    assert withdraw(client, cid, sources[0]) == 200
+    assert waited == [30] and policies
+    assert (policies[0] == LARGE_CASE) is not busy
 
 
 
