@@ -60,6 +60,9 @@ class Bar(NamedTuple):
     # Counterparties of the direction that has fewer: an account that only collects, or is emptied into one
     # other, moves as its payers do, and so does the next account they pay.
     sides: int
+    # Balances that carry from row to row (``_carried``): on an account emptied after every receipt, receipts of
+    # two accounts fit one chain whosever they are.
+    carried: int
 
 
 # Advisor reviews of 2026-12-16, to be calibrated on real originals before
@@ -70,13 +73,16 @@ class Bar(NamedTuple):
 # once on each payee's ledger. Serials only ever speak against a pair.
 # Thirty amounts (2026-12-24): a wage paid by batch and the deductions taken by batch give two employees
 # the same rows for years, both ways and with several parties, but of a few amounts (``_amounts``).
-BAR = Bar(rows=50, placed_rows=100, balances=20, counters=5, each_way=5, days=7, amounts=30, sides=2)
+BAR = Bar(rows=50, placed_rows=100, balances=20, counters=5, each_way=5, days=7, amounts=30, sides=2, carried=20)
 # Amounts of one counterparty that count towards the thirty: a wage that differs from month to month, a loan
 # repaid by equal principal, interest and a daily sweep give two accounts any number of amounts alike without
-# either holder doing anything. Of a counterparty paid at more hours of the day than these, as many count as
-# there are hours: a batch keeps to its hour, and two holders do not pay the same shop in one second
-# morning, noon and night.
+# either holder doing anything.
 PARTY_AMOUNTS = 5
+# Of a counterparty paid at this many hours of the day or more, and on some days at several, as many amounts
+# count as there are hours: two holders do not pay the same shop in one second morning, noon and night. A
+# sweep that sends each receipt on at once does, so this holds only where the balance carries something from
+# row to row (``CARRIED_SHARE``).
+SPREAD_HOURS, SPREAD_DAYS = 12, 3
 # An amount that returns more often than this with one counterparty is a standing one (a wage between two
 # raises, a fixed deduction), which a batch takes from or pays to every account alike: it counts for none.
 STANDING_AMOUNT = 2
@@ -324,18 +330,30 @@ def _serial(leg):
     return (leg.serial or "").strip()
 
 
-def _amounts(legs):
+def _amounts(legs, spread=False):
     """How many amounts ``legs`` show: those of rows that name a counterparty and do not stand with it
-    (``STANDING_AMOUNT``), of one counterparty no more than ``PARTY_AMOUNTS`` or the hours it is paid at."""
-    parties, hours = {}, {}
+    (``STANDING_AMOUNT``), of one counterparty no more than ``PARTY_AMOUNTS``; with ``spread`` as many as the
+    hours of the day it is paid such amounts at, from ``SPREAD_HOURS`` on."""
+    parties, paid_at = {}, {}
     for (party, amount), times in Counter((leg.counter.strip(), leg.amount) for leg in legs).items():
         if party and times <= STANDING_AMOUNT:
             parties.setdefault(party, set()).add(amount)
-    for leg in legs:
-        if leg.direction < 0 and _to_second(leg):
-            hours.setdefault(leg.counter.strip(), set()).add(leg.clock[1].hour)
+    for leg in legs if spread else ():
+        if leg.direction < 0 and _to_second(leg) and leg.amount in parties.get(leg.counter.strip(), ()):
+            paid_at.setdefault(leg.counter.strip(), set()).add((leg.clock[1].date(), leg.clock[1].hour))
+    most = {party: len(hours) for party, at in paid_at.items()
+            if len(hours := {hour for _, hour in at}) >= SPREAD_HOURS
+            and sum(count > 1 for count in Counter(day for day, _ in at).values()) >= SPREAD_DAYS}
     return min(len(set().union(*parties.values())),
-               sum(min(max(PARTY_AMOUNTS, len(hours.get(party, ()))), len(paid)) for party, paid in parties.items()))
+               sum(min(most.get(party, PARTY_AMOUNTS), len(paid)) for party, paid in parties.items()))
+
+
+def _carried(legs):
+    """How many balances ``legs`` hold that carry from row to row: what stands still over a row is the lower of
+    the balances before and after it. An account emptied after every receipt shows a new balance at each and
+    carries none of them."""
+    legs = [leg for leg in legs if leg.balance is not None]
+    return min(len({leg.balance for leg in legs}), len({min(leg.balance, _before(leg)) for leg in legs}))
 
 
 def _sides(legs):
@@ -350,7 +368,7 @@ def _shown(legs):
             "counters": len({leg.counter.strip() for leg in legs} - {""}),
             "each_way": min(sum(leg.direction == way for leg in legs) for way in (1, -1)),
             "days": len({leg.clock[1].date() for leg in legs}), "amounts": _amounts(legs),
-            "sides": min(map(len, _sides(legs)))}
+            "sides": min(map(len, _sides(legs))), "carried": _carried(legs)}
 
 
 def _to_second(leg):
@@ -494,9 +512,9 @@ def _whole(alike, only, sides, renumbered=False, unbalanced=()):
     def standing(legs):
         return [leg for leg in legs if leg.amount and _to_second(leg) and _serial(leg) not in torn]
 
-    def shows(legs):
+    def shows(legs, spread=False):
         credits, sides = sum(leg.direction == 1 for leg in legs), _sides(legs)
-        return Whole(len(legs), len({leg.clock for leg in legs}), _amounts(legs), len(set().union(*sides)),
+        return Whole(len(legs), len({leg.clock for leg in legs}), _amounts(legs, spread), len(set().union(*sides)),
                      min(map(len, sides)), min(credits, len(legs) - credits))
 
     def counts(shown):
@@ -505,21 +523,21 @@ def _whole(alike, only, sides, renumbered=False, unbalanced=()):
     legs = [leg for leg in standing(alike) if leg.balance is not None]
     # Rows whose balance an export leaves out, one of the two or both.
     bare = standing(unbalanced) + [leg for leg in standing(alike) if leg.balance is None]
-    shown = shows(legs)
-    every = shows(legs + bare) if bare else shown
-    # What stands still over a row: the lower of the balances before and after it.
-    carried = min(len({leg.balance for leg in legs}), len({min(leg.balance, _before(leg)) for leg in legs}))
+    carried = _carried(legs)
+    moving = carried >= CARRIED_SHARE * len(legs)
+    shown = shows(legs, moving)
+    every = shows(legs + bare) if bare or not moving else shown
     lies = [len(alone) <= ALONE_SHARE * len(side) for alone, side in zip(only, sides)]
     bars = []
     if renumbered:
-        if all(lies) and carried >= max(RENUMBERED_BALANCES, CARRIED_SHARE * len(legs)):
+        if all(lies) and moving and carried >= RENUMBERED_BALANCES:
             bars.append(("renumbered", shown, WHOLE_RENUMBERED))
     elif any(lies):
-        if carried >= CARRIED_SHARE * len(legs):
+        if moving:
             bars.append(("whole", shown, WHOLE))
             if not all(only) and 2 * shown.amounts >= shown.rows:
                 bars.append(("short", shown, WHOLE_SHORT))
-        if bare or carried < CARRIED_SHARE * len(legs):
+        if bare or not moving:
             # The balances do not speak, or are left out: the rows alone.
             bars.append(("flat", every, WHOLE_FLAT))
     met = next(((name, held) for name, held, bar in bars if all(map(ge, held, bar))), (None, every))
@@ -737,7 +755,9 @@ def copies(left, right, *, bar=BAR, sourced=False):
     def unproved(reason):
         """The verdict where no one order of both was found, and whether their own rows part them."""
         found = verdict("open", reason)
-        if not _parted(together, only, beyond):
+        # Rows alike without a balance keep their place in time and show nothing of what stood between them.
+        if not (_parted(together, only, beyond, inside=False)
+                or _parted([leg for leg in together if leg.balance is not None], only)):
             return found
         return found._replace(parted=True, detail=found.detail.replace(" book ", " parted book ", 1))
 
@@ -751,7 +771,7 @@ def copies(left, right, *, bar=BAR, sourced=False):
             return None
         return lacking
 
-    together = [leg for leg in (*held.elements(), *twins, *written) if leg.balance is not None]
+    together = [*held.elements(), *twins, *written, *(_fuller(one, other) for one, other in filled)]
     if differing:
         return verdict("open", "copy_serial_differs")
     if _parted(together, only, beyond, inside=False):

@@ -355,7 +355,7 @@ def test_the_detail_counts_legs_that_differ_in_one_thing():
     half = minutes[:30] + _export(_busy(), start=START + timedelta(seconds=7), serial=None)[30:]
     verdict = account_identity.copies(_export(_busy(), start=START + timedelta(seconds=7), serial=None), half)
     assert verdict.reason == "copy_short_rows" and verdict.detail == (
-        "numbered=0 twins=0 two_ways=30 shifted=0 rows=30 balances=30 counters=6 each_way=15 days=30 amounts=30 sides=3 "
+        "numbered=0 twins=0 two_ways=30 shifted=0 rows=30 balances=30 counters=6 each_way=15 days=30 amounts=30 sides=3 carried=16 "
         "coarse=0 placed=0 book rows=30 moments=30 amounts=30 counters=6 sides=3 each_way=15 carried=16")
 
 
@@ -569,21 +569,48 @@ def _collects(count, payers):
                    f"SYN-C-{number}") for number in range(count)])
 
 
-def _shared_out(days):
-    """A platform splits each order between two partners at all hours, and each receipt is sent on at once
-    to one account; a monthly fee and the interest of the month come on top."""
+def _shared_out(days, own=0, label="X"):
+    """Three platforms split each order between two shops at all hours, and each receipt is sent on at once
+    to one account; a monthly fee is taken on top. ``own`` further receipts, sent on alike, are the shop's alone."""
     rows = []
     for number in range(4 * days):
-        at = START.replace(hour=0) + timedelta(hours=6 * number + number % 5, seconds=number)
-        rows += [(at, "SYN-PLATFORM", 30 + 7 * number, f"SYN-IN-{number}"), (at + timedelta(seconds=1), "SYN-POOL", -10 - 7 * number, f"SYN-OUT-{number}")]
+        at = START.replace(hour=0) + timedelta(hours=6 * number + number // 4 % 6, seconds=number % 50)
+        rows += [(at, f"SYN-PLATFORM-{number % 3}", 30 + 7 * number, f"SYN-IN-{number}"),
+                 (at + timedelta(seconds=1), "SYN-POOL", -30 - 7 * number, f"SYN-OUT-{number}")]
         if number % 120 == 119:
-            rows += [(at + timedelta(minutes=5), "SYN-FEE", -15, f"SYN-F-{number}"), (at + timedelta(minutes=9), "SYN-INTEREST", 1 + number, f"SYN-T-{number}")]
-    return _legs(rows)
+            rows.append((at + timedelta(minutes=5), "SYN-FEE", -15, f"SYN-F-{number}"))
+    for number in range(own):
+        at = START.replace(hour=0) + timedelta(hours=11 * number + 1, minutes=10 + (7 if label == "X" else 21), seconds=number % 50)
+        amount = 20 + 3 * number + (label == "X")
+        rows += [(at, f"SYN-GUEST-{label}-{number}", amount, f"SYN-{label}-IN-{number}"),
+                 (at + timedelta(seconds=1), "SYN-POOL", -amount, f"SYN-{label}-OUT-{number}")]
+    return _legs([(START.replace(hour=0) - timedelta(days=1), "SYN-OWNER", 5000, "SYN-FIRST"), *sorted(rows)])
+
+
+@pytest.mark.parametrize("days,own", [(60, 0), (60, 5), (60, 100), (200, 300)])
+@pytest.mark.parametrize("written", ["numbered", "bare", "renumbered"])
+def test_two_shops_whose_receipts_are_sent_on_at_once_are_two(days, own, written):
+    """Review of 2026-12-24, third round: a sweep at once pays one account at every hour of the day as a holder
+    pays a shop, and what each shop took alone goes out as it came, so it fits the chain of the other as well."""
+    ours, theirs = _shared_out(days, own), _shared_out(days, own, "Y")
+    if written != "numbered":
+        ours, theirs = ([leg._replace(serial=f"{side}-{number}" if written == "renumbered" else None)
+                         for number, leg in enumerate(legs)] for side, legs in (("A", ours), ("B", theirs)))
+    for sourced in (False, True):
+        assert account_identity.copies(ours, theirs, sourced=sourced).status == "open"
+
+
+def _drifting(years):
+    """``_borrower`` whose debits are taken at another hour of the day each month."""
+    legs = [(leg.clock[1] if leg.direction > 0 else leg.clock[1].replace(hour=(7 * number) % 24), leg.counter,
+             leg.direction * leg.amount, leg.serial) for number, leg in enumerate(_borrower(years))]
+    return _legs(sorted(legs))
 
 
 @pytest.mark.parametrize("legs", [_swept(100, 4), _swept(300, 12), _borrower(3), _borrower(10), _collects(20, 8), _collects(240, 12),
-                                  _shared_out(120)],
-                         ids=["swept", "swept_many", "borrower", "borrower_long", "collects", "collects_long", "shared_out"])
+                                  _shared_out(120), _drifting(10)],
+                         ids=["swept", "swept_many", "borrower", "borrower_long", "collects", "collects_long", "shared_out",
+                              "drifting"])
 def test_sums_that_differ_every_time_do_not_make_two_batch_accounts_one(legs):
     """Review of 2026-12-24, second round: payers whose batches differ in amount from day to day or month to
     month gave two accounts as many rows, times and amounts alike as the bars asked. What such accounts lack
@@ -603,9 +630,9 @@ def _personal(count, people=3):
     """A holder who pays in shops through two wallets at all hours, and deals now and then with ``people``."""
     rows, at = [], START
     for number in range(count):
-        at += timedelta(minutes=47 + 113 * (number % 17), seconds=number % 60)
+        at += timedelta(minutes=20 + 61 * (number % 17), seconds=number % 60)
         party = "SYN-WALLET-A" if number % 2 else "SYN-WALLET-B" if number % 3 else f"SYN-PERSON-{number // 6 % people}"
-        amount = Decimal(300 + 137 * (number * number % 211)) / 100
+        amount = Decimal(300 + number * 7919 % 29989) / 100
         rows.append((at, party, amount * 40 if number % 12 == 6 or number % 40 == 1 else -amount, f"SYN-P-{number:04d}"))
     return _legs(rows)
 
@@ -633,6 +660,22 @@ def test_a_long_book_whose_two_exports_leave_the_balances_out_is_one_ledger():
     found = account_identity.copies(book, book)
     assert found.status == "same" and found.detail.endswith(" bar=flat") and len(found.paired) == 240
     assert account_identity.copies(book[:190], book).status == "open"
+
+
+@pytest.mark.parametrize("blank", ["both", "one"])
+def test_exports_without_balances_that_start_and_end_apart_are_one_ledger(blank):
+    """Review of 2026-12-24, third round: one export begins earlier, the other ends later, and nobody states a
+    row alone over the days both cover. The rows alike keep the two ends apart though they show no balance."""
+    book = [leg._replace(serial=None) for leg in _export(_busy(400), counter=lambda number: f"SYN-PARTY-{number % 9}")]
+    bare = [leg._replace(balance=None) for leg in book]
+    ours, theirs = (bare if blank == "both" else book)[:330], bare[70:]
+    found = account_identity.copies(ours, theirs)
+    assert found.status == "same" and found[3:5] == (0, 0) and found.detail.endswith(" bar=flat")
+    # A row the first alone states in between, and it states no more after: a row left out of the other.
+    assert account_identity.copies(ours, theirs[:50] + theirs[51:]).status == "same"
+    # Rows of its own at the end that the other, which goes on, has not: without a balance nothing shows
+    # whether it takes them up.
+    assert account_identity.copies(ours, theirs[:257] + theirs[260:]).status == "open"
 
 
 @pytest.mark.parametrize("serial", ["SYN-L-{:03d}", "SYN-Q-{:03d}", None])

@@ -10,7 +10,7 @@ from decimal import Decimal
 import pytest
 
 from app import account_identity, db
-from test_account_identity import _borrower, _collects, _employee, _personal, _swept
+from test_account_identity import _borrower, _collects, _employee, _personal, _shared_out, _swept
 from test_cross_source_support import register
 from test_ledger_fold_evidence import _check
 from test_ledger_identity import ACCOUNT, CARD, COUNTERS, THIRD, _book, _busy, _total
@@ -142,6 +142,33 @@ def test_two_books_that_part_one_after_the_other_stay_two(client, make_case, own
     rows = [row for _, book in books for row in book]
     canvas = _check(client, cid, len(rows), len(rows), _total(rows))
     assert {number for number, _ in books} <= canvas["marks"].keys()
+
+
+def _rows(legs):
+    return [(leg.clock[1], leg.counter, "贷" if leg.direction > 0 else "借", leg.amount, leg.balance, leg.serial) for leg in legs]
+
+
+def test_two_shops_whose_receipts_are_sent_on_at_once_stay_two(client, make_case):
+    """Three platforms split every order between two shops and each receipt goes on at once to one account.
+    Each shop has a hundred receipts of its own beside: every row counts and both nodes say what is alike."""
+    cid = make_case("copies shops")
+    mine, theirs = _rows(_shared_out(60, 100)), _rows(_shared_out(60, 100, "Y"))
+    for own, rows in ((ACCOUNT, mine), (THIRD, theirs)):
+        register(client, cid, _book(own + ".csv", "本方账号", own, rows, serial=False))
+    canvas = _check(client, cid, len(mine + theirs), len(mine + theirs), _total(mine + theirs))
+    assert {ACCOUNT, THIRD} <= canvas["marks"].keys()
+
+
+@pytest.mark.parametrize("numbers", [2, 3])
+def test_exports_without_balances_that_start_and_end_apart_count_once(client, make_case, numbers):
+    """The statements of one account drawn in stretches that overlap, none with a balance column."""
+    cid = make_case(f"copies stretches {numbers}")
+    rows = [(stamp, f"62170000000009{number % 9:02d}", *rest) for number, (stamp, _, *rest) in enumerate(_busy(400))]
+    parts = [rows[:330], rows[70:], rows[40:360]][:numbers]
+    for own, part in zip((ACCOUNT, THIRD, OTHER_CARD), parts):
+        register(client, cid, _without(_book(own + ".csv", "本方账号", own, part, serial=False), "余额"))
+    canvas = _check(client, cid, 400, sum(map(len, parts)), _total(rows))
+    assert len({ACCOUNT, THIRD, OTHER_CARD} & set(canvas["nodes"])) == 1
 
 
 def test_a_personal_account_that_pays_through_two_wallets_counts_once(client, make_case):
