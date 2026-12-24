@@ -580,7 +580,7 @@ def test_an_asked_for_refresh_waits_for_one_under_way_only_so_long(client, make_
 
 # The program ends while a refresh is under way --------------------------------
 
-def settled():
+def refreshes_over():
     """What the imports asked for in the background is over."""
     import threading
     for thread in threading.enumerate():
@@ -597,7 +597,7 @@ def test_a_refresh_ends_between_two_chunks_when_the_program_does(client, databas
     refreshed(client, whole)
     expected = canvas(client, database, whole)
     cid, other = (two_waiting_cases(client, database, make_case, name) for name in ("SYN ended under way", "SYN not begun"))
-    settled()
+    refreshes_over()
     monkeypatch.setattr(tracing, "REFRESH_CHUNK", 1)
     deciding, go_on, working, calls = threading.Event(), threading.Event(), tracing.rederive, []
 
@@ -627,7 +627,7 @@ def test_a_refresh_ends_between_two_chunks_when_the_program_does(client, databas
 def test_a_refresh_asked_for_before_the_program_ends_does_not_begin_after_it(client, database, make_case, monkeypatch):
     import threading
     cid = two_waiting_cases(client, database, make_case, "SYN asked for, not begun")
-    settled()
+    refreshes_over()
     database.x("update trace_status set policy='trace-window-v1' where case_id=?", [cid])
     begun, reads = [], []
     end = tracing.begin()
@@ -658,7 +658,7 @@ def test_a_refresh_waiting_for_another_writer_opens_nothing_once_the_program_end
     import threading
     from app.services import upgrade_reread
     cid = two_waiting_cases(client, database, make_case, "SYN waits to write")
-    settled()
+    refreshes_over()
     waiting, opened, redrawing = threading.Event(), [], tracing._redrawing
 
     def seen(*args):
