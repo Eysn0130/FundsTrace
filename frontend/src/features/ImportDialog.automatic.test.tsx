@@ -190,7 +190,7 @@ describe('automatic table import', () => {
     const reminder = screen.queryByLabelText('账户关联结果');
     if (conflicts) expect(reminder?.textContent).toContain('1 处资料冲突');
     else expect(reminder).toBeNull();
-    expect(screen.getByLabelText('表格自动识别与全量校验汇总').textContent).toContain('未计入资金流水 2 条');
+    expect(screen.getByLabelText('表格自动识别与全量校验汇总').textContent).toContain('待判2');
   });
 
   it('keeps every existing file suffix and advertises XLS and RAR in the file picker', () => {
