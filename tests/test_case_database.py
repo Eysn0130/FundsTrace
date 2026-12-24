@@ -453,6 +453,21 @@ def test_a_subquery_cannot_take_the_name_of_what_the_program_registers(cases, na
     assert refused.value.code == "cte_name"
 
 
+def test_a_pattern_with_an_escape_runs(cases):
+    snap = case_database.snapshot(cases[0])
+    found = case_database.query(snap, r"select count(*) from ledger_rows where 'a_b' like 'a\_b' escape '\' and 'axb' not like 'a\_b' escape '\'")
+    assert found.rows == ((3,),)
+
+
+@pytest.mark.parametrize("terms", [300, 900])
+def test_a_statement_nested_too_deep_is_refused_as_such(cases, terms):
+    snap = case_database.snapshot(cases[0])
+    with pytest.raises(case_database.QueryError) as refused:
+        case_database.query(snap, "select " + "+".join(["1"] * terms) + " total from ledger_rows")
+    assert refused.value.code == "too_deep"
+    assert case_database.query(snap, "select count(*) from ledger_rows").rows == ((3,),)
+
+
 def test_many_small_sources_and_a_large_one_are_written_in_one_order(cases, monkeypatch):
     def rows():
         snap = case_database.build(cases[0])

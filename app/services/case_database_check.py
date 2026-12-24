@@ -64,6 +64,9 @@ list_unique list_slice array_slice unnest
 """.split())
 
 
+TOO_DEEP = "语句太长或嵌套太深，请拆成几次查，或者用 in 代替一长串 or。"
+
+
 class Rejected(Exception):
     """The statement is refused before it runs; ``code`` is stable, the message is for the model."""
 
@@ -84,9 +87,11 @@ def _parsed(connection, sql):
 
 
 def _shape(node):
-    """A tree without the places its parts were written at."""
+    """A tree without the places its parts were written at, and whether a function was written as an operator: the
+    engine writes `like … escape` as the function it is."""
     if isinstance(node, dict):
-        return {key: _shape(value) for key, value in node.items() if key not in ("query_location", "query_location_length")}
+        return {key: _shape(value) for key, value in node.items()
+                if key not in ("query_location", "query_location_length", "is_operator")}
     return [_shape(value) for value in node] if isinstance(node, list) else node
 
 
@@ -105,7 +110,11 @@ def execute(connection, checked, within=None):
             outer["statements"][0]["node"]["from_table"]["subquery"] = expected["statements"][0]
             expected = outer
         same = _shape(_parsed(connection, text)) == _shape(expected)
-    except (duckdb.InvalidInputException, duckdb.ParserException, duckdb.SerializationException):
+    except RecursionError:
+        raise Rejected("too_deep", TOO_DEEP) from None
+    except (duckdb.InvalidInputException, duckdb.ParserException, duckdb.SerializationException) as error:
+        if "nesting depth" in str(error):
+            raise Rejected("too_deep", TOO_DEEP) from None
         same = False
     if not same:
         raise Rejected("rewrite", "这条语句不能按检查过的样子执行，请换一种写法，例如不用 VALUES 和带引号的字段名。")
@@ -121,6 +130,14 @@ def _unqualified(node, *, catalog, schema):
 
 
 def check(connection, sql, tables, reserved=frozenset()):
+    """`_check`, for a statement of any depth."""
+    try:
+        return _check(connection, sql, tables, reserved)
+    except RecursionError:
+        raise Rejected("too_deep", TOO_DEEP) from None
+
+
+def _check(connection, sql, tables, reserved):
     """Check one statement against the snapshot's ``tables``; ``reserved`` names the catalog's
     built-in views and tables a common table expression may not shadow."""
     if not isinstance(sql, str) or not sql.strip():
