@@ -1,7 +1,8 @@
 """Create a native, console PyInstaller backend from an explicit source/resource boundary.
 
-Run with the Python 3.11 environment synced to requirements-desktop.lock. This does
-not cross-compile, install dependencies, sign, publish, or use application data.
+Run with the Python 3.11 environment synced to requirements-desktop.lock, and rustup
+for the Rust module (scripts/build_native.py). This does not cross-compile, install
+dependencies, sign, publish, or use application data.
 """
 from __future__ import annotations
 
@@ -136,8 +137,11 @@ def main() -> None:
     # Direct script execution puts scripts/ on sys.path instead of the source root.
     sys.path.insert(0, str(ROOT))
     from app.rar_archive import decoder_resources
+    from scripts import build_native
     decoder_files = decoder_resources()
     resources.extend(decoder_files)
+    # The Rust module; PyInstaller collects it with the import in app/native.py.
+    module = build_native.build()
     for location in (BUILD, BUILD / "backend", BUILD / "work", BUILD / "spec"):
         if location.is_symlink():
             raise SystemExit("Desktop build paths must not be symlinks")
@@ -168,6 +172,8 @@ def main() -> None:
     args.append(str(entry))
     subprocess.run(args, cwd=ROOT, check=True)
     copy_decoder_resources(decoder_files, BUILD / "backend" / "funds-trace-backend")
+    if not (BUILD / "backend/funds-trace-backend/_internal/app" / module.name).is_file():
+        raise SystemExit("The packaged backend lacks the Rust module")
     manifest = {"protocol": 1, "platform": sys.platform, "arch": arch,
                 "python": platform.python_version(), "pyinstaller": "6.22.3",
                 "sourceEntrySha256": hashlib.sha256(entry.read_bytes()).hexdigest(), "codeIdentity": program,

@@ -5,10 +5,20 @@ import pytest
 
 from app import analysis_snapshot, db
 from app.services.decisions import claims, counterparty_numbers as numbers, evidence_pair, evidence_trace, investigate
-from app.services.decisions import trace_counterparty as role
+from app.services.decisions import trace_counterparty as role, trace_route
 from test_proven_destinations import A, B, C, D, E, imported, rows_by, statement, trace
 from test_trace_proof_grades import ledger
 from test_trace_review import review
+
+
+pytestmark = pytest.mark.usefixtures("role_question")
+
+
+@pytest.fixture
+def role_question(monkeypatch):
+    """The question by itself. The shipped domain asks none, and draws a debit whose original names no one."""
+    monkeypatch.setattr(trace_route, "MODEL_PATH", True)
+    monkeypatch.setattr(trace_route, "_open_peer", lambda *_args, **_kwargs: trace_route.UNVERIFIED)
 
 
 def _book(client, make_case, note="转账给 " + C, *, opening=-100, missing=C, extra_gap=False, remarks=None):
