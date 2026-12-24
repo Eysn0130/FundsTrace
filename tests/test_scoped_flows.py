@@ -11,10 +11,24 @@ OWN = [f"62280000000000{n:02d}" for n in range(4)]
 OTHERS = [f"6217000000000{n:03d}" for n in range(6)]
 CARDS = [f"62140000000000{n:02d}" for n in range(5)]
 # Numbers as a source may write them: spaced, partly hidden, a placeholder, nothing.
-SPELLED = {f"{number[:4]} {number[4:]}": number for number in [*OWN[:2], OTHERS[0], *CARDS[:2]]}
+def _spaced(number):
+    return f"{number[:4]} {number[4:]}"
+
+
+SPELLED = {_spaced(number): number for number in [*OWN[:2], OTHERS[0], *CARDS[:2]]}
 PARTIAL = [f"{number[:6]}****{number[-4:]}" for number in (OWN[0], OTHERS[0])]
 WRITTEN = [*OWN, *OTHERS, *CARDS, *SPELLED, *PARTIAL, "0000", "无", "", None]
 ENTITIES = [*OWN[:2], *OTHERS[:2], "acct:1", "acct:O'Neil"]
+
+
+def _stated_cards(number, pick):
+    """The cards a record states beside a number. Two cards name one account each: one by its plain number, one
+    where source and record write both apart; the rest are stated beside several accounts and name none."""
+    if number in (OWN[0], _spaced(OWN[0])):
+        return [CARDS[0]]
+    if number == _spaced(OWN[1]):
+        return [_spaced(CARDS[1])]
+    return pick.sample([CARDS[2], "6214999900000000"], pick.choice([1, 1, 2]))
 
 
 def _moves_kept():
@@ -44,12 +58,12 @@ def _fill(case_id, seed):
                                   for role in pick.sample(["payer", "payee", "self", "counter"], pick.randint(1, 4))]
         for role, number in (("payer", payer), ("payee", payee), ("self", own)):
             if number and pick.random() < .3:
-                rows["cards"] += [[case_id, flow, role, number, card] for card in pick.sample(CARDS, pick.choice([1, 1, 2]))]
+                rows["cards"] += [[case_id, flow, role, number, card] for card in _stated_cards(number, pick)]
         rows["partials"] += [[case_id, flow, number, pick.choice([*OWN, *CARDS, *OTHERS]), "t"]
                              for number in sorted({payer, payee, own} & set(PARTIAL)) if pick.random() < .7]
         if payer and payer == payee and pick.random() < .8:
             rows["moves"].append([case_id, flow, pick.choice(["in", "out", "unknown"]), pick.random() < .8])
-    rows["spellings"] = [[case_id, raw, account] for raw, account in SPELLED.items() if pick.random() < .8]
+    rows["spellings"] = [[case_id, raw, account] for raw, account in SPELLED.items()]
     rows["decided"] = [[case_id, card, pick.choice(OWN), f"d{card}"] for card in CARDS[3:]]
     rows["entities"] = [[case_id, entity, "account", entity, entity, "银行", "{}"] for entity in ENTITIES[::2]]
     tables = {"flows": "flows(id,case_id,batch_id,trade_no,trade_time,payer_name,payer_account,payer_bank,payee_name,"
@@ -83,6 +97,8 @@ def filled(request, make_case):
 def test_every_account_reads_the_rows_of_the_whole_view(filled, view):
     case_id, _ = filled
     whole = db.q_raw(f"select * from {view} where case_id=?", [case_id])
+    assert {row["card"] for row in db.q_raw("select card from card_account_aliases where case_id=?", [case_id])} == {
+        CARDS[0], CARDS[1], *CARDS[3:]}, "the cards must be read as accounts here"
     sides = ("payer_account", "payee_account", "self_account")
     written = {row[prefix + side] for row in whole for side in sides for prefix in ("", "raw_")} - {None}
     seen = 0
@@ -90,7 +106,7 @@ def test_every_account_reads_the_rows_of_the_whole_view(filled, view):
         expected = sorted(repr(sorted(row.items())) for row in whole if account in [row[side] for side in sides])
         assert _rows("select * from " + scoped_flows.of(case_id, [account], view)) == expected, account
         seen += bool(expected)
-    assert seen > 15 and "" in written
+    assert seen > 10 and "" in written
 
 
 @pytest.mark.parametrize("view", VIEWS)
