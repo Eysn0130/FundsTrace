@@ -132,6 +132,32 @@ def test_a_record_that_states_only_its_day_hides_no_gap(client, make_case, day, 
     assert _rules(_case(client, make_case, ours, [R])) == [mirror_mutual.RULE] * folded
 
 
+@pytest.mark.parametrize("written", ["2041-03-19 13:00:00", "2041-03-19"])
+@pytest.mark.parametrize("third,folded", [(True, 0), (False, 1)])
+def test_a_third_book_is_read_as_far_as_the_record_that_carries_the_balance(client, make_case, written, third, folded):
+    """B lacks 43 received and 43 paid to C, which cancel out; C's book writes the second, beside B's next record."""
+    theirs = [("2041-03-11 09:00:00", OTHER, 1), R, ("2041-03-17 12:00:00", A, 43, LOST), ("2041-03-19 12:00:00", C, -43, LOST),
+              ("2041-03-19 13:00:00", OTHER, 2, {"written": written})]
+    cid = _case(client, make_case, [P], theirs, whole=(B,))
+    if third:
+        register(client, cid, book("c.csv", _ledger(C, [("2041-03-19 12:00:00", B, 43)]), head=HEAD))
+    assert _rules(cid) == [mirror_mutual.RULE] * folded
+
+
+@pytest.mark.parametrize("lost", [True, False])
+def test_a_row_whose_flag_is_blank_does_not_prove_its_ledger_whole(client, make_case, lost):
+    """22 received with no flag: after a missing 44 paid out, the balances read it as 22 paid."""
+    rows = _ledger(A, [("2041-03-14 08:00:00", C, -1), *([("2041-03-14 09:00:00", B, -44, LOST)] if lost else []),
+                       ("2041-03-14 10:00:00", OTHER, 22), ("2041-03-14 12:00:00", C, 3), ("10:00:00", B, -44)], True)
+    for row in rows:
+        if row[0] == "2041-03-14 10:00:00":
+            row[5] = ""
+    cid = make_case("Synthetic blank flag")
+    register(client, cid, book("a.csv", rows, head=HEAD))
+    register(client, cid, book("b.csv", _ledger(B, [("10:00:05", A, 44)]), head=HEAD))
+    assert _rules(cid) == []
+
+
 @pytest.mark.parametrize("lost,inside,stated,folded", [
     # 44 paid out is missing and 22 came in from inside the account: together they read as 22 gone inside it.
     (True, (22,), False, 0), (True, (22, 5), False, 0), (True, (22,), True, 0), (True, (21,), False, 0),
