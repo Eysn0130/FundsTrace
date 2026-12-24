@@ -43,20 +43,22 @@ ABOVE = {"own above the header": f"账号,{OWN}\n卡号,{CARD}\n", "card in the 
 NUMBERS = (OWN, CARD, "6222 0000 1111 0001", "'" + OWN, f'="{OWN}"', "", "-", "/", "无", "0", "0000", "NULL", "现金", "****0003",
            "6222****0003", "\u200b" + OTHER, OTHER + "\u202c", OTHER[:8] + "\n" + OTHER[8:], OTHER[:8] + "\t" + OTHER[8:],
            OTHER.translate({48 + digit: 0xFF10 + digit for digit in range(10)}), "6.222E+15", OTHER + "-1", "SYN-A/SYN-B")
+# Alone, a table with the own account above its header is not read when its counterparty column holds one of these.
+UNREAD_ALONE = ("0", "0000", "****0003", "6222****0003", "6.222E+15", OTHER + "-1", "SYN-A/SYN-B")
 
 
 def _cell(value):
     return '"' + value.replace('"', '""') + '"' if set(value) & set('",\n') else value
 
 
-def _table(layout):
+def _table(layout, numbers=NUMBERS, columns=("账号", "卡号", "户名")):
     """One row as it stands in each direction, then one for each spelling in each number and name column."""
     head = LAYOUTS[layout]
     plain = [[FACTS[name][side] for name in head] for side in (0, 1)]
     rows = [*plain]
     for index, name in enumerate(head):
-        if name.endswith(("账号", "卡号", "户名")):
-            rows += [[*plain[at % 2][:index], value, *plain[at % 2][index + 1:]] for at, value in enumerate(NUMBERS)]
+        if name.endswith(columns):
+            rows += [[*plain[at % 2][:index], value, *plain[at % 2][index + 1:]] for at, value in enumerate(numbers)]
     if layout in ("both sides twice", "account and card"):
         # A side one pair of columns leaves blank and another fills.
         rows += [[cell if at not in blank else "" for at, cell in enumerate(plain[side])]
@@ -107,7 +109,12 @@ def _imported(client, case, how, content):
 @pytest.mark.parametrize("layout", LAYOUTS)
 def test_what_is_imported_restores_as_it_was(client, make_case, layout, how):
     case = make_case("SYN round trip")
-    assert _imported(client, case, how, _table(layout))["ok"] >= 20
+    content = _table(layout)
+    if (layout, how) == ("card in the rows", "file"):
+        refused = client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": ("rows.csv", content)})
+        assert refused.status_code == 400 and "端点说明" in refused.text
+        content = _table(layout, [number for number in NUMBERS if number not in UNREAD_ALONE], ("对方账号",))
+    assert _imported(client, case, how, content)["ok"] >= 15
     before = _facts(client, case)
     restored = _restore(client, _package(client, case))
     assert restored.status_code == 200, restored.text
@@ -162,6 +169,89 @@ def _changed(content, *, details=None, flows=None, meta=None, drop=()):
         for name, value in members.items():
             target.writestr(name, value)
     return stream.getvalue()
+
+
+OWN_AND_COUNTER = ("本方账号", "本方户名", "对方账号", "对方户名", *MONEY)
+PARTIES = ("付款账号", "付款户名", "收款账号", "收款户名", "交易金额", "余额", "币种")
+
+
+@pytest.mark.parametrize("heads", [
+    (OWN_AND_COUNTER, ("本方账号", "收付标志", *PARTIES)), (PARTIES, OWN_AND_COUNTER),
+    (OWN_AND_COUNTER, ("本方账号", "本方户名", "收付标志", *PARTIES)),
+    (("本方账号", "本方户名", "对方账号", "对方户名", "收入金额", "支出金额", "余额", "币种"), ("本方账号", "收付标志", *PARTIES))])
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_payment_two_kinds_of_table_brought_in_restores_as_it_was(client, database, make_case, heads, order):
+    """The second table's row links the payment the first one brought in, whose own account or holder the first
+    left out or wrote otherwise."""
+    case = make_case("SYN two tables")
+    for at, head in enumerate(heads[::order]):
+        facts = {**FACTS, "本方户名": ("合成甲（对公）",) * 2} if at and "付款账号" in head else FACTS
+        rows = [f"2026-01-01 10:0{side}:00," + ",".join(facts[name][side] for name in head) for side in (0, 1)]
+        result = _imported(client, case, "file", "\n".join([",".join(("交易时间", *head)), *rows, ""]).encode("utf-8-sig"))
+        assert (result["ok"], result["rows_dup"]) == ((0, 2) if at else (2, 0))
+    before = _facts(client, case)
+    restored = _restore(client, _package(client, case))
+    assert restored.status_code == 200, restored.text
+    assert _facts(client, restored.json()["case_id"]) == before and before[0]["total"] == 2
+
+
+def _forged(content, change, *, sealed):
+    """The package with its 10.00 payment changed and every digest naming that payment worked out again, the
+    package's own (``sealed``) or that one left out."""
+    from app import case_packages, duckdb_engine, table_import
+    from package_formats import resealed
+    with zipfile.ZipFile(io.BytesIO(content)) as source:
+        members = {name: source.read(name) for name in source.namelist()}
+    with tempfile.TemporaryDirectory() as directory, duckdb_engine.connect() as con:
+        for name in ("flows", "import_records", "flow_sources"):
+            path = Path(directory) / name
+            path.write_bytes(members[name + ".parquet"])
+            con.execute(f"create table {name} as select * from read_parquet('{path}')")
+        con.execute(f"update flows set {change} where amount=10")
+        found = con.execute("select * from flows where amount=10")
+        flow = {name.strip(): None for name in case_packages.ZONED_FLOW_COLS.split(",")}
+        flow.update(zip([column[0] for column in found.description], found.fetchone()))
+        for source, row, text in con.execute("""select r.source_id,r.record_no,r.details_json from import_records r
+                join flow_sources l on l.source_id=r.source_id and l.source_row=r.record_no where l.flow_id=?""", [flow["id"]]).fetchall():
+            details = {**json.loads(text), "flow_sha256": table_import.flow_digest(flow)}
+            con.execute("update import_records set details_json=? where source_id=? and record_no=?",
+                        [json.dumps(details, ensure_ascii=False, sort_keys=True, separators=(",", ":")), source, row])
+        for name in ("flows", "import_records"):
+            out = Path(directory) / ("new-" + name)
+            con.execute(f"copy {name} to '{out}' (format parquet)")
+            members[name + ".parquet"] = out.read_bytes()
+    if not sealed:
+        meta = json.loads(members["meta.json"])
+        meta.pop("content_sha256")
+        members["meta.json"] = json.dumps(meta, ensure_ascii=False).encode()
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as target:
+        for name, value in members.items():
+            target.writestr(name, value)
+    return resealed(stream.getvalue())
+
+
+@pytest.mark.parametrize("how,head", [("file", OWN_AND_COUNTER), ("folder", OWN_AND_COUNTER), ("bank", None),
+                                      ("folder", ("本方账号", "本方户名", "对方账号", "对方户名", "收入金额", "支出金额", "余额", "币种")),
+                                      ("folder", PARTIES)])
+def test_the_own_side_of_a_payment_does_not_give_way(client, database, make_case, how, head):
+    """Turned round, or paid from another account: refused though every digest in the package was worked out again."""
+    case = make_case("SYN forged side")
+    if how == "bank":
+        accepted(client, case, [("tx.csv", table("transaction", [transaction(交易金额="10.00")]))])
+    else:
+        rows = [f"2026-01-01 10:0{side}:00," + ",".join(FACTS[name][side] for name in head) for side in (0, 1)]
+        _imported(client, case, how, "\n".join([",".join(("交易时间", *head)), *rows, ""]).encode("utf-8-sig"))
+    content = _package(client, case)
+    turned = "payer_account=payee_account,payee_account=payer_account,payer_name=payee_name,payee_name=payer_name,payer_bank=payee_bank,payee_bank=payer_bank"
+    changes = (turned,) if head == PARTIES else (turned, "payer_account='SYN-ELSE'", "payer_account=''", "self_account='SYN-ELSE'")
+    cases = database.q_raw("select count(*) n from cases")[0]["n"]
+    for change in changes:
+        for sealed in (True, False):
+            answer = _restore(client, _forged(content, change, sealed=sealed))
+            assert answer.status_code == 400, (change, sealed, answer.text)
+    assert database.q_raw("select count(*) n from cases")[0]["n"] == cases
+    assert _restore(client, _forged(content, "amount=amount", sealed=True)).status_code == 200
 
 
 def _another(details):
