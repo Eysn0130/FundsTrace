@@ -778,27 +778,30 @@ def told_by_balances(case_id, rows):
 
 
 def _told(case_id):
-    """``balance_chain.read_from_balances`` but for the payments of a ledger that writes them all with a minus, and
-    nothing else with one: there the minus states the way, and the balances only agree."""
+    """``balance_chain.read_from_balances`` but for the payments whose own flag says out, in a ledger that writes every
+    payment with a minus and no receipt with one: there the original states the way, and the balances only agree."""
     from . import balance_chain
+    minus = "starts_with(coalesce(json_extract_string(r.details_json,'$.source_signed_amount'),''),'-')"
 
     def read():
         told = balance_chain.read_from_balances(case_id)
-        written = db.q_raw("""with told as (select distinct r.source_id,r.member_path from flow_sources s join import_records r
+        flagged = db.q_raw(f"""select s.flow_id id,r.source_id,r.member_path from flow_sources s join import_records r
                 on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
-                where s.case_id=? and s.flow_id in (select unnest(?::bigint[]))),
-            read as (select f.id,f.payer_account=f.self_account paid,
-                    starts_with(coalesce(json_extract_string(r.details_json,'$.source_signed_amount'),''),'-') minus,
-                    r.source_id,r.member_path,f.self_account
-                from told join import_records r on r.case_id=? and r.source_id=told.source_id
-                    and r.member_path is not distinct from told.member_path
-                join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+            where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and {minus}
+              and json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.direction')='out'""",
+                           [case_id, sorted(told)]) if told else []
+        if not flagged:
+            return told
+        written = db.q_raw(f"""with book as (select f.id,f.self_account,r.source_id,r.member_path,f.payer_account=f.self_account paid,{minus} minus
+                from import_records r join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
                 join flows f on f.case_id=s.case_id and f.id=s.flow_id
-                where f.self_account in (f.payer_account,f.payee_account))
-            select id from (select *,count(*) filter (paid and minus) over book both_,count(*) filter (paid<>minus) over book apart
-                from read window book as (partition by source_id,member_path,self_account))
-            where paid and minus and both_>1 and apart=0""", [case_id, sorted(told), case_id]) if told else []
-        return told - {row["id"] for row in written}
+                where r.case_id=? and r.source_id in (select unnest(?::varchar[])) and f.self_account in (f.payer_account,f.payee_account))
+            select id,source_id,member_path from book
+            window ledger as (partition by source_id,member_path,self_account)
+            qualify count(*) filter (paid and minus) over ledger>1 and count(*) filter (paid<>minus) over ledger=0""",
+                           [case_id, sorted({row["source_id"] for row in flagged})])
+        same = lambda rows: {(row["id"], row["source_id"], row["member_path"]) for row in rows}  # noqa: E731
+        return told - {key for key, *_ in same(flagged) & same(written)}
     return _once(("told", case_id), read)
 
 

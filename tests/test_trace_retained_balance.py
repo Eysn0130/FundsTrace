@@ -1073,3 +1073,19 @@ def test_a_ledger_that_writes_every_payment_with_a_minus_states_its_ways(client,
         ("2026-05-19 12:00:00", E, "出", minus + "1.00", "128.00")), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     assert trace(client, cid, int(rows_by(client, cid)[B, A, "100.00"]))["decision"]["rule"] == "retained_until"
+
+
+def test_a_receipt_written_with_a_minus_among_such_payments_is_still_told_by_the_balances(client, make_case):
+    from test_trace_review import review
+    cid = make_case("SYN minus on a receipt")
+    imported(client, cid, _dated_book(
+        ("2026-05-19 07:00:00", E, "进", "30.00", "30.00"), ("2026-05-19 08:00:00", E, "出", "-30.00", "0.00"),
+        ("2026-05-19 09:00:00", B, "进", "100.00", "100.00"), ("2026-05-19 10:00:00", C, "进", "-30.00", "70.00"),
+        ("2026-05-19 11:00:00", D, "出", "-70.00", "0.00"), ("2026-05-19 12:00:00", E, "进", "5.00", "5.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    found = rows_by(client, cid)
+    assert ledger_navigation._told(cid) == {int(found[A, C, "30.00"])}
+    trace(client, cid, int(found[B, A, "100.00"]))
+    clues = [item["evidence"] for item in review(client, cid, found[B, A, "100.00"], x=5)["suggestions"]["targets"] if item["account"] == D]
+    assert clues and all(clue["conditional_group_share"] is None and "全部来自" not in clue["judgment"] for clue in clues)
+    assert _step(client, cid, found[B, A, "100.00"])["proof"]["grade"] == "amount_match"
