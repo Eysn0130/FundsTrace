@@ -48,15 +48,20 @@ _MONEY = ("amount", "income_amt", "expense_amt", "balance")
 
 
 def stated(readings, member_path, header_row, kind):
-    """{column: value} already frozen for one region."""
-    return {item["column"]: item["value"] for item in readings if item["reading"] == kind
-            and (item["member_path"], item["header_row"]) == (member_path, header_row)}
+    """{column: value} already frozen for one region. The user's answer holds for every column it was asked for,
+    in every table of its heading (import_value_answers.bind)."""
+    return {column: item["value"] for item in readings if item["reading"] == kind and item["member_path"] == member_path
+            and header_row in item.get("header_rows", (item["header_row"],)) for column in item.get("columns", (item["column"],))}
 
 
 def parse_input(readings):
     """The frozen readings as `table_import.region_readings` takes them, or None."""
     found = {}
     for item in readings:
+        if item.get("decided_by") == "user":
+            found.setdefault("answers", {}).setdefault((item["member_path"], item["header_row"]), {})[
+                item["reading"], item["column"]] = item["value"]
+            continue
         if item["reading"] == HEADER:
             found.setdefault("header_rows", {}).setdefault(item["member_path"], []).append(item["header_row"])
             continue

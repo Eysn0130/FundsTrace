@@ -2,6 +2,7 @@ import { useId } from 'react';
 import type { ColumnQuestionState, ColumnUseDecision } from '../../../contracts/api-v1';
 import { fieldNames } from './import-fields';
 import { canWithdrawColumn, type ImportItem, type ImportWorkflow } from './import-workflow.mjs';
+import { answersFor, optionName, questionName, valueQuestions, type ValueQuestion } from './import-value-questions';
 import { ImportCellValue, ImportTable } from './ImportTable';
 import { ImportIcon } from './ImportTree';
 
@@ -51,9 +52,9 @@ function accountLocations(document: Document) {
 
 // A repeated heading can refer to another physical column, sheet or table region.
 // Suggestions and withdrawals always belong to a position, never a heading string.
-export function ImportColumnMappings({ item, documents, mappingRows, classified, disabled, canApply, canAsk, flow, onEdit }: {
+export function ImportColumnMappings({ item, documents, mappingRows, classified, disabled, canApply, canAsk, flow, onEdit, onAnswer }: {
   item: ImportItem; documents: Document[]; mappingRows: Entry[]; classified: boolean; disabled: boolean;
-  canApply: boolean; canAsk: boolean; flow: ImportWorkflow | null; onEdit(field: string): void;
+  canApply: boolean; canAsk: boolean; flow: ImportWorkflow | null; onEdit(field: string): void; onAnswer?(control: string): void;
 }) {
   const checked = item.checkedColumns ?? [];
   const prefix = useId(), complete = item.phase === 'done';
@@ -63,7 +64,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     const headers = Array.isArray(document.header_rows) ? document.header_rows : [];
     // The first heading is already shown. Expand only later regions with
     // a question or decision, never every page of a long statement.
-    const relevant = new Set([...(item.columnQuestions ?? []), ...(item.columnDecisions ?? []).map(d => d.scope)]
+    const relevant = new Set([...(item.columnQuestions ?? []), ...(item.columnDecisions ?? []).map(d => d.scope), ...valueQuestions(document)]
       .filter(scope => scope.member_path === document.member_path).map(scope => scope.header_row));
     return [document, ...headers.filter(row => Number.isInteger(row) && row > 0 && row !== document.header_row && relevant.has(row))
       .map(row => {
@@ -126,6 +127,32 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     && documents.length === 1 && documents[0].header_row != null
     && (item.preview?.automatic === true || !item.preview && item.resume?.source_available
       || fields.some(field => field.agreed?.field === 'summary'));
+  // An answer goes through a preview of the whole source. A finished import opens its replacement with it.
+  const sourceDocuments = ((complete ? item.job?.result?.table_summary : item.preview?.table_summary)?.documents ?? []) as Document[];
+  const canAnswer = !disabled && !item.dirty && !checked.length && (item.phase === 'ready'
+    ? !!(item.preview?.ready_evidence?.revision ?? item.preview?.layout_review?.revision)
+    : complete && canApply && !item.loadingMembers && !!item.job?.source_available && !item.job.withdrawn && !item.directory && !item.batch
+      && !!item.job.result?.batch_id && item.job.result.source_id === item.importId
+      && !!(item.preview?.ready_evidence?.revision || item.resume?.request?.ready_revision)
+      && !mappingRows.some(row => row.basis === 'manual_override'));
+  function valueStatus(question: ValueQuestion, location: string) {
+    const name = questionName(question), label = `${name}，${location}`;
+    const answer = (value: ValueQuestion['value']) => {
+      onAnswer?.(label);
+      void flow?.answerValues(item.id, answersFor(sourceDocuments, question, value));
+    };
+    return <span key={question.reading} className={`ft-status-cell ft-column-choice${question.value === null ? ' ft-column-pending' : ''}`}
+      data-tone={question.value === null ? 'warning' : 'success'}>
+      <span>{question.value === null ? '待核' : '已确认'}</span>
+      <select data-value-question={question.value === null ? 'open' : 'answered'} aria-label={label} disabled={!canAnswer}
+        value={question.value ?? ''} onChange={event => answer(event.target.value as ValueQuestion['value'])}>
+        {question.value === null && <option value="" disabled>{name}</option>}
+        {question.options.map(value => <option key={value} value={value}>{optionName(question, value)}</option>)}
+      </select>
+      {question.value !== null && canAnswer && <button type="button" className="ft-text-button" aria-label={`撤回${label}`}
+        onClick={() => answer(null)}>撤回</button>}
+    </span>;
+  }
   function change(row: ColumnUseDecision, tick: boolean) {
     // Each original column can be confirmed for at most one field.
     const competing = suggestions.filter(other => matches(other, row.scope, row.column));
@@ -192,10 +219,11 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
           && item.preview?.ready_evidence?.revision && item.preview.table_summary?.documents?.length === 1
           && item.preview.columns[index - 1] === column;
         const deciding = cell?.state === 'deciding';
+        const values = valueQuestions(document).filter(row => row.header_row === document.header_row && row.column === index);
         const needsReview = !deciding && (choose || cell?.state === 'undecided');
         return <tr key={idx}>
           <td><ImportCellValue>{column}</ImportCellValue>
-            {(regions.length > documents.length || !!suggestions.length || !!query || !!cell) && <small>{location}</small>}</td>
+            {(regions.length > documents.length || !!suggestions.length || !!query || !!cell || !!values.length) && <small>{location}</small>}</td>
           <td>{suggestions.length ? suggestions.map(row => {
             if (item.columnHistory) return <span key={row.position}>{fieldNames[row.field]}</span>;
             const id = prefix + row.position;
@@ -208,8 +236,10 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
             </div>;
           }) : <ImportCellValue>{name || '—'}</ImportCellValue>}</td>
           <td data-reason={cell?.reason ?? undefined}
-            data-tone={entries.length ? 'success' : needsReview ? 'warning' : 'muted'}>
-            {deciding ? questionStatus(cell) : query ? <span className="ft-status-cell ft-column-choice">
+            data-tone={values.some(row => row.value === null) ? 'warning' : entries.length ? 'success' : needsReview ? 'warning' : 'muted'}>
+            {values.map(question => valueStatus(question, location))}
+            {values.length > 0 && !deciding && !query && !suggestions.length && !cell && !entries.some(row => row.basis === 'manual_override') && !frozen ? null
+              : deciding ? questionStatus(cell) : query ? <span className="ft-status-cell ft-column-choice">
               {choose ? <><span className="ft-column-pending">本方户名待核</span><button type="button" className="ft-text-button"
                 aria-label={`改选本方户名，${location}`} onClick={() => onEdit('self_name')}>改选</button></> : '未作本方户名'}
             </span> : suggestions.length ? suggestions.map(row => <div key={row.position} id={prefix + row.position + '-status'} className="ft-column-choice">

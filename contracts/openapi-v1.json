@@ -1584,6 +1584,22 @@
             ],
             "title": "Reference Policy"
           },
+          "region_values": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RegionValue"
+                },
+                "maxItems": 512,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region Values"
+          },
           "self_accounts": {
             "items": {
               "type": "string"
@@ -3771,7 +3787,7 @@
       },
       "ImportColumnReading": {
         "additionalProperties": false,
-        "description": "A money unit or a day/month order this import read a column by, or the heading row it read a table by\n(no column, no value), where the original leaves it open.",
+        "description": "A money unit or a day/month order this import read a column by, or the heading row it read a table by\n(no column, no value), where the original leaves it open: settled by a rule or answered by the user.",
         "properties": {
           "basis": {
             "anyOf": [
@@ -3796,7 +3812,10 @@
             "title": "Column"
           },
           "decided_by": {
-            "const": "rule",
+            "enum": [
+              "rule",
+              "user"
+            ],
             "title": "Decided By",
             "type": "string"
           },
@@ -3819,6 +3838,8 @@
           "reading": {
             "enum": [
               "unit",
+              "unit_blank",
+              "balance_unit",
               "day_order",
               "header_row"
             ],
@@ -5121,9 +5142,20 @@
       "ImportPreview": {
         "additionalProperties": false,
         "properties": {
+          "answer_added_rows": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Answer Added Rows",
+            "type": "integer"
+          },
           "automatic": {
             "default": false,
             "title": "Automatic",
+            "type": "boolean"
+          },
+          "awaiting_answer": {
+            "default": false,
+            "title": "Awaiting Answer",
             "type": "boolean"
           },
           "batch": {
@@ -9004,6 +9036,22 @@
             ],
             "title": "Reference Policy Basis"
           },
+          "region_values": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RegionValue"
+                },
+                "maxItems": 512,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region Values"
+          },
           "self_accounts": {
             "items": {
               "type": "string"
@@ -11078,6 +11126,70 @@
         "title": "QueryLimit",
         "type": "object"
       },
+      "RegionValue": {
+        "additionalProperties": false,
+        "description": "The user's answer to one question a preview lists (`table_summary.documents[].value_questions`): the unit of\nits amounts (`unit`), of its blank unit cells (`unit_blank`) or of its balance (`balance_unit`), or the order of\nday and month (`day_order`). `value` null takes the answer back.",
+        "properties": {
+          "column": {
+            "maximum": 16384.0,
+            "minimum": 1.0,
+            "title": "Column",
+            "type": "integer"
+          },
+          "header_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "reading": {
+            "enum": [
+              "unit",
+              "unit_blank",
+              "balance_unit",
+              "day_order"
+            ],
+            "title": "Reading",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "enum": [
+                  "元",
+                  "角",
+                  "分",
+                  "千元",
+                  "万元",
+                  "same",
+                  "dmy",
+                  "mdy"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "member_path",
+          "header_row",
+          "column",
+          "reading",
+          "value"
+        ],
+        "title": "RegionValue",
+        "type": "object"
+      },
       "ReportedResidenceAction": {
         "additionalProperties": false,
         "properties": {
@@ -11200,6 +11312,22 @@
               }
             ],
             "title": "Reference Policy"
+          },
+          "region_values": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RegionValue"
+                },
+                "maxItems": 512,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region Values"
           }
         },
         "required": [

@@ -37,7 +37,7 @@ from app import identity_complement as identity_reading
 from app import same_ledger_repeat
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
-from . import import_column_decision, import_ready_evidence
+from . import import_column_decision, import_ready_evidence, import_value_answers
 from .main_accounts import detect_without_own_column, mark_automatic
 
 
@@ -1697,6 +1697,8 @@ def _preview_result(session, parsed, legacy=False, *, preserve_staging=False):
             active_plan.get("cancelled_rows", []).clear()
         result["resolution"] = evidence_resolution.preview(active_plan)
     if not legacy:
+        if import_value_answers.awaiting(result.get("table_summary")):
+            result["awaiting_answer"] = True
         result["case_id"] = str(session["case_id"])
         if _CONFIRMED_LAYOUT in json.loads(session.get("request_json") or "{}"):
             result["layout_applied"] = True
@@ -2801,6 +2803,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             require_replacement(session, request, bind=True, repreview=True)
             if (surface == "v1" and session["stage"] == "ready" and (
                     import_ready_evidence.requires_revision(session, request) or import_column_decision.frozen(request)
+                    or import_value_answers.frozen(request)
                     or (request.get(import_ready_evidence._KEY) and request.get("_table_overrides") and not same_mapping))):
                 raise ServiceError(409, "ready_evidence_stale", "字段确认已更新，请重新打开导入记录")
         stored_profile = request.get("_table_profile")
@@ -2875,12 +2878,23 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             request[source_column_use.CHOICES] = [item.model_dump() for item in column_edits]
         column_choice = getattr(body, "column_decisions", None)
         released_summary = False
+        region_values = getattr(body, "region_values", None)
+        if region_values is not None and (
+                surface != "v1" or not same_mapping or column_edits is not None or column_choice is not None or replay_frozen
+                or "reference_policy" in body.model_fields_set and body.reference_policy != request.get("reference_policy")
+                or profile not in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES)
+                or any((apply_physical_layout, trial_roles, trial_layout_decision, field_note_policy, reference_trial,
+                        subaccount_choice, financial_scope))):
+            raise ServiceError(422, "column_decision_invalid", "请在同一预览中单独选定单位或日期顺序")
+        if region_values is not None and revision is None:
+            raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
+        import_value_answers.release_outdated(request)
         if column_edits is not None or not same_mapping:
             # The user decides this mapping now; a frozen model choice no longer applies.
             if column_choice is not None:
                 raise ServiceError(422, "column_decision_invalid", "请在同一预览中确认映射建议")
             import_column_decision.supersede(request)
-        elif (surface == "v1" and column_choice is None and not financial_scope
+        elif (surface == "v1" and column_choice is None and region_values is None and not financial_scope
               and "reference_policy" not in getattr(body, "model_fields_set", vars(body))):
             released_summary = import_column_decision.release_unqualified_summary(request)
         if column_choice is not None:
@@ -2894,6 +2908,10 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 raise ServiceError(422, "column_decision_unsupported", "此来源暂不支持采用映射建议")
             import_column_decision.admit(case_id, import_id, session, request, column_choice, revision,
                                          replay_frozen=replay_frozen)
+        answered = (import_value_answers.answer(session, request, region_values, profile)
+                    if region_values is not None else frozenset())
+        if answered:
+            require_replacement(session, request)
         refresh_short_header = profile == table_import.PREVIOUS_CSV_SHORT_HEADER_BANK_PROFILE
         if refresh_short_header:
             profile = table_import.CSV_SHORT_HEADER_BANK_PROFILE
@@ -3055,7 +3073,10 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                                       if k not in echoes or v != frozen_mapping.get(k)}
                 # The frozen fields' own echo stays a model choice, not a manual one.
                 chosen_mapping = import_column_decision.mapping_without_frozen(request, chosen_mapping)
-            parsed = _parse(source, body.mode if use_request_mapping else None,
+
+            def read(request):
+                source.seek(0)
+                return _parse(source, body.mode if use_request_mapping else None,
                             chosen_mapping if use_request_mapping else None, suffix=session["suffix"],
                             model_columns=import_column_decision.regions(request),
                             region_readings=import_column_decision.region_readings(request),
@@ -3077,7 +3098,24 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                             pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
                             member_isolation=request.get(_MEMBER_ISOLATION), upload_notes=_batch_notes(request), defer_unreadable=_BATCH in request,
                             narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
+
+            booked = None
+            if answered:
+                # The same original without these answers, before the case is asked anything of either.
+                plain = read(import_value_answers.without(request, answered))
+                try:
+                    if plain[0].attrs.get("table_plan") is None:
+                        raise ServiceError(422, "column_decision_invalid", "此来源没有待选的单位或日期顺序")
+                    booked = import_value_answers.booked(plain[0].attrs["table_plan"])
+                finally:
+                    _close_staging(plain)
+            parsed = read(request)
+        answer_added = 0
         try:
+            if answered:
+                answer_added = import_value_answers.check(booked, parsed[0].attrs["table_plan"], answered)
+            if import_value_answers.frozen(request):
+                import_value_answers.bind(request, parsed[0].attrs["table_plan"])
             if (is_table and not layout and overrides and chosen_mapping
                     and table_import.query_holder_requires_region(
                         parsed[0].attrs.get("table_plan") or {}, columns, chosen_mapping, profile)):
@@ -3185,6 +3223,10 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 result["automatic"] = False
             if request.get(_TRIAL_LAYOUT_DECISION, {}).get("origin") == "model_assisted":
                 result["layout_model_assisted"] = True
+            if import_value_answers.frozen(request) or region_values is not None:
+                result["automatic"] = False  # the user looks at what the answer reads, and imports it
+            if answer_added:
+                result["answer_added_rows"] = answer_added
             if surface == "v1":
                 import_ready_evidence.remember_preview(import_id, result)
             return result
@@ -4294,7 +4336,7 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
     old, new = plans
     for plan in plans:
         for document in plan["documents"]:
-            for key in (table_import.COLUMN_QUESTIONS, table_import.COLUMN_QUESTIONS + "_omitted"):
+            for key in (table_import.COLUMN_QUESTIONS, table_import.COLUMN_QUESTIONS + "_omitted", table_import.VALUE_QUESTIONS):
                 document.pop(key, None)  # where to look, not what was read
     return (all(old[field] == new[field] for field in ("mode", "mapping", "columns", "documents", "rows"))
             and list(recorded_outcomes(old)) == list(recorded_outcomes(new)))
@@ -4352,6 +4394,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
             raise ServiceError(409, "preview_changed", "原列用途修改后请先重新预览")
         if getattr(body, "column_decisions", None) is not None:
             raise ServiceError(422, "column_decision_invalid", "映射建议须在预览中确认")
+        if getattr(body, "region_values", None) is not None:
+            raise ServiceError(422, "column_decision_invalid", "单位和日期顺序须在预览中选定")
         revision = getattr(body, "ready_revision", None)
         manifest = None
         if surface == "v1" and session["stage"] not in (*_active_stages, "done") and revision is not None:
@@ -4431,7 +4475,10 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
             if (stored.get(_REFRESHED_MONEY_READY) and revision is None
                     and stored.get(import_ready_evidence._KEY, {}).get("layout_members")):
                 raise ServiceError(409, "preview_changed", "请按当前原件预览确认币种与金额尺度")
+            if import_value_answers.outdated(stored):
+                raise ServiceError(409, "preview_changed", "程序已更新，请重新预览并选定单位或日期顺序")
             if ((layout or _REFERENCE_COLUMNS_TRIAL in stored or import_column_decision.frozen(stored)
+                    or import_value_answers.frozen(stored)
                     or stored.get(retained_directions.ORDINARY_CODES_KEY) is True
                     or (stored.get(source_column_use.TEXT_POLICY) is True and source_column_use.CHOICES in stored)
                     or surface == "v1" and stored.get(import_source_money.RECEIPT_KEY) or profile in {

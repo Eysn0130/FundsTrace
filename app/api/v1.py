@@ -390,13 +390,18 @@ async def directory_upload(case_id: CaseId, request: Request, files: list[Upload
 
 
 async def _rules_first(value):
-    """Rules before any question: the heading row, the units and day orders, and the columns the original proves."""
+    return await run_in_threadpool(_apply_rules, value)
+
+
+def _apply_rules(value, only=None):
+    """Rules before any question: the heading row, the units and day orders, and the columns the original proves.
+    `only`: just these members, after the user answered for them."""
     if not value.get("table_summary"):
         return value
     from app.services.decisions import import_queue
 
     try:
-        return await run_in_threadpool(import_queue.apply_rules, value["case_id"], value["import_id"], value)
+        return import_queue.apply_rules(value["case_id"], value["import_id"], value, only)
     except cases.ServiceError as refused:
         # The preview moved on or the proof no longer holds: the rules' preview stands as read.
         logging.getLogger(__name__).info("import rule not applied: %s", refused.code)
@@ -541,6 +546,10 @@ def review_pdf_cell(case_id: CaseId, import_id: ImportId, request: Request, resp
 def repreview(case_id: CaseId, import_id: ImportId, body: RepreviewRequest, request: Request):
     value = _mark_trial_preview(imports.repreview(case_id, import_id, body,
                                                   request.headers.get("X-FundsTrace-Preview-Id")), request)
+    if body.region_values:
+        # What the answers let the rules prove, on its own: a refusal leaves the answers as they stand.
+        value = {**_apply_rules(value, {item.member_path for item in body.region_values}), "automatic": False,
+                 "answer_added_rows": value.get("answer_added_rows", 0)}
     if value.get("layout_model_trial") and not value.get("layout_model_trial_conflict"):
         from app.services import import_trial_rules
 

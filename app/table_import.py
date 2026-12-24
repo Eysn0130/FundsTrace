@@ -9258,8 +9258,10 @@ def region_readings(units=None, day_orders=None, header_rows=None, answers=None)
     finally:
         _REGION_READINGS.reset(token)
     if lost := readings.wanted - readings.met:
-        raise ModelColumnError("这一处没有待答的题，或所选答案与原件不符" if all(kind == "answer" for kind, _ in lost)
-                               else "所选表区与原件不符")
+        if answered := sorted(place for kind, place in lost if kind == "answer"):
+            member, header_row, *_place = answered[0]
+            raise ModelColumnError(f"「{member}」第 {header_row} 行起的表没有这道待答的题，或所选答案与原件不符")
+        raise ModelColumnError("所选表区与原件不符")
 
 
 _HEADING_WORDS = frozenset(chain.from_iterable(

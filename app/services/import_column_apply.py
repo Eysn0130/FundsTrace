@@ -26,7 +26,7 @@ import json
 
 from app import db
 
-from . import import_column_decision, imports, upgrade_reread
+from . import import_column_decision, import_value_answers, imports, upgrade_reread
 from .cases import ServiceError
 from .decisions import import_agreement, import_queue
 
@@ -115,6 +115,18 @@ def _freeze(case_id, new_id, preview, items, origin, *, replay_frozen=False):
                           for _decision, receipt, mine in items]), replay_frozen=replay_frozen)
 
 
+def _replay_answers(case_id, new_id, preview, answers):
+    """Give the new preview the answers the user gave the import, through the entry that took them."""
+    from app.api.models import RegionValue, RepreviewRequest
+
+    revision = (preview.get("ready_evidence") or {}).get("revision")
+    if revision is None:
+        raise _needs_review()
+    return imports.repreview(case_id, new_id, RepreviewRequest(
+        mode=preview["mode"], mapping=preview["mapping"], ready_revision=revision,
+        region_values=[RegionValue(**{key: entry[key] for key in RegionValue.model_fields}) for entry in answers]))
+
+
 def _restage(case_id, new_id, revision, sources):
     """Stage (decision, origin import, origin position) on the new preview; returns the new positions."""
     positions = []
@@ -165,13 +177,23 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
     new_id = preview["import_id"]
     try:
         imports.share_original(old, new_id)
-        current = preview
-        if readings := import_column_decision.frozen_readings(frozen):
-            # The units the rules settled for the import: proved again on this preview.
-            current = _freeze(case_id, new_id, preview, [(entry["decision"], entry["receipt_id"], False)
-                                                         for entry in readings], import_id, replay_frozen=True)
+        current, answers = preview, import_value_answers.frozen(frozen)
+        readings = [entry for entry in import_column_decision.frozen_readings(frozen) if entry not in answers]
+        headings = [entry for entry in readings if entry["reading"] == "header_row"] if answers else []
+        # A heading opens the columns the user answered for; the rules' other readings stood on the answers.
+        for part in (headings, answers, [entry for entry in readings if entry not in headings]):
+            if part and part is answers:
+                current = _replay_answers(case_id, new_id, current, answers)
+            elif part:
+                # The units the rules settled for the import: proved again on this preview.
+                current = _freeze(case_id, new_id, current, [(entry["decision"], entry["receipt_id"], False)
+                                                             for entry in part], import_id, replay_frozen=True)
+        if readings and not answers:
             current["automatic"] = import_queue.automatic_after_readings(case_id, preview, current)
-        if current.get("mode") != frozen.get("mode") or current.get("automatic") is not True:
+        # What the user answered for the import, or may answer now, the user looks at again before it replaces anything.
+        reviewed = bool(answers) or manual and import_value_answers.asked(current.get("table_summary"))
+        preview_only = preview_only or bool(answers)
+        if current.get("mode") != frozen.get("mode") or not (current.get("automatic") is True or reviewed):
             raise _needs_review()
         if earlier:
             # First the columns frozen in the import itself: the import's own reading.

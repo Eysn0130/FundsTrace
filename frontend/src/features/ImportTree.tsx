@@ -4,6 +4,7 @@ import type { ImportItem } from './import-workflow.mjs';
 import { filterImportTree, flattenImportTree, importIcon, type ImportTreeNode } from './import-tree';
 import { ImportFileName } from './ImportFileName';
 import { feedbackReason } from './ImportDetails';
+import { unanswered } from './import-value-questions';
 import type { ImportMenuAnchor } from './ImportFileMenu';
 
 export function ImportIcon({ name, className = '' }: { name: string; className?: string }) {
@@ -33,6 +34,11 @@ export function filesUnread(node: ImportTreeNode): number {
   return node.children.length ? node.children.reduce((total, child) => total + filesUnread(child), 0) : node.failure ? 1 : 0;
 }
 const onlyAttachments = (node: ImportTreeNode): boolean => node.children.length ? node.children.every(onlyAttachments) : !!node.attachment && !node.failure;
+/** Whether a table of this file or member waits for a unit or a day/month order only the user can tell. */
+export function awaitsAnswer(item: ImportItem, node?: ImportTreeNode) {
+  const summary = item.phase === 'ready' ? item.preview?.table_summary : undefined;
+  return !!summary && unanswered((summary.documents ?? []).filter(document => !node?.memberPaths.length || node.memberPaths.includes(String(document.member_path))));
+}
 export function importState(item: ImportItem, node?: ImportTreeNode) {
   if (item.job?.withdrawn) return { label: '已撤回', icon: 'import-circle-minus', tone: 'muted', active: false };
   if (item.phase === 'failed') return { label: '失败', icon: 'import-circle-x', tone: 'danger', active: false };
@@ -58,6 +64,7 @@ export function importState(item: ImportItem, node?: ImportTreeNode) {
     return { label: unresolved ? `完成 · 待核对 ${unresolved} 条` : counts.imported ? `已导入 ${counts.imported} 条` : counts.removed ? `已移除 ${counts.removed} 条` : counts.duplicate ? `重复 ${counts.duplicate} 条` : '处理完成',
       icon: unresolved ? 'import-clock' : 'import-circle-check', tone: unresolved ? 'warning' : 'success', active: false };
   }
+  if (awaitsAnswer(item, node)) return { label: '待核', icon: 'import-clock', tone: 'warning', active: false };
   if (item.phase === 'ready') return { label: '待确认', icon: 'import-clock', tone: 'accent', active: false };
   if (item.phase === 'queued') return { label: '排队中', icon: 'import-clock', tone: 'muted', active: false };
   if (item.job?.stage === 'importing' && (!node || node.id === item.id)) {
@@ -77,12 +84,13 @@ const metadataHeadings = ['数据大小', '数据行数', '处理摘要', '导�
 const notIncluded = ['non_monetary', 'cancelled', 'non_transaction', 'auxiliary', 'removed'];
 const countText = (value?: number) => value?.toLocaleString('zh-CN') ?? '—';
 
-export type ImportTreeDestination = { kind: 'result' } | { kind: 'preview' } | { kind: 'review'; memberPath: string; sourceRow?: number };
+export type ImportTreeDestination = { kind: 'result' } | { kind: 'preview' } | { kind: 'question' } | { kind: 'review'; memberPath: string; sourceRow?: number };
 type ReviewMetadata = { summary?: string; tone?: 'warning' | 'danger'; destination?: ImportTreeDestination };
 
 function reviewMetadata(item: ImportItem, node: ImportTreeNode, canReview: boolean, canLocateSource: boolean): ReviewMetadata {
   if (item.job?.withdrawn) return { summary: '导入已撤回', destination: { kind: 'preview' } };
   if (item.phase === 'failed') return { summary: '文件处理失败', tone: 'danger', destination: item.error ? { kind: 'preview' } : undefined };
+  if (!node.children.length && awaitsAnswer(item, node)) return { summary: '待核', tone: 'warning', destination: { kind: 'question' } };
   const receipt = item.phase === 'done' && !item.loadingMembers && !item.queryingOnly ? item.job?.result : undefined;
   const counts = receipt && item.job?.member_results !== undefined && node.memberPaths.length ? node.dispositions : undefined;
   const legacy = node.id === item.id && !node.memberPaths.length && !receipt?.table_summary && !receipt?.feedback ? receipt : undefined;

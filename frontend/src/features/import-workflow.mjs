@@ -455,14 +455,15 @@ export function createImportWorkflow(options) {
           accept(item, value);
           if (item.entry && !prepared) {
             // Every batch made from this file answers for the same line of the list.
-            const binding = { ids: [value.import_id, ...(value.next_batches ?? []).map(batch => batch.import_id)], automatic: value.automatic === true, done: false };
+            const binding = { ids: [value.import_id, ...(value.next_batches ?? []).map(batch => batch.import_id)], automatic: value.automatic === true && !value.awaiting_answer, done: false };
             for (const row of items) if (row === item || row.entry === item.entry) row.binding = binding;
             if (!await bound(item)) { if (current(item, token)) update(item, { error: UNLISTED_MESSAGE }); continue; }
             if (!current(item, token)) return;
           }
           // Only a fresh upload can authorize automatic submission. Repreview,
           // recovery and resuming a stopped queue never replay this decision.
-          if (value.automatic === true && !value.layout_model_trial && !item.autoCancelled) {
+          // A table that waits for its unit or its day order waits for the user; the other files go on.
+          if (value.automatic === true && !value.awaiting_answer && !value.layout_model_trial && !item.autoCancelled) {
             if (item.columnsPending > 0) update(item, { autoHeld: true });
             else await followImport(item, token, true);
           }
@@ -576,14 +577,14 @@ export function createImportWorkflow(options) {
     finally { if (alive()) { reading = false; publish(); } }
     await drain();
   }
-  async function repreview(id, choices) {
+  async function repreview(id, choices, values) {
     const item = items.find(row => row.id === id);
     if (!item || !alive() || running || withdrawing || items.some(active) || !['ready', 'failed'].includes(item.phase)
         || !item.preview && !item.resume?.source_available) return;
-    await refreshPreview(item, choices);
+    await refreshPreview(item, choices, values);
     await drain();
   }
-  async function refreshPreview(item, choices) {
+  async function refreshPreview(item, choices, values) {
     const token = ++item.request;
     const revision = item.preview ? (item.phase === 'ready' ? readyRevision(item.preview) : undefined)
       : item.resume?.stage === 'ready' ? item.resume.request?.ready_revision : undefined;
@@ -600,6 +601,7 @@ export function createImportWorkflow(options) {
         mapping: item.preview?.feedback ? item.preview.mapping : item.mapping,
         ...(revision ? { ready_revision: revision } : {}),
         ...(choices ? { column_decisions: choices } : {}),
+        ...(values ? { region_values: values } : {}),
         ...(referenceChanged ? { reference_policy: item.referencePolicy ? 'transaction-reference-v1' : null } : {}) };
       let value;
       try {
@@ -609,8 +611,21 @@ export function createImportWorkflow(options) {
     } catch (failure) {
       if (!current(item, token)) return;
       if (obsolete(failure)) retirePreview(item, failure);
-      else update(item, { phase: item.preview ? 'ready' : 'failed', error: failure.message });
+      else if (values && item.preview) {
+        // The server kept the preview as it was, with its revision and its questions.
+        update(item, { phase: 'ready', dirty: false, error: failure.message });
+        if (item.preview.column_questions || item.preview.column_review_positions) void watchColumns(item);
+      } else update(item, { phase: item.preview ? 'ready' : 'failed', error: failure.message });
     }
+  }
+  // The user's unit or day order. For a finished import it opens the replacement first and answers there;
+  // the import stays as it is until the user confirms that preview.
+  async function answerValues(id, values) {
+    const item = items.find(row => row.id === id);
+    if (!item || !alive() || running || withdrawing || items.some(active) || item.dirty || !values.length) return;
+    item.autoHeld = item.autoSubmit = false;
+    if (item.phase === 'ready') return repreview(id, undefined, values);
+    await prepareReplacement(id, { manual_review: true }, values);
   }
   async function confirmColumns(id, receipts) {
     const item = items.find(row => row.id === id);
@@ -621,7 +636,7 @@ export function createImportWorkflow(options) {
     if (item.phase === 'ready') return repreview(id, choices);
     return prepareReplacement(id, { column_decisions: choices });
   }
-  async function prepareReplacement(id, intent) {
+  async function prepareReplacement(id, intent, values) {
     const item = items.find(row => row.id === id);
     if (!item || !alive() || running || withdrawing || items.some(active) || item.dirty) return;
     const previous = item.job?.result;
@@ -629,7 +644,7 @@ export function createImportWorkflow(options) {
       || item.job.withdrawn || item.job.source_available !== true
       || !options.client.previewLateColumns || !revisionFor(item) || items.some(row => row.phase === 'unknown')) return;
     running = true; publish();
-    try { await replaceSource(item, intent); } finally { if (alive()) { running = false; publish(); } }
+    try { if (await replaceSource(item, intent) && values) await refreshPreview(item, undefined, values); } finally { if (alive()) { running = false; publish(); } }
     await drain();
   }
   // Returns how the replacement preview reads the original, or false without one. `quiet`: nobody asked for it, so a refusal
@@ -809,7 +824,7 @@ export function createImportWorkflow(options) {
   return {
     snapshot: () => snapshot,
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
-    start, stop, query, reviewReference, withdraw, dispose, confirmColumns,
+    start, stop, query, reviewReference, withdraw, dispose, confirmColumns, answerValues,
     reviewMapping: id => prepareReplacement(id, { manual_review: true }),
     repreview: id => repreview(id),
     checkColumns(id, checked) {

@@ -9,6 +9,7 @@ import { captureDroppedFiles } from '../lib/directory-files';
 import { feedbackReason, unresolvedCount, ResolutionSummary, TableSummary, FeedbackSummary, ImportRecordEvidence, memberFigures } from './ImportDetails';
 import { createImportWorkflow, hasFixedPdfLayout, type ImportState, type ImportWorkflow, type ImportItem } from './import-workflow.mjs';
 import { buildImportTree, firstImportFile, importIcon, type ImportTreeNode } from './import-tree';
+import { unanswered } from './import-value-questions';
 import { ImportIcon, ImportTree, filesBookedNothing, filesUnread, importState, type ImportTreeDestination } from './ImportTree';
 import { ImportDataPreview } from './ImportDataPreview';
 import { ImportStepper } from './ImportStepper';
@@ -132,6 +133,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
   const resultElement = useRef<HTMLElement>(null);
   const inspectorElement = useRef<HTMLDivElement>(null);
   const focusInspector = useRef(false);
+  const [questionFocus, setQuestionFocus] = useState(0), answered = useRef<string | undefined>(undefined);
   const body = useRef<HTMLDivElement>(null);
   const footer = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -199,6 +201,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
       itemId: node.itemId, memberPath: destination.memberPath, sourceRow: destination.sourceRow,
       sequence: (previous?.sequence ?? 0) + 1, review: true,
     } : undefined);
+    if (destination.kind === 'question') setQuestionFocus(value => value + 1);
   };
   const openMenu = (node: ImportTreeNode, anchor: ImportMenuAnchor) => setMenu({ nodeId: node.id, anchor });
   const closeMenu = (restoreFocus = true) => {
@@ -223,7 +226,22 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
     focusInspector.current = false;
     element.scrollTop = 0; element.scrollLeft = 0; element.focus({ preventScroll: true });
   }, [inspectorCollapsed]);
+  useLayoutEffect(() => {
+    if (!questionFocus) return;
+    focusInspector.current = false;
+    const control = inspectorElement.current?.querySelector<HTMLSelectElement>('select[data-value-question="open"]');
+    control?.scrollIntoView?.({ block: 'center' }); control?.focus({ preventScroll: true });
+  }, [questionFocus]);
   const preview = item?.preview, complete = item?.phase === 'done', result = item?.job?.result;
+  useLayoutEffect(() => {
+    // The table is drawn anew for each preview: the keyboard stays where the answer was given.
+    if (!answered.current || item?.phase === 'previewing') return;
+    const control = [...inspectorElement.current?.querySelectorAll<HTMLSelectElement>('select[data-value-question]') ?? []]
+      .find(element => element.getAttribute('aria-label') === answered.current);
+    if (!control || control.disabled) return;
+    answered.current = undefined;
+    control.scrollIntoView?.({ block: 'nearest' }); control.focus({ preventScroll: true });
+  }, [item?.phase, preview, state.running]);
   const sourceReference = item?.referencePolicy && (preview?.reference_policy_basis === 'uniform35_source_header'
     || preview?.reference_policy_basis === 'rule_verified_source_columns' || preview?.reference_policy_basis === 'model_verified_source_columns');
   const referenceMember = preview?.layout_review?.members.length === 1 ? preview.layout_review.members[0] : undefined;
@@ -258,6 +276,8 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
   const stepConfirmed = steps.reduce((total, node, index) => total + (['done', 'failed', 'skipped'].includes(stepItems[index].phase) ? node.fileCount || 1 : 0), 0);
   const inspectable = !attachment && !!selected && (selected.kind === 'sheet' || selected.kind === 'file' && selected.children.length === 0);
   const documents = item && selected && inspectable ? documentsFor(item, selected) : [];
+  const openQuestion = !showResultDetails && !!item && ['ready', 'done'].includes(item.phase) && !item.job?.withdrawn && unanswered(documents);
+  const toQuestion = () => { setCollapsedInspector(null); setQuestionFocus(value => value + 1); };
   const evidence = inspectable ? (summary?.mapping_evidence ?? []).filter(row => !selected?.path || selected.memberPaths.includes(row.member_path)) : [];
   const samples = (preview?.preview ?? []).filter(row => !selected?.path || !row.source_member && selected.memberPaths.length <= 1 || selected.memberPaths.includes(row.source_member || ''));
   const examples = summary?.unresolved_examples ?? [...(feedback?.unresolved_examples ?? []), ...(feedback?.review_examples ?? [])];
@@ -352,8 +372,9 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
     <div className="ft-file-title-copy"><h3><ImportFileName name={selected?.name || item.filename} path={selected?.displayPath || selected?.path} /></h3>
       <div className="ft-file-outcomes" aria-label="当前文件导入结果">
         {item.job?.withdrawn ? <span>已撤回导入</span> : attachmentStatus ? <span data-tone={attachmentStatus.tone}>{attachmentStatus.label}</span> : countsKnown ? <>
-          <span>已导入 {(imported ?? 0).toLocaleString('zh-CN')} 行</span><span>重复 {(duplicates ?? 0).toLocaleString('zh-CN')} 行</span><span data-tone={needsReview ? 'warning' : undefined}>待核对 {needsReview.toLocaleString('zh-CN')} {unacceptedUnit}</span>{others > 0 && <span>未计入 {others.toLocaleString('zh-CN')} {unacceptedUnit}</span>}{counts.removed ? <span>已移除 {counts.removed.toLocaleString('zh-CN')} 行</span> : null}
-        </> : <span>{busy ? busyText(item) : item.phase === 'failed' ? '导入失败' : item.phase === 'skipped' ? '已跳过' : item.loadingMembers ? '读取回执中' : complete || unknown ? '处置待核对' : preview ? '预览待确认' : '等待识别'}</span>}
+          <span>已导入 {(imported ?? 0).toLocaleString('zh-CN')} 行</span><span>重复 {(duplicates ?? 0).toLocaleString('zh-CN')} 行</span>{openQuestion && needsReview ? <button type="button" className="ft-text-button" data-tone="warning" onClick={toQuestion}>待核对 {needsReview.toLocaleString('zh-CN')} {unacceptedUnit}</button>
+            : <span data-tone={needsReview ? 'warning' : undefined}>待核对 {needsReview.toLocaleString('zh-CN')} {unacceptedUnit}</span>}{others > 0 && <span>未计入 {others.toLocaleString('zh-CN')} {unacceptedUnit}</span>}{counts.removed ? <span>已移除 {counts.removed.toLocaleString('zh-CN')} 行</span> : null}
+        </> : openQuestion && item.phase === 'ready' ? <button type="button" className="ft-text-button" data-tone="warning" onClick={toQuestion}>待核</button> : <span>{busy ? busyText(item) : item.phase === 'failed' ? '导入失败' : item.phase === 'skipped' ? '已跳过' : item.loadingMembers ? '读取回执中' : complete || unknown ? '处置待核对' : preview ? '预览待确认' : '等待识别'}</span>}
       </div>
     </div>{directOriginal && actions?.sourceCopy && result?.source_id && originalAvailable && <button type="button" className="button secondary ft-open-copy" disabled={!!downloading} onClick={() => selectedFileAction('open')}><img src={nativeIcon || `/static/ui-icons/${importIcon(item.filename)}.svg`} width="18" height="18" alt="" />打开副本</button>}{selected && <button ref={moreButton} type="button" className="ft-more icon-button" aria-label="文件操作" aria-haspopup="menu"
       aria-expanded={menu?.anchor.trigger === moreButton.current && !!menu} aria-controls={menu ? menuId : undefined}
@@ -438,6 +459,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
             <ImportColumnMappings key={`${item.importId}:${preview?.ready_evidence?.revision}:${selected?.id}:${item.dirty}`}
               item={item} documents={documents} mappingRows={mappingRows} classified={classified} flow={flow}
               disabled={processing || state.withdrawing || anyUnknown} canApply={!!client.previewLateColumns} canAsk={!!client.askColumn}
+              onAnswer={control => { answered.current = control; }}
               onEdit={field => {
                 const editor = mappingEditor.current;
                 if (!editor) return;

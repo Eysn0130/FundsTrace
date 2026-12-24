@@ -849,6 +849,10 @@ class ImportPreview(ContractModel):
     column_questions: int = Field(default=0, ge=0, exclude_if=lambda count: not count)
     # No ready runtime: show pending positions without holding automatic imports.
     column_review_positions: int = Field(default=0, ge=0, exclude_if=lambda count: not count)
+    # A unit or a day/month order only the user can tell: a new upload waits for it, or for the user's own import.
+    awaiting_answer: bool = Field(default=False, exclude_if=lambda waits: not waits)
+    # Rows of tables the user did not answer for that this repreview books because of the answer.
+    answer_added_rows: int = Field(default=0, ge=0, exclude_if=lambda count: not count)
     reference_policy_available: bool = False
     reference_policy: Literal["transaction-reference-v1"] | None = None
     reference_policy_basis: ReferencePolicyBasis | None = None
@@ -941,6 +945,17 @@ class ColumnDecisionChoice(ContractModel):
     rejected_by_user: bool = Field(default=False, strict=True)
 
 
+class RegionValue(ContractModel):
+    """The user's answer to one question a preview lists (`table_summary.documents[].value_questions`): the unit of
+    its amounts (`unit`), of its blank unit cells (`unit_blank`) or of its balance (`balance_unit`), or the order of
+    day and month (`day_order`). `value` null takes the answer back."""
+    member_path: ReadyMember
+    header_row: PhysicalPosition
+    column: Annotated[int, Field(strict=True, ge=1, le=16384)]
+    reading: Literal["unit", "unit_blank", "balance_unit", "day_order"]
+    value: Literal["元", "角", "分", "千元", "万元", "same", "dmy", "mdy"] | None
+
+
 class RepreviewRequest(ContractModel):
     mode: Literal["A", "B"]
     mapping: dict[str, str]
@@ -953,6 +968,8 @@ class RepreviewRequest(ContractModel):
     # Repreview only: a commit uses what the preview froze. One batch, one
     # preview revision: any choice that does not hold refuses the whole batch.
     column_decisions: list[ColumnDecisionChoice] | None = Field(default=None, min_length=1, max_length=64)
+    # Repreview only, by itself: all of them hold, or the preview stays as it was.
+    region_values: list[RegionValue] | None = Field(default=None, min_length=1, max_length=512)
 
 
 class CommitRequest(RepreviewRequest):
@@ -1014,13 +1031,13 @@ class ImportModelMapping(ContractModel):
 
 class ImportColumnReading(ContractModel):
     """A money unit or a day/month order this import read a column by, or the heading row it read a table by
-    (no column, no value), where the original leaves it open."""
-    reading: Literal["unit", "day_order", "header_row"]
+    (no column, no value), where the original leaves it open: settled by a rule or answered by the user."""
+    reading: Literal["unit", "unit_blank", "balance_unit", "day_order", "header_row"]
     member_path: str
     header_row: int
     column: int | None
     value: str | None
-    decided_by: Literal["rule"]
+    decided_by: Literal["rule", "user"]
     proof_kind: str
     proof_version: str
     receipt_id: str

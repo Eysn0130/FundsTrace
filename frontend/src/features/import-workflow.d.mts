@@ -1,4 +1,4 @@
-import type { ColumnUseDecisions, ImportJob, ImportPreview, ImportSession } from '../../../contracts/api-v1';
+import type { ColumnUseDecisions, ImportJob, ImportPreview, ImportSession, RegionValue } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1, FundsCaseContextV1 } from '../panel/host';
 import type { FundsFeedbackPort } from '../feedback/Feedback';
 
@@ -47,6 +47,7 @@ export interface ImportWorkflow {
   reviewMapping(id: string): Promise<void>;
   confirmColumns(id: string, receipts: string[]): Promise<void>;
   rejectColumn(id: string, receipt: string): Promise<void>;
+  answerValues(id: string, values: RegionValue[]): Promise<void>;
   askColumn(id: string, position: string): Promise<void>;
   reviewReference(id: string): Promise<void>;
   edit(id: string, change: Partial<Pick<ImportItem, 'mode' | 'mapping' | 'marked' | 'selfAccounts' | 'selfAccountsText' | 'referencePolicy'>>): void;

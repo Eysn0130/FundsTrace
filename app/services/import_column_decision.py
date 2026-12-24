@@ -642,14 +642,16 @@ def receipt(request):
 
 
 def readings_receipt(request):
-    """Codes only, for the source's receipt: the units and day orders this import read its original by."""
+    """Codes only, for the source's receipt: the units and day orders this import read its original by,
+    settled by a rule or answered by the user."""
     from .decisions import import_readings
 
     return [{"reading": entry["reading"], "member_path": entry["member_path"], "header_row": entry["header_row"],
-             "column": entry["column"], "value": entry["value"], "decided_by": "rule",
+             "column": entry["column"], "value": entry["value"], "decided_by": entry.get("decided_by", "rule"),
              "proof_kind": entry["decision"]["proof"]["kind"], "proof_version": entry["decision"]["proof"]["version"],
              "receipt_id": entry["receipt_id"],
-             **({"basis": "凭余额先后推定"} if entry["reading"] == import_readings.DAY else {})}
+             **({"basis": "用户选定"} if entry.get("decided_by") == "user" else
+                {"basis": "凭余额先后推定"} if entry["reading"] == import_readings.DAY else {})}
             for entry in frozen_readings(request)]
 
 

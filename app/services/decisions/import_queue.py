@@ -1506,7 +1506,7 @@ def settle_headers(case_id, import_id, preview):
     return preview
 
 
-def settle_readings(case_id, import_id, preview):
+def settle_readings(case_id, import_id, preview, members=None):
     """Rules first: the unit or day order a region's balance chain singles out (`import_readings`).
 
     A day order also needs a second witness or many places (`import_readings._day_order`). A table whose reading the parser refuses is left out by itself:
@@ -1526,7 +1526,7 @@ def settle_readings(case_id, import_id, preview):
                  if question["reason_code"] in _READING_QUESTIONS}
         if layout is None or not asked:
             return preview
-        session, manifest, revision, members, regions, *_rest = layout
+        session, manifest, revision, ordinals, regions, *_rest = layout
         ends, profile = _region_ends(manifest, summary), imports._table_profile(session)
         held = import_column_decision.frozen_readings(json.loads(session["request_json"] or "{}"))
 
@@ -1535,7 +1535,8 @@ def settle_readings(case_id, import_id, preview):
                     "region_last_row": ends[key], "preview_revision": revision}
 
         if left is None:
-            left = _affordable(preview, sorted(asked & regions.keys() & ends.keys()))
+            left = _affordable(preview, sorted(key for key in asked & regions.keys() & ends.keys()
+                                               if members is None or key[0] in members))
         for key in left:
             # A region is read once for its answer, and again only after one of its own was taken.
             if key not in found:
@@ -1566,7 +1567,7 @@ def settle_readings(case_id, import_id, preview):
         for key in taken:
             headings, readings, _leaning = found[key]
             for reading, column, value in readings:
-                position = f"{revision[:12]}:{members.index(key[0])}:{key[1]}:{reading}{column}"
+                position = f"{revision[:12]}:{ordinals.index(key[0])}:{key[1]}:{reading}{column}"
                 _stage(case_id, import_id, revision, position,
                        import_readings.staged(scope(key), headings, reading, column, value, profile))
                 positions.append(position)
@@ -1646,7 +1647,7 @@ def _same_tables(left, found, documents):
     return list(tables.values())
 
 
-def apply_rules(case_id, import_id, preview):
+def apply_rules(case_id, import_id, preview, only=None):
     """Rules first: the balance-chain rule decides the open money, balance and
     direction columns of a ready preview, before any question and with no model.
 
@@ -1654,11 +1655,14 @@ def apply_rules(case_id, import_id, preview):
     itself where the rule decides nothing. Each decision is staged on the
     preview revision and admitted through the ordinary repreview entry, which
     proves it again over the retained original (import_column_decision).
+    `only`: the members the user just answered for; the rules have read the others already.
     """
     from app import import_balance_proof
     from .. import imports
 
-    preview = settle_readings(case_id, import_id, settle_headers(case_id, import_id, preview))
+    if only is None:
+        preview = settle_headers(case_id, import_id, preview)
+    preview = settle_readings(case_id, import_id, preview, only)
     layout = _layout(case_id, import_id, preview)
     if layout is None:
         return preview
@@ -1670,7 +1674,7 @@ def apply_rules(case_id, import_id, preview):
     receipts, looked, started = [], False, time.monotonic()
     # Too few rows for the chain's minimum: the original is not read again.
     eligible = [(key, fields) for key, fields, _targets, _private, _held in open_cells
-                if set(fields) & set(RULE_FIELDS) and key in ends and ends[key] - key[1] > import_balance_proof.MIN_STEPS]
+                if (only is None or key[0] in only) and set(fields) & set(RULE_FIELDS) and key in ends and ends[key] - key[1] > import_balance_proof.MIN_STEPS]
     for (member, header), fields in _affordable(preview, eligible):
         # What one repreview cannot take, or takes too long to read, is left to the questions.
         if len(receipts) + len(set(fields) & set(RULE_FIELDS)) > RULE_BATCH or (
