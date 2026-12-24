@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 
-from .. import analysis_snapshot, db, diagnostics
+from .. import analysis_snapshot, db, diagnostics, pdf_glyphs
 from .cases import ServiceError
 
 # The interpretation generation. Every change to how a registered original is
@@ -1125,6 +1125,10 @@ def _prepare(case_id, old, replacing, budget):
     new_id = preview["import_id"]
     try:
         imports.share_original(old, new_id)
+        kept = json.loads(db.q_raw("select request_json from import_sessions where import_id=?", [new_id])[0]["request_json"] or "{}")
+        if pdf_glyphs.PASSING & {*(kept.get(imports._PDF_MEMBERS) or {}).values()}:
+            # A PDF was not read to its end this time: never settled as this generation's reading.
+            raise ServiceError(409, imports.PDF_INTERRUPTED, imports._errors[imports.PDF_INTERRUPTED])
         if (preview.get("automatic") is not True or preview.get("mode") != frozen.get("mode")
                 or preview.get("mapping") != frozen.get("mapping") or _new_mapped_column(preview, old)):
             raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
@@ -1220,6 +1224,15 @@ class _NeedsReview(Exception):
     """The write found rows to hold that its preview did not: nothing is written."""
 
 
+# What a write may refuse in one original alone: it holds a file another registration holds under
+# another scope, or a PDF in it was not read to its end this time.
+_REFUSALS = frozenset(("evidence_context_overlap", "historical_evidence_overlap", "pdf_read_interrupted"))
+
+
+class _Refused(Exception):
+    """The write refused one original (source, reason) that its preview accepted: nothing is written yet."""
+
+
 def _record_count(case_id):
     return db.q_raw("select count(*) n from import_records where case_id=?", [case_id])[0]["n"]
 
@@ -1295,8 +1308,10 @@ def _withdraw_originals(case_id, batches, *, serial=False):
     return defer_events
 
 
-def reread_case(case_id):
+def reread_case(case_id, left=None):
     """Re-read one case; returns ``current``, ``unchanged``, ``waiting``, ``review``, ``deferred`` or ``failed``.
+
+    ``left``: {source: reason} the write of an earlier pass refused; they are listed and the rest is read.
 
     A case this generation already read is read again only for originals that were unreadable
     then and are back (``_due``): that is the same upgrade. It keeps the case's state, its
@@ -1339,6 +1354,9 @@ def reread_case(case_id):
     budget = [0 if low_memory else _PARSED_RECORDS]
     try:
         for done, old in enumerate(sources, 1):
+            if reason := (left or {}).get(old["import_id"]):
+                skipped.append(_review_item(old, reason))
+                continue
             try:
                 prepared.append((old, *_prepare(case_id, old, frozenset({old["import_id"]}), budget)))
             except ServiceError as error:
@@ -1382,11 +1400,18 @@ def reread_case(case_id):
                 held = []
                 for index, (old, new_id, parsed, expected) in enumerate(prepared):
                     prepared[index] = (old, new_id, None, expected)  # the write owns and releases it
-                    if defer_events:
-                        imports._run(new_id, parsed, defer_events=True)
-                    else:
-                        imports._run(new_id, parsed)
+                    try:
+                        if defer_events:
+                            imports._run(new_id, parsed, defer_events=True)
+                        else:
+                            imports._run(new_id, parsed)
+                    except ServiceError as error:
+                        if error.code not in _REFUSALS:
+                            raise
+                        raise _Refused(old["import_id"], error.code) from None
                     stage = db.q_raw("select stage,error_code from import_sessions where import_id=?", [new_id])[0]
+                    if stage["stage"] != "done" and stage["error_code"] in _REFUSALS:
+                        raise _Refused(old["import_id"], stage["error_code"])
                     if stage["stage"] != "done":
                         raise RuntimeError(f"re-read import ended {stage['stage']} {stage['error_code']}")
                     # By original row, not by number: a row held now that its preview accepted
@@ -1461,6 +1486,14 @@ def reread_case(case_id):
                      **_unreachable(previous, "review"))
         _drain_folders()
         return "review"
+    except _Refused as refused:
+        # Only this original meets another one's new rows: it is listed, and the rest is read without it.
+        _discard(prepared, staging)
+        with db.transaction():
+            if not restoring:
+                _set(case_id, staging_dir=None, state=previous.get("state") or "pending", attempts=previous.get("attempts") or 0)
+        _drain_folders()
+        return reread_case(case_id, {**(left or {}), refused.args[0]: refused.args[1]})
     except _Moved:
         _discard(prepared, staging)
         with db.transaction():

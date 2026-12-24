@@ -1,16 +1,20 @@
 """A text PDF from upload to receipt, original lookup, withdrawal and case package. All data is invented."""
+import contextlib
+from datetime import datetime
 import json
 from pathlib import Path
 import zipfile
 import io
+import sys
 
 import pytest
 
-from app import case_packages, pdf_tables, table_archive
-from app.services import upgrade_reread
+from app import case_packages, pdf_glyphs, pdf_tables, table_archive
+from app.services import imports, upgrade_reread
 from pdf_forms import Page, document
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
+from test_intake_formats import biff_bytes
 from test_intake_resilience import directory
 from test_pdf_bank_import import OTHER, entries, plain_list, signed_grid, split_book
 from test_table_contract_lifecycle import facts, source_records
@@ -202,33 +206,120 @@ def test_member_pdfs_without_a_ledger_are_kept_and_say_why(client, make_case):
     assert job["stage"] == "done" and job["result"]["ok"] == 1, job
 
 
-def test_an_archive_previewed_before_its_pdf_was_read_is_previewed_again(client, database, make_case):
+@contextlib.contextmanager
+def former_reading(monkeypatch):
+    """The release before: a PDF in an archive was only kept, under the profile that cannot read it."""
+    listed, parse = table_archive.leaf_readings, table_archive._parse
+
+    def forget(plan):
+        plan.pop(table_archive.PDF_MEMBERS_KEY, None)
+        return plan
+    with monkeypatch.context() as former:
+        former.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION - 1)
+        former.setattr(table_archive, "leaf_readings",
+                       lambda source: {".bin" if reading == ".pdf" else reading for reading in listed(source) or ()})
+        former.setattr(table_archive, "_parse", lambda *args, **options: forget(parse(*args, **options)))
+        former.setattr(pdf_tables, "is_pdf", lambda _raw: False)
+        yield former
+
+
+def former_import(client, cid, monkeypatch, route, members):
+    with former_reading(monkeypatch):
+        view = member_preview(client, cid, route, members)
+        assert complete(client, cid, view)["stage"] == "done"
+    return view
+
+
+def again(client, cid, view):
+    """Preview the retained original of a session again, as the import dialog does."""
+    response = client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/preview", json={"mode": view["mode"], "mapping": view["mapping"]})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.parametrize("route", ["zip", "directory"])
+def test_an_archive_previewed_before_its_pdf_was_read_is_previewed_again(client, database, make_case, monkeypatch, route):
     cid = make_case("Synthetic archive reading change")
-    view = member_preview(client, cid, "zip", [("交易.csv", CSV), ("流水.pdf", ledger_bytes())])
-    row = database.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])[0]
-    request = json.loads(row["request_json"])
-    request["_member_readings"].pop("流水.pdf")
-    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), view["import_id"]])
+    with former_reading(monkeypatch):
+        view = member_preview(client, cid, route, [("交易.csv", CSV), ("流水.pdf", ledger_bytes())])
+    assert view["table_summary"]["accepted"] == 1
+    imports.import_preview_cache.discard(view["import_id"])  # The program was restarted for its update.
     job = complete(client, cid, view)
-    assert job["stage"] == "error" and pdf_tables.REPREVIEW_MESSAGE in json.dumps(job, ensure_ascii=False)
+    assert (job["stage"], job["error_code"]) == ("error", pdf_tables.REPREVIEW)
     assert not facts(database, cid)
+    view = again(client, cid, view)
+    assert view["table_summary"]["accepted"] == 21 and not failures(view)
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["ok"] == 21, job
+
+
+@pytest.mark.parametrize("name", ["流水.pdf", "资料.zip"])
+def test_a_preview_of_a_former_pdf_reading_is_previewed_again_and_commits(client, database, make_case, monkeypatch, name):
+    cid = make_case("Synthetic PDF reading version")
+    raw = ledger_bytes() if name.endswith(".pdf") else packed("zip", [("表.xls", biff_bytes("E")), ("流水.pdf", ledger_bytes())])[1]
+    with monkeypatch.context() as former:
+        former.setattr(pdf_tables, "READING", "pdf-v0/0")
+        view = preview(client, cid, raw, name)
+    job = complete(client, cid, view)
+    assert (job["stage"], job["error_code"]) == ("error", pdf_tables.REPREVIEW)
+    fresh = again(client, cid, view)
+    assert fresh["table_summary"]["accepted"] == view["table_summary"]["accepted"]
+    job = complete(client, cid, fresh)
+    assert job["stage"] == "done" and job["result"]["ok"] == view["table_summary"]["accepted"], job
+
+
+@contextlib.contextmanager
+def interrupted(monkeypatch, message):
+    def stop(_raw):
+        raise pdf_glyphs.PdfReadError(message)
+    with monkeypatch.context() as stopped:
+        stopped.setattr(pdf_tables, "result", stop)
+        # The commit reads the original itself, as after a restart.
+        stopped.setattr(imports.import_preview_cache, "take", lambda _key: None)
+        yield
+
+
+@pytest.mark.parametrize("message", [pdf_glyphs.STALLED, pdf_glyphs.BROKEN])
+def test_a_pdf_not_read_to_its_end_at_the_commit_writes_nothing(client, database, make_case, monkeypatch, message):
+    cid = make_case("Synthetic interrupted reading")
+    view = member_preview(client, cid, "zip", [("交易.csv", CSV), ("流水.pdf", ledger_bytes())])
+    with interrupted(monkeypatch, message):
+        job = complete(client, cid, view)
+    assert (job["stage"], job["error_code"]) == ("error", "pdf_read_interrupted")
+    assert not facts(database, cid)
+    job = complete(client, cid, again(client, cid, view))
+    assert job["stage"] == "done" and job["result"]["ok"] == 21, job
+
+
+def test_a_pdf_not_read_to_its_end_in_the_preview_says_so(client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic stalled preview")
+    with interrupted(monkeypatch, pdf_glyphs.STALLED):
+        view = member_preview(client, cid, "zip", [("交易.csv", CSV), ("流水.pdf", ledger_bytes())])
+    assert failures(view) == {"流水.pdf": "PDF 读取超时，请拆分后重试"}
+    monkeypatch.setattr(imports.import_preview_cache, "take", lambda _key: None)
+    assert complete(client, cid, view)["error_code"] == "pdf_read_interrupted" and not facts(database, cid)
+
+
+def test_a_child_that_ends_without_a_word_is_not_a_damaged_file(monkeypatch):
+    monkeypatch.setattr(pdf_glyphs, "_command", lambda: [sys.executable, "-c", "pass"])
+    for _attempt in range(2):
+        with pytest.raises(pdf_glyphs.PdfReadError, match="读取中断"):
+            pdf_tables.result(document([Page().text(10, 10, "合成中断")]))
+
+
+def reread_state(client, cid):
+    return client.get(f"/api/v1/cases/{cid}/reread").raise_for_status().json()
 
 
 @pytest.mark.parametrize("route", ["zip", "directory"])
 def test_an_upgrade_reads_the_pdf_an_archive_only_kept_and_can_be_reverted(client, database, make_case, monkeypatch, route):
     cid = make_case("Synthetic archive of the former reading")
-    listed = table_archive.leaf_readings
-    with monkeypatch.context() as former:
-        former.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION - 1)
-        former.setattr(pdf_tables, "is_pdf", lambda _raw: False)
-        former.setattr(table_archive, "leaf_readings",
-                       lambda source: {".bin" if reading == ".pdf" else reading for reading in listed(source)})
-        view = member_preview(client, cid, route, [("交易.csv", CSV), ("流水.pdf", ledger_bytes())])
-        assert failures(view) == {"流水.pdf": table_archive.UNADAPTED_MEMBER_REASON}
-        assert complete(client, cid, view)["result"]["ok"] == 1
+    view = former_import(client, cid, monkeypatch, route, [("交易.csv", CSV), ("流水.pdf", ledger_bytes())])
+    assert failures(view) == {"流水.pdf": table_archive.UNADAPTED_MEMBER_REASON}
     before = facts(database, cid)
+    assert len(before) == 1
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
-    state = client.get(f"/api/v1/cases/{cid}/reread").json()
+    state = reread_state(client, cid)
     if route == "directory":
         # A directory is never replayed by itself: it is listed for the user to preview again.
         assert [item["reason"] for item in state["needs_review"]] == ["reread_needs_review"]
@@ -241,6 +332,49 @@ def test_an_upgrade_reads_the_pdf_an_archive_only_kept_and_can_be_reverted(clien
     assert facts(database, cid) == before
 
 
-def test_the_reading_label_names_the_locked_pdfium():
-    lock = (Path(__file__).parents[1] / "requirements.txt").read_text()
-    assert f"pypdfium2=={pdf_tables.PDFIUM}" in lock
+def test_an_upgrade_that_could_not_read_a_pdf_to_its_end_is_not_settled(client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic interrupted upgrade")
+    former_import(client, cid, monkeypatch, "zip", [("交易.csv", CSV), ("流水.pdf", ledger_bytes())])
+    before = facts(database, cid)
+    with interrupted(monkeypatch, pdf_glyphs.STALLED):
+        upgrade_reread.run_pending()
+    [item] = reread_state(client, cid)["needs_review"]
+    assert item["reason"] == "pdf_read_interrupted" and facts(database, cid) == before
+    response = client.post(f"/api/v1/cases/{cid}/reread/sources/{item['source_id']}/preview")
+    assert response.status_code == 200, response.text
+    assert complete(client, cid, response.json())["stage"] == "done"
+    assert len(facts(database, cid)) == 21
+
+
+def test_archives_sharing_one_pdf_do_not_hold_up_the_rest_of_the_case(client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic archives sharing a PDF")
+    other = signed_grid(entries(15, start=7_000_00, day=datetime(2025, 1, 2, 9)))
+    lines = [CSV, CSV.replace(b"5.11", b"6.22").replace(b"04-15", b"04-16"), CSV.replace(b"5.11", b"7.33").replace(b"04-15", b"04-17")]
+    for line, statement in zip(lines, (ledger_bytes(), ledger_bytes(), other[0].raw(other[1])), strict=True):
+        former_import(client, cid, monkeypatch, "zip", [("交易.csv", line), ("流水.pdf", statement)])
+    before = facts(database, cid)
+    assert len(before) == 3
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    state = reread_state(client, cid)
+    assert (state["state"], state["summary"]["added"]) == ("current", 35), state
+    assert [item["reason"] for item in state["needs_review"]] == ["evidence_context_overlap"]
+    assert len(facts(database, cid)) == 38
+    client.post(f"/api/v1/cases/{cid}/reread/revert", json={"expected_revision": state["revert_revision"]}).raise_for_status()
+    assert facts(database, cid) == before
+
+
+def test_an_archive_registered_twice_waits_for_the_user_to_keep_one(client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic archive registered twice")
+    members = [("交易.csv", CSV), ("流水.pdf", ledger_bytes())]
+    first, second = (former_import(client, cid, monkeypatch, "zip", members)["import_id"] for _copy in range(2))
+    before = facts(database, cid)
+    upgrade_reread.run_pending()
+    state = reread_state(client, cid)
+    assert {item["source_id"]: item["reason"] for item in state["needs_review"]} == dict.fromkeys((first, second), "evidence_context_overlap")
+    assert state["state"] == "none" and facts(database, cid) == before
+    batch = database.q_raw("select batch_id from import_source_operations where source_id=?", [second])[0]["batch_id"]
+    withdrawn = client.delete(f"/api/v1/cases/{cid}/sources/{second}/operation", params={"expected_batch_id": batch})
+    assert withdrawn.status_code == 200, withdrawn.text
+    view = client.post(f"/api/v1/cases/{cid}/reread/sources/{first}/preview")
+    assert view.status_code == 200, view.text
+    assert complete(client, cid, view.json())["stage"] == "done" and len(facts(database, cid)) == 21

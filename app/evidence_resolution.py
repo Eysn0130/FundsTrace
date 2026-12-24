@@ -1659,7 +1659,7 @@ def reject_historical_overlap(case_id, plan, excluded=()):
                     continue
                 if current_scope != old_scope and (not current_scope or not old_scope or current_scope.startswith("unscoped:") or old_scope.startswith("unscoped:")):
                     from .services.cases import ServiceError
-                    raise ServiceError(409, "evidence_context_overlap", "相同原件已有未确定的来源范围，本次补充上下文无法安全衔接，未重复入账；请仅补辅助资料，或在新案件导入完整目录")
+                    raise ServiceError(409, "evidence_context_overlap", f"相同原件（{record['member_path']}）已有未确定的来源范围，本次补充上下文无法安全衔接，未重复入账；请仅补辅助资料，或在新案件导入完整目录")
     if previous:
         for row in plan["rows"]:
             record = records[row["_source_row"]]

@@ -142,6 +142,9 @@ UPLOAD_KEPT_KEY = "_upload_kept"
 def nothing_kept_message(unread):
     listed = "；".join(f"{path}（{reason}）" for path, reason in unread[:5])
     return f"压缩包或文件夹中的文件都已损坏、加密、为空或文字编码无法识别，没有可以收下的资料：{listed}"
+# {member path: what became of a PDF member}: its reading's label, why it could not be
+# read, or PDF_MEMBER_KEPT. The commit must find what the preview showed.
+PDF_MEMBERS_KEY, PDF_MEMBER_KEPT = "_pdf_members", "kept"
 # Package limits an upload may exceed as a whole and still be imported in
 # batches of whole members, each batch keeping every limit.
 BATCH_LIMIT_ERRORS = frozenset(("反馈包成员数超出安全处理范围", "反馈包累计展开量超出安全处理范围", "反馈包记录数超出安全处理范围"))
@@ -2272,8 +2275,8 @@ def plain_member_reason(reason):
     """Plain wording for why a member was not imported; the reader's own message stays the detail."""
     if reason in _PLAIN_MEMBER_REASONS or reason.endswith("：未识别表头"):
         return reason
-    if reason.endswith(pdf_tables.NOT_IMPORTED) and reason != pdf_glyphs.DAMAGED:
-        return reason.removesuffix(pdf_tables.NOT_IMPORTED)
+    if pdf_tables.NOT_IMPORTED in reason and reason != pdf_glyphs.DAMAGED:
+        return reason.replace(pdf_tables.NOT_IMPORTED, "")
     if "损坏" in reason and "加密" in reason:
         return "文件损坏、加密或不是能识别的表格"
     if "密码" in reason or "加密" in reason:
@@ -2560,9 +2563,14 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                     # Keep no second chunk buffer through member interpretation.
                     chunks.clear()
                     import_progress.next_member(0 if depth else size)
-                    if (member_isolation and suffix in {".pdf", ".xls"} and pdf_tables.is_pdf(payload)
-                            and profile in XLS_EVIDENCE_PROFILES and not (pdf_member_observations or trial_members)):
-                        # A text PDF is read as its tables, as the same file alone.
+                    as_pdf = (member_isolation and suffix in {".pdf", ".xls"} and pdf_tables.is_pdf(payload)
+                              and not (pdf_member_observations or trial_members))
+                    if as_pdf:
+                        # A text PDF is read as its tables, as the same file alone. A session
+                        # previewed before that has a profile that only keeps it.
+                        as_pdf = profile in XLS_EVIDENCE_PROFILES
+                        plan.setdefault(PDF_MEMBERS_KEY, {})[path] = pdf_tables.READING if as_pdf else PDF_MEMBER_KEPT
+                    if as_pdf:
                         plan.setdefault("_member_readings", {})[path] = pdf_tables.READING
                         suffix = ".xls"
                     elif member_isolation and not metadata:
@@ -2595,7 +2603,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                         part = pdf_text_observations.archive_plan(payload, path) or import_attachments.plan(payload, path)
                         merge(part, path, prefix)
                     elif suffix not in (".csv", ".tsv", ".txt", ".xlsx") and not (
-                            suffix == ".xls" and profile in XLS_EVIDENCE_PROFILES):
+                            suffix == ".xls" and profile in XLS_EVIDENCE_PROFILES
+                            or suffix == ".pdf" and member_isolation and not payload):
                         merge(import_attachments.plan(payload, path), path, prefix)
                     elif member_isolation and not payload:
                         retained[path] = EMPTY_MEMBER_REASON
@@ -2656,7 +2665,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
 
                             def member_parse(**extra):
                                 return table_import.parse(
-                                            io.BytesIO(payload), suffix=suffix,
+                                            io.BytesIO(payload), suffix=suffix, _pdf=as_pdf,
                                             profile=member_profile,
                                             _ordinary_source_posting=ordinary_source_posting,
                                             reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
@@ -2679,7 +2688,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 part = (_auxiliary(payload, path, header, encoding, role, evidence=profile in EVIDENCE_PROFILES and not source_auxiliary,
                                                    native_observations=native_observations, delimiter=delimiter) if role
                                         else table_import.parse(
-                                            io.BytesIO(payload), suffix=suffix,
+                                            io.BytesIO(payload), suffix=suffix, _pdf=as_pdf,
                                             profile=member_profile,
                                             _ordinary_source_posting=ordinary_source_posting,
                                             reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
@@ -2749,6 +2758,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 part = _unreadable_member(payload, path)
                             elif member_isolation and str(error) not in _PACKAGE_MEMBER_ERRORS:
                                 retained[path] = str(error)
+                                if as_pdf:
+                                    plan[PDF_MEMBERS_KEY][path] = str(error)
                                 part = _unreadable_member(payload, path, reason=str(error), policy=member_isolation)
                             else:
                                 raise

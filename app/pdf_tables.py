@@ -1592,9 +1592,6 @@ def is_pdf(head):
 # Reading an original costs seconds and the same one is read for its preview, its
 # commit and every cell lookup, so the last few results are kept, packed.
 _KEPT_BYTES = 48 * 1024 * 1024
-# Failures that may lie in the machine or the moment, not in the original.
-_PASSING = frozenset((pdf_glyphs.CANCELLED, pdf_glyphs.UNAVAILABLE, pdf_glyphs.STALLED,
-                      pdf_glyphs.TOO_LARGE, pdf_glyphs.DAMAGED))
 _kept, _keeping = OrderedDict(), threading.Lock()
 
 
@@ -1609,7 +1606,7 @@ def result(raw):
         try:
             found = read(raw)
         except pdf_glyphs.PdfReadError as error:
-            if str(error) in _PASSING:
+            if str(error) in pdf_glyphs.PASSING or str(error) == pdf_glyphs.TOO_LARGE:  # Memory counts there too.
                 raise
             # A letter or a scan in an archive is not read again for its commit.
             found = error
