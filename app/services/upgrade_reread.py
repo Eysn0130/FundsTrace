@@ -1194,6 +1194,16 @@ def _held_at_write(case_id, import_id):
         [case_id, import_id, list(HELD_DISPOSITIONS)])}
 
 
+def _counted_rows(case_id, import_ids):
+    """{source: its original rows that count, or repeat a counted posting}."""
+    found = {}
+    for row in db.q_raw("""select distinct source_id, member_path, source_row from import_records
+                           where case_id=? and source_id in (select unnest(?::varchar[])) and disposition in ('imported','duplicate')""",
+                        [case_id, sorted(import_ids)]):
+        found.setdefault(row["source_id"], set()).add((row["member_path"], int(row["source_row"])))
+    return found
+
+
 def _queue_folder(path):
     """Inside a transaction: a revision folder no longer needed, deleted after the commit."""
     if path:
@@ -1433,6 +1443,9 @@ def _reread_pass(case_id, left):
                 _hold(case_id, dict(zip(old_ids, new_ids)))
                 if not appending:
                     _snapshot(case_id, staging)
+                # A file also registered by a source that keeps its former reading: its rows would
+                # wait beside that source's, and go with it when it is withdrawn.
+                counted = _counted_rows(case_id, [source for source in old_ids if sharing.get(source, set()) - set(old_ids)])
                 # An appended mapping lives in the previous snapshot directory.
                 # Complete event checks before writing into that retained tree.
                 defer_events = _withdraw_originals(
@@ -1457,7 +1470,10 @@ def _reread_pass(case_id, left):
                         raise RuntimeError(f"re-read import ended {stage['stage']} {stage['error_code']}")
                     # By original row, not by number: a row held now that its preview accepted
                     # needs the user, even when as many others were released (review L4).
-                    if found := _held_at_write(case_id, new_id) - expected:
+                    waiting = _held_at_write(case_id, new_id)
+                    if waiting & expected & counted.get(old["import_id"], set()):
+                        raise _Refused(old["import_id"], "reread_needs_review")
+                    if found := waiting - expected:
                         if old["import_id"] in together:
                             # A source it was to be replaced with stays as it was read.
                             raise _Refused(old["import_id"], "reread_needs_review")

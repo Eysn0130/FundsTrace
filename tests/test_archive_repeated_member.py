@@ -442,3 +442,31 @@ def test_an_upgrade_reads_an_archive_anew_whose_second_name_always_waited(client
     state = client.get(f"/api/v1/cases/{cid}/reread").json()
     assert (state["state"], state["needs_review"]) == ("current", []), state
     assert facts(database, cid) == expected
+
+
+@pytest.mark.parametrize("other", [False, True])
+@pytest.mark.parametrize("names", [("甲",), (FIRST, SECOND)])
+@pytest.mark.parametrize("first", ["zip", "directory"])
+def test_an_upgrade_leaves_rows_shared_with_a_source_it_cannot_read_again(client, database, make_case, first, names, other):
+    raw = encoded("csv", lines(3) if len(names) == 1 else [row[2:] for row in lines(3, reference=False)])
+    packed = [(f"{name}.csv", raw) for name in names] + [OTHER] * other
+    items = [("zip", packed), ("directory", [packed[0], *([OTHER] if len(packed) == 1 else [])])]
+    cid = make_case("Synthetic upgrade beside a directory")
+    for item in items if first == "zip" else items[::-1]:
+        result = imported(client, cid, item)
+        if item[0] == "directory":
+            directory = result
+    before = facts(database, cid)
+    database.x("update flows set summary='旧读法' where case_id=?", [cid])
+    for session in database.q_raw("select import_id,request_json from import_sessions where case_id=? and stage='done'", [cid]):
+        request = json.loads(session["request_json"])
+        request.pop(imports.GENERATION_KEY, None)
+        database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), session["import_id"]])
+    database.x("update case_rereads set generation=0 where case_id=?", [cid])
+    upgrade_reread.run_pending()
+    # A directory waits for the user; the archive sharing its file waits with it, every row where it was.
+    assert len(client.get(f"/api/v1/cases/{cid}/reread").json()["needs_review"]) == 2
+    assert len(facts(database, cid)) == len(before)
+    withdraw(client, cid, directory)
+    left = {row["id"] for row in database.q_raw("select id from flows where case_id=?", [cid])}
+    assert len(left) == 3 + 3 * other
