@@ -11,7 +11,7 @@ export function mountArchives(seat){
   const list=make('div',null,'ft-archive-list');seat.replaceChildren(controls,list);
   const dock=window.agentPreviewDock;
   const lifetime=new AbortController();
-  let records=[],caseNames=new Map(),generation=0,disposed=false,readable=false;
+  let records=[],caseNames=new Map(),generation=0,disposed=false,readable=false,partial=false;
   function render(){
     if(!readable)return;
     const term=search.value.trim().toLocaleLowerCase();
@@ -59,6 +59,11 @@ export function mountArchives(seat){
       list.append(group);
     }
     if(!rows.length)list.append(make('p',term||cases.value?'没有符合条件的会话':'暂无已归档的会话','fta-description'));
+    if(partial)unread('部分历史会话暂时无法读取');
+  }
+  function unread(message){
+    const line=make('p',message,'fta-description'),retry=make('button','重试');
+    line.setAttribute('role','status');retry.type='button';retry.onclick=load;list.append(line,retry);
   }
   async function load(){
     const request=++generation;
@@ -67,15 +72,17 @@ export function mountArchives(seat){
     const selected=cases.value;cases.replaceChildren(new Option('所有案件',''));for(const [id,name] of names)cases.add(new Option(name,id));
     cases.value=names.has(selected)?selected:'';
     try{
-      const native=historyAvailable()?(await historyRequest({op:'archived'})).items:[];
+      const found=historyAvailable()?await historyRequest({op:'archived'}):{items:[]},native=found.items;
       if(disposed||generation!==request)return;
       const merged=new Map(native.map(r=>[r.caseId+'/'+r.sessionId,r]));
       for(const r of dock?.archivedRecords?.()||[])merged.set(r.caseId+'/'+r.sessionId,r);
-      records=[...merged.values()];readable=true;render();
+      records=[...merged.values()];partial=found.incomplete===true;
+      // Nothing listed because nothing could be read is a failure, not an empty archive.
+      if(partial&&!records.length)throw Error('Archive unreadable');
+      readable=true;render();
     }catch{
       if(disposed||generation!==request)return;
-      list.replaceChildren(make('p','无法读取已归档的会话','fta-description'));
-      const retry=make('button','重试');retry.onclick=load;list.append(retry);
+      list.replaceChildren();unread('无法读取已归档的会话');
     }
   }
   search.oninput=sort.onchange=cases.onchange=render;
