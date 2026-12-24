@@ -1759,7 +1759,7 @@ def flagged_books(facts):
         # Six rows or more of one flag, all interest received but a few, and every balance but the first closing
         # with the one before, at a deposit's yearly rate: no rule of leaving rows out explains that.
         one_flag = (not same and len(against) >= 6 and len(against) + 1 >= len(spoken)
-                    and sum(bool(fact.get("earned")) and moved[fact["row"]] == {"in"} for fact in proved) * 2 > len(against)
+                    and sum(bool(fact.get("earned")) and moved.get(fact["row"]) == {"in"} for fact in proved) * 2 > len(against)
                     and _deposit_interest(ledger, moved))
         turnable = meaning == "held" and solvent and (both or one_flag) and starting * 5 < len(against)
         if meaning == "owed" and same * 10 <= len(against):
@@ -1789,7 +1789,7 @@ def flagged_books(facts):
                 # The balance of a debt rises with money out: what moves with the flag is what stands against it. The
                 # title has told what the balance is, so one row that moves the other way shows the flag idle.
                 printed = _movements(ledger, clocks=False)
-                contrary = {fact["row"] for fact in proved if moved[fact["row"]] == {fact["flag"]} == printed.get(fact["row"])}
+                contrary = {fact["row"] for fact in proved if moved.get(fact["row"]) == {fact["flag"]} == printed.get(fact["row"])}
                 agreeing = any(moved.get(fact["row"]) == {_turned(fact["flag"])} for fact in ledger if fact["flag"])
                 ready = verdict in {"rows", "question", "stand"}
             if (ready and agreeing and len(contrary) * 2 > unclosed
@@ -1895,7 +1895,9 @@ def flag_outcomes(books, proven, paired):
         debt = verdict in {"owing", "unshown"} or (
             verdict not in CONSTANT and any(fact.get("card_named") for fact in ledger)
             and _titled_debt(ledger, _balance_meaning(ledger, moved)[0]))
-        contra = {fact["row"] for fact in ledger if _plain_flag(fact) and (debt or not fact.get("reversal"))
+        # A reversal in money held, and a refund its own two balances prove, are read by the balance below.
+        contra = {fact["row"] for fact in ledger if _plain_flag(fact)
+                  and (debt or not (fact.get("reversal") or fact["refund"] and fact.get("witness")))
                   and moved.get(fact["row"]) == {fact["flag"] if debt else _turned(fact["flag"])}}
         kept = ((verdict in {"rows", "stand", "owing", "unshown"} or verdict == "question" and not against) and contra
                 and len({fact["flag"] for fact in ledger if fact["flag"]}) == 1 and not _reads_upwards(ledger, debt))

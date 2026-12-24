@@ -993,3 +993,26 @@ def test_three_rows_against_their_flag_are_asked_about_unless_printed_latest_fir
     assert _undecided(records) == [] and _money_flows(client, case_id) == _flows(
         A, [("in" if flag == "进" else "out", f"{amount}.00", "") for amount in amounts])
     assert bool(_asked(records)) == asked
+
+
+@pytest.mark.parametrize("word", ["退款", "退货"])
+@pytest.mark.parametrize("flag", ["进", "出"])
+def test_a_refund_its_own_two_balances_prove_keeps_their_direction(client, make_case, flag, word):
+    headers = [*HEADERS[:5], "交易前账面余额", "交易后账面余额", *HEADERS[6:]]
+    balance, rows, sign = Decimal(9000), [], 1 if flag == "进" else -1
+    for number, amount in enumerate((300, 57, 41, 60, 11, 25, 130, 19, 72, 88, 31, 44)):
+        before, balance = balance, balance + (-sign if number == 4 else sign) * amount
+        rows.append([f"2030-01-{number + 1:02d} 09:00:00", A, B, f"{amount}.00", flag, f"{before:.2f}", f"{balance:.2f}", "CNY",
+                     word if number == 4 else "转账"])
+    case_id, records = _read(client, make_case, rows, body=_csv(headers, rows))
+    back = (A, B, "11.00") if flag == "进" else (B, A, "11.00")
+    assert _undecided(records) == [] and back in _money_flows(client, case_id)
+
+
+@pytest.mark.parametrize("flag,way", [("出", "out"), ("进", "in")])
+def test_a_card_titled_bill_with_a_row_without_a_time_is_read(client, make_case, flag, way):
+    moves = [(way, f"{amount}.00", "") for amount in (300, 57, 41, 60, 11, 25, 130, 19)]
+    rows = _book(A, moves, start="5000.00", owed=True)
+    rows[4][0] = ""
+    case_id, records = _read(client, make_case, rows, body=_csv(["信用卡账单明细"], [HEADERS, *rows]))
+    assert len(_money_flows(client, case_id)) >= len(rows) - 1 and flag == rows[0][4]
