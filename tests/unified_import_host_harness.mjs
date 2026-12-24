@@ -250,8 +250,8 @@ for (const second of ['answers', 'fails']) {
     const h = harness(undefined, undefined, { fetch: path => path.endsWith('/imports/selections')
       ? new Promise(resolve => waiting.push(resolve)) : { ok: true, json: async () => ({ case_id: path.split('/')[4], items: [] }) } });
     const owed = { ok: true, json: async () => ({ case_id: '2', items: [entry('b.csv')] }) };
-    await h.api.restore(); await turns();
-    waiting.shift()({ ok: true, json: async () => ({ case_id: '1', items: [] }) }); await turns();
+    const opened = h.api.restore(); await turns();
+    waiting.shift()({ ok: true, json: async () => ({ case_id: '1', items: [] }) }); await opened; await turns();
     h.switchCase({ caseId: 2, generation: 2 }); h.listeners.get('funds:feedback-binding')(); await turns();
     assert.equal(waiting.length, 2);
     waiting.shift()(owed); await turns();
@@ -259,6 +259,7 @@ for (const second of ['answers', 'fails']) {
     assert.deepEqual(h.warnings, ['上次有 1 项没有导完，请重新选择。']);
     assert.equal(h.mounted.length, 1);
     h.mounted[0].options.close(); await turns();
+    while (waiting.length) { waiting.shift()(owed); await turns(); }
     assert.equal(h.mounted.length, 1);
     assert.equal(h.warnings.length, 1);
   });
