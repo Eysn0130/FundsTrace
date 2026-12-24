@@ -8794,7 +8794,8 @@
             "enum": [
               "120s",
               "same_day",
-              "three_day"
+              "three_day",
+              "mutual"
             ],
             "title": "Rule",
             "type": "string"

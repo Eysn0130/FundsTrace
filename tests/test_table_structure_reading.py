@@ -1183,11 +1183,12 @@ def test_m7_rows_sharing_an_original_order_number_are_not_joined(client, make_ca
 # L10 totals by direction -------------------------------------------------
 
 def test_l10_a_total_line_must_sum_the_rows_of_its_own_direction(client, make_case):
-    """A 付 line of 120.00 beside a 收 100.00 and a 付 20.00 is no 付 total: it is a payment."""
+    """A 付 line of 120.00 beside a 收 100.00 and a 付 20.00 is no 付 total; its balance left blank beside
+    written ones, it moved nothing either (F82): it is held, never counted."""
     total = ["2024-01-07 10:02:00", "SYN-0001", "张三", "", "", "付", "120.00", "CNY", "", "本页合计"]
     results = carried(client, make_case, "mixed.csv", lines(HEAD, *ROWS, total))
-    assert_same_everywhere(results, 3)
-    assert results["alone"][1:4] == (0, {"transaction_valid": 3}, {"CNY": "240.00"})
+    assert_same_everywhere(results, 2)
+    assert results["alone"][1:4] == (1, {"transaction_valid": 2, table_structure_reading.TOTAL_PENDING_REASON: 1}, {"CNY": "120.00"})
     same_side = [["2024-01-05 09:00:00", "SYN-0001", "张三", "SYN-0002", "李四", "付", "20.00", "CNY", "", "转账"],
                  ["2024-01-06 09:00:00", "SYN-0001", "张三", "SYN-0003", "王五", "付", "30.00", "CNY", "", "转账"],
                  ["2024-01-07 09:00:00", "SYN-0001", "张三", "", "", "付", "50.00", "CNY", "", "本页合计"]]
@@ -1197,14 +1198,17 @@ def test_l10_a_total_line_must_sum_the_rows_of_its_own_direction(client, make_ca
                                       {"CNY": "50.00"})
 
 
-def test_l10_a_debit_or_credit_total_with_a_time_stays_a_transaction(client, make_case):
+def test_l10_a_debit_or_credit_total_with_a_time_is_counted_only_where_it_is_not_the_sum(client, make_case):
+    """借方合计 and 贷方合计 state a total like 合计 (F82): the sum of the rows above is not a payment, another amount
+    under its own clock and with no balance to ask is counted and marked as before (X23)."""
     for word in ("借方合计", "贷方合计"):
-        rows = [["2024-01-05 09:00:00", "SYN-0001", "张三", "SYN-0002", "李四", "付", "20.00", "CNY", "", "转账"],
-                ["2024-01-06 09:00:00", "SYN-0001", "张三", "SYN-0003", "王五", "付", "30.00", "CNY", "", "转账"],
-                ["2024-01-07 09:00:00", "SYN-0001", "张三", "", "", "付", "50.00", "CNY", "", word]]
-        results = carried(client, make_case, f"{word}.csv", lines(HEAD, *rows))
-        assert_same_everywhere(results, 3)
-        assert results["alone"][3] == {"CNY": "100.00"}, word
+        for amount, accepted, currencies in (("50.00", 2, {"CNY": "50.00"}), ("51.00", 3, {"CNY": "101.00"})):
+            rows = [["2024-01-05 09:00:00", "SYN-0001", "张三", "SYN-0002", "李四", "付", "20.00", "CNY", "", "转账"],
+                    ["2024-01-06 09:00:00", "SYN-0001", "张三", "SYN-0003", "王五", "付", "30.00", "CNY", "", "转账"],
+                    ["2024-01-07 09:00:00", "SYN-0001", "张三", "", "", "付", amount, "CNY", "", word]]
+            results = carried(client, make_case, f"{word}{accepted}.csv", lines(HEAD, *rows))
+            assert_same_everywhere(results, accepted)
+            assert results["alone"][3] == currencies, word
 
 
 # B4 sessions saved before the structure reading ------------------------
@@ -1268,10 +1272,10 @@ def test_a_committed_source_records_its_reading_through_a_package_round_trip(cli
     expected = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY,
                 table_import.CELL_READING_RECEIPT_KEY: table_import.cell_reading_policy(table_import.CELL_READING_VERSION),
                 "posting_identity": import_posting_overlap.POSTING_IDENTITY_READING,
-                "amount_sign": "amount-sign-reading-v4",
+                "amount_sign": "amount-sign-reading-v5",
                 # The balance column was read by the balance reading (T3).
                 table_import.BALANCE_READING_RECEIPT_KEY: table_import.BALANCE_READING,
-                "unit_statement": "unit-statement-reading-v2"}
+                "unit_statement": "unit-statement-reading-v3"}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     page = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/records").json()
     assert page["readings"] == expected

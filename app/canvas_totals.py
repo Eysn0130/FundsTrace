@@ -62,7 +62,8 @@ def all_relation_totals(case_id, *, canvas_id=None, start=None, end=None, includ
     """Every relation at once: ``[{payer, payee, cnt, amount_totals, total, undecided_groups}]``.
 
     A side is None where no record names it (cash, a fee): the canvas shows those as the other side's
-    subtotal. So the rows add up to the whole selection, each payment on one of them.
+    subtotal. Both are for moves inside one account that state no way (own_transfers), all such accounts on
+    one row. So the rows add up to the whole selection, each payment on one of them.
 
     Without ``canvas_id`` the whole case is read, with it exactly what that canvas draws. Both bounds belong
     to the window, a date-only end to its last instant. ``currency`` "" is the unstated one. ``flow_ids``

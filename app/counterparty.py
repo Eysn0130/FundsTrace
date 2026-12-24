@@ -66,6 +66,7 @@ def sql_given(expression, *, name=False):
 # endpoint it names (a placeholder names none), or a source posting of a named
 # own account. Placeholders at both ends leave nothing to draw (B1).
 SQL_DRAWABLE = """(coalesce(f.payer_account,'')<>'' or coalesce(f.payee_account,'')<>''
+    or coalesce(f.own_transfer,'')='unknown'
     or exists(select 1 from source_ledger_index l where l.case_id=f.case_id and l.flow_id=f.id
               and coalesce(f.self_account,'')<>''))"""
 
@@ -81,9 +82,10 @@ def leaf_name(name):
 
 
 def leaf_source(source):
-    """The graph's rows with a name-only counterparty keyed by its leaf (own account + name)."""
+    """The graph's rows with a name-only counterparty keyed by its leaf (own account + name). A move inside one
+    account (own_transfers) has no counterparty, whatever name its cell bears."""
     def side(blank, own, name):
-        return (f"case when coalesce(f.{blank},'')='' and coalesce(f.{own},'')<>'' and {sql_given('f.' + name, name=True)}"
+        return (f"case when coalesce(f.{blank},'')='' and coalesce(f.{own},'')<>'' and f.own_transfer is null and {sql_given('f.' + name, name=True)}"
                 f" then {sql_leaf_key('f.' + own, 'f.' + name)} else f.{blank} end as {blank}")
     return (f"select f.* replace({side('payer_account', 'payee_account', 'payer_name')},"
             f"{side('payee_account', 'payer_account', 'payee_name')}) from ({source}) f")

@@ -165,4 +165,6 @@ def test_fast_flow_self_transfer_cannot_pair_with_its_own_source_id(client, make
     assert analyze(client, case_id, endpoint, **params, ff_max_pairs=0)["fast_flows"]["pairs"] == []
     flows = client.get(f"/api/v1/cases/{case_id}/flows").json()["items"]
     assert len(flows) == 4
-    assert len([row for row in flows if row["payer_account"] == row["payee_account"] == "SELF"]) == 1
+    # Kept with both ends as written; it states no way, so it is no one's payment (own_transfers).
+    assert [(row["self_account"], row["payer_account"], row["payee_account"]) for row in flows
+            if row["raw_payer_account"] == row["raw_payee_account"] == "SELF"] == [("SELF", "", "")]

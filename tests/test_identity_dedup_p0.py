@@ -808,7 +808,8 @@ def test_one_account_number_is_one_account_whatever_its_bank_is_written(client, 
     """A bank renamed, a branch added or a short name: the number alone is the account.
 
     The bank text stays in each original row; it never splits or marks the
-    number. A transfer between two rows of one number is a loop on its node.
+    number. A payment from the number to itself is a move inside the account:
+    this table states no way for it, so it is neither income nor expense.
     """
     case_id = make_case()
     banks = ["中国工商银行", "建设银行", "工行城南支行", "ICBC", "", "民生路支行"]
@@ -818,7 +819,8 @@ def test_one_account_number_is_one_account_whatever_its_bank_is_written(client, 
     result = _import(client, case_id, "banks.csv", _table([BANK_HEAD, *rows], "csv"))
     assert (result["ok"], result["rows_dup"]) == (7, 0)
     items = _flows(client, case_id)
-    assert {item["payer_account"] for item in items} == {"001122"}
+    assert {item["payer_account"] for item in items if item["trade_no"] != "SYN-B-LOOP"} == {"001122"}
+    assert next(item["self_account"] for item in items if item["trade_no"] == "SYN-B-LOOP") == "001122"
     assert sorted(item["amount"] for item in items) == ["10.00", "20.00", "30.00", "40.00", "50.00", "60.00", "7.00"]
     stated = {item["trade_no"]: item["payer_bank"] for item in items}
     assert [stated[f"SYN-B-{index}"] for index in range(len(banks))] == banks
@@ -826,7 +828,9 @@ def test_one_account_number_is_one_account_whatever_its_bank_is_written(client, 
     assert sorted(node["account"] for node in graph["nodes"]) == ["001122", "SYN-THIRD"]
     assert all(node.get("status") is None for node in graph["nodes"])
     assert sorted((edge["source"], edge["target"], edge["cnt"], edge["total"]) for edge in graph["edges"]) == [
-        ("001122", "001122", 1, "7.00"), ("001122", "SYN-THIRD", 6, "210.00")]
+        ("001122", "SYN-THIRD", 6, "210.00")]
+    [inside] = next(node for node in graph["nodes"] if node["account"] == "001122")["terminal_subtotals"]
+    assert (inside["direction"], inside["cnt"], inside["amount_totals"]) == ("unknown", 1, [{"currency": "CNY", "amount": "7.00"}])
     registry = client.get(f"/api/v1/cases/{case_id}/resolution")
     assert registry.status_code == 200, registry.text
     assert "fte_" not in registry.text and "institution_" not in registry.text

@@ -470,6 +470,8 @@ def set_db(q):
 def _name_leaf(flow):
     """(payer, payee) with a name-only counterparty keyed by its leaf under the own account (F37)."""
     payer, payee = flow["payer_account"], flow["payee_account"]
+    if flow.get("own_transfer"):
+        return None  # A move inside one account (own_transfers).
     if not payer and payee and counterparty.given(flow.get("payer_name"), name=True):
         return counterparty.leaf_key(payee, flow["payer_name"]), payee
     if not payee and payer and counterparty.given(flow.get("payee_name"), name=True):

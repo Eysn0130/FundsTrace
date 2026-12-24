@@ -41,6 +41,8 @@ CLASSES = {
     "text_gate": "文字未过闸门",
     "order_open": "无互引（次序证明不足）",
     "ledger_unclosed": "余额链未闭合",
+    "both_ledgers_broken": "余额链未闭合",
+    "counter_records": "另有同额往来对不上",
     "reciprocal_balance_gaps": "余额链未闭合",
     "event_conflict": "事件冲突",
     "reversal": "冲正",

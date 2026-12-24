@@ -178,7 +178,9 @@ def test_same_account_reported_debit_is_separate_from_funds_attribution(
                                            "amount_column": 5, "header_declares_unit": False}
     assert actual["actual_share"] is None
     assert review["principal"]["target"]["status"] == "unknown"
-    assert card["suggestions"]["targets"] == []
+    # Its counterparty cell bears the own number beside another party's name: the name alone is one to look at.
+    assert [(item["account"], item["name"], item["ids"]) for item in card["suggestions"]["targets"]] == [
+        ("", "原报对端", [actual["debit"]["id"]])]
     headers = {"X-FundsTrace-Review": review["token"]}
     detail_path = f"/api/context/{anchor_id}/record/{actual['debit']['id']}"
     detail = client.get(detail_path, params={"case_id": case}, headers=headers).raise_for_status().json()

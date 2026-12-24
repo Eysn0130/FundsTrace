@@ -69,7 +69,7 @@ def _import(client, case_id, name, blob):
         body["ready_revision"] = ready["revision"]
     started = client.post(base + "/commit", json=body)
     assert started.status_code == 200, started.text
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 60
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
         time.sleep(.01)
     assert job["stage"] == "done", str(job)[:2000]

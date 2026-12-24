@@ -123,7 +123,11 @@ def mapping(case_id):
 
 def refresh(case_id):
     """Store the case's spelling map and partial-number readings; True when either changed."""
-    return _refresh_spellings(case_id) | _refresh_partials(case_id)
+    changed = _refresh_spellings(case_id) | _refresh_partials(case_id)
+    # Which records move money inside one account follows from the keys just stored.
+    from . import own_transfers
+    own_transfers.refresh(db.con(), case_id)
+    return changed
 
 
 def _refresh_spellings(case_id):

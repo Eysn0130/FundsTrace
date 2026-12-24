@@ -79,7 +79,7 @@ def register_graph_references(database, cid):
                    [cid, source, i, i + 1, f"SYN-{i}", json.dumps(scoped_details(row["trade_no"]))])
 
 
-def seed_graph(client, database, make_case, rows):
+def seed_graph(client, database, make_case, rows, *, drawn=True):
     case_id = make_case("Synthetic graph mirrors")
     ids, sequence = [], Counter()
     for index, overrides in enumerate(rows):
@@ -107,12 +107,14 @@ def seed_graph(client, database, make_case, rows):
     assert response.status_code == 200, response.text
     graph = response.json()
     assert sorted(graph["tracked_ids"]) == ids
-    assert sorted(flow_id for edge in graph["edges"] for flow_id in edge["ids"]) == ids
+    if drawn:
+        assert sorted(flow_id for edge in graph["edges"] for flow_id in edge["ids"]) == ids
     assert database.q_raw("select * from flows where case_id=? order by id", [case_id]) == before
     raw = client.get("/api/flows", params={"case_id": case_id}).json()
     assert raw["total"] == len(ids)
     assert sorted(row["id"] for row in raw["rows"]) == ids
-    assert_graph(graph, before)
+    if drawn:
+        assert_graph(graph, before)
     return graph, mirror_candidates(before)
 
 
@@ -348,10 +350,15 @@ def test_different_counterparties_and_reverse_direction_never_pair(client, datab
 
 @pytest.mark.parametrize("ledgers", [["SYN-A", "SYN-A"], ["SYN-A", "SYN-B"], ["", None]])
 def test_self_transfer_cannot_establish_two_distinct_ledger_owners(client, database, make_case, ledgers):
+    """Both records stay, on SYN-A's own line: a move inside it that states no way is no relation (own_transfers)."""
     graph, candidates = seed_graph(client, database, make_case, [
         {"payer_account": "SYN-A", "payee_account": "SYN-A", "self_account": ledger}
         for ledger in ledgers
-    ])
+    ], drawn=False)
+    [node] = graph["nodes"]
+    [line] = node["terminal_subtotals"]
+    assert (node["account"], graph["edges"], line["direction"], line["cnt"]) == ("SYN-A", [], "unknown", 2)
+    assert line["amount_totals"] == [{"currency": "CNY", "amount": "200.00"}]
     assert len(candidates) == 2
     assert sum(row["amount"] for row in candidates) == Decimal("200.00")
 

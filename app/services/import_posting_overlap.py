@@ -397,6 +397,23 @@ def _registered_readings(session):
     return readings
 
 
+def _region_header(document, rows, first):
+    """A region's header as the import read it: under a row naming the parties, both rows together (F82)."""
+    structure, head = table.table_structure_reading, rows[first - 1]
+    text = lambda row: [table._text(cell) for cell in row or ()]
+    upper = rows[first - 2] if first > 1 else None
+    if not structure.stated_totals_and_parties() or not structure.party_upper_row(upper, head, table._text):
+        return head
+    own = document.get("upper_header_row")
+    if own and own < len(rows) and (text(rows[own - 1]), text(rows[own])) == (text(upper), text(head)):
+        labels = [str(label).removesuffix(f" [列{place}]") for place, label in enumerate(document.get("columns") or (), 1)]
+        if len(labels) >= len(head):
+            return labels
+    elif own == first:
+        return head
+    return structure.party_header(upper, head, 0, (), table._text) or head
+
+
 def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False, raising=False, decoded=None,
                    readings=None, unreadable=None, joined=None, merged=None):
     """Only decode originals of rows that already have posting competitors.
@@ -446,7 +463,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                         if index < 0 or not headers[index] < number <= len(rows):
                             continue
                         first = headers[index]
-                        head, values = rows[first - 1], rows[number - 1]
+                        head, values = _region_header(document, rows, first), rows[number - 1]
                         if len(values) > len(head) and not any(table._cell_present(cell) for cell in values[len(head):]):
                             # Blank cells past the header (trailing commas)
                             # are ignored, as the import ignored them.

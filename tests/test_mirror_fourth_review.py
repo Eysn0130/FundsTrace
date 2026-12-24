@@ -50,13 +50,14 @@ SAME_PAIR = {
     "M3-batch": (2, "200.00", 1), "M3-batch-full": (2, "200.00", 0), "M3-batch-text": (2, "200.00", 1),
     "M3-generic": (2, "200.00", 1), "M3-cross-generic": (6, "204.00", 1), "M3-cross-channel": (6, "204.00", 1),
     "M3-cross-control": (6, "204.00", 1), "M3-cross-full": (8, "404.00", 0),
-    # M4: a summary naming another payment's serial speaks against the pair the numbers chose.
+    # M4: a summary naming another payment's serial says nothing against the pair the serial column chose (v34):
+    # M4-cross folds the pair of one serial, the 15th, though the payment's note names the receipt of the 20th.
     "M4-window": (4, "80.00", 1), "M4-window-control": (4, "80.00", 1),
-    "M4-cross": (7, "304.00", 1), "M4-cross-control": (6, "204.00", 0),
+    "M4-cross": (6, "204.00", 0), "M4-cross-control": (6, "204.00", 0),
     # M5: a number is counted on the whole relation, records other rules settled included.
     "M5-repeat": (7, "304.00", 1), "M5-full": (9, "504.00", 0), "M5-control": (7, "304.00", 1),
-    # M6: a coded summary the other ledger writes on another record points there.
-    "M6-wait": (7, "304.00", 1), "M6-control": (6, "204.00", 0),
+    # M6: nor does a coded summary the other ledger writes on another record (v34).
+    "M6-wait": (6, "204.00", 0), "M6-control": (6, "204.00", 0),
     # M7: a minute as written is the whole minute; fractions of a second count.
     "M7-minute": (3, "300.00", 1), "M7-inside": (3, "300.00", 1), "M7-outside": (3, "300.00", 1),
     "M7-120p8": (2, "200.00", 1), "M7-121": (2, "200.00", 1),

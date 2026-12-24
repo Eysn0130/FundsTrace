@@ -118,11 +118,11 @@ def test_a_candidate_beyond_three_days_does_not_compete(client, make_case):
     assert _state(client, cid) == (3, 0, [(1, 2)])
 
 
-def test_differing_order_numbers_never_fold_by_the_three_day_rule(client, make_case):
-    """The only pair, a day apart, whose summaries name different orders: it waits with a dot (12-03 rule)."""
+def test_differing_order_numbers_in_the_summaries_do_not_hold_the_three_day_rule(client, make_case):
+    """The only pair, a day apart, one serial and both ledgers closed: what the summaries name decides nothing (v34)."""
     cid = _case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-03 10:00:00"],
                 payer_notes=["订单号 PAY-0001"], payee_notes=["订单号 PAY-0002"])
-    assert _state(client, cid) == (2, 0, [(1, 1)])
+    assert _state(client, cid) == (1, 1, [])
 
 
 def test_a_three_day_fold_can_be_answered_two_payments_and_back(client, make_case):

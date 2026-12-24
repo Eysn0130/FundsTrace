@@ -190,13 +190,16 @@ def test_profile_counts_current_flow_facts_in_both_directions_without_tracking(c
     for payer, payee, amount in (("SELF", "SELF", "1.01"), ("SELF", "OTHER", "2.02"),
                                  ("OTHER", "SELF", "3.03")):
         insert_flow(database, cid, flow_row, payer_account=payer, payee_account=payee, amount=amount)
+    from app import analysis_snapshot
+    analysis_snapshot.invalidate(cid)
     value = profile(client, cid, "SELF")
-    assert (value["cnt"], value["out_cnt"], value["in_cnt"]) == (3, 2, 2)
+    # 1.01 has SELF at both ends and nothing says its way: a record of SELF, neither income nor expense (own_transfers).
+    assert (value["cnt"], value["out_cnt"], value["in_cnt"]) == (3, 1, 1)
     assert value["funds"] == unresolved_funds(3, ("CNY", "6.06"))
-    assert value["out_funds"] == unresolved_funds(2, ("CNY", "3.03"))
-    assert value["in_funds"] == unresolved_funds(2, ("CNY", "4.04"))
-    assert value["out_totals"] == [{"currency": "CNY", "amount": "3.03"}]
-    assert value["in_totals"] == [{"currency": "CNY", "amount": "4.04"}]
+    assert value["out_funds"] == unresolved_funds(1, ("CNY", "2.02"))
+    assert value["in_funds"] == unresolved_funds(1, ("CNY", "3.03"))
+    assert value["out_totals"] == [{"currency": "CNY", "amount": "2.02"}]
+    assert value["in_totals"] == [{"currency": "CNY", "amount": "3.03"}]
     assert client.get("/api/flows", params={"case_id": cid, "account": "SELF", "account_exact": 1}).json()["total"] == value["funds"]["observation_count"]
     assert database.q("select count(*) n from tracked_flows where case_id=?", [cid])[0]["n"] == 0
 

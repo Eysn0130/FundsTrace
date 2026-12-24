@@ -178,11 +178,14 @@ def test_a_note_on_units_is_answered_only_by_the_unit_it_writes(note, word, read
     assert (rows == [("12.50", "2026-03-01")]) if read else (rows == [] and "unknown_unit" in held)
 
 
-@pytest.mark.parametrize("note", ["本行按万元计", "金额单位：万元"])
-def test_a_row_that_writes_its_own_unit_stays_held(note):
-    content = _table(NOTED, _record("1250", "N1", "货款"), _record("1250", "N2", note))
-    rows = _rows(_read(content, units={("table.csv", 1): {3: "分"}}), "table.csv")[1]
-    assert len(rows) < 2 and set(rows) <= {("12.50", "2026-03-01")}
+@pytest.mark.parametrize("note", ["本行按万元计", "金额单位：万元", "本表单位：万元"])
+def test_a_remark_speaks_against_no_answered_unit(note):
+    """The user's ruling of 2026-12-24: a remark changes no unit and holds no row; a closing line still does."""
+    rows = [_record("1250", "N1", "货款"), _record("1250", "N2", note)]
+    for word, amount in (("分", "12.50"), ("元", "1250.00")):
+        assert _rows(_read(_table(NOTED, *rows), units={("table.csv", 1): {3: word}}), "table.csv") == ([], [(amount, "2026-03-01")] * 2)
+    closing = ("", "", "", "", "", "", "金额单位：万元")
+    assert _rows(_read(_table(NOTED, *rows, closing), units={("table.csv", 1): {3: "分"}}), "table.csv")[1] == []
 
 
 def test_a_note_of_another_sheet_is_not_answered_here():
@@ -234,7 +237,12 @@ def test_each_named_header_row_bounds_the_notes_of_its_region():
     content = _table(UNREAD, _record("5.00", "N0", ""), UNREAD, _record("6.00", "N1", ""), _record("7.00", "N2", "金额单位：万元"))
     plan = _read(content, header_rows={"table.csv": [1, 3]},
                  model_columns={("table.csv", 1): CHOSEN, ("table.csv", 3): CHOSEN})
-    assert _rows(plan, "table.csv") == (["unknown_unit"] * 2, [("5.00", "2026-03-01")])
+    # A remark in a posting speaks for no region; a line of its own does, for its own region only.
+    assert [amount for amount, _day in _rows(plan, "table.csv")[1]] == ["5.00", "6.00", "7.00"]
+    content = _table(UNREAD, _record("5.00", "N0", ""), UNREAD, _record("6.00", "N1", ""), ("", "", "", "", "", "", "金额单位：万元"))
+    plan = _read(content, header_rows={"table.csv": [1, 3]},
+                 model_columns={("table.csv", 1): CHOSEN, ("table.csv", 3): CHOSEN})
+    assert "6.00" not in [amount for amount, _day in _rows(plan, "table.csv")[1]]
 
 
 @pytest.mark.parametrize("when,amount", [
@@ -416,8 +424,10 @@ def test_a_unit_written_in_the_currency_column_still_counts(path, member, writte
 
 @places
 @pytest.mark.parametrize("note", ["CNY", "人民币元"])
-def test_a_currency_outside_its_column_is_read_as_before(path, member, note):
+def test_a_currency_in_a_remark_holds_no_answered_unit_and_one_below_the_table_does(path, member, note):
     content = _table(NOTED, _record("1250", "N1", note))
+    assert _rows(_read(content, path=path, units={(member, 1): {3: "分"}}), member) == ([], [("12.50", "2026-03-01")])
+    content = _table(NOTED, _record("1250", "N1", ""), ("", "", "", "", "", "", f"单位：{note}"))
     assert _rows(_read(content, path=path, units={(member, 1): {3: "分"}}), member)[1] == []
 
 
@@ -463,3 +473,21 @@ def test_a_figure_that_says_yuan_still_agrees_with_yuan():
 def test_a_yuan_written_in_the_currency_column_is_a_unit_in_either_script(cell):
     from app import table_import
     assert not table_import._names_currency(cell) and table_import._names_currency("人民币")
+
+
+@pytest.mark.parametrize("note", ["本表金额单位为万元", "金额单位：万元", "漏万，金额单位见附页"])
+@pytest.mark.parametrize("word,amount", [("元", "1250.00"), ("分", "12.50"), ("万元", "12500000.00")])
+def test_the_answer_settles_the_line_it_was_asked_about(note, word, amount):
+    """A broken line holds the table for a unit question; whatever the answer is, its words do not weigh against it."""
+    broken = (ACCOUNT, "", "", "", "", "", note)
+    content = _table(NOTED, _record("1250", "N1", ""), broken, _record("1250", "N2", ""))
+    held, booked = _rows(_read(content), "table.csv")
+    assert booked == [] and "unknown_unit" in held
+    assert _rows(_read(content, units={("table.csv", 1): {3: word}}), "table.csv")[1] == [(amount, "2026-03-01")] * 2
+
+
+@pytest.mark.parametrize("line", [(ACCOUNT, "", "", "", "", ""), ("合计", "", "2500", "", "", "")], ids=["broken", "total"])
+def test_a_line_speaking_of_itself_holds_only_itself_answered_or_not(line):
+    content = _table(NOTED, _record("1250", "N1", ""), (*line, "本笔金额以万元列示"), _record("1250", "N2", ""))
+    for units in ({}, {"units": {("table.csv", 1): {3: "元"}}}):
+        assert _rows(_read(content, **units), "table.csv")[1] == [("1250.00", "2026-03-01")] * 2

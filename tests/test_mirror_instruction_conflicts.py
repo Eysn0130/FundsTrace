@@ -9,38 +9,39 @@ from test_mirror_serial_source import serial_book
 
 
 @pytest.mark.parametrize("scoped", [False, True], ids=["local", "scoped"])
-@pytest.mark.parametrize("paid,received,compatible", [
-    ("本次付款指令：桂花", "本次付款指令：荷花", False),
-    ("本次付款指令编号：桂花", "本次付款指令编号：荷花", False),
-    ("本次付款指令：状态=已受理", "本次付款指令：状态=已完成", True),
-    ("本次付款指令：状态：受理", "本次付款指令：状态：成功", True),
-    ("本次付款指令：状态已受理", "本次付款指令：状态已完成", True),
-    ("本次付款指令：已受理", "本次付款指令：已完成", True),
-    ("本次付款指令编号：桂花/甲", "本次付款指令编号：桂花/乙", False),
-    ("本次付款指令编号：桂花/甲", "本次付款指令号：桂花/甲", True),
-    ("本次付款指令号：Ab/甲", "本次付款指令号：AB/甲", False),
-    ("本次付款指令：桂花", "本次付款指令编号：桂花/甲", True),
-    ("本次付款指令：桂花", "本次付款指令：桂花", True),
-    ("", "本次付款行交易流水号 SYN-903", False),
-    ("本次收款行交易流水号 SYN-903", "", False),
-    ("", "原付款行交易流水号 SYN-903；本次付款行交易流水号 SYN-902", True),
-    ("", "原付款行交易流水号 SYN-903", True),
-    ("", "原付款行交易流水号 SYN-902；本次付款行交易流水号 SYN-903", False),
-    ("本次付款指令：春日", "备注；本笔付款指令：冬日", False),
-    ("本次付款指令：春日", "原付款指令：冬日", True),
+@pytest.mark.parametrize("paid,received", [
+    ("本次付款指令：桂花", "本次付款指令：荷花"),
+    ("本次付款指令编号：桂花/甲", "本次付款指令编号：桂花/乙"),
+    ("本次付款指令：已受理", "本次付款指令：已完成"),
+    ("本次付款指令：桂花", "本次付款指令：桂花"),
+    ("", "本次付款行交易流水号 SYN-903"),
+    ("本次收款行交易流水号 SYN-903", ""),
+    ("转账 FT2601021000567", "跨行 TX0000123402"),
 ])
-def test_current_instruction_can_refute_a_shared_serial_even_without_a_matching_alternative(
-        client, make_case, paid, received, compatible, scoped):
-    cid = make_case("SYN explicit payment instruction")
+def test_a_remark_neither_proves_nor_refutes_a_pair(client, make_case, paid, received, scoped):
+    cid = make_case("SYN payment instruction in a remark")
     register(client, cid, serial_book("payer.csv", [row("09:00:00", A, B, "借", 43, 957, "SYN-902", paid)], scoped))
     register(client, cid, serial_book("payee.csv", [row("09:00:08", B, A, "贷", 43, 543, "SYN-902", received)], scoped))
-    # Compatible wording alone cannot identify two excerpts. A conflicting
-    # instruction still vetoes a pair with a shared clearing reference.
-    assert state(client, cid) == ((1, "43.00", 0) if scoped and compatible else (2, "86.00", 1))
-    if not compatible:
-        assert mirror_pairs.unproven_reasons(cid) == {"text_gate": 1}
-    elif not scoped:
+    # The parties write remarks themselves: only the shared clearing reference decides, or the ledgers.
+    assert state(client, cid) == ((1, "43.00", 0) if scoped else (2, "86.00", 1))
+    if not scoped:
         assert mirror_pairs.unproven_reasons(cid) == {"ledger_unclosed": 1}
+
+
+@pytest.mark.parametrize("paid,received", [
+    ("转账 FT2601021000567", "跨行 TX0000123402"), ("订单 PAY-0001", "订单 PAY-0002"),
+    ("本次付款指令编号：甲/一", "本次付款指令编号：乙/一"), ("", "本次付款行交易流水号 SYN-903"),
+])
+def test_two_closed_ledgers_fold_whatever_the_remarks_number(client, make_case, paid, received):
+    """The two banks number the transfer each its own way: it was counted twice for that alone."""
+    cid = make_case("SYN remarks numbered apart")
+    for own, peer, way, balance, serial, note in ((A, B, "借", 957, "SYN-901", paid), (B, A, "贷", 543, "SYN-902", received)):
+        before = balance + 43 if way == "借" else balance - 43
+        register(client, cid, book(f"{own}.csv", [
+            row("2041-03-01 09:00:00", own, Z, "借", 1, before),
+            row("09:00:00" if own == A else "09:00:08", own, peer, way, 43, balance, serial, note),
+            row("2041-03-03 09:00:00", own, Z, "借", 1, balance - 1)]))
+    assert state(client, cid) == (5, "47.00", 0)
 
 
 @pytest.mark.parametrize("delay", ["10:02:01", "10:02:00.800"])

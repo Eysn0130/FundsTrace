@@ -156,11 +156,13 @@ def _line(texts, reading):
 
 def _own(cells, heading, profile, issues):
     """The numbers written under the columns of the row's own account. None of a row whose cells may stand under
-    other headings."""
+    other headings, nor where two columns read as that account."""
     names = [_plain(heading.get(n, ("", ""))[1]) for n in range(1, max(heading, default=0) + 1)]
     if not all(names) or max(cells, default=0) > len(names) or "column_count_mismatch" in issues:
         return ()
     columns = _columns(names, profile)
+    if any(len(columns.get(role, ())) > 1 for role in ("self_account", "self_card")):
+        return ()
     return tuple(text for role in ("self_account", "self_card") for item in columns.get(role, ())
                  if (text := _plain(cells.get(item["index"] + 1, ("", ""))[1])))
 
@@ -292,6 +294,9 @@ def _reread(case_id, source_id, member, rows):
     headers = sorted({n for n in (document.get("header_row"), *document.get("header_rows", ()))
                       if type(n) is int and n > 0})
     wanted, heads, result = {row: rest for row, *rest in rows}, {}, []
+    # Under two rows of headings the lower one alone does not say whose number a column holds: 账号 below 对方信息.
+    two = bool(document.get("upper_header_row") or document.get("tier_parent_rows"))
+    tiered = set(headers) if two else set()
     declared = bool(_UNIT.search(_plain(member["member_path"])))
     if len(wanted) != len(rows) or not wanted.keys().isdisjoint(headers):
         return None
@@ -301,6 +306,8 @@ def _reread(case_id, source_id, member, rows):
                 stream, member["suffix"], member, document, member["parser_version"], 1,
                 max(wanted))) as physical:
             for number, cells in physical:
+                if number + 1 in headers and sum(bool(_plain(text)) for _, text in cells.values()) > 1:
+                    tiered.add(number + 1)
                 if number in headers:
                     heads[number] = cells
                 elif number in wanted:
@@ -310,7 +317,8 @@ def _reread(case_id, source_id, member, rows):
                                     listed=member["role"] == "auxiliary")
                     result.append(reading._replace(
                         dates=_days(cells, written) or reading.dates,
-                        own=_own(cells, heading, member["parser_version"], issues),
+                        own=() if place and headers[place - 1] in tiered else _own(
+                            cells, heading, member["parser_version"], issues),
                         line=" ; ".join(filter(None, (_plain(text) for _, text in cells.values())))))
                     # A unit declared on any line of the file bears on every figure searched in it.
                     declared |= "auxiliary_table" not in issues and reading.scaled
