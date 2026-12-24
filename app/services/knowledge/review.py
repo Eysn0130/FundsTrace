@@ -8,6 +8,7 @@ from .amount_binding import claims
 from .evidence import (CODE, FILE, Records, SourceNames, asserts_paid, check_citations, citation_risk, record_risk,
                        statements, unsupported_result)
 from .materials import reread
+from .reversals import left_out
 from .wiki_links import rewrite
 
 # A narrow review signal for observed errors, not a classifier for legal or financial facts.
@@ -257,6 +258,23 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         return "\n\n".join(b["text"] for name, blocks in items for b in blocks)
 
     @cache
+    def whole(key):
+        return "\n".join(row["text"] for row in by_id[key]["locations"])
+
+    def also(text, shown, keys):
+        """What the same originals say against `text`, cited part or not, unless `shown` has it already."""
+        found = []
+        for key in keys:
+            for sentence in left_out(text, whole(key)):
+                if sentence not in shown:
+                    where = next((row["where"] for row in by_id[key]["locations"] if sentence in row["text"]), "")
+                    found.append(f"> {sentence}\n>\n> {by_id[key]['name']}　{where}".rstrip())
+        if not found:
+            return ""
+        more = f"\n\n另有 {len(found) - 5} 处，请打开原件查看。" if found[5:] else ""
+        return "\n\n## 同一份原件另有说明\n\n" + "\n\n".join(found[:5]) + more
+
+    @cache
     def records(key):
         doc, spans, _ = docs[key]
         blocks = by_id[doc["id"]]["locations"]
@@ -460,6 +478,9 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         p = {**p, "source_refs": list(where), "anchors": where, "slices":slices}
         ocr = any(by_id[key].get("scans") for key in where)
         reason = ("scan" if ocr else "title" if p.get("masked") else page_risk(plain, origin, proof))
+        if reason and not ocr:
+            # The excerpt alone would mislead just the same.
+            excerpt += also(p["title"] + "\n" + plain, excerpt, where)
         if reason:
             links = [f"[[{key}|{by_slug[key]['title']}]]" for key in dict.fromkeys(p.get("out_links") or [])
                      if key in by_slug]
@@ -479,6 +500,11 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                 p["editable"] = True
         if workspace and p["id"] in edits:
             apply_revision(p, edits[p["id"]], proof, origin, excerpt_only=bool(reason))
+        if not reason:
+            text = rewrite(p["content"], lambda m: m[1].split("|")[-1], allow_helper=allow_helper)
+            if told := also(p["title"] + "\n" + text, text, where):
+                # A page that says "已付清" of money its original calls returned. The user edits `body` alone.
+                p.update(body=p["content"], content=p["content"] + told, summary="")
         pages.append(p)
     graph = view.get("graph", {"nodes": [], "edges": []})
     if neutral:
