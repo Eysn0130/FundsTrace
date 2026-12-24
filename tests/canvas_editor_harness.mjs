@@ -225,6 +225,16 @@ function minimapChrome(f) {
   };
 }
 
+test('undo measures the finished canvas before its accounts start to travel', async () => {
+  const f = editor(), log = [];
+  await f.h.run('trackFlows([2])');
+  f.env.window.FundsGraphMotion = { capture: () => new Map([['SYN-A', { x: 0, y: 0, scale: 1 }]]), play: () => log.push('play'), finish() {}, moving: () => false };
+  f.env.applyGraphViewport = () => log.push('measure');
+  const render = f.env.renderGraph; f.env.renderGraph = (...args) => { render(...args); f.state.graphView.clipIndex = {}; };
+  await f.history.undo();
+  assert.deepEqual(log, ['measure', 'play']);
+});
+
 test('history completion automatically restores minimap camera controls after tracking, undo, redo and failure', async () => {
   const f = editor(), minimap = minimapChrome(f);
   minimap.camera(true, false);
@@ -334,7 +344,7 @@ test('canvas editor snapshots include only IDs, geometry and display choices', (
   const snapshot = f.snapshot(), text = JSON.stringify(snapshot);
   assert.equal(snapshot.positions['SYN-A'].x, 44);
   assert.doesNotMatch(text, /PRIVATE|"(?:amount|photo|total|amount_totals)"|999999/);
-  assert.deepEqual(Object.keys(snapshot).sort(), ['autoRoutes','edgeTypes','camera','cameraOffset','cameraTransform','edgeBendPos','edgeLabelPos','edgeLabels','edgeSnapshotLabels','edgeType','graphView','layout','positions','showIds','showPhotos','trackedIds','presentation','resolutionRevision'].sort());
+  assert.deepEqual(Object.keys(snapshot).sort(), ['autoRoutes','edgeTypes','camera','cameraOffset','cameraTransform','edgeBendPos','edgeLabelPos','edgeLabels','edgeSnapshotLabels','edgeType','graphView','layout','layoutDirection', 'positions','showIds','showPhotos','trackedIds','presentation','resolutionRevision'].sort());
 });
 
 test('display history omits reconstructible defaults and retains manual positions and routes', () => {

@@ -1303,7 +1303,8 @@ test(`stable expansion: a delayed append read is revoked by ${transition}`,async
   const f=stableExpansionScene(),pending=deferred();
   f.h.network(path=>path.startsWith('/api/graph?')?pending.promise:response({}));
   const read=f.h.run('loadGraph()');
-  f.h.run(transition);
+  let travelling=true;f.env.window.FundsGraphMotion={capture:()=>null,play(){},finish(){travelling=false;},moving:()=>travelling};
+  f.h.run(transition);assert.equal(travelling,false,'the old canvas stops travelling at once');delete f.env.window.FundsGraphMotion;
   f.state.graphLoading=false;
   f.state.lastGraph={nodes:[f.node('SYN-CURRENT')],edges:[],tracked_ids:[90]};
   f.state.positions={'SYN-CURRENT':{x:720,y:830}};f.state.forceFit=false;
@@ -2193,6 +2194,39 @@ function layoutFailureScene(kind='dagre',options={}) {
   return{...f,workers,tasks,kernel,geometry,calculate,begin,quiet};
 }
 
+test('repeating the layout command turns the reading direction, and undo returns both the places and the direction',async()=>{
+  const f=layoutFailureScene('auto'),run=async()=>{const from=f.tasks.length,pending=f.h.element('#btnRelayout').onclick();
+    for(let pass=0;pass<60;pass++){await new Promise(resolve=>setImmediate(resolve));
+      for(const task of f.tasks.slice(from))if(task.message.task==='layout'&&!task.done){task.done=true;task.worker.deliver(f.calculate(task.message.input),{},task);}}
+    await f.drain(pending);};
+  assert.equal(f.state.layoutDirection??'LR','LR');
+  f.state.graph.getNodes().forEach((node,at)=>{node.model.x+=at*37;});f.h.run('savePositions()');
+  await run();const across=f.coords();assert.equal(f.state.layoutDirection,'LR','a moved canvas is first tidied in its own direction');
+  await run();const down=f.coords();assert.equal(f.state.layoutDirection,'TB');assert.notDeepEqual(down,across);
+  for(const edge of f.state.lastGraph.edges){assert.ok(across[edge.source].x<across[edge.target].x);assert.ok(down[edge.source].y<down[edge.target].y);}
+  await run();assert.equal(f.state.layoutDirection,'LR');assert.deepEqual(f.coords(),across,'turning back is exact');
+  await f.drain(f.h.element('#btnUndo').onclick());assert.equal(f.state.layoutDirection,'TB');assert.deepEqual(f.coords(),down);
+  const moved=f.state.graph.getNodes()[0].model;moved.x+=240;f.h.run('savePositions()');
+  await run();assert.equal(f.state.layoutDirection,'TB','a hand-moved canvas keeps its direction');assert.deepEqual(f.coords(),down);
+});
+
+test('a center keeps a readable name on a zoomed-out canvas without touching other text, exports or neighbours',()=>{
+  const ids=['HUB',...Array.from({length:45},(_,i)=>`L${String(i).padStart(2,'0')}`)],f=contractScene({ids,pairs:ids.slice(1).map(id=>['HUB',id])});
+  const place=radius=>f.state.graph.getNodes().forEach((node,at)=>{const angle=at*2*Math.PI/45;
+    node.model.x=node.model.id==='HUB'?0:Math.cos(angle)*radius;node.model.y=node.model.id==='HUB'?0:Math.sin(angle)*radius;});
+  const text=id=>f.state.graph.findById(id).getContainer().children.find(shape=>shape.name==='text-shape');
+  const font=id=>text(id).attr('fontSize')??13,show=zoom=>{f.state.graph.zoomTo(zoom);
+    f.state.graphView.clipIndex={query:()=>({nodeIds:new Set(ids)}),include(){}};f.applyLabels(false,{clipToViewport:false});return font('HUB');};
+  place(1500);const words=text('HUB').attr('text'),far=show(.25);
+  assert.ok(far*.25>=10.5&&far*.25<=11.5,`the center name is about eleven screen pixels, not ${far*.25}`);
+  assert.equal(font('L00'),13);assert.equal(text('HUB').attr('text'),words,'only the size changes');
+  const box=text('HUB').getBBox();for(const id of ids.slice(1)){const m=f.state.graph.findById(id).model;
+    assert.ok(m.x-25>box.maxX||m.x+25<box.minX||m.y-25>box.maxY||m.y+25<box.minY,`${id} is not covered`);}
+  assert.equal(show(1),13,'a normal zoom shows the normal size');
+  show(.25);f.state.graphView.exportDepth=1;f.applyLabels(false,{clipToViewport:false});assert.equal(font('HUB'),13,'exports keep the normal size');f.state.graphView.exportDepth=0;
+  place(120);assert.ok(show(.25)<far/2,'a crowded center only takes the space it has');
+});
+
 async function warmLayoutScene(f){
   const {pending}=await f.begin(),task=f.tasks.at(-1),result=f.calculate(task.message.input);
   task.worker.deliver(result,{},task);await f.drain(pending);
@@ -2415,27 +2449,19 @@ for(const revoke of ['cancel','view-revision']) {
   });
 }
 
-test('layout pipeline candidates: automatic quality comparison commits only the accepted candidate once',async()=>{
+test('layout pipeline candidates: the automatic proposal is measured and committed exactly once',async()=>{
   const f=layoutFailureScene('auto'),facts=JSON.stringify(f.state.lastGraph);let commits=0;
   // This transaction test needs a viewport where clearing overlaps also
   // retains readable text; the separate Pareto tests cover actual tradeoffs.
   f.h.element('#graphContainer').clientWidth=1400;f.h.element('#graphContainer').clientHeight=900;
   f.state.graph.refreshPositions=()=>{commits++;};
   const {pending}=await f.begin();
-  const firstInput=f.workers[0].message.input,rejected={nodes:firstInput.nodes.map(node=>({id:node.id,x:250,y:250}))};
-  f.workers[0].deliver(rejected);
-  for(let pass=0;pass<12&&f.tasks.filter(task=>task.message.task==='layout').length<2;pass++)await new Promise(resolve=>setImmediate(resolve));
-  const layouts=f.tasks.filter(task=>task.message.task==='layout');
-  assert.equal(layouts.length,2,'an overlapping automatic proposal receives one existing-layout alternative');
-  assert.equal(f.workers.length,1,'automatic candidates run serially in one bounded Worker');
-  const accepted=f.calculate(layouts[1].message.input),quality=f.env.FundsGraphLayoutQuality;
-  const rejectedQuality=quality.evaluate(firstInput,rejected,{fitViewport:f.kernel.fitViewport});
-  const acceptedQuality=quality.evaluate(firstInput,accepted,{fitViewport:f.kernel.fitViewport});
-  assert.equal(acceptedQuality.fit.readable,true,'the alternative retains the readable-text target in this atomic commit fixture');
-  assert.ok(acceptedQuality.overlaps.count<rejectedQuality.overlaps.count,'the alternative clears the first proposal overlap');
-  assert.equal(quality.prefer(rejectedQuality,acceptedQuality),acceptedQuality,'the real common quality gate prefers this non-deteriorating alternative');
-  layouts[1].worker.deliver(accepted,{},layouts[1]);await f.drain(pending);
-  assert.equal(commits,1,'the rejected candidate is measured without writing temporary node coordinates');
+  const accepted=f.calculate(f.workers[0].message.input);
+  assert.equal(f.workers[0].message.input.direction,'LR');
+  assert.equal(commits,0,'the old canvas stays untouched while the proposal is computed');
+  f.workers[0].deliver(accepted);await f.drain(pending);
+  assert.equal(f.tasks.filter(task=>task.message.task==='layout').length,1,'no second engine replaces the reading direction');
+  assert.equal(commits,1,'the accepted proposal is written once');
   assert.deepEqual(f.coords(),Object.fromEntries(accepted.nodes.map(node=>[node.id,{x:node.x,y:node.y}])));
   assert.equal(f.state.layout,'auto');assert.equal(f.history.status().count,1);assert.equal(f.history.status().busy,false);
   assert.ok(f.state.graphView.layoutQuality,'the accepted graph retains an inspectable quality summary');
@@ -2793,7 +2819,9 @@ for(const hasCache of [true,false])test(`graph route layout: a simple endpoint-l
   };
   const facts=JSON.stringify(f.state.lastGraph);
   await f.drain(f.h.element('#btnRelayout').onclick());
-  assert.equal(layoutTasks,1);assert.equal(routeTasks,1,'simple topology cannot discard a measured background route preparation');
+  // The synthetic Worker always answers with the arrangement already on the
+  // canvas, so the command also asks for the other reading direction.
+  assert.equal(layoutTasks,2);assert.equal(routeTasks,2,'simple topology cannot discard a measured background route preparation');
   const input=plannedInputs[0],edge=input.edges.find(edge=>edge.id==='A=>B');
   assert.equal(input.simple,true);assert.equal(edge.manual,false);
   assert.equal(edge.sampledPoints,undefined,'an uncached old automatic path cannot override the fresh compact baseline');
@@ -3212,7 +3240,7 @@ function traceAutomaticPaint(f,initial=true){
 
 test('background route transaction keeps the old complete canvas until one layout-and-route history commit',async()=>{
   const f=actualRouteScene({holdRoutes:true}),graph=f.state.graph;
-  for(const node of graph.getNodes()){node.model.x+=70;node.model.y-=25;}
+  graph.getNodes().forEach((node,at)=>{node.model.x+=70+at*30;node.model.y-=25;});
   f.h.run('refreshGraphRoutesAndLabels();savePositions()');
   const before=f.geometry(),facts=JSON.stringify(f.state.lastGraph),trace=traceAutomaticPaint(f);
   const pending=f.h.element('#btnRelayout').onclick();for(let pass=0;pass<8;pass++)await new Promise(resolve=>setImmediate(resolve));
@@ -3244,13 +3272,15 @@ test('background route transaction keeps the old complete canvas until one layou
 });
 
 test('background route cancellation releases its waiter and an old route reply cannot roll back a later layout',async()=>{
-  const f=actualRouteScene({holdRoutes:true}),before=f.geometry();
+  const f=actualRouteScene({holdRoutes:true});
+  f.state.graph.getNodes().forEach((node,at)=>{node.model.x+=at*30;});f.h.run('refreshGraphRoutesAndLabels();savePositions()');
+  const before=f.geometry();
   const pending=f.h.element('#btnRelayout').onclick();for(let pass=0;pass<8;pass++)await new Promise(resolve=>setImmediate(resolve));
   const old=f.workers.find(worker=>worker.message?.task==='routes');assert.ok(old);
   f.h.run('cancelGraphLayout()');await f.drain(pending);
   assert.equal(old.terminated,true);assert.equal(f.h.run('layoutJob'),null);assert.equal(f.history.status().busy,false);
   assert.equal(f.history.status().count,0);assert.deepEqual(f.geometry(),before);
-  for(const node of f.state.graph.getNodes()){node.model.x+=70;node.model.y-=25;}
+  f.state.graph.getNodes().forEach((node,at)=>{node.model.x+=70+at*30;node.model.y-=25;});
   f.h.run('refreshGraphRoutesAndLabels();savePositions()');
   const latest=f.h.element('#btnRelayout').onclick();for(let pass=0;pass<8;pass++)await new Promise(resolve=>setImmediate(resolve));
   const current=f.workers.filter(worker=>worker.message?.task==='routes').at(-1);assert.notEqual(current,old);
