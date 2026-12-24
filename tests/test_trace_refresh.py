@@ -91,10 +91,14 @@ def test_automatic_drawing_that_failed_is_completed_on_opening_as_if_it_had_not(
     def broken(*args, **kwargs):
         raise RuntimeError("synthetic failure")
     monkeypatch.setattr(tracing, "between_mains", broken)
+    # The next import has the background take up what the first owes; this process ends before it gets there.
+    background = tracing.refresh_later
+    monkeypatch.setattr(tracing, "refresh_later", lambda case_id: None)
     cid = main_chain(client, make_case, "SYN chain failed")
     monkeypatch.setattr(tracing, "between_mains", working)
     # The import stands; the drawing it owes is shown as waiting.
     assert (graph(client, cid)["trace_stale"], canvas(client, database, cid)) == (True, ([], []))
+    monkeypatch.setattr(tracing, "refresh_later", background)
     tracing.refresh_all()                                  # the next start
     assert graph(client, cid)["trace_stale"] is False
     assert canvas(client, database, cid) == expected
