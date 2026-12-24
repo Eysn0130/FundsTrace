@@ -397,6 +397,11 @@ def test_a_computer_whose_first_answers_differ_adopts_nothing(lab, monkeypatch, 
         assert calibration.model_revision(runtime, REVIEW_VERSION) == before     # nothing is calibrated: not asked
     monkeypatch.setattr(calibration, "ENTRIES", (entry,))
     runtime = lab.runtime()
+    if not held:
+        # This lease ends; the question is asked again under the revision that now holds.
+        with pytest.raises(ProviderError, match="model lease ended"), runtime.lease(model_runtime.FIRST):
+            pass
+        assert runtime.take_preempted()
     with runtime.lease(model_runtime.FIRST):
         now = calibration.model_revision(runtime, REVIEW_VERSION)
     found = calibration.lookup(*entry[:4], now)
@@ -419,7 +424,7 @@ def test_the_built_in_answers_are_those_of_the_pinned_first_models():
             assert choice in question["questions"]["choice"]["criteria"] and .75 <= confidence < 1
 
 
-def test_a_check_without_an_answer_fails_one_question_and_changes_nothing_else(lab, monkeypatch, tmp_path, make_queue, make_case):
+def test_a_check_without_an_answer_once_costs_no_question_anything(lab, monkeypatch, tmp_path, make_queue, make_case):
     monkeypatch.setattr(db, "DATA_DIR", tmp_path)
     runtime = lab.runtime()
     before = calibration.model_revision(runtime, REVIEW_VERSION)
@@ -437,8 +442,8 @@ def test_a_check_without_an_answer_fails_one_question_and_changes_nothing_else(l
     case = make_case()
     questions = [Domain(case, position=f"m1:h2:c{n}") for n in range(4)]
     run(make_queue(runtime), *(question.item() for question in questions))
-    assert [receipt(question)["outcome"] for question in questions] == ["failed", "adopted", "adopted", "adopted"]
-    assert receipt(questions[0])["reason"] == "model_timeout" and not questions[0].asked
+    assert [receipt(question)["outcome"] for question in questions] == ["adopted"] * 4
+    assert len(checks) == 3 and [len(question.asked) for question in questions] == [1] * 4
     assert calibration.model_revision(runtime, REVIEW_VERSION) == before
     with runtime.front(20):      # The conversation is served all the same.
         assert _serving(runtime).alive()
@@ -447,7 +452,11 @@ def test_a_check_without_an_answer_fails_one_question_and_changes_nothing_else(l
     assert events == ["first_answers_missing"]
 
 
-def test_a_computer_too_slow_for_the_check_is_asked_twice_and_keeps_its_suggestions(lab, monkeypatch, tmp_path):
+@pytest.mark.parametrize("differs", [False, True])
+def test_a_computer_that_fails_the_check_still_answers_every_waiting_question(
+        lab, monkeypatch, tmp_path, make_queue, make_case, differs):
+    """Too slow twice, or another answer once: neither model is checked again, and the questions already queued
+    are asked under the revision of a computer that adopts nothing."""
     monkeypatch.setattr(db, "DATA_DIR", tmp_path)
     runtime = lab.runtime()
     before = calibration.model_revision(runtime, REVIEW_VERSION)
@@ -455,22 +464,29 @@ def test_a_computer_too_slow_for_the_check_is_asked_twice_and_keeps_its_suggesti
     monkeypatch.setattr(calibration, "ENTRIES", (entry,))
     checks = []
 
-    def late(*_):
+    def holds(*_):
         checks.append(1)
+        if differs:
+            return False
         raise TimeoutError
 
-    monkeypatch.setattr(answer_check, "holds", late)
-    with pytest.raises(ProviderError, match="model deadline reached"):
-        with runtime.lease([model_runtime.FIRST[0]]):
-            pass
-    assert calibration.model_revision(runtime, REVIEW_VERSION) == before
-    for _ in range(2):      # The model answers from here on, and nothing it says is adopted.
-        with runtime.lease([model_runtime.FIRST[0]]):
-            now = calibration.model_revision(runtime, REVIEW_VERSION)
-        assert calibration.lookup(*entry[:4], now) is None
-    assert len(checks) == 2
+    monkeypatch.setattr(answer_check, "holds", holds)
+    case = make_case()
+    questions = [Domain(case, position=f"m1:h2:c{n}") for n in range(4)]
+    items = [question.item() for question in questions]
+    bound = {}
+    for question, item in zip(questions, items):
+        def rebind(question=question):
+            question.revision = bound[question.position] = calibration.model_revision(runtime, REVIEW_VERSION)
+        item.rebind = rebind
+    run(make_queue(runtime), *items)
+    now = calibration.model_revision(runtime, REVIEW_VERSION)
+    assert now != before and calibration.lookup(*entry[:4], now) is None
+    assert set(bound.values()) == {now}
+    assert [(receipt(question)["outcome"], len(question.asked)) for question in questions] == [("adopted", 1)] * 4
+    assert len(checks) == (1 if differs else 2)
     events = [json.loads(line)["event"] for line in (tmp_path / "logs" / "diagnostics.jsonl").read_text().splitlines()]
-    assert events == ["first_answers_missing"] * 2
+    assert events == (["first_answers_differ"] if differs else ["first_answers_missing"] * 2)
 
 
 @pytest.mark.parametrize("write", [False, True])
@@ -502,9 +518,12 @@ def test_a_dropped_question_ends_the_check_at_once(lab, monkeypatch, make_queue,
     assert runtime._answers_missed == set() and calibration.model_revision(runtime, REVIEW_VERSION) == before
 
 
-def test_a_conversation_does_not_wait_for_the_check(lab, monkeypatch):
+@pytest.mark.parametrize("roles,little", [(model_runtime.ROLES, False), (model_runtime.FIRST, False),
+                                          (model_runtime.FIRST, True)])
+def test_a_conversation_ends_the_check_and_does_not_wait_for_it(lab, monkeypatch, roles, little):
     """The check holds no lock of the launcher, and says nothing about a computer it did not finish on."""
     runtime = lab.runtime()
+    runtime._split = little
     before = calibration.model_revision(runtime, REVIEW_VERSION)
     monkeypatch.setattr(calibration, "ENTRIES", (calibration.Entry(
         "pair", "PAIR-SAME", "closed_side", "mirror-claim-v1", before, .8, None, 300, 0, "a" * 64),))
@@ -520,7 +539,7 @@ def test_a_conversation_does_not_wait_for_the_check(lab, monkeypatch):
 
     def review():
         try:
-            with runtime.lease(model_runtime.ROLES):
+            with runtime.lease(roles):
                 pass
         except ProviderError as error:
             failures.append(str(error))
@@ -532,7 +551,22 @@ def test_a_conversation_does_not_wait_for_the_check(lab, monkeypatch):
         served.set()
         thread.join(20)
     assert failures == ["model lease ended"] and not thread.is_alive()
-    assert runtime._answers_hold == {} and calibration.model_revision(runtime, REVIEW_VERSION) == before
+    assert runtime.take_preempted()      # the queue asks the same question again
+    assert runtime._answers_hold == {} and runtime._answers_missed == set()
+    assert calibration.model_revision(runtime, REVIEW_VERSION) == before
+
+
+def test_a_check_does_not_start_beside_a_conversation(lab, monkeypatch):
+    runtime = lab.runtime()
+    runtime._split = False
+    monkeypatch.setattr(calibration, "ENTRIES", (calibration.Entry(
+        "pair", "PAIR-SAME", "closed_side", "mirror-claim-v1", calibration.model_revision(runtime, REVIEW_VERSION),
+        .8, None, 300, 0, "a" * 64),))
+    monkeypatch.setattr(answer_check, "holds", lambda *_: pytest.fail("asked beside a conversation"))
+    with runtime.front(20):
+        with pytest.raises(ProviderError, match="model lease ended"), runtime.lease(model_runtime.FIRST):
+            pass
+    assert runtime.take_preempted() and runtime._answers_missed == set()
 
 
 def test_a_review_waits_longer_where_it_would_take_the_adapter_from_the_conversation(measured_on_the_processor, monkeypatch):

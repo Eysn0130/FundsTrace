@@ -122,19 +122,21 @@ def supersede(request):
                      [header, entry["field"], entry["column"]])
 
 
-def lapsed(entry):
-    """Whether an assessed column was adopted under a calibration that no longer stands."""
+def unqualified(entry):
+    """Whether an assessed column may no longer be taken without the user: the calibration it was adopted under
+    no longer stands, or the user has withdrawn this column under the same headings, in whichever import."""
     from .decisions import import_assessed
 
     return (entry["basis"] == VERIFIED and entry["proof_kind"] == import_assessed.KIND
-            and import_assessed.unit_entry(entry["decision"]) is None)
+            and (import_assessed.unit_entry(entry["decision"]) is None or import_agreement.withdrawn(
+                entry["decision"].get("header_sha256"), entry["field"], entry["column"])))
 
 
 def release_unqualified(request):
     """A changed qualification is not a user rejection. Preserve the earlier decision."""
     current = request.get(KEY) or {}
     decisions = frozen(request)
-    expired = [entry for entry in decisions if lapsed(entry)]
+    expired = [entry for entry in decisions if unqualified(entry)]
     if expired:
         _store(request, [item for item in decisions if item not in expired],
                [*current.get("superseded", ()), *expired], list(current.get("rejected", ())))
@@ -512,6 +514,7 @@ def check_applied(request, plan):
     """Every frozen choice must be read as decided in its own region; otherwise nothing is frozen."""
     from .decisions import import_assessed
 
+    check_qualified(request)
     evidence = {(item.get("member_path"), item.get("header_row"), item.get("field"), item.get("column_index"),
                  item.get("basis"))
                 for item in (plan or {}).get("mapping_evidence", ())}
@@ -522,18 +525,15 @@ def check_applied(request, plan):
             raise ServiceError(422, "column_decision_not_applied", "映射未能用于所指表区，请重新预览")
         if entry["basis"] == VERIFIED and entry["proof_kind"] == import_assessed.KIND:
             # The column may add its own facts; whatever the preview accepted before still stands.
-            if lapsed(entry) or not import_assessed.keeps(entry["decision"]["proof"]["base"], plan, assessed):
+            if not import_assessed.keeps(entry["decision"]["proof"]["base"], plan, assessed):
                 raise ServiceError(422, "column_decision_not_applied", "采用映射会改变原行或其他已核字段，请重新预览")
 
 
 def check_qualified(request):
-    """Inside the write transaction: a calibration or a column withdrawn since the freeze refuses the write; the
-    user reviews the preview again."""
-    for item in frozen(request):
-        if (item["basis"] == VERIFIED and item["proof_kind"] == "assessed_column"
-                and (lapsed(item) or import_agreement.withdrawn(
-                    item["decision"].get("header_sha256"), item["field"], item["column"]))):
-            raise ServiceError(409, "preview_history_changed", "自动映射的依据已变化，请重新预览后核对")
+    """While the original is read and again inside the write transaction: a calibration or a column withdrawn since
+    the freeze refuses the write; the user reviews the preview again."""
+    if any(unqualified(entry) for entry in frozen(request)):
+        raise ServiceError(409, "preview_history_changed", "自动映射的依据已变化，请重新预览后核对")
 
 
 def mapping_without_frozen(request, mapping):

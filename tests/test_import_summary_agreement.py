@@ -1,6 +1,7 @@
 """A summary column adopted under a calibration of its unit, through the product queue, preview and import.
 
 Synthetic originals, no model weights."""
+from contextlib import contextmanager
 import json
 from decimal import Decimal
 
@@ -9,6 +10,7 @@ import pytest
 from app import db
 from app.services import import_column_decision, imports
 from app.services.decisions import calibration, import_agreement, import_assessed, import_queue, review
+from app.services.desktop_model_trial import ProviderError
 from test_automatic_table_import import preview
 from test_decisions_import_queue import models, staged  # noqa: F401
 from test_folder_evidence import complete
@@ -351,3 +353,81 @@ def test_restored_replacement_keeps_the_original_summary_for_inspection_only(
     assert active_sources(case) == [old["import_id"]]
     assert db.q_raw("select currency,count(*) n,sum(amount) total from flows where case_id=? group by currency",
                     [case]) == [{"currency": "USD", "n": 4, "total": Decimal("11.00")}]
+
+
+def _withdraw_elsewhere(client, case, preview_view):
+    [offer] = _offers(client, case, preview_view)
+    ready = _submit(client, case, preview_view, offer)
+    _submit(client, case, ready.raise_for_status().json(), offer, rejected_by_user=True).raise_for_status()
+
+
+def test_a_column_withdrawn_in_another_import_leaves_a_frozen_one_by_the_rules(client, make_case, measured):
+    case, other = make_case(), make_case("other")
+    view = preview(client, case, _ledger())
+    [offer] = _offers(client, case, view)
+    ready = _submit(client, case, view, offer).raise_for_status().json()
+    _withdraw_elsewhere(client, other, preview(client, other, _ledger(texts=("餐费", "车费", "房租", "材料款"))))
+    refused = complete(client, case, ready, ready=True)
+    assert (refused["stage"], refused["error_code"]) == ("error", "preview_history_changed")
+    assert not active_sources(case)
+    again = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/preview",
+                        json={"mode": ready["mode"], "mapping": ready["mapping"]}).raise_for_status().json()
+    assert again["mapping"] == view["mapping"] and not again["automatic"]
+    assert [item["status"] for item in _offers(client, case, again) if item["position"] == offer["position"]] == [
+        "superseded"]
+    job = complete(client, case, again, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == 4 and not job["result"].get("model_mapping")
+
+
+def test_a_column_withdrawn_in_an_abandoned_review_does_not_close_the_next_one(client, make_case, measured):
+    case = make_case()
+    view = preview(client, case, _ledger())
+    [offer] = _offers(client, case, view)
+    ready = _submit(client, case, view, offer).raise_for_status().json()
+    assert complete(client, case, ready, ready=True)["stage"] == "done"
+    url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions/apply"
+    body = {"manual_review": True, "preview_only": True, "ready_revision": ready["ready_evidence"]["revision"]}
+    abandoned = client.post(url, json=body).raise_for_status().json()["preview"]
+    [frozen] = [item for item in _offers(client, case, abandoned) if item["status"] == "frozen"]
+    _submit(client, case, abandoned, frozen, rejected_by_user=True).raise_for_status()
+    review_again = client.post(url, json=body).raise_for_status().json()["preview"]
+    assert review_again["mapping"] == view["mapping"]
+    assert active_sources(case) == [view["import_id"]]
+    job = complete(client, case, review_again, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == 4
+    assert active_sources(case) == [review_again["import_id"]]
+
+
+@pytest.mark.parametrize("ended", [1, 2])
+def test_questions_queued_before_the_built_in_check_failed_are_still_suggested(
+        client, make_case, models, measured, monkeypatch, ended):
+    """The check ends one lease (another answer) or two (too slow twice), then the runtime has another revision."""
+    runtime, leases = client.app.state.model_runtime, []
+    lease, facts = runtime.lease, runtime.facts
+
+    @contextmanager
+    def checked(roles):
+        leases.append(roles)
+        if len(leases) <= ended:
+            raise ProviderError("model lease ended")
+        with lease(roles) as provider:
+            yield provider
+
+    monkeypatch.setattr(runtime, "lease", checked)
+    monkeypatch.setattr(runtime, "take_preempted", lambda: len(leases) <= ended, raising=False)
+    monkeypatch.setattr(runtime, "facts", lambda: {
+        **facts(), **({"answers_differ": ["d1-2b"]} if len(leases) >= ended else {})})
+    held = [True]
+    monkeypatch.setattr(runtime, "background_blocked", lambda: held[0], raising=False)
+    case = make_case()
+    views = [preview(client, case, _ledger(texts=texts), f"{n}.csv") for n, texts in enumerate((
+        ("货款", "代发工资", "水电费", "交通费"), ("餐费", "车费", "房租", "材料款"), ("定金", "尾款", "运费", "货款")))]
+    for thread in list(import_queue._scheduled):
+        thread.join(10)
+    held[0] = False      # every question was bound before the first lease
+    for view in views:
+        [offer] = _offers(client, case, view)
+        assert (offer["field"], offer["status"], offer["admission"]) == ("summary", "suggested", "confirm_required")
+        assert _submit(client, case, view, offer).status_code == 422
+        assert _submit(client, case, view, offer, confirmed_by_user=True).status_code == 200
+    assert len(leases) == ended + len(views)

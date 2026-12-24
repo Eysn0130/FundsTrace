@@ -147,8 +147,8 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
         # The user settled a column of this import by hand: nothing replaces it without them.
         raise ServiceError(409, "column_apply_needs_review", "这份导入含有你手动确认过的读法，请核对后再采用")
     expected = frozen.get("mapping")
-    if manual and (gone := [entry for entry in earlier if import_column_decision.lapsed(entry)]):
-        # An adopted column whose calibration no longer stands: the review starts without it.
+    if manual and (gone := [entry for entry in earlier if import_column_decision.unqualified(entry)]):
+        # Its calibration no longer stands, or the user withdrew the column: the review starts without it.
         expected = {field: column for field, column in expected.items() if field not in {e["field"] for e in gone}}
         earlier = [entry for entry in earlier if entry not in gone]
     with imports._source(old, snapshot=True) as stream:
