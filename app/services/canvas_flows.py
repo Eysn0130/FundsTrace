@@ -506,7 +506,7 @@ class Flows:
             where, params = f"(({where}) or ({back}))", [*params, *more]
         found = db.execute(_BASE + f"select count(*) from base where {where}", params).fetchone()[0]
         accounts, first, last = db.execute(
-            'select count(distinct own_account),min("time")::date::varchar,max("time")::date::varchar from ledger_rows').fetchone()
+            "select count(distinct nullif(trim(own_account),'')),min(\"time\")::date::varchar,max(\"time\")::date::varchar from ledger_rows").fetchone()
         span = f"（本案本方账户 {accounts} 个，流水 {first} 至 {last}）" if first else f"（本案本方账户 {accounts} 个）"
         notes = self._left_out(db, given, where, params)
         if not found:
@@ -1097,7 +1097,7 @@ class Flows:
             select a.flow_no,a."time",a.payer_label,a.payee_label,a.currency,a.amount,
                 b.flow_no,b."time",b.payer_label,b.payee_label,
                 a.fact_key is null or b.fact_key is null or a.pending and b.pending doubtful, count(*) over ()
-            from chosen a join chosen b on a.own_account=b.own_account and a.currency=b.currency and a.amount=b.amount
+            from chosen a join chosen b on a.payer_key=b.payee_key and a.currency=b.currency and a.amount=b.amount
                 and a.way='出' and b.way='入' and (a.fact_key is distinct from b.fact_key or a.fact_key is null)
                 and ({_WRITTEN.format("a.summary")} or {_WRITTEN.format("b.summary")})
             order by (a.peer_label=b.peer_label) desc, a.amount desc, a."time", b."time", a.flow_no, b.flow_no limit ?""",

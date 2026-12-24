@@ -531,6 +531,52 @@ def test_an_account_that_moves_money_inside_itself_is_an_own_one(client, make_ca
         case_database.release(cid)
 
 
+def ends_only(client, make_case, rows):
+    """A table of payer and payee alone: no own account, and an end may be known by its name only."""
+    from test_card_ledger_direction import _csv, _import
+    cid = make_case(f"Synthetic ends {uuid4().hex[:8]}")
+    _import(client, cid, "ends.csv", _csv(["交易时间", "付款账号", "付款人名称", "收款账号", "收款人名称", "交易金额", "币种", "摘要"], rows))
+    return cid
+
+
+def test_two_blanks_are_no_one_number(client, make_case):
+    """An own account not written is not an end whose number is not written: what is left blank says no direction."""
+    number = "6222000000000022"
+    cid = ends_only(client, make_case, [
+        ["2026-02-05 10:00:00", "", "钱乙", number, "孙丙", "21.00", "CNY", "货款"], ["2026-02-05 11:00:00", number, "孙丙", "", "钱乙", "22.00", "CNY", "货款"],
+        ["2026-02-05 12:00:00", "", "钱乙", "", "孙丙", "23.00", "CNY", "货款"], ["2026-02-05 13:00:00", "6222000000000011", "周测试", number, "孙丙", "24.00", "CNY", "货款"]])
+    try:
+        snap = case_database.snapshot(cid)
+        assert snap.connection.execute("select amount::varchar,way,peer_account,peer_name from ledger_rows order by 1").fetchall() == [
+            (amount, None, None, None) for amount in ("21.00", "22.00", "23.00", "24.00")]
+        ask = asker(cid)
+        assert "本案本方账户 0 个" in ask()
+        # Names alone say who paid whom as well.
+        text = ask(payer="钱乙", payee="孙丙")
+        assert first(text).startswith("钱乙 付给 孙丙 共 2 笔，合计 CNY 44.00。") and "没有写明" not in text and "方向未定" not in text, text
+        assert first(ask(payer="孙丙", payee="钱乙")).startswith("孙丙 付给 钱乙 共 1 笔，合计 CNY 22.00。")
+    finally:
+        case_database.release(cid)
+
+
+def test_what_goes_out_of_one_account_and_into_another_did_not_come_back(client, make_case):
+    """Neither row writes an own account: the two are not one account's for that."""
+    cid = ends_only(client, make_case, [
+        ["2026-02-05 10:00:00", "", "钱乙", "6222000000000022", "孙丙", "500.00", "CNY", "借款"],
+        ["2026-02-09 10:00:00", "6222000000000033", "周测试", "", "林合成", "500.00", "CNY", "还款"]])
+    try:
+        assert "没有同一本方账户一出一入" in asker(cid)(by="同额往返")
+    finally:
+        case_database.release(cid)
+    # The same two in the ledger of one account did.
+    own = "6222000000000011", "钱乙"
+    cid = load(client, make_case, [(own, "2026-02-05 10:00:00", own, ZHOU, "500.00", "CNY"), (own, "2026-02-09 10:00:00", ZHOU, own, "500.00", "CNY")])
+    try:
+        assert "同一本方账户付出又收进相同金额的，有 1 对。" in asker(cid)(by="同额往返")
+    finally:
+        case_database.release(cid)
+
+
 def test_what_one_account_is_called():
     called = canvas_sums._called
     assert called({"钱*": 5, "钱乙": 1}, None) == "钱乙" == called({"钱*": 5, "钱乙": 1}, "钱乙公司")

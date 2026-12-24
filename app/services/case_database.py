@@ -39,8 +39,12 @@ TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_m
 # A case is taken over in parts, each one statement of the main database written straight to a file and put together
 # here: row by row through Python a large case takes minutes, and in one statement more memory than its budget.
 # Who stands on either side: `payer_key` and `payee_key` as the canvas draws them (counterparty.leaf_source), and
-# which of the two the ledger books. It books no counterparty for a move inside one account (`own_transfer`).
-_SIDES_SQL = """select id,payer_account payer_key,payee_account payee_key,self_account,self_account=payer pays,self_account=payee gets,
+# which of the two the ledger books. It books no counterparty for a move inside one account (`own_transfer`). A table
+# of payer and payee names no own account, and a blank there is not the blank of an end without a number. Where it
+# writes names alone the canvas draws nothing; here each end goes by its name, as a counterparty without a number does.
+_NAME_ONLY = {end: f"""case when coalesce(payer_account,'')='' and coalesce(payee_account,'')='' and own_transfer is null and {counterparty.sql_given(end + '_name', name=True)}
+    then {counterparty.sql_leaf_key("''", end + '_name')} else {end}_account end {end}_key""" for end in ("payer", "payee")}
+_SIDES_SQL = f"""select id,{_NAME_ONLY['payer']},{_NAME_ONLY['payee']},self_account,nullif(self_account,'')=payer pays,nullif(self_account,'')=payee gets,
     own_transfer,coalesce(payer,'')<>'' payer_booked,coalesce(payee,'')<>'' payee_booked from (""" + counterparty.leaf_source(
     """select case_id,id,payer_account,payee_account,payer_account payer,payee_account payee,self_account,payer_name,payee_name,own_transfer
     from effective_flows where case_id={case}""") + ")"
