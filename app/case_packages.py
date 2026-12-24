@@ -17,7 +17,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, balance_chain, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
+from . import account_kinds, db, balance_chain, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -1733,6 +1733,9 @@ def _table_journals(check, paths):
                 if (isinstance(details, dict) and table_import.table_amount_sign.QUESTION in details
                         and not table_import.table_amount_sign.valid_question(details[table_import.table_amount_sign.QUESTION])):
                     _invalid("收付方向待决问题无效")
+            if isinstance(details, dict) and account_kinds.FIELD in details and (
+                    disposition not in ("auxiliary", "unresolved") or not account_kinds.valid_detail(details[account_kinds.FIELD])):
+                _invalid("账户资料的账户类型无效")
             if source_profiles[source_id] in table_archive.REFERENCE_PROFILES | table_import.SOURCE_ROLE_PROFILES:
                 detail_fields |= table_import.REFERENCE_DETAILS_FIELDS
             if source_id in reference_sources:

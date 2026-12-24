@@ -29,7 +29,7 @@ import anyio
 
 from app import db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
-from app import table_amount_sign
+from app import account_kinds, table_amount_sign
 from app import table_structure_reading
 from app import long_number_reading
 from app import unit_statement_reading
@@ -458,7 +458,32 @@ def _accounts(rows):
     return sorted(seen.values(), key=lambda entry: -entry["count"])
 
 
-def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, region_readings=None, unit_statement=None, **options):
+def _parse(source, mode=None, mapping=None, *, account_materials=None, **options):
+    """Parse a source by what account materials say its accounts hold (account_kinds).
+
+    ``account_materials``: the kinds the case's other sources state, or those a
+    saved session froze. The source's own materials are added: a ZIP's CSV
+    ones are read ahead, and where another one it holds reads a ledger
+    otherwise, the source is parsed once more with it.
+    """
+    kinds = account_materials or {}
+    if options.get("table_profile") in table_archive.SUPPORTED_PROFILES and options.get("suffix") == ".zip":
+        kinds = account_kinds.merged(kinds, account_kinds.stated_in_archive(source, table_archive.MAX_EXPANDED_BYTES))
+    for again in (False, True):
+        with account_kinds.reading(kinds) as read:
+            parsed = _parse_source(source, mode, mapping, **options)
+        plan = parsed[0].attrs.get("table_plan") if parsed and hasattr(parsed[0], "attrs") else None
+        if not isinstance(plan, dict):
+            return parsed
+        kinds = account_kinds.merged(account_materials, account_kinds.of_plan(plan))
+        if again or not read.changed(kinds):
+            plan[account_kinds.REQUEST_KEY] = read.receipt()
+            return parsed
+        _close_staging(parsed)
+        source.seek(0)
+
+
+def _parse_source(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, region_readings=None, unit_statement=None, **options):
     """Parse a source; ``identity_complement`` turns the same-class identity reading on or off (None: as the caller's).
 
     The plan records whether the reading read it and whether a header it
@@ -2368,6 +2393,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     # The request owns this seekable spool until the worker has returned.
     # Failed parsing never creates a retained original.
     parsed, created, staged, reference_basis, member_isolation = None, False, False, None, None
+    account_materials = {} if is_pdf else account_kinds.registered(cid, replacing)
     status_policy = table_import.TRANSACTION_STATUS_POLICY if surface == "v1" and intake_trial and not is_pdf else None
     try:
         if cancelled.is_set():
@@ -2404,7 +2430,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 member_isolation = table_archive.MEMBER_ISOLATION_POLICY
             try:
                 parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
-                                source_name=filename,
+                                source_name=filename, account_materials=account_materials,
                                 feedback_profile=feedback_import.SIGNED_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
                                 _auto_event_profile=table_profile in table_import.CLOSED_BANK_SUCCESSORS,
                                 intake_policy=_INTAKE_POLICY if intake_trial else None,
@@ -2441,7 +2467,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 parsed = _parse(source, suffix=suffix, table_profile=table_import.VOUCHER_REFERENCE_PROFILE,
                                 reference_policy=table_import.TRANSACTION_REFERENCE_POLICY,
                                 intake_policy=_INTAKE_POLICY, narrative_decisions=True, transaction_status_policy=status_policy,
-                                reported_bank_name_roles=True, source_name=filename)
+                                reported_bank_name_roles=True, source_name=filename, account_materials=account_materials)
         if cancelled.is_set():
             raise _PreviewCancelled()
         import_id = uuid.uuid4().hex
@@ -2484,6 +2510,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                        SOURCE_CURRENCY_INTERPRETATION_KEY: SOURCE_CURRENCY_INTERPRETATION_VERSION,
                        POSTING_IDENTITY_KEY: POSTING_IDENTITY_VERSION,
                        READINGS_KEY: _current_readings()}
+            _remember_account_kinds(request, plan)
             _remember_bank_name_policy(request, plan)
             _remember_direction_policies(request, plan)
             _remember_source_posting_holds(request, plan)
@@ -2718,6 +2745,7 @@ def _reading_options(session, request):
 def _member_reading_options(request):
     """How a saved archive session reads its members: isolation, and as one batch of a larger upload."""
     return {"member_isolation": request.get(_MEMBER_ISOLATION), "upload_notes": _batch_notes(request),
+            "account_materials": account_kinds.frozen(request),
             "defer_unreadable": _BATCH in request}
 
 
@@ -3037,8 +3065,12 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                                       if k not in echoes or v != frozen_mapping.get(k)}
                 # The frozen fields' own echo stays a model choice, not a manual one.
                 chosen_mapping = import_column_decision.mapping_without_frozen(request, chosen_mapping)
+            # A new preview reads the account materials the case has now; a frozen one its own.
+            account_materials = account_kinds.frozen(request) if replay_frozen else account_kinds.registered(
+                session["case_id"], [request[REREAD_REPLACES_KEY]] if request.get(REREAD_REPLACES_KEY) else ())
             parsed = _parse(source, body.mode if use_request_mapping else None,
                             chosen_mapping if use_request_mapping else None, suffix=session["suffix"],
+                            account_materials=account_materials,
                             model_columns=import_column_decision.regions(request),
                             region_readings=import_column_decision.region_readings(request),
                             source_name=session["filename"],
@@ -3116,6 +3148,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 request[POSTING_IDENTITY_KEY] = POSTING_IDENTITY_VERSION
                 request[READINGS_KEY] = _current_readings()
                 if table_plan := parsed[0].attrs.get("table_plan"):
+                    _remember_account_kinds(request, table_plan)
                     _remember_bank_name_policy(request, table_plan)
                     _remember_direction_policies(request, table_plan)
                     _remember_source_posting_holds(request, table_plan)
@@ -3989,6 +4022,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                             and getattr(db._transaction_state, "rollback_only", False)):
                         raise
                     diagnostics.record("import_trace_mark_failed", error=marking, import_id=import_id)
+        # A re-read marks what its own originals changed when all of them are written (upgrade_reread._drain).
+        reread = not request.get(UPGRADE_REREAD_KEY) and upgrade_reread.account_materials_changed(session["case_id"])
         # Report completion only after the data commit has returned.
         with db.transaction():
             db.x("""update import_sessions set stage='done',updated_at=? where import_id=? and owner_token=?
@@ -4003,6 +4038,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
             decision_queue.source_changed(session["case_id"])
         except Exception as notifying:
             diagnostics.record("import_decision_notice_failed", error=notifying, import_id=import_id)
+        if reread:
+            upgrade_reread.start_marked(session["case_id"])
     except Exception as error:
         # Only an upgrade re-read runs this job inside another transaction.
         # Let its owner roll back and record the reason before issuing more SQL.
@@ -4099,7 +4136,7 @@ def _previous_money_equivalent(session, stored, columns, profile, manifest):
     if overrides and "currency" not in mapping:
         return False
     try:
-        with _source(session, snapshot=True) as original:
+        with _source(session, snapshot=True) as original, account_kinds.reading(account_kinds.frozen(stored)):
             plan = table_import.parse(original, suffix=session["suffix"], profile=profile,
                                       mode=session["mode"] if overrides else None, mapping=mapping if overrides else None,
                                       _auto_event_profile=True, _manual_mapping_evidence=overrides, _prove_previous_money=True,
@@ -4122,6 +4159,14 @@ def _stored_bank_name_policy(request):
 
 def _bank_name_mapping_present(plan):
     return any(item["field"] == "counter_bank_name" for item in plan["mapping_evidence"])
+
+
+def _remember_account_kinds(request, plan):
+    """Freeze the account kinds this preview's ledgers read (account_kinds.frozen, stale)."""
+    if receipt := plan.get(account_kinds.REQUEST_KEY):
+        request[account_kinds.REQUEST_KEY] = receipt
+    else:
+        request.pop(account_kinds.REQUEST_KEY, None)
 
 
 def _remember_bank_name_policy(request, plan):
@@ -4255,7 +4300,8 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
                    reference_policy=stored.get("reference_policy"), _manual_mapping_evidence=overrides,
                    _unit_statement=_unit_version(stored), _amount_sign=table_amount_sign.session_read(stored))
     try:
-        plans = [table_import.parse(original, profile=version, **options) for version in (profile, updated)]
+        with account_kinds.reading(account_kinds.frozen(stored)):
+            plans = [table_import.parse(original, profile=version, **options) for version in (profile, updated)]
     except table_import.TableImportError:
         return False
 
@@ -4486,7 +4532,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = stored[SOURCE_CURRENCY_INTERPRETATION_KEY]
             for key in (READINGS_KEY, table_import.CELL_READING_KEY, table_structure_reading.SESSION_KEY,
                         table_amount_sign.SESSION_KEY, long_number_reading.SESSION_KEY, identity_reading.SESSION_KEY,
-                        unit_statement_reading.SESSION_KEY):
+                        unit_statement_reading.SESSION_KEY, account_kinds.REQUEST_KEY):
                 if key in stored:
                     request[key] = stored[key]
             if _stored_bank_name_policy(stored):
@@ -4919,6 +4965,8 @@ def withdraw_source(case_id, source_id, expected_batch_id, *, operation_id=None)
     # Committed: the case's running background decision is cut and asked again.
     from .decisions import queue as decision_queue
     decision_queue.source_changed(cid)
+    if upgrade_reread.account_materials_changed(cid):
+        upgrade_reread.start_marked(cid)
     return result
 
 
@@ -4930,6 +4978,8 @@ def withdraw_batch(case_id, batch_id, *, operation_id=None):
     # Committed: the case's running background decision is cut and asked again.
     from .decisions import queue as decision_queue
     decision_queue.source_changed(cid)
+    if upgrade_reread.account_materials_changed(cid):
+        upgrade_reread.start_marked(cid)
     # Automatically drawn steps the withdrawal took off the canvas are said, as on import (Mid 1).
     return {"ok": True, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 

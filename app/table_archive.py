@@ -597,7 +597,8 @@ def _auxiliary(payload, path, header, encoding, role, *, evidence=False, native_
             feedback_columns = [header.index(field) for field in _STANDALONE_FEEDBACK_FIELDS[role]]
         digest = hashlib.sha256(payload).hexdigest()
         records = []
-        from . import table_contracts
+        from . import account_kinds, table_contracts
+        kind_columns = account_kinds.columns(header) if role in {"account", "subaccount"} else None
         contract_details = table_contracts.compile_contract({}).details() if evidence else {}
         for position, cells in enumerate(reader, start=2):
             if len(records) >= (EVIDENCE_MAX_RECORDS if evidence else MAX_RECORDS) or any(len(cell) > table_import.MAX_FIELD for cell in cells):
@@ -626,6 +627,9 @@ def _auxiliary(payload, path, header, encoding, role, *, evidence=False, native_
                             "details": {"sheet": "", "source_row": str(position), "source_role": role,
                                         "financial_effect": "not_a_flow" if valid else "undetermined",
                                         "reason": detail, **contract_details}})
+            if disposition == "auxiliary" and kind_columns and (
+                    stated := account_kinds.row_detail(header, cells, kind_columns)):
+                records[-1]["details"][account_kinds.FIELD] = stated
             if valid and evidence:
                 from . import evidence_resolution
                 value = evidence_resolution.auxiliary_evidence(header, cells, role, native_observations=native_observations)
@@ -1877,6 +1881,9 @@ def direct_standalone_account_feedback(source, suffix):
             details.update(financial_effect="undetermined", reason="原行已保留，表区或列对应待核。")
             continue
         withheld = holds[record["source_row"]]
+        if withheld:
+            from . import account_kinds
+            details.pop(account_kinds.FIELD, None)
         evidence = [
             {"role": role, "column": rows[0][index], "column_index": index + 1, "raw": row[index]}
             for index, role in identifiers if index + 1 not in withheld

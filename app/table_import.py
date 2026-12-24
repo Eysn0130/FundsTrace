@@ -36,7 +36,7 @@ from .table_mapping import (
     payer_bank_identifier, reported_counter_bank_name_header,
 )
 from . import balance_chain, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
-from . import table_amount_sign, table_status
+from . import account_kinds, table_amount_sign, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import table_structure_reading
 from . import long_number_reading
@@ -1513,7 +1513,9 @@ DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason",
                             table_structure_reading.TOTAL_QUESTION_FIELD, identity_complement.COLUMNS_FIELD,
                             identity_complement.CONFLICT_FIELD, identity_complement.BALANCE_FIELD,
                             # The proof of a row written as a same-ledger repeat (I7).
-                            same_ledger_repeat.DETAIL_FIELD})
+                            same_ledger_repeat.DETAIL_FIELD,
+                            # What an account material's row says its account holds, and the ledger rows it decides.
+                            account_kinds.FIELD, account_kinds.BASIS_FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
@@ -7051,7 +7053,16 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes[table_amount_sign.SUSPECT_FIELD] = "" if partner is None else str(partner)
         notes[table_amount_sign.SUSPECT_REASON_FIELD] = (f"可能为冲正对（与第 {partner} 行），未能证明：{why}"
                                                          if partner is not None else f"可能为冲正，未能证明：{why}")
-    if reading is not None and reading.get("card"):
+    account_kind, card_book = None, reading is not None and reading.get("card", False)
+    if reading is not None and mode == "B":
+        account_kind, cited = account_kinds.active().lookup(
+            fields["self_account"], _field(row, candidates, "self_card", []))
+        card_book = card_book or account_kind == account_kinds.OWED
+        if account_kind in {account_kinds.OWED, account_kinds.CONFLICT} or (
+                account_kind and sign is not None and sign["basis"] == table_amount_sign.BOOK_BASIS):
+            # The material this row's direction rests on, by its own original position.
+            notes[account_kinds.BASIS_FIELD] = "账户资料：" + cited
+    if card_book:
         # F53: a liability book; a deposit-type balance chain must not read it.
         notes[table_amount_sign.BOOK_KIND_FIELD] = table_amount_sign.LIABILITY_BOOK
     if reading is not None:
@@ -7060,7 +7071,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                           currency=currency or ("" if {"invalid_currency", "currency_unit_conflict"} & set(issues) else "CNY"),
                           declared=bool(sign_contract and not sign_contract.get("error")),
                           times=times, zoned=zoned_fields, balance=balance, before=before, text=sign_text,
-                          negative=sign_negative, coded=coded_amount, card=reading.get("card", False), book=reading.get("book") or {},
+                          negative=sign_negative, coded=coded_amount, card=card_book, account_kind=account_kind, book=reading.get("book") or {},
                           mark=reading.get("mark", False),
                           status_question=("hold" if action_reading == "hold" else "status"
                                            if status_reading == "unknown" or action_reading == "unclear" else None),
@@ -7274,7 +7285,7 @@ _SIGN_QUESTION_ISSUES = frozenset((table_amount_sign.CONFLICT, "conflicting_dire
 
 
 def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, currency, times, zoned, balance,
-                      before, text, negative, coded, card=False, book, mark=False, status_question=None, status_columns=(),
+                      before, text, negative, coded, card=False, account_kind=None, book, mark=False, status_question=None, status_columns=(),
                       status_reason=table_status.UNKNOWN_REASON, declared=False):
     """Record the facts pass two needs and, for an undecided row, its 2+1 question."""
     stamp = times[0] if times else None
@@ -7290,7 +7301,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "strong_reversal": bool(mark) or table_amount_sign.strong_reversal(text),
         "original_number": table_amount_sign.original_number(text),
         "before_balance": format(before, ".2f") if before is not None else None,
-        "action": table_amount_sign.action(text), "card_ledger": card, "code": sign.get("code") if sign else None,
+        "action": table_amount_sign.action(text), "card_ledger": card, "account_kind": account_kind, "code": sign.get("code") if sign else None,
         "declared": declared, "flagged_negative": bool(sign and sign.get("flagged_negative")),
         "wording": table_amount_sign.spending(text), "kind_wording": table_amount_sign.spending(book.get("type")),
         "earned": table_amount_sign.earned(text, book.get("type")),
@@ -7335,7 +7346,10 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
             {"counted", "not_counted"}, cells, status_reason, field="status")
         notes["reason"] = status_reason + "。" + table_amount_sign.STATUS_NOTE
         return
-    if sign is None or sign["status"] == table_amount_sign.DECIDED or not issues or set(issues) - _SIGN_QUESTION_ISSUES:
+    # A row counted by its flag while its account material is in dispute asks too.
+    doubt = sign.get("doubt") if sign is not None and not issues else None
+    if not doubt and (sign is None or sign["status"] == table_amount_sign.DECIDED or not issues
+                      or set(issues) - _SIGN_QUESTION_ISSUES):
         return
     # The decision channel (D4 steps 4-5): the original position is the
     # record's own; the question names the cells and candidate directions.
@@ -7352,6 +7366,9 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
               else table_amount_sign.COLUMN_REASON if sign["column"]
               else table_amount_sign.BOOK_REASON if sign.get("forced") == table_amount_sign.BOOK_CONFLICT
               else table_amount_sign.UNDECIDED_REASON)
+    if doubt:
+        notes[table_amount_sign.QUESTION] = table_amount_sign.question({"in", "out"}, cells, doubt)
+        return
     notes[table_amount_sign.QUESTION] = table_amount_sign.question(sign["candidates"], cells, reason)
     notes["reason"] = reason + "。" + table_amount_sign.MODEL_NOTE
 
@@ -8880,6 +8897,8 @@ def _append_auxiliary_sheet(plan, sheet, *, details_pool=None, tiers=(), confirm
     meaningful_width = max(index + 1 for index, value in enumerate(headers) if _text(value))
     contract = table_contracts.compile_contract({})
     labels = _columns(headers, plan["profile"])
+    material = [_text(_header_value(value, plan["profile"])) for value in headers[:meaningful_width]]
+    kind_columns = account_kinds.columns(material) if role in {"account", "subaccount"} else None
     plan["documents"].append({"member_path": sheet["path"], "sheet": sheet["name"],
                               "header_row": header_no + 1, "header_rows": [header_no + 1],
                               "columns": labels, "mapping": {}, "mode": "", "source_role": role,
@@ -8921,6 +8940,9 @@ def _append_auxiliary_sheet(plan, sheet, *, details_pool=None, tiers=(), confirm
             details["validation_issues"] = reason
         if account_columns and (verified_account_rows is None or valid):
             details["source_account_column"] = str(account_columns["source_account_number"] + 1)
+        if valid and kind_columns and not missing_note and (stated := account_kinds.row_detail(
+                material, [_text(value) for value in row[:meaningful_width]], kind_columns)):
+            details[account_kinds.FIELD] = stated
         if missing_note:
             details["source_missing_columns"] = str(width)
         if wrong_scope is not None:
@@ -11224,7 +11246,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         tiers, orphans = tiers_by_sheet.get(sheet["path"], ({}, {}))
         trimmed_cells = sheet.get("trimmed_blank_cells", {})
         misaligned_rows = sheet.get("misaligned_rows", {}) if structure else {}
-        last_entry, page_sums = {}, _PageSums()
+        last_entry, page_sums, material = {}, _PageSums(), None
         if profile in SOURCE_ROLE_PROFILES and _append_auxiliary_sheet(plan, sheet, details_pool=details_pool, tiers=tiers):
             if plan["documents"][-1].get("source_role") in table_structure_reading.AUXILIARY_ROLES:
                 structure_used.add("auxiliary_sheet")
@@ -11537,6 +11559,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 details["financial_effect"] = "undetermined"
                 if ambiguous_layouts:
                     details["validation_issues"] = reason
+                elif sign_reading:
+                    # An account material whose other columns no reader knows still says what its accounts hold.
+                    texts = [_text(value) for value in row]
+                    if found := account_kinds.columns(texts):
+                        material = texts, found
+                    elif material and (stated := account_kinds.row_detail(material[0], texts, material[1])):
+                        details[account_kinds.FIELD] = stated
             elif (structure and index > header_no + 1
                   and (footer := _footer_line(row, index, candidates, raw_rows, header_no, last_entry, page_sums))):
                 disposition, reason = "non_transaction", (

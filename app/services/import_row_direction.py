@@ -3,7 +3,7 @@ import json
 import re
 from types import SimpleNamespace
 
-from app import db, source_transaction_status, table_amount_sign, table_import, table_direction_recheck, table_sign_declarations
+from app import account_kinds, db, source_transaction_status, table_amount_sign, table_import, table_direction_recheck, table_sign_declarations
 from app.table_mapping import identity_field
 from . import assistance, import_direction_role_decision, import_posting_role_trial, import_ready_evidence, imports
 from .cases import ServiceError
@@ -53,12 +53,13 @@ def _prepared_direction(original, session, request, member, header, row, profile
                        and item["member_sha256"] == session["sha256"] for item in request.get(imports._INTAKE_ITEMS, ()))):
         return None
     try:
-        plan = table_import.parse(
-            original, suffix=session["suffix"], profile=profile,
-            voucher_reference=request.get("reference_policy") is not None,
-            transaction_status_policy=request.get(imports._TRANSACTION_STATUS_POLICY),
-            _unit_statement=imports._unit_version(request), _amount_sign=table_amount_sign.session_read(request),
-        )
+        with account_kinds.reading(account_kinds.frozen(request)):
+            plan = table_import.parse(
+                original, suffix=session["suffix"], profile=profile,
+                voucher_reference=request.get("reference_policy") is not None,
+                transaction_status_policy=request.get(imports._TRANSACTION_STATUS_POLICY),
+                _unit_statement=imports._unit_version(request), _amount_sign=table_amount_sign.session_read(request),
+            )
     except table_import.TableImportError:
         return None
     if (plan["mode"] != session["mode"] or plan["mode"] != "B"

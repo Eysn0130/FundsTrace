@@ -45,6 +45,8 @@ from decimal import Decimal
 import json
 import re
 
+from . import account_kinds
+
 POLICY = "amount-sign-direction-v1"
 # Session-level reading version, as the currency and duplicate readings are
 # versioned on the prepared session; parser versions are unchanged.
@@ -57,17 +59,18 @@ SESSION_KEY = "_amount_sign_interpretation"
 # usage (flag_outcomes), never by the flag alone; and an own ledger whose
 # written flags all stand against its balances is read by the balances
 # (flagged_books). Version 5: rows that share a number are a reversal only
-# where wording, a minus or their balances say so (_pairs).
-VERSION = 5
+# where wording, a minus or their balances say so (_pairs). 6: what the case's
+# account material calls an account (account_kinds) says how its balance reads.
+VERSION = 6
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v5"
+READING = "amount-sign-reading-v6"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
 # 32-column table, a standalone one included (v2 on, F65/F69).
 STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3", "amount-sign-reading-v4",
-                             "amount-sign-reading-v5"))
+                             "amount-sign-reading-v5", "amount-sign-reading-v6"))
 
 
 def session_read(request):
@@ -367,6 +370,9 @@ BOOK_BASIS = "source_flag_reversed_by_balances"
 BOOK_CONVENTION = "本账户收付标志整本与余额变动相反，按余额认定：标收入的为付出，标支出的为收入"
 BOOK_CONFLICT = "balance_direction_conflict"
 BOOK_REASON = "收付标志与本账户余额变动相反，原表不足以认定哪一边正确"
+# The flags stand and count, but the account material disagrees with the
+# postings, or with another material, about what this balance is.
+DOUBT_REASON = "收付标志与本账户余额变动相反，账户资料又与流水或另一份资料不符，已按收付标志计入"
 # Spending lowers money held and raises money owed (a card, a loan). Interest
 # raises both, but only a deposit pays under one percent a year. Wages say
 # nothing (an employer pays them), nor does 服务费 (a shop receives it).
@@ -498,7 +504,8 @@ def overridden(sign, override):
         return sign
     if override[0] == "direction":
         return {**sign, "status": DECIDED, "direction": override[1], "basis": override[2],
-                "candidates": {override[1]}, "forced": True, "breakpoint": len(override) > 3 and override[3]}
+                "candidates": {override[1]}, "forced": True, "breakpoint": len(override) > 3 and override[3],
+                "doubt": override[4] if len(override) > 4 else None}
     if override[0] == "pair":
         return {**sign, "status": PAIRED, "pair": override[1], "forced": True}
     status = CONFLICT_STATUS if override[1] in {CONFLICT, "conflicting_direction"} else UNDECIDED
@@ -958,7 +965,8 @@ def _reversal_pairs(facts, majorities, paired, proven=None, ranks=None):
 
     def read(fact):
         movement = proven.get((fact["path"], fact["row"])) if fact.get("reversal") else None
-        return ("in" if movement > 0 else "out") if movement else _read(fact, majorities)
+        # A debt goes up by a payment out.
+        return ("in" if (movement > 0) != bool(fact.get("card_ledger")) else "out") if movement else _read(fact, majorities)
 
     def pair(first, second):
         for one, other in ((first, second), (second, first)):
@@ -1068,7 +1076,7 @@ def _code_meanings(facts, unlocated, proven):
             continue
         for fact in members:
             if fact.get("code") is not None:
-                direction, _ = chain_direction(fact, proven)
+                direction, _ = chain_direction(fact, proven, liability=bool(fact.get("card_ledger")))
                 if direction:
                     votes[fact["code"]].add(direction)
     meanings = {code: next(iter(found)) for code, found in votes.items() if len(found) == 1}
@@ -1162,25 +1170,14 @@ def _deposit_interest(ledger, moved):
     return low >= 2 and high * 10 < low + high
 
 
-def _balance_meaning(ledger, moved):
-    """(whether a ledger's balance is money "held" or "owed", None when nothing shows it, or "conflict";
-    whether its postings show it, not the heading alone).
+def _heading_says(ledger):
+    """What its headings call a ledger's balance: some of "held", "owed" and "unclear"."""
+    return ({fact.get("balance_kind") for fact in ledger} - {None}
+            | {"owed" for fact in ledger if fact.get("card_ledger") and fact.get("account_kind") != "owed"})
 
-    One thing alone proves money held (2026-12-23): interest at a deposit's
-    rate, in a ledger no word of which names a debt and no spending raises.
-    Spending that lowers the balance does not: 消费借款 and 消费账单缴款 read
-    the same on a debt repaid, and no list of words ends. Spending that raises
-    it (two rows at least, one in ten at most the other way) shows a debt, as
-    a heading may; a heading against the postings makes a conflict. The
-    bank's own classification column is read before the free summary, where
-    消费 may also name a sale received.
-    """
-    said = {fact.get("balance_kind") for fact in ledger} | {"owed" for fact in ledger if fact.get("card_ledger")}
-    unclear = "unclear" in said
-    said -= {None, "unclear"}
-    if len(said) > 1:
-        return "conflict", True
-    heading = said.pop() if len(said) == 1 else None
+
+def _postings_show(ledger, moved):
+    """What a ledger's postings alone show its balance to be: "held", "owed" or None (see _balance_meaning)."""
     spent = Counter()
     for field, sign in (("kind_wording", "+"), ("wording", "+"), ("kind_wording", "-"), ("wording", "-")):
         spent = Counter(next(iter(moved[fact["row"]])) for fact in ledger if fact.get(field) == "spend"
@@ -1195,15 +1192,38 @@ def _balance_meaning(ledger, moved):
         # Nothing but what the bank classes as retail purchases, which raise it, and repayments received, which
         # lower it. 消费 alone may be a shop's sale.
         shown = "owed"
-    if heading and shown and heading != shown:
-        return "conflict", True
     # A deposit may pay out and collect loans to others. Beside words of debt the bank's own class must also
     # show cash drawn that lowers the balance, which no debt does.
     drawn = sum(bool(fact.get("cash")) and moved.get(fact["row"]) == {"out"} for fact in ledger)
-    if (not shown and not spent["in"] and heading != "owed" and _deposit_interest(ledger, moved)
+    if (not shown and not spent["in"] and _deposit_interest(ledger, moved)
             and (not any(fact.get("names_debt") for fact in ledger) or drawn >= 2)):
         shown = "held"
-    if unclear and shown == "held":
+    return shown
+
+
+def _balance_meaning(ledger, moved):
+    """(whether a ledger's balance is money "held" or "owed", None when nothing shows it, or "conflict";
+    whether its postings show it, not the heading alone).
+
+    One thing alone proves money held (2026-12-23): interest at a deposit's
+    rate, in a ledger no word of which names a debt and no spending raises.
+    Spending that lowers the balance does not: 消费借款 and 消费账单缴款 read
+    the same on a debt repaid, and no list of words ends. Spending that raises
+    it (two rows at least, one in ten at most the other way) shows a debt, as
+    a heading may; a heading against the postings makes a conflict. The
+    bank's own classification column is read before the free summary, where
+    消费 may also name a sale received.
+    """
+    said = _heading_says(ledger)
+    unclear = "unclear" in said
+    said -= {"unclear"}
+    if len(said) > 1:
+        return "conflict", True
+    heading = said.pop() if len(said) == 1 else None
+    shown = _postings_show(ledger, moved)
+    if heading == "owed" and shown == "held":
+        shown = None
+    if heading and shown and heading != shown or unclear and shown == "held":
         return "conflict", True
     # A title is no proof of money held: a card number to repay from stands beside a loan's table as well.
     return shown or (heading if heading == "owed" else None), bool(shown)
@@ -1221,7 +1241,7 @@ def _stands_before(ledger):
 
 
 def flagged_books(facts):
-    """[(ledger, movements, verdict, rows against)] of each own ledger with written flags.
+    """([(ledger, movements, verdict, rows against)] of each own ledger with written flags, the rows in dispute).
 
     Some exports write a whole ledger's flags the wrong way round (进 beside a
     purchase that lowers the balance). One ledger is one own account and
@@ -1250,12 +1270,22 @@ def flagged_books(facts):
       of an account whose other table of the same columns is turned, when its own balances show nothing.
 
     Balances that stand before each posting (_stands_before) prove no flag wrong.
+
+    What the case's account material calls the account comes before what its
+    postings show (account_kinds). Money owed: the flags stand. Money held:
+    proved, whatever the postings leave open. Where the material disagrees
+    with the postings or a heading, or with another material, no balance
+    turns a flag ("kept", or "stand" where most flags agree); three rows or
+    more against their flags are then in dispute: they count by their flags
+    and carry a question. ``ask`` records which ledgers a material could read
+    otherwise, for one that arrives later.
     """
+    kinds = account_kinds.active()
     ledgers = defaultdict(list)
     for fact in facts:
         if fact["status"] != "other" and not fact["column"]:
             ledgers[fact["path"], fact.get("table", fact["header"]), fact["own"], fact["currency"]].append(fact)
-    books, wrong, tables = [], set(), set()
+    books, wrong, tables, disputes = [], set(), set(), set()
     for ledger in ledgers.values():
         if not any(fact["flag"] for fact in ledger):
             continue
@@ -1285,7 +1315,7 @@ def flagged_books(facts):
         starting = _stands_before(ledger) if len(against) + raised >= 3 else 0
         if starting >= same + len(against) + raised and starting >= 3:
             moved, against = {row: allowed for row, allowed in moved.items() if row in witnessed}, against & witnessed
-        meaning, shown = _balance_meaning(ledger, moved)
+        stated = _account_kind(ledger)
         solvent = all(Decimal(fact["balance"]) >= 0 for fact in ledger if fact.get("balance") is not None)
         both = all(sum(fact["row"] in against and fact["flag"] == flag for fact in proved) >= 2 for flag in ("in", "out"))
         # Six rows or more of one flag, all interest received but a few, and every balance but the first closing
@@ -1293,28 +1323,46 @@ def flagged_books(facts):
         one_flag = (not same and len(against) >= 6 and len(against) + 1 >= len(spoken)
                     and sum(bool(fact.get("earned")) and moved[fact["row"]] == {"in"} for fact in proved) * 2 > len(against)
                     and _deposit_interest(ledger, moved))
-        turnable = meaning == "held" and solvent and (both or one_flag) and starting * 5 < len(against)
-        if meaning == "owed" and same * 10 <= len(against):
-            verdict = "owing" if against or shown else "unshown"
-        elif not against:
-            verdict = "stand"
-        elif len(against) < 3 or len(proved) * 2 < len(spoken):
-            # Rows left out of the export explain one or two, and balances that reach less than half
-            # the ledger do not read it: too little to speak against the flags. Not in money its interest
-            # proves held, whose own right flags would agree somewhere.
-            verdict = "question" if meaning == "held" and not same and len(against) >= 3 else "rows"
-        elif not same:
-            verdict = "reversed" if turnable and not minus else "question"
-        elif same > len(against) and len(against) <= unclosed:
-            # A row left out leaves the next balance closing with nothing, and only by chance the other way:
-            # three rows and more against their flags, and more than close with nothing, are no rows left out.
-            verdict = "rows"
-        elif same * 5 >= same + len(against):
-            verdict = "question"
+        agreeing = same > len(against)
+
+        def judge(meaning, shown):
+            turnable = meaning == "held" and solvent and (both or one_flag) and starting * 5 < len(against)
+            if meaning == "owed" and same * 10 <= len(against):
+                return "owing" if against or shown else "unshown"
+            if not against:
+                return "question" if doubtful else "stand"
+            if len(against) < 3 or len(proved) * 2 < len(spoken):
+                # Rows left out of the export explain one or two, and balances that reach less than half
+                # the ledger do not read it: too little to speak against the flags. Not in money its interest
+                # proves held, whose own right flags would agree somewhere.
+                return "question" if meaning == "held" and not same and len(against) >= 3 else "rows"
+            if not same:
+                return "reversed" if turnable and not minus else "question"
+            if same > len(against) and len(against) <= unclosed:
+                # A row left out leaves the next balance closing with nothing, and only by chance the other way:
+                # three rows and more against their flags, and more than close with nothing, are no rows left out.
+                return "rows"
+            if same * 5 >= same + len(against):
+                return "question"
+            return "mostly" if turnable else "question"
+        unstated = judge(*_balance_meaning(ledger, moved))
+        postings, said = _postings_show(ledger, moved), _heading_says(ledger)
+        denied = postings == "owed" or said == {"owed"}
+        as_held = "kept" if denied else judge("held", True)
+        for fact in ledger:
+            kinds.ask(fact["own"], fact.get("card") or "", fact.get("account_kind"), as_held != unstated)
+        disputed = stated == "conflict" or stated == "owed" and postings == "held" or stated == "held" and denied
+        if stated is None:
+            verdict = unstated
+        elif disputed or stated == "owed":
+            # The flags stand whatever the balances say. How a minus reads by them needs the balance's own side:
+            # the flags show it where most agree, and a debt no posting denies is one.
+            verdict = ("stand" if agreeing else "kept" if disputed or same * 10 > len(against)
+                       else "owing" if against or postings == "owed" else "unshown")
         else:
-            verdict = "mostly" if turnable else "question"
-        if doubtful and verdict == "stand":
-            verdict = "question"
+            verdict = as_held
+        if disputed and len(against) >= 3:
+            disputes.update((fact["path"], fact["row"]) for fact in ledger if fact["row"] in against)
         if verdict == "reversed":
             wrong.add(_account(ledger[0]))
             tables.add((ledger[0]["path"], ledger[0].get("columns")))
@@ -1335,7 +1383,13 @@ def flagged_books(facts):
                 for fact in ledger if _plain_flag(fact) and not fact.get("reversal") and not fact["refund"]}
         return sum(way == {False} for way in ways.values()) >= 2 and not any(True in way for way in ways.values())
     return [(ledger, moved, "question" if beside_wrong(ledger, moved, verdict, against, same) else verdict, against)
-            for ledger, moved, verdict, against, same in books]
+            for ledger, moved, verdict, against, same in books], disputes
+
+
+def _account_kind(ledger):
+    """The kind the account material states for one ledger: its rows' own, or "conflict" where they differ."""
+    stated = {fact.get("account_kind") for fact in ledger} - {None}
+    return stated.pop() if len(stated) == 1 else "conflict" if stated else None
 
 
 def _account(fact):
@@ -1352,7 +1406,7 @@ def _turned(direction):
     return {"in": "out", "out": "in"}[direction]
 
 
-def flag_outcomes(books, proven, paired):
+def flag_outcomes(books, proven, paired, disputes=frozenset()):
     """{(path, row): outcome} of the rows whose flag or minus the balances of their ledger decide.
 
     A negative beside a flag: 出 with a minus is a payment in a table that
@@ -1379,7 +1433,9 @@ def flag_outcomes(books, proven, paired):
             allowed = moved.get(fact["row"], set())
             chain, basis = chain_direction(fact, proven)
             if _plain_flag(fact) or fact["basis"] == BOOK_BASIS:
-                if verdict == "reversed":
+                if key in disputes:
+                    outcomes[key] = ("direction", fact["direction"], fact["basis"], True, DOUBT_REASON)
+                elif verdict == "reversed":
                     outcomes[key] = ("direction", fact["direction"], BOOK_BASIS)
                 elif verdict == "question" or verdict == "rows" and fact["row"] in against and fact.get("witness"):
                     outcomes[key] = ("question", BOOK_CONFLICT)
@@ -1387,6 +1443,7 @@ def flag_outcomes(books, proven, paired):
                     outcomes[key] = (("direction", _turned(fact["flag"]), RUNNING_BASIS)
                                      if allowed == {_turned(fact["flag"])} else ("question", BOOK_CONFLICT))
                 elif (verdict in {"stand", "rows"} and (fact.get("reversal") or fact["refund"]) and fact.get("witness")
+                      and fact.get("account_kind") in {None, "held"}
                       and allowed == {chain} == {_turned(fact["flag"])}):
                     # 出 beside a reversal may name the payment taken back.
                     outcomes[key] = ("direction", chain, basis)
@@ -1405,7 +1462,7 @@ def flag_outcomes(books, proven, paired):
                     direction = None  # The plain rows all move the other way: this may be a debt.
                 if verdict == "owing" and direction:
                     direction = _turned(direction)
-                elif verdict == "unshown":
+                elif verdict in {"unshown", "kept"}:
                     direction = None
                 proved[key] = direction
                 if direction:
@@ -1416,10 +1473,10 @@ def flag_outcomes(books, proven, paired):
         taken_back = not minus_is_out and any(
             fact["flag"] == "out" and fact["sign"] == "+" and not fact["held"] and moved.get(fact["row"]) == {_turned("out") if verdict == "owing" else "out"}
             for fact in ledger)
-        stated_out = verdict in {"stand", "rows", "owing", "unshown"}
+        stated_out = verdict in {"stand", "rows", "owing", "unshown", "kept"}
         balanced = any(fact.get("balance") is not None for fact in ledger)
         paid = {fact["amount"] for fact in ledger if _plain_flag(fact) and fact["flag"] == "out"}
-        notation = minus_is_out and not signs["out", "+"] and not signs["in", "-"] and verdict in {"stand", "rows", "owing", "unshown"}
+        notation = minus_is_out and not signs["out", "+"] and not signs["in", "-"] and verdict in {"stand", "rows", "owing", "unshown", "kept"}
         for fact in ledger:
             key = fact["path"], fact["row"]
             if key not in proved:
@@ -1441,7 +1498,9 @@ def flag_outcomes(books, proven, paired):
                 direction = next(iter(peers)), PEER_BASIS
             elif (not peers and not fact["held"] and fact["status"] == DECIDED
                   and (notation or stated_out and fact["flag"] == "out"
-                       and not proofs["out", True]["in"] and not (balanced and fact["amount"] in paid))):
+                       and not proofs["out", True]["in"] and not (balanced and fact["amount"] in paid)
+                       # Nothing says which way this balance runs, and it did move with this row.
+                       and not (verdict == "kept" and not minus_is_out and moved.get(fact["row"])))):
                 # No balance reads the minus: it agrees with 出 (2026-12-04), unless a like row was money
                 # back, or the ledger writes balances and paid the same amount, which this row may take back.
                 direction = "out", "explicit_direction"
@@ -1475,7 +1534,8 @@ def decide(facts, unlocated):
     A fact: path, header, row, status, direction, basis, candidates, flag,
     held, sign, amount, own, card, currency, number, time, utc, midnight,
     balance, before, witness, sign_read, positive_candidate, contradiction,
-    refund, column, reason, coded, strict, declared. unlocated: (path,
+    refund, column, reason, coded, strict, declared, account_kind (what the
+    case's account material calls the own account). unlocated: (path,
     header) regions holding a data row pass one could not place by own
     account, currency and time. strict: a row of a registered 32-column
     archive member whose strict reversal pairing reads its held rows first;
@@ -1486,7 +1546,10 @@ def decide(facts, unlocated):
     final, status_final, fallback = {}, {}, {}
     # A ledger whose flags all stand against its balances is turned first, so
     # that every step below (reversal pairs too) reads its rows as they moved.
-    books, as_written = flagged_books(facts), facts
+    (books, disputes), as_written = flagged_books(facts), facts
+    kinds = account_kinds.active()
+    for own, card, kind in {(fact["own"], fact.get("card") or "", fact.get("account_kind")) for fact in facts}:
+        kinds.ask(own, card, kind, False)
     turned = {(fact["path"], fact["row"]) for ledger, _, verdict, _ in books if verdict == "reversed"
               for fact in ledger if _plain_flag(fact)}
     if turned:
@@ -1525,10 +1588,11 @@ def decide(facts, unlocated):
     # The shared balance chain (F16), broken at the reversal class (F69).
     proven = _chain_movements(facts, unlocated, chain_breaks(facts, paired))
     codes = _code_meanings(facts, unlocated, proven)
+    # A card account the material names stands beside deposits in one table: each is read its own way.
     regions = defaultdict(list)
     for fact in facts:
-        regions[fact["path"], fact["header"]].append(fact)
-    flagged = flag_outcomes(books, proven, paired)
+        regions[fact["path"], fact["header"], bool(fact.get("card_ledger"))].append(fact)
+    flagged = flag_outcomes(books, proven, paired, disputes)
     for region, members in regions.items():
         card = _card_region(members)
         for fact in members:

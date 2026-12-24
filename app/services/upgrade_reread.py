@@ -126,13 +126,18 @@ from .cases import ServiceError
 #  27  amount-sign-reading-v5: two rows with one number and opposite directions
 #      are a reversal only where wording, a minus or the balances say so;
 #      the others count again.
-REREAD_GENERATION = 27
+#  32  amount-sign-reading-v6: what the case's account material calls an
+#      account (account_kinds) says how its balance reads a written flag: money
+#      owed keeps its flags, and where two materials or the postings disagree the
+#      flags stand and the rows carry a question. Material that arrives, or is
+#      withdrawn, later marks the ledgers it reads otherwise (account_materials_changed).
+REREAD_GENERATION = 32
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {27: "6586cf9cca27be3ecda8f6e9523e4343"}
+READINGS_PINNED = {32: "cbdca40e7347c69930d29fc7a046f303"}
 
 
 def readings_digest():
@@ -313,6 +318,54 @@ def _needs_reading(request, source):
             or read_otherwise(_recorded_readings(source["source_readings"]), source["source_parser"]))
 
 
+def account_materials_changed(case_id):
+    """When an import or a withdrawal is written: mark the originals whose ledgers the case's
+    account materials now read otherwise (account_kinds.stale); whether to call ``start_marked``.
+
+    The case shows the read as waiting from here on. It keeps its generation, and
+    its revert while nothing else was written since. A case whose user went back
+    to the earlier reading waits for the user; an original mapped by hand is
+    listed for review, as after an upgrade. The import stands whatever happens
+    here: every later one, and every start, looks again.
+    """
+    try:
+        with db.transaction():
+            if queued := _mark_stale_kinds(case_id):
+                _show_due(case_id)
+        return queued
+    except Exception as error:  # noqa: BLE001 - never the import's own failure
+        diagnostics.record("account_kinds_reread_failed", error=error)
+        return False
+
+
+def start_marked(case_id):
+    """Read a case marked by ``account_materials_changed`` again now, in the background."""
+    with _worker_lock:
+        _requeued.add(case_id)
+    _start(_drain)
+
+
+def _mark_stale_kinds(case_id):
+    """Inside a transaction: mark those originals; whether a re-read of the case may start now."""
+    from . import imports
+    from .. import account_kinds
+    rows = db.q_raw("""select s.import_id,s.request_json from import_sessions s
+        join import_source_operations o on o.case_id=s.case_id and o.source_id=s.import_id and o.active
+        where s.case_id=? and s.stage='done' and s.source_state='retained' and contains(s.request_json,?)""",
+        [case_id, f'"{account_kinds.REQUEST_KEY}"'])
+    kinds = account_kinds.registered(case_id) if rows else {}
+    marked = False
+    for row in rows:
+        request = json.loads(row["request_json"])
+        if not request.get(_PENDING_COPY):
+            if not account_kinds.stale(request, kinds):
+                continue
+            db.x("update import_sessions set request_json=? where case_id=? and import_id=?",
+                 [imports._json({**request, _PENDING_COPY: True}), case_id, row["import_id"]])
+        marked = True
+    return marked and case_id in _due()
+
+
 def _supporting_copies(case_id, prior, copies):
     """Which registrations of these same bytes support a posting of a prior registration?"""
     return {row["source_id"] for row in db.q_raw("""
@@ -432,7 +485,23 @@ def _due():
                             [REREAD_GENERATION, REREAD_GENERATION, f'%"{MISSING}"%']):
             if row["case_id"] not in due and _restored(row["case_id"], _row(row["case_id"]) or {}):
                 due.append(row["case_id"])
+        for row in db.q_raw("""select distinct r.case_id from case_rereads r
+                join import_sessions s on s.case_id=r.case_id and s.stage='done' and contains(s.request_json,?)
+                join import_source_operations o on o.case_id=s.case_id and o.source_id=s.import_id and o.active
+                where r.generation=? and coalesce(r.declined_generation,0)<?
+                  and r.state in ('current','none','pending','waiting') order by 1""",
+                            [f'"{_PENDING_COPY}"', REREAD_GENERATION, REREAD_GENERATION]):
+            if row["case_id"] not in due and _marked(row["case_id"], _row(row["case_id"]) or {}):
+                due.append(row["case_id"])
         return sorted(due)
+
+
+def _marked(case_id, row):
+    """The marked originals (_PENDING_COPY) that can be read again now and do not wait for the user."""
+    listed = {item["source_id"] for item in (json.loads(row["review_json"]) if row.get("review_json") else [])
+              if item.get("reason") != MISSING}
+    return [source for source in _eligible(case_id) if source["import_id"] not in listed
+            and json.loads(source["request_json"] or "{}").get(_PENDING_COPY)]
 
 
 def _restored(case_id, row):
@@ -1322,7 +1391,9 @@ def reread_case(case_id):
         sources = [source for source in sources if (source["sha256"], source["size_bytes"]) not in unavailable]
         previous = row
         # Added to the revision of this generation (its snapshot stays the one revert point).
-        appending = restoring and previous.get("state") == "current" and bool(previous.get("snapshot_dir"))
+        # Not once the case was written since: that revision could not be restored without losing those writes.
+        appending = (restoring and previous.get("state") == "current" and bool(previous.get("snapshot_dir"))
+                     and analysis_snapshot.revision(case_id) == previous.get("write_revision"))
         with db.transaction():
             if restoring:
                 _set(case_id, restore_due=True, progress_done=0, progress_total=len(sources))
@@ -1416,6 +1487,9 @@ def reread_case(case_id):
                 event_resolution.rebuild(case_id, force_full=True)
             summary.update(verdicts_to_confirm=lost, skipped_sources=skipped, generation=REREAD_GENERATION,
                            sessions=new_ids, completed_at_utc=_now().isoformat(timespec="seconds") + "Z")
+            if not any(_needs_reading({**json.loads(old["request_json"] or "{}"), _PENDING_COPY: False}, old)
+                       for old, *_ in prepared):
+                summary["account_materials"] = True  # no upgrade: only what the case's account materials say changed
             if appending:
                 summary = _combined(json.loads(previous["summary_json"]), summary)
             analysis_snapshot.invalidate(case_id)
@@ -1438,7 +1512,7 @@ def reread_case(case_id):
             # Nothing persisted changes: the generation is recorded, any earlier revision stays as it was.
             # The originals read alike are marked read under this generation, in place; a source whose
             # reading label alone differs records the current one, without rewriting a record (review 中1).
-            _mark_read(case_id, [old for old, *_ in prepared], unchanged.args[0] if unchanged.args else (), cells)
+            _mark_read(case_id, prepared, unchanged.args[0] if unchanged.args else (), cells)
             if restoring:  # the same upgrade: its state, snapshot and revert stay as they are
                 _set(case_id, restore_due=False, progress_done=len(sources), review_json=json.dumps(skipped, ensure_ascii=False))
             else:
@@ -1503,7 +1577,8 @@ def _write_mapping(directory, earlier):
 def _combined(earlier, later):
     """The summary of this generation's revision with a read of originals that came back added."""
     from decimal import Decimal
-    combined = {**earlier, "restored": True, "completed_at_utc": later["completed_at_utc"],
+    added = "materials_added" if later.get("account_materials") else "restored"
+    combined = {**earlier, added: True, "completed_at_utc": later["completed_at_utc"],
                 "skipped_sources": later["skipped_sources"],
                 "sessions": [*earlier.get("sessions", []), *later.get("sessions", [])]}
     for key in ("added", "removed", "changed", "display", "other", "sources", "total", "verdicts_to_confirm"):
@@ -1542,14 +1617,18 @@ def _identity_cells_read(directory):
     return path
 
 
-def _mark_read(case_id, originals, labels, cells=None):
+def _mark_read(case_id, prepared, labels, cells=None):
     """Inside a transaction: these registrations read as this generation reads them.
+
+    They take over the account kinds their new reading asked for, or a later
+    material would find them read by the former ones for ever.
 
     Written after the compared write rolled back, in a transaction of its own (DuckDB has no
     savepoint to keep it in that one): the write lock is released in between, so a label is
     recorded only on a registration still active; at worst a registration withdrawn meanwhile
     keeps its old label, with no effect on the case's facts."""
     from . import imports
+    from .. import account_kinds
     # The identity cells of a source read alike, written in place by the engine: its records stand as
     # they were. Only a registration still active takes them.
     if cells is not None:
@@ -1568,11 +1647,14 @@ def _mark_read(case_id, originals, labels, cells=None):
         db.x("""update import_sources set readings_json=? where case_id=? and source_id=? and exists (select 1
                 from import_source_operations o where o.case_id=? and o.source_id=? and o.active)""",
              [reading, case_id, source_id, case_id, source_id])
-    for old in originals:
+    for old, new_id, *_ in prepared:
         current = db.q_raw("select request_json from import_sessions where import_id=?", [old["import_id"]])
         request = json.loads(current[0]["request_json"] or "{}") if current else None
         if request is not None and "mode" in request:
             request.pop(_PENDING_COPY, None)
+            fresh = db.q_raw("select request_json from import_sessions where import_id=?", [new_id])
+            if receipt := (json.loads(fresh[0]["request_json"] or "{}") if fresh else {}).get(account_kinds.REQUEST_KEY):
+                request[account_kinds.REQUEST_KEY] = receipt
             db.x("update import_sessions set request_json=? where import_id=?",
                  [imports._json({**request, imports.GENERATION_KEY: REREAD_GENERATION}), old["import_id"]])
 
@@ -1634,11 +1716,15 @@ def _mark_due():
     (and its revert): it is marked apart (review M-1)."""
     with db.transaction():
         for case_id in _due():
-            row = _row(case_id) or {}
-            if (row.get("generation") or 0) >= REREAD_GENERATION:
-                _set(case_id, restore_due=True)
-            elif row.get("state") not in ("running", "failed"):
-                _set(case_id, state="pending", progress_done=0, progress_total=len(_eligible(case_id)))
+            _show_due(case_id)
+
+
+def _show_due(case_id):
+    row = _row(case_id) or {}
+    if (row.get("generation") or 0) >= REREAD_GENERATION:
+        _set(case_id, restore_due=True)
+    elif row.get("state") not in ("running", "failed"):
+        _set(case_id, state="pending", progress_done=0, progress_total=len(_eligible(case_id)))
 
 
 def _drain():
@@ -1650,10 +1736,11 @@ def _drain():
     """
     global _running
     counts = {"reread": 0, "skipped": 0}
-    seen = set()
+    seen, twice = set(), set()
     while True:
         with _worker_lock:
             seen -= _requeued
+            twice -= _requeued
             _requeued.clear()
         due = [case_id for case_id in _due() if case_id not in seen]
         if not due:
@@ -1668,6 +1755,14 @@ def _drain():
             seen.add(case_id)
             outcome = reread_case(case_id)
             counts["reread" if outcome in ("current", "unchanged") else "skipped"] += 1
+            # Originals of one case are prepared side by side: what one of them, an account
+            # material, now states reaches the ledgers read beside it in one more pass.
+            if outcome == "current" and case_id not in twice:
+                twice.add(case_id)
+                with db.transaction():
+                    again = _mark_stale_kinds(case_id)
+                if again:
+                    seen.discard(case_id)
 
 
 def _settle(case_id, missing, **fields):
@@ -1752,11 +1847,11 @@ def status(case_id):
         row = _row(case_id) or {}
         state = row.get("state", "none")
         summary = json.loads(row["summary_json"]) if row.get("summary_json") and state in ("current", "reverted") else None
-        if summary:
-            summary.pop("sessions", None)
         blocked = _blocked(case_id, row) if state == "current" else None
         review = _still_to_review(case_id, row)
         message = _message(summary) if summary else _state_message(state)
+        for internal in ("sessions", "account_materials", "materials_added") if summary else ():
+            summary.pop(internal, None)
         if state == "failed" and _memory_failure(row):
             message = "重读时内存不足，案件保持原样。重新尝试时将逐份解析原件，使用单线程写入。"
         rereadable = None
@@ -1839,13 +1934,14 @@ def _blocked(case_id, row):
 
 
 def _message(summary):
-    return _summary_text(summary) + ("（含恢复原件后的补读）" if summary.get("restored") else "") + "。"
+    return (_summary_text(summary) + ("（含恢复原件后的补读）" if summary.get("restored") else "")
+            + ("（含按账户资料的重算）" if summary.get("materials_added") else "") + "。")
 
 
 def _summary_text(summary):
     # Counted as distinct flows, the unit of the currency lines (review L5); display
     # information and other persisted facts count original rows (review L6).
-    text = (f"本次升级改了 {summary['total']} 笔流水（按不同流水计）：新增 {summary['added']}，"
+    text = (f"{'按账户资料重算，改了' if summary.get('account_materials') else '本次升级改了'} {summary['total']} 笔流水（按不同流水计）：新增 {summary['added']}，"
             f"移除 {summary['removed']}，内容变化 {summary['changed']}")
     extra = [f"{summary[name]} {unit}" for name, unit in (("display", "个原行仅显示信息变化"),
                                                           ("other", "个原行其他信息变化"),
