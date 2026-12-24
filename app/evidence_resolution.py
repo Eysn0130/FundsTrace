@@ -3,6 +3,8 @@
 A card/account declaration is a relation, never an equality union. In particular,
 parent/subaccount edges and cards with multiple account targets cannot collapse
 ledger entities. Names, balances and proximity are never identity evidence.
+An account number written whole is: it is one account in every file, whatever
+bank text stands beside it.
 """
 from __future__ import annotations
 
@@ -16,16 +18,17 @@ import hashlib
 from itertools import islice
 import json
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import unicodedata
 import zlib
 
-from . import counterparty, db, table_direction_recheck, table_tiered_headers
+from . import account_keys, counterparty, db, table_direction_recheck, table_tiered_headers
 from .table_import import PAYMENT_SOURCE_PROFILE, CSV_TAIL_FINANCIAL_PROFILES, DEPOSIT_CSV_TRIAL_PROFILES, TRIAL_MEMBER_ARCHIVE_PROFILE, TRIAL_TABLE_PROFILES
 
 POLICY = "typed-account-evidence-v1"
-CARD_PROJECTION = "endpoint-cards-v7-counterparty-placeholders"
+CARD_PROJECTION = "endpoint-cards-v8-one-number-one-account"
 _SCOPED_EQUAL_REASON = "scoped_equal_account_card_declaration"
 DETAIL_FIELD = "resolution_evidence"
 TRIAL_LEAF_OCCURRENCE_PREFIX = "trial-leaf:"
@@ -47,6 +50,9 @@ OCCURRENCE_PROFILES = PROFILES - {PAYMENT_SOURCE_PROFILE, *CSV_TAIL_FINANCIAL_PR
                                   "funds-trace-table-v69", "funds-trace-table-v110", "funds-trace-table-v72", "funds-trace-table-v70", "funds-trace-table-v73", "funds-trace-table-v66", "funds-trace-table-v67", "funds-trace-table-archive-v57", "funds-trace-table-archive-v60"}
 _MAX_TEXT = 512
 WRITE_CHUNK = 50_000
+# A number stated as an account in one place and only as a card or mixed column in another is that account.
+_KIND_RANK = {"account": 0, "card": 1, "identifier": 2, "subaccount": 3}
+_STATE_RANK = {"conflict": 0, "resolved": 1, "unscoped": 2, "card_only": 3, "identifier_undetermined": 4}
 _ENDPOINT_ROLES = {role: role for role in ("payer", "payee", "self")}
 
 
@@ -339,6 +345,18 @@ def bind_occurrences(plan, *, operation_scopes=False):
         return plan
     finally:
         previous_value = previous_projection = None
+
+
+# Shorter numbers are a teller's, a desk's or a bank's own; they name no account outside their source.
+_SHORTEST_ACCOUNT = 8
+
+
+def _whole_number(number):
+    """Whether ``number`` is an account number written whole: no placeholder, internal short number, mask or
+    number cut to scientific notation."""
+    return (counterparty.given(number) and len(account_keys.spelling_key(number) or "") >= _SHORTEST_ACCOUNT
+            and account_keys.partial_number(number) is None
+            and not re.search(r"[*＊×●•]|[xX]{2,}|…|\.{2,}", number))
 
 
 def _entity_id(bank, kind, number):
@@ -730,7 +748,7 @@ def _project(evidence, collect_endpoints, staging):
     evidence = contextualize(evidence)
     card_targets, scoped_card_targets, parent_claims = defaultdict(set), defaultdict(set), []
     declarations = []
-    explicit_accounts, source_conflicts = set(), 0
+    explicit_accounts, stated_accounts, source_conflicts = set(), set(), 0
     has_scoped_card = False
     for source_id, position, flow_id, data in evidence:
         source_conflicts += bool(data.get("_source_scope_conflict"))
@@ -740,6 +758,8 @@ def _project(evidence, collect_endpoints, staging):
             parent_claims.append((source_id, data))
         elif data["role"] == "transaction":
             for item in data["endpoints"].values():
+                if item["account"] and item["identifier_type"] == "account":
+                    stated_accounts.add(item["account"])
                 if item["bank"] and item["account"] and item["identifier_type"] == "account":
                     explicit_accounts.add((item["bank"], item["account"]))
                 elif not item["account"] and item["card"] and flow_id is not None and data.get("_source_scope"):
@@ -776,18 +796,40 @@ def _project(evidence, collect_endpoints, staging):
     for (bank, child), values in parents.items():
         for parent in values:
             children_by_parent[bank, parent].add(child)
-    entities = {}
+    entities, banks = {}, defaultdict(set)
+    card_ledgers = defaultdict(set)
+    for (_, card), ledgers in card_targets.items():
+        card_ledgers[card].update(ledgers)
+    account_numbers = (stated_accounts | {number for _, number in typed_accounts}) - {number for _, number in subaccounts}
     # A ledger recurs as both self and one side of many observations. Cache
     # only within this replay: the mutable targets belong to these declarations.
     @lru_cache(maxsize=128)
     def entity(bank, kind, number):
         if not number:
             raise ValueError("empty typed entity identifier")
-        key = _entity_id(bank, kind, number)
+        # One number is one account, whichever file, column or bank text states it
+        # (maintainer rule, 2026-12-03): the number itself is the node, as it is for
+        # a record without typed evidence. Only a declared subaccount, a number not
+        # written whole and a contradicted record keep an identity of their own.
+        # So does a card of several ledgers: its rows are not those of the one that carries its number.
+        numbered = (kind != "subaccount" and not bank.startswith("uncertain:") and _whole_number(number)
+                    and (kind != "card" or card_ledgers.get(number, {number}) == {number}))
+        key = number if numbered else _entity_id(bank, kind, number)
+        stated = "" if bank.startswith("unscoped:") else bank
         target = entities.setdefault(key, {"entity_id": key, "kind": kind, "account_number": number,
-                   "display_account": number, "bank": "" if bank.startswith("unscoped:") else bank, "cards": set(), "reliable_cards": set(), "parent_entity_id": None,
-                   "names": set(), "status": "unscoped" if bank.startswith("unscoped:") else "resolved"})
+                   "display_account": number, "bank": stated, "cards": set(), "reliable_cards": set(), "parent_entity_id": None,
+                   "names": set(), "status": None if numbered else "resolved" if stated else "unscoped"})
+        if numbered:
+            if kind == "account" and target["status"] != "conflict" and (stated or target["status"] != "resolved"):
+                target["status"] = "resolved" if stated else "unscoped"
+            if stated:
+                banks[key].add(stated)
+            if _KIND_RANK[kind] < _KIND_RANK[target["kind"]]:
+                target["kind"] = kind
         return target
+    def number_is_node(target):
+        return target["entity_id"] == target["account_number"]
+
     for scope, item in declarations:
         possible = {item["bank"]} if item["bank"] else {"unscoped:" + scope}
         bank = next(iter(possible)) if len(possible) == 1 else "unscoped:" + scope
@@ -827,6 +869,9 @@ def _project(evidence, collect_endpoints, staging):
             for role, item in data["endpoints"].items():
                 role = _ENDPOINT_ROLES.get(role, role)
                 number, card, bank = item["account"], item["card"], item["bank"]
+                if data.get("own_side") and role not in (data["own_side"], "self") and _names_own(data, item):
+                    # The own number written as the counterparty's names none (F80), never a loop.
+                    number = card = ""
                 if not number and not card:
                     if scoped_first:
                         continue
@@ -846,6 +891,8 @@ def _project(evidence, collect_endpoints, staging):
                     carrier = number or card
                     direct = {carrier} if (bank, carrier) in typed_accounts else set()
                     linked = card_targets.get((bank, carrier), set())
+                    if not linked and carrier in account_numbers:
+                        direct = {carrier}
                     candidates = direct | linked
                     if len(candidates) == 1 and (bank, next(iter(candidates))) not in child_parents and (not linked or next(iter(candidates)) != carrier):
                         number, card, reason = next(iter(candidates)), carrier if linked else "", "typed_identifier_relation"
@@ -883,8 +930,8 @@ def _project(evidence, collect_endpoints, staging):
                     allowed.update(children_by_parent.get((bank, parent), ()))
                 conflict = bool(number and targets and number not in allowed) or mixed and ambiguity and bool(card_targets.get((bank, number), set()))
                 state = "conflict" if conflict else "unscoped" if bank.startswith("unscoped:") else "identifier_undetermined" if kind == "identifier" else "card_only" if kind == "card" else "resolved"
-                if conflict or target["status"] != "conflict" and state != "resolved":
-                    target["status"] = state
+                target["status"] = min(target["status"] or state, state, key=_STATE_RANK.__getitem__) if number_is_node(target) else (
+                    state if conflict or target["status"] != "conflict" and state != "resolved" else target["status"])
                 if not collect_endpoints:
                     endpoint_count += 1
                     conflicts += state == "conflict"
@@ -924,7 +971,7 @@ def _project(evidence, collect_endpoints, staging):
                     merged_card_state = ("conflict" if cards_disagree or "conflict" in (old_card_state, card_state)
                                          else "confirmed" if "confirmed" in (old_card_state, card_state)
                                          else "unresolved" if merged_card else "missing")
-                    merged_state = "conflict" if "conflict" in (state, existing[1]) else existing[1]
+                    merged_state = min(state, existing[1], key=_STATE_RANK.__getitem__)
                     merged_reason = _SCOPED_EQUAL_REASON if _SCOPED_EQUAL_REASON in (reason, existing[2]) else min(reason, existing[2])
                     projections[key] = (existing[0], merged_state, merged_reason, account, merged_card, merged_card_state)
     endpoints = _materialize_endpoints(projections) if collect_endpoints else endpoint_count
@@ -936,6 +983,9 @@ def _project(evidence, collect_endpoints, staging):
             if projection["card_state"] == "confirmed" and projection["entity_id"] in entities:
                 entities[projection["entity_id"]]["reliable_cards"].add(projection["endpoint_card"])
         projection = None  # Do not retain the final streamed endpoint during later passes.
+    for key, stated in banks.items():
+        # Bank texts that differ are kept with their records, never chosen between.
+        entities[key]["bank"] = next(iter(stated)) if len(stated) == 1 else ""
     for target in entities.values():
         target["cards"] = sorted(target["cards"])
         target["reliable_cards"] = sorted(target["reliable_cards"])
@@ -946,6 +996,13 @@ def _project(evidence, collect_endpoints, staging):
         if target["name_conflict"] and target["status"] == "resolved":
             target["status"] = "name_conflict"
     return sorted(entities.values(), key=lambda item: item["entity_id"]), endpoints, conflicts, unresolved
+
+
+def _names_own(data, item):
+    """Whether a counterparty cell repeats the record's own account or card number."""
+    own = data["endpoints"].get("self") or {}
+    keys = {account_keys.spelling_key(own[field]) for field in ("account", "card") if own.get(field)} - {None}
+    return any(account_keys.spelling_key(item[field]) in keys for field in ("account", "card") if item[field])
 
 
 def _same_scoped_card_observation(weak, weak_entity, strong_observed, strong_entity):
@@ -1164,12 +1221,14 @@ def ensure_card_projection():
                     db.x("delete from resolved_endpoints where case_id=? and reason=?", [case_id, _FORMER_INSTITUTION_REASON])
                     db.x("delete from resolution_entities where case_id=? and json_extract_string(details_json,'$.status') in (?,?)",
                          [case_id, *_FORMER_INSTITUTION_STATUSES])
-                rebuild(case_id)
+                before = db.q_raw("select revision from resolution_state where case_id=?", [case_id])
+                rebuilt = rebuild(case_id)
+                renamed = bool(rebuilt) and before != [{"revision": rebuilt["revision"]}]
                 # Endpoints changed: two-ledger folds depend on them, and a
                 # changed fold changes the counts, so the revision moves too.
-                # A repaired split always moves it: its nodes are other nodes.
+                # So do other nodes for the same records (a repaired split, one number now one account).
                 same_side = same_side_pairs.rebuild(case_id)
-                if mirror_pairs.rebuild(case_id) or same_side or case_id in former:
+                if mirror_pairs.rebuild(case_id) or same_side or renamed or case_id in former:
                     analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         with db._lock:
             db.con().execute("checkpoint")
