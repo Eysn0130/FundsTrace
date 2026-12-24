@@ -522,13 +522,21 @@ else {
         };
         if (process.platform !== 'darwin') {
           const cancelAltMenu = () => { altMenuPending = false; };
+          // Alt held while the mouse works is a modifier for that pointer
+          // action (Alt-drag slides an amount along its line on the canvas),
+          // so releasing it afterwards must not open the menu.
+          const pointerUse = (_event, mouse) => { if (mouse?.type === 'mouseDown') altMenuPending = false; };
           contents.on('before-input-event', shortcuts);
           captionContents.on('before-input-event', shortcuts);
+          contents.on('before-mouse-event', pointerUse);
+          captionContents.on('before-mouse-event', pointerUse);
           win.on('blur', cancelAltMenu);
           win.once('closed', () => {
             win.removeListener('blur', cancelAltMenu);
             contents.removeListener('before-input-event', shortcuts);
             captionContents.removeListener('before-input-event', shortcuts);
+            contents.removeListener('before-mouse-event', pointerUse);
+            captionContents.removeListener('before-mouse-event', pointerUse);
           });
         }
         contents.setWindowOpenHandler(({ url }) => {

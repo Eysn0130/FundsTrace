@@ -161,7 +161,9 @@
             : weight < priority) continue;
           // Edge groups are in world space; node groups translate their shapes.
           const m = item.getModel();
-          if (shape.isHit && !shape.isHit(x - (m.source ? 0 : m.x), y - (m.source ? 0 : m.y))) continue;
+          // A raised amount is hit on its whole plate, not only on its glyph rows.
+          if (shape.isHit && !raised.has(shape)
+            && !shape.isHit(x - (m.source ? 0 : m.x), y - (m.source ? 0 : m.y))) continue;
           // In G6's typed layers the node group paints above the relations.
           // Compare whole node groups before comparing their internal targets.
           if (order) {
@@ -173,6 +175,11 @@
         } while (link!==bucket);
       }
       if (topNode) return topNode;
+      if (hits.length > 1 && raised.size) {
+        // A raised amount is painted above the other amounts it covers.
+        const up = hits.filter(hit => raised.has(hit));
+        if (up.length) hits.splice(0, hits.length, ...up);
+      }
       if (hits.length < 2) return hits[0];
       const native = nativePick();
       if (hits.includes(native)) return native;
@@ -334,9 +341,32 @@
     if (pass?.ctx===ctx) pass.labels.push(label);
     else label.draw(ctx);
   }
+  // The amount of the relation under the pointer, or of the selected one, is
+  // painted after every other amount and on a plate of the canvas colour, so
+  // that it reads in full where amounts lie on top of each other.
+  const raised=new Set();
+  function raiseLabel(text,on) {
+    // A rebuilt graph destroys its shapes without lowering them first.
+    for (const shape of raised) if (shape.destroyed) raised.delete(shape);
+    if (!text || raised.has(text)===!!on) return false;
+    if (on) raised.add(text); else raised.delete(text);
+    // Mark the glyph area for repainting without touching metrics or hit box.
+    text.onCanvasChange?.('attr');
+    return true;
+  }
   function fillLabel(ctx) {
     const zoom=textScale(ctx,this);
     const size=this.attr('fontSize')*zoom;
+    if (!printing && raised.has(this)) {
+      const box=this.getBBox?.(), pad=2/zoom;
+      if (box && [box.minX,box.minY,box.maxX,box.maxY].every(Number.isFinite)) {
+        ctx.save();
+        try {
+          ctx.fillStyle=labelEdge().replace(/,\.91\)$/,',1)');
+          ctx.fillRect(box.minX-pad,box.minY-pad,box.maxX-box.minX+2*pad,box.maxY-box.minY+2*pad);
+        } finally { ctx.restore(); }
+      }
+    }
     if (size>=7 && !this.attr('stroke')) {
       ctx.save();
       try {
@@ -372,7 +402,10 @@
           Object.getPrototypeOf(path).afterDrawPath.call(path,ctx);
         } finally { ctx.restore(); }
       }
-      for (const batch of [frame.labels, frame.dots]) {
+      // Raised amounts go last, in their own order, over every other amount.
+      const labels=raised.size&&frame.labels.some(shape=>raised.has(shape))
+        ?[...frame.labels.filter(shape=>!raised.has(shape)),...frame.labels.filter(shape=>raised.has(shape))]:frame.labels;
+      for (const batch of [labels, frame.dots]) {
         for (const shape of batch) Object.getPrototypeOf(shape).draw.call(shape,ctx,region);
       }
     } finally { pass = parent; }
@@ -1014,5 +1047,5 @@
     }
     return Object.freeze({ query, include, replace, patch, containsAll, get version() { return version; } });
   }
-  root.FundsGraphViewport = Object.freeze({ build, intersects, textScale, labelEdge, setPrinting, queueLabel, prepareItem, createHitIndex, pickNearby, setReadingOrder, withVisibleItems, prepareLabel, layerEdgeLabels, drawZoomDetail, drawLocalArcs, commitZoom, pan, settlePan, translateSurface, finishSurface, drawOverviewRegion });
+  root.FundsGraphViewport = Object.freeze({ build, intersects, textScale, labelEdge, setPrinting, queueLabel, prepareItem, createHitIndex, pickNearby, setReadingOrder, withVisibleItems, prepareLabel, raiseLabel, layerEdgeLabels, drawZoomDetail, drawLocalArcs, commitZoom, pan, settlePan, translateSurface, finishSurface, drawOverviewRegion });
 })(typeof window === 'undefined' ? globalThis : window);

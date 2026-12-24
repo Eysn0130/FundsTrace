@@ -9,7 +9,7 @@
       if (!root.FundsGraphLayout) urls.push('/static/graph-layout.js?v=scene-11');
       if (!root.FundsGraphLayoutQuality) urls.push('/static/graph-layout-quality.js?v=canvas-display-1');
     }
-    if ((task === 'routes' || prepareRoutes) && !root.FundsGraphRouting) urls.push('/static/graph-routing.js?v=compact-arcs-1');
+    if ((task === 'routes' || prepareRoutes) && !root.FundsGraphRouting) urls.push('/static/graph-routing.js?v=even-arcs-1');
     if (urls.length) root.importScripts(...urls);
   }
   function handleMessage(event) {

@@ -210,6 +210,32 @@ test('overlapping hits use current G6 painter order within each priority', () =>
   assert.equal(index.pick(10, 10, () => a), a);
 });
 
+test('the raised amount owns the pointer wherever it covers another amount', () => {
+  const index = viewport.createHitIndex();
+  const root = { get: () => null, getChildren: () => order };
+  const group = () => ({ get: key => key === 'parent' ? root : true });
+  const low = group(), high = group(), order = [low, high];
+  const item = container => ({getContainer: () => container, getModel: () => ({source:'A'})});
+  const shape = parent => ({get: key => key === 'parent' ? parent : true, onCanvasChange(){}});
+  const under = shape(low), over = shape(high), dot = shape(high);
+  index.put('under', box(), under, item(low), 1);
+  index.put('over', box(), over, item(high), 1);
+  const noNativeScan = () => assert.fail('one raised amount needs no native traversal');
+  assert.equal(index.pick(10, 10, () => over), over);
+  viewport.raiseLabel(under, true);
+  try {
+    assert.equal(index.pick(10, 10, noNativeScan), under);
+    under.isHit = () => false;
+    assert.equal(index.pick(10, 10, noNativeScan), under, 'the plate also covers the blank corners of its box');
+    index.put('dot', box(6, 6, 12, 12), dot, item(high), 3);
+    assert.equal(index.pick(10, 10, noNativeScan), dot, 'a review dot keeps its own target');
+    index.remove('dot');
+    viewport.raiseLabel(over, true);
+    assert.equal(index.pick(10, 10, () => null), over, 'two raised amounts keep the painter order');
+  } finally { viewport.raiseLabel(under, false); viewport.raiseLabel(over, false); }
+  assert.equal(index.pick(10, 10, noNativeScan), over, 'once lowered, only its glyph rows are hit');
+});
+
 test('visible node groups own the hit in painter order before internal hit priority', () => {
   const index = viewport.createHitIndex();
   const lower = {get:()=>true}, upper = {get:()=>true}, relation = {get:()=>true};
@@ -572,7 +598,12 @@ test('text contrast follows the paper theme without changing glyph metrics or re
   viewport.prepareLabel(text);
   text.fill(ctx);
   assert.equal(calls[0][0],'rgba(24,24,24,.91)');
+  assert.ok(Math.abs(calls[0][1]-13*.36)<1e-9,'the edge is 36% of the glyph size on screen');
   assert.equal(calls[1],'ink');
+  // Larger glyphs stop at five screen pixels, whatever the zoom.
+  text.zoom=2;text.fill(ctx);
+  assert.equal(calls.splice(-2)[0][1],5/2);
+  text.zoom=1;
   // An export paints on white paper while the screen keeps its dark theme.
   viewport.setPrinting(true);
   try { text.fill(ctx); } finally { viewport.setPrinting(false); }
@@ -580,6 +611,46 @@ test('text contrast follows the paper theme without changing glyph metrics or re
   text.zoom=.05;text.fill(ctx);
   assert.equal(calls.length,3);assert.equal(calls[2],'ink');
   assert.deepEqual(text.attrs,{fontSize:13,stroke:null});
+});
+
+test('the hovered or selected amount is painted last on a plate of the canvas colour, and never on an export',()=>{
+  const log=[],ctx={save(){},restore(){},fillRect(...box){log.push(['plate',this.fillStyle,...box]);}};
+  class Label {
+    constructor(name){this.name=name;this.cfg={};this.attrs={fontSize:13,stroke:null};this.changes=0;}
+    get(k){return k==='name'?'text-shape':null;}
+    attr(name){return this.attrs[name];}
+    getTotalMatrix(){return [2];}
+    getBBox(){return {minX:10,minY:20,maxX:70,maxY:50};}
+    cacheCanvasBBox(){}
+    onCanvasChange(){this.changes++;}
+    stroke(){log.push(this.name+':edge');}
+    fill(){log.push(this.name+':ink');}
+    draw(context){this.fill(context);}
+  }
+  const [under,over,third]=['under','over','third'].map(name=>new Label(name));
+  for(const text of [under,over,third])viewport.prepareLabel(text);
+  const layer={get:k=>k==='className'?'edge-container':null,draw(context){for(const text of [under,over,third])text.draw(context);}};
+  viewport.layerEdgeLabels({getContainer:()=>({get:()=>layer,getChildren:()=>[under,over,third]})});
+  layer.draw(ctx);
+  assert.deepEqual(log.splice(0),['under:edge','under:ink','over:edge','over:ink','third:edge','third:ink']);
+  assert.equal(viewport.raiseLabel(under,true),true);assert.equal(viewport.raiseLabel(under,true),false);
+  assert.equal(under.changes,1,'raising repaints the glyph area once');
+  layer.draw(ctx);
+  assert.deepEqual(log.splice(0),['over:edge','over:ink','third:edge','third:ink',
+    ['plate','rgba(24,24,24,1)',9,19,62,32],'under:edge','under:ink'],'the raised amount covers what lies under it');
+  viewport.setPrinting(true);
+  try{layer.draw(ctx);}finally{viewport.setPrinting(false);}
+  assert.equal(log.splice(0).some(entry=>Array.isArray(entry)),false,'an exported picture has no plate');
+  assert.equal(viewport.raiseLabel(under,false),true);assert.equal(under.changes,2);
+  layer.draw(ctx);
+  assert.deepEqual(log.splice(0),['under:edge','under:ink','over:edge','over:ink','third:edge','third:ink']);
+  assert.equal(viewport.raiseLabel(null,true),false);
+  // A graph rebuilt while an amount is raised leaves nothing behind.
+  viewport.raiseLabel(under,true);under.destroyed=true;
+  viewport.raiseLabel(over,true);viewport.raiseLabel(over,false);
+  under.destroyed=false;
+  assert.equal(viewport.raiseLabel(under,true),true,'the destroyed amount had been dropped');
+  viewport.raiseLabel(under,false);
 });
 
 test('an exported picture switches both the ink and its edge, and gives the screen theme back',()=>{

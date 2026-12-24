@@ -306,7 +306,7 @@ function assertCompact(item, message='automatic quadratic follows a short, forwa
   const control=controls[0],along=((control.x-from.x)*dx+(control.y-from.y)*dy)/(span*span);
   near(along,.5);
   const bend=((control.x-from.x)*-dy+(control.y-from.y)*dx)/span;
-  assert.ok(bend>=0&&bend<=Math.min(28,span*.08)+1e-9,message);
+  assert.ok(Math.abs(bend-span*.16)<=1e-9*Math.max(1,span),message);
   let previous=-1,length=0,last;
   for(let index=0;index<=64;index++){
     const current=item.getKeyShape().getPoint(index/64);

@@ -1377,12 +1377,14 @@ test('selected-edge type undo and redo retain other overrides, the default and s
   assert.equal(f.h.element('#edgeTypeSel').disabled,false);
   await f.h.element('#btnUndo').onclick();
   assert.equal(f.state.edgeTypes['SYN-A=>SYN-B'],'line');assert.equal(f.state.edgeTypes['SYN-B=>SYN-A'],'polyline');
-  assert.equal(f.state.edgeType,defaultType);assert.equal(f.h.element('#edgeTypeSel').disabled,true);
+  assert.equal(f.state.edgeType,defaultType);assert.equal(f.h.element('#edgeTypeSel').disabled,false);
+  assert.equal(f.h.element('#edgeTypeSel').value,defaultType,'with the selection gone the control names the canvas line again');
   f.h.run('selectItem(state.graph.getEdges()[0])');
   assert.equal(f.h.element('#edgeTypeSel').value,'line');
   await f.h.element('#btnRedo').onclick();
   assert.equal(f.state.edgeTypes['SYN-A=>SYN-B'],'quadratic');assert.equal(f.state.edgeTypes['SYN-B=>SYN-A'],'polyline');
-  assert.equal(f.state.edgeType,defaultType);assert.equal(f.h.element('#edgeTypeSel').disabled,true);
+  assert.equal(f.state.edgeType,defaultType);assert.equal(f.h.element('#edgeTypeSel').disabled,false);
+  assert.equal(f.h.element('#edgeTypeSel').value,defaultType,'with the selection gone the control names the canvas line again');
   f.h.run('selectItem(state.graph.getEdges()[0])');assert.equal(f.h.element('#edgeTypeSel').value,'quadratic');
   assert.equal(f.h.element('#edgeTypeSel').disabled,false);
   f.h.element('#edgeTypeSel').value='line';await f.h.element('#edgeTypeSel').onchange({target:f.h.element('#edgeTypeSel')});
