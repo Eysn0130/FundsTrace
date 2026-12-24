@@ -998,20 +998,24 @@ def _of_waiting(facts, failed, ledgers, paired):
     unless it is an earlier state of that very payment; or the row whose number the text of the 冲正 names, or whose
     long number it bears, though that row failed or its account, currency, direction, time or amount does not read.
     It counts and is marked, and that payment counts too (2026-12-24)."""
-    waiting, bearing = defaultdict(list), defaultdict(list)
+    waiting, bearing, counters = defaultdict(list), defaultdict(list), defaultdict(list)
     wanted = {(back["path"], back.get("original_number") or back["number"]) for back in facts
               if back.get("reversal") and (back.get("original_number") or _serial(back["number"]))}
+    counted = {(back["path"], _bare_number(back["original_number"])) for back in facts
+               if back.get("reversal") and back.get("original_number") and not _serial(back["original_number"])}
     flagged = {(fact["path"], fact["header"]) for fact in facts if fact["flag"]} if wanted else ()
     for fact in (*facts, *failed):
         if _says(fact):
             continue
         if (fact["path"], fact["number"]) in wanted:
             bearing[fact["path"], fact["number"]].append(fact)
+        if counted and fact["time"] and (counter := (fact["path"], _bare_number(fact["number"]))) in counted:
+            counters[counter].append(fact)
         if not fact["own"]:
             continue
         if fact.get("reason") == "unknown_status" and fact["time"] and fact["sign"] in {"+", "-"}:
             waiting[_book(fact), fact["amount"]].append(fact)
-    rows, unsure = {(fact["path"], fact["row"]): fact for fact in facts} if waiting or bearing else {}, set()
+    rows, unsure = {(fact["path"], fact["row"]): fact for fact in facts} if waiting or bearing or counters else {}, set()
 
     def opposite(fact, back):
         return _read(fact, ledgers.majorities) != ledgers.way(back) or fact["sign"] != back["sign"]
@@ -1033,13 +1037,19 @@ def _of_waiting(facts, failed, ledgers, paired):
         undirected = not fact["column"] and not fact["flag"] and (fact["path"], fact["header"]) in flagged
         return ((not fact["time"] or _days(fact, back) <= 1)
                 and (fact["amount"] is None or Decimal(fact["amount"]) >= Decimal(back["amount"]) and (undirected or opposite(fact, back))))
-    for key, partner in paired.items() if waiting or bearing else ():
+    for key, partner in paired.items() if waiting or bearing or counters else ():
         back, taken = rows[key], rows.get((key[0], partner))
         if taken is None or not back.get("reversal") or taken.get("reversal") or ledgers.returned(taken, back):
             continue
         named = back.get("original_number")
         number = named or back["number"]
-        if _bare_number(named) and _bare_number(named) == _bare_number(taken["number"]) or not named and _one_number(taken, back):
+        if _bare_number(named) and _bare_number(named) == _bare_number(taken["number"]):
+            # A short counter starts again each day: a later row of that number is likelier the one named.
+            if not _serial(named) and any(fact["time"][:10] > taken["time"][:10] and original(fact, back)
+                                          for fact in counters.get((back["path"], _bare_number(named)), ())):
+                unsure.add(key)
+            continue
+        if not named and _one_number(taken, back):
             continue
         for fact in waiting.get((_book(back), back["amount"]), ()):
             # With no number to say so, a row of a day before the payment's is less likely its original.

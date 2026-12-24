@@ -119,6 +119,21 @@ def test_a_reversal_of_the_number_of_another_row_takes_back_no_other(client, mak
     assert not paired and records[4]["disposition"] == "imported" and _open(records[5]), why
 
 
+@pytest.mark.parametrize("why,later,taken", [
+    ("that number waits today", _row("08:30:00", "20.00", number="3", status="处理中"), False),
+    ("that number failed today", _row("08:30:00", "20.00", number="3", status="失败"), False),
+    ("that number waits today, of another amount", _row("08:30:00", "21.00", number="3", status="处理中"), False),
+    ("another number waits today", _row("08:30:00", "20.00", number="2", status="处理中"), True),
+])
+@pytest.mark.parametrize("named", ["3", "0003"])
+def test_a_short_number_named_is_of_its_own_day(client, make_case, why, later, taken, named):
+    rows = [_row("08:00:00", "5.00", "进", party=C, number="1", day="2030-05-30"), _row("09:00:00", "20.00", number="3", day="2030-05-31"),
+            later, _row("09:02:00", "20.00", "进", number="9", text=f"冲正 原交易流水号：{named}")]
+    paired, _, records = _read(client, make_case, rows, HEADERS)
+    assert paired == ({3, 5} if taken else set()), why
+    assert taken or records[3]["disposition"] == "imported" and _open(records[5]), why
+
+
 def test_a_reversal_takes_back_the_row_of_its_number_though_its_direction_is_blank(client, make_case):
     rows = [FIRST, _row("09:00:00", "20.00", "", number="SYN-LONG-7"), _row("09:01:00", "20.00", number="SYN-LONG-8"),
             _row("09:02:00", "20.00", "进", number="SYN-LONG-7", text="冲正")]
