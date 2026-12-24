@@ -31,7 +31,7 @@ def calibrated(monkeypatch, client, models):
             "domain": "import", "claim": import_assessed.CLAIM, "path": PATH,
             "question": import_assessed.question(False),
             "model": calibration.model_revision(client.app.state.model_runtime, review.REVIEW_VERSION),
-            "first_threshold": 0.9, "review_threshold": None, "holdout_adopted": 300, "holdout_errors": 0,
+            "first_threshold": 0.8, "review_threshold": None, "holdout_adopted": 300, "holdout_errors": 0,
             "set_sha256": "0" * 64, **changes})
         monkeypatch.setattr(calibration, "ENTRIES", (entry,))
         return entry
