@@ -6,11 +6,10 @@ from decimal import Decimal
 import re
 from uuid import uuid4
 
-import duckdb
 import pytest
 
 import canvas_money_reference as reference
-from app import analysis_snapshot, canvas_totals, db
+from app import analysis_snapshot, canvas_totals, db, duckdb_engine
 from app.services import canvas_answer, canvas_flows, canvas_sums, case_database, case_database_review as review
 from test_canvas_query import binding, desktop, register, send  # noqa: F401
 from test_canvas_money_reference import effective, generate, track
@@ -421,7 +420,7 @@ def test_an_account_under_another_is_one_whole_number_too(client, make_case):
 
 def test_one_number_the_case_holds_for_two_accounts():
     """The second account is not the asked person's, and what it has is told of."""
-    connection = duckdb.connect()
+    connection = duckdb_engine.connect()
     for sql in canvas_sums.TABLES.values():
         connection.execute(sql)
     number = "6200000000000777"
