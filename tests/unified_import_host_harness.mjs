@@ -158,3 +158,61 @@ test('a long re-read is followed to its end, backing off to a read a minute, nev
   assert.deepEqual(waits.slice(0, 7), [2000, 4000, 8000, 16000, 32000, 60000, 60000]);
   assert.equal(Math.max(...waits), 60000);
 });
+
+// Files a stop kept from being imported are announced whatever else the case reopens on.
+const owedPorts = (sessions, owed) => ({ fetch: path => ({ ok: true, json: async () => path.endsWith('/imports/selections')
+  ? { case_id: path.split('/')[4], items: owed(path.split('/')[4]) } : { case_id: path.split('/')[4], items: sessions } }) });
+const entry = (name, state = 'missing') => ({ entry_id: 'e'.repeat(32), group_id: 'f'.repeat(32), position: 0, name, directory: false, state, import_ids: [], files: [] });
+const turns = async () => { for (let turn = 0; turn < 20; turn++) await new Promise(done => setImmediate(done)); };
+test('files not reached before a stop open the import and are announced once', async () => {
+  const h = harness(undefined, undefined, owedPorts([], () => [entry('b.csv'), entry('c.zip', 'partial'), entry('d.csv', 'working')]));
+  await h.api.restore(); await turns();
+  assert.deepEqual(h.warnings, ['上次有 2 项没有导完，请重新选择。']);
+  assert.equal(h.mounted.length, 1);
+  assert.equal(h.mounted[0].options.resume, undefined);
+  await h.api.restore(); await turns();
+  assert.equal(h.warnings.length, 1);
+});
+test('with nothing owed the import stays closed and nothing is said', async () => {
+  const h = harness(undefined, undefined, owedPorts([], () => [entry('d.csv', 'working')]));
+  await h.api.restore(); await turns();
+  assert.deepEqual(h.warnings, []);
+  assert.equal(h.mounted.length, 0);
+});
+for (const session of [{ stage: 'importing' }, { stage: 'error', error_code: 'import_interrupted' }]) {
+  // A notice raised under the reopened import is held back by its dialog and can be cleared when the canvas binds,
+  // so the files still owed are shown when that import is closed.
+  test(`files still owed follow an import that reopens as ${session.stage}, once it is closed`, async () => {
+    const row = { case_id: '1', import_id: 'c'.repeat(32), surface: 'v1', filename: 'a.csv', ...session };
+    const h = harness(undefined, undefined, owedPorts([row], () => [entry('b.csv'), entry('c.csv')]));
+    await h.api.restore(); await turns();
+    assert.deepEqual(h.warnings, []);
+    assert.equal(h.mounted.length, 1);
+    assert.equal(h.mounted[0].options.resume.import_id, row.import_id);
+    h.mounted[0].options.close(); await turns();
+    assert.deepEqual(h.warnings, ['上次有 2 项没有导完，请重新选择。']);
+    assert.equal(h.mounted.length, 2);
+    assert.equal(h.mounted[1].options.resume, undefined);
+    h.mounted[1].options.close(); await turns();
+    assert.equal(h.mounted.length, 2);
+  });
+}
+test('a list that cannot be read does not keep an interrupted import from reopening', async () => {
+  const row = { case_id: '1', import_id: 'c'.repeat(32), surface: 'v1', filename: 'a.csv', stage: 'importing' };
+  const h = harness(undefined, undefined, { fetch: path => path.endsWith('/imports/selections') ? { ok: false }
+    : { ok: true, json: async () => ({ case_id: '1', items: [row] }) } });
+  await h.api.restore(); await turns();
+  assert.equal(h.mounted.length, 1);
+  assert.deepEqual(h.warnings, ['导入清单暂时无法读取']);
+});
+test('a case entered later in the same window is checked once, and a case left meanwhile is not opened', async () => {
+  const h = harness(undefined, undefined, owedPorts([], id => id === '2' ? [entry('b.csv')] : []));
+  await h.api.restore(); await turns();
+  assert.equal(h.mounted.length, 0);
+  h.switchCase({ caseId: 2, generation: 2 }); await turns();
+  assert.deepEqual(h.warnings, ['上次有 1 项没有导完，请重新选择。']);
+  assert.equal(h.mounted.length, 1);
+  h.switchCase({ caseId: 1, generation: 3 }); await turns();
+  h.switchCase({ caseId: 2, generation: 4 }); await turns();
+  assert.equal(h.warnings.length, 1);
+});

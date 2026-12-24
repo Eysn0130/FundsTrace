@@ -110,6 +110,13 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
     sources: (flowId, page = 1, signal) => run(signal, combined => transport.sources(caseId, flowId, page, combined)),
     cleanup: (dryRun, signal) => (dryRun ? run : write)(signal, combined => transport.cleanup(caseId, dryRun, combined)),
   };
+  const { selections, recordSelection, bindSelection, removeSelection } = transport;
+  if (selections && recordSelection && bindSelection && removeSelection) client.selections = {
+    pending: signal => run(signal, combined => selections(caseId, combined)),
+    record: (body, signal) => write(signal, combined => recordSelection(caseId, body, combined)),
+    bind: (entryId, body, signal) => write(signal, combined => bindSelection(caseId, entryId, body, combined)),
+    remove: (entryId, signal) => write(signal, combined => removeSelection(caseId, entryId, combined)),
+  };
   const previewDirectory = transport.previewDirectory;
   if (previewDirectory) client.previewDirectory = (files, signal, previewId) => write(signal, combined => previewId
     ? previewDirectory(caseId, files, combined, previewId) : previewDirectory(caseId, files, combined));
