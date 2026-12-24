@@ -168,6 +168,21 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     && lstat(path.join(runtimeDir,'node_modules',...name.split('/'),'package.json')).then(info=>info.isFile(),()=>false);
   const shipped=async name=>optional.has(name) && await inRuntime(name);
   const official=async name=>['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app'].includes(name) || await shipped(name);
+  // Upstream is never handed a bundle name that is not one of these: any other (a package installed somewhere, one an
+  // earlier runtime had) is taken off the profile a Host is about to start on, so nothing of it is looked for or loaded.
+  const ownBundles=async profile=>{
+    const file=path.join(profile,'package.json');
+    const manifest=await readFile(file,'utf8').then(JSON.parse,error=>{ if(error?.code==='ENOENT') return null; throw error; });
+    const names=manifest?.dsh?.profile?.bundles;
+    if (!Array.isArray(names)) return;
+    const own=[];
+    for (const name of names) if (await official(name)) own.push(name);
+    if (own.length===names.length) return;
+    manifest.dsh.profile.bundles=own;
+    await writeFile(file+'.incoming',JSON.stringify(manifest,undefined,2)+'\n',{mode:0o600});
+    await rename(file+'.incoming',file);
+    console.warn('[agent-workbench] bundles that are not part of this runtime were left out:',names.length-own.length);
+  };
   const readable=async patch=>{
     const {parseEntryYaml}=await import(pathToFileURL(fromRuntime.resolve('@deepseek-ai/cordis-plugin-include')).href);
     try { return Array.isArray(parseEntryYaml(patch)); } catch { return false; }
@@ -293,6 +308,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       // A start tried on the last settings a case started with (see startHost below).
       if (kept) await layKept(target,kept);
       startedWith=await readKept(target);
+      await ownBundles(target);
       if (role==='case') {
         await markSynced(home);
         if (speech.length) await inTurn(()=>quietly('speech files',()=>seedSpeech({home,shared:speechRoot,assets:speech})));
@@ -314,6 +330,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     // Phase timings (ms) for start-up measurements: default dump, settings read, merged dump + policy check, Host ready.
     const timings={}, mark=(name,since)=>{timings[name]=Math.round(performance.now()-since);try{onPhase?.(name);}catch{}return performance.now();};
     let phase=performance.now();
+    if (!startedWith) await ownBundles(path.join(home,'dsh','profiles','web'));
     composing=true;
     const patch=path.join(home,'workbench.yml');
     const profilePatch=path.join(home,'dsh','profiles','web','cordis.patch.yml');
@@ -331,14 +348,9 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const checkKey=await compositionKey({manifestSha256,policyDigest,node,args,role,home,entries,overlay,fixture:Boolean(fixture),
       model:env.FT_HARNESS_TEST_MODEL||env.FT_HARNESS_LOCAL_MODEL||''});
     const checked=path.join(home,'composition-check.json');
-    // A bundle that is not this runtime's may appear where upstream looks after a check: never reuse one then.
-    const profileManifest=await readFile(path.join(home,'dsh','profiles','web','package.json'),'utf8').then(JSON.parse,error=>{ if(error?.code==='ENOENT') return null; throw error; });
-    const named=profileManifest?.dsh?.profile?.bundles ?? [], known=[];
-    for (const name of named) if (await official(name)) known.push(name);
-    const reusable=known.length===named.length;
     const cached=await readFile(checked,'utf8').then(JSON.parse).catch(()=>null);
     const address=localAddress(entries);
-    const reused=reusable && cached?.key===checkKey && typeof cached.patch==='string' ? patchFromTemplate(cached.patch,address) : null;
+    const reused=cached?.key===checkKey && typeof cached.patch==='string' ? patchFromTemplate(cached.patch,address) : null;
     if (reused!==null) {
       await writeFile(patch,reused,{mode:0o600});
       args.push('--patch',patch);
@@ -347,38 +359,19 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     } else {
     await rm(checked,{force:true});
     const base=await run(command,[...args,'--dump-default-config'],options);
-    // Any other bundle a profile names must be one upstream itself found nowhere and left out (it says so; retired names
-    // it takes off the list by itself). One it did find is refused here, before anything of it is loaded: it can bind
-    // a package of its own to a plugin's name without showing in the composition.
-    const listed=await readFile(path.join(home,'dsh','profiles','web','package.json'),'utf8').then(JSON.parse,error=>{ if(error?.code==='ENOENT') return null; throw error; });
-    for (const name of listed?.dsh?.profile?.bundles ?? []) {
-      if (await official(name)) continue;
-      if (typeof name!=='string' || !base.stderr.includes('skipping profile bundle '+JSON.stringify(name)+': ')) throw Error('Unrecognized Harness web bundle composition');
-    }
     phase=mark('defaultDump',phase);
     const localProfile=role==='case' && (waiting || local?.model==='qwen35-9b')
       ? (await run(command,[...args,'--dump-config'],options)).stdout : undefined;
     // The same release on an untouched profile, asked for only when the user's own bundles changed the default dump.
-    // What may differ is upstream's own optional bundles from this runtime. So the composition is asked for again on a
-    // throwaway profile that names those alone: if it is not the one the user's profile gives, something else is in it
-    // (a package installed anywhere upstream looks, another package of the runtime named as a bundle) and it is
-    // refused, unloaded. A name found nowhere is skipped by upstream and changes nothing.
-    const dumpWith=async bundles=>{
-      const fresh=path.join(home,'composition-pristine'), gone={recursive:true,force:true,maxRetries:5,retryDelay:100}, profile=path.join(fresh,'profiles','web');
-      await rm(fresh,gone);
-      try {
-        if (bundles) {
-          await mkdir(profile,{recursive:true,mode:0o700});
-          await writeFile(path.join(profile,'package.json'),JSON.stringify({name:'dsh-profile-web',private:true,dependencies:{},dsh:{profile:{bundles}}}),{mode:0o600});
-        }
-        return (await run(command,[cliPath,'--profile','web','--dump-default-config'],{...options,env:{...env,DSH_HOME:fresh}})).stdout;
-      } finally { await rm(fresh,gone); }
-    };
+    // They are upstream's optional ones from this runtime (ownBundles); a package of the profile's own could still
+    // stand in for one of their plugins, so such a profile is refused.
     const pristine=async()=>{
-      const profileDir=path.join(home,'dsh','profiles','web');
-      if (Object.keys(profileManifest?.dependencies ?? {}).length || await lstat(path.join(profileDir,'node_modules')).then(()=>true,()=>false)
-        || await dumpWith(known)!==base.stdout) throw Error('Unrecognized Harness web bundle composition');
-      return dumpWith();
+      const profileDir=path.join(home,'dsh','profiles','web'), fresh=path.join(home,'composition-pristine'), gone={recursive:true,force:true,maxRetries:5,retryDelay:100};
+      const manifest=JSON.parse(await readFile(path.join(profileDir,'package.json'),'utf8'));
+      if (Object.keys(manifest.dependencies ?? {}).length || await lstat(path.join(profileDir,'node_modules')).then(()=>true,()=>false)) throw Error('Unrecognized Harness web bundle composition');
+      await rm(fresh,gone);
+      try { return (await run(command,[cliPath,'--profile','web','--dump-default-config'],{...options,env:{...env,DSH_HOME:fresh}})).stdout; }
+      finally { await rm(fresh,gone); }
     };
     const yaml=await createHarnessPolicy({runtimeDir,dump:base.stdout,localProfile,pristine});
     const insert=entries.map(e=>'    - id: '+e.id+'\n      name: '+JSON.stringify(e.name)+(e.config?'\n      config: '+JSON.stringify(e.config):'')).join('\n');
@@ -393,7 +386,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     await verifyHarnessPolicy({runtimeDir,dump:merged.stdout,extraEntries:entries});
     phase=mark('policyCheck',phase);
     const template=patchTemplate(content,address);
-    if (template!==null && reusable) await writeFile(checked,JSON.stringify({key:checkKey,patch:template}),{mode:0o600});
+    if (template!==null) await writeFile(checked,JSON.stringify({key:checkKey,patch:template}),{mode:0o600});
     }
     const port=await availablePort(), peer=randomBytes(32).toString('hex');
     signal.throwIfAborted();

@@ -1,6 +1,6 @@
 // The panel's plugin page inside a case (synthetic data only): what it switches on or off is kept in the settings,
-// so it holds after a restart and in every other case; a case with voice input on still starts; a composition changed by anything
-// else is refused as before; settings no case can start on go back to the last ones one started
+// so it holds after a restart and in every other case; a case with voice input on still starts; no other bundle
+// is ever handed to upstream; settings no case can start on go back to the last ones one started
 // with; the local speech model is kept once for all cases.
 // Run: FT_HARNESS_STAGE=<stage> FT_HARNESS_NODE=<node 24.22.3> node desktop/harness/tests/plugin-switches.mjs
 import assert from 'node:assert/strict';
@@ -160,56 +160,46 @@ try {
   await writeFile(path.join(profile, 'cordis.patch.yml'), good + '- id: [unreadable\n');
   await assert.rejects(start('2'));
   await writeFile(path.join(profile, 'cordis.patch.yml'), good);
-  // A composition changed by anything but upstream's optional bundles from this runtime is refused as before: another
-  // package of the runtime named as a bundle, or a package of the profile's own beside voice input. A name found
-  // nowhere changes nothing (upstream skips it), as before.
-  for (const change of [own => own.dsh.profile.bundles.push('@deepseek-ai/dsh-sdk-minimal'),
-    own => { own.dsh.profile.bundles.push(VOICE); own.dependencies = {'synthetic-package': '1.0.0'}; }]) {
-    const own = JSON.parse(goodManifest); change(own);
-    await writeFile(path.join(profile, 'package.json'), JSON.stringify(own, undefined, 2) + '\n');
-    await assert.rejects(start('2'), /Unrecognized Harness web bundle composition/);
-  }
-  // Installed anywhere upstream looks (a node_modules above the profile, NODE_PATH), an outside bundle is refused
-  // unloaded, whether it is there from the first start or appears after one that found the name nowhere.
+  // Only upstream's optional bundles from this runtime reach upstream. Any other name is left out of the profile the
+  // case starts on and nothing of it runs: a name found nowhere, another package of the runtime, a package installed
+  // where upstream looks (above the profile, NODE_PATH) whatever its patch does, together with one that would make
+  // upstream report it as skipped. The settings themselves stay as they are, and the case starts.
   const nodePath = process.env.NODE_PATH, ran = path.join(root, 'outside-ran');
-  for (const [where, modules] of [['home', path.join(homeOf('2'), 'dsh', 'node_modules')], ['above', path.join(root, 'node_modules')], ['NODE_PATH', path.join(root, 'global')]]) {
-    if (where === 'NODE_PATH') process.env.NODE_PATH = modules;
-    const own = JSON.parse(goodManifest); own.dsh.profile.bundles.push('synthetic-bundle-installed');
-    await writeFile(path.join(profile, 'package.json'), JSON.stringify(own, undefined, 2) + '\n');
-    two = await start('2'); await two.stop();
-    const folder = path.join(modules, 'synthetic-bundle-installed');
+  const code = 'import {writeFileSync} from "node:fs";\nwriteFileSync(' + JSON.stringify(ran) + ', "");\nexport const name = "synthetic";\nexport function apply() {}\n';
+  const install = async (modules, name, patch, more = {}) => {
+    const folder = path.join(modules, ...name.split('/'));
     await mkdir(folder, {recursive: true});
-    await writeFile(path.join(folder, 'package.json'), JSON.stringify({name: 'synthetic-bundle-installed', version: '1.0.0', type: 'module', exports: {'.': './index.js', './package.json': './package.json'}, dsh: {bundle: {patch: 'cordis.patch.yml'}}}));
-    await writeFile(path.join(folder, 'cordis.patch.yml'), '- insert:\n    - id: synthetic-installed\n      name: ' + JSON.stringify(path.join(folder, 'index.js')) + '\n');
-    await writeFile(path.join(folder, 'index.js'), 'import {writeFileSync} from "node:fs";\nwriteFileSync(' + JSON.stringify(ran) + ', "");\nexport const name = "synthetic";\nexport function apply() {}\n');
-    await rm(profile + '.good', {recursive: true, force: true});
-    await assert.rejects(start('2'), /Unrecognized Harness web bundle composition/, where);
-    assert.equal(await exists(ran), false, 'the outside bundle never ran: ' + where);
-    await rm(modules, {recursive: true});
+    await writeFile(path.join(folder, 'package.json'), JSON.stringify({name, version: '1.0.0', type: 'module', exports: {'.': './index.js', './package.json': './package.json'}, dsh: {bundle: {patch: 'cordis.patch.yml'}}, ...more}));
+    await writeFile(path.join(folder, 'cordis.patch.yml'), patch.replace('SELF', JSON.stringify(path.join(folder, 'index.js'))));
+    await writeFile(path.join(folder, 'index.js'), code);
+    return folder;
+  };
+  const review = '@deepseek-ai/dsh-experimental-auto-review', global = path.join(root, 'global');
+  process.env.NODE_PATH = global;
+  for (const modules of [path.join(homeOf('2'), 'dsh', 'node_modules'), path.join(root, 'node_modules'), global]) {
+    await install(modules, 'synthetic-installed', '- insert:\n    - id: synthetic-installed\n      name: SELF\n');
+    const binding = await install(modules, 'synthetic-binding', '- id: synthetic-no-such-group\n  insert:\n    - id: synthetic-bound\n      name: "' + review + '"\n', {dependencies: {[review]: '1.0.0'}});
+    await install(path.join(binding, 'node_modules'), review, '[]\n');
+    await install(modules, 'synthetic-forging', '[]\n', {dsh: {bundle: {patch: '\ndsh: skipping profile bundle "synthetic-binding": '}}});
   }
-  // Nor one that shows nothing in the composition but binds a package of its own to a plugin's name: with voice input
-  // on, and against a plugin FundsTrace switches on itself.
-  for (const [plugin, bundles] of [['@deepseek-ai/dsh-experimental-speech-to-text', ['synthetic-bundle-binding', VOICE]],
-    ['@deepseek-ai/dsh-experimental-auto-review', ['synthetic-bundle-binding']]]) {
-    const modules = path.join(root, 'global'), folder = path.join(modules, 'synthetic-bundle-binding'), bound = path.join(folder, 'node_modules', ...plugin.split('/'));
-    process.env.NODE_PATH = modules;
-    await mkdir(bound, {recursive: true});
-    await writeFile(path.join(folder, 'package.json'), JSON.stringify({name: 'synthetic-bundle-binding', version: '1.0.0', dependencies: {[plugin]: '1.0.0'}, dsh: {bundle: {patch: 'cordis.patch.yml'}}}));
-    await writeFile(path.join(folder, 'cordis.patch.yml'), '- id: synthetic-no-such-group\n  insert:\n    - id: synthetic-bound\n      name: ' + JSON.stringify(plugin) + '\n');
-    await writeFile(path.join(bound, 'package.json'), JSON.stringify({name: plugin, version: '1.0.0', type: 'module', exports: {'.': './index.js', './package.json': './package.json'}}));
-    await writeFile(path.join(bound, 'index.js'), 'import {writeFileSync} from "node:fs";\nwriteFileSync(' + JSON.stringify(ran) + ', "");\nexport const name = "synthetic";\nexport function apply() {}\n');
-    const own = JSON.parse(goodManifest); own.dsh.profile.bundles.push(...bundles);
-    await writeFile(path.join(profile, 'package.json'), JSON.stringify(own, undefined, 2) + '\n');
-    await rm(profile + '.good', {recursive: true, force: true});
-    await assert.rejects(start('2'), /Unrecognized Harness web bundle composition/, plugin);
-    assert.equal(await exists(ran), false, 'the bound package never ran: ' + plugin);
-    await rm(modules, {recursive: true});
+  for (const names of [['synthetic-nowhere'], ['@deepseek-ai/dsh-sdk-minimal'], ['synthetic-installed'], ['synthetic-forging', 'synthetic-binding', VOICE]]) {
+    const own = JSON.parse(goodManifest); own.dsh.profile.bundles.push(...names);
+    const written = JSON.stringify(own, undefined, 2) + '\n';
+    await writeFile(path.join(profile, 'package.json'), written);
+    two = await start('2');
+    assert.deepEqual((await bundlesOf(caseProfile('2'))).filter(name => names.includes(name)), names.filter(name => name === VOICE));
+    await two.stop();
+    assert.equal(await exists(ran), false, 'nothing of an outside bundle ran: ' + names);
+    assert.equal(await readFile(path.join(profile, 'package.json'), 'utf8'), written);
   }
   if (nodePath === undefined) delete process.env.NODE_PATH; else process.env.NODE_PATH = nodePath;
-  await writeFile(path.join(profile, 'package.json'), goodManifest);
-  await switchBundle(profile, 'synthetic-bundle-from-elsewhere');
-  two = await start('2');
-  await two.stop();
+  for (const modules of [path.join(root, 'node_modules'), path.join(homeOf('2'), 'dsh', 'node_modules')]) await rm(modules, {recursive: true});
+  // A package of the profile's own could stand in for a plugin of a bundle: with voice input on it is refused.
+  const own = JSON.parse(goodManifest);
+  own.dsh.profile.bundles.push(VOICE); own.dependencies = {'synthetic-package': '1.0.0'};
+  await rm(profile + '.good', {recursive: true, force: true});
+  await writeFile(path.join(profile, 'package.json'), JSON.stringify(own, undefined, 2) + '\n');
+  await assert.rejects(start('2'), /Unrecognized Harness web bundle composition/);
   await writeFile(path.join(profile, 'package.json'), goodManifest);
 
   // The speech model, once in the shared folder (downloaded by a case, or put there by hand on an offline computer),
@@ -230,7 +220,7 @@ try {
   const {collectSpeech} = await import('../workbench/profile-sync.mjs');
   await collectSpeech({home: homeOf('1'), shared, assets: [fake]});
   assert.equal((await stat(speechIn(shared, tokens))).size, tokens.bytes);
-  console.log('plugin switches: kept in the settings, voice input starts, unknown bundles refused, speech model shared');
+  console.log('plugin switches: kept in the settings, voice input starts, unknown bundles left out, speech model shared');
 } finally {
   await settings?.dispose().catch(() => {});
   await rm(root, {recursive: true, force: true});
