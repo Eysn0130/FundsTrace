@@ -1912,12 +1912,14 @@ def flag_outcomes(books, proven, paired, ledgers):
             if received and direction and direction[0] == "out" and (remark or len(direction) == 2 and direction[1] == "explicit_direction"):
                 direction = None
             if (direction is None and fact["flag"] == "out" and stated_out and not proved[key] and key not in owed
-                    and set(alike) == {"in"} and alike["in"] >= 2 and not minus_is_out and agreed[True] and not agreed[False]
-                    and fact["time"] is not None and moved.get(fact["row"]) != {"out"} and not ledgers.closes(fact, "out")):
-                # Whatever its summary says, every other 出 with a minus that a balance of this ledger proves was
-                # money back: so is this one, where the ledger writes its payments without a minus, its flags are
-                # right and no balance about the row says that it was paid.
-                direction = "in", PEER_BASIS
+                    and fact["time"] is not None and agreed[True] and not agreed[False]):
+                # The flags of the ledger are right. Where the balances about the row close with it paid, so it was, as
+                # its flag says. Else, whatever its summary says, it is as every other 出 with a minus that a balance
+                # proves, where those were money back and the ledger writes its payments without a minus.
+                if ledgers.closes(fact, "out"):
+                    direction = "out", "explicit_direction"
+                elif set(alike) == {"in"} and alike["in"] >= 2 and not minus_is_out and moved.get(fact["row"]) != {"out"}:
+                    direction = "in", PEER_BASIS
             outcomes[key] = (("direction", *direction) if direction else
                              ("question", CONFLICT if fact["flag"] == "in" and not fact["held"] else "negative_amount"))
     return outcomes

@@ -108,3 +108,13 @@ BACK = [(B, "-7.00", "出", "82.00", "", "退款"), (C, "3.00", "出", "79.00", 
 def test_a_payment_is_not_read_as_those_that_came_back(client, make_case, why, rows, paid):
     _, flows, _ = _read(client, make_case, _table(*OPEN, *BACK, *rows), HEADERS)
     assert (B, A, paid) not in flows, why
+
+
+@pytest.mark.parametrize("word", ["转账", "退款"])
+@pytest.mark.parametrize("why,rows", [
+    ("its own balance past one left blank", [(C, "2.00", "出", "", "", "转账"), (B, "-9.00", "出", "76.00", "", "{}")]),
+    ("the next balance", [(B, "-9.00", "出", "", "", "{}"), (C, "1.00", "出", "77.00", "", "转账")]),
+])
+def test_where_the_balances_close_with_it_paid_it_was(client, make_case, why, rows, word):
+    _, flows, _ = _read(client, make_case, _table(*OPEN, *BACK, *((*row[:5], row[5].format(word)) for row in rows)), HEADERS)
+    assert (A, B, "9.00") in flows, why
