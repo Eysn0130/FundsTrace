@@ -823,10 +823,10 @@ def _card_accounts(registered, beside, accounts, one_child, whole):
 
 class _WholeNumbers:
     """Evidence whose account numbers written in groups are read whole (account_keys.full_number); the
-    records keep what they wrote. ``spelled`` reads those that need the case to tell (account_keys.short_tails)."""
+    records keep what they wrote."""
 
-    def __init__(self, evidence, spelled):
-        self.evidence, self.spelled = evidence, spelled
+    def __init__(self, evidence):
+        self.evidence = evidence
 
     def __iter__(self):
         for source_id, position, flow_id, data in self.evidence:
@@ -837,9 +837,10 @@ class _WholeNumbers:
                     data = {**data, "endpoints": read}
             yield source_id, position, flow_id, data
 
-    def _read(self, item):
+    @staticmethod
+    def _read(item):
         whole = {key: number for key in ("account", "card", "parent")
-                 if item.get(key) and (number := self.spelled.get(item[key]) or account_keys.full_number(item[key])) != item[key]}
+                 if item.get(key) and (number := account_keys.full_number(item[key])) != item[key]}
         return {**item, "_written_account": item.get("account", ""), **whole} if whole else item
 
 
@@ -856,7 +857,7 @@ def _stated_cards(case_id):
 
 def _project(evidence, collect_endpoints, staging):
     case = evidence if isinstance(evidence, _CaseEvidence) else None
-    evidence = _WholeNumbers(contextualize(evidence), account_keys.short_tails(case.case_id) if case is not None else {})
+    evidence = _WholeNumbers(contextualize(evidence))
     typed_cards, beside = defaultdict(set), _stated_cards(case.case_id) if case is not None else {}
     card_targets, scoped_card_targets, parent_claims = defaultdict(set), defaultdict(set), []
     declarations = []

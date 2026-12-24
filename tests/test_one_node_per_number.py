@@ -483,7 +483,7 @@ def test_a_card_cell_that_names_none_leaves_the_case_its_package(client, databas
 
 @pytest.mark.parametrize("order", [1, -1])
 @pytest.mark.parametrize("plain", FORMS)
-@pytest.mark.parametrize("written", ["6222-0000-0000-001-8", "62-22000000000018"])
+@pytest.mark.parametrize("written", ["6222-0000-0000-001-8", "62-22000000000018", "62-22-000000-000018"])
 def test_a_number_split_anywhere_is_the_number_in_every_kind_of_table(client, database, make_case, order, plain, written):
     """Eight digits or more that agree are one account, whatever names stand beside them (maintainer rule, 2026-12-03)."""
     cid = make_case(f"SYN split anywhere {order} {plain} {written}")
@@ -492,3 +492,33 @@ def test_a_number_split_anywhere_is_the_number_in_every_kind_of_table(client, da
         load()
     _, _, pages, lines = _facts(client, database, cid)
     assert set(pages) == {A, B, SHOP} and {line[:2] for line in lines} == {(SHOP, A), (SHOP, B), (B, A)}
+
+
+def test_a_record_keeps_the_bank_it_writes_and_takes_the_accounts_only_where_it_writes_none(client, database, make_case):
+    cid = make_case("SYN bank as written")
+    _register(client, cid, (A, CARD))
+    accepted(client, cid, [("tx.csv", table("transaction", [transaction(**{
+        "交易账号": B, "交易卡号": "", "交易时间": f"2026-01-06 1{number}:00:00", "收付标志": "出", "交易金额": "5.00", "交易余额": "5.00",
+        "交易对手账卡号": CARD, "对手户名": "甲", "对手开户银行": bank, "交易流水号": f"SYN-{number}"}) for number, bank in enumerate(("合成另一银行", ""))]))])
+    assert [row["payee_bank"] for row in database.q_raw(
+        "select payee_bank from effective_flows where case_id=? order by trade_time", [cid])] == ["合成另一银行", "Synthetic bank"]
+
+
+@pytest.mark.parametrize("claims,written,missing", [
+    ({CARD: {A, OTHER}}, CARD, False), ({CARD: {OTHER}}, CARD, True), ({}, CARD, True), ({}, A, False)])
+def test_a_ledger_that_writes_the_others_card_lacks_no_record_of_it(claims, written, missing):
+    """A's ledger books a receipt from B; B's writes A's card, which two accounts claim, so it is no one's node."""
+    from collections import defaultdict
+    from datetime import datetime, timedelta
+
+    from app import balance_chain
+    at, key = datetime(2026, 1, 6, 10), (B, "CNY")
+    intervals = balance_chain._Movements(lambda: defaultdict(list))
+    intervals.cards = claims
+    intervals[key, "own"][timedelta()] = [(at, (B, written, "500.00"), 1)]
+    intervals[key, "unqualified"][timedelta()] = [(at, (B, A, "500.00"), 2)]
+    rows = [{"trade_time": at, "trade_time_utc": None}]
+    assert balance_chain._missing_movements(key, at, at, rows, intervals, ()) is missing
+    # One record of its own answers one of the other book, not two.
+    intervals[key, "unqualified"][timedelta()].append((at, (B, A, "500.00"), 3))
+    assert balance_chain._missing_movements(key, at, at, rows, intervals, ()) is True
