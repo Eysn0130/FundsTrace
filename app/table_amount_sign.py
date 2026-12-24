@@ -111,6 +111,7 @@ COLUMN_SIGN_REASON = "收入／支出列内正负数都有而负数不少，原�
 COLUMN_MINUS_REASON = "收入／支出列内负数占多数，另有少数正数，原表没有写明负数是该列的写法还是退回；已按写法计入：负数照列名，正数算退回"
 OPPOSED_REASON = "本账户写明收付的各行都与余额变动相反，看不出是存款账还是欠款账；本行没有写明收付，已按余额变动计入"
 OPPOSED_COLUMN_REASON = "本账户写明收付的各行都与余额变动相反，只有本行相同，已按列名和正负号计入"
+REVERSAL_REASON = "本行写明冲正而找不到原交易，标志与余额变动说法不一，看不出余额是存款还是欠款，请核对收付"
 OWED_REASON = "本账户写明收付的各行都与余额变动相反，余额按欠款读；本行没有写明收付，已按欠款余额的变动计入"
 # L2: 2+1 is not called yet; the row waits for a decision.
 MODEL_NOTE = "规则未能认定收付方向，待判定；保留原行和来源记账，未计入资金统计。"
@@ -1803,13 +1804,21 @@ def _opposed(against, agree):
     return (len(against) >= 3 and len(agree) * 10 <= len(against)) if len(against) > len(agree) else None
 
 
-def _flags_opposed(books):
-    """{(path, row): _opposed} of the rows no flag settles, in the ledgers with written flags."""
+def _flags_opposed(books, proven):
+    """{(path, row): _opposed} of the rows no flag settles, in the ledgers with written flags.
+
+    Where the moments say nothing of the order (a day of several rows), the balances are taken row after row as
+    the rows' own directions are."""
     rows = {}
     for ledger, moved, verdict, against in books:
         agree = {fact["row"] for fact in ledger if _plain_flag(fact) and not fact.get("reversal") and not fact["refund"]
                  and moved.get(fact["row"]) == {fact["flag"]}}
         reads = (True if verdict in {"owing", "unshown"} else _opposed(against, agree) if verdict in {"question", "rows"} else None)
+        if reads is None and not agree and verdict in {"stand", "rows"}:
+            said = {fact["row"]: way == fact["flag"] for fact in ledger
+                    if _plain_flag(fact) and not fact.get("reversal") and not fact["refund"]
+                    and (way := chain_direction(fact, proven)[0])}
+            reads = _opposed({row for row, same in said.items() if not same}, {row for row, same in said.items() if same})
         if reads is not None:
             rows.update({(fact["path"], fact["row"]): reads for fact in ledger
                          if not _plain_flag(fact) or fact.get("reversal")})
@@ -2014,8 +2023,11 @@ def decide(facts, unlocated):
     regions = defaultdict(list)
     for fact in facts:
         regions[fact["path"], fact["header"]].append(fact)
-    flagged, opposed = flag_outcomes(books, proven, paired), _flags_opposed(books)
+    flagged, opposed = flag_outcomes(books, proven, paired), _flags_opposed(books, proven)
     standing = _standing(facts, unlocated, proven)
+    # The ledgers in which another written flag can be held against the balances.
+    witnessed = {_ledger(fact) for fact in facts if _plain_flag(fact) and not fact.get("reversal")
+                 and not fact["refund"] and chain_direction(fact, proven)[0]}
     for region, members in regions.items():
         card = _card_region(members)
         # One status code on every row tells none from another: the first that counts asks what it means.
@@ -2217,8 +2229,13 @@ def decide(facts, unlocated):
                 written_basis = fact["basis"]
             if fact.get("reversal") and fact["flag"]:
                 # A reversal without its original moves as the balances say, else by its flag, which a minus turns.
-                outcomes[key] = ("direction", direction, basis, False, doubt) if direction else (
-                    "direction", _read(fact, majorities), "explicit_direction")
+                # Balances the other flags deny, too few to say whose they are, prove nothing against this one, and
+                # a balance no other flag bears out turns it only with a question.
+                stated = _read(fact, majorities)
+                if doubt or direction and direction != stated and _ledger(fact) not in witnessed:
+                    doubt = REVERSAL_REASON
+                outcomes[key] = ("direction", direction, basis, False, doubt) if direction and turn is not False else (
+                    "direction", stated, "explicit_direction", False, doubt)
             elif status == DECIDED:
                 # D4 item 6: a written direction stands but where flagged_books reads its ledger by the balances.
                 outcomes[key] = ("direction", written, written_basis, bool(direction and direction != written))

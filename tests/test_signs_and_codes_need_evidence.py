@@ -602,3 +602,21 @@ def test_a_refund_whose_flag_agrees_is_not_turned_by_the_balance_of_money_owed()
     found = read(head, account([(("出", "", "20.00"), -20), (("出", "", "30.00"), -30), (("出", "", "40.00"), -40),
                                 (("进", "100.00", ""), 100), (("进", "", "-30.00"), 30)], 5000, True))
     assert [row[0] for row in found] == ["out", "out", "out", "in", "in"]
+
+
+@pytest.mark.parametrize("ordinary", range(1, 8))
+def test_a_reversal_of_money_owed_keeps_its_flag_where_a_day_holds_several_rows(ordinary):
+    """Only a date: the moments give no order, and the rows still say whose balance it is."""
+    head = ["交易日期", "本方卡号", "对方账号", "交易类型", "收付标志", "交易金额", "余额", "摘要"]
+    cells = [("消费", 120), ("消费", 45), ("还款", -300), ("消费", 60), ("消费", 81), ("消费", 33), ("消费", 19)][:ordinary]
+    cells.insert(min(ordinary, 6), ("消费", -88))
+    rows, balance = [], 5000
+    for place, (kind, owed) in enumerate(cells):
+        balance += owed
+        rows.append(["2024-01-05", CARD, "SYN-PEER", kind, "出" if owed > 0 else "进", f"{abs(owed)}.00", f"{balance}.00",
+                     "冲正" if owed == -88 else ""])
+    found = read(head, rows)
+    if ordinary == 1:  # The one balance there is speaks against the flag, and nothing says whose it is.
+        assert [(row[0], row[-1]) for row in found] == [("out", None), ("out", "direction")]
+    else:
+        assert [row[0] for row in found] == ["out" if owed > 0 else "in" for _, owed in cells]
