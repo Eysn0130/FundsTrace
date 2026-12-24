@@ -42,30 +42,37 @@ def test_a_zero_between_two_rows_that_close_is_settled(client, make_case, odd, n
 
 
 @pytest.mark.parametrize("odd", [
-    dict(balance="1045.00"), dict(balance=" "), dict(own="6222000099990002"), dict(own=""), dict(currency="USD"),
+    dict(balance="1045.00"), dict(balance=" "), dict(own="6222000099990002"), dict(currency="USD"),
     dict(time="2026-03-05 10:00:00"), dict(time="2026-03-06 10:00:00"), dict(time="2026-03-05"), dict(time="2026-03-20 10:00:00")],
-    ids=["another balance", "no balance", "another account", "no account", "another currency", "time of the row above",
+    ids=["another balance", "no balance", "another account", "another currency", "time of the row above",
          "time of the row below", "no clock", "out of order"])
-def test_a_zero_nothing_proves_still_waits(client, make_case, odd):
+def test_an_unknown_status_leaves_a_zero_a_zero(client, make_case, odd):
+    """An unrecognised status withholds no row (docs/automatic-import.md); one of zero moves nothing, whatever stands around it."""
     reasons = read(client, make_case, table(**{"flag": "", "status": "合成待定", **odd}))[2]
+    assert reasons == {"transaction_valid": 8, "zero_amount": 1}
+
+
+def test_a_zero_of_no_account_waits(client, make_case):
+    reasons = read(client, make_case, table(flag="", status="合成待定", own=""))[2]
     assert "zero_amount" not in reasons and reasons["transaction_valid"] == 8
 
 
 @pytest.mark.parametrize("place", [0, 8])
-def test_a_zero_with_one_neighbour_waits(client, make_case, place):
+def test_a_zero_with_one_neighbour_is_a_zero(client, make_case, place):
     reasons = read(client, make_case, table(place, status="合成待定", time="2026-03-01 08:00:00" if not place else "2026-03-08 12:00:00"))[2]
-    assert reasons == {"transaction_valid": 8, "unknown_status": 1}
+    assert reasons == {"transaction_valid": 8, "zero_amount": 1}
 
 
-def test_a_zero_printed_twice_waits(client, make_case):
+def test_a_zero_printed_twice_is_two_zeros(client, make_case):
     rows = table(status="合成待定")
-    assert read(client, make_case, [*rows[:6], rows[5], *rows[6:]])[2] == {"transaction_valid": 8, "unknown_status": 2}
+    assert read(client, make_case, [*rows[:6], rows[5], *rows[6:]])[2] == {"transaction_valid": 8, "zero_amount": 2}
 
 
 @pytest.mark.parametrize("written", ["12.00", "合成"])
-def test_a_zero_beside_another_amount_waits(client, make_case, written):
+def test_a_zero_beside_another_amount_is_a_zero(client, make_case, written):
+    """The column named for the amount says it, whatever an order's amount beside it is."""
     rows = [[*each, written if n == 5 else ""] for n, each in enumerate(table(status="合成待定"))]
-    assert read(client, make_case, rows, [*HEAD, "订单金额"])[2].get("unknown_status") == 1
+    assert read(client, make_case, rows, [*HEAD, "订单金额"])[2] == {"transaction_valid": 8, "zero_amount": 1}
 
 
 @pytest.mark.parametrize("odd, reason", [(dict(flag=""), "missing_direction"), (dict(status="合成待定"), "unknown_status")])
