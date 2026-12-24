@@ -610,3 +610,22 @@ def test_no_row_without_a_direction_is_read_against_how_it_moved():
             assert way in (None, {"进": "in", "出": "out"}[true[n - 1]]), rows
             read += way is not None
     assert read > 100
+
+
+def test_a_ledger_whose_flags_are_in_doubt_tells_no_blank_row():
+    """More flags than not against the balances of a debt: two rows of one moment, printed the other way round, wait."""
+    balance, rows = 1000, []
+    for day, (way, amount) in enumerate([("出", 10), ("出", 20), ("进", 30), ("出", 50), ("进", 20)] * 4):
+        balance += -amount if way == "进" else amount
+        written = way if day % 10 >= 6 else {"进": "出", "出": "进"}[way]
+        rows.append(_row(f"2030-05-{1 + day:02d} 09:00:00", B, f"{amount}.00", written, f"{balance}.00", f"SYN-{day}"))
+    first, second = balance + 5, balance + 5 - 40
+    rows += [_row("2030-05-21 09:00:00", B, "40.00", "", f"{second}.00", "SYN-40"),
+             _row("2030-05-21 09:00:00", B, "5.00", "", f"{first}.00", "SYN-5")]
+    for day in range(3):
+        second += day + 1
+        rows.append(_row(f"2030-05-{22 + day:02d} 09:00:00", B, f"{day + 1}.00", "进", f"{second}.00", f"SYN-9{day}"))
+    facts = _facts(rows)
+    assert [verdict for _, _, verdict, _ in table_amount_sign.flagged_books(facts)] == ["question"]
+    outcome = table_amount_sign.decide(facts, set())["direction"].get(("table.csv", 23))
+    assert outcome is None or outcome[0] == "question"

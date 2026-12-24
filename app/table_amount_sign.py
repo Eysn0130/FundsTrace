@@ -1880,7 +1880,10 @@ def decide(facts, unlocated):
     ways = {key: (None if key in taken or outcome == ("question", "missing_direction") and by_key[key].get("code") is None
                   else outcome[1] if outcome[0] == "direction" else "either")
             for outcomes in (final, fallback) for key, outcome in outcomes.items() if outcome[0] in {"direction", "question"}}
-    said = table_restorations.unsaid(once, majorities, ways, unlocated, taken)
+    # Where the balances leave the flags of a whole ledger in doubt, they do not tell its other rows either.
+    doubtful = {(fact["path"], fact["row"]) for ledger, _, verdict, _ in books if verdict == "question" for fact in ledger}
+    said = {key: way for key, way in table_restorations.unsaid(once, majorities, ways, unlocated, taken).items()
+            if key not in doubtful}
     # A copy may have found its place already, as one row of a pair: then neither print is read here.
     settled = {(key[0], first) for key, first in folded.items() if ways.get(key, "") not in {None, "either"}}
     for key, way in table_restorations.spread({key: way for key, way in said.items() if key not in settled}, folded).items():
