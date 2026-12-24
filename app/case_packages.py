@@ -17,7 +17,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, duckdb_engine, balance_chain, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
+from . import db, duckdb_engine, balance_chain, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -650,6 +650,9 @@ def _feedback_journals(check, paths):
             _invalid("身份证据逻辑来源指纹无效")
         if not isinstance(details, dict) or not set(details).issubset(detail_fields):
             _invalid("反馈包记录语义元数据无效")
+        if feedback_limits.DETAIL_FIELD in details and (
+                reason != "feedback_only" or legacy or feedback_limits.read(details[feedback_limits.DETAIL_FIELD]) is None):
+            _invalid("查询超限说明与来源记录不一致")
         literal_status_policy = source_transaction_status.DETAIL_FIELD in details
         # v9/v10 read 交易是否成功 as tables do (D1/F4), the literal policy included.
         status_reading = archives[source_id] in feedback_import.SIGNED_PROFILES
@@ -1766,6 +1769,9 @@ def _table_journals(check, paths):
                         8192 if field in {evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
                            for field, value in details.items())):
                 _invalid("自动表格语义元数据无效")
+            if feedback_limits.DETAIL_FIELD in details and (
+                    reason not in feedback_limits.REASONS or feedback_limits.read(details[feedback_limits.DETAIL_FIELD]) is None):
+                _invalid("查询超限说明与来源记录不一致")
             adopted_reference = details.get(table_import.VERIFIED_REFERENCE_DETAIL)
             if (source_profiles[source_id] == table_import.CSV_TAIL_REFERENCE_PROFILE
                     and (path != "table.csv" or disposition in {"imported", "duplicate"} and adopted_reference is None)):
@@ -3051,7 +3057,7 @@ def delete_package_case(case_id):
                     shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_requests", "trace_status", "trace_unfinished", "source_ledger_index", "flow_source_cards", "import_identity_cells", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_card_aliases", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_requests", "trace_status", "trace_unfinished", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_card_aliases", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])
@@ -3074,6 +3080,11 @@ def delete_package_case(case_id):
         except Exception:
             pass
         upgrade_reread.remove_folders(snapshots)
+        try:
+            from .services import import_intake_queue
+            import_intake_queue.sweep()  # the kept copies of files this case had listed
+        except Exception:
+            pass
     return {"ok": True, "deleted_flows": deleted}
 
 

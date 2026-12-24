@@ -16,6 +16,10 @@ from decimal import Decimal
 from collections.abc import Mapping, Sequence
 import sqlite3
 
+from . import native
+
+# The Rust module, or None. The functions below define every result; it only repeats them.
+_native = native.module
 CACHE_ENTRIES = 256
 CACHE_BYTES = 2 * 1024 * 1024
 MEMORY_PAYLOAD_BYTES = 64 * 1024 * 1024
@@ -27,6 +31,48 @@ def _validate(notes):
                                           for key, value in notes.items()):
         raise ValueError("invalid staged import notes")
     return notes
+
+
+def _encode_notes(notes):
+    if _native is not None:
+        try:
+            return _native.encode_notes(notes)
+        except _native.Declined:
+            pass
+    return json.dumps(_validate(notes), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _decode_notes(raw):
+    if _native is not None:
+        try:
+            return _native.decode_notes(raw)
+        except _native.Declined:
+            pass
+    return _validate(json.loads(raw))
+
+
+def _compress(raw):
+    """A level 1 zlib stream. Its bytes depend on the implementation, the text it holds does not."""
+    if _native is not None:
+        try:
+            return _native.compress(raw)
+        except _native.Declined:
+            pass
+    return zlib.compress(raw, 1)
+
+
+def _decompress(payload, offset, size):
+    """The ``size`` bytes of the zlib stream after ``offset``; None where it holds anything else."""
+    if _native is not None:
+        try:
+            return _native.decompress(payload, offset, size)
+        except _native.Declined:
+            pass
+    decoder = zlib.decompressobj()
+    raw = decoder.decompress(payload[offset:], size + 1)
+    if len(raw) != size or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+        return None
+    return raw
 
 
 class DetailsPool:
@@ -103,7 +149,7 @@ class DetailsPool:
         self._cache_bytes += size
 
     def _encode(self, notes):
-        raw = json.dumps(_validate(notes), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        raw = _encode_notes(notes)
         # Stored DEFLATE blocks keep the existing checksum/decoder contract
         # without compressing short-lived memory notes. Charge actual bytes,
         # including the wrapper; spill keeps the original compression level.
@@ -111,9 +157,9 @@ class DetailsPool:
             payload = zlib.compress(raw, level=0)
             if self._memory_bytes + len(payload) > MEMORY_PAYLOAD_BYTES:
                 del payload
-                payload = zlib.compress(raw, level=1)
+                payload = _compress(raw)
         else:
-            payload = zlib.compress(raw, level=1)
+            payload = _compress(raw)
         key = self._store(payload)
         self._remember(key, len(raw), notes)
         return key, len(raw)
@@ -129,11 +175,10 @@ class DetailsPool:
                 raise ValueError("incomplete staged import notes")
             self._cache.move_to_end(payload)
             return cached[1]
-        decoder = zlib.decompressobj()
-        raw = decoder.decompress(self._load(payload), size + 1)
-        if len(raw) != size or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+        raw = _decompress(self._load(payload), 0, size)
+        if raw is None:
             raise ValueError("incomplete staged import notes")
-        notes = _validate(json.loads(raw))
+        notes = _decode_notes(raw)
         self._remember(payload, size, notes)
         return notes
 
@@ -247,16 +292,26 @@ def _unwire(value):
 
 
 def _encode_value(value):
+    if _native is not None:
+        try:
+            return _native.encode_value(value)
+        except _native.Declined:
+            pass
     return json.dumps(_wire(value), ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
 
 
 def _decode_value(value):
+    if _native is not None:
+        try:
+            return _native.decode_value(value)
+        except _native.Declined:
+            pass
     return _unwire(json.loads(value))
 
 
 def _pack_value(value):
     raw = _encode_value(value)
-    return len(raw).to_bytes(8, "big") + zlib.compress(raw, 1)
+    return len(raw).to_bytes(8, "big") + _compress(raw)
 
 
 def _unpack_value(payload):
@@ -265,9 +320,8 @@ def _unpack_value(payload):
     size = int.from_bytes(payload[:8], "big")
     if size > MAX_SPOOL_BYTES:
         raise ValueError("invalid staged plan value length")
-    decoder = zlib.decompressobj()
-    raw = decoder.decompress(payload[8:], size + 1)
-    if len(raw) != size or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+    raw = _decompress(payload, 8, size)
+    if raw is None:
         raise ValueError("incomplete staged plan value")
     return raw
 
@@ -360,6 +414,10 @@ class _TrackedChild(MutableMapping):
         value = _decode_value(_encode_value(self))
         memo[id(self)] = value
         return value
+
+
+if _native is not None:
+    _native.configure_staged([PackedDetails, _TrackedChild])
 
 
 def _dispose_plan(connection, directory):

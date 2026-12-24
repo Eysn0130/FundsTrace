@@ -80,6 +80,15 @@ def leaf_name(name):
     return name.strip(" ")
 
 
+def leaf_source(source):
+    """The graph's rows with a name-only counterparty keyed by its leaf (own account + name)."""
+    def side(blank, own, name):
+        return (f"case when coalesce(f.{blank},'')='' and coalesce(f.{own},'')<>'' and {sql_given('f.' + name, name=True)}"
+                f" then {sql_leaf_key('f.' + own, 'f.' + name)} else f.{blank} end as {blank}")
+    return (f"select f.* replace({side('payer_account', 'payee_account', 'payer_name')},"
+            f"{side('payee_account', 'payer_account', 'payee_name')}) from ({source}) f")
+
+
 def leaf_key(own_account, name):
     """The graph key of a counterparty known by name only, under one own account."""
     return LEAF_PREFIX + hashlib.sha256(f"{own_account}\x1f{leaf_name(name)}".encode()).hexdigest()[:32]
@@ -101,6 +110,10 @@ TERMINAL_KINDS = (
     ("interest", ("利息", "结息")),
     ("cash", ("取现", "取款", "存现", "现金")),
 )
+# Subtotal lines on an own node, in display order (F37).
+TERMINAL_LABELS = {("cash", "out"): "取现", ("cash", "in"): "存现", ("fee", "out"): "费用", ("fee", "in"): "费用退回",
+                    ("interest", "in"): "利息", ("interest", "out"): "利息支出",
+                    ("other", "out"): "无对手方支出", ("other", "in"): "无对手方收入"}
 _CASH_MACHINE = "(?i:ATM|CDM|CRS)|自助(?:设备|终端|柜员|银行|取|存)|自动柜员"
 _CASH_WORDS = "取现|取款|存现|存款|现金"
 # Money moved between accounts, products named after cash, and a posting that says it is not cash.

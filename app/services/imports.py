@@ -133,7 +133,7 @@ _messages = {"parsing": "解析文件…", "importing": "写入流水…", "done
              "error": "导入失败，请检查文件与列映射后重试", "ready": "等待确认导入"}
 _errors = {"import_interrupted": "上次导入被中断，未完成的数据已回滚，请确认后重试",
            "historical_evidence_overlap": "本案已有相同原件的历史资金解释，本次未写入任何资金；请在新案件导入完整目录",
-           "preview_history_changed": "本案其他来源已变化，可入账的原行与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
+           "preview_history_changed": "本案其他来源或自动映射的依据已变化，与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
            "amount_sign_repreview": "金额正负号的收付读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
@@ -2874,7 +2874,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 raise ServiceError(409, "preview_changed", "请按当前来源预览修改原列用途")
             request[source_column_use.CHOICES] = [item.model_dump() for item in column_edits]
         column_choice = getattr(body, "column_decisions", None)
-        released_summary = False
+        released = False
         if column_edits is not None or not same_mapping:
             # The user decides this mapping now; a frozen model choice no longer applies.
             if column_choice is not None:
@@ -2882,7 +2882,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             import_column_decision.supersede(request)
         elif (surface == "v1" and column_choice is None and not financial_scope
               and "reference_policy" not in getattr(body, "model_fields_set", vars(body))):
-            released_summary = import_column_decision.release_unqualified_summary(request)
+            released = import_column_decision.release_unqualified(request)
         if column_choice is not None:
             if ("reference_policy" in body.model_fields_set
                     and body.reference_policy != request.get("reference_policy")
@@ -3190,7 +3190,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             from .import_posting_overlap import HOLD
             if (renewed or (session["revoked_revision"] and request.get(REREAD_REPLACES_KEY))
                     or request.get(_REPLACEMENT_BINDING, {}).get("revoked")
-                    or released_summary or posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
+                    or released or posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
                     or request.get(table_import.SOURCE_POSTING_HOLDS_KEY) or import_column_decision.frozen(request)):
                 result["automatic"] = False
             if request.get(_TRIAL_LAYOUT_DECISION, {}).get("origin") == "model_assisted":
@@ -3731,13 +3731,17 @@ def _run(import_id, prepared=None, *, defer_events=False):
             "import", relieve=upgrade_reread.large_write(session["case_id"], incoming=processed_total))
         # The final ledger rebuild reads the entire case, not just the
         # new batch. Use the same worker budget as an upgrade re-read.
+        from . import tracing
+        # A replaced registration leaves the case waiting (upgrade_reread.hold_replacement).
+        watched = None if defer_events or request.get(REREAD_REPLACES_KEY) else completing.enter_context(
+            tracing.importing(session["case_id"]))
         with (budget as limit,
               db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
                   session["case_id"], limit, incoming=processed_total)) as con):
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
                 return
-            import_column_decision.check_summary_overlap(session["case_id"], request, rows)
+            import_column_decision.check_qualified(request)
             if replaced := request.get(REREAD_REPLACES_KEY):
                 # The user confirmed a new reading of this original: its registration goes with this
                 # write, and canvas references and verdicts follow its rows (review H-2).
@@ -3938,6 +3942,11 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 receipt["table_summary"].update(
                     excluded_flows=total - counts["n"] - source_ledger.nonpositive_count(session["case_id"]),
                     effective_added=counts["added"])
+                from . import export_limits
+                if cut := export_limits.suspects(session["case_id"], import_id, receipt["table_summary"]["documents"]):
+                    receipt["table_summary"]["export_limit_suspects"] = cut
+                if limits := export_limits.query_limits(session["case_id"], import_id):
+                    receipt["table_summary"]["query_limits"] = limits
             if carrying:
                 upgrade_reread.follow_replacement(session["case_id"])
                 carrying = False
@@ -4010,7 +4019,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
             # owed and completed by the refresh in chunks; its receipt says so, and
             # how many automatically drawn steps this batch took off the canvas.
             try:
-                from . import tracing
+                # Said to wait before its own steps are decided: all of the case is decided again after this.
+                waits = watched is None or tracing.marked_stale(session["case_id"])
                 with db.transaction():
                     # Steps traced on the ledgers this batch changed are decided again (M1), then its new steps are registered.
                     phase("更新追踪")
@@ -4018,6 +4028,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]),
                                                    [item["account"] for item in receipt.get("main_detected", [])],
                                                    owe=True, import_id=import_id)
+                    withdrawn += tracing.follow_rest(session["case_id"], watched, int(receipt["batch_id"]))
                     if traced["skipped"] is not None:
                         receipt["trace_skipped"] = {"steps": traced["skipped"], "limit": tracing.BATCH_STEP_LIMIT}
                     if withdrawn:
@@ -4025,8 +4036,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     if traced["skipped"] is not None or withdrawn:
                         db.x("update import_sessions set result_json=? where import_id=? and owner_token=?",
                              [_json(receipt), import_id, OWNER_TOKEN])
-                if traced["skipped"] is not None:
-                    # The owed steps are drawn in the background right away, chunk by chunk.
+                if traced["skipped"] is not None or waits:
+                    # The owed steps are drawn in the background right away, chunk by chunk; so is a case
+                    # that waited before this batch.
                     tracing.refresh_later(session["case_id"])
             except Exception as error:
                 # During a re-read, tracing joins the still-open case transaction.
@@ -4034,6 +4046,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 if (getattr(db._transaction_state, "depth", 0)
                         and getattr(db._transaction_state, "rollback_only", False)):
                     raise
+                tracing.unwatch()
                 diagnostics.record("import_trace_failed", error=error, import_id=import_id)
                 # The import stands; its tracing waits for the next start or opening of the case.
                 try:
@@ -4994,6 +5007,8 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     if not db.q("select id from batches where id=? and case_id=?", [batch_id, case_id]):
         raise ServiceError(404, "batch_not_found", "批次不存在")
     if not defer_projection:
+        from . import tracing
+        watched = tracing.watch(case_id)
         changed_sources = [row["source_id"] for row in db.q_raw("""
             select s.source_id from flow_sources s join flows f on f.id=s.flow_id and f.case_id=s.case_id
               where s.case_id=? and f.batch_id=?
@@ -5020,7 +5035,6 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     # infer another operation from filenames or resurrect removed facts.
     if not defer_projection:
         removed = [row["id"] for row in db.q("select id from flows where batch_id=? and case_id=?", [batch_id, case_id])]
-        from . import tracing
         changed, ties = tracing.changed_records(case_id, "batch_id=?", [batch_id]), tracing.number_ties(case_id, batch_id)
         touched = {account for item in changed for account in item["accounts"]}
         db.x("delete from tracked_flows where case_id=? and flow_id in "
@@ -5050,8 +5064,8 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     analysis_snapshot.invalidate(case_id)
     # The dots and receipts that name a withdrawn record go with it; the
     # anchors they left are decided again on the remaining ledger (F31, F32).
-    from . import tracing
-    return tracing.forget_flows(case_id, removed, touched, changed, batch_id, ties)
+    return (tracing.forget_flows(case_id, removed, touched, changed, batch_id, ties)
+            + tracing.follow_rest(case_id, watched))
 
 
 def get_source_file(case_id, source_id):

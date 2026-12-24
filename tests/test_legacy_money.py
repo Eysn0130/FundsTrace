@@ -34,6 +34,9 @@ assert.throws(() => money.cents('0.001'), TypeError);
 assert.equal(money.count(1234), '1,234');
 assert.equal(money.currency('0.01'), '¥0.01');
 assert.equal(money.currency('1.20', ''), '未标注币种 1.20');
+// An amount no record states is neither zero nor absent.
+assert.equal(money.currency(null, 'USD'), 'USD 金额待定');
+assert.equal(money.totals([{amount: null, currency: 'CNY'}, {amount: '1.00', currency: ''}]), 'CNY 金额待定\n未标注币种 1.00');
 assert.equal(money.totals([{amount: '0.01', currency: 'CNY'},
                          {amount: '9999999999999999.99', currency: 'USD'}]),
              '¥0.01\nUSD 9,999,999,999,999,999.99');
