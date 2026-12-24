@@ -130,6 +130,16 @@ test('an exported page says where a relation counts records of another relation\
     .map(edge => [edge.label, edge.data.counted_on_text]);
   assert.deepEqual(await said({}), [['¥12.00\n1笔', undefined],
     ['已计入另一连线', '本连线有 1 条记录计入另一连线「SYN-A=>SYN-B → 合成丙 SYN-C，原始账号」，此处不重复计。']]);
+  // An internal key is never shown: neither an account resolved from evidence nor a party known by name only.
+  for (const [end, name, leaf, words] of [['fte_0123', '合成丁', undefined, '「合成丁 → 合成丙 SYN-C，证据解析的账户」'],
+    ['fte_0123', '', undefined, '「— → 合成丙 SYN-C，证据解析的账户」'],
+    ['ftn_0123', '合成戊', { own_account: 'SYN-C' }, '「合成戊 → 合成丙 SYN-C，原始账号」']]) {
+    const inner = own(graph);
+    Object.assign(inner.nodes.find(node => node.account === paid.source), { account: end, name, ...(leaf ? { name_leaf: leaf } : {}) });
+    inner.edges[0].source = inner.edges[1].counted_on[0].source = end;
+    const shown = own(await scene(inner).h.run('window.__collectSnapshot()')).edges[1].data.counted_on_text;
+    assert.equal(shown, `本连线有 1 条记录计入另一连线${words}，此处不重复计。`);
+  }
   // A saved canvas is drawn again from the case: it keeps no such sentence.
   assert.deepEqual((await said({ scope: 'all', embedPhotos: false })).map(([, text]) => text), [undefined, undefined]);
 });

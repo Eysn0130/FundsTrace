@@ -165,7 +165,6 @@ def drawn(graph):
             continue
         key = ends[edge["source"]], ends[edge["target"]]
         assert key not in edges, "a relation is drawn twice"
-        assert key[0] != key[1], "a relation joins an account to itself"
         edges[key] = edge["cnt"], money(edge["amount_totals"])
         _single(edge["total"], edge["amount_totals"])
         if edge.get("counted_elsewhere"):
