@@ -1,15 +1,17 @@
-"""The program's check of one payment and one receipt a model reads as one transfer.
+"""The program's check of one payment and one receipt as one transfer, from the originals.
 
-The rules fold such a pair only when both ledgers close around it. Here one
-closed ledger is enough, with everything else required of the originals: both
-ends name each other in their own cells, the clocks run from payment to
-receipt, no text cell speaks of another posting, no third posting of the
-amount could be either one's counterpart, no row the case could not enter
-could be one, and neither ledger's own balances show one missing.
+``prove`` needs no model and reads no remark. It holds only where both ledgers are whole ten days either way
+(``app.ledger_sequences``) and nothing of the amount within them, booked or unread, here or in a third ledger,
+is left without its own counterpart.
 
-A model's agreement supplies none of these. ``competition`` lists what stands
-against the pair and is the only list, for the question and the check alike.
+``verify`` checks what a model chose where one ledger alone is whole. That proves less: a return the other
+ledger would have booked past its end is not seen. So its paths are calibrated each by itself, and none is open.
+
+Both ask that the two ends name each other in their own cells, that the clocks run from payment to receipt, and
+that neither ledger's balances show the amount missing once more. A model's agreement supplies none of these.
+``competition`` lists what stands against the pair and is the only list, for the question and the check alike.
 """
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import datetime, time, timedelta
 from itertools import groupby
@@ -20,8 +22,8 @@ import re
 from typing import NamedTuple
 import unicodedata
 
-from ... import (account_identity, account_keys, balance_chain, counterparty, db, mirror_pairs, source_ledger,
-                 table_import, transaction_time, time_precision)
+from ... import (account_identity, account_keys, balance_chain, counterparty, db, ledger_joinings, ledger_sequences,
+                 mirror_pairs, source_ledger, table_import, transaction_time, time_precision)
 from . import claims, counterparty_numbers, registry, unread_postings
 
 CLAIM = "PAIR-SAME-ASSESSED"
@@ -31,11 +33,17 @@ CLAIM = "PAIR-SAME-ASSESSED"
 PAYER_PATH, PAYEE_PATH, NEAR_PATH = "closed_reach_payer", "closed_reach_payee", "closed_around"
 # Booked more than TOLERANCE apart, proved as PAYER_PATH is: a unit of its own, since no such pair is known yet.
 LATE_PATH = "closed_reach_payer_late"
-VERSION = "pair-assessed-v7"
+# Both ledgers whole: the one path the program takes by itself (`prove`), and never the model's.
+BOTH_PATH = "closed_both"
+VERSION = "pair-assessed-v8"
 # The three-day rule's own reach, in calendar days: a counterpart is not looked for beyond it.
 HORIZON_DAYS = 3
 # The same to the second, for how far a ledger must be whole: no longer than this lies between the two bookings.
 HORIZON = timedelta(days=HORIZON_DAYS)
+# What `prove` adds to HORIZON_DAYS: as far as a pending group reaches.
+WIDER = mirror_pairs.PENDING_DAYS.days - HORIZON_DAYS
+# Rows read past the interval on either side, for prints of one row and rows of one moment.
+BESIDE = 50
 # Records of one instant whose possible orders are tried.
 TIED = 7
 
@@ -61,7 +69,10 @@ class Rival(NamedTuple):
 
 
 # A name that is no holder's: an account money waits in, or one masked or unread in part.
-_NO_HOLDER = re.compile("清算|过渡|暂收|暂付|挂账|待处理|待划转|内部户|备付金|应付|应收|[某×●○□?？]")
+# Or a bank's or a clearing house's own: what goes back, or is sent through one, is often booked under it.
+_NO_HOLDER = re.compile("清算|过渡|暂收|暂付|挂账|待处理|待划转|内部户|备付金|应付|应收|[某×●○□?？]"
+                        "|银行|支行|分行|营业部|信用社|信用合作|信用联社|农信|储蓄所|汇划|汇款|汇兑|退汇|退款|往来|专户"
+                        "|结算|网联|银联|支付|财付通")
 _HAN = re.compile("[一-鿿]")
 # Words that make a posting the return, the correction or somebody else's payment of another one.
 _OTHER_EVENT = re.compile(
@@ -160,9 +171,8 @@ def _reach(pair, spans):
     payee's up to the receipt: that may be a payment of its own, sent back."""
     (payer, payee), (pay, receive) = pair, spans
     since = mirror_pairs._clamped(payee["trade_time"], -HORIZON)
-    until = mirror_pairs._clamped(_on_clock_of(payee, payer["trade_time"], payer), HORIZON)
-    return [(*pay[:2], min(pay[2], _on_clock_of(payer, since, payee)), pay[3]),
-            (*receive[:2], receive[2], max(receive[3], until)),
+    return [(*pay[:2], min(pay[2], _days(payer)[0], _on_clock_of(payer, since, payee)), pay[3]),
+            (*receive[:2], receive[2], max(receive[3], _days(payee)[1])),
             (*receive[:2], since, payee["trade_time"] - timedelta(microseconds=1))]
 
 
@@ -257,16 +267,17 @@ def _naming_others(case_id, found):
 
 def _booked_elsewhere(case_id, ledgers, pair, rows, numbers):
     """Whether every row the case could not enter, as (own numbers, all it writes), belongs to a ledger of somebody
-    who is neither end here, and writes neither's number (`numbers`: all known of both) anywhere: every number of
-    its own has a ledger in this case, under names that cannot be either's."""
+    who is neither end here, and writes neither's number (`numbers`: all known of both) nor name anywhere: every
+    number of its own has a ledger in this case, under names that cannot be either's."""
     def bare(text):
         return "".join(filter(str.isalnum, unicodedata.normalize("NFKC", text))).casefold()
 
     accounts, asked = {row["self_account"] for row in pair}, []
     known, ours = {account: _known_as(ledgers, account) for account in accounts}, {*map(bare, {*accounts, *numbers})}
+    ours |= {bare(name) for names in known.values() for name in names} - {""}
     for own, line in set(rows):
         line = bare(line)
-        if not own or any(number in line for number in ours):
+        if not own or any(text in line for text in ours):
             return False
         asked += [({"end_account": number, "raw_end_account": number, "end_name": ""}, "end", account, known[account])
                   for number in own for account in accounts]
@@ -275,10 +286,10 @@ def _booked_elsewhere(case_id, ledgers, pair, rows, numbers):
 
 def _paid_before(case_id, ledgers, payer, payee):
     """Whether the payee's ledger books this amount going out, perhaps to the payer, as far before the receipt as a
-    counterpart is looked for: the receipt may be that payment sent back, whatever the payer's ledger answers."""
+    pending group reaches: the receipt may be that payment sent back, whatever the payer's ledger answers."""
     out = [item for item in ledgers[payee["self_account"]] if item["amount"] == payee["amount"] and _paying(item)
            and (item["currency"] or "") in ("", payee["currency"])
-           and (item["trade_time"] is None or _days(payee)[0] <= item["trade_time"] <= payee["trade_time"])]
+           and (item["trade_time"] is None or _days(payee, WIDER)[0] <= item["trade_time"] <= payee["trade_time"])]
     names = _known_as(ledgers, payer["self_account"])
     return not all(_naming_others(case_id, [(item, "payee", payer["self_account"], names) for item in out]))
 
@@ -322,7 +333,59 @@ def _unanswered(case_id, ledgers, pair, row, low, high):
     return False
 
 
-def competition(case_id, pair, ledgers=None):
+def _claimed(ledgers, pair, margin=0):
+    """Whether a third ledger books this amount as received from the payer or paid to the payee, and that ledger has
+    no row of its own for it: this very payment, or this very receipt, may be the one it means."""
+    for row in pair:
+        end, other = ("payer", "payee") if _paying(row) else ("payee", "payer")
+        low, high = _days(row, margin)
+        own = [item for item in ledgers[row["self_account"]] if item["id"] != row["id"] and item["trade_time"]
+               and item["amount"] == row["amount"] and _paying(item) == _paying(row)]
+        for item in sorted(ledgers.get(None, ()), key=lambda item: (item["trade_time"] or datetime.max, item["id"])):
+            if (item[end + "_account"] != row["self_account"] or item["amount"] != row["amount"]
+                    or (item["currency"] or "") not in ("", row["currency"])
+                    or item["trade_time"] and not low <= item["trade_time"] <= high):
+                continue
+            answer = item["trade_time"] and next((
+                mine for mine in own if mine[other + "_account"] == item["self_account"]
+                and (mine["trade_time_utc"] is None) == (item["trade_time_utc"] is None)
+                and abs(mine["trade_time"] - item["trade_time"]) <= mirror_pairs.TOLERANCE), None)
+            if not answer:
+                return True
+            own.remove(answer)
+    return False
+
+
+def _whole(case_id, pair, spans):
+    """Whether both ledgers are whole over their intervals: every row has one place after another by the balances,
+    whichever way they are joined, both rows of the pair stand, and whatever another ledger books to or from them
+    is there. The two rows answer for each other and for nothing else."""
+    timelines, intervals, undated, withheld, reach = balance_chain._movement_index(case_id, {span[:2] for span in spans})
+    ids = tuple(row["id"] for row in pair)
+    for row, (account, currency, low, high) in zip(pair, spans):
+        key = account, currency
+        clocks, ordered = timelines.get(key, ([], []))
+        first, last = bisect_left(clocks, low), bisect_right(clocks, high)
+        if key in undated or first == 0 or last == len(clocks):
+            return False
+        rows = ordered[max(0, first - BESIDE):last + BESIDE]
+        if any(item["id"] in withheld for item in rows):
+            return False
+        ledger = ledger_sequences.rebuild([
+            ledger_sequences.Row(item["id"], *reach(item), () if item["payer_account"] == item["payee_account"]
+                                 else (-item["amount"],) if _paying(item) else (item["amount"],), item["balance"])
+            for item in rows])
+        # From after the row before to before the row after, as each may have been written: a second, a minute.
+        after, before = reach(ordered[first - 1])[1], reach(ordered[last])[0]
+        if (after >= before or not ledger_joinings.joinings(
+                    ledger, after + timedelta(microseconds=1), before - timedelta(microseconds=1)).closed
+                or not ledger_joinings.joinings_of(ledger, row["id"]).closed
+                or balance_chain._missing_movements(key, low, high, rows, intervals, ids)):
+            return False
+    return True
+
+
+def competition(case_id, pair, ledgers=None, margin=0):
     """Every other posting of this amount and direction in either ledger that could be a counterpart here.
 
     Only a posting that names somebody else is excluded (`_naming_others`). One already paired elsewhere is not:
@@ -331,7 +394,7 @@ def competition(case_id, pair, ledgers=None):
     for row in pair:
         paying = _paying(row)
         side, other = ("payer", "payee") if paying else ("payee", "payer")
-        (low, high), (wide_low, wide_high) = _days(row), _days(row, 1)
+        (low, high), (wide_low, wide_high) = _days(row, margin), _days(row, margin + 1)
         for item in ledgers[row["self_account"]]:
             stamp = item["trade_time"]
             if (item["id"] != row["id"] and item[side + "_account"] == row["self_account"]
@@ -366,10 +429,10 @@ def _orders(tied):
     return found or None
 
 
-def _short_of_amount(case_id, ledger, row, within=None):
-    """Whether this ledger's own balances may miss this very movement once more, within the reach of a counterpart
-    or between the two times given."""
-    low, high = within or _days(row)
+def _short_of_amount(case_id, ledger, row, explained=0):
+    """Whether this ledger's own balances may miss this very movement more than `explained` times within the reach
+    of a counterpart."""
+    low, high = _days(row)
     own = sorted(({**item, "bare": item["trade_time_utc"] is None,
                    "moved": -item["amount"] if _paying(item) else item["amount"]}
                   for item in ledger
@@ -396,7 +459,7 @@ def _short_of_amount(case_id, ledger, row, within=None):
         for before in last or ():
             for start, _ in orders:
                 times, rest = divmod(start - before - moved, step)
-                if rest == 0 and times >= 1:
+                if rest == 0 and times > explained:
                     return True
         last, moved = {end for _, end in orders}, Decimal(0)
     return False
@@ -417,22 +480,68 @@ def _texts(payer, payee, found, originals, remarks):
         raise Refused("pair_text_objects")
 
 
-def _unread_days(pair):
+def _unread_days(pair, margin=0):
     days = [row["trade_time"].date() for row in pair]
-    reach = timedelta(days=HORIZON_DAYS + 1)
+    reach = timedelta(days=HORIZON_DAYS + margin + 1)
     return mirror_pairs._shift(min(days), -reach), mirror_pairs._shift(max(days), reach)
 
 
-def prepare(case_id, group):
+def prepare(case_id, group, margin=0):
     """Read the case's unread rows near this pair ahead of the check, outside db._lock."""
     if len(group.payers) == len(group.payees) == 1:
         try:
-            unread_postings.open_rows(case_id, group.payers[0]["amount"], *_unread_days((group.payers[0], group.payees[0])))
+            unread_postings.open_rows(case_id, group.payers[0]["amount"], *_unread_days((group.payers[0], group.payees[0]), margin))
         except unread_postings.Unread:
             pass  # The check meets it again and names it.
 
 
-def _check(case_id, group, target, records, originals, remarks):
+def _both(case_id, ledgers, pair, spans, apart, standing):
+    """What `prove` asks beyond `_check`: both ledgers whole as far as a pending group reaches, no other row of the
+    amount between them left open, no return unanswered."""
+    if apart:
+        raise Refused("pair_clocks_apart")
+    if standing:
+        raise Refused("pair_rival_open")
+    days = [_days(row, WIDER) for row in pair]
+    wide = _to_neighbours([(*span[:2], min(span[2], low), max(span[3], high)) for span, (low, high) in zip(spans, days)],
+                          ledgers)
+    if any(_unanswered(case_id, ledgers, pair, row, *span[2:]) for row, span in zip(pair, wide)):
+        raise Refused("pair_return_open")
+    if not _whole(case_id, pair, wide):
+        raise Refused("pair_ledger_open")
+
+
+def _either(case_id, ledgers, pair, spans, apart, standing):
+    """(the ledgers closed around the pair, those closed over a counterpart's whole reach, the path): one is enough."""
+    payer, payee = pair
+    # Around the pair, then over the whole reach of a counterpart: one read of the two ledgers.
+    # The two rows stand for each other here, however far apart, and for no other row.
+    spanned = _to_neighbours([*spans, *_reach(pair, spans)], ledgers)
+    chained = balance_chain.closed_by_time(case_id, spanned, named_pairs=[(payer["id"], payee["id"])] * 3)
+    held = [whole and not _unanswered(case_id, ledgers, pair, row, *span[2:])
+            for whole, span, row in zip(chained, spanned, (*pair, *pair, payee))]
+    closed = [side for side, near in zip(("payer", "payee"), held[:2]) if near]
+    reach = [side for side, far in zip(("payer", "payee"), held[2:4]) if far and side in closed]
+    if not closed:
+        raise Refused("pair_ledger_open")
+    # `backwards`: the payer's ledger is whole from three days before the receipt to past it, with this one payment
+    # for it, and the payee's from as far back up to it, with no other receipt this payment could have. So the
+    # receipt has a payment and this is the only one; were a later one its own, this one's receipt would be there.
+    backwards = "payer" in reach and held[4]
+    if apart and not backwards:
+        raise Refused("pair_clocks_apart")
+    if standing and not backwards:
+        raise Refused("pair_rival_open")
+    # Each later payment the payer books may have its receipt missing from the payee's.
+    if (_short_of_amount(case_id, ledgers[payer["self_account"]], payer)
+            or _short_of_amount(case_id, ledgers[payee["self_account"]], payee, len(standing))):
+        raise Refused("pair_ledger_short")
+    if not held[4]:
+        raise Refused("pair_payee_open")
+    return closed, reach, (LATE_PATH if apart else PAYER_PATH if "payer" in reach else PAYEE_PATH if reach else NEAR_PATH)
+
+
+def _check(case_id, group, target, records, originals, program):
     if (group.unpaired or group.apart or len(group.payers) != 1 or len(group.payees) != 1
             or group.dated or getattr(group.dated, "minute", None)):
         raise Refused("pair_shape_unsupported")
@@ -473,9 +582,9 @@ def _check(case_id, group, target, records, originals, remarks):
     apart = not mirror_pairs._may_meet(payer, payee, group.dated)
     if apart and mirror_pairs._clock(payee) - mirror_pairs._clock(payer) > HORIZON:
         raise Refused("pair_clocks_apart")
-    _texts(payer, payee, found, originals, remarks)
+    _texts(payer, payee, found, originals, not program)
 
-    rivals = competition(case_id, pair, ledgers)
+    rivals = competition(case_id, pair, ledgers, WIDER if program else 0)
     # A payment booked after the receipt is not its own, unless the ledgers' clocks stand apart. Then the receipt
     # of the earlier payment, the one asked about, would stand before this one: see `backwards` below.
     latest = _on_clock_of(payer, mirror_pairs._clamped(payee["trade_time"], mirror_pairs.TOLERANCE), payee)
@@ -489,79 +598,72 @@ def _check(case_id, group, target, records, originals, remarks):
     # may have come back. Looked for as far as a counterpart is; where both ledgers lack one, each of the two may
     # be its own transfer sent back, and that is looked for as far as a pending group reaches.
     if (any(_unanswered(case_id, ledgers, pair, row, *_days(row)) for row in pair)
-            or all(_unanswered(case_id, ledgers, pair, row, *_days(row, mirror_pairs.PENDING_DAYS.days - HORIZON_DAYS))
+            or all(_unanswered(case_id, ledgers, pair, row, *_days(row, WIDER))
                    for row in pair)):
         raise Refused("pair_return_open")
     if _paid_before(case_id, ledgers, payer, payee):
         raise Refused("pair_return_open")
-    spans = _span(pair, group.dated)
-    # Around the pair, then over the whole reach of a counterpart: one read of the two ledgers.
-    # The two rows stand for each other here, however far apart, and for no other row.
-    spanned = _to_neighbours([*spans, *_reach(pair, spans)], ledgers)
-    chained = balance_chain.closed_by_time(case_id, spanned, named_pairs=[tuple(ids)] * 3)
-    held = [whole and not _unanswered(case_id, ledgers, pair, row, *span[2:])
-            for whole, span, row in zip(chained, spanned, (*pair, *pair, payee))]
-    closed = [side for side, near in zip(("payer", "payee"), held[:2]) if near]
-    reach = [side for side, far in zip(("payer", "payee"), held[2:4]) if far and side in closed]
-    if not closed:
-        raise Refused("pair_ledger_open")
-    # `backwards`: the payer's ledger is whole from three days before the receipt to past it, with this one payment
-    # for it, and the payee's from as far back up to it, with no other receipt this payment could have. So the
-    # receipt has a payment and this is the only one; were a later one its own, this one's receipt would be there.
-    # What either ledger misses after that says nothing against it.
-    backwards = "payer" in reach and held[4]
-    if apart and not backwards:
-        raise Refused("pair_clocks_apart")
-    if standing and not backwards:
+    if _claimed(ledgers, pair, WIDER if program else 0):
         raise Refused("pair_rival_open")
-    within = [(span[2], span[3]) for span in (spanned[2], spanned[4])] if backwards else (None, None)
-    if any(_short_of_amount(case_id, ledgers[row["self_account"]], row, span) for row, span in zip(pair, within)):
-        raise Refused("pair_ledger_short")
-    if not held[4]:
-        raise Refused("pair_payee_open")
+    spans = _span(pair, group.dated)
+    if program:
+        closed = reach = ["payer", "payee"]
+        _both(case_id, ledgers, pair, spans, apart, standing)
+        path = BOTH_PATH
+    else:
+        closed, reach, path = _either(case_id, ledgers, pair, spans, apart, standing)
     try:
-        unread = unread_postings.open_rows(case_id, payer["amount"], *_unread_days(pair))
+        unread = unread_postings.open_rows(case_id, payer["amount"], *_unread_days(pair, WIDER if program else 0))
         if not _booked_elsewhere(case_id, ledgers, pair, unread, set().union(*own.values())):
             raise Refused("pair_unread_open")
     except unread_postings.Unread:
         raise Refused("pair_unread_unchecked") from None
-    path = LATE_PATH if apart else PAYER_PATH if "payer" in reach else PAYEE_PATH if reach else NEAR_PATH
 
-    scope = _digest([VERSION, case_id, ids, [list(rival) for rival in rivals], spans, closed, reach, path, places, sorted(ends),
+    scope = _digest([VERSION, case_id, ids, program, [list(rival) for rival in rivals], spans, closed, reach, path,
+                     places, sorted(ends),
                      [entry[0]["sha256"] for entry in (originals[key] for key in ids)]])
     cited = tuple(places)
     facts = (claims.Fact("pair_posting_cells", cited, {"records": 2}, scope),
              claims.Fact("pair_named_ends", tuple(ends), {"cells": len(ends)}, scope),
              claims.Fact("pair_clock_order", cited, {"records": 2}, scope),
-             claims.Fact("pair_silent_texts", cited, {"records": 2}, scope),
              claims.Fact("pair_closed_ledger", cited, {"ledgers": len(closed)}, scope))
     alone = claims.Fact("pair_no_other_posting", cited, {"rivals": len(rivals)}, scope)
-    return facts, (claims.Exclusion("two:separate", facts[4]), claims.Exclusion("outside:rows", alone)), scope, path
+    if not program:
+        facts += (claims.Fact("pair_silent_texts", cited, {"records": 2}, scope),)
+    return facts, (claims.Exclusion("two:separate", facts[3]), claims.Exclusion("outside:rows", alone)), scope, path
 
 
-def verify(case_id, group, target, records, originals, *, remarks=True):
-    """Whether these two postings are one transfer, from the originals just reread. Never sees a vote. `remarks`:
-    leave open a pair whose texts speak of a return, a correction or a third party."""
+def verify(case_id, group, target, records, originals, *, program=False):
+    """Whether these two postings are one transfer, from the originals just reread. Never sees a vote. A pair whose
+    texts speak of a return, a correction or a third party stays open, but for `program` (`prove`)."""
     try:
-        facts, exclusions, scope, path = _check(case_id, group, target, records, originals, remarks)
+        facts, exclusions, scope, path = _check(case_id, group, target, records, originals, program)
     except Refused as refused:
         return claims.Verified("insufficient", CLAIM, reason=refused.args[0])
     return claims.Verified("supported", CLAIM, path=path, facts=facts, exclusions=exclusions, scope_digest=scope)
 
 
 def prove(case_id, payer_id, payee_id):
-    """`verify` for any two postings of the case, with no model and no question asked: times, amounts, balances and
-    the accounts each row writes, never a remark. Only reads. Call it outside db._lock."""
+    """Whether any two postings of the case are one transfer, with no model and no question asked: from times,
+    amounts, balances and the accounts each row writes, never a remark. Only `BOTH_PATH` is ever answered. Only
+    reads. Call it outside db._lock; whoever writes on it proves it again under the lock and compares."""
     from . import evidence_pair
+
+    def insufficient(reason):
+        return claims.Verified("insufficient", CLAIM, reason=reason)
+
+    revision = mirror_pairs._model_revision(case_id)
     group = mirror_pairs._GroupPairs(case_id, {payer_id: "payer", payee_id: "payee"})
     if len(group.payers) != 1 or len(group.payees) != 1:
-        return claims.Verified("insufficient", CLAIM, reason="pair_shape_unsupported")
-    prepare(case_id, group)
+        return insufficient("pair_shape_unsupported")
+    prepare(case_id, group, WIDER)
     try:
         records = evidence_pair.load(case_id, [str(payer_id), str(payee_id)], neighbours=False).records
     except evidence_pair.Unavailable:
-        return claims.Verified("insufficient", CLAIM, reason="pair_shape_unsupported")
+        return insufficient("pair_shape_unsupported")
     originals = evidence_pair.originals(case_id, records)
     if not originals:
-        return claims.Verified("insufficient", CLAIM, reason="original_unavailable")
-    return verify(case_id, group, (payer_id, payee_id), records, originals, remarks=False)
+        return insufficient("pair_original_unavailable")
+    held = verify(case_id, group, (payer_id, payee_id), records, originals, program=True)
+    # Several reads made this answer. Only an unchanged case makes them one.
+    return held if mirror_pairs._model_revision(case_id) == revision else insufficient("pair_unread_unchecked")
