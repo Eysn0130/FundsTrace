@@ -154,10 +154,53 @@ def _chain(client, make_case, count, gap, lag, whole, cut, blank=False):
 def test_books_cut_at_either_end_of_a_chain_do_not_lose_a_transfer(client, make_case, count, gap, lag, whole):
     """Each payment stands beside the receipt of another. One book is whole around the first pairs, the other around
     the last."""
-    rules = _rules(_chain(client, make_case, count, gap, lag, whole, True))
-    assert mirror_mutual.RULE not in rules
-    # Where both books are whole around the two minutes themselves, the older rule asks no more of them.
-    assert rules == ([] if lag < gap or len(whole) < 2 else ["120s"] * count)
+    assert _rules(_chain(client, make_case, count, gap, lag, whole, True)) == []
+
+
+DAY = 86400
+
+
+def _spaced(client, make_case, clocks, shifted, early=0):
+    """A paid 43 at each of ``clocks`` (hours). Shifted: B booked each at the time of the next; A's book begins after the
+    first and B's ends before the last. Else B booked each at once, and each book covers only the hour before the first and
+    after the last, so that neither is known to be whole. ``early``: seconds B's clock is ahead."""
+    from datetime import datetime, timedelta
+
+    at = lambda hours, seconds=0: str(datetime(2041, 3, 15, 10) + timedelta(hours=hours, seconds=seconds))  # noqa: E731
+    cid = make_case("Synthetic spaced transfers")
+    shown = clocks[1:] if shifted else clocks
+    ours, theirs = [(at(clock), B, -43) for clock in shown], [(at(clock, 5 - early), A, 43) for clock in shown]
+    ends = {A: {"first": at(shown[0], -1200)}, B: {"last": at(shown[-1], 1200)}} if shifted else dict.fromkeys(
+        (A, B), {"first": at(shown[0] - 1), "last": at(shown[-1] + 1)})
+    for own, moves in ((A, ours), (B, theirs)):
+        register(client, cid, book(f"{own}.csv", _ledger(own, moves, True, **ends[own]), head=HEAD))
+    return cid
+
+
+@pytest.mark.parametrize("clocks,early,folded", [
+    # One interval; the shortest and its multiples, as over a weekend; two at whole hours, or within one.
+    ([0, 24, 48, 72], 0, 0), ([0, 1, 2, 3], 0, 0), ([0, 24, 48, 120, 144], 0, 0), ([0, 24, 48], 0, 0), ([0, .7, 1.4], 0, 0),
+    # Told by nothing but the clocks' order: a receipt a few seconds before its payment.
+    ([0, 4.62, 9.24], 9, 0),
+    # The known limit: two alone, as far apart as nothing but the lag explains.
+    ([0, 4.62, 9.24], 0, 2)])
+def test_payments_one_interval_apart_may_each_hold_the_receipt_before(client, make_case, clocks, early, folded):
+    assert _rules(_spaced(client, make_case, clocks, True, early)) == ["120s"] * folded
+
+
+@pytest.mark.parametrize("clocks,folded", [
+    # No lag puts every receipt within seconds of the next payment.
+    ([0, 4.62, 7.3], 3), ([0, 30.41], 2),
+    # One lag does, and neither book is whole.
+    ([0, 24, 48], 0), ([0, 24], 0),
+    # Alone, or farther apart than one transfer is booked.
+    ([0], 1), ([0, 96, 192], 3)])
+def test_irregular_payments_with_their_receipts_fold_though_no_book_is_whole(client, make_case, clocks, folded):
+    assert _rules(_spaced(client, make_case, clocks, False)) == ["120s"] * folded
+
+
+def test_regular_payments_in_whole_books_fold(client, make_case):
+    assert _rules(_chain(client, make_case, 6, DAY, 5, (A, B), False)) == ["120s"] * 6
 
 
 @pytest.mark.parametrize("gap,lag,rule", [

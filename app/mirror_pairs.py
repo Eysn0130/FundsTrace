@@ -83,7 +83,9 @@ from .table_import import _ISO_CURRENCIES
 # (mirror_doubts), or where a lone payment and a lone receipt that far could be the two records' own (_swaps).
 # v41: payments and receipts two such books write that could be exchanged fold as one group (mutual_group,
 # mirror_fold_groups): how many transfers they are is known, not which receipt is whose.
-POLICY = "ledger-mirror-pairs-v41"
+# v42: 120-second pairs at regular intervals, each of which may hold the receipt of the transfer before, wait unless
+# one book is whole around them all (_shifted).
+POLICY = "ledger-mirror-pairs-v42"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -2310,6 +2312,14 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     if gone:  # A pair let go leaves two lone records.
         timed = [pair for pair in timed if pair[0]["id"] not in gone]
         timed = _lone_nearby(by_key, key, timed, dated, reversals, wait, same_day, independent)
+    shifted = _shifted(case_id, [pair for pair in timed if not independent(*pair)], by_key, key,
+                       {row["id"] for pair in timed for row in pair} | same_day, dated, classes)
+    if shifted:
+        for pair in timed:
+            if pair[0]["id"] in shifted:
+                wait("ledger_unclosed", pair)
+        timed = [pair for pair in timed if pair[0]["id"] not in shifted]
+        timed = _lone_nearby(by_key, key, timed, dated, reversals, wait, same_day, independent)
     for payer, payee in timed:
         result.append(("120s", (payer["cls"], _clock(payer)), (payee["cls"], _clock(payee))))
     return _keeping(result, classes)
@@ -2972,7 +2982,8 @@ def _swap_windows(case_id, pairs, dated, account_claims):
 
 def _stretches(pairs, dated):
     """For each pair, the number of the stretch it stands in: the pairs of one relation and amount any payment of
-    which could be the one another's receipt was booked for, one transfer being booked at most WHOLE_REACH apart."""
+    which could be the one another's receipt was booked for, one transfer being booked at most WHOLE_REACH apart, or a
+    little more by the clocks (paid on a Friday, booked on the Monday at the same hour)."""
     root, relations = list(range(len(pairs))), defaultdict(list)
 
     def find(number):
@@ -2988,10 +2999,55 @@ def _stretches(pairs, dated):
         for number in numbers:
             low, high = _reach(pairs[number][0], dated)
             for _, latest, other in receipts[bisect_left(starts, _clamped(low, -TOLERANCE - DAY)):
-                                             bisect_right(starts, _clamped(high, WHOLE_REACH))]:
+                                             bisect_right(starts, _clamped(high, WHOLE_REACH + TOLERANCE))]:
                 if latest >= _clamped(low, -TOLERANCE):
                     root[find(number)] = find(other)
     return [find(number) for number in range(len(pairs))]
+
+
+def _shifted(case_id, pairs, by_key, key, folded, dated, classes):
+    """The payer record IDs of the 120-second pairs that may each hold the receipt of the transfer before (v42): those of
+    a stretch (``_stretches``) that may stand one off throughout, unless one ledger is whole around all of it.
+
+    Where the payer's book starts after the first of several transfers and the payee's ends before the last, and each
+    is booked about as long after it was paid as the next one is paid after it, every payment stands beside the
+    receipt of another. The two books show one transfer fewer than were made."""
+    beside = []
+    for name in {key(payer) for payer, _ in pairs}:
+        rows = [row for row in by_key[name] if row["id"] not in folded]
+        receipts = sorted(((*_reach(row, dated), row) for row in rows if row["self_account"] != row["payer_account"]),
+                          key=lambda item: item[:2])
+        starts = [low for low, _, _ in receipts]
+        for payer in rows:
+            if payer["self_account"] == payer["payer_account"]:
+                low, high = _reach(payer, dated)
+                beside += [(payer, payee) for _, latest, payee in receipts[bisect_left(starts, _clamped(low, -TOLERANCE - DAY)):
+                                                                           bisect_right(starts, _clamped(high, TOLERANCE))]
+                           if latest >= _clamped(low, -TOLERANCE)]
+    members = defaultdict(list)
+    for number, stretch in enumerate(_stretches([*pairs, *beside], dated)):
+        members[stretch].append(number)
+    asked = [[pairs[number]] for numbers in members.values()
+             if len(numbers) > 1 and (numbers[-1] >= len(pairs) or _regular([pairs[number] for number in numbers]))
+             for number in numbers if number < len(pairs)]
+    whole = {payer["id"] for ((payer, _),) in _one_whole(case_id, asked, dated, classes.unposted, beside=beside,
+                                                         account_claims=classes.ledger_claims[1])}
+    return {payer["id"] for ((payer, _),) in asked} - whole
+
+
+def _regular(pairs):
+    """Whether every receipt of these may be the one of the payment before: the payments then stand as far apart as
+    transfers take. Three or more do at one interval, or at multiples of the shortest (a weekend left out); two, within
+    an hour or at whole hours. A receipt before its own payment is likelier the one of the payment before."""
+    if any(_clock(payee) < _clock(payer) for payer, payee in pairs):
+        return True
+    clocks = sorted(_clock(payer) for payer, _ in pairs)
+    gaps = [after - before for before, after in zip(clocks, clocks[1:])]
+    least, hour = min(gaps), timedelta(hours=1)
+    if least <= TOLERANCE or len(gaps) == 1 and least <= hour:
+        return True
+    unit = hour if len(gaps) == 1 else least
+    return all(abs(gap - round(gap / unit) * unit) <= TOLERANCE for gap in gaps)
 
 
 def _one_whole(case_id, groups, dated, unposted, *, beside=(), account_claims=None):
