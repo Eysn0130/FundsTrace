@@ -339,12 +339,26 @@ export function createImportWorkflow(options) {
       else { update(item, { phase: 'unknown', queryingOnly: false, error: `进度暂无法确认：${failure.message}。请重新查询进度，确认前不会再次提交。` }); task(item); }
     }
   }
+  // The host reloads the case screen after every finished import and refuses writes meanwhile. A write refused
+  // there was never sent, so it is made again once the screen is back, not shown as a result nobody can confirm.
+  async function whenEditable(item, token, write) {
+    for (let tries = options.editableTries ?? 90; ; tries -= 1) {
+      try { return await write(); }
+      catch (failure) {
+        if (failure?.code !== 'case_not_editable' || tries <= 0 || !current(item, token) || item.stoppedByUser) throw failure;
+        await new Promise(resolve => setTimeout(resolve, options.intakeWaitMs ?? 1000));
+        if (!current(item, token) || item.stoppedByUser) throw failure;
+      }
+    }
+  }
   // Nothing is committed from a preview the list does not point at: after a stop it would be owed again.
-  async function bound(item) {
+  async function bound(item, token = item.request) {
     const binding = item.binding;
     if (!item.entry || !binding || binding.done) return true;
-    try { await selections().bind(item.entry.entry_id, { import_ids: binding.ids, automatic: binding.automatic }, lifetime.signal); binding.done = true; return true; }
-    catch { return false; }
+    try {
+      await whenEditable(item, token, () => selections().bind(item.entry.entry_id, { import_ids: binding.ids, automatic: binding.automatic }, lifetime.signal));
+      binding.done = true; return true;
+    } catch { return false; }
   }
   async function runCommit(item, token, pollSignal) {
     if (!current(item, token)) return;
@@ -356,11 +370,11 @@ export function createImportWorkflow(options) {
     const fixedPdf = hasFixedPdfLayout(value);
     update(item, { phase: 'committing', error: '', job: null }); task(item);
     try {
-      const result = await options.client.commit(item.importId, { mode: value.feedback ? value.mode : item.mode,
+      const result = await whenEditable(item, token, () => options.client.commit(item.importId, { mode: value.feedback ? value.mode : item.mode,
         mapping: value.feedback || fixedPdf ? value.mapping : item.mapping, mark_accounts: fixedPdf ? [] : item.marked,
         self_accounts: value.feedback || fixedPdf ? [] : item.selfAccounts,
         ...(readyRevision(value) ? { ready_revision: readyRevision(value) } : {}),
-        ...(item.materialGroupId ? { material_group_id: item.materialGroupId } : {}) }, lifetime.signal);
+        ...(item.materialGroupId ? { material_group_id: item.materialGroupId } : {}) }, lifetime.signal));
       if (!current(item, token)) return;
       if (result.case_id !== options.target.caseId || result.import_id !== item.importId) throw new Error('导入确认与当前案件不一致。');
       await poll(item, token, false, pollSignal);
@@ -459,8 +473,8 @@ export function createImportWorkflow(options) {
                 if (!['import_intake_not_staged', 'import_intake_held'].includes(failure?.code)) throw failure;
               }
             }
-            value ??= prepared ?? (item.directory ? await options.client.previewDirectory(selected, lifetime.signal, ...progress)
-              : await options.client.preview(selected[0], lifetime.signal, ...progress));
+            value ??= prepared ?? await whenEditable(item, token, () => item.directory ? options.client.previewDirectory(selected, lifetime.signal, ...progress)
+              : options.client.preview(selected[0], lifetime.signal, ...progress));
           } finally { unwatch(); }
           if (!current(item, token)) return;
           accept(item, value);

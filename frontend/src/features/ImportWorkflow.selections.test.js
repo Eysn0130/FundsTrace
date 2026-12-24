@@ -511,3 +511,37 @@ test('a case that cannot be edited for a moment is waited for, not taken for a f
     expect(lines(again)).toEqual([['b.csv', 'done'], ['c.csv', 'done']]);
   } finally { again.dispose(); }
 });
+
+test('a file read straight from the window waits while the case screen reloads, then every file is imported once', async () => {
+  // After each finished import the host reloads the case screen and refuses writes for a moment; nothing was sent.
+  const { client, calls } = service();
+  const closed = () => Object.assign(new Error('当前案件不可编辑，请等待读取完成或重新打开。'), { code: 'case_not_editable' });
+  const refuse = { preview: 0, bind: 0, commit: 0 };
+  for (const [name, owner] of [['preview', client], ['commit', client], ['bind', client.selections]]) {
+    const real = owner[name];
+    owner[name] = async (...args) => { if (refuse[name]-- > 0) throw closed(); return real(...args); };
+  }
+  const commit = client.commit;
+  client.commit = async (...args) => { const value = await commit(...args); if (value.import_id === 'a.csv-1') Object.assign(refuse, { preview: 2, bind: 2, commit: 2 }); return value; };
+  const flow = createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, intakeWaitMs: 1 });
+  try {
+    await flow.start();
+    await flow.upload(() => [file('a.csv', 1), file('b.csv', 2), file('c.csv', 3)]);
+    expect(lines(flow)).toEqual([['a.csv', 'done'], ['b.csv', 'done'], ['c.csv', 'done']]);
+    expect(calls.filter(call => call[0] === 'commit').map(call => call[1])).toEqual(['a.csv-1', 'b.csv-2', 'c.csv-3']);
+    expect(await client.selections.pending()).toEqual({ case_id: '1', items: [] });
+  } finally { flow.dispose(); }
+});
+
+test('a case that stays closed to writes stops the wait and leaves the file to be chosen again', async () => {
+  const { client, calls } = service();
+  client.preview = async () => { throw Object.assign(new Error('当前案件不可编辑，请等待读取完成或重新打开。'), { code: 'case_not_editable' }); };
+  const flow = createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, intakeWaitMs: 1, editableTries: 3 });
+  try {
+    await flow.start();
+    await flow.upload(() => [file('a.csv', 1), file('b.csv', 2)]);
+    expect(lines(flow)[0]).toEqual(['a.csv', 'unknown']);
+    expect(calls.some(call => call[0] === 'commit')).toBe(false);
+    expect((await client.selections.pending()).items.map(entry => entry.name)).toEqual(['a.csv', 'b.csv']);
+  } finally { flow.dispose(); }
+});
