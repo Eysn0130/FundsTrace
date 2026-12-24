@@ -1002,7 +1002,7 @@ def _printed_again(case_id, asked):
             select f.id,f.trade_time,f.trade_time_utc,f.amount,f.currency,f.balance,trim(f.trade_no) trade_no,f.pays,
                 case when coalesce(f.other,'')<>'' and not {blank('f.other')}
                     then coalesce(nullif(oe.entity_id,''),oa.account,os.account,f.other) end other,
-                case when coalesce(f.called,'')<>'' and not {blank('f.called', name=True)} then f.called end called,
+                case when coalesce(f.called,'')<>'' and not {blank('f.called', name=True)} then translate(regexp_replace(f.called,'\\s','','g'),'（）','()') end called,
                 f.id in (select unnest($asked::bigint[])) asked,
                 coalesce(s.account,f.self_account) printed,coalesce(e.entity_id,a.account,s.account,f.self_account) own
             from written f left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account

@@ -82,8 +82,10 @@ def _spellings(case_id):
             union all select own_card,null from flow_source_cards where case_id=?
             union all select own_account,null from flow_source_cards where case_id=?
             -- The numbers whose card or account the case has judged (evidence_resolution), by their key.
-            union all select unnest([card,account]),null from card_accounts where case_id=? and account not like 'fte\\_%' escape '\\')
-        where coalesce(a,'')<>'' group by a""", [case_id] * 6)
+            union all select unnest([card,account]),null from card_accounts where case_id=? and account not like 'fte\\_%' escape '\\'
+            -- A table with typed evidence reads a number in groups whole even where no row writes it plain.
+            union all select account_number,null from resolution_entities where case_id=?)
+        where coalesce(a,'')<>'' group by a""", [case_id] * 7)
     return {row["raw"]: set(row["stated"] or ()) for row in rows}
 
 

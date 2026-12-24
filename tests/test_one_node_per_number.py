@@ -231,6 +231,15 @@ def test_a_bank_table_reads_a_number_in_groups_whole(client, database, make_case
     assert _facts(client, database, cid)[:2] == (5, "1560.00")
 
 
+@pytest.mark.parametrize("payer,payee", [("plain", "bank"), ("bank", "plain")])
+@pytest.mark.parametrize("number,own", [("6222-0000-0000-0018", 0), ("622200-0000000018", 0), ("6222-0000-0000-0107", 1)])
+def test_a_number_no_table_writes_plain_is_one_node(client, database, make_case, payer, payee, number, own):
+    cid = make_case(f"SYN only in groups {payer} {number}")
+    FORMS[payer](client, cid, "b.csv", [(*row[:4], number if row[4] == CARD else row[4], row[5]) for row in PAYER], B)
+    FORMS[payee](client, cid, "a.csv", PAYEE, *(("", number) if own else (number, "")))
+    assert _facts(client, database, cid)[:2] == (5, "1560.00")
+
+
 @pytest.mark.parametrize("listed", [False, True])
 @pytest.mark.parametrize("circle", [False, True])
 def test_a_card_beside_another_card_still_leads_to_the_account(client, database, make_case, listed, circle):
