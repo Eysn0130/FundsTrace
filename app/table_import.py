@@ -1437,7 +1437,7 @@ _OWN_IDENTITY_PATTERN = re.compile(
 
 def _own_identity_heading(base):
     # Tiered own columns (本端, 查询, 交易, bare) belong to the same-class reading (I1).
-    # Ordinary role headings (本人账号, 客户帐号 ...) keep their whole-column check (v3).
+    # Ordinary role headings (本人账号, 客户帐号 ...) are bound by _ordinary_role_columns.
     found = base not in _IDENTITY_TIERS and base not in _ORDINARY_ROLES and _OWN_IDENTITY_PATTERN.fullmatch(base)
     if not found:
         return None
