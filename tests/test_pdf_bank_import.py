@@ -373,6 +373,105 @@ def test_a_stretch_printed_again_counts_once():
     assert sorted(flows(plan_of(ledger.raw(rows)))) == sorted(expected(items))
 
 
+def chained(changes, *, start=100_000, first=dt.datetime(2024, 1, 2, 9, 0, 5), hours=7):
+    items, balance = [], start
+    for index, change in enumerate(changes):
+        balance += change
+        items.append((first + dt.timedelta(hours=hours * index), change, balance))
+    return items
+
+
+def signed_book(items, *, extra=None, **options):
+    columns = [("交易日期", 20, 110, "left"), ("交易金额", 130, 200, "right"), ("账户余额", 200, 280, "right"), ("对方账号", 285, 390, "left")]
+    rows = [[f"{time:%Y-%m-%d %H:%M:%S}", money(change, "+"), "" if balance is None else money(balance), OTHER] for time, change, balance in items]
+    if extra:
+        columns.append((extra[0], 395, 520, "left"))
+        rows = [[*row, value] for row, value in zip(rows, extra[1], strict=True)]
+    return Ledger(columns, head=[[(20, f"账号：{CARD}"), (300, "币种：人民币")]], **options), rows
+
+
+BREAKING = [5000, -3000, 1000, -2000, 7700, -900, 4400, -1250, 3300, -777]
+
+
+@pytest.mark.parametrize("line", ["卡号：6222020200033334444", "账号 6222020200033334444", "美元账户", "储种：定期", "Account No. 6222020200033334444"])
+def test_a_break_where_the_page_names_another_ledger_holds_the_original(line):
+    first, second = chained(BREAKING), chained(BREAKING, start=555_000, first=dt.datetime(2024, 2, 2, 9, 0, 5))
+    pages = []
+    for number, items in enumerate((first, second)):
+        ledger, rows = signed_book(items, per_page=99)
+        if number:
+            ledger.head = [[(20, line)]]
+            ledger.repeat_heading = False
+        pages += ledger.pages(rows)
+    plan = plan_of(document(pages))
+    # Two ledgers told apart are as good; counted as one with a row left out is not.
+    assert not [reason for reason in broken_at(plan)[0] if "可能缺少流水" in reason]
+
+
+@pytest.mark.parametrize("name, values", [("分账号", ("001", "002")), ("账户类型", ("活期", "定期")), ("备注", ("人民币", "美元"))])
+def test_two_ledgers_told_apart_by_a_column_are_not_rows_left_out(name, values):
+    first, second = chained(BREAKING), chained(BREAKING, start=555_000, first=dt.datetime(2024, 2, 2, 9, 0, 5))
+    ledger, rows = signed_book(first + second, extra=(name, [values[0]] * 10 + [values[1]] * 10))
+    assert not broken_at(plan_of(ledger.raw(rows)))[0]
+
+
+def test_a_written_plus_never_counts_as_paid():
+    # +10.00 below a -20.00 that is not printed: the balances alone read it as 10.00 paid.
+    items = chained([5000, -3000, -2000, 1000, -2000, 7700, -900, 4400, 600])
+    ledger, rows = signed_book([item for index, item in enumerate(items) if index != 2])
+    plan = plan_of(ledger.raw(rows))
+    assert flows(plan) == expected([item for index, item in enumerate(items) if index not in (0, 2, 3)])
+    [reason] = reasons(plan)  # The first row waits for its side by the ordinary rules.
+    assert "第 3 笔" in reason and "相差 20.00" in reason
+
+
+def test_a_row_printed_again_waits_with_its_balance_missing_too():
+    items = chained(BREAKING)
+    again = [(time, change, None if index == 4 else balance) for index, (time, change, balance) in enumerate(items)]
+    ledger, rows = signed_book([*items[:7], *again[2:7], *items[7:]])
+    assert sorted(flows(plan_of(ledger.raw(rows)))) == expected(items)
+
+
+def test_a_stretch_printed_again_that_closes_on_itself_counts_once():
+    items = chained([5000, -1000, 3000, -2000, 700, -900], hours=24)
+    # -10, +30, -20 leave the balance where it was, so the second print closes as well.
+    ledger, rows = signed_book([*items[:4], *items[1:4], *items[4:]])
+    assert sorted(flows(plan_of(ledger.raw(rows)))) == expected(items)
+
+
+def test_like_payments_of_one_day_are_not_a_second_print():
+    items = chained([5000, 1000, -1000, 1000, -1000, 700], first=dt.datetime(2024, 1, 2), hours=0)
+    ledger, rows = signed_book(items)
+    assert len(flows(plan_of(ledger.raw(rows)))) == 6
+
+
+def test_a_break_on_one_page_explains_no_subtotal_of_another():
+    columns = [("交易日期", 20, 80, "left"), ("摘要", 130, 210, "left"), ("借方发生额", 210, 290, "right"),
+               ("贷方发生额", 290, 370, "right"), ("余额", 370, 450, "right"), ("对方账号", 455, 560, "left")]
+
+    def book(more):
+        items, pages = chained(BREAKING, hours=24), []
+        for number, part in enumerate((items[:5], items[5:])):
+            paid, came = (sum(abs(change) for _time, change, _balance in part if (change > 0) == side) + (more if number else 0) for side in (False, True))
+            rows = [[f"{time:%Y-%m-%d}", "往来", money(-change) if change < 0 else "", money(change) if change > 0 else "", money(balance), OTHER]
+                    for time, change, balance in part if number or change != 1000]
+            rows.append(["", "本页小计", money(paid), money(came), "", ""])
+            pages += Ledger(columns, ruled=True, per_page=99, head=[[(20, f"账号：{ACCOUNT}"), (420, "币种：人民币")]]).pages(rows)
+        return document(pages)
+
+    assert len(flows(plan_of(book(0)))) == 9
+    # 88.88 in and out on the second page, printed in its subtotal alone.
+    assert_whole_hold(book(8888), "第 2 页的「本页小计")
+
+
+def test_a_break_on_a_row_that_is_no_payment_is_told_beside_it():
+    items = chained([5000, -3000, 0, -2000, 0, 7700, -900])
+    ledger, rows = signed_book([item for index, item in enumerate(items) if index != 3])
+    plan = plan_of(ledger.raw(rows))
+    counted, _waiting = broken_at(plan)
+    assert len(flows(plan)) == 4 and len(counted) == 1 and "第 1 页第 4 笔与上一笔的余额相差 20.00" in counted[0]
+
+
 def test_a_side_only_the_balance_tells_waits_at_a_break():
     items = entries(12)
     # No sign and no flag: which way a row went shows in the balances alone.

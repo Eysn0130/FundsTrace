@@ -105,6 +105,9 @@ _LEDGER_OF = re.compile(r"(币种|货币|钞汇|储种|子[账帐]户?号?|账�
 _OWNER = re.compile(r"(?:户\s*名|[账帐]\s*[号户]|卡\s*号|客户|币\s*种|货\s*币|(?i:account|currency|card))[^:：]{0,8}[:：]")
 _FOREIGN_MONEY = re.compile(r"(?:美元|港币|港元|欧元|日元|英镑|澳元|加元|澳大利亚元|加拿大元|新加坡元|瑞士法郎|USD|HKD|EUR|JPY|GBP|AUD|CAD|SGD|CHF)"
                             r"(?:账户|帐户|户|活期|定期|存款|现钞|现汇|钞|汇|交易|对账单|明细|清单)*(?=$|[\s(（])")
+# A line of its own that may say whose, or which money, the rows below it are, with a label known here or not.
+_NEW_OWNER = re.compile(rf"^\W*(?:[一二三四五六七八九十\d]{{1,2}}[、.．]\s*)?(?:.{{0,4}}(?:[账帐]\s*号|卡\s*号|户\s*名|储\s*种|币\s*种|货\s*币|介质)"
+                        rf"|.{{0,4}}[账帐]\s*户\s*(?:名称|序号|明细)?\s*(?:[:：]|[\w*]*\d)|(?i:account|a/c|card|curr)|.{{0,20}}?{_FOREIGN_MONEY.pattern}|\d[\d* -]{{10,30}}$)")
 _FOOTER = re.compile(r"打印|温馨提示|客服|说明|声明|注[:：]|备注[:：]|盖章|印章|经办|柜员|操作员|复核|验证码|仅供参考|以下空白|下无正文|http|www\.", re.I)
 _FOREIGN = re.compile(r"[A-Za-z()/.,&'\s-]+")
 _CJK = re.compile(r"[\u3400-\u9fff]")
@@ -476,6 +479,17 @@ class _Table:
         self.segments, self.notes, self.holds = [], [], []
         self.extents = {}
         self.seen = set()
+        self.said, self.switches = set(), []  # Lines that may name an owner; where a new one stands among the rows.
+
+    def owner(self, line, number, new=True):
+        """Mark where a line not said before may name another ledger; it matters only where the balances break."""
+        if not _NEW_OWNER.match(line.text) or re.search(r"对方|对手", line.text):
+            return
+        said = re.sub(r"[\s:：]", "", line.text)
+        if said not in self.said:
+            self.said.add(said)
+            if new:
+                self.switches.append((number, line.y))
 
     def hold(self, reason):
         if reason not in self.holds:
@@ -1147,6 +1161,7 @@ class _Document:
     def _statements(self, lines, table=None):
         table = table or self.current
         for line in lines:
+            table.owner(line, self.pages, bool(table.segments))
             if _page_line(line.text):
                 continue
             if _joined_groups(_label_words(line), line.size)[1]:
@@ -1208,6 +1223,8 @@ class _Document:
                 continue
             if _OWNER.match(text) and not _row_like(line, header) and self._another_ledger([line]):
                 table.hold(f"第 {number} 页表格中间换了账号或币种，却没有新的表头")
+            if not _row_like(line, header) and not _row_part(line, header):
+                table.owner(line, number)
             data.append(line)
         data, foot = self._foot(data, header)
         for line in foot:
@@ -1555,7 +1572,7 @@ def _finish(table):
             "rows": [*table.preamble, list(names), *result], "header": offset - 1, "fields": [field(name) if name else None for name in names],
             "origins": [None] * offset + [(page, line) for page, line, _y in origins],
             "doubts": {offset + index: reason for index, reason in doubtful.items()},
-            "holds": list(table.holds), "notes": notes, "accounts": sorted(table.accounts),
+            "holds": list(table.holds), "notes": notes, "switches": sorted({bisect_left(places, place) for place in table.switches}), "accounts": sorted(table.accounts),
             "currency": None if table.ledger.get("币种") in (None, "人民币") else table.ledger["币种"]}
 
 
