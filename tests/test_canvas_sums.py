@@ -10,6 +10,7 @@ import pytest
 import canvas_money_reference as reference
 from app import analysis_snapshot, db
 from app.services import canvas_answer, canvas_flows, canvas_sums, case_database, case_database_review as review
+from test_canvas_query import binding, desktop, register, send  # noqa: F401
 from test_canvas_money_reference import effective, generate, track
 from test_event_import import csv_rows
 from test_mirror_pending_groups import decide
@@ -241,3 +242,37 @@ def test_what_the_canvas_in_front_shows_is_told_where_it_is_less(client, two):
     assert first(asker(two)()).endswith("当前画布上显示 7 笔。")
     db.x("delete from tracked_flows where case_id=? and flow_id not in (select id from flows where case_id=? and amount=70000)", [two, two])
     assert first(asker(two)(**given)).endswith("当前画布上没有显示这些流水。")
+
+
+SQL = {"name": "case_db_query", "arguments": {"sql": "select flow_no,amount from ledger_rows where trade_no='SUM0003'"}}
+
+
+@pytest.mark.parametrize("question, calls, begins", [
+    # It listed something else, or read nothing at all: the program reads what was asked.
+    ("林合成付给周测试一共多少钱，几笔？", [SQL], "林合成 付给 周测试 共 3 笔，合计 CNY 136,000.00。"),
+    ("周测试付给林合成多少钱？", [], "周测试 付给 林合成 共 1 笔，合计 CNY 3,000.00。"),
+    # Narrower than the whole sum: the whole is not put before what was found.
+    ("林合成三月六日付给周测试多少钱？", [SQL], None), ("林合成付给周测试的运费有多少？", [SQL], None), ("你好，林合成是谁？", [SQL], None)])
+def test_the_pair_is_read_by_the_program_where_the_model_did_not(client, two, desktop, question, calls, begins):  # noqa: F811
+    grant = register(desktop, binding(client, {"case_id": two, "analysis_revision": analysis_snapshot.revision(two)}))
+
+    def said(params):
+        return send(desktop, {"method": "tools/call", "grant": grant, "params": {**params, "question": question}})["content"][0]["text"]
+
+    for one in calls:
+        said(one)
+    end = {"name": "case_db_answer", "arguments": {"text": "一共 1 笔。"}}
+    shown = said(end) or said(end)
+    if begins:
+        assert first(shown).startswith(begins)
+    else:
+        assert "合计 CNY 136,000.00" not in shown
+
+
+@pytest.mark.parametrize("question, whole", [
+    ("请问林合成一共给周测试转了多少钱，有几笔？", True), ("周测试从林合成那里收了多少钱", True), ("林合成付给周测试钱了吗？", True),
+    ("林合成付给周测试的货款多少", False), ("林合成去年付给周测试多少", False), ("林合成付给周测试超过一万的有几笔", False),
+    ("林合成付给周测试和丁测试多少", False), ("林合成付给周测试美元多少", False), ("林合成最后一次付给周测试多少", False), ("本案一共多少钱", False)])
+def test_only_the_whole_sum_is_read_unasked(two, question, whole):
+    from app.services import canvas_pairs
+    assert canvas_pairs.plain(case_database.snapshot(two).connection, question) == (("林合成", "周测试") if whole else ())

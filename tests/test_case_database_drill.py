@@ -254,13 +254,20 @@ def test_confirmed_transfer_both_ledgers_and_a_selection_of_one(client, make_cas
     print(_ask(canvas, "summary"))
     case_database.release(cid)
 
-    # A payment beside them is totalled, and the answer still says what the total leaves out.
+    # A payment beside them is totalled, and they are counted as they are written: the canvas draws and sums them so.
     accepted(client, cid, [("apart.csv", csv_rows([transaction("SYN-A", 交易流水号="SYN-APART", 交易金额="7.00",
                                                                跨账簿事件参考号="REF-APART", 交易时间="2026-02-02 08:00:00")]))],
              scope_bank=None)
     partly = _canvas({"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}, generation=3)
     text = _ask(partly, "summary", payer="本方")
-    assert "| CNY | 1 | 7.00 |" in text and "冲突" in text and "301.00" not in text
+    from decimal import Decimal
+    from app import db
+    from test_canvas_money_reference import effective, track
+    track(db, cid, effective(db, cid))
+    edges = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
+    drawn = sum(edge["cnt"] for edge in edges), sum(Decimal(one["amount"]) for edge in edges for one in edge["amount_totals"])
+    assert drawn == (4, Decimal("308.00"))
+    assert "共 4 笔，合计 CNY 308.00。" in text and "其中 3 条流水的事件判定有冲突，合计仍按原流水计入" in text
     case_database.release(cid)
 
 

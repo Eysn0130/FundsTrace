@@ -30,6 +30,20 @@ def _surfaces(names):
                if not any(form in other for other in names if other != one)}, **whole}
 
 
+# All that may stand beside the two and the verb where their whole sum is asked for, and nothing narrower.
+_PLAIN = re.compile(rf"(?:请问?|帮我|麻烦|我想知道|查一?下|看一?下|{_GIVE}|过|了|到|入|向|往|从|由|钱|款项?|收|取|进|那里?|的|一共|总共|合计|共|都|是|有|没|多少|几|笔|次|总额|金额|吗|呢|啊|元|[，,。？?！!、和])*")
+
+
+def plain(db, question):
+    """(payer, payee) where the question asks for no more than what the one paid the other in all, or ()."""
+    pair, _ = read(db, question)
+    rest = re.sub(r"[\s“”\"'「」]", "", question)
+    names = {one: one for name in pair for one in ({name} | {name[at:] for at in range(1, len(name) - 2)} | {re.sub(_FIRM, "", name)})}
+    for one in sorted(names, key=len, reverse=True):
+        rest = rest.replace(one, "")
+    return pair if pair and _PLAIN.fullmatch(rest) else ()
+
+
 def read(db, question):
     """((payer, payee) or (), the one own person named where the case has several or "")."""
     question = re.sub(r"[\s“”\"'「」]", "", question)

@@ -60,7 +60,8 @@ def test_every_number_that_is_missing_is_named(ask, filed):  # noqa: F811
     "他一共转出去多少钱？", "流水号 SYN-0009 付了多少？", "第 123 号流水是什么？", "302 号房的租金付了吗？", "你好", "谢谢",
     "本案2026年3月一共收了多少？", "本案8000元是谁付的？", "涉案 800 万元去哪了？", "备案2026年的钱有多少？", "编号 12345 的那笔钱是谁付的？",
     "付给合成乙商贸的运输合同款有多少？", "合成丁的运输合同签了多少钱？", "付给乙商贸的运输合同款有多少？", "付给乙商贸的合同款有多少？", "付给某某建材的运输合同款有多少？", "乙公司的运输合同签了多少钱？", "合成乙的合同签了多少钱？", "乙公司的《运输合同》签了多少钱？", "采购合同签了多少钱？", "6210000000000012 这个账户收了多少？",
-    "付给某某物流的运输合同款有多少？", "某某物流的运输合同签了多少钱？", "乙公司的那份运输合同签了多少钱？", "乙公司的“运输合同”签了多少钱？"])
+    "付给某某物流的运输合同款有多少？", "某某物流的运输合同签了多少钱？", "乙公司的那份运输合同签了多少钱？", "乙公司的“运输合同”签了多少钱？",
+    "付给某某建材运输合同款有多少？", "付给乙的运输合同款有多少？"])
 def test_where_no_one_document_is_meant_nothing_is_said_and_the_model_goes_on(ask, filed, question):  # noqa: F811
     filed(FORM, MEETING, TALK, [HEAD.replace("甲方", "运输合同\n甲方"), PRICE], ["咨询合同\n合同编号：QH-HT-22"])
     asked = looked(ask, question)
@@ -173,7 +174,8 @@ def test_common_wordings_of_a_debt_are_read(ask, filed, line):  # noqa: F811
 
 @pytest.mark.parametrize("question", ["运输合同和流水的金额一致吗？", "付给对方的运输合同款有多少？", "这份运输合同签了多少钱？", "双方的运输合同签了多少钱？",
     "看一下丙物流的运输合同签了多少钱", "运输合同里约定的合成丙物流的运费付了吗？",
-    "请问合同签了多少钱？", "查一下合同签了多少钱？", "帮我查合同签了多少钱？", "本案合同签了多少钱？"])
+    "请问合同签了多少钱？", "查一下合同签了多少钱？", "帮我查合同签了多少钱？", "本案合同签了多少钱？",
+    "一共付给丙物流的运输合同款有多少？", "总共付给了丙物流的运输合同款有多少？", "我想知道丙物流的运输合同签了多少钱？", "乙方的运输合同款是多少？"])
 def test_words_for_no_one_are_no_other_party(ask, filed, question):  # noqa: F811
     filed([HEAD.replace("甲方", "运输合同\n甲方"), PRICE])
     assert "50,000.00" in looked(ask, question).answer("")
@@ -195,6 +197,16 @@ def test_a_document_and_a_party_both_named_are_read(ask, filed):  # noqa: F811
         assert "| 合成乙商贸 | 合成甲 | CNY |" in looked(ask, question).answer("")
 
 
+@pytest.mark.parametrize("texts, question, said", [
+    (["谈话笔录\n问：钱去哪了？\n答：都用于日常开支。"], "{}笔录里怎么说钱的？", ("询问", "讯问", "调查")),
+    ([HEAD.replace("甲方", "运输合同\n甲方"), PRICE], "{}合同签了多少钱？", ("备案", "采购"))])
+def test_another_kind_is_not_the_only_one_there_is(ask, filed, texts, question, said):  # noqa: F811
+    filed(texts)
+    assert looked(ask, question.format("")).facts.documents
+    for kind in said:
+        assert not looked(ask, question.format(kind)).facts.documents, kind
+
+
 def test_the_end_of_a_companys_name_is_no_ones():
     others, text = {"合成乙商贸有限公司", "合成丙物流有限公司"}, "托运方：合成甲\n承运方：合成丙物流有限公司"
     for question, other in (("付给某某建材有限公司的运输合同款有多少？", True), ("付给合成丙物流有限公司的运输合同款有多少？", False),
@@ -207,6 +219,7 @@ def test_one_name_within_another_is_still_named_beside_it():
     others = ["合成丁", "合成丁香公司"]
     assert canvas_ahead._parties("合成丁应退还 8,000 元，由合成丁香公司担保", others, facts) == others
     assert canvas_ahead._parties("合成丁香公司应退还 8,000 元", others, facts) == ["合成丁香公司"]
+    assert not canvas_ahead._parties("合成甲乙公司应退还 8,000 元", ["合成甲乙"], canvas_flows.Facts(own={"合成甲乙公司"}))
 
 
 def test_a_party_that_is_not_made_out_is_named_without_an_amount_and_a_long_list_is_cut(ask, filed):  # noqa: F811

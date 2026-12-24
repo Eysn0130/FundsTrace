@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from fastapi import HTTPException
 
 from .. import analysis_snapshot, db
-from . import canvas_flows, canvas_library, case_database, case_database_drill as drill
+from . import canvas_flows, canvas_library, canvas_pairs, case_database, case_database_drill as drill
 from .decisions import evidence
 
 SCHEMA_TOOL = "case_db_schema"
@@ -140,6 +140,20 @@ def sides(case_id, revision, facts):
             canvas_flows.who(snap.connection, facts)
             return [row[0] for row in snap.connection.execute(
                 "select distinct trim(peer_name) from ledger_rows where nullif(trim(peer_name),'') is not null order by 1").fetchall()]
+    except case_database.SnapshotError as error:
+        raise evidence.Unavailable(error.code) from None
+
+
+def pair(case_id, revision, facts):
+    """The two whose whole sum the question asks for, where no result has answered with it yet, or ()."""
+    if not facts.question or facts.first:
+        return ()
+    snap = _snapshot(case_id)
+    if snap.revision != revision or snap.closed:
+        raise evidence.Unavailable("stale")
+    try:
+        with case_database.checked_read(snap, "select flow_no from ledger_rows"):
+            return canvas_pairs.plain(snap.connection, facts.question)
     except case_database.SnapshotError as error:
         raise evidence.Unavailable(error.code) from None
 
