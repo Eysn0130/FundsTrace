@@ -624,7 +624,10 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v11: number cells nobody can compare leave the balance after the posting to tell (_same_balance_posting).
 # v12 (user ruling of 2026-12-24): two rows that both write a transaction number, or a balance after the
 # posting, and write them differently are two postings, whatever text of theirs reads otherwise (_states_another).
-POSTING_IDENTITY_VERSION = 12
+# v14 (ruling of 2026-12-24; v13 belongs to a change under way beside this one): a row an original lists again,
+# wherever it lists it, the same in every cell, to the second and in the balance after it, is the row it repeats
+# where the balances around that second leave room for the posting once only (app.posting_prints).
+POSTING_IDENTITY_VERSION = 14
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
@@ -2336,6 +2339,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     plan.pop("_former_fold_rows",None)
     plan.pop(FRESH_HOLD,None)
     _forget_same_ledger_repeats(plan)
+    from . import import_reprints
+    import_reprints.forget(plan)
     plan.pop(same_ledger_repeat.DEFERRED, None)
     plan.pop(same_ledger_repeat.EDGE_CHANGED, None)
     if not rows or not session or session["suffix"] not in SUFFIXES:
@@ -3837,6 +3842,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     _same_ledger_repeats(plan, incoming, by_position, held, all_copies, actual, collision_records,
                          evidence=evidence, container=container, historical=historical, implicit=implicit,
                          alternatives=alternatives, file_of=file_of, order=in_stable_order)
+    # A row its original lists again, wherever it lists it, is the row it repeats (v14).
+    from .imports import READING_HISTORY_LINKS
+    import_reprints.settle(plan, import_reprints.relisted(
+        plan, incoming, by_position, actual, collision_records,
+        implicit.keys() | linked.keys() | plan.get(READING_HISTORY_LINKS, {}).keys() | all_copies.keys()),
+        by_position, collision_records, held, hold_reasons)
     # The rows of a repeated member go where the first copy's rows went.
     for pos, leader in sorted(all_copies.items()):
         if leader in held:
