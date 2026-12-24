@@ -531,13 +531,18 @@ def _bare_signs(sides, plus, breaks):
         return minus_received + minus_paid + paid
     if minus_paid:
         # A minus goes out, so a plain amount comes in, unless this column writes most payments plainly.
-        if len(paid) <= max(len(received), len(minus_paid)) or breaks and not received:
+        # While every balance closes, only a few can be wrong: many say that a plain amount tells no side here.
+        few = len(paid) < 3 or len(paid) <= len(minus_paid) or 5 * len(paid) <= len(received)
+        if few or breaks and (len(paid) <= len(received) or not received):
             return minus_received + paid
         return minus_received + (received if len(received) == 1 or 5 * len(received) <= len(paid) else [])
     if minus_received:
         few, many = sorted((paid, received), key=len)
         odd = few if len(few) < len(many) and (len(few) == 1 or 5 * len(few) <= len(many)) else []
-        return odd + (minus_received if len(minus_received) <= len(received) or breaks and len(minus_received) == 1 else [])
+        if len(minus_received) <= len(received) or breaks and len(minus_received) == 1:
+            # The minus is doubted, and with it the few plain amounts read as paid.
+            return minus_received + (paid if len(paid) < 3 or 5 * len(paid) <= len(received) else odd)
+        return odd
     return []
 
 
