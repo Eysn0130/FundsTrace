@@ -146,7 +146,8 @@ def test_a_step_with_nothing_after_it_says_so_in_its_review(client, make_case):
     review = client.get(f"/api/context/{anchor}", params={"case_id": cid, "canvas_id": 0, "x": 5, "review": "true"})
     assert review.status_code == 200, review.text
     assert review.json()["review"]["trace_steps"] == [{"direction": "target", "status": "none", "rule": None,
-                                                       "basis": "no_record_after"}]
+                                                       "basis": "no_record_after",
+                                                       "ledger_end": {"state": "seen", "at": "2026-06-13 09:00:00"}}]
 
 
 # Re-review of 7a1bee5 ---------------------------------------------------------
@@ -476,6 +477,7 @@ def test_a_withdrawal_that_takes_an_automatic_step_off_says_so(client, database,
     anchor = rows_by(client, cid)[(A, B, "100.00")]
     review = client.get(f"/api/context/{anchor}", params={"case_id": cid, "canvas_id": 0, "x": 5, "review": "true"}).json()
     assert review["review"]["trace_steps"] == [{"direction": "target", "status": "none", "rule": None, "basis": "no_record_after",
+                                                "ledger_end": {"state": "seen", "at": "2026-06-24 09:00:00"},
                                                 "origin": "auto", "withdrawn": "destination_withdrawn"}]
 
 

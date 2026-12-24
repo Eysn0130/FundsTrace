@@ -8392,6 +8392,14 @@ function recordedDestinationMarkup(value, visible) {
   </section>`;
 }
 
+function ledgerEndText({ state, at, mixed }, role) {
+  const source = role === 'source', side = source ? '来源' : '去向', kind = mixed ? '同币种' : '';
+  if (state === 'elsewhere') return `对方账本另记有本方${source ? '转入' : '转出'}，${side}无法判定。`;
+  if (state === 'held') return `账本另有待核流水，${side}无法判定。`;
+  if (state !== 'seen' || !at) return `账本流水可能不全，${side}无法判定。`;
+  return source ? `自账本${kind}首笔 ${esc(at)} 起，未见更早的${kind}转入。` : `截至账本${kind}末笔 ${esc(at)}，未见${kind}转出。`;
+}
+
 function sourceRecordedDestinationMarkup(value, visible) {
   if (!value || !visible.has(value.anchor.id) || !visible.has(value.debit.id)) return '';
   const { debit } = value;
@@ -8499,8 +8507,7 @@ function renderSuggestions(rows) {
       ? proof.allocations.filter(row => step.row_ids.includes(row.flow_id)).map(row =>
         `<p class="sg-step-proof">原第 ${esc(row.source_row)} 行 · 本笔可分配 ${moneyHtml(row.lower, proof.currency)} 至 ${moneyHtml(row.upper, proof.currency)}</p>`).join('') : '';
     const empty = selection.edge && !ref ? '在明细中选择「以此笔追踪」'
-      : settled ? (role === 'source' ? '之前无同类记录：本方账簿在这笔之前既没有转入，也没有上一笔转出，来源无可判定（不打点）。'
-        : '之后无同类记录：本方账簿在这笔之后既没有转出，也没有下一笔转入，去向无可判定（不打点）。')
+      : settled && step.ledger_end ? ledgerEndText(step.ledger_end, role)
       : completeWindow && selection.data.review.principal?.[role]?.reasons?.includes('own_ledger_anchor_missing')
         ? `缺少可核实的${role === 'source' ? '付款方' : '收款方'}本方账簿。` : '当前范围没有相应流水。';
     const absence = role === 'target' && !sourceDestination && !recorded && !list && completeWindow && selection.mode !== 'source'
