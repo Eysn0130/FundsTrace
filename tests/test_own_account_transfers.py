@@ -575,6 +575,29 @@ def test_the_account_table_names_the_holder(client, database, make_case, entries
     assert (entry["in_totals"][0]["amount"], entry["out_totals"][0]["amount"]) == ("1050.00", "300.00")
 
 
+@pytest.mark.parametrize("fixed", [True, False], ids=["fixed", "plain"])
+@pytest.mark.parametrize("owner,ledger,inside", [(A, False, True), (B, False, False), (A, True, False)],
+                         ids=["own", "anothers", "with-its-own-ledger"])
+def test_another_registered_card_of_the_account_is_no_counterparty(client, database, make_case, fixed, owner, ledger, inside):
+    """账户资料表, sent later, gives A two cards; the book names the second one with its holder. A card that is B's,
+    or under which a ledger is kept, stays a party of its own."""
+    from test_folder_evidence import accepted, account
+    case_id = make_case("SYN inside, second card")
+    rows = [[*row[:2], OTHER_CARD if row[2] == A else row[2], *row[3:]] for row in JIA]
+    if fixed:
+        accepted(client, case_id, [("syn/流水.csv", table("transaction", [transaction(**{
+            "交易账号": A, "交易卡号": CARD, "交易时间": row[0], "收付标志": row[4], "交易金额": row[5], "交易余额": row[6],
+            "交易对手账卡号": row[2], "对手户名": row[3], "交易流水号": f"SYN-{number}"}) for number, row in enumerate(rows)]))], scope_bank=None)
+    else:
+        _import(client, case_id, "book.csv", _csv(NAMED, rows))
+    if ledger:
+        _import(client, case_id, "card.csv", _csv(NAMED, [["2026-01-06 10:00:00", OTHER_CARD, A, "甲", "进", "300.00", "300.00", "CNY"]]))
+    people = [(A, CARD), (owner, OTHER_CARD)]
+    accepted(client, case_id, [("syn/账户.csv", table("account", [
+        account(number, card, bank=BANK, **{"账户开户名称": "甲"}) for number, card in people]))], scope_bank=None)
+    assert _found(database, case_id) == ([("out", True), ("in", True)] if inside else [])
+
+
 def test_a_named_own_number_counts_once_in_a_workbook_inside_an_archive(client, make_case):
     """There the identity evidence fills both ends with A again: 丁 paid nothing twice."""
     import openpyxl

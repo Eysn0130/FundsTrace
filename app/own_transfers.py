@@ -77,6 +77,29 @@ def refresh(connection, case_id=None):
         where (coalesce(f.payer_account,'')<>'' or coalesce(f.payee_account,'')<>'')
           and (coalesce(f.payer_account,'')='' or coalesce(f.payee_account,'')='' or f.raw_self_account in (f.raw_payer_account,f.raw_payee_account))
           and not exists(select 1 from _own_moves m where m.case_id=f.case_id and m.flow_id=f.id)""" + where, [*scope, _LEFT_OUT, *scope])
+    # A card the account table (账户资料表) gives this account number alone, where no table says otherwise and no
+    # ledger is kept under the card: the account's own, though the two are not read as one party's number.
+    if connection.execute("select 1 from resolution_entities f where f.kind='account'" + where + " limit 1", scope).fetchone():
+        connection.execute("""insert into _own_moves
+            with registered as (
+                select case_id,card,min(account_number) account from (
+                    select f.case_id,f.account_number,unnest(json_extract_string(f.details_json,'$.reliable_cards[*]')) card
+                    from resolution_entities f where f.kind='account'""" + where + """)
+                where coalesce(account_number,'')<>'' group by case_id,card having count(distinct account_number)=1
+            ), cards as (
+                select * from registered c where not exists(select 1 from card_account_conflicts x where x.case_id=c.case_id and x.card=c.card)
+                  and not exists(select 1 from card_account_bindings b where b.case_id=c.case_id and b.card=c.card and b.account<>c.account)
+            ), ends as (
+                select f.case_id,f.id,f.self_account,f.raw_self_account own,case when f.raw_self_account=f.raw_payer_account then 'out' else 'in' end way,
+                    case when f.raw_self_account=f.raw_payer_account then f.raw_payee_account else f.raw_payer_account end other
+                from ledger_key_flows f where f.raw_self_account in (f.raw_payer_account,f.raw_payee_account)
+                  and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''""" + where + """
+            )
+            select e.case_id,e.id,e.self_account,e.way from ends e join cards c on c.case_id=e.case_id and c.card=e.other
+                left join cards o on o.case_id=e.case_id and o.card=e.own
+            where e.own<>e.other and c.account=coalesce(o.account,e.own)
+              and not exists(select 1 from flows k where k.case_id=e.case_id and k.self_account=e.other)
+              and not exists(select 1 from _own_moves m where m.case_id=e.case_id and m.flow_id=e.id)""", scope * 2)
     connection.execute(f"""create or replace temp table _own_ways as
         select m.case_id,m.flow_id,s.source_id,r.member_path,m.account,{_STATED} direction,
             coalesce(json_extract_string(r.details_json,'$.source_book_kind'),'')='liability' owed
