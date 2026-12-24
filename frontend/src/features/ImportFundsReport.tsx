@@ -64,9 +64,11 @@ function Ranking({ title, rows, currency, direction, onSelect, interactive }: { 
 }
 
 /** File tree is outside this component. Both the outline and its scroll root belong to the right pane. */
-export function ImportFundsReport({ client, scopeSignal, sourceId, memberPath, header, actions, chapter, onChapter, dataVersion = 0 }: {
+export function ImportFundsReport({ client, scopeSignal, sourceId, memberPath, header, actions, chapter, onChapter, dataVersion = 0, figures }: {
   client: FundsCaseClientV1; scopeSignal: AbortSignal; sourceId: string; memberPath: string; header: ReactNode; actions?: FundsHostActionsV1;
   chapter: ImportReportChapter; onChapter: (value: ImportReportChapter) => void; dataVersion?: number;
+  /** The import receipt's own figures for this file, shown with the material it was read from. */
+  figures?: ReactNode;
 }) {
   const [query, setQuery] = useState<FundsReportQueryV1>({ memberPath, page: 1 }), [reload, setReload] = useState(0);
   const [trendMode,setTrendMode]=useState<TrendMode>('combined');
@@ -192,6 +194,7 @@ export function ImportFundsReport({ client, scopeSignal, sourceId, memberPath, h
 
         {data.quality.unattributed_transactions > 0 && <p className="ft-report-meta">另有 {data.quality.unattributed_transactions} 笔未取得本方角色，不计本方收支。</p>}
         <section {...section('integrity')} className="ft-report-section"><h4>一、资料与核验 <span className="ft-report-meta">{data.perspective === 'own_ledger' ? '本方账簿' : '交易端点'} · 来源 {count(data.quality.source_records)} 条 · 关联 {count(data.quality.selected_transactions)} 笔</span></h4>
+          {figures}
           <ImportTable fillToSlot autoSize revealAfterFit={revealTables} textMaxWidth={220} className="ft-report-grid ft-material-grid" label="检材资料，可上下左右滚动" headings={['检材名称','文件名','文件大小','数据行数','SHA256 校验值']} widths={[200,240,100,100,240]}><tbody><tr>
             <td data-fit-text><ImportCellValue fullValue={data.scope.material_origin_name ? `${data.scope.material_name || '未登记'}\n原检材名称：${data.scope.material_origin_name}` : data.scope.material_name ? undefined : '历史原件尚未登记检材编号'}>{data.scope.material_name || '—'}</ImportCellValue></td>
             <td data-fit-text><ImportCellValue>{data.scope.filename}</ImportCellValue></td>
