@@ -202,6 +202,25 @@ def test_a_failure_beside_a_reason_or_a_code_is_still_a_failure():
         assert table_status.status(values) == "not_happened", values
 
 
+@pytest.mark.parametrize("heading,value,succeeded", [
+    ("是否拒付", "否", False), ("处理状态", "已处理", False), ("处理状态", "处理完成", False), ("处理结果", "有效", False),
+    ("处理结果", "退款成功", False), ("处理结果", "受理成功", False), ("响应信息", "短信发送成功", False), ("响应信息", "上一笔交易成功", False),
+    ("到账标志", "是", True), ("入账标志", "Y", True), ("交易结果", "交易成功(00)", True), ("交易结果", "成功[0000]", True),
+    ("响应信息", "交易成功，已入账", True), ("交易结果", "0000-交易成功", True), ("处理结果", "处理成功", True), ("是否失败", "否", True),
+    ("是否成功", "是", True), ("交易结果", "已完成", True)])
+def test_what_beside_a_failure_says_that_the_payment_went_through(heading, value, succeeded):
+    """Without a balance: counted with a question beside a success, no payment beside anything else."""
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易状态", heading]
+    for order in (1, -1):
+        rows = [headers, *([f"2030-04-01 09:0{number}:00", OWN, PEER, f"{number + 5}.00", "出", "CNY", state, value]
+                           for number, state in enumerate(("成功", "交易失败:余额不足", "成功")))]
+        plan = table_import.parse(_csv(*(lambda head, *body: (head, body))(*(row[::order] for row in rows))), suffix=".csv",
+                                  _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
+        [record] = [record for record in plan["records"] if record["source_row"] == 3]
+        assert record["reason_code"] == ("transaction_valid" if succeeded else "failed_transaction")
+        assert ("amount_sign_question" in record["details"]) == succeeded
+
+
 # A blank cell is no record (user ruling of 2026-12-24).
 
 def test_a_status_column_blank_throughout_is_not_provided(client, make_case):

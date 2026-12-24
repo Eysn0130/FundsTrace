@@ -61,6 +61,9 @@ _OWN = "(?:本笔|该笔|此笔|本次|本行|本交易)?"
 _END = "[。.!！]?"
 _DONE = re.compile(f"(?:0+[-:：])?{_OWN}{_DEED}*(?:(?:已经|已){_DEED}+(?:成功|完成|完毕)?|(?:已经|已|处理)?(?:成功|完成|完毕)|"
                    "已处理|有效|ok|succ(?:ess|eeded)?)[。.!！]?")
+# A part of a cell that says its transaction itself went through: 已处理, 处理完成 and 有效 may stand beside a failure.
+_WENT_THROUGH = re.compile(f"{_OWN}(?:{_DEED}*(?:已经|已){_DEED}+(?:成功|完成|完毕)?|{_DEED}*(?:已经|已)?(?:成功|完成|完毕)|处理成功)|"
+                           "提现已到账|已存入零钱|朋友已收钱|对方已收钱|ok|succ(?:ess|eeded)?")
 _NOT_DONE = re.compile(f"{_OWN}(?:交易|订单|业务|款项|资金)*(?:尚未|并未|暂未|仍未|没有|未能|未予|未)(?:实际)?"
                        f"(?:支付|付款|收款|扣款|转账|汇款|划款|划转|入账|记账|到账|过账|上账|成交|执行|发生)(?:成功)?{_END}")
 # A failure and what the cell adds to it (交易失败:余额不足, E001:交易失败); 代付失败退回 names a movement of its own.
@@ -326,13 +329,18 @@ def status(values, *, receipt=False):
 
 
 def _told_success(heading, value, kind):
-    """Whether a status cell writes that its transaction went through: a blank or a bare posting code does not."""
-    if _DONE.fullmatch(value) or value in COUNTED or kind in {"code", "unknown_code", "literal"} and value in {"1", "01"}:
+    """Whether a status cell writes that its transaction went through, a code or more words beside it or not
+    (交易成功(00), 交易成功，已入账). A blank, a bare posting code, 已处理, a refund and 是否拒付 answered 否 do not."""
+    if kind in {"code", "unknown_code", "literal"} and value in {"1", "01"} or _POSTED_FLAG.fullmatch(heading) and value in YES:
         return True
-    if kind in {"reason", "reply", "other"}:
+    if kind == "other" or _ANOTHER.search(value) or _failed(value):
+        return False
+    if any(_WENT_THROUGH.fullmatch(part) for part in _PARTS.split(value)):
+        return True
+    if kind in {"reason", "reply"}:
         return False
     return bool(_ASKS_SUCCESS.fullmatch(heading) and value in YES | {"1", "01"}
-                or _ASKS_FAILURE.fullmatch(heading) and value in NO | {"0", "00"})
+                or _ASKS_FAILURE.fullmatch(heading) and "拒付" not in heading and value in NO | {"0", "00"})
 
 
 def without_denials(text):
