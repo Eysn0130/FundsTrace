@@ -11,6 +11,7 @@ import re
 
 from .. import counterparty, db, funds_projection
 
+FULL = "[0-9]{10,}"  # A whole number, as account_keys reads one. 8888 may be anyone's.
 _SOURCE = "select f.* from effective_flows f where f.case_id=?"
 TABLES = {
     # The two ends the canvas draws each record between.
@@ -64,7 +65,8 @@ def load(connection, case_id, insert):
 
 
 def _parties(seen):
-    """Ends that are one party: one account as the case resolved it, and one number written with one name.
+    """Ends that are one party: one account as the case resolved it, and one number written with one name, or with
+    one name and none where the number is a whole one.
 
     A number the banks were not named for is resolved apart in each ledger, so that the two ends of one transfer
     between the case's own accounts would seem to be four."""
@@ -90,8 +92,8 @@ def _parties(seen):
             top(key)
             if re.fullmatch(r"[0-9A-Za-z-]+", number):
                 written[number][name].add(key)
-    for names in written.values():
-        if len(names.keys() - {""}) < 2:
+    for number, names in written.items():
+        if len(names.keys() - {""}) < 2 and re.fullmatch(FULL, number):
             join(set().union(*names.values()))
         else:
             for name, keys in names.items():

@@ -1,20 +1,44 @@
 """Who paid whom, where the question says so outright.
 
 林合成付给周测试多少 names both sides and the way between them. A small model often fills in only one of the two and
-answers another question, so the program reads them itself. It reads only what leaves no doubt: two names of the
-case, one verb between them, and nothing that turns the direction round. All else is left to the model.
+answers another question, so the program reads them itself, over what the model filled in. It therefore reads only
+sentences it knows whole: two people and no third, each named once, and between and beside them nothing but the words
+listed here. All else is left to the model.
 """
 import re
 
 _FIRM = r"(?:股份有限公司|有限责任公司|有限公司|股份公司|公司|集团)$"
 _COMMON = re.compile(r"(?:有限|责任|股份|集团|公司|商行|贸易|物流|科技|实业|建材|咨询|代理|中心|经营部|工作室|服务|商贸)+")
-_GIVE = r"(?:付|转|汇|打|借|还|退|支付|划|拨|送|给|转账|汇款|打款|付款|还款|退款)"
-# Words between the first name and the verb that change nothing of who pays.
-_TURNS = re.compile("收|从|被|向|欠|让|叫|替|帮|代|跟|和|与|同|及|、|除|不是|或")
-_FOR = ("替", "帮", "代", "让", "叫", "被", "由")
-_PAYS = re.compile(rf"(?P<rest>[^，,。？?！!；;：:\n]{{0,16}}?){_GIVE}+(?:过|了|到|入|向|往|给|钱|款|账)*")
-_TO = re.compile(r"(?P<rest>[^，,。？?！!；;：:\n]{0,16}?)[向往](?:了)?")
-_GOT = re.compile(r"(?P<rest>[^，,。？?！!；;：:\n]{0,16}?)(?:收(?:到|过|了|取|进)*|(?:从|由))")
+_STOP = "，,。.？?！!；;：:"
+_NUMBER = "[0-9零〇一二两三四五六七八九十]"
+# When, how often and how surely: nothing that says who.
+_DATE = rf"(?:{_NUMBER}{{1,4}}(?:年|月份?|[日号])|今年|去年|前年|本月|上个?月|上午|下午|晚上|凌晨|[以之]?[前后]|到|至|期间|这?一?天|每个?月|每年)"
+# One word is one choice, taken for good: a long question that fits nothing is not tried in every way.
+_WORDS = rf"一共|总共|合计|累计|共计|共|曾经?|陆续|直接|实际|到底|究竟|都|又|也|有没有|是否|是不是|有|在|{_DATE}|名下|(?:的|这个|那个)?(?:银行)?账户|的卡|里"
+_FILL = rf"(?>{_WORDS})*+"
+_MONEY = r"(?:钱|款项?|账)"
+# To pay, but for 借: 借给 lends and 借 alone borrows, which is the other way round.
+_PAY = r"(?:支付|付款|付|转账|转|汇款|汇|打款|打|划|拨|退款|退|还款|还|送)"
+_DONE = r"(?:过|了|出|去|来|完)*"
+_GAVE = re.compile(rf"{_FILL}(?:{_PAY}{_DONE}{_MONEY}?(?:给|到|往|入|进)?|借{_DONE}{_MONEY}?给)了?{_FILL}")
+_GIVE = re.compile(rf"{_FILL}给了?")
+_TOWARD = re.compile(rf"{_FILL}[向往给]")
+_GOT = re.compile(rf"{_FILL}收(?:到|过|了|取|进)*{_FILL}")
+_FROM = re.compile(rf"{_FILL}[从由]")
+_THEN_PAID = re.compile(rf"{_FILL}{_PAY}")
+_THEN_GOT = re.compile(rf"(?:那里?|那儿|处|手里)?{_FILL}(?:收|拿|得)")
+_BEFORE = re.compile(rf"(?>请问?|帮我|麻烦|我想知道|想知道|查一?下?|看一?下?|问一?下?|核对一?下?|本案|案里|那么?|从|{_WORDS})*+")
+# What may follow the second of the two, for the name to end there and to be all that is meant: not 的妻子, 和丁, 以外的人.
+_AFTER = re.compile(
+    rf"$|[{_STOP}]|{_PAY}|一共|总共|合计|共|有|是|多少|几|{_MONEY}|过|了|吗|呢|没有|超过|不到|不足|大于|小于|大额|{_NUMBER}+(?:\.[0-9]+)?[万千百元块]|美元|人民币|港币|港元|欧元|最|每|{_DATE}|名下|账户|"
+    r"的(?:$|[" + _STOP + rf"]|{_MONEY}|(?:货|运|租|借|退|还|尾|定|首付|预付|工程|服务|咨询|手续|材料|保证|押|往来)(?:款|费|金)|工资|流水|转账|汇款|金额|总额|合计|一共|总共|共|是|有|多少|几|那?笔|最|每|大额|超过|{_DATE})")
+_RETURNED = re.compile("还(?:了|过|回|清|款|钱|多少|没|欠)|归还|退(?:了|过|回|还|款)|返还|收回|要回|借")
+# All that may stand beside the two and the verb where their whole sum is asked for, and nothing narrower.
+_PLAIN = re.compile(rf"(?>请问?|帮我|麻烦|我想知道|想知道|查一?下|看一?下|{_PAY}|借给|给|过|了|到|入|向|往|从|由|钱|款项?|收|取|进|那里?|的|一共|总共|合计|累计|共|都|是|有|没|多少|几|笔|次|总额|金额|吗|呢|啊|元|[{_STOP}和项数])*+")
+# Beside the one own person named, words that make the question another's, everyone's, or everyone else's.
+_WIDER = re.compile("除|不算|不含|不包括|不计|不要|以外|之外|其他|其它|其余|别的|别人|占|本案|全案|案里|案件|整个|所有|全部人|各|分别|双方|两人|比")
+_NOT_THEIRS = r"(?:[和及与或跟同、]|的(?!{ok}))"
+_THEIRS = rf"(?:{_MONEY}|账户|卡|流水|支出|收入|付出|转账|汇款|开支|往来|进账|出账|钱|总|合计|一共|总共|$|[{_STOP}])"
 
 
 def _surfaces(names):
@@ -30,49 +54,57 @@ def _surfaces(names):
                if not any(form in other for other in names if other != one)}, **whole}
 
 
-# All that may stand beside the two and the verb where their whole sum is asked for, and nothing narrower.
-_PLAIN = re.compile(rf"(?:请问?|帮我|麻烦|我想知道|查一?下|看一?下|{_GIVE}|过|了|到|入|向|往|从|由|钱|款项?|收|取|进|那里?|的|一共|总共|合计|共|都|是|有|没|多少|几|笔|次|总额|金额|吗|呢|啊|元|[，,。？?！!、和])*")
+def _said(db, question):
+    """(the question run together, [(name, where it starts and ends)], the case's own people among them)."""
+    question = re.sub(r"[\s“”\"'「」]", "", question)
+    rows = db.execute("""select distinct name,own from parties where name is not null and length(name)>1
+            and contains(?,right(regexp_replace(name,?,''),2))
+        union select distinct n.number,p.own from party_numbers n join parties p on p.party=n.party
+            where length(n.number)>5 and contains(?,n.number)""", [question, _FIRM, question]).fetchall() if question else []
+    surfaces = _surfaces({name for name, _ in rows})
+    found = re.finditer("|".join(map(re.escape, sorted(surfaces, key=len, reverse=True))), question) if surfaces else ()
+    return question, [(surfaces[one[0]], one.start(), one.end()) for one in found], {name for name, mine in rows if mine}
 
 
-def plain(db, question):
-    """(payer, payee) where the question asks for no more than what the one paid the other in all, or ()."""
-    pair, _ = read(db, question)
-    rest = re.sub(r"[\s“”\"'「」]", "", question)
-    names = {one: one for name in pair for one in ({name} | {name[at:] for at in range(1, len(name) - 2)} | {re.sub(_FIRM, "", name)})}
-    for one in sorted(names, key=len, reverse=True):
-        rest = rest.replace(one, "")
-    return pair if pair and _PLAIN.fullmatch(rest) else ()
+def _pair(question, found):
+    if len(found) != 2 or found[0][0] == found[1][0]:
+        return ()
+    (first, start, end), (second, again, last) = found
+    before, between, after = re.split(f"[{_STOP}]", question[:start])[-1], question[end:again], question[last:]
+    if not _BEFORE.fullmatch(before) or not (_AFTER.match(after) or _THEN_GOT.match(after)):
+        return ()
+    if _GAVE.fullmatch(between):
+        return () if _RETURNED.search(after) else (first, second)
+    if _GIVE.fullmatch(between) or _TOWARD.fullmatch(between):
+        # 给周测试转了多少: the verb comes after, and 借 there would turn it round.
+        paid = _THEN_PAID.match(after)
+        if paid:
+            return () if _RETURNED.search(after[paid.end():]) else (first, second)
+        plain = between.rstrip("了").endswith("给") and re.match(rf"了?{_FILL}(?:多少|几|{_MONEY})", after)
+        return (first, second) if plain and not _RETURNED.search(after) else ()
+    if _GOT.fullmatch(between) or _FROM.fullmatch(between) and _THEN_GOT.match(after):
+        return () if _RETURNED.search(after) else (second, first)
+    return ()
 
 
 def read(db, question):
     """((payer, payee) or (), the one own person named where the case has several or "")."""
-    question = re.sub(r"[\s“”\"'「」]", "", question)
-    if not question:
+    question, found, own = _said(db, question)
+    people = {name for name, _, _ in found}
+    if len(people) != 1 or not people <= own or _WIDER.search(question):
+        return _pair(question, found), ""
+    beside = _NOT_THEIRS.format(ok=_THEIRS)
+    if any(re.match(beside, question[end:]) or re.search("(?:[和及与或跟同、替帮代让叫]|通过|经由?)$", question[:start]) for _, start, end in found):
         return (), ""
-    rows = db.execute("""select distinct name,own from parties where name is not null and length(name)>1
-            and contains(?,right(regexp_replace(name,?,''),2))
-        union select distinct n.number,p.own from party_numbers n join parties p on p.party=n.party
-            where length(n.number)>5 and contains(?,n.number)""", [question, _FIRM, question]).fetchall()
-    own = {name for name, mine in rows if mine}
-    surfaces = _surfaces({name for name, _ in rows})
-    if not surfaces:
-        return (), ""
-    pattern = re.compile("|".join(map(re.escape, sorted(surfaces, key=len, reverse=True))))
-    found = list(pattern.finditer(question))
-    people = list(dict.fromkeys(surfaces[one[0]] for one in found))
-    pairs = set()
-    for one, two in zip(found, found[1:]):
-        first, second, between = surfaces[one[0]], surfaces[two[0]], question[one.end():two.start()]
-        after = question[two.end():two.end() + 12]
-        if first == second or question[:one.start()].endswith(_FOR):
-            continue  # 替周测试付给丁 is not paid by 周测试.
-        if (match := _PAYS.fullmatch(between)) and not _TURNS.search(match["rest"]) and not re.search(_GIVE, match["rest"]):
-            pairs.add((first, second))
-        elif (match := _TO.fullmatch(between)) and not _TURNS.search(match["rest"]) and re.match(rf"(?:一共|总共|共|都)*{_GIVE}(?!钱?的)", after) and not re.match("借", after):
-            pairs.add((first, second))
-        elif (match := _GOT.fullmatch(between)) and not _TURNS.search(match["rest"]) and (
-                between[-1] not in "从由" or re.match("(?:那里?|那儿|处|手里)?(?:一共|总共|共)*(?:收|拿|得)", after)):
-            pairs.add((second, first))
     several = db.execute("select count(distinct label) from parties where own").fetchone()[0] > 1
-    alone = people[0] if several and len(people) == 1 and people[0] in own else ""
-    return (pairs.pop() if len(pairs) == 1 else ()), alone
+    return (), people.pop() if several else ""
+
+
+def plain(db, question):
+    """(payer, payee) where the question asks for no more than what the one paid the other in all, or ()."""
+    question, found, _ = _said(db, question)
+    pair = _pair(question, found)
+    rest = question
+    for _, start, end in reversed(found):
+        rest = rest[:start] + rest[end:]
+    return pair if pair and _PLAIN.fullmatch(rest) else ()
