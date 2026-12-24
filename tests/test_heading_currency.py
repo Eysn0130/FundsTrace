@@ -46,9 +46,11 @@ def test_beside_any_other_code_the_domestic_one_stays_open(other):
 
 
 def test_a_foreign_note_keeps_the_domestic_code_open():
+    """The rows count with the code as written, neither the yuan nor the currency named."""
     rows = [_row(i, currency="01") for i in range(4)]
     width = [""] * (len(HEAD) - 1)
-    assert not _read(rows, above=[["币种：美元", *width]])
+    assert [row["currency"] for row in _read(rows, above=[["币种：美元", *width]])] == ["01"] * 4
+    # The amount's own heading in a foreign currency leaves the amount itself unread.
     assert not _read(rows, head=[*HEAD[:4], "交易金额(美元)", *HEAD[5:]])
 
 

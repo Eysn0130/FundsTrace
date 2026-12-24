@@ -953,8 +953,9 @@ def test_a_last_cell_shorter_than_those_above_is_left_blank_and_asked_about():
 
 
 def test_rows_that_stand_a_column_right_of_their_headings_are_held_and_told_so():
-    head = ["客户号", "客户名称", "账号", "交易日期", "交易时间", "借贷标志", "现转", "交易金额", "账户余额", "对手账号", "", ""]
-    row = ["", "", "合成甲", OWN, "20240105", "102030", "借", "转", "10.00", "90.00", PARTY]
+    # The certificate's number then stands under 账号, as an account might.
+    head = ["客户号", "客户名称", "证件号码", "账号", "交易日期", "交易时间", "借贷标志", "现转", "交易金额", "账户余额", "对手账号", "", ""]
+    row = ["", "", "合成甲", "110000199001010011", OWN, "20240105", "102030", "借", "转", "10.00", "90.00", PARTY]
     plan = table_import.parse(tsv(head, [*row, ""], [*row, ""], row, end=""), suffix=".tsv", _structure_reading=True, _amount_sign=True,
                               _auto_event_profile=True, _retain_physical_csv=True, _ordinary_source_posting=True)
     held_rows = [record for record in plan["records"] if record["disposition"] == "unresolved"]
@@ -999,6 +1000,22 @@ def test_an_account_the_end_of_the_file_may_have_cut_is_given_to_nobody(above, l
     record, booked_row = _last_record([*WHOLE, "对方账号", "备注", ""], rows, [*OLDEST_LAST, last], "")
     assert (str(booked_row["amount"]), booked_row["payee_account"]) == ("50.00", last if taken else "")
     assert ("cut_tail_question" in record["details"]) is not taken
+
+
+@pytest.mark.parametrize("last, end", [("3", "\n"), ("3", ""), ("10013", "\n")])
+def test_a_short_number_moved_to_the_end_is_no_counterparty_account(last, end):
+    rows = _with(OLDEST_FIRST, ["S1", PARTY, *NEVER], ["S2", PARTY, *NEVER])
+    record, booked_row = _last_record([*WHOLE, "流水号", "对方账号", "积分", "备注"], rows, [*OLDEST_LAST, "S3", last], end)
+    assert (str(booked_row["amount"]), booked_row["payee_account"]) == ("50.00", "") and "cut_tail_question" in record["details"]
+
+
+@pytest.mark.parametrize("last", ["交易", "已撤", "未成"])
+def test_a_state_as_long_as_those_above_may_still_be_a_longer_one_cut(last):
+    """Newest first the balance goes on by the row above's amount, which says nothing of this row."""
+    rows = _with(NEWEST_FIRST, ["成功", *NEVER], ["成功", *NEVER])
+    record, _row = _last_record([*WHOLE, "交易状态", "备注", ""], rows, [*NEWEST_LAST, last], "")
+    assert (record["disposition"], record["reason_code"]) == ("unresolved", "row_width")
+    assert _last_record([*WHOLE, "交易状态", "备注", ""], rows, [*NEWEST_LAST, "成功"], "")[0]["disposition"] == "accepted"
 
 
 @pytest.mark.parametrize("heading, above, last", [

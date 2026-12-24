@@ -5014,16 +5014,18 @@ def _cut_blanks(row, headings, full, entries, candidates, *, ended):
     if not ended:
         if end in amounts | balances | times and not _whole_last_cell(row, end, [other[:len(row)] for other in entries], candidates, joined=""):
             return None
-        known = text in above[end] and not longer or lengths == {len(text)}
+        # A state as long as those above may still be a longer one cut (交易失败): only the row's own balance vouches for it.
+        known = text in above[end] and not longer or (
+            any(_balance_joins(entries[-1], row, amounts, [balance]) in {"later", "both"} for balance in balances if balance <= end)
+            if end in statuses else lengths == {len(text)})
         if end in counting - amounts - balances - times - booked and not known:
             return None
         if end in parties and not known or len(text) < min(lengths) or longer and text not in above[end]:
             untaken[end] = "cut"
-    # A number of a column further right may stand in the account's place, unless it is as long as those written there.
+    # What a column further right holds may stand in the account's place, unless it is as long as those written there.
     for column in parties:
         if (column <= end and column not in untaken and (cell := row[column].strip()) and cell not in above[column]
-                and (any(_NUMBER_HEADING.search(heading) for heading in headings[len(row):]) and len(cell) not in lengths
-                     if column == end else moves(column))):
+                and (len(cell) not in lengths if column == end else moves(column))):
             untaken[column] = "moved"
     return untaken
 
@@ -5038,14 +5040,19 @@ def _shifted(row, candidates):
     amounts = [item for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ()) if "index" in item]
     numbers = {"decimal", "digits"}
 
-    def told(step):
-        """Whether a flag or an own account is read there."""
-        return any(table_amount_sign.flag_word(_enum(cell(item, step))) for item in candidates.get("direction", ()) if "index" in item) or any(
-            _cell_kind(cell(item, step)) == "number" for field in ("self_account", "self_card") for item in candidates.get(field, ()) if "index" in item)
+    def told():
+        """Whether the flag is read there and not here, or, where neither is one, the own account (under 账号 a certificate's number may stand)."""
+        flags = [{bool(table_amount_sign.flag_word(_enum(cell(item, step)))) for item in candidates.get("direction", ()) if "index" in item}
+                 for step in (0, 1)]
+        if True in flags[0] | flags[1]:
+            return True not in flags[0]
+        own = [{_cell_kind(cell(item, step)) == "number" for field in ("self_account", "self_card") for item in candidates.get(field, ()) if "index" in item}
+               for step in (0, 1)]
+        return True in own[1] and True not in own[0]
     return bool(table_structure_reading.exported_codes() and row and not _text(row[0]) and days and amounts
                 and _time(cell(days[0], 0)) is None and _time(cell(days[0], 1)) is not None
                 and not any(_cell_kind(cell(item, 0)) in numbers for item in amounts)
-                and any(_cell_kind(cell(item, 1)) in numbers for item in amounts) and told(1) and not told(0))
+                and any(_cell_kind(cell(item, 1)) in numbers for item in amounts) and told())
 
 
 def _cut_tail(rows, start, last, candidates, *, ended):
@@ -14750,6 +14757,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     currency_reason = (f"{'表前' if preamble_row <= header_no else '原表'}第 {preamble_row} 行写明的币种与原列不一致，"
                                        "金额待核。")
                 elif (block_currency and in_block and result is not None and result["currency"] != block_currency
+                      and not (parsed_details.get("currency_basis") or "").startswith(OPEN_CURRENCY_BASIS)
                       and not (sign_reading and _booked_amount(row, headers, row_candidates, declared_account_currency))):
                     # Two foreign currencies contradict each other alike; a card's booked currency is told apart below.
                     question = currency_questions.get(block_line)
@@ -14798,6 +14806,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         and any((index, item.get("index")) in code_asked for item in row_candidates.get("currency", ()))):
                     currency_reason = "本行币种写01或001，同行人民币金额不相等，或同列另以别的写法写人民币，不能确认为人民币，金额待核。"
                     question = _currency_question(index, row)
+                if (currency_reason and result is not None and not booked and _block_currency_read()
+                        and parsed_details.get("currency_basis") in {DOMESTIC_CODE_CNY_BASIS, DOMESTIC_CODE_BASIS}):
+                    # 01 is the yuan's by custom alone: where the source names a foreign currency it is a code nobody
+                    # can read, and keeps no payment out.
+                    code = next(filter(None, (_text(_value(row, item)) for item in row_candidates.get("currency", ()))))
+                    result = {**result, "currency": code}
+                    parsed_details.update(currency_basis=f"{OPEN_CURRENCY_BASIS}（原格：{code}）", reason=currency_reason.replace("金额待核", "本行照常计入，币种待定"),
+                                          flow_sha256=flow_digest(result), **({unit_statement_reading.CURRENCY_QUESTION_FIELD: question} if question else {}))
+                    parsed_details.pop("source_ledger_evidence", None)
+                    currency_reason = None
                 if currency_reason:
                     result, disposition, reason = None, "unresolved", "invalid_currency"
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,

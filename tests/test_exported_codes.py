@@ -177,9 +177,14 @@ def test_the_code_alone_or_beside_a_foreign_currency_is_the_yuan(code):
     assert _money(plan) == [("CNY", "10.00", "out"), ("USD", "20.00", "out")] and _open(plan) == [4]
 
 
-def test_a_foreign_heading_still_keeps_the_code_from_the_yuan():
-    rows = [["账号：" + OWN, "币种：美元", *[""] * 4], HEAD, ["2024-01-03 10:00:00", OWN, OTHER, "出", "001", "10.00"]]
-    assert _money(_read(*rows)) == [] and _held(_read(*rows))
+@pytest.mark.parametrize("above", [["账号：" + OWN, "币种：美元"], ["美元账户交易明细", ""], ["币种：美元", ""]])
+@pytest.mark.parametrize("code", ["001", "XYZ"])
+def test_a_foreign_heading_still_keeps_the_code_from_the_yuan(above, code):
+    """The row counts with its code as written."""
+    rows = [[*above, *[""] * 4], HEAD, ["2024-01-03 10:00:00", OWN, OTHER, "出", code, "10.00"]]
+    plan = _read(*rows)
+    assert _money(plan) == [] and not _held(plan) and [row["currency"] for row in plan["rows"]] == [code]
+    assert any({"currency_question", "amount_sign_question"} & set(record["details"]) for record in plan["records"])
 
 
 def _asked(plan):
@@ -546,7 +551,8 @@ def test_a_transaction_report_writes_01_received_and_02_paid():
 
 
 @pytest.mark.parametrize("note", ["01付 02收", "资金收付标志：01-资金付出，02-资金收入", "1-付 2-收", "01=转出，02=转入", "01-汇出 02-汇入",
-                                  "01、02分别表示付、收", "付-01 收-02"])
+                                  "01、02分别表示付、收", "付-01 收-02", "01-取款，02-存款", "01：往账 02：来账", "01表示扣款，02表示增加",
+                                  "01-减少 02-增加", "01=OUT 02=IN", "01-Debit，02-Credit"])
 def test_a_source_that_says_otherwise_of_the_codes_is_not_read_so(note):
     assert _report("02", "01", note=note) == []
 
