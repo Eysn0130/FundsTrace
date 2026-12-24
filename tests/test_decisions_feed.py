@@ -241,3 +241,25 @@ def test_a_calibration_that_cannot_be_read_ends_the_feed_instead_of_repeating_it
     domain.queue = queue = make_queue(Runtime())
     queue.feed(case_id)
     assert queue.wait_idle(5) and tries == [1] and domain.lists == 0
+
+
+def test_a_case_being_listed_reads_as_busy_until_its_positions_are_known(monkeypatch, make_queue, make_case):  # noqa: F811
+    from threading import Event
+    domain, case_id, listing, go = Pairs(monkeypatch, names(1)), make_case(), Event(), Event()
+
+    def pending(case):
+        listing.set()
+        assert go.wait(20)
+        return []
+    monkeypatch.setitem(decision_queue._feeds, "pair", decision_queue.Feed(pending, domain.ask))
+    runtime = Runtime()
+    domain.queue = queue = make_queue(runtime)
+    queue.feed(case_id)
+    assert listing.wait(20)
+    try:
+        assert queue.state(case_id) == {"busy": True, "waiting": None, "pending": []}
+        runtime.state = "unavailable"
+        assert queue.state(case_id)["busy"] is False
+    finally:
+        go.set()
+    assert queue.wait_idle(20) and queue.state(case_id)["busy"] is False
