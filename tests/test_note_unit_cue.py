@@ -225,3 +225,18 @@ def test_only_a_unit_written_for_the_amounts_themselves_settles_an_unclear_line(
 def test_a_line_of_its_own_speaks_for_the_table(place):
     line = ",".join("本表金额以万元列示" if index == place else "" for index in range(11))
     assert amounts(ledger(line)) in (["300000.00", "500000.00", "100000.00"], [])
+
+
+# Review of eb79e5ba: a formula is read by the result the workbook stored.
+@pytest.mark.parametrize("note", TABLE_NOTES)
+def test_an_amount_written_as_a_formula_is_an_amount(note):
+    from test_formula_results import _workbook
+
+    def read(last):
+        rows = [["账号：6217000000000001001"], ["交易时间", "交易金额", "余额", "对方账号", "对方户名", "摘要", "备注"],
+                ["2026-07-01 10:00:00", -30.5, 170, "", "", "取现", ""], ["2026-07-02 10:00:00", -50.5, 119.5, "", "", "取现", ""],
+                ["2026-07-03 10:00:00", "=0-10.5", "=C4-10.5", "", "", "取现", last]]
+        plan = table_import.parse(_workbook(rows, {"B5": ("", "-10.5"), "C5": ("", "109")}), suffix=".xlsx",
+                                  profile=table_import.VOUCHER_REFERENCE_PROFILE, _structure_reading=True, _amount_sign=True)
+        return [str(row["amount"]) for row in plan["rows"]]
+    assert len(read("")) == 3 and read(note) == read("")

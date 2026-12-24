@@ -473,3 +473,21 @@ def test_a_figure_that_says_yuan_still_agrees_with_yuan():
 def test_a_yuan_written_in_the_currency_column_is_a_unit_in_either_script(cell):
     from app import table_import
     assert not table_import._names_currency(cell) and table_import._names_currency("人民币")
+
+
+@pytest.mark.parametrize("note", ["本表金额单位为万元", "金额单位：万元", "漏万，金额单位见附页"])
+@pytest.mark.parametrize("word,amount", [("元", "1250.00"), ("分", "12.50"), ("万元", "12500000.00")])
+def test_the_answer_settles_the_line_it_was_asked_about(note, word, amount):
+    """A broken line holds the table for a unit question; whatever the answer is, its words do not weigh against it."""
+    broken = (ACCOUNT, "", "", "", "", "", note)
+    content = _table(NOTED, _record("1250", "N1", ""), broken, _record("1250", "N2", ""))
+    held, booked = _rows(_read(content), "table.csv")
+    assert booked == [] and "unknown_unit" in held
+    assert _rows(_read(content, units={("table.csv", 1): {3: word}}), "table.csv")[1] == [(amount, "2026-03-01")] * 2
+
+
+@pytest.mark.parametrize("line", [(ACCOUNT, "", "", "", "", ""), ("合计", "", "2500", "", "", "")], ids=["broken", "total"])
+def test_a_line_speaking_of_itself_holds_only_itself_answered_or_not(line):
+    content = _table(NOTED, _record("1250", "N1", ""), (*line, "本笔金额以万元列示"), _record("1250", "N2", ""))
+    for units in ({}, {"units": {("table.csv", 1): {3: "元"}}}):
+        assert _rows(_read(content, **units), "table.csv")[1] == [("1250.00", "2026-03-01")] * 2

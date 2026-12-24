@@ -198,20 +198,23 @@ _DAY = re.compile(r"[0-9]{1,4}([-/.])[0-9]{1,2}\1[0-9]{1,4}(?:[ t].*)?")
 _ENDS = tuple(f"{side}_{what}" for side in ("counter", "payer", "payee") for what in ("account", "card"))
 
 
-def entry_row(row, candidates, column=None):
-    """What a row below a heading is, read without the cell at ``column`` (from 0): a transaction (True), a line
-    that writes nothing else (False), or neither provably (None) (v3).
+def line_kind(row, candidates, column=None):
+    """What a row below a heading is, read without the cell at ``column`` (from 0): a "posting", a "note" that
+    writes nothing else, a "broken" posting, or "unclear" (a total, labels, a footer) (v3).
 
     What a transaction says of units outside its own amount, currency and unit columns is a remark and sets
     nothing. A line of its own speaks for the table. Whatever lies between, a total, a footer of labels or a
     broken posting, is never settled by its look: its words scale nothing, and hold the table for a question.
-    A transaction has a time and an amount that are read, or one of them beside a known side and a number of an
+    The answer settles a broken posting; a total or a footer must still agree with it. A transaction has a time and an amount that are read, or one of them beside a known side and a number of an
     account or of its own; a cell that is nothing but a total leaves it open."""
     reading = source.table_structure_reading
 
     def cells(*fields):
-        return [row[item["index"]] for field in fields for item in candidates.get(field, ())
-                if "index" in item and item["index"] < len(row) and item["index"] != column]
+        # A formula is read by the result the workbook stored, as the row's fields are.
+        found = [row[item["index"]] for field in fields for item in candidates.get(field, ())
+                 if "index" in item and item["index"] < len(row) and item["index"] != column]
+        return [cell.stored if isinstance(cell, source._WorkbookValue) and cell.formula and cell.stored is not None else cell
+                for cell in found]
 
     def text(cell):
         return unicodedata.normalize("NFKC", source._text(cell)).strip()
@@ -231,19 +234,20 @@ def entry_row(row, candidates, column=None):
 
     others = [cell for index, cell in enumerate(row) if index != column and text(cell)]
     if not others:
-        return False
+        return "note"
     if any(reading.total_cell(text(cell)) or reading.running_total_cell(text(cell)) for cell in others):
-        return None
+        return "unclear"
     timed = any(source._time(cell) is not None or _DAY.fullmatch(text(cell).casefold()) for cell in cells("trade_time"))
     amounts = cells(*_MOVEMENT)
     valued = any(map(money, amounts))
     named = any(map(number, cells("self_account", "self_card", "trade_no", *_ENDS)))
     side = any(map(flag, cells("direction"))) or any(map(money, cells("income_amt", "expense_amt")))
-    if timed and valued:
-        # A date beside a bare count (2026-08-01, 4) shows nothing more.
-        return True if (named or side or any(map(money, cells("balance")))
-                        or any(re.search("[.][0-9]", text(cell)) for cell in amounts)) else None
-    return True if (timed or valued) and side and named else None
+    balanced = any(map(money, cells("balance")))
+    if (timed and valued and (named or side or balanced or any(re.search("[.][0-9]", text(cell)) for cell in amounts))
+            or (timed or valued) and side and named):
+        return "posting"
+    # A date beside a bare count (2026-08-01, 4) shows nothing more than a footer does.
+    return "broken" if named or side or valued and balanced else "unclear"
 
 
 def stated_amounts(candidates):
@@ -263,7 +267,18 @@ def unit_places(candidates, headings):
 def remarked(row, column, candidates, headings):
     """Whether what a cell (its column from 0) says of units is a transaction's remark, which sets nothing (v3)."""
     return (unit_statement_reading.version() >= 3 and column not in unit_places(candidates, headings)
-            and entry_row(row, candidates, column) is True)
+            and line_kind(row, candidates, column) == "posting")
+
+
+def outweighed(row, column, candidates, headings):
+    """Whether an answered unit stands whatever this cell says: the remark of a transaction, whole or broken, the
+    second being what the question asked about; and the words of a line that speaks of itself alone
+    (本笔, 本行), which hold that line in ``collect`` (v3)."""
+    if unit_statement_reading.version() < 3 or column in unit_places(candidates, headings):
+        return False
+    kind, value = line_kind(row, candidates, column), source._raw(row[column])
+    return kind in {"posting", "broken"} or (
+        kind == "unclear" and isinstance(value, str) and (_statement(value) or ("",))[0] in {"本行", "本笔"})
 
 
 _INSPECTION = re.compile(r"(?:19|20)[0-9]{2}年计量器具([一-鿿]{0,4})检(?:费)?")
@@ -432,7 +447,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
     bound = {(proof["parent_row"], column) for proof in (tiers or {}).values()
              if proof["version"] == 2 and proof["status"] == "verified"
              for column, _, _, role, unit in proof["columns"] if role in _MONEY and unit}
-    claims, texts = [], {}
+    claims, texts, answerable = [], {}, set()
     separate_effects = profile in source.CSV_DIRECT_ORIGINAL_PROFILES
     if separate_effects:
         from .source_posting_scope import complete_event_statement
@@ -524,12 +539,14 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         if pos > region and remarked(rows[pos - 1], col - 1, maps[region], rows[region - 1]):
             continue
         if (unit_statement_reading.version() >= 3 and pos > region and col - 1 not in unit_places(maps[region], rows[region - 1])
-                and entry_row(rows[pos - 1], maps[region], col - 1) is None):
+                and (kind := line_kind(rows[pos - 1], maps[region], col - 1)) in {"broken", "unclear"}):
             # Neither a posting nor a line of its own: its words scale nothing, and hold the table for
             # a question unless every amount column has its unit written; 本笔 and 本行 hold their own row.
             if stated_amounts(maps[region]):
                 continue
             scope, subject = scope if scope in {"本行", "本笔"} else "", ""
+            if kind == "broken" and not scope:
+                answerable.add((pos, col))
         # R1 (unit_statement_reading; advisor's ruling on 8b303ad): in a valid
         # record row, an unmapped or summary cell whose cue the former reading
         # no longer finds once its closed narrative phrases are removed states
@@ -588,13 +605,17 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                     bool(source._text(cell)) for cell in rows[pos-1]) == 1:
                 for possible in (region, boundaries[following]):
                     claim = _Claim((pos, col, "", subject, unit, bool(signed_contract)))
-                    claim.text = texts[pos, col]
+                    claim.text = ANSWERABLE if (pos, col) in answerable else texts[pos, col]
                     by_region[possible, 0].append(claim)
                 continue
         claim = _Claim((pos, col, scope, subject, unit, bool(signed_contract)))
-        claim.text = texts[pos, col]
+        claim.text = ANSWERABLE if (pos, col) in answerable else texts[pos, col]
         by_region[region, location].append(claim)
     return by_region
+
+
+# The remark of a broken posting: it asks for the unit, and the answer need not repeat it.
+ANSWERABLE = "answerable"
 
 
 class _Claim(tuple):

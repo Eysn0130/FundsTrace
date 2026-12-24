@@ -8764,9 +8764,9 @@ def _unit_speech(rows, header_rows, places, headers, first, candidates):
     and, where a figure itself says yuan, in the money columns (``_unit_places``); None among them for
     text that may name a scale and is not read whole. A row with a value in its money or its time column
     only may be a note that happens to stand there: its text counts too, and in a whole record what opens
-    by stating the unit or stands as one in the currency column. A transaction's remark never does
-    (table_movement_units.remarked). Read once for all regions of one layout."""
-    from .table_movement_units import _record_row, remarked
+    by stating the unit or stands as one in the currency column. The remark of a
+    transaction, whole or broken, never does (table_movement_units.outweighed). Read once for all regions of one layout."""
+    from .table_movement_units import _record_row, outweighed
     named = headers
     money, times, columns, currencies = places
     records = money | times
@@ -8788,7 +8788,7 @@ def _unit_speech(rows, header_rows, places, headers, first, candidates):
                                    or index in currencies and _names_currency(cell)):
                 continue  # a unit read above, a figure, or a currency
             if ((_UNIT_STATEMENT if whole and index not in currencies else _UNIT_SPEECH).search(text)
-                    and not (number > first and remarked(row, index, candidates, named))):
+                    and not (number > first and outweighed(row, index, candidates, named))):
                 found.add(_noted_factor(text))
     return found
 
@@ -8801,11 +8801,11 @@ def _unit_contradicted(row, candidates, headers, speech):
     if not answered:
         return False
     factors = {item["factor"] for item in answered}
-    from .table_movement_units import remarked
+    from .table_movement_units import outweighed
     currencies = _currency_columns(candidates)
     noted = {factor for index, cell in enumerate(row) if isinstance(_raw(cell), str)
              and not (index in currencies and _names_currency(cell))
-             and (factor := _noted_factor(_raw(cell))) is not None and not remarked(row, index, candidates, headers)}
+             and (factor := _noted_factor(_raw(cell))) is not None and not outweighed(row, index, candidates, headers)}
     return any(found - factors or len(factors) > 1 for found in (noted, speech()) if found)
 
 
@@ -8914,7 +8914,9 @@ def _stated_units(candidates, path, header_row, headers):
 
 
 def _units_answered(row, candidates, notes):
-    """Whether this row's money cells are all on the one answered scale, and every note (``notes()``) gives just that."""
+    """Whether this row's money cells are all on the one answered scale, and every note (``notes()``) gives just that,
+    but for the remark of a broken posting (table_movement_units.ANSWERABLE)."""
+    from .table_movement_units import ANSWERABLE
     fields = {*table_financial.MONEY_FIELDS, *table_contracts.MONEY_FIELDS}
     written = [item for field in fields & candidates.keys() for item in candidates[field] if "index" in item]
     if not any(item.get("unit_stated") for item in written):
@@ -8924,7 +8926,7 @@ def _units_answered(row, candidates, notes):
     if len(factors) != 1 or None in factors:
         return False
     texts = notes()
-    return bool(texts) and all(text and _noted_factor(text) in factors for text in texts)
+    return bool(texts) and all(text == ANSWERABLE or text and _noted_factor(text) in factors for text in texts)
 
 
 def _stated_day_orders(path, header_row, headers, candidates):
