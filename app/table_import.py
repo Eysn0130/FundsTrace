@@ -7897,9 +7897,9 @@ _ORIGINAL_SOURCES = {original_currency.NAMED: "列名写明", original_currency.
 _FLOAT_TAIL = Decimal("0.000001")
 _OWN_NUMBER_NOTE = re.compile(
     r"(?<![对付收][方款])(?:账号|帐号|卡号|账户|帐户)"
-    r"(?![^0-9*]{0,14}(?:额|日期|时间|打印|期间|电话|热线|经理|合计|小计|累计|机构号|行号|证件))[^0-9*]{0,14}"
+    r"(?![^0-9*]{0,14}(?:额|日期|时间|打印|期间|电话|热线|经理|合计|小计|累计|机构号|行号|证件|编号|联系人|客服|咨询|客户号))[^0-9*]{0,14}"
     # The number is no date or period (账户对账单 2026-01-01至2026-01-31).
-    r"(?!(?:19|20)[0-9]{2}-?[01][0-9]-?[0-3][0-9](?![0-9]))([0-9*][0-9* -]{6,}[0-9])")
+    r"(?!(?:19|20)[0-9]{2}(?:-[0-9]{1,2}-[0-9]{1,2}(?![0-9])|[01][0-9][0-3][0-9](?![0-9]|-[0-9]{4}-)))([0-9*][0-9* -]{6,}[0-9])")
 
 
 class _OriginalPair:
@@ -8004,9 +8004,10 @@ class _OriginalPair:
         account = account[0] if len(account) == 1 else None
 
         def stated(at, cells):
-            # The own account a line outside the postings names holds for those below it. A line with a currency
-            # is a posting that left its date out, whatever account its remark names.
-            if self.currency_of(cells):
+            # The own account a line outside the postings names holds for those below it. A line with both
+            # amounts and a currency is a posting that left its date out, whatever account its remark names.
+            if (self.currency_of(cells) in _ISO_CURRENCIES and self.moved(cells)
+                    and self.figure(cells, self.original, rounded=True)[0] is not None):
                 return False
             note = _OWN_NUMBER_NOTE.search("".join(map(_text, cells)))
             if note and (not self.books or self.books[-1] != re.sub("[ -]", "", note[1])):

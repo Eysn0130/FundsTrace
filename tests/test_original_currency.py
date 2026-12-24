@@ -496,6 +496,7 @@ def test_a_yuan_sign_does_not_outweigh_the_balance():
 
 
 @pytest.mark.parametrize("note", ("账户对账单 2026-01-01至2026-01-31", "账户交易明细 20260101-20260131",
+                                  "账户对账单 2026-1-1至2026-1-31",
                                   "如有疑问请联系账户经理13800000000", "账户服务热线 4008888888", "账户合计 12345678.00"))
 def test_a_date_a_telephone_or_a_total_is_no_account(note):
     first, second = ledger(), ledger(rows=6, equal=False)
@@ -532,3 +533,16 @@ def test_an_undated_posting_still_shows_the_account_currency():
     rows[4][2] = "转至账户6228000000000099"
     plan = read(rows)
     assert {currency for _, currency in flows(plan)} == {"HKD"} and not questions(plan)
+
+
+@pytest.mark.parametrize("rest", (("户名", "甲", "币种", "人民币", ""), ("开户行", "某银行", "币种", "人民币", ""), ("", "", "人民币", "", "")))
+def test_an_account_stated_cell_by_cell_parts_the_book(rest):
+    def book(own, second):
+        for row in second[1:]:
+            row[-1] = ""
+        return read([["账号", OWN, *rest], [own[0][0], *own[0][2:]], *([row[0], *row[2:]] for row in own[1:]),
+                     ["账号", OTHER, *rest], *([row[0], *row[2:]] for row in second[1:])])
+    second = ledger(rows=6, equal=False)
+    plan = book(ledger(), second)
+    assert flows(plan)[-6:] == [(value, "USD") for value in column(second, "原币金额")] and len(questions(plan)) == 6
+    assert "HKD" not in {currency for _, currency in flows(book(ledger(own="HKD"), second))[-6:]}
