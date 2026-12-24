@@ -166,21 +166,20 @@ describe('columns mapped by the models\' agreement', () => {
   });
 });
 
-test('a verified two-judge summary is mapped once and can be withdrawn before committing', async () => {
+test('an adopted summary is mapped once and can be withdrawn before committing', async () => {
   const next = 'b'.repeat(32);
   const receipt = `${revision.slice(0, 12)}:0:1:c2`;
   const proposed = { ...decision('model_header_choice'), position: receipt, field: 'summary' as const,
-    admission: 'auto' as const, gate: { material_version: 'import-column-use-v13', threshold_basis: 'summary_column_holdout',
-      measurement_sha256: 'f'.repeat(64) }, agreement: { admitted: true },
-    proof: { kind: 'summary_column_agreement', version: 'summary-column-v3' } };
+    admission: 'auto' as const, gate: { threshold_basis: 'calibrated_unit' }, agreement: { admitted: true },
+    proof: { kind: 'assessed_column', level: 'assessed', calibration_sha256: 'f'.repeat(64) } };
   const client = clientFor([
     { planned: true, pending: 0, decisions: [proposed], questions: [{
       member_path: 'table.csv', header_row: 1, column: 2, field: 'C2', position: receipt, state: 'decided',
       reason: null, reason_class: null }] },
     { revision: next, planned: true, pending: 0, decisions: [{ ...proposed, status: 'frozen' }] },
   ]);
-  vi.mocked(client.preview).mockResolvedValue({ ...preview, automatic: true });
-  const evidence = { ...summary({ summary: columns[1] }).mapping_evidence[0], basis: 'model_agreed' };
+  vi.mocked(client.preview).mockResolvedValue({ ...preview, automatic: false });
+  const evidence = { ...summary({ summary: columns[1] }).mapping_evidence[0], basis: 'model_verified' };
   const revised = { ...preview, column_questions: 0, ready_evidence: { ...preview.ready_evidence!, revision: next },
     table_summary: { ...preview.table_summary!, mapping_evidence: [...preview.table_summary!.mapping_evidence!, evidence] } };
   vi.mocked(client.repreview).mockResolvedValueOnce(revised as ImportPreview);
@@ -369,6 +368,24 @@ it('reopens an automatically imported single table for review without adopting a
   expect(client.repreview).not.toHaveBeenCalled();
 });
 
+it.each([['model_verified', true], ['header_alias', false]])(
+  'offers another look at any column adopted unaided once its confirmed import is done (%s)', async (basis, offered) => {
+    const client = clientFor([{ planned: true, decisions: [] }]);
+    const source = { ...confirmed, table_summary: { ...confirmed.table_summary!,
+      mapping_evidence: confirmed.table_summary!.mapping_evidence!.map(entry =>
+        entry.field === 'self_account' ? { ...entry, basis } : entry) } };
+    client.preview = vi.fn(async () => source);
+    client.job = vi.fn(async () => ({ case_id: '1', import_id: preview.import_id, stage: 'done', source_available: true,
+      result: { ok: 2, batch_id: '45', source_id: preview.import_id, table_summary: source.table_summary } })) as unknown as FundsCaseClientV1['job'];
+    client.previewLateColumns = vi.fn();
+    const imported = show(client);
+    await screen.findByText(/已识别 3 \/ 3 个字段/);
+    fireEvent.click(screen.getByRole('button', { name: '开始导入' }));
+    await waitFor(() => expect(imported).toHaveBeenCalledTimes(1));
+    if (offered) await screen.findByRole('button', { name: '重新核对字段' });
+    else expect(screen.queryByRole('button', { name: '重新核对字段' })).toBeNull();
+  });
+
 it('does not present an old later-region suggestion under a first-region label', async () => {
   const later = { ...decision('model_header_choice'), position: 'old-later', field: 'counter_name' as const,
     scope: { ...decision('model_header_choice').scope, header_row: 4, region_last_row: 9 } };
@@ -509,7 +526,7 @@ it('reads the original ready positions without repreviewing or asking again', as
 
 it('can explicitly withdraw a frozen summary from history before renewing the revision', async () => {
   const frozen = { ...decision('model_header_choice'), field: 'summary' as const, status: 'frozen' as const,
-    agreement: { withdrawable: true }, proof: { kind: 'summary_column_agreement' } };
+    agreement: { withdrawable: true }, proof: { kind: 'assessed_column' } };
   const client = clientFor([{ planned: true, decisions: [frozen] }]);
   client.repreview = vi.fn(async () => ({ ...preview, ready_evidence: { ...preview.ready_evidence!, revision: 'b'.repeat(32) } }));
   const mapping = { ...preview.mapping, summary: columns[1] };
@@ -605,7 +622,7 @@ it.each([
 
 it('shows restored locations without using the old withdrawal or confirmation', async () => {
   const frozen = { ...decision('model_header_choice'), position: 'old', field: 'summary' as const,
-    status: 'frozen' as const, agreement: { withdrawable: true }, proof: { kind: 'summary_column_agreement' } };
+    status: 'frozen' as const, agreement: { withdrawable: true }, proof: { kind: 'assessed_column' } };
   const client = clientFor([{ planned: true, read_only: true, decisions: [frozen, decision('model_header_choice')] }]);
   const ready = { ...preview, surface: 'v1', stage: 'ready', source_available: true, request: { ready_revision: revision } };
   client.imports = vi.fn(async () => ({ case_id: '1', items: [ready] })) as unknown as FundsCaseClientV1['imports'];
