@@ -365,20 +365,21 @@ def _whole_number(number):
 
 
 def _short_accounts(case_id, held):
-    """The short numbers that keep a ledger or stand in the register: (one account each, two holders' at two banks).
+    """The short numbers that keep a ledger or stand in the register: (one account each, two holders').
 
     ``held`` is {number: {(bank, holder)}} as those rows state them. A bank left out or written another way
-    parts nothing; two banks that give the number to two holders do.
+    parts nothing of one holder; two holders share a number only where the bank is stated and the same.
     """
     if case_id is not None:
-        for row in db.q_raw("""select distinct self_account number,coalesce(self_name,'') holder from flows
-                where case_id=? and length(self_account)<?""", [case_id, _SHORTEST_ACCOUNT]):
-            held[row["number"]].add(("", row["holder"]))
+        for row in db.q_raw("""select distinct self_account number,coalesce(self_name,'') holder,
+                    coalesce(case self_account when payer_account then payer_bank when payee_account then payee_bank end,'') bank
+                from flows where case_id=? and length(self_account)<?""", [case_id, 2 * _SHORTEST_ACCOUNT]):
+            held[row["number"]].add((row["bank"], row["holder"]))
     joined, parted = set(), set()
     for number, stated in held.items():
         if _complete_number(number) and not _whole_number(number):
-            named = [(bank, holder) for bank, holder in stated if bank and holder]
-            apart = any(holder != other and not bank.startswith(second) and not second.startswith(bank)
+            named = [(bank, holder) for bank, holder in stated if holder]
+            apart = any(holder != other and not (bank and second and (bank.startswith(second) or second.startswith(bank)))
                         for bank, holder in named for second, other in named)
             (parted if apart else joined).add(number)
     return joined, parted
@@ -770,30 +771,54 @@ def _compute(evidence, *, collect_endpoints=True, staging=None):
     return _project(evidence, collect_endpoints, staging)
 
 
-def _card_accounts(registered, beside, accounts, parents, one_child, whole):
-    """{number: its node}, {number: every account stated for it} for the full numbers that are cards or subaccounts.
+def _card_accounts(registered, beside, accounts, one_child, whole):
+    """{number: its node}, {card: its account}, {number: every account stated for it} for cards and subaccounts.
 
     Judged once for the case, whichever table, side or column writes the number and in whichever order the
     files came: the account register says whose card it is, and where that is silent the own rows that write
-    a card beside their account do. It is that account's node where they name one account; it stays its own
-    where they name several, where the number is an account itself, or where the account has subaccounts and
-    nothing says which. A number that is not ``whole`` keeps the reading of its own source.
+    a card beside their account do. It is that account's node where they name one account, also through
+    another card of it; it stays its own where they name several, where the register holds the number as an
+    account or where two numbers name each other. A number that is not ``whole`` keeps the reading of its own source.
     """
     nodes = {child: _entity_id("", "subaccount", child) for child in one_child}
     claims = {child: {node} for child, node in nodes.items()}
-    accounts = accounts | parents | {account for ledgers in beside.values() for account in ledgers}
+    stated = {}
     for card in registered.keys() | beside.keys():
         ledgers = registered.get(card) or beside[card]
-        if card in nodes or not whole(card) or not all(map(whole, ledgers)):
-            continue
-        account = next(iter(ledgers))
-        if len(ledgers) == 1 and card not in accounts and account not in parents:
-            claims[card] = {nodes.get(account, account)}
+        if card not in nodes and whole(card) and all(map(whole, ledgers)):
+            stated[card] = ledgers
+    named = {card: next(iter(ledgers)) for card, ledgers in stated.items() if len(ledgers) == 1 and card not in accounts}
+
+    def account_of(number):
+        """The end of the chain; None where it runs in a circle."""
+        seen = set()
+        while number in named:
+            if number in seen:
+                return None
+            seen.add(number)
+            number = named[number]
+        return number
+
+    for card in [card for card in named if account_of(card) is None]:
+        seen, number = [], card
+        while number in named and number not in seen:
+            seen.append(number)
+            number = named[number]
+        if number == card:
+            stated[card] = stated[card] | {card}
+    for card in [card for card in named if len(stated[card]) > 1]:
+        del named[card]
+    owners = {}
+    for card, ledgers in stated.items():
+        ends = {account_of(account) for account in ledgers}
+        if len(ends) == 1 and card not in accounts and card not in ends:
+            [owners[card]] = ends
+            nodes[card] = nodes.get(owners[card], owners[card])
+            claims[card] = {nodes[card]}
         else:
+            nodes[card] = card
             claims[card] = {card, *ledgers}
-    for card, stated in claims.items():
-        nodes[card] = next(iter(stated)) if len(stated) == 1 else card
-    return nodes, claims
+    return nodes, owners, claims
 
 
 def _stated_cards(case_id):
@@ -819,7 +844,7 @@ def _project(evidence, collect_endpoints, staging):
         source_conflicts += bool(data.get("_source_scope_conflict"))
         if data["role"] == "account":
             declarations.append((source_id, data))
-            if data["account"] and len(data["account"]) < _SHORTEST_ACCOUNT:
+            if data["account"] and len(data["account"]) < 2 * _SHORTEST_ACCOUNT:
                 held[data["account"]].add((data["bank"], data["name"]))
         elif data["role"] == "subaccount":
             parent_claims.append((source_id, data))
@@ -829,7 +854,7 @@ def _project(evidence, collect_endpoints, staging):
                     if item["account"] and item["card"] and item["account"] != item["card"]:
                         typed_cards[item["card"]].add(item["account"])
                     own = item["account"] or item["card"]
-                    if own and len(own) < _SHORTEST_ACCOUNT:
+                    if own and len(own) < 2 * _SHORTEST_ACCOUNT:
                         held[own].add((item["bank"], item["name"]))
                 if item["account"] and item["identifier_type"] == "account":
                     stated_accounts.add(item["account"])
@@ -892,12 +917,9 @@ def _project(evidence, collect_endpoints, staging):
     # A number not written whole is read as a card only among the tables without typed evidence.
     short = {card: accounts for card, ledgers in beside.items() if (accounts := ledgers - typed_cards.get(card, set()))}
     beside = {card: beside.get(card, set()) | typed_cards.get(card, set()) for card in beside.keys() | typed_cards.keys()}
-    nodes, claims = _card_accounts(registered, beside, {item["account"] for _, item in declarations} | child_parent.keys(),
-                                   parent_numbers | {parent for _, parent in parent_accounts}, one_child, whole)
-    owners = {}
-    for card in nodes.keys() - one_child:
-        if nodes[card] != card:
-            [owners[card]] = registered.get(card) or beside[card]
+    nodes, owners, claims = _card_accounts(
+        registered, beside, {item["account"] for _, item in declarations} | child_parent.keys()
+        | parent_numbers | {parent for _, parent in parent_accounts}, one_child, whole)
     if case is not None:
         # Two holders' number is one of theirs where a table without typed evidence writes it.
         apart = {number: {number, *(_entity_id(bank, "account", number) for bank, _ in held[number] if bank)} for number in parted}

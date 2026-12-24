@@ -857,16 +857,18 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
     minutes = {int(key) for key in time_precision.whole_minutes(case_id, stamps)}
     # Only the mirror caller supplies active same-side decisions. A copy
     # cannot erase a competing movement, a different balance or a clock
-    # of different precision, even if a user linked the records.
+    # of different precision, even if a user linked the records. One of the two may leave
+    # the counterparty out, and each may print the account under another of its numbers.
     copies = set()
     if same_side:
         affected = set(same_side) | set(same_side.values())
         by_id = {r["id"]: r for r in records if r["id"] in affected}
         fields = ("self_account", "payer_account", "payee_account", "currency", "amount",
-                  "balance", "trade_time", "trade_time_utc", "raw_self_account")
+                  "balance", "trade_time", "trade_time_utc")
         copies = {key for key, kept in same_side.items() if key in by_id and kept in by_id
                   and (key in days) == (kept in days) and (key in minutes) == (kept in minutes)
-                  and all(by_id[key][name] == by_id[kept][name] for name in fields)}
+                  and all(by_id[key][name] == by_id[kept][name] or name in ("payer_account", "payee_account")
+                          and not (by_id[key][name] and by_id[kept][name]) for name in fields)}
 
     def reach(row):
         stamp, flow_id = row["trade_time"], int(row["id"])

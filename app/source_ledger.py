@@ -242,7 +242,7 @@ def install_source_views(connection):
     # A card a table states beside its own account, and beside no other
     # account, is that account's card (F34): flows naming the card are read on
     # the account. A card stated beside two accounts names neither (a binding,
-    # F48). A number that is itself the account of another card stays its own.
+    # F48).
     # A case with typed sources judges each number once for every table
     # (card_accounts, evidence_resolution), so its rows are read there.
     # A user's "same" answer about a payment to such a number and the receipt
@@ -258,9 +258,7 @@ def install_source_views(connection):
           and not exists(select 1 from resolution_state r where r.case_id=c.case_id)""")
     connection.execute("""create or replace view card_account_bindings as
         select case_id,card,account from card_accounts
-        union all select case_id,card,account from card_account_statements
-        union all select distinct s.case_id,s.card,s.card from card_account_statements s
-            join card_account_statements a on a.case_id=s.case_id and a.account=s.card""")
+        union all select case_id,card,account from card_account_statements""")
     connection.execute("""create or replace view card_account_aliases as
         select case_id,card,min(account) account from (
             select case_id,card,account from card_account_bindings
