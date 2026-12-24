@@ -22,13 +22,11 @@ WRITTEN = [*OWN, *OTHERS, *CARDS, *SPELLED, *PARTIAL, "0000", "无", "", None]
 ENTITIES = [*OWN[:2], *OTHERS[:2], "acct:1", "acct:O'Neil"]
 
 
-def _stated_cards(number, pick, typed):
+def _stated_cards(number, pick):
     """The cards a record states beside a number. Two cards name one account each: one by its plain number, one
     where source and record write both apart. The third is stated beside two accounts, by the second in another
-    writing only, and the rest beside several: they name none. A record whose ends are ``typed`` names no card's
-    account, so that what one states beside the first card leaves it its account."""
-    if typed and number == OWN[1]:
-        return [CARDS[0]]
+    writing only, and the rest beside several: they name none. A case that has judged its cards reads them from
+    ``card_accounts`` alone, whatever the records state."""
     if number in (OWN[0], _spaced(OWN[0])):
         return [CARDS[0]]
     if number == _spaced(OWN[1]):
@@ -59,13 +57,13 @@ def _fill(case_id, seed):
                               pick.choice(["CNY", "USD"]), "摘要", own, pick.choice(["甲", "乙", ""])])
         if pick.random() < .15:
             rows["ledger"].append([case_id, flow, pick.choice(WRITTEN), "丙", None])
-        if typed := pick.random() < .4:
+        if pick.random() < .4:
             rows["endpoints"] += [[case_id, flow, role, pick.choice(ENTITIES), "confirmed", "", pick.choice(["", *OWN]),
                                    pick.choice(["", *CARDS]), pick.choice(["confirmed", "missing", "conflict"])]
                                   for role in pick.sample(["payer", "payee", "self", "counter"], pick.randint(1, 4))]
         for role, number in (("payer", payer), ("payee", payee), ("self", own)):
             if number and pick.random() < .3:
-                rows["cards"] += [[case_id, flow, role, number, card] for card in _stated_cards(number, pick, typed)]
+                rows["cards"] += [[case_id, flow, role, number, card] for card in _stated_cards(number, pick)]
         rows["partials"] += [[case_id, flow, number, pick.choice([*OWN, *CARDS, *OTHERS]), "t"]
                              for number in sorted({payer, payee, own} & set(PARTIAL)) if pick.random() < .7]
         if payer and payer == payee and pick.random() < .8:
@@ -73,11 +71,16 @@ def _fill(case_id, seed):
     rows["spellings"] = [[case_id, raw, account] for raw, account in SPELLED.items()]
     rows["decided"] = [[case_id, card, pick.choice(OWN), f"d{card}"] for card in CARDS[3:]]
     rows["entities"] = [[case_id, entity, "account", entity, entity, "银行", "{}"] for entity in ENTITIES[::2]]
+    if seed >= 10:
+        rows["judged"] = [[case_id, CARDS[0], OWN[0]], [case_id, CARDS[1], OWN[1]], [case_id, CARDS[2], OWN[2]], [case_id, CARDS[2], OWN[3]]]
+        rows["state"] = [[case_id, "judged"]]
+        rows["cards"] += [[case_id, flow, "self", OWN[3], CARDS[0]] for flow in ids[:5]]
     tables = {"flows": "flows(id,case_id,batch_id,trade_no,trade_time,payer_name,payer_account,payer_bank,payee_name,"
                        "payee_account,payee_bank,amount,balance,currency,summary,self_account,self_name)",
               "ledger": "source_ledger_index(case_id,flow_id,counter_account,counter_name,counter_bank)",
               "endpoints": "resolved_endpoints", "cards": "flow_source_cards", "partials": "account_partials",
-              "spellings": "account_spellings", "decided": "mirror_card_aliases", "entities": "resolution_entities"}
+              "spellings": "account_spellings", "decided": "mirror_card_aliases", "entities": "resolution_entities",
+              "judged": "card_accounts", "state": "resolution_state(case_id,revision)"}
     if _moves_kept():
         tables["moves"] = "own_transfers"
     with db.transaction() as con:
@@ -173,8 +176,8 @@ def test_an_account_holding_most_of_the_case_is_read_from_the_whole_case(make_ca
             "select * from effective_flows where case_id=? and self_account=?", [case_id, account])
 
 
-KNOWN = {"account_partials", "account_spellings", "batches", "flow_source_cards", "flow_sources", "flows", "import_members",
-         "import_records", "import_source_operations", "import_sources", "mirror_card_aliases", "resolution_entities",
+KNOWN = {"account_partials", "account_spellings", "batches", "card_accounts", "flow_source_cards", "flow_sources", "flows", "import_members",
+         "import_records", "import_source_operations", "import_sources", "mirror_card_aliases", "resolution_entities", "resolution_state",
          "resolved_endpoints", "source_ledger_index"}
 
 

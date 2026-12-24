@@ -77,7 +77,7 @@ def _joins(role):
 _ROLES = ("payer", "payee", "self")
 # One row a record. For each endpoint: the number as written, the ledger it is read as, the ledger a rule
 # may rest on, and the steps of the reading. Filter by ``case_id`` (and ``id``) outside.
-# ``tied``: the card is the account's where a row writes both and the tables tie it to no other account.
+# ``tied``: the card is the account's where a row of a ledger or of the account register writes both and the tables tie it to no other account.
 # ``answered``: the cards an answer makes an account's, and whether only a model gave it.
 FLOW_LEDGERS = (f"""with tied as materialized (select a.case_id,a.card,a.account from card_account_aliases a
         where exists(select 1 from card_account_bindings b
@@ -151,6 +151,19 @@ def readings(case_id, flow_ids):
                 left join account_spellings a on a.case_id=c.case_id and a.raw=c.own_account
                 where c.case_id=? and coalesce(k.account,c.own_card) in (select unnest(?::varchar[]))
                 group by all""", [case_id, cards]):
+                stated[(row["card"], row["account"])] = (
+                    tuple((place["s"], place["r"]) for place in row["places"]), row["n"])
+            wanted = [card for card in cards if not any(card == known for known, _ in stated)]
+            for row in db.q_raw("""with held as (select b.card,b.account from card_account_bindings b
+                    where b.case_id=? and b.card in (select unnest(?::varchar[]))), registered as (
+                    select r.source_id,r.record_no,
+                        json_extract_string(json_extract_string(r.details_json,'$.resolution_evidence'),['$.account','$.card','$.role']) said
+                    from import_records r join evidence_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.active
+                    where r.case_id=? and r.disposition='auxiliary' and exists(select 1 from held))
+                select h.card,h.account,count(*) n,list(struct_pack(s:=r.source_id,r:=r.record_no)
+                    order by r.source_id,r.record_no)[1:3] places
+                from held h join registered r on r.said[3]='account' and r.said[1]=h.account and r.said[2]=h.card group by all""",
+                                [case_id, wanted, case_id]) if wanted else ():
                 stated[(row["card"], row["account"])] = (
                     tuple((place["s"], place["r"]) for place in row["places"]), row["n"])
             for row in db.q_raw("""select card,account,list(decision_id order by decision_id) decisions

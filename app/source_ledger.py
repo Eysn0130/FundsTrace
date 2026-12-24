@@ -255,8 +255,9 @@ def install_source_views(connection):
     # A card a table states beside its own account, and beside no other
     # account, is that account's card (F34): flows naming the card are read on
     # the account. A card stated beside two accounts names neither (a binding,
-    # F48). Sources with typed endpoints keep their own card relations
-    # (evidence_resolution), so their rows state no alias here.
+    # F48).
+    # A case with typed sources judges each number once for every table
+    # (card_accounts, evidence_resolution), so its rows are read there.
     # A user's "same" answer about a payment to such a number and the receipt
     # on an own account states the alias too (mirror_card_aliases, F34 ruling
     # of 2026-12-04); with the answer withdrawn or replaced, it is gone.
@@ -281,10 +282,11 @@ def install_source_views(connection):
 
 # The texts of the views over cards and visible records. Each takes the relations it reads by name, so that one
 # text serves both the view over every record and scoped_flows, which gives it the few records asked for.
-def card_bindings_sql(flows="flows", cards="flow_source_cards", endpoints="resolved_endpoints"):
+def card_bindings_sql(flows="flows", cards="flow_source_cards", judged="card_accounts"):
     return f"""
-        select distinct c.case_id,coalesce(k.account,c.own_card) card,coalesce(a.account,c.own_account) account
-        from (select * from {cards} where (case_id,flow_id) not in (select case_id,flow_id from {endpoints})) c
+        select case_id,card,account from {judged}
+        union all select distinct c.case_id,coalesce(k.account,c.own_card) card,coalesce(a.account,c.own_account) account
+        from (select * from {cards} where case_id not in (select case_id from resolution_state)) c
         join {flows} f on f.case_id=c.case_id and f.id=c.flow_id and f.self_account=c.own_account
         left join account_spellings k on k.case_id=c.case_id and k.raw=c.own_card
         left join account_spellings a on a.case_id=c.case_id and a.raw=c.own_account
