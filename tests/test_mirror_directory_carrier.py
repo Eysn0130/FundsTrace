@@ -370,3 +370,57 @@ def test_a_product_that_names_the_holder_in_brackets_keeps_a_proved_payment_one(
     register(client, cid, ("b.csv", (head + f"2041-01-05 10:00:05,{theirs},{ours},贷,100.00,CNY,S3,SYN-BANK,CLR,PAY,R1\n").encode()))
     stats = client.get("/api/stats", params={"case_id": cid}).json()
     assert (stats["flows"], stats["amount_totals"]) == (2, [{"currency": "CNY", "amount": "130.00"}])
+
+
+@pytest.mark.parametrize("name", ["丙", "合成财富理财合伙企业（有限合伙）", "丙活期", "丙*", "不详"])
+def test_the_name_the_other_ledger_writes_parts_no_two_books(client, make_case, name):
+    """One whole number is one account: what the payee's ledger calls the payer is that ledger's own writing."""
+    from test_ledger_mirror_pairs import counted, track_all
+
+    pay, receive = (row.replace("SYN-A1", "SYN-A-0001").replace("SYN-B2", "SYN-B-0002") for row in (PAY, RECEIVE))
+    cid = make_case("Synthetic F78 name " + name)
+    _folder(client, cid, _settled("payer.csv", pay + ",,"))
+    _folder(client, cid, _settled("payee.csv", receive.replace("甲", name) + ",,"))
+    track_all(client, cid)
+    assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.01"}], 1)
+    # Without a number both books write, the time and the amount alone leave the two for judgment.
+    bare = make_case("Synthetic F78 name alone " + name)
+    _folder(client, bare, _book("payer.csv", pay + ",,"))
+    _folder(client, bare, _book("payee.csv", receive.replace("甲", name).replace("SYN-XFER-001", "SYN-LOCAL-002") + ",,"))
+    track_all(client, bare)
+    assert counted(client, bare) == (2, [{"currency": "CNY", "amount": "200.02"}], 0)
+    assert len(_graph(client, bare)["mirror_pending"]) == 1
+
+
+@pytest.mark.parametrize("name", ["理财产品（王五存款）", "定期一本通（王五东城支行）"])
+@pytest.mark.parametrize("order,expected", [("R1", (2, "130.00", 0)), ("", (3, "230.00", 1))])
+def test_another_persons_name_beside_one_number_folds_nothing_without_a_shared_reference(client, make_case, name, order, expected):
+    """100.00 in both ledgers and 30.00 in the payer's, whose line names somebody else for the payee's whole number.
+    The number is the payee's account. The shared reference proves the 100.00 one payment; the time and the
+    amount alone leave the two records waiting for judgment."""
+    head = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,交易币种,交易流水号,参考号机构,参考号渠道,参考号业务域,跨账簿事件参考号\n"
+    ours, theirs, scope = "SYN-A-0001,甲", "SYN-B-0002,李四", f"SYN-BANK,CLR,PAY,{order}" if order else ",,,"
+    cid = make_case(f"Synthetic other name {name} {order}")
+    register(client, cid, ("a.csv", (head + f"2041-01-05 10:00:00,{ours},{theirs},借,100.00,CNY,S1,{scope}\n"
+                                     f"2041-01-08 10:00:00,{ours},SYN-B-0002,{name},借,30.00,CNY,S2,,,,\n").encode()))
+    register(client, cid, ("b.csv", (head + f"2041-01-05 10:00:05,{theirs},{ours},贷,100.00,CNY,S3,{scope}\n").encode()))
+    from test_ledger_mirror_pairs import track_all
+    track_all(client, cid)
+    stats, count = client.get("/api/stats", params={"case_id": cid}).json(), expected[0]
+    assert (stats["flows"], stats["amount_totals"]) == (count, [{"currency": "CNY", "amount": expected[1]}])
+    assert len(_graph(client, cid)["mirror_pending"]) == expected[2]
+
+
+@pytest.mark.parametrize("closed", [True, False])
+def test_two_whole_balances_prove_a_payment_whatever_name_the_other_ledger_writes(client, make_case, closed):
+    from test_ledger_mirror_pairs import counted, track_all
+    cid = make_case(f"Synthetic balances beside another name {closed}")
+    header = NUMBERED.rstrip() + ",余额\n"
+    edge = lambda day, own, amount, balance, way: f"2026-01-0{day} 09:00:00,{own},SYN-C-0003,戊,{way},{amount},CNY,,,,{balance}"
+    _folder(client, cid, _book("payer.csv", edge(1, "SYN-A-0001,甲", "1.00", "1000.00", "贷"), PAY.replace("SYN-A1", "SYN-A-0001").replace("SYN-B2", "SYN-B-0002") + ",,,899.99",
+                               edge(3, "SYN-A-0001,甲", "1.00", "898.99", "借"), header=header))
+    received = RECEIVE.replace("SYN-A1", "SYN-A-0001").replace("SYN-B2", "SYN-B-0002").replace("甲", "丙").replace("SYN-XFER-001", "SYN-LOCAL-002") + ",,,600.01"
+    rows = [edge(1, "SYN-B-0002,乙", "1.00", "500.00", "贷"), received, edge(3, "SYN-B-0002,乙", "1.00", "599.01" if closed else "590.01", "借")]
+    _folder(client, cid, _book("payee.csv", *rows, header=header))
+    track_all(client, cid)
+    assert (counted(client, cid)[2], len(_graph(client, cid)["mirror_pending"])) == ((1, 0) if closed else (0, 1))
