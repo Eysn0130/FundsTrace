@@ -13370,6 +13370,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         idle_numbers |= {(region[0], _text(_value(row, item)).strip()) for item in row_candidates.get("trade_no", ())}
                         if disposition == "unresolved":
                             sign_unlocated.add(region)
+                        elif amount_sign_overrides is None and sheet["path"] not in adapted:
+                            sign_options = {**sign_options, "status_override": "supposed", "used": set()}
+                            if (fact := read_row(row)[0][3].get(table_amount_sign.FACT)) is not None and "ends" in fact:
+                                two_ended.append(table_amount_sign.Ended(path=region[0], row=index, **{**fact, "waits": ""}, failed=True))
                     elif disposition == "unresolved":
                         sign_unlocated.add(region)
                     elif (reason == "failed_transaction" and actual_mode == "B" and amount_sign_overrides is None

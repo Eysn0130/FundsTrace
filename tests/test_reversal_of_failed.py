@@ -37,18 +37,29 @@ def test_the_reversal_of_a_failed_payment_counts_nowhere(client, make_case, why,
 
 @pytest.mark.parametrize("why,paid,back", [
     ("the status blank: no record of a failure", {"status": "", "text": "转账", "party": C, "number": "SYN-LONG-6"}, {}),
-    ("another number", {"number": "SYN-LONG-6"}, {}),
-    ("no number", {"number": ""}, {"number": ""}),
+    ("another number, no balance to tell by", {"number": "SYN-LONG-6", "balance": ""}, {"balance": ""}),
+    ("no number and no balance to tell by", {"number": "", "balance": ""}, {"number": "", "balance": ""}),
     ("another amount", {"amount": "21.00"}, {}),
     ("another party", {"party": C}, {}),
     ("after the reversal", {"clock": "09:10:00"}, {}),
-    ("two days before", {"clock": "2030-05-30 09:00:00"}, {}),
+    ("two days before, no balance to tell by", {"clock": "2030-05-30 09:00:00", "balance": ""}, {"balance": ""}),
     ("the balance shows that money came in", {}, {"balance": "125.00"}),
     ("no word", {}, {"text": "转账"}),
 ])
 def test_otherwise_the_row_counts(client, make_case, why, paid, back):
     paired, _, records = _read(client, make_case, _rows(paid, back), HEADERS)
     assert not paired and records[4]["disposition"] == "imported", why
+
+
+@pytest.mark.parametrize("why,paid,back", [
+    ("another number", {"number": "SYN-LONG-6"}, {}),
+    ("no number", {"number": ""}, {"number": ""}),
+    ("two days before", {"clock": "2030-05-30 09:00:00"}, {}),
+])
+def test_a_balance_that_stands_still_says_the_failed_payment_was_taken_back(client, make_case, why, paid, back):
+    """Tied by a balance as by a number, neither row counts, written 失败 or by its code (2026-12-24)."""
+    paired, _, records = _read(client, make_case, _rows(paid, back), HEADERS)
+    assert paired == {4} and records[3]["disposition"] == "non_transaction", why
 
 
 def test_one_failed_payment_answers_one_reversal(client, make_case):

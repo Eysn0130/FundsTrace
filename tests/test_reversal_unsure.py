@@ -287,3 +287,81 @@ def test_a_minus_beside_a_receipt_waits_and_says_why(client, make_case, columns)
     case_id = max(item["id"] for item in (case_id["cases"] if isinstance(case_id, dict) else case_id))
     ledger = source_ledger.selected_rows(case_id)
     assert len(source_ledger.direction_questions(case_id, [row["id"] for row in ledger])) == 1
+
+
+@pytest.mark.parametrize("not_done", ["失败", "2"])
+@pytest.mark.parametrize("why,failed,paid,back,paired,void", [
+    ("a long number of two days before", ("2030-05-30", "SYN-LONG-3"), "SYN-LONG-5", "SYN-LONG-3", False, False),
+    ("a long number of the day before", ("2030-05-31", "SYN-LONG-3"), "SYN-LONG-5", "SYN-LONG-3", False, True),
+    ("a short number of the day before", ("2030-05-31", "3"), "5", "3", False, True),
+    ("a short number of a week before", ("2030-05-25", "3"), "5", "3", True, False),
+])
+def test_a_failed_row_of_the_number_of_a_reversal_is_reached_the_same_however_written(
+        client, make_case, not_done, why, failed, paid, back, paired, void):
+    done, headers = ("成功", HEADERS) if not_done == "失败" else ("1", CODED)
+    rows = [_row("07:00:00", "5.00", "进", party=C, day="2030-05-20", status=done), _row("09:00:00", "20.00", number=failed[1], day=failed[0], status=not_done),
+            _row("09:00:30", "20.00", number=paid, status=done),
+            _row("09:02:00", "20.00", "进", number=back, text="冲正", status=done)]
+    found, flows, _ = _read(client, make_case, rows, headers)
+    assert flows.count((A, B, "20.00")) == (0 if paired else 1), why
+    assert flows.count((B, A, "20.00")) == (0 if paired or void else 1), why
+    assert not paired or found == {4, 5}, why
+
+
+@pytest.mark.parametrize("not_done", ["失败", "2"])
+def test_a_reversal_whose_balance_stands_still_is_of_the_failed_row(client, make_case, not_done):
+    done, headers = ("成功", HEADERS) if not_done == "失败" else ("1", CODED)
+    rows = [_row("08:00:00", "5.00", "进", "105.00", party=C, status=done), _row("09:00:00", "20.00", balance="85.00", status=done),
+            _row("09:01:00", "20.00", balance="85.00", status=not_done), _row("09:02:00", "20.00", "进", "85.00", text="冲正", status=done),
+            _row("23:00:00", "1.00", balance="84.00", party=C, status=done)]
+    _, flows, _ = _read(client, make_case, rows, headers)
+    assert (A, B, "20.00") in flows and (B, A, "20.00") not in flows
+
+
+def test_a_reversal_told_apart_stays_so_where_another_took_back_a_failed_row(client, make_case):
+    """One name for two things made the whole file unreadable."""
+    rows = [_row("09:00:00", "20.00", balance="935", status="1", day="2030-06-02"), _row("13:00:00", "20.00", balance="980", status="2", day="2030-06-02"),
+            _row("09:00:00", "20.00", "进", "1000", text="冲正", status="1", day="2030-06-03"),
+            _row("11:00:00", "30.00", balance="1000", party=C, status="2", day="2030-06-03"),
+            _row("12:00:00", "30.00", "进", "1000", text="冲正", party=C, status="1", day="2030-06-03")]
+    _, flows, _ = _read(client, make_case, rows, CODED)
+    assert (A, B, "20.00") in flows and (C, A, "30.00") not in flows
+
+
+@pytest.mark.parametrize("why,rows,paired", [
+    ("the open one alone, its number", [("09:00:00", "SYN-LONG-7", "处理中"), ("09:02:00", "SYN-LONG-7", "成功")], {2, 3}),
+    ("the open one alone, its number named", [("09:00:00", "SYN-LONG-7", "处理中"), ("09:02:00", "", "成功", "冲正 原交易流水号：SYN-LONG-7")], {2, 3}),
+    ("the open one alone, no number", [("09:00:00", "", "处理中"), ("09:02:00", "", "成功")], {2, 3}),
+    ("a failed one nearer", [("09:00:00", "", "成功"), ("09:01:00", "", "失败"), ("09:02:00", "", "成功")], set()),
+    ("a failed one in the moment of the reversal", [("09:00:00", "", "成功"), ("09:02:00", "", "失败"), ("09:02:00", "", "成功")], set()),
+    ("a failed one before", [("09:00:00", "", "失败"), ("09:01:00", "", "成功"), ("09:02:00", "", "成功")], {3, 4}),
+    ("a failed one after", [("09:00:00", "", "成功"), ("09:03:00", "", "失败"), ("09:02:00", "", "成功")], {2, 4}),
+])
+def test_a_table_of_both_ends_reads_open_and_failed_rows_as_a_ledger_does(client, make_case, why, rows, paired):
+    last = len(rows) - 1
+    table = [[f"2030-06-01 {clock}", *((B, A) if at == last else (A, B)), "20.00", "CNY", number,
+              text[0] if text else "冲正" if at == last else "转账", status] for at, (clock, number, status, *text) in enumerate(rows)]
+    table.append(["2030-06-01 23:00:00", A, C, "1.00", "CNY", "", "转账", "成功"])
+    found, _, records = _read(client, make_case, table, ENDED)
+    assert found == paired, why
+    assert paired or _open(records[last + 2]), why
+
+
+@pytest.mark.parametrize("not_done", ["失败", "2"])
+def test_a_reversal_with_only_a_failed_row_before_it_and_nothing_to_tie_them_counts_and_is_marked(client, make_case, not_done):
+    done, headers = ("成功", HEADERS) if not_done == "失败" else ("1", CODED)
+    rows = [_row("08:00:00", "5.00", "进", party=C, status=done), _row("09:00:00", "20.00", status=not_done),
+            _row("09:02:00", "20.00", "进", text="冲正", status=done)]
+    found, flows, records = _read(client, make_case, rows, headers)
+    assert not found and (A, B, "20.00") not in flows and flows.count((B, A, "20.00")) == 1 and _open(records[4])
+
+
+@pytest.mark.parametrize("not_done", ["失败", "2"])
+@pytest.mark.parametrize("last,counts", [("124.00", True), ("104.00", False)])
+def test_the_balance_after_a_reversal_of_the_number_of_a_failed_row_says_whether_money_came_in(client, make_case, not_done, last, counts):
+    done, headers = ("成功", HEADERS) if not_done == "失败" else ("1", CODED)
+    rows = [_row("08:00:00", "5.00", "进", "105.00", party=C, status=done),
+            _row("09:00:00", "20.00", balance="105.00", number="SYN-LONG-7", status=not_done),
+            _row("09:02:00", "20.00", "进", number="SYN-LONG-7", text="冲正", status=done), _row("23:00:00", "1.00", balance=last, party=C, status=done)]
+    _, flows, records = _read(client, make_case, rows, headers)
+    assert flows.count((B, A, "20.00")) == int(counts) and (not counts or _open(records[4]))
