@@ -140,6 +140,8 @@ class Facts:
     ahead: set = field(default_factory=set)  # What the program read before the model's first look.
     repeats: int = 0
     pair: tuple = ()  # (payer, payee) where the question says outright who paid whom.
+    clear: bool = False  # It asks of nothing but what the one paid the other.
+    shown: bool = False  # The pair's own sum was given: what is asked after it is the model's.
     plain: bool = False  # It asks for no more than their whole sum.
     held: frozenset = frozenset()  # What else `first` was held to.
     alone: str = ""  # The one of the case's several own people the question names.
@@ -447,6 +449,7 @@ class Flows:
             block += (f"\n\n原件 {_text(place.member)} 第 {place.row} 行原格："
                       + "；".join(f"{_text(head)} = {_text(value)}" for _, head, value in cells["列号、原表头、原值"]))
         empty = block.startswith("**没有查到")
+        self.facts.shown = self.facts.shown or self.paired
         if self.answers:
             self.facts.first, self.facts.held = block, self.held
         if again := repeated(self.facts, block):
@@ -959,7 +962,8 @@ class Flows:
         if "pair" not in facts.objected:
             facts.objected.add("pair")
             facts.pair, facts.alone = canvas_pairs.read(db, facts.question)
-            facts.plain = bool(facts.pair) and canvas_pairs.plain(db, facts.question) == facts.pair
+            facts.clear = bool(facts.pair) and canvas_pairs.clear(db, facts.question)
+            facts.plain = facts.clear and canvas_pairs.plain(db, facts.question) == facts.pair
         if {"trade_no", "original", "file"} & given.keys() or given.get("by") == RETURNED:
             return given
         people = {name: given[name] for name in ("payer", "payee", "party") if given.get(name, OWN) not in OWN_WORDS}
@@ -969,10 +973,10 @@ class Flows:
         def one_of(value, names):
             return any(value in one or one in value for one in names)
         payer, payee = facts.pair or ("", "")
-        # Of a question that asks for more, 钱后来转给了谁, the model may have gone on to the next step: only the two
-        # themselves, whichever way round, are put right, or one of them where the question has that one.
-        fits = {"payer": (payer,), "payee": (payee,), "party": facts.pair} if len(people) == 1 and not facts.plain else dict.fromkeys(("payer", "payee", "party"), facts.pair)
-        if facts.pair and (wanted or not facts.first) and all(one_of(value, fits[name]) for name, value in people.items()):
+        # Of a question that asks for more, 转回来多少, the other way round may be the model's next step and no slip.
+        # Once the two have had their sum there, every further question is the model's own.
+        fits = {"payer": (payer,), "payee": (payee,), "party": facts.pair} if not facts.clear else dict.fromkeys(("payer", "payee", "party"), facts.pair)
+        if facts.pair and (wanted and facts.clear or not facts.shown) and all(one_of(value, fits[name]) for name, value in people.items()):
             given = {key: value for key, value in given.items() if key not in ("party", "money")}
             given["payer"], given["payee"] = facts.pair
             if given.get("by") in ("对方", "本方账户"):

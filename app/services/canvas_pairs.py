@@ -43,7 +43,15 @@ _THEIRS = rf"(?:{_MONEY}|账户|卡|流水|支出|收入|付出|转账|汇款|�
 
 
 # After the one name nothing else either: 周测试公司 and 周测试的妻子 are others.
-_ALONE = re.compile(rf"的{_THEIRS}|{_AFTER.pattern}|收|支|进|出|向|往|从|由|给|对外|那|这|本人|自己|借|买|花|拿|得|卡|流水|往来|大概|大约")
+_ALONE = re.compile(rf"{_FILL}(?:的{_THEIRS}|的银行|{_AFTER.pattern}|把|将|主要|总|全年|平均|什么时候|哪|谁|通过|银行|收|支|进|出|向|往|从|由|给|对外|那|这|本人|自己|借|买|花|拿|得|卡|流水|往来|大概|大约)")
+
+
+# The rest of the sentence, whole: when, how much, of what. Any other word may ask of another payment.
+_NARROW = re.compile(rf"(?:{_FILL}(?:{_PAY}|收|拿|得))?(?>给|过|了|的|那?笔|(?:货|运|租|尾|定|首付|预付|工程|服务|咨询|手续|材料|保证|押|往来)(?:款|费|金)|{_MONEY}|一共|总共|合计|累计|共|都|是|有(?!限)|没有|多少|几|次|总额|金额|吗|呢|啊|元|美元|人民币|港币|港元|欧元|超过|不到|不足|大于|小于|以上|以下|大额|{_NUMBER}+(?:\.[0-9]+)?[万千百元块]*|最[大小早晚后多少高低]|第一|哪一?天|什么时候|每|{_DATE}|[{_STOP}])*+")
+
+
+# A longer name that begins with the one: 周测试有色金属公司, 周测试花店. The books have no such party, or it would have been found.
+_LONGER = re.compile(rf"(?:(?!{_PAY}|收到|收了|给|多少|几|共|[的把从向在是{_STOP}]).){{0,10}}(?:公司|集团|商行|店|厂|中心|经营部|工作室)")
 
 
 def _surfaces(names):
@@ -76,7 +84,7 @@ def _pair(question, found):
         return ()
     (first, start, end), (second, again, last) = found
     before, between, after = re.split(f"[{_STOP}]", question[:start])[-1], question[end:again], question[last:]
-    if not _BEFORE.fullmatch(before) or not (_AFTER.match(after) or _THEN_GOT.match(after)):
+    if _LONGER.match(after) or not _BEFORE.fullmatch(before) or not (_AFTER.match(after) or _THEN_GOT.match(after)):
         return ()
     if _GAVE.fullmatch(between):
         return () if _RETURNED.search(after) or _ONWARD.search(after) else (first, second)
@@ -103,7 +111,7 @@ def apart(question, own):
     if len(said) < 2:
         return False
     one = f"(?:{'|'.join(map(re.escape, said))})"
-    beside = re.search(rf"{one}(?:(?:以及|[和及与跟同、，,]){one}){{{len(said) - 1}}}(?!(?:两人|两个|二人|俩|他们)?(?:之间|互|彼此|往来|来往))", question)
+    beside = re.search(rf"{one}(?:(?:以及|[和及与跟同、，,]){one}){{{len(said) - 1}}}(?!(?:两人|两个|二人|俩|他们)?(?:之间|互|相互|彼此|往来|来往))", question)
     return not (beside and all(name in beside[0] for name in said) and all(question.count(name) == 1 for name in said))
 
 
@@ -113,10 +121,19 @@ def read(db, question):
     people = {name for name, _, _ in found}
     if len(people) != 1 or not people <= own or _WIDER.search(question):
         return _pair(question, found), ""
-    if any(not _ALONE.match(question[end:]) or re.search("(?:[和及与或跟同、替帮代让叫]|通过|经由?)$", question[:start]) for _, start, end in found):
+    if any(_LONGER.match(question[end:]) or not _ALONE.match(question[end:]) or re.search("(?:[和及与或跟同、替帮代让叫]|通过|经由?)$", question[:start]) for _, start, end in found):
         return (), ""
     several = db.execute("select count(distinct label) from parties where own").fetchone()[0] > 1
     return (), people.pop() if several else ""
+
+
+def clear(db, question):
+    """Whether nothing after the two asks of anything but this payment, so that sides filled in otherwise are a slip."""
+    question, found, _ = _said(db, question)
+    if not _pair(question, found):
+        return False
+    between, after = question[found[0][2]:found[1][1]], question[found[1][2]:]
+    return bool(_NARROW.fullmatch(after)) and not (_GAVE.fullmatch(between) and re.search("[收拿得]", after))
 
 
 def plain(db, question):

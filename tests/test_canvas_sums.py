@@ -181,6 +181,41 @@ def test_no_word_of_the_question_turns_two_own_people_round(two):
 
 @pytest.mark.parametrize("question, more", [
     ("林合成三月五日付给周测试多少钱？", {"when": "3月5日"}), ("林合成付给周测试一万以下的有多少？", {"under": "10000"})])
+@pytest.mark.parametrize("filled", [{"payer": "周测试"}, {"payer": "周测试", "payee": "林合成"}, {"party": "周测试"}])
+def test_narrowed_the_two_filled_in_wrongly_are_put_right(two, question, more, filled):
+    text = _said(ask := asker(two, question), **filled, **more)
+    assert first(ask(**filled, **more) if "核对条件" in text else text).startswith("林合成 付给 周测试 共 2 笔，合计 CNY 16,000.00。")
+
+
+@pytest.mark.parametrize("question", ["林合成转给周测试多少，转回来多少？", "林合成转给周测试多少，回款多少？", "林合成转给周测试多少，又收了多少？",
+                                      "林合成转给周测试多少，3月10日转回来多少？", "林合成付给周测试的钱占总支出多少？"])
+def test_a_question_of_two_things_leaves_the_second_to_the_model(two, question):
+    turned = {"payer": "周测试", "payee": "林合成"}
+    if "占" not in question:
+        assert first(asker(two, question)(**turned)).startswith("周测试 付给 林合成 共 1 笔，合计 CNY 3,000.00。")
+    ask = asker(two, question)
+    assert first(ask(payer="林合成", payee="周测试")).startswith("林合成 付给 周测试 共 3 笔，合计 CNY 136,000.00。")
+    assert first(ask(**turned)).startswith("周测试 付给 林合成 共 1 笔，合计 CNY 3,000.00。")
+    assert first(ask(**turned, when="3月10日")).startswith("周测试 付给 林合成 共 1 笔，合计 CNY 3,000.00。")
+    assert first(ask(payer="林合成")).startswith("林合成 付出共 5 笔，合计 CNY 184,000.00")
+
+
+@pytest.mark.parametrize("question", [
+    "周测试在3月一共付出多少？", "周测试都把钱转给了谁？", "周测试把钱转给谁了？", "周测试曾经付出多少？", "周测试总支出多少？", "周测试实际付出多少？",
+    "周测试累计付出多少？", "周测试哪天付出最多？", "周测试全年付出多少？", "周测试主要付给谁？", "周测试的银行账户付出多少？", "周测试一共付给几家公司？"])
+def test_the_one_own_person_is_read_in_every_usual_way_of_asking(two, question):
+    from app.services import canvas_pairs
+    assert canvas_pairs.read(case_database.snapshot(two).connection, question) == ((), "周测试")
+
+
+@pytest.mark.parametrize("question", ["周测试进出口公司一共付出多少？", "周测试花店付出多少？", "周测试有限公司付出多少？", "周测试妻子付出多少？"])
+def test_a_longer_name_is_another_party(two, question):
+    from app.services import canvas_pairs
+    assert canvas_pairs.read(case_database.snapshot(two).connection, question) == ((), "")
+
+
+@pytest.mark.parametrize("question, more", [
+    ("林合成三月五日付给周测试多少钱？", {"when": "3月5日"}), ("林合成付给周测试一万以下的有多少？", {"under": "10000"})])
 def test_what_the_question_is_narrowed_to_comes_first(two, question, more):
     ask = asker(two, question)
     whole = ask(payer="林合成")
@@ -232,7 +267,7 @@ def test_two_own_people_side_by_side_still_have_a_way(two):
     paid, got = list(canvas_flows.MONEY)[:2]
     for question in ("林合成和周测试一共付出多少钱？", "林合成、周测试一共付出去多少？"):
         assert "核对条件" in _said(asker(two, question), money=got)
-    for question in ("林合成和周测试之间付了多少钱？", "林合成付给周测试多少？", "林合成可能付给周测试多少？"):
+    for question in ("林合成和周测试之间付了多少钱？", "林合成和周测试相互付了多少？", "林合成付给周测试多少？", "林合成可能付给周测试多少？"):
         assert "核对条件" not in _said(asker(two, question), money=got)
 
 
@@ -266,9 +301,9 @@ def four(client, make_case):
 def test_no_payment_stands_in_two_rows_under_two_names(four):
     """What went out, asked of one: the installed program put 林合成付给 3 个对方 over 林合成付给本方 3 个账户, the same payments."""
     question = "从林合成账户转出的钱，最大的一笔是哪天、给了谁、多少？"
-    whole = [(row["cnt"], Decimal(row["total"])) for row in canvas_totals.all_relation_totals(four)]
-    # Of the six payments five are 林合成's: 70,000.00 went from 周测试 to 丙测试商行.
-    paid = sum(count for count, _ in whole) - sum(count for count, total in whole if total % 70000 == 0), sum(total for _, total in whole if total % 70000)
+    names = {row["payer_account"]: row["payer_name"] for row in db.q_raw("select payer_account,payer_name from effective_flows where case_id=?", [four])}
+    whole = [row for row in canvas_totals.all_relation_totals(four) if names[row["payer"]] == "林合成"]
+    paid = sum(row["cnt"] for row in whole), sum(Decimal(row["total"]) for row in whole)
     for given in {"payer": "林合成", "order": "金额从大到小", "limit": 1}, {"payer": "林合成", "by": "对方"}, {"payer": "林合成", "by": "本方账户"}:
         ask = asker(four, question)
         text = _said(ask, **given)
@@ -317,7 +352,7 @@ def test_that_there_is_none_of_what_was_asked_is_said_first(two):
     ("王某和林合成付给周测试多少？", None), ("林合成付给周测试一万以下的有多少？", (LIN, ZHOU)), ("林合成没付给周测试钱吗？", None), ("林合成给周测试买了多少？", None),
     ("请问2026年3月5日林合成的账户转给周测试几笔？", (LIN, ZHOU)), ("林合成3月以后付给周测试的货款有多少", (LIN, ZHOU)), ("林合成给了周测试多少钱", (LIN, ZHOU)), ("林合成替周测试付给丁测试多少", None), ("林合成不是付给周测试", None),
     ("林合成转给周测试的钱后来转给了谁？", None), ("林合成付给周测试有限公司多少？", None), ("林合成转给周测试多少，还剩多少没还？", None),
-    ("林合成付给周测试的最后一笔是哪天？", (LIN, ZHOU)), ("一共付了多少", None), ("", None)])
+    ("林合成付给周测试有色金属公司多少？", None), ("林合成付给周测试花店多少？", None), ("林合成付给周测试的最后一笔是哪天？", (LIN, ZHOU)), ("一共付了多少", None), ("", None)])
 def test_who_paid_whom_is_read_only_where_it_is_said_outright(two, question, pair):
     from app.services import canvas_pairs
     snap = case_database.snapshot(two)
