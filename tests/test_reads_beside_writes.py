@@ -97,13 +97,16 @@ def test_pages_open_while_a_write_is_running_and_show_what_was_committed(shown, 
 
 def test_every_page_shows_an_operation_as_soon_as_it_is_answered(client, database, make_case, monkeypatch):
     """An import, a verdict, a withdrawal and an import under other columns: the next read is the locked one."""
-    from test_same_side_pending import A2, C2, REVIEW_FILES, _decide, _numbered, _upload, _withdraw
+    from test_identity_dedup_p0 import _table
+    from test_same_side_pending import A2, C2, NUMBER_HEAD, REVIEW_FILES, _decide, _numbered, _upload, _withdraw
     cid = make_case("syn-operations")
     paths = [(f"/api/v1/cases/{cid}/stats", {}), (f"/api/v1/cases/{cid}/flows", {}), (f"/api/v1/cases/{cid}/imports", {}),
              ("/api/account-registry", {"case_id": cid, "with_activity": True}), ("/api/batches", {"case_id": cid}),
              *(("/api/account-registry", {"case_id": cid, "sort": sort, "order": order, "with_activity": True})
                for sort in ("count", "in_amount", "out_amount") for order in ("asc", "desc")),
              ("/api/v1/cases", {"with_counts": True})]
+
+    most_paid = ("/api/account-registry", {"case_id": cid, "sort": "out_amount", "order": "desc", "with_activity": True})
 
     @contextmanager
     def locked():
@@ -118,7 +121,7 @@ def test_every_page_shows_an_operation_as_soon_as_it_is_answered(client, databas
             bodies.append(response.json())
         return bodies
 
-    def operate(operation, rows, payments, total):
+    def operate(operation, rows, payments, total, leader):
         result = operation()
         now = shown()
         with monkeypatch.context() as patch:
@@ -130,19 +133,23 @@ def test_every_page_shows_an_operation_as_soon_as_it_is_answered(client, databas
         assert stats["analysis_revision"] == page["analysis_revision"]
         assert (page["total"], [row["amount"] for row in stats["amount_totals"]]) == (rows, total)
         assert next(item for item in listed if item["id"] == str(cid))["flow_count"] == payments
+        assert now[paths.index(most_paid)]["items"][0]["account"] == leader
         return result
 
-    first = operate(lambda: _upload(client, cid, "A.csv", _numbered(REVIEW_FILES["A.csv"])), 1, 1, ["100.00"])
-    second = operate(lambda: _upload(client, cid, "C.csv", _numbered(REVIEW_FILES["C.csv"])), 3, 3, ["300.00"])
+    # SYN-PAY-A pays 100.00 a row, SYN-Q 250.00 once: each step but the last turns their order round.
+    operate(lambda: _upload(client, cid, "Q.csv", _table([NUMBER_HEAD, [
+        "2026-03-05 09:10:11", "SYN-Q", "SYN-Q2", "250.00", "CNY", "SYN777"]], "csv")), 1, 1, ["250.00"], "SYN-Q")
+    first = operate(lambda: _upload(client, cid, "A.csv", _numbered(REVIEW_FILES["A.csv"])), 2, 2, ["350.00"], "SYN-Q")
+    second = operate(lambda: _upload(client, cid, "C.csv", _numbered(REVIEW_FILES["C.csv"])), 4, 4, ["550.00"], "SYN-PAY-A")
 
     def judge(verdict):
         answered = _decide(client, cid, [A2[0], C2[0]], verdict)
         assert answered.status_code == 200, answered.text
 
-    operate(lambda: judge("same"), 3, 2, ["200.00"])
-    operate(lambda: judge("separate"), 3, 3, ["300.00"])
-    operate(lambda: _withdraw(client, cid, second), 1, 1, ["100.00"])
-    operate(lambda: _withdraw(client, cid, first), 0, 0, [])
+    operate(lambda: judge("same"), 4, 3, ["450.00"], "SYN-Q")
+    operate(lambda: judge("separate"), 4, 4, ["550.00"], "SYN-PAY-A")
+    operate(lambda: _withdraw(client, cid, second), 2, 2, ["350.00"], "SYN-Q")
+    operate(lambda: _withdraw(client, cid, first), 1, 1, ["250.00"], "SYN-Q")
 
 
 @pytest.mark.parametrize("large", [True, False])
