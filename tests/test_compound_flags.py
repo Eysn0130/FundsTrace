@@ -150,7 +150,7 @@ def test_a_line_that_is_no_header_ends_no_table(line):
     assert [(str(row["amount"]), row["currency"]) for row in plan["rows"]] == [("3.00", "USD")]
 
 
-@pytest.mark.parametrize("flag", ["冲正-美元", "待定-美元", "转账-USD", "美元", "USD-1"])
+@pytest.mark.parametrize("flag", ["冲正-美元", "待定-美元", "转账-USD", "美元", "USD-1", "冲正-韩元", "韩元", "退票-US$"])
 def test_a_flag_of_a_currency_alone_makes_the_table_foreign_too(flag):
     plan = _parse([_row(1, "10.00", "借"), _row(2, "7.00", flag), _row(3, "3.00", "贷")])
     assert "CNY" not in [row["currency"] for row in plan["rows"]]
@@ -161,6 +161,20 @@ def test_a_header_printed_again_with_other_spaces_is_the_same():
     plan = table_import.parse(_csv(NO_CURRENCY, [[*_row(1, "10.00", "借")[:6], ""], again, [*_row(2, "3.00", "借-美元")[:6], ""]]),
                               suffix=".csv", _amount_sign=True, _structure_reading=True)
     assert [row["currency"] for row in plan["rows"]] == ["USD"]
+
+
+@pytest.mark.parametrize("first,second,counted", [("借", "借-美元", ["13.00"]), ("借-美元", "贷", ["10.00"]), ("借", "贷", ["10.00", "13.00", "12.00"])])
+@pytest.mark.parametrize("head", [["交易时间,本方,,对方,,交易金额,收付标志,余额", ",账号,户名,账号,户名,,,"],
+                                  ["交易时间,本方账号,户名,对方账号,对方户名,交易金额,收付标志,余额"]])
+@pytest.mark.parametrize("tail", ["", ","])
+def test_pages_that_print_their_header_again_are_one_table(first, second, counted, head, tail):
+    def row(day, amount, flag):
+        return f"2030-06-{day:02d} 09:00:00,{A},甲,{B},乙,{amount},{flag},"
+    lines = [*(line + tail for line in head), row(1, "10.00", first) + tail, *(line + ("" if len(head) == 1 else tail) for line in head),
+             row(2, "13.00", second) + ("" if len(head) == 1 else tail), row(3, "12.00", "贷") + ("" if len(head) == 1 else tail)]
+    plan = table_import.parse("\n".join(lines).encode(), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    assert [str(row["amount"]) for row in plan["rows"]] == counted
+    assert {row["currency"] for row in plan["rows"]} == ({"CNY"} if len(counted) == 3 else {"USD"})
 
 
 def test_words_beside_an_unread_currency_leave_the_way_open():

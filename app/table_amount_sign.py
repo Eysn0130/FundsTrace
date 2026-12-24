@@ -567,7 +567,6 @@ def compound_flag(value):
     """What each part of a flag of several parts writes out (借-人民币, C-贷-CNY, 贷-冲正, 借:转账); None for one part.
 
     currencies: every currency a part names, None among them for one that is foreign and not read (韩元, US$).
-    sided: whether a part is a word or a letter of direction.
     direction and mark (as marked() reads it): None unless every part is known and none contradicts another, so
     借-待定, 借-未冲正, 贷-冲正:N and C-借-USD leave the direction to the balances."""
     from .table_import import _CURRENCY, _ISO_CURRENCIES, _format_text_names_other_currency, _simplified
@@ -598,7 +597,7 @@ def compound_flag(value):
     # Beside a word of reversal a code may be its answer: 冲正:N, 冲正0.
     known = known and len(sides) == 1 and len(currencies) < 2 and len(marks) < 2 and not (marks and coded)
     return {"direction": next(iter(sides)) if known else None, "mark": next(iter(marks), None) if known else None,
-            "currencies": tuple(sorted(currencies, key=str)), "sided": bool(sides)}
+            "currencies": tuple(sorted(currencies, key=str))}
 
 
 def flag_word(value, *, beside=None):

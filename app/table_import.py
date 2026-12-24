@@ -5826,6 +5826,14 @@ def _no_entry(text):
     return word in _NO_ENTRY or bool(re.fullmatch(r"[-\u2010-\u2015\u2212_/\\.·\s]+", word))
 
 
+def _printed_header(row):
+    """A header as it is compared with one printed again: whatever its spacing and its blank end."""
+    names = [_norm(_text(cell)) for cell in row or ()]
+    while names and not names[-1]:
+        names.pop()
+    return names
+
+
 def _flags_name_foreign(rows, index, candidates, profile, headers_at=()):
     """Whether a flag of the region under the header of row ``index`` writes a currency that is not yuan.
 
@@ -5834,9 +5842,8 @@ def _flags_name_foreign(rows, index, candidates, profile, headers_at=()):
     if not index or not table_structure_reading.fixed_headings():
         return False
     columns = {item["index"] for item in candidates.get("direction", ()) if item.get("index") is not None}
-
-    def printed(row):
-        return [_norm(_text(cell)) for cell in row or ()]
+    # Of a header in two rows either may be printed again.
+    same = [_printed_header(row) for row in rows[max(index - 2, 0):index]]
     for number in range(index, len(rows)):
         cells = rows[number] or ()
         for column in columns:
@@ -5844,9 +5851,9 @@ def _flags_name_foreign(rows, index, candidates, profile, headers_at=()):
             if not text or len(text) > 40:
                 continue
             stated = table_amount_sign.compound_flag(text)
-            if stated and set(stated["currencies"]) - {"CNY"} and (stated["sided"] or None not in stated["currencies"]):
+            if stated and set(stated["currencies"]) - {"CNY"}:
                 return not any((place + 1 in headers_at or row and _later_header(row, candidates, profile))
-                               and printed(row) != printed(rows[index - 1])
+                               and _printed_header(row) not in same and not re.match("(?:本页|本期|累计)?(?:小计|合计|总计)", _text(row[0]))
                                for place, row in enumerate(rows[index:number + 1], index))
     return False
 
@@ -12990,7 +12997,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     model_columns=_model_region(sheet["path"], index),
                     region_rows=(raw_rows, index) if structure else None)
                 candidates = _stated_units(candidates, sheet["path"], index, headers, raw_rows, profile, unit_words)
-                if list(map(_norm, map(_text, former))) != list(map(_norm, map(_text, headers))):
+                if _printed_header(former) != _printed_header(headers):
                     foreign_flags = bool(sign_reading) and _flags_name_foreign(
                         raw_rows, index, candidates, profile, {*sections, *stated_headers})
                 if [_text(cell) for cell in former] != [_text(cell) for cell in headers]:
