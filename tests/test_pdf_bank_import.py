@@ -325,31 +325,90 @@ def broken(change_rows):
     return ledger.raw(rows)
 
 
-@pytest.mark.parametrize("change", [
-    lambda rows: rows.pop(7),
-    lambda rows: rows[9].__setitem__(8, "+9.99"),
-    lambda rows: rows[13].__setitem__(9, "1.00"),
-    lambda rows: rows.insert(5, list(rows[5])),
+def broken_at(plan):
+    """What the import says of the rows at a break: the counted ones, then the waiting ones."""
+    counted = [record["details"]["reason"] for record in plan["records"]
+               if record["disposition"] == "accepted" and "相差" in record["details"].get("reason", "")]
+    return counted, reasons(plan)
+
+
+@pytest.mark.parametrize("change, spoiled, counted, waiting", [
+    (lambda rows: rows.pop(7), 7, "第 1 页第 8 笔与上一笔的余额相差 17.73", None),
+    (lambda rows: rows[9].__setitem__(8, "+9.99"), 9, "第 1 页第 10 笔与上一笔的余额相差", None),
+    (lambda rows: rows[13].__setitem__(9, "1.00"), 13, "第 2 页第 2 笔与上一笔的余额相差", None),
+    (lambda rows: rows.insert(5, list(rows[5])), None, None, "第 1 页第 7 笔与第 1 页第 6 笔的时间、金额和余额都相同"),
 ], ids=["row missing", "amount", "balance", "row twice"])
-def test_a_broken_balance_chain_holds_the_original(change):
-    assert_whole_hold(broken(change), "整份待核")
+def test_a_break_of_the_balances_leaves_the_rows_on_either_side(change, spoiled, counted, waiting):
+    plan = plan_of(broken(change))
+    items = expected(entries(24))
+    kept = [item for index, item in enumerate(items) if index != spoiled]
+    assert [flow for flow in flows(plan) if flow in items] == kept
+    assert len(plan["rows"]) == (23 if counted and "8 笔" in counted else 24)
+    found = broken_at(plan)
+    assert [len(part) for part in found] == [bool(counted), bool(waiting)]
+    assert (counted or waiting) in (found[0] or found[1])[0]
 
 
-def test_a_side_the_balance_disproves_holds_the_original():
-    raw = broken(lambda rows: rows[9].__setitem__(8, rows[9][8].translate(str.maketrans("+-", "-+"))))
-    assert_whole_hold(raw, "相反")
+@pytest.mark.parametrize("layout", ["grid", "list", "newest first", "split"])
+def test_rows_a_listing_leaves_out_change_no_other_row(layout):
+    items = entries(20)
+    for gone in ({4}, {4, 5}, {3, 11}, {0}, {19}, {2, 8, 15}):
+        left = [item for index, item in enumerate(items) if index not in gone]
+        if layout == "split":
+            raw = document(split_book(left))
+        else:
+            ledger, rows = (signed_grid if layout == "grid" else plain_list)(left[::-1] if layout == "newest first" else left)
+            raw = ledger.raw(rows)
+        plan = plan_of(raw)
+        allowed = expected(left, clock=layout != "split")
+        got = flows(plan)
+        assert set(got) <= set(allowed) and len(set(got)) == len(got), gone
+        # Only a row at a break may wait.
+        assert len(got) >= len(left) - len(gone), (gone, reasons(plan))
 
 
-def test_a_missing_row_that_leaves_the_next_amount_with_the_other_sign_holds_the_original():
+def test_a_stretch_printed_again_counts_once():
+    items = entries(16)
+    ledger, rows = plain_list([*items[:9], *items[4:]])
+    assert sorted(flows(plan_of(ledger.raw(rows)))) == sorted(expected(items))
+
+
+def test_a_side_only_the_balance_tells_waits_at_a_break():
+    items = entries(12)
+    # No sign and no flag: which way a row went shows in the balances alone.
+    columns = [("交易时间", 20, 110, "left"), ("交易金额", 130, 200, "right"), ("账户余额", 200, 280, "right"), ("对方账号", 285, 390, "left")]
+    ledger = Ledger(columns, head=[[(20, f"账号：{CARD}"), (300, "币种：人民币")]])
+    rows = [[f"{time:%Y-%m-%d %H:%M:%S}", money(abs(change)), money(balance), OTHER] for time, change, balance in items]
+    plan = plan_of(ledger.raw(rows[:5] + rows[6:]))
+    assert set(flows(plan)) <= set(expected(items))
+
+
+def test_balances_that_never_close_hold_the_original_and_name_the_first_break():
+    ledger, rows = plain_list(entries(12))
+    assert_whole_hold(ledger.raw(rows[::2]), "第 1 页第 2 笔的金额与相邻余额对不上，相差")
+
+
+def test_a_side_the_balance_disproves_waits_alone():
+    plan = plan_of(broken(lambda rows: rows[9].__setitem__(8, rows[9][8].translate(str.maketrans("+-", "-+")))))
+    items = expected(entries(24))
+    assert flows(plan) == items[:9] + items[10:]
+    [reason] = reasons(plan)
+    assert reason.startswith("第 1 页第 10 笔") and "相反" in reason
+
+
+def test_a_missing_row_that_leaves_the_next_amount_with_the_other_sign_never_counts_that_row():
     items, balance = [], 100_000
     for index, change in enumerate([5_000, -3_000, 1_000, -2_000, 7_700, -900, 4_400, -1_250]):
         balance += change
         items.append((dt.datetime(2024, 1, 2 + index, 9), change, balance))
-    ledger, rows = plain_list(items)
     # Without the 20.00 paid, the balance after +10.00 seems to have fallen by 10.00.
     moved = [*items[:2], (items[3][0], -2_000, items[2][2] - 3_000), (items[2][0].replace(day=6), 1_000, items[3][2]), *items[4:]]
     ledger, rows = plain_list(moved)
-    assert_whole_hold(ledger.raw([*rows[:2], *rows[3:]]), "相反")
+    plan = plan_of(ledger.raw([*rows[:2], *rows[3:]]))
+    # The ordinary reading leaves the first row, whose sign one row contradicts, without a side.
+    assert flows(plan) == expected([moved[1], *moved[4:]])
+    [reason] = reasons(plan)
+    assert "相反" in reason
 
 
 def test_a_wrong_subtotal_holds_the_original():
@@ -392,10 +451,12 @@ def test_one_row_alone_does_not_hold_the_other_accounts():
     assert plan["stats"]["unresolved"] == 1
 
 
-def test_money_under_the_table_that_is_no_total_holds_the_original():
+def test_money_under_the_table_that_is_no_total_waits_beside_the_rows():
     ledger, rows = plain_list(entries(6))
     ledger.foot = [[(20, "调整"), (180, "88.00")]]
-    assert_whole_hold(ledger.raw(rows), "整份待核")
+    plan = plan_of(ledger.raw(rows))
+    assert flows(plan) == expected(entries(6))
+    assert plan["stats"]["unresolved"] == 1
 
 
 @pytest.mark.parametrize("spoil, words", [

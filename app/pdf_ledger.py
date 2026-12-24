@@ -4,10 +4,15 @@
 reads an amount for the import, adds a row or changes a value. ``settle`` only takes
 rows back to unresolved:
 
-- the whole original, when a printed balance, carried balance, subtotal, total or
-  count disagrees with the rows, or a page could not be read completely;
+- the whole original, when a carried balance, subtotal, total or count disagrees with
+  the rows and no break of the balances explains it, no stretch of the balances closes,
+  or a page could not be read completely;
 - one table, when it prints nothing its rows can be checked against;
 - one row, when a key cell is doubtful or no equation covers it.
+
+A bank's own listing may leave rows out. The balances then break there and close again:
+the stretches on either side stand, and the row at the break counts only when its amount
+and side are written like those of the rows the balances prove (``_segments``).
 
 Every comparison uses the PDF's own headings and cells, so choosing other columns in
 the preview, or none for the balance, does not switch the check off.
@@ -58,6 +63,8 @@ class _Row:
     signed: Decimal | None = None    # The movement, when the plan or split columns give its side.
     kind: tuple = ()                 # How the row states its side, compared with proved rows.
     proved: bool = False
+    held: str = ""                   # Why this row alone waits.
+    gap: Decimal | None = None       # What the balances miss just above this row, in posting order.
 
     @property
     def place(self):
@@ -167,8 +174,11 @@ def _chain(rows, opening, closing):
         readings.append((order, start, balance, failed))
     fitting = [reading for reading in readings if reading[3] is None]
     if not fitting:
-        failed = readings[0][3] if _in_order(rows) or not _in_order(rows[::-1]) else readings[1][3]
-        raise _Mismatch(f"{failed.place}的金额与相邻余额对不上")
+        if (order := _segments(readings, closing)) is not None:
+            return order
+        order, start, balance, failed = readings[0] if _in_order(rows) or not _in_order(rows[::-1]) else readings[1]
+        gap = next((gap for row, gap in _breaks(order, start, balance)[0] if row is failed), None)
+        raise _Mismatch(f"{failed.place}的金额与相邻余额对不上" + (f"，相差 {abs(gap):,.2f}" if gap else ""))
     timed = [reading for reading in fitting if _in_order(reading[0])]
     if not timed:
         raise _Mismatch("余额的先后顺序与交易时间相反")
@@ -185,6 +195,85 @@ def _chain(rows, opening, closing):
     for row in order[start:last + 1]:
         row.proved = row.signed is not None
     return order
+
+
+def _breaks(order, start, opening):
+    """Walk every row in posting order: the breaks ``[(row, gap)]`` and the rows whose movement the balances close.
+
+    A row that does not close starts again from its own balance. When the row after it closes
+    without it, its balance alone is wrong and the walk goes on over it.
+    """
+    broken, closed = [], []
+    balance, waiting, behind = opening, _ZERO, []
+    skipped = None  # The walk as it stood above the last break, that row's movement included.
+    for row in order[start:]:
+        if row.balance is None:
+            if row.signed is None:
+                broken.append((row, None))
+                balance = None
+            else:
+                waiting += row.signed
+                behind.append(row)
+            continue
+        gap = None if balance is None or row.signed is None else row.balance - balance - waiting - row.signed
+        if gap == 0:
+            closed += [*behind, row]
+            skipped = None
+        elif gap is not None and skipped is not None and row.balance - skipped - row.signed == 0:
+            closed.append(row)
+            skipped = None
+        else:
+            broken.append((row, gap))
+            skipped = None if gap is None else balance + waiting + row.signed
+        balance, waiting, behind = row.balance, _ZERO, []
+    return broken, closed
+
+
+def _segments(readings, closing):
+    """The posting order whose balances close in stretches between a few breaks, or None.
+
+    The rows the balances close are proved. Which way the rows run must be beyond doubt: read
+    the other way, sides turn over.
+    """
+    found = []
+    for order, start, opening, _failed in readings:
+        broken, closed = _breaks(order, start, opening)
+        if broken and len(closed) >= 2 and len(broken) <= len(closed) and _in_order(order):
+            found.append((order, broken, closed))
+    if len(found) != 1:
+        return None
+    [(order, broken, closed)] = found
+    if closing is not None and closing not in _ends(order):
+        return None
+    moving = {row.index for row in closed}
+    for row in closed:
+        row.proved = True
+    places = {row.index: place for place, row in enumerate(order)}
+    known = {}
+    for row in order:
+        if row.balance is not None and row.signed is not None:
+            key = _stamp(row), row.signed, row.balance
+            first = known.setdefault(key, row)
+            if first is not row:
+                row.held, row.proved = f"{row.place}与{first.place}的时间、金额和余额都相同，可能是重复打印", False
+    for row, gap in broken:
+        above = f"与上一笔的余额相差 {abs(gap):,.2f}" if gap is not None else "接不上相邻余额"
+        after = next((below for below in order[places[row.index] + 1:] if below.balance is not None), None)
+        row.gap = gap if gap is not None and after is not None and after.index in moving else None
+        row.held = row.held or f"{row.place}{above}，余额不能证明本笔"
+    return order
+
+
+def _settle_breaks(rows):
+    """Let the row at a break count when its amount and side are written like rows the balances prove."""
+    sides = defaultdict(set)
+    for row in rows:
+        if row.proved and row.signed:
+            sides[row.kind].add(row.signed > 0)
+    for row in rows:
+        if row.gap is None or "相同" in row.held or not row.signed or sides.get(row.kind) != {row.signed > 0}:
+            continue
+        row.held, row.proved = "", True
 
 
 def _ends(order):
@@ -277,7 +366,11 @@ def _totals(table, rows, columns):
         found = [(scope, _agrees(stated, scope)) for scope in scopes]
         fits = next((scope for scope, agrees in found if agrees), None)
         if fits is None:
-            if any(agrees is False for _scope, agrees in found):
+            # Rows the listing leaves out are missing here too: a break in the rows summed, or at
+            # the row next to them, explains the difference. Nothing is proved by it.
+            explained = any(_broken(row) for scope, _agrees in found if scope
+                            for row in rows[max(rows.index(scope[0]) - 1, 0):rows.index(scope[-1]) + 2])
+            if not explained and any(agrees is False for _scope, agrees in found):
                 raise _Mismatch(f"第 {note['page']} 页的「{note['text'][:40]}」与已读出的各笔不相等")
             continue
         since = note["after"]
@@ -287,6 +380,10 @@ def _totals(table, rows, columns):
                 row.proved = row.proved or row.signed is not None
 
 
+def _broken(row):
+    return bool(row.held or row.gap)
+
+
 def _carried(table, rows, columns):
     """Check balances carried from page to page against the rows around them."""
     for note in table["notes"]:
@@ -294,7 +391,8 @@ def _carried(table, rows, columns):
             continue
         value = _note_balance(note, columns)
         before = next((row for row in reversed(rows[:note["after"]]) if row.balance is not None), None)
-        if value is not None and before is not None and before.balance != value:
+        after = next((row for row in rows[note["after"]:] if row.balance is not None), None)
+        if value is not None and before is not None and before.balance != value and not (after and _broken(after)):
             raise _Mismatch(f"第 {note['page']} 页的「{note['text'][:40]}」与上一笔余额不相等")
 
 
@@ -302,7 +400,8 @@ def _signs(rows):
     """Hold a table where a sign or flag that means one side elsewhere is given the other by its balance.
 
     A workbook's row may be read by its balance. On a page a line that was not read, or is not there,
-    leaves the same trace: -20.00 gone from above +10.00 looks like 10.00 paid.
+    leaves the same trace: -20.00 gone from above +10.00 looks like 10.00 paid. Such a row waits,
+    and the whole table with it when the others are too few to say what the sign means.
     """
     sides = defaultdict(lambda: ([], []))
     for row in rows:
@@ -313,7 +412,11 @@ def _signs(rows):
     for groups in sides.values():
         few, many = sorted(groups, key=len)
         if few and (len(few) == 1 or 5 * len(few) <= len(many)):
-            raise _Mismatch(f"{few[0].place}写的正负或借贷与余额变化相反，可能有流水没有读到")
+            if len(few) == len(many):
+                raise _Mismatch(f"{few[0].place}写的正负或借贷与余额变化相反，可能有流水没有读到")
+            for row in few:
+                row.held = f"{row.place}写的正负或借贷与余额变化相反，上面可能缺少流水"
+                row.proved, row.gap = False, None
 
 
 def _check(table, rows):
@@ -365,10 +468,11 @@ def _check(table, rows):
             if order[0] is rows[0]:
                 _carried(table, rows, columns)
     _signs(rows)
+    _settle_breaks(rows)
     _totals(table, rows, columns)
     # The first row of a chain has no balance above it. It stands when its amount
     # is written exactly like rows the chain proved.
-    kinds = {row.kind: row.signed > 0 for row in rows if row.proved and row.signed}
+    kinds = {row.kind: row.signed > 0 for row in rows if row.proved and row.signed and row.gap is None}
     for key, order in chained.items():
         if order is None or sum(row.proved for row in order) < 2:
             continue
@@ -412,7 +516,7 @@ def settle(plan, result):
         plan["documents"][0][BARE] = _ranges(result["bare"])
     flows = {row["_source_row"]: row for row in plan["rows"]}
     places = {(record["member_path"], int(record["source_row"])): record for record in plan["records"]}
-    held, whole, tables = {}, list(result["holds"]), []
+    held, whole, tables, notes = {}, list(result["holds"]), [], []
     for position, table in enumerate(result["tables"], 1):
         path, rows = f"worksheets/{position:04d}", []
         for index, origin in enumerate(table["origins"]):
@@ -450,9 +554,18 @@ def settle(plan, result):
                 held[row.record["record_no"]] = f"{row.place}：{doubt}，请对照原件核对"
             elif not proved:
                 held[row.record["record_no"]] = "PDF 没有可核对的余额接续、小计或合计，请对照原件核对后办理"
+            elif row.held:
+                held[row.record["record_no"]] = f"{row.held}，请对照原件核对"
             elif not row.proved:
                 held[row.record["record_no"]] = f"{row.place}没有余额或合计可以佐证，请对照原件核对"
+            elif row.gap:
+                notes.append(row)
     if whole:
         reason = "PDF 整份待核：" + "；".join(whole[:3])[:400]
         held = {row.record["record_no"]: reason for _table, rows in tables for row in rows if row.flow is not None}
+    else:
+        for row in notes:
+            details = row.record["details"]
+            details["reason"] = (f"{details.get('reason', '')} {row.place}与上一笔的余额相差 {abs(row.gap):,.2f}，"
+                                 "原件此处可能缺少流水或余额有误，本笔按原件写明的金额和方向计入。").strip()
     _hold(plan, held)

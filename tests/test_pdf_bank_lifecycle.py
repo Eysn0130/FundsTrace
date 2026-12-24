@@ -74,13 +74,29 @@ def test_a_withdrawn_pdf_leaves_nothing(client, database, make_case):
     assert not facts(database, cid)
 
 
+def test_a_listing_with_a_row_left_out_and_one_printed_twice_commits_the_others(client, database, make_case):
+    cid = make_case("Synthetic PDF with breaks")
+    ledger, rows = signed_grid(entries(20))
+    raw = ledger.raw([*rows[:8], *rows[9:15], rows[14], *rows[15:]])
+    _view, job = committed(client, cid, raw)
+    assert (job["result"]["ok"], job["result"]["table_summary"]["unresolved"]) == (19, 1)
+    records = source_records(client, cid, job["result"]["source_id"])
+    [waiting] = [record for record in records if record["reason_code"] == "pdf_unverified"]
+    assert "相同" in waiting["details"]["reason"]
+    [beside] = [record for record in records if "相差" in record["details"].get("reason", "") and record["flow_id"]]
+    assert "第 1 页第 9 笔" in beside["details"]["reason"]
+    before = facts(database, cid)
+    restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
+    assert facts(database, restored) == before
+
+
 def test_an_unproved_pdf_waits_and_counts_nothing(client, database, make_case):
     cid = make_case("Synthetic PDF hold")
     ledger, rows = signed_grid(entries(20))
-    rows.pop(8)
+    del rows[1::2]
     view = preview(client, cid, ledger.raw(rows), "流水.pdf")
-    assert view["table_summary"]["reason_counts"]["pdf_unverified"] == 19
-    assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (0, 19)
+    assert view["table_summary"]["reason_counts"]["pdf_unverified"] == 10
+    assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (0, 10)
     assert not view["automatic"]
     assert not facts(database, cid)
 
@@ -187,10 +203,10 @@ def test_an_archive_of_a_pdf_already_imported_alone_is_refused_like_a_workbook(c
 def test_one_unproved_member_pdf_holds_only_itself(client, database, make_case):
     cid = make_case("Synthetic archive with a held PDF")
     ledger, rows = signed_grid(entries(20))
-    rows.pop(8)
+    del rows[1::2]
     view = member_preview(client, cid, "zip", [("交易.csv", CSV), ("甲.pdf", ledger_bytes()), ("乙.pdf", ledger.raw(rows))])
-    assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (21, 19)
-    assert view["table_summary"]["reason_counts"]["pdf_unverified"] == 19
+    assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (21, 10)
+    assert view["table_summary"]["reason_counts"]["pdf_unverified"] == 10
     assert sum(view["table_summary"]["currency_direction_totals"]["CNY"][side] is not None for side in ("in", "out")) == 2
 
 

@@ -126,13 +126,15 @@ from .cases import ServiceError
 #      stand against its balances by the balances.
 #  39  pdf-v1 in archives and directories: a text PDF member is read as its
 #      tables and held to its pages like the same file alone; it was only kept.
-REREAD_GENERATION = 39
+#  40  pdf-v2: where a PDF's balances break and close again, the stretches on
+#      either side count; the whole original waited before.
+REREAD_GENERATION = 40
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {39: "083f899c09f08e3af4da5c9ac3100b87"}
+READINGS_PINNED = {40: "4cbe3d37485a407380c97db56106ea8c"}
 
 
 def readings_digest():

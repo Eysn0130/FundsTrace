@@ -44,7 +44,7 @@ from . import pdf_glyphs
 # The reading recorded with a source: this module's behaviour and the PDFium that placed
 # the characters. Either change asks a waiting preview to be made again.
 PDFIUM = "5.15.2"
-READING = f"pdf-v1/{PDFIUM}"
+READING = f"pdf-v2/{PDFIUM}"
 REPREVIEW = "pdf_reading_repreview"
 REPREVIEW_MESSAGE = "PDF 的读法已更新，请按同一原件重新预览后确认。"
 NO_TEXT = "无法读取文字：这份 PDF 是扫描件或图片，未导入"
