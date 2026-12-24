@@ -140,3 +140,17 @@ def test_a_case_that_changes_meanwhile_proves_nothing(client, make_case, monkeyp
     seen = iter(range(99))
     monkeypatch.setattr(mirror_pairs, "_model_revision", lambda case_id: next(seen))
     assert _prove(client, make_case, [P], [R]) == "pair_unread_unchecked"
+
+
+def test_whether_a_row_names_somebody_else_does_not_depend_on_the_rows_asked_before(client, make_case):
+    """Money passes in and out through BANK in B's ledger only, so there alone its name excludes nothing."""
+    cid = make_case("Synthetic order of asking")
+    register(client, cid, book("b.csv", _ledger(B, [("10:00:00", BANK, -43)]), head=HEAD))
+
+    def asked(own):
+        item = {"self_account": own, "payee_account": BANK, "raw_payee_account": BANK, "payee_name": "合成钱包科技有限公司"}
+        return item, "payee", A, {NAMES[A]}
+
+    through = {(B, BANK)}
+    for order in ((A, B), (B, A)):
+        assert dict(zip(order, pair_assessed._naming_others(cid, [asked(own) for own in order], through))) == {A: True, B: False}

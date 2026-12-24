@@ -262,15 +262,16 @@ def test_a_return_the_other_ledger_writes_opens_the_ledger_that_lacks_it(client,
 
 @pytest.mark.parametrize("stamp,currency,booked,outcome", [
     ("10:30:00", "CNY", False, "pair_return_open"), ("10:30:00", "", False, "pair_return_open"),
-    ("11:00:00", "CNY", False, "pair_return_open"), ("11:00:20", "CNY", False, "pair_return_open"),
+    # At or just after the row that proves the balances closed.
+    ("2041-03-20 11:00:00", "CNY", False, "pair_ledger_open"), ("2041-03-20 11:00:20", "CNY", False, "pair_ledger_open"),
     ("10:30:00", "CNY", True, None)])
 def test_what_a_third_ledger_pays_in_must_be_in_the_payer_s_own(
         client, make_case, local, monkeypatch, stamp, currency, booked, outcome):
     """The payer's ledger lacks a payment and what a third account sent it: its balances still close."""
     cid = make_case("Synthetic third ledger")
-    left = [row("09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
+    left = [row("2041-02-20 09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
             *([row("10:30:00", A, C, "贷", 43, 1000, "SN-P009")] if booked else []),
-            row("11:00:00", A, Z, "贷", 1, 1001 if booked else 958)]
+            row("2041-03-20 11:00:00", A, Z, "贷", 1, 1001 if booked else 958)]
     ours = register(client, cid, book("debit.csv", left))
     register(client, cid, book("credit.csv", [row("2041-02-20 09:00:00", B, Z, "借", 1, 500),
                                               row("10:00:05", B, A, "贷", 43, 543, "SN-R009")]))
@@ -293,8 +294,8 @@ def test_what_a_third_ledger_pays_in_must_be_in_the_payer_s_own(
 def test_what_the_payee_pays_on_to_somebody_else_is_no_return(client, make_case, local, monkeypatch, onward, reason):
     """The payer's ledger does not write its own holder: the payee's names it beside its number."""
     cid = make_case("Synthetic paid on")
-    left = [row("09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
-            row("11:00:00", A, Z, "贷", 1, 958)]
+    left = [row("2041-02-20 09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
+            row("2041-03-20 11:00:00", A, Z, "贷", 1, 958)]
     for item in left:
         item[2] = ""
     ours = register(client, cid, book("debit.csv", left))
@@ -553,8 +554,8 @@ def test_a_model_never_takes_a_record_the_user_paired(client, make_case, local, 
 
 def test_overturning_the_same_rows_imported_again_still_pauses_the_unit(client, make_case, local, monkeypatch):
     cid = make_case("Synthetic imported again")
-    ours = register(client, cid, book("debit.csv", [row("09:00:00", A, Z, "借", 1, 1000),
-        row("10:00:00", A, B, "借", 43, 957, "SN-P008"), row("11:00:00", A, Z, "贷", 1, 958)]))
+    ours = register(client, cid, book("debit.csv", [row("2041-02-20 09:00:00", A, Z, "借", 1, 1000),
+        row("10:00:00", A, B, "借", 43, 957, "SN-P008"), row("2041-03-20 11:00:00", A, Z, "贷", 1, 958)]))
     receipt = [row("2041-02-20 09:00:00", B, Z, "借", 1, 500), row("10:00:05", B, A, "贷", 43, 543, "SN-R009")]
     theirs, anchor = register(client, cid, book("credit.csv", receipt)), int(ours["rows"][3]["flow_id"])
     _, entry = _runtime(local, monkeypatch)

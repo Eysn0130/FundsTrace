@@ -27,9 +27,8 @@ from ... import (account_identity, account_keys, balance_chain, counterparty, db
 from . import claims, counterparty_numbers, registry, unread_postings
 
 CLAIM = "PAIR-SAME-ASSESSED"
-# Three calibrated paths. The payer's ledger closed over the whole reach: the receipt has a payment, and there
-# is one. The payee's: the payment has one receipt, if it was received at all. Closed around the pair only, a
-# partner booked days apart and missing stays conceivable.
+# The model's calibrated paths. The payer's ledger closed over the whole reach: the receipt has a payment, and
+# there is one. The payee's: the payment has one receipt, if it was received at all.
 PAYER_PATH, PAYEE_PATH = "closed_reach_payer", "closed_reach_payee"
 # Booked more than TOLERANCE apart, proved as PAYER_PATH is: a unit of its own, since no such pair is known yet.
 LATE_PATH = "closed_reach_payer_late"
