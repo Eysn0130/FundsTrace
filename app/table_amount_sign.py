@@ -45,6 +45,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from datetime import date, datetime
 from decimal import Decimal
+from functools import lru_cache
 import hashlib
 from itertools import groupby, islice
 import json
@@ -80,6 +81,7 @@ SESSION_KEY = "_amount_sign_interpretation"
 # 12: a row that writes no direction moves as its ledger printed the other way
 # round proves, a written zero without one is a zero, not a question, and a
 # minus no balance reads is notation or money that came back (flag_outcomes).
+# A row that a mark column calls 已冲正 is a payment taken back (_told_pairs).
 VERSION = 12
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
@@ -166,6 +168,9 @@ POSTING_LIMIT = 8192
 _POSTING_TEXTS = {"own": 128, "counter": 128, "counter_name": 120, "number": 256, "original_number": 256, "sub": 32}
 ROLES = frozenset(("reversal", "reversed", "possibly_reversed"))
 UNMATCHED_NOTE = "冲正行，原交易未定"
+MARK_UNMOVED = "冲正标志列写明已冲正，余额也没有变动，不计入"
+MARK_NOTE = "写明已冲正，冲正行未找到"
+MARK_ALONE = "冲正标志列写明已冲正，但没有找到冲正行，余额也没有显示未动账"
 OFFSET_PARTY = "写明冲账，余额退回原数或流水号相同，但两行写的对方不同"
 # The currency of a row that is asked about and has no flow to state it.
 CURRENCY_FIELD = "canonical_currency"
@@ -226,7 +231,10 @@ CARD_CONVENTION = "信用卡账簿：摘要动作词与金额符号一致（正�
 _ACTION_OUT = re.compile("|".join(ACTION_OUT))
 _ACTION_IN = re.compile("|".join(ACTION_IN))
 # A column marking reversals (D6) and the values that mark one.
-REVERSAL_MARK_HEADINGS = frozenset(("是否冲正", "冲正标志", "冲正标识", "冲正标记", "是否冲正交易", "是否沖正"))
+_MARKED = "(?:冲正|沖正|撤销|撤銷|冲销|沖銷|抹[账帐帳])"
+_MARK_HEADING = re.compile(f"(是否)?(已被?|被)?{_MARKED}(?:交易)?(标[志识记]|標[誌識記]|状态|狀態)?")
+_MARK_REVERSED = re.compile(f"(?:[该本]笔)?(?:交易)?(?:已经?被?|被){_MARKED}")
+_MARK_REVERSAL = re.compile(f"{_MARKED}(?:交易)?")
 REVERSAL_MARK_VALUES = frozenset(("是", "y", "yes"))
 # Recognition: 撤销 names a reversal unless it revokes one of a closed list
 # of non-transaction objects (撤销预约, 撤销挂失, …), is negated (未撤销,
@@ -358,8 +366,19 @@ def blocked(text, negative):
     return any(token.startswith(word) or token.endswith(word) for token in tokens for word in words)
 
 
-def marked(value):
-    return isinstance(value, str) and value.strip().lower() in REVERSAL_MARK_VALUES
+def mark_heading(name):
+    """Whether a heading asks for a mark of reversals: 是否冲正, 冲正标志, 撤销状态, 是否已冲正."""
+    found = _MARK_HEADING.fullmatch(name)
+    return bool(found and (found[1] or found[3]))
+
+
+def marked(heading, value):
+    """What a cell under such a heading says of its row: "reversal", that it takes another back; "reversed", that it
+    was itself taken back (已冲正, or 是 under 是否已冲正); None for 正常, 否, 0, a blank and all else."""
+    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", value or "")).lower()
+    if text in REVERSAL_MARK_VALUES:
+        return "reversed" if (found := _MARK_HEADING.fullmatch(heading)) and found[2] else "reversal"
+    return "reversed" if _MARK_REVERSED.fullmatch(text) else "reversal" if _MARK_REVERSAL.fullmatch(text) else None
 
 
 def action(text):
@@ -1170,6 +1189,33 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
     return found
 
 
+def _told_pairs(facts, ledgers, taken=(), doubts=None):
+    """``_reversal_pairs``, where some rows are marked as taken back (``reversed``: 已冲正 in a mark column). A reversal
+    takes back such a row before any other, unless it bears the number of one without the mark; and of two rows marked
+    alike with no word for which of them is the reversal, the later takes the earlier back."""
+    def free(fact):
+        return (fact["path"], fact["row"]) not in taken
+    said = [fact for fact in facts if fact.get("reversed") and _pairable(fact)]
+    if not said:
+        return _reversal_pairs(facts, ledgers, taken, doubts)
+    plain = {(_book(fact), fact["amount"], fact["number"]) for fact in facts
+             if not _says(fact) and not fact.get("reversed") and not placeholder_number(fact["number"])}
+    found = _reversal_pairs([*said, *(fact for fact in facts if fact.get("reversal") and _pairable(fact) and not {
+        (_book(fact), fact["amount"], number) for number in (fact.get("original_number"), fact["number"])} & plain)], ledgers, taken)
+    found.update(_reversal_pairs(facts, ledgers, {*taken, *found}, doubts))
+    taken, alike = {*taken, *found}, defaultdict(list)
+    for fact in sorted(filter(free, said), key=ledgers.place):
+        earlier = alike[_book(fact), fact["amount"]]
+        # Of two that moved one way neither takes the other back.
+        against = [other for other in earlier[-REACH:] if free(other) and (ledgers.way(other), other["sign"]) != (ledgers.way(fact), fact["sign"])]
+        if pair := _reversal_pairs([*against, {**fact, "reversal": True}], ledgers) if against else None:
+            found.update(pair)
+            taken.update(pair)
+        else:
+            earlier.append(fact)
+    return found
+
+
 def _ledger(fact):
     return fact["path"], fact["header"], fact["own"], fact["currency"], fact.get("sub") or ""
 
@@ -1562,6 +1608,10 @@ def _unmatched_marks(facts, paired, outcomes, included, posting, doubts=None):
              if doubts and (fact["path"], fact["row"]) in doubts else {"role": None, "posting": posting(fact)}
              for fact in facts if fact.get("offset") and not fact.get("reversal")
              and (fact["path"], fact["row"]) not in paired and included(fact) and _pairable(fact)}
+    # Marked as taken back, by a row this file does not show: it counts, and is asked about.
+    marks.update({(fact["path"], fact["row"]): {"role": "possibly_reversed", "note": MARK_NOTE, "suspect": (None, MARK_ALONE),
+                                                "posting": posting(fact)}
+                  for fact in facts if fact.get("reversed") and (fact["path"], fact["row"]) not in paired and included(fact)})
 
     def undirected(fact):
         outcome = outcomes.get((fact["path"], fact["row"]))
@@ -2437,10 +2487,11 @@ def _refused(facts, unlocated):
     """The rows whose code says that they did not succeed (table_status.success_code), and that no balance shows to have
     moved money: their own balance before, that of the row before them in their book, or the balance chain. A book the
     chain cannot read as a whole (a row elsewhere without a time or an account) still shows its own rows. Where no code
-    for a success stands, only a balance that repeats the one before it says that the row moved nothing."""
+    for a success stands, only a balance that repeats the one before it says that the row moved nothing. So it is of a
+    row marked 已冲正, in a book whose balance other rows move."""
     # The tables of one layout in which a code for a success stands: there the other code records none.
     answered = {fact.get("columns") for fact in facts if fact.get("success") == "yes"}
-    asked = [fact for fact in facts if fact.get("success") == "no"]
+    asked = [fact for fact in facts if fact.get("success") == "no" or fact.get("reversed")]
     if not asked:
         return []
     ledgers, proven = _Ledgers(facts, _column_majorities(facts)[0]), _chain_movements(facts, unlocated, chain_breaks(facts))
@@ -2452,10 +2503,17 @@ def _refused(facts, unlocated):
             before = ledgers.rows[_book(fact)][ledgers.place(fact) - 1].get("balance")
         return None if None in (before, fact.get("balance")) else Decimal(fact["balance"]) - Decimal(before)
 
+    @lru_cache(None)
+    def moving(book):
+        return any(None not in (now := ledgers.balance(fact), ledgers.above(fact)) and now != ledgers.above(fact)
+                   for fact in ledgers.rows.get(book, ()))
+
     def failed(fact):
         if chain_direction(fact, proven)[0] or fact["amount"] is None:
             return False
         moved = change(fact)
+        if fact.get("success") != "no":
+            return moved == 0 and moving(_book(fact))
         return moved == 0 if fact.get("columns") not in answered else moved is None or abs(moved) != Decimal(fact["amount"])
     return [fact for fact in asked if failed(fact)]
 
@@ -2568,7 +2626,7 @@ def decide(facts, unlocated):
     never, unclear = _never_moved(facts, refused) if refused and PAIRS else ({}, set())
     held_never = {key: row for key, row in never.items() if watched_rows.get(key) or watched_rows.get((key[0], row))}
     never = {key: row for key, row in never.items() if key not in held_never}
-    paired = _reversal_pairs(unwatched, ledgers, {*never, *unclear}, doubts) if PAIRS else {}
+    paired = _told_pairs(unwatched, ledgers, {*never, *unclear}, doubts) if PAIRS else {}
     undone = {**never, **_undone(facts, refused, {**paired, **never, **held_never}, lambda fact: not watched(fact))} if refused and PAIRS else {}
     if undone:
         paired.update(undone)
@@ -2576,7 +2634,7 @@ def decide(facts, unlocated):
         facts, as_written = [*facts, *back], [*as_written, *back]
         watched_rows.update({(fact["path"], fact["row"]): False for fact in back})
         refused = [fact for fact in refused if (fact["path"], fact["row"]) not in undone]
-    status_final.update({(fact["path"], fact["row"]): "refused" for fact in refused})
+    status_final.update({(fact["path"], fact["row"]): "refused" if fact.get("success") == "no" else "taken_back" for fact in refused})
     # Money that came back in a row writing the payment's direction again. A row the table prints twice is one
     # posting: it is looked for among the first prints, and every copy takes the answer of its first. The strict
     # pairing reads its originals and the rows before them as the table writes them.

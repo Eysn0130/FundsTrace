@@ -7332,6 +7332,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         if status_override == "refused":
             return None, "non_transaction", "failed_transaction", {
                 "financial_effect": "not_a_flow", "reported_status": "explicit_failure", "reason": table_status.REFUSED_REASON}
+        if status_override == "taken_back":
+            return None, "non_transaction", "failed_transaction", {
+                "financial_effect": "not_a_flow", "reported_status": "explicit_failure", "reason": table_amount_sign.MARK_UNMOVED}
         if status_override == "failed":
             return None, "non_transaction", "failed_transaction", {
                 "financial_effect": "not_a_flow", "reported_status": "explicit_failure",
@@ -7618,13 +7621,13 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         sign = table_amount_sign.classify(negative=amount < 0, flag=direction, signed=signed,
                                           sign_direction=sign_direction, off=reading["off"], text=sign_text,
                                           kind=(reading.get("book") or {}).get("type") or "", coded=coded_amount,
-                                          mark=reading.get("mark", False))
+                                          mark=reading.get("mark") == "reversal")
         if sign is not None and flag_code is not None:
             sign["code"] = flag_code
     elif reading is not None and split_direction and (income is not None or expense is not None):
         sign_text = _sign_words(row, candidates)
         sign = table_amount_sign.classify_columns(flag=direction, column="income" if income not in (None, 0) else "expense",
-                                                  negative=split_negative, mark=reading.get("mark", False))
+                                                  negative=split_negative, mark=reading.get("mark") == "reversal")
     sign = table_amount_sign.overridden(sign, reading.get("override") if reading is not None else None)
     reversal_role = reading.get("role") if reading is not None else None
     if reversal_role:
@@ -8112,7 +8115,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                           declared=bool(sign_contract and not sign_contract.get("error")),
                           times=times, zoned=zoned_fields, balance=balance, before=before, text=sign_text,
                           negative=sign_negative, coded=coded_amount, card=reading.get("card", False), book=reading.get("book") or {},
-                          mark=reading.get("mark", False),
+                          mark=reading.get("mark"),
                           doubt=doubt, state=state, success=success, standing=status_override == "pending", limit_type=bool(hold_type),
                           status_columns=status_places)
     if hold_type == "limit" and issues == ["missing_direction"] and not amount_sign.get("balances"):
@@ -8309,7 +8312,7 @@ def _reversal_mark_columns(headers, _cache={}):
         if len(_cache) > 256:
             _cache.clear()
         _cache[key] = tuple(index for index, name in enumerate(key)
-                            if _norm(name) in table_amount_sign.REVERSAL_MARK_HEADINGS)
+                            if table_amount_sign.mark_heading(_norm(name)))
     return _cache[key]
 
 
@@ -8339,7 +8342,7 @@ def _card_heading(name):
 
 
 def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, currency, times, zoned, balance,
-                      before, text, negative, coded, card=False, book, mark=False, status_columns=(),
+                      before, text, negative, coded, card=False, book, mark=None, status_columns=(),
                       declared=False, doubt=None, state=None, success=None, standing=False, limit_type=False):
     """Record the facts pass two needs and, for an undecided row, its 2+1 question."""
     stamp = times[0] if times else None
@@ -8352,7 +8355,8 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "positive_candidate": bool(sign and sign["positive_candidate"]),
         "contradiction": bool(sign and sign["contradiction"]), "refund": table_amount_sign.refund(text),
         # F69: the one reversal recognition and the original its text names.
-        "reversal": bool(mark) or table_amount_sign.reversal(text), "offset": table_amount_sign.offset(text), "marked": bool(mark),
+        "reversal": mark == "reversal" or table_amount_sign.reversal(text), "marked": mark == "reversal",
+        "offset": mark != "reversed" and table_amount_sign.offset(text), "reversed": mark == "reversed" and not table_amount_sign.reversal(text),
         "original_number": table_amount_sign.original_number(text),
         "before_balance": format(before, ".2f") if before is not None else None,
         "action": table_amount_sign.action(text), "card_ledger": card, "code": sign.get("code") if sign else None,
@@ -13074,8 +13078,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "asked": (amount_sign_overrides or {}).get("asked", {}).get((sheet["path"], index)),
                                  "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
                                  "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)),
-                                 "mark": any(table_amount_sign.marked(_text(row[column]))
-                                             for column in _reversal_mark_columns(headers) if column < len(row))}
+                                 "mark": next(filter(None, (table_amount_sign.marked(_norm(headers[column]), _text(row[column]))
+                                                            for column in _reversal_mark_columns(headers) if column < len(row))), None)}
                                 if sign_reading else None)
 
                 def read_row(reading, chain_direction=None):

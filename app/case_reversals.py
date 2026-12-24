@@ -42,7 +42,8 @@ def concerned(case_id):
 
 def _marked(case_id):
     """The records of active sources that a file left as a reversal without its original, or kept out as a pair, and
-    those without a role: a 冲账 without its original, and a row recorded as not successful."""
+    marked 已冲正 without its reversal, and those without a role: a 冲账 without its original, and a row recorded as
+    not successful."""
     return db.q_raw(f"""select r.source_id,r.record_no,r.member_path,r.source_row,r.reason_code in ('{sign.PAIRED}','matched_cancellation') kept,
             json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting,
             json_extract_string(r.details_json,'$.{sign.ROLE_FIELD}') as role,
@@ -59,12 +60,12 @@ def _failed(row):
 def rebuild(case_id):
     """Find the pairs of the case; True when flows leave the totals for one. ``same_side_folds`` is current."""
     marked = _marked(case_id)
-    told = [{**row, **posting} for row in marked if row["posting"] and (posting := sign.read_posting(row["posting"]))]
+    told = [{**row, **posting, "reversed": row["role"] == "possibly_reversed"} for row in marked if row["posting"] and (posting := sign.read_posting(row["posting"]))]
     kept = [row for row in told if row["kept"]]
     numbers = {_position(row): row["record_no"] for row in kept}
     for row in kept:
         row["partner"] = numbers.get((row["source_id"], row["member_path"], int(row["partner_row"] or 0)), row["record_no"])
-    alone = [row for row in told if not row["kept"] and (row["role"] == "reversal" or row["offset"])]
+    alone = [row for row in told if not row["kept"] and not _failed(row)]
     if not kept and not alone:
         return False
     idle = [row for row in told if _failed(row)] if alone else []
@@ -188,7 +189,8 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
         fact.update(rows=[((link["source_id"], link["record_no"]), link["flow_id"]) for link in rows],
                     sources={link["source_id"] for link in rows}, own=own,
                     chain_balance=chained(mappings[balanced["source_id"]]), owed=any(link["owed"] for link in rows),
-                    reversal=any(not row["offset"] for row in words), offset=any(row["offset"] for row in words),
+                    reversal=any(row["role"] == "reversal" and not row["offset"] for row in words),
+                    reversed=any(row["reversed"] for row in words), offset=any(row["offset"] for row in words),
                     original_number=next((row["original_number"] for row in words if row["original_number"]), ""))
         books[own, fact["currency"]].append(fact)
     for row in (*kept, *idle, *(row for row in alone if (row["source_id"], row["record_no"]) not in met)):
@@ -198,7 +200,7 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
                 **{key: row[key] for key in ("currency", "amount", "sign", "flag", "time", "midnight", "balance", "number", "held",
                                              "owed", "chain_balance", "sub", "counter_name", "original_number", "reason")},
                 counter=keys.get(row["counter"], row["counter"]), own=own, rows=[] if row["kept"] or _failed(row) else [(record, None)],
-                sources={row["source_id"]}, position=_position(row), record=record, reversal=row["role"] == "reversal" and not row["offset"], offset=row["offset"],
+                sources={row["source_id"]}, position=_position(row), record=record, reversal=row["role"] == "reversal" and not row["offset"], offset=row["offset"], reversed=row["reversed"],
                 partner=(row["source_id"], row.get("partner")), kept=row["role"] if row["kept"] else None, idle=_failed(row)))
     # One ledger is money held or money owed whole: what the table of one file shows is so in the others.
     owing = {(keys.get(row["own"], row["own"]), row["currency"] or "CNY") for row in (*kept, *alone) if row["owed"]}
@@ -215,7 +217,7 @@ def _position(row):
 
 def _fact(**known):
     return {"path": "", "header": 0, "status": sign.DECIDED, "reason": None, "refund": False, "doubt": None,
-            "held": False, "column": None, "witness": None, "original_number": "", "owed": False, "kept": None, "idle": False, "offset": False, **known}
+            "held": False, "column": None, "witness": None, "original_number": "", "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False, **known}
 
 
 def _of_flow(flow, link, keys):
@@ -273,7 +275,7 @@ def _pairs(facts):
                 for row in fact["rows"]:
                     found[row] = (posting["kept"], certain, *(posting["partner"] if certain else posting["record"]), _flows(fact))
     facts = [fact for fact in facts if id(fact) not in gone]
-    if any(sign._says(fact) and not fact["kept"] for fact in facts):
+    if any((sign._says(fact) or fact["reversed"]) and not fact["kept"] for fact in facts):
         printed = [fact for fact in printed if id(fact) not in gone]
         for row, fact in enumerate(printed):
             fact["row"] = row
@@ -282,7 +284,7 @@ def _pairs(facts):
         ledgers = sign._Ledgers(facts, {}, owing)
         never, unclear = sign._never_moved(facts, idle, answered) if idle else ({}, set())
         doubts = {}
-        paired = {**sign._reversal_pairs(facts, ledgers, {*answered, *never, *unclear}, doubts), **never}
+        paired = {**sign._told_pairs(facts, ledgers, {*answered, *never, *unclear}, doubts), **never}
         if idle:
             left = [fact for fact in idle if ("", fact["row"]) not in never]
             paired.update(sign._undone(facts, left, dict.fromkeys((*paired, *answered)), lambda fact: ("", fact["row"]) not in unclear))
@@ -374,7 +376,7 @@ def note(case_id, flow_id):
         return None
     row = rows[0]
     if row["paired"] and row["reason_code"] == "failed_transaction":
-        return (f"本行冲正的是《{row['filename']}》第 {row['source_row']} 行，那一行写明没有成功，钱没有动（跨文件核对）；"
+        return (f"本行冲正的是《{row['filename']}》第 {row['source_row']} 行，那一行写明没有成功或已冲正，钱没有动（跨文件核对）；"
                 "本行保留原行，不计入统计和画布。")
     if row["paired"]:
         return (f"本行与《{row['filename']}》第 {row['source_row']} 行是同一对冲正（跨文件配对），"
