@@ -8,8 +8,7 @@ import shutil
 import subprocess
 import sys
 
-import duckdb
-
+from app import duckdb_engine
 from app.services import imports, upgrade_reread
 from scripts import upgrade_baseline
 from test_cases import exported, import_package
@@ -80,7 +79,7 @@ def closed_reader(database, tmp_path, mode):
         copy = closed / "fund.duckdb"
         shutil.copyfile(database.DB_PATH, copy)
         if mutation:
-            with duckdb.connect(str(copy)) as connection:
+            with duckdb_engine.connect(str(copy)) as connection:
                 connection.execute(mutation, params)
         return subprocess.run([sys.executable, "-c", code, snapshot, mode], cwd=ROOT,
                               env={**os.environ, "FUND_DATA_DIR": str(closed)},
