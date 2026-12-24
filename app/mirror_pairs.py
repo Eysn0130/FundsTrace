@@ -2943,11 +2943,13 @@ def _swap_windows(case_id, pairs, dated, account_claims):
 
 def _one_whole(case_id, pairs, dated, unposted, *, account_claims=None):
     """The pairs one of whose ledgers is proved by its balances to lack no row that would make them two transfers.
-    What a third ledger shows it lacks counts as far as the records its balances were carried from."""
+    What a third ledger shows it lacks counts as far as the records its balances were carried from. A record the
+    balances themselves gave its direction proves nothing (balance_chain.read_from_balances)."""
     from . import balance_chain
     if not pairs:
         return []
-    windows, index = _swap_windows(case_id, pairs, dated, account_claims)
+    windows, (*index, withheld, reach) = _swap_windows(case_id, pairs, dated, account_claims)
+    index = *index, withheld | balance_chain.read_from_balances(case_id), reach
     spans, whole = defaultdict(list), set()
     for _, scope, period, _ in unposted:
         spans[scope].append(period)

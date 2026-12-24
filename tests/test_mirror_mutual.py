@@ -27,7 +27,7 @@ def _ledger(own, moves, balances=False, first="2041-02-10 09:00:00", last="2041-
         balance += amount
         given = next((item for item in rest if isinstance(item, dict)), {})
         if LOST not in rest:
-            rows.append([_stamp(clock), own, NAMES[own], peer, given.get("name", NAMES.get(peer, "")),
+            rows.append([given.get("written", _stamp(clock)), own, NAMES[own], peer, given.get("name", NAMES.get(peer, "")),
                          "贷" if amount > 0 else "借", f"{abs(amount)}.00", f"{balance}.00" if balances else "",
                          given.get("currency", "CNY"), given.get("serial", ""), "转账", given.get("summary", "")])
     return rows
@@ -119,6 +119,44 @@ def test_one_book_that_lacks_no_row_is_enough(client, make_case, own, lost, whol
     books = {A: [P], B: [R]}
     books[own] += [*around, (lost, C, -7, LOST)]
     assert _rules(_case(client, make_case, books[A], books[B], whole=whole)) == [mirror_mutual.RULE] * folded
+
+
+@pytest.mark.parametrize("day", ["2041-03-12", "2041-03-10"])
+@pytest.mark.parametrize("lost,ties,folded", [(True, 0, 0), (False, 0, 1), (True, 7, 0), (False, 7, 1)])
+def test_a_record_that_states_only_its_day_hides_no_gap(client, make_case, day, lost, ties, folded):
+    """A record of 43 received at noon states only its day. The row that takes 43 out again the next day is missing."""
+    ours = [(f"{day} 09:00:00", C, 2), (f"{day} 12:00:00", OTHER, 43, {"written": day}),
+            ("2041-03-13 12:00:00", B, -43, LOST) if lost else ("2041-03-13 12:00:00", C, -43),
+            *(("2041-03-14 09:00:00", OTHER, amount) for amount in (5, -3, 7, -2, 11, -4, 9)[:ties]),
+            ("2041-03-14 11:00:00", C, 2), P]
+    assert _rules(_case(client, make_case, ours, [R])) == [mirror_mutual.RULE] * folded
+
+
+@pytest.mark.parametrize("lost,inside,stated,folded", [
+    # 44 paid out is missing and 22 came in from inside the account: together they read as 22 gone inside it.
+    (True, (22,), False, 0), (True, (22, 5), False, 0), (True, (22,), True, 0), (True, (21,), False, 0),
+    # Nothing is missing. Where the original states no way, the balances prove one only if no row is.
+    (False, (22,), False, 0), (False, (22,), True, 1),
+])
+def test_a_way_read_from_the_balances_does_not_prove_them_whole(client, make_case, lost, inside, stated, folded):
+    head = ["交易时间", "本方账号", "本方户名", "付款账号", "付款户名", "收款账号", "收款户名", "交易金额", "余额", "币种", "交易类型",
+            *(["借贷标志"] if stated else [])]
+    moves = [("2041-02-10 09:00:00", OTHER, -1), ("2041-03-14 08:00:00", C, -1), *([("2041-03-14 09:00:00", B, -44)] if lost else []),
+             *(("2041-03-14 10:00:00", A, amount) for amount in inside), ("2041-03-14 12:00:00", C, 3), ("2041-03-15 10:00:00", B, -44),
+             ("2041-04-20 09:00:00", OTHER, -1)]
+    balance, rows = 1000, []
+    for clock, peer, amount in moves:
+        balance += amount
+        if (clock, peer) == ("2041-03-14 09:00:00", B):
+            continue
+        ends = (A, NAMES[A], peer, NAMES[peer]) if amount < 0 else (peer, NAMES[peer], A, NAMES[A])
+        rows.append([clock, A, NAMES[A], *ends, f"{abs(amount)}.00", f"{balance}.00", "CNY", "转账",
+                     *(["贷" if amount > 0 else "借"] if stated else [])])
+    cid = make_case("Synthetic moves inside an account")
+    register(client, cid, book("a.csv", rows, head=head))
+    register(client, cid, book("b.csv", _ledger(B, [("10:00:05", A, 44)]), head=HEAD))
+    assert db.q_raw("select count(*) n from own_transfers where case_id=?", [cid])[0]["n"] == len(inside)
+    assert _rules(cid) == [mirror_mutual.RULE] * folded
 
 
 @pytest.mark.parametrize("minutes", [2, 16, 59])
