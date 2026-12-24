@@ -215,3 +215,68 @@ def test_a_book_that_comes_in_a_package_counts_as_one_that_comes_alone(client, m
     assert account_identity.wait_idle(60)
     counts = rows if carrier == "file" else [*rows, *others]
     assert counted(client, case) == (len(counts), _sum(counts))
+
+
+def _every_order(client, make_case, files, rows):
+    """Whichever of three files comes first, and is withdrawn afterwards."""
+    for order in ((0, 1, 2), (1, 2, 0), (2, 1, 0)):
+        case = make_case(f"SYN several files {len(db.q_raw('select id from cases'))}")
+        batches = _import(client, case, *(files[place] for place in order))
+        assert (counted(client, case), same_side_pairs.undecided_count(case)) == ((len(rows), _sum(rows)), 0), order
+        assert client.delete(f"/api/batches/{batches[0]}", params={"case_id": case}).status_code == 200
+        assert account_identity.wait_idle(60)
+        yield order, counted(client, case)
+
+
+def _with(file, column, text):
+    """The same export with one more column."""
+    name, body = file
+    head, *lines = body.decode().splitlines()
+    return "more-" + name, ("\n".join([f"{head},{column}", *(f"{line},{text}" for line in lines)]) + "\n").encode()
+
+
+@pytest.mark.parametrize("third", ["another by time", "another by day", "by day without the counterparty"])
+def test_three_exports_of_one_book_count_once(client, make_case, third):
+    rows = _book(12)
+    day, timed = _file("day.csv", ACCOUNT, rows, day=True), _file("timed.csv", ACCOUNT, rows)
+    more = {"another by time": _with(timed, "经办", "柜员"), "another by day": _with(day, "经办", "柜员")}.get(
+        third, _file("short.csv", ACCOUNT, rows, day=True, counter=False))
+    for order, left in _every_order(client, make_case, [day, timed, more], rows):
+        assert left == (12, _sum(rows)), order
+
+
+def test_timed_exports_that_overlap_and_one_of_days_count_once(client, make_case):
+    rows = _book(24)
+    files = [_file("day.csv", ACCOUNT, rows, day=True), _file("one.csv", ACCOUNT, rows[:15]), _file("two.csv", ACCOUNT, rows[9:])]
+    for order, left in _every_order(client, make_case, files, rows):
+        assert left == (24, _sum(rows)), order
+
+
+@pytest.mark.parametrize("times", [1, 2])
+def test_two_tables_of_payers_and_the_book_match_file_by_file(client, make_case, times):
+    row = (datetime(2026, 3, 1, 9, 7, 5), "出", "100.00", "900.00", SHOPS[0])
+    rows = [row, (*row[:3], "800.00", SHOPS[0])][:times]
+    table = _listed(rows)
+    for order, left in _every_order(client, make_case, [table, _with(table, "摘要", "货款"), _file("book.csv", ACCOUNT, rows)], rows):
+        assert left == (times, _sum(rows)), order
+
+
+@pytest.mark.parametrize("serial,booked,asked", [("Z", 6, 0), (None, 12, 6)], ids=["one number", "no number"])
+def test_a_table_of_payers_that_writes_the_day_alone_needs_the_number(client, make_case, serial, booked, asked):
+    rows = _book(6)
+    name, body = _listed(rows, serial=serial)
+    head, *lines = body.decode().splitlines()
+    table = name, ("\n".join([head, *(line[:10] + line[19:] for line in lines)]) + "\n").encode()
+    for turned in (False, True):
+        case, files = make_case(f"SYN day alone {turned}"), [table, _file("book.csv", ACCOUNT, rows, serial=serial)]
+        _import(client, case, *(files[::-1] if turned else files))
+        assert (counted(client, case), _asked(case)) == ((booked, _sum(rows * (booked // 6))), asked)
+
+
+@pytest.mark.parametrize("numbered", [False, True])
+def test_two_cards_in_one_file_are_one_book(client, make_case, numbered):
+    case, rows = make_case("SYN two cards in one file"), _book()
+    head, *lines = _file("a.csv", ACCOUNT, rows, serial="Z" if numbered else None)[1].decode().splitlines()
+    body = [head + ",本方卡号", *(f"{line},{card}" for card in CARDS for line in lines)]
+    _import(client, case, ("cards.csv", ("\n".join(body) + "\n").encode()))
+    assert counted(client, case) == (40, _sum(rows))
