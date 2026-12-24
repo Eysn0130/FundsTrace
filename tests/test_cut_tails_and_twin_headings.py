@@ -1122,4 +1122,22 @@ def test_the_reading_before_the_open_currencies_holds_what_it_held():
     for code, name in (("01", "人民币"), ("14", "美元")):
         rows = [f"2024-01-0{day} 10:00:00,{OWN},20010000000000000026,贷,10.00,{day}0.00,{code},{name}" for day in (3, 4, 5)]
         old, new = (table_import.parse("\n".join([head, *rows]).encode(), suffix=".csv", _structure_reading=version) for version in (12, True))
-        assert not old["rows"] and len(new["rows"]) == 3
+        # 01 beside 人民币 was proved then as now.
+        assert (len(old["rows"]), len(new["rows"])) == (3 if name == "人民币" else 0, 3)
+
+
+@pytest.mark.parametrize("head,first,second,last", [
+    (["收付标志", "交易金额", "余额"], ["贷", "50.00", "110.00"], ["借", "20.00", "90.00"], ["贷", "10.00", "100.00"]),
+    (["收入金额", "支出金额", "余额"], ["50.00", "", "110.00"], ["", "20.00", "90.00"], ["10.00", "", "100.00"]),
+    (["收入金额", "支出金额", "余额"], ["50.00", "", "110.00"], ["", "20.00", "90.00"], ["", "10.00", "80.00"])])
+@pytest.mark.parametrize("tail", [["对方账号", "摘要"], []])
+@pytest.mark.parametrize("missing", range(5))
+def test_a_blank_kept_at_the_end_hides_no_cell_missing_further_left(head, first, second, last, tail, missing):
+    def line(day, money):
+        return [f"2024-01-0{day} 10:00:00", OWN, *money, *["20010000000000000026", "转账"][:len(tail)]]
+    cut = line(5, last)
+    cell = cut.pop(missing)
+    rows = [["交易时间", "本方账号", *head, *tail, ""], line(3, first) + [""], line(4, second) + [""], cut + [""]]
+    plan = table_import.parse(("\r\n".join("\t".join(row) for row in rows) + "\r\n").encode(), suffix=".tsv",
+                              _auto_event_profile=True, _structure_reading=True, _amount_sign=True)
+    assert _last(plan)[1] is None, cell

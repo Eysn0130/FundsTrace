@@ -4959,10 +4959,11 @@ def _cut_blanks(row, headings, full, entries, candidates, *, ended):
     have cut is not taken; a time, an amount, a balance, a status or an account of the payment must be known whole."""
     width, end = len(headings), len(row) - 1
     above = [[other[column].strip() for other in entries] for column in range(width)]
-    # Every column with a name is there, and those without one hold nothing: no cell is missing, whatever this row writes.
-    whole = all(map(str.strip, headings[:len(row)])) and not any(map(str.strip, headings[len(row):]))
+    # Every column with a name is there, the last one written, and those without one hold nothing: no cell is missing,
+    # whatever this row writes. A blank last cell may be one of those without a name, moved up.
+    whole = bool(row[end].strip()) and all(map(str.strip, headings[:len(row)])) and not any(map(str.strip, headings[len(row):]))
     # Beside two columns of amounts a blank side may be the cell missing: _may_have_moved asks more there.
-    if not whole and (candidates.get("income_amt") or candidates.get("expense_amt")) or not row[end].strip() and not (whole and ended) or any(
+    if not whole and (candidates.get("income_amt") or candidates.get("expense_amt")) or not row[end].strip() or any(
             other[column].strip() for other in full for column in range(len(row), width)):
         return None
 
@@ -8218,7 +8219,7 @@ def _coded_cny(rows, header_no, candidates):
     column names CNY, or where the balances of one own account run on without a break between a row that
     writes it and a row that writes CNY. One row the other way leaves it open, as two numbers in one column do.
     """
-    if header_no is None or not table_structure_reading.open_currencies():
+    if header_no is None or not table_structure_reading.fixed_headings():
         return {}, set()
     heads, bound = rows[header_no] or (), {item["index"] for item in candidates.get("currency", ())
                                            if "index" in item and not item.get("coded_bank_csv")}
