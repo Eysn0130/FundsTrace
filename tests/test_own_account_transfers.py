@@ -166,10 +166,10 @@ def test_two_cells_that_name_nothing_are_not_one_number(client, database, make_c
         ["2026-01-05 10:00:00", *cells, "出", "300.00", "700.00", "CNY"],
         ["2026-01-06 10:00:00", own, CARD, "6222000044440004", "", "进", "20.00", "720.00", "CNY"]]))
     assert _found(database, case_id) == []
-    # A masked number is read as no party's, and the card beside it does not stand in for it.
-    party = account or (None if nothing.endswith("9999") else card)
-    paid = {party: ("0.00", "300.00")} if party else {}
     count, income, expense, parties = sums = _sums(client, case_id, own)
+    # A number masked in part names a party of its own (F85: 单独成点), and the card beside it does not stand in for it.
+    party = account or (next(number for number in parties if number.startswith(nothing + "·")) if nothing.endswith("9999") else card)
+    paid = {party: ("0.00", "300.00")} if party else {}
     assert (count, income, expense) == (2, "20.00", "300.00")
     assert {number: money for number, money in parties.items() if number} == {**paid, "6222000044440004": ("20.00", "0.00")}
     _, restored = export_import(client, case_id)
