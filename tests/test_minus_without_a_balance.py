@@ -103,6 +103,108 @@ def test_the_balances_around_a_row_without_one_say_how_it_moved(after, way):
     assert read[3][1] == way and "possible_reversal_pair" not in read[3][2]
 
 
+def _back(rows, *numbers):
+    """The way each of the rows went, and whether it was counted as money that came back."""
+    read = _read(rows)
+    return [(read[n][1], bool(read[n][2].get("possible_reversal_pair"))) for n in numbers]
+
+
+PLAIN = [_row(1, C, "3.00", "出"), _row(2, C, "4.00", "出")]
+
+
+@pytest.mark.parametrize("why,rows,minus", [
+    ("two of them were paid", [
+        _row(1, C, "1.00", "出", "120.00"), _row(2, B, "20.00", "出", "100.00"), _row(3, B, "20.00", "出", "80.00"),
+        _row(4, B, "-20.00", "出"), _row(5, B, "-20.00", "出"), _row(6, C, "1.00", "出", "39.00"),
+        _row(7, C, "2.00", "进", "41.00"), _row(8, C, "1.00", "出", "40.00")], (4, 5)),
+    ("another row beside it writes none", [
+        _row(1, C, "1.00", "出", "120.00"), _row(2, B, "20.00", "出", "100.00"), _row(3, B, "-20.00", "出"),
+        _row(4, C, "5.00", "出"), _row(5, C, "1.00", "出", "74.00"), _row(6, C, "2.00", "进", "76.00"),
+        _row(7, C, "1.00", "出", "75.00")], (3,)),
+    ("nothing moved", [
+        _row(1, C, "1.00", "出", "120.00"), _row(2, B, "20.00", "出", "100.00"), _row(3, B, "-20.00", "出"),
+        _row(4, C, "1.00", "出", "99.00"), _row(5, C, "2.00", "进", "101.00"), _row(6, C, "1.00", "出", "100.00")], (3,)),
+])
+def test_a_minus_between_balances_that_do_not_show_it_taken_back_waits(why, rows, minus):
+    assert _back(rows, *minus) == [(None, False)] * len(minus), why
+
+
+def test_a_table_printed_again_reads_a_minus_once():
+    paid = _row(3, B, "20.00", "出", number="SYN-1")
+    again = [_row(4, B, "-20.00", "出", number="SYN-2"), _row(5, C, "6.00", "出", number="SYN-3")]
+    assert _back([*PLAIN, paid, *again, *again], 4, 6) == [("in", True)] * 2
+    # Two repayments printed twice are two, no notation.
+    repaid = [_row(4, "", "-20.00", "进", number="SYN-2"), _row(5, "", "-30.00", "进", number="SYN-3")]
+    assert _back([*PLAIN, *repaid, *repaid], 3, 4, 5, 6) == [(None, False)] * 4
+
+
+def test_a_table_that_turns_to_writing_payments_with_a_minus_takes_none_back():
+    rent = [_row(f"2030-{month:02d}-01 09:00:00", B, "30.00" if month < 7 else "-30.00", "出") for month in range(1, 11)]
+    others = [_row(f"2030-{month:02d}-05 09:00:00", C, f"{month}.00", "出") for month in (1, 2, 3)]
+    assert _back([*rent, *others], 7, 8, 9, 10) == [(None, False)] * 4
+    # A payment written without one afterwards: the table did not turn.
+    assert _back([*rent, *others, _row("2030-11-05 09:00:00", C, "5.00", "出")], 7, 8, 9, 10) == [("in", True)] * 4
+
+
+def test_a_minus_takes_back_the_row_that_names_its_party_first():
+    rows = [*PLAIN, _row(3, B, "20.00", "出"), _row(4, "", "20.00", "出"), _row(5, B, "-20.00", "出"), _row(6, C, "-20.00", "出")]
+    read = _read(rows)
+    assert [(read[n][1], read[n][2]["possible_reversal_pair"]) for n in (5, 6)] == [("in", "4"), ("in", "5")]
+
+
+def test_a_minus_takes_back_the_last_payment_before_it_however_the_table_is_ordered():
+    rows = [_row(5, B, "-20.00", "出"), _row(6, B, "20.00", "出"), _row(3, B, "20.00", "出"), _row(1, B, "20.00", "出")]
+    assert _read(rows)[1][2]["possible_reversal_pair"] == "4"
+
+
+@pytest.mark.parametrize("why,like", [
+    ("it says it is a reversal", _row(3, B, "20.00", "出", text="冲正")),
+    ("it was taken back by one", _row(3, B, "20.00", "出", number="SYN-9")),
+])
+def test_a_row_of_a_reversal_is_not_taken_back(why, like):
+    undone = [_row(4, B, "-20.00", "出", number="SYN-9", text="冲正")] if like[7] else []
+    rows = [*PLAIN, _row(3, C, "5.00", "出"), like, *undone, _row(5, B, "-20.00", "出")]
+    assert _back(rows, len(rows))[0][1] is False, why
+
+
+@pytest.mark.parametrize("why,first,ways", [
+    ("one without a time", _row("", C, "50.00", "进"), [None] * 3),
+    ("a later one does", _row(20, C, "50.00", "进"), ["in"] * 3),
+])
+def test_a_receipt_written_without_a_minus_before_the_repayments_denies_the_notation(why, first, ways):
+    read = _read([first, *SPENT, *REPAID])
+    assert [read[n][1] for n in (5, 6, 7)] == ways, why
+
+
+def test_only_the_minus_rows_before_the_first_receipt_without_one_show_the_notation():
+    rows = [*SPENT, *REPAID[:2], _row(10, "", "50.00", "进"), *REPAID[2:]]
+    read = _read(rows)
+    assert [read[n][1] for n in (4, 5, 7)] == [None] * 3
+
+
+@pytest.mark.parametrize("written", [True, False])
+def test_a_bank_feedback_minus_does_not_take_back_what_a_reversal_did(client, make_case, written):
+    balance = (lambda value: value) if written else (lambda value: "")
+    rows = [transaction(**{"交易时间": f"2026-01-01 10:0{n}:00", "交易金额": amount, "交易余额": balance(left),
+                           "交易流水号": number, "摘要说明": text})
+            for n, (amount, left, number, text) in enumerate([
+                ("1.00", "100.00", "SYN-P0", ""), ("10.00", "90.00", "SYN-P1", ""), ("-10.00", "100.00", "SYN-P1", "冲正"),
+                ("-10.00", "", "SYN-P2", "")])]
+    for carrier, case_id, view in _strict_carriers(client, make_case, f"Taken {written}", rows):
+        records = _records(client, case_id, view)
+        assert "possible_reversal_pair" not in records[5]["details"] or records[5]["disposition"] == "cancelled", carrier
+        assert ("SYN-COUNTER", "SYN-OWN", "10.00") not in _raw_flows(client, case_id), carrier
+
+
+@pytest.mark.parametrize("status", ["", "处理中"])
+def test_a_minus_waits_with_the_payment_nobody_knows_went_through(status):
+    from app import table_import
+    rows = [[*row, "成功"] for row in (*PLAIN, _row(3, B, "20.00", "出"), _row(4, B, "-20.00", "出"))]
+    rows[2][-1] = status
+    plan = table_import.parse(_csv([*HEADERS, "交易是否成功"], rows), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    assert [record["disposition"] for record in plan["records"]] == ["accepted", "accepted", "unresolved", "unresolved"]
+
+
 def test_a_row_taken_back_is_dotted_and_counted_in_exports_and_survives_a_case_package(client, make_case):
     from test_export_pending_note import descriptions
     from test_mirror_pending_groups import export_import

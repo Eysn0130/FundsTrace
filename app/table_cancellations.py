@@ -502,16 +502,22 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
     # row it left unpaired keeps the reading's mark for it (an unmatched
     # reversal and the row beside it); a reversal keeps its own where the
     # row beside it went to another.
-    held = {}
+    held, spent = {}, set()
     for key, mark in fallback.get("marks", {}).items():
         if key[1] in taken:
             continue
         if (mark.get("suspect") or (None,))[0] in taken:
-            if mark["role"] == "possibly_reversed":
+            if mark["role"] is None:
+                spent.add(key)
+            if mark["role"] in {"possibly_reversed", None}:
                 continue
-            mark = {**mark, "suspect": (None, mark["suspect"][1] if mark["role"] is None else "原交易未定")}
+            mark = {**mark, "suspect": (None, "原交易未定")}
         held[key] = mark
     marks = {**fallback["base"].get("marks", {}), **held}
+    spent |= {key for key, mark in marks.items() if mark["role"] is None and mark["suspect"][0] in taken}
+    # A minus without a word for it does not take back what a reversal did (2026-12-24): nothing tells how it moved.
+    extra.update({key: ("question", "negative_amount") for key in spent})
+    marks = {key: mark for key, mark in marks.items() if key not in spent}
     if not record:
         marks.update({(path, row): {"role": role} for row, role in roles.items()})
     marks.update({(path, row): {"role": role} for row, role in rescue_roles.items()})
