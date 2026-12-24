@@ -203,7 +203,8 @@ DASHED = "6222-0000-0000-0018"
 
 @pytest.mark.parametrize("cut", [3, 7, 8])
 @pytest.mark.parametrize("first,later", [(SPACED, DASHED), (DASHED, CARD), (SPACED + "/CNY", SPACED), (CARD, DASHED + "（人民币）"),
-                                         (CARD + "-RMB", SPACED)])
+                                         (CARD + "-RMB", SPACED), (SPACED, DASHED.replace("-", "–")), (CARD, CARD + "人民币户"),
+                                         (CARD, "CNY " + CARD), (CARD, CARD + "【CNY】")])
 def test_a_page_that_writes_the_number_otherwise_stays_in_the_book(client, make_case, first, later, cut):
     """A short last page alone cannot show its flags are wrong; the whole book does."""
     from test_flags_against_balances import HEADERS, SAVINGS, _book, _flows, _read
@@ -229,6 +230,8 @@ def test_titles_join_one_number_and_no_two():
     assert one(SPACED, DASHED, CARD, CARD + "/CNY", SPACED + " RMB", DASHED + "(人民币)")
     for other in (OTHER, CARD + "/USD", CARD + "（美元）", CARD + "人民币定期", CARD + " 张三", CARD + "1"):
         assert not one(CARD, other), other
+    assert one(SPACED, *("6222{0}0000{0}0000{0}0018".format(dash) for dash in "‐–−－"), CARD + "人民币户", "CNY " + CARD, CARD + "【CNY】")
+    assert one("1234-56-789012", "123456789012") and not one("1234-56-789012", "1234-57-789012")
     # Dates still go before the dashes do, and earlier readings compare titles as written.
     assert len(titles([f"账号：{CARD} 2024-01-01-2024-01-31", f"账号：{DASHED} 2024-02-01-2024-02-29"], whole=True)) == 1
     assert len(titles(["账号：" + SPACED, "账号：" + DASHED])) == 2

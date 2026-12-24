@@ -44,6 +44,8 @@ from decimal import Decimal
 import json
 import re
 
+from .table_structure_reading import joined_own_number
+
 POLICY = "amount-sign-direction-v1"
 # Session-level reading version, as the currency and duplicate readings are
 # versioned on the prepared session; parser versions are unchanged.
@@ -392,9 +394,10 @@ _PAID_BY = re.compile("(?:扣款|还款|付款|划款|代扣|转出|转入|约�
 _PAID_FROM = re.compile("(?:使用|通过|用|从|以)[^，,。；;、)）]*(?=扣款|还款|付款|划款|代扣)")
 
 
-# One account number, however a page groups it and whether it writes the yuan beside it.
-_GROUPING = re.compile("(?<=[0-9*])[-－](?=[0-9*])")
-_YUAN_BESIDE = re.compile(r"(?<=[0-9*])[-－/(（\[,，、;；:：#]*(?:CNY|RMB|人民币)[)）\]]?(?![A-Za-z\u4e00-\u9fff])", re.IGNORECASE)
+# The yuan a page may or may not write beside an account number.
+_GROUPING = re.compile("(?<=[0-9*])-(?=[0-9*])")
+_YUAN_BESIDE = re.compile(r"(?<=[0-9*])[-_/(\[【,、;:#]*(?:CNY|RMB|人民币)户?[)\]】]?(?![A-Za-z\u4e00-\u9fff])"
+                          r"|(?<![A-Za-z\u4e00-\u9fff])(?:CNY|RMB|人民币)[-_/:]?(?=[0-9*])", re.IGNORECASE)
 
 
 def titles(cells, *, whole=False):
@@ -404,9 +407,12 @@ def titles(cells, *, whole=False):
     written otherwise on a later page names the same table; a foreign currency
     beside it still names another.
     """
-    named = {_PAGE.sub("", text) for text in cells
-             if isinstance(text, str) and _TITLE.search(text) and not _FOOT.search(text.strip())}
-    return {_YUAN_BESIDE.sub("", _GROUPING.sub("", text)) for text in named} if whole else named
+    named = [text for text in cells
+             if isinstance(text, str) and _TITLE.search(text) and not _FOOT.search(text.strip())]
+    if not whole:
+        return {_PAGE.sub("", text) for text in named}
+    # The number is joined before the dates go: 1234-56-78 may be its groups.
+    return {_YUAN_BESIDE.sub("", _GROUPING.sub("", _PAGE.sub("", joined_own_number(text)))) for text in named}
 
 
 _FLAG_NOTE = re.compile(r"^(?P<main>[^()（）]+)[(（](?P<note>[^()（）]+)[)）]$")
