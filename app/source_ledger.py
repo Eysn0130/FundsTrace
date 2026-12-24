@@ -754,8 +754,8 @@ _CHRONOLOGY = """with targets as materialized (
         union select c.source_id,unnest([c.first_no,c.last_no]) from targets t asof join clocks c
             on c.source_id=t.source_id and c.member_path=t.member_path and c.scope=t.scope and c.clock<t.clock
     ) select source_id,record_no,false odd from found where record_no is not null
-    union all select source_id,record_no,true from book where not untimed
-        and not regexp_full_match(stated,'\\d{4}-\\d\\d-\\d\\d[ T]\\d\\d:\\d\\d:\\d\\d(\\.\\d{1,6})?')"""
+    union all (select source_id,record_no,true from book where not untimed
+        and not regexp_full_match(stated,'\\d{4}-\\d\\d-\\d\\d[ T]\\d\\d:\\d\\d:\\d\\d(\\.\\d{1,6})?') limit 1)"""
 
 
 def _neighbours(case_id, targets):
@@ -779,7 +779,8 @@ def _records(case_id, ids):
     """Load selected observations and what of their source context they are answered by, per read.
 
     Where chronology is needed, context records, incomparable clocks and equal-time competitors must still
-    block a witness (``_neighbours``); a book of a million records is not read whole to find them.
+    block a witness (``_neighbours``); a book of a million records is not read whole to find them, so a
+    damaged record is met here only when it is one of those.
     Unoriented/same-entry observations need no preceding financial ledger.
     """
     with db.read_lock():
