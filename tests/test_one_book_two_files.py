@@ -1,0 +1,111 @@
+"""One book exported twice, in two files, counts once: under two cards, or with the day alone in one of them.
+
+Coordinator ruling of 2026-12-24 (10:29): two files are held to what one table is: time, direction, amount and a moving
+balance alike row for row, a column one of them lacks no contradiction. What shows less counts and is asked. The
+order of import changes nothing, and what a withdrawal leaves counts alone. Amounts are added up by hand.
+"""
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+import pytest
+
+from app import account_identity, db, same_side_pairs
+from test_cross_source_support import register
+from test_posting_prints import counted
+
+ACCOUNT, CARDS = "1100000000000000011", ("6222000000000000015", "6222000000000000023")
+SHOPS = ["1100000000000000035", "1100000000000000042", "1100000000000000059", "1100000000000000066", "1100000000000000073"]
+
+
+def _book(count=40, *, shops=SHOPS, still=False, start="50000.00", step=timedelta(hours=17, minutes=3, seconds=11)):
+    """``(time, side, amount, balance, counterparty)``: a few payments a day, every third one a receipt."""
+    rows, balance = [], Decimal(start)
+    for number in range(count):
+        side, amount = "进" if number % 3 == 0 else "出", Decimal(100 + 37 * number) / 4
+        balance += 0 if still else amount if side == "进" else -amount
+        rows.append((datetime(2026, 3, 1, 9, 7, 5) + number * step, side, f"{amount:.2f}",
+                     f"{balance:.2f}", shops[number * 2 % len(shops)]))
+    return rows
+
+
+def _file(name, own, rows, *, serial=None, day=False, balance=True, counter=True):
+    head = ["交易时间", "本方账号", "本方户名"] + ["对方账号"] * counter + ["收付标志", "交易金额"] + ["余额"] * balance + ["币种"] + ["交易流水号"] * bool(serial)
+    lines = [[f"{when:%Y-%m-%d}" if day else f"{when:%Y-%m-%d %H:%M:%S}", own, "甲"] + [other] * counter + [side, amount]
+             + [left] * balance + ["CNY"] + [f"{serial}{number:07d}"] * bool(serial)
+             for number, (when, side, amount, left, other) in enumerate(rows)]
+    return name, ("\n".join(",".join(line) for line in [head, *lines]) + "\n").encode()
+
+
+def _import(client, case, *files):
+    batches = [register(client, case, file)["batch_id"] for file in files]
+    assert account_identity.wait_idle(60)
+    return batches
+
+
+def _sum(rows):
+    return [("CNY", f"{sum(Decimal(row[2]) for row in rows):.2f}")]
+
+
+def _asked(case):
+    return db.q_raw("select count(*) n from same_side_group_pairs where case_id=? and relation='unproved'", [case])[0]["n"]
+
+
+@pytest.mark.parametrize("turned", [False, True], ids=["first then second", "second then first"])
+@pytest.mark.parametrize("one,other", [
+    ({"serial": "Z"}, {"serial": "Z"}), ({"serial": "Z"}, {}), ({}, {}), ({}, {"counter": False})],
+    ids=["numbered", "a file without numbers", "no numbers", "a file without counterparties"])
+def test_two_cards_in_two_files_are_one_book(client, make_case, one, other, turned):
+    case, rows = make_case("SYN two cards"), _book()
+    files = [_file("one.csv", CARDS[0], rows, **one), _file("two.csv", CARDS[1], rows, **other)]
+    batches = _import(client, case, *(files[::-1] if turned else files))
+    assert counted(client, case) == (40, _sum(rows))
+    for batch, left in zip(batches, (40, 0)):
+        assert client.delete(f"/api/batches/{batch}", params={"case_id": case}).status_code == 200
+        assert account_identity.wait_idle(60)
+        assert counted(client, case) == (left, _sum(rows) if left else [])
+
+
+def test_a_card_that_leaves_a_few_rows_out_adds_what_the_other_lacks(client, make_case):
+    case, rows = make_case("SYN rows left out"), _book()
+    _import(client, case, _file("one.csv", CARDS[0], rows, serial="Z"),
+            _file("two.csv", CARDS[1], [row for number, row in enumerate(rows) if number != 11], serial=None))
+    assert counted(client, case) == (40, _sum(rows))
+
+
+@pytest.mark.parametrize("rows,extra", [
+    (_book(40, still=True), {}), (_book(40), {"balance": False}), (_book(40, shops=SHOPS[:1], step=timedelta(days=1)), {}), (_book(6), {})],
+    ids=["a balance that never moves", "no balance", "one counterparty, as a batch pays", "six rows"])
+def test_two_cards_that_show_less_both_count(client, make_case, rows, extra):
+    case = make_case("SYN two cards, little shown")
+    _import(client, case, _file("one.csv", CARDS[0], rows, **extra), _file("two.csv", CARDS[1], rows, **extra))
+    assert counted(client, case) == (2 * len(rows), _sum(rows * 2))
+
+
+@pytest.mark.parametrize("turned", [False, True], ids=["days first", "times first"])
+@pytest.mark.parametrize("numbered", [False, True])
+def test_a_file_with_the_day_alone_and_one_with_the_time_are_one_book(client, make_case, turned, numbered):
+    case, rows = make_case("SYN days and times"), _book(12)
+    files = [_file("days.csv", ACCOUNT, rows, day=True, serial="N" if numbered else None), _file("times.csv", ACCOUNT, rows)]
+    batches = _import(client, case, *(files[::-1] if turned else files))
+    assert counted(client, case) == (12, _sum(rows))
+    kept = db.q_raw("""select f.trade_time from flows f where f.case_id=? and f.id in (
+        select kept_id from same_side_folds where case_id=?)""", [case, case])
+    assert sorted(row["trade_time"] for row in kept) == [row[0] for row in rows]
+    for batch, left in zip(batches, (12, 0)):
+        assert client.delete(f"/api/batches/{batch}", params={"case_id": case}).status_code == 200
+        assert counted(client, case) == (left, _sum(rows) if left else [])
+
+
+def test_days_and_times_under_two_numbers_are_two_books_of_postings(client, make_case):
+    case, rows = make_case("SYN days, other numbers"), _book(12)
+    _import(client, case, _file("days.csv", ACCOUNT, rows, day=True, serial="N"), _file("times.csv", ACCOUNT, rows, serial="M"))
+    assert (counted(client, case), _asked(case)) == ((24, _sum(rows * 2)), 0)
+
+
+@pytest.mark.parametrize("rows,extra", [(_book(12, still=True), {}), (_book(12), {"balance": False}), (_book(2), {})],
+                         ids=["a balance that never moves", "no balance", "two rows"])
+def test_days_and_times_that_show_less_count_and_are_asked(client, make_case, rows, extra):
+    case = make_case("SYN days and times, little shown")
+    _import(client, case, _file("days.csv", ACCOUNT, rows, day=True, **extra), _file("times.csv", ACCOUNT, rows, **extra))
+    assert (counted(client, case), _asked(case)) == ((2 * len(rows), _sum(rows * 2)), len(rows))
+    assert same_side_pairs.rebuild(case) is False

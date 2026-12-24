@@ -132,6 +132,9 @@ CONTAINED_BALANCES = 11
 # Hours of the day at which the holder pays amounts that do not return, and days with two of them. A batch debits a
 # fee, a loan or an insurance once a day, and what is swept leaves the balance it left before.
 OWN_HOURS, OWN_DAYS = 5, 3
+# Or this many amounts that do not return (``_amounts``: at most ``PARTY_AMOUNTS`` of one counterparty), paid to this
+# many counterparties: fees, two loans paid down and a sweep, all a batch may debit two accounts alike, reach fewer.
+PAID_AMOUNTS, PAID_PARTIES = 10, 4
 # One table that lists a book under several own numbers (coordinator rulings of 2026-12-24, 08:13, 08:24 and 08:40,
 # measured on 43 such groups of 16 tables). The shorter listing holds this share of its rows alike with the other,
 # the transaction number and the balance included, and they leave ``CONTAINED_BALANCES`` balances. Seven pairs of two
@@ -397,6 +400,12 @@ def _own_hours(legs):
     return len({hour for _, hour in at}), sum(count > 1 for count in Counter(day for day, _ in at).values())
 
 
+def _paid(legs):
+    """The amounts that do not return which ``legs`` pay, and to how many counterparties (``PAID_AMOUNTS``)."""
+    paid = [leg for leg in legs if leg.direction < 0 and leg.amount and _to_second(leg)]
+    return _amounts(paid), len(_sides(paid)[1])
+
+
 def _shown(legs):
     """What legs of an amount show of each thing a ``Bar`` asks."""
     legs = [leg for leg in legs if leg.amount]
@@ -603,7 +612,7 @@ def _whole(alike, only, sides, renumbered=False, unbalanced=(), related=False):
             bars.append(("flat", every, WHOLE_FLAT))
     met = next(((name, held) for name, held, bar in bars if all(map(ge, held, bar))), (None, every))
     if (not met[0] and not renumbered and not all(only) and moving and not bare and min(balances, carried) >= CONTAINED_BALANCES
-            and (related or all(map(ge, own, (OWN_HOURS, OWN_DAYS))))):
+            and (related or all(map(ge, own, (OWN_HOURS, OWN_DAYS))) or all(map(ge, _paid(legs), (PAID_AMOUNTS, PAID_PARTIES))))):
         met = "contained", shown
     if met[0] and (_contradict(only) or _parted([leg for leg in alike if leg.balance is not None], only)):
         met = None, every

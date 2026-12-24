@@ -57,7 +57,8 @@ from . import db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
-POLICY = "same-side-pending-v11"
+# v12 (the same day): an export that writes the day alone beside one that writes the time (``_dated``).
+POLICY = "same-side-pending-v12"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -430,6 +431,98 @@ def _halves(case_id):
     return single, {pair for pair in partial | full - single if settled.isdisjoint(pair)}, rows
 
 
+# One export of an account that writes the day alone beside one that writes the time (coordinator ruling 2026-12-24):
+# this share of the shorter one's rows, over the days both cover, stands in the other with day, direction, amount and
+# balance alike, and they leave so many balances (``account_identity.LISTED_SHARE``, ``LISTED_BALANCES``): one number
+# is one account, which leaves no balance twice in a day but where money returns.
+def _dated(case_id):
+    """``(full, partial, rows, undated)``: one posting of one own account that a file dates and another times.
+
+    A cell one of the two leaves blank contradicts nothing; another number or counterparty account written on both
+    makes two postings. ``full``: of two files that so state one book, one payment by rule. ``partial``: the same of
+    files that show too little, or without a balance where the files state one book row for row: each asked.
+    ``undated``: the flows of ``full`` that state no time.
+    """
+    from .account_identity import FAINTLY_COMPARED, LISTED_BALANCES, LISTED_SHARE
+    if not db.q_raw("""select 1 from flows where case_id=? and trade_time_utc is null
+            and trade_time=date_trunc('day',trade_time) limit 1""", [case_id]):
+        return set(), set(), {}, set()
+    found = db.q_raw(f"""
+            with legs as materialized (
+              select f.id,f.self_account own,f.currency,f.trade_time::date as day,f.payer_account=f.self_account paid,f.amount,f.balance,
+                     coalesce(trim(f.trade_no),'') number,f.trade_time=date_trunc('day',f.trade_time) undated,
+                     coalesce(case when f.payer_account=f.self_account then f.payee_account else f.payer_account end,'') other
+              from flows f where f.case_id=? and f.trade_time_utc is null and f.trade_time is not null and f.amount<>0
+                and coalesce(f.self_account,'')<>'' and (f.payer_account=f.self_account)<>coalesce(f.payee_account=f.self_account,false)
+                and f.id in (select id from {db.case_source_flows(case_id)} where case_id=?)
+            ), filed as materialized (
+              select distinct l.*,m.sha256 as file from legs l join flow_sources fs on fs.case_id=? and fs.flow_id=l.id
+              join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+              join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+              join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+              where r.disposition in ('imported','duplicate')
+            ), flow_files as (
+              select distinct id,file from filed
+            ), once as materialized (
+              select * from filed qualify count(*) over (partition by file,own,currency,day,paid,amount,balance)=1
+            ), pairs as materialized (
+              select a.own,a.currency,a.file dated_file,b.file timed_file,a.id dated_id,b.id timed_id,a.day,
+                     case when a.balance is not null and b.balance is not null then a.balance end balance
+              from once a join once b on a.own=b.own and a.currency=b.currency and a.day=b.day and a.paid=b.paid
+                and a.amount=b.amount and a.file<>b.file and (a.balance is null or b.balance is null or a.balance=b.balance)
+              where a.undated and not b.undated and (a.number='' or b.number='' or a.number=b.number)
+                and (a.other='' or b.other='' or a.other=b.other)
+              qualify count(*) over (partition by a.id,b.file)=1 and count(*) over (partition by b.id,a.file)=1
+            ), books as (
+              select own,currency,file,min(day) first_day,max(day) last_day from filed group by all
+            ), spans as (
+              select p.own,p.currency,p.dated_file,p.timed_file,greatest(a.first_day,b.first_day) first_day,
+                     least(a.last_day,b.last_day) last_day,p.balances,p.held,p.weighed
+              from (select own,currency,dated_file,timed_file,count(distinct nullif(balance,0)) balances,count(*) held,
+                      count(balance) weighed from pairs group by all) p
+              join books a on a.own=p.own and a.currency=p.currency and a.file=p.dated_file
+              join books b on b.own=p.own and b.currency=p.currency and b.file=p.timed_file
+            ), shares as (
+              select s.own,s.currency,s.dated_file,s.timed_file,any_value(s.balances) balances,any_value(s.held) held,
+                     any_value(s.weighed) weighed,
+                     least(count(distinct f.id) filter(where f.file=s.dated_file),count(distinct f.id) filter(where f.file=s.timed_file))
+                       - count(distinct f.id) filter(where f.file=s.dated_file and exists(select 1 from flow_files o where o.id=f.id and o.file=s.timed_file)) needed
+              from spans s join filed f on f.own=s.own and f.currency=s.currency and f.file in (s.dated_file,s.timed_file)
+                and f.day between s.first_day and s.last_day
+              group by s.own,s.currency,s.dated_file,s.timed_file
+            )
+            select p.dated_id,p.timed_id,p.balance,s.balances,s.held,s.weighed,s.needed from pairs p
+            join shares s using(own,currency,dated_file,timed_file)""",
+                      [case_id, case_id, case_id])
+    if not found:
+        return set(), set(), {}, set()
+    flows = sorted({row[side] for row in found for side in ("dated_id", "timed_id")})
+    rows, confirmed = _rows(case_id, flows), _confirmed(case_id, flows)
+    full, partial = set(), set()
+    for row in found:
+        dated, timed = row["dated_id"], row["timed_id"]
+        both = rows.get(dated, []), rows.get(timed, [])
+        if (dated in confirmed or timed in confirmed or not all(both)
+                or any(not item["kind"] or item["verified"] for side in both for item in side)
+                or any(None not in (left["issued"], right["issued"]) and vector_relation(left["issued"], right["issued"]) == "distinct"
+                       for left in both[0] for right in both[1])):
+            continue
+        whole = row["held"] >= LISTED_SHARE * row["needed"]
+        pair = (min(dated, timed), max(dated, timed))
+        if whole and row["balance"] is not None and row["balances"] >= LISTED_BALANCES:
+            full.add(pair)
+        elif row["balance"] or whole and row["held"] >= FAINTLY_COMPARED:
+            partial.add(pair)
+    partners = defaultdict(set)
+    for left, right in full:
+        partners[left].add(right)
+        partners[right].add(left)
+    single = {(left, right) for left, right in full if len(partners[left]) == 1 and len(partners[right]) == 1}
+    settled = {flow_id for pair in single for flow_id in pair}
+    return (single, {pair for pair in partial | full - single if settled.isdisjoint(pair)}, rows,
+            settled & {row["dated_id"] for row in found})
+
+
 # The key the mapped transaction number takes in a row's number vector (F77):
 # an own number, as an unmapped 交易流水号 cell of another file would be.
 TRADE_KEY = "交易流水号"
@@ -649,12 +742,15 @@ def _groups(case_id):
     candidates = _candidates(case_id, balanced, holders, texts)
     full, partial, link_rows = _links(case_id)
     halves, unproved, half_rows = _halves(case_id)
-    full, links = full | halves, {**dict.fromkeys(unproved, "unproved"), **dict.fromkeys(partial, "related")}
+    dates, undecided, dated_rows, undated = _dated(case_id)
+    unproved = unproved | undecided
+    full, links = full | halves | dates, {**dict.fromkeys(unproved, "unproved"), **dict.fromkeys(partial, "related")}
     rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
-    for flow_id, found in (*link_rows.items(), *half_rows.items()):
+    for flow_id, found in (*link_rows.items(), *half_rows.items(), *dated_rows.items()):
         rows.setdefault(flow_id, found)
     for flow_id, found in rows.items():
         for row in found:
+            row["undated"] = flow_id in undated
             row["balanced"], row["holder"], row["text"] = balanced.get(flow_id), holders.get(flow_id, ""), texts.get(flow_id)
     groups = []
     for ids in candidates:
@@ -1136,8 +1232,9 @@ def rebuild(case_id):
             roots[classes.find(flow_id)].append(flow_id)
         for root, found in roots.items():
             if len(found) > 1:
-                # The kept record by its original rows, never by import order (ruling on 4e3a1a2).
-                kept = min(found, key=lambda flow_id: (_stable(rows[flow_id]), flow_id))
+                # The kept record by its original rows, never by import order (ruling on 4e3a1a2): the one with a
+                # time of two exports of which one writes the day alone.
+                kept = min(found, key=lambda flow_id: (rows[flow_id][0]["undated"], _stable(rows[flow_id]), flow_id))
                 folds += [(flow_id, kept) for flow_id in found]
         if not group["relation"] and not group["links"]:
             # Only observations a related number links by rule (F47): counted
