@@ -8,6 +8,7 @@ from .amount_binding import claims
 from .evidence import (CODE, FILE, Records, SourceNames, asserts_paid, check_citations, citation_risk, record_risk,
                        statements, unsupported_result)
 from .materials import reread
+from .reversals import left_out
 from .wiki_links import rewrite
 
 # A narrow review signal for observed errors, not a classifier for legal or financial facts.
@@ -256,6 +257,10 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         # A "本次登记" reference may not bridge physical blocks or originals.
         return "\n\n".join(b["text"] for name, blocks in items for b in blocks)
 
+    def originals(p):
+        # What takes a statement back may stand outside the cited part.
+        return tuple("\n".join(row["text"] for row in by_id[key]["locations"]) for key in anchors(p))
+
     @cache
     def records(key):
         doc, spans, _ = docs[key]
@@ -323,6 +328,9 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         if not unsafe and slug != folded_slug(p["title"]):
             unsafe = (_language_risk(slug.upper(), original.upper())
                       if slug.isascii() and not claims(slug, "") else page_risk(slug, original, proof))
+        if not unsafe and left_out(p["title"], whole := originals(p)):
+            # The page may tell the rest, as in "货款已付清" over a text that also says it came back.
+            unsafe = left_out(p["title"] + "\n" + p["content"], whole)
         if unsafe:
             code = hashlib.sha256(p["slug"].encode()).hexdigest()[:10]
             title, key = "待核条目 " + code, "review/" + code
@@ -376,7 +384,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
     by_slug = {p["slug"]: p for p in safe}
     safe_by_id = {p.get("id"): p for p in safe}
 
-    def apply_revision(page, edit, proof, origin, *, excerpt_only):
+    def apply_revision(page, edit, proof, origin, whole, *, excerpt_only):
         if not isinstance(edit, dict):
             raise ValueError("无法读取页面修订。")
         if (edit["base"] != page_base(raw[page["id"]], view)
@@ -416,7 +424,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         text = rewrite(edit["content"], label, allow_helper=allow_helper)
         if targets != edit["targets"]:
             raise ValueError("修订中的双链目标已改变。")
-        if excerpt_only or mislabeled or page_risk(text, origin, proof):
+        if excerpt_only or mislabeled or page_risk(text, origin, proof) or left_out(text, whole):
             if not isinstance(edit, StoredRevision):
                 raise ValueError("修订含原件未能证实的内容，请核对原文后再保存。")
             # A stricter reader can withhold the stored overlay without losing
@@ -427,6 +435,10 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         if targets.keys() & neutral.keys():
             content = rewrite(content, manual_link, allow_helper=allow_helper)
         outgoing[page["slug"]] = [neutral.get(key, key) for key in targets]
+        # The user has written what the draft left out.
+        for key in ("draft", "risk", "riskText", "pending", "excerpt", "reviewed"):
+            page.pop(key, None)
+        decisions.pop(page["id"], None)
         page.update(content=content, summary="", edited=True)
 
     for p in safe:
@@ -459,7 +471,16 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             start or end != len(by_id[key]["locations"][i]["text"]) for i,start,end in entries)}
         p = {**p, "source_refs": list(where), "anchors": where, "slices":slices}
         ocr = any(by_id[key].get("scans") for key in where)
+        whole = originals(p)
         reason = ("scan" if ocr else "title" if p.get("masked") else page_risk(plain, origin, proof))
+        # A page that says "已签署" of a contract its original calls void afterwards misleads.
+        missing = [] if ocr else left_out(p["title"] + "\n" + plain, whole)
+        amend = not reason and bool(missing)
+        reason = reason or ("left_out" if amend else None)
+        if reason and (missing := [sentence for sentence in missing if sentence not in excerpt]):
+            # It may stand outside the cited part, and the excerpt alone would mislead just the same.
+            excerpt += "\n\n## 同一份原件另有说明\n\n" + "\n\n".join(missing[:5])
+            excerpt += f"\n\n另有 {len(missing) - 5} 处，请打开原件查看。" if missing[5:] else ""
         if reason:
             links = [f"[[{key}|{by_slug[key]['title']}]]" for key in dict.fromkeys(p.get("out_links") or [])
                      if key in by_slug]
@@ -469,16 +490,18 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             if p.get("id"):
                 decisions[p["id"]] = token
             resolved = bool(p.get("id") and view.get("resolutions", {}).get(p["id"]) == token)
-            p.update(content=excerpt, draft=p["content"], summary="", risk=reason,
+            p.update(content=excerpt, draft=rewrite(p["content"], link, allow_helper=allow_helper), summary="", risk=reason,
                      riskText=risk_text(reason, plain, origin), pending=not resolved, excerpt=True, reviewed=resolved)
+            if workspace and amend:
+                p["editable"] = True
         else:
             p["content"] = rewrite(p["content"], link, allow_helper=allow_helper)
-            if p.get("summary") and page_risk(p["summary"], origin, proof):
+            if p.get("summary") and (page_risk(p["summary"], origin, proof) or left_out(p["summary"], whole)):
                 p["summary"] = ""
             if workspace:
                 p["editable"] = True
         if workspace and p["id"] in edits:
-            apply_revision(p, edits[p["id"]], proof, origin, excerpt_only=bool(reason))
+            apply_revision(p, edits[p["id"]], proof, origin, whole, excerpt_only=bool(reason) and not amend)
         pages.append(p)
     graph = view.get("graph", {"nodes": [], "edges": []})
     if neutral:
