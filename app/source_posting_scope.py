@@ -6,9 +6,14 @@ import json
 import re
 import unicodedata
 
-from . import posting_proposal, retained_directions as original
+from . import posting_proposal, retained_directions as original, table_amount_sign
 from . import table_import as table
 
+# The reading of posting statements, pinned with the reread generation
+# (services.upgrade_reread.readings_digest). 2: the parties write a
+# transaction's summary and remark, so neither states whether it, another row
+# or the table was posted (user ruling of 2026-12-24).
+READING = "posting-statement-reading-v2"
 
 _SUBJECT = re.compile(
     r"(?P<scope>本表区|当前表区|本表|全表|整表|本笔|本行|该笔|此笔|本次|当前|"
@@ -32,7 +37,58 @@ _UNCERTAIN = re.compile(
     r"(?:(?:资金收付|实际入账|实际扣款|入账状态)(?:尚未确认|未能核实|待核|待确认)|"
     r"(?:仅为|只是|仅是)(?:交易)?申请|(?:所列)?(?:交易)?金额为申请金额)"
 )
-_ADDITIONAL_NOTES = {"附注", "资金说明", "金额说明", "交易效力说明"}
+_EFFECT_STATEMENT = "交易效力说明"
+_ADDITIONAL_NOTES = {"附注", "资金说明", "金额说明", _EFFECT_STATEMENT}
+# Headings read in this order (PostingEvidence._columns). A column the
+# transaction's parties write in states nothing about its posting, whatever
+# else the heading names (备注标识, 失败原因/备注).
+_PARTIES_HEADING = re.compile(
+    r"摘要|备注|附言|附注|附记|用途|事由|留言|附加信息|商品|(?:交易|付款|收款|支付|转账|汇款|申请)(?:原因|理由)|"
+    r"memo|remark|purpose|narrative|comment", re.I)
+# A column in which the source itself reports whether a transaction went through.
+_OUTCOME_HEADING = re.compile(
+    r"状态|结果|效力|有效|是否|成败|成功|失败|标志|标识|标记|拒|退回|退汇|退票|错误|异常|响应|应答|返回|反馈|回执|"
+    r"与否|(?:交易|处理|受理|执行|入账|记账|扣款|支付|到账)(?:情况|意见)|"
+    r"(?:处理|受理|执行|入账|记账|到账|扣款|退款|银行|系统)(?:说明|描述)|"
+    r"status|result|error|response", re.I)
+# What opens a cell of a line the source itself adds to its table: a total, a
+# balance, who printed it, a footnote (合 计 人民币, 期末余额, 制表人 张三, 注：).
+# A printed table may space the characters out (期 末 余 额). It must end there,
+# since the cell may name a party (合计科技公司).
+_SOURCE_LINE = re.compile(re.sub(
+    r"(?=[一-鿿])", r"\\s*",
+    r"(?:[0-9]+[年月日])*(?:"
+    r"(?:借方|贷方|收入|支出|本页|本月|本日|当日|当页|本年|本期|全部|本表|账户|人民币|交易|金额|笔数|余额)*"
+    r"(?:合计|总计|小计|累计|共计|发生额|总额|总金额|总收入|总支出|总笔数|交易笔数)"
+    r"(?:人民币|借方|贷方|收入|支出|合计|发生额|金额|笔数|数|元|\(?大写\)?)*|"
+    r"(?:期初|期末|上日|上期|上月|昨日|本期|当日|当前|日初|日终)+(?:账户|可用)?(?:余额|结余)|承前页|过次页|"
+    r"(?:制表|复核|审核|经办|打印|制单|填表|导出)(?:人员?|员|日期|时间|(?:机构|网点|单位)(?=\s*:))?|柜员号?|"
+    r"(?:特别|重要|温馨)?(?:说明|提示)|备注|附注|注释|注)(?=$|[\s:(\[【,.、;/]|[0-9])|"
+    r"共\s*[0-9]+(?:笔|条|行|页|项)(?:交易|流水|记录|明细|数据)?(?!\s*[\u4e00-\u9fff])|以下(?:空白|无|为空)"))
+# In a cell that holds a number, a time or an account but no name, a total is
+# told by the word it ends with, whatever period or side it names before it
+# (7月份合计, 转入合计, 一季度发生额共6笔); 余额宝 and 总金库 end otherwise.
+_TOTAL_WORDS = re.compile(
+    r"(?:合计|总计|小计|累计|共计|总额|总数|发生额|笔数|总(?:金额|借方|贷方|收入|支出)|(?:借方|贷方|收入|支出|转入|转出)金额)"
+    r"(?:借方|贷方|收入|支出|发生额|金额|笔数|数|元|大写|共)*$|"
+    r"(?:[期年月日季][初末终]|[上前本当昨今][日月年期页季天]|当前|账面)(?:账户|账面)?(?:余额|结余|结存|结转)$|"
+    r"[承转过接][前上次下]页$|^[本当全][日月年页期季]计$")
+# These tell a line that shows no more of a transaction than a time and a sum.
+# Those ending in a balance also stand for the account a payment was made from
+# (支付宝余额), so such a line must hold its sum.
+_LINE_WORDS = re.compile(
+    r"^(?:制表|复核|审核|经办|打印|制单|填表|导出|操作)(?:人|员|日期|时间|柜员|(?:机构|网点|单位):|(?![一-鿿]))|^柜员|"
+    r"^(?:特别|重要|温馨)?(?:说明|提示|备注|附注|注释|注)(?![一-鿿])|^第[0-9]+页|"
+    r"^以下(?:空白|无|为空)")
+_SUM_WORDS = re.compile(r"(?:余额|结余|结存|金额|汇总|记录数)$")
+_HAN = re.compile(r"[一-鿿]+")
+_CURRENCY_WORDS = re.compile(r"人民币|RMB|CNY|元(?![一-鿿])", re.I)
+_SERIAL_HEADING = re.compile(r"(?:序|编|行|项|笔)[号次数]|no\.?|#", re.I)
+# What stands in place of a time, or writes one, without saying anything else (无, 不详, 2026年7月1日星期三).
+_NO_TIME_WORDS = re.compile(r"[年月日号时分秒点整上中下午晚凌晨早星期周礼拜一二三四五六天]|无|不详|未知|未提供|暂缺|缺失|空白?")
+_NAME_HEADING = re.compile(r"户名|名称|姓名|name", re.I)
+# Any other description is free text (交易说明, 业务描述, 交易内容).
+_DESCRIPTION_HEADING = re.compile(r"说明|描述|内容|description|detail", re.I)
 # A whole note cell that is only a failure literal is the row's outcome, as in
 # a status column (交易失败, 支付失败, 不成功). A longer description such as
 # 代付失败退回 names the reason of a real movement and is not read this way.
@@ -172,7 +228,20 @@ def complete_event_statement(value):
     return len(events) == 1 and _assertion(text, events[0]) is not None
 
 
-def _claims(value, row, *, statement_field=True, mention=True, failure_word=True):
+def _own_outcome(value):
+    """Whether a whole cell speaks of its own row: a closed statement, or one that opens by naming the row (本笔已撤销)."""
+    text = unicodedata.normalize("NFKC", value).strip().rstrip("。.")
+    events = list(_SUBJECT.finditer(text))
+    return (_predicate(text) is not None if not events else
+            events[0].start() == 0 and all(event["scope"] in _CURRENT for event in events))
+
+
+def _prose(text):
+    """How many Chinese characters of a cell say something else than a time or its absence."""
+    return sum(map(len, _HAN.findall(_NO_TIME_WORDS.sub("", text))))
+
+
+def _claims(value, row, *, statement_field=True, mention=True, failure_word=True, identifiers=True):
     text = unicodedata.normalize("NFKC", value).replace("\r\n", "\n")
     inherited = None
     previous_end = 0
@@ -187,9 +256,10 @@ def _claims(value, row, *, statement_field=True, mention=True, failure_word=True
         events = list(_SUBJECT.finditer(sentence))
         compound = next((m for m in _ID.finditer(sentence) if _ROW_LIKE.search(m[0])
                          and not _ROW_LIKE.fullmatch(m[0]) and not _SUBJECT.fullmatch(m[0])), None)
-        if statement_field and compound and sentence != compound[0] and not events:
+        if identifiers and statement_field and compound and sentence != compound[0] and not events:
             # An identifier doesn't designate a source row. Its remaining
             # free text still needs independent evidence for its own use.
+            # Only a trial review of notes asks for it (``identifiers``).
             yield "row", row, "pending"
             inherited = None
             continue
@@ -281,27 +351,104 @@ def _prior_witnesses(ledger, claims, records):
 
 
 class PostingEvidence:
-    """Read original cells as the member reader consumes them, before staging."""
-    def __init__(self, selection=None):
+    """Read original cells as the member reader consumes them, before staging.
+
+    A statement about postings counts where the source makes it: above the
+    header, in a header, in a line of its own among the rows, or in a
+    transaction's outcome column. A transaction's summary, remark and purpose
+    describe the payment in its parties' words and state nothing about it.
+    ``notes`` reads those cells too, for the owner's trial review of notes and
+    for recognising the direct payer/payee layout.
+    """
+    def __init__(self, selection=None, *, notes=False):
         self.selection=selection
+        self.notes = bool(selection) or notes
         self.sections = {}
         self.claims = defaultdict(list)
         self.success = set()
 
-    def observe(self, path, header_row, headings, row, number, *, is_header=False, bound_columns=()):
+    @staticmethod
+    def _columns(names, notes, statuses):
+        """(outcome columns, unrecognised columns) of a section's transaction rows; the rest are the parties' words."""
+        outcomes, others = set(), set()
+        for i, name in enumerate(names):
+            if i in statuses or name == _EFFECT_STATEMENT or name in table_amount_sign.KIND_HEADINGS:
+                outcomes.add(i)
+            elif i not in notes and not _PARTIES_HEADING.search(name):
+                if _OUTCOME_HEADING.search(name):
+                    outcomes.add(i)
+                elif not _DESCRIPTION_HEADING.search(name):
+                    others.add(i)
+        return frozenset(outcomes), frozenset(others)
+
+    @staticmethod
+    def _source_line(row, names, others, shown, typed):
+        """Whether a row that was not booked is a line of the source's own (a total, a footer), read whole.
+
+        ``shown``: what of a transaction its cells show; ``typed``: its columns
+        of a time, an account, a currency or a sum, whose cells hold no name
+        (table_import._row_evidence). ``others``: the columns its parties do
+        not write in. Where nothing settles it the row is no such line: what its
+        note says then changes nothing.
+        """
+        if "total" in shown:
+            return True
+        if {"time", "account", "direction"} <= shown or {"time", "accounts"} <= shown:
+            return False
+        said = {i: unicodedata.normalize("NFKC", raw).strip() for i, cell in enumerate(row)
+                if isinstance(raw := table._raw(cell), str) and raw.strip()}
+        count = len(shown & {"time", "account", "accounts", "direction", "sum"})
+        for i, text in said.items():
+            words = _CURRENCY_WORDS.sub("", re.sub(r"\s+", "", text))
+            total = any(map(_TOTAL_WORDS.search, _HAN.findall(words)))
+            opens = _SOURCE_LINE.match(text)
+            party = i < len(names) and i not in others
+            name = i < len(names) and _NAME_HEADING.search(names[i])
+            if (i in typed or not i) and not party and not name:
+                if total or (opens or _LINE_WORDS.search(words) or "sum" in shown and _SUM_WORDS.search(words)) and (
+                        typed.get(i) == "time" or count < 3 and "account" not in shown):
+                    return True
+            elif opens and (count < 2 and (not party or not i) or total and not party and not shown & {"account", "direction"}):
+                return True
+        first = min(said, default=None)
+        if first and all(i < len(names) and i not in others for i in said):
+            # Text in the parties' columns alone goes on from the row above,
+            # unless it opens like a footnote itself (注：).
+            return any(map(_SOURCE_LINE.match, said.values()))
+        if first == 0 and "footer" in shown and _prose(said[0]):
+            return not (names and _NAME_HEADING.search(names[0]))
+        # A number or a time gives way to words only in such a line (盖章, 以下无正文).
+        return count < 2 and "account" not in shown and any(
+            _prose(text) > 1 for i, text in said.items()
+            if typed.get(i) == "time" or not i and names and _SERIAL_HEADING.fullmatch(names[0]))
+
+    def observe(self, path, header_row, headings, row, number, *, is_header=False, bound_columns=(),
+                booked=False, evidence=(frozenset(), {})):
+        """``booked``: the row was accepted as a transaction. ``evidence``, for the others: what of a transaction
+        their cells show, and their typed columns (table_import._row_evidence)."""
         key = (path, header_row)
         fields = self.sections.get(key)
         if fields is None:
             names = [table._norm(table._text(h)) for h in headings]
-            fields = (frozenset(i for i,n in enumerate(names) if n in original._NOTE_HEADINGS | _ADDITIONAL_NOTES),
-                      tuple(i for i,n in enumerate(names) if n in table._ALIASES["status"])) if header_row else (frozenset(), ())
+            notes = frozenset(i for i,n in enumerate(names) if n in original._NOTE_HEADINGS | _ADDITIONAL_NOTES)
+            statuses = tuple(i for i,n in enumerate(names) if n in table._ALIASES["status"])
+            fields = (notes, statuses, *self._columns(names, notes, statuses), names) if header_row else (
+                frozenset(), (), frozenset(), frozenset(), [])
             self.sections[key] = fields
-        notes,statuses = fields
+        notes,statuses,outcomes,others,names = fields
         aligned = len(row)==len(headings)
         choice = posting_proposal.selected_choice(self.selection, number) if self.selection else ""
         if aligned and not is_header and any(table._enum(row[c]) in _STRONG_STATUS for c in statuses):
             self.success.add((path,number))
+        # Below the header, a line of the source's own is read whole. In any
+        # other row the parties' columns are not read, also where the row
+        # cannot be booked or only continues a note wrapped from the row above.
+        entry = (not self.notes and header_row is not None and not is_header
+                 and (booked or not self._source_line(row, names, others, *evidence)))
+        shown = entry and (booked or len(evidence[0] - {"footer"}) > 1)
         for i,cell in enumerate(row):
+            if entry and i not in outcomes and i not in others:
+                continue
             if i + 1 in bound_columns:
                 # A complete scale or endpoint declaration already has an
                 # independent consumer and does not state a posting outcome.
@@ -310,6 +457,10 @@ class PostingEvidence:
             if not isinstance(raw,str) or not raw.strip():
                 continue
             nominated = i in notes or i in statuses
+            if shown and i in others and not _own_outcome(raw):
+                # An unrecognised column counts only where its whole cell says
+                # that this transaction was not posted (未入账).
+                continue
             # Nomination governs uncertain prose. A complete original
             # proposition is parsed by the same event-argument reader in
             # every physical text cell, including an unmapped ancillary column.
@@ -326,7 +477,15 @@ class PostingEvidence:
             # 未入账. It is not the row's status field, and a cell that only
             # names a bank, this row or this table withholds nothing.
             for scope,target,kind in _claims(raw,number,statement_field=nominated or header_row is None,
-                                             mention=False,failure_word=i not in notes or i in statuses):
+                                             mention=False,failure_word=i not in notes or i in statuses,
+                                             identifiers=self.notes):
+                if (entry and (shown or i in outcomes) and names[i] != _EFFECT_STATEMENT
+                        and (scope, target) != ("row", number)):
+                    # An outcome cell reports its own transaction: R14 there is
+                    # a response code, no row number.
+                    if kind == "positive":
+                        continue
+                    scope, target, kind = "row", number, "pending"
                 if (choice.startswith("BOOK_C") and kind=="pending" and scope=="row" and target==number
                         and aligned and not is_header and i in notes):
                     col=int(choice.removeprefix("BOOK_C"))
@@ -454,5 +613,6 @@ class PostingEvidence:
         if held:
             removed={n for n,_ in held}
             plan["rows"][:]=[r for r in plan["rows"] if r["_source_row"] not in removed]
-            # Policy 3 bounds a note row written at 00:00:00 to its whole day; a preview held under 2 is read again.
-            plan[table.SOURCE_POSTING_HOLDS_KEY]={"policy":3,"held":held}
+            # Policy 3 bounds a note row written at 00:00:00 to its whole day. 4 reads no transaction's
+            # summary or remark. A preview held under an earlier policy is read again.
+            plan[table.SOURCE_POSTING_HOLDS_KEY]={"policy":4,"held":held}

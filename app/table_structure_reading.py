@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v8).
+"""Ordinary statement structures read by rule (table-structure-reading-v10).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -31,6 +31,21 @@ decision and is never shown as a pending layout.
   number, or a vertically merged number cell) whose cells complement each
   other into one transaction are read as that transaction; the other rows
   are recorded as its parts. Complete rows are never joined.
+- F82 (v10, 2026-12-23): counting a total as a payment counts the whole
+  table's money twice. A row whose text says it is a total (收入合计, 本月累计,
+  本页合计 ...), naming no counterparty or number, is never counted while its
+  balance is blank or unmoved; without a balance to tell, one that closes the
+  table or its page and has no clock of its own is held. A row whose balance
+  moves by its own amount is a payment, whatever it says.
+  A two-row header whose upper cell names a party (对方信息, 本方信息, 付款方信息)
+  gives the plain party labels below it (账号, 户名, 开户行) to that party: over
+  a merge the merged columns, else the run of such labels from that cell on.
+- F81 (v9, 2026-12-23): the own number stated above the header is read whole:
+  written in groups (spaces, tabs, hyphens, line breaks), beside the holder's
+  name, or followed by a currency. A suffix (-1) stays part of the number as
+  written. A number that cannot be read whole, a second number beside it, or
+  one too short to be an account leaves the own account for a decision; a part
+  of a number is never an account.
 - F80 (v8, 2026-12-17): a counterparty account or card written as this very
   row's own account or card (by the identity spelling key) names no counterparty (a bank writes the account itself
   for interest, wealth-product income or cash); the counterparty is then not
@@ -59,8 +74,8 @@ import re
 import unicodedata
 
 
-VERSION = 8
-POLICY = "table-structure-reading-v8"
+VERSION = 10
+POLICY = "table-structure-reading-v10"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -74,12 +89,15 @@ PLAN_FLAG = "_table_structure_read"
 # description. v6 reads further own identity headings (F78). v7 reads a split
 # income or expense heading with its matching deposit or withdrawal suffix (F79).
 # v8 does not take the row's own account as its counterparty (F80).
+# v9 reads the own number stated above the header whole (F81).
+# v10 reads totals by the balance and party headings of two rows (F82).
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = (2, 3, 4, 5, 6, 7)
+_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9)
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
             "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6",
-            "table-structure-reading-v7", POLICY)
+            "table-structure-reading-v7", "table-structure-reading-v8", "table-structure-reading-v9",
+            POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -117,29 +135,36 @@ def session_reading(version):
 
 
 def role_headers():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7, 8, 9)
 
 
 def holder_names():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7, 8, 9)
 
 
 def summary_descriptions():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7, 8, 9)
 
 
 def split_suffixes():
-    return _ACTIVE.get() is True or _ACTIVE.get() == 7
+    return _ACTIVE.get() is True or _ACTIVE.get() in (7, 8, 9)
 
 
 def own_counterparty():
-    """F80 reads only under the current version."""
+    return _ACTIVE.get() is True or _ACTIVE.get() in (8, 9)
+
+
+def whole_own_number():
+    return _ACTIVE.get() is True or _ACTIVE.get() == 9
+
+
+def stated_totals_and_parties():
+    """F82 reads only under the current version."""
     return _ACTIVE.get() is True
 
 
 def own_identity_headings():
-    """F78 reads only under the current version."""
-    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7, 8, 9)
 
 
 SUMMARY_DESCRIPTION = "摘要描述"
@@ -173,6 +198,10 @@ TOTAL_QUESTION_COUNT = "_total_line_questions"
 # A total its page's counted and listed rows both miss, beside rows read but
 # not counted: held, never counted (F75).
 TOTAL_PENDING_REASON = "total_line_pending"
+TOTAL_UNMOVED_TEXT = "本行余额空缺或没有按本行金额变动，又与各行之和对不上"
+TOTAL_UNORDERED_TEXT = "本行余额像按本行金额变动，但表内看不出流水是先旧后新，不能证明动过账"
+TOTAL_ONE_SIDE_TEXT = "本行余额只与上下相邻流水中的一行接得上，不能证明动过账，也不能证明没有动账"
+TOTAL_ONE_ROW_TEXT = "只与一行流水同额，看不出是合计还是另一笔"
 TOTAL_PENDING_TEXT = "像合计行待核：{heading}写明「{word}」，金额（{amounts}）{why}{rows}，本行不计入"
 SUMMARY_ROW_REASON = "summary_row"
 SUMMARY_ROW_DEFAULT = "汇总行，未计入：与同一工作簿明细表当天同方向同币种各行之和相等"
@@ -199,7 +228,7 @@ def source_name():
 
 
 def active():
-    """False when off, True for current, or 2-5 on replay (including archive members)."""
+    """False when off, True for current, or 2-9 on replay (including archive members)."""
     return _ACTIVE.get()
 
 
@@ -260,6 +289,284 @@ def _name_value(value):
     return 0 < len(value) <= 40 and not any(char.isdigit() for char in value)
 
 
+# F81: the own number written after its label. What the label states is read as
+# far as the next label, and at most this many characters (a cell may hold a page).
+_STATED_LENGTH = 200
+_DASHES = re.compile("[\u2010-\u2015\u2212\ufe58\ufe63]")
+_INVISIBLE = re.compile("[\u200b-\u200f\u2060\ufeff]")
+_LABEL_START = {kind: re.compile("(" + "|".join(sorted(labels, key=len, reverse=True)) + r")\s{0,20}:")
+                for kind, labels in (("account", _ACCOUNT_LABELS), ("query", _QUERY_LABELS))}
+# A label has no digit, bracket or separator, so it never takes the number's last group.
+_NEXT_LABEL = re.compile(r"[^\s,;；，、。|:/()\[\]{}<>【】*\-_0-9]{1,20}\s{0,20}:")
+_MONEY_SIGNS = {"US$": "USD", "HK$": "HKD", "NT$": "TWD", "MOP$": "MOP", "C$": "CAD", "A$": "AUD", "S$": "SGD"}
+_MONEY_SIGN = re.compile("|".join(re.escape(sign) for sign in _MONEY_SIGNS), re.IGNORECASE)
+_CODES = ("CNY|RMB|CNH|USD|HKD|EUR|JPY|GBP|AUD|CAD|SGD|NZD|CHF|KRW|THB|MYR|MOP|TWD|RUB|INR|BRL|ZAR|AED|SAR|SEK|"
+          "NOK|DKK|PLN|CZK|HUF|TRY|IDR|PHP|VND|MXN|ILS")
+_CODE_BEFORE = re.compile(rf"(?:{_CODES})[-_]?(?=[0-9*])", re.IGNORECASE)
+_CODE_AFTER = re.compile(rf"(?<=[0-9*])[-_]?(?:{_CODES})$", re.IGNORECASE)
+_CODE_NEXT = re.compile(rf"(?:{_CODES})(?![0-9A-Za-z])", re.IGNORECASE)
+# A day, month, time or range written as such, and a number of pages, entries or yuan, are no part of a number.
+_DAY = r"(?:19|20)[0-9]{2}(?:-[0-9]{1,2}-|/[0-9]{1,2}/|\.[0-9]{1,2}\.)[0-9]{1,2}"
+_CLOCK = r"[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?"
+_TO = r"\s{0,5}[-~至到]{1,2}\s{0,5}"
+_MONTH_DAY = r"[0-9]{1,2}\s?月(?:份|\s?[0-9]{1,2}\s?日)?"
+_YEAR = rf"(?:19|20)?[0-9]{{2}}\s?年(?:度|\s?{_MONTH_DAY}|\s?[0-9]{{1,2}}{_TO}{_MONTH_DAY})?"
+_YEAR_MONTH = r"(?:19|20)[0-9]{2}[-./](?:0?[1-9]|1[0-2])"
+_COUNT = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,6}(?:\s?[/-]\s?[0-9]{1,6})?)"
+_WRITTEN_TIME = re.compile(
+    rf"(?<![0-9*\-]){_DAY}(?:\s{{0,5}}{_CLOCK})?(?:{_TO}{_DAY}(?:\s{{0,5}}{_CLOCK})?)?(?!\s{{0,5}}-|[0-9*])"
+    rf"|(?<![0-9*\-]){_YEAR}(?:{_TO}(?:{_YEAR}|{_MONTH_DAY}|[0-9]{{1,2}}\s?日))?"
+    rf"|(?<![0-9*\-]){_YEAR_MONTH}{_TO}{_YEAR_MONTH}(?![0-9*\-])"
+    rf"|(?<![0-9*:]){_CLOCK}(?![0-9*:])"
+    rf"|[第共]\s?{_COUNT}\s?[页笔条张]|(?:页码|页数|笔数)[\s:]{{0,3}}{_COUNT}(?![0-9,/])"
+    r"|(?<![0-9*\-/])[0-9]{1,4}\s?/\s?[0-9]{1,4}\s?页"
+    r"|(?<![0-9*\-])(?:[0-9]{1,2}(?:\s?[笔页条]|月)(?![码形])|[0-9]{1,2}(?:,[0-9]{3})+\s?[笔页条]|[1-3]类)"
+    # 1113 333,128 笔: its first three digits may be the last group before it.
+    r"|(?<![0-9*\-])(?<![0-9*]\s)(?<![0-9*]\s\s)[0-9]{3}(?:,[0-9]{3})+\s?[笔页条]"
+    # Behind a number in one piece, or a card's shorter last group, more digits are no group of it.
+    r"|(?:(?<=[0-9]{12}\s)|(?<=[0-9]{4} [0-9]{4} [0-9]{4} [0-9]{4} [0-9]{3}\s))[0-9]{3,6}\s?[笔页条](?![码形])"
+    r"|(?<=\s)-\s?[1-9][0-9]{0,3}\s?-(?=\s*(?:\n|$))"
+    r"|(?<![0-9*.,\-])-?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,9})\.[0-9]{2}(?![0-9.*])元?"
+    # Of three digits or more it may be the last group before it.
+    r"|(?<![0-9*\-])(?<![0-9*]\s)(?:[0-9]{3,6}[笔页](?!码)|[0-9]{1,9}元)")
+# A page of its pages (1/3, Page 1 of 3), standing apart; 001/002 or 3/1 may be the rest of numbers.
+_PAGE_OF = re.compile(r"(?<![^\s；;,、|])(?i:page\s?|p\.?\s?)?([1-9][0-9]?)(?:\s?/\s?|\s(?i:of)\s)([1-9][0-9]{0,3})(?![^\s；;,、|])")
+_PAGE = re.compile(r"(?<![^\s；;,、|])(?i:page)\s?[1-9][0-9]?(?!\s*[-/0-9*]|[^\s；;,、|])")
+_SPAN_DAY, _SPAN_MONTH = r"(?:19|20)[0-9]{6}", r"(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])"
+_SPAN = rf"({_SPAN_DAY})(?:\s{{0,5}}(?:-{{1,2}}|[~至到])?\s{{0,5}}({_SPAN_DAY}))?|{_SPAN_MONTH}(?:\s?[-~至到]\s?{_SPAN_MONTH})?"
+_COMPACT_SPAN = re.compile(_SPAN)
+_ENDING_SPAN = re.compile(rf"\s(?:{_SPAN})$")
+_LONE_SPAN = re.compile(rf"(?<![0-9*])(?<![0-9*][\s\-])(?:{_SPAN}|(?P<stamp>(?:19|20)[0-9]{{12}}))(?!\s{{0,5}}-?[0-9*])")
+# Hidden digits however written, except in a holder's name (张**).
+_MASK = re.compile(r"(?<![A-Za-z])[xX]{2,}(?![A-Za-z])|(?<![A-Za-z])[oO]{3,}(?![A-Za-z])|(?:[×✕●○•■□▇█▓#?_]|\.(?=\.)|(?<=\.)\.)+")
+_NAME_MASK = re.compile(r"(?<=[\u4e00-\u9fff])\*+(?![*\s]*[0-9])|(?<=\s)\*(?=[\u4e00-\u9fff])")
+_NAME_POINT = re.compile(r"(?<=[\u4e00-\u9fff])[·•・‧](?=[\u4e00-\u9fff])")
+# Digits set as marks (①, ²), which normalization would write onto the number.
+_NUMBER_MARK = re.compile("[\u00b2\u00b3\u00b9\u2070-\u2079\u2080-\u2089\u2460-\u24ff\u2776-\u2793]")
+_WORD = re.compile(r"[0-9A-Za-z*]+(?:[-_][0-9A-Za-z*]+)*")
+_WRITTEN_NUMBER = re.compile(r"[0-9*]+(?:(?:\s{0,5}-{1,2}\s{0,5}|\s{1,5})[0-9*]+)*")
+# A number right after one of these words is another kind of number.
+_OTHER_NUMBER = re.compile(r"(?:(?:对方|对手|对端)[^0-9*]{0,12}|(?:证件|身份证|护照|营业执照|电话|手机|热线|客服|传真)(?:号码?)?[A-Za-z]?"
+                           r"|(?:客户|行|流水|凭证|合同|机构|网点|柜员|订单)(?:号码?|编号|代码)|编号|单号|序号|代码|税号|地区号|余额|金额)[\s:.()]*$")
+# What may stand beside the number: words without digits, and a short count inside a Chinese word (第2支行).
+_PLAIN_WORDS = re.compile(r"(?:[^\W0-9_]|[\s；;,、。:/|()\[\]{}<>《》【】「」\"'“”‘’!=$€£¥&.-]|(?<=[\u4e00-\u9fff])[0-9]{1,4}(?![0-9*]))*")
+_PART_WORDS = re.compile(r"子账|子帐|子户|分户|分账|分帐|序号|册号|笔号|尾号|尾数|[后末][0-9一二三四五六七八九十]{1,2}位|(?<![\u4e00-\u9fff])略|[位号]略|[省从]略|脱敏|隐藏")
+_LETTER_SUFFIX = re.compile(rf"\s{{0,5}}[-_]\s{{0,5}}(?!(?:{_CODES})(?![A-Za-z]))[A-Za-z]{{1,3}}(?![A-Za-z])", re.IGNORECASE)
+# Letters a bank writes before an account number.
+_ACCOUNT_PREFIX = re.compile(r"(?:NRA|OSA|FT[A-Z])[0-9]")
+_SHORTEST_ACCOUNT, _SHORTEST_GROUPED, _LONGEST_GROUPED, _LONGEST_ACCOUNT = 8, 10, 21, 25
+
+
+_JOINED_LABEL = re.compile(r"(?:户名|名称|姓名|开户行|行名|发卡行|证件号码?)$")
+# A receiving or repayment account (收款户) is still the owner's; 收款人, 还款账户 and 收款户名 may be another's.
+_OTHER_PARTY = re.compile(r"对方|对手|对端|(?:收款|付款|还款|扣款)(?!户(?!名))|转账|转入|转出|汇款|汇入|汇出|他行|受益|代理|绑定|关联")
+
+
+def _further_own(between):
+    """Whether a label after ``between`` names a further own number of the cell.
+
+    A separator or a conjunction stands before it, but not one inside a label
+    (户名及账号, 户名/账号), and nothing since the own number names another party.
+    """
+    joined = re.search("(?:以及|及|和|与|[、。/()\\[\\]【】])$", between)
+    if _OTHER_PARTY.search(between) or not joined:
+        return not joined and between[-1:].isdigit()
+    return joined[0] in ")]】" or not _JOINED_LABEL.search(between[:joined.start()].rstrip())
+
+
+def _digits(value):
+    return len(re.sub(r"[^0-9*]", "", value))
+
+
+def _days(match):
+    return all(_calendar(part * 2) for part in match.groups()[:2] if part)
+
+
+def _without_pages(value):
+    return _PAGE_OF.sub(lambda found: "；" if int(found[1]) <= int(found[2]) else found[0], value)
+
+
+def _hidden(value):
+    return _MASK.sub(lambda found: "*" * len(found[0]), value)
+
+
+def _lettered(word):
+    """A word of letters and digits as an account (SYN-0001), or None: a mask, or a name or note written onto digits."""
+    if ("_" in word or "*" in word or not _account_value(word) or re.search(r"[0-9][xX]{2,}[0-9]", word)
+            or "-" not in word and _digits(word) < _SHORTEST_ACCOUNT or re.search(r"[0-9][A-Za-z]{3}", word)):
+        return None
+    if _ACCOUNT_PREFIX.match(word):
+        return word if not re.search(r"[0-9]{10}[A-Za-z]", word) else None
+    if (re.search(r"[0-9]{10}[A-Za-z]|[A-Za-z][0-9]{10}", word)
+            or _digits(word) >= _SHORTEST_GROUPED and re.search(r"[A-Za-z]{2}[0-9]|-[A-Za-z]{4,}$", word)):
+        return None
+    return word
+
+
+def _grouped(chunks):
+    """Digit groups divided by spaces as one account number, or None.
+
+    The groups are as a card prints them: all of one size, the last one
+    possibly shorter (6222 0000 0000 0018 001). Anything else may be two
+    numbers, or a number and a note.
+    """
+    last, _, suffix = chunks[-1].partition("-")
+    groups = [*chunks[:-1], last]
+    if suffix and re.fullmatch(r"(?:19|20)[0-9]{2}-(?:0[1-9]|1[0-2])", chunks[-1]) or "-" in suffix or len(suffix) > 4 or any(
+            "-" in group for group in groups):
+        return None
+    size, total = len(groups[0]), sum(map(len, groups))
+    if (not 3 <= size < _SHORTEST_ACCOUNT or any(len(group) != size for group in groups[:-1])
+            or not 3 <= len(groups[-1]) <= size or not _SHORTEST_GROUPED <= total <= _LONGEST_GROUPED):
+        return None
+    if size != 4 and len(groups) % 2 == 0 and total >= 2 * _SHORTEST_ACCOUNT and len(groups[-1]) == size:
+        return None  # as well two numbers in the same groups
+    if total == 20 and any(re.fullmatch("(?:19|20)[0-9]{2}", group) for group in (groups[0], groups[-1])):
+        return None  # as well a number and a year
+    return " ".join(chunks)
+
+
+def _one_number(written, cut=False):
+    """The digits, masks, spaces and hyphens ``written`` as one account number, or None.
+
+    ``cut``: a day or a count was written right after it.
+    """
+    lines = [line for line in re.split(r"\s*\n\s*", written) if line]
+    if "*" in written or len(lines) > 1 and max(map(_digits, lines)) >= _SHORTEST_GROUPED:
+        return None  # hidden digits; one number a line
+    if ((span := _ENDING_SPAN.search(written)) and _days(span)
+            or (span := re.search(r"(?<=[0-9]{12}) (?:19|20)[0-9]{2}-(?:0[1-9]|1[0-2])$", written))):
+        written, cut = written[:span.start()], True  # the days or months the statement covers
+        if _digits(written) < 12:
+            return None
+    chunks = re.sub(r"\s*-\s*(?=[0-9]{1,4}$)", "-", written).split()
+    if len(chunks) > 1:
+        # Of few groups, what was taken for a day may be the last one.
+        return _grouped(chunks) if not cut or _digits(written) >= 15 else None
+    [number] = chunks
+    parts = number.split("-")
+    if "" in parts or not (_SHORTEST_ACCOUNT if len(parts) == 1 else _SHORTEST_GROUPED) <= _digits(number) <= _LONGEST_ACCOUNT:
+        return None
+    if sum(len(part) >= _SHORTEST_GROUPED for part in parts) > 1 or len(number) == 8 and _calendar(number * 2):
+        return None
+    return number
+
+
+def _whole_number(written):
+    """(value, whole, note) of the own number ``written`` after its label, or None where it states none (F81).
+
+    The value keeps the source's groups and suffix. Where the number cannot be
+    read whole, or a second one is written, it is the text as written and
+    ``whole`` is False: nothing is registered from it. ``note`` is what is
+    written beside the number, whose place it marks with #.
+    """
+    cut = len(written) >= _STATED_LENGTH
+    written = _INVISIBLE.sub("", _DASHES.sub("-", written))
+    said = _MONEY_SIGN.sub(lambda found: _MONEY_SIGNS[found[0].upper()], written)
+    said = _NAME_MASK.sub("", _hidden(_NAME_POINT.sub("", said)))
+    said = _WRITTEN_TIME.sub(lambda found: "；" + "\n" * found[0].count("\n"), said)
+    said = _PAGE.sub("；", _without_pages(said))
+    said = _LONE_SPAN.sub(lambda found: "；" if (_calendar(found["stamp"]) if found["stamp"] else _days(found)) else found[0], said)
+    label = ""
+    if following := _NEXT_LABEL.search(said):
+        said, label, cut = said[:following.start()], following[0], False
+    glued = label if said[-1:].isalnum() else ""
+    said = said.strip()
+    if following := _NEXT_LABEL.search(written):
+        written = written[:following.start()]
+    if _digits(said) < 4:
+        # Digits alone that read as days or a time are still what the label states.
+        return (written.strip(), False, "#" + written.strip()) if re.fullmatch(r"[0-9]{12,}", written.strip()) else None
+    first = re.search(r"[0-9*]", said).start()
+    word = next(found for found in _WORD.finditer(said) if found.end() > first)
+    held = (re.sub(r"\s+", " ", written).strip()[:64], False, f"{said[:first]}#{said[first:]} {label}")
+    text, start, end = word[0], word.start(), word.end()
+    if code := _CODE_BEFORE.match(text):
+        text, start = text[code.end():], start + code.end()
+    before = said[:start]
+    if code := _CODE_AFTER.search(text):
+        text, end = text[:code.start()], end - len(code[0])
+    if re.search("[A-Za-z_]", text):
+        value = _lettered(text) if not re.search(r"[A-Za-z]\s+$", before) or text[0].isdigit() else None
+    else:
+        if end == word.end():
+            end = _WRITTEN_NUMBER.match(said, start).end()
+        value = _one_number(said[start:end], re.match(r"\s*；", said[end:]) is not None)
+        # 128 笔 behind a card's groups may be a count, or its last group and a word.
+        counted = value and " " in value and re.match(r"\s+[笔页条份](?![码形眉名])", said[end:])
+        if counted or re.match("[A-Za-z_笔页元年月]", said[end:] + glued) and not _CODE_NEXT.match(said, end):
+            value = None
+    rest = said[end:]
+    if (value is None or cut and end == len(said) or re.match(r"\s*--", rest) or _OTHER_NUMBER.search(before) or _LETTER_SUFFIX.match(rest)
+            or _PART_WORDS.search(before + rest) or not _PLAIN_WORDS.fullmatch(before)
+            or before.strip() and (_MOBILE.fullmatch(value) or len(value) == 18 and _calendar(value[6:14] * 2))):
+        return held
+    # Any other digits must say what they are; else they may be the number's rest or another number.
+    beside = _WRITTEN_NUMBER.sub(lambda found: "" if found.start() and (
+        _OTHER_NUMBER.search(rest[:found.start()])
+        or "*" not in found[0] and (span := _COMPACT_SPAN.fullmatch(found[0])) and _days(span)) else found[0], rest)
+    if not _PLAIN_WORDS.fullmatch(beside):
+        return held
+    return value, True, f"{before}#{rest} {re.sub('[^A-Za-z]+', ' ', text)} {label}"
+
+
+def _stated_numbers(rows, text, kind):
+    """As ``_stated`` for account numbers, each read whole with its cell (F81)."""
+    found = []
+    for number, row in enumerate(rows, 1):
+        cells = [unicodedata.normalize("NFKC", _NUMBER_MARK.sub("；", text(cell))).strip() for cell in row or ()]
+        for column, cell in enumerate(cells, 1):
+            places, own = [], None
+            for match in _LABEL_START[kind].finditer(cell):
+                # At the start of a cell or after a separator, or behind another own number (卡号：…（账号：…）).
+                if (match.start() == 0 or cell[match.start() - 1].isspace() or cell[match.start() - 1] in ",;|"
+                        or own is not None and _further_own(cell[own:match.start()])):
+                    own = match.end()
+                    places.append((column, cell[own:own + _STATED_LENGTH], match[1]))
+            label = cell.rstrip(":").strip()
+            if label in _BARE[kind]:
+                places = [(index, value, label) for index, value in enumerate(cells[column:], column + 1) if value][:1]
+            for index, written, label in places:
+                if read := _whole_number(written):
+                    after = next((value for value in cells[index:] if value), "")
+                    # 6222020200011113333 1/1 in the next cell is as well another number.
+                    beside = _without_pages(_WRITTEN_TIME.sub("；", after[:_STATED_LENGTH])).strip(" /、,;；")
+                    other = _WRITTEN_NUMBER.match(beside)
+                    if other and _digits(other[0]) >= 12 and not (_digits(other[0]) in (12, 14) and _calendar(re.sub("[^0-9]", "", other[0]).ljust(14, "0"))):
+                        after = beside
+                    if (re.fullmatch(r"[0-9*][0-9* \-]{2,}(?:\([^()]*\))?", _hidden(after))
+                            and _number_key(after) != _number_key(read[0])
+                            and not re.fullmatch(rf"{_SPAN}|{_YEAR_MONTH}", after)
+                            and not (_digits(read[0]) >= 15 and re.fullmatch("(?:19|20)[0-9]{2}|156", after))
+                            and _WRITTEN_TIME.sub("", after).strip()):
+                        # The next cell may hold the number's rest.
+                        read = (f"{read[0]} {after}"[:64], False, f"{read[2]} {after}")
+                    found.append({"row": number, "column": index, "value": read[0], "label": label, "whole": read[1], "note": read[2]})
+    return found
+
+
+def beside_own_numbers(rows, text):
+    """[(row, what is written beside it)] of each own or query number above the header (F81)."""
+    return [(cell["row"], cell["note"]) for kind in ("account", "query")
+            for cell in _stated_numbers(rows, text, kind)] if whole_own_number() else []
+
+
+def _without_fragments(cells):
+    """The stated numbers without a remark that only shows part of the one whole number (尾号0018) or a year (2023版)."""
+    whole = {_number_key(cell["value"]) for cell in cells if cell["whole"]}
+    if len(whole) != 1:
+        return cells
+    [number] = whole
+
+    def remark(cell):
+        if cell["whole"] or "*" in cell["note"]:
+            return False
+        counted = re.sub(r"(?<![0-9])[0-9]{1,6}(?=[版张份人个户])", "", cell["note"])
+        part = re.sub("[^0-9]", "", counted)
+        return len(part) < _SHORTEST_ACCOUNT and number.endswith(part)
+    return [cell for cell in cells if not remark(cell)]
+
+
 def _stated(rows, text, kind):
     """Each cell above the header that states a ``kind`` (account or name) by its label.
 
@@ -293,30 +600,55 @@ def own_account(rows, text):
     count only where no own account is labelled; the caller decides whether
     the table lets a query condition be the own one (F48).
     """
-    cells = _stated(rows, text, "account")
+    stated = _stated_numbers if whole_own_number() else _stated
+    cells = stated(rows, text, "account")
     query = not cells
     if query:
-        cells = _stated(rows, text, "query")
+        cells = stated(rows, text, "query")
     if not cells:
         return None
-    numbers = {re.sub(r"-", "", cell["value"]) for cell in cells}
+    if whole_own_number():
+        cells = _without_fragments(cells)
+    if not all(cell.get("whole", True) for cell in cells):
+        return {"status": "pending", "cells": [{key: cell[key] for key in ("row", "column", "value")} for cell in cells]}
+    numbers = {_number_key(cell["value"]) for cell in cells}
     card = None
     if len(numbers) == 2 and not query and own_identity_headings():
         # v6 (H1): one plainly labelled account and one plainly labelled card,
         # both written in full, are the owner's account and its card.
         kinds = {}
         for cell in cells:
-            kinds.setdefault(_label_kind(cell["label"]), set()).add(re.sub(r"-", "", cell["value"]))
+            kinds.setdefault(_label_kind(cell["label"]), set()).add(_number_key(cell["value"]))
         if set(kinds) == {"account", "card"} and all(len(values) == 1 for values in kinds.values()) and not any(
                 "*" in value for values in kinds.values() for value in values):
             card = next(cell for cell in cells if _label_kind(cell["label"]) == "card")
             cells = [cell for cell in cells if _label_kind(cell["label"]) == "account"]
-            numbers = {re.sub(r"-", "", cells[0]["value"])}
+            numbers = {_number_key(cells[0]["value"])}
     if len(numbers) != 1 or "*" in next(iter(numbers)):
         return {"status": "pending", "cells": [{key: cell[key] for key in ("row", "column", "value")} for cell in cells]}
     names = _stated(rows, text, "name")
     return {"status": "one", "account": cells[0], "query": query, "card": card,
             "name": names[0] if len({cell["value"] for cell in names}) == 1 else None}
+
+
+def same_own_number(first, second):
+    """Whether two stated own numbers are one, however grouped (F81); before v9, as written."""
+    return first == second or whole_own_number() and _number_key(first) == _number_key(second)
+
+
+def split_own_number(text):
+    """(before, number, after) of the first own number read whole in ``text``, normalized; else (text, "", "") (F81)."""
+    plain = _INVISIBLE.sub("", _DASHES.sub("-", unicodedata.normalize("NFKC", text)))
+    for kind in ("account", "query"):
+        for cell in _stated_numbers([[text]], str, kind):
+            key = _number_key(cell["value"])
+            if cell["whole"] and (written := re.search(r"[\s\-]*".join(map(re.escape, key)), plain)):
+                return plain[:written.start()], key, plain[written.end():]
+    return plain, "", ""
+
+
+def _number_key(value):
+    return re.sub(r"[\s\-]", "", value)
 
 
 def _label_kind(label):
@@ -536,6 +868,149 @@ def combined_header(upper, lower, upper_row, merges, text):
     return labels if sides == {"in", "out"} else None
 
 
+# F82 party headings over two rows -----------------------------------------
+
+_PARTY_GROUPS = {label + rest: party for party, labels in {
+    "本方": ("本方", "我方", "本端"), "对方": ("对方", "对手", "对手方", "对端", "交易对手", "交易对手方", "交易对方"),
+    "付款方": ("付款方", "付款人"), "收款方": ("收款方", "收款人")}.items()
+    for label in labels for rest in ("", "信息", "资料", "账户", "帐户", "账户信息", "帐户信息", "账号信息")}
+_PARTY_ACCOUNTS = frozenset(("账号", "帐号", "账户", "帐户", "账户号", "帐户号", "账户号码", "账号/卡号", "卡号/账号", "账卡号",
+                             "卡号"))
+_PARTY_LEAVES = _PARTY_ACCOUNTS | {"户名", "姓名", "名称", "账户名", "帐户名", "账户名称", "帐户名称", "开户行", "开户银行",
+                                   "开户机构", "开户网点", "开户行名称", "银行", "银行名称", "行名", "行号", "开户行号",
+                                   "证件号", "证件号码", "证件类型"}
+# Two spellings the party's own heading is not known by.
+_PARTY_SPELLINGS = {"账号/卡号": "账号", "卡号/账号": "账号", "账卡号": "账号", "银行": "开户行"}
+# A plain account beside a party label that may or may not cover it: no own
+# account is read from it.
+PARTY_UNTOLD = "(归属待定)"
+
+
+# A short label speaking of the other party in words the groups do not know
+# (对方客户信息, 收付款方): whose the accounts below it are stays untold.
+_OTHER_PARTY_HEADING = re.compile(r"对方|对手|对端|收付款[方人]")
+_LABEL = re.compile(r"[^\d:：,，。;；!！?？]{2,20}")
+
+
+def _names_party(label):
+    return label in _PARTY_GROUPS or bool(_OTHER_PARTY_HEADING.search(label) and _LABEL.fullmatch(label))
+
+
+# A title that speaks of the other party (交易对手明细表) groups no columns.
+_PARTY_TITLE = re.compile(r"(?:明细|流水|表|清单|账单|帐单|对账单|对帐单|记录|情况|报告)(?:[(（][^()（）]*[)）])?")
+_ATTRIBUTED_ACCOUNT = re.compile(r"(?:交易)?(?:对方|对手|对端|对手方)(?:账号|帐号|账户|帐户|卡号|账卡号|账户号|帐户号)")
+_LEAF_KINDS = (_PARTY_ACCOUNTS, frozenset(("户名", "姓名", "名称", "账户名", "帐户名", "账户名称", "帐户名称")),
+               frozenset(("开户行", "开户银行", "开户机构", "开户网点", "开户行名称", "银行", "银行名称", "行名", "行号", "开户行号")),
+               frozenset(("证件号", "证件号码", "证件类型")))
+
+
+def _party_title(label, column, above, below, spans):
+    """Whether a label naming the other party is the table's title: alone, at the start of its row, over a table that
+    names that party's account itself (else a plain 账号 below may be that party's). A cell merged over plain party
+    labels alone is their group, never a title."""
+    if column in spans and all(leaf in _PARTY_LEAVES for leaf in below[column - 1:spans[column]] if leaf):
+        return False
+    words = [match.end() for match in _PARTY_TITLE.finditer(label)]
+    return (label not in _PARTY_GROUPS and _names_party(label) and len(label) in words
+            and column == 1 and sum(map(bool, above)) == 1 and any(_ATTRIBUTED_ACCOUNT.fullmatch(leaf) for leaf in below))
+
+
+def _leaf_kinds(leaves):
+    return {number for number, kind in enumerate(_LEAF_KINDS) if kind.intersection(leaves)}
+
+
+def party_upper_row(row, lower, text):
+    """Whether a row holds a cell naming a party and the next row plain party labels."""
+    return (any(_names_party(plain(text(cell))) for cell in row or ())
+            and any(plain(text(cell)) in _PARTY_LEAVES for cell in lower or ()))
+
+
+def party_header(upper, lower, upper_row, merges, text):
+    """The labels of a header whose upper row names parties over plain labels (F82), else None.
+
+    A merged cell covers its merge; without one, the plain party labels from
+    its own column up to the next written upper cell, another label or a
+    label already taken. Where an unclaimed account stands to its left, the
+    label may as well be centred: neither side is assigned. So with a label
+    of words not known, and with every label when the merges cannot be read
+    (``merges`` None). A lower cell left blank keeps the upper label, and a
+    movement parent keeps its sides (发生额·收入).
+    """
+    width = max(len(upper), len(lower))
+    above = [plain(text(upper[index])) if index < len(upper) else "" for index in range(width)]
+    below = [plain(text(lower[index])) if index < len(lower) else "" for index in range(width)]
+    spans = {left: right for left, first, right, last in merges or () if first == last == upper_row and left < right}
+    above = ["" if _party_title(label, column, above, below, spans) else label for column, label in enumerate(above, 1)]
+    if not any(map(_names_party, above)) or not any(leaf in _PARTY_LEAVES for leaf in below):
+        return None
+    parent, reach = {}, []
+    if merges is None:
+        parent.update((column, None) for column, leaf in enumerate(below, 1) if leaf in _PARTY_LEAVES)
+        above = [""] * width
+    for column, label in enumerate(above, 1):
+        if column in spans:
+            covered = range(column, min(spans[column], width) + 1)
+            if label in _PARTY_GROUPS or not _names_party(label):
+                parent.update((place, label) for place in covered)
+            elif len(covered) >= sum(map(bool, below)):
+                # A title over the whole table names no group of columns.
+                continue
+            else:
+                parent.update((place, None) for place in covered if below[place - 1] in _PARTY_LEAVES)
+        elif _names_party(label):
+            taken = set()
+            for covered in range(column, width + 1):
+                leaf = below[covered - 1]
+                if covered > column and above[covered - 1] or leaf not in _PARTY_LEAVES or leaf in taken:
+                    break
+                taken.add(leaf)
+                parent[covered] = label if label in _PARTY_GROUPS else None
+            reach.append((column, len(taken)))
+            # The label may stand over the middle or the end of its columns.
+            left, seen = [], {below[column - 1]}
+            for covered in range(column - 1, 0, -1):
+                leaf = below[covered - 1]
+                if not taken or above[covered - 1] or parent.get(covered) or leaf not in _PARTY_LEAVES - seen:
+                    break
+                seen.add(leaf)
+                left.append(covered)
+            if any(below[covered - 1] in _PARTY_ACCOUNTS for covered in left):
+                parent.update((covered, None) for covered in left)
+                parent.update((covered, None) for covered in range(column, column + len(taken)))
+            else:
+                # Beside an account of its own, only what the label's columns lack may be its first.
+                theirs = _leaf_kinds(taken) if taken & _PARTY_ACCOUNTS else set()
+                parent.update((covered, None) for covered in left if not _leaf_kinds((below[covered - 1],)) & theirs)
+        elif label in _MOVEMENT_PARENTS:
+            for covered in range(column, width + 1):
+                if covered > column and above[covered - 1] or _child_side(below[covered - 1]) is None:
+                    break
+                parent[covered] = label
+    for (start, size), (following, further) in zip(reach, reach[1:]):
+        # A column up to the next label, of a kind that label's own columns lack, may as well be its first.
+        if start + size == following:
+            theirs = _leaf_kinds(below[following - 1:following - 1 + further])
+            parent.update((place, None) for place in range(start + 1, following)
+                          if not _leaf_kinds((below[place - 1],)) & theirs)
+    labels, bound = [], False
+    for column in range(1, width + 1):
+        leaf, label = below[column - 1], parent.get(column, "")
+        written = text(lower[column - 1]) if column <= len(lower) else ""
+        if not leaf:
+            labels.append(text(upper[column - 1]) if column <= len(upper) else "")
+        elif label is None:
+            bound = True
+            labels.append(written + PARTY_UNTOLD)
+        elif label in _PARTY_GROUPS and leaf in _PARTY_LEAVES:
+            bound = True
+            labels.append(_PARTY_GROUPS[label] + _PARTY_SPELLINGS.get(leaf, leaf))
+        elif label in _MOVEMENT_PARENTS and _child_side(leaf):
+            labels.append(f"{label}·{leaf}")
+        else:
+            labels.append(written)
+    return labels if bound else None
+
+
 # F19 footer lines -------------------------------------------------------
 
 _TOTAL_WORDS = ("本页合计", "本页小计", "合计", "小计", "总计", "累计")
@@ -563,8 +1038,27 @@ _TOTAL_CELL = re.compile("(?:" + "|".join(sorted(_ROW_TOTAL_WORDS, key=len, reve
 TOTAL_ROW_TEXT = "合计行，未计入：{heading}写明「{word}」，金额等于本页收付为「{side}」的各行之和（{amounts}）"
 
 
+# F82: a total named by what it closes or by its side (收入合计, 本月合计, 合计收入, 本年累计).
+_TOTAL_SCOPE = "本页|本日|当日|每日|本月|当月|本季|本期|当期|本年|当年|年度|全年|全部|以上|上述|整表|本表|账户|人民币|日|月|季|年"
+_TOTAL_SIDE = ("收入|支出|借方|贷方|收方|付方|收款|付款|收付|收支|借贷|存入|支取|存款|取款|转入|转出|流入|流出|进账|出账|交易|"
+               "发生额?|金额|笔数")
+_STATED_TOTAL = re.compile(rf"(?:{_TOTAL_SCOPE})*(?:{_TOTAL_SIDE})*(?:合计|小计|总计|累计)(?:{_TOTAL_SIDE})*"
+                           r"(?:\((?:元|人民币|人民币元|收入|支出|借方|贷方)\))?(?:共?\d{1,9}笔)?:?")
+
+
 def total_cell(text):
-    """Whether a cell (a summary) says nothing but 合计, 小计 or 本页合计 (合计：, 本页合计金额)."""
+    """Whether a cell (a summary) says nothing but 合计, 小计 or 本页合计 (合计：, 本页合计金额).
+
+    Since F82 also a total named by its side or period (收入合计, 本月累计); a plain
+    timed 总计 or 累计 stays apart (running_total_cell).
+    """
+    text = plain(text)
+    return bool(_TOTAL_CELL.fullmatch(text) or stated_totals_and_parties() and len(text) <= 40
+                and not _RUNNING_TOTAL_CELL.fullmatch(text) and _STATED_TOTAL.fullmatch(text))
+
+
+def plain_total_cell(text):
+    """Whether a cell says only 合计, 小计 or 本页合计, as before F82."""
     return bool(_TOTAL_CELL.fullmatch(plain(text)))
 
 

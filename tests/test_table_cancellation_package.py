@@ -363,14 +363,14 @@ def test_public_lifecycle_round_trip_keeps_other_source_interpretations(client, 
 
 
 @pytest.mark.parametrize("kind,expected_cancelled,expected_unresolved", [
-    ("unpaired_negative", 0, 1),
+    # Its original is not in the table: it counts and is marked for 2+1 (2026-12-24).
+    ("unpaired_negative", 0, 0),
     # Review B3: a reversal the strict pairing leaves goes on through D6 and
     # the chain. The extra -2.00 raised the balance 100 -> 102: received.
     ("partial_pair", 2, 0),
-    # One blank status rule (2026-12-04): the blank cell sits on a complete
-    # row, so the row counts; the strict pair still needs an explicit success
-    # code on the original and the witness, so the reversal goes on to the
-    # chain: the balance rose 90 -> 100, the 10.00 came back (review B3).
+    # The strict pair needs an explicit success code on the original and the
+    # witness, so it leaves these. The row says 冲正 and its original stands
+    # before it under the same number and amount: D6 pairs them (2026-12-24).
     ("original_empty_status", 0, 0),
     ("positive_witness_empty_status", 0, 0),
     ("zero_witness_empty_status", 0, 0),
@@ -403,8 +403,8 @@ def test_public_unresolved_v3_records_remain_portable_without_claiming_a_pair(
     if "empty_status" in kind:
         empty_status_number = 2 if kind == "original_empty_status" else 1
         assert records[empty_status_number - 1]["disposition"] != "unresolved"
-        assert (records[2]["disposition"], records[2]["details"].get("direction_basis")) == (
-            "imported", "source_running_balance")
+        assert [(record["disposition"], record["details"].get("reversal_role")) for record in records[1:]] == [
+            ("non_transaction", "reversed"), ("non_transaction", "reversal")]
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
     assert _journal(database, "import_records", restored) == _journal(database, "import_records", cid)
     facts = ",".join((*table_import.FLOW_FIELDS, "self_account", "self_name"))

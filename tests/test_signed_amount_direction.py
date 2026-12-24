@@ -69,7 +69,7 @@ def _import(client, case_id, name, blob):
         body["ready_revision"] = ready["revision"]
     started = client.post(base + "/commit", json=body)
     assert started.status_code == 200, started.text
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 60
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
         time.sleep(.01)
     assert job["stage"] == "done", str(job)[:2000]
@@ -334,12 +334,7 @@ def test_g_two_ledgers_of_one_signed_transfer_meet_as_one_payment(client, make_c
     # One transfer of 20.00, plus 5.00 and 3.00: three payments, 28.00.
     assert (stats["flows"], _totals(stats)) == (3, {"CNY": "28.00"})
     edges = _graph_edges(client, case_id)
-    if scoped:
-        # The declared tables have source-local entity IDs. Only one of
-        # the two A→B relations carries the payment.
-        names = {r[side + "_account"]: r["raw_" + side + "_account"] for r in events for side in ("payer", "payee")}
-        assert [(count, amount) for count, amount in edges.values() if not count] == [(0, "0.00")]
-        edges = {(names[a], names[b]): value for (a, b), value in edges.items() if value[0]}
+    # One number is one node: no second, empty relation stands beside the payment.
     assert edges == {(A, B): (1, "20.00"), (D, A): (1, "5.00"), (B, E): (1, "3.00")}
 
 

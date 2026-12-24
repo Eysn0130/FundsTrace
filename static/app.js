@@ -6141,7 +6141,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
   const openCamera=cameraBaseline.matrix,openZoom=cameraBaseline.zoom;
   const zoom=Math.abs(graph.getZoom?.()||1);
   let input;
-  try { input = { width: container.clientWidth || 900, height: container.clientHeight || 600, kind: state.layout, direction: state.layoutDirection, chromeObstacles:graphChromeObstacles(),
+  try { input = { width: container.clientWidth || 900, height: container.clientHeight || 600, kind: state.layout, direction: state.layoutDirection, straight: state.edgeType !== 'quadratic', chromeObstacles:graphChromeObstacles(),
     nodes: graph.getNodes().map(node => {
       const m=node.getModel(),bounds=graphLabelBounds(node,'node',false),shape=node.getKeyShape?.(),body=shape?.getBBox?.();
       const modelSize=Array.isArray(m.size)?Math.max(...m.size):m.size||32;
@@ -6169,7 +6169,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     }) }; }
   catch(_){finish('画布测量未完成，已保留原图。可重新布局后重试。',true);return;}
 
-  const sameCanvas=Math.abs(view.arranged?.width-input.width)<2&&Math.abs(view.arranged?.height-input.height)<2;
+  const sameCanvas=Math.abs(view.arranged?.width-input.width)<2&&Math.abs(view.arranged?.height-input.height)<2&&(view.arranged.straight??input.straight)===input.straight;
   if(mayTurn&&sameCanvas&&view.arranged.kind===input.kind&&view.arranged.direction===input.direction&&graphAlreadyArranged(graph,view.arranged)) {
     // Nothing moved since this view was arranged: read it the other way. In a
     // canvas of another size the same direction is spaced for it first.
@@ -6264,7 +6264,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
         fits:ownsCamera?view.cameraFit?.fits??null:null};
       view.layoutQuality={requested:input.kind,effective:candidate.kind,assessment:candidate.quality,rendered,
         attempts:job.attempts.map(attempt=>({...attempt})),routing:job.routing?{...job.routing}:null,geometry:'measured-footprint-estimate'};
-      state.layoutDirection=input.direction;view.arranged={direction:input.direction,kind:input.kind,nodes:candidate.result.nodes,layout:candidate.result.layout,width:input.width,height:input.height};
+      state.layoutDirection=input.direction;view.arranged={direction:input.direction,kind:input.kind,nodes:candidate.result.nodes,layout:candidate.result.layout,width:input.width,height:input.height,straight:input.straight};
       // The arrangement is complete without its journey.
       try{if(journey)window.FundsGraphMotion.play(graph,journey);}catch(_){window.FundsGraphMotion.finish(graph);}
       finish();
@@ -6298,7 +6298,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
       try {
         // One task at a time. A completed view keeps one warm pure-kernel
         // Worker; cancellation/invalid input always retires its active owner.
-        const worker=job.worker||new Worker('/static/graph-layout-worker.js?v=directed-fit-1');job.worker=worker;
+        const worker=job.worker||new Worker('/static/graph-layout-worker.js?v=clear-amounts-1');job.worker=worker;
         const response=await new Promise(resolve=>{
           let settled=false;
           const stop=value=>{

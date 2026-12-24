@@ -38,9 +38,11 @@ TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_m
 
 # A case is taken over in parts, each one statement of the main database written straight to a file and put together
 # here: row by row through Python a large case takes minutes, and in one statement more memory than its budget.
-# Who stands on either side: `payer_key` and `payee_key` as the canvas draws them (counterparty.leaf_source).
-_SIDES_SQL = "select id,payer_account payer_key,payee_account payee_key,self_account,self_account=payer pays,self_account=payee gets from (" + counterparty.leaf_source(
-    """select case_id,id,payer_account,payee_account,payer_account payer,payee_account payee,self_account,payer_name,payee_name
+# Who stands on either side: `payer_key` and `payee_key` as the canvas draws them (counterparty.leaf_source), and
+# which of the two the ledger books. It books no counterparty for a move inside one account (`own_transfer`).
+_SIDES_SQL = """select id,payer_account payer_key,payee_account payee_key,self_account,self_account=payer pays,self_account=payee gets,
+    own_transfer,coalesce(payer,'')<>'' payer_booked,coalesce(payee,'')<>'' payee_booked from (""" + counterparty.leaf_source(
+    """select case_id,id,payer_account,payee_account,payer_account payer,payee_account payee,self_account,payer_name,payee_name,own_transfer
     from effective_flows where case_id={case}""") + ")"
 _CARDS_SQL = "select id,self_source_card,payer_bank,payee_bank from effective_flows where case_id={case}"
 _WRITTEN_SQL = """select id,coalesce(trade_time,trade_time_utc) "time",trade_time_utc utc_time,amount,balance,currency,self_account own_account,
@@ -67,7 +69,7 @@ _SOURCES_SQL = """select s.source_id,coalesce(mt.material_name,s.filename) file,
     left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id where s.case_id={case}"""
 _PARTS = {"sides": _SIDES_SQL, "cards": _CARDS_SQL, "written": _WRITTEN_SQL, "facts": _FACTS_SQL, "members": _MEMBERS_SQL,
           "links": _LINKS_SQL, "records": _RECORDS_SQL, "sources": _SOURCES_SQL,
-          "marks": "select account,source from effective_main_accounts where case_id={case}"}
+          "marks": "select account,source,name from effective_main_accounts where case_id={case}"}
 
 # One record per standing flow; when several original records support it, the one the review evidence tools cite
 # (decisions/evidence_pair._SOURCE_SQL, applied to the whole case): an active source operation, imported or duplicate,
@@ -80,10 +82,14 @@ _CHOSEN_SQL = """create temp table chosen as select l.id,l.source_id,l.record_no
 # outside the ordinary transaction totals. An event goes by one short, lossless label, which sets neither order nor
 # display preference: its lowest member.
 _LEDGER_SQL = """insert into ledger_rows by name select c.source_id,c.record_no,k.id flow_no,c.file,c.sheet,c.src_row,
-    w."time",w.amount,w.balance,w.currency,case when k.pays then '出' when k.gets then '入' end way,
+    w."time",w.amount,w.balance,w.currency,
+    case when k.own_transfer is not null then case k.own_transfer when 'out' then '出' when 'in' then '入' end
+        when k.pays then '出' when k.gets then '入' end way,
     w.own_account,w.own_name,b.self_source_card own_card,w.payer_account,w.payer_name,b.payer_bank,w.payee_account,w.payee_name,b.payee_bank,
-    case when k.pays then w.payee_account when k.gets then w.payer_account end peer_account,
-    case when k.pays then w.payee_name when k.gets then w.payer_name end peer_name,
+    -- An end the ledger does not book (own_transfers, a placeholder) names no counterparty.
+    case when k.pays then case when k.payee_booked then w.payee_account end
+        when k.gets then case when k.payer_booked then w.payer_account end end peer_account,
+    case when k.own_transfer is not null then '本人账户内划转' when k.pays then w.payee_name when k.gets then w.payer_name end peer_name,
     w.summary,w.channel,w.trade_no,w.utc_time,
     case when m.status='conflict' then null when f.fact_event_id is not null then 'event:'||e.member_no
          else 'flow:'||coalesce(f.fact_rep_id,k.id) end fact_key,
@@ -550,6 +556,7 @@ def _load(connection, case_id):
         run(_CLOCKS_SQL)
         run("""create temp table main_marks as select distinct w.own_account account,m.source main_mark
             from {sides} k join {written} w on w.id=k.id join {marks} m on m.account=k.self_account where coalesce(w.own_account,'')<>''""")
+        registered = {account: name.strip() for account, name in run("select account,name from {marks} where trim(coalesce(name,''))<>''").fetchall()}
         # Every standing flow must come with the original record it is cited by: a flow
         # without one would silently drop out of the inner join.
         standing = run("select count(*) from {sides}").fetchone()[0]
@@ -573,7 +580,7 @@ def _load(connection, case_id):
         from ledger_rows l where coalesce(l.own_account,'')<>'' group by l.own_account order by l.own_account""")
     for table in ("main_marks", "chosen", "event_labels"):
         connection.execute(f"drop table {table}")
-    canvas_sums.load(connection, _insert)
+    canvas_sums.load(connection, _insert, registered)
     return revision, documents
 
 
