@@ -529,9 +529,9 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None):
             details["financial_effect"] = "not_a_flow"
             return None, "non_transaction", "failed_transaction", details, None
     # v9/v10 read 交易是否成功 as tables do (D1/F4), the trial's literal policy
-    # included: only a failure it records did not happen. A blank cell is no
-    # record and a code without a codebook proves nothing: neither withholds
-    # the row (user ruling of 2026-12-24).
+    # included: only a failure it records did not happen, and a blank cell is
+    # no record (user ruling of 2026-12-24). This reader asks no question, so
+    # a status it cannot read waits for review.
     status_reading = profile in SIGNED_PROFILES
     if status_reading and reported_status and table_status.status(
             [(source_transaction_status.COLUMN, reported_status, "code")]) == "not_happened":
@@ -586,7 +586,8 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None):
         reasons.append("invalid_currency")
     # These codes are reported source codes, not proof of settlement.  No
     # interpretation is assigned to an unknown or absent reported code.
-    if not status_reading and transaction_status_policy is None and reported_status not in {"01", "1"}:
+    if (table_status.status([(source_transaction_status.COLUMN, reported_status, "code")]) == "unknown" if status_reading
+            else transaction_status_policy is None and reported_status not in {"01", "1"}):
         reasons.append("unknown_status")
     if balance_reason:
         reasons.append(balance_reason)

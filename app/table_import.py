@@ -6775,10 +6775,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         cells += [(heading, _text(row[index]) if index < len(row) else "", table_status.outcome_heading(heading))
                   for index, heading in amount_sign.get("status_columns", ())]
         for index, heading in amount_sign.get("report_columns", ()):
-            # Another report on the row (银行标志) says nothing of its outcome but a failure written there.
-            cell = heading, _text(row[index]) if index < len(row) else "", "other"
-            if table_status.status([cell]) != "counted":
-                cells.append(cell)
+            # Any other column of the source's own (处理进度) reports of the outcome only a failure written there.
+            text = _text(row[index]) if index < len(row) else ""
+            if text and table_status.told_failure(heading, text):
+                cells.append((heading, text, "other"))
                 status_places.append((index, heading))
         status_reading = table_status.status(cells, receipt=amount_sign.get("receipt", False))
         action_text = "；".join(_text(_value(row, item)) for field in ("summary", "channel")
@@ -7619,16 +7619,19 @@ def _booked_amount(row, headers, candidates, declared=None):
 
 @functools.lru_cache(256)
 def _named_columns(names):
-    from .sheet_statements import reports_outcome
+    from .sheet_statements import Section, names_someone
 
-    columns = [(index, name) for index, name in enumerate(names) if _norm(name) not in _ALIASES["status"]]
-    stated = tuple(item for item in columns if table_status.outcome_heading(item[1]))
-    return stated, tuple(item for item in columns if item not in stated and reports_outcome(_norm(item[1])))
+    stated = tuple((index, name) for index, name in enumerate(names)
+                   if _norm(name) not in _ALIASES["status"] and table_status.outcome_heading(name))
+    known = set().union(*(_ALIASES[role] for role in _ALIASES if role != "channel"))
+    parties = Section(names).parties
+    return stated, tuple((index, name) for index, name in enumerate(names) if name and index not in parties
+                         and _norm(name) not in known and not names_someone(name) and (index, name) not in stated)
 
 
 def _status_columns(headers):
     """(index, heading) of the columns that say whether a transaction went through, beside the mapped ones
-    (受理结果, 入账状态, 失败原因; table_status.outcome_heading), and of those that report something else."""
+    (受理结果, 入账状态, 失败原因; table_status.outcome_heading), and of the others its parties do not write in."""
     return _named_columns(tuple(_text(value) for value in headers))
 
 
@@ -11574,7 +11577,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # certified physical layout supplies only its explicitly reviewed roles.
     currency_deselected = mapping is not None and "currency" not in mapping and confirmed_layout is None
     workbook_money_issues = table_movement_units.unbound_workbook_units(sheets, profile)
-    from .sheet_statements import Section
+    from .sheet_statements import PAYMENT, Section
     from .source_posting_scope import PostingEvidence
     posting_evidence = PostingEvidence(posting_selection) if ordinary_source_posting else None
     text_columns = None
@@ -11602,6 +11605,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     sign_facts, sign_unlocated, sign_used, strict_regions = [], set(), set(), {}
+    asked_codes = set()  # (member, "same", code): the codes on every row that a row already asks about
     # A workbook's summary-named sheets beside its details (ruling 5).
     named = [table_structure_reading.summary_sheet(sheet["name"]) for sheet in sheets]
     day_watch = ({"totals": {}, "pending": []} if structure and any(named) and not all(named)
@@ -12163,6 +12167,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "kind": kind or (sign_book["kind"] if same else None)}
                     sign_titles |= named
                 sign_notes = []
+                sign_status = (amount_sign_overrides or {}).get("status", {}).get((sheet["path"], index))
+                one_code = (sheet["path"], *sign_status) if isinstance(sign_status, tuple) else None
                 sign_options = ({"off": sign_off, "card": sign_card, "book": {**sign_book, "type": " ".join(
                                      _text(row[column]) for column in _posting_kind_columns(headers) if column < len(row))},
                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
@@ -12170,7 +12176,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "receipt": sign_receipt, "balances": bool(candidates.get("balance")) or any(
                                      "余额" in name or "结余" in name or "结存" in name for name in map(_text, headers)),
                                  **dict(zip(("status_columns", "report_columns"), _status_columns(headers))), "used": sign_used,
-                                 "status_override": (amount_sign_overrides or {}).get("status", {}).get((sheet["path"], index)),
+                                 "status_override": "counted" if one_code in asked_codes else None if one_code else sign_status,
                                  "asked": (amount_sign_overrides or {}).get("asked", {}).get((sheet["path"], index)),
                                  "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
                                  "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)),
@@ -12595,6 +12601,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 account = next((text for item in accounts if item.get("index") is not None
                                 and (text := _text(_value(row, item))) and _literal_identity(text)), "")
                 identity_rows[(sheet["path"], index)] = (account or result.get("self_account") or "", tuple(written))
+            if disposition == "accepted" and one_code and table_amount_sign.QUESTION in details:
+                asked_codes.add(one_code)
             if disposition == "accepted" and identity_complement.CONFLICT_FIELD in details:
                 counted = plan.setdefault(identity_complement.QUESTION_COUNTS, {})
                 counted[identity_complement.CONFLICT_FIELD] = counted.get(identity_complement.CONFLICT_FIELD, 0) + 1
@@ -12607,8 +12615,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if section is not None and section != index:
                 # A transaction's own words set nothing for the table (sheet_statements).
                 if layout is None or layout[0] != section:
-                    layout = section, Section(headers, section)
-                line = layout[1].read(index, stated, *evidence, booked=disposition == "accepted")
+                    layout = section, Section(headers)
+                line = PAYMENT if disposition == "accepted" else layout[1].kind(stated, *evidence)
                 stated = layout[1].stated(stated, line, evidence[1])
             if posting_evidence is not None:
                 bound_scale = (tuple(col for pos, col in covered_units if pos == index)

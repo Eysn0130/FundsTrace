@@ -1660,8 +1660,9 @@ def decide(facts, unlocated):
     standing = _standing(facts, unlocated, proven)
     for region, members in regions.items():
         card = _card_region(members)
-        # One status code on every row tells none from another: the first asks what it means.
-        same_code = len(members) > 1 and members[0].get("state") and len({fact.get("state") for fact in members}) == 1
+        # One status code on every row tells none from another: the first that counts asks what it means.
+        same_code = (len(members) > 1 and members[0].get("state") and len({fact.get("state") for fact in members}) == 1
+                     and not any((fact["path"], fact["row"]) in standing for fact in members))
         for fact in members:
             if fact.get("doubt"):
                 # The row counts; the balances alone can settle its question.
@@ -1669,8 +1670,8 @@ def decide(facts, unlocated):
                     status_final[fact["path"], fact["row"]] = "counted"
                 elif (fact["path"], fact["row"]) in standing:
                     status_final[fact["path"], fact["row"]] = "void" if fact["doubt"] == "hold" else "pending"
-                elif same_code and fact is not members[0]:
-                    status_final[fact["path"], fact["row"]] = "counted"
+                elif same_code:
+                    status_final[fact["path"], fact["row"]] = "same", fact["state"]
         chain = {fact["row"]: chain_direction(fact, proven, liability=card) for fact in members
                  if fact["status"] != "other"}
 

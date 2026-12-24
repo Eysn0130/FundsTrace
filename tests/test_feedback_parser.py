@@ -266,9 +266,8 @@ def test_ambiguous_or_unrepresentable_values_have_versioned_dispositions(changes
         assert result["rows"][0]["payer_account"] == "000-ACCOUNT"
         assert result["records"][0]["details"]["resolved_direction"] == "out"
         return
-    if profile in feedback.SIGNED_PROFILES and "交易是否成功" in changes:
-        # A blank status is no record and a code without its codebook no failure (user ruling of 2026-12-24):
-        # the row counts as usual.
+    if profile in feedback.SIGNED_PROFILES and changes == {"交易是否成功": ""}:
+        # A blank status is no record (user ruling of 2026-12-24): the row counts as usual.
         assert result["stats"]["ok"] == 1 and result["records"][0]["reason_code"] == "transaction_valid"
         return
     if profile == feedback.PROFILE and reason == "reversal_text_requires_review":
@@ -302,7 +301,7 @@ def test_negative_records_keep_all_review_signals_and_reported_status():
     assert record["details"]["reported_status"] == "02"
     assert record["details"]["source_direction"] == "?"
     assert set(record["details"]["validation_issues"].split(",")) == {
-        "negative_reversal_text", "invalid_direction", "invalid_time"}
+        "negative_reversal_text", "invalid_direction", "invalid_time", "unknown_status"}
 
 
 @pytest.mark.parametrize("amount", ["0", "-0.00", "+0.00000", "0" * 200 + ".00"])
@@ -317,7 +316,8 @@ def test_exact_zero_never_invents_direction_or_requires_missing_transaction_fiel
     assert record["details"]["financial_effect"] == "no_movement"
     # The blank currency is CNY from v9 (maintainer list F9); the other gaps stay recorded.
     assert set(record["details"]["validation_issues"].split(",")) == {
-        "missing_core", "zero_amount", "invalid_direction", "invalid_time", "invalid_balance"}
+        "missing_core", "zero_amount", "invalid_direction", "invalid_time",
+        "unknown_status", "invalid_balance"}
 
 
 @pytest.mark.parametrize("amount", ["0.001", "-0.001", "1e-200", "0.00USD", ""])
