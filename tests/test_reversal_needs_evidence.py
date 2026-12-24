@@ -321,3 +321,14 @@ def test_rows_that_only_share_a_number_survive_a_case_package(client, make_case)
     assert _money_flows(client, case_id) == [OUT, BACK]
     _, restored = export_import(client, case_id)
     assert _money_flows(client, restored) == [OUT, BACK]
+
+
+@pytest.mark.parametrize("cell", ["", "—", "####"])
+@pytest.mark.parametrize("day", ["2030-06-01", "2030-06-01 09:00:00"])
+def test_a_row_of_one_moment_without_an_amount_stops_no_other(client, make_case, cell, day):
+    """The rows bear one date, so the balances say which way the page runs: a row whose amount is empty or
+    broken has none to say, waits, and the others count."""
+    paired, flows, _ = _read(client, make_case, [
+        [day, A, B, "500.00", "进", "500.00", "CNY", "", "转账"], [day, A, B, cell, "出", "400.00", "CNY", "", "转账"],
+        [day, A, B, "30.00", "出", "370.00", "CNY", "", "转账"]])
+    assert not paired and sorted(amount for *_, amount in flows) == ["30.00", "500.00"]
