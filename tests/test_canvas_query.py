@@ -176,6 +176,36 @@ def test_going_round_with_one_tool_does_not_shut_the_others(books, desktop, clie
     assert "知识库" in searched["content"][0]["text"]
 
 
+def test_a_number_that_is_nowhere_is_read_once_and_not_hunted_for(books, desktop, client, monkeypatch):
+    from app.services.knowledge import lookup
+    monkeypatch.setattr(lookup, "bind", lambda case: None)
+    grant = register(desktop, binding(client, books[0]))
+
+    def asked(**given):
+        return send(desktop, {"method": "tools/call", "grant": grant, "params": {
+            "name": "case_db_summary", "arguments": given, "question": "QH-RX-740 退款到账了吗？"}})["content"][0]["text"]
+
+    first = asked(trade_no="740")
+    assert "程序已按问话先查了知识库和流水" in first and "流水号：QH-RX-740" in first and "知识库里没有这个编号，流水的流水号和摘要里也没有" in first
+    assert "不是流水号" in first
+    assert "程序已按问话" not in asked(summary="740") and "已经查够了" not in asked(summary="退款") and "已经查够了" in asked(by="对方")
+    shown = call(desktop, grant, "answer", text="[[R1]]")
+    assert "还没有资料" in shown and "流水号：QH-RX-740" in shown and "本案全部往来" not in shown
+
+
+def test_what_is_read_ahead_ends_with_the_revision_like_any_read(books, desktop, client, monkeypatch):
+    from app import analysis_snapshot
+    from fastapi import HTTPException
+    grant = register(desktop, binding(client, books[0]))
+
+    def moved(*args, **kwargs):
+        raise HTTPException(409)
+    monkeypatch.setattr(analysis_snapshot, "revision", moved)
+    result = send(desktop, {"method": "tools/call", "grant": grant, "params": {
+        "name": "case_db_summary", "arguments": {}, "question": "QH-RX-740 退款到账了吗？"}}, 409)
+    assert "content" not in result
+
+
 def test_verify_before_model_rechecks_revision_and_read_original(books, desktop, client, database):
     scope, copy = books
     owner = binding(client, scope)

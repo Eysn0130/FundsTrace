@@ -130,11 +130,18 @@ class CanvasTool:
     run: object
 
 
-def sides(case_id, facts):
-    """Who is who in the books, before anything is asked of them."""
+def sides(case_id, revision, facts):
+    """Who is who in the books, before anything is asked of them. Returns the names of all other sides."""
     snap = _snapshot(case_id)
-    with case_database.checked_read(snap, "select flow_no from ledger_rows"):
-        canvas_flows.scope(snap.connection, facts)
+    if snap.revision != revision or snap.closed:
+        raise evidence.Unavailable("stale")
+    try:
+        with case_database.checked_read(snap, "select flow_no from ledger_rows"):
+            canvas_flows.scope(snap.connection, facts)
+            return [row[0] for row in snap.connection.execute(
+                "select distinct trim(peer_name) from ledger_rows where nullif(trim(peer_name),'') is not null order by 1").fetchall()]
+    except case_database.SnapshotError as error:
+        raise evidence.Unavailable(error.code) from None
 
 
 def for_canvas(scope, active, facts=None, opened=lambda source: None):

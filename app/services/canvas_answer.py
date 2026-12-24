@@ -102,6 +102,10 @@ def answer(facts, text, other=False):
     return text + "\n\n以上内容没有查本案流水，不能当作查账结果。"
 
 
+# People write what they like there. It says neither what was paid nor which way, nor what it was for.
+_REMARK = "摘要、备注多由办理转账的人自行填写，只作线索，不能证明钱的实际用途，也不改变流水登记的金额、币种和收付方向。"
+
+
 def _condition(block):
     """What a result was asked for, from its first line."""
     line = block.splitlines()[0].removeprefix(canvas_flows.NONE + "符合条件的流水**：")
@@ -128,6 +132,8 @@ def _results(facts, cited):
         else:
             blocks.append(one)
     said = []
+    if found and (any(re.search("摘要含“|\\| 摘要 \\| 付款方", one) for one in blocks) or re.search("摘要|备注|附言", facts.question)):
+        said.append(_REMARK)
     if left:
         said.append(f"另有 {len(left)} 项查到的结果没有列出：" + "；".join(map(_condition, left)) + "。可以单独再问。")
     if missing := [one for one in empty if one not in shown]:

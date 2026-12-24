@@ -27,7 +27,7 @@ _TEXTS = {
     "payee": "收钱的人，姓名或账号。问本方给某人多少钱，填这个人",
     "party": "某人或某账户的全部往来，不分谁付谁收时，填姓名或账号",
     "currency": "币种代码，如 CNY、USD。没指明就不填，结果会分币种列",
-    "summary": "用户点名的摘要原字，如 运费。支出、收入不填这里", "trade_no": "用户说的交易流水号，如带字母的号码", "file": "材料名或文件名里含有的字",
+    "summary": "用户点名的摘要或备注原字，如 运费。支出、收入不填这里", "trade_no": "用户说的交易流水号，如带字母的号码", "file": "材料名或文件名里含有的字",
 }
 _CLOCK = r"([01]\d|2[0-3]):[0-5]\d"
 _AMOUNTS = {"over": (">", "超过，不含本数"), "at_least": (">=", "不低于"), "under": ("<", "不到，不含本数"),
@@ -414,6 +414,10 @@ class Flows:
             sides = {"payer", "payee"} & given.keys()
             if len(sides) == 1 and "party" not in given:
                 given["party"] = given.pop(*sides)
+        if (given.get("by", "不分组") == "不分组" and not {"trade_no", "original", "file"} & given.keys()
+                and all(_ours(given.get(name, OWN), facts.own, facts.parties) for name in ("payer", "payee", "party"))
+                and re.search("谁|哪些人|哪几[个家]|哪些(?:公司|对方)", facts.question) and not _asked_order(facts.question)):
+            given["by"] = "对方"  # Asked who, 5 个对方 is no answer.
         where, params, said = _where(given)
         word = given.get("summary") if given.get("by") == RETURNED else None
         if word:
@@ -485,7 +489,10 @@ class Flows:
             listed, places = self._listed(db, order, given["limit"], where, params, given.get("original"))
             parts.append(listed)
         if back:
-            parts.append(back)
+            # Asked for this very way, that there is none of it is the answer, and what went the other way comes after.
+            side = next((name for name in ("payer", "payee") if name in given and _ours(given[name], facts.own, facts.parties)), None)
+            first = back.startswith("没有查到") and side and _asked_way(re.sub(r"\s", "", facts.question), facts.own, facts.parties) not in (None, side)
+            parts.insert(1 if first else len(parts), back + ("下面是反方向的，不是所问的。" if first else ""))
         return "\n\n".join(parts + notes), places
 
     def _back(self, db, given, told=True):
@@ -512,7 +519,11 @@ class Flows:
         back = [f"{sides[t.way == '入']} 付给 {sides[t.way != '入']} {_text(t.currency)} {_money(t.amount)}（{t.count} 笔{left}）"
                 for t, sides, left in back if t.way]
         if not back:
-            return lead + "按同样条件没有查到流水。" if told else ""
+            if not told:
+                return ""
+            sides = [given.get("payee", OWN), given.get("payer", OWN)] if named else [OWN if "payee" in given else "别人", "别人" if "payee" in given else OWN]
+            sides = [OWN if one in OWN_WORDS else _text(one) for one in sides]
+            return "没有查到 " + " 付给 ".join(sides) + " 的流水" + (f"（{'；'.join(kept)}）" if kept else "") + "。"
         # A repayment is asked of the one side and stands on the other: so few are shown with their dates.
         return lead + "；".join(back) + "。" + (
             "\n\n" + self._listed(db, ORDERS["时间从早到晚"], FEW, sql, values, None)[0] if few else "")

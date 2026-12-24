@@ -143,65 +143,100 @@ def look(case, query, facts):
     return "\n\n".join(blocks)
 
 
-def _shared(question, text, least):
-    """The longest pieces of the question's own words that a text has."""
-    words = re.sub(r"人民币|多少钱|[^\w]", " ", question)
-    found = {words[at:at + least] for at in range(len(words) - least + 1) if " " not in words[at:at + least]}
-    return {one for one in found if one in text}
+def _shared(question, text):
+    """Whether a text has two characters running of the question's own words."""
+    words = re.sub(r"人民币|多少|什么|怎么|哪里|[^\w]", " ", question)
+    return any(" " not in words[at:at + 2] and words[at:at + 2] in text for at in range(len(words) - 1))
 
 
 def _segment(text, short):
-    """The whole number a short one stands for, else the short one where the text has it by itself."""
-    for number in numbers(text):
-        if short in re.split(r"[-_/]", number):
-            return number
-    return short if re.search(rf"(?<!\d){short}(?!\d)", text) else None
+    """The whole numbers a short one stands for, or the short one where the text gives it as a number of its own."""
+    full = [number for number in numbers(text) if short in re.split(r"[-_/]", number)]
+    return full or [short] * bool(re.search(
+        rf"(?:编号|登记号?|备案号?|案号|文书号?|第)\s*[：:]?\s*{short}(?![\d.,])|(?<![\d.,]){short}\s*号", text))
+
+
+_KINDS = ("合同", "协议", "笔录", "借条", "欠条", "收条", "收据")  # Two characters that name a document by themselves, as 记录 does not.
+
+
+def _title(question, doc, clauses):
+    """How much of the document's title, up to its end, the question says: 笔录 of 询问笔录, 催告函."""
+    best = 0
+    for title in (re.sub(r"\.\w{1,5}$", "", doc["name"]), clauses[0] if clauses and len(clauses[0]) <= 30 else ""):
+        title = re.sub(r"[^一-鿿]+$", "", title)
+        size = next((n for n in range(len(title), 1, -1) if title[-n:] in question and (n > 2 or title[-2:] in _KINDS)), 0)
+        best = max(best, size)
+    return best
 
 
 def telling(documents, question, asked):
     """The clauses a question is likely after: with its number, an amount, or its own words, in their order."""
     from .canvas_answer import amounts_of
     return [one for _, clauses in documents for one in clauses
-            if set(asked) & set(numbers(one)) or amounts_of(one) or _shared(question, one, 2)]
+            if set(asked) & set(numbers(one)) or amounts_of(one) or _shared(question, one)]
 
 
-def ahead(case, facts, whole, short, named):
-    """The documents the question itself points to, quoted. Returns them and the full numbers they are known by."""
+def documents(case):
+    """[(document, its clauses)] of the published edition with the grant they were read under, None where it cannot be read."""
     try:
         grant = lookup.bind(case)
-        documents = library.snapshot(grant.root, grant.head)["documents"] if grant and grant.head else []
+        known = library.snapshot(grant.root, grant.head)["documents"] if grant and grant.head else []
     except (lookup.Unavailable, ValueError, OSError):
-        documents, grant = [], None
-        if not named:
-            return [], whole
+        return None
+    return Known(grant, [(doc, list(dict.fromkeys(one for chunk in doc["chunks"] for one in _clauses(chunk["content"])))) for doc in known])
+
+
+@dataclass(frozen=True)
+class Known:
+    grant: object
+    all: list
+
+    def __bool__(self):
+        return bool(self.all)
+
+
+def ahead(case, known, facts, whole, short, others):
+    """The documents the question itself names, quoted. Returns them and the full numbers they are known by."""
+    def say(block):
         facts.used = True
-        facts.blocks.append("**本案知识库现在读不了**，合同、笔录等文字内容没有查到。")
-        facts.documents.append(facts.blocks[-1])
+        facts.blocks.append(block)
+        facts.documents.append(block)
+
+    asked = [*whole, *short]
+    if known is None:
+        if asked:
+            say("**本案知识库现在读不了**，合同、笔录等文字内容没有查到。")
         return [], whole
-    every = [(doc, list(dict.fromkeys(one for chunk in doc["chunks"] for one in _clauses(chunk["content"])))) for doc in documents]
-    texts = ["\n".join([doc["name"], *clauses]) for doc, clauses in every]
-    whole = list(dict.fromkeys([*whole, *(full for one in short for text in texts if (full := _segment(text, one)))]))
-    if whole:
-        found = [one for one, text in zip(every, texts) if any(n in numbers(text) or n in short and _segment(text, n) for n in whole)]
+    texts = ["\n".join([doc["name"], *clauses]) for doc, clauses in known.all]
+    if asked:
+        stands = {one: list(dict.fromkeys(full for text in texts for full in ([one] * (one in numbers(text)) if one in whole else _segment(text, one))))
+                  for one in asked}
+        full = list(dict.fromkeys(number for one in asked for number in stands[one]))
+        found = [one for one, text in zip(known.all, texts) if any(
+            number in numbers(text) or number in short and _segment(text, number) == [number] for number in full)]
+        missing = [one for one in asked if not stands[one]]
+        whole = list(dict.fromkeys([*whole, *(number for number in full if number not in short)]))
     else:
-        scored = [(len(_shared(facts.question, text, 3)), at) for at, text in enumerate(texts)]
-        best = max((score for score, _ in scored), default=0)
-        found = [every[at] for score, at in scored if score and score == best]
-    found = found[:DOCUMENTS]
-    if len(whole) == 1 and any(re.search("合同|协议", text) for (doc, _), text in zip(every, texts) if any(doc is one for one, _ in found)):
-        facts.agreed = _agreed(whole[0], found)
-    facts.absent = {n for n in whole if n not in short} if not found else set()
-    if not found and not named:
-        return [], whole
-    if grant and lookup.bind(case) != grant:
+        rest = facts.question
+        for name in sorted({*others, *facts.own}, key=len, reverse=True):
+            rest = rest.replace(name, " ") if len(name) > 1 else rest
+        sizes = [_title(rest, *one) for one in known.all]
+        best = max(sizes, default=0)
+        found, missing = [one for one, size in zip(known.all, sizes) if best and size == best], []
+        if len(found) != 1:
+            return [], whole  # Which one is meant is not clear.
+    if lookup.bind(case) != known.grant:
         raise lookup.Unavailable("Knowledge binding changed during lookup")
-    said = "\n\n".join(_quoted(doc, telling([(doc, clauses)], facts.question, whole) or clauses[:2]) for doc, clauses in found) or (
-        "**本案知识库里还没有资料**，合同、笔录等文字内容无从查起。" if not documents else
-        f"**本案知识库里没有出现 {'、'.join(whole or short)}**。" if whole or short else "**本案知识库里没有查到问话说的这份资料**。")
-    facts.used = True
-    facts.blocks.append(said)
-    facts.documents.append(said)
-    return found, whole
+    if len(whole) == 1 and any(re.search("合同|协议", "\n".join([doc["name"], *clauses])) for doc, clauses in found):
+        facts.agreed = _agreed(whole[0], found)
+    facts.absent = {one for one in missing if one in whole} if not found else set()
+    said = [_quoted(doc, clauses if len(clauses) <= CLAUSES else telling([(doc, clauses)], facts.question, whole) or clauses[:2]) for doc, clauses in found[:DOCUMENTS]]
+    if missing:
+        said.append("**本案知识库里" + (f"没有出现 {'、'.join(missing)}**。" if known else f"还没有资料**，{'、'.join(missing)} 的内容无从查起。"))
+    if len(found) > DOCUMENTS:
+        said.append(f"另有 {len(found) - DOCUMENTS} 份资料也写有这个编号，未列。")
+    say("\n\n".join(said))
+    return found[:DOCUMENTS], whole
 
 
 def compared(facts):
