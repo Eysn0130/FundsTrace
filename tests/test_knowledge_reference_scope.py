@@ -196,4 +196,4 @@ def test_page_summary_and_slug_share_the_original_reference_scope(tmp_path):
 def test_question_and_claim_cannot_select_different_contracts(tmp_path):
     doc = document(tmp_path, 1, "清单.txt", "合同001有效。合同002到期。".encode())
     check(tmp_path, [doc], "合同001状态？", "合同002到期。", accepted=False, published=True)
-    check(tmp_path, [doc], "合同001状态？", "合同001有效。", accepted=True)
+    check(tmp_path, [doc], "合同001状态？", "合同001有效。", accepted=False, published=True)  # Not an amount: the original is listed.
