@@ -3,7 +3,7 @@ import itertools
 
 import pytest
 
-from app import db, source_ledger
+from app import case_reversals, db, source_ledger
 from test_amount_direction_rules import A, B, C, _csv, _import, _money_flows
 
 HEAD = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "余额", "币种", "摘要", "交易流水号"]
@@ -162,3 +162,19 @@ def test_whether_an_original_is_one_or_two_is_asked_before_it_is_taken(client, m
     same_side_pairs.decide(int(cid), pending[0]["group_key"], [pending[0]["left_id"], pending[0]["right_id"]], "same",
                            analysis_snapshot.revision(int(cid)))
     assert _money_flows(client, cid) == [row for row in LEFT if row[2] != "33.00"]
+
+
+def test_the_questions_of_a_long_file_are_read_within_a_small_memory(client, make_case):
+    """Each source is read once: never every row of a file beside every other row of it."""
+    cid = int(make_case("长账本"))
+    db.x("insert into flow_sources select ?,'long',n,n,'imported' from range(1,30001) t(n)", [cid])
+    db.x("insert into flow_sources values (?,'next',1,30001,'imported')", [cid])
+    db.x("""insert into same_side_group_pairs(case_id,group_key,left_id,right_id,relation) values
+            (?,'a',7,30001,'same'),(?,'b',8,9,'same')""", [cid, cid])
+    limit = db.q_raw("select current_setting('memory_limit') m")[0]["m"]
+    db.x("set memory_limit='400MB'")
+    try:
+        with db.import_transaction():  # As an import reads them: joins in their declared order.
+            assert case_reversals._undecided(cid, set(range(1, 30002))) == {7, 30001}
+    finally:
+        db.x(f"set memory_limit='{limit}'")

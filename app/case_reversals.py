@@ -104,28 +104,34 @@ def _facts(case_id, keys, accounts, kept, alone):
     raws = sorted({raw for raw, key in keys.items() if key in accounts} | set(accounts))
     folds = {row["flow_id"]: row["kept_id"] for row in db.q_raw(
         "select flow_id,kept_id from same_side_folds where case_id=?", [case_id])}
-    flows = {}
-    # What counts, and the rows whose way is still asked: nothing another rule has cancelled.
-    for row in db.q_raw(f"""select f.id,f.trade_time,f.trade_time_utc,f.amount,f.balance,f.currency,f.trade_no,f.summary,
-                f.self_account own,f.payer_account,f.payee_account,f.payer_name,f.payee_name,e.id is not null counted,
-                c.own_card card
-            from flows f left join {db.case_source_flows(case_id)} e on e.id=f.id
-            left join (select flow_id,min(own_card) own_card from flow_source_cards where case_id=? group by flow_id
-                       having count(distinct own_card)=1) c on c.flow_id=f.id
-            where f.case_id=? and f.self_account in (select unnest(?::varchar[])) and f.trade_time is not null and f.amount<>0""",
-            [case_id, case_id, raws]):
-        flows[row["id"]] = row
+    # What counts, and the rows whose way is still asked: nothing another rule has cancelled. An import keeps the
+    # build side of a join as declared (same_side_pairs._rows): the narrow side stands right, wide rows stream.
+    flows = {row["id"]: row for row in db.q_raw("""select id,trade_time,trade_time_utc,amount,balance,currency,trade_no,summary,
+                self_account own,payer_account,payee_account,payer_name,payee_name
+            from flows where case_id=? and self_account in (select unnest(?::varchar[])) and trade_time is not null and amount<>0""",
+            [case_id, raws])}
+    counted = {row["id"] for row in db.q_raw(
+        f"select id from {db.case_source_flows(case_id)} where self_account in (select unnest(?::varchar[]))", [raws])}
+    cards = {row["flow_id"]: row["card"] for row in db.q_raw("""select flow_id,min(own_card) card from flow_source_cards
+        where case_id=? and flow_id in (select unnest(?::bigint[])) group by flow_id having count(distinct own_card)=1""",
+        [case_id, sorted(flows)])}
+    for flow_id, flow in flows.items():
+        flow.update(counted=flow_id in counted, card=cards.get(flow_id))
     links = defaultdict(list)
-    for row in db.q_raw(f"""select s.flow_id,r.source_id,r.record_no,r.member_path,r.source_row,r.disposition,r.reason_code,
-                m.sha256,m.size_bytes,p.mapping_json,
+    for row in db.q_raw(f"""with links as materialized (
+                select s.flow_id,s.source_id,s.source_row from flow_sources s join import_sources p
+                  on p.case_id=s.case_id and p.source_id=s.source_id
+                where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and {active_support_sql('p')})
+            select s.flow_id,r.source_id,r.record_no,r.member_path,r.source_row,r.disposition,r.reason_code,
                 contains(r.details_json,'"{sign.BOOK_KIND_FIELD}":"{sign.LIABILITY_BOOK}"') owed,
                 case when r.disposition='unresolved' then json_extract_string(r.details_json,'$.source_ledger_evidence') end evidence
-            from flow_sources s join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
-            join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
-            where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
-              and {active_support_sql('p')}""", [case_id, sorted(flows)]):
+            from import_records r join links s on s.source_id=r.source_id and s.source_row=r.record_no
+            where r.case_id=? and r.disposition<>'removed'""", [case_id, sorted(flows), case_id]):
         links[row["flow_id"]].append(row)
+    prints = {(row["source_id"], row["member_path"]): (row["sha256"], row["size_bytes"]) for row in db.q_raw(
+        "select source_id,member_path,sha256,size_bytes from import_members where case_id=?", [case_id])}
+    mappings = {row["source_id"]: row["mapping_json"] for row in db.q_raw(
+        "select source_id,mapping_json from import_sources where case_id=?", [case_id])}
     eligible = {}
 
     def chained(mapping):
@@ -140,8 +146,8 @@ def _facts(case_id, keys, accounts, kept, alone):
             classes[folds.get(flow_id, flow_id)].append(flow_id)
     for members in classes.values():
         rows = sorted((link for flow_id in members for link in links[flow_id]),
-                      key=lambda link: (link["sha256"], link["size_bytes"], link["source_row"], link["member_path"]))
-        first = next((link for link in rows if link["flow_id"] in flows), None)
+                      key=lambda link: (*prints[link["source_id"], link["member_path"]], link["source_row"], link["member_path"]))
+        first = rows[0]
         flow = flows[first["flow_id"]]
         own = keys.get(flow["own"], flow["own"])
         fact = _of_flow(flow, first, keys) if own in accounts else None
@@ -150,7 +156,7 @@ def _facts(case_id, keys, accounts, kept, alone):
         met |= {(link["source_id"], link["record_no"]) for link in rows}
         fact.update(rows=[((link["source_id"], link["record_no"]), link["flow_id"]) for link in rows],
                     sources={link["source_id"] for link in rows}, own=own,
-                    chain_balance=chained(first["mapping_json"]), owed=any(link["owed"] for link in rows),
+                    chain_balance=chained(mappings[first["source_id"]]), owed=any(link["owed"] for link in rows),
                     reversal=bool(words := [said[key] for link in rows if (key := (link["source_id"], link["record_no"])) in said]),
                     original_number=next((row["original_number"] for row in words if row["original_number"]), ""))
         books[own, fact["currency"]].append(fact)
@@ -274,13 +280,14 @@ def _same_posting(first, second):
 
 def _once(postings):
     """The kept-out postings, one of each that several files print, and the others."""
-    kept, doubles = [], []
+    kept, doubles, by_clock = [], [], defaultdict(list)
     for posting in postings:
-        same = next((other for other in kept if other["time"] == posting["time"] and other["amount"] == posting["amount"]
-                     and other["kept"] == posting["kept"] and not other["sources"] & posting["sources"]
+        met = by_clock[posting["time"], posting["amount"], posting["kept"]]
+        same = next((other for other in met if not other["sources"] & posting["sources"]
                      and _alike(other, posting) and _same_posting(other, posting)), None)
         if same is None:
             kept.append(posting)
+            met.append(posting)
         else:
             same["sources"] |= posting["sources"]
             doubles.append(posting)
@@ -290,11 +297,16 @@ def _once(postings):
 def _undecided(case_id, flows):
     """Which of these flows, and the flows they are asked with, may still be one payment with a flow of another file."""
     ids = sorted(flows)
-    return {flow_id for row in db.q_raw("""select left_id,right_id from same_side_group_pairs g
-        where case_id=? and judged is null and (left_id in (select unnest(?::bigint[])) or right_id in (select unnest(?::bigint[])))
-          and not exists(select 1 from flow_sources a join flow_sources b on b.case_id=a.case_id and b.source_id=a.source_id
-            where a.case_id=g.case_id and a.flow_id=g.left_id and b.flow_id=g.right_id)""", [case_id, ids, ids])
-        for flow_id in (row["left_id"], row["right_id"])}
+    asked = [(row["left_id"], row["right_id"]) for row in db.q_raw("""select left_id,right_id from same_side_group_pairs
+        where case_id=? and judged is null and (left_id in (select unnest(?::bigint[])) or right_id in (select unnest(?::bigint[])))""",
+        [case_id, ids, ids])] if ids else []
+    if not asked:
+        return set()
+    sources = defaultdict(set)
+    for row in db.q_raw("""select flow_id,source_id from flow_sources where case_id=? and flow_id in (select unnest(?::bigint[]))""",
+                        [case_id, sorted({flow_id for pair in asked for flow_id in pair})]):
+        sources[row["flow_id"]].add(row["source_id"])
+    return {flow_id for pair in asked if not sources[pair[0]] & sources[pair[1]] for flow_id in pair}
 
 
 def note(case_id, flow_id):
