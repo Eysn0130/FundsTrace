@@ -442,9 +442,10 @@ class DecisionQueue:
             wait = getattr(self._runtime(), "background_wait", None)
             waiting = wait() if wait is not None else None
             waiting = waiting if waiting in ("conversation", "write") else None
-        # Being listed counts as busy: a client that has just read the canvas looks again for the positions.
-        busy = bool(pending) or listing and self._runtime().status().get("state") == "ready"
-        return {"busy": busy, "waiting": waiting,
+        # Set before the read that fed the case returns, so a client that has just read the canvas looks again
+        # for the positions.
+        listing = listing and bool({"pair", "trace"} & {*_feeds}) and self._runtime().status().get("state") == "ready"
+        return {"busy": bool(pending) or listing, "listing": listing, "waiting": waiting,
                 "pending": [{"domain": domain, "position": position} for domain, position in pending]}
 
     def wait_idle(self, timeout):

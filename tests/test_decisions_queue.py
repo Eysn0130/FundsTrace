@@ -233,7 +233,7 @@ def test_switching_cases_drops_queued_items_and_refuses_the_running_one(make_que
         if queue.state(case)["pending"][0]["position"] == "m1:h2:c5" and running.asked:
             break
         threading.Event().wait(0.02)
-    assert queue.state(case) == {"busy": True, "waiting": None,
+    assert queue.state(case) == {"busy": True, "listing": False, "waiting": None,
                                  "pending": [{"domain": "import", "position": "m1:h2:c5"},
                                              {"domain": "import", "position": "m1:h2:c6"}]}
     queue.drop_case(case)
@@ -242,7 +242,7 @@ def test_switching_cases_drops_queued_items_and_refuses_the_running_one(make_que
     assert running.adopted == waiting.asked == [] and other.adopted
     assert (receipt(running)["outcome"], receipt(running)["reason"]) == ("stale", "case_changed")
     assert receipt(waiting) is None
-    assert queue.state(case) == {"busy": False, "waiting": None, "pending": []}
+    assert queue.state(case) == {"busy": False, "listing": False, "waiting": None, "pending": []}
 
 
 def test_items_run_one_at_a_time_and_a_user_click_goes_first(make_queue, make_case):
@@ -530,7 +530,7 @@ def test_deleting_a_case_stops_its_queued_decisions(client, make_case):
         db.set_busy(False)
         assert queue.wait_idle(10)
         assert domain.asked == [] and runtime.leases == []
-        assert queue.state(case) == {"busy": False, "waiting": None, "pending": []}
+        assert queue.state(case) == {"busy": False, "listing": False, "waiting": None, "pending": []}
     finally:
         db.set_busy(False)
         queue.close()

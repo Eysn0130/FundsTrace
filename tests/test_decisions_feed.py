@@ -60,7 +60,7 @@ def test_positions_are_built_one_at_a_time_and_the_users_goes_first(monkeypatch,
     assert domain.answered == ["group:0", "group:3", "group:1", "group:2"]
     # Everything not yet asked reads as being worked on, with only one question built.
     assert seen[0] == (names(4), ["group:0"])
-    assert queue.state(case_id) == {"busy": False, "waiting": None, "pending": []}
+    assert queue.state(case_id) == {"busy": False, "listing": False, "waiting": None, "pending": []}
     assert {row["position"] for row in registry.ended(case_id, ("pair",))} == set(names(4))
 
 
@@ -257,9 +257,35 @@ def test_a_case_being_listed_reads_as_busy_until_its_positions_are_known(monkeyp
     queue.feed(case_id)
     assert listing.wait(20)
     try:
-        assert queue.state(case_id) == {"busy": True, "waiting": None, "pending": []}
+        assert queue.state(case_id) == {"busy": True, "listing": True, "waiting": None, "pending": []}
         runtime.state = "unavailable"
         assert queue.state(case_id)["busy"] is False
     finally:
         go.set()
-    assert queue.wait_idle(20) and queue.state(case_id)["busy"] is False
+    assert queue.wait_idle(20) and queue.state(case_id) == {"busy": False, "listing": False, "waiting": None, "pending": []}
+
+
+def test_the_status_reads_as_listing_from_the_moment_the_canvas_or_the_tracing_returns(
+        monkeypatch, client, make_case, make_queue):  # noqa: F811
+    domain, case_id = Pairs(monkeypatch, names(1)), make_case()
+    runtime = Runtime()
+    domain.queue = queue = make_queue(runtime)
+    monkeypatch.setattr(client.app.state, "model_runtime", runtime, raising=False)
+    monkeypatch.setattr(client.app.state, "decision_queue", queue, raising=False)
+    status = f"/api/v1/cases/{case_id}/decisions/status"
+    # The worker does not get to the case, as while a large import runs.
+    with monkeypatch.context() as held:
+        held.setattr(db, "_busy", True)
+        assert client.get(status).json()["listing"] is False
+        assert client.get("/api/graph", params={"case_id": case_id}).status_code == 200
+        found = client.get(status).json()
+        assert (found["busy"], found["listing"], found["pending"]) == (True, True, [])
+    assert queue.wait_idle(20)
+    with monkeypatch.context() as held:
+        held.setattr(db, "_busy", True)
+        assert client.get(status).json()["listing"] is False
+        assert client.post("/api/track/review", json={"case_id": case_id, "trace_reviews": []}).status_code == 200
+        assert client.get(status).json()["listing"] is True
+    assert queue.wait_idle(20)
+    found = client.get(status).json()
+    assert (found["busy"], found["listing"]) == (False, False)
