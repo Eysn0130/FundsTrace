@@ -42,8 +42,8 @@ HORIZON_DAYS = 3
 HORIZON = timedelta(days=HORIZON_DAYS)
 # What `prove` adds to HORIZON_DAYS: as far as a pending group reaches.
 WIDER = mirror_pairs.PENDING_DAYS.days - HORIZON_DAYS
-# Rows read past the interval on either side, for prints of one row and rows of one moment.
-BESIDE = 50
+# Read past the interval on either side, for prints of one row and rows of one moment: so many rows, and so long.
+BESIDE, BESIDE_DAYS = 50, timedelta(days=2)
 # Records of one instant whose possible orders are tried.
 TIED = 7
 
@@ -71,7 +71,7 @@ class Rival(NamedTuple):
 # A name that is no holder's: an account money waits in, or one masked or unread in part.
 # Or a bank's or a clearing house's own: what goes back, or is sent through one, is often booked under it.
 _NO_HOLDER = re.compile("清算|过渡|暂收|暂付|挂账|待处理|待划转|内部户|备付金|应付|应收|[某×●○□?？]"
-                        "|银行|支行|分行|营业部|信用社|信用合作|信用联社|农信|储蓄所|汇划|汇款|汇兑|退汇|退款|往来|专户"
+                        "|内部[账帐]|在途|归集|往[账帐]|来[账帐]|跨行|银行|支行|分行|营业部|信用社|信用合作|信用联社|农信|储蓄所|汇划|汇款|汇兑|退汇|退款|往来|专户"
                         "|结算|网联|银联|支付|财付通")
 _HAN = re.compile("[一-鿿]")
 # Words that make a posting the return, the correction or somebody else's payment of another one.
@@ -246,10 +246,23 @@ def _strangers(left, right):
                    or bool(_HAN.search(one)) != bool(_HAN.search(other)) for one in ours for other in theirs)
 
 
-def _naming_others(case_id, found):
+def _through(ledgers, pair):
+    """{(own account, the other end's number)} that move this amount both in and out within the wider reach: as an
+    account the money passes through does, whatever name it bears. One payment on, or one from somebody, does not."""
+    ways, amount = defaultdict(set), pair[0]["amount"]
+    low, high = min(_days(row, WIDER)[0] for row in pair), max(_days(row, WIDER)[1] for row in pair)
+    for item in (item for ledger in ledgers.values() for item in ledger):
+        if item["amount"] == amount and (item["trade_time"] is None or low <= item["trade_time"] <= high):
+            paying = _paying(item)
+            ways[item["self_account"], item["payee_account" if paying else "payer_account"]].add(paying)
+    return {ends for ends, seen in ways.items() if len(seen) == 2}
+
+
+def _naming_others(case_id, found, through=frozenset()):
     """Which records name somebody else than the peer: by a complete number, as written, whose holder (written
     beside it, or by that number's own ledger in this case) cannot be the peer (`_strangers`). A number alone does
-    not: it may be the peer's other card. found: [(record, its other side, the peer's number, the peer's names)]."""
+    not: it may be the peer's other card. Nor does a name where the number is one the money passes `through`, unless
+    it has a ledger of its own here. found: [(record, its other side, the peer's number, the peer's names)]."""
     holders = defaultdict(set)
     if accounts := sorted({item[other + "_account"] for item, other, _, _ in found if item[other + "_account"]}):
         for row in db.q_raw(f"""select distinct self_account,case when payer_account=self_account then payer_name
@@ -260,6 +273,7 @@ def _naming_others(case_id, found):
                 and not account_keys.partial_number(number)
                 for number in (item[other + "_account"], item[f"raw_{other}_account"]))
             and item[other + "_account"] != peer
+            and (item[other + "_account"] in holders or (item.get("self_account"), item[other + "_account"]) not in through)
             and _strangers({name for name in {item[other + "_name"], *holders[item[other + "_account"]]} if name},
                            {name for name in names if name})
             for item, other, peer, names in found]
@@ -291,7 +305,19 @@ def _paid_before(case_id, ledgers, payer, payee):
            and (item["currency"] or "") in ("", payee["currency"])
            and (item["trade_time"] is None or _days(payee, WIDER)[0] <= item["trade_time"] <= payee["trade_time"])]
     names = _known_as(ledgers, payer["self_account"])
-    return not all(_naming_others(case_id, [(item, "payee", payer["self_account"], names) for item in out]))
+    return not all(_naming_others(case_id, [(item, "payee", payer["self_account"], names) for item in out],
+                                  _through(ledgers, (payer, payee))))
+
+
+def _sent_again(ledgers, payer, payee):
+    """Whether the payer's ledger takes this amount in after the payment and pays it out again before the receipt can
+    have been booked, whoever either names: the payment may have come back and gone out once more."""
+    latest = _on_clock_of(payer, mirror_pairs._clamped(payee["trade_time"], mirror_pairs.TOLERANCE), payee)
+    since = [item for item in ledgers[payer["self_account"]] if item["id"] != payer["id"] and item["trade_time"]
+             and item["amount"] == payer["amount"] and (item["currency"] or "") in ("", payer["currency"])
+             and payer["trade_time"] <= item["trade_time"] <= latest]
+    back = min((item["trade_time"] for item in since if not _paying(item)), default=None)
+    return back is not None and any(_paying(item) and item["trade_time"] >= back for item in since)
 
 
 def _unanswered(case_id, ledgers, pair, row, low, high):
@@ -320,11 +346,22 @@ def _unanswered(case_id, ledgers, pair, row, low, high):
     third = [item for item in ledgers.get(None, ()) if item[other + "_account"] == row["self_account"]]
     back = moved([*ledgers[row[other + "_account"]], *third], paying, low - reach, high + reach)
     here = [item for item in moved(own, not paying, low - 2 * reach, high + 2 * reach) if item["trade_time"]]
-    names = _known_as(ledgers, row["self_account"])
-    for item, elsewhere in zip(back, _naming_others(case_id, [(item, other, row["self_account"], names) for item in back])):
+    names, through = _known_as(ledgers, row["self_account"]), _through(ledgers, pair)
+    # A row of this ledger answers only for the ledger that books the return, not where it names somebody else.
+    writers, known = {item["self_account"] for item in back}, {}
+    for writer in writers:
+        books = {**ledgers, writer: ledgers.get(writer) or [entry for entry in ledgers.get(None, ())
+                                                            if entry["self_account"] == writer]}
+        known[writer] = _known_as(books, writer)
+    asked = [(mine, "payer" if paying else "payee", writer, known[writer]) for writer in writers for mine in here]
+    apart = {(mine["id"], writer) for (mine, _, writer, _), elsewhere in zip(asked, _naming_others(case_id, asked, through))
+             if elsewhere}
+    for item, elsewhere in zip(back, _naming_others(
+            case_id, [(item, other, row["self_account"], names) for item in back], through)):
         if elsewhere:
             continue
-        answer = item["trade_time"] and next((mine for mine in here if abs(mine["trade_time"] - item["trade_time"]) <= reach
+        answer = item["trade_time"] and next((mine for mine in here if (mine["id"], item["self_account"]) not in apart
+                       and abs(mine["trade_time"] - item["trade_time"]) <= reach
                        and (mine["trade_time_utc"] is None) == (item["trade_time_utc"] is None)
                        and (item["self_account"] != far["self_account"] or side(mine, row) == side(item, far) != 0)), None)
         if not answer:
@@ -368,7 +405,8 @@ def _whole(case_id, pair, spans):
         first, last = bisect_left(clocks, low), bisect_right(clocks, high)
         if key in undated or first == 0 or last == len(clocks):
             return False
-        rows = ordered[max(0, first - BESIDE):last + BESIDE]
+        rows = ordered[min(max(0, first - BESIDE), bisect_left(clocks, mirror_pairs._clamped(low, -BESIDE_DAYS))):
+                       max(last + BESIDE, bisect_right(clocks, mirror_pairs._clamped(high, BESIDE_DAYS)))]
         if any(item["id"] in withheld for item in rows):
             return False
         ledger = ledger_sequences.rebuild([
@@ -408,7 +446,7 @@ def competition(case_id, pair, ledgers=None, margin=0):
     names = {row["id"]: _known_as(ledgers, row["payee_account" if _paying(row) else "payer_account"]) for row in pair}
     asked = [(item, other, row[other + "_account"], names[row["id"]]) for item, row, _, other in rivals]
     return tuple(Rival(int(item["id"]), side, "names_another" if elsewhere else None)
-                 for (item, _, side, _), elsewhere in zip(rivals, _naming_others(case_id, asked)))
+                 for (item, _, side, _), elsewhere in zip(rivals, _naming_others(case_id, asked, _through(ledgers, pair))))
 
 
 def _orders(tied):
@@ -447,7 +485,7 @@ def _short_of_amount(case_id, ledger, row, explained=0):
     if time_precision.whole_minutes(case_id, {item["id"]: item["trade_time"] for item in rows}):
         return True  # Nor where a record of a day or a minute stands among those to the second.
     step = -row["amount"] if row["self_account"] == row["payer_account"] else row["amount"]
-    last, moved = None, Decimal(0)
+    last, moved, missing = None, Decimal(0), 0
     for _, tied in groupby(rows, key=lambda item: item["trade_time"]):
         tied = list(tied)
         if all(item["balance"] is None for item in tied):
@@ -456,11 +494,10 @@ def _short_of_amount(case_id, ledger, row, explained=0):
         orders = _orders(tied)
         if orders is None:
             return True
-        for before in last or ():
-            for start, _ in orders:
-                times, rest = divmod(start - before - moved, step)
-                if rest == 0 and times > explained:
-                    return True
+        found = [divmod(start - before - moved, step) for before in last or () for start, _ in orders]
+        missing += max((int(times) for times, rest in found if rest == 0 and times >= 1), default=0)
+        if missing > explained:
+            return True
         last, moved = {end for _, end in orders}, Decimal(0)
     return False
 
@@ -603,6 +640,8 @@ def _check(case_id, group, target, records, originals, program):
         raise Refused("pair_return_open")
     if _paid_before(case_id, ledgers, payer, payee):
         raise Refused("pair_return_open")
+    if _sent_again(ledgers, payer, payee):
+        raise Refused("pair_rival_open")
     if _claimed(ledgers, pair, WIDER if program else 0):
         raise Refused("pair_rival_open")
     spans = _span(pair, group.dated)

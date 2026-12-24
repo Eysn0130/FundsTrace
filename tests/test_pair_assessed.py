@@ -411,6 +411,10 @@ def _against(client, cid, paid, received):
     for own, peer, opening, items in ((A, B, 1000, paid), (B, A, 500, received)):
         rows, balance = [row("2041-02-20 09:00:00", own, Z, "借", 1, opening)], opening
         for stamp, way, *shown in items:
+            if way == "其他":
+                balance -= 1
+                rows.append(row(stamp, own, Z, "借", 1, balance))
+                continue
             balance += 43 if way == "贷" else -43
             rows.append(row(stamp, own, peer, way, 43, balance) if shown != [None] else None)
         rows.append(row("2041-03-20 09:00:00", own, Z, "借", 1, balance - 1))
@@ -428,6 +432,9 @@ def _against(client, cid, paid, received):
      pair_assessed.PAYER_PATH),
     # It misses one, and the payer books no later payment: the receipt may be an older payment's, and this one's lost.
     ([("10:00:00", "借")], [("10:00:30", "贷"), ("10:04:10", "贷", None)], "pair_ledger_short"),
+    # One later payment, and two receipts missing at two places.
+    ([("10:00:00", "借"), ("10:04:00", "借")],
+     [("10:00:30", "贷"), ("10:04:10", "贷", None), ("12:00:00", "其他"), ("13:00:00", "贷", None)], "pair_ledger_short"),
     # Its clock may run minutes behind: the first payment's receipt stands before this one, or is missing there.
     ([("10:00:00", "借"), ("10:04:00", "借")], [("09:56:30", "贷"), ("10:00:30", "贷")], "pair_rival_open"),
     ([("10:00:00", "借"), ("10:04:00", "借")], [("09:56:30", "贷", None), ("10:00:30", "贷")], "pair_rival_open"),

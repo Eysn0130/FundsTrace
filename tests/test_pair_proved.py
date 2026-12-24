@@ -72,6 +72,16 @@ def test_two_whole_ledgers_prove_the_pair(client, make_case, ours, theirs):
     ([P, ("10:00:20", BANK, 43), ("10:01:10", BANK, -43)], [("10:01:12", A, 43, ASKED)], {}, "pair_rival_open"),
     # The same with clocks five minutes apart.
     ([P, ("10:01:00", BANK, 43), ("10:05:00", BANK, -43)], [R], {}, "pair_return_open"),
+    # The payment comes back from one account of the bank's and goes out through another.
+    ([P, ("10:00:20", "SYN-X-0010", 43, {"name": "合成钱包科技有限公司"}),
+      ("10:01:10", "SYN-X-0011", -43, {"name": "合成网络科技有限公司"})], [("10:01:12", A, 43, ASKED)], {}, "pair_rival_open"),
+    # What the payee paid through such an account comes back under the payer's name, and the receipt stands there.
+    *[([P], [(paid, "SYN-X-0010", -43, {"name": "合成钱包科技有限公司"}), R,
+             ("10:00:40", "SYN-X-0010", 43, {"name": "合成钱包科技有限公司"})], {}, reason)
+      for paid, reason in (("09:59:00", "pair_rival_open"), ("2041-03-10 10:00:00", "pair_rival_open"))],
+    # A return to the payer is not answered by what the payee pays on to somebody else, in the pair's second or not.
+    ([P, ("10:01:00", BANK, 43)], [R, ("10:01:05", C, -43)], {}, "pair_return_open"),
+    ([P, ("10:00:00", BANK, 43)], [R, ("10:00:05", C, -43)], {}, "pair_return_open"),
     # A payment of four days before arrives now, and the receipt of this one is lost, or was never exported.
     ([("2041-03-11 10:00:00", B, -43), P], [R, ("10:30:00", A, 43, LOST)], {}, "pair_rival_open"),
     ([P], [R, ("10:30:00", A, 43, LOST)], {}, "pair_ledger_open"),
@@ -99,6 +109,12 @@ def test_two_whole_ledgers_prove_the_pair(client, make_case, ours, theirs):
 ])
 def test_what_two_ledgers_leave_open_is_never_proved(client, make_case, ours, theirs, options, reason):
     assert _prove(client, make_case, ours, theirs, **options) == reason
+
+
+@pytest.mark.parametrize("name", ["内部账户", "在途资金", "网上跨行转账", "资金归集中心", "合成钱包科技有限公司", "合成城东支行"])
+def test_a_payment_returned_and_paid_again_through_any_account_leaves_the_pair_open(client, make_case, name):
+    ours = [P, ("10:00:20", BANK, 43, {"name": name}), ("10:01:10", BANK, -43, {"name": name})]
+    assert _prove(client, make_case, ours, [("10:01:12", A, 43, ASKED)]) == "pair_rival_open"
 
 
 def test_an_unread_row_of_a_third_ledger_that_writes_the_payee_by_name_leaves_the_pair_open(client, make_case):
