@@ -419,36 +419,63 @@ def _alike(rows, head=FLAGGED):
     return _csv(head, [[row[0], A, SHOP if row[1] == SHOP else A, *row[2:]] for row in rows])
 
 
-# 出 beside a minus. The last two of the day share a second, so no step of the balances stands alone (_BY_BALANCE).
-TAKEN_BACK = [["2026-01-05 10:00:00", SHOP, "进", "1000.00", "1000.00", "CNY", "转账"],
-              ["2026-01-06 10:00:00", A, "出", "300.00", "700.00", "CNY", "转账"],
-              ["2026-01-07 10:00:00", SHOP, "出", "20.00", "680.00", "CNY", "消费"],
-              ["2026-01-08 10:00:00", A, "出", "-50.00", "730.00", "CNY", "转账"],
-              ["2026-01-08 10:00:00", SHOP, "出", "7.00", "723.00", "CNY", "消费"],
-              ["2026-01-09 10:00:00", SHOP, "进", "10.00", "733.00", "CNY", "转账"]]
+OTHER_CARD = "6222000011110002"
+OPENED = ["2026-01-05 10:00:00", SHOP, "进", "1000.00", "1000.00", "CNY", "转账"]
+SIGNED = ["交易时间", "本方账号", "对方账号", "带符号交易金额", "币种"]
+# (table, whole income, whole expense) worked out by hand from the balances or the declared signs.
+STORED_ALIKE = {
+    # 733 = 1,000 + 50 + 10 - 300 - 20 - 7; two rows share a second.
+    "out-minus": (_alike([OPENED, ["2026-01-06 10:00:00", A, "出", "300.00", "700.00", "CNY", "转账"],
+                          ["2026-01-07 10:00:00", SHOP, "出", "20.00", "680.00", "CNY", "消费"],
+                          ["2026-01-08 10:00:00", A, "出", "-50.00", "730.00", "CNY", "转账"],
+                          ["2026-01-08 10:00:00", SHOP, "出", "7.00", "723.00", "CNY", "消费"],
+                          ["2026-01-09 10:00:00", SHOP, "进", "10.00", "733.00", "CNY", "转账"]]), "1060.00", "327.00"),
+    # 1,233 = 1,000 + 300 + 10 - 20 - 7 - 50: beside 进 the minus is money out.
+    "in-minus": (_alike([OPENED, ["2026-01-06 10:00:00", SHOP, "进", "300.00", "1300.00", "CNY", "转账"],
+                         ["2026-01-07 10:00:00", SHOP, "出", "20.00", "1280.00", "CNY", "消费"],
+                         ["2026-01-08 10:00:00", SHOP, "出", "7.00", "1223.00", "CNY", "消费"],
+                         ["2026-01-08 10:00:00", A, "进", "-50.00", "1230.00", "CNY", "转账"],
+                         ["2026-01-09 10:00:00", SHOP, "进", "10.00", "1233.00", "CNY", "转账"]]), "1310.00", "77.00"),
+    "signs": (_alike([["2026-01-05 10:00:00", SHOP, "1000.00", "CNY"], ["2026-01-06 10:00:00", A, "-300.00", "CNY"],
+                      ["2026-01-07 10:00:00", SHOP, "-20.00", "CNY"], ["2026-01-08 10:00:00", A, "50.00", "CNY"]], SIGNED),
+              "1050.00", "320.00"),
+    "trailing-minus": (_alike([["2026-01-05 10:00:00", SHOP, "1000.00", "CNY"], ["2026-01-06 10:00:00", A, "300.00-", "CNY"],
+                               ["2026-01-07 10:00:00", SHOP, "-20.00", "CNY"]], SIGNED), "1000.00", "320.00"),
+    "declared-reverse": (_csv(["交易时间", "本方账号", "对方账号", "交易金额", "币种", "说明"],
+                              [["2026-01-05 10:00:00", A, SHOP, "-1000.00", "CNY", "本表交易金额正数表示本方支出，绝对值为元；负数表示本方收入。"],
+                               ["2026-01-06 10:00:00", A, A, "300.00", "CNY", ""], ["2026-01-07 10:00:00", A, A, "-40.00", "CNY", ""],
+                               ["2026-01-08 10:00:00", A, SHOP, "20.00", "CNY", ""]]), "1040.00", "320.00"),
+    # Two cards of one account, each with its own balance: 900 - 50 = 850, though the words say 退款.
+    "two-cards": (_csv(["交易时间", "本方账号", "本方卡号", "对方账号", "交易金额", "余额", "币种", "摘要"],
+                       [["2026-01-05 10:00:00", A, CARD, SHOP, "-100.00", "900.00", "CNY", "消费"],
+                        ["2026-01-05 11:00:00", A, OTHER_CARD, SHOP, "-100.00", "4900.00", "CNY", "消费"],
+                        ["2026-01-06 10:00:00", A, CARD, A, "-50.00", "850.00", "CNY", "退款"],
+                        ["2026-01-06 11:00:00", A, OTHER_CARD, SHOP, "-30.00", "4870.00", "CNY", "消费"],
+                        ["2026-01-07 10:00:00", A, CARD, SHOP, "-10.00", "840.00", "CNY", "消费"]]), None, "290.00")}
 
 
-@pytest.mark.parametrize("newest_first", [False, True])
-def test_a_negative_the_reading_took_by_the_balance_counts_that_way(client, database, make_case, monkeypatch, newest_first):
-    """733 = 1,000 + 50 + 10 - 300 - 20 - 7. The record names its basis only; the ends say nothing."""
+@pytest.mark.parametrize("name", STORED_ALIKE)
+def test_a_row_stored_alike_counts_the_way_the_import_read_it(client, database, make_case, monkeypatch, name):
+    """A member read by its own rules keeps the own number in the counterparty cell; it adds up like any other table."""
     from app import table_structure_reading
+    raw, income, expense = STORED_ALIKE[name]
+    plain, alike = make_case("SYN inside, plain"), make_case("SYN inside, alike")
+    _import(client, plain, "book.csv", raw)
     monkeypatch.setattr(table_structure_reading, "own_counterparty", lambda: False)
-    case_id = make_case("SYN inside, negative")
-    _import(client, case_id, "book.csv", _alike(TAKEN_BACK[::-1] if newest_first else TAKEN_BACK))
-    assert database.q("select count(*) n from flows where case_id=? and payer_account=payee_account", [case_id])[0]["n"] == 2
-    assert _sums(client, case_id) == (6, "1060.00", "327.00", {SHOP: ("1010.00", "27.00")})
+    _import(client, alike, "book.csv", raw)
+    assert database.q("select count(*) n from flows where case_id=? and payer_account=payee_account", [alike])[0]["n"]
+    assert _sums(client, alike) == _sums(client, plain) and _sums(client, alike)[2] == expense
+    assert income is None or _sums(client, alike)[1] == income
 
 
-def test_a_sign_alone_says_the_way_of_a_row_stored_alike(client, database, make_case, monkeypatch):
-    """No flag column: -300 left, 50 came back."""
+def test_a_restored_row_stored_alike_keeps_the_way_it_was_read(client, database, make_case, monkeypatch):
     from app import table_structure_reading
+    from test_mirror_pending_groups import export_import
+    case_id = make_case("SYN inside, alike restored")
     monkeypatch.setattr(table_structure_reading, "own_counterparty", lambda: False)
-    case_id = make_case("SYN inside, signs")
-    rows = [["2026-01-05 10:00:00", SHOP, "1000.00", "CNY"], ["2026-01-06 10:00:00", A, "-300.00", "CNY"],
-            ["2026-01-07 10:00:00", SHOP, "-20.00", "CNY"], ["2026-01-08 10:00:00", A, "50.00", "CNY"]]
-    _import(client, case_id, "book.csv", _alike(rows, ["交易时间", "本方账号", "对方账号", "带符号交易金额", "币种"]))
-    assert database.q("select count(*) n from flows where case_id=? and payer_account=payee_account", [case_id])[0]["n"] == 2
-    assert _sums(client, case_id) == (4, "1050.00", "320.00", {SHOP: ("1000.00", "20.00")})
+    _import(client, case_id, "book.csv", STORED_ALIKE["in-minus"][0])
+    _, restored = export_import(client, case_id)
+    assert _sums(client, restored) == _sums(client, case_id) and _sums(client, restored)[1:3] == ("1310.00", "77.00")
 
 
 NAMED = ["交易时间", "本方账号", "对方账号", "对方户名", "收付标志", "交易金额", "余额", "币种"]
@@ -502,16 +529,29 @@ def test_a_card_marked_before_a_table_says_whose_it_is_names_the_holder(client, 
     assert _found(database, case_id) == [("out", True), ("in", True), ("out", True)]
 
 
-@pytest.mark.parametrize("holder,own", [("甲", True), ("丙", False)])
-def test_the_account_table_names_the_holder(client, database, make_case, holder, own):
-    """The fixed bank table has no column for the own name; 账户资料表 beside it has."""
-    from test_folder_evidence import accepted, account
+def _holders(*entries):
+    """账户资料表 of the number A: (bank, card, holder) each."""
+    from test_folder_evidence import account
+    return "syn/账户.csv", table("account", [account(A, card, bank=bank, **{"账户开户名称": holder}) for bank, card, holder in entries])
+
+
+BANK = "Synthetic bank"
+
+
+@pytest.mark.parametrize("entries,own", [
+    ([(BANK, CARD, "甲")], True), ([(BANK, CARD, "丙")], False),
+    # The number at the account's own bank is 丙's; the entry without a bank never says otherwise.
+    ([(BANK, CARD, "丙"), ("", OTHER_CARD, "甲")], False)])
+@pytest.mark.parametrize("apart", [False, True])
+def test_the_account_table_names_the_holder(client, database, make_case, entries, own, apart):
+    """The fixed bank table has no column for the own name; 账户资料表, in the same folder or sent later, has."""
+    from test_folder_evidence import accepted
     case_id = make_case("SYN inside, account table")
-    book = table("transaction", [transaction(**{
+    book = "syn/流水.csv", table("transaction", [transaction(**{
         "交易账号": A, "交易卡号": CARD, "交易时间": row[0], "收付标志": row[4], "交易金额": row[5], "交易余额": row[6],
         "交易对手账卡号": row[2], "对手户名": row[3], "交易流水号": f"SYN-{number}"}) for number, row in enumerate(JIA)])
-    accepted(client, case_id, [("syn/流水.csv", book),
-                               ("syn/账户.csv", table("account", [account(A, CARD, **{"账户开户名称": holder})]))])
+    for files in ([book], [_holders(*entries)]) if apart else ([book, _holders(*entries)],):
+        accepted(client, case_id, files)
     assert _found(database, case_id) == [("out", own), ("in", own)]
     # Each record counts once in A's ledger, whatever it names.
     entry = next(item for item in _get(client, "/api/account-registry", case_id=case_id, with_activity=True)["items"] if item["cnt"] == 3)

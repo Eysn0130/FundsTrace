@@ -1536,7 +1536,8 @@ DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason",
                             table_structure_reading.TOTAL_QUESTION_FIELD, identity_complement.COLUMNS_FIELD,
                             identity_complement.CONFLICT_FIELD, identity_complement.BALANCE_FIELD,
                             # The proof of a row written as a same-ledger repeat (I7).
-                            same_ledger_repeat.DETAIL_FIELD, feedback_limits.DETAIL_FIELD})
+                            same_ledger_repeat.DETAIL_FIELD, feedback_limits.DETAIL_FIELD,
+                            "own_account_direction"})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
@@ -6263,6 +6264,7 @@ def _amount_field(row, candidates, name, issues):
     return found[0] if found else None
 
 
+OWN_ACCOUNT_DIRECTION_FIELD = "own_account_direction"
 OWN_ACCOUNT_COUNTERPARTY_BASIS = "对手账号栏写的是本方账号或卡号，不作对手；按缺对手处理"
 
 
@@ -7376,14 +7378,18 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     elif not currencies:
         notes["currency_basis"] = (DEFAULT_CNY_BASIS if currency == "CNY" else "来源币种未明确，按原始记录保留")
     if (mode == "B" and fields["self_account"] and fields["counter_account"]
-            and table_structure_reading.own_counterparty()
             and _same_account(fields["counter_account"], (fields["self_account"],
                                                           *(identities.get("self_account") or ())))):
-        # F80: the row's own account or card written as its counterparty names
-        # none (interest, wealth-product income, cash); never the row's own
-        # payer and payee. Another number of the owner is a real counterparty.
-        fields["counter_account"] = ""
-        notes["counterparty_basis"] = OWN_ACCOUNT_COUNTERPARTY_BASIS
+        if table_structure_reading.own_counterparty():
+            # F80: the row's own account or card written as its counterparty names
+            # none (interest, wealth-product income, cash); never the row's own
+            # payer and payee. Another number of the owner is a real counterparty.
+            fields["counter_account"] = ""
+            notes["counterparty_basis"] = OWN_ACCOUNT_COUNTERPARTY_BASIS
+        elif direction:
+            # Both ends stay the account (a member read by its own rules): only
+            # this note keeps the way the row was read (own_transfers).
+            notes[OWN_ACCOUNT_DIRECTION_FIELD] = direction
     if mode == "B":
         own = (fields["self_name"], fields["self_account"], own_bank)
         counter = (fields["counter_name"], fields["counter_account"], fields["counter_bank"])
