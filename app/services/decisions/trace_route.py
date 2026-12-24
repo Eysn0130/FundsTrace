@@ -728,7 +728,7 @@ _BALANCES_ANSWER = {"source_clock_scope_unproved", "unresolved_source_records"}
 def _undone_beside(case_id, account, currency, low, high):
     """Whether a reversal that posts nothing may be of the account between two times: money that left and came back,
     which the balances do not show. As with the waiting rows, its clock may be of any zone, CNY may be what the import
-    supplied, and an account written as no ledger of the case writes its own may be this one."""
+    supplied, and an account written in part, or as no ledger of the case writes its own, may be this one."""
     once = ledger_navigation._once
     if not (undone := once(("undone", case_id), lambda: balance_chain.reversed_apart(case_id))):
         return False
@@ -739,7 +739,7 @@ def _undone_beside(case_id, account, currency, low, high):
     # Under another name one number spelled apart is two accounts of the case: the number decides, as for the waiting rows.
     numbers = ledger_navigation.own_numbers(case_id, account)
     ours = {digest for holder, number, digest in written if holder == account or number in numbers}
-    others = {digest for *_, digest in written} - ours
+    others = {digest for _, number, digest in written if not account_keys.partial_number(number)} - ours
     low, high = (ledger_navigation._shift(stamp.replace(tzinfo=None), way * ledger_navigation.WAITING_SLACK)
                  for stamp, way in ((low, -1), (high, 1)))
     return any(owner not in others and (not unit or unit in (currency, "CNY"))

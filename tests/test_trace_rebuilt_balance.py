@@ -169,7 +169,7 @@ def _zoned(raw, *zones, heading="时区"):
     return "".join(f"{line},{zone}\n" for line, zone in zip(raw.decode().splitlines(), [heading, *zones], strict=True)).encode()
 
 
-@pytest.mark.parametrize("heading", [None, "时区", "时区代码", "交易地时区", "UTC Offset Hours", "TZ", "夏令时"])
+@pytest.mark.parametrize("heading", [None, "时区", "时区代码", "交易地时区", "UTC Offset Hours", "TZ", "夏令时", "Offset Hours", "time_offset", "东8区"])
 def test_a_written_time_zone_nobody_reads_leaves_the_order_open(client, make_case, heading):
     """The two records of +10:00 came before 10:00 +08:00. By the written clocks the balances close all the same."""
     abroad = [(DAY + "11:30:00", E, "出", "20.00"), (DAY + "11:45:00", D, "进", "20.00")]
@@ -187,7 +187,9 @@ def test_a_written_time_zone_nobody_reads_leaves_the_order_open(client, make_cas
 
 @pytest.mark.parametrize("heading,zone", [
     ("交易时间(UTC)", True), ("交易时间（GMT+8）", True), ("北京时间", True), ("Local Time", True), ("Time (HKT)", True), ("Timezone", True),
-    ("時區", True), ("当地交易时间", True), ("交易时间(+08:00)", True), ("Offset", True), ("Offset Bank", False), ("Offsetting Account", False),
+    ("時區", True), ("当地交易时间", True), ("交易时间(+08:00)", True), ("Offset", True), ("Offset(h)", True), ("time_offset", True), ("Transaction Offset", True),
+    ("交易时间(+8:00)", True), ("交易时间(+8)", True), ("时间偏移", True), ("local_time", True), ("2026-05-19", False), ("尾号-1234", False),
+    ("收入(+)", False), ("Offset A/C No", False), ("Offset Bank", False), ("Offsetting Account", False),
     ("交易时间", False), ("交易日期", False), ("Transaction Time", False), ("Posting Date", False), ("Latest Balance", False),
     ("Offset Account", False), ("对方账号", False)])
 def test_a_heading_names_a_time_zone(heading, zone):
@@ -283,12 +285,13 @@ def _without_currency(raw):
     (_at_plus_eight, lambda: _pair("02:30:00", "02:45:00"), True),
     (None, lambda: _pair("10:30:00", "10:45:00", of="6222 0000 1000 0001"), True),
     (None, lambda: _pair("10:30:00", "10:45:00", of="6222 0000 1000 0001").replace("甲".encode(), "另一写法".encode()), True),
+    (None, lambda: _pair("10:30:00", "10:45:00", of="6.22200001E+15").replace("甲".encode(), "另一写法".encode()), True),
     # Two days on either side: 22:00 of the next day.
     (None, lambda: _pair("22:00:00", "22:15:00").replace(DAY.encode(), b"2026-05-20 "), True),
     (lambda raw: raw.replace(b",CNY,", b",USD,"), lambda: _without_currency(_pair("10:30:00", "10:45:00")), True),
     (None, lambda: _pair("10:30:00", "10:45:00", of=D), False),
     (None, lambda: _pair("10:30:00", "10:45:00").replace(b",CNY,", b",USD,"), False),
-], ids=["in another zone", "a ledger of written offsets", "the account spelled apart", "spelled apart under another name", "on the next day", "no currency written", "of another account",
+], ids=["in another zone", "a ledger of written offsets", "the account spelled apart", "spelled apart under another name", "written in part", "on the next day", "no currency written", "of another account",
         "of another currency"])
 @pytest.mark.parametrize("opening,before", [("9.00", BEFORE), ("1.00", EMPTIED)], ids=["bounded", "drawn"])
 def test_a_reversal_counts_wherever_it_may_be_the_accounts(client, make_case, ledger, pair, open_, opening, before):
