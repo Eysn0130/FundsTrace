@@ -127,6 +127,8 @@ import json
 import re
 import threading
 
+from . import ledger_sequences
+
 POLICY = "balance-chain-v1"
 BASIS = "balance_chain"
 SOURCE_ROW_KINDS = ("table_record", "archive_record")
@@ -772,7 +774,8 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     some orders open, but a chain must close in an order possible for every written interval: each
     balance is the previous one moved by the amount. Not closed: no record on a side,
     a record with no balance, two records alike in time, amount, direction and balance (a repeated row,
-    left to the same-side rule), more than TIE_ORDERS records of one undecided time, or a gap, including
+    left to the same-side rule), more than TIE_ORDERS records of one undecided time that the ledger rebuilt
+    from its balances (``ledger_sequences``) does not answer closed, or a gap, including
     one another ledger exposes despite the balances closing. ``index``: the ``_movement_index`` of these
     ledgers, when the caller keeps it for several questions."""
     from bisect import bisect_left, bisect_right
@@ -795,7 +798,7 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
         # another movement. Both remain in the balance chain.
         reserved = named_pairs[number // 2] if named_pairs else ()
         answers.append(not any(row["id"] in withheld for row in rows)
-                       and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS)
+                       and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS, start, end)
                        and not _missing_movements(key, start, end, rows, intervals, reserved))
     return answers
 
@@ -970,7 +973,10 @@ def _missing_movements(key, start, end, rows, intervals, reserved):
     return False
 
 
-def _chains_by_time(rows, reach, limit):
+def _chains_by_time(rows, reach, limit, start, end):
+    """Whether some order the written times allow chains ``rows`` (the interval ``start`` to ``end`` with its
+    neighbours). It says no single movement is missing, never which record stood before which, nor that
+    several which cancel out are not: a caller concluding that asks the rows the imports kept waiting too."""
     if any(row["balance"] is None for row in rows):
         return False
     paying = lambda row: row["self_account"] == row["payer_account"]  # noqa: E731
@@ -990,9 +996,12 @@ def _chains_by_time(rows, reach, limit):
         else:
             groups.append([(row, low, high)])
             latest = high
-    if any(len(group) > limit for group in groups):
-        return False
     signed = lambda row: -Decimal(row["amount"]) if paying(row) else Decimal(row["amount"])  # noqa: E731
+    if any(len(group) > limit for group in groups):
+        # Too many to try one by one: the ledger rebuilt from its balances answers for all of them at once.
+        return ledger_sequences.rebuild(
+            ledger_sequences.Row(row["id"], low, high, (signed(row),), Decimal(row["balance"]))
+            for row, (low, high) in zip(rows, reach)).span(start, end).state == ledger_sequences.CLOSED
     # The balances the chain may stand at after each group (None: before the first record).
     states = {None}
     for group in groups:
