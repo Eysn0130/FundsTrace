@@ -7142,6 +7142,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 cells.append((heading, text, "other"))
                 status_places.append((index, heading))
         success = table_status.success_code(cells)
+        if success == "no" and amount_sign.get("balances") and not candidates.get("balance"):
+            success = None  # A balance column not read (欠款余额) may show that the row moved money: it is asked about.
         status_reading = table_status.status(cells, receipt=amount_sign.get("receipt", False))
         action_text = "；".join(_text(_value(row, item)) for field in ("summary", "channel")
                                 for item in candidates.get(field, ()) if _text(_value(row, item)))

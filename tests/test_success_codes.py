@@ -53,6 +53,40 @@ def test_without_a_balance_the_code_alone_withholds_it():
     assert read(rows, head()) == "Af"
 
 
+def test_a_bad_row_elsewhere_does_not_hide_what_the_balances_show():
+    rows = [flow(1, "进", "100.00", "100.00", "01"), flow(2, "出", "20.00", "80.00", "02"), flow(3, "出", "10.00", "70.00", "01")]
+    other = [["2026-07-32 10:00:00", PEER, OWN, "出", "5.00", "60.00", "01"]]
+    assert read([*rows, *other], head())[:3].replace("q", "A") == "AAA"
+    owed = [name.replace("账户余额", "欠款余额") for name in head()]
+    rows = [flow(1, "出", "100.00", "100.00", "01"), flow(2, "出", "20.00", "120.00", "02"), flow(3, "出", "10.00", "130.00", "01")]
+    assert read(rows, owed).replace("q", "A") == "AAA"
+
+
+@pytest.mark.parametrize("yes,no", [("01", "02"), ("成功", "失败")])
+def test_a_row_that_did_not_succeed_takes_no_part_in_a_reversal(yes, no):
+    columns = head("交易是否成功", "摘要")
+    money = flow(1, "进", "200.00", "200.00", yes, "")
+    paid = flow(2, "出", "100.00", "100.00", yes, "代扣")
+    # The reversal failed: the payment stands.
+    assert read([money, paid, flow(3, "进", "100.00", "100.00", no, "冲正"), flow(4, "出", "5.00", "95.00", yes, "")], columns) == "AAfA"
+    # A retry failed: the reversal takes back the payment that was made.
+    rows = [money, paid, flow(3, "出", "100.00", "100.00", no, "代扣"), flow(4, "进", "100.00", "200.00", yes, "冲正"),
+            flow(5, "出", "5.00", "195.00", yes, "")]
+    assert read(rows, columns) == "A-f-A"
+
+
+def test_a_failed_payment_and_its_reversal_leave_nothing_where_no_balance_tells():
+    columns = head("交易是否成功", "摘要")
+    rows = [flow(1, "进", "200.00", "", "01", ""), flow(2, "出", "100.00", "", "02", "代扣"), flow(3, "进", "100.00", "", "01", "冲正")]
+    assert read(rows, columns) == "A--"
+
+
+def test_a_heading_that_lists_its_codes_is_read_by_them():
+    rows = [flow(1, "出", "20.00", "", "1"), flow(2, "出", "20.00", "", "2")]
+    assert read(rows, head("交易是否成功（1成功 2处理中）")) == "Aq"
+    assert read(rows, head("交易是否成功（1成功 2失败）")) == "Af"
+
+
 @pytest.mark.parametrize("codes,reading", [
     (["02", "02"], "qq"),  # No success is written with a code: 02 has no meaning yet.
     (["成功", "02"], "Aq"),

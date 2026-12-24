@@ -1605,6 +1605,38 @@ def _card_outcome(fact, chain):
     return ("question", reason)
 
 
+def _refused(facts, unlocated):
+    """The rows whose code says that they did not succeed (table_status.success_code), and that no balance shows to have
+    moved money: their own balance before, that of the row before them in their book, or the balance chain. A book the
+    chain cannot read as a whole (a row elsewhere without a time or an account) still shows its own rows."""
+    # The tables of one layout in which a code for a success stands: there the other code records none.
+    answered = {fact.get("columns") for fact in facts if fact.get("success") == "yes"}
+    asked = [fact for fact in facts if fact.get("success") == "no" and fact.get("columns") in answered]
+    if not asked:
+        return []
+    ledgers, proven = _Ledgers(facts, _column_majorities(facts)), _chain_movements(facts, unlocated, chain_breaks(facts))
+
+    def moved(fact):
+        if chain_direction(fact, proven)[0]:
+            return True
+        if fact["amount"] is None or fact.get("balance") is None:
+            return False
+        before = [fact.get("before_balance")]
+        if before[0] is None and fact["time"] and ledgers.place(fact):
+            before = [ledgers.rows[_book(fact)][ledgers.place(fact) - 1].get("balance")]
+        return before[0] is not None and abs(Decimal(fact["balance"]) - Decimal(before[0])) == Decimal(fact["amount"]) != 0
+    return [fact for fact in asked if not moved(fact)]
+
+
+def _undone(facts, refused, unlocated, paired, watched):
+    """{(path, row): its partner's row}: the reversals left without an original that take back a row recorded as not
+    successful, where no balance says that the reversal moved money: neither of the two did."""
+    ledgers = _Ledgers([*facts, *refused], _column_majorities(facts))
+    backs = [fact for fact in facts if fact.get("reversal") and (fact["path"], fact["row"]) not in paired
+             and not watched(fact) and fact["time"] and ledgers.went(fact) is None]
+    return _reversal_pairs([*backs, *(fact for fact in refused if not fact.get("reversal"))], ledgers) if backs else {}
+
+
 def decide(facts, unlocated):
     """Pass-two decisions from pass one's facts, or None when nothing changes.
 
@@ -1621,6 +1653,11 @@ def decide(facts, unlocated):
     """
     final, status_final, fallback, asked = {}, {}, {}, {}
     _by_subaccount(facts)
+    # A row recorded as not successful takes part in nothing below, as one that writes 失败 does not.
+    refused = _refused(facts, unlocated)
+    if refused:
+        left_out = {(fact["path"], fact["row"]) for fact in refused}
+        facts = [fact for fact in facts if (fact["path"], fact["row"]) not in left_out]
     # A ledger whose flags all stand against its balances is turned first, so
     # that every step below (reversal pairs too) reads its rows as they moved.
     books, as_written = flagged_books(facts), facts
@@ -1652,6 +1689,13 @@ def decide(facts, unlocated):
              if verdict == "owing" or verdict == "question" and len(against) * 2 > len(ledger) for fact in ledger}
     ledgers = _Ledgers(facts, majorities, owing)
     paired = _reversal_pairs(unwatched, ledgers) if PAIRS else {}
+    if refused and PAIRS and (undone := _undone(facts, refused, unlocated, paired, watched)):
+        paired.update(undone)
+        back = [fact for fact in refused if (fact["path"], fact["row"]) in undone]
+        facts, as_written = [*facts, *back], [*as_written, *back]
+        watched_rows.update({(fact["path"], fact["row"]): False for fact in back})
+        refused = [fact for fact in refused if (fact["path"], fact["row"]) not in undone]
+    status_final.update({(fact["path"], fact["row"]): "refused" for fact in refused})
     # The shared balance chain (F16), broken at the reversal class (F69).
     proven = _chain_movements(facts, unlocated, chain_breaks(facts, paired))
     codes = _code_meanings(facts, unlocated, proven)
@@ -1660,18 +1704,13 @@ def decide(facts, unlocated):
         regions[fact["path"], fact["header"]].append(fact)
     flagged = flag_outcomes(books, proven, paired)
     standing = _standing(facts, unlocated, proven)
-    # The tables of one layout in which a code for a success stands: there the other code records none (success_code).
-    answered = {fact.get("columns") for fact in facts if fact.get("success") == "yes"}
     for region, members in regions.items():
         card = _card_region(members)
         # One status code on every row tells none from another: the first that counts asks what it means.
         same_code = (len(members) > 1 and members[0].get("state") and len({fact.get("state") for fact in members}) == 1
                      and not any((fact["path"], fact["row"]) in standing for fact in members))
         for fact in members:
-            if (fact.get("success") == "no" and fact.get("columns") in answered and (fact["path"], fact["row"]) not in paired
-                    and not chain_direction(fact, proven, liability=card)[0]):
-                status_final[fact["path"], fact["row"]] = "refused"
-            elif fact.get("doubt"):
+            if fact.get("doubt"):
                 # The row counts; the balances alone can settle its question.
                 if chain_direction(fact, proven, liability=card)[0]:
                     status_final[fact["path"], fact["row"]] = "counted"

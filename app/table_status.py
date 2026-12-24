@@ -309,7 +309,10 @@ def success_code(values):
 
 @functools.lru_cache(8192)
 def _success_code(heading, text):
-    heading, value = _heading(heading), _plain(text)
+    # A heading that lists its codes (1成功 2处理中) says itself what a 2 is.
+    listed, heading, value = _plain(heading), _heading(heading), _plain(text)
+    if "2" in listed and not re.search("2[^0-9]{0,3}(?:失败|未成功|不成功|否)", listed):
+        return None
     if value not in {"1", "01", "2", "02"} or "成功" not in heading or not _ASKS_SUCCESS.fullmatch(heading):
         return None
     return "yes" if value in {"1", "01"} else "no"
