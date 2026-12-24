@@ -12,7 +12,7 @@ import threading
 
 import pytest
 
-from app import db, source_ledger
+from app import analysis_snapshot, db, source_ledger
 from app.money import money_decimal
 from test_source_ledger import add_source, payload
 from test_source_contract_68 import HEADERS
@@ -462,6 +462,54 @@ def test_only_the_records_a_read_names_are_looked_up(database, make_case):
                           and (flow_id in ids or (source, member) in members or (source, number) in originals))
         pages = list(source_ledger._named_pages(database.con(), cid, ids, members, originals))
         assert [(source, number) for source, numbers in pages for number in numbers] == expected
-        assert all(0 < len(numbers) <= 4096 for _, numbers in pages)
+        # A page is read by its range, whatever lies between: records far apart in one source share none.
+        assert all(numbers and numbers[-1] - numbers[0] < 4096 for _, numbers in pages)
         sizes.append(len(expected))
     assert max(sizes) > 4500 and len(set(sizes)) > 4, sizes
+
+
+@pytest.mark.parametrize("sort", ("amount_asc", "amount_desc"))
+def test_notes_of_records_far_apart_in_a_large_source_are_read_within_the_budget(client, database, make_case, sort):
+    """The rows of a page may stand anywhere in one large source: what lies between them is not read into memory.
+
+    Every 1,500th record moved nothing. In the 2 GiB the product has, 1.5 million records could not list them."""
+    from app import table_import
+
+    count, step = 60_000, 1_500
+    cid = make_case("SYN far records")
+    row = {**dict.fromkeys(source_ledger.FLOW_FIELDS, ""), "payer_account": "SYN-A", "payee_account": "SYN-B", "self_account": "SYN-A",
+           "amount": "0.00", "balance": None, "currency": "CNY", "trade_time": "2026-01-01 10:00:00", "trade_time_utc": None,
+           "trade_time_original": None, "trade_time_offset": None}
+    evidence = {"policy": source_ledger.POLICY, "kind": "ledger", "row": row, "signed_amount": "0.00", "source_currency": "CNY",
+                "header_scope": 1, "source_direction": "借", "direction": "out", "own_card": "", "reported_status": "",
+                "issues": [], "balance_before": None}
+    counted = {**evidence, "kind": "financial", "signed_amount": "1.00", "row": {**row, "amount": "1.00"}}
+    quoted = [json.dumps(json.dumps(validate(json.dumps(item)), ensure_ascii=False), ensure_ascii=False) for item in (evidence, counted)]
+    database.x("""insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,row_kind,parser_version,mapping_json,sheet)
+        values ('SYN-FAR',?,'SYN.csv','',1,'append','table_record',?,'{}','')""", [cid, max(table_import.SOURCE_LEDGER_PROFILES)])
+    database.x("""insert into import_members(case_id,source_id,member_path,role,sha256,size_bytes,encoding,row_count)
+        values (?,'SYN-FAR','SYN.csv','table','SYN',1,'utf-8',?)""", [cid, count])
+    database.x(f"""insert into flows(id,case_id,payer_account,payee_account,self_account,amount,currency)
+        select n,?,'SYN-A','SYN-B','SYN-A',case when n%{step}=0 then 0 else n end,'CNY' from range(1,{count}+1) r(n)""", [cid])
+    database.x("""insert into flow_sources(case_id,source_id,source_row,flow_id,disposition)
+        select case_id,'SYN-FAR',id,id,'imported' from flows where case_id=?""", [cid])
+    database.x(f"""insert into import_records(case_id,source_id,record_no,member_path,source_row,record_key,disposition,reason_code,details_json)
+        select ?,'SYN-FAR',n,'SYN.csv',n,'SYN'||n,'imported','','{{"note":"'||repeat(md5(n::varchar),100)||'"'
+            ||',"{FIELD}":'||case when n%{step}=0 then ? else ? end||'}}' from range(1,{count}+1) r(n)""", [cid, *quoted])
+    analysis_snapshot.invalidate(cid)
+    connection = database.con()
+    before, threads = database._current_limit(connection), database.q_raw("select current_setting('threads') n")[0]["n"]
+    try:
+        connection.execute("set threads=4")
+        database._set_memory_limit(connection, 320 * 1024**2)
+        noted = 0
+        for page in (1, count // 50 // 2, count // 50):
+            response = client.get(f"/api/v1/cases/{cid}/flows", params={"sort": sort, "page": page, "page_size": 50, "currency": "CNY"})
+            assert response.status_code == 200, (page, response.text)
+            items = response.json()["items"]
+            assert len(items) == 50
+            noted += sum(item["source_ledger"] is not None for item in items)
+        assert noted == count // step
+    finally:
+        connection.execute(f"set threads={threads}")
+        database._set_memory_limit(connection, before)

@@ -650,9 +650,11 @@ def commit(case_id, source_id, batch_id):
 
 
 def _named_pages(connection, case_id, flow_ids, members, originals):
-    """``(source_id, record numbers)`` of the records these flows, members and records name, 4096 at a time.
+    """``(source_id, record numbers)`` of the records these flows, members and records name, by ranges of 4096 numbers.
 
-    Found by what names them: a few rows of a large case are not worth a walk through its whole journal."""
+    Found by what names them: a few rows of a large case are not worth a walk through its whole journal. A
+    page is read by its range of numbers, so its range is what bounds the read: a few records from both ends
+    of one large source would otherwise bring every note between them into memory."""
     named = connection.execute("""select r.source_id,r.record_no from import_records r
         join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         semi join (
@@ -670,7 +672,7 @@ def _named_pages(connection, case_id, flow_ids, members, originals):
     while first < len(numbers):
         last = first + 1
         end = min(first + 4096, len(numbers))
-        while last < end and sources[last] == sources[first]:
+        while last < end and sources[last] == sources[first] and numbers[last] - numbers[first] < 4096:
             last += 1
         yield str(sources[first]), numbers[first:last].tolist()
         first = last
