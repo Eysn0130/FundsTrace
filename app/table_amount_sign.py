@@ -1895,9 +1895,10 @@ def flag_outcomes(books, proven, paired):
         debt = verdict in {"owing", "unshown"} or (
             verdict not in CONSTANT and any(fact.get("card_named") for fact in ledger)
             and _titled_debt(ledger, _balance_meaning(ledger, moved)[0]))
-        # A reversal in money held, and a refund its own two balances prove, are read by the balance below.
+        # A reversal is read by the balance below, except on a card, and so is a refund whose own two balances prove it.
         contra = {fact["row"] for fact in ledger if _plain_flag(fact)
-                  and (debt or not (fact.get("reversal") or fact["refund"] and fact.get("witness")))
+                  and not (fact.get("reversal") and not (debt and fact.get("card_ledger")))
+                  and (debt or not (fact["refund"] and fact.get("witness")))
                   and moved.get(fact["row"]) == {fact["flag"] if debt else _turned(fact["flag"])}}
         kept = ((verdict in {"rows", "stand", "owing", "unshown"} or verdict == "question" and not against) and contra
                 and len({fact["flag"] for fact in ledger if fact["flag"]}) == 1 and not _reads_upwards(ledger, debt))
