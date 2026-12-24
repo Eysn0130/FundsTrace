@@ -284,12 +284,12 @@ def _pairs(facts):
         sign._by_subaccount(printed)
         owing, answered = {("", fact["row"]) for fact in printed if fact["owed"]}, {("", fact["row"]) for fact in facts if fact["kept"]}
         ledgers = sign._Ledgers(facts, {}, owing)
-        never, unclear = sign._never_moved(facts, idle, answered) if idle else ({}, set())
+        never, unclear = sign._never_moved(facts, idle, answered, owing) if idle else ({}, set())
         doubts = {}
         paired = {**sign._told_pairs(facts, ledgers, {*answered, *never, *unclear}, doubts, idle), **never}
         if idle:
             left = [fact for fact in idle if ("", fact["row"]) not in never]
-            paired.update(sign._undone(facts, left, dict.fromkeys((*paired, *answered)), lambda fact: ("", fact["row"]) not in unclear))
+            paired.update(sign._undone(facts, left, dict.fromkeys((*paired, *answered)), lambda fact: ("", fact["row"]) not in unclear, owing))
         for mark, value in sign._roles(printed, paired).items():
             fact, other = printed[mark[1]], printed[paired[mark]]
             # Two rows of one file were answered where that file was read.
