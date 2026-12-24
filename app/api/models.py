@@ -399,9 +399,43 @@ class ImportMemberFailure(ContractModel):
 class ImportMemberRepeat(ContractModel):
     """A table whose bytes this case had already imported: it adds no flow."""
     member_path: str
-    # The imported file it repeats, and where that file holds the same table.
+    # The imported file it repeats, the archive that file came in (none alone or
+    # in a directory), and the path of the same table in that import.
     filename: str
+    archive: str | None = Field(default=None, exclude_if=lambda archive: archive is None)
     source_member: str
+
+
+class ExportLimitSuspect(ContractModel):
+    """An account of a member, or a whole member, whose ledger rows number exactly what an export may stop at.
+
+    A clue only. The export stops at last_row: what may be missing is later than last_time where the rows are
+    listed forward, earlier where they are listed in reverse, and either where the order cannot be told.
+    """
+    scope: Literal["account", "member"]
+    member_path: str
+    header_row: int | None
+    self_account: str | None
+    rows: int
+    first_row: int
+    last_row: int
+    first_time: str | None
+    last_time: str | None
+    listed: Literal["forward", "reverse"] | None
+
+
+class QueryLimit(ContractModel):
+    """A query the bank itself says went past its limit, so the ledger here is incomplete.
+
+    Of the account, or, where the row names none, of the file. answered_from and answered_to are the days it did
+    answer for, where it says so."""
+    member_path: str
+    source_row: int
+    self_account: str | None
+    self_card: str | None
+    reason: str
+    answered_from: str | None
+    answered_to: str | None
 
 
 class DirectionAmounts(ContractModel):
@@ -443,6 +477,8 @@ class TableSummary(ContractModel):
     member_repeats: list[ImportMemberRepeat] = Field(default_factory=list, exclude_if=lambda repeats: not repeats)
     # Files not read as transactions but kept as documents (PDFs, letters, other attachments).
     documents_kept: int = Field(default=0, exclude_if=lambda count: not count)
+    export_limit_suspects: list[ExportLimitSuspect] = Field(default_factory=list, exclude_if=lambda found: not found)
+    query_limits: list[QueryLimit] = Field(default_factory=list, exclude_if=lambda found: not found)
 
 
 ReadyEvidenceRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -1386,6 +1422,12 @@ class ImportIntakeBinding(ContractModel):
     automatic: bool = False
 
 
+class ImportIntakeForget(ContractModel):
+    entry_ids: list[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]] = Field(min_length=1, max_length=1000)
+    stopped: bool = False
+    unreadable: bool = False
+
+
 class ImportIntakeEntry(ContractModel):
     entry_id: str
     group_id: str
@@ -1396,7 +1438,17 @@ class ImportIntakeEntry(ContractModel):
     # an archive were committed and the rest wait in the import records. settled: it answers in the import records.
     state: Literal["missing", "working", "partial", "settled"]
     import_ids: list[str]
+    staged: bool = False
+    interrupted: bool = False
+    unreadable: bool = False
     files: list[ImportIntakeFile]
+
+
+class ImportIntakeStored(ContractModel):
+    case_id: Identifier
+    entry_id: str
+    ordinal: int
+    stored: bool
 
 
 class ImportIntakeList(ContractModel):

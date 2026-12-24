@@ -1,5 +1,7 @@
 # 循迹 Agent 工作台交互预览
 
+> 现状：构建脚本只产出指令菜单（`dsh/command-menu.js`、`command-menu.css`），不再产出会话视图 `dsh/app.js`、`dsh/app.css`。没有旧构建留下的这两个文件时，`--agent-workbench` 合成预览会直接说明不可用。面板请在桌面工作台查看：`npm --prefix desktop run agent-workbench`。以下步骤保留作历史说明。
+
 从仓库根目录构建 React 工作区和上游会话视图，再启动合成预览。首次构建需要 Git、tar、Node 及网络。
 
 ```sh

@@ -377,7 +377,9 @@ test('compact curves follow every direction without overshooting along their cho
     const control = compact(source, target), dx = target.x - source.x, dy = target.y - source.y;
     const span = Math.hypot(dx, dy), middle = { x: (source.x + target.x) / 2, y: (source.y + target.y) / 2 };
     near(((control.x - source.x) * dx + (control.y - source.y) * dy) / (span * span), .5);
-    assert.ok(Math.hypot(control.x - middle.x, control.y - middle.y) <= 28 + 1e-9);
+    // Every automatic curve has the same shape: the bend is 16% of its span.
+    near(Math.hypot(control.x - middle.x, control.y - middle.y) / span, geometry.ARC_BEND);
+    assert.equal(geometry.ARC_BEND, .16);
     let previous = -1;
     for (let step = 0; step <= 100; step++) {
       const value = quadratic(source, control, target, step / 100);
@@ -608,6 +610,70 @@ test('above mode uses actual text bounds plus half line width and gap; no extra 
   assert.equal(f.key.attr('opacity'), 0.85);
   assert.deepEqual(f.key.attr('endArrow'), f.style.endArrow);
   assert.equal(f.outline.getClip(), null);
+});
+
+test('side mode puts the text beside the line at any angle, clear of the stroke by the gap', () => {
+  for (const side of [{ x: 0, y: -1 }, { x: 1, y: 0 }, { x: -1, y: 0 }, { x: .6, y: .8 }, { x: -3, y: 4 }]) {
+    const f = fixture(), result = geometry.placeEdge(f.item, { style: f.style, outline: f.outline, side, gap: 4 });
+    assert.equal(result.mode, 'side');
+    const length = Math.hypot(side.x, side.y), unit = { x: side.x / length, y: side.y / length }, box = result.bbox;
+    // The corner of the box nearest the line lies exactly gap plus half a stroke away from the anchor's tangent.
+    const nearest = Math.min(...[[box.minX, box.minY], [box.minX, box.maxY], [box.maxX, box.minY], [box.maxX, box.maxY]]
+      .map(([x, y]) => (x - result.anchor.x) * unit.x + (y - result.anchor.y) * unit.y));
+    near(nearest, f.style.lineWidth / 2 + 4);
+    // Along the line the text stays centred on the anchor.
+    near(((box.minX + box.maxX) / 2 - result.anchor.x) * -unit.y + ((box.minY + box.maxY) / 2 - result.anchor.y) * unit.x, 0);
+    assert.equal(visible(f), undefined, 'the line is not cut');
+    assert.deepEqual(plain(f.key.attr('path')), [['M', 10, 20], ['Q', 280, 15, 200, 240]]);
+  }
+  const f = fixture(), above = geometry.placeEdge(f.item, { style: f.style, outline: f.outline, above: true, side: { x: 1, y: 0 }, gap: 4 });
+  assert.equal(above.mode, 'above', 'above keeps its own meaning when both are given');
+  const again = fixture(), first = geometry.placeEdge(again.item, { style: again.style, outline: again.outline, side: { x: 1, y: 0 } });
+  const other = geometry.placeEdge(again.item, { style: again.style, outline: again.outline, side: { x: -1, y: 0 } });
+  assert.ok(other.bbox.maxX < first.bbox.minX, 'a changed side is not answered from the remembered placement');
+});
+
+test('a straight two-way pair runs as two parallel lanes that still meet the round account outline', () => {
+  assert.equal(geometry.LANE_GAP, 7);
+  const node = (x, y) => ({ getModel: () => ({ x, y }) });
+  const plainLine = { startPoint: { x: 20, y: 0 }, endPoint: { x: 280, y: 0 } };
+  assert.equal(geometry.lanePoints(plainLine), plainLine, 'a line without a lane is returned untouched');
+  const bent = { ...plainLine, lane: 1, controlPoints: [{ x: 100, y: 50 }] };
+  assert.equal(geometry.lanePoints(bent), bent, 'a line with a corner has no lane');
+  // Accounts of radius 20 at (0,0) and (300,0): the ends arrive on their outlines.
+  const forward = geometry.lanePoints({ ...plainLine, lane: 1, sourceNode: node(0, 0), targetNode: node(300, 0) });
+  const reverse = geometry.lanePoints({ startPoint: { x: 280, y: 0 }, endPoint: { x: 20, y: 0 }, lane: 1, sourceNode: node(300, 0), targetNode: node(0, 0) });
+  near(forward.startPoint.y, 7); near(forward.endPoint.y, 7); near(reverse.startPoint.y, -7); near(reverse.endPoint.y, -7);
+  for (const [p, c] of [[forward.startPoint, 0], [forward.endPoint, 300], [reverse.startPoint, 300], [reverse.endPoint, 0]])
+    near(Math.hypot(p.x - c, p.y), 20);
+  assert.deepEqual(geometry.laneNormal(forward.startPoint, forward.endPoint, 1), { x: -0, y: 1 });
+  near(geometry.laneNormal(reverse.startPoint, reverse.endPoint, 1).y, -1);
+  // A small account narrows the pair so that both lanes still reach it.
+  const small = geometry.lanePoints({ startPoint: { x: 5, y: 0 }, endPoint: { x: 280, y: 0 }, lane: 1, sourceNode: node(0, 0), targetNode: node(300, 0) });
+  near(small.startPoint.y, 3); near(small.endPoint.y, 3); near(Math.hypot(small.startPoint.x, small.startPoint.y), 5);
+  // Without the accounts (the plain fallback) both ends shift by the full gap.
+  const bare = geometry.lanePoints({ ...plainLine, lane: 1 });
+  assert.deepEqual(plain([bare.startPoint, bare.endPoint]), [{ x: 20, y: 7 }, { x: 280, y: 7 }]);
+  assert.equal(geometry.laneNormal({ x: 1, y: 1 }, { x: 1, y: 1 }, 1), null);
+  assert.equal(geometry.laneNormal(plainLine.startPoint, plainLine.endPoint, 0), null);
+});
+
+test('the straight shape of the engine is extended once, through its documented hook', () => {
+  const calls = [], engine = { registerEdge: (...args) => calls.push(args) };
+  assert.equal(geometry.installStraightLanes(engine), true);
+  assert.equal(geometry.installStraightLanes(engine), false);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'line'); assert.equal(calls[0][2], 'line');
+  assert.equal(calls[0][1].getPathPoints, geometry.lanePoints);
+  assert.equal(geometry.installStraightLanes({}), false);
+});
+
+test('the default curve is one rule wherever it is drawn', () => {
+  const read = name => readFileSync(new URL('../static/' + name, import.meta.url), 'utf8');
+  assert.match(read('graph-gpu.js'), /sign\(endpoint\.z\) \* span\*\.16;/, 'the GPU arcs use the same bend');
+  assert.doesNotMatch(read('graph-gpu.js'), /28\.\*zoom/);
+  assert.match(read('graph-routing.js'), /const compact=span\*\.16;/, 'the planner starts from the same default curve');
+  assert.doesNotMatch(read('graph-routing.js'), /add\(0\);/, 'the planner has no flat candidate');
 });
 
 test('hidden, empty and missing labels restore a continuous relationship', () => {
@@ -882,145 +948,4 @@ test('layout widths are reusable only in the same font, measurement context and 
   geometry.clearTextMeasurements();
   assert.notEqual(geometry.layoutFont(ctx,style).generation,font.generation);
   assert.equal(geometry.layoutFont(null,style),null);
-});
-
-// Where an automatic relation label rests along its own path.
-const straight = (id, ax, ay, bx, by, extra = {}) => ({ id, points: Array.from({ length: 25 }, (_, i) => ({ x: ax + (bx - ax) * i / 24, y: ay + (by - ay) * i / 24 })),
-  width: 90, height: 34, ...extra });
-const labelBox = (edge, ratio = .5) => {
-  const a = edge.points[0], b = edge.points[edge.points.length - 1], x = a.x + (b.x - a.x) * ratio, y = a.y + (b.y - a.y) * ratio;
-  return { minX: x - edge.width / 2, maxX: x + edge.width / 2, minY: y - edge.height / 2, maxY: y + edge.height / 2 };
-};
-const covers = (a, b) => a.minX < b.maxX && b.minX < a.maxX && a.minY < b.maxY && b.minY < a.maxY;
-const account = (x, y) => ({ body: { minX: x - 18, minY: y - 18, maxX: x + 18, maxY: y + 18 },
-  label: { minX: x - 60, minY: y + 24, maxX: x + 60, maxY: y + 60 } });
-
-test('an amount whose path middle is clear stays at the middle', () => {
-  const edges = [straight('A=>B', 0, 0, 600, 0), straight('C=>D', 0, 300, 600, 300)];
-  const nodes = [account(0, 0), account(600, 0), account(0, 300), account(600, 300)];
-  assert.equal(geometry.chooseEdgeAnchors({ nodes, edges }).size, 0);
-  assert.equal(geometry.chooseEdgeAnchors({ nodes: [], edges: [] }).size, 0);
-  assert.equal(geometry.chooseEdgeAnchors().size, 0);
-});
-
-test('an amount under an account or on its name moves to a clear stretch of the same path', () => {
-  const edge = straight('A=>B', 0, 0, 800, 0);
-  for (const blocker of [account(400, 0), account(400, -40)]) {
-    const nodes = [account(0, 0), account(800, 0), blocker];
-    assert.ok(covers(labelBox(edge), blocker.body) || covers(labelBox(edge), blocker.label), 'the middle is taken');
-    const result = geometry.chooseEdgeAnchors({ nodes, edges: [edge] }), ratio = result.get('A=>B');
-    assert.ok(ratio > 0 && ratio < 1 && ratio !== .5);
-    for (const node of nodes) {
-      assert.equal(covers(labelBox(edge, ratio), node.body), false);
-      assert.equal(covers(labelBox(edge, ratio), node.label), false);
-    }
-    assert.ok(Math.abs(ratio - .5) <= .2, 'the nearest clear stretch is chosen, not a far end');
-  }
-});
-
-test('two amounts at one crossing part along their own paths, whatever order they arrive in', () => {
-  const across = straight('A=>B', 0, 200, 800, 200), down = straight('U=>D', 400, 0, 400, 460);
-  const nodes = [account(0, 200), account(800, 200), account(400, 0), account(400, 460)];
-  const first = geometry.chooseEdgeAnchors({ nodes, edges: [across, down] });
-  const second = geometry.chooseEdgeAnchors({ nodes, edges: [down, across] });
-  assert.deepEqual([...first].sort(), [...second].sort(), 'the result depends on the picture, not on the order of the list');
-  assert.equal(first.size, 1, 'one amount keeps the middle');
-  const place = edge => labelBox(edge, first.get(edge.id) ?? .5);
-  assert.equal(covers(place(across), place(down)), false);
-  assert.equal(JSON.stringify([...geometry.chooseEdgeAnchors({ nodes, edges: [across, down] })]), JSON.stringify([...first]), 'repeatable');
-});
-
-test('a label the user placed stays put and the others keep clear of it', () => {
-  const placed = straight('A=>B', 0, 200, 800, 200, { fixedRatio: .5 }), other = straight('U=>D', 400, 0, 400, 460);
-  const result = geometry.chooseEdgeAnchors({ nodes: [], edges: [placed, other] });
-  assert.equal(result.has('A=>B'), false);
-  assert.equal(covers(labelBox(placed, .5), labelBox(other, result.get('U=>D'))), false);
-  const off = straight('A=>B', 0, 200, 800, 200, { fixedRatio: .2 });
-  assert.equal(geometry.chooseEdgeAnchors({ nodes: [], edges: [off, other] }).size, 0, 'a placed label elsewhere leaves the crossing free');
-});
-
-test('with no clear stretch the amount takes the least covered place and never prefers an account body', () => {
-  const edge = straight('A=>B', 0, 0, 200, 0);
-  const crowded = [account(0, 0), account(200, 0)];
-  const ratio = geometry.chooseEdgeAnchors({ nodes: crowded, edges: [edge] }).get('A=>B') ?? .5;
-  for (const node of crowded) assert.equal(covers(labelBox(edge, ratio), node.body), false, 'text is not put under an account');
-});
-
-test('a label above its line is tested where it is drawn', () => {
-  const edge = straight('A=>B', 0, 100, 800, 100, { offsetY: -30 });
-  const over = { body: { minX: 380, minY: 40, maxX: 420, maxY: 80 }, label: null };
-  const ratio = geometry.chooseEdgeAnchors({ nodes: [over], edges: [edge] }).get('A=>B');
-  assert.ok(ratio !== undefined && ratio !== .5, 'the account above the line is in the way of the raised text');
-  assert.equal(geometry.chooseEdgeAnchors({ nodes: [{ body: { minX: 380, minY: 110, maxX: 420, maxY: 150 }, label: null }], edges: [edge] }).size, 0);
-});
-
-test('paths without geometry or text are left alone', () => {
-  const edges = [{ id: 'none', points: [], width: 90, height: 34 }, { id: 'point', points: [{ x: 1, y: 1 }, { x: 1, y: 1 }], width: 90, height: 34 },
-    { id: 'blank', points: straight('x', 0, 0, 100, 0).points, width: 0, height: 0 }, { id: 'nan', points: [{ x: NaN, y: 0 }, { x: 1, y: 0 }], width: 90, height: 34 }];
-  assert.doesNotThrow(() => geometry.chooseEdgeAnchors({ nodes: [account(0, 0), { body: null, label: { minX: NaN } }], edges }));
-  assert.equal(geometry.chooseEdgeAnchors({ nodes: [account(0, 0)], edges }).size, 0);
-});
-
-test('a thousand relations around one account settle within the counted budget', () => {
-  const nodes = [account(0, 0)], edges = [];
-  for (let i = 0; i < 1000; i++) {
-    const angle = i / 1000 * Math.PI * 2, x = Math.cos(angle) * 900, y = Math.sin(angle) * 900;
-    nodes.push(account(x, y)); edges.push(straight('hub=>' + i, 0, 0, x, y));
-  }
-  const report = {}, started = performance.now(), result = geometry.chooseEdgeAnchors({ nodes, edges, report }), elapsed = performance.now() - started;
-  assert.ok(result.size > 0);
-  assert.ok(report.work <= 250000 * 1.5, 'the budget stops the search within one more label: ' + report.work);
-  assert.ok(elapsed < 1500, 'bounded work for the largest graph the workbench settles: ' + elapsed.toFixed(1) + 'ms');
-  assert.deepEqual([...geometry.chooseEdgeAnchors({ nodes, edges })], [...result], 'a spent budget is spent the same way every time');
-});
-
-// Deterministic pseudo-random scene: accounts on a jittered grid, relations between near neighbours.
-function busyScene(count, relations, seed = 20261224) {
-  let state = seed;
-  const random = () => (state = (state * 1664525 + 1013904223) >>> 0) / 4294967296;
-  const side = Math.ceil(Math.sqrt(count)), nodes = [], points = [], edges = [], seen = new Set();
-  for (let i = 0; i < count; i++) {
-    const x = (i % side) * 300 + random() * 60, y = Math.floor(i / side) * 220 + random() * 50;
-    points.push([x, y]); nodes.push(account(x, y));
-  }
-  while (edges.length < relations) {
-    const a = Math.floor(random() * count), b = Math.min(count - 1, Math.max(0, a + Math.round((random() - .5) * side * 4)));
-    if (a === b || seen.has(a + '>' + b)) continue;
-    seen.add(a + '>' + b); edges.push(straight(a + '=>' + b, points[a][0], points[a][1], points[b][0], points[b][1]));
-  }
-  return { nodes, edges };
-}
-function covered(scene, result) {
-  const boxes = scene.edges.map(edge => labelBox(edge, result.get(edge.id) ?? .5));
-  let body = 0, name = 0, amounts = 0;
-  boxes.forEach((box, i) => {
-    if (scene.nodes.some(node => covers(box, node.body))) body++;
-    if (scene.nodes.some(node => covers(box, node.label))) name++;
-    for (let j = i + 1; j < boxes.length; j++) if (covers(box, boxes[j])) amounts++;
-  });
-  return { body, name, amounts };
-}
-
-test('five hundred accounts and a thousand relations: no amount is left under an account or a name', () => {
-  const scene = busyScene(500, 1000), middle = covered(scene, new Map());
-  assert.ok(middle.body > 200 && middle.name > 50 && middle.amounts > 300, JSON.stringify(middle));
-  const report = {}, settled = geometry.chooseEdgeAnchors({ ...scene, report }), after = covered(scene, settled);
-  assert.equal(after.body, 0); assert.equal(after.name, 0);
-  assert.ok(after.amounts <= 4, JSON.stringify(after));
-  assert.ok(report.work < 250000 / 4, 'a clear stretch ends the search for that amount: ' + report.work);
-  const shuffled = { nodes: [...scene.nodes].reverse(), edges: [...scene.edges].reverse() };
-  assert.deepEqual([...geometry.chooseEdgeAnchors(shuffled)].sort(), [...settled].sort(), 'whatever order the scene arrives in');
-});
-
-test('a second look that runs out of budget keeps the place the first look found', () => {
-  // The whole path lies under accounts except one stretch that only crosses a name.
-  const nodes = [{ body: { minX: -50, minY: -30, maxX: 780, maxY: 30 } },
-    { body: { minX: 1020, minY: -30, maxX: 1250, maxY: 30 }, label: { minX: 780, minY: -30, maxX: 1020, maxY: 30 } }];
-  const edges = [straight('A=>B', 0, 0, 1200, 0)], report = {};
-  const settled = geometry.chooseEdgeAnchors({ nodes, edges, workLimit: 1e9, report });
-  const place = settled.get('A=>B');
-  assert.ok(place > .66 && place < .7, 'the nearest place clear of both accounts lies between two of the usual stops: ' + place);
-  // The first look fits in the budget; the second, which looks again because a name is still crossed, does not.
-  for (const share of [.6, .8]) assert.deepEqual([...geometry.chooseEdgeAnchors({ nodes, edges, workLimit: Math.ceil(report.work * share) })],
-    [...settled], `budget share ${share}`);
 });

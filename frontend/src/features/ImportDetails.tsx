@@ -120,24 +120,25 @@ export function ResolutionSummary({ value, complete }: { value: NonNullable<Impo
   </section>;
 }
 
-/** Amounts of the counted rows by currency, as the receipt gives them: income, expense, and what was counted with no
- *  side of its own. A side the receipt could not determine is null. Absent on receipts written before it gave them. */
-type DirectionTotals = { [currency: string]: { in?: string | null; out?: string | null; undirected?: string | null } };
 /** The figures to hold against the bank's slip, each as the receipt stated it when the file was imported: nothing is
  *  added up or derived here. A part that is zero is left out; the parts are not forced to meet the number of original rows. */
 export function ReconcileFigures({ summary, duplicates }: { summary: TableSummaryData; duplicates?: number }) {
-  const totals = (summary as TableSummaryData & { currency_direction_totals?: DirectionTotals | null }).currency_direction_totals;
+  const totals = summary.currency_direction_totals;
   const sides = totals && typeof totals === 'object' ? Object.entries(totals).filter(([, value]) => value && typeof value === 'object') : [];
   const parts: Array<[string, number | undefined]> = [['冲正', summary.cancelled], ['待判', summary.unresolved], ['无资金变动', summary.non_monetary],
     ['非交易行', summary.non_transaction], ['辅助资料', summary.auxiliary]];
-  // Every currency of the receipt is listed on each side: an amount as written, or — where the receipt has none to give.
-  const money = (label: string, side: 'in' | 'out' | 'undirected', listed = sides) => listed.length > 0 && <div><dt>{label}</dt>
-    <dd>{listed.map(([currency, value]) => <span key={currency} className="mono">{typeof value[side] === 'string' ? formatMoney(value[side]) : '—'} {currency || '未标注币种'}</span>)}</dd></div>;
+  // A currency stands under a side only where the receipt has an amount for it there. One whose rows name no side
+  // at all has null for income and expense: it is listed under 未分方向 alone, never as a zero or a dash beside them.
+  const money = (label: string, side: 'in' | 'out' | 'undirected') => {
+    const listed = sides.filter(([, value]) => value[side] != null);
+    return listed.length > 0 && <div><dt>{label}</dt>
+      <dd>{listed.map(([currency, value]) => <span key={currency} className="mono">{typeof value[side] === 'string' ? formatMoney(value[side] as string) : '—'} {currency || '未标注币种'}</span>)}</dd></div>;
+  };
   return <div className="ft-reconcile-row"><span>导入时</span><dl className="ft-reconcile">
     <div><dt>原件行数</dt><dd>{summary.record_total}</dd></div>
     <div><dt>计入笔数</dt><dd>{summary.accepted}{!!duplicates && <small> 其中重复 {duplicates}</small>}</dd></div>
     {parts.map(([label, count]) => !!count && <div key={label}><dt>{label}</dt><dd>{count}</dd></div>)}
-    {money('收入合计', 'in')}{money('支出合计', 'out')}{money('未分方向', 'undirected', sides.filter(([, value]) => typeof value.undirected === 'string'))}
+    {money('收入合计', 'in')}{money('支出合计', 'out')}{money('未分方向', 'undirected')}
   </dl></div>;
 }
 

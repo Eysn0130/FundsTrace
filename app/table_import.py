@@ -39,7 +39,7 @@ from . import balance_chain, table_financial, table_contracts, table_time_format
 from . import table_amount_sign, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import table_structure_reading
-from . import long_number_reading
+from . import feedback_limits, long_number_reading
 from . import unit_statement_reading
 from . import pdf_ledger, pdf_tables
 from . import identity_complement
@@ -1517,7 +1517,7 @@ DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason",
                             # Where a row stands in its PDF: page, and data row on that page.
                             "document_page", "document_line",
                             # The proof of a row written as a same-ledger repeat (I7).
-                            same_ledger_repeat.DETAIL_FIELD})
+                            same_ledger_repeat.DETAIL_FIELD, feedback_limits.DETAIL_FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
@@ -4740,9 +4740,9 @@ def _excel(raw, suffix, *, mark_errors=False, pdf=False):
             info = archive.infolist()
             if len(info) > 2048 or sum(member.file_size for member in info) > 300 * 1024 * 1024:
                 raise TableImportError("工作簿展开大小超出安全处理范围")
-        from openpyxl import load_workbook
         from openpyxl.styles.numbers import is_datetime
-        workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False)
+        from . import xlsx_cells
+        workbook = xlsx_cells.load(raw)
         sheets, stored_books = [], []
         try:
             digest = hashlib.sha256(raw).hexdigest()
@@ -4756,32 +4756,28 @@ def _excel(raw, suffix, *, mark_errors=False, pdf=False):
                 direction_error_cells = set()
                 stored = _StoredResults(raw, stored_books, index)
 
-                def values():
-                    for row_no, cells in enumerate(sheet.iter_rows(values_only=False), 1):
-                        row = []
-                        for column_index, cell in enumerate(cells):
-                            value = cell.value
-                            cell_type = getattr(cell, "data_type", "")
-                            formula = cell_type == "f"
-                            result = stored.result(row_no, column_index) if formula else None
-                            if cell_type == "e" and table_direction_recheck.could_be_literal(value):
-                                # Preserve historical cell values while withholding
-                                # declaration authority from typed Excel errors.
-                                direction_error_cells.add((row_no, column_index))
-                            if mark_errors and cell_type == "e" and isinstance(value, str):
-                                value = _XlsxError(value)
-                            if formula or isinstance(value, (int, float, dt.date, dt.time)):
-                                fmt = getattr(cell, "number_format", "General")
-                                # A formula keeps its text as the cell value; the result
-                                # Excel stored is offered to the transaction fields (F24).
-                                kept = None if result is None else _WorkbookValue(
-                                    result, fmt, False, _shown_date_only(result, fmt, is_datetime),
-                                    formula_text=value if isinstance(value, str) and value else "=")
-                                value = _WorkbookValue(value, fmt, formula, _shown_date_only(value, fmt, is_datetime), stored=kept)
-                            row.append(value)
-                        yield row
+                def read(row_no, column_index, cell):
+                    value = cell.value
+                    cell_type = getattr(cell, "data_type", "")
+                    formula = cell_type == "f"
+                    result = stored.result(row_no, column_index) if formula else None
+                    if cell_type == "e" and table_direction_recheck.could_be_literal(value):
+                        # Preserve historical cell values while withholding
+                        # declaration authority from typed Excel errors.
+                        direction_error_cells.add((row_no, column_index))
+                    if mark_errors and cell_type == "e" and isinstance(value, str):
+                        value = _XlsxError(value)
+                    if formula or isinstance(value, (int, float, dt.date, dt.time)):
+                        fmt = getattr(cell, "number_format", "General")
+                        # A formula keeps its text as the cell value; the result
+                        # Excel stored is offered to the transaction fields (F24).
+                        kept = None if result is None else _WorkbookValue(
+                            result, fmt, False, _shown_date_only(result, fmt, is_datetime),
+                            formula_text=value if isinstance(value, str) and value else "=")
+                        value = _WorkbookValue(value, fmt, formula, _shown_date_only(value, fmt, is_datetime), stored=kept)
+                    return value
 
-                rows = _collect_rows(values(), previous_count=count)
+                rows = _collect_rows(xlsx_cells.rows(sheet, read, _WorkbookValue), previous_count=count)
                 width = max((len(row) for row in rows), default=0)
                 # XLSX omits trailing empty cells; unlike malformed CSV widths,
                 # missing XML cells are a defined empty worksheet coordinate.
@@ -8308,11 +8304,9 @@ MODEL_COLUMN_BASIS = "model_verified"
 # A column use the import's balance-chain rule proved (import_balance_proof), not a model's.
 RULE_COLUMN_BASIS = "rule_verified"
 MODEL_COLUMN_FIELDS = frozenset({"direction", "self_account", "self_name", "counter_account", "counter_name"})
-# The write entry issues this only for a complete summary proof. A basis
-# string on its own cannot lift the ordinary confirmation requirement.
-AGREED_SUMMARY = object()
-# Likewise for any other use proved over its whole column: regions() of the frozen decisions
-# issues it only after that proof. The evidence still reads MODEL_COLUMN_BASIS.
+# The write entry (regions() of the frozen decisions) issues this only for a use proved over
+# its whole column. A basis string on its own cannot lift the ordinary confirmation
+# requirement. The evidence still reads MODEL_COLUMN_BASIS.
 ADMITTED_COLUMN = object()
 _MODEL_COLUMNS = contextvars.ContextVar("model_columns", default=None)
 
@@ -8670,12 +8664,7 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
         index = column - 1
         if field not in _MODEL_COVERS or not 0 <= index < len(headers) or not labels[index]:
             raise ModelColumnError("所选列超出本表区")
-        if basis is AGREED_SUMMARY:
-            if (field != "summary" or len(chosen) != 1 or not summary_heading(headers[index])
-                    or [i for i, h in enumerate(headers) if "summary" in _model_confirm_headings(_text(h), profile)] != [index]):
-                raise ModelColumnError("无法核证唯一的本笔交易摘要列")
-            basis = "model_agreed"
-        elif basis == RULE_COLUMN_BASIS:
+        if basis == RULE_COLUMN_BASIS:
             # Proved by the balance chain over the whole region, by value, not by heading:
             # an amount, an income or expense amount and a balance under a plain unit,
             # and the direction column whose markers read them.
@@ -12172,6 +12161,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if disposition != "accepted":
                 # A row downgraded after its total question was asked is not marked (F75).
                 details.pop(table_structure_reading.TOTAL_QUESTION_FIELD, None)
+            if reason in feedback_limits.REASONS and candidates.get("feedback_reason"):
+                accounts, cards = _identity_columns(candidates, "self_account")
+                if limit := feedback_limits.detail(
+                        [_text(_value(row, item)) for item in candidates["feedback_reason"]],
+                        *(next(filter(None, (_text(_value(row, item)) for item in items)), "") for items in (accounts, cards))):
+                    details[feedback_limits.DETAIL_FIELD] = limit
             if result is not None and _ranked(candidates):
                 # The row's own account and every card it writes, for the balance alert (H2, H-4).
                 accounts, cards = _identity_columns(candidates, "self_account")

@@ -11,9 +11,11 @@ from test_decisions_review import runtime  # noqa: F401
 from test_official_review_tools import agent_review, calls, gate
 from test_product_card_queue import local  # noqa: F401
 from test_proven_destinations import A, B, C, graph, imported, statement, trace
-from test_trace_counterparty import _book
+from test_trace_counterparty import _book, role_question  # noqa: F401
 from test_trace_review import review
 from test_trace_route import _reopen
+
+pytestmark = pytest.mark.usefixtures("role_question")
 
 
 def _attempt(client, cid, anchor):
