@@ -211,6 +211,21 @@ def test_a_run_of_rows_printed_again_reads_as_its_first():
     assert [read[row + len(body) * n][1] for n in range(3) for row in (42, 43)] == [OUT, BACK] * 3
 
 
+@pytest.mark.parametrize("flag", ["出", "进"])
+@pytest.mark.parametrize("first", [False, True])
+def test_a_reversal_of_the_same_amount_beside_it_moved_as_its_pair_did(first, flag):
+    """The two rows of a reversal went out and came back, in that order: they leave no second way to read the rest."""
+    def paid(clock, number):
+        return _back(clock, balance="80.00", number=LONG + number)
+    reversal = [paid("09:01:00", "3"), _back("09:01:30", flag=flag, number=LONG + "4", text="冲正")]
+    if first:
+        rows, came_back = [*reversal, paid("09:02:00", "5"), _back("09:02:40", number=LONG + "6")], {3: OUT, 4: BACK}
+    else:
+        rows, came_back = [PAID, _back(), *reversal], {1: OUT, 2: BACK}
+    pairs, flows, _ = _read(100, *rows, after=100)
+    assert pairs == ({1: 2, 2: 1} if first else {3: 4, 4: 3}) and flows == came_back
+
+
 # ------------------------------------------------------------------ the flag stands
 
 def _paying(level, count=40):

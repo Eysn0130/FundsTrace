@@ -253,10 +253,10 @@ class _Book:
         if fact["amount"] is None or fact.get("status_unknown") or fact["status"] == "other" and Decimal(fact["amount"]):
             moves = ()
         else:
-            # Rows an earlier step paired moved the balance too, one there and one back, and so did a reversal
-            # whose original is not found, which may write either way.
+            # A reversal moved the balance too, whether its original is found or not, and may write either way.
+            # What it took back moved as it is written.
             way = (ways[fact["row"]] if ways and fact["row"] in ways else
-                   None if fact["row"] in self.paired or fact.get("reversal") else signs._turned(fact["flag"]) if fact["row"] in turned
+                   None if fact.get("reversal") else signs._turned(fact["flag"]) if fact["row"] in turned
                    else signs._read(fact, self.majorities) if fact["flag"] or fact["column"] else fact["direction"])
             amount = Decimal(fact["amount"])
             moves = (amount,) if way == "in" else (-amount,) if way == "out" else (amount, -amount)

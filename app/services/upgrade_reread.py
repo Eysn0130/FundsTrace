@@ -153,7 +153,8 @@ from .cases import ServiceError
 #  33 to 41  taken by changes that enter main before this one.
 #  42  amount-sign-reading-v7: a row that writes no direction, among rows of one
 #      moment printed the other way round, moves as the balances of its whole
-#      ledger prove; a written zero without a direction is a zero, not a question.
+#      ledger prove; a written zero without a direction is a zero, not a question;
+#      money that came back right beside a reversal of the same amount is read too.
 REREAD_GENERATION = 42
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
