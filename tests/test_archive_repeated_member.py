@@ -390,9 +390,11 @@ def test_one_file_under_two_account_names_counts_once_however_it_is_packed(clien
         cid = make_case(f"Synthetic file packed under two names, {number}")
         brought = [imported(client, cid, item) for item in order]
         assert total(database, cid) == (3, Decimal("33.00")), number
+        kept = facts(database, cid)
         for result in brought[:-1]:
             withdraw(client, cid, result)
-        # What the last import holds of the file is there, or comes back with it.
+        if number in (0, 1, 3, 4):  # The last import holds the very file that counted: it stays with it.
+            assert facts(database, cid) == kept, number
         imported(client, cid, order[-1])
         assert total(database, cid) == (3, Decimal("33.00")), number
 
@@ -417,4 +419,26 @@ def test_an_upgrade_keeps_the_rows_an_earlier_reading_counted_under_both_names(c
     upgrade_reread.run_pending()
     state = client.get(f"/api/v1/cases/{cid}/reread").json()
     assert state["needs_review"] and facts(database, cid) == before, state
+    # The user may still open each one and see what the new reading makes of it.
+    for item in state["needs_review"]:
+        shown = client.post(f"/api/v1/cases/{cid}/reread/sources/{item['source_id']}/preview")
+        assert shown.status_code == 200, shown.text
     assert not database.q_raw("select 1 from import_records where case_id=? and disposition='unresolved'", [cid])
+
+
+def test_an_upgrade_reads_an_archive_anew_whose_second_name_always_waited(client, database, make_case):
+    raw = encoded("csv", [row[2:] for row in lines(3, reference=False)])
+    cid = make_case("Synthetic upgrade beside a waiting copy")
+    result = imported(client, cid, ("zip", [(f"{FIRST}.csv", raw), (f"{SECOND}.csv", raw), OTHER]))
+    assert (result["ok"], result["table_summary"]["unresolved"]) == (6, 3)
+    expected = facts(database, cid)
+    database.x("update flows set summary='旧读法' where case_id=?", [cid])
+    for session in database.q_raw("select import_id,request_json from import_sessions where case_id=? and stage='done'", [cid]):
+        request = json.loads(session["request_json"])
+        request.pop(imports.GENERATION_KEY, None)
+        database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), session["import_id"]])
+    database.x("update case_rereads set generation=0 where case_id=?", [cid])
+    upgrade_reread.run_pending()
+    state = client.get(f"/api/v1/cases/{cid}/reread").json()
+    assert (state["state"], state["needs_review"]) == ("current", []), state
+    assert facts(database, cid) == expected

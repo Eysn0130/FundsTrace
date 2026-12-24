@@ -997,14 +997,28 @@ def _join_registered_copies(plan, links):
         plan[_REGISTERED_COPIES] = sorted({*plan.get(_REGISTERED_COPIES, ()), *links})
 
 
-def _hold_same_bytes(plan, rows, stats, conflicting, excluded):
-    if conflicting and excluded:
-        # A replacement never turns rows that counted into held ones.
+def _counted_in(case_id, plan, numbers, sources):
+    """Whether any of these rows, by its own path and physical row, is registered money of ``sources``."""
+    from app.import_staging import record_map
+    records = record_map(plan)
+    places = {(records[number]["member_path"], records[number]["source_row"]) for number in numbers}
+    cursor = db.con().execute("""select r.member_path,r.source_row from import_records r
+        join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+        where r.case_id=? and r.source_id in (select unnest(?::varchar[]))""", [case_id, sorted(sources)])
+    while batch := cursor.fetchmany(1024):
+        if not places.isdisjoint(batch):
+            return True
+    return False
+
+
+def _hold_same_bytes(case_id, plan, rows, stats, conflicting, excluded, reviewed):
+    if conflicting and excluded and not reviewed and _counted_in(case_id, plan, conflicting, excluded):
+        # An upgrade by itself never turns rows that counted into held ones; the user's own new preview shows them.
         raise ServiceError(409, "evidence_context_overlap", _errors["evidence_context_overlap"])
     _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
 
 
-def _bind_repeated_members(plan, rows, stats, excluded=()):
+def _bind_repeated_members(case_id, plan, rows, stats, excluded=(), reviewed=False):
     """One file put twice into an archive, each name stating another ledger, is one file: the later rows wait.
 
     A later copy that reads as the first is its repeat already
@@ -1032,10 +1046,10 @@ def _bind_repeated_members(plan, rows, stats, excluded=()):
         key = digest, record["source_row"], scope if _declared(scope) else ""
         if first.setdefault(key, stated) != stated:
             conflicting.add(row["_source_row"])
-    _hold_same_bytes(plan, rows, stats, conflicting, excluded)
+    _hold_same_bytes(case_id, plan, rows, stats, conflicting, excluded, reviewed)
 
 
-def _bind_same_bytes(case_id, plan, rows, stats, excluded=()):
+def _bind_same_bytes(case_id, plan, rows, stats, excluded=(), reviewed=False):
     """A file is known by its bytes: under another name or path each row is still the one an archive registered.
 
     A file met again under its own path, and a CSV imported alone, keep the
@@ -1066,7 +1080,7 @@ def _bind_same_bytes(case_id, plan, rows, stats, excluded=()):
     asked = {row["_source_row"] for row in rows if records[row["_source_row"]]["member_path"] in renamed}
     links, conflicting = evidence_resolution.registered_copies(case_id, plan, asked, excluded, sources=archives, known=True)
     _join_registered_copies(plan, links)
-    _hold_same_bytes(plan, rows, stats, conflicting, excluded)
+    _hold_same_bytes(case_id, plan, rows, stats, conflicting, excluded, reviewed)
 
 
 def _bind_archive_header_history(case_id, plan, rows, stats, source, excluded=()):
@@ -1610,13 +1624,13 @@ def _bind_shared_cancellation_plan_history(case_id, plan, stats, excluded=()):
 
 
 def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=False, excluded_sources=(),
-                     preview_changes=None, check_repeat_v2=False):
+                     preview_changes=None, check_repeat_v2=False, reviewed=False):
     plan = parsed[0].attrs.get("table_plan")
     if plan is not None and plan["profile"] in _PDF_PROFILES:
         return
     store = plan.get("_plan_store") if plan is not None else None
     with store.working_maps() if store is not None and case_id is not None else nullcontext():
-        matched = _bind_table_plan_history(case_id, parsed, source=source, excluded_sources=excluded_sources)
+        matched = _bind_table_plan_history(case_id, parsed, source=source, excluded_sources=excluded_sources, reviewed=reviewed)
         if (case_id is not None and plan is not None
                 and plan["profile"] in table_import.SUPPORTED_PROFILES | table_archive.SUPPORTED_PROFILES):
             from . import import_posting_overlap
@@ -1687,7 +1701,7 @@ def _remember_posting_overlap(request, plan):
 _REGISTERED_COPIES = "_registered_copies"
 
 
-def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=()):
+def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(), reviewed=False):
     """Bind cancellation evidence to every stored interpretation of its original.
 
     A physical source occurrence can have several historical mappings. None of
@@ -1706,13 +1720,8 @@ def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(
     if copied:
         # A file this case already imported adds nothing; the other files go on.
         links, conflicting = evidence_resolution.registered_copies(case_id, plan, copied, excluded_sources)
-        if conflicting and excluded_sources:
-            # A replacement never turns rows that counted into held ones.
-            raise ServiceError(409, "evidence_context_overlap", _errors["evidence_context_overlap"])
-        plan[_REGISTERED_COPIES] = sorted(links)
-        plan["_trial_occurrence_links"] = {**plan.get("_trial_occurrence_links", {}), **links}
-        _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
-    _bind_repeated_members(plan, rows, stats, excluded_sources)
+        _join_registered_copies(plan, links)
+        _hold_same_bytes(case_id, plan, rows, stats, conflicting, excluded_sources, reviewed)
     # Check again in the commit transaction. Only the same-original checks
     # below can be skipped; the caller still compares cross-file postings.
     matched = _matching_member_digests(case_id, plan)
@@ -1723,10 +1732,12 @@ def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(
         # A row an earlier structure reading registered differently names
         # its own remedy (withdraw the old source), ahead of the generic hold.
         _bind_reading_history(case_id, plan, rows, stats, excluded_sources)
-        _bind_same_bytes(case_id, plan, rows, stats, excluded_sources)
+        _bind_same_bytes(case_id, plan, rows, stats, excluded_sources, reviewed)
         _bind_archive_header_history(case_id, plan, rows, stats, source, excluded_sources)
         _bind_stored_cancellation_history(case_id, plan, rows, stats, source, excluded_sources)
         _bind_occurrence_history(case_id, plan, rows, stats, excluded_sources)
+    # After the case's own history: the copy it registered stands, wherever it lies in the archive.
+    _bind_repeated_members(case_id, plan, rows, stats, excluded_sources, reviewed)
     if plan["profile"] in table_import.SUPPORTED_PROFILES:
         _bind_table_history(case_id, plan, rows, stats, matched, excluded_sources)
         return matched
@@ -2685,7 +2696,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 _bind_feedback_plan(cid, parsed, replacing)
                 # An upgrade re-read previews as a fresh upload into the case without the sources it replaces.
                 ordinary = surface == "v1" and not (books or financial_scope or replacing or review_of or redo_probe_of)
-                _bind_table_plan(cid, parsed, source=session, excluded_sources=replacing,
+                _bind_table_plan(cid, parsed, source=session, excluded_sources=replacing, reviewed=review_of is not None,
                                  preview_changes=preview_changes if ordinary and pure_stamp is not None else None)
                 _remember_posting_overlap(request, parsed[0].attrs.get("table_plan"))
                 if bound_plan := parsed[0].attrs.get("table_plan") or parsed[0].attrs.get("feedback_plan"):
@@ -3238,7 +3249,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             # A reviewed re-read previews again as a fresh upload without the registration it replaces.
             replacing = frozenset({request[REREAD_REPLACES_KEY]}) if request.get(REREAD_REPLACES_KEY) else frozenset()
             _bind_feedback_plan(session["case_id"], parsed, replacing)
-            _bind_table_plan(session["case_id"], parsed, source=session, excluded_sources=replacing)
+            _bind_table_plan(session["case_id"], parsed, source=session, excluded_sources=replacing, reviewed=True)
             if reference_trial is not None:
                 selected_facts = _reference_non_number_facts(parsed[4])
                 additions = selected_facts.keys() - prior_facts.keys()
@@ -3906,7 +3917,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             from .import_posting_overlap import HOLD
             table_digests = _bind_table_plan(
                 session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()),
-                commit=True, excluded_sources=replaced_sources,
+                commit=True, excluded_sources=replaced_sources, reviewed=REREAD_REPLACES_KEY in request,
                 check_repeat_v2=_session_reading(request, same_ledger_repeat.RECEIPT_KEY) == 2)
             # The confirmation covers the rows the case's stored sources
             # decided when it was previewed. One that is released or decided
