@@ -42,6 +42,11 @@ def reasons(plan):
     return [record["details"]["reason"] for record in plan["records"] if record["reason_code"] == "pdf_unverified"]
 
 
+def drop(page, texts):
+    """Take printed strings off a page."""
+    page.ops = [op for op in page.ops if not any(f"<{text.encode('utf-16-be').hex()}>" in op.lower() for text in texts)]
+
+
 def assert_whole_hold(raw, words):
     plan = plan_of(raw)
     assert not plan["rows"]
@@ -933,3 +938,43 @@ def test_rows_under_a_heading_that_reads_like_a_box_are_not_lost_unsaid(name, fo
 
     raw = document(pages("交易日期", "%Y-%m-%d", items[:-count]) + pages(name, form, items[-count:]))
     assert not plan_of(raw)["rows"] and reasons(plan_of(raw))
+
+
+@pytest.mark.parametrize("name, form", [("起始日期", "%Y-%m-%d"), ("起始日期", "%m%d"), ("", "%d/%m/%Y"), ("月份", "%m%d")])
+@pytest.mark.parametrize("last", ["余额", "终止日期"])
+def test_a_lone_row_that_no_column_explains_holds_the_original(name, form, last):
+    items = entries(16)
+    columns = [("交易日期", 20, 90, "left"), ("支出", 120, 200, "right"), ("收入", 210, 290, "right"), ("余额", 300, 380, "right")]
+    cells = lambda form, some: [[f"{time:{form}}", money(-change) if change < 0 else "", money(change) if change > 0 else "", money(balance)]
+                                for time, change, balance in some]
+    head = [[(20, f"账号：{CARD}"), (300, "币种：人民币")]]
+    odd = [(name, 20, 90, "left"), *columns[1:]] + ([("终止日期", 390, 450, "left")] if last == "终止日期" else [])
+    rows = [row + [""] * (len(odd) - 4) for row in cells(form, items[-1:])]
+    raw = document(Ledger(columns, head=head).pages(cells("%Y-%m-%d", items[:-1])) + Ledger(odd, head=head).pages(rows))
+    assert_whole_hold(raw, "整份待核")
+
+
+def test_whole_amounts_above_an_unread_heading_hold_the_original():
+    """One row to a page, its date on two lines, whole amounts, and no heading on the first page."""
+    items = [(time, change * 100, balance * 100) for time, change, balance in entries(6)]
+    columns = [("交易时间", 20, 90, "left"), ("借方发生额", 120, 200, "right"), ("贷方发生额", 210, 290, "right"), ("账户余额", 300, 380, "right")]
+    whole = lambda cents: f"{cents // 100:,}"
+    rows = [[f"{time:%Y-%m-%d}\n{time:%H:%M:%S}", whole(-change) if change < 0 else "", whole(change) if change > 0 else "", whole(balance)]
+            for time, change, balance in items]
+    ledger = Ledger(columns, head=[[(20, f"账号：{CARD}"), (300, "币种：人民币")]], per_page=1, valign="middle")
+    pages = ledger.pages(rows)
+    drop(pages[0], [name for name, *_place in columns])
+    assert_whole_hold(document(pages), "第 1 页有流水样的行没有读进表格")
+
+
+def test_pages_without_a_row_are_named():
+    items = entries(20)
+    ledger, rows = plain_list(items, per_page=10)
+    cover = Page().text(300, 200, "个人账户对账单", 16).text(300, 260, "测试银行股份有限公司")
+    notes = Page().text(20, 100, "本对账单仅供核对，请妥善保管")
+    pages = ledger.pages(rows)
+    for number, page in enumerate(pages, 1):
+        drop(page, [f"第{number}页，共2页"])
+    plan = plan_of(document([cover, *pages, notes, notes]))
+    assert flows(plan) == expected(items)
+    assert plan["documents"][0]["pages_without_rows"] == "1、4-5"
