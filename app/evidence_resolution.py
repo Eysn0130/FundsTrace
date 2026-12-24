@@ -746,7 +746,7 @@ def _project(evidence, collect_endpoints, staging):
     evidence = contextualize(evidence)
     card_targets, scoped_card_targets, parent_claims = defaultdict(set), defaultdict(set), []
     declarations = []
-    explicit_accounts, stated_accounts, source_conflicts = set(), set(), 0
+    explicit_accounts, stated_accounts, own_ledgers, source_conflicts = set(), set(), set(), 0
     has_scoped_card = False
     for source_id, position, flow_id, data in evidence:
         source_conflicts += bool(data.get("_source_scope_conflict"))
@@ -755,9 +755,11 @@ def _project(evidence, collect_endpoints, staging):
         elif data["role"] == "subaccount":
             parent_claims.append((source_id, data))
         elif data["role"] == "transaction":
-            for item in data["endpoints"].values():
+            for side, item in data["endpoints"].items():
                 if item["account"] and item["identifier_type"] == "account":
                     stated_accounts.add(item["account"])
+                    if side in ("self", data["own_side"]):
+                        own_ledgers.add(item["account"])
                 if item["bank"] and item["account"] and item["identifier_type"] == "account":
                     explicit_accounts.add((item["bank"], item["account"]))
                 elif not item["account"] and item["card"] and flow_id is not None and data.get("_source_scope"):
@@ -783,6 +785,7 @@ def _project(evidence, collect_endpoints, staging):
                     parents[bank, item["account"]].add(item["parent"])
                 else:
                     incomplete_parents.add((bank, item["parent"]))
+    own_ledgers.update(item["account"] for _, item in declarations if item["account"] != item["card"])
     typed_accounts = {(item["bank"] or "unscoped:" + scope, item["account"]) for scope, item in declarations if item["account"] and item["account"] != item["card"]}
     typed_accounts.update(subaccounts)
     typed_accounts.update(parent_accounts)
@@ -907,11 +910,14 @@ def _project(evidence, collect_endpoints, staging):
                     carrier = number or card
                     direct = {carrier} if (bank, carrier) in typed_accounts else set()
                     linked = card_targets.get((bank, carrier), set())
-                    # A full number stated as an account is that account, also where a register gives a card of
-                    # the same number to another one: the cell names the number, not the other account.
-                    if carrier in account_numbers and (_whole_number(carrier) or
-                                                       not linked and card_ledgers.get(carrier, {carrier}) == {carrier}):
-                        direct, linked = {carrier}, set()
+                    if carrier in account_numbers and _whole_number(carrier):
+                        # A full number that keeps a ledger is that account, also where a register gives a card of
+                        # the same number to another one. Written as an account only opposite others, it is the
+                        # card of the one account registered with it.
+                        holder = None if carrier in own_ledgers else card_account(carrier)
+                        direct, linked = (set(), {holder}) if holder else ({carrier}, set())
+                    elif not linked and carrier in account_numbers and card_ledgers.get(carrier, {carrier}) == {carrier}:
+                        direct = {carrier}
                     elif not linked and not direct and carrier not in account_numbers and card_account(carrier):
                         linked = {card_account(carrier)}
                     candidates = direct | linked
@@ -1015,6 +1021,8 @@ def _project(evidence, collect_endpoints, staging):
         beside = [card for card in target["cards"] if card != target["account_number"] and target["account_number"] not in card_ledgers.get(card, ())]
         if beside:
             target["unregistered_cards"] = beside
+        if target["entity_id"] in own_ledgers and card_ledgers.get(target["entity_id"], set()) - {target["entity_id"]}:
+            target["own_ledger"] = True
         target["reliable_cards"] = sorted(target["reliable_cards"])
         target["names"] = sorted(target["names"])
         # Use the typed ledger number. Source associations do not establish
@@ -1191,7 +1199,8 @@ def _subject_aliases(entities):
     user declaration to a ledger. Raw declarations remain stored on their key.
     A node that is its number answers for every former key of that number: they
     differed only by the bank text and the kind of column it stood in. Where
-    another account holds the number as a card, it answers for the account keys.
+    another account holds the number as a card, it answers for the account keys,
+    and for a column of accounts and cards where it keeps a ledger of its own.
     Only the account register gives a card to an account: a row that writes both
     side by side leaves the card's marks on the card.
     """
@@ -1200,15 +1209,18 @@ def _subject_aliases(entities):
         candidates[item["entity_id"]].add(item["entity_id"])
     registered = {item["entity_id"]: set(item["cards"]) - {item["account_number"], *item.get("unregistered_cards", ())} for item in entities}
     held = set().union(*registered.values())
+    own_ledgers = {item["entity_id"] for item in entities if item.get("own_ledger")}
     for item in entities:
         settled = item["kind"] in {"account", "subaccount"} and item["status"] in {"resolved", "name_conflict"}
         numbered = item["entity_id"] == item["account_number"]
         own_kinds = _FORMER_KINDS if numbered and item["account_number"] not in held else _FORMER_KINDS[:2] if numbered or settled else ()
+        if item["entity_id"] in own_ledgers:
+            own_kinds = (*own_kinds, "identifier")
         for bank in item.get("banks") or [item["bank"]] * bool(item["bank"]):
             for kind in own_kinds:
                 candidates[_entity_id(bank, kind, item["account_number"])].add(item["entity_id"])
             for card in registered[item["entity_id"]] if settled else ():
-                for kind in ("card", "identifier"):
+                for kind in ("card",) if card in own_ledgers else ("card", "identifier"):
                     candidates[_entity_id(bank, kind, card)].add(item["entity_id"])
     return sorted((alias, next(iter(targets))) for alias, targets in candidates.items() if len(targets) == 1)
 
@@ -1384,6 +1396,7 @@ def registry(case_id):
             item.pop("reliable_cards", None)
             item.pop("banks", None)
             item.pop("unregistered_cards", None)
+            item.pop("own_ledger", None)
         return {"case_id": str(cid), "resolution": summary(cid), "entities": items}
 
 

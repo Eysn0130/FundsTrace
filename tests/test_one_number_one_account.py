@@ -281,6 +281,47 @@ def test_a_number_that_is_a_card_here_and_an_account_there_is_that_account(clien
     assert end == {"entity_id": card, "state": "resolved"}
 
 
+@pytest.mark.parametrize("bank", ["Synthetic bank", "Synthetic bank branch", ""])
+def test_a_card_written_as_another_books_counterparty_account_stays_with_its_account(client, make_case, bank):
+    """Only a ledger of its own makes the card's number an account: another file's column of counterparties does not."""
+    from test_folder_evidence import accepted, account, table, transaction
+
+    cid, card = make_case("SYN card opposite " + bank), "6222000000000099"
+    accepted(client, cid, [("tx.csv", table("transaction", [
+        transaction(**{"交易卡号": card, "交易账号": OWN, "交易对手账卡号": LEFT, "收付标志": "进", "交易流水号": "SYN-T1"}),
+        transaction(**{"交易卡号": "", "交易账号": LEFT, "交易对手账卡号": card, "对手开户银行": bank, "交易流水号": "SYN-T2",
+                       "交易时间": "2026-01-01 10:00:20"})])),
+        ("accounts.csv", table("account", [account(number=OWN, card=card)]))])
+    before = _facts(client, cid)
+    _folder(client, cid, _book("other.csv", card, 9, own=RIGHT))
+    nodes, pending, _, edges = _facts(client, cid)
+    assert [edge for edge in edges if edge[0] == LEFT] == before[3] == [(LEFT, OWN, 2, "20.50")]
+    assert pending == before[1] == 1 and nodes == sorted([OWN, LEFT, RIGHT, card])
+
+
+def test_a_mark_on_a_mixed_column_goes_to_the_ledger_of_that_number(client, database, make_case, monkeypatch):
+    """A restored case: the register gives a card of the same number to another account, which takes no mark."""
+    from app import evidence_resolution
+    from test_folder_evidence import accepted, account, table, transaction
+
+    cid, card = make_case("SYN mixed mark"), "6222000000000099"
+    with monkeypatch.context() as earlier:
+        earlier.setattr(evidence_resolution, "_whole_number", lambda number: False)
+        accepted(client, cid, [("tx.csv", table("transaction", [
+            transaction(**{"交易卡号": "", "交易账号": RIGHT, "交易对手账卡号": card, "对手开户银行": "Synthetic bank", "交易流水号": "SYN-T1"}),
+            transaction(**{"交易卡号": "", "交易账号": card, "交易对手账卡号": LEFT, "交易流水号": "SYN-T2"})])),
+            ("accounts.csv", table("account", [account(number=OWN, card=card)]))])
+        [node] = [row["entity_id"] for row in database.q_raw(
+            "select entity_id from resolution_entities where case_id=? and account_number=? and kind='identifier'", [cid, card])]
+        database.x("insert into main_accounts(case_id,account,name) values (?,?,'SYN')", [cid, node])
+        database.x("insert into focus_nodes(case_id,account,scale) values (?,?,2)", [cid, node])
+        _set_document(database, cid, node, "SYN-DOC", 2)
+        package = client.get(f"/api/cases/{cid}/export").content
+    cid = _reopened(client, database, cid, "restored", package)
+    for name in ("effective_main_accounts", "effective_account_ids", "focus_nodes"):
+        assert database.q_raw(f"select account from {name} where case_id=?", [cid]) == [{"account": card}], name
+
+
 @pytest.mark.parametrize("order", ["ab", "ba"])
 def test_a_source_that_leaves_the_counterparty_blank_does_not_contradict_the_other(database, make_case, order):
     """One record in two sources, one of which writes no number for the other side: whichever is read first."""
@@ -296,6 +337,13 @@ def test_a_source_that_leaves_the_counterparty_blank_does_not_contradict_the_oth
         e.rebuild(cid)
     [end] = database.q_raw("select entity_id,state from resolved_endpoints where case_id=? and role='payee'", [cid])
     assert end["entity_id"] == LEFT and end["state"] != "conflict"
+    # A third record that writes another number still contradicts the first.
+    item = {**_paid(OWN, RIGHT, 1, family="c"), "no": 1}
+    case.put("c", [item], [item["path"]])
+    with database.transaction():
+        e.rebuild(cid)
+    assert database.q_raw("select state,reason from resolved_endpoints where case_id=? and role='payee'", [cid]) == [
+        {"state": "conflict", "reason": "conflicting_source_context"}]
 
 
 def test_a_later_material_leaves_the_node_of_a_subaccount(client, database, make_case):
