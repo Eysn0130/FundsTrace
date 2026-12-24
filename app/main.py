@@ -57,6 +57,8 @@ _CASES_WITHOUT_REVISION = """select c.id from cases c where not exists
 
 @asynccontextmanager
 async def application_lifespan(application):
+    from .services import tracing
+    ending = tracing.begin()  # before the interrupted imports below, which may ask for a refresh
     try:
         # Even the empty default case can be the first one opened. Initialize only
         # missing generations before recovery or refresh can take the writer lock.
@@ -88,10 +90,8 @@ async def application_lifespan(application):
     # in the background; the first screen does not wait, and opening a case does
     # it first for that case (its canvas shows 追踪结果待更新 meanwhile).
     import threading
-    from .services import tracing
 
     from . import account_identity
-    ending = tracing.ending()
 
     def refresh():
         # Where the ledger identities are switched on, the cases not read yet are queued for their worker.
@@ -106,7 +106,7 @@ async def application_lifespan(application):
     threading.Thread(target=refresh, name="trace-refresh", daemon=True).start()
     yield
     # Before the database closes: a refresh of the tracing ends with the steps it is deciding, and its case keeps
-    # waiting for the next start. The two waits here stay together within the 12 seconds the host gives.
+    # waiting for the next start. The waits below come to 11 seconds; the host gives the whole exit 12.
     tracing.stop(3)
     case_database.release()
     # The case being read for its ledger identities ends at its next step and stays unread.

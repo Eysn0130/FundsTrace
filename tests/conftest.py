@@ -93,6 +93,8 @@ def database(tmp_path, monkeypatch):
     # The startup redo's worker is process state: a test (or a stand-in it
     # installed) never leaves one behind for the next test's re-read.
     monkeypatch.setattr(imports, "_resume_worker", None)
+    from app.services import tracing
+    tracing.begin()  # the test before may have ended the program
     yield db
     from app.services import upgrade_reread
     upgrade_reread.wait_idle(30)  # a re-read a test started ends with its database

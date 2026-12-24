@@ -1137,7 +1137,7 @@ _asked = set()
 _refresh_guard = threading.Lock()
 
 
-# Set when the program ends (``stop``): a refresh that began under it opens no further transaction.
+# Set when the program ends (``stop``), until a next start in this process: no refresh of it opens a further transaction.
 _ending = threading.Event()
 _idle = threading.Condition(_refresh_guard)
 _running = 0  # refreshes under way or waiting for another one of their case; guarded by _refresh_guard
@@ -1147,9 +1147,12 @@ class _Ending(Exception):
     """The program ends: the case keeps waiting, and the next start decides it again."""
 
 
-def ending():
-    """What the next ``stop`` sets: for a refresh to begin later, in a thread of its own."""
+def begin():
+    """The program starts: refreshes may run until ``stop`` sets what this returns."""
+    global _ending
     with _refresh_guard:
+        if _ending.is_set():
+            _ending = threading.Event()
         return _ending
 
 
@@ -1157,10 +1160,8 @@ def stop(timeout=None):
     """Before the database closes: every refresh ends before its next transaction, its case left waiting.
 
     Waits for them; True when none is left running. One that outlasts ``timeout`` opens nothing either."""
-    global _ending
     with _idle:
         _ending.set()
-        _ending = threading.Event()
         return _idle.wait_for(lambda: not _running, timeout)
 
 
@@ -1181,10 +1182,12 @@ def _refreshing():
 def _redrawing(case_id, end=None):
     """One transaction of a refresh, or none once ``end`` is set."""
     from . import upgrade_reread
-    if end is not None and end.is_set():
-        raise _Ending
-    with db.transaction(), upgrade_reread.redrawing(case_id):
-        yield
+    # Asked with the writers' lock in hand: the program may have ended while another writer was waited for.
+    with db._lock:
+        if end is not None and end.is_set():
+            raise _Ending
+        with db.transaction(), upgrade_reread.redrawing(case_id):
+            yield
 
 
 def _case_lock(case_id):
@@ -1217,8 +1220,8 @@ def refresh(case_id, wait=None, *, end=None):
     """One refresh of the case at a time: a caller waits for one under way, then finds the case current.
 
     With ``wait`` (seconds), a caller gives up waiting after that and finds the case still waiting (Low 2).
-    ``end``: the ``ending`` it began under, by default the present one."""
-    end, lock = end or ending(), _case_lock(case_id)
+    ``end``: what stops it (``begin``), by default the present one."""
+    end, lock = end or _ending, _case_lock(case_id)
     with _refreshing():
         if not lock.acquire(timeout=-1 if wait is None else wait):
             return False
@@ -1351,7 +1354,7 @@ def retire_uncounted(case_id):
 def refresh_all(end=None):
     """On start: every case whose tracing state waits is decided again, chunk by chunk (``refresh``)."""
     from app import diagnostics
-    end = end or ending()
+    end = end or _ending
     with _refreshing():
         cases = [] if end.is_set() else db.q("select id from cases order by id")
         waiting = [row for row in cases if not end.is_set() and needs_refresh(row["id"])]
