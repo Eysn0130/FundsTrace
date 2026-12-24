@@ -17,7 +17,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, balance_chain, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
+from . import db, balance_chain, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -650,6 +650,9 @@ def _feedback_journals(check, paths):
             _invalid("身份证据逻辑来源指纹无效")
         if not isinstance(details, dict) or not set(details).issubset(detail_fields):
             _invalid("反馈包记录语义元数据无效")
+        if feedback_limits.DETAIL_FIELD in details and (
+                reason != "feedback_only" or legacy or feedback_limits.read(details[feedback_limits.DETAIL_FIELD]) is None):
+            _invalid("查询超限说明与来源记录不一致")
         literal_status_policy = source_transaction_status.DETAIL_FIELD in details
         # v9/v10 read 交易是否成功 as tables do (D1/F4), the literal policy included.
         status_reading = archives[source_id] in feedback_import.SIGNED_PROFILES
@@ -1766,6 +1769,9 @@ def _table_journals(check, paths):
                         8192 if field in {evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
                            for field, value in details.items())):
                 _invalid("自动表格语义元数据无效")
+            if feedback_limits.DETAIL_FIELD in details and (
+                    reason not in feedback_limits.REASONS or feedback_limits.read(details[feedback_limits.DETAIL_FIELD]) is None):
+                _invalid("查询超限说明与来源记录不一致")
             adopted_reference = details.get(table_import.VERIFIED_REFERENCE_DETAIL)
             if (source_profiles[source_id] == table_import.CSV_TAIL_REFERENCE_PROFILE
                     and (path != "table.csv" or disposition in {"imported", "duplicate"} and adopted_reference is None)):

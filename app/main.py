@@ -3186,7 +3186,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
 
 def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
     """待调取账号清单：当前画布图谱中出现、但未导入其本人流水的账户。
-    排除口径：本案仍有以该账号为 self_account 的流水。主账号角色不代表已取得账簿。
+    排除口径：本案仍有以该账号为 self_account 的流水；其流水疑似截断或银行写明超限的仍列入。主账号角色不代表已取得账簿。
     本方流水不限当前画布；同币种内按交易总额降序。"""
     ledgers = {r["account"] for r in db.q("""
         select distinct coalesce(e.entity_id,f.self_account) as account from flows f
@@ -3212,7 +3212,10 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
         ) x where coalesce(x.account,'')<>''
         group by x.account, coalesce(x.currency, '')
     """, [case_id, canvas_id, case_id, case_id, case_id])
-    pending = [n for n in nodes if n["account"] not in ledgers]
+    # An account whose own ledger stops at an export's limit is to be asked for again.
+    from .services import export_limits
+    incomplete = export_limits.incomplete_ledgers(case_id)
+    pending = [n for n in nodes if n["account"] not in ledgers or n["account"] in incomplete]
     pending.sort(key=lambda x: (x["currency"], -((x["out_amt"] or 0) + (x["in_amt"] or 0)), x["account"]))
     # Accounts the canvas locates only through source-ledger rows (the graph
     # draws them too) are candidates as well; their signed source amounts stay
@@ -3233,7 +3236,8 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
         return pd.DataFrame([{"序号": 1, "户名": "（无待调取账号：图谱中的对手账户均已导入流水）"}])
     out, noted = [], set()
     for i, n in enumerate(pending, 1):
-        note = "同户名主账号的关联账号（其流水尚未导入）" if n.get("is_same_name") == 1 else ""
+        note = "同户名主账号的关联账号（其流水尚未导入）" if n.get("is_same_name") == 1 and n["account"] not in ledgers else ""
+        note = "；".join([*incomplete.get(n["account"], ()), *filter(None, [note])])
         n["name"], names = evidence_resolution.reported_names(n["names"])
         if len(names) > 1:
             note = f"所选流水对该账号报有不同户名（{'、'.join(names)}），合计未按户名拆分，各笔户名见追踪流水" + ("；" + note if note else "")

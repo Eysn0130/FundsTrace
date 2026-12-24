@@ -1949,6 +1949,109 @@
         "title": "EventSummary",
         "type": "object"
       },
+      "ExportLimitSuspect": {
+        "additionalProperties": false,
+        "description": "An account of a member, or a whole member, whose ledger rows number exactly what an export may stop at.\n\nA clue only. The export stops at last_row: what may be missing is later than last_time where the rows are\nlisted forward, earlier where they are listed in reverse, and either where the order cannot be told.",
+        "properties": {
+          "first_row": {
+            "title": "First Row",
+            "type": "integer"
+          },
+          "first_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Time"
+          },
+          "header_row": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Header Row"
+          },
+          "last_row": {
+            "title": "Last Row",
+            "type": "integer"
+          },
+          "last_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Time"
+          },
+          "listed": {
+            "anyOf": [
+              {
+                "enum": [
+                  "forward",
+                  "reverse"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Listed"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "account",
+              "member"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "self_account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Self Account"
+          }
+        },
+        "required": [
+          "scope",
+          "member_path",
+          "header_row",
+          "self_account",
+          "rows",
+          "first_row",
+          "last_row",
+          "first_time",
+          "last_time",
+          "listed"
+        ],
+        "title": "ExportLimitSuspect",
+        "type": "object"
+      },
       "FeedbackExample": {
         "additionalProperties": false,
         "properties": {
@@ -10622,6 +10725,55 @@
         "title": "ProjectedCurrencyAmount",
         "type": "object"
       },
+      "QueryLimit": {
+        "additionalProperties": false,
+        "description": "An account whose query the bank itself says went past its limit, so its ledger here is incomplete.",
+        "properties": {
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "self_account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Self Account"
+          },
+          "self_card": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Self Card"
+          },
+          "source_row": {
+            "title": "Source Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "member_path",
+          "source_row",
+          "self_account",
+          "self_card",
+          "reason"
+        ],
+        "title": "QueryLimit",
+        "type": "object"
+      },
       "ReportedResidenceAction": {
         "additionalProperties": false,
         "properties": {
@@ -12271,6 +12423,13 @@
             "title": "Excluded Flows",
             "type": "integer"
           },
+          "export_limit_suspects": {
+            "items": {
+              "$ref": "#/components/schemas/ExportLimitSuspect"
+            },
+            "title": "Export Limit Suspects",
+            "type": "array"
+          },
           "mapping_evidence": {
             "items": {
               "additionalProperties": {
@@ -12318,6 +12477,13 @@
           "profile": {
             "title": "Profile",
             "type": "string"
+          },
+          "query_limits": {
+            "items": {
+              "$ref": "#/components/schemas/QueryLimit"
+            },
+            "title": "Query Limits",
+            "type": "array"
           },
           "question_counts": {
             "additionalProperties": {
