@@ -667,15 +667,16 @@ def _check(table, rows):
     _settle_breaks(shown, rows)
     _totals(table, rows, columns, breaks)
     # The first row of a chain has no balance above it. It stands when its amount
-    # is written exactly like rows the chain proved. Where plain amounts are read as
-    # paid the column's plain amounts tell no side, and nothing speaks for this one's.
+    # is written exactly like rows the chain proved. Where a column without
+    # flags has a plain amount paid or a minus received, its signs tell no side, and nothing speaks for this one's.
     kinds = {row.kind: row.signed > 0 for row in rows if row.proved and row.signed}
+    turned = any(row.proved and row.signed and len(row.kind) > 2 and not any(row.kind[2]) and (row.signed > 0) == row.kind[1] for row in rows)
     for key, order in chained.items():
         if order is None or sum(row.proved for row in order) < 2:
             continue
         row = order[0]
         if not row.proved and row.balance is not None and row.signed and kinds.get(row.kind) == (row.signed > 0) and (
-                len(row.kind) == 2 or any(row.kind[2]) or (row.signed > 0) != row.kind[1]):
+                len(row.kind) == 2 or any(row.kind[2]) or not turned):
             row.proved = True
     return shown
 
