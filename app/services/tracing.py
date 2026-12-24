@@ -729,7 +729,8 @@ def requested(case_id, canvas_id, anchor_id, direction, decision, origin="user")
     """A traced step, kept with the records its decision drew, so that a ledger change decides it again (M1).
 
     The records the decision draws that were not already on the canvas by the
-    user's hand are its own (``drawn_ids``). When it no longer draws one of
+    user's hand are its own (``drawn_ids``). One that another step drew is
+    its own too, so that it stays when that step goes, whichever came first. When it no longer draws one of
     them, that record leaves the canvas, unless another traced step on the
     canvas draws it or it is the anchor of one: the canvas is the current
     decisions plus what the user did, whatever the order of events (Mid 2).
@@ -749,9 +750,10 @@ def requested(case_id, canvas_id, anchor_id, direction, decision, origin="user")
     rows = {int(row["id"]) for row in decision["rows"]} if decision["status"] in ("proven", "judged") else set()
     if origin == "auto" and decision["status"] in ("proven", "judged"):
         rows.add(int(anchor_id))
-    drawn = {flow for flow in rows if flow not in tracked or flow in old}
     others = db.q("""select anchor_id,drawn_ids,origin from trace_requests where case_id=? and canvas_id=?
         and not (anchor_id=? and direction=?)""", [case_id, canvas_id, int(anchor_id), direction])
+    shared = {flow for row in others for flow in json.loads(row["drawn_ids"])}
+    drawn = {flow for flow in rows if flow not in tracked or flow in old or flow in shared}
     keep = ({int(anchor_id)} if origin == "user" else set()) | {
         row["anchor_id"] for row in others if row["origin"] == "user"} | {
         flow for row in others for flow in json.loads(row["drawn_ids"])}

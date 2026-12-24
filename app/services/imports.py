@@ -4020,7 +4020,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 try:
                     with db.transaction():
                         tracing.mark_stale(session["case_id"], int(receipt["batch_id"]), import_id,
-                                           [item["account"] for item in receipt.get("main_detected", [])])
+                                           [*(item["account"] for item in receipt.get("main_detected", [])), *newly_main])
                 except Exception as marking:
                     if (getattr(db._transaction_state, "depth", 0)
                             and getattr(db._transaction_state, "rollback_only", False)):

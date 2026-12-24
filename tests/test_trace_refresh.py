@@ -640,3 +640,38 @@ def test_steps_marked_again_keep_what_they_draw_when_a_later_step_goes(client, d
     assert chain < chain_rows(client, database, cid)
     marks("DELETE", D)
     assert chain_rows(client, database, cid) == chain
+
+
+def test_a_payment_two_steps_draw_stays_when_the_one_that_drew_it_first_goes(client, database, make_case):
+    """The step of C draws its inflow B→C and C→D; B, main later, draws B→C too: with D unmarked only C→D goes."""
+    from test_proven_destinations import C
+    from test_trace_follows_ledger import bilateral
+    cid, day = make_case("SYN drawn by two steps"), "2026-06-17 "
+
+    def marks(method, *accounts):
+        for account in accounts:
+            assert client.request(method, "/api/main-accounts", json={"case_id": cid, "account": account}).status_code == 200
+
+    imported(client, cid, bilateral((day + "09:00:00", A, B, "100.00"), (day + "10:00:00", B, C, "100.00"),
+                                    (day + "11:00:00", C, D, "100.00"), ("2026-05-01 10:00:00", E, D, "7.00")), "t.csv")
+    marks("DELETE", *tracing.main_accounts(cid))
+    marks("POST", D, C, B)
+    chain = {(A, B, "100.00"), (B, C, "100.00")}
+    assert chain < chain_rows(client, database, cid)
+    marks("DELETE", D)
+    assert (graph(client, cid)["trace_stale"], chain_rows(client, database, cid)) == (False, chain)
+
+
+def test_drawing_that_failed_is_completed_for_an_account_spelled_otherwise(client, database, make_case, monkeypatch):
+    from test_proven_destinations import C
+    cid, day = make_case("SYN failed and spelled otherwise"), "2026-06-17 "
+    imported(client, cid, statement(D, ("2026-05-01 08:00:00", E, "进", "3.00")), "d0.csv", mark_own=True)
+    imported(client, cid, statement(C, (day + "10:00:00", B, "进", "100.00"), (day + "11:00:00", D, "出", "100.00")), "c0.csv")
+    assert C not in tracing.main_accounts(cid)
+    spelled = "-".join(C[at:at + 4] for at in range(0, len(C), 4)).encode()
+    with monkeypatch.context() as failing:
+        failing.setattr(tracing, "refresh_later", lambda case_id: None)
+        failing.setattr(tracing, "between_mains", broken)
+        imported(client, cid, statement(C, ("2026-07-01 08:00:00", E, "进", "2.00")).replace(C.encode(), spelled), "c1.csv", mark_own=True)
+    refreshed(client, cid)
+    assert (graph(client, cid)["trace_stale"], chain_rows(client, database, cid)) == (False, {(B, C, "100.00"), (C, D, "100.00")})
