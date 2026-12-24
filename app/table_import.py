@@ -12462,6 +12462,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         if prior_ledger := previous.get("details", {}).get("source_ledger_evidence"):
                             if result is not None or previous.get("disposition") == disposition:
                                 parsed_details["source_ledger_evidence"] = prior_ledger
+                                parsed_details.pop("own_card_beside", None)
                 own_side = parsed_details.pop("_resolved_own_side", "")
                 if sign_reading:
                     fact = parsed_details.pop(table_amount_sign.FACT, None)

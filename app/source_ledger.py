@@ -21,6 +21,7 @@ SOURCE_OBSERVATION_POLICY = "source-ledger-unoriented-v2"
 FIELD = "source_ledger_evidence"
 # The own account and card a row writes, where it keeps no snapshot (own_card).
 OWN_CARD_FIELD = "own_card_beside"
+OWN_CARD_BYTES = 1024
 MAX_BYTES = 8 * 1024 * 1024
 _COMMIT_CHUNK = 128
 FLOW_FIELDS = ("trade_no", "trade_time", "payer_name", "payer_account", "payer_bank", "payee_name",
@@ -82,17 +83,25 @@ def capture(fields, *, amount, balance, currency, source_currency, stamp, direct
 
 
 def own_card(account, card):
-    """The own card of a row that keeps no snapshot, such as one whose income and expense stand in two columns."""
-    return _json({"account": account, "card": card}) if account and card and account != card else None
+    """The own card of a row that keeps no snapshot, such as one whose income and expense stand in two columns.
+
+    A cell that writes none ("--", 无) or more than a number names no card.
+    """
+    encoded = _json({"account": account, "card": card})
+    try:
+        return validate_own_card(encoded)
+    except ValueError:
+        return None
 
 
 def validate_own_card(encoded):
     """Validate the package boundary before using a persisted own card."""
     from . import counterparty
-    value = json.loads(encoded) if isinstance(encoded, str) and len(encoded.encode("utf-8")) <= MAX_BYTES else None
+    value = json.loads(encoded) if isinstance(encoded, str) and len(encoded.encode("utf-8")) <= OWN_CARD_BYTES else None
     if (not isinstance(value, dict) or set(value) != {"account", "card"}
             or not all(counterparty.given(item) for item in value.values()) or value["account"] == value["card"]):
         raise ValueError("来源本方卡号无效")
+    return encoded
 
 
 def validate(encoded):
@@ -480,6 +489,7 @@ def refresh_cards(connection, case_id=None, source_id=None):
     if source_id is None:
         scope, parameters = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
         connection.execute("delete from flow_source_cards" + scope, parameters)
+    stating = None
     for source_case, record_source, record_nos in _source_record_pages(connection, case_id, source_id):
         connection.execute("""insert into flow_source_cards(case_id,flow_id,role,own_account,own_card)
             with _card_inputs as materialized (
@@ -504,7 +514,13 @@ def refresh_cards(connection, case_id=None, source_id=None):
             on conflict(case_id,flow_id,role,own_account,own_card) do nothing""",
             [source_case, record_source, record_nos[0], record_nos[-1], record_nos,
              source_case, record_source, record_nos[0], record_nos[-1]])
-        # The rows without a snapshot; the record they book says which end is their own.
+        # The rows without a snapshot; the record they book says which end is their own. Most sources have none.
+        if stating is None or stating[0] != (source_case, record_source):
+            stating = (source_case, record_source), connection.execute(f"""select 1 from import_records
+                where case_id=? and source_id=? and contains(details_json,'"{OWN_CARD_FIELD}"') limit 1""",
+                [source_case, record_source]).fetchone()
+        if stating[1] is None:
+            continue
         connection.execute(f"""insert into flow_source_cards(case_id,flow_id,role,own_account,own_card)
             with stated as materialized (
                 select r.record_no,json_extract_string(r.details_json,'$.{OWN_CARD_FIELD}') own from import_records r

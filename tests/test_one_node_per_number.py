@@ -463,3 +463,19 @@ def test_a_package_states_an_own_card_whole(value):
     source_ledger.validate_own_card(source_ledger.own_card(A, CARD))
     with pytest.raises(ValueError):
         source_ledger.validate_own_card(value)
+
+
+@pytest.mark.parametrize("blank", ["--", "无", "N/A", "长" * 400])
+def test_a_card_cell_that_names_none_leaves_the_case_its_package(client, database, make_case, blank):
+    cid = make_case("SYN card cell without a card")
+    _plain(client, cid, "b.csv", PAYER, B)
+    head = ["交易时间", "本方账号", "本方卡号", "对方账号", "对方户名", "收入金额", "支出金额", "余额", "币种"]
+    register(client, cid, ("a.csv", _csv(head, [[row[0], A, card, row[4], row[5], row[2], "", row[3], "CNY"]
+                                                for row, card in zip(PAYEE, (CARD, "", blank))])))
+    assert (facts := _facts(client, database, cid))[:2] == (5, "1560.00")
+    assert not database.q_raw("select 1 from flow_source_cards where case_id=? and own_card<>?", [cid, CARD])
+    package = client.get(f"/api/cases/{cid}/export").content
+    restored = client.post("/api/cases/import", files={"file": ("case.fundcase", package)})
+    assert restored.status_code == 200, restored.text
+    [latest] = database.q_raw("select max(id) id from cases")
+    assert latest["id"] != cid and _facts(client, database, latest["id"]) == facts
