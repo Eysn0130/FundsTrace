@@ -9,6 +9,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use pyo3::prelude::*;
 
+mod sheet;
 mod staged;
 
 pyo3::create_exception!(_native, Declined, pyo3::exceptions::PyException, "The Python counterpart decides this input.");
@@ -29,5 +30,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("Declined", m.py().get_type::<Declined>())?;
     // The digest of native/ this binary was built from (scripts/build_native.py).
     m.add("SOURCES", env!("FUNDS_TRACE_NATIVE_SOURCES"))?;
-    staged::register(m)
+    staged::register(m)?;
+    sheet::register(m)
 }

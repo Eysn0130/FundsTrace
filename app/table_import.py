@@ -5073,9 +5073,9 @@ def _excel(raw, suffix, *, mark_errors=False):
             info = archive.infolist()
             if len(info) > 2048 or sum(member.file_size for member in info) > 300 * 1024 * 1024:
                 raise TableImportError("工作簿展开大小超出安全处理范围")
-        from openpyxl import load_workbook
         from openpyxl.styles.numbers import is_datetime
-        workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False)
+        from . import xlsx_cells
+        workbook = xlsx_cells.load(raw)
         sheets, stored_books = [], []
         try:
             digest = hashlib.sha256(raw).hexdigest()
@@ -5089,32 +5089,28 @@ def _excel(raw, suffix, *, mark_errors=False):
                 direction_error_cells = set()
                 stored = _StoredResults(raw, stored_books, index)
 
-                def values():
-                    for row_no, cells in enumerate(sheet.iter_rows(values_only=False), 1):
-                        row = []
-                        for column_index, cell in enumerate(cells):
-                            value = cell.value
-                            cell_type = getattr(cell, "data_type", "")
-                            formula = cell_type == "f"
-                            result = stored.result(row_no, column_index) if formula else None
-                            if cell_type == "e" and table_direction_recheck.could_be_literal(value):
-                                # Preserve historical cell values while withholding
-                                # declaration authority from typed Excel errors.
-                                direction_error_cells.add((row_no, column_index))
-                            if mark_errors and cell_type == "e" and isinstance(value, str):
-                                value = _XlsxError(value)
-                            if formula or isinstance(value, (int, float, dt.date, dt.time)):
-                                fmt = getattr(cell, "number_format", "General")
-                                # A formula keeps its text as the cell value; the result
-                                # Excel stored is offered to the transaction fields (F24).
-                                kept = None if result is None else _WorkbookValue(
-                                    result, fmt, False, _shown_date_only(result, fmt, is_datetime),
-                                    formula_text=value if isinstance(value, str) and value else "=")
-                                value = _WorkbookValue(value, fmt, formula, _shown_date_only(value, fmt, is_datetime), stored=kept)
-                            row.append(value)
-                        yield row
+                def read(row_no, column_index, cell):
+                    value = cell.value
+                    cell_type = getattr(cell, "data_type", "")
+                    formula = cell_type == "f"
+                    result = stored.result(row_no, column_index) if formula else None
+                    if cell_type == "e" and table_direction_recheck.could_be_literal(value):
+                        # Preserve historical cell values while withholding
+                        # declaration authority from typed Excel errors.
+                        direction_error_cells.add((row_no, column_index))
+                    if mark_errors and cell_type == "e" and isinstance(value, str):
+                        value = _XlsxError(value)
+                    if formula or isinstance(value, (int, float, dt.date, dt.time)):
+                        fmt = getattr(cell, "number_format", "General")
+                        # A formula keeps its text as the cell value; the result
+                        # Excel stored is offered to the transaction fields (F24).
+                        kept = None if result is None else _WorkbookValue(
+                            result, fmt, False, _shown_date_only(result, fmt, is_datetime),
+                            formula_text=value if isinstance(value, str) and value else "=")
+                        value = _WorkbookValue(value, fmt, formula, _shown_date_only(value, fmt, is_datetime), stored=kept)
+                    return value
 
-                rows = _collect_rows(values(), previous_count=count)
+                rows = _collect_rows(xlsx_cells.rows(sheet, read, _WorkbookValue), previous_count=count)
                 width = max((len(row) for row in rows), default=0)
                 # XLSX omits trailing empty cells; unlike malformed CSV widths,
                 # missing XML cells are a defined empty worksheet coordinate.

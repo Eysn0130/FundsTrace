@@ -1,6 +1,9 @@
 # Rust 模块
 
-`native/` 编译成一个 Python 扩展 `app/_native`，供 `app/` 里的热点代码调用。目前只有导入暂存的编码、解码和压缩（`src/staged.rs`，对应 `app/import_staging.py`）。
+`native/` 编译成一个 Python 扩展 `app/_native`，供 `app/` 里的热点代码调用：
+
+- `src/staged.rs`：导入暂存的编码、解码和压缩，对应 `app/import_staging.py`。
+- `src/sheet.rs`：读取 XLSX 的单元格和共享字符串，对应 `app/xlsx_cells.py`。只办结文本、空格和不带日期格式的普通数字；日期、公式、错误值、布尔和带格式的文本把原 XML 交给 openpyxl 解析。工作簿结构、样式和行以外的内容始终由 openpyxl 读。注释、CDATA、非 UTF-8、行列次序颠倒等少见写法，整张表改由 openpyxl 重读。
 
 **结果由 Python 定义。** 每个函数要么返回与 Python 版完全相同的结果，要么抛 `Declined`，由调用处改走 Python 版。少见或损坏的输入、内部崩溃、大块内存申请失败，都交回 Python，用户看到的报错因此不变。
 
@@ -26,7 +29,13 @@
 | `0` | 只用 Python |
 | 不设 | 按 `app/native.py` 的 `ENABLED`，现为关 |
 
-`ENABLED` 改为开之前，要在 Windows 验收机上用安装包以 `1` 和 `0` 各完成一次导入，查回的流水、金额和来源一致，并裁决上面的已知差异。开满一个发行版且没有切回的理由后，删掉开关和对应的 Python 实现。
+`ENABLED` 改为开之前，要在 Windows 验收机上用安装包以 `1` 和 `0` 各完成一次导入，查回的流水、金额和来源一致，并裁决上面的已知差异。读取 XLSX 还要在存有真件的授权主机上逐格比过，零差异才算通过，输出只有计数、位置和类型，不含文件名和内容：
+
+```sh
+.venv/bin/python scripts/compare_workbooks.py 目录或文件 ...
+```
+
+开满一个发行版且没有切回的理由后，删掉开关和对应的 Python 实现。
 
 ## 增加一个函数
 

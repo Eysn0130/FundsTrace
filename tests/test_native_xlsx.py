@@ -1,0 +1,277 @@
+"""The Rust worksheet reader gives the cells openpyxl gives, or leaves the sheet to it."""
+from collections import Counter
+from datetime import date, datetime, time, timedelta
+import io
+import os
+import random
+import zipfile
+
+from openpyxl import Workbook
+from openpyxl.styles import Font
+import pytest
+
+from app import native, table_import, xlsx_cells
+
+try:
+    from app import _native as rust
+except ImportError:
+    if os.environ.get(native.SETTING) == "1":
+        raise
+    rust = None
+pytestmark = pytest.mark.skipif(rust is None, reason="run scripts/build_native.py first")
+
+MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+PACKAGE = "http://schemas.openxmlformats.org/package/2006/relationships"
+CONTENT = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+FORMATS = ("General", "0.00", "yyyy-mm-dd", "yyyy-mm-dd hh:mm:ss", "[h]:mm:ss", "hh:mm", "@", "#,##0.00_);[Red]\\(#,##0.00\\)")
+PLAIN, AMOUNT, DAY, MOMENT, SPAN, CLOCK, AS_TEXT, SIGNED = range(8)
+STRINGS = ('<si><t>合成户名</t></si><si><t xml:space="preserve"> 甲 </t></si><si/><si><t/></si>'
+           '<si><r><t>富</t></r><r><rPr><b/></rPr><t>文本</t></r><rPh sb="0" eb="1"><t>注音</t></rPh></si>'
+           '<si><t>_x005F_x000D_</t></si>')
+
+
+def table(entries):
+    return f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<sst xmlns="{MAIN}">{entries}</sst>'
+
+
+def sheet(rows, before="", after="", root=f'xmlns="{MAIN}"'):
+    return (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet {root}>{before}'
+            f'<sheetData>{rows}</sheetData>{after}</worksheet>')
+
+
+def workbook(*sheets, strings=table(STRINGS), epoch=""):
+    """An XLSX package around these parts, written as they are."""
+    numbers = range(1, len(sheets) + 1)
+    overrides = "".join(f'<Override PartName="/xl/{name}" ContentType="{CONTENT}.{kind}+xml"/>' for name, kind in (
+        ("workbook.xml", "sheet.main"), ("styles.xml", "styles"), ("sharedStrings.xml", "sharedStrings"),
+        *((f"worksheets/sheet{number}.xml", "worksheet") for number in numbers)))
+    formats = "".join(f'<numFmt numFmtId="{164 + at}" formatCode="{code}"/>' for at, code in enumerate(FORMATS))
+    parts = {
+        "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                               f'<Default Extension="xml" ContentType="application/xml"/>{overrides}</Types>',
+        "_rels/.rels": f'<Relationships xmlns="{PACKAGE}"><Relationship Id="rId1" Type="{OFFICE}/officeDocument" '
+                       'Target="xl/workbook.xml"/></Relationships>',
+        "xl/workbook.xml": f'<workbook xmlns="{MAIN}" xmlns:r="{OFFICE}"><workbookPr{epoch}/><sheets>' + "".join(
+            f'<sheet name="S{number}" sheetId="{number}" r:id="rId{number}"/>' for number in numbers) + "</sheets></workbook>",
+        "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{PACKAGE}">' + "".join(
+            f'<Relationship Id="rId{number}" Type="{OFFICE}/worksheet" Target="worksheets/sheet{number}.xml"/>'
+            for number in numbers) + f'<Relationship Id="rId99" Type="{OFFICE}/styles" Target="styles.xml"/></Relationships>',
+        "xl/styles.xml": f'<styleSheet xmlns="{MAIN}"><numFmts>{formats}</numFmts><fonts><font/></fonts><fills><fill><patternFill/></fill></fills>'
+                         '<borders><border/></borders><cellStyleXfs><xf/></cellStyleXfs><cellXfs>'
+                         + "".join(f'<xf numFmtId="{164 + at}"/>' for at in range(len(FORMATS))) + "</cellXfs></styleSheet>",
+        "xl/sharedStrings.xml": strings,
+        **{f"xl/worksheets/sheet{number}.xml": part for number, part in zip(numbers, sheets)}}
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        for name, part in parts.items():
+            archive.writestr(name, part if isinstance(part, bytes) else part.encode("utf-8", "surrogatepass"))
+    return packed.getvalue()
+
+
+def one(content, attributes=""):
+    """A sheet whose first cell is under test; the ones beside it show that reading went on."""
+    return sheet(f'<row r="1"><c r="A1"{attributes}>{content}</c><c r="C1"><v>7</v></c></row><row r="2"><c r="B2"><v>8</v></c></row>')
+
+
+def exactly(value):
+    if isinstance(value, table_import._WorkbookValue):
+        return "workbook value", [exactly(getattr(value, name)) for name in value.__slots__]
+    if hasattr(value, "t") and hasattr(value, "ref"):
+        return type(value), sorted(vars(value).items())
+    return type(value), repr(value)
+
+
+def read(raw):
+    """Everything ``_excel`` returns, both ways it is called, or why it refuses."""
+    found = []
+    for mark_errors in (False, True):
+        try:
+            found.append([([[exactly(value) for value in row] for row in one["rows"]],
+                           [exactly(value) for name, value in one.items() if name != "rows"])
+                          for one in table_import._excel(raw, ".xlsx", mark_errors=mark_errors)])
+        except table_import.TableImportError as error:
+            found.append(str(error))
+    return found
+
+
+@pytest.fixture
+def same(monkeypatch):
+    """Read a workbook with and without the Rust module; tells how many sheets the module read to the end."""
+    whole, by_rust = Counter(), xlsx_cells._rows
+
+    def counted(*arguments):
+        yield from by_rust(*arguments)
+        whole["sheets"] += 1
+
+    monkeypatch.setattr(xlsx_cells, "_rows", counted)
+    monkeypatch.setattr(xlsx_cells, "_native", None)
+    assert read(workbook(one("<v>7</v>")))[0][0][0][0][0] == exactly(table_import._WorkbookValue(7, "General"))
+
+    def compare(raw):
+        monkeypatch.setattr(xlsx_cells, "_native", None)
+        expected = read(raw)
+        monkeypatch.setattr(xlsx_cells, "_native", rust)
+        whole.clear()
+        assert read(raw) == expected
+        return whole["sheets"] / 2, expected[0]
+    return compare
+
+
+NUMBERS = ("0", "-0", "-0.0", "7", "007", "1.", ".5", "0.1", "0.30000000000000004", "1e5", "1.0E+22", "1E-7", "1e999", "123456789012345.67",
+           "6222020200012345678", "9223372036854775807", "9223372036854775808", "1234567890123456789012", "60", "59.5", "43831",
+           "43831.99999999", "2958466", " 5 ", "+5", "1_000", "1,000", "１２", "&#49;2", "nan", "inf", "abc", "1e", "1 2", "--1")
+BODIES = ("", "<v/>", "<v></v>", "<v>0</v>", "<v>1</v>", "<v>4</v>", "<v>6</v>", "<v>-1</v>", "<v>#N/A</v>", "<v>true</v>",
+          "<v>2020-01-02T03:04:05</v>", "<v>2020-01-02</v>", "<v>03:04:05</v>", "<v>a&amp;b&lt;&quot;&#x4e2d;&#x1F600;</v>",
+          "<v>&#0;</v>", "<v>&#xD800;</v>", "<v>&bad;</v>", "<v>a]]>b</v>", "<v>\x01</v>", "<v>\ufffe</v>", "<v>\x7f\x85\u2028</v>",
+          "<is><t> a\r\nb\rc&#13;&#10;d </t></is>", "<is><t/></is>", "<is/>", "<is><t>a</t><t>b</t></is>",
+          "<is><r><t>a</t></r><r><rPr><b/></rPr><t>b</t></r></is>", "<v>1</v><v>2</v>", "<is><t>x</t></is><v>1</v>",
+          "<f>A1+1</f><v>3</v>", "<f/>", '<f t="shared" ref="A1:A3" si="0">B1+1</f><v>3</v>', '<f t="array" ref="A1">SUM(B1)</f>',
+          '<f t="dataTable" ref="A1"/>', "text<v>1</v>tail", "<x>1</x>", "<!-- --><v>1</v>", "<v><![CDATA[1]]></v>", "<?x?><v>1</v>",
+          "<v><b/>1</v>", "<v>1</w>", "<v>1</v><extLst/>")
+
+
+@pytest.mark.parametrize("epoch", ["", ' date1904="1"'])
+@pytest.mark.parametrize("style", ["", *(f' s="{at}"' for at in range(len(FORMATS))), ' s="99"'])
+def test_numbers_read_alike_under_every_format(same, style, epoch):
+    for number in NUMBERS:
+        same(workbook(one(f"<v>{number}</v>", style), epoch=epoch))
+
+
+@pytest.mark.parametrize("kind", ["", *(f' t="{name}"' for name in ("n", "s", "str", "inlineStr", "b", "e", "d", "z"))])
+def test_cell_contents_read_alike_for_every_type(same, kind):
+    for body in BODIES:
+        same(workbook(one(body, kind)))
+        same(workbook(one(body, f'{kind} s="{MOMENT}"')))
+
+
+def test_the_module_settles_ordinary_cells_itself(same, monkeypatch):
+    """Long digits stay as written, numbers keep their type and format, and Python is not asked."""
+    settled = sheet(
+        '<row r="1" spans="1:4" ht="15" hidden="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="D1" t="s"><v>5</v></c></row>'
+        f'<row r="3"><c r="A3" t="str"><v>0062220202000123456789</v></c><c r="B3" s="{AMOUNT}"><v>-0.1</v></c><c r="C3" s="{SIGNED}"/>'
+        f'<c r="D3" s="{AS_TEXT}" t="inlineStr"><is><t xml:space="preserve"> 6222 </t></is></c></row>'
+        '<row r="4"><c r="C4"><v>6222020200012345678</v></c></row>',
+        before='<sheetPr filterMode="1"/><dimension ref="B2:C3"/><cols><col min="2" max="2" width="0" hidden="1"/></cols>',
+        after='<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>')
+    monkeypatch.setattr(xlsx_cells, "ReadOnlyCell", lambda sheet, row, column, value, *rest, **style: pytest.fail("asked Python")
+                        if value is not None else REAL_CELL(sheet, row, column, value, *rest, **style))
+    whole, sheets = same(workbook(settled))
+    assert whole == 1
+    [(rows, _)] = sheets
+    number = table_import._WorkbookValue
+    assert rows == [[exactly(value) for value in row] for row in (
+        ["合成户名", " 甲 ", None, "_x000D_"], [None] * 4, ["0062220202000123456789", number(-0.1, "0.00"), None, " 6222 "],
+        [None, None, number(6222020200012345678, "General"), None])]
+
+
+REAL_CELL = xlsx_cells.ReadOnlyCell
+
+ROW = '<row r="1"><c r="A1"><v>1</v></c></row>'
+ROWS = {
+    "none": "", "empty": '<row r="1"/><row r="2"></row><row r="4"><c r="C4"/></row>', "unnumbered": "<row><c><v>1</v></c><c><v>2</v></c></row><row/>",
+    "partly numbered": '<row r="3"><c r="C3"><v>1</v></c><c><v>2</v></c></row><row><c><v>3</v></c></row>',
+    "row repeated": ROW + ROW, "row before": '<row r="5"><c r="A5"><v>1</v></c></row>' + ROW,
+    "cell repeated": '<row r="1"><c r="B1"><v>1</v></c><c r="B1"><v>2</v></c></row>',
+    "cell before": '<row r="1"><c r="C1"><v>1</v></c><c r="A1"><v>2</v></c></row>', "row zero": '<row r="0"><c r="A1"><v>1</v></c></row>',
+    "reference of another row": '<row r="1"><c r="B9"><v>1</v></c></row>', "last column": '<row r="1"><c r="XFD1"><v>1</v></c></row>',
+    "no such column": '<row r="1"><c r="AAAA1"><v>1</v></c></row>', "small letter": '<row r="1"><c r="a1"><v>1</v></c></row>',
+    "blanks between": f"\n {ROW}\n ", "apostrophes": "<row r='1'><c r='A1' t='str'><v>'\"</v></c></row>",
+    "signs in attributes": '<row r="1" x="a>b"><c r="A1" y="/>"><v>1</v></c></row>', "attribute repeated": '<row r="1" r="1"/>',
+    "attribute unquoted": "<row r=1/>", "attributes joined": '<row r="1"spans="1:1"/>', "prefix undeclared": '<row r="1" q:x="1"/>',
+    "namespace within": f'<row xmlns="{MAIN}" r="1"/>', "namespace changed": '<row r="1" xmlns="urn:x"><c r="A1"><v>1</v></c></row>',
+    "other element": '<row r="1"><d/><c r="A1"><v>1</v></c></row>', "row within a row": f'<row r="1">{ROW}</row>',
+    "shared formulas": '<row r="1"><c r="A1"><f t="shared" ref="A1:B3" si="0">C1+D$1</f><v>3</v></c><c r="C1"><v>1</v></c></row>'
+                       '<row r="2"><c r="A2"><f t="shared" si="0"/><v>4</v></c></row><row r="3"><c r="B3"><f t="shared" si="0"/></c></row>',
+    "late comment": "".join(f'<row r="{row}"><c r="A{row}" t="s"><v>{row % 5}</v></c><c r="B{row}" s="{MOMENT}"><v>{43831 + row / 7}</v></c></row>'
+                            for row in range(1, 2500)) + "<!-- --><row/>",
+}
+DOCUMENTS = {
+    "bad column width": sheet(ROW, before='<cols><col max="2"/></cols>'), "bad dimension": sheet(ROW, before='<dimension ref="A1C9"/>'),
+    "bad merge": sheet(ROW, after='<mergeCells><mergeCell ref="zz:1"/></mergeCells>'), "bad margins": sheet(ROW, after='<pageMargins left="x"/>'),
+    "rows after": sheet(ROW, after='<x><row r="9"><c r="A9"><v>5</v></c></row></x>'), "rows before": sheet(ROW, before=f"<x>{ROW}</x>"),
+    "data twice": sheet(ROW, after=f"<sheetData>{ROW}</sheetData>"), "comment before": sheet(ROW, before="<!-- <sheetData> -->"),
+    "comment after": sheet(ROW, after="<!-- -->"), "more after the end": sheet(ROW) + "x", "blanks after the end": sheet(ROW) + "\n ",
+    "no rows element": f'<worksheet xmlns="{MAIN}"></worksheet>', "empty rows element": f'<worksheet xmlns="{MAIN}"><sheetData/></worksheet>',
+    "empty root": f'<worksheet xmlns="{MAIN}"/>', "no namespace": sheet(ROW, root=""), "strict namespace": sheet(ROW, root='xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main"'),
+    "prefixed": f'<x:worksheet xmlns:x="{MAIN}"><x:sheetData><x:row r="1"><x:c r="A1" t="inlineStr"><x:is><x:t>甲</x:t></x:is></x:c>'
+                '<x:c r="B1"><x:f>A1</x:f><x:v>1</x:v></x:c></x:row></x:sheetData></x:worksheet>',
+    "prefix left out": f'<x:worksheet xmlns:x="{MAIN}"><x:sheetData>{ROW}</x:sheetData></x:worksheet>',
+    "extensions": sheet('<row r="1" y:dy="0.25"><c r="A1"><f>B1</f><v>1</v></c></row>', root=f'xmlns="{MAIN}" xmlns:y="urn:y" xmlns:z="urn:z" z:Ignorable="y"'),
+    "byte order mark": b"\xef\xbb\xbf" + sheet(ROW).encode(), "UTF-16": sheet(ROW).replace("UTF-8", "UTF-16").encode("utf-16"),
+    "GBK": one("<v>户名</v>", ' t="str"').replace("UTF-8", "GBK").encode("gbk"), "broken UTF-8": one("<v>?</v>", ' t="str"').encode().replace(b"?", b"\xc3"),
+    "no declaration": sheet(ROW).split("\n", 1)[1], "bad declaration": sheet(ROW).replace("1.0", "9.x"), "entity": "<!DOCTYPE x [<!ENTITY a 'b'>]>" + sheet(ROW).split("\n", 1)[1],
+    "empty": "", "no XML": "hello", "cut off": sheet(ROW)[:-20],
+}
+TABLES = {
+    "none used": "", "few": "<si><t>x</t></si>", "extension": STRINGS + "<extLst/>", "other element": "<x/>" + STRINGS, "comment": STRINGS + "<!-- -->",
+    "two texts": "<si><t>a</t><t>b</t></si>" + STRINGS, "attribute": '<si x="1"><t>a</t></si>' + STRINGS, "control character": "<si><t>\x02</t></si>" + STRINGS,
+    "line ends": "<si><t>a\r\nb&#13;</t></si>" + STRINGS, "unclosed": STRINGS + "<si>",
+}
+
+
+@pytest.mark.parametrize("rows", ROWS.values(), ids=ROWS)
+def test_rows_read_alike(same, rows):
+    same(workbook(sheet(rows)))
+
+
+@pytest.mark.parametrize("document", DOCUMENTS.values(), ids=DOCUMENTS)
+def test_unusual_and_damaged_sheets_read_or_fail_alike(same, document):
+    same(workbook(document))
+    same(workbook(sheet(ROW), document))
+
+
+@pytest.mark.parametrize("entries", TABLES.values(), ids=TABLES)
+def test_shared_strings_read_alike(same, entries):
+    used = sheet('<row r="1">' + "".join(f'<c r="{column}1" t="s"><v>{at}</v></c>' for at, column in enumerate("ABCDEF")) + "</row>")
+    same(workbook(used, strings=table(entries)))
+
+
+def test_a_sheet_given_back_late_repeats_and_loses_no_row(same):
+    whole, sheets = same(workbook(sheet(ROWS["late comment"])))
+    assert whole == 0
+    [(rows, _)] = sheets
+    assert len(rows) == 2500
+
+
+def test_workbooks_written_by_openpyxl_read_alike(same):
+    book = Workbook()
+    statement = book.active
+    statement.append(["交易时间", "金额", "余额", "对方账号", "备注", "用时"])
+    for number in range(1, 400):
+        statement.append([datetime(2026, 1, 1) + timedelta(minutes=number * 37), number * -1.1, None if number % 3 else number / 7,
+                          f"62220202{number:011d}", f" 合成 {number}\n第二行 " if number % 5 else True, timedelta(hours=number)])
+    statement.merge_cells("A3:B4")
+    statement.row_dimensions[5].hidden = statement.column_dimensions["C"].hidden = True
+    statement["A6"].font = Font(bold=True)
+    other = book.create_sheet("另一张")
+    other["D9"], other["B2"], other["A1"], other["A2"] = date(2026, 2, 3), time(4, 5), "=SUM(B1:B2)", "#N/A"
+    book.create_sheet("空表").sheet_state = "hidden"
+    packed = io.BytesIO()
+    book.save(packed)
+    whole, sheets = same(packed.getvalue())
+    assert whole == len(sheets) == 3
+
+
+PIECES = ("<c>", "</c>", "<v>", "</v>", "<row>", "</row>", "<v/>", "&amp;", "&#49;", "&", "<", ">", '"', "'", "<!--", "-->", "<![CDATA[", "]]>",
+          "<?x?>", " ", "\r\n", "1", ".", "e", "-", ' t="s"', ' t="e"', ' s="2"', ' s="99"', ' r="C1"', ' r="3"', "<f>A1</f>", "<is><t>x</t></is>",
+          ' xmlns=""', ' q:a="1"', "</sheetData>", "<sheetData>", "</worksheet>", "中", "\x01", "\u2028", "😀")
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_randomly_damaged_sheets_read_or_fail_alike(same, seed):
+    pick, whole = random.Random(seed), 0
+    kinds = (("", ("7", "-3.50", "6222020200012345678", "43831.25", "1E+20")), (' t="s"', "01235"), (' t="str"', ("a&amp;b", " 空 ", "")),
+             (' t="b"', "01"), (' t="e"', ("#N/A",)), (' t="d"', ("2020-01-02",)))
+    for _ in range(120):
+        rows = ""
+        for number in sorted(pick.sample(range(1, 9), 4)):
+            cells = "".join(f'<c r="{column}{number}" s="{pick.randrange(8)}"{kind}><v>{pick.choice(values)}</v></c>'
+                            for column in "ABDF" for kind, values in [pick.choice(kinds)])
+            rows += f'<row r="{number}">{cells}</row>'
+        text = sheet(rows, before='<dimension ref="A1:F9"/>', after='<mergeCells><mergeCell ref="A1:B2"/></mergeCells>')
+        for _ in range(pick.randrange(3)):
+            at = pick.randrange(len(text))
+            text = text[:at] + pick.choice((pick.choice(PIECES), text[at + pick.randrange(1, 30):][:pick.randrange(60)])) + text[at + pick.randrange(6):]
+        whole += same(workbook(text))[0]
+    assert whole > 30
