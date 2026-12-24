@@ -332,17 +332,25 @@ def open_rows(case_id, amount, low, high):
             for reading in _member(case_id, *member, rows) if _possible(reading, amount, low, high)]
 
 
-# A column of figures that are no money, and one of days, by its heading.
-_NO_MONEY = re.compile("序号|编号|行号|端口|次数$|年龄|电话|手机|邮编|证件|号码|代码|状态|标志|类型|版本|数量|笔数|号$")
+# What a heading says of its figures: days, a balance, money moved, or nothing of money.
 _DAYS = re.compile("日期|时间|时点|日$")
-_FIGURE = re.compile(r"[-+¥￥]?(?:\d{1,3}(?:,\d{3})+|\d{1,11})(?:\.\d+)?元?")
+_LEFT = re.compile("(?:账户|可用|当前|当日|账面|期末)?余额")
+_MONEY = re.compile("额|借方|贷方|收入|支出|费|价|本金|利息")
+_NO_MONEY = re.compile("序号|编号|行号|端口|次数$|笔数$|年龄|电话|手机|邮编|邮政编码|证件|号码|卡号|账号|代码|状态|标志|类型|版本|结果|地址|住址|姓名|户名|网点|柜员|设备|号$|IP", re.I)
+# Days a list of accounts writes beside a balance: no payment was made on them.
+_ACCOUNT_DAYS = re.compile("开户|销户|开立|最后|末次|最近|有效|到期|启用")
+# Figures that are no money whatever the heading: an address of the network, a count of pages or records, a long number.
+_NEVER_MONEY = re.compile(rf"(?<![\d.])(?:\d{{1,3}}\.){{3}}\d{{1,3}}(?![\d.])|{_COUNTED.pattern}|(?<![\d.,])\d{{12,}}(?![\d.,])")
+_ANY_DAY = re.compile(rf"{_CLOCK.pattern}|{_LOOSE_DATE.pattern}|\d{{1,2}}[./]\d{{1,2}}[./]\d{{4}}")
+_COMPACT_DAY = re.compile(r"(?:19|20)\d{6}(?:\d{6})?")
 _TABLES = OrderedDict()
 
 
 def may_list_postings(case_id, source_id, member_path):
-    """Whether a table the import could not read may list postings: a row of it writes a date or a clock and,
-    apart, a figure that may be money. A note, or a list of accounts, people or log-ins, does not. True where its
-    original cannot be read. The first call reads the original: make it outside db._lock."""
+    """Whether a table the import could not read may list postings: it writes a day or a clock somewhere and
+    somewhere a figure that may be money. Only what is known for none is left out, so a note, or a list of
+    accounts, people or log-ins, does not. True where its original cannot be read. The first call reads the
+    original: make it outside db._lock."""
     found = db.q_raw("""select m.member_path,m.encoding,m.role,m.sha256 member_sha256,m.size_bytes,s.parser_version,t.suffix,
             (select max(source_row) from import_records r where r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path) as last_row
         from import_members m join import_sources s on s.case_id=m.case_id and s.source_id=m.source_id
@@ -365,20 +373,31 @@ def may_list_postings(case_id, source_id, member_path):
 def _lists_postings(case_id, source_id, member):
     """``may_list_postings`` of the original, or None when it cannot be read as registered."""
     document, _ = trace_review._original_layout(case_id, {**member, "source_id": source_id})
-    heading = {}
+    headings, dated, money, left, other_days = {}, False, False, False, False
     try:
         stream, _ = imports.get_source_file(case_id, source_id)
         with stream, closing(import_originals.iter_region_rows(
                 stream, member["suffix"], member, document, member["parser_version"], 1, member["last_row"])) as physical:
             for _number, cells in physical:
                 written = {column: (kind, _plain(text)) for column, (kind, text) in cells.items() if _plain(text)}
-                if len(written) > 1 and not any(kind in ("number", "date") or re.search(r"\d", text) for kind, text in written.values()):
-                    heading = {column: text for column, (_kind, text) in written.items()}
+                if len(written) > 1 and not any(kind in ("number", "date", "formula", "error") or re.search(r"\d", text) or _CAPITALS.search(text)
+                                                for kind, text in written.values()):
+                    # A heading of two lines, or a row without a figure: a column is known by all it has been called.
+                    for column, (_kind, text) in written.items():
+                        headings.setdefault(column, set()).add(text)
                     continue
-                days = {column for column, (kind, text) in written.items() if kind == "date" or _DAYS.search(heading.get(column, ""))
-                        or _WHOLE_DATE.search(text) or _CLOCK.search(text)}
-                if days and any(column not in days and (kind in ("formula", "error") or _FIGURE.fullmatch(text))
-                                and not _NO_MONEY.search(heading.get(column, "")) for column, (kind, text) in written.items()):
+                label = ""
+                for column, (kind, text) in sorted(written.items()):
+                    called = headings.get(column) or ({label} if label else set())
+                    label = "" if re.search(r"\d", text) else text
+                    day, figure = _reads(kind, text, called)
+                    dated |= day
+                    other_days |= day and not (called and all(_ACCOUNT_DAYS.search(name) for name in called))
+                    if figure and called and all(_LEFT.search(name) and not _MONEY.search(_LEFT.sub("", name)) for name in called):
+                        left = True
+                    else:
+                        money |= figure
+                if dated and (money or left and other_days):
                     return True
     except ServiceError as error:
         if error.status in (404, 409):
@@ -388,3 +407,21 @@ def _lists_postings(case_id, source_id, member):
             zipfile.BadZipFile, import_originals.ET.ParseError):
         return None
     return False
+
+
+def _reads(kind, text, called):
+    """(whether a cell under these headings may write a day or a clock, whether it may write money)."""
+    moves = any(_MONEY.search(name) for name in called)
+    if kind == "date":
+        return True, False
+    if kind in ("formula", "error"):
+        return False, True
+    if any(_DAYS.search(name) for name in called) and not moves and re.fullmatch(r"\d+(?:\.\d+)?", text):
+        return True, False
+    day = bool(_WHOLE_DATE.search(text) or _ANY_DAY.search(text))
+    if called and not moves and all(_NO_MONEY.search(name) for name in called):
+        return day, False
+    # 20000000 may be a day or an amount.
+    rest = text if _COMPACT_DAY.match(text) else _WHOLE_DATE.sub(" ", text)
+    rest = _NEVER_MONEY.sub(" ", re.sub(r"\d{1,4}\s*[-/年月]\s*\d{1,2}(?:\s*[-/月]\s*\d{1,4})?日?|" + _CLOCK.pattern, " ", rest))
+    return day, bool(re.search(r"\d", rest) or _CAPITALS.search(rest))

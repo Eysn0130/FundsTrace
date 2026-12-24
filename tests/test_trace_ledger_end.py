@@ -253,6 +253,8 @@ def test_a_balance_column_of_zeros_states_none(client, make_case):
     ([["户名", "证件号码", "账号", "开户行", "开户日期", "账户状态"], ["甲", "SYN-ID", A, "合成行", "2020-01-01", "正常"]], "seen"),
     ([["登录时间", "登录账号", "IP地址", "端口"], ["2026-05-05 10:00:00", A, "192.0.2.1", "8080"]], "seen"),
     ([["办理时点", "备用一", "本次数额"], ["2026-06-05 10:00:00", C, "90.00"]], "held"),
+    ([["户名", "账号", "开户行", "开户日期", "可用余额", "最后交易时间"], ["甲", A, "合成行", "2020-01-01", "120.00", "2026-05-04 09:00:00"]], "seen"),
+    ([["2026-06-05 10:00:00 转出 " + C + " 90.00元"]], "held"),
     ([["2026-06-05 10:00:00", C, "90"]], "held")])
 def test_only_a_table_that_may_list_postings_waits_beside_the_ledger(client, make_case, sheet, state):
     """What a bank encloses with the ledger, a note or a list of accounts or log-ins, holds no payment."""
@@ -281,3 +283,49 @@ def test_a_payment_this_ledger_lists_too_is_not_another_one(client, make_case, a
         ids = [row["id"] for row in db.q("select id from flows where case_id=? and payer_account=? order by id", [cid, A])]
         name_pairs(client, cid, [{"kept": ids[0], "folded": ids[1]}])
     assert _end(client, cid, IN)["state"] == ("seen" if judged else "elsewhere")
+
+
+HEAD, WHEN = ["办理时点", "对端", "本次数额"], "2026-06-05 10:00:00"
+
+
+@pytest.mark.parametrize("rows,answer", [
+    *(([HEAD, [WHEN, "丙", amount]], True) for amount in (
+        "90", "-90.00", "-¥90.00", "¥ 90.00", "90.00 元", "人民币90.00元", "90.00 CNY", "RMB90.00", "(90.00)", "90.00-", "\u221290.00",
+        "支出90.00", "1.5万元", "玖拾元整", "12,3456.00", "20000000.00", "20000000")),
+    *(([["办理", "对端", "本次数额"], [day, "丙", "90.00"]], True) for day in ("6月5日", "06/05/2026", "5-Jun-2026", "20260605")),
+    *(([["办理时点", name], [WHEN, "90.00"]], True) for name in (
+        "手机充值金额", "电话费", "收支类型及数额", "状态/数额", "交易数量(USDT)", "转入账号金额")),
+    ([["2026-06-05"], ["丙", "90.00"]], True),
+    ([["办理时点", "数额"], ["网点", "柜员号"], [WHEN, "90.00"]], True),
+    ([["交易日期", "余额"], ["2026-06-05", "90.00"]], True),
+    ([["户名", "账号", "开户日期", "账户余额"], ["甲", A, "2020-01-01", "120.00"]], False),
+    ([["登录时间", "登录账号", "IP地址", "登录结果"], [WHEN, A, "192.0.2.1", "0"]], False),
+    ([["姓名", "出生日期", "证件号码", "联系电话"], ["甲", "1990-01-01", "SYN1", "13000000000"]], False),
+    ([["打印时间:" + WHEN + " 共3笔 第1页"]], False)])
+def test_what_may_be_a_posting(monkeypatch, rows, answer):
+    """Only what is known to be no money is left out: anything else with a figure, beside a day, may be a payment."""
+    from contextlib import nullcontext
+    from app.services.decisions import unread_postings
+    monkeypatch.setattr(unread_postings.trace_review, "_original_layout", lambda *_: ({}, []))
+    monkeypatch.setattr(unread_postings.imports, "get_source_file", lambda *_: (nullcontext(), "a.csv"))
+    monkeypatch.setattr(unread_postings.import_originals, "iter_region_rows", lambda *_: (
+        (number, {column: ("text", text) for column, text in enumerate(row, 1)}) for number, row in enumerate(rows, 1)))
+    assert unread_postings._lists_postings("c", "s", {"suffix": ".csv", "parser_version": "p", "last_row": len(rows)}) is answer
+
+
+@pytest.mark.parametrize("last,state", [("369.00", "seen"), ("399.00", "cut"), ("409.00", "cut")])
+@pytest.mark.parametrize("backwards", [False, True])
+def test_a_balance_another_record_of_its_time_started_from_is_not_the_last(client, make_case, last, state, backwards):
+    """399 lacks 30 received, as much as the later payment of 9 o'clock: 499 was left before that, not after."""
+    cid = make_case("SYN started from")
+    rows = [("2026-05-01 09:00:00", E, "出", "1.00", "499.00"), ("2026-05-01 09:00:00", D, "出", "30.00", "469.00"),
+            ("2026-05-04 10:00:00", B, "出", "100.00", last)]
+    imported(client, cid, _balanced(*(rows[::-1] if backwards else rows)), "a.csv")
+    assert _end(client, cid, OUT, "source")["state"] == state
+
+
+@pytest.mark.parametrize("told,state", [("150.00", "seen"), ("160.00", "seen"), ("60.00", "cut")])
+def test_one_record_without_its_balance_leaves_the_others_of_its_time_compared(client, make_case, told, state):
+    cid = make_case("SYN one untold")
+    imported(client, cid, _balanced((*PAID, "100.00"), ("2026-05-06 10:00:00", E, "进", "50.00", told), ("2026-05-06 10:00:00", D, "进", "10.00", "")), "a.csv")
+    assert _end(client, cid, IN)["state"] == state

@@ -889,8 +889,9 @@ def _ledger_end(case_id, account, anchor, direction, others_kind=frozenset()):
 def _balances_meet(case_id, account, currency, at, before):
     """Whether no two balances of the account's own ledger, from its record of the anchor to its last (its first),
     differ by other than what it posted between them. Nobody knows the order of records at one time, but the last
-    of them left one of their balances: that much each time says once all of its records state one. A ledger of
-    what is owed runs the other way, as three times or more show; one that writes 0 throughout states none."""
+    of them left one of their balances, and not one that another of them started from. That much each time says
+    once all of its records, or all but one, state theirs. A ledger of what is owed runs the other way, as three
+    times or more show; one that writes 0 throughout states none."""
     clock = transaction_time.sql_clock("f")
     [row] = db.q_raw(f"""with book as materialized (
             select {clock} as stamp, f.balance, {clock} {'<=' if before else '>='} ? as within,
@@ -898,15 +899,21 @@ def _balances_meet(case_id, account, currency, at, before):
             from ledger_key_flows f where f.case_id=? and f.self_account=? and f.currency is not distinct from ?
               and {clock} is not null
         ), times as (
-            select stamp, count(*)=count(balance) as told, sum(sum(moved)) over (order by stamp rows unbounded preceding) as total
+            select stamp, any_value(within) as within, count(*)-count(balance) as blank, sum(moved) filter (where balance is null) as unsaid,
+                sum(sum(moved)) over (order by stamp rows unbounded preceding) as total
             from book group by stamp
+        ), ends as (
+            select b.stamp, w.way, b.balance, (b.stamp,b.balance) in (select (o.stamp,o.balance-o.moved*w.way) from book o where o.balance is not null) as passed
+            from book b, (values (1),(-1)) w(way) where b.balance is not null
         ), bases as (
-            select b.stamp, b.within, b.balance-t.total as asset, b.balance+t.total as debt
-            from book b join times t on t.stamp=b.stamp where t.told
+            select distinct t.stamp, t.within, e.way, e.balance-t.total*e.way+case x.more when 1 then t.unsaid*e.way else 0 end as base
+            from (select *, bool_and(passed) over (partition by stamp,way) as round from ends) e
+            join times t on t.stamp=e.stamp join (values (0),(1)) x(more) on x.more=0 or t.blank=1
+            where t.blank=1 or t.blank=0 and (e.round or not e.passed)
         )
         select (select count(distinct stamp) from bases where within) as within, (select count(distinct stamp) from bases) as n,
-            (select max(n) from (select count(distinct stamp) as n from bases where within group by asset)) as assets,
-            (select max(n) from (select count(distinct stamp) as n from bases group by debt)) as debts,
+            (select max(n) from (select count(*) as n from bases where within and way=1 group by base)) as assets,
+            (select max(n) from (select count(*) as n from bases where way=-1 group by base)) as debts,
             (select count(*) from book where balance<>0) as told""", [at, case_id, account, currency])
     return not row["told"] or not row["within"] or row["assets"] == row["within"] or row["n"] > 2 and row["debts"] == row["n"]
 
