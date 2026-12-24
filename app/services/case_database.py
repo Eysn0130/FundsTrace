@@ -145,6 +145,7 @@ _PAIRS_SQL = """with mirror_standing as (
       (select decision_id from side_standing d where d.flow_id in (s.flow_id,s.kept_id) order by seq desc limit 1) decision_id,
       (select actor from side_standing d where d.flow_id in (s.flow_id,s.kept_id) order by seq desc limit 1) actor
     from same_side_folds s where s.case_id=$1 and s.flow_id<>s.kept_id
+      and not exists(select 1 from case_reversals x where x.case_id=s.case_id and x.paired and x.flow_id in (s.flow_id,s.kept_id))
 ), mirror as (
     select mp.flow_id,mp.kept_id,mp.rule,
       (select decision_id from mirror_standing d where d.flow_id in (mp.flow_id,mp.kept_id) order by seq desc limit 1) decision_id,

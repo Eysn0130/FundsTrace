@@ -325,6 +325,13 @@ def _undrawable(case_id, ids):
         where not {_DRAWABLE}""", [case_id, sorted({int(i) for i in ids})])}
 
 
+def _without_paired(case_id, ids):
+    """These records less those a reversal of another file offsets, and the note that counts the latter."""
+    from . import source_ledger
+    paired = source_ledger.paired_outside(case_id, ids)
+    return [flow_id for flow_id in ids if flow_id not in paired], {"offset": {"count": len(paired)}} if paired else {}
+
+
 def _undrawable_note(count):
     """How many asked-for records were not drawn, and why (L6)."""
     return {"undrawable": {"count": count, "reason": "no_displayable_account"}} if count else {}
@@ -1139,8 +1146,14 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     # Why records written to a masked, scientific-notation or differently spelled number are read on a node (F15/F12).
     from . import account_keys
     readings = account_keys.node_readings(case_id, sorted({node["account"] for node in nodes}))
+    # Which numbers two exports prove one ledger, and what may still be counted twice (account_identity).
+    from . import account_identity
+    ledgers = account_identity.node_marks(case_id, {node["account"] for node in nodes})
     for node in nodes:
-        node["identity_basis"] = readings.get(node["account"], [])
+        marks = ledgers.get(node["account"], {})
+        node["identity_basis"] = (readings.get(node["account"], []) + marks.get("basis", []))[:20]
+        node["possible_repeats"] = {"accounts": marks.get("accounts", [])[:20], "legs": marks.get("legs", 0)}
+    ledgers_unread = account_identity.unread(case_id)
     event_resolution.decorate_edges(case_id, edges)
     current_resolution = evidence_resolution.summary(case_id)
     from . import source_ledger
@@ -1150,7 +1163,9 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
             "case_event_summary": event_resolution.summary(case_id),
             "resolution_revision": (current_resolution or {}).get("revision"), "resolution": current_resolution,
             "statistics_policy": funds_projection.SELECTION_POLICY, "transaction_count": sources[(3, None, None)]["cnt"], "nodes": nodes, "edges": edges,
-            "tracked_ids": tracked, "main_accounts": mains, "focus_nodes": focus}
+            "tracked_ids": tracked, "main_accounts": mains, "focus_nodes": focus,
+            # Why exports of one ledger are not joined in this case ("memory", "failed"), else None.
+            "ledgers_unread": ledgers_unread}
     observations = set(tracked) if delta else {int(flow_id) for edge in edges for flow_id in edge["ids"]}
     ledger, note = _journal_figures(case_id, observations, edges, result["funds"], sources[(3, None, None)], whole=delta is None)
     if ledger:
@@ -1181,6 +1196,29 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
                                            for row in undrawn]}
     return result
 
+
+
+@app.get("/api/graph/possible-repeats")
+def graph_possible_repeats(case_id: int, account: str, other: Optional[str] = None,
+                           offset: Annotated[int, Query(ge=0)] = 0,
+                           limit: Annotated[int, Query(ge=1, le=500)] = 200) -> dict:
+    """The records behind a node's possible repeats (``possible_repeats``), read only."""
+    from . import account_identity, analysis_snapshot
+    with analysis_snapshot.case_read_snapshot(case_id):
+        require_case(case_id)
+        return {"analysis_revision": analysis_snapshot.revision(case_id),
+                **account_identity.repeats(case_id, account, other, offset=offset, limit=limit)}
+
+
+@app.get("/api/graph/ledgers-unread")
+def graph_ledgers_unread(case_id: int) -> dict:
+    """The case's ``ledgers_unread`` and analysis revision alone, for a canvas to poll while its
+    ledgers are being checked: it fetches the graph again once either changes."""
+    from . import account_identity, analysis_snapshot
+    with analysis_snapshot.case_read_snapshot(case_id):
+        require_case(case_id)
+        return {"ledgers_unread": account_identity.unread(case_id),
+                "analysis_revision": analysis_snapshot.revision(case_id)}
 
 
 class FocusIn(BaseModel):
@@ -1273,7 +1311,9 @@ def canvas_from_flows(body: CanvasFromFlowsIn):
         name = body.name.strip()
         if not name:
             raise HTTPException(400, "画布名称不能为空")
-        ids = sorted(_require_flows(body.case_id, body.flow_ids, effective=True))
+        ids, offset = _without_paired(body.case_id, sorted(_require_flows(body.case_id, body.flow_ids, effective=True)))
+        if offset:
+            raise HTTPException(422, f"所选流水中有 {offset['offset']['count']} 条已与另一份文件的冲正抵销，不能上图")
         _require_graphable(body.case_id, ids)
         if not ids:
             raise HTTPException(400, "请选择需要上图的流水")
@@ -1403,7 +1443,7 @@ def track(body: TrackIn):
             if len(body.flow_ids) != 1:
                 raise HTTPException(403,"仅限所选原行")
             books.bind_live(body.case_id, body.canvas_id, body.flow_ids[0])
-        ids = _require_flows(body.case_id, body.flow_ids, effective=True)
+        ids, offset = _without_paired(body.case_id, _require_flows(body.case_id, body.flow_ids, effective=True))
         # What can be drawn is drawn; records with no account at either end are counted, not drawn (L6).
         undrawable = _undrawable(body.case_id, ids)
         ids = [flow_id for flow_id in ids if flow_id not in undrawable]
@@ -1418,8 +1458,8 @@ def track(body: TrackIn):
             tracing.affirmed(body.case_id, body.canvas_id, ids)
             tracing.reconsider(body.case_id, body.canvas_id, ids, back=back)
             after = db.q("select count(*) n from tracked_flows where case_id=? and canvas_id=?", [body.case_id, body.canvas_id])[0]["n"]
-            return {"ok": True, "added": after - before, **_undrawable_note(len(undrawable))}
-        return {"ok": True, "added": 0, **_undrawable_note(len(undrawable))}
+            return {"ok": True, "added": after - before, **_undrawable_note(len(undrawable)), **offset}
+        return {"ok": True, "added": 0, **_undrawable_note(len(undrawable)), **offset}
 
 
 @app.delete("/api/track")
@@ -1457,7 +1497,7 @@ def restore_track_state(body: TrackStateIn):
         review = None
         if body.review_token is not None:
             review = trace_review.verify_selection(body.review_token, body.case_id, body.canvas_id, removed, added)
-        _require_flows(body.case_id, added, effective=True)
+        added, offset = _without_paired(body.case_id, _require_flows(body.case_id, added, effective=True))
         undrawable = _undrawable(body.case_id, added)
         added = [flow_id for flow_id in added if flow_id not in undrawable]
         if removed:
@@ -1481,7 +1521,7 @@ def restore_track_state(body: TrackStateIn):
         # A step whose anchor came back draws what the ledger proves now.
         tracked_ids = [row["flow_id"] for row in db.q(
             "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id", [body.case_id, body.canvas_id])]
-        return {"ok": True, "tracked_ids": tracked_ids, **_undrawable_note(len(undrawable))}
+        return {"ok": True, "tracked_ids": tracked_ids, **_undrawable_note(len(undrawable)), **offset}
 
 
 @app.delete("/api/graph")
@@ -3115,6 +3155,9 @@ def _tracked_export_data(case_id, canvas_id):
         from effective_visible_flows f join tracked_flows tf on tf.flow_id = f.id
         where tf.case_id = ? and tf.canvas_id = ? and f.case_id = ? order by f.trade_time
     """, [case_id, canvas_id, case_id])
+    # Drawn before the other file came: the canvas shows neither half of the pair, nor does its workbook.
+    shown = set(_without_paired(case_id, [row["id"] for row in rows])[0])
+    rows = [row for row in rows if row["id"] in shown]
     if not rows:
         raise HTTPException(400, "当前画布没有已追踪的流水")
     return rows, _pending_accounts(case_id, canvas_id)
@@ -3221,14 +3264,26 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 pending[column] = pending[column].map(timestamp_text)
         pending.pipe(w.add, "待调取账号")
         # 账户卡号：画布标签用最近交易的卡号，其余卡号只在悬停和节点详情里看得到；这里逐账户列出，不改口径。
+        # 认定合并的其他号码：同一本账另一份导出所写的号码（account_identity），只在认定已生效、不在核对中时列出。
+        from . import account_identity
+        joined = {}
+        if account_identity.unread(case_id) is None:
+            for row in db.q_raw("""select i.ledger,i.member,
+                    (select min(f.raw_self_account) from ledger_key_flows f where f.case_id=i.case_id
+                       and f.self_account=i.member and coalesce(f.raw_self_account,'')<>'') written
+                    from standing_ledger_identities i where i.case_id=? and i.member<>i.ledger""", [case_id]):
+                joined.setdefault(row["ledger"], set()).add(row["written"] or row["member"])
         cards = []
         for item in sorted(registry.values(), key=lambda item: str(item.get("account_number") or item.get("account"))):
             listed = [str(card) for card in item.get("cards") or [] if card]
-            if not listed:
+            others = joined.get(item.get("account"), set())
+            if not listed and not others:
                 continue
             shown = str(item.get("display_account") or item.get("account_number") or item.get("account") or "")
             cards.append({"账号": item.get("account_number") or item.get("account"), "户名": "、".join(item.get("names") or []),
-                          "显示卡号": shown, "其余卡号": "\n".join(sorted({card for card in listed if card != shown}))})
+                          "显示卡号": shown if listed else "",
+                          "其余卡号": "\n".join(sorted({card for card in listed if card != shown})),
+                          "认定合并的其他号码": "\n".join(sorted(others))})
         if cards:
             pd.DataFrame(cards).pipe(w.add, "账户卡号")
         if snapshot:
