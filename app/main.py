@@ -61,12 +61,14 @@ async def application_lifespan(application):
         # Even the empty default case can be the first one opened. Initialize only
         # missing generations before recovery or refresh can take the writer lock.
         from . import analysis_snapshot
-        from .services import book_scope
+        from .services import book_scope, case_database
         for row in db.q_raw(_CASES_WITHOUT_REVISION):
             if book_scope.active is None or row["id"] == book_scope.active.case_id:
                 with db.transaction():
                     analysis_snapshot.revision(row["id"])
         import_service.recover_interrupted()
+        # What the last run left of the cases it read for questions.
+        case_database.sweep_orphans()
         from .services import import_intake_queue
         try:
             import_intake_queue.sweep(startup=True)  # kept copies of selected files that no entry still needs
@@ -102,6 +104,7 @@ async def application_lifespan(application):
             diagnostics.record("trace_refresh_failed", error=error)
     threading.Thread(target=refresh, name="trace-refresh", daemon=True).start()
     yield
+    case_database.release()
     # The case being read for its ledger identities ends at its next step and stays unread.
     account_identity.stop(10)
 
@@ -345,11 +348,15 @@ def delete_case(case_id: int):
     queue = getattr(app.state, "decision_queue", None)
     if queue is not None:
         queue.drop_case(case_id)
+    # So does the copy on disk that a large case is read from for questions.
+    from .services import case_database
+    case_database.release(case_id)
     result = delete_package_case(case_id)
     from . import canvas_playback
     canvas_playback.forget(case_id)
     if queue is not None:
         queue.drop_case(case_id)  # anything queued while the case was being deleted
+    case_database.release(case_id)
     # The desktop's knowledge base moves the case's library out at once (to the Recycle Bin via Main).
     knowledge = getattr(app.state, "knowledge", None)
     if knowledge is not None:
