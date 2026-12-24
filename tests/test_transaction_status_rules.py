@@ -166,16 +166,40 @@ def test_an_unclear_status_is_settled_by_the_balances_around_it(client, make_cas
 
 
 def test_a_recorded_failure_stands_whatever_else_the_row_says(client, make_case):
-    """失败, 未成功 and 拒付 are records of a failure, also beside a second status cell that says 成功."""
+    """失败, 未成功 and 拒付 are records of a failure, also beside a second status cell that is blank."""
     case_id = make_case("Recorded failures")
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易是否成功", "处理结果"]
-    values = [("失败", ""), ("未成功", ""), ("已拒付", ""), ("成功", "交易失败"), ("", "支付失败"), ("否", ""), ("成功", ""), ("", ""), ("01", "")]
+    values = [("失败", ""), ("未成功", ""), ("已拒付", ""), ("", "交易失败"), ("", "支付失败"), ("否", ""), ("成功", ""), ("", ""), ("01", "")]
     view, job = _import(client, case_id, "failed.csv", _csv(headers, [
         [f"2030-04-01 09:0{number}:00", OWN, PEER, f"{number + 1}.00", "出", "CNY", *value]
         for number, value in enumerate(values)]))
     records = _records(client, case_id, view)
     assert [records[row]["reason_code"] for row in range(2, 11)] == ["failed_transaction"] * 6 + ["transaction_valid"] * 3
     assert _money_flows(client, case_id) == [(OWN, PEER, "7.00"), (OWN, PEER, "8.00"), (OWN, PEER, "9.00")]
+
+
+@pytest.mark.parametrize("first,second", [("成功", "交易失败"), ("失败", "已入账"), ("交易未成功", "交易成功"), ("01", "支付失败"), ("已拒付", "交易成功")])
+def test_a_success_and_a_failure_on_one_row_are_told_by_the_balances(client, make_case, first, second):
+    """The balance moved: counted. It did not: no payment. It cannot tell: counted, with a question."""
+    case_id = make_case("Two columns of the outcome")
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", "交易是否成功", "处理结果"]
+    cells = [("5.00", "500.00", "成功", ""), ("30.00", "470.00", first, second), ("7.00", "470.00", first, second),
+             ("20.00", "450.00", "成功", ""), ("11.00", "", first, second)]
+    view, job = _import(client, case_id, "outcome.csv", _csv(headers, [
+        [f"2030-04-01 09:0{number}:00", OWN, PEER, amount, "出", balance, "CNY", *said]
+        for number, (amount, balance, *said) in enumerate(cells)]))
+    records = _records(client, case_id, view)
+    assert [records[row]["reason_code"] for row in range(2, 7)] == [
+        "transaction_valid", "transaction_valid", "failed_transaction", "transaction_valid", "transaction_valid"]
+    assert [row for row in range(2, 7) if "amount_sign_question" in records[row]["details"]] == [6]
+    assert _question(records[6])["field"] == "status" and "一列写成功、一列写失败" in _question(records[6])["reason"]
+    assert _totals(_stats(client, case_id)) == {"CNY": "66.00"}
+
+
+def test_a_failure_beside_a_reason_or_a_code_is_still_a_failure():
+    for values in ([("交易状态", "失败", "state"), ("失败原因", "余额不足", "reason")], [("交易状态", "失败", "state"), ("失败原因", "0", "reason")],
+                   [("交易状态", "失败", "state"), ("过账状态", "3", "posting")], [("交易状态", "失败", "state"), ("处理结果", "处理中", "state")]):
+        assert table_status.status(values) == "not_happened", values
 
 
 # A blank cell is no record (user ruling of 2026-12-24).

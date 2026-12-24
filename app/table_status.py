@@ -170,6 +170,7 @@ LIMIT_REASON = "额度变动（冻结、解冻、止付等），余额未变，�
 INSTRUCTION_REASON = "受理回执，只是指令受理，不作为已过账资金；保留为指令观察"
 NOTED_REASON = "原文写有冻结、圈存、预授权等字样，余额未能核对本行是否动账，已照常计入"
 TYPED_REASON = "交易类型整格写明冻结、解冻、预授权或额度调整，表中没有余额和收付标志可核对本行是否动账，未计入"
+CONFLICTING_REASON = "交易状态一列写成功、一列写失败，余额未能核对本行是否动账，已照常计入"
 UNKNOWN_REASON = "交易状态的写法不能认定成功或失败，已照常计入"
 STANDING_REASON = "交易状态的写法不能认定成功或失败，前后余额显示本行没有动账"
 
@@ -269,7 +270,9 @@ def receipt_material(texts):
 
 
 def status(values, *, receipt=False):
-    """'counted', 'not_happened', 'instruction', 'unknown' or None (no status cell).
+    """'counted', 'not_happened', 'conflicting', 'instruction', 'unknown' or None (no status cell).
+
+    'conflicting': one column writes a failure and another a success; the balances tell (user ruling of 2026-12-24).
 
     values: (heading, text) or (heading, text, kind) of the row's cells in
     status columns. kind "code" is the established 1/01 code basis of
@@ -282,7 +285,7 @@ def status(values, *, receipt=False):
     """
     if not values:
         return None
-    readings = set()
+    readings, succeeded = set(), False
     for heading, text, *kind in values:
         value, heading = _plain(text), _heading(heading)
         kind = kind[0] if kind else ""
@@ -316,7 +319,20 @@ def status(values, *, receipt=False):
             readings.add("instruction" if receipt else "unknown")
         else:
             readings.add("unknown")
+        succeeded = succeeded or _told_success(heading, value, kind)
+    if "not_happened" in readings and succeeded:
+        return "conflicting"
     return next(reading for reading in ("not_happened", "instruction", "unknown", "counted") if reading in readings)
+
+
+def _told_success(heading, value, kind):
+    """Whether a status cell writes that its transaction went through: a blank or a bare posting code does not."""
+    if _DONE.fullmatch(value) or value in COUNTED or kind in {"code", "unknown_code", "literal"} and value in {"1", "01"}:
+        return True
+    if kind in {"reason", "reply", "other"}:
+        return False
+    return bool(_ASKS_SUCCESS.fullmatch(heading) and value in YES | {"1", "01"}
+                or _ASKS_FAILURE.fullmatch(heading) and value in NO | {"0", "00"})
 
 
 def without_denials(text):

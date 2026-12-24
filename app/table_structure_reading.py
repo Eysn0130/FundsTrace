@@ -74,8 +74,8 @@ import re
 import unicodedata
 
 
-VERSION = 11
-POLICY = "table-structure-reading-v11"
+VERSION = 12
+POLICY = "table-structure-reading-v12"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -91,9 +91,10 @@ PLAN_FLAG = "_table_structure_read"
 # v8 does not take the row's own account as its counterparty (F80).
 # v9 reads the own number stated above the header whole (F81).
 # v10 reads totals by the balance and party headings of two rows (F82).
-# v11 keeps each column to what its heading says (F84): two writings of one
+# v12 keeps each column to what its heading says (F84): two writings of one
 # name, bank or number, a mark for no entry (无, NULL, -) and a side left blank
 # no longer withhold a row.
+# 11 is the reading of units and totals of another change (#439).
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
 _REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10)

@@ -7000,17 +7000,17 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             # Without a balance column no word in a summary or a remark raises
             # the question, only the bank's own type of the row.
             held = hold_type or amount_sign.get("balances") and action_reading in {"hold", "unclear"}
-            doubt = "status" if status_reading == "unknown" else "hold" if held else None
+            doubt = {"unknown": "status", "conflicting": "conflict"}.get(status_reading, "hold" if held else None)
             if doubt == "status" and not held and all(
                     not cell[1] or table_status.code(*cell[:2]) for cell in cells):
                 state = "|".join("=".join(map(_norm, cell[:2])) for cell in cells if cell[1])
-        if (action_reading in {"hold", "unclear"} or status_reading is not None
+        if (action_reading in {"hold", "unclear"} or status_reading == "conflicting" or status_reading is not None
                 and any(_enum(cell[1]) not in _FORMER_STATUS_VALUES for cell in cells)):
             _sign_used(amount_sign, "status")
         # The isolated trial's literal status policy reads the same way (F4).
         literal = bool(transaction_status_policy and any(item["source_name"] == source_transaction_status.COLUMN
                                                          for item in status_candidates))
-        if status_reading == "not_happened":
+        if status_reading == "not_happened" or status_override == "failed":
             return None, "non_transaction", "failed_transaction", {
                 "financial_effect": "not_a_flow", "reported_status": "explicit_failure",
                 **({source_transaction_status.DETAIL_FIELD: transaction_status_policy} if literal else {})}
@@ -7750,7 +7750,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"counted", "not_counted"} if doubt else {"in", "out"},
             _question_cells(row, candidates, status_places if doubt else ()),
-            table_status.UNKNOWN_REASON if doubt == "status" else table_status.NOTED_REASON if doubt else asked,
+            {"status": table_status.UNKNOWN_REASON, "conflict": table_status.CONFLICTING_REASON,
+             "hold": table_status.NOTED_REASON}.get(doubt, asked),
             field="status" if doubt else "direction")
     result = {key: fields[key] for key in ("trade_no", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account", "payee_bank", "self_name", "self_account", "summary", "channel")}
     result.update(trade_time=times[0], amount=abs(amount), balance=balance, currency=currency)

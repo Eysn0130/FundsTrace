@@ -1,4 +1,4 @@
-"""F85 (amount-sign-reading-v8): how an account is written never takes a posting out of the statistics.
+"""F85 (amount-sign-reading-v9): how an account is written never takes a posting out of the statistics.
 
 User ruling of 2026-12-24. A row whose amount and direction are read and whose
 own account or card is written counts, in every carrier and registered bank

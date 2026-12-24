@@ -64,20 +64,20 @@ SESSION_KEY = "_amount_sign_interpretation"
 # (flagged_books). Version 5: a row is a reversal where it says so and
 # nowhere else (_reversal_pairs). 7: no other wording of a transaction
 # withholds it or turns its sign, a blank status is no record, and a hold is
-# told by the balances (6 is the reading of card books, #480).
-# 8: a heading or a flag that states the direction stands against the balances,
+# told by the balances (6 is the reading of card books, #480, and 8 that of #439).
+# 9: a heading or a flag that states the direction stands against the balances,
 # with a question; only a proved deposit's balances turn its flags. A sign
 # alone means what its table's postings show (_plus_means).
-VERSION = 8
+VERSION = 9
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v8"
+READING = "amount-sign-reading-v9"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
 # 32-column table, a standalone one included (v2 on, F65/F69).
 STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3", "amount-sign-reading-v4",
-                             "amount-sign-reading-v5", "amount-sign-reading-v7", "amount-sign-reading-v8"))
+                             "amount-sign-reading-v5", "amount-sign-reading-v7", "amount-sign-reading-v9"))
 
 
 def session_read(request):
@@ -2042,7 +2042,7 @@ def decide(facts, unlocated):
                 if chain_direction(fact, proven, liability=card)[0]:
                     status_final[fact["path"], fact["row"]] = "counted"
                 elif (fact["path"], fact["row"]) in standing:
-                    status_final[fact["path"], fact["row"]] = "void" if fact["doubt"] == "hold" else "pending"
+                    status_final[fact["path"], fact["row"]] = {"hold": "void", "conflict": "failed"}.get(fact["doubt"], "pending")
                 elif same_code:
                     status_final[fact["path"], fact["row"]] = "same", fact["state"]
         chain = {fact["row"]: chain_direction(fact, proven, liability=card) for fact in members
