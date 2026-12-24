@@ -720,7 +720,7 @@ def test_pair_timeout_keeps_completed_reads_separate_from_forwarding_and_termina
     def lease(roles):
         yield provider
 
-    host = Host(script, context_window=8192)
+    host = Host(script, context_window=16384)
     replies = [gateway.says({"choice": "DEFER"}), tool_call("group_list", {}),
                tool_call("compare_numbers", {"record": 1, "other": 2}, "call_2"), tool_call("group_list", {}, "call_3")]
     with gateway._model(replies) as (port, seen), first_endpoints(lambda *_: Choice(plan + "W1", .55)) as endpoints:
