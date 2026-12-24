@@ -149,6 +149,7 @@ REVERSAL_ROLES = frozenset(("reversal", "reversed", "possibly_reversed"))
 REVERSAL_DETAILS = ("reversal_role", "reversal_pair_row", "possible_reversal_pair", "cancellation_role")
 # table_amount_sign.BOOK_KIND_FIELD / LIABILITY_BOOK (F53).
 BOOK_KIND_FIELD, LIABILITY_BOOK = "source_book_kind", "liability"
+SIGNED_AMOUNT_FIELD = "source_signed_amount"
 ACCOUNT_KEY_POLICY = "balance-chain-account-v1"
 _ORDINARY = frozenset(("余额", "账户余额", "合约账户余额", "交易余额", "交易后余额", "账面余额", "联机余额", "当前余额", "结存余额",
                        "本次余额", "本次交易余额", "交易后账面余额", "本笔交易后余额", "本笔交易后账面余额",
@@ -880,9 +881,11 @@ def owed_ledgers(case_id, *, account_claims=None, same_side=None):
         # writing is not told: a few round amounts with one of them missing can join as a debt by chance.
         if loose(1) <= 2 or loose(-1) > 1:
             return False
-        # A way read from these balances agrees with whatever they were taken for: the others alone must deny money held.
-        written = _written_ways(case_id, [row.key for row in posted])
-        if loose(1, [row for row in posted if row.key in written]) <= 2:
+        # A way read from these balances agrees with whatever they were taken for, and so may a sign read as a card's
+        # writes it: the rows whose way is written must deny money held by themselves.
+        plain, worded = _written_ways(case_id, [row.key for row in posted])
+        if loose(1, [row for row in posted if row.key in plain | worded]) <= 2 or loose(
+                1, [row for row in posted if row.key in plain]) < 2:
             return False
         ledger = ledger_sequences.rebuild(posted, liability=True)
         return len(ledger.stretches) == 1 and all(
@@ -891,20 +894,31 @@ def owed_ledgers(case_id, *, account_claims=None, same_side=None):
     return frozenset(key for key in named if owed(key))
 
 
-# The ways of a row (direction_basis) its balances tell beside those of read_from_balances: a balance before and after
-# it, codes given a meaning by the balances of the file, a flag turned by those of its ledger.
-_TOLD_BY_BALANCES = ("same_entry_book_balances", "source_code_balance_chain", "source_flag_reversed_by_balances")
+# A card's bill writes spending as plus and a deposit as minus: these words with a plus are the first kind. A repayment
+# with a minus (还款) is written alike by an account that pays a loan; interest (利息) is received by one.
+_SPENT = re.compile("消费|取现|年费|手续费")
 
 
 def _written_ways(case_id, flow_ids):
-    """Of these records, those whose way no balance tells."""
+    """(plain, worded) of these records: those whose way a flag, a column of its own or a plus beside the word for
+    spending states, and those whose way a sign states beside another word than interest. Every other way
+    (direction_basis) is left out: it is told by balances or by the reading of a whole table."""
     from . import db
-    found = db.q_raw("""select distinct s.flow_id from flow_sources s
-        join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
-        where s.case_id=? and s.flow_id in (select unnest(?::bigint[]))
-          and json_extract_string(r.details_json,'$.direction_basis') in (select unnest(?::varchar[]))""",
-        [case_id, flow_ids, list(_TOLD_BY_BALANCES)])
-    return set(flow_ids) - read_from_balances(case_id, flow_ids) - {row["flow_id"] for row in found}
+    plain, worded, signed = set(), set(), f"$.{SIGNED_AMOUNT_FIELD}"
+    for row in db.q_raw("""select f.id,f.self_account=f.payer_account paid,concat_ws(' ',f.summary,f.channel) words,
+                json_extract_string(r.details_json,'$.direction_basis') basis,
+                coalesce(json_extract_string(r.details_json,?),'') signed
+            from flows f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+            join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+            where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [signed, case_id, flow_ids]):
+        if row["basis"] in ("explicit_direction", "split_amount"):
+            if not row["signed"].startswith("-"):  # a negative beside a flag is read by the rest of its table
+                plain.add(row["id"])
+        elif row["basis"] == "source_card_action" and "利息" not in row["words"]:
+            spent = row["paid"] and _SPENT.search(row["words"])
+            (plain if spent else worded).add(row["id"])
+    told = read_from_balances(case_id, flow_ids)
+    return plain - told, worded - told
 
 
 def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None, rebuilt=None,

@@ -175,6 +175,27 @@ def test_ways_read_from_the_balances_beside_a_row_prove_no_debt(client, make_cas
     assert (count, total) == (7, Decimal(6000 + 500 + 12 + 700 + 90 + 500 + 33))
 
 
+@pytest.mark.parametrize("title", ["个人活期账户明细（贷款还款账户）", "信用卡账单（合成）"])
+@pytest.mark.parametrize("moves", [
+    [(-700, "转账"), (3, "利息"), (-90, "转账"), (4, "利息"), (5, "利息"), (-60, "转账"), (-500, "转账"), (-33, "转账")],
+    [(-700, "还款"), (-90, "还款"), (-60, "还款"), (-500, "转账"), (-33, "还款")]])
+def test_a_deposit_whose_signs_read_like_a_cards_is_no_debt(client, make_case, title, moves):
+    """Money held, a minus for money paid. A card's bill writes interest as plus and a repayment as minus, for the other
+    way: read so, the payment of 500 to the savings account would meet the 500 it sent a minute before."""
+    day, balance, rows = datetime(2026, 1, 3, 10), 5000, []
+    for number, (moved, words) in enumerate(moves):
+        balance += moved
+        met = moved == -500
+        when = datetime(2026, 1, 20, 10, 1) if met else day + timedelta(days=number if number < 6 else number + 20)
+        rows.append([f"{when:%Y-%m-%d %H:%M:%S}", CARD, SAVINGS if met else OTHER, f"{moved}.00", "CNY", words, f"{balance}.00"])
+    savings = [[day, "进", Decimal(6000), OTHER, "工资"], [datetime(2026, 1, 20, 10), "出", Decimal(500), CARD, "转账"],
+               [day + timedelta(days=40), "出", Decimal(12), OTHER, "转账"]]
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "币种", "摘要", "余额"]
+    case_id, count, _ = _counted(client, make_case, savings, _csv([title] + [""] * 6, [headers, *rows]))
+    assert balance_chain.owed_ledgers(case_id) == frozenset()
+    assert db.q_raw("select 1 from mirror_pairs where case_id=?", [case_id]) == []
+
+
 @pytest.mark.parametrize("broken", ["a row is missing", "two writings", "no such name"])
 def test_a_book_that_does_not_prove_its_writing_vouches_for_nothing(client, make_case, broken):
     """The debt reading needs the name and the whole ledger. Each repayment waits as before, counted in both books."""
