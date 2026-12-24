@@ -20,11 +20,17 @@ standard input and is never written to disk. ``pages`` yields one dictionary a p
     Characters without a readable code (also ``\\ufffd`` in the runs), characters
     drawn invisibly, characters at another angle than the page's text (a watermark),
     and form fields or notes that hold a value outside the page's own text.
+``stray``
+    Whether characters left out of the runs (invisible, off the page, or set at a
+    right angle to the text) state both a date and an amount, as a ledger row does.
 """
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import math
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -34,7 +40,7 @@ ARGUMENT = "--pdf-glyphs"
 MAX_PAGES = 5000
 MAX_PAGE_CHARACTERS = 60_000
 MAX_PAGE_BYTES = 16 * 1024 * 1024
-MAX_PAGE_RULES = 40_000
+MAX_PAGE_RULES = 12_000
 MEMORY_BYTES = 2 * 1024 * 1024 * 1024
 IDLE_SECONDS = 90
 TOTAL_SECONDS = 45 * 60
@@ -43,7 +49,22 @@ PASSWORD = "这份 PDF 需要密码，请用密码打开后另存为不加密的
 DAMAGED = "PDF 文件损坏或不完整，未导入"
 TOO_LARGE = "PDF 页数或单页内容超出可处理范围，请拆分后导入"
 STALLED = "PDF 读取超时，未导入，请拆分后重试"
-_MESSAGES = {"password": PASSWORD, "damaged": DAMAGED, "large": TOO_LARGE}
+UNAVAILABLE = "PDF 读取组件无法启动，未导入"
+CANCELLED = "已取消读取 PDF"
+_MESSAGES = {"password": PASSWORD, "damaged": DAMAGED, "large": TOO_LARGE, "unavailable": UNAVAILABLE}
+_DATED = re.compile(r"(?:19|20)\d{2}(?:[-/.年]\d{1,2}[-/.月]\d{1,2}|(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))")
+_PRICED = re.compile(r"\d\.\d{2}(?!\d)")
+_cancelled = ContextVar("pdf_cancelled", default=None)
+
+
+@contextmanager
+def cancellable(event):
+    """Stop reading a PDF, and end the child, once ``event`` is set."""
+    token = _cancelled.set(event)
+    try:
+        yield
+    finally:
+        _cancelled.reset(token)
 
 
 class PdfReadError(ValueError):
@@ -94,7 +115,7 @@ class _Reader:
             left, bottom, right, top = page.get_cropbox()
             text = page.get_textpage()
             try:
-                glyphs, unmapped, hidden = self._glyphs(text, (left, bottom, right, top))
+                glyphs, unmapped, hidden, lost = self._glyphs(text, (left, bottom, right, top))
             finally:
                 text.close()
             # Text direction decides how the page is read, whatever its /Rotate says.
@@ -108,10 +129,12 @@ class _Reader:
             width, height = (top - bottom, right - left) if quarter else (right - left, top - bottom)
             rules, picture, shapes = self._drawings(page, place, width * height)
             kept = [glyph for glyph in glyphs if glyph[5] == turn]
+            aside = "".join(glyph[0] for glyph in glyphs if glyph[5] != turn and glyph[5] % 90 == 0)
             return {"number": index + 1, "width": round(width, 2), "height": round(height, 2),
                     "runs": self._runs(kept, place), "rules": rules, "picture": round(picture, 3), "shapes": shapes,
                     "unmapped": unmapped, "hidden": hidden,
                     "turned": sum(count for angle, count in votes.items() if angle != turn),
+                    "stray": any(_DATED.search(text) and _PRICED.search(text) for text in (aside, lost)),
                     "fields": self._fields(page)}
         finally:
             page.close()
@@ -131,7 +154,7 @@ class _Reader:
         x, y, loose, matrix = c.c_double(), c.c_double(), api.FS_RECTF(), api.FS_MATRIX()
         px, py, ploose, pmatrix = c.byref(x), c.byref(y), c.byref(loose), c.byref(matrix)
         red, green, blue, alpha = (c.c_uint() for _ in range(4))
-        glyphs, unmapped, hidden = [], 0, 0
+        glyphs, unmapped, hidden, lost = [], 0, 0, []
         left, bottom, right, top = box
         for index in range(count):
             if api.FPDFText_IsGenerated(handle, index) == 1:
@@ -156,6 +179,7 @@ class _Reader:
             blank = chr(code).isspace() or code == 0xA0
             if invisible:
                 hidden += not blank
+                lost.append(" " if blank else chr(code))
                 continue
             api.FPDFText_GetMatrix(handle, index, pmatrix)
             size = api.FPDFText_GetFontSize(handle, index) * math.hypot(matrix.c, matrix.d)
@@ -164,6 +188,7 @@ class _Reader:
                 if abs(angle - upright) <= 1:
                     angle = upright % 360
             if not left - 1 <= x.value <= right + 1 or not bottom - 1 <= y.value <= top + 1:
+                lost.append(" " if blank else chr(code))
                 continue
             unreadable = (code < 0x20 or code in (0xFFFD, 0xFFFE, 0xFFFF) or 0xE000 <= code <= 0xF8FF
                           or api.FPDFText_HasUnicodeMapError(handle, index) == 1)
@@ -172,7 +197,7 @@ class _Reader:
             char = " " if blank else "\ufffd" if unreadable else chr(code)
             glyphs.append((char, x.value, y.value, (loose.left, loose.bottom, loose.right, loose.top), size, angle,
                            number, faint))
-        return glyphs, unmapped, hidden
+        return glyphs, unmapped, hidden, "".join(lost)
 
     @staticmethod
     def _runs(glyphs, place):
@@ -295,8 +320,20 @@ def main():
         output.write(json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode() + b"\n")
         output.flush()
 
+    # A page that never ends holds this process only: it gives up by itself, also when nobody reads any more.
+    beat = [time.monotonic()]
+
+    def watch():
+        while time.monotonic() - beat[0] < IDLE_SECONDS + 30:
+            time.sleep(5)
+        os._exit(3)
+
+    threading.Thread(target=watch, daemon=True).start()
     try:
-        _limit_memory()
+        try:
+            _limit_memory()
+        except Exception:
+            raise PdfReadError("unavailable") from None
         reader = _Reader(raw)
         if not len(reader):
             raise PdfReadError("damaged")
@@ -304,7 +341,10 @@ def main():
             raise PdfReadError("large")
         send({"pages": len(reader)})
         for index in range(len(reader)):
-            send(reader.page(index))
+            page = reader.page(index)
+            beat[0] = float("inf")  # Waiting for the reader is no stall.
+            send(page)
+            beat[0] = time.monotonic()
     except PdfReadError as error:
         send({"error": str(error)})
     except MemoryError:
@@ -363,23 +403,28 @@ def pages(raw):
     for worker in workers:
         worker.start()
     # Only time the child spends counts: the reader may pause between pages.
-    remaining, expected, done = float(TOTAL_SECONDS), None, 0
+    remaining, expected, done, cancelled = float(TOTAL_SECONDS), None, 0, _cancelled.get()
     try:
         while expected is None or done < expected:
-            wait = min(IDLE_SECONDS, remaining)
             started = time.monotonic()
-            try:
-                line = lines.get(timeout=max(wait, 0.01))
-            except queue.Empty:
-                raise PdfReadError(STALLED) from None
+            while True:
+                if cancelled is not None and cancelled.is_set():
+                    raise PdfReadError(CANCELLED)
+                try:
+                    line = lines.get(timeout=0.2)
+                    break
+                except queue.Empty:
+                    if time.monotonic() - started > min(IDLE_SECONDS, remaining):
+                        raise PdfReadError(STALLED) from None
             remaining -= time.monotonic() - started
-            if remaining <= 0:
-                raise PdfReadError(STALLED)
             if not line:
                 raise PdfReadError(DAMAGED)
             if not line.endswith(b"\n"):
                 raise PdfReadError(TOO_LARGE)
-            value = json.loads(line)
+            try:
+                value = json.loads(line)
+            except ValueError:
+                raise PdfReadError(DAMAGED) from None
             if "error" in value:
                 raise PdfReadError(_MESSAGES[value["error"]])
             if expected is None:

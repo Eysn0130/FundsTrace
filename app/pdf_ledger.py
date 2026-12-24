@@ -161,7 +161,7 @@ def _chain(rows, opening, closing):
         first = next(index for index, row in enumerate(order) if row.balance is not None)
         start, balance = (0, opening) if opening is not None else (first + 1, order[first].balance)
         failed = _step(order, start, balance, False)
-        if failed is None and closing is not None and next(row for row in reversed(order) if row.balance is not None).balance != closing:
+        if failed is None and closing is not None and closing not in _ends(order):
             failed = order[-1]
         readings.append((order, start, balance, failed))
     fitting = [reading for reading in readings if reading[3] is None]
@@ -177,9 +177,23 @@ def _chain(rows, opening, closing):
     order, start, balance, _failed = timed[0]
     if (failed := _step(order, start, balance, True)) is not None:
         raise _Mismatch(f"{failed.place}的收支方向与余额变化相反")
-    for row in order[start:]:
+    last = max(index for index, row in enumerate(order) if row.balance is not None)
+    if closing is not None and closing != order[last].balance:
+        last = len(order) - 1  # The stated closing balance settles the rows after the last printed one.
+    # Rows after the last balance close no equation.
+    for row in order[start:last + 1]:
         row.proved = row.signed is not None
     return order
+
+
+def _ends(order):
+    """The balances an order can close with: the last printed one, or it with the rows after it."""
+    last = max(index for index, row in enumerate(order) if row.balance is not None)
+    after = [row.signed for row in order[last + 1:]]
+    ends = {order[last].balance} if not after or not any(after) and None not in after else set()
+    if None not in after:
+        ends.add(order[last].balance + sum(after, _ZERO))
+    return ends
 
 
 def _implied(reading):
@@ -244,6 +258,9 @@ def _agrees(stated, rows):
 def _totals(table, rows, columns):
     """Compare every subtotal and total; the rows covered by both sides' sums count as proved."""
     since = 0
+    pages = defaultdict(list)
+    for row in rows:
+        pages[row.page].append(row)
     for note in table["notes"]:
         if note["kind"] not in ("page_total", "total"):
             continue
@@ -251,11 +268,11 @@ def _totals(table, rows, columns):
         if not stated:
             continue
         if note["kind"] == "page_total":
-            scopes = [[row for row in rows if row.page == note["page"]], rows[since:note["after"]]]
+            scopes = [pages[note["page"]], rows[since:note["after"]]]
         elif note["after"] == 0:
             scopes = [rows]
         else:
-            scopes = [rows[:note["after"]], rows[since:note["after"]], [row for row in rows if row.page == note["page"]]]
+            scopes = [rows[:note["after"]], rows[since:note["after"]], pages[note["page"]]]
         found = [(scope, _agrees(stated, scope)) for scope in scopes]
         fits = next((scope for scope, agrees in found if agrees), None)
         if fits is None:
@@ -335,9 +352,9 @@ def _check(table, rows):
     for key, order in chained.items():
         if order is None or sum(row.proved for row in order) < 2:
             continue
-        for row in order:
-            if not row.proved and row.signed and kinds.get(row.kind) == (row.signed > 0):
-                row.proved = True
+        row = order[0]
+        if not row.proved and row.balance is not None and row.signed and kinds.get(row.kind) == (row.signed > 0):
+            row.proved = True
 
 
 def _hold(plan, held):
@@ -372,6 +389,10 @@ def settle(plan, result):
         tables.append((table, rows))
     for table, rows in tables:
         planned = [row for row in rows if row.flow is not None]
+        own = {re.sub(r"\D", "", account) for row in planned if (account := row.flow.get("self_account"))}
+        if table["accounts"] and not ({"self_account", "self_card"} & set(table["fields"])) and not own <= {re.sub(r"\D", "", account) for account in table["accounts"]}:
+            whole.append("读出的本方账号与表头上方写明的账号不一致")
+            continue
         try:
             if planned:
                 _check(table, rows)

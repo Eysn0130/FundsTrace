@@ -31,7 +31,7 @@ from app import db, importer, feedback_import, table_import, table_archive, impo
 from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import table_amount_sign
 from app import table_structure_reading
-from app import pdf_ledger, pdf_tables
+from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
 from app import unit_statement_reading
 from app import identity_complement as identity_reading
@@ -2412,22 +2412,25 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             if suffix in {".zip", ".rar", ".7z"} and table_profile in table_archive.SUPPORTED_PROFILES and not books:
                 member_isolation = table_archive.MEMBER_ISOLATION_POLICY
             try:
-                parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
-                                source_name=filename,
-                                feedback_profile=feedback_import.SIGNED_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
-                                _auto_event_profile=table_profile in table_import.CLOSED_BANK_SUCCESSORS,
-                                intake_policy=_INTAKE_POLICY if intake_trial else None,
-                                pdf_member_observations=pdf_member_observations, narrative_decisions=intake_trial,
-                                trial_members=trial_members, transaction_status_policy=status_policy,
-                                member_isolation=member_isolation, upload_notes=(batch or {}).get("currency_notes"),
-                                defer_unreadable=batch is not None,
-                                recognize_material_feedback=surface == "v1", reported_bank_name_roles=True,
-                                retain_physical_csv=surface == "v1" and not intake_trial,
-                                direction_alternatives=surface == "v1" and not intake_trial,
-                                reported_direction_codes=surface == "v1" and not intake_trial,
-                                transaction_text_columns=(surface == "v1" and not intake_trial and financial_scope is None
-                                                          and suffix in {".csv", ".tsv", ".txt", ".xls", ".xlsx"}))
+                with pdf_glyphs.cancellable(cancelled):
+                    parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
+                                    source_name=filename,
+                                    feedback_profile=feedback_import.SIGNED_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
+                                    _auto_event_profile=table_profile in table_import.CLOSED_BANK_SUCCESSORS,
+                                    intake_policy=_INTAKE_POLICY if intake_trial else None,
+                                    pdf_member_observations=pdf_member_observations, narrative_decisions=intake_trial,
+                                    trial_members=trial_members, transaction_status_policy=status_policy,
+                                    member_isolation=member_isolation, upload_notes=(batch or {}).get("currency_notes"),
+                                    defer_unreadable=batch is not None,
+                                    recognize_material_feedback=surface == "v1", reported_bank_name_roles=True,
+                                    retain_physical_csv=surface == "v1" and not intake_trial,
+                                    direction_alternatives=surface == "v1" and not intake_trial,
+                                    reported_direction_codes=surface == "v1" and not intake_trial,
+                                    transaction_text_columns=(surface == "v1" and not intake_trial and financial_scope is None
+                                                              and suffix in {".csv", ".tsv", ".txt", ".xls", ".xlsx"}))
             except ServiceError as error:
+                if cancelled.is_set():
+                    raise _PreviewCancelled() from None
                 # An isolated upload over a package limit continues as batches
                 # of whole members; a batch reports its limit to its caller.
                 if (batch is None and surface == "v1" and member_isolation and financial_scope is None

@@ -19,10 +19,13 @@ and decides no direction. The rows then go through the ordinary table import, an
     ``{row index: reason}`` of rows whose key cells are not certain.
 ``holds``
     Reasons that leave the whole table undecided.
+``accounts``
+    The account numbers stated above the table, digits only.
 ``notes``
     Opening and closing balances, carried balances, subtotals and totals:
     ``{"kind", "page", "after", "cells", "text"}``; ``after`` is the number of data rows above it.
 """
+from bisect import bisect_left
 from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -32,6 +35,7 @@ import json
 import pickle
 import re
 import threading
+import time
 import unicodedata
 import zlib
 
@@ -66,18 +70,27 @@ _CLOCK = re.compile(r"\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?")
 _MIXED_ACCOUNT = re.compile(r"[\u3400-\u9fff]\s*\d{6}|\d{6}\s*[\u3400-\u9fff]|\d{6}[A-Za-z]+\d"
                             r"|^(?!NRA|OSA|FT[A-Z])[A-Za-z]+\s*\d{15}")
 _DASHES = re.compile(r"[-—–_]{3,}")
-_PAGE_OF = re.compile(r"第\s*(\d+)\s*页")
+_PAGE_OF = re.compile(r"第\s*(\d+)\s*页(?:[\s,，/|()（）]*(?:共|总共|总计|总)\s*(\d+)\s*页)?|(?i:\bpage)\s*(\d+)(?:\s*(?:of|/)\s*(\d+))?")
+_PAGE_SHARE = re.compile(r"[-—\s]*(\d{1,4})\s*/\s*(\d{1,4})[-—\s]*")
 _PAGE_LINE = re.compile(r"[-—\s]*(?:(?:第\s*\d+\s*页)?[\s,，/|:：()（）]*(?:共|总|总共|总计)?\s*\d+\s*页(?:数)?[()（）]*|page\s*\d+(?:\s*(?:of|/)\s*\d+)?"
                         r"|\d{1,4}\s*/\s*\d{1,4}|页码\s*[:：]?\s*\d+(?:\s*/\s*\d+)?)[-—\s]*|[-—]\s*\d{1,4}\s*[-—]", re.I)
 _CARRY_IN = re.compile(r"承前页|承上页|承上|上页(?:余额|结转|结余)")
 _CARRY_OUT = re.compile(r"过次页|转下页|结转下页|转次页")
 _OPENING = re.compile(r"(?:期初|上期|上日|起始|上月|年初|昨日)(?:账户|存款)?(?:余额|结余|结转)|承前余额")
 _CLOSING = re.compile(r"(?:期末|本期末|截止日|终止)(?:账户|存款)?(?:余额|结余)")
-_PAGE_TOTAL = re.compile(r"(?:本页|当页)(?:小计|合计|累计|总|共|笔|支出|收入|借方|贷方|发生|余额|[:：\s]|$)|小计|页计")
-_TOTAL = re.compile(r"合计|总计|共计|总额|总笔数|(?:收入|支出|借方|贷方|转入|转出|存入|支取)(?:金额|发生额)?(?:笔数|总)|发生笔数")
-_LONGER = re.compile(r"累计|本年|本月|本日|当日|日计|月计")
+# A total's own word stands alone or before what it adds up; 本月结息 and 合计付款 are remarks.
+_AFTER = r"(?=[^\u3400-\u9fff]|发生|借方|贷方|收入|支出|转入|转出|存入|支取|金额|交易|余额|总|共|笔|$)"
+_PAGE_TOTAL = re.compile(rf"(?:本页|当页)(?:小计|合计|累计)?{_AFTER}|小计{_AFTER}|页计{_AFTER}")
+_TOTAL = re.compile(rf"(?:合计|总计|共计|总额){_AFTER}|总笔数|(?:收入|支出|借方|贷方|转入|转出|存入|支取)(?:金额|发生额)?(?:笔数|总)|发生笔数")
+_LONGER = re.compile(rf"(?:累计|本年|本月|本日|当日|当月)(?:累计|合计|小计)?{_AFTER}|日计{_AFTER}|月计{_AFTER}")
 _STATEMENT = re.compile(r"[:：]")
-_ACCOUNT = re.compile(r"(?:账|帐|卡|户)\s*号?[^:：\d]{0,8}[:：]?\s*([\d*]{4}[\d*\s-]{4,30}[\d*])")
+_ACCOUNT = re.compile(r"(?:[账帐卡户]\s*号?|(?i:account|a/c|card)\s*(?i:no\.?|number)?)[^:：\d]{0,8}[:：]?\s*([\d*]{4}[\d*\s-]{4,30}[\d*])")
+_LONG_NUMBER = re.compile(r"(?<![\d.,])\d(?:[ -]?\d){11,29}(?![\d.,])")
+_GROUPED = re.compile(r"(?<![\d.,])\d{4}(?:[ -]\d{4}){2,}(?:[ -]\d{1,4})?(?![\d.,])")
+# What a statement line says its table is of: each new value starts another ledger.
+_LEDGER_OF = re.compile(r"(币种|货币|钞汇|储种|子[账帐]户?号?|账户序号|分户账号|(?i:currency))[^:：]{0,4}[:：]\s*(\S+)")
+_OWNER = re.compile(r"(?:户\s*名|[账帐]\s*[号户]|卡\s*号|客户|币\s*种|货币|(?i:account|currency|card))[^:：]{0,8}[:：]")
+_LABEL = re.compile(r"[\u3400-\u9fffA-Za-z.][:：]")
 _FOOTER = re.compile(r"打印|温馨提示|客服|说明|声明|注[:：]|备注[:：]|盖章|印章|经办|柜员|复核|验证码|仅供参考|以下空白|下无正文|http|www\.", re.I)
 _FOREIGN = re.compile(r"[A-Za-z()/.,&'\s-]+")
 _CJK = re.compile(r"[\u3400-\u9fff]")
@@ -378,6 +391,8 @@ def _find_header(lines, verticals, start=0):
                 break
             if count > 1 and _FOREIGN.fullmatch(band[-1].text) and _CJK.search(band[0].text):
                 break  # The same heading in a second language, taken below.
+            if not any(re.search(r"[日时⽇]|date|time", line.text, re.I) for line in band):
+                continue
             xs = _cluster([x for x, top, bottom in verticals
                            if top <= band[0].y and bottom >= band[-1].y - 0.8 * band[-1].size])
             edges = xs if len(xs) >= 4 else None
@@ -440,8 +455,9 @@ class _Row:
 
 
 class _Table:
-    def __init__(self, header, preamble, accounts, page):
-        self.names, self.preamble, self.accounts = header.names, preamble, accounts
+    def __init__(self, header, preamble, above, page):
+        self.names, self.preamble = header.names, preamble
+        self.accounts, self.numbers, self.ledger = _statement_account(above), _statement_numbers(above), _statement_ledger(above)
         self.first_page = self.last_page = page
         self.segments, self.notes, self.holds = [], [], []
         self.extents = {}
@@ -473,14 +489,23 @@ class _Entry:
         self.ruled = ruled
 
 
+def _dated(line):
+    return any(_DATE.match(word.text) for word in line.words)
+
+
+def _priced(line):
+    return any(_MONEY.fullmatch(word.text) for word in line.words)
+
+
 def _note_kind(line):
     if any(_CLOCK.fullmatch(word.text) for word in line.words):
         return None
     # The line says what it is in its first words; the same characters in a remark further on do not.
-    for word in (line.text.strip(), line.words[0].text):
+    for text in (line.text.strip(), line.words[0].text):
+        text = re.sub(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", text)
         for pattern, kind in ((_CARRY_IN, "carry_in"), (_CARRY_OUT, "carry_out"), (_OPENING, "opening"),
                               (_CLOSING, "closing"), (_LONGER, "longer"), (_PAGE_TOTAL, "page_total"), (_TOTAL, "total")):
-            if (found := pattern.search(word)) and found.start() <= 2:
+            if pattern.match(text):
                 return kind
     return None
 
@@ -666,6 +691,17 @@ def _statement_account(lines):
     return frozenset(found)
 
 
+def _statement_numbers(lines):
+    """Numbers as long as an account, whatever their label; a printed time is none."""
+    return {number for line in lines if not re.search(r"对方|对手", line.text) for match in _LONG_NUMBER.finditer(line.text)
+            if not re.fullmatch(_DATE, number := re.sub(r"\D", "", match[0]))}
+
+
+def _statement_ledger(lines):
+    """Currency, deposit kind and sub-account the lines name."""
+    return {match[1]: match[2] for line in lines for match in _LEDGER_OF.finditer(line.text)}
+
+
 def _statement_cells(line):
     """One line above the table as cells: words closer than a character read as one."""
     cells, last = [], None
@@ -681,9 +717,12 @@ def _statement_cells(line):
     for cell in cells:
         if merged and re.search(r"[:：]$", merged[-1]):
             merged[-1] += cell
+        elif merged and re.search(r"[:：][\d ]*\d{4}$", merged[-1]) and re.fullmatch(r"\d{4}(?: \d{1,4})*|\d{1,4}", cell):
+            merged[-1] += " " + cell  # A card number printed in groups.
         else:
             merged.append(cell)
-    return merged
+    # One number, however it is grouped: the ordinary reading would stop at the first blank.
+    return [_GROUPED.sub(lambda match: re.sub(r"[ -]", "", match[0]), cell) for cell in merged]
 
 
 def _statement_key(line):
@@ -707,6 +746,15 @@ class _Document:
         self.unmapped += page["unmapped"]
         self.hidden += page["hidden"]
         lines = _lines(page)
+        if page["stray"]:
+            self.hold(f"第 {number} 页有流水样的文字横置、隐藏或落在页面之外，没有读入")
+        rows = sum(len(table.segments) for table in self.tables)
+        self._page(number, page, lines)
+        if lines and (page["picture"] > 0.3 or page["shapes"] > 300) and rows == sum(len(table.segments) for table in self.tables):
+            self.pictures += 1
+            self.hold(f"第 {number} 页主要是图片，图里的内容读不到")
+
+    def _page(self, number, page, lines):
         self.characters += sum(len(word.text) for line in lines for word in line.words)
         if page["fields"]:
             self.hold(f"第 {number} 页有填在表单或批注里的内容，不在正文里，无法核对")
@@ -724,18 +772,44 @@ class _Document:
             if resumes is None and self.current is not None and not (found and self._heads_page(above)):
                 # The page goes on with the last table before any heading of its own.
                 split = self._page_top(above)
+                if self._another_ledger(above[:split]):
+                    self.hold(f"第 {number} 页换了账号或币种，却没有新的表头")
                 self._statements(above[:split])
-                self._body(number, above[split:], self.header, verticals, horizontals, True)
-                above = []
+                end = self._next_statements(above, split) if found else len(above)
+                self._body(number, above[split:end], self.header, verticals, horizontals, True)
+                above = above[end:]
             elif resumes is not None:
-                self._body(number, above, self.header, verticals, horizontals, resumes)
-                above = []
+                end = self._next_statements(above, 0) if found else len(above)
+                self._body(number, above[:end], self.header, verticals, horizontals, resumes)
+                above = above[end:]
             if not found:
                 if self.current is None:
                     self.loose.extend(above)
                 return
             resumes = self._open(number, above, found[2])
             position = found[1] + 1
+
+    def _another_ledger(self, above):
+        """Whether statement lines name another account, currency or sub-account than the running table's."""
+        table, accounts, numbers, named = (self.current, _statement_account(above), _statement_numbers(above),
+                                           _statement_ledger(above))
+        return bool(accounts and accounts != table.accounts
+                    or numbers and table.numbers and numbers.isdisjoint(table.numbers)
+                    or any(table.ledger.get(label, value) != value for label, value in named.items()))
+
+    @staticmethod
+    def _next_statements(lines, start):
+        """Where, above another heading, the running table ends and the next one's own statements begin."""
+        last = max((index for index in range(start, len(lines))
+                    if _note_kind(lines[index]) != "opening" and not _OWNER.match(lines[index].text)
+                    and (_priced(lines[index]) or _note_kind(lines[index]) or _dated(lines[index]) and not _LABEL.search(lines[index].text))),
+                   default=start - 1)
+        for index in range(last + 1, len(lines)):
+            above = lines[index - 1] if index else None
+            if (_note_kind(lines[index]) == "opening" or _OWNER.search(lines[index].text)
+                    or above is None or lines[index].y - above.y > 2.2 * max(lines[index].size, above.size)):
+                return index
+        return len(lines)
 
     def _heads_page(self, above):
         """Whether the lines above a page's first heading hold no data of the running table."""
@@ -755,17 +829,34 @@ class _Document:
         return count
 
     def _page_number(self, number, lines):
-        marks = {int(match[1]) for line in lines if len(line.text) <= 120 for match in _PAGE_OF.finditer(line.text)}
-        if len(marks) != 1:
+        marks = {(int(match[1] or match[3]), int(match[2] or match[4] or 0)) for line in lines if len(line.text) <= 120
+                 for match in _PAGE_OF.finditer(line.text)}
+        if not marks:
+            marks = {(int(match[1]), int(match[2])) for line in lines if (match := _PAGE_SHARE.fullmatch(line.text))
+                     and 0 < int(match[1]) <= int(match[2])}
+        if not marks:
+            total = {int(match[1]) for line in lines for match in re.finditer(r"共\s*(\d+)\s*页", line.text) if len(line.text) <= 120}
+            if len(total) == 1 and self.numbered is None and number == 1:
+                self.numbered = 1, 1, total.pop()
             return
-        mark = marks.pop()
+        if len({mark for mark, _total in marks}) != 1:
+            return
+        mark, total = max(marks)
         if self.numbered is not None:
-            page, last = self.numbered
-            if mark != 1 and mark - last != number - page:
+            page, last, _total = self.numbered
+            if mark == 1:
+                self._all_pages(number - 1)
+            elif mark - last != number - page:
                 self.hold(f"页码不连续：第 {number} 张写明第 {mark} 页，上一张写明第 {last} 页，可能缺页")
         elif mark != 1 and number == 1:
             self.hold(f"第一张写明第 {mark} 页，前面的页不在这份 PDF 里")
-        self.numbered = number, mark
+        self.numbered = number, mark, total
+
+    def _all_pages(self, until):
+        """Hold a statement that ends, on sheet ``until``, before the number of pages it names."""
+        page, mark, total = self.numbered
+        if mark + until - page < total:
+            self.hold(f"写明共 {total} 页，这份 PDF 里只有 {mark + until - page} 页")
 
     def _statements(self, lines, table=None):
         table = table or self.current
@@ -781,16 +872,20 @@ class _Document:
         """Go on with the running table under a repeated heading, or start another; whether rows may continue."""
         above = self.loose + above
         self.loose = []
-        accounts = _statement_account(above)
+        # A page whose own heading could not be read leaves its rows up here.
+        lost = [line for line in above if _note_kind(line) is None and not _LABEL.search(line.text)]
+        if (any(_dated(line) and _priced(line) for line in lost)
+                or sum(sum(_MONEY.fullmatch(word.text) is not None for word in line.words) >= 2 for line in lost) >= 3):
+            self.hold(f"第 {number} 页或之前有流水样的行，上面没有可识别的表头")
         table = self.current
-        if table is not None and table.names == header.names and (not accounts or accounts == table.accounts):
+        if table is not None and table.names == header.names and not self._another_ledger(above):
             totals = [line for line in above if _note_kind(line) in ("opening", "carry_in")]
             for line in totals:
                 self._note(table, number, line, _note_kind(line), None)
             self._statements([line for line in above if line not in totals])
             self.header = header
             return True
-        table = self.current = _Table(header, [], accounts, number)
+        table = self.current = _Table(header, [], above, number)
         self.tables.append(table)
         self._statements(above, table)
         for line in above:
@@ -812,12 +907,18 @@ class _Document:
             text = line.text
             if _PAGE_LINE.fullmatch(text) or _DASHES.fullmatch(text.replace(" ", "").replace("=", "-")):
                 continue
-            dated = any(_DATE.match(word.text) for word in line.words)
             kind = _note_kind(line)
-            if kind and (not dated or _FOOTER.search(text) or line.words[0].text.startswith(("合计", "总计", "小计", "本页"))):
-                if any(re.search(r"\d", word.text) for word in line.words) or len(line.words) <= 2:
-                    notes.append((line, kind))
-                    continue
+            if kind and _dated(line) and _priced(line):
+                # A dated amount is a row, whatever its remark says; only a line that begins as a total, over a
+                # span of dates, is one.
+                total = re.match(r"(?:本页|当页)?(?:合计|总计|小计|累计)(?:[^\u3400-\u9fff]|$)", line.text)
+                if not total or sum(bool(_DATE.match(word.text)) for word in line.words) < 2:
+                    kind = None
+            if kind and (any(re.search(r"\d", word.text) for word in line.words) or len(line.words) <= 2):
+                notes.append((line, kind))
+                continue
+            if _OWNER.match(text) and not _dated(line) and not _priced(line) and _statement_account([line]) - table.accounts:
+                table.hold(f"第 {number} 页表格中间换了账号，却没有新的表头")
             data.append(line)
         data, foot = self._foot(data)
         for line in foot:
@@ -858,8 +959,8 @@ class _Document:
     def _foot(lines):
         """Split off what stands under the last row: a gap, a keyword or a full sentence starts the foot."""
         last = max((index for index, line in enumerate(lines)
-                    if any(_MONEY.fullmatch(word.text) or _DATE.match(word.text) for word in line.words)
-                    and not _FOOTER.search(line.text.split(" ")[0])), default=-1)
+                    if _dated(line) and _priced(line)
+                    or (_dated(line) or _priced(line)) and not _FOOTER.search(line.words[0].text)), default=-1)
         for index in range(last + 1, len(lines)):
             line, above = lines[index], lines[index - 1] if index else None
             if (_FOOTER.search(line.text) or above is None or line.y - above.y > 2.2 * max(line.size, above.size)):
@@ -870,6 +971,7 @@ class _Document:
         if not lines:
             return []
         entries, free = {}, []
+        verticals = [rule for rule in verticals if any(abs(rule[0] - edge) <= 1.5 for edge in header.edges or ())]
         for line in lines:
             cut = _cut(line, header, verticals) if header.edges else None
             if cut is None:
@@ -908,6 +1010,8 @@ class _Document:
             raise pdf_glyphs.PdfReadError(NO_TEXT)
         if self.unmapped > 0.3 * self.characters:
             raise pdf_glyphs.PdfReadError(NO_CODES)
+        if self.numbered is not None:
+            self._all_pages(self.pages)
         tables = [table for table in self.tables if table.segments]
         if not tables:
             raise pdf_glyphs.PdfReadError(NO_TEXT if self.pictures or self.hidden
@@ -1138,16 +1242,16 @@ def _finish(table):
     kept = [column for column, name in enumerate(names) if name or column in used]
     names, result = [names[column] for column in kept], [[row[column] for column in kept] for row in result]
     offset = len(table.preamble) + 1
-    notes = []
+    notes, places = [], sorted((page, y) for page, _line, y in origins)
     for note in table.notes:
-        after = sum((page, y) < (note["page"], note["y"]) for page, _line, y in origins)
+        after = bisect_left(places, (note["page"], note["y"]))
         notes.append({"kind": note["kind"], "page": note["page"], "after": after, "text": note["text"],
                       "cells": {kept.index(column): text for column, text in note["cells"].items() if column in kept}})
     return {"name": f"第{table.first_page}页" if table.first_page == table.last_page else f"第{table.first_page}-{table.last_page}页",
             "rows": [*table.preamble, list(names), *result], "header": offset - 1, "fields": [field(name) if name else None for name in names],
             "origins": [None] * offset + [(page, line) for page, line, _y in origins],
             "doubts": {offset + index: reason for index, reason in doubtful.items()},
-            "holds": list(table.holds), "notes": notes}
+            "holds": list(table.holds), "notes": notes, "accounts": sorted(table.accounts)}
 
 
 def _anchored(table):
@@ -1163,8 +1267,10 @@ def _anchored(table):
 
 
 def rebuild(pages):
-    document = _Document()
+    document, started = _Document(), time.monotonic()
     for page in pages:
+        if time.monotonic() - started > 2 * pdf_glyphs.TOTAL_SECONDS:
+            raise pdf_glyphs.PdfReadError(pdf_glyphs.STALLED)
         document.add(page)
     return document.finish()
 
@@ -1174,8 +1280,8 @@ def read(raw):
 
 
 def is_pdf(head):
-    """Whether a file's first bytes are a PDF's; the mark may follow some leading bytes."""
-    return b"%PDF-" in bytes(head[:1024])
+    """Whether a file's first bytes are a PDF's, after a byte order mark or blanks at most."""
+    return bytes(head[:1024]).lstrip(b"\xef\xbb\xbf\0 \t\r\n").startswith(b"%PDF-")
 
 
 # Reading an original costs seconds and the same one is read for its preview, its

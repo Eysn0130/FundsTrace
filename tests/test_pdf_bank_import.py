@@ -2,6 +2,8 @@
 import datetime as dt
 from decimal import Decimal
 import io
+import threading
+import time
 
 import pytest
 
@@ -418,3 +420,137 @@ def test_amounts_keep_every_cent():
     plan = plan_of(ledger.raw(rows))
     assert flows(plan) == expected(items)
     assert sum(row["amount"] for row in plan["rows"]) == Decimal("9876543212.06")
+
+
+# Whatever is left out of the rows must show: a page, a line or a change of ledger never goes unnoticed.
+
+SIDES = [("交易日期", 20, 80, "left"), ("支出金额", 90, 160, "right"), ("收入金额", 170, 240, "right"), ("对方账号", 250, 350, "left")]
+
+
+def sides_with_total(items):
+    rows = [[f"{time:%Y-%m-%d}", money(-change) if change < 0 else "", money(change) if change > 0 else "", OTHER] for time, change, _b in items]
+    out, came = sum(-change for _t, change, _b in items if change < 0), sum(change for _t, change, _b in items if change > 0)
+    return [*rows, ["合计", money(out), money(came), ""]]
+
+
+def test_two_accounts_on_one_page_stay_apart():
+    items = entries(9)
+    ledger = Ledger(SIDES, head=[[(20, f"账号：{CARD}"), (200, "币种：人民币")]])
+    page, = ledger.pages(sides_with_total(items[:5]))
+    page.text(20, 260, f"账号：{ACCOUNT}", 8).text(200, 260, "币种：人民币", 8)
+    y = ledger._row(page, 273, ledger.titles)
+    for row in sides_with_total(items[5:]):
+        y = ledger._row(page, y, row)
+    plan = plan_of(document([page]))
+    assert [item[:2] for item in flows(plan)] == [item[:2] for item in expected(items, clock=False)]
+    assert [row["self_account"] for row in plan["rows"]] == [CARD] * 5 + [ACCOUNT] * 4
+
+
+@pytest.mark.parametrize("label", ["Account No.: ", "客户账号 ", "一卡通："])
+def test_another_account_over_a_repeated_heading_is_another_ledger(label):
+    items = entries(10)
+    ledger, rows = plain_list(items)
+    other, more = plain_list(items)
+    other.head = [[(20, "户名：测试甲"), (200, f"{label}{ACCOUNT}")]]
+    plan = plan_of(document(ledger.pages(rows[:5]) + other.pages(more[5:])))
+    assert {row["self_account"] for row in plan["rows"][:5]} == {CARD}
+    assert not [row for row in plan["rows"] if row["self_account"] == CARD and row["trade_time"] >= items[5][0]]
+
+
+def test_a_second_currency_on_one_page_is_not_read_in_the_first():
+    items = entries(6)
+    ledger, rows = plain_list(items)
+    ledger.foot = []
+    page, = ledger.pages(rows[:3])
+    page.text(20, 300, f"账户：{CARD}", 8).text(420, 300, "币种：美元", 8)
+    y = ledger._row(page, 313, ledger.titles)
+    for row in rows[3:]:
+        y = ledger._row(page, y, row)
+    plan = plan_of(document([page]))
+    assert not [row for row in plan["rows"] if row["trade_time"] >= items[3][0] and row.get("currency") == "CNY"]
+
+
+@pytest.mark.parametrize("number", ["6222 0202 0001 1112 222", "6222-0202-0001-1112-222", "6222  0202  0001  1112  222"])
+def test_an_account_printed_in_groups_is_one_number(number):
+    items = entries(6)
+    ledger, rows = plain_list(items)
+    ledger.head = [[(20, "户名：测试甲"), (200, f"账号：{number}"), (420, "币种：人民币")]]
+    plan = plan_of(ledger.raw(rows))
+    assert flows(plan) == expected(items) and {row["self_account"] for row in plan["rows"]} == {CARD}
+
+
+def without(page, texts):
+    marks = [f"<{text.encode('utf-16-be').hex()}>" for text in texts]
+    page.ops = [op for op in page.ops if not any(mark in op for mark in marks)]
+
+
+def test_rows_before_the_first_heading_hold_the_original():
+    ledger, rows = plain_list(entries(30), per_page=10)
+    pages = ledger.pages(rows)
+    without(pages[0], ledger.titles)
+    assert_whole_hold(document(pages), "没有可识别的表头")
+
+
+def test_a_scanned_page_with_a_printed_page_number_holds_the_original():
+    ledger, rows = plain_list(entries(30), per_page=10)
+    pages = ledger.pages(rows)
+    pages[2] = Page().image().text(600, 570, "第3页，共3页", 8)
+    assert_whole_hold(document(pages), "第 3 页主要是图片")
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("remark, channel", [("本月结息", "柜员"), ("累计付息", "经办柜面"), ("小计利息", "柜员"), ("合计付款", "网上银行"), ("打印费", "柜员")])
+def test_a_remark_never_takes_a_row_away(remark, channel, first):
+    items = entries(8)
+    columns = [("摘要", 50, 120, "left"), ("交易日期", 125, 190, "left"), ("交易金额", 195, 270, "right"), ("账户余额", 275, 350, "right"),
+               ("对方账号", 360, 460, "left"), ("渠道", 470, 540, "left")]
+    rows = [["往来", f"{time:%Y-%m-%d}", money(change, "+"), money(balance), OTHER, "网上银行"] for time, change, balance in items]
+    rows[0 if first else -1][0], rows[0 if first else -1][5] = remark, channel
+    ledger = Ledger(columns, head=[[(20, f"账号：{CARD}"), (200, "币种：人民币")]])
+    assert flows(plan_of(ledger.raw(rows))) == expected(items, clock=False)
+
+
+def test_ledger_text_that_is_not_read_holds_the_original():
+    items = entries(12)
+    ledger, rows = plain_list(items)
+    raw = ledger.raw(rows)
+    cropped = raw.replace(b"/MediaBox[0 0 842 595]", b"/MediaBox[0 0 842 595]/CropBox[0 420 842 595]")
+    assert cropped != raw
+    assert_whole_hold(cropped, "没有读入")
+    page, = ledger.pages(rows)
+    page.text(700, 560, f"{items[0][0]:%Y-%m-%d} 转存 12.34 1,000.00", 8, matrix=(0, 1, -1, 0))
+    assert_whole_hold(document([page]), "没有读入")
+    # A margin note or a watermark that states no row does not.
+    page, = ledger.pages(rows)
+    page.text(830, 560, "本回单仅供客户核对账务使用", 8, matrix=(0, 1, -1, 0))
+    assert flows(plan_of(document([page]))) == expected(items)
+
+
+def test_rows_after_the_last_balance_are_not_proved_by_it():
+    items = entries(12)
+    ledger, rows = plain_list(items)
+    rows[-1][3], rows[-1][4], rows[-2][4] = "+7,777.77", "", ""
+    plan = plan_of(ledger.raw(rows))
+    assert flows(plan) == expected(items[:10]) and len(reasons(plan)) == 2
+
+
+@pytest.mark.parametrize("foot", ["第{}页，共{}页", "{}/{}", "Page {} of {}"])
+def test_fewer_pages_than_the_original_names_hold_it(foot):
+    ledger, rows = plain_list(entries(30), per_page=10)
+    ledger.foot = lambda number, count: [[(600, foot.format(number, count))]]
+    pages = ledger.pages(rows)
+    assert flows(plan_of(document(pages))) == expected(entries(30))
+    assert_whole_hold(document(pages[:2]), "写明共 3 页")
+
+
+def test_a_cancelled_reading_stops_at_once():
+    ledger, rows = plain_list(entries(3000), per_page=5)
+    event, started = threading.Event(), time.monotonic()
+    with pdf_glyphs.cancellable(event), pytest.raises(pdf_glyphs.PdfReadError, match=pdf_glyphs.CANCELLED):
+        for page in pdf_glyphs.pages(ledger.raw(rows)):
+            event.set()
+    assert page["number"] == 1 and time.monotonic() - started < 60
+
+
+def test_a_web_table_that_mentions_a_pdf_is_still_a_web_table():
+    assert pdf_tables.is_pdf(b"\xef\xbb\xbf%PDF-1.7") and not pdf_tables.is_pdf(b"<html><title>%PDF-1.4</title>")
