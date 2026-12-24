@@ -10511,7 +10511,9 @@ function bindUI() {
         ly: !item&&hasRatio?null:Number.isFinite(point?.y)?+point.y.toFixed(2):savedLabel.ly??null,
         bw: background != null ? background.attr('width') : savedLabel.bw ?? null,
         bh: background != null ? background.attr('height') : savedLabel.bh ?? null,
-        data: metadata(scope==='all'?source:m.data || {}, ['cnt', 'ids', 'amount_totals', 'total', 'currencies', 'funds', 'event_summary', 'pending_observation_count', 'pending_pair_observation_count', 'funds_pending', 'time_basis_pending', 'kind', 'source_ledger', 'source_ledger_label']),
+        data: {...metadata(scope==='all'?source:m.data || {}, ['cnt', 'ids', 'amount_totals', 'total', 'currencies', 'funds', 'event_summary', 'pending_observation_count', 'pending_pair_observation_count', 'funds_pending', 'time_basis_pending', 'kind', 'source_ledger', 'source_ledger_label']),
+          // An exported page has no side panel to say where these records are counted.
+          ...(scope==='visible'&&source.counted_elsewhere>0?{counted_on_text:countedElsewhereText(source)}:{})},
       };
     });
     for (const entry of prepared) {

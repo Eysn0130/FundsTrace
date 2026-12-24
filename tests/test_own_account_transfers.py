@@ -9,6 +9,7 @@ import io
 import pandas as pd
 import pytest
 
+import playback_frames
 from test_card_ledger_direction import _csv, _import
 from test_feedback_parser import archive, table, transaction
 
@@ -432,6 +433,12 @@ def test_the_canvas_its_window_and_the_relation_sums_state_what_the_account_page
         assert [node[key] for key in ("in_totals", "out_totals", "terminal_subtotals")] == [
             drawn[key] for key in ("in_totals", "out_totals", "terminal_subtotals")]
         assert (shown["summary"]["selected_count"], shown["summary"]["excluded_non_graphable_count"]) == (6, 0)
+        # Played back, every moment states what it states read on its own.
+        for point in shown["timeline"]:
+            read = playback_frames.view if scope else playback_frames.read
+            assert read(client, {**window, **scope, "until": point["time"]}).status_code == 200
+    last = client.post("/api/canvas/investigation/frame", json={**window, "until": shown["timeline"][-1]["time"]}).json()
+    assert next(item for item in last["nodes"] if item["account"] == A)["terminal_subtotals"] == drawn["terminal_subtotals"]
 
 
 def _alike(rows, head=FLAGGED):
