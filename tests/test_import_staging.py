@@ -11,7 +11,7 @@ import pytest
 from app import evidence_resolution, import_staging as staging, table_archive, table_import
 from app.services import imports
 from test_table_cancellations import round_trip, source
-from test_folder_evidence import preview, complete
+from test_folder_evidence import complete, preview, staging_closed
 
 
 def test_notes_mutations_preserve_order_and_do_not_change_shared_snapshots():
@@ -167,7 +167,7 @@ def test_corrupted_notes_abort_public_commit_and_close_staged_plan(client, datab
     monkeypatch.setattr(imports, "_write_feedback_journal", corrupt)
     job = complete(client, cid, view)
     assert job["stage"] == "error" and job["done"] == 0
-    assert len(owners) == 1 and owners[0]._closed
+    assert len(owners) == 1 and staging_closed(owners)
     for name in ("flows", "batches", "import_sources", "flow_sources", "import_members",
                  "import_records", "evidence_sources", "resolution_entities", "resolved_endpoints"):
         assert database.q_raw(f"select count(*) n from {name} where case_id=?", [cid])[0]["n"] == 0
