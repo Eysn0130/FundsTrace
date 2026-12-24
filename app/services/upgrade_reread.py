@@ -148,6 +148,9 @@ from .cases import ServiceError
 #      Newest first, a total is told from a payment by the balances also where
 #      every flag of its ledger stands against them; one above every posting is held.
 #      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
+#  31  taken by a change that enters main before this one.
+#  32  amount-sign-reading-v6: money that came back in a row writing the payment's
+#      own flag counts as it moved, where the balances of its ledger prove it.
 #  36  region readings settled at upload (decisions/import_readings.py): units, day orders and heading rows the
 #      whole table bears out; a table lacking only its time or its amount keeps its heading row, so that
 #      column can be asked of the models and chosen by the user. One whose heading row was not found is read again.
@@ -170,7 +173,7 @@ REREAD_GENERATION = 36
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {36: "8f786f673baba13907efcd2c6fa1014e"}
+READINGS_PINNED = {36: "8558cb72593d5264f577d2d92d90f39d"}
 
 
 def readings_digest():

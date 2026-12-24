@@ -42,6 +42,7 @@ its own rule for the rows it proves.
 from collections import Counter, defaultdict
 from datetime import date, datetime
 from decimal import Decimal
+import hashlib
 from itertools import groupby, islice
 import json
 import re
@@ -60,9 +61,11 @@ SESSION_KEY = "_amount_sign_interpretation"
 # usage (flag_outcomes), never by the flag alone; and an own ledger whose
 # written flags all stand against its balances is read by the balances
 # (flagged_books). Version 5: a row is a reversal where it says so and
-# nowhere else (_reversal_pairs). 7: no other wording of a transaction
+# nowhere else (_reversal_pairs). Version 6 (2026-12-24): money that came back
+# in a row writing the payment's direction again counts as it moved, where the
+# balances prove it (table_restorations). 7: no other wording of a transaction
 # withholds it or turns its sign, a blank status is no record, and a hold is
-# told by the balances (6 is the reading of card books, #480).
+# told by the balances.
 VERSION = 7
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
@@ -72,7 +75,8 @@ RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
 # 32-column table, a standalone one included (v2 on, F65/F69).
 STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3", "amount-sign-reading-v4",
-                             "amount-sign-reading-v5", "amount-sign-reading-v7"))
+                             "amount-sign-reading-v5", "amount-sign-reading-v6",
+                             "amount-sign-reading-v7"))
 
 
 def session_read(request):
@@ -1094,7 +1098,7 @@ class _Ledgers:
     def ordinary(fact):
         """Whether a row is a payment or a receipt that went through and takes nothing back."""
         return (fact["sign"] in {"+", "-"} and not fact.get("reversal") and fact["status"] != "other"
-                and not fact.get("status_unknown"))
+                and not fact.get("doubt"))
 
     def repeats(self, original, back):
         """Whether the reversal is written with the flag and balance of a payment or receipt that is no refund."""
@@ -1544,6 +1548,30 @@ def flagged_books(facts):
             for ledger, moved, verdict, against, same in books]
 
 
+def cells_digest(row):
+    """A digest of every cell of a row: the same for the same row printed again."""
+    return hashlib.blake2b("\x1f".join(map(str, row)).encode(), digest_size=12).digest()
+
+
+def _strict_reach(facts, watched):
+    """The rows the strict pairing reads beside its own: the originals its rows may name, and the rows of the moment
+    before either."""
+    strict = {(fact["path"], fact["row"]) for fact in facts if watched(fact)}
+    if not strict:
+        return set()
+    named = {(fact["path"], fact["number"], fact["amount"]) for fact in facts if watched(fact)}
+    beside = {(fact["path"], fact["row"]) for fact in facts
+              if (fact["path"], fact["number"], fact["amount"]) in named} - strict
+    for members in _scopes(facts):
+        before = []
+        for _, tick in groupby(members, key=lambda fact: fact["time"]):
+            tick = list(tick)
+            if any((fact["path"], fact["row"]) in strict or (fact["path"], fact["row"]) in beside for fact in tick):
+                beside |= {(fact["path"], fact["row"]) for fact in (*before, *tick)} - strict
+            before = tick
+    return beside
+
+
 def _account(fact):
     return fact["path"], *_ledger(fact)[2:], fact.get("columns")
 
@@ -1693,6 +1721,7 @@ def decide(facts, unlocated):
     pairing leaves unpaired. flagged_negative, wording, kind_wording,
     balance_kind, table: what flagged_books reads a written flag by.
     """
+    from . import table_restorations
     final, status_final, fallback, asked = {}, {}, {}, {}
     _by_subaccount(facts)
     # A ledger whose flags all stand against its balances is turned first, so
@@ -1726,6 +1755,13 @@ def decide(facts, unlocated):
              if verdict == "owing" or verdict == "question" and len(against) * 2 > len(ledger) for fact in ledger}
     ledgers = _Ledgers(facts, majorities, owing)
     paired = _reversal_pairs(unwatched, ledgers) if PAIRS else {}
+    # Money that came back in a row writing the payment's direction again. A row the table prints twice is one
+    # posting: it is looked for among the first prints, and every copy takes the answer of its first. The strict
+    # pairing reads its originals and the rows before them as the table writes them.
+    folded = table_restorations.copies(facts)
+    once = [fact for fact in facts if (fact["path"], fact["row"]) not in folded]
+    returned = table_restorations.spread(table_restorations.find(
+        once, majorities, paired=paired, fixed=_strict_reach(once, watched), unlocated=unlocated, folded=folded), folded)
     # The shared balance chain (F16), broken at the reversal class (F69).
     proven = _chain_movements(facts, unlocated, chain_breaks(facts, paired))
     codes = _code_meanings(facts, unlocated, proven)
@@ -1762,6 +1798,8 @@ def decide(facts, unlocated):
                     continue
                 if key in paired:
                     target(fact)[key] = ("pair", paired[key])
+                elif key in returned:
+                    target(fact)[key] = ("direction", returned[key], RUNNING_BASIS)
                 elif key in flagged:
                     target(fact)[key] = flagged[key]
                 elif fact["flag"] or fact["column"] or fact.get("declared") or fact["sign"] not in {"+", "-"}:
@@ -1795,6 +1833,9 @@ def decide(facts, unlocated):
             outcomes = target(fact)
             if key in paired:
                 outcomes[key] = ("pair", paired[key])
+                continue
+            if key in returned:
+                outcomes[key] = ("direction", returned[key], RUNNING_BASIS)
                 continue
             if key in flagged:
                 outcomes[key] = flagged[key]
