@@ -303,7 +303,7 @@ class _Numbers:
 
     def sole(self, paid, back):
         """One reliable long number that no other row of those days bears: in many exports it names a batch."""
-        return (paid["number"] == back["number"] and not signs.placeholder_number(paid["number"]) and signs._serial(paid["number"])
+        return (paid["number"] == back["number"] and signs._serial(paid["number"])
                 and {row for fact in (paid, back) for row in self.borne[
                     fact["path"], fact["number"], fact["time"][:10]]} == {paid["row"], back["row"]})
 

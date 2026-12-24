@@ -128,6 +128,9 @@ def test_a_minus_no_payment_of_the_ledger_bears_is_read_by_the_balances_beside_i
     ("the next row starts elsewhere", [_back(amount="-20.00", balance="120.00")], 90),
     ("the balances read it as paid", [_back(amount="-20.00", balance="80.00")], 80),
     ("another minus was paid", [_row("08:00:00", D, "-6.00", "出", "94.00"), _back(amount="-20.00", balance="114.00")], 114),
+    ("another was paid, on a day without a clock", [
+        ["2030-06-01", *_row("", D, "-6.00", "出", "91.00")[1:]], _row("08:00:00", C, "3.00", "出", "97.00"),
+        _row("2030-06-02 08:00:00", D, "1.00", "出", "90.00"), _back("2030-06-02 09:00:00", amount="-20.00", balance="110.00")], 110),
     ("one like it stands before", [_row("08:59:00", C, "3.00", "出", ""), _row("09:00:00", B, "-20.00", "出", "77.00"),
                                    _back("10:00:00", amount="-20.00", balance="97.00")], 97),
     ("a row of no known account the day before", [_row("2030-05-31 12:00:00", D, "40.00", "进", "", own=""),
@@ -143,6 +146,46 @@ def test_a_minus_the_balances_do_not_read_waits(why, rows, after):
 def test_a_ledger_that_writes_its_payments_with_a_minus_says_nothing_by_one():
     pads = [[*row[:3], f"-{row[3]}" if row[4] == "出" else row[3], *row[4:]] for row in _pads(100)]
     assert not table_restorations.find(_facts([*pads, _back(amount="-20.00", balance="120.00"), *_tail(120)]), {})
+
+
+def test_a_ledger_with_more_minuses_than_payments_without_says_nothing_by_one():
+    received = [_row(f"2030-05-{n:02d} 12:00:00", D, "1.00", "进", f"{80 + n}.00") for n in range(1, 21)]
+    pads = [*([row[0].replace("-05-", "-04-"), *row[1:5], f"{float(row[5]) - 20:.2f}", *row[6:]] for row in _pads(100, 12)), *received]
+    returned = [_row(f"{9 + n:02d}:00:00", B, f"-{20 + n}.00", "出", f"{100 + sum(range(20, 21 + n))}.00") for n in range(12)]
+    plain = sum(row[4] == "出" for row in [*pads, *_tail(100)])
+    for count in (plain - 1, plain):
+        rows = returned[:count]
+        found = table_restorations.find(_facts([*pads, *rows, *_tail(int(float(rows[-1][5])))]), {})
+        assert len(found) == (count if count < plain else 0)
+
+
+def test_a_row_that_names_a_reversal_is_left_to_the_step_that_pairs_them():
+    facts = _facts([*_pads(100), PAID, _back(), *_tail(100)])
+    assert table_restorations.find(facts, {})
+    facts[41]["reversal"] = True
+    assert not table_restorations.find(facts, {})
+
+
+def test_a_reversal_is_no_payment_that_came_back():
+    paid = [_row("08:00:00", B, "20.00", "出", "80.00"), _row("08:10:00", B, "20.00", "出", "60.00")]
+    rows = [*paid, _back("09:00:00", balance="80.00"), _back("09:00:40", balance="100.00")]
+    facts = _facts([*_pads(100), *rows, *_tail(100)])
+    facts[42]["reversal"] = True
+    assert not table_restorations.find(facts, {})
+
+
+def test_money_back_in_a_ledger_that_writes_its_payments_with_a_minus_was_received():
+    pads, tail = ([[*row[:3], f"-{row[3]}" if row[4] == "出" else row[3], *row[4:]] for row in rows]
+                  for rows in (_pads(100), _tail(100)))
+    for minus in ("-", ""):
+        rows = [[*PAID[:3], "-20.00", *PAID[4:]], _back(amount=f"{minus}20.00")]
+        assert table_restorations.find(_facts([*pads, *rows, *tail]), {}) == {("table.csv", 43): "in"}
+
+
+def test_a_payment_of_its_day_that_the_balances_have_come_after_is_not_what_came_back():
+    """A date alone reads as midnight, before every clock of the day."""
+    rows = [_back("08:30:00", balance="120.00"), ["2030-06-01", *PAID[1:5], "100.00", *PAID[6:]]]
+    assert not table_restorations.find(_facts([*_pads(100), *rows, *_tail(100)]), {})
 
 
 def test_a_payment_comes_back_once():
