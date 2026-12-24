@@ -207,7 +207,7 @@ def test_public_flow_query_keeps_count_rows_and_resolution_in_one_read(
         publish_revision(database, cid, "b" * 64)
 
     original_query = database.q_raw
-    original_page = funds_projection.page_with_summary
+    original_page = funds_projection.ledger_page
     hits = []
     with publish_at_read_boundary(database, mutate) as boundary:
         def pause_after_count(sql, params=None):
@@ -229,7 +229,7 @@ def test_public_flow_query_keeps_count_rows_and_resolution_in_one_read(
         if read_boundary == "count":
             monkeypatch.setattr(database, "q_raw", pause_after_count)
         else:
-            monkeypatch.setattr(funds_projection, "page_with_summary", pause_after_rows)
+            monkeypatch.setattr(funds_projection, "ledger_page", pause_after_rows)
         response = client.get("/api/flows", params={"case_id": cid})
     assert response.status_code == 200, response.text
     assert hits == [read_boundary]
