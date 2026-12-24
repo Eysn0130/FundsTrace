@@ -131,6 +131,9 @@ def test_a_minus_no_payment_of_the_ledger_bears_is_read_by_the_balances_beside_i
     ("another was paid, on a day without a clock", [
         ["2030-06-01", *_row("", D, "-6.00", "出", "91.00")[1:]], _row("08:00:00", C, "3.00", "出", "97.00"),
         _row("2030-06-02 08:00:00", D, "1.00", "出", "90.00"), _back("2030-06-02 09:00:00", amount="-20.00", balance="110.00")], 110),
+    ("another was paid at its moment", [
+        _row("09:00:20", B, "20.00", "进", "120.00"), _row("09:10:20", C, "-20.00", "出", "100.00"),
+        _back("09:10:20", amount="-20.00", balance="120.00"), _row("09:20:20", B, "20.00", "出", "100.00")], 100),
     ("one like it stands before", [_row("08:59:00", C, "3.00", "出", ""), _row("09:00:00", B, "-20.00", "出", "77.00"),
                                    _back("10:00:00", amount="-20.00", balance="97.00")], 97),
     ("a row of no known account the day before", [_row("2030-05-31 12:00:00", D, "40.00", "进", "", own=""),
