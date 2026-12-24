@@ -357,3 +357,61 @@ def test_an_upgrade_rereads_a_cut_account_and_reverts(client, database, make_cas
     assert current() == {SPACED} and status(client, case)["revert_available"]
     assert revert_current(client, case).status_code == 200
     assert current() == {"6222"}
+
+
+# F88: an own column blank in every row ------------------------------------
+
+SPLIT_HEAD = ["交易时间", "本方账号", "本方户名", "收入金额", "支出金额", "余额", "对方账号", "对方户名"]
+
+
+def split_rows(own="", holders=("", "", ""), blank="", day=1):
+    return [[f"2024-01-0{day} 10:00:00", own, holders[0], "100.00", blank, "1100.00", "SYN-0002", "李四"],
+            [f"2024-01-0{day + 1} 10:00:00", own, holders[1], blank, "30.00", "1070.00", "SYN-0003", "王五"],
+            [f"2024-01-0{day + 2} 10:00:00", own, holders[2], "50.00", blank, "1120.00", "SYN-0002", "李四"]]
+
+
+def parsed(*rows, name="", version=True):
+    return table_import.parse(lines(*rows), suffix=".csv", _structure_reading=version, _source_name=name)
+
+
+@pytest.mark.parametrize("own", ["", "—", "-", "--", "/", "无", "NULL"])
+@pytest.mark.parametrize("blank", ["", "—", "0.00"])
+def test_an_own_column_blank_in_every_row_takes_the_account_stated_beside_the_table(own, blank):
+    rows = split_rows(own, blank=blank)
+    for plan in (parsed(["账号：" + CARD], SPLIT_HEAD, *rows), parsed(SPLIT_HEAD, *rows, name=CARD + "流水.csv")):
+        assert [(row["self_account"], str(row["amount"])) for row in plan["rows"]] == [
+            (CARD, "100.00"), (CARD, "30.00"), (CARD, "50.00")]
+        assert [row["payee_account"] == CARD for row in plan["rows"]] == [True, False, True]
+
+
+def test_a_blank_own_column_takes_no_account_the_source_does_not_settle():
+    accepted = lambda *rows, **options: parsed(*rows, **options)["stats"]["ok"]
+    rows = split_rows("—")
+    assert accepted(SPLIT_HEAD, *rows) == 0
+    assert accepted(["账号：" + CARD], ["账号：" + OTHER], SPLIT_HEAD, *rows) == 0
+    assert accepted(["账号：6222****0018"], SPLIT_HEAD, *rows) == 0
+    # One written number leaves the column to its rows.
+    assert accepted(["账号：" + CARD], SPLIT_HEAD, *split_rows(OTHER)[:1], *rows[1:]) == 1
+    # Several holders, or another than the one stated, are not one account's rows.
+    assert accepted(["账号：" + CARD], SPLIT_HEAD, *split_rows("—", ("张三", "李四", "张三"))) == 0
+    assert accepted(["户名：张三"], ["账号：" + CARD], SPLIT_HEAD, *split_rows("—", ("李四",) * 3)) == 0
+    assert accepted(["户名：张三"], ["账号：" + CARD], SPLIT_HEAD, *split_rows("—", ("张三",) * 3)) == 3
+    # A source read by the version before keeps its rows as they were.
+    assert accepted(["账号：" + CARD], SPLIT_HEAD, *rows, version=11) == 0
+
+
+def test_a_blank_own_column_goes_on_over_a_reprinted_header_and_never_to_another_account():
+    first, second = split_rows("—"), split_rows("—", day=5)
+    head = ["账号：" + CARD]
+    assert parsed(head, SPLIT_HEAD, *first, SPLIT_HEAD, *second)["stats"]["ok"] == 6
+    assert parsed(head, SPLIT_HEAD, *first, head, SPLIT_HEAD, *second)["stats"]["ok"] == 6
+    plan = parsed(head, SPLIT_HEAD, *first, ["账号：" + OTHER], SPLIT_HEAD, *second)
+    assert [row["self_account"] for row in plan["rows"]] == [CARD] * 3
+
+
+def test_a_blank_own_column_is_booked_under_the_account_above_it(client, make_case):
+    case = make_case()
+    view = preview(client, case, lines(["户名：张三"], ["账号：" + CARD], SPLIT_HEAD, *split_rows("—")))
+    assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (3, 0)
+    _job, flows, _stats = committed(client, case, view)
+    assert own_accounts(flows) == {CARD} and len(flows) == 3

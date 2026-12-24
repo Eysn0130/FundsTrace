@@ -509,3 +509,53 @@ def test_flags_against_one_account_tell_nothing_of_another():
 def test_a_total_above_every_posting_is_held(turned):
     assert sorted_out([total("收入合计", "421.00", "1194.18", time="2025-10-11 23:10:09"), *deposit(turned)])[0] == [
         "unresolved", *["accepted"] * 10]
+
+
+# F87: a total that names the date or page it closes ----------------------
+
+DATED = ["1月份合计", "1月合计", "一月份合计", "2025年1月合计", "2025年1月份收入合计", "25年1月小计", "2025-01合计", "2025.01.01-2025.01.31合计",
+         "202501合计", "1月1日至1月31日合计", "截至1月31日累计", "1-3月合计", "第一季度合计", "上半年合计", "2025年度总计", "第1页合计", "第一页小计",
+         "合计(1月)", "【1月份合计】", "1月份合计:", "1月份合计16笔", "合计(16笔)", "合计:5000.00", "1 月 份 合 计", "1月份共计", "共计", "1月份合计数"]
+
+
+@pytest.mark.parametrize("word", DATED)
+def test_a_total_naming_the_period_it_closes_is_read_as_any_total(word):
+    equal = read([HEAD, *ROWS, total(word, INCOME)], suffix=".csv")
+    assert (len(equal["rows"]), last(equal)) == (24, ("non_transaction", "total_line"))
+    for balance in (None, LAST):
+        other = read([HEAD, *ROWS, total(word, balance=balance)], suffix=".csv")
+        assert (len(other["rows"]), last(other)) == (24, ("unresolved", "total_line_pending"))
+    # A row whose balance moves by its own amount is a payment, whatever it says.
+    paid = read([HEAD, *ROWS, total(word, balance=str(Decimal(LAST) + 5000))], suffix=".csv")
+    assert len(paid["rows"]) == 25
+
+
+@pytest.mark.parametrize("word", ["1月份货款合计", "1月工资", "1月份", "合成甲1月合计", "房租1月合计", "合计合成甲", "1月合计欠款", "累计积分", "到账合计"])
+def test_a_summary_that_says_more_than_a_period_and_a_total_is_counted(word):
+    assert len(read([HEAD, *ROWS, total(word)], suffix=".csv")["rows"]) == 25
+
+
+def test_a_total_word_in_the_name_column_names_nobody():
+    for word in ("合计", "1月份合计", "累计"):
+        row = total(None, INCOME)
+        row[7] = word
+        assert (len((plan := read([HEAD, *ROWS, row], suffix=".csv"))["rows"]), last(plan)) == (24, ("non_transaction", "total_line"))
+        # Beside a number or an account it is a payment, as before.
+        for place in (6, 8):
+            named = [*row]
+            named[place] = "SYN-X9"
+            assert len(read([HEAD, *ROWS, named], suffix=".csv")["rows"]) == 25
+
+
+def test_dated_totals_of_several_months_each_close_their_own():
+    months = [[f"2025-0{1 + number // 8}-{number % 8 + 1:02d} 10:00:00", *row[1:]] for number, row in enumerate(ROWS)]
+    sums = [str(sum(Decimal(row[3]) for row in months[start:start + 8] if row[2] == "收入")) for start in (0, 8, 16)]
+    rows = [line for month in range(3) for line in (*months[month * 8:month * 8 + 8], total(
+        f"{month + 1}月份合计", sums[month], time=f"2025-0{month + 1}-28"))]
+    plan = read([HEAD, *rows], suffix=".csv")
+    assert len(plan["rows"]) == 24
+    assert [record["reason_code"] for record in plan["records"]].count("total_line") == 3
+
+
+def test_an_original_read_by_v11_keeps_its_dated_totals_as_it_did():
+    assert len(read([HEAD, *ROWS, total("1月份合计", INCOME)], suffix=".csv", version=11)["rows"]) == 25

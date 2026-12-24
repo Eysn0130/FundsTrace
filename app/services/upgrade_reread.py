@@ -175,13 +175,19 @@ from .cases import ServiceError
 #      ledger's own heading withholds nothing.
 #      posting-identity-v12: two rows that both write a transaction number, or a
 #      balance after the posting, and write them differently are two postings.
-REREAD_GENERATION = 35
+#  46  table-structure-reading-v12 (36 to 45 belong to changes under way beside this
+#      one). F87: a total that names the date or page it closes, or how many rows and
+#      how much (7月份合计, 第1页小计, 合计(3笔)), is read as 合计 is, also in a name
+#      column. F88: own account and card columns blank in every transaction row are
+#      read as no such column, so the account stated above the header or in the file
+#      or sheet name is every row's own.
+REREAD_GENERATION = 46
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {35: "1b50f8224481a74efdc49a0095e4bd1f"}
+READINGS_PINNED = {46: "9c7fc2fdad9ec3304b7d4e0669273ef1"}
 
 
 def readings_digest():
