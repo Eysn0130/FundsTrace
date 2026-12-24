@@ -5826,6 +5826,14 @@ def _no_entry(text):
     return word in _NO_ENTRY or bool(re.fullmatch(r"[-\u2010-\u2015\u2212_/\\.·\s]+", word))
 
 
+def _flag_mark(row, candidates):
+    """What the row's own flag says of a reversal (贷-冲正), as a mark column would."""
+    if not table_structure_reading.fixed_headings():
+        return None
+    stated = (table_amount_sign.compound_flag(_enum(_value(row, item))) for item in candidates.get("direction", ()))
+    return next((found["mark"] for found in stated if found and found["mark"]), None)
+
+
 def _sign_words(row, candidates):
     """The summary and type cells the amount-sign reading takes its words from."""
     cells = ((_norm(item.get("source_name", "")), _text(_value(row, item)))
@@ -7552,7 +7560,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         split_amount = Decimal("0.00")
     direction_values = []
     unproved_payment_marker = unread_flag = False
-    flag_code = None
+    flag_code, flag_currencies = None, set()
     for candidate in candidates.get("direction", []):
         raw = _value(row, candidate)
         if candidate.get("coded_bank_csv") or (candidate.get("declared_dc")
@@ -7566,6 +7574,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         value = _enum(raw)
         if _no_entry(value) and not (value == "-" and amount_sign is not None and amount_sign.get("plus_written")):
             continue
+        if (amount_sign is not None and table_structure_reading.fixed_headings()
+                and (stated := table_amount_sign.compound_flag(value)) and stated["currency"]):
+            flag_currencies.add(stated["currency"])
         if (candidate.get("literal_payment_direction") and value not in _PAYMENT_DIRECTION_VALUES
                 and not (amount_sign is not None and value.isdigit())):
             unproved_payment_marker |= bool(value)
@@ -7971,6 +7982,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             issues.append("invalid_currency")
         else:
             currencies.append(currency)
+    if flag_currencies:
+        # 借-人民币, 贷-USD: the flag writes the row's currency out, as a currency cell does.
+        currencies.extend(sorted(flag_currencies))
+        signs_only = country_only = coded_only = False
     if len(set(currencies)) > 1:
         issues.append("invalid_currency")
     required_currency = corroborate_trade_clock or any(
@@ -13079,7 +13094,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
                                  "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)),
                                  "mark": next(filter(None, (table_amount_sign.marked(_norm(headers[column]), _text(row[column]))
-                                                            for column in _reversal_mark_columns(headers) if column < len(row))), None)}
+                                                            for column in _reversal_mark_columns(headers) if column < len(row))),
+                                              _flag_mark(row, row_money_candidates))}
                                 if sign_reading else None)
 
                 def read_row(reading, chain_direction=None):
