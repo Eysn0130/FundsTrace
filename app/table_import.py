@@ -4046,6 +4046,11 @@ def _cell_kind(text):
 _FEE_OR_MONEY = re.compile(_MONEY_WORD.pattern + r"|费用?$")
 
 
+def _same_number(left, right):
+    left, right = (unicodedata.normalize("NFKC", text).strip().replace(",", "") for text in (left, right))
+    return all(_cell_kind(text) in {"decimal", "digits", "number"} for text in (left, right)) and abs(Decimal(left)) == abs(Decimal(right))
+
+
 def _balance_joins(earlier, later, money, balances):
     """Whether the balances of two records in a row differ by an amount of one of them, None where either writes none.
 
@@ -4066,14 +4071,16 @@ def _cut_tail(rows, start, last, candidates, *, ended):
     """The blank cells ``last``, the last transaction record, lost at its end (F84), 0 when anything else may be missing.
 
     A file stripped of its trailing blanks ends in a written cell. A cell
-    missing further left would move the rest: so a time, amount or flag must be
-    written the way some transaction above writes that column. A balance that
-    goes on from the row above shows that nothing moved. Without it what was
-    lost must be blank in every full record, no balance or fee may be absent
-    where one is written above, no balance may break off, and where the right
-    one of two split amounts is blank the text beside them must be written in
-    the same columns as in some transaction of that side. A file that does not
-    end its last line may have been cut inside its last cell.
+    missing further left would move the rest: so a time, amount, flag or
+    account must be written the way some transaction above writes that column,
+    and no text or long number stand among other numbers. A balance that goes
+    on from the row above shows that nothing to its left moved. Without it what
+    was lost must be blank in every full record, the own account one written
+    above, no balance or fee absent where one is written above, no balance may
+    break off, and where the right one of two split amounts is blank the text
+    beside them must be written in the same columns as in some transaction of
+    that side. A file that does not end its last line may have been cut inside
+    its last cell.
     """
     width = len(rows[start])
     row = rows[last]
@@ -4092,26 +4099,44 @@ def _cut_tail(rows, start, last, candidates, *, ended):
         return 0
     # Page lines and subtotals show nothing of how a transaction is written.
     money, numeric = columns(("amount", "income_amt", "expense_amt")), {"decimal", "digits", "number"}
-    above = [other[:len(row)] for other in full if any(other[column].strip() for column in times)
-             and any(_cell_kind(other[column]) in numeric for column in money)]
+    entries = [other for other in full if any(other[column].strip() for column in times)
+               and any(_cell_kind(other[column]) in numeric for column in money)]
+    above = [other[:len(row)] for other in entries]
     kinds = [[_cell_kind(cell) for cell in other] for other in above]
     row_kinds = [_cell_kind(cell) for cell in row]
     balances = [column for column in columns(("balance",)) if column < len(row)]
     joined = [_balance_joins(earlier, later, money, balances) for earlier, later in zip(above, [*above[1:], row])]
-    # A balance that goes on from the row above stands where it was written, and so do the amounts.
-    shown = bool(joined and joined[-1])
-    if any(row_kinds[column] not in {other[column] for other in kinds}
-           for column in (entry if shown else placed)
-           if column < len(row) and not (row_kinds[column] == "blank" and column in times)):
-        return 0
+    # A balance that goes on from the row above stands where it was written, and so does all to its left.
+    shown = bool(joined and joined[-1]) and max(columns(_ENTRY_FIELDS) - columns(("currency", "status"))) < min(balances)
+    if shown and any(_same_number(row[amount], row[balance]) for amount in money for balance in balances):
+        # Another balance written to the right may have moved here, and the balance into the amount.
+        if any(other[column] in {"decimal", "digits"} and (column >= len(row) or row_kinds[column] not in {"decimal", "digits"})
+               for other in (list(map(_cell_kind, cells)) for cells in entries)
+               for column in range(max(balances) + 1, width) if column not in placed):
+            return 0
+    for column, kind in enumerate(row_kinds):
+        written = {other[column] for other in kinds}
+        if column not in placed:
+            # A column of numbers holds no text, and a long number stands where such numbers are written.
+            written.discard("blank")
+            if kind != "blank" and (written and written <= numeric and kind not in written
+                                    or kind == "number" and kind not in written):
+                return 0
+        elif kind not in written and not (kind == "blank" and (column in times or shown and column not in entry)):
+            return 0
     if not shown:
         if joined and joined[-1] is False and False not in joined[:-1]:
             return 0
         if any(cell.strip() for other in full for cell in other[len(row):]):
             return 0
+        # The counterparty's account may have moved into the place of the own one.
+        if any(row[column].strip() and row[column].strip() not in {other[column].strip() for other in above}
+               for column in columns(("self_account", "self_card"))):
+            return 0
         if any(row_kinds[column] == "blank" and any(other[column] != "blank" for other in kinds) for column in balances):
             return 0
         if any(kind not in numeric and (any(other[column] == "decimal" for other in kinds)
+                                        or kinds and all(other[column] in numeric for other in kinds)
                                         or kind != "blank" and _FEE_OR_MONEY.search(rows[start][column].strip()))
                for column, kind in enumerate(row_kinds) if column not in placed):
             return 0

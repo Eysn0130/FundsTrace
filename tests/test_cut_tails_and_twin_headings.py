@@ -217,6 +217,37 @@ def test_a_balance_that_goes_on_shows_that_only_the_end_was_lost(client, make_ca
     assert held(read(client, make_case, tsv(head, *rows, end=end))[0]) == {(4, "row_width")}
 
 
+PARTY = "20010000000000000026"
+MOVED = {
+    "another balance to the right": ("本方账号|交易日期|收付标志|交易金额|账户余额|可用余额|摘要", [
+        f"{OWN}|2024-01-05|出|45.00|854.50|854.50|费用"], f"{OWN}|2024-01-04|出|899.50|899.50"),
+    "own account right of the balance": ("交易日期|收付标志|交易金额|账户余额|本方账号|对方账号|对方户名|摘要", [
+        f"2024-01-03|进|1200.00|1200.00|{OWN}|{PARTY}|合成甲|转存", f"2024-01-04|出|300.50|899.50|{OWN}|{PARTY}|合成甲|消费"],
+        f"2024-01-05|出|45.00|854.50|{PARTY}|合成乙|费用"),
+    "split amounts right of the balance": ("本方账号|交易日期|账户余额|支出|收入|摘要|备注", [
+        f"{OWN}|2024-01-05|899.50|45.00||消费|y", f"{OWN}|2024-01-04|944.50|300.50||消费|y"], f"{OWN}|2024-01-03|1245.00|300.50||利息"),
+    "counterparty account": ("本方账号|交易日期|收付标志|交易金额|账户余额|对方账号|对方户名|摘要", [
+        f"{OWN}|2024-01-03|进|1200.00|1200.00|{PARTY}|合成甲|转存", f"{OWN}|2024-01-04|出|300.50|899.50|{PARTY}|合成甲|消费"],
+        f"{OWN}|2024-01-05|出|45.00|854.50|合成乙|费用"),
+    "teller number": ("本方账号|交易日期|收付标志|交易金额|柜员号|摘要|备注", [
+        f"{OWN}|2024-01-03|进|1200|10086|转存|", f"{OWN}|2024-01-04|出|300|10087|消费|"], f"{OWN}|2024-01-05|出|10088|费用|季度"),
+    "fee beside a teller number": ("本方账号|交易日期|收付标志|交易金额|手续费|柜员号|摘要|备注|对方户名", [
+        f"{OWN}|2024-01-03|出|718.71||10081|消费|季度|"], f"{OWN}|2024-01-04|出|0.50|10083|||合成乙公司"),
+    "balance of a split table": ("本方账号|交易日期|支出|收入|账户余额|手续费|对方账号|对方户名|摘要|备注", [
+        f"{OWN}|2024-01-03|0|89656|589656||||转存|", f"{OWN}|2024-01-04|21424|0||0|{PARTY}|合成乙|消费|"],
+        f"{OWN}|2024-01-05|0|498681|0|{PARTY}||消费|季度"),
+    "own account without a balance": ("交易日期|收付标志|交易金额|本方账号|对方账号|对方户名|摘要|备注", [
+        f"2024-01-03|进|1200.00|{OWN}|{PARTY}|合成甲|转存|", f"2024-01-04|出|300.50|{OWN}|||消费|"], f"2024-01-05|出|45.00|{PARTY}||费用|季度"),
+}
+
+
+@pytest.mark.parametrize("case", MOVED)
+def test_cells_moved_by_a_missing_one_are_never_booked(client, make_case, case):
+    head, rows, last = MOVED[case]
+    summary, *_ = read(client, make_case, "\n".join([head, *rows, last, ""]).replace("|", "\t").encode())
+    assert summary["accepted"] == len(rows) and held(summary) == {(len(rows) + 2, "row_width")}
+
+
 def test_a_fee_is_not_booked_as_the_amount_that_is_missing(client, make_case):
     head = ["本方账号", "交易日期", "收付标志", "交易金额", "手续费", "摘要", "备注"]
     rows = [[OWN, "2024-01-03", "进", "1200.00", "0.50", "转存", ""], [OWN, "2024-01-04", "出", "300.50", "0.50", "消费", ""]]
