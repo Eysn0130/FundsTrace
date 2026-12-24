@@ -368,6 +368,24 @@ it('reopens an automatically imported single table for review without adopting a
   expect(client.repreview).not.toHaveBeenCalled();
 });
 
+it.each([['model_verified', true], ['header_alias', false]])(
+  'offers another look at any column adopted unaided once its confirmed import is done (%s)', async (basis, offered) => {
+    const client = clientFor([{ planned: true, decisions: [] }]);
+    const source = { ...confirmed, table_summary: { ...confirmed.table_summary!,
+      mapping_evidence: confirmed.table_summary!.mapping_evidence!.map(entry =>
+        entry.field === 'self_account' ? { ...entry, basis } : entry) } };
+    client.preview = vi.fn(async () => source);
+    client.job = vi.fn(async () => ({ case_id: '1', import_id: preview.import_id, stage: 'done', source_available: true,
+      result: { ok: 2, batch_id: '45', source_id: preview.import_id, table_summary: source.table_summary } })) as unknown as FundsCaseClientV1['job'];
+    client.previewLateColumns = vi.fn();
+    const imported = show(client);
+    await screen.findByText(/已识别 3 \/ 3 个字段/);
+    fireEvent.click(screen.getByRole('button', { name: '开始导入' }));
+    await waitFor(() => expect(imported).toHaveBeenCalledTimes(1));
+    if (offered) await screen.findByRole('button', { name: '重新核对字段' });
+    else expect(screen.queryByRole('button', { name: '重新核对字段' })).toBeNull();
+  });
+
 it('does not present an old later-region suggestion under a first-region label', async () => {
   const later = { ...decision('model_header_choice'), position: 'old-later', field: 'counter_name' as const,
     scope: { ...decision('model_header_choice').scope, header_row: 4, region_last_row: 9 } };

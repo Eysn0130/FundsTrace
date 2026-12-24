@@ -565,13 +565,6 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                "packet_version": import_columns.COLUMN_VERSION, "column_context": "roles-and-memory-v9",
                "question_version": import_columns.COLUMN_VERSION, "fields": ",".join(scope["fields"]),
                "threshold": str(import_columns.THRESHOLD), "preview_revision": revision}
-    # The unit an assessed conclusion must be calibrated under before it may enter without the user.
-    unit = (DOMAIN, import_assessed.question(narrowed), calibration.model_revision(runtime(), review.REVIEW_VERSION))
-    calibrated = calibration.binding(*unit)
-    reviews_calibrated = calibration.reviews_measured(*unit)
-    if calibrated != "unmeasured":
-        binding["calibration"] = calibrated
-
     if narrowed:
         binding["question_version"] = import_columns.SCOPED_QUESTION_VERSION
         binding["region_fields"] = ",".join(scope["region_fields"])
@@ -579,6 +572,20 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         binding["proof_version"] = import_proofs.PROOF_VERSION
         if DIRECTION_HINT_VERSION and not narrowed:
             binding["direction_hint"] = DIRECTION_HINT_VERSION
+
+    def rebind():
+        nonlocal unit, calibrated, reviews_calibrated
+        # The unit an assessed conclusion must be calibrated under before it may enter without the user.
+        unit = (DOMAIN, import_assessed.question(narrowed),
+                calibration.model_revision(runtime(), review.REVIEW_VERSION))
+        calibrated = calibration.binding(*unit)
+        reviews_calibrated = calibration.reviews_measured(*unit)
+        granted.clear()
+
+    # The whole-column check of each answer that reached it, and the calibrated entry it passed.
+    checks, granted = {}, {}
+    unit = calibrated = reviews_calibrated = None
+    rebind()
 
     def evidence():
         if isinstance(asked, str):
@@ -594,6 +601,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         # each submission independently; the queue compares the frozen copy
         # again before the lease and at adoption.
         current = {**binding, "review": review.binding(runtime(), measured=review_measured)}
+        if calibrated != "unmeasured":
+            current["calibration"] = calibrated
         if current["review"] != "none":
             from . import evidence_import
             current.update(investigation=investigate.VERSION, column_tools=evidence_import.VERSION,
@@ -604,8 +613,6 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     # is in and before adoption: reading the whole region back can take as long
     # as the preview's parse and must not run under the database lock adoption holds.
     shapes = {}
-    # The whole-column check of each answer that reached it, and the calibrated entry it passed.
-    checks, granted = {}, {}
 
     def assess(field):
         """`claims.Verified` over the whole region, or "stale"."""
@@ -883,7 +890,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         _stage(case_id, import_id, revision, position, staged)
         return None
 
-    item = Pending(int(case_id), DOMAIN, position, evidence, answer, adopt, suggestion_only=True)
+    item = Pending(int(case_id), DOMAIN, position, evidence, answer, adopt, suggestion_only=True, rebind=rebind)
     return item
 
 

@@ -5,12 +5,13 @@ from app import db
 from app.services import import_column_decision
 from app.services.decisions import calibration
 from test_automatic_table_import import preview
+from test_cross_source_support import register
 from test_decisions_import_queue import models  # noqa: F401
 from test_folder_evidence import complete
-from test_import_column_apply import active_sources
+from test_import_column_apply import active_sources, finished
 from test_import_column_decision import repreview
 from test_import_summary_agreement import _ledger, _offers, _submit, measured  # noqa: F401
-from test_mirror_free_text_orders import listing
+from test_mirror_free_text_orders import A, B, book, listing, plain_bookends
 
 
 def _same_clock():
@@ -64,6 +65,34 @@ def test_independent_serials_preserve_both_postings_and_the_held_physical_rows(
     client.delete(f"/api/v1/cases/{case}/sources/{view['import_id']}/operation",
                   params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
     assert not active_sources(case) and not listing(client, case)["items"]
+
+
+@pytest.mark.xfail(reason="mirror pairs still take a number a person typed into a summary (第一期/第二期) for a "
+                          "different transaction; a separate change to the pairing drops that rule")
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("payer_first", [False, True])
+def test_an_adopted_summary_never_splits_one_transfer_by_the_words_typed_in_it(
+        client, make_case, measured, payer_first, late):
+    case = make_case()
+    payer = book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", "第一期货款", "SYN-W2-001")])
+    payee = book("payee.csv", B, A, "贷", [("2026-01-02 10:00:30", "100.00", "600.00", "第二期货款", "SYN-W2-001")])
+    (first, second) = (payer, payee) if payer_first else (payee, payer)
+    register(client, case, first)
+    plain_bookends(client, case, (1000, 500), (899, 601))
+    view = preview(client, case, second[1].replace("摘要".encode(), "业务附言".encode()), second[0])
+    [offer] = _offers(client, case, view)
+    if late:
+        assert complete(client, case, view, ready=True)["stage"] == "done"
+        assert _graph(client, case, "100.00") == (1, "100.00", [], [])
+        applied = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions/apply", json={
+            "column_decisions": [{"receipt_id": offer["position"], "confirmed_by_user": False}],
+            "ready_revision": view["ready_evidence"]["revision"]}).raise_for_status().json()
+        assert applied["committed"]
+        assert finished(client, case, applied["import_id"])["stage"] == "done"
+    else:
+        ready = _submit(client, case, view, offer).raise_for_status().json()
+        assert complete(client, case, ready, ready=True)["stage"] == "done"
+    assert _graph(client, case, "100.00") == (1, "100.00", [], [])
 
 
 @pytest.mark.parametrize("replaced", [False, True])

@@ -136,9 +136,8 @@ def test_a_summary_adopted_unaided_cannot_book_an_earlier_import_again(
     view = preview(client, case, _data(ending="\r\n"))
     [decision] = _offers(client, case, view)
     assert decision["admission"] == "auto"
-    ready = _submit(client, case, view, decision)
-    if ready.status_code < 400:
-        _complete(client, case, ready.json())
+    again = _complete(client, case, _submit(client, case, view, decision).raise_for_status().json())
+    assert (again["ok"], again["table_summary"]["unresolved"]) == (0, 4)
     _assert_book(database, case, 4, "11.00")
 
 

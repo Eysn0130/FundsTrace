@@ -125,7 +125,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     && (item.preview?.ready_evidence?.revision || item.resume?.request?.ready_revision)
     && documents.length === 1 && documents[0].header_row != null
     && (item.preview?.automatic === true || !item.preview && item.resume?.source_available
-      || fields.some(field => field.agreed?.field === 'summary'));
+      || fields.some(field => field.agreed));
   function change(row: ColumnUseDecision, tick: boolean) {
     // Each original column can be confirmed for at most one field.
     const competing = suggestions.filter(other => matches(other, row.scope, row.column));
