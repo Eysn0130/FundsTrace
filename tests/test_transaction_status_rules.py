@@ -14,6 +14,9 @@ import json
 from openpyxl import Workbook
 import io
 
+import pytest
+
+from app import table_import
 from test_signed_amount_direction import _csv, _import, _money_flows, _records, _stats, _totals
 
 OWN, PEER = "0000WOWN", "0000WPEER"
@@ -244,11 +247,11 @@ def test_a_hold_word_is_settled_by_the_balances_in_whatever_column_it_stands(cli
 
 def test_without_balances_only_the_banks_type_of_a_row_makes_it_a_hold(client, make_case):
     """A type cell that is nothing but 冻结 is what the bank says of the row; the same word in the
-    summary, or a sentence that denies it, leaves the row counted with a question."""
+    summary leaves the row counted with a question, and a word that denies it asks nothing."""
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易类型", "摘要"]
     for number, (kind, summary, reason, asked) in enumerate((
             ("冻结", "货款", "limit_change", False), ("转账", "冻结", "transaction_valid", True),
-            ("并未冻结", "货款", "transaction_valid", True), ("转账", "无冻结措施", "transaction_valid", True),
+            ("并未冻结", "货款", "transaction_valid", False), ("转账", "无冻结措施", "transaction_valid", False),
             ("冻结手续费", "", "transaction_valid", True), ("转账", "司法扣划", "transaction_valid", False))):
         case_id = make_case(f"Hold without balance {number}")
         view, job = _import(client, case_id, "hold.csv", _csv(headers, [
@@ -268,3 +271,63 @@ def test_legacy_feedback_v9_reads_statuses_as_tables_do():
         transaction(**{"交易流水号": "SYN-V4", "交易是否成功": ""}),
         transaction(**{"交易流水号": "", "交易是否成功": ""})], account=False)), profile=feedback_import.PROFILE)
     assert [record["reason_code"] for record in plan["records"]] == ["failed_transaction", *["transaction_valid"] * 4]
+
+
+# The heading says what a column holds (user rulings of 2026-12-24): each heading below asks whether the row's
+# transaction went through, so a failure written there is one, and a cell that names none withholds nothing.
+
+FAILED, COUNTED, ASKED = "failed", "counted", "asked"
+STATES = ("交易状态", "状态", "入账状态", "业务状态", "支付状态", "订单状态", "记账结果", "处理结果", "是否成功", "交易成功标志")
+
+
+def _read(heading, value, *, beside=("成功",), balances=()):
+    """How a row whose ``heading`` cell is ``value`` is read among rows that say ``beside``."""
+    names = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", *(("余额",) if balances else ()), "备注", heading]
+    rows = [[f"2030-04-01 09:0{number}:00", OWN, PEER, f"{number + 1}.00", "出", *balances[number:number + 1], "货款", said]
+            for number, said in enumerate((value, *beside))]
+    plan = table_import.parse(_csv(names, rows), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True,
+                              _structure_reading=True)
+    record = next(record for record in plan["records"] if record["source_row"] == 2)
+    if record["disposition"] == "accepted":
+        return ASKED if "amount_sign_question" in record["details"] else COUNTED
+    return FAILED if record["reason_code"] == "failed_transaction" else record["reason_code"]
+
+
+@pytest.mark.parametrize("heading", STATES)
+def test_a_failure_in_any_column_that_names_the_outcome_is_one(heading):
+    for value in ("失败", "交易失败", "支付失败", "未成功", "已拒付", "已撤销", "交易作废", "未入账", "尚未记账"):
+        assert _read(heading, value) == FAILED, value
+    for value in ("", "-", "--", "/", "无", "成功", "交易成功", "已入账", "已支付", "处理完成", "正常", "未失败"):
+        assert _read(heading, value) == COUNTED, value
+    for value in ("处理中", "待核实", "余额不足", "9"):
+        assert _read(heading, value) == ASKED, value
+
+
+def test_yes_and_no_answer_the_heading():
+    for heading in ("是否成功", "交易是否成功", "是否交易成功", "是否入账", "是否到账", "成功标志"):
+        assert (_read(heading, "是"), _read(heading, "否"), _read(heading, "N")) == (COUNTED, FAILED, FAILED), heading
+    for heading in ("是否失败", "是否拒付", "交易是否失败", "失败标志"):
+        assert (_read(heading, "是", beside=("否",)), _read(heading, "否", beside=("否",))) == (FAILED, COUNTED), heading
+
+
+def test_a_reason_for_failure_and_a_reply_count_only_by_the_failure_they_write():
+    for heading in ("失败原因", "拒付原因", "交易失败原因"):
+        assert [_read(heading, value, beside=("",)) for value in ("交易失败", "未入账", "余额不足", "", "无", "0000", "交易成功")] == [
+            FAILED, FAILED, ASKED, COUNTED, COUNTED, COUNTED, COUNTED], heading
+    for heading in ("响应信息", "返回结果", "处理说明"):
+        assert [_read(heading, value, beside=("",)) for value in ("交易失败", "未入账", "代付失败退回", "柜面办理", "已撤销", "E07")] == [
+            FAILED, FAILED, COUNTED, COUNTED, COUNTED, COUNTED], heading
+
+
+def test_a_column_that_names_something_else_reports_no_outcome():
+    """The parties' words, the state of an account and the outcome of a query are not the transaction's."""
+    for heading in ("备注说明", "交易说明", "付款说明", "用途", "账户状态", "查询反馈结果", "核对状态", "退款状态"):
+        for value in ("失败", "交易失败", "否", "处理中"):
+            assert _read(heading, value) == COUNTED, (heading, value)
+
+
+def test_one_code_on_every_row_asks_nothing_and_a_different_one_does():
+    for heading in ("交易状态", "入账状态"):
+        assert _read(heading, "0", beside=("0", "0")) == COUNTED
+        assert _read(heading, "0", beside=("0", "9")) == ASKED
+        assert _read(heading, "0", beside=("0", "0"), balances=("9.00", "7.00", "4.00")) == COUNTED

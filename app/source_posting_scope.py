@@ -8,6 +8,7 @@ import unicodedata
 
 from . import posting_proposal, retained_directions as original, sheet_statements
 from . import table_import as table
+from . import table_status
 
 # The reading of posting statements, pinned with the reread generation
 # (services.upgrade_reread.readings_digest). 2: the parties write a
@@ -304,9 +305,9 @@ class PostingEvidence:
         self.success = set()
 
     def observe(self, path, header_row, headings, row, number, *, is_header=False, bound_columns=(),
-                booked=False, evidence=(frozenset(), {})):
-        """``booked``: the row was accepted as a transaction. ``evidence``, for the others: what of a transaction
-        their cells show, and their typed columns (table_import._row_evidence)."""
+                line=None, typed=()):
+        """``line``: what the row below the header is (sheet_statements.Section.read), whose typed columns are
+        ``typed`` (table_import._row_evidence)."""
         key = (path, header_row)
         section = self.sections.get(key)
         if section is None:
@@ -320,9 +321,8 @@ class PostingEvidence:
         # (sheet_statements). In any other row the outcome columns report on
         # the transaction, and no other cell states anything of its posting.
         entry = not self.notes and header_row is not None and not is_header
-        line = sheet_statements.PAYMENT if booked else section.kind(row, *evidence) if entry else None
         for i,cell in enumerate(row):
-            if entry and i not in section.outcomes and not section.speaks(i, line, evidence[1]):
+            if entry and i not in section.outcomes and not section.speaks(i, line, typed):
                 continue
             if i + 1 in bound_columns:
                 # A complete scale or endpoint declaration already has an
@@ -347,7 +347,9 @@ class PostingEvidence:
             # A summary or remark is read for a stated effect such as 拒付 or
             # 未入账. It is not the row's status field, and a cell that only
             # names a bank, this row or this table withholds nothing.
-            for scope,target,kind in _claims(raw,number,statement_field=nominated or header_row is None,
+            # 未失败 and 撤销失败 in an outcome cell record no failure of the transaction.
+            said = table_status.without_denials(raw) if entry and i in section.outcomes else raw
+            for scope,target,kind in _claims(said,number,statement_field=nominated or header_row is None,
                                              mention=False,failure_word=i not in notes or i in statuses,
                                              identifiers=self.notes):
                 if (entry and line != sheet_statements.SOURCE and i in section.outcomes

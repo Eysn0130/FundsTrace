@@ -1,0 +1,135 @@
+"""Holds, unreadable statuses and denials against the balances (user rulings of 2026-12-24).
+
+A row that a word or a status leaves in doubt counts, unless the balances show
+that it moved nothing: its own repeats the one before it, and without it the
+rows on either side still join by their own amounts. A gap beside it, or a
+balance that moved, never makes it a limit change. All values are synthetic
+and worked by hand.
+"""
+import csv
+import io
+import random
+
+import pytest
+
+from app import table_import
+
+OWN, PEER = "6200990000000001", "6200990000000002"
+HEAD = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "账户余额", "交易类型", "交易状态", "备注"]
+
+
+def row(time, flag, amount, balance, kind="转账", status="成功", note=""):
+    return [time, OWN, PEER, flag, amount, balance, kind, status, note]
+
+
+def read(rows, head=HEAD):
+    """For each row whether it counts ("A"), is a limit change ("x"), failed ("f"), waits for its status ("?") or else ("-")."""
+    raw = io.StringIO()
+    csv.writer(raw).writerows([head, *rows])
+    plan = table_import.parse(raw.getvalue().encode(), suffix=".csv", _ordinary_source_posting=True,
+                              _amount_sign=True, _structure_reading=True)
+    marks = {"limit_change": "x", "failed_transaction": "f", "unknown_status": "?"}
+    return "".join("A" if record["disposition"] == "accepted" else marks.get(record["reason_code"], "-")
+                   for record in plan["records"])
+
+
+def hours(rows):
+    return [[f"2026-07-01 {10 + place}:00:00", *cells[1:]] for place, cells in enumerate(rows)]
+
+
+HELD = [row("", "进", "500", "500"), row("", "出", "100", "500", "冻结"), row("", "进", "100", "500", "解冻"), row("", "出", "30", "470")]
+
+
+@pytest.mark.parametrize("day", ["", "2026-07-01", "2026-07-01 10:00:00"])
+def test_a_hold_and_its_release_move_nothing_in_either_order_of_the_page(day):
+    rows = [[day, *cells[1:]] for cells in HELD] if day else hours(HELD)
+    assert read(rows) == read(rows[::-1]) == "AxxA"
+
+
+def test_several_holds_in_a_row_and_at_the_end_of_the_table():
+    rows = [row("", "进", "500", "500"), row("", "出", "100", "500", "冻结"), row("", "出", "200", "500", "司法冻结"),
+            row("", "出", "50", "500", "圈存"), row("", "出", "30", "470")]
+    assert read(hours(rows)) == "AxxxA"
+    assert read(hours([*rows, row("", "出", "70", "470", "止付"), row("", "进", "70", "470", "预授权")])) == "AxxxAxx"
+    assert read(hours(HELD[:3])) == "Axx" and read(hours(HELD[:2])) == "Ax"
+
+
+def test_a_hold_whose_balance_moved_by_its_amount_is_a_payment():
+    """Four rows of a real ledger read as 余额未变 though each balance was the one before less the amount."""
+    rows = [row("", "进", "500", "500"), row("", "出", "100", "400", "冻结"), row("", "出", "50", "350", "止付"),
+            row("", "出", "70", "280", "圈存"), row("", "出", "30", "250", "预授权"), row("", "出", "10", "240")]
+    for time in ("", "2026-07-01", "2026-07-01 10:00:00"):
+        assert read([[time, *cells[1:]] for cells in rows] if time else hours(rows)) == "AAAAAA"
+    assert read(hours([row("", "进", "500", "500"), row("", "出", "100", "", "冻结"), row("", "出", "30", "370")])) == "AAA"
+
+
+@pytest.mark.parametrize("above", ["900", "1050", ""])
+def test_a_hold_below_a_gap_counts(above):
+    """Two rows of a real ledger: what stands above does not lead to the balance, and the next row goes on from it."""
+    rows = [row("", "进", "20", "880"), row("", "进", "20", above), row("", "出", "100", "300", "冻结"), row("", "出", "30", "270"),
+            row("", "出", "20", "250")]
+    assert read(hours(rows)) == "AAAAA"
+
+
+def test_a_balance_that_repeats_beside_a_gap_proves_nothing():
+    """The balance stands still, but the rows on either side do not join without the hold."""
+    assert read(hours([row("", "进", "20", "500"), row("", "出", "100", "500", "冻结"), row("", "出", "30", "120"),
+                       row("", "出", "20", "100")])) == "AAAA"
+
+
+@pytest.mark.parametrize("status,counts", [
+    ("未拒付", True), ("未失败", True), ("没有失败", True), ("无拒付", True), ("撤销失败", True), ("冲正失败", True), ("失败后重发成功", True),
+    ("", True), ("处理中", True), ("77", True), ("交易已撤销", False), ("交易作废", False), ("订单已取消", False), ("已关闭", False),
+    ("交易失败", False), ("未成功", False), ("已拒付", False), ("重发成功后失败", False), ("Declined", False), ("voided", False)])
+def test_only_a_recorded_failure_or_withdrawal_leaves_a_row_out(status, counts):
+    rows = hours([row("", "进", "500", "500"), row("", "出", "100", "400", status=status), row("", "出", "30", "370" if counts else "470")])
+    assert read(rows) == ("AAA" if counts else "AfA")
+
+
+def test_words_of_the_parties_cancel_nothing():
+    for words in ("交易已撤销", "交易作废", "交易失败", "已拒付", "未失败"):
+        assert read(hours([row("", "进", "500", "500"), row("", "出", "100", "400", note=words), row("", "出", "30", "370")])) == "AAA"
+
+
+@pytest.mark.parametrize("heading", ["是否失败", "是否拒付", "交易是否失败"])
+def test_a_column_that_asks_for_a_failure_is_read_the_other_way(heading):
+    head = [heading if name == "交易状态" else name for name in HEAD]
+    rows = hours([row("", "进", "500", "500", status="否"), row("", "出", "100", "500", status="是"), row("", "出", "30", "470", status="")])
+    assert read(rows, head) == "AfA"
+
+
+def test_a_status_that_cannot_be_read_waits_only_where_nothing_moved():
+    still = [row("", "进", "500", "500"), row("", "出", "100", "500", status="处理中"), row("", "出", "100", "500", status="处理中"), row("", "出", "30", "470")]
+    moved = [row("", "进", "500", "500"), row("", "出", "100", "400", status="处理中"), row("", "出", "100", "300", status="处理中"), row("", "出", "30", "270")]
+    assert (read(hours(still)), read(hours(moved))) == ("A??A", "AAAA")
+
+
+@pytest.mark.parametrize("kind,held", [("冻结", True), ("司法冻结", True), ("预授权撤销", True), ("冻结资金转入", False), ("圈存转账", False),
+                                       ("未冻结", False), ("转账", False)])
+def test_without_a_balance_column_only_the_banks_whole_type_makes_a_hold(kind, held):
+    head = [name for name in HEAD if name != "账户余额"]
+    rows = [cells[:5] + cells[6:] for cells in hours([row("", "进", "500", ""), row("", "出", "100", "", kind), row("", "出", "30", "", note=kind)])]
+    assert read(rows, head) == ("AxA" if held else "AAA")
+
+
+def test_no_payment_of_a_whole_ledger_is_ever_read_as_a_limit_change():
+    """Three hundred random ledgers with every row and balance present, in both orders of the page."""
+    for seed in range(300):
+        choose = random.Random(seed)
+        balance, rows, moves = choose.choice((0, 500, 1000)), [], []
+        amounts = choose.choice(([100, 50], [100, 200, 300], range(1, 400)))
+        clock = choose.choice(("2026-07-01 1{0}:00:00", "2026-07-0{0}", "2026-07-0{1}", "2026-07-01"))
+        for place in range(choose.randint(3, 8)):
+            doubt, amount, flag = choose.random() < .5, choose.choice(amounts), choose.choice("进出")
+            moving = not doubt or choose.random() < .4
+            if moving:
+                flag = "进" if balance < amount else flag
+                balance += amount if flag == "进" else -amount
+            word, where = choose.choice(("冻结", "解冻", "圈存", "止付")), choose.random()
+            rows.append(row(clock.format(place + 1, place // 3 + 1), flag, str(amount), str(balance), word if doubt and where < .5 else "转账",
+                            "处理中" if doubt and where > .8 else "成功", word if doubt and .5 <= where <= .8 else ""))
+            moves.append(moving)
+        if seed % 2:
+            rows.reverse()
+            moves.reverse()
+        assert not any(mark in "x?" for mark, moving in zip(read(rows), moves) if moving), (seed, rows, read(rows))

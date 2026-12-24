@@ -63,6 +63,7 @@ _ENGLISH_SCALE = re.compile(
     r"(?:k|mn|bn)(?:cny|rmb|usd|$)|[^()]{1,40}\(\d+(?:cny|rmb|usd)percount\))"
     r"|amounts?\((?:cny|rmb|usd)['’]0{3,}\)"
     r"|(?:amounts?shownare|amounts?are)\d+(?:\.\d+)?[%‰]of")
+_FOOTNOTE = re.compile(r"^(?:特别|重要|温馨)?(?:说明|提示|备注|附注|注释|注):")
 _WIDER_THAN_ROW = re.compile(r"出具|开具|签发|打印|全[表部]|整[表份]|各笔|每笔|所有|其余|其他|本表|本文件|后同")
 
 
@@ -81,7 +82,9 @@ def _statement(text):
         if "amount" in value and _ENGLISH_SCALE.search(value.replace("\u200b", "")):
             return "", "", ""
     if not _CUE.search(value):
-        return None
+        # A footnote's own opening (注：单位万元) hides no unit; what it applies to is asked.
+        opened = _FOOTNOTE.sub("", value, count=1) if unit_statement_reading.version() >= 3 else value
+        return ("", "", "") if opened != value and not _BASE_UNIT_CAPTION.fullmatch(opened) and _CUE.search(opened) else None
     match = _ASSIGN.fullmatch(value)
     if not match:
         return "", "", ""
@@ -114,28 +117,15 @@ def bank_activity_label(value):
 
 
 def _remark_cells(rows, profile):
-    """``remarked`` for a sheet by its own headings, found once: a function of (row, column), both from 1."""
-    found = []
+    """For a sheet read by its own headings: whether what a cell (row, column, from 1) says of units is a remark (v3)."""
+    from .sheet_statements import payment_words
 
-    def regions():
-        header = source._locate_header(rows, profile)[0]
-        if header is None:
-            return [], []
-        starts, maps = [header + 1], [source._candidates(rows[header], profile)]
-        for number in range(header + 2, len(rows) + 1):
-            if rows[number - 1] and source._later_header(rows[number - 1], maps[-1], profile):
-                starts.append(number)
-                maps.append(source._candidates(rows[number - 1], profile))
-        return starts, maps
-
-    def told(number, column):
-        if not found:
-            found.append(regions())
-        starts, maps = found[0]
-        place = bisect_right(starts, number) - 1
-        return (place >= 0 and starts[place] != number
-                and remarked(rows[number - 1], column - 1, maps[place], rows[starts[place] - 1]))
-    return told
+    header = source._locate_header(rows, profile)[0]
+    if header is None:
+        return lambda *_: False
+    candidates = source._candidates(rows[header], profile)
+    spoken, places = payment_words(rows, header, candidates, profile), unit_places(candidates, rows[header])
+    return lambda number, column: column - 1 not in places and spoken(number, column)
 
 
 def unbound_workbook_units(sheets, profile):
@@ -439,6 +429,8 @@ _UNIT_NOTE_HEADERS = frozenset(("单位说明", "计量说明", "币额说明", 
 
 
 def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None):
+    from .sheet_statements import payment_words
+
     if first is None:
         return {}
     # A verified merged heading such as 收支发生额(分) already binds
@@ -530,13 +522,16 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             notice = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
             if notice and re.match(r"[0-9]{6,16},[一-鿿]", notice[2]) and _business_note(value):
                 reference_slots.add((region, col, notice[1]))
+    spoken = payment_words(rows, first, initial, profile)
     for pos, col, (scope, subject, unit), value in claims:
         region = boundaries[max(bisect_right(boundaries, pos) - 1, 0)]
         if pos in boundaries:
             continue
-        # The user's ruling of 2026-12-24: the amount is the unit. In a transaction row only an amount, currency or
-        # unit column, or a column named for the unit, states one.
-        if pos > region and remarked(rows[pos - 1], col - 1, maps[region], rows[region - 1]):
+        # The user's ruling of 2026-12-24: the amount is the unit. In a transaction row, whole or broken, only an
+        # amount, currency or unit column, or a column named for the unit, states one.
+        if pos > region and (remarked(rows[pos - 1], col - 1, maps[region], rows[region - 1])
+                             or unit_statement_reading.version() >= 3 and spoken(pos, col)
+                             and col - 1 not in unit_places(maps[region], rows[region - 1])):
             continue
         if (unit_statement_reading.version() >= 3 and pos > region and col - 1 not in unit_places(maps[region], rows[region - 1])
                 and (kind := line_kind(rows[pos - 1], maps[region], col - 1)) in {"broken", "unclear"}):

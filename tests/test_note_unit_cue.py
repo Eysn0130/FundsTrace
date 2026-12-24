@@ -67,9 +67,9 @@ def amounts(raw, suffix=".csv"):
 @pytest.mark.parametrize("time", ["", "07/02/2026 10:02:00", "2026-07-04 10:00:00", "未知"])
 @pytest.mark.parametrize("money", ["", "CNY20.00", "RMB 20", "20.00-", "未知"])
 def test_a_badly_written_posting_scales_no_other(note, time, money):
-    """With neither a time nor an amount that is read the row proves nothing: the table is held, never scaled."""
+    """The user's ruling of 2026-12-24: a remark holds no other row; a broken posting waits alone."""
     read = amounts(table(f"{time},SYN-BOOK,SYN-PEER,出,{money},CNY,{note}"))
-    assert read[:3] == ([] if time in ("", "未知") else ["30.00", "50.00", "10.00"])
+    assert read[:3] == ["30.00", "50.00", "10.00"]
 
 
 @pytest.mark.parametrize("line", [
@@ -193,17 +193,15 @@ def test_a_total_that_may_be_a_payment_holds_nothing_where_the_heading_states_th
     assert amounts(raw)[:3] == ["30.00", "50.00", "10.00"]
 
 
-# Review of 47856e62: what is neither a posting nor a line of its own scales nothing and holds the table for a question.
+# Review of 47856e62: a broken posting scales nothing, and by the ruling of 2026-12-24 holds nothing either.
 @pytest.mark.parametrize("time,amount", [("", "-10.00"), ("同上", "-10.00"), ("2026-07-03 10:00:00", ""), ("2026-07-03", "未知"), ("", "")])
 @pytest.mark.parametrize("note", TABLE_NOTES)
 def test_a_broken_line_of_a_personal_statement_never_scales_the_others(time, amount, note):
     raw = "\n".join(("账号：6217000000000001001", "交易时间,交易金额,余额,对方账号,对方户名,摘要,备注", "2026-07-01 10:00:00,-30.00,170.00,,,取现,",
                      "2026-07-02 10:00:00,-50.00,120.00,,,取现,", f"{time},{amount},110.00,,,取现,{note}", "")).encode()
     plan = table_import.parse(raw, suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE, _structure_reading=True, _amount_sign=True)
-    assert plan["rows"] == []
-    # The reason names the very line, and the unit is asked.
-    assert any("R5C7" in str(record["details"]) for record in plan["records"] if record["source_row"] == 3)
-    assert [(item["field"], item["reason_code"]) for item in plan["documents"][0][table_import.COLUMN_QUESTIONS]] == [("amount", "unknown_unit")]
+    assert [str(row["amount"]) for row in plan["rows"]][:2] == ["30.00", "50.00"]
+    assert not any(record["reason_code"] == "unknown_unit" for record in plan["records"])
 
 
 @pytest.mark.parametrize("line", ["2026-08-01 12:00:00,,,,,共4笔,,,,", "2026-08-01,,,,,共4笔,,CNY,,", "2026-08-01,,,,,4,,NULL,,", "2026-08-01,,,,,4,,,,"])
@@ -221,10 +219,29 @@ def test_only_a_unit_written_for_the_amounts_themselves_settles_an_unclear_line(
     assert [str(row["amount"]) for row in plan["rows"]] == (["30.00", "50.00"] if booked else [])
 
 
-@pytest.mark.parametrize("place", [0, 5, 10])
+@pytest.mark.parametrize("place", [0, 5])
 def test_a_line_of_its_own_speaks_for_the_table(place):
     line = ",".join("本表金额以万元列示" if index == place else "" for index in range(11))
     assert amounts(ledger(line)) in (["300000.00", "500000.00", "100000.00"], [])
+
+
+def test_a_remark_alone_below_a_posting_goes_on_from_it_and_elsewhere_speaks_for_the_table():
+    """Must-fix 3 of the first review of PR 513: a wrapped remark multiplied every row by ten thousand."""
+    line, blank = "," * 10 + "本表金额以万元列示", "," * 10
+    plain, scaled = ["30.00", "50.00", "10.00"], ["300000.00", "500000.00", "100000.00"]
+    assert amounts(ledger(line)) == amounts(ledger(line, "," * 10 + "本表金额单位为万元")) == plain
+    assert amounts(ledger(blank, line)) == scaled
+    header, *rows = ledger().decode().splitlines()
+    assert amounts("\n".join((header, line, *rows, "")).encode()) == scaled
+    # A row of the party's name or its remark's first half in between is the posting's too.
+    assert amounts(ledger(",,,合成乙有限,,,,,,,", line)) == plain
+
+
+@pytest.mark.parametrize("line", ["注：单位万元", "注:本表金额单位为万元", "说明：金额以万元列示"])
+def test_a_footnote_mark_before_a_unit_hides_none_of_it(line):
+    header, *rows = ledger().decode().splitlines()
+    for lines in ((line, header, *rows), (header, *rows, line)):
+        assert not {"30.00", "50.00", "10.00"} & set(amounts("\n".join((*lines, "")).encode()))
 
 
 # Review of eb79e5ba: a formula is read by the result the workbook stored.
