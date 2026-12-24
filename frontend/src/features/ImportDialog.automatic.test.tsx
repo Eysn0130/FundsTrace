@@ -390,7 +390,7 @@ describe('automatic table import', () => {
     const reasons = {
       conflicting_unit: '金额单位声明相互矛盾',
       balance_amount_conflict: '本笔交易前后账面余额差与金额不一致',
-      balance_direction_conflict: '本笔交易前后账面余额变化与收支方向矛盾',
+      balance_direction_conflict: '余额变化与收支方向矛盾',
       missing_amount: '缺少形成资金流水必需的交易金额',
       missing_time: '缺少形成资金流水必需的交易时间',
       negative_amount: '来源未明确负号含义',
