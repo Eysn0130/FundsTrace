@@ -41,9 +41,10 @@ decision and is never shown as a pending layout.
   gives the plain party labels below it (账号, 户名, 开户行) to that party: over
   a merge the merged columns, else the run of such labels from that cell on.
 - F84 (v11, 2026-12-24): a last record that lost only its blank tail is read
-  with those cells blank; one that lost an amount, direction, own account, time
-  or currency cell, or whose cells do not stand under their headings, is held
-  alone. Role headings (客户帐号 ...) are read beside split amounts as beside
+  with those cells blank. With its time, amount, direction, currency and own
+  account in place it counts, and is asked about, also where its balance does
+  not go on or its status is lost; one that lost any of these, or whose cells
+  may stand under other headings than their own, is held alone. Role headings (客户帐号 ...) are read beside split amounts as beside
   one. 对方交易账号 names the counterparty and 对方记账账号 only where it is
   blank. A time written twice, to the minute and to the second, is the latter;
   where they truly differ the row counts by it and is marked.
@@ -210,7 +211,8 @@ TOTAL_QUESTION_CODE = "total_mismatch_counted"
 TOTAL_QUESTION_COUNT = "_total_line_questions"
 # A counted row whose two time columns of one name differ beyond the seconds (F84).
 TIME_QUESTION_FIELD = "time_columns_question"
-# The last record of a file ends early and nothing shows which cells it lost (F84).
+# The last record of a file ends early: held where nothing shows which cells it
+# lost, counted with its doubts ("balance", "status") where only these are open (F84).
 TAIL_QUESTION_FIELD = "cut_tail_question"
 # A total its page's counted and listed rows both miss, beside rows read but
 # not counted: held, never counted (F75).

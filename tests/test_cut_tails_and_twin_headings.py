@@ -155,12 +155,12 @@ def test_a_cut_member_of_an_archive_is_read_alike(client, make_case):
 
 
 def test_a_last_record_short_of_more_than_its_blank_end_is_not_guessed(client, make_case):
-    # A stripped end is a written cell; and what it lost is written nowhere above.
+    # A stripped end is a written cell. What the rows above write at their end is simply not written here.
     blank = [*A_ROWS[:-1], [*A_ROWS[-1][:6], "", ""]]
     noted = [[*row[:7], "备考"] for row in A_ROWS[:-1]] + [A_ROWS[-1]]
-    for rows in (blank, noted):
-        summary, *_ = read(client, make_case, tsv(A_HEAD, *rows, cut=1))
-        assert summary["accepted"] == 3 and held(summary) == {(5, "row_width")}
+    summary, *_ = read(client, make_case, tsv(A_HEAD, *blank, cut=1))
+    assert summary["accepted"] == 3 and held(summary) == {(5, "row_width")}
+    assert read(client, make_case, tsv(A_HEAD, *noted, cut=1))[0]["accepted"] == 4
 
 
 SHIFTED = [
@@ -211,8 +211,11 @@ def test_a_balance_that_goes_on_shows_that_only_the_end_was_lost(client, make_ca
     summary, case, view = read(client, make_case, tsv(head, *rows, end=end))
     assert summary["accepted"] == 3
     assert set(booked(client, case, view)) == {("in", "1200.00"), ("out", "300.50"), ("out", "45.00")}
+    # Every cell stands where the rows above write its kind: counted though the balance does not go on, and asked about.
     rows[-1][4] = "77.00"
-    assert held(read(client, make_case, tsv(head, *rows, end=end))[0]) == {(4, "row_width")}
+    summary, case, view = read(client, make_case, tsv(head, *rows, end="\n"))
+    assert summary["accepted"] == 3 and summary["question_counts"] == {"cut_tail_question": 1}
+    assert {("in", "1200.00"), ("out", "45.00")} <= set(booked(client, case, view))
     del rows[-1][3]
     assert held(read(client, make_case, tsv(head, *rows, end=end))[0]) == {(4, "row_width")}
 
@@ -394,10 +397,6 @@ HELD = {
         [*WHOLE[:4], "柜员号", "余额", "可用余额", "手续费", "备注"],
         [[*row[:4], teller, row[4], row[4], "", ""] for row, teller in zip(NEWEST_FIRST, ("10011", "10012"))],
         [*NEWEST_LAST[:3], "10013", "800.00", "800.00", "0.50"]),
-    "newest first, the status lost": (
-        [*WHOLE, "交易状态", "摘要"], _with(NEWEST_FIRST, ["成功", "转存"], ["成功", "消费"]), NEWEST_LAST),
-    "newest first, a result lost": (
-        [*WHOLE, "摘要", "交易结果"], _with(NEWEST_FIRST, ["转存", "成功"], ["消费", "成功"]), [*NEWEST_LAST, "转存"]),
     "the summary in the status's place": (
         [*WHOLE, "交易状态", "摘要"], _with(OLDEST_FIRST, ["成功", "转存"], ["成功", "消费"]), [*OLDEST_LAST, "转存"]),
     "a booked amount cut": (
@@ -413,9 +412,6 @@ HELD = {
     "newest first, an amount lost beside a frozen part": (
         [*WHOLE, "可用余额", "手续费", "备注"], _with(NEWEST_FIRST, ["750.00", "", ""], ["800.00", "", ""]),
         [*NEWEST_LAST[:3], "800.00", "800.00", "0.50"]),
-    "newest first, the status lost where every amount is the same": (
-        [*WHOLE, "摘要", "交易状态"], [["2024-01-05", OWN, "借", "100.00", "700.00", "消费", "成功"], ["2024-01-04", OWN, "借", "100.00", "800.00", "消费", "成功"]],
-        ["2024-01-03", OWN, "借", "100.00", "900.00", "消费"]),
     "newest first, a blank in the result's place": (
         [*WHOLE, "交易结果", "摘要", "备注"], _with(NEWEST_FIRST, ["成功", "转存", ""], ["成功", "消费", ""]), [*NEWEST_LAST, "", "季度"]),
     "an unmoved balance in the lost amount's place": (
@@ -442,10 +438,7 @@ HELD = {
     "the counterparty, another own account, in the own one's place": (
         ["交易日期", "借贷标志", "交易金额", "余额", "本方账号", "对方账号", "备注"],
         [["2024-01-03", "贷", "300.00", "300.00", PARTY, OWN, ""], ["2024-01-04", "贷", "1000.00", "1000.00", OWN, PARTY, ""],
-         ["2024-01-05", "借", "100.00", "900.00", OWN, PARTY, ""]], ["2024-01-06", "借", "100.00", "800.00", PARTY]),
-    "the status of a later region lost, newest first": (
-        [*WHOLE, "摘要", "备注"], [*_with(OLDEST_FIRST, ["转存", ""], ["消费", "甲"]), [*WHOLE, "摘要", "交易状态"],
-                                   *_with(NEWEST_FIRST, ["转存", "成功"], ["消费", "成功"])], [*NEWEST_LAST, "转存"])}
+         ["2024-01-05", "借", "100.00", "900.00", OWN, PARTY, ""]], ["2024-01-06", "借", "100.00", "800.00", PARTY])}
 
 
 def _last_record(head, rows, last, end="\n"):
@@ -476,6 +469,65 @@ def test_a_copy_of_either_split_amount_is_a_copy():
     record, booked_row = _last_record(["交易日期", "本方账号", "支出", "收入", "余额", "原币金额", "备注"], rows,
                                       ["2024-01-06", OWN, "200.00", "", "850.00", "200.00"])
     assert record["disposition"] == "accepted" and booked_row["payer_account"] == OWN and str(booked_row["amount"]) == "200.00"
+
+
+COUNTED = {   # the last record, and what is asked about it
+    "newest first, the status lost": (
+        [*WHOLE, "交易状态", "摘要"], _with(NEWEST_FIRST, ["成功", "转存"], ["成功", "消费"]), NEWEST_LAST, ["status"]),
+    "newest first, a result lost": (
+        [*WHOLE, "摘要", "交易结果"], _with(NEWEST_FIRST, ["转存", "成功"], ["消费", "成功"]), [*NEWEST_LAST, "转存"], ["status"]),
+    "newest first, the status lost where every amount is the same": (
+        [*WHOLE, "摘要", "交易状态"], [["2024-01-05", OWN, "借", "100.00", "700.00", "消费", "成功"], ["2024-01-04", OWN, "借", "100.00", "800.00", "消费", "成功"]],
+        ["2024-01-03", OWN, "借", "100.00", "900.00", "消费"], ["status"]),
+    "the status of a later region lost, newest first": (
+        [*WHOLE, "摘要", "备注"], [*_with(OLDEST_FIRST, ["转存", ""], ["消费", "甲"]), [*WHOLE, "摘要", "交易状态"],
+                                   *_with(NEWEST_FIRST, ["转存", "成功"], ["消费", "成功"])], [*NEWEST_LAST, "转存"], ["status"]),
+    "a balance that does not go on and a status lost": (
+        [*WHOLE, "摘要", "交易状态"], _with(OLDEST_FIRST, ["转存", "成功"], ["消费", "成功"]), [*OLDEST_LAST[:4], "77.00", "转存"], ["balance", "status"]),
+    "a reversal flag lost, newest first": (
+        [*WHOLE, "摘要", "冲正标志"], _with(NEWEST_FIRST, ["转存", "0"], ["消费", "0"]), [*NEWEST_LAST, "转存"], ["status"]),
+    "a balance under 本次余额": (
+        [*WHOLE[:4], "本次余额", "交易详情"], _with(OLDEST_FIRST, ["转存"], ["消费"]), OLDEST_LAST, None),
+    "a flag of nought beside a balance of nought": (
+        ["交易日期", "本方账号", "借贷标志", "交易金额", "余额", "批量交易明细标志", "摘要"],
+        [["2024-01-03", OWN, "贷", "50.00", "50.00", "0", "转存"], ["2024-01-04", OWN, "借", "50.00", "0.00", "0", "消费"],
+         ["2024-01-05", OWN, "贷", "80.00", "80.00", "0", "转存"]], ["2024-01-06", OWN, "借", "20.00", "60.00", "0"], None)}
+
+
+@pytest.mark.parametrize("case", COUNTED)
+def test_a_last_record_whose_cells_all_stand_in_place_is_counted_and_its_doubts_asked(case):
+    head, rows, last, doubts = COUNTED[case]
+    record, booked_row = _last_record(head, rows, last)
+    amount = head.index("交易金额")
+    assert record["disposition"] == "accepted" and str(booked_row["amount"]) == last[amount]
+    assert (booked_row["payer_account"] == OWN) == (last[2] == "借")
+    question = record["details"].get(table_structure_reading.TAIL_QUESTION_FIELD)
+    assert (question and json.loads(question)) == (doubts and {"cells": len(last), "columns": len(head), "doubts": doubts})
+
+
+MAY_HAVE_MOVED = {   # a cell is missing further left, or one that tells the amount, direction or currency is lost
+    "the amount is missing and the fee stands there": (
+        ["交易日期", "本方账号", "借贷标志", "交易金额", "手续费"], [["2024-01-03", OWN, "借", "508.00", "0"], ["2024-01-04", OWN, "借", "764.00", ""]],
+        ["2024-01-05", OWN, "借", "0.50"]),
+    "the balance is missing and the frozen amount stands there": (
+        [*WHOLE, "冻结金额"], [["2024-01-03", CARD, "借", "673.68", "2153.73", "0.00"], ["2024-01-04", CARD, "借", "2153.73", "0.00", ""],
+                             ["2024-01-05", CARD, "贷", "172.97", "172.97", "0.00"]], ["2024-01-06", OWN, "借", "809.83", "0.00"]),
+    "a blank side is missing, newest first": (
+        ["交易日期", "本方账号", "收入", "支出", "账户余额", "记账币种", "冻结金额"],
+        [["2024-01-05", OWN, "", "619.77", "-357.57", "CNY", "0.00"], ["2024-01-04", OWN, "262.20", "", "262.20", "CNY", "0.00"]],
+        ["2024-01-03", OWN, "7501.28", "0.00", "0.00"]),
+    "the counterparty's account stands in the amount": (
+        ["交易日期", "本方账号", "借贷标志", "交易金额", "对方账号"], [["2024-01-04", OWN, "贷", "681.75", PARTY], ["2024-01-03", OWN, "贷", "788", PARTY]],
+        ["2024-01-02", OWN, "借", "200100026"]),
+    "the currency lost": (
+        [*WHOLE, "摘要", "币种"], _with(NEWEST_FIRST, ["转存", "人民币"], ["消费", "人民币"]), [*NEWEST_LAST, "转存"]),
+    "the balance lost": ([*WHOLE[:4], "摘要", "余额"], [[*row[:4], "转存", row[4]] for row in OLDEST_FIRST], [*OLDEST_LAST[:4], "转存"])}
+
+
+@pytest.mark.parametrize("case", MAY_HAVE_MOVED)
+def test_a_last_record_that_may_have_lost_a_cell_further_left_is_held(case):
+    record, _row = _last_record(*MAY_HAVE_MOVED[case])
+    assert (record["disposition"], record["reason_code"]) == ("unresolved", "row_width")
 
 
 @pytest.mark.parametrize("rows,last", [
