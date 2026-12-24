@@ -9,7 +9,9 @@ import pytest
 from app import feedback_limits
 from app.services import export_limits
 from test_automatic_table_import import preview
+from test_core_trace_review_12 import payload
 from test_folder_evidence import complete
+from test_source_ledger import add_source
 
 HEAD = "交易时间,本方账号,对方账号,收支标志,交易金额,余额,摘要"
 
@@ -211,7 +213,7 @@ def test_a_limit_the_bank_states_is_kept_apart_and_asks_for_the_account_again(cl
 @pytest.mark.parametrize("reason", [
     "成功", "无交易记录", "查询未超限", "未发现超限", "查询超限：否", "是否超限：否", "查询范围内没有超过一笔", "账号位数超出范围",
     "单日累计超限", "查询成功，单笔金额超过5万元", "查询成功 交易超限", "查询结果：非柜面交易超限", "账户查询冻结次数超限",
-    "日交易笔数超限", "明细查询成功：日累计限额超过上限"])
+    "日交易笔数超限", "查询成功，记录：转账笔数超过限制", "明细查询成功：日累计限额超过上限"])
 def test_any_other_feedback_states_no_limit(client, make_case, reason):
     case = make_case()
     view = preview(client, case, _answered(reason).encode(), filename="反馈.csv")
@@ -266,13 +268,14 @@ def test_a_limit_stated_of_a_card_or_of_an_account_without_a_ledger_reaches_the_
     assert pending["SYN-A1"].startswith("银行反馈：查询时间范围超限") and pending["SYN-B2"].startswith("银行反馈：查询条数超过上限")
 
 
-def test_a_limit_reaches_the_ledger_kept_by_card_alone(client, make_case):
+@pytest.mark.parametrize("ledger, stated", [("6222000000000009", "6222 0000 0000 0009"), ("6222 0000 0000 0009", "6222000000000009")])
+def test_a_limit_reaches_the_ledger_kept_by_card_alone(client, make_case, ledger, stated):
     case = make_case("合成账本只用卡号")
-    rows = [("6222000000000009", "", *_PAID[2:]), ("6222 0000 0000 0009", "SYN-A9", *[""] * 8, "查询时间范围超限")]
+    rows = [(ledger, "", *_PAID[2:]), (stated, "SYN-A9", *[""] * 8, "查询时间范围超限")]
     complete(client, case, preview(client, case, _feedback(*rows).encode(), filename="反馈.csv"), ready=True)
     pending = _pending(client, case)
-    assert set(pending) == {"6222000000000009", "SYN-B2"}
-    assert pending["6222000000000009"].startswith("银行反馈：查询时间范围超限")
+    [own] = set(pending) - {"SYN-B2"}
+    assert own.replace(" ", "") == "6222000000000009" and pending[own].startswith("银行反馈：查询时间范围超限")
 
 
 def test_a_limit_of_another_member_names_the_original_the_canvas_uses(client, make_case):
@@ -283,6 +286,25 @@ def test_a_limit_of_another_member_names_the_original_the_canvas_uses(client, ma
         bundle.writestr("乙.csv", _feedback(("", "", *[""] * 8, "查询时间范围超限")))
     complete(client, case, preview(client, case, buffer.getvalue(), filename="合成.zip"), ready=True)
     assert "（原件未写明账号）" in _pending(client, case)
+
+
+def test_one_long_pause_does_not_widen_the_usual_step(client, make_case):
+    case = make_case("合成长间隔")
+    rows = [row.replace("2026-01-01", "2025-06-01") for row in _no_balance(_ledger(30))]
+    # Twenty-five postings a few hours apart after one pause of months, cut to the multiple.
+    rows = rows[:1] + rows[5:] + _no_balance(_ledger(34, start=0))[30:]
+    first = _book(client, case, *rows)["source_id"]
+    _book(client, case, *[row.replace("2026-01", "2026-04") for row in _no_balance(_ledger(5, start=35))], name="后一段.csv")
+    [found] = [found for found in export_limits.open_ends(case) if found["source_id"] == first]
+    assert not found["meets"]
+
+
+def test_a_file_named_beside_an_account_known_from_a_ledger_alone(client, make_case):
+    case = make_case("合成两种清单行")
+    add_source(client, case, payload())
+    text = _feedback(_PAID, ("", "", *[""] * 8, "查询时间范围超限"))
+    complete(client, case, preview(client, case, text.encode(), filename="反馈.csv"), ready=True)
+    assert _pending(client, case)["（原件未写明账号）"].endswith("（原件 反馈.csv）")
 
 
 def test_a_long_number_in_the_reason_is_no_failure():
@@ -309,7 +331,7 @@ def test_without_balances_the_same_package_goes_on_by_time(client, make_case):
 
 @pytest.mark.parametrize("n, start, meets", [(7, 18, True), (5, 20, True), (5, 22, False), (10, 10, False)])
 def test_another_original_without_balances_goes_on_within_the_usual_step(client, make_case, n, start, meets):
-    """Rows of the last time again, or ones that begin after a gap no two postings of the list have, do not."""
+    """Rows of the last time again, or ones that begin after a gap the list does not usually have, do not."""
     case = make_case("合成一份无余额")
     first = _book(client, case, *_ledger(20))["source_id"]
     _book(client, case, *_no_balance(_ledger(n, start=start)), name="后一段.csv")

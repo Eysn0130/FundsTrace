@@ -125,7 +125,7 @@ def _listing(case_id, source_id, member, accounts):
                    arg_min_null(stamp, source_row) as first_time, arg_max_null(stamp, source_row) as last_time,
                    arg_max_null(flow_id, source_row) as last_flow, arg_max_null(account, source_row) as last_account,
                    count(*) filter (where stamp > previous) as later, count(*) filter (where stamp < previous) as earlier,
-                   max(abs(epoch(stamp) - epoch(previous))) as widest
+                   quantile_disc(abs(epoch(stamp) - epoch(previous)), 0.95) as step
             from steps {group}""", [*bound, *values])
 
     [whole] = read("null", "", "order by source_row", "", [])
@@ -169,7 +169,7 @@ def _found(case_id, sources, documents):
             "first_time": _text_time(row["first_time"]), "last_time": _text_time(row["last_time"]),
             "listed": _listed(row)},
             {"source_id": source_id, "member_path": member, "self_account": row["last_account"], "listed": _listed(own),
-             "flow": row["last_flow"], "widest": own["widest"],
+             "flow": row["last_flow"], "step": own["step"],
              "elsewhere": len(holders.get(_spelling(row["last_account"] or ""), ())) > 1}))
     return found
 
@@ -285,7 +285,7 @@ def _meets(case_id, end, last, sources):
 
     It shows that whatever is missing between them nets to zero, not that nothing is. Where either states no balance,
     time decides: a member of the same source that takes the account up where this one stops, and holds none of it
-    before, meets it; so does another original whose next posting is no further off than two postings of this list are."""
+    before, meets it; so does another original whose next posting is no further off than nearly all of this list's are."""
     after = end["listed"] == "forward"
     side, nearest = (">", "min") if after else ("<", "max")
     bound = [int(case_id), end["source_id"], end["member_path"], int(case_id), sources, end["self_account"], last["currency"]]
@@ -299,8 +299,8 @@ def _meets(case_id, end, last, sources):
         return True
     unstated = [row for row, met in zip(beside, closes) if met is None]
     # A posting at the last row's own time may be a copy of it.
-    if end["widest"] and any(row["source_id"] != end["source_id"]
-                             and 0 < abs((row["trade_time"] - last["trade_time"]).total_seconds()) <= end["widest"]
+    if end["step"] and any(row["source_id"] != end["source_id"]
+                             and 0 < abs((row["trade_time"] - last["trade_time"]).total_seconds()) <= end["step"]
                              for row in unstated):
         return True
     members = {(row["source_id"], row["member_path"]) for row in unstated if row["source_id"] == end["source_id"]}
@@ -334,19 +334,22 @@ def _active(case_id):
 
 
 def _canvas_keys(case_id, numbers, flows=()):
-    """{number: the accounts the canvas shows it as}, from every place the case writes it: an end, or an own card."""
+    """{number: the accounts the canvas shows it as}, from every place the case writes it: an end, or an own card.
+    Written in one piece on one side and in groups on the other it is the same number."""
     found = {number: set() for number in numbers}
     if not numbers:
         return found
-    for row in db.q_raw("""with wanted as (select unnest(?::varchar[]) as number),
+    for row in db.q_raw(f"""with wanted as (select unnest(?::varchar[]) as number),
                 ends as (select raw_self_account as number, self_account as account from ledger_key_flows where case_id=?
                     union select raw_payer_account, payer_account from ledger_key_flows where case_id=?
                     union select raw_payee_account, payee_account from ledger_key_flows where case_id=?
                     union select c.own_card, f.self_account from flow_source_cards c
                         join ledger_key_flows f on f.case_id=c.case_id and f.id=c.flow_id where c.case_id=?)
-            select distinct w.number, e.account from wanted w join ends e on e.number=w.number where e.account<>''""",
+            select distinct w.number, e.number as written, e.account from wanted w
+            join ends e on {_SPELLED.format("e.number")}={_SPELLED.format("w.number")} where e.account<>''""",
             [list(numbers), *[int(case_id)] * 4]):
-        found[row["number"]].add(row["account"])
+        if _one_account(row["written"], row["number"]):
+            found[row["number"]].add(row["account"])
     return found
 
 
@@ -405,14 +408,12 @@ def incomplete_ledgers(case_id):
     named = [entry for entry in limits if entry["self_account"] or entry["self_card"]]
     numbers = ({number for entry in named for number in (entry["self_account"], entry["self_card"]) if number}
                | {entry["last_account"] for entry in cuts})
-    # As written, or in one piece where the feedback splits a number into groups.
-    keys = _canvas_keys(case_id, sorted(numbers | {_spelling(number) for number in numbers}))
+    keys = _canvas_keys(case_id, sorted(numbers))
     notes = {}
 
     def add(note, *stated_as):
         """Of the first of those numbers the case knows, or of the first."""
-        known = (keys[written] for number in stated_as for written in (number, _spelling(number)))
-        for account in next(filter(None, known), {stated_as[0]}):
+        for account in next(filter(None, (keys[number] for number in stated_as)), {stated_as[0]}):
             if note not in notes.setdefault(account, []):
                 notes[account].append(note)
 
