@@ -47,6 +47,8 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": [], "prop
     "limit": {"type": "integer", "minimum": 1, "maximum": LIST_ROWS, "description": "列几笔，问最大或最后一笔填 1"},
     "original": {"type": "boolean", "description": "问原件怎么写的时填 true"},
 }}
+# A column of remarks beside the summary stays with the original. Not found in the one is not absent from the other.
+UNREAD = "这里只查了摘要，原件里单独的备注列未检索，不能说备注里也没有。"
 DESCRIPTION = ("查钱的来往，合计和明细都由程序算好：一共多少、几笔、谁最多、跟谁来往、某段时间、某个摘要、某个流水号、最大或最后一笔、原件在哪。"
                "直接用，不必先查表结构。没说哪个账户就不填，默认本案全部本方账户，不要反问用户。")
 
@@ -445,6 +447,8 @@ class Flows:
                 sql, values, _ = _where({k: v for k, v in given.items() if k != "summary"})
                 if more := db.execute(_BASE + f"select count(*) from base where {sql}", values).fetchone()[0]:
                     notes.insert(0, f"不限摘要的话，其他条件相同的流水有 {more} 条。")
+            if "summary" in given:
+                notes.insert(0, UNREAD)
             back = self._back(db, given, False)
             return "\n\n".join([f"**没有查到符合条件的流水**：{_text_long(said) or '本案没有生效流水'}{span}", *([back] if back else []), *notes]), []
         if "trade_no" in given:

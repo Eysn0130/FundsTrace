@@ -583,3 +583,12 @@ def test_what_is_written_beside_a_payment_changes_nothing_of_it(client, make_cas
         assert "9,450.00" in said and "只作线索" not in said
     finally:
         case_database.release(cid)
+
+
+def test_not_in_the_summaries_is_not_said_of_the_remarks(ask):
+    asked = ask()
+    assert "单独的备注列未检索" in asked(summary="设备尾款") and "单独的备注列未检索" in asked.answer("[[R1]]")
+    asked(payee="合成丙物流", summary="运费")  # Beside a result only what was looked for is told.
+    assert asked.answer("[[R2]]").count("单独的备注列未检索") == 1
+    asked = ask()
+    assert "备注列" not in asked(payee="合成己")

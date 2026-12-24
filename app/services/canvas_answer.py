@@ -138,6 +138,7 @@ def _results(facts, cited):
         said.append(f"另有 {len(left)} 项查到的结果没有列出：" + "；".join(map(_condition, left)) + "。可以单独再问。")
     if missing := [one for one in empty if one not in shown]:
         said.append("另外按以下条件没有查到流水：" + "；".join(dict.fromkeys(map(_condition, missing))) + "。")
+        said += [canvas_flows.UNREAD] * any(canvas_flows.UNREAD in one for one in missing)
         said += dict.fromkeys(note for one in missing for note in re.findall(r"本案流水里没有出现“[^”]*”。", one))
     if (absent := facts.absent - facts.trades) and _PAID.search(facts.question):
         said.append(f"没有找到写有 {'、'.join(sorted(absent))} 的合同，" + (
