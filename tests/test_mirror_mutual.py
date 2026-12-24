@@ -219,6 +219,14 @@ def test_same_day_pairs_of_one_stretch_fold_where_one_book_is_whole(client, make
     assert _rules(_days(client, make_case, days, dated, whole)) == ["same_day"] * folded
 
 
+@pytest.mark.parametrize("days", [(0, 1, 2), (0, 2, 4, 7)])
+def test_a_booking_time_written_to_the_minute_leaves_a_minute_more(client, make_case, days):
+    """Paid 115 seconds before a booking at ten sharp and 50 seconds after the next, though booked as that very minute."""
+    late = [day * 24 + (50 if number % 2 == 0 else -115) / 3600 for number, day in enumerate(days)]
+    cid = _spaced(client, make_case, late, True, booked=[day * 24 + 50 / 3600 for day in days[1:]], minute=True)
+    assert _rules(cid) == []
+
+
 def test_a_receipt_written_to_the_minute_is_not_earlier_than_its_payment(client, make_case):
     assert _rules(_spaced(client, make_case, [30 / 3600, 4.62, 7.3], False, minute=True)) == ["120s"] * 3
 
