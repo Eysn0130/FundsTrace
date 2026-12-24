@@ -745,6 +745,28 @@ def test_a_currency_word_where_names_and_remarks_stand_changes_no_other_row(head
         assert [row["currency"] for row in plan["rows"]] == ["CNY", "CNY"], words
 
 
+@pytest.mark.parametrize("line,at,booked", [
+    (["美元账户", "", "", "", "", ""], 1, 0),  # Above every payment, in the first column: the table's own heading line.
+    (["美元账户", "", "", "", "", ""], 3, 2),  # Below a payment the first column goes on with a name.
+])
+def test_a_currency_line_in_a_first_column_of_names(line, at, booked):
+    rows = [["户名", "交易时间", "本方账号", "对方账号", "收付标志", "交易金额"],
+            *(["合成户", f"2026-01-0{day} 10:00:00", "SYN-OWN-0001", "SYN-OTHER-0003", "出", "1.03"] for day in (1, 2))]
+    rows.insert(at, line)
+    plan = table_import.parse(_encode(rows, ".csv"), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True,
+                              _structure_reading=True)
+    assert len(plan["rows"]) == booked
+
+
+def test_a_bank_cell_below_a_yuan_subtotal_changes_no_other_row():
+    rows = [["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "对方开户行"],
+            ["2026-01-01 10:00:00", "SYN-OWN-0001", "SYN-OTHER-0003", "出", "1.03", "合成支行"],
+            ["人民币小计", "", "", "", "", ""], ["", "", "", "", "", "美元账户"]]
+    plan = table_import.parse(_encode(rows, ".csv"), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True,
+                              _structure_reading=True)
+    assert [row["currency"] for row in plan["rows"]] == ["CNY"]
+
+
 @pytest.mark.parametrize("note,booked", [("户名：张福林\n", "1.03"), ("交易明细（美元）\n", None)])
 def test_another_member_withholds_only_when_it_states_a_foreign_currency(client, make_case, note, booked):
     cid = make_case("Synthetic member mention")

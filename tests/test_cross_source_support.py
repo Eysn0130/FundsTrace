@@ -491,3 +491,44 @@ def test_a_fee_named_by_its_own_file_is_asked_about_with_the_other_file_only(cli
     pairs = {frozenset(numbers[flow] for flow in pair) for group in groups for pair in group["links"]}
     assert sorted(numbers.values()) == ["PAY-1", "PAY-2", "PAY-9"]
     assert frozenset(("PAY-1", "PAY-2")) not in pairs and frozenset(("PAY-1", "PAY-9")) in pairs
+
+
+def fees_of(number, amount, counter, balance=""):
+    return [posting(number, "2032-06-07 09:00:00", amount, "支", counter=counter, 交易余额=balance),
+            posting(number, "2032-06-07 09:00:00", "0.50", "支", counter="10009", 交易余额=balance)]
+
+
+def two_sheets(rows, other):
+    book = Workbook()
+    for sheet, listed in ((book.active, rows), (book.create_sheet("二"), other)):
+        sheet.append(list(HEADERS))
+        for row in listed:
+            sheet.append([row.get(column, "") for column in HEADERS])
+    stream = io.BytesIO()
+    book.save(stream)
+    return stream.getvalue()
+
+
+def test_a_table_of_zero_balances_beside_one_that_gives_them_states_none(client, make_case):
+    """Two workbooks, each with a sheet of real balances: the zeros of the other sheet still prove nothing."""
+    from test_transaction_status_rules import _import
+    cid = make_case("Synthetic zero sheets")
+    for name, number, amount, counter, day in (("a.xlsx", "PAY-1", "50.00", "10002", 8), ("b.xlsx", "PAY-2", "60.00", "10003", 9)):
+        other = [posting(f"REAL-{day}", f"2032-06-0{day} 09:00:00", "5.00", "支", 交易余额="77.00", 本方账号="000999", 本方卡号="")]
+        _import(client, cid, name, two_sheets(fees_of(number, amount, counter, "0.00"), other))
+    assert funds(client, cid)[1] == [{"currency": "CNY", "amount": "121.00"}]
+    assert same_side(client, cid) == [2]
+
+
+def test_an_answer_stands_when_the_named_row_is_withdrawn_and_another_file_still_states_it(client, make_case):
+    from app import same_side_pairs
+    cid = make_case("Synthetic withdrawn named row")
+    first = register(client, cid, csv_carrier(fees_of("PAY-7", "40.00", "10004")[1:]))
+    register(client, cid, workbook_carrier(fees_of("PAY-2", "60.00", "10003")))
+    again = [*fees_of("PAY-7", "40.00", "10004")[1:], posting("PAY-8", "2032-06-08 09:00:00", "9.00", "支", 交易余额="")]
+    third = register(client, cid, csv_carrier(again))
+    before = [len(group["members"]) for group in same_side_pairs._groups(int(cid))[0]]
+    assert before == [2]
+    assert third["rows"][2]["disposition"] == "duplicate"
+    assert withdraw(client, cid, first) == 200
+    assert same_side(client, cid) == [2]

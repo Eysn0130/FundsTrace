@@ -591,7 +591,7 @@ def _states_another(row, prior, *, numbers=True):
 # the registered rows it may repeat, each "member digest:physical row".
 NUMBER_QUESTION_LIMIT = 12
 NUMBER_QUESTION = "shared_number_question"
-NUMBER_QUESTION_REASON = "交易流水号在原件里还写在别的交易上，或由凭证号顶替，两行又没有都写明交易后余额，不能证明与已登记的一笔是不是同一笔；本行照计"
+NUMBER_QUESTION_REASON = "交易流水号在原件里还写在别的交易上，或由凭证号顶替，两行又没有都写明交易后余额（整张表都写 0 的按没写看），不能证明与已登记的一笔是不是同一笔；本行照计"
 
 
 def _own_side(row):
@@ -609,23 +609,32 @@ class _UntellingNumbers:
     the number on the other side, too, it still names that row (a payment and its fee under one number), and
     the books of the two ends number their rows apart."""
 
-    def __init__(self, case, rows, incoming, history):
-        self._case, self._rows, self._groups, self._history = case, rows, incoming, history
+    def __init__(self, case, rows, incoming, history, records):
+        self._case, self._rows, self._groups, self._history, self._records = case, rows, incoming, history, records
         self._incoming, self._registered, self._vouchers, self._numbers, self._zero = None, {}, {}, {}, {}
 
-    def no_balance(self, row, prior, source):
+    def no_balance(self, row, prior, place):
         """Whether either row states no balance. A table that writes 0 in every row states none (its bank gives none)."""
         if None in (row.get("balance"), prior.get("balance")):
             return True
         if Decimal(row["balance"]) or Decimal(prior["balance"]):
             return False
         if None not in self._zero:
-            self._zero[None] = not any(entry.get("balance") is not None and Decimal(entry["balance"]) for entry in self._rows)
-        if source not in self._zero:
-            self._zero[source] = not db.con().execute("""
+            # Table by table: an archive or a workbook may hold another table that gives real balances.
+            self._zero[None] = {self._member(entry) for entry in self._rows
+                                if entry.get("balance") is not None and Decimal(entry["balance"])}
+        if self._member(row) not in self._zero[None]:
+            return True
+        if place not in self._zero:
+            self._zero[place] = not db.con().execute("""
                 select count(*) from (select 1 from flow_sources f join flows v on v.case_id=f.case_id and v.id=f.flow_id
-                where f.case_id=? and f.source_id=? and v.balance<>0 limit 1)""", [self._case, source]).fetchone()[0]
-        return self._zero[None] or self._zero[source]
+                join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
+                where f.case_id=? and f.source_id=? and r.member_path=? and v.balance<>0 limit 1)""",
+                [self._case, *place]).fetchone()[0]
+        return self._zero[place]
+
+    def _member(self, row):
+        return self._records[row["_source_row"] - 1]["member_path"]
 
     def _repeats(self, number):
         if self._incoming is None:
@@ -2707,7 +2716,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     groups = {}
     # {position: its posting's root}: rows released from an unproved-copy hold (item 1).
     unproved = {}
-    untelling, number_questions = _UntellingNumbers(case, rows, incoming, history), defaultdict(dict)
+    untelling, number_questions = _UntellingNumbers(case, rows, incoming, history, plan["records"]), defaultdict(dict)
     linked = plan.get("_trial_occurrence_links", {})
     # Registered archive members and evidence tables whose bytes a member of
     # this upload may repeat (item 3), beside ordinary standalone CSVs.
@@ -3697,7 +3706,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                         and not _alternate(original, other)):
                     continue
                 told = not untelling.tell_nothing(key, read_only[key], item, original, prior, other, (src, old_member, old_number))
-                if not told and untelling.no_balance(item, prior, src):
+                if not told and untelling.no_balance(item, prior, (src, old_member)):
                     # Nothing proves the two one posting: the row counts, and the user is asked (ruling of 2026-12-24).
                     told = True
                     number_questions[pos][f"{sha}:{old_number}"] = None
