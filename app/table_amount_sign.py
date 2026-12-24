@@ -951,12 +951,13 @@ class _Ledgers:
             self.line.update({(fact["path"], fact["row"]): index for index, fact in enumerate(rows)})
 
     def turn(self, rows):
-        """Rows of one moment that a page prints against its order: turned where every balance then follows."""
-        start = 0
-        for _, run in groupby(list(rows), key=self.moment):
-            run = list(run)
+        """Rows of one moment that a page prints against its order: turned where every balance then follows, that of
+        a row of the next moment too."""
+        runs, start = [list(run) for _, run in groupby(rows, key=self.moment)], 0
+        for run, later in zip(runs, runs[1:]):
             end, before = start + len(run), rows[max(start - 1, 0):start]
-            if len(run) > 1 and self.follows([*before, *run]) < len(before) + len(run) - 1 == self.follows([*before, *run[::-1]]):
+            if (len(run) > 1 and self.follows([*before, *run]) < len(before) + len(run) - 1 == self.follows([*before, *run[::-1]])
+                    and any(self.follows([run[0], fact]) for fact in later)):
                 rows[start:end] = run[::-1]
             start = end
 
