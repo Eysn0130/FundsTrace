@@ -92,6 +92,18 @@ LATE_SYNONYMS = {
     "balance": ["合约账户余额"],
 }
 
+# 与上表同样只在本表区没有该项的其他列名时才读（table-structure-reading-v14，F86）：写明是本笔的日期或发生额。
+# 先按上面的词认完，仍缺的才看这里；收入、支出两列须成对，或另一侧已认出；同一行还有别的金额列时金额都不认。
+# 原币金额、实际金额可能另有所指，不在此列；记账金额、入账金额是交易金额旁的入账数（F53），也不在此列。
+NEAR_SYNONYMS = {
+    "trade_time": ["业务日期时间", "交易时点", "本笔交易日期", "本笔交易时间", "本次交易日期", "本次交易时间",
+                   "动账日期", "动账时间", "动账日"],
+    "amount": ["账面数额", "交易数额", "发生数额", "本次数额", "本笔数额", "本次金额", "本笔金额", "本笔交易金额",
+               "本笔交易数额", "本次交易数额", "动账金额", "收支金额"],
+    "income_amt": ["存入数额", "转入数额", "收入数额", "入账数额", "贷方数额", "存入额", "收入额", "转入额"],
+    "expense_amt": ["取出数额", "转出数额", "支出数额", "出账数额", "借方数额", "取出额", "支取数额", "支取额", "支出额", "转出额"],
+}
+
 # 本方身份列的整格表头（table-structure-reading-v6，用户 12-16 口径）：账号列与卡号列同一性质，
 # 任一有值即可定主端。只在该读法下、且本表区没有其他本方、付款方、收款方列时读取；
 # 前面带“对方、对端、对手”的写法不在此列；查询条件仍按原规则（F48）；
@@ -836,7 +848,8 @@ def _ledger_key(books, r, default_currency=""):
 # "table_structure": table_structure_reading.POLICY (v1, v2 for F75, v3 for role headings,
 # v4 for holder names, v5 for summary descriptions, v6 for further own identity headings, v7 for suffixed split headings, v8 for an own account written as the counterparty,
 # v9 for an own number above the header read whole, v10 for totals and party headings of two rows,
-# v12 for columns kept to what their headings say). "cell_reading": the cell
+# v12 for columns kept to what their headings say, v13 for a currency beside 原币金额,
+# v14 for a date or an amount headed in other words). "cell_reading": the cell
 # reading (amount, currency, time spellings, formula results and joined
 # summaries) of table_import.CELL_READING_KEY; versions 1-6 were interim
 # builds and are never committed. "posting_identity": the duplicate reading
@@ -848,7 +861,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                             "table-structure-reading-v5", "table-structure-reading-v6",
                                             "table-structure-reading-v7", "table-structure-reading-v8",
                                             "table-structure-reading-v9", "table-structure-reading-v10",
-                                            "table-structure-reading-v11", "table-structure-reading-v12"}),
+                                            "table-structure-reading-v11", "table-structure-reading-v12",
+                                            "table-structure-reading-v13", "table-structure-reading-v14"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",

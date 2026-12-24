@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v10).
+"""Ordinary statement structures read by rule (table-structure-reading-v14).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -31,6 +31,18 @@ decision and is never shown as a pending layout.
   number, or a vertically merged number cell) whose cells complement each
   other into one transaction are read as that transaction; the other rows
   are recorded as its parts. Complete rows are never joined.
+- F87 (v13, 2026-12-24): a 币种 beside 原币金额 is the currency of 原币金额 and
+  not of 变动金额, 交易金额 or an income or expense column. Where the figures
+  differ the balance says which one moved; where it does not, 原币金额 and its
+  currency are taken and the row is asked (original_currency).
+- F86 (v14, 2026-12-24): common ways to write a transaction time or amount
+  (importer.NEAR_SYNONYMS: 业务日期时间, 账面数额, a pair 存入数额 / 取出数额 ...)
+  are read where nothing else in the row names that item. A table without a
+  heading row by every rule before, with a row that names an account and either
+  a time or an amount beside a column that may be the other in words no rule
+  knows (办理日期, 钱数), is shown with that column open: the user, the
+  questions or a closing balance chain decide it, and no row is counted on the
+  look of a column alone.
 - F82 (v10, 2026-12-23): counting a total as a payment counts the whole
   table's money twice. A row whose text says it is a total (收入合计, 本月累计,
   本页合计 ...), naming no counterparty or number, is never counted while its
@@ -74,8 +86,8 @@ import re
 import unicodedata
 
 
-VERSION = 12
-POLICY = "table-structure-reading-v12"
+VERSION = 14
+POLICY = "table-structure-reading-v14"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -95,15 +107,18 @@ PLAN_FLAG = "_table_structure_read"
 # v12 keeps each column to what its heading says (F84): two writings of one
 # name, bank or number, a mark for no entry (无, NULL, -) and a side left blank
 # no longer withhold a row.
+# v13 gives a currency column beside 原币金额 to 原币金额 (F87).
+# v14 looks once more for the heading row of a table that writes its date or its amounts in other words (F86).
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10)
+_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13)
 # A version's place is its number: a gap made originals recorded under v12 be read as if by none, and what they
 # print again counted twice.
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
             "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6",
             "table-structure-reading-v7", "table-structure-reading-v8", "table-structure-reading-v9",
-            "table-structure-reading-v10", "table-structure-reading-v11", POLICY)
+            "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12",
+            "table-structure-reading-v13", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -141,38 +156,48 @@ def session_reading(version):
 
 
 def role_headers():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7, 8, 9, 10)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7, 8, 9, 10, 12, 13)
 
 
 def holder_names():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7, 8, 9, 10)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7, 8, 9, 10, 12, 13)
 
 
 def summary_descriptions():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7, 8, 9, 10)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7, 8, 9, 10, 12, 13)
 
 
 def split_suffixes():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (7, 8, 9, 10)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (7, 8, 9, 10, 12, 13)
 
 
 def own_counterparty():
     # A closed bank layout keeps the own number at both ends: own_transfers counts the row once, the way it was read.
-    return _ACTIVE.get() is True or _ACTIVE.get() in (8, 9, 10)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (8, 9, 10, 12, 13)
 
 
 def whole_own_number():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (9, 10)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (9, 10, 12, 13)
 
 
 def stated_totals_and_parties():
     """F82 and F83 read from v10 on."""
-    return _ACTIVE.get() is True or _ACTIVE.get() == 10
+    return _ACTIVE.get() is True or _ACTIVE.get() in (10, 12, 13)
+
+
+def original_currency():
+    """F87 reads only from v13 on."""
+    return _ACTIVE.get() is True or _ACTIVE.get() == 13
+
+
+def near_headings():
+    """F86 reads only under the current version."""
+    return _ACTIVE.get() is True
 
 
 def party_accounts():
-    """F85 reads only under the current version."""
-    return _ACTIVE.get() is True
+    """F85 reads from v12 on."""
+    return _ACTIVE.get() is True or _ACTIVE.get() in (12, 13)
 
 
 def fixed_headings():
@@ -181,7 +206,7 @@ def fixed_headings():
 
 
 def own_identity_headings():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7, 8, 9, 10)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7, 8, 9, 10, 12, 13)
 
 
 SUMMARY_DESCRIPTION = "摘要描述"
@@ -240,7 +265,7 @@ def reading(enabled, source_name="", fixed=None):
 
     ``fixed`` states F84 and F85 apart from the rest, for a profile that keeps its own reading."""
     tokens = ((_ACTIVE, _ACTIVE.set(enabled)), (_SOURCE_NAME, _SOURCE_NAME.set(source_name or "")),
-              (_FIXED, _FIXED.set(enabled is True if fixed is None else fixed)))
+              (_FIXED, _FIXED.set(enabled in (True, 12, 13) if fixed is None else fixed)))
     try:
         yield
     finally:
@@ -253,7 +278,7 @@ def source_name():
 
 
 def active():
-    """False when off, True for current, or 2-10 on replay (including archive members)."""
+    """False when off, True for current, or 2-10, 12 or 13 on replay (including archive members)."""
     return _ACTIVE.get()
 
 
@@ -1111,3 +1136,22 @@ def running_total_cell(text):
     With a time such a row is a payment (X23); a later total may include it or leave it out (F75).
     """
     return bool(_RUNNING_TOTAL_CELL.fullmatch(plain(text)))
+
+
+# A side of a posting, named in a cell above the heading: that cell may be the upper level of the heading.
+_SIDE_WORD = re.compile(r"对方|对手|对端|本方|我方|本端|双方|第三方|关联|收方|付方|收款|付款|汇款|转入|转出|汇入|汇出|受益|商户|户主|单位")
+# The other side alone: a note may name the own side (本方账号：…) or a unit (单位：元), never this one.
+_OTHER_SIDE_WORD = re.compile("|".join(word for word in _SIDE_WORD.pattern.split("|")
+                                       if word not in ("本方", "我方", "本端", "单位")) + "|往来|他行")
+# A note listing column names (账号、户名) heads those columns.
+_LISTED_COLUMNS = re.compile(r"[:：].*(?:[账帐卡]号|[账帐]户|户名|姓名|名称)\s*(?:$|[、,，/和及])")
+_TITLE = re.compile(r"(?=\S*(?:交易|流水|收支|往来明细|对[账帐]|报表))\S*(?:明细|流水|清单|对[账帐]单|报表)(?:表|单)?(?:[(（].*[)）])?")
+_NOTE = re.compile(r"[^:：]+[:：]\s*\S.*|\S*说明")
+
+
+def title_or_note(text):
+    """Whether a cell above a heading can only be the table's title or a note. Any other words may be the
+    heading's upper level, which says whose the columns below it are, so they are never taken for a title."""
+    text = unicodedata.normalize("NFKC", text).strip()
+    return bool(_NOTE.fullmatch(text) and not _OTHER_SIDE_WORD.search(text) and not _LISTED_COLUMNS.search(text)
+                or _TITLE.fullmatch(text) and not _SIDE_WORD.search(text))

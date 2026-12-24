@@ -458,7 +458,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                     if not document or members.get(path) != sheet["sha256"]:
                         continue
                     headers = document.get("header_rows", ())
-                    layouts, citations = {}, {}
+                    layouts, citations, product_accounts = {}, {}, {}
                     for number in wanted.get(path, ()):
                         index = bisect_right(headers, number) - 1
                         if index < 0 or not headers[index] < number <= len(rows):
@@ -481,7 +481,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                         if first not in layouts:
                             try:
                                 columns = table._region(head, None, None, strict=True, profile=profile,
-                                                        region_rows=(rows, first))[0]
+                                                        region_rows=(rows, first, sheet.get("name") or "", product_accounts))[0]
                             except table.TableImportError:
                                 continue
                             widths = [sum(item.get("source_text_role") != "remark" for item in columns.get(field, ()))

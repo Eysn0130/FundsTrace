@@ -1181,7 +1181,8 @@
             "enum": [
               "model_header_choice",
               "remembered_confirmation",
-              "rule_balance_chain"
+              "rule_balance_chain",
+              "rule_column_proof"
             ],
             "title": "Basis",
             "type": "string"

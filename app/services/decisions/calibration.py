@@ -17,6 +17,10 @@ answers.
 
 The table holds thresholds, counts and the digest of the sealed question set:
 never a threshold without the measurement behind it.
+
+A second table (`RULE_PATHS`) opens the paths of a program check that are taken
+by themselves, with no model asked: there a wrong choice fed to the check must
+never have passed it.
 """
 from hashlib import sha256
 import json
@@ -158,6 +162,54 @@ def _index(entries):
 
 # Empty until a unit's held-out run is reviewed. One commit per entry.
 ENTRIES: tuple[Entry, ...] = _table()
+
+
+# The least wrong choices on real originals a check must have refused before a path of it is taken by itself.
+RULE_MINIMUM = 300
+
+
+class RulePath(NamedTuple):
+    """One path of a program check whose support is enough: the choice is a rule's, with no model asked."""
+    domain: str
+    claim: str
+    path: str
+    # The check's own version, with that of the rule around it: another version closes the path.
+    version: str
+    # Wrong choices on real originals that were fed to it, and how many it let pass.
+    fed: int
+    passed: int
+    # The fewest ledger rows of a table any of them came from: a smaller table is not decided.
+    least_rows: int
+    # SHA-256 of the counted set (original, region, column and field digests).
+    set_sha256: str
+
+
+def _rule_table(*paths):
+    found = set()
+    for entry in paths:
+        if (not isinstance(entry, RulePath) or entry.domain not in registry.DOMAINS
+                or not all(type(code) is str for code in (entry.claim, entry.path, entry.version))
+                or not (_CLAIM.fullmatch(entry.claim) or _CODE.fullmatch(entry.claim))
+                or not _CODE.fullmatch(entry.path) or not _VERSION.fullmatch(entry.version)):
+            raise ValueError("a rule path names its domain, conclusion type, path and check version by codes")
+        if (type(entry.fed) is not int or entry.fed < RULE_MINIMUM or type(entry.passed) is not int or entry.passed != 0
+                or type(entry.least_rows) is not int or entry.least_rows < 1):
+            raise ValueError("a rule path needs a full count of refused wrong choices and none that passed")
+        if type(entry.set_sha256) is not str or not _DIGEST.fullmatch(entry.set_sha256):
+            raise ValueError("a rule path names the set it was counted on")
+        if entry[:3] in found:
+            raise ValueError("one entry per rule path")
+        found.add(entry[:3])
+    return paths
+
+
+# Empty until a path's count on real originals is reviewed. One commit per path.
+RULE_PATHS: tuple[RulePath, ...] = _rule_table()
+
+
+def rule_path(domain, claim, path, version):
+    """The open rule path of exactly this check version, or None."""
+    return next((entry for entry in RULE_PATHS if entry[:4] == (domain, claim, path, version)), None)
 
 
 def lookup(domain, claim, path, question, model, *, entries=None):

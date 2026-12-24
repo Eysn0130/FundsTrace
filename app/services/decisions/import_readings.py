@@ -25,7 +25,8 @@ import unicodedata
 from decimal import Decimal
 from itertools import product
 
-from ... import account_keys, import_balance_proof, table_contracts, table_financial, table_import, table_time_formats
+from ... import (account_keys, import_balance_proof, table_contracts, table_financial, table_import,
+                 table_structure_reading, table_time_formats)
 
 KIND = "region_reading"
 VERSION = "region-reading-balance-v1"
@@ -385,29 +386,10 @@ def booked_days(case_id, region, factors):
 
 # A line that sums up or carries over, or a page's own line, is no posting, dated or not.
 _NO_POSTING = re.compile(r"合计|小计|总计|累计|共计|期初|期末|上期|承前|过次|本页|结转余额")
-# A side of a posting, named in a cell above the heading: that cell may be the upper level of the heading.
-_SIDE_WORD = re.compile(r"对方|对手|对端|本方|我方|本端|双方|第三方|关联|收方|付方|收款|付款|汇款|转入|转出|汇入|汇出|受益|商户|户主|单位")
-# The other side alone: a note may name the own side (本方账号：…) or a unit (单位：元), never this one.
-_OTHER_SIDE_WORD = re.compile("|".join(word for word in _SIDE_WORD.pattern.split("|")
-                                       if word not in ("本方", "我方", "本端", "单位")) + "|往来|他行")
-# A note listing column names (账号、户名) heads those columns.
-_LISTED_COLUMNS = re.compile(r"[:：].*(?:[账帐卡]号|[账帐]户|户名|姓名|名称)\s*(?:$|[、,，/和及])")
-_TITLE = re.compile(r"(?=\S*(?:交易|流水|收支|往来明细|对[账帐]|报表))\S*(?:明细|流水|清单|对[账帐]单|报表)(?:表|单)?(?:[(（].*[)）])?")
-_NOTE = re.compile(r"[^:：]+[:：]\s*\S.*|\S*说明")
-
-
-def _title_or_note(text):
-    """Whether a cell above a heading can only be the table's title or a note. Any other words may be the
-    heading's upper level, which says whose the columns below it are, so they are never taken for a title."""
-    text = unicodedata.normalize("NFKC", text).strip()
-    return bool(_NOTE.fullmatch(text) and not _OTHER_SIDE_WORD.search(text) and not _LISTED_COLUMNS.search(text)
-                or _TITLE.fullmatch(text) and not _SIDE_WORD.search(text))
 
 
 def _named(headings, profile):
     """The uses the ordinary reading gives a heading row, in the words the reader itself knows."""
-    from app import table_structure_reading
-
     with table_structure_reading.reading(True):
         return table_import._candidates(headings, profile)
 
@@ -515,7 +497,7 @@ def header_row(rows, profile):
         times = {n for n, field in uses.items() if field == "trade_time"}
         if bool(money) == bool(times) or len(set(uses.values())) < 4 or any(
                 len(cells) > 1 or 1 not in cells
-                or not _title_or_note(cells[1])
+                or not table_structure_reading.title_or_note(cells[1])
                 for above, cells in written.items() if above < number):
             continue
         body = [cells for below, cells in written.items() if below > number]
@@ -609,7 +591,8 @@ def open_header(rows, profile):
     number, names = fits[0]
     if any(table_import.other_heading(cells.values(), names.values()) for line, cells in written.items() if line > number):
         return None
-    if any(not _title_or_note(text) for line, cells in written.items() if line < number for text in cells.values()):
+    if any(not table_structure_reading.title_or_note(text)
+           for line, cells in written.items() if line < number for text in cells.values()):
         return None
     return number
 

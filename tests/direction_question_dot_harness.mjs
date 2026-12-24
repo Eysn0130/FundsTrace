@@ -40,10 +40,19 @@ test('a source relation holding an undecided row carries the dot, anchored at it
     [{ kind: 'direction_question', anchor: '7', ids: ['7', '9'] }]);
 });
 
-test('a money edge or a source relation without a question has no direction dot', () => {
+test('a money edge holding a counted row with an open question carries the dot; one without a question none', () => {
   const h = harness();
-  assert.equal(h.directionQuestionDotHits([{ source: 'A', target: 'B', ids: [1], direction_question: { ids: ['1'] } }]).size, 0);
+  const hits = h.directionQuestionDotHits([{ source: 'A', target: 'B', ids: [1, 2], direction_question: { count: 1, ids: ['2'] } }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(hits.get('A=>B'))), [{ kind: 'direction_question', anchor: '2', ids: ['2'] }]);
+  assert.equal(h.directionQuestionDotHits([{ source: 'A', target: 'B', ids: [1] }]).size, 0);
   assert.equal(h.directionQuestionDotHits([{ source: 'A', target: 'B', ids: [1], kind: 'source_ledger' }]).size, 0);
+});
+
+test('one dot stands for a row with an open question and a possible reversal, the question first', () => {
+  const h = harness();
+  const [question, suspect] = h.directionQuestionDotHits([{ source: 'A', target: 'B', ids: [1, 2],
+    direction_question: { count: 1, ids: ['2'] }, possible_reversal: { count: 1, ids: ['1'] } }]).get('A=>B');
+  assert.deepEqual([question.kind, question.anchor, suspect.kind, suspect.anchor], ['direction_question', '2', 'possible_reversal', '1']);
 });
 
 test('a money edge holding a pair the strict pairing refused carries the dot at its first row', () => {

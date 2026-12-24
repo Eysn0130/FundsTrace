@@ -521,8 +521,8 @@ describe('columns the server checked whole and holds adoptable', () => {
     } finally { flow.dispose(); }
   });
 
-  test('a column the balance rule froze neither blocks the replacement nor is sent again', async () => {
-    const ruled = { ...suggestion('balance'), status: 'frozen', basis: 'rule_balance_chain' };
+  test.each(['rule_balance_chain', 'rule_column_proof'])('a column a rule froze neither blocks the replacement nor is sent again (%s)', async basis => {
+    const ruled = { ...suggestion('balance'), status: 'frozen', basis };
     const { flow, calls } = late({ rows: [ruled, assessed('summary')] });
     try {
       await flow.upload(() => [{ name: 'first', size: 1 }]);
