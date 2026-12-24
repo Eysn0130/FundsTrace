@@ -7332,8 +7332,34 @@ def _with_cell(row, column, value):
 def _merged_units(raw, position, rows, header_row, candidates, suffix):
     """{row: {column: the unit}} of the unit cells a merged cell of the workbook covers: written once, for all of them.
     Read only where a blank unit cell would hold its row (table_movement_units.blank_units)."""
-    columns = {item["index"] for field, items in candidates.items() if field.endswith("_unit")
-               for item in items if item.get("blank_yuan") is False}
+    return _merged_words(raw, position, rows, header_row, {
+        item["index"] for field, items in candidates.items() if field.endswith("_unit")
+        for item in items if item.get("blank_yuan") is False}, suffix)
+
+
+# Whose number and name a cell merged down over several payments may write once for all of them.
+_MERGED_PARTIES = tuple(f"{side}_{kind}" for side in ("self", "counter", "payer", "payee") for kind in ("account", "card", "name", "bank"))
+
+
+def _merged_parties(raw, position, rows, header_row, candidates, suffix):
+    """{row: {column: the account or name}} of the payments a merged cell of the workbook covers (F87).
+
+    Only the merge says how far the cell reaches: a blank cell below a written one is no such cell. It begins on a
+    payment, and a row without a time and an amount of its own (a total, a part of a record) takes nothing."""
+    if not table_structure_reading.exported_codes():
+        return {}
+    times = candidates.get("trade_time", ())
+    money = [item for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ())]
+
+    def payment(number):
+        row = rows[number - 1] or ()
+        return any(_time(_value(row, item)) is not None for item in times) and any(_money_cell(_value(row, item)) for item in money)
+    return _merged_words(raw, position, rows, header_row, {
+        item["index"] for field in _MERGED_PARTIES for item in candidates.get(field, ()) if "index" in item}, suffix, payment)
+
+
+def _merged_words(raw, position, rows, header_row, columns, suffix, taking=lambda number: True):
+    """{row: {column: what is written}} of the blank cells of these columns that a merged cell covers downwards."""
     if suffix != ".xlsx" or not columns:
         return {}
     blank = {number for number, row in enumerate(rows, 1) if number > header_row and any(_cell_present(cell) for cell in row or ())
@@ -7345,7 +7371,8 @@ def _merged_units(raw, position, rows, header_row, candidates, suffix):
     found = {}
     for number, ranges in merges.items():
         for left, first, right, last in ranges:
-            if left == right and left - 1 in columns and header_row < first < number <= last and left <= len(rows[first - 1] or ()):
+            if (left == right and left - 1 in columns and header_row < first < number <= last and left <= len(rows[first - 1] or ())
+                    and taking(first) and taking(number)):
                 if (word := _text(rows[first - 1][left - 1])) and left <= len(rows[number - 1]) and not _text(rows[number - 1][left - 1]):
                     found.setdefault(number, {})[left - 1] = word
     return found
@@ -14017,11 +14044,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives,
             model_columns=_model_region(sheet["path"], header_no + 1 if header_no is not None else None),
             region_rows=(raw_rows, header_no + 1) if structure and header_no is not None else None)
-        unit_words, merged_units = {}, {}
+        unit_words, merged_units, merged_parties = {}, {}, {}
         if header_no is not None:
             candidates = _stated_units(candidates, sheet["path"], header_no + 1, headers, raw_rows, profile, unit_words)
             candidates = _hundredth_clocks(candidates, raw_rows, header_no + 1)
             merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, header_no + 1, candidates, suffix)
+            merged_parties = _merged_parties(raw, sheets.index(sheet) + 1, raw_rows, header_no + 1, candidates, suffix)
         preamble_withhold = _preamble_withholds_cny(raw_rows[:preamble_end]) if preamble_end else None
         # The question of each line that keeps rows from CNY, by its number.
         currency_questions = {number: _currency_question(number, raw_rows[number - 1])
@@ -14377,6 +14405,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 candidates = _hundredth_clocks(candidates, raw_rows, index)
                 if [_text(cell) for cell in former] != [_text(cell) for cell in headers]:
                     merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix)
+                    merged_parties = _merged_parties(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix)
                 if late_own_yields and (bare := _without_late_own(candidates)) is not None:
                     for field in candidates.keys() - bare.keys():
                         current_mapping.pop(field, None)
@@ -14611,7 +14640,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 if sign_reading else None)
 
                 def read_row(reading, chain_direction=None):
-                    for column, word in merged_units.get(index, {}).items():
+                    for column, word in (*merged_units.get(index, {}).items(), *merged_parties.get(index, {}).items()):
                         reading = _with_cell(reading, column, word)
                     return _interpret_table_row(
                         reading, row_money_candidates, actual_mode, profile, active_reference_policy, source_contract,
@@ -14687,6 +14716,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if structure and result is not None and any(
                         "yields" in item and _reads_booked(row, item["yields"]) for item in candidates.get("counter_account", ())):
                     structure_notes["counterparty"] = "本行对方交易账号为空，对方取自对方记账账号"
+                if result is not None and index in merged_parties:
+                    structure_used.add("merged_party")
+                    parsed_details["merged_party_basis"] = "；".join(
+                        f"第 {column + 1} 列合并单元格写「{word}」，覆盖本行" for column, word in sorted(merged_parties[index].items()))
                 if own_account and "source_account_column" in parsed_details:
                     parsed_details["source_account_column"] = own_account["source"]
                 if money_problem and disposition not in {"non_transaction", "auxiliary"}:
