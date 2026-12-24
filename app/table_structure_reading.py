@@ -95,7 +95,8 @@ PLAN_FLAG = "_table_structure_read"
 # v12 keeps each column to what its heading says (F84): two writings of one
 # name, bank or number, a mark for no entry (无, NULL, -) and a side left blank
 # no longer withhold a row.
-# v13 counts a row whose currency nobody can read, that currency open as written.
+# v13 counts a row whose currency nobody can read, that currency open as written, and names
+# a party by the card written whole beside its masked account.
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
 _REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10)

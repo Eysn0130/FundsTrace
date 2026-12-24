@@ -167,8 +167,8 @@ def test_two_cells_that_name_nothing_are_not_one_number(client, database, make_c
         ["2026-01-06 10:00:00", own, CARD, "6222000044440004", "", "进", "20.00", "720.00", "CNY"]]))
     assert _found(database, case_id) == []
     count, income, expense, parties = sums = _sums(client, case_id, own)
-    # A number masked in part names a party of its own (F85: 单独成点), and the card beside it does not stand in for it.
-    party = account or (next(number for number in parties if number.startswith(nothing + "·")) if nothing.endswith("9999") else card)
+    # A number masked in part names a party of its own (F85: 单独成点) where no card beside it is written whole.
+    party = account or card or (next(number for number in parties if number.startswith(nothing + "·")) if nothing.endswith("9999") else None)
     paid = {party: ("0.00", "300.00")} if party else {}
     assert (count, income, expense) == (2, "20.00", "300.00")
     assert {number: money for number, money in parties.items() if number} == {**paid, "6222000044440004": ("20.00", "0.00")}
@@ -1103,3 +1103,33 @@ def test_a_main_accounts_name_tells_its_own_moves_at_once(client, database, make
     assert marks() == "out" and opened() == "out"
     client.request("DELETE", "/api/main-accounts", json={"case_id": int(case_id), "account": A}).raise_for_status()
     assert marks() is None and opened() is None
+
+
+@pytest.mark.parametrize("side,account,card,party", [
+    ("own", "6217****9999", "6222000055550005", "6222000055550005"), ("other", "6217****9999", "6222000055550005", "6222000055550005"),
+    ("other", "6217****9999", "6222****0005", "6217****9999·")], ids=["own", "other", "both masked"])
+def test_a_card_written_whole_names_the_party_of_a_masked_account(client, database, make_case, side, account, card, party):
+    """Own or other: the endpoint is the number written whole, the money and its way stay, the masked cell stays readable."""
+    from test_mirror_pending_groups import export_import
+    from test_trace_review import review
+    whole, case_id = "6222000033330003", make_case(f"SYN masked {side}")
+    cells = [account, card, whole, ""] if side == "own" else [whole, "", account, card]
+    _import(client, case_id, "book.csv", _csv(SPELLED, [
+        ["2026-01-05 10:00:00", *cells, "出", "300.00", "700.00", "CNY"],
+        ["2026-01-06 10:00:00", *cells, "进", "20.00", "720.00", "CNY"]]))
+
+    def ends(case):
+        return database.q_raw("select payer_account,payee_account,amount from effective_flows where case_id=? order by trade_time", [case])
+    first, second = found = ends(case_id)
+    masked, other = ("payer_account", "payee_account") if side == "own" else ("payee_account", "payer_account")
+    assert (first[masked] == party or first[masked].startswith("6217****9999·") and party.endswith("·")) and first[other] == whole
+    assert (second[other], second[masked]) == (first[masked], whole)
+    assert [format(row["amount"], ".2f") for row in found] == ["300.00", "20.00"]
+    [kept] = database.q_raw("select min(id) id from flows where case_id=?", [case_id])
+    original = client.get(f"/api/context/{kept['id']}/record/{kept['id']}", params={"case_id": case_id},
+                          headers={"X-FundsTrace-Review": review(client, case_id, kept["id"])["review"]["token"]})
+    assert original.status_code == 200 and account in original.text, original.text
+    _, restored = export_import(client, case_id)
+    assert [row["amount"] for row in ends(restored)] == [row["amount"] for row in found]
+    if not party.endswith("·"):
+        assert ends(restored) == found
