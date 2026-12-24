@@ -72,20 +72,27 @@ def refresh(connection, case_id=None):
             case when f.raw_payer_account=f.raw_payee_account then null
                 when coalesce(f.payer_account,'')='' then 'in' when coalesce(f.payee_account,'')='' then 'out'
                 when f.raw_self_account=f.raw_payer_account then 'out' else 'in' end
-        from told c join flow_sources s on s.case_id=c.case_id and s.source_id=c.source_id and s.source_row=c.record_no
-        join ledger_key_flows f on f.case_id=s.case_id and f.id=s.flow_id
+        from ledger_key_flows f join (
+            select s.case_id,s.flow_id from flow_sources s join told c on c.case_id=s.case_id and c.source_id=s.source_id and c.record_no=s.source_row
+        ) s on s.case_id=f.case_id and s.flow_id=f.id
         where (coalesce(f.payer_account,'')<>'' or coalesce(f.payee_account,'')<>'')
           and (coalesce(f.payer_account,'')='' or coalesce(f.payee_account,'')='' or f.raw_self_account in (f.raw_payer_account,f.raw_payee_account))
           and not exists(select 1 from _own_moves m where m.case_id=f.case_id and m.flow_id=f.id)""" + where, [*scope, _LEFT_OUT, *scope])
+    # The records whose way the ends do not say, before their journals: a journal is a few KB a record, so only the
+    # few are held (the right side of the join, which an import builds as written) and the case's own stream past.
+    connection.execute("""create or replace temp table _own_open as
+        select s.case_id,s.source_id,s.source_row record_no,m.flow_id,m.account from flow_sources s
+        join (select * from _own_moves where direction is null) m on m.case_id=s.case_id and m.flow_id=s.flow_id""")
     connection.execute(f"""create or replace temp table _own_ways as
-        select m.case_id,m.flow_id,s.source_id,r.member_path,m.account,{_STATED} direction,
+        select o.case_id,o.flow_id,o.source_id,r.member_path,o.account,{_STATED} direction,
             coalesce(json_extract_string(r.details_json,'$.source_book_kind'),'')='liability' owed
-        from _own_moves m join flow_sources s on s.case_id=m.case_id and s.flow_id=m.flow_id
-        join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
-        where m.direction is null""")
+        from import_records r join _own_open o on o.case_id=r.case_id and o.source_id=r.source_id and o.record_no=r.record_no""")
     if connection.execute("select 1 from _own_ways where direction is null and not owed limit 1").fetchone():
-        connection.execute("insert into _own_ways " + _BY_BALANCE)
+        _by_balance(connection)
     if connection.execute("select 1 from _own_moves limit 1").fetchone():
+        named_ends = " union ".join(f"""select f.case_id,f.{end}_account account,trim(f.{end}_name) as name from ledger_key_flows f
+                where f.{end}_account in (select account from moves) and coalesce(trim(f.{end}_name),'')<>''
+                  and f.payer_account is distinct from f.payee_account{where}""" for end in ("payer", "payee", "self"))
         connection.execute(f"""insert into own_transfers(case_id,flow_id,direction,own)
             with ways as (
                 select case_id,flow_id,case when count(distinct direction)=1 then min(direction) end direction
@@ -105,7 +112,7 @@ def refresh(connection, case_id=None):
             ), moves as materialized (
                 select m.case_id,m.flow_id,m.account,coalesce(m.direction,'unknown') direction,f.summary,f.channel,
                     trim(coalesce(case m.direction when 'out' then f.payee_name when 'in' then f.payer_name end,'')) other_name
-                from settled m join flows f on f.case_id=m.case_id and f.id=m.flow_id
+                from flows f join settled m on m.case_id=f.case_id and m.flow_id=f.id
             ), declared as materialized (
                 select case_id,coalesce(nullif(said->>'$.account',''),said->>'$.card') number,said->>'$.bank' bank,trim(said->>'$.name') as name
                 from (select f.case_id,json_extract_string(f.details_json,'$.resolution_evidence')::json said from import_records f
@@ -114,10 +121,8 @@ def refresh(connection, case_id=None):
                 where said->>'$.role'='account' and coalesce(trim(said->>'$.name'),'')<>''
             ), holders as materialized (
                 -- The names the case's records and the main accounts give the account.
-                select distinct f.case_id,n.account,trim(n.name) as name from ledger_key_flows f,
-                    lateral (values (f.payer_account,f.payer_name),(f.payee_account,f.payee_name),(f.self_account,f.self_name)) n(account,name)
-                where n.account in (select account from moves) and coalesce(trim(n.name),'')<>''
-                  and f.payer_account is distinct from f.payee_account{where}
+                -- One end at a time: only the names of the asked accounts are held, not three of every record.
+                {named_ends}
                 union select f.case_id,f.account,trim(f.name) from effective_main_accounts f where coalesce(trim(f.name),'')<>''{where}
                 -- The account table of the case (账户资料表), where the fixed bank format names the holder: the entry
                 -- of the account's own bank, or the one name every entry of the number that states no other bank gives.
@@ -131,17 +136,19 @@ def refresh(connection, case_id=None):
                     else count(distinct name) end=1
             ), named as (
                 -- Another party's name, or cash, a fee or interest, keeps the reading it has without a number.
-                select m.*,m.direction='unknown' or {counterparty.sql_terminal_kind('m.summary', 'm.channel')}='other' and (
-                    not {counterparty.sql_given('m.other_name', name=True)} or h.held
-                    or h.held is null and regexp_matches(coalesce(m.channel,''),'{_INSIDE_TYPES}')) own
-                from moves m left join (
-                    select m.case_id,m.flow_id,bool_or(h.name=m.other_name) held
-                    from moves m join holders h on h.case_id=m.case_id and h.account=m.account group by m.case_id,m.flow_id
-                ) h on h.case_id=m.case_id and h.flow_id=m.flow_id
-            ) select case_id,flow_id,direction,coalesce(own,false) from named""", scope * 3)
+                select m.* exclude(held),m.direction='unknown' or {counterparty.sql_terminal_kind('m.summary', 'm.channel')}='other' and (
+                    not {counterparty.sql_given('m.other_name', name=True)} or m.held
+                    or m.held is null and regexp_matches(coalesce(m.channel,''),'{_INSIDE_TYPES}')) own
+                from (
+                    -- One lookup by the name itself: an account may bear thousands of names, and have as many moves.
+                    select m.*,case when k.account is not null then h.name is not null end held from moves m
+                    left join (select distinct case_id,account from holders) k on k.case_id=m.case_id and k.account=m.account
+                    left join holders h on h.case_id=m.case_id and h.account=m.account and h.name=m.other_name
+                ) m
+            ) select case_id,flow_id,direction,coalesce(own,false) from named""", scope * 5)
     changed = connection.execute(f"""select 1 from (from _own_before except from own_transfers{of_case})
         union all select 1 from (from own_transfers{of_case} except from _own_before) limit 1""", scope * 2).fetchone() is not None
-    for name in ("_own_before", "_own_ways", "_own_moves"):
+    for name in ("_own_before", "_own_ways", "_own_open", "_own_moves"):
         connection.execute("drop table " + name)
     return changed
 
@@ -153,41 +160,81 @@ def refresh(connection, case_id=None):
 # holds a payment of the account before the record that moves the balance the right way, so the balance it starts
 # from is the account's; no known payment of the table moves it the other way (a debt). A row of the original
 # that is not counted breaks the run where it stands.
+#
+# A table may hold hundreds of accounts, and an account is asked about only where it is a party of every record:
+# those are found by counting, one pass over the table, before any row is laid out for an account. At most the two
+# parties of one row are left per table, and the tables are read some rows at a time (one table is read whole).
+_ROWS_AT_A_TIME = 200_000
+
+
+def _by_balance(connection):
+    connection.execute("""create or replace temp table _own_asked as
+        select *,dense_rank() over(order by case_id,source_id,member_path) tab
+        from (select distinct case_id,source_id,member_path,account from _own_ways where direction is null and not owed)""")
+    connection.execute("""create or replace temp table _own_whole as
+        with ends as materialized (
+            select w.tab,f.payer_account payer,f.payee_account payee from ledger_key_flows f join (
+                select s.case_id,s.flow_id,r.tab from flow_sources s join (
+                    select t.tab,r.case_id,r.source_id,r.record_no from import_records r
+                    join (select distinct case_id,source_id,member_path,tab from _own_asked) t
+                      on t.case_id=r.case_id and t.source_id=r.source_id and t.member_path=r.member_path
+                ) r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+            ) w on w.case_id=f.case_id and w.flow_id=f.id
+        ), held as (
+            select a.tab,a.account,count(*) n from (
+                select tab,payer party from ends union all select tab,payee from ends where payee is distinct from payer
+            ) e join _own_asked a on a.tab=e.tab and a.account=e.party group by a.tab,a.account
+        ) select a.*,h.n from _own_asked a join held h on h.tab=a.tab and h.account=a.account
+          join (select tab,count(*) n from ends group by tab) t on t.tab=h.tab and t.n=h.n""")
+    if connection.execute("select 1 from _own_whole limit 1").fetchone():
+        connection.execute("""create or replace temp table _own_book as
+            select w.tab,w.account,r.record_no,f.id flow_id,f.trade_time,f.amount,f.balance,f.currency,
+                f.payer_account=f.payee_account inside,coalesce(f.payee_account=w.account,false) paid_to
+            from import_records r join _own_whole w on w.case_id=r.case_id and w.source_id=r.source_id and w.member_path=r.member_path
+            left join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+            left join (select case_id,id,trade_time,amount,balance,currency,payer_account,payee_account from ledger_key_flows) f
+              on f.case_id=s.case_id and f.id=s.flow_id""")
+        first = seen = None
+        tables = connection.execute("select tab,count(*) from _own_book group by tab order by tab").fetchall()
+        for position, (tab, rows) in enumerate(tables):
+            first, seen = (tab, rows) if first is None else (first, seen + rows)
+            if position + 1 == len(tables) or seen + tables[position + 1][1] > _ROWS_AT_A_TIME:
+                connection.execute("insert into _own_ways " + _BY_BALANCE, [first, tab])
+                first = None
+        connection.execute("drop table _own_book")
+    for name in ("_own_asked", "_own_whole"):
+        connection.execute("drop table " + name)
+
+
 _BY_BALANCE = """
     with book as (
-        select a.*,r.record_no,f.id flow_id,f.trade_time,f.amount,f.balance,f.currency,f.payer_account payer,f.payee_account payee,
-            lag(f.trade_time ignore nulls) over (partition by a.case_id,a.source_id,a.member_path,a.account order by r.record_no) above
-        from (select distinct case_id,source_id,member_path,account from _own_ways where direction is null and not owed) a
-        join import_records r on r.case_id=a.case_id and r.source_id=a.source_id and r.member_path=a.member_path
-        left join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
-        left join ledger_key_flows f on f.case_id=s.case_id and f.id=s.flow_id
+        select *,lag(trade_time ignore nulls) over (partition by tab,account order by record_no) above
+        from _own_book where tab between ? and ?
     ), shape as (
-        select case_id,source_id,member_path,account,case when bool_or(trade_time<above) then -1 else 1 end way
-        from book group by all
-        having bool_and(coalesce(payer=account,false) or coalesce(payee=account,false)) filter(where flow_id is not null)
-           and coalesce(bool_or(trade_time>above),false)<>coalesce(bool_or(trade_time<above),false)
+        select tab,account,case when bool_or(trade_time<above) then -1 else 1 end way from book group by all
+        having coalesce(bool_or(trade_time>above),false)<>coalesce(bool_or(trade_time<above),false)
     ), moved as (
-        select b.*,b.record_no*s.way seq,b.payer=b.payee inside,
+        select b.*,b.record_no*s.way seq,
             lead(b.record_no) over before is null or coalesce(lead(b.clock_from) over before>b.clock_to,false) alone,
             case when lag(b.currency) over before=b.currency and lag(b.clock_to) over before<b.clock_from and b.amount>0
                 then b.balance-lag(b.balance) over before end delta,
-            case when b.payee=b.account then b.amount else -b.amount end stated
-        from (select *,trade_time clock_from,
+            case when b.paid_to then b.amount else -b.amount end stated
+        from (select * exclude(above),trade_time clock_from,
                 case when trade_time=date_trunc('day',trade_time) then trade_time+interval 1 day-interval 1 microsecond else trade_time end clock_to
-              from book) b join shape s using(case_id,source_id,member_path,account)
-        window before as (partition by b.case_id,b.source_id,b.member_path,b.account order by b.record_no*s.way)
+              from book) b join shape s using(tab,account)
+        window before as (partition by b.tab,b.account order by b.record_no*s.way)
     ), fitted as (
         select *,coalesce(case when inside then abs(delta)=amount else delta=stated end,false) fits,
-            bool_or(not inside and delta=-stated) over (partition by case_id,source_id,member_path,account) reversed
+            bool_or(not inside and delta=-stated) over (partition by tab,account) reversed
         from moved
     ), runs as (
-        select *,sum(case when fits then 0 else 1 end) over (partition by case_id,source_id,member_path,account order by seq) run
+        select *,sum(case when fits then 0 else 1 end) over (partition by tab,account order by seq) run
         from fitted
     ), proven as (
-        select *,bool_or(fits and not inside) over (partition by case_id,source_id,member_path,account,run order by seq) paid from runs
+        select *,bool_or(fits and not inside) over (partition by tab,account,run order by seq) paid from runs
     )
-    select case_id,flow_id,source_id,member_path,account,case when delta>0 then 'in' else 'out' end,false
-    from proven where inside and alone and fits and paid and not coalesce(reversed,false)"""
+    select w.case_id,p.flow_id,w.source_id,w.member_path,w.account,case when p.delta>0 then 'in' else 'out' end,false
+    from proven p join _own_whole w on w.tab=p.tab and w.account=p.account where inside and alone and fits and paid and not coalesce(reversed,false)"""
 
 
 def sql_projection(inner):
