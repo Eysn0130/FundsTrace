@@ -52,6 +52,12 @@ ipcRenderer.on(channel, (_event, value) => {
   ready = true;
   for (const callback of listeners) callback();
 });
+// During the fade the page below is already in use; Main hands the wheel on to it.
+globalThis.addEventListener?.('wheel', event => {
+  if (!ready || completed || event.deltaMode !== 0) return;
+  ipcRenderer.send(channel, 'wheel', { x: event.clientX, y: event.clientY, deltaX: event.deltaX, deltaY: event.deltaY,
+    shift: event.shiftKey, control: event.ctrlKey, alt: event.altKey, meta: event.metaKey });
+}, { passive: true });
 contextBridge.exposeInMainWorld('FundsTraceStartup', Object.freeze({
   onAppearance: callback => {
     if (typeof callback !== 'function') return () => {};
