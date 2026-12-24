@@ -946,7 +946,8 @@ def test_no_statement_reads_the_accounts_of_the_case_twice(client, database, mak
     "update flows set payee_name='合成王五',payer_name='合成王五'", "update flows set balance=balance+1", "update flows set trade_time=trade_time+interval 1 day",
     "update evidence_sources set active=false", "insert into main_accounts(case_id,account,name) select case_id,min(self_account),'合成王五' from flows group by case_id",
     "insert into same_side_folds(case_id,flow_id,kept_id) select case_id,max(id),min(id) from flows group by case_id",
-    "update import_records set disposition='auxiliary'", "delete from flow_sources"])
+    "update import_records set disposition='auxiliary'", "delete from flow_sources",
+    "insert into resolution_entities select min(case_id),'SYN-E','account','SYN-E','SYN-E','','{}' from flows", "update import_sources set parser_version='SYN-other'"])
 def test_a_change_of_anything_the_finding_reads_is_seen(client, database, make_case, change):
     """Whatever ``_find`` reads is among ``_INPUTS``: the refresh leaves nothing for a finding from nothing."""
     from app import own_transfers
