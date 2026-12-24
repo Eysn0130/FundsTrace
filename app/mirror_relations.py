@@ -25,9 +25,10 @@ def _plain_accounts(case_id):
 
 
 # What a bank prints for its own product where a holder's name goes, and the words such a line adds to it.
-_PRODUCT = "通知存款|结构性存款|大额存单|定期一本通|活期一本通|一本通|零存整取|整存整取|整存零取|存本取息|定期|活期|存款|存单|存折|理财|子账[户号]"
-_PRODUCT_LINE = re.compile(rf"(?:{_PRODUCT}|账[户号]|产品|储蓄|个人|人民币|本金|利息|智能|协定|约定|自动|到期|[存转][入出]|支取|购买|申购|赎回|转存"
-                           r"|开户|销户|[0-9一二三四五六七八九十个年月日天期号]|[-_/·,，:：])+")
+_PRODUCT = "通知存款|结构性存款|大额存单|一本通|零存整取|整存整取|整存零取|存本取息|定期|活期|存款|存单|存折|理财"
+_BESIDE = ("账[户号]|子账[户号]|产品|储蓄|个人|人民币|本金|利息|智能|协定|约定|自动|到期|[存转][入出]|支取|购买|申购|赎回|转存|开户|销户"
+           "|[0-9一二三四五六七八九十个年月日天期号]|[-_/·,，:：]")
+_PRODUCT_LINE = re.compile(rf"(?:{_BESIDE})*(?:{_PRODUCT})(?:{_PRODUCT}|{_BESIDE})*")
 # The holder himself, or no holder, in words.
 _NOBODY = re.compile(r"本人(?:账[户号])?|自己|现金")
 
@@ -39,9 +40,12 @@ def _clear_ends(name):
 
 def _apart(one, other):
     """Whether two stated names are two holders'."""
+    (left, _), (right, _) = account_identity.holder(one), account_identity.holder(other)
     if account_identity.names_apart({one}, {other}):
-        return True
-    (one, _), (other, _) = account_identity.holder(one), account_identity.holder(other)
+        # The holder's name with his product's behind it (``甲活期``) is his.
+        short, long = sorted((left, right), key=len)
+        return not (short and long.startswith(short) and _PRODUCT_LINE.fullmatch(long[len(short):]))
+    one, other = left, right
     if "*" not in one or "*" not in other:
         return False
     (head, tail), (start, end) = _clear_ends(one), _clear_ends(other)
@@ -58,9 +62,11 @@ def _one_holder(names):
     """
     held = []
     for name in sorted(names):
-        written = account_identity.holder(name)[0]
-        if (counterparty.given(name, name=True) and written.strip("*") and not _PRODUCT_LINE.fullmatch(written)
-                and not _NOBODY.fullmatch(written)):
+        # A name that stands in the brackets beside a product is one.
+        written, note = account_identity.holder(name)
+        nobody = not written.strip("*") or _NOBODY.fullmatch(written) or (
+            _PRODUCT_LINE.fullmatch(written) and re.fullmatch(rf"(?:{_PRODUCT}|{_BESIDE})*", note))
+        if counterparty.given(name, name=True) and not nobody:
             held.append(name)
     return bool(held) and not any(_apart(one, other) for at, one in enumerate(held) for other in held[:at])
 

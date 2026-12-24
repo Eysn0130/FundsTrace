@@ -120,7 +120,7 @@ def test_reciprocal_books_keep_each_edge_and_its_own_physical_rows(client, make_
         assert_unresolved_funds(view["funds"], 2, [("CNY", "100.01"), ("USD", "0.07")])
 
 
-@pytest.mark.parametrize("variant", ["different_name", "other_partnership", "other_beside_a_product", "other_masked", "declared_name",
+@pytest.mark.parametrize("variant", ["different_name", "other_partnership", "other_of_a_products_letters", "other_beside_a_product", "other_masked", "declared_name",
                                      "other_account", "nobody_named", "no_serial", "unclosed", "masked_x"])
 def test_a_shared_number_or_name_alone_does_not_bridge_two_books(client, make_case, variant):
     from test_ledger_mirror_pairs import counted, track_all
@@ -131,7 +131,7 @@ def test_a_shared_number_or_name_alone_does_not_bridge_two_books(client, make_ca
         b = b.replace("甲", "丙")
     elif variant.startswith("other_") and variant != "other_account":
         # Every other name is one, though a product's word stands in it or a part of it is masked.
-        ours, theirs = {"other_partnership": ("甲", "合成财富理财合伙企业（有限合伙）"), "other_beside_a_product": ("甲", "丙活期"),
+        ours, theirs = {"other_partnership": ("甲", "合成财富理财合伙企业（有限合伙）"), "other_beside_a_product": ("甲", "丙活期"), "other_of_a_products_letters": ("甲", "三一"),
                         "other_masked": ("甲*", "丙*")}[variant]
         a, b = a.replace("甲", ours), b.replace("甲", theirs)
     elif variant == "other_account":
