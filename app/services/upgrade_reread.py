@@ -807,7 +807,8 @@ def _diff():
         match = " and ".join(f"{column} is not distinct from ?" for column in _KEY)
         values = [key[column] for column in _KEY]
         found = db.q_raw(f"select * from reread_unmatched where {match} order by side, rank", values)
-        name = db.q_raw(f"select filename from reread_after where {match} union all select filename from reread_before where {match} limit 1",
+        name = db.q_raw(f"""select filename from (select 0 side,filename from reread_after where {match}
+                            union all select 1,filename from reread_before where {match}) order by side,filename limit 1""",
                         [*values, *values])
         identity = {"filename": name[0]["filename"] if name else "", "member_path": key["member_path"],
                     "original": key["original"][:12], "source_row": key["source_row"]}

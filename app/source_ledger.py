@@ -654,9 +654,11 @@ def commit(case_id, source_id, batch_id):
 
 
 def _named_pages(connection, case_id, flow_ids, members, originals):
-    """``(source_id, record numbers)`` of the records these flows, members and records name, 4096 at a time.
+    """``(source_id, record numbers)`` of the records these flows, members and records name, by ranges of 4096 numbers.
 
-    Found by what names them: a few rows of a large case are not worth a walk through its whole journal."""
+    Found by what names them: a few rows of a large case are not worth a walk through its whole journal. A
+    page is read by its range of numbers, so its range is what bounds the read: a few records from both ends
+    of one large source would otherwise bring every note between them into memory."""
     named = connection.execute("""select r.source_id,r.record_no from import_records r
         join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         semi join (
@@ -674,7 +676,7 @@ def _named_pages(connection, case_id, flow_ids, members, originals):
     while first < len(numbers):
         last = first + 1
         end = min(first + 4096, len(numbers))
-        while last < end and sources[last] == sources[first]:
+        while last < end and sources[last] == sources[first] and int(numbers[last]) - int(numbers[first]) < 4096:
             last += 1
         yield str(sources[first]), numbers[first:last].tolist()
         first = last
@@ -684,7 +686,7 @@ def _named_pages(connection, case_id, flow_ids, members, originals):
 def _record_pages(case_id, ids, *, members=(), originals=()):
     """Validate full snapshots before retaining only source-read fields.
 
-    Every payload uses an exact source PK page; 4096 bounds rows, not bytes.
+    Every payload uses an exact source PK page; 4096 bounds its range of record numbers, not bytes.
     Yield only after its borrowed result is exhausted so consumers may query.
     """
     wanted, members, originals = set(ids), set(members), set(originals)
@@ -733,29 +735,79 @@ def _record_pages(case_id, ids, *, members=(), originals=()):
             pages.close()
 
 
-def _records(case_id, ids):
-    """Load selected observations and their required source context, per read.
+# The records of a member in the books (``_scope``) of its targets, with nothing of them but their clocks.
+_CHRONOLOGY = """with targets as materialized (
+        select unnest(?::varchar[]) source_id,unnest(?::varchar[]) member_path,unnest(?::varchar[][]) scope,unnest(?::timestamp[]) clock
+    ), parsed as (
+        select r.source_id,r.member_path,r.record_no,json_extract_string(r.ledger_evidence,
+            ['$.header_scope','$.source_currency','$.row.self_account','$.own_card','$.direction','$.kind','$.row.trade_time','$.row.trade_time_utc']) e
+        from source_ledger_records r where r.case_id=? and (r.source_id,r.member_path) in (select (source_id,member_path) from targets)
+    ), book as materialized (
+        select source_id,member_path,e[1:4] scope,record_no,e[6]='context' context,
+            coalesce(e[7],'')='' untimed,coalesce(e[8],'')<>'' zoned,coalesce(nullif(e[8],''),e[7]) stated
+        from parsed where e[5]<>'unknown'
+            and (source_id,member_path,e[1:4]) in (select (source_id,member_path,scope) from targets)
+    ), clocks as materialized (
+        select source_id,member_path,scope,cast(stated as timestamp) clock,min(record_no) first_no,max(record_no) last_no
+        from book where regexp_full_match(stated,'\\d{4}-\\d\\d-\\d\\d[ T]\\d\\d:\\d\\d:\\d\\d(\\.\\d{1,6})?') group by all
+    ), found as (
+        select source_id,unnest([min(record_no) filter (where context),min(record_no) filter (where untimed),
+            min(record_no) filter (where zoned),min(record_no) filter (where not zoned)]) record_no
+        from book group by source_id,member_path,scope
+        union select source_id,unnest([first_no,last_no]) from clocks semi join targets using (source_id,member_path,scope,clock)
+        union select c.source_id,unnest([c.first_no,c.last_no]) from targets t asof join clocks c
+            on c.source_id=t.source_id and c.member_path=t.member_path and c.scope=t.scope and c.clock<t.clock
+    ) select source_id,record_no,false odd from found where record_no is not null
+    union all (select source_id,record_no,true from book where not untimed
+        and not regexp_full_match(stated,'\\d{4}-\\d\\d-\\d\\d[ T]\\d\\d:\\d\\d:\\d\\d(\\.\\d{1,6})?') limit 1)"""
 
-    A complete member is retained when chronology is needed: context records,
-    incomparable clocks and equal-time competitors must still block a witness.
+
+def _neighbours(case_id, targets):
+    """The records ``_balance_change`` answers each target by, as it would by the target's whole book.
+
+    What it asks of a book is whether a record without a place or a time is among them, whether they state one time
+    basis, who shares the target's clock, and who stands at the latest clock before it: one witness of each of the
+    first, two of each of the last, are enough. None when a clock is written some other way: then the book is read."""
+    if not targets:
+        return set()
+    clock = lambda row: row["trade_time_utc"] or row["trade_time"]
+    scope = lambda e: [str(e["header_scope"]), e["source_currency"], e["row"]["self_account"], e["own_card"]]
+    if not all(re.fullmatch(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(\.\d{1,6})?", clock(item["evidence"]["row"])) for item in targets):
+        return None
+    rows = db.q_raw(_CHRONOLOGY, [[item["source_id"] for item in targets], [item["member_path"] for item in targets],
+        [scope(item["evidence"]) for item in targets], [clock(item["evidence"]["row"]) for item in targets], case_id])
+    return None if any(row["odd"] for row in rows) else {(row["source_id"], row["record_no"]) for row in rows}
+
+
+def _records(case_id, ids):
+    """Load selected observations and what of their source context they are answered by, per read.
+
+    Where chronology is needed, context records, incomparable clocks and equal-time competitors must still
+    block a witness (``_neighbours``); a book of a million records is not read whole to find them, so a
+    damaged record is met here only when it is one of those.
     Unoriented/same-entry observations need no preceding financial ledger.
     """
     with db.read_lock():
         with _record_pages(case_id, ids) as pages:
             rows = [row for page in pages for row in page]
-        members, originals = set(), set()
+        members, originals, targets = set(), set(), []
         for row in rows:
             evidence = row["evidence"]
             if (evidence["direction"] != "unknown" and evidence["kind"] != "context"
                     and evidence["source_currency"] and evidence["row"]["balance"] is not None
                     and evidence["row"]["trade_time"] and evidence["balance_before"] is None):
-                members.add((row["source_id"], row["member_path"]))
+                targets.append(row)
             if row["disposition"] == "cancelled" and row["reason_code"] == "matched_cancellation":
                 details = json.loads(row["details_json"])
                 if details["cancellation_role"] != "original":
                     originals.add((row["source_id"], int(details["paired_record_no"])))
+        neighbours = _neighbours(case_id, targets)
+        if neighbours is None:
+            members = {(row["source_id"], row["member_path"]) for row in targets}
+        else:
+            originals |= neighbours
         if members or originals:
-            del rows
+            del rows, targets
             with _record_pages(case_id, ids, members=members, originals=originals) as pages:
                 rows = [row for page in pages for row in page]
         rows.sort(key=lambda row: (row["source_id"], row["member_path"], row["source_row"]))

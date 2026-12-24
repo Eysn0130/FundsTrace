@@ -34,7 +34,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
-from . import db, diagnostics, importer, sample_data, table_import
+from . import analysis_snapshot, db, diagnostics, importer, sample_data, table_import
 from . import canvas_investigation, counterparty, evidence_resolution
 from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, require_case, photo_name
 from . import license as lic
@@ -375,8 +375,9 @@ def gen_sample(body: CaseIdIn):
 
 @app.get("/api/batches")
 def batches(case_id: int = 1):
-    return db.q("select id, case_id, filename, mode, rows_total, rows_imported, rows_skipped, rows_dup, imported_at "
-                "from batches where case_id = ? order by id desc", [case_id])
+    with db.read_snapshot():
+        return db.q("select id, case_id, filename, mode, rows_total, rows_imported, rows_skipped, rows_dup, imported_at "
+                    "from batches where case_id = ? order by id desc", [case_id])
 
 
 @app.delete("/api/batches/{batch_id}")
@@ -635,24 +636,24 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
 @app.post("/api/flows/by-ids")
 def selected_flow_rows(body: FlowSelectionIn):
     """Page a frozen relationship without putting its complete ID set in a URL."""
-    with db._lock:
+    with db.read_snapshot():
         _require_canvas(body.case_id, body.canvas_id)
         ids = _require_flows(body.case_id, body.flow_ids)
-        result = flows(case_id=body.case_id, ids=",".join(str(value) for value in ids),
-                       page=body.page, size=body.size, granularity="events")
-        for row in result["rows"]:
-            row["id"] = str(row["id"])
-            row["observation_ids"] = [str(value) for value in row["observation_ids"]]
-        return result
+    result = flows(case_id=body.case_id, ids=",".join(str(value) for value in ids),
+                   page=body.page, size=body.size, granularity="events")
+    for row in result["rows"]:
+        row["id"] = str(row["id"])
+        row["observation_ids"] = [str(value) for value in row["observation_ids"]]
+    return result
 
 
 @app.get("/api/accounts/{account}/profile")
 def profile(account: str, case_id: int = 1):
-    with db._lock:
-        return _profile(account, case_id)
+    return _profile(case_id, account)
 
 
-def _profile(account: str, case_id: int):
+@analysis_snapshot.beside_writes("account_profile")
+def _profile(case_id: int, account: str):
     from . import funds_projection, analysis_snapshot
     # The account's own records, one inside it that states no way (own_transfers) included.
     source = """select * from effective_flows where case_id=?
@@ -1216,19 +1217,36 @@ def canvases_list(case_id: int = 1):
 @app.post("/api/canvases/save")
 def canvas_save(body: CanvasSaveIn):
     """保存画布：有 id 覆盖更新，无 id 新建"""
-    with _case_transaction(body.case_id):
-        name = body.name.strip()
-        if not name:
-            raise HTTPException(400, "画布名称不能为空")
-        snap = json.dumps(body.snapshot, ensure_ascii=False)
+    snap = json.dumps(body.snapshot, ensure_ascii=False)
+
+    def save(connection):
+        _stored_case(connection, body.case_id)
+        name = _canvas_name(body)
         if body.canvas_id:
-            _require_canvas(body.case_id, body.canvas_id)
-            db.x("update canvases set name = ?, snapshot = ?, updated_at = current_timestamp where id = ?",
-                 [name, snap, body.canvas_id])
+            _stored_canvas(connection, body.case_id, body.canvas_id)
+            connection.execute("update canvases set name = ?, snapshot = ?, updated_at = current_timestamp where id = ?",
+                               [name, snap, body.canvas_id])
             return {"ok": True, "canvas_id": body.canvas_id, "name": name}
-        r = db.q("insert into canvases(case_id, name, snapshot) values (?,?,?) returning id",
-                 [body.case_id, name, snap])[0]
-        return {"ok": True, "canvas_id": r["id"], "name": name}
+        [created] = connection.execute("insert into canvases(case_id, name, snapshot) values (?,?,?) returning id",
+                                       [body.case_id, name, snap]).fetchone()
+        return {"ok": True, "canvas_id": created, "name": name}
+    return db.canvas_write(save, len(snap))
+
+
+def _stored_case(connection, case_id):
+    if not connection.execute("select 1 from cases where id=?", [case_id]).fetchone():
+        raise HTTPException(404, "案件不存在")
+
+
+def _stored_canvas(connection, case_id, canvas_id):
+    if not connection.execute("select 1 from canvases where id=? and case_id=?", [canvas_id, case_id]).fetchone():
+        raise HTTPException(404, "画布不存在", headers={"X-FundsTrace-Canvas-Error": "missing"})
+
+
+def _canvas_name(body):
+    if name := body.name.strip():
+        return name
+    raise HTTPException(400, "画布名称不能为空")
 
 
 @app.post("/api/canvases/from-flows")
@@ -1312,16 +1330,16 @@ def canvas_clone(body: CanvasCloneIn):
 
 @app.post("/api/canvases/rename")
 def canvas_rename(body: CanvasRenameIn):
-    with _case_transaction(body.case_id):
+    def rename(connection):
+        _stored_case(connection, body.case_id)
         if body.canvas_id <= 0:
             raise HTTPException(400, "默认画布不可重命名，请另存为命名画布")
-        _require_canvas(body.case_id, body.canvas_id)
-        name = body.name.strip()
-        if not name:
-            raise HTTPException(400, "画布名称不能为空")
-        db.x("update canvases set name = ?, updated_at = current_timestamp "
-             "where id = ? and case_id = ?", [name, body.canvas_id, body.case_id])
+        _stored_canvas(connection, body.case_id, body.canvas_id)
+        name = _canvas_name(body)
+        connection.execute("update canvases set name = ?, updated_at = current_timestamp where id = ? and case_id = ?",
+                           [name, body.canvas_id, body.case_id])
         return {"ok": True}
+    return db.canvas_write(rename)
 
 @app.delete("/api/canvases/{canvas_id}")
 def canvas_delete(canvas_id: int, case_id: int = 1,
@@ -2112,8 +2130,9 @@ def account_id_set(body: AccountIdIn):
 
 @app.get("/api/account-ids/list")
 def account_ids_list(case_id: int = 1):
-    return db.q("select account, id_no, updated_at from account_ids where case_id = ? order by updated_at desc",
-                [case_id])
+    with db.read_snapshot():
+        return db.q("select account, id_no, updated_at from account_ids where case_id = ? order by updated_at desc",
+                    [case_id])
 
 
 @app.get("/api/account-ids/template")

@@ -212,7 +212,7 @@ def debug_batch_accounts(case_id: int = 1):
                 union all
                 select payee_account, payee_name from flows
                   where batch_id = ? and payee_account is not null and payee_account <> ''
-            ) group by acct order by c desc limit 3
+            ) group by acct order by c desc, acct limit 3
         """, [b["id"], b["id"]])
         out.append({"batch_id": b["id"], "filename": b["filename"], "mode": b["mode"],
                     "rows": total, "top_accounts": top})
