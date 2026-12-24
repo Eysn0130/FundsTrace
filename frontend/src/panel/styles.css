@@ -1231,11 +1231,25 @@ to {
   margin-top: 10px
 }
 
+:where(.funds-trace) .ft-reconcile-row {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  margin: 10px 0
+}
+
+:where(.funds-trace) .ft-reconcile-row > span {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--font-size-meta)
+}
+
 :where(.funds-trace) .ft-reconcile {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 24px;
-  margin: 10px 0
+  min-width: 0;
+  margin: 0
 }
 
 :where(.funds-trace) .ft-reconcile > div {
@@ -1263,7 +1277,7 @@ to {
 }
 
 :where(.funds-trace) .ft-reconcile dd > small {
-  margin-left: 8px;
+  margin-left: 4px;
   color: var(--muted);
   font-size: var(--font-size-meta);
   font-weight: 400
