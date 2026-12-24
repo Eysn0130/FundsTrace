@@ -64,6 +64,7 @@ export function createImportWorkflow(options) {
   const lifetime = new AbortController(), listeners = new Set();
   const receiptChecks = new WeakMap(), columnWatches = new WeakMap();
   const unconfirmed = '原任务未确认完成，后续文件未上传';
+  const STOPPED_MESSAGE = '已停止后续文件；已提交任务继续处理';
   const OWED_MESSAGE = '上次没有导完，请重新选择这个文件。';
   const PARTIAL_MESSAGE = '上次没有导完，其余批次请从导入记录继续。';
   const UNLISTED_MESSAGE = '导入清单未能更新，请重新开始导入。';
@@ -74,7 +75,7 @@ export function createImportWorkflow(options) {
   const current = (item, token) => alive() && items.includes(item) && item.request === token;
   const active = item => ['uploading', 'previewing', 'committing', 'polling'].includes(item.phase);
   function publish() {
-    snapshot = { items: items.map(({ files, clockStart, timed, autoCancelled, prepared, autoSubmit, copy, ...item }) => ({ ...item })), selectedId, reading, running, stopped, error, dataVersion, withdrawing };
+    snapshot = { items: items.map(({ files, clockStart, timed, autoCancelled, prepared, autoSubmit, copy, unsent, ...item }) => ({ ...item })), selectedId, reading, running, stopped, error, dataVersion, withdrawing };
     for (const listener of listeners) listener();
   }
   function task(item) {
@@ -228,7 +229,7 @@ export function createImportWorkflow(options) {
         columnError: obsolete(failure) ? sourceIssueMessage(failure.code) : failure.message || '映射建议暂时无法读取，请重新打开导入记录。' });
     }
   }
-  function stop(message = '已停止后续文件；已提交任务继续处理') {
+  function stop(message = STOPPED_MESSAGE) {
     intake++;
     stopped = true;
     for (const item of items) {
@@ -342,17 +343,23 @@ export function createImportWorkflow(options) {
   // The host reloads the case screen after every finished import and refuses writes meanwhile. A write refused
   // there was never sent, so it is made again once the screen is back, not shown as a result nobody can confirm.
   async function whenEditable(item, token, write) {
-    for (let tries = options.editableTries ?? 90; ; tries -= 1) {
-      try { return await write(); }
-      catch (failure) {
-        if (failure?.code !== 'case_not_editable' || tries <= 0 || !current(item, token) || item.stoppedByUser) throw failure;
-        await new Promise(resolve => setTimeout(resolve, options.intakeWaitMs ?? 1000));
-        if (!current(item, token) || item.stoppedByUser) throw failure;
+    // While it waits the item is marked unsent: a stop then holds it back whatever step it had reached.
+    const halted = failure => item.stoppedByUser ? Object.assign(failure, { unsentStop: true }) : failure;
+    try {
+      for (let tries = options.editableTries ?? 90; ; tries -= 1) {
+        try { item.unsent = false; return await write(); }
+        catch (failure) {
+          if (failure?.code !== 'case_not_editable') throw failure;
+          if (tries <= 0 || !current(item, token) || item.stoppedByUser) throw halted(failure);
+          item.unsent = true;
+          await new Promise(resolve => setTimeout(resolve, options.intakeWaitMs ?? 1000));
+          if (!current(item, token) || item.stoppedByUser) throw halted(failure);
+        }
       }
-    }
+    } finally { item.unsent = false; }
   }
   // Nothing is committed from a preview the list does not point at: after a stop it would be owed again.
-  async function bound(item, token = item.request) {
+  async function bound(item, token) {
     const binding = item.binding;
     if (!item.entry || !binding || binding.done) return true;
     try {
@@ -363,7 +370,7 @@ export function createImportWorkflow(options) {
   async function runCommit(item, token, pollSignal) {
     if (!current(item, token)) return;
     if (item.entry && item.binding && !item.binding.done) {
-      if (!await bound(item)) { if (current(item, token)) update(item, { phase: 'ready', error: UNLISTED_MESSAGE }); return; }
+      if (!await bound(item, token)) { if (current(item, token)) update(item, { phase: 'ready', error: UNLISTED_MESSAGE }); return; }
       if (!current(item, token)) return;
     }
     const value = item.preview;
@@ -380,7 +387,9 @@ export function createImportWorkflow(options) {
       await poll(item, token, false, pollSignal);
     } catch (failure) {
       if (!current(item, token)) return;
-      if (obsolete(failure)) retirePreview(item, failure);
+      // Stopped before it was sent: still a preview to confirm, with nothing to look up.
+      if (failure?.unsentStop) update(item, { phase: 'ready', error: '' });
+      else if (obsolete(failure)) retirePreview(item, failure);
       else update(item, { phase: 'unknown', error: failure.message });
       task(item);
     }
@@ -485,7 +494,7 @@ export function createImportWorkflow(options) {
             // Every batch made from this file answers for the same line of the list.
             const binding = { ids: [value.import_id, ...(value.next_batches ?? []).map(batch => batch.import_id)], automatic: value.automatic === true, done: false };
             for (const row of items) if (row === item || row.entry === item.entry) row.binding = binding;
-            if (!await bound(item)) { if (current(item, token)) update(item, { error: UNLISTED_MESSAGE }); continue; }
+            if (!await bound(item, token)) { if (current(item, token)) update(item, { error: UNLISTED_MESSAGE }); continue; }
             if (!current(item, token)) return;
           }
           // Only a fresh upload can authorize automatic submission. Repreview,
@@ -496,6 +505,12 @@ export function createImportWorkflow(options) {
           }
         } catch (failure) {
           if (!current(item, token)) return;
+          if (failure?.unsentStop) {
+            // Stopped before its file was sent: it is chosen again, like any file the stop left unread.
+            if (item.entry) awaitChoice(item, '已停止；请重新选择这个文件。');
+            else update(item, { phase: 'skipped', error: STOPPED_MESSAGE });
+            continue;
+          }
           const fileFailure = failure?.status === 400 && failure?.failureKind === 'file';
           update(item, { phase: fileFailure ? 'failed' : 'unknown', error: failure.message });
           if (!fileFailure) stop(unconfirmed);
@@ -928,7 +943,7 @@ export function createImportWorkflow(options) {
     snapshot: () => snapshot,
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
     // What was not committed when the user stopped waits for the user from then on, in this window and the next.
-    stop: message => { for (const item of items) if (item.entry && ['queued', 'uploading', 'previewing', 'ready'].includes(item.phase)) item.stoppedByUser = true;
+    stop: message => { for (const item of items) if (item.unsent || item.entry && ['queued', 'uploading', 'previewing', 'ready'].includes(item.phase)) item.stoppedByUser = true;
       message === undefined ? stop() : stop(message); forgetStopped(); },
     start, query, reviewReference, withdraw, dispose, confirmColumns,
     reviewMapping: id => prepareReplacement(id, { manual_review: true }),

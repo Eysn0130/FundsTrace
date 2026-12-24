@@ -535,13 +535,44 @@ test('a file read straight from the window waits while the case screen reloads, 
 
 test('a case that stays closed to writes stops the wait and leaves the file to be chosen again', async () => {
   const { client, calls } = service();
-  client.preview = async () => { throw Object.assign(new Error('当前案件不可编辑，请等待读取完成或重新打开。'), { code: 'case_not_editable' }); };
+  let asked = 0;
+  client.preview = async () => { asked += 1; throw Object.assign(new Error('当前案件不可编辑，请等待读取完成或重新打开。'), { code: 'case_not_editable' }); };
   const flow = createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, intakeWaitMs: 1, editableTries: 3 });
   try {
     await flow.start();
     await flow.upload(() => [file('a.csv', 1), file('b.csv', 2)]);
     expect(lines(flow)[0]).toEqual(['a.csv', 'unknown']);
     expect(calls.some(call => call[0] === 'commit')).toBe(false);
+    expect(asked).toBe(4);
     expect((await client.selections.pending()).items.map(entry => entry.name)).toEqual(['a.csv', 'b.csv']);
+  } finally { flow.dispose(); }
+});
+
+test.each(['preview', 'bind', 'commit'])('stopped while its %s waits for the case screen, nothing more is sent once the screen is back', async step => {
+  const { client, calls } = service();
+  let closed = false, waiting;
+  const refused = new Promise(resolve => { waiting = resolve; });
+  for (const [name, owner] of [['preview', client], ['commit', client], ['bind', client.selections]]) {
+    const real = owner[name];
+    owner[name] = async (...args) => { if (closed && name === step) { waiting(); throw Object.assign(new Error('当前案件不可编辑，请等待读取完成或重新打开。'), { code: 'case_not_editable' }); } return real(...args); };
+  }
+  const commit = client.commit;
+  // The screen reloads once the first file is in: the second file's step lands there.
+  client.commit = async (...args) => { const value = await commit(...args); if (value?.import_id === 'a.csv-1') closed = true; return value; };
+  const flow = createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, intakeWaitMs: 5 });
+  try {
+    await flow.start();
+    const done = flow.upload(() => [file('a.csv', 1), file('b.csv', 2), file('c.csv', 3)]);
+    await refused;
+    await new Promise(resolve => setTimeout(resolve, 0)); // a click comes after the refusal has been taken in
+    flow.stop();
+    closed = false;
+    const sent = calls.length;
+    await done;
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(calls.slice(sent)).toEqual([]);
+    expect(calls.filter(call => call[0] === 'commit').map(call => call[1])).toEqual(['a.csv-1']);
+    expect(lines(flow).map(line => line[1])).not.toContain('unknown');
+    expect(lines(flow)[0]).toEqual(['a.csv', 'done']);
   } finally { flow.dispose(); }
 });
