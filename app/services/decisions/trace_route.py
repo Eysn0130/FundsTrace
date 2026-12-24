@@ -47,11 +47,11 @@ _HEADING_PARTS = re.compile(r"[\W_及和或与]+")
 _ENGLISH_GAP = re.compile(r"(?<=[a-z0-9])[\s.'-]+(?=[a-z0-9])")
 _TRADITIONAL = str.maketrans("轉銀應來單證憑帐", "转银应来单证凭账")
 _PARTY_HEADING = re.compile(
-    "对方|对手|对端|对象|对应(?=[户账单名])|收款|付款|受款|收方|付方|收票|出票人|交易方|往来|来往|商户|受益|汇款|汇入|汇出"
-    "|转入|转出|转账(?=户名|人|方)|他行|[入出进]账方|[借贷]方(?=[户账卡姓名单开行])|counter(?=part|account|name|card|bank)"
-    "|otherparty|opponent|pay(?:ee|er|or)|receiver|recipient|benefici|remit|sender|originator|transfer(?:ee|or)|creditor|debtor|merchant")
+    "对方|对手|对端|对象|相对(?=[户账])|对应(?=[户账单名])|来款|收款|付款|受款|收方|付方|收票|出票人|交易方|往来|来往|商户|受益|汇款|汇入|汇出"
+    "|转入|转出|转账(?=户名|人|方)|他行|[入出进]账方|[借贷]方(?=[户账卡姓名开行客银]|单位(?!元|万|人民币))|counter(?=part|account|name|card|bank)"
+    "|otherparty|opponent|pay(?:ee|er|or(?!der))|receiver|recipient|benefici|remit|sender|originator|transfer(?:ee|or(?!der))|creditor|debtor|merchant")
 _OWN_HEADING = re.compile("本[方人端]|主端|[我己]方|我行|调单|^(?:own|self|our|my)")
-_ACCOUNT_HEADING = re.compile("(?<!转)账[号户]|卡号|[方款]卡|账卡|account|acct|card|iban")
+_ACCOUNT_HEADING = re.compile("账[号户]|卡号|[方款]卡|账卡|account|acct|card|iban")
 _MEMO_HEADING = re.compile("摘要|备注|附言|用途|说明|留言|remark|memo|note|purpose|narrat|descri|summary")
 _FIGURE_HEADING = re.compile("(?<![大小定全差])额(?!外)|手续费|利率|币种|时间|日期|日$|有效期|amount|balance|currency|date|time|fee")
 _KIND_HEADING = re.compile("方式|方向|渠道|种类|标志|标识|类型|类别|状态|结果|原因|type|kind|status|channel|flag|category|city|result|reason|code")
