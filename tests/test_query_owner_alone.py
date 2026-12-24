@@ -77,3 +77,13 @@ def test_a_payment_statement_with_an_unknown_counterparty_keeps_its_guard(client
     row = [OWN, "2025-01-03 10:12:13", "100.10", "收", account(1), "合成商户", "成功"]
     _case, view = book(client, make_case, lines(head, row))
     assert view["table_summary"]["accepted"] == 0
+
+
+@pytest.mark.parametrize("write", [
+    lambda text: f"{text[:4]} {text[4:8]} {text[8:12]} {text[12:]}", lambda text: f"{text}-01", lambda text: f"{text[:6]}******{text[12:]}"],
+    ids=["spaced", "sub-account", "masked"])
+def test_one_account_on_both_sides_however_written_names_no_owner(client, make_case, write):
+    """The query account in one row stands under the unknown heading in another."""
+    _case, view = book(client, make_case, feedback(
+        "template", "列七", peer=lambda i: write(OWN) if i == 5 else account(i), own=lambda i: account(3) if i == 5 else OWN))
+    assert view["table_summary"]["accepted"] == 0

@@ -473,3 +473,26 @@ def test_a_figure_that_says_yuan_still_agrees_with_yuan():
 def test_a_yuan_written_in_the_currency_column_is_a_unit_in_either_script(cell):
     from app import table_import
     assert not table_import._names_currency(cell) and table_import._names_currency("人民币")
+
+
+@pytest.mark.parametrize("heading,booked", [
+    ("款项", ["5.00", "7.00"]), ("款项(元)", ["5.00", "7.00"]), ("款项(万元)", ["50000.00", "70000.00"]), ("款项万元", ["50000.00", "70000.00"]),
+    ("款项(美元)", []), ("款项(千)", []), ("款项(USD)", []), ("款项美元", []), ("款项(单位)", [])])
+def test_a_named_amount_column_is_read_on_the_scale_its_heading_writes(heading, booked):
+    """A unit or a currency the rules do not read holds the rows; it is never taken for yuan."""
+    head = tuple({"交易时间": "本笔时间戳", "交易金额": heading}.get(name, name) for name in NOTED)
+    content = _table(head, _record("5.00", "N0", ""), _record("7.00", "N1", ""))
+    try:
+        plan = _read(content, header_rows={"table.csv": [1]}, model_columns={("table.csv", 1): {
+            "trade_time": (2, table_import.ADMITTED_COLUMN), "amount": (3, table_import.ADMITTED_COLUMN)}})
+    except ServiceError:
+        assert not booked
+        return
+    assert [amount for amount, _day in _rows(plan, "table.csv")[1]] == booked
+
+
+def test_an_opened_heading_is_refused_above_a_second_table():
+    other = ("账号", "户名", "币种", "账户余额", "余额日期", "", "")
+    content = _table(UNREAD, _record("5.00", "N0", ""), other, (ACCOUNT, "合成", "人民币", "9.00", "2026-03-01", "", ""))
+    with pytest.raises(ServiceError):
+        _read(content, header_rows={"table.csv": [1]}, model_columns={("table.csv", 1): CHOSEN})

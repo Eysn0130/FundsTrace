@@ -334,3 +334,23 @@ def test_a_package_with_uneven_material_is_booked_once(client, database, make_ca
         assert complete(client, cid, view)["stage"] == "done"
         seen.append(database.q_raw("select count(*) n, sum(amount) s from flows where case_id=?", [cid])[0])
     assert seen[0] == seen[1] and seen[0]["n"] == len(TX_ROWS)
+
+
+@pytest.mark.parametrize("head,line", [(FREEZE_HEADER, FREEZE_ROW), (RIGHTS_HEADER, ["合成主体", *([""] * 11)]), (MANIFEST_HEADER, MANIFEST_ROW)],
+                         ids=["freeze", "rights", "feedback"])
+@pytest.mark.parametrize("headed", [True, False], ids=["its own heading", "lines only"])
+def test_postings_below_such_material_stay_held(client, database, make_case, head, line, headed):
+    """Material ends at another table's heading or at a posting; nothing below is written off as material (F84)."""
+    rows = [[*row[:2], "6222000099990001", "6222000088880002", *row[4:]] for row in TX_ROWS]
+    cid = make_case("合成资料后附流水案")
+    view = preview(client, cid, archive([("ledger.csv", csv_bytes([TX_HEADER, *TX_ROWS])),
+                                         ("material.csv", csv_bytes([head, line, *([TX_HEADER] if headed else []), *rows]))]))
+    assert complete(client, cid, view)["stage"] == "done"
+    stored = database.q_raw("""select source_row,disposition from import_records where case_id=? and member_path='material.csv'
+                               order by source_row""", [cid])
+    below = {row["source_row"]: row["disposition"] for row in stored if row["source_row"] > 2}
+    # With its own heading of another width the whole member stays held, as one record.
+    last = 2 + headed + len(rows)
+    assert ([below[number] for number in (last - 1, last)] if not headed else [row["disposition"] for row in stored]) == (
+        ["unresolved"] * (2 if not headed else len(stored))) and stored
+    assert not client.get(f"/api/v1/cases/{cid}/stats").json()["import_coverage"]["financial_interpretation_complete"]

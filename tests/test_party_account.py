@@ -73,3 +73,47 @@ def test_a_known_account_heading_stands():
 
 def test_an_original_read_by_the_earlier_version_reads_as_it_did():
     assert not counter(read(version=10))
+
+
+def credit_code(i):
+    """A unified social credit code whose check character holds."""
+    chars = table_import._CREDIT_CODE
+    body = f"9111000000000{i % 6:04d}"
+    return (body + chars[-sum(chars.index(c) * pow(3, n, 31) for n, c in enumerate(body)) % 31]).upper()
+
+
+@pytest.mark.parametrize("value", [
+    credit_code, lambda i: f"1234567{i % 6}-X", lambda i: f"2000000{i % 6}", lambda i: f"6222****{i % 6:04d}"[:9]],
+    ids=["credit code", "organisation code", "eight digits", "short mask"])
+def test_company_numbers_and_supplier_codes_are_no_accounts(value):
+    assert not counter(read(value=value))
+
+
+@pytest.mark.parametrize("heading", ["对方商户号", "往来单位税号", "对方行号", "交易对手订单编号", "往来合同编号", "对方发票号码", "对方证件号码",
+                                     "对方开户机构代码", "对方客户号"])
+def test_a_heading_naming_another_number_of_the_party_is_not_its_account(heading):
+    assert not counter(read([*HEAD[:3], heading, *HEAD[4:]]))
+
+
+@pytest.mark.parametrize("extra", ["代码", "列十一", "备用编号"])
+def test_another_open_column_of_accounts_leaves_the_choice_open(extra):
+    assert not counter(read([*HEAD, extra], more=lambda i: (account(i + 1),)))
+    # The same column with words in it is no contender.
+    assert counter(read([*HEAD, extra], more=lambda i: ("合成",))) == "往来单位代码"
+
+
+def test_a_number_new_with_every_row_is_an_order_number():
+    assert not counter(read(value=lambda i: f"62220000{i:08d}"))
+
+
+@pytest.mark.parametrize("write", [
+    lambda text: text, lambda text: f"{text[:4]} {text[4:8]} {text[8:12]} {text[12:]}", lambda text: f"{text}-01",
+    lambda text: f"{text[:6]}******{text[12:]}"], ids=["plain", "spaced", "sub-account", "masked"])
+def test_a_number_shared_with_the_query_account_column_is_not_told(write):
+    plan = read([*HEAD, "查询账号"], more=lambda i: (write(account(0)),))
+    assert not counter(plan)
+
+
+def test_the_query_account_of_the_own_side_leaves_the_party_told():
+    plan = read([*HEAD, "查询账号"], more=lambda i: ("6222000099990001",))
+    assert counter(plan) == "往来单位代码" and len(plan["rows"]) == 24
