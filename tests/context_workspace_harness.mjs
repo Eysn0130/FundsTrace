@@ -1255,15 +1255,18 @@ test('money kept until the next payment is stated beside the clues and assigns n
   }
 });
 
-test('a step with nothing after it says how far the ledger goes, and concludes nothing where it may be cut', async () => {
+test('a step with nothing after it says how far the ledger goes, and concludes nothing where it may not be whole', async () => {
   const at = '2026-10-19 11:00:00';
   for (const [direction, ledger_end, said] of [
-    ['target', { at, reaches: true, open: false }, '截至账本末笔 2026-10-19 11:00:00，未见转出。'],
-    ['source', { at, reaches: true, open: false }, '自账本首笔 2026-10-19 11:00:00 起，未见更早的转入。'],
-    ['target', { at, reaches: true, open: true }, '账本末笔之后的流水可能不全，去向无法判定。'],
-    ['source', { at, reaches: true, open: true }, '账本首笔之前的流水可能不全，来源无法判定。'],
-    ['target', { at, reaches: false, open: true }, '账本止于 2026-10-19 11:00:00，未覆盖本笔，去向无法判定。'],
-    ['source', { at, reaches: false, open: false }, '账本始于 2026-10-19 11:00:00，未覆盖本笔，来源无法判定。'],
+    ['target', { state: 'seen', at }, '截至账本末笔 2026-10-19 11:00:00，未见转出。'],
+    ['source', { state: 'seen', at }, '自账本首笔 2026-10-19 11:00:00 起，未见更早的转入。'],
+    ['target', { state: 'seen', at, mixed: true }, '截至账本同币种末笔 2026-10-19 11:00:00，未见同币种转出。'],
+    ['source', { state: 'seen', at, mixed: true }, '自账本同币种首笔 2026-10-19 11:00:00 起，未见更早的同币种转入。'],
+    ['target', { state: 'unlisted' }, '账本未列本笔，去向无法判定。'],
+    ['source', { state: 'elsewhere' }, '对方账本另记有本方转入，来源无法判定。'],
+    ['target', { state: 'held' }, '账本另有待核流水，去向无法判定。'],
+    ['target', { state: 'cut' }, '账本末笔之后的流水可能不全，去向无法判定。'],
+    ['source', { state: 'cut' }, '账本首笔之前的流水可能不全，来源无法判定。'],
   ]) {
     const h = harness(), data = result();
     data.suggestions.targets = [];

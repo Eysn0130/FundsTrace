@@ -407,11 +407,25 @@ def said(entry):
 
 
 def ledger_open(case_id, account, missing):
-    """Whether rows of this account's own ledger may be missing "after" its last ones, or "before" its first:
-    a suspected cut nothing goes on from, where the balances meet too, or a query the bank says went past its limit."""
-    numbers = {entry["last_account"] for entry in open_ends(case_id, account)
-               if entry["last_account"] and entry["missing"] in (missing, "either")}
-    numbers |= {number for entry in stated(case_id) for number in (entry["self_account"], entry["self_card"]) if number}
+    """Whether rows of this account's own ledger may be missing "after" its last ones, or "before" its first: a
+    suspected cut nothing goes on from, where the balances meet too, or a query the bank says went past its limit.
+
+    A member cut as a whole does not say whose rows are gone, so it leaves every ledger it lists open; a limit
+    stated for no account is of the source."""
+    cuts = [entry for entry in open_ends(case_id, account) if entry["missing"] in (missing, "either")]
+    limits = stated(case_id)
+    places = [(entry["source_id"], entry["member_path"]) for entry in cuts if entry["scope"] == "member"]
+    places += [(entry["source_id"], None) for entry in limits if not entry["self_account"] and not entry["self_card"]]
+    if places and db.q_raw("""select 1 from flow_sources s
+            join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+            join ledger_key_flows f on f.case_id=s.case_id and f.id=s.flow_id
+            join (select unnest(?::varchar[]) as source_id, unnest(?::varchar[]) as member_path) p
+              on p.source_id=s.source_id and (p.member_path is null or p.member_path=r.member_path)
+            where s.case_id=? and f.self_account=? limit 1""",
+            [*map(list, zip(*places)), int(case_id), account]):
+        return True
+    numbers = {entry["last_account"] for entry in cuts if entry["last_account"]}
+    numbers |= {number for entry in limits for number in (entry["self_account"], entry["self_card"]) if number}
     return any(account in keys for keys in _canvas_keys(case_id, sorted(numbers)).values())
 
 

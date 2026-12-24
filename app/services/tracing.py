@@ -14,7 +14,7 @@ record the user removed from a canvas is kept in ``untracked_flows`` and never
 put back by an automatic step. Callers own the case transaction.
 """
 import json
-from datetime import timedelta
+from datetime import time, timedelta
 
 from app import counterparty, db, ledger_navigation, time_precision, transaction_time
 
@@ -805,25 +805,96 @@ def refresh_all():
             diagnostics.record("trace_refresh_failed", error=error, case_id=row["id"])
 
 
+# Two ledgers write one payment at most this far apart.
+_CLOCK_SKEW = timedelta(seconds=120)
+
+
 def _ledger_end(case_id, account, anchor, direction):
-    """How far the account's own ledger in this currency goes past the anchor: the written time of its last record
-    (its first, before a source), whether that reaches the anchor, and whether more of it may be missing there.
-    None where the case holds no such ledger."""
+    """What the account's own ledger lets a step with no record past the anchor say. None: the case holds none.
+
+    ``state`` is ``seen``: it lists the anchor and, up to ``at`` (the written time of its last record in the
+    anchor's currency; its first, before a source), nothing of the other kind; ``mixed`` when it lists records
+    of another currency there. Every other state leaves the step undecided: the ledger does not list the
+    anchor (``unlisted``), another ledger records such a payment of the account (``elsewhere``), a row of it
+    waits unposted (``held``), or more of it may be missing there (``cut``)."""
     from . import export_limits
     before, clock = direction == "source", transaction_time.sql_clock("f")
-    # A record folded into another ledger's copy, or cancelled, is still one this ledger lists.
-    rows = db.q_raw(f"""select f.id,f.trade_time,f.trade_time_utc,f.trade_time_original from ledger_key_flows f
-        where f.case_id=? and f.self_account=? and f.currency is not distinct from ? and {clock} is not null
-        order by {clock} {'asc' if before else 'desc'},f.id limit 1""", [case_id, account, anchor["currency"]])
+    at, currency = transaction_time.clock(anchor), anchor["currency"]
+    own = "from ledger_key_flows f where f.case_id=? and f.self_account=?"
+    rows = db.q_raw(f"""select f.id,f.trade_time,f.trade_time_utc,f.trade_time_original {own}
+        and f.currency is not distinct from ? and {clock} is not null
+        order by {clock} {'asc' if before else 'desc'},f.id limit 1""", [case_id, account, currency])
     if not rows:
         return None
-    last, at = transaction_time.clock(rows[0]), transaction_time.clock(anchor)
+    ids = [anchor["id"], case_id, anchor["id"], case_id, anchor["id"]]
+    # A copy folded into another ledger's record is still one this ledger lists.
+    if not db.q_raw(f"select 1 {own} and not ({ledger_navigation._NOT_THE_ANCHOR}) limit 1", [case_id, account, *ids]):
+        return {"state": "unlisted"}
+
+    def past(stamp):
+        """Whether a record written at that time may stand past the anchor; one of no time may stand anywhere."""
+        if stamp is None:
+            return True
+        return (stamp <= at + _CLOCK_SKEW if before else stamp >= at - _CLOCK_SKEW) or (
+            stamp.time() == time.min and stamp.date() == at.date())
+
+    others = db.q_raw(f"""select {clock} as stamp from effective_flows f where f.case_id=? and {'f.payee_account' if before else 'f.payer_account'}=?
+        and f.self_account is distinct from ? and f.payer_account is distinct from f.payee_account
+        and f.currency is not distinct from ? and {ledger_navigation._NOT_THE_ANCHOR}""", [case_id, account, account, currency, *ids])
+    if any(past(row["stamp"]) for row in others):
+        return {"state": "elsewhere"}
+    if any(past(stamp) for stamp in _held_rows(case_id, account, currency)):
+        return {"state": "held"}
+    if export_limits.ledger_open(case_id, account, "before" if before else "after"):
+        return {"state": "cut"}
+    last = transaction_time.clock(rows[0])
     written = transaction_time.public(rows[0])["trade_time"]
-    reaches = last <= at if before else last >= at
     if rows[0]["trade_time_utc"] is None and time_precision.day_only(case_id, {rows[0]["id"]: last}):
-        written, reaches = written[:10], reaches or last.date() == at.date()
-    return {"at": written, "reaches": reaches,
-            "open": export_limits.ledger_open(case_id, account, "before" if before else "after")}
+        written = written[:10]
+    mixed = db.q_raw(f"select 1 {own} and f.currency is distinct from ? and {clock} {'<=' if before else '>='} ? limit 1",
+                     [case_id, account, currency, at])
+    return {"state": "seen", "at": written, **({"mixed": True} if mixed else {})}
+
+
+def _held_rows(case_id, account, currency):
+    """The times (None where untold) of the rows still waiting that may be of this account's own ledger: those
+    that write one of its numbers as the own one, or none, in its currency or in one nobody could read."""
+    from .. import account_keys, table_import
+    from . import export_limits
+    found, numbers = [], None
+    for row in db.q_raw("""select json_extract_string(r.details_json,'$.source_ledger_evidence') e,
+                json_extract_string(r.details_json,'$.balance_chain_row') facts,
+                json_extract_string(r.details_json,'$.source_time_evidence') clocks,
+                concat_ws(',',r.reason_code,json_extract_string(r.details_json,'$.validation_issues')) issues,
+                i.account_value,i.card_value
+            from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+            left join import_identity_cells i on i.case_id=r.case_id and i.source_id=r.source_id
+                 and i.record_no=r.record_no and i.side='self'
+            where r.case_id=? and r.disposition in ('unresolved','review') and o.active is distinct from false
+              and r.reason_code not in (select unnest(?::varchar[]))""", [case_id, list(export_limits._NOT_LEDGER)]):
+        try:
+            raw = json.loads(row["e"] or "{}").get("row") or {}
+            facts = json.loads(row["facts"] or "{}")
+            clocks = {item.get("utc") or item.get("wall_clock") for item in json.loads(row["clocks"] or "{}").get("values", ())
+                      if item["role"] in {"transaction", "unspecified"}}
+        except (ValueError, KeyError, AttributeError):
+            raw, facts, clocks = {}, {}, set()
+        ends = {account_keys.spelling_key(end) or end for end in (raw.get("self_account"), row["account_value"], row["card_value"])
+                if end and not account_keys.unusable_identifier(end)}
+        if ends and numbers is None:
+            numbers = ledger_navigation.own_numbers(case_id, account)
+        if ends and not ends & numbers:
+            continue
+        issues = set(row["issues"].split(","))
+        written = None if "invalid_currency" in issues else raw.get("currency") or facts.get("currency")
+        if written and written not in (currency, "CNY"):
+            continue
+        stamp = raw.get("trade_time_utc") or raw.get("trade_time")
+        if not raw and len(clocks) == 1:
+            stamp = table_import._time(next(iter(clocks)) or "")
+        untold = not stamp or issues & {"conflicting_time", "invalid_time", "missing_time"}
+        found.append(None if untold else transaction_time.parsed(stamp).replace(tzinfo=None))
+    return found
 
 
 def traced_steps(case_id, canvas_id, anchor_id):
