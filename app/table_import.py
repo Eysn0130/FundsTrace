@@ -7305,7 +7305,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "coded": coded, "sign": "-" if negative else "+" if amount else "0",
         "amount": format(amount.copy_abs(), ".2f") if amount is not None else None,
         "own": fields.get("self_account") or "", "card": _field(row, candidates, "self_card", []),
-        "counter": fields.get("counter_account") or "",
+        "counter": fields.get("counter_account") or "", "counter_name": _text(fields.get("counter_name")).strip(),
         "currency": currency or "", "number": fields.get("trade_no") or "",
         "time": stamp.isoformat(sep=" ") if stamp else None, "utc": bool(zoned and zoned.get("trade_time_utc")),
         "midnight": bool(stamp and stamp.time() == dt.time() and not (zoned and zoned.get("trade_time_utc"))),

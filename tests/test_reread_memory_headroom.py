@@ -25,8 +25,27 @@ def _limit():
 
 @pytest.fixture(autouse=True)
 def _available_memory(monkeypatch):
-    """The machine-size and restoration controls run with ample free memory."""
+    """The machine-size and restoration controls run with ample free memory.
+
+    The ledgers of a written case are read afterwards in the background under a loan of its own. It is
+    off here, so that the budget seen after a write is the one that write left, whatever the threads do;
+    ``test_the_ledger_reading_after_a_write_returns_its_own_loan`` has it on."""
     monkeypatch.setattr(db.write_resources, "available_bytes", lambda: 8 * GiB)
+    monkeypatch.setenv("FUND_LEDGER_IDENTITY", "off")
+
+
+def test_the_ledger_reading_after_a_write_returns_its_own_loan(client, database, make_case, monkeypatch, machine):
+    from app import account_identity
+    monkeypatch.setenv("FUND_LEDGER_IDENTITY", "on")
+    compared, seen = account_identity._compared, []
+
+    def observe(case_id):
+        seen.append(_limit())
+        return compared(case_id)
+    monkeypatch.setattr(account_identity, "_compared", observe)
+    load(client, make_case("Synthetic ledger reading"), HEADER + ROWS)
+    assert account_identity.wait_idle(60)
+    assert seen and set(seen) == {"4.0 GiB"} and _limit() == "1.0 GiB"
 
 
 @pytest.fixture
