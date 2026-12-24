@@ -1148,9 +1148,9 @@ class _Ledgers:
                 and not self.bearing.get((back["path"], back["number"]), set()) - {original["row"]}
                 and not any(first < row < last for row in self.loose.get(back["path"], ())))
 
-    def received(self, fact):
-        """Whether the balances about a row close only if it was received: from the last one before it to its own, or
-        to the first after it where it states none."""
+    def closes(self, fact, way):
+        """Whether the balances about a row close with it that way: from the last one before it to its own, or to the
+        first after it where it states none."""
         rows, place = self.rows[_book(fact)], self.place(fact)
         start = next((at for at in range(place - 1, max(place - 65, -1), -1) if self.balance(rows[at]) is not None), None)
         end = next((at for at in range(place, min(place + 65, len(rows))) if self.balance(rows[at]) is not None), None)
@@ -1158,7 +1158,7 @@ class _Ledgers:
             return False
         moved = self.balance(rows[end]) - self.balance(rows[start]) - sum(
             self.change(other, self.way(other)) for other in rows[start + 1:end + 1] if other is not fact and self.ordinary(other))
-        return moved == self.change(fact, "in")
+        return moved == self.change(fact, way)
 
     def above(self, fact):
         """The balance of the row the page puts just before this one, past the same row printed again."""
@@ -1883,7 +1883,7 @@ def flag_outcomes(books, proven, paired, ledgers):
                       and not fact.get("kind_refund"))
             # The balances about it say that it was received, though they do not prove it: it was not paid.
             received = (fact["flag"] == "out" and not proved[key] and not fact.get("reversal") and fact["time"] is not None
-                        and (moved.get(fact["row"]) == {"in"} or ledgers.received(fact)))
+                        and (moved.get(fact["row"]) == {"in"} or ledgers.closes(fact, "in")))
             held, decided = fact["held"] and not remark, fact["status"] == DECIDED or remark
             peers = plain + proofs[fact["flag"], True] if held else plain
             steady = verdict in {"stand", "rows", "owing"} and not held and not fact.get("witness")
@@ -1912,9 +1912,11 @@ def flag_outcomes(books, proven, paired, ledgers):
             if received and direction and direction[0] == "out" and (remark or len(direction) == 2 and direction[1] == "explicit_direction"):
                 direction = None
             if (direction is None and fact["flag"] == "out" and stated_out and not proved[key] and key not in owed
-                    and set(alike) == {"in"} and alike["in"] >= 2):
+                    and set(alike) == {"in"} and alike["in"] >= 2 and not minus_is_out and agreed[True] and not agreed[False]
+                    and fact["time"] is not None and moved.get(fact["row"]) != {"out"} and not ledgers.closes(fact, "out")):
                 # Whatever its summary says, every other 出 with a minus that a balance of this ledger proves was
-                # money back: so is this one, which no balance reaches.
+                # money back: so is this one, where the ledger writes its payments without a minus, its flags are
+                # right and no balance about the row says that it was paid.
                 direction = "in", PEER_BASIS
             outcomes[key] = (("direction", *direction) if direction else
                              ("question", CONFLICT if fact["flag"] == "in" and not fact["held"] else "negative_amount"))

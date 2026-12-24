@@ -93,3 +93,18 @@ def test_a_table_that_writes_its_signs_for_the_other_side_leaves_both_alike(clie
     rows = [[*row[:5], "", *row[6:], "正负号按对方视角" if at == 0 else ""] for at, row in enumerate(_table(*OPEN, (B, "-7.00", "出", "", "", word)))]
     _, _, records = _read(client, make_case, rows, headers)
     assert records[5]["reason_code"] == "negative_amount"
+
+
+BACK = [(B, "-7.00", "出", "82.00", "", "退款"), (C, "3.00", "出", "79.00", "", "转账"), (B, "-8.00", "出", "87.00", "", "退款")]
+
+
+@pytest.mark.parametrize("why,rows,paid", [
+    ("most of its payments bear a minus", [(B, f"-1{at}.00", "出", "", "", "转账") for at in range(1, 6)], "11.00"),
+    ("the last balance says that all were paid", [
+        *((B, f"-1{at}.00", "出", "", "", "货款") for at in range(1, 5)), (C, "1.00", "出", "36.00", "", "转账")], "11.00"),
+    ("its own balance says so past one left blank", [(C, "2.00", "出", "", "", "转账"), (B, "-9.00", "出", "76.00", "", "货款")], "9.00"),
+    ("the next balance says so", [(B, "-9.00", "出", "", "", "货款"), (C, "1.00", "出", "77.00", "", "转账")], "9.00"),
+])
+def test_a_payment_is_not_read_as_those_that_came_back(client, make_case, why, rows, paid):
+    _, flows, _ = _read(client, make_case, _table(*OPEN, *BACK, *rows), HEADERS)
+    assert (B, A, paid) not in flows, why
