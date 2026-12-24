@@ -1541,7 +1541,7 @@ DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason",
                             "document_page", "document_line",
                             # The proof of a row written as a same-ledger repeat (I7).
                             same_ledger_repeat.DETAIL_FIELD, feedback_limits.DETAIL_FIELD,
-                            "own_account_direction"})
+                            "own_account_direction", "own_card_beside"})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
@@ -6286,6 +6286,9 @@ def _amount_field(row, candidates, name, issues):
 
 
 OWN_ACCOUNT_DIRECTION_FIELD = "own_account_direction"
+# The own card a row writes beside its own account, where no ledger evidence of the row holds it: a restored
+# case has the records but not their identity cells.
+OWN_CARD_FIELD = "own_card_beside"
 OWN_ACCOUNT_COUNTERPARTY_BASIS = "对手账号栏写的是本方账号或卡号，不作对手；按缺对手处理"
 
 
@@ -11130,6 +11133,10 @@ def _with_identity_cells(row, candidates, outcome):
              if entry["account"] or entry["card"] or entry["joined"] or entry["others"] or entry["key_from"]}
     if not sides:
         return outcome
+    own = sides.get("self") or {}
+    account, card = ((own.get(kind) or {}).get("value") for kind in ("account", "card"))
+    if account and card and account != card and result is not None and "source_ledger_evidence" not in details:
+        details = {**details, OWN_CARD_FIELD: card}
     # Carried to the import journal's narrow table (identity_cell_rows), never into the row details.
     details = {**details, IDENTITY_CELLS_FIELD: json.dumps({"policy": IDENTITY_CELLS_POLICY, **sides},
                                                            ensure_ascii=False, sort_keys=True, separators=(",", ":"))}

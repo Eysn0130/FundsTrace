@@ -335,3 +335,46 @@ def test_two_holders_keep_a_short_number_apart_however_it_is_imported(client, ma
         _folder(client, cid, file) if folder else register(client, cid, file)
     track_all(client, cid)
     assert sorted(edge["total"] for edge in client.get("/api/graph", params={"case_id": cid}).json()["edges"]) == ["100.00", "30.00"]
+
+
+def _split(client, cid, name, rows, number, card):
+    """A table whose money stands in an income and an expense column."""
+    head = ["交易时间", "本方账号", "本方卡号", "对方账号", "对方户名", "收入金额", "支出金额", "余额", "币种"]
+    register(client, cid, (name, _csv(head, [[r[0], number, card, r[4], r[5], *((r[2], "") if r[1] == "进" else ("", r[2])),
+                                              r[3], "CNY"] for r in rows])))
+
+
+@pytest.mark.parametrize("payer", FORMS)
+@pytest.mark.parametrize("first", ["payer", "payee"])
+def test_a_table_with_split_amounts_states_its_card_too(client, database, make_case, payer, first):
+    cid = make_case(f"SYN split amounts {payer} {first}")
+    steps = [lambda: FORMS[payer](client, cid, "b.csv", PAYER, B), lambda: _split(client, cid, "a.csv", PAYEE, A, CARD)]
+    for step in steps if first == "payer" else reversed(steps):
+        step()
+    assert _facts(client, database, cid)[:2] == (5, "1560.00")
+
+
+def test_a_restored_case_still_knows_the_card_of_split_amounts(client, database, make_case):
+    cid = make_case("SYN split amounts restored")
+    _plain(client, cid, "b.csv", PAYER, B)
+    _split(client, cid, "a.csv", PAYEE, A, CARD)
+    package = client.get(f"/api/cases/{cid}/export").content
+    assert client.delete(f"/api/cases/{cid}").status_code == 200
+    assert client.post("/api/cases/import", files={"file": ("s.fundcase", package)}).status_code == 200
+    cid = database.q_raw("select max(id) id from cases")[0]["id"]
+    assert not database.q_raw("select 1 from import_identity_cells where case_id=?", [cid])
+    assert _facts(client, database, cid)[:2] == (5, "1560.00")
+
+
+def test_a_withdrawn_split_table_states_no_card(client, database, make_case):
+    from test_cross_source_support import withdraw
+
+    cid = make_case("SYN split amounts withdrawn")
+    _plain(client, cid, "b.csv", PAYER, B)
+    _plain(client, cid, "a.csv", PAYEE, A)
+    assert _facts(client, database, cid)[:2] == (6, "2060.00")
+    head = ["交易时间", "本方账号", "本方卡号", "对方账号", "对方户名", "收入金额", "支出金额", "余额", "币种"]
+    batch = register(client, cid, ("c.csv", _csv(head, [["2026-03-01 10:00:00", A, CARD, SHOP, "丁", "8.00", "", "8.00", "CNY"]])))
+    assert _facts(client, database, cid)[:2] == (6, "1568.00")
+    withdraw(client, cid, batch)
+    assert _facts(client, database, cid)[:2] == (6, "2060.00")
