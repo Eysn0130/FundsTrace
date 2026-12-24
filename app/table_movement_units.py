@@ -386,8 +386,8 @@ def _exact(row, item):
 
 def _movements(candidates, rows, units):
     """Each row that moves its one balance: the balance, its unit's factor, the movement in yuan (None where its unit
-    cell says none), the figure as written, whether that is marked ¥, whether a column without a unit writes the same
-    yuan, and the row before it of the same account and currency."""
+    cell says none), the figure as written, whether that is marked ¥; then the row before it of the same account and
+    currency, whether a column that names no unit writes the same yuan, and that account."""
     [balance] = candidates["balance"]
     own = [item for name in ("self_account", "self_card", "currency") for item in candidates.get(name, ())]
 
@@ -408,7 +408,7 @@ def _movements(candidates, rows, units):
                 measured = field in units or _own_unit(item)
                 yuan = abs(value) * (factor if plain and measured else 1) if factor is not None or not measured else None
                 marked = measured and factor not in (None, 1) and MARKED.fullmatch(source._text(source._value(row, item)).strip())
-                moved.append((yuan, factor, abs(value), bool(marked), measured))
+                moved.append((yuan, factor, abs(value), bool(marked), measured, plain))
         if not moved:
             continue
         account = tuple(source._text(source._value(row, item)) for item in own)
@@ -416,10 +416,10 @@ def _movements(candidates, rows, units):
         if written is None or len({yuan for yuan, *_ in moved}) != 1:
             before.pop(account, None)
             continue
-        yuan, factor, figure, marked, _measured = max(moved, key=lambda entry: entry[4])
-        beside = factor not in (None, 1) and any(not entry[4] for entry in moved)
+        yuan, factor, figure, marked, *_ = max(moved, key=lambda entry: entry[4])
+        beside = factor not in (None, 1) and any(plain and not measured for *_, measured, plain in moved)
         now = written, factor, yuan, figure, marked
-        yield now, before.get(account), beside
+        yield now, before.get(account), beside, account
         before[account] = now
 
 
@@ -430,10 +430,11 @@ def _balance_scale(candidates, rows, units):
     A step is two rows of one account next to each other. A row whose unit is blank or not read still lets the
     other's amount close the balances in yuan. So does a second amount without a unit that writes the first one's
     yuan: beside 123 分 and an income of 1.23, the columns without a unit are in yuan. Where rows are missing, a
-    difference may equal a figure by chance: one such step does not weigh against ten."""
-    closing = {"yuan": 0, "unit": 0}
-    for (written, factor, yuan, *_), last, beside in _movements(candidates, rows, units):
-        closing["yuan"] += beside
+    difference may equal a figure by chance: one such step does not weigh against ten of the same account."""
+    accounts, told = {}, set()
+    for (written, factor, yuan, *_), last, beside, account in _movements(candidates, rows, units):
+        if beside:
+            told.add("yuan")
         if last is None:
             continue
         last_written, last_factor, last_yuan, *_ = last
@@ -443,9 +444,12 @@ def _balance_scale(candidates, rows, units):
         scaled = None not in (factor, last_factor) and abs(written * factor - last_written * last_factor) in steps
         # Beside a row in yuan, one of no known unit may be in yuan too: that step closes either way.
         if plain != scaled and {factor, last_factor} != {1, None}:
+            closing = accounts.setdefault(account, {"yuan": 0, "unit": 0})
             closing["yuan" if plain else "unit"] += 1
-    less, more = sorted(closing, key=closing.get)
-    return more if closing[more] > 0 and closing[more] >= 10 * closing[less] else None
+    for closing in accounts.values():
+        less, more = sorted(closing, key=closing.get)
+        told.add(more if closing[more] >= 10 * closing[less] else None)
+    return told.pop() if len(told) == 1 else None
 
 
 def _marked_in_yuan(candidates, rows, units):
@@ -454,14 +458,16 @@ def _marked_in_yuan(candidates, rows, units):
     if [item.get("unit") for item in candidates.get("balance", ())] != ["元"]:
         return False
     told = 0
-    for now, last, _beside in _movements(candidates, rows, units):
+    for now, last, *_ in _movements(candidates, rows, units):
         if last is None:
             continue
         step = abs(now[0] - last[0])
         for (_written, _factor, yuan, figure, marked), other in ((now, last), (last, now)):
             if marked and yuan == step:
                 return False
-            told += marked and figure == step and other[2] is not None and other[2] != step
+            # Its unit cell blank or not read, the row beside it accounts for the step under any unit.
+            around = {other[2]} if other[2] is not None else {other[3] * factor for factor in source._UNIT.values()}
+            told += marked and figure == step and step not in around
     return told > 0
 
 

@@ -862,3 +862,26 @@ def test_the_steps_of_two_currencies_are_told_apart():
     plan = unit_book([("支", "300", "CNY", "97"), ("支", "200", "USD", "50"), ("", "100", "CNY", "96"), ("支", "100", "USD", "49"),
                       ("支", "500", "CNY", "91")], headers)
     assert booked(plan) == ["3.00", "2.00", "1.00", "1.00", "5.00"] and None not in balances(plan)
+
+
+@pytest.mark.parametrize("income,expense,expected", [("收入(元)", "支出(元)", None), ("收入", "支出", "97.00")])
+def test_an_amount_that_names_yuan_says_nothing_of_the_balance(income, expense, expected):
+    headers = (*HEADED[:3], "交易金额(万元)", income, expense, "账户余额")
+    assert balances(unit_book([("3", "", "30000", "97")], headers)) == [expected]
+
+
+@pytest.mark.parametrize("many,few", [("unit", "yuan"), ("yuan", "unit")])
+def test_accounts_that_run_in_different_units_leave_the_balances_empty(many, few):
+    headers = ("交易时间", "本方账号", "对方账号", "收付方向", "交易金额(万元)", "编号", "账户余额")
+    scale = {"unit": 1, "yuan": 10000}
+    rows = [["SYN-A", "2", str((100 - 2 * n) * scale[many])] for n in range(12)] + [["SYN-B", "2", str((97 - 2 * n) * scale[few])] for n in range(2)]
+    plan = parse(headers, [[f"2026-01-01 10:00:{n:02d}", own, f"SYN-P{n}", "支", amount, "", balance] for n, (own, amount, balance) in enumerate(rows)])
+    assert len(booked(plan)) == 14 and set(balances(plan)) == {None}
+
+
+def test_a_marked_amount_is_proved_beside_a_row_without_a_unit():
+    plan = unit_book([("支", "¥30000", "万元", "970000"), ("支", "20000", "", "950000"), ("支", "¥100", "万元", "949900")], MARKS)
+    assert booked(plan)[0] == "30000.00" and booked(plan)[-1] == "100.00"
+    # 20000 may be what the step is, whatever its unit: the marked figure proves nothing beside it.
+    plan = unit_book([("支", "¥5", "万元", "950000"), ("支", "5", "", "949995")], MARKS)
+    assert booked(plan)[0] == "50000.00"
