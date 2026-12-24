@@ -756,7 +756,7 @@ def _feedback_journals(check, paths):
                     canonical_amount is None or canonical_amount <= 0
                     or not literal_status_policy and not status_reading and details.get("reported_status") not in ("01", "1")
                     or status_reading and details.get("reported_status") and table_status.status(
-                        [(source_transaction_status.COLUMN, details["reported_status"], "code")]) != "counted"
+                        [(source_transaction_status.COLUMN, details["reported_status"], "code")]) == "not_happened"
                     or "validation_issues" in details):
                 _invalid("反馈包交易须保留正金额和明确的来源状态")
             if disposition in ("non_transaction", "auxiliary") and "canonical_amount" in details:
