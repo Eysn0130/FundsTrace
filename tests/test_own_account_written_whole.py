@@ -433,8 +433,14 @@ def test_an_account_on_another_line_of_the_table_leaves_the_blank_column_open():
             line = [word, *amounts, "", "", "账号：" + number]
             assert parsed(head, SPLIT_HEAD, *rows, line, *split_rows("—", day=5))["stats"]["ok"] == ok, line
     # Written close together, it falls into a money column.
-    for line in (["小计", "", "", "150.00", "30.00", OTHER], ["小计", "", "", "账号：" + OTHER, "150.00", "30.00"]):
+    for line in (["小计", "", "", "150.00", "30.00", OTHER], ["小计", "", "", "账号：" + OTHER, "150.00", "30.00"],
+                 ["李四", "", "", "账号：" + OTHER, "150.00", "30.00"], ["", "", "", "6222****0026", "150.00", "30.00"]):
         assert parsed(head, SPLIT_HEAD, *rows, line, *split_rows("—", day=5))["stats"]["ok"] == 0, line
+    signed = ["交易时间", "本方账号", "收付标志", "交易金额", "余额", "对方账号", "对方户名"]
+    flows = [["2024-01-0%d 10:00:00" % day, "", flag, "10.00", "%d.00" % balance, OTHER, "甲"]
+             for day, flag, balance in ((1, "收", 110), (2, "支", 100), (3, "收", 110), (4, "支", 100))]
+    for text, ok in (("账号：" + OTHER, 0), (OTHER, 0), ("6222****0026", 0), ("支", 4)):
+        assert parsed(head, signed, *flows[:2], ["李四", "", text, "20.00"], *flows[2:])["stats"]["ok"] == ok, text
     numbered = lambda table: [[str(index), *row] for index, row in enumerate(table, 1)]
     for text, ok in (("账号：" + OTHER, 0), ("小计 账号：" + OTHER, 0), (OTHER, 0), ("账号：" + CARD, 6), ("合计", 6)):
         plan = parsed(head, ["序号", *SPLIT_HEAD], *numbered(rows), [text, *amounts, ""], *numbered(split_rows("—", day=5)))

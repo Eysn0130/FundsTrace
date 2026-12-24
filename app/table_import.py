@@ -3979,16 +3979,20 @@ def _own_account_goes_on(rows, header_no, candidates, stated):
         entry, looked = _writes_entry(texts, candidates), texts
         money = {field: {item["index"] for item in candidates.get(field, ())} for field in _MONEY_COLUMNS}
         wrote = {field for field, columns in money.items() if any(_money_cell(texts[index]) for index in columns if index < len(texts))}
-        # A number standing in a money column is looked at unless it is an amount.
-        rest = [text for index, text in enumerate(texts) if not any(index in columns for columns in money.values())
-                or not _money_cell(text) or _account_shapes([text])]
+        columns = set().union(*money.values())
+        # What a money column holds is looked at unless it is an amount, and what a direction column holds
+        # when it names an account: a line written close together falls into them.
+        astray = [text for index, text in enumerate(texts) if index in columns and (not _money_cell(text) or _account_shapes([text]))
+                  or index in {item["index"] for item in candidates.get("direction", ())}
+                  and (_account_shapes([text]) or _LINE_LABEL.search(_compact_text(text)) or _MASKED_NUMBER.search(_compact_text(text)))]
+        rest = [text for index, text in enumerate(texts) if index not in columns]
         total = {"income_amt", "expense_amt"} <= wrote or any(map(_TOTAL_IN_LINE.search, map(_compact_text, rest)))
         if entry and total:
-            looked = rest
+            looked = rest + astray
         elif entry:
             first = next(filter(None, texts), "")
-            looked = [*map(_text, times), *(text for text in _unmapped_texts(texts, candidates)
-                                            if text == first or _LINE_LABEL.search(_compact_text(text)))]
+            looked = [*map(_text, times), *astray, *(text for text in _unmapped_texts(texts, candidates)
+                                                     if text == first or _LINE_LABEL.search(_compact_text(text)))]
         if _speaks_of_another(looked, stated):
             if entry:
                 return False
