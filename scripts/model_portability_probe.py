@@ -217,6 +217,7 @@ def main():
     parser.add_argument("--questions", required=True, help='a JSON list of {"id", "packet"}')
     parser.add_argument("--run", action="append", required=True, help="threads[/batch threads][:processor library]")
     parser.add_argument("--first", type=int, default=0, help="ask only this many questions")
+    parser.add_argument("--skip", type=int, default=0, help="leave out this many questions at the start")
     parser.add_argument("--reasoned", type=int, default=0, help="the review model: ask this many again for grounds first")
     parser.add_argument("--tokens", type=int, default=320, help="most tokens of an answer with grounds")
     parser.add_argument("--device", help="a display adapter's name, for example Vulkan0")
@@ -226,7 +227,7 @@ def main():
     parser.add_argument("--against", action="append", default=[], help="another machine's report")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
-    questions = json.loads(Path(args.questions).read_text("utf-8"))
+    questions = json.loads(Path(args.questions).read_text("utf-8"))[args.skip:]
     questions = questions[:args.first] if args.first else questions
     began = time.monotonic()
     report = {"role": args.role, "machine": platform.platform(), "processor": platform.processor() or platform.machine(), "runs": {}}
