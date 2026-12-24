@@ -534,8 +534,8 @@ FAR = ("2026-09-01 10:30:00", E, "进", "2.00")
 
 @pytest.mark.parametrize("opening,limit", [(1000, 10), (0, 10), (1000, 0)], ids=["bounded", "drawn", "past the limit"])
 def test_a_record_of_the_account_far_from_the_step_decides_it_again(client, make_case, monkeypatch, opening, limit):
-    """The shares rest on the account's whole ledger. A record months later in another file, of no balance, leaves
-    no one file that prints it: the step says so at once, or once the refresh it is left to is done."""
+    """The shares rest on the account's whole ledger. A record months later in a file that states a time zone nobody
+    reads leaves no order of its files known: the step says so at once, or once the refresh it is left to is done."""
     from app.services import tracing
     cid, ids, _ = _case(client, make_case, _sealed(opening))
     anchor = ids[B, A, "100.03"]
@@ -546,7 +546,8 @@ def test_a_record_of_the_account_far_from_the_step_decides_it_again(client, make
     with monkeypatch.context() as patched:
         if not limit:
             patched.setattr(tracing, "refresh_later", lambda case_id: None)
-        later = imported(client, cid, statement(A, FAR), "later.csv")["result"]
+        far = "".join(f"{line},{zone}\n" for line, zone in zip(statement(A, FAR).decode().splitlines(), ("时区", "+08:00"), strict=True))
+        later = imported(client, cid, far.encode(), "later.csv")["result"]
         assert graph(client, cid)["trace_stale"] == (not limit)
         assert _kept(client, cid, anchor) == (before if not limit else (["no_exact_amount"], set()))
     assert tracing.refresh(cid) and _kept(client, cid, anchor) == (["no_exact_amount"], set())

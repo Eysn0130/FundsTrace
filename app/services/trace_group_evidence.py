@@ -2,6 +2,8 @@
 from datetime import time, timezone
 from itertools import groupby
 import json
+import re
+import unicodedata
 
 from .. import db, event_resolution, ledger_navigation, principal_ledger, table_import, transaction_time
 
@@ -10,6 +12,9 @@ _CLOCK_COLUMNS = frozenset(map(table_import._norm, (
     "交易时区", "交易时间时区", "时区", "时区偏移", "交易时区偏移", "交易UTC偏移", "UTC偏移",
     "time zone", "transaction time zone", "UTC offset", "transaction UTC offset",
 )))
+# Any heading that speaks of a zone, or names the one its times are in ("交易时间(UTC)").
+_ZONE_HEADING = re.compile(r"时区|時區|时差|時差|(?:标准|標準|当地|當地|本地|北京)[时時][间間]|utc|gmt|zone|local\s*time|offset(?!\s*acc)"
+                           r"|(?<![a-z])(?:cst|hkt|sgt|jst|kst|ist|msk|cet|cest|bst|est|edt|pst|pdt)(?![a-z])")
 
 
 def _positive_units(value):
@@ -106,7 +111,7 @@ def _other_ledger_balances(case_id, rows):
 
 def _shared_wall_clock_source(case_id, account, currency):
     """(shared, read): a bare clock can order one ledger source, including all competing rows. Without one, the
-    files may still write one clock, unless a source states beside it a time zone that nobody has read."""
+    files may still write one clock, unless a heading of theirs speaks of a time zone, which nobody has read."""
     books = db.q_raw("""with own_rows as (
         select f.id from flows f
         left join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='self'
@@ -129,6 +134,7 @@ def _shared_wall_clock_source(case_id, account, currency):
                json_extract(result_json,'$.table_summary.documents') documents
         from import_sessions where case_id=? and import_id in (select unnest(?::varchar[]))""",
         [case_id, list(members)])
+    read = len(sessions) == len(members)
     for row in sessions:
         documents = json.loads(row["documents"] or "[]")
         if documents:
@@ -138,7 +144,8 @@ def _shared_wall_clock_source(case_id, account, currency):
             headings = json.loads(row["columns_json"] or "[]")
         if any(table_import._norm(heading) in _CLOCK_COLUMNS for heading in headings):
             return False, False
-    return any(book["complete"] for book in books), len(sessions) == len(members)
+        read = read and not any(_ZONE_HEADING.search(unicodedata.normalize("NFKC", str(heading)).casefold()) for heading in headings)
+    return any(book["complete"] for book in books), read
 
 
 def prepare(case_id, account, observations, *, strict_source_clock=False):

@@ -725,6 +725,24 @@ def _closed_blocks(case_id, rows):
 _BALANCES_ANSWER = {"source_clock_scope_unproved", "unresolved_source_records"}
 
 
+def _undone_beside(case_id, account, currency, low, high):
+    """Whether a reversal that posts nothing may be of the account between two times: money that left and came back,
+    which the balances do not show. As with the waiting rows, its clock may be of any zone, CNY may be what the import
+    supplied, and an account written as no ledger of the case writes its own may be this one."""
+    once = ledger_navigation._once
+    if not (undone := once(("undone", case_id), lambda: balance_chain.reversed_apart(case_id))):
+        return False
+    holders = once(("spellings", case_id), lambda: {
+        balance_chain.account_key(number): row["self_account"] for row in db.q_raw(
+            "select distinct self_account,raw_self_account from effective_flows where case_id=?", [case_id])
+        for number in (row["self_account"], row["raw_self_account"]) if number})
+    ours = {balance_chain.account_key(number) for number in ledger_navigation.own_numbers(case_id, account)}
+    low, high = (ledger_navigation._shift(stamp.replace(tzinfo=None), way * ledger_navigation.WAITING_SLACK)
+                 for stamp, way in ((low, -1), (high, 1)))
+    return any((owner in ours or holders.get(owner, account) == account) and (not unit or unit in (currency, "CNY"))
+               and (first is None or first <= high and last >= low) for owner, unit, first, last in undone)
+
+
 def _rebuilt(case_id, rows, interval):
     """The interval as the account's whole ledger, rebuilt from its balances, proves it: these rows in the one
     order that chains, right after one another and after a record before them, or None.
@@ -742,29 +760,34 @@ def _rebuilt(case_id, rows, interval):
                                     lambda: balance_chain._movement_index(case_id, {key}))
     kept = ledger_navigation._once("rebuilt", dict)
     timelines, reach = index[0], index[4]
-    written = [row["trade_time"] for row in rows]
+    records, ids, written = timelines[key][1] if key in timelines else [], [row["id"] for row in rows], [row["trade_time"] for row in rows]
+    clocks = {row["id"]: reach(row) for row in records}
+    # Written times and instants agree only within one offset.
+    if (not clocks.keys() >= set(ids)
+            or len({row["trade_time_utc"] and row["trade_time"] - row["trade_time_utc"] for row in records}) != 1):
+        return
+    # The money may have left until the next record: what stands there counts too, one or several of one time.
+    low, spent = clocks[ids[0]][0], max(clocks[row_id][1] for row_id in ids)
+    following = min((clock for clock in clocks.values() if clock[0] > spent), default=None)
+    if following is None:
+        return
+    high = following[1]
+    # What the waiting rows write stands only while the originals they were read from do.
+    if (_undone_beside(case_id, account, currency, low, high)
+            or ledger_navigation.unposted_may_cancel(case_id, account, currency, low, high)
+            or not ledger_navigation._once(("waiting originals", case_id), lambda: pending_clock.originals_stand(case_id))):
+        return
     if not balance_chain.closed_by_time(case_id, [(*key, min(written), max(written))], index=index, rebuilt=kept)[0]:
         return
-    records = timelines[key][1]
-    # Written times and instants agree only within one offset.
-    if len({row["trade_time_utc"] and row["trade_time"] - row["trade_time_utc"] for row in records}) != 1:
-        return
     ledger = balance_chain.rebuilt_ledger(case_id, key, records, reach, kept)
-    ids = [row["id"] for row in rows]
     if ledger is None or any(row_id not in ledger.proofs or ledger.proofs[row_id].verdict != ledger_sequences.ONLY for row_id in ids):
         return
     after, order = {ledger.proofs[row_id].prior: row_id for row_id in ids[1:]}, ids[:1]
     while order[-1] in after:
         order.append(after.pop(order[-1]))
-    if len(order) != len(ids):
-        return
-    clocks = {row["id"]: reach(row) for row in records}
-    low, spent = clocks[ids[0]][0], max(clocks[row_id][1] for row_id in ids)
     span = ledger.span(min(clocks[row_id][0] for row_id in ids), spent)
-    if span.state != ledger_sequences.CLOSED:
+    if len(order) != len(ids) or span.state != ledger_sequences.CLOSED:
         return
-    # The money may have left until the next record: what stands there counts too, one or several of one time.
-    high = min(clock for clock in clocks.values() if clock[0] > spent)[1]
     prior = ledger.proofs[ids[0]].prior
     keys = {prior, *span.keys, *(row_id for row_id, clock in clocks.items() if spent < clock[0] <= high)}
     beside = [row for row in records if row["id"] in keys]
@@ -774,16 +797,6 @@ def _rebuilt(case_id, rows, interval):
     followers = [row_id for row_id in keys - {prior, *ids} if ledger.proofs[row_id].prior == order[-1]]
     if (principal_ledger.source_currency_gaps(case_id, account, keys) or balance_chain.off_chain(case_id, keys)
             or not _declared_in_order(case_id, [prior, *order, *followers])):
-        return
-    numbers = {balance_chain.account_key(number) for number in (
-        account, *(row["raw_self_account"] for row in records), *ledger_navigation.own_numbers(case_id, account))}
-    if any((owner is None or owner in numbers) and (unit is None or unit == currency)
-           and (first is None or first <= high and last >= low) for owner, unit, first, last in ledger_navigation._once(
-               ("reversed", case_id), lambda: balance_chain.reversed_apart(case_id))):
-        return
-    # What the waiting rows write stands only while the originals they were read from do.
-    if (ledger_navigation.unposted_may_cancel(case_id, account, currency, low, high)
-            or not ledger_navigation._once(("waiting originals", case_id), lambda: pending_clock.originals_stand(case_id))):
         return
     found = {row["id"]: row for row in interval["rows"]}
     order = [str(row_id) for row_id in order]

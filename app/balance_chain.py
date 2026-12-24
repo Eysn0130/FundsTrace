@@ -530,8 +530,8 @@ def off_chain(case_id, flow_ids):
 
 
 def reversed_apart(case_id):
-    """The rows of the reversal class that post nothing, as both rows of a proven pair do:
-    [(account key, currency, first moment, last)], None where the row does not say."""
+    """The rows of the reversal class that post nothing, as both rows of a proven pair do: [(account key, currency,
+    first moment, last)], None where the row does not say. The clock is the one written, in whatever zone."""
     from . import db, table_import
     marked = " or ".join(f"r.details_json like '%{field}%'" for field in REVERSAL_DETAILS)
     fields = ",".join(f"json_extract_string(r.details_json,'$.{field}') {field}" for field in REVERSAL_DETAILS)
@@ -546,9 +546,9 @@ def reversed_apart(case_id):
             continue
         facts = json.loads(row["pending"] or "{}")
         clocks = [item for item in json.loads(row["clocks"] or "{}").get("values", ()) if item["role"] in {"transaction", "unspecified"}]
-        # The date and the time of day may be written in two columns. A written offset is not compared here.
+        # The date and the time of day may be written in two columns.
         stamp = (table_import._time(" ".join(item["wall_clock"] or "" for item in clocks))
-                 if clocks and not row["limited"] and all(item["basis"] == "source_wall_clock" for item in clocks) else None)
+                 if clocks and not row["limited"] else None)
         last = stamp and (datetime.combine(stamp.date(), time.max) if stamp.time() == time.min
                           else stamp.replace(second=stamp.second or 59, microsecond=999_999))
         found.append((facts.get("account"), facts.get("currency"), stamp, last))

@@ -37,7 +37,9 @@ def _files(opening, *printed, rows=_ROWS):
 def _case(client, make_case, files):
     cid = make_case("SYN rebuilt balance")
     jobs = [imported(client, cid, raw, f"part{number}.csv")["result"] for number, raw in enumerate(files)]
-    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    # Where the file names its banks too, the account is known by its identity in the case.
+    [own] = db.q_raw("select distinct self_account from effective_flows where case_id=? and raw_self_account=?", [cid, A])
+    client.post("/api/main-accounts", json={"case_id": cid, "account": own["self_account"]}).raise_for_status()
     return cid, rows_by(client, cid), jobs
 
 
@@ -162,22 +164,34 @@ def test_another_ledger_that_knows_of_more_opens_it_and_so_does_the_loss_of_a_fi
     assert _range(client, cid, anchor) is None
 
 
-@pytest.mark.parametrize("zones", [False, True], ids=["no zone written", "a zone nobody read"])
-def test_a_written_time_zone_nobody_reads_leaves_the_order_open(client, make_case, zones):
+def _zoned(raw, *zones, heading="时区"):
+    """The file with a column that states a time zone for each row."""
+    return "".join(f"{line},{zone}\n" for line, zone in zip(raw.decode().splitlines(), [heading, *zones], strict=True)).encode()
+
+
+@pytest.mark.parametrize("heading", [None, "时区", "时区代码", "交易地时区", "UTC Offset Hours"])
+def test_a_written_time_zone_nobody_reads_leaves_the_order_open(client, make_case, heading):
     """The two records of +10:00 came before 10:00 +08:00. By the written clocks the balances close all the same."""
     abroad = [(DAY + "11:30:00", E, "出", "20.00"), (DAY + "11:45:00", D, "进", "20.00")]
     rows = [(DAY + "08:00:00", E, "出", "1.00"), CREDIT, *abroad, (DAY + "10:00:00", C, "出", "60.00"),
             (DAY + "11:00:00", D, "进", "60.00"), (DAY + "13:00:00", E, "出", "3.00")]
     [raw] = _files("11.00", sorted(rows), rows=rows)
-    if zones:
-        lines = raw.decode().splitlines()
-        written = ["时区", *("+10:00" if row in abroad else "+08:00" for row in sorted(rows))]
-        raw = "".join(f"{line},{zone}\n" for line, zone in zip(lines, written, strict=True)).encode()
+    if heading:
+        raw = _zoned(raw, *("+10:00" if row in abroad else "+08:00" for row in sorted(rows)), heading=heading)
     head, *body = raw.decode().splitlines(keepends=True)
     cid, ids, _ = _case(client, make_case, [(head + body[0]).encode(), (head + "".join(body[1:])).encode()])
     anchor = ids[B, A, "100.03"]
     trace(client, cid, anchor)
-    assert _range(client, cid, anchor) == (None if zones else ("50.00", "60.00"))
+    assert _range(client, cid, anchor) == (None if heading else ("50.00", "60.00"))
+
+
+@pytest.mark.parametrize("heading,zone", [
+    ("交易时间(UTC)", True), ("交易时间（GMT+8）", True), ("北京时间", True), ("Local Time", True), ("Time (HKT)", True), ("Timezone", True),
+    ("交易时间", False), ("交易日期", False), ("Transaction Time", False), ("Posting Date", False), ("Latest Balance", False),
+    ("Offset Account", False), ("对方账号", False)])
+def test_a_heading_names_a_time_zone(heading, zone):
+    from app.services.trace_group_evidence import _ZONE_HEADING
+    assert bool(_ZONE_HEADING.search(heading.casefold())) is zone
 
 
 def _drawn(client, cid, anchor):
@@ -234,7 +248,8 @@ def test_a_reversal_that_posts_nothing_leaves_the_step_open(client, make_case, o
     assert _range(client, cid, anchor) is None
 
 
-@pytest.mark.parametrize("day,open_", [("2026-05-19 ", True), ("2026-05-18 ", False)], ids=["during the step", "the day before"])
+# A written clock may be of any zone, so two days on either side count as during it.
+@pytest.mark.parametrize("day,open_", [("2026-05-19 ", True), ("2026-05-16 ", False)], ids=["during the step", "three days before"])
 def test_a_reversal_printed_in_a_later_file_opens_the_step_it_falls_in(client, make_case, day, open_):
     cid, ids, _ = _case(client, make_case, _files("9.00", *_PRINTED["no order at all"]))
     anchor = ids[B, A, "100.03"]
@@ -246,3 +261,75 @@ def test_a_reversal_printed_in_a_later_file_opens_the_step_it_falls_in(client, m
     assert _range(client, cid, anchor) == (None if open_ else bounds) and bounds
     client.delete(f"/api/batches/{job['batch_id']}", params={"case_id": cid}).raise_for_status()
     assert _range(client, cid, anchor) == bounds
+
+
+def _pair(*clocks, of=A):
+    """A file of nothing but one receipt long before, a payment and the row that states its reversal."""
+    rows = [("2026-04-01 09:00:00", E, "进", "9.00"), *((DAY + clock, E, "出", amount) for clock, amount in zip(clocks, ("20.01", "-20.01")))]
+    return _reversed(next(_files("0.00", rows, rows=rows))).replace(A.encode(), of.encode())
+
+
+def _at_plus_eight(raw):
+    return raw.replace(b"2026-05-19 ", b"2026-05-19T").replace(b":00,", b":00+08:00,")
+
+
+def _without_currency(raw):
+    return raw.replace(",交易币种".encode(), b"").replace(b",CNY,", b",")
+
+
+@pytest.mark.parametrize("ledger,pair,open_", [
+    (None, lambda: _zoned(_pair("12:30:00", "12:45:00"), "+10:00", "+10:00", "+10:00"), True),
+    (_at_plus_eight, lambda: _pair("02:30:00", "02:45:00"), True),
+    (None, lambda: _pair("10:30:00", "10:45:00", of="6222 0000 1000 0001"), True),
+    (lambda raw: raw.replace(b",CNY,", b",USD,"), lambda: _without_currency(_pair("10:30:00", "10:45:00")), True),
+    (None, lambda: _pair("10:30:00", "10:45:00", of=D), False),
+    (None, lambda: _pair("10:30:00", "10:45:00").replace(b",CNY,", b",USD,"), False),
+], ids=["in another zone", "a ledger of written offsets", "the account spelled apart", "no currency written", "of another account",
+        "of another currency"])
+@pytest.mark.parametrize("opening,before", [("9.00", BEFORE), ("1.00", EMPTIED)], ids=["bounded", "drawn"])
+def test_a_reversal_counts_wherever_it_may_be_the_accounts(client, make_case, ledger, pair, open_, opening, before):
+    files = _files(opening, [before], [CREDIT, FIRST, SECOND, AFTER], rows=[before, *_ROWS[1:]])
+    cid, ids, _ = _case(client, make_case, map(ledger, files) if ledger else files)
+    anchor = ids[B, A, "100.03"]
+    paid = sorted(trace(client, cid, anchor)["picked_ids"])
+    assert paid == ([] if before is BEFORE else sorted([ids[A, C, "20.01"], ids[A, D, "30.02"]]))
+    job = imported(client, cid, pair(), "pair.csv")["result"]
+    assert db.q_raw("select count(*) n from import_records where case_id=? and reason_code='reversal_pair'", [cid])[0]["n"] == 2
+    step = _step(client, cid, anchor)
+    assert ("proof" in step) is not open_ and bool(graph(client, cid)["trace_pending"]) is open_
+    assert set(graph(client, cid)["tracked_ids"]) == {int(anchor), *(map(int, paid) if not open_ else ())}
+    client.delete(f"/api/batches/{job['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert _step(client, cid, anchor)["proof"]
+
+
+def _ordered(*numbers):
+    """Each row states its number in the source's own posting order."""
+    def write(raw):
+        head, *body = raw.decode().splitlines()
+        lines = [head + ",本方开户银行,对方开户银行,记账顺序号,参考号机构,参考号渠道,参考号业务域,跨账簿事件参考号"]
+        lines += [f"{line},Synthetic bank,Synthetic bank,{number},SYN-I,SYN-C,SYN-S,SYN-{number}-{place}"
+                  for place, (line, number) in enumerate(zip(body, numbers, strict=True))]
+        return ("\n".join(lines) + "\n").encode()
+    return write
+
+
+@pytest.mark.parametrize("write,open_", [
+    (lambda raw: raw, False),
+    # The rows are printed as: the first payment, the record before, the one after, the second payment, the credit.
+    (_ordered(3, 1, 5, 4, 2), False), (_ordered(2, 1, 5, 4, 3), True), (_ordered(2, 1, 5, 4, 2), True),
+    (lambda raw: raw.replace(b"5.00,CNY,", b"5.00,,"), True),
+    (lambda raw: raw.replace("余额".encode(), "可用余额".encode()), True),
+], ids=["as printed", "numbered as they stand", "numbered another way", "numbered alike", "a currency not written", "an available balance"])
+def test_what_the_file_says_against_its_balances_leaves_the_step_open(client, make_case, write, open_):
+    [raw] = _files("9.00", [FIRST, BEFORE, AFTER, SECOND, CREDIT])
+    cid, ids, _ = _case(client, make_case, [write(raw)])
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    assert _range(client, cid, anchor) == (None if open_ else ("40.03", "50.03"))
+
+
+def test_money_received_below_nothing_leaves_the_step_open(client, make_case):
+    """The record before the credit ends an overdraft: such a balance is not taken for what the account holds."""
+    cid, ids, _ = _case(client, make_case, _files("-1.00", *_PRINTED["no order at all"]))
+    anchor = ids[B, A, "100.03"]
+    assert trace(client, cid, anchor)["picked_ids"] == [] and _range(client, cid, anchor) is None
