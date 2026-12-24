@@ -7,8 +7,8 @@ or counts it as the balances say. Every other row, one that says 退款 included
 
 A flag gives way to the balances only where all of this holds:
 
-* the ledger is one of money held, and whole: ``LEAST`` rows or more join as their flags say, money in and money out
-  among them, and no more than ``BROKEN`` of its rows join nothing;
+* the ledger is one of money held, and whole: ``LEAST`` rows or more join as their flags say, ``EITHER`` or more of
+  them money in and as many money out, and no more than ``BROKEN`` of its rows join nothing;
 * the row joins the rows on both sides of it the other way round, and none beside it as written;
 * the amount was paid shortly before: a row of the same direction, amount and party, that the second row's minus or
   own balance before it, 120 seconds at most, or one long number no other row of that day bears, ties to it.
@@ -18,7 +18,7 @@ both sides of it, no row like it moved as its flag says and ``TORN`` of the ledg
 them: no payment need stand before it, and a payment tried again right after it is no reason to wait.
 
 The balances cannot tell money that came back from twice the amount received just before the row and left out of the
-export. That is why the ledger must be whole, and why the wording of a refund proves nothing: a shop pays refunds out.
+export: a ledger that misses that one row and no other is still read wrong. That is why the ledger must be whole, and why the wording of a refund proves nothing: a shop pays refunds out.
 A table with a column for income and one for expense is never turned: its headings say how the money moved.
 
 Pure functions over the facts of ``table_amount_sign.decide``; nothing here reads a file or a database.
@@ -39,8 +39,9 @@ DAY = timedelta(days=1)
 REACH = 64
 # Readings of a ledger: the rows that do not prove the other way are read as written again in the next.
 ROUNDS = 6
-# Rows a ledger must join as written, and the share of its rows, the first aside, that may join nothing.
-LEAST, BROKEN = 20, Decimal("0.01")
+# Rows a ledger must join as written, how many of them each way, and the share of its rows, the first aside, that may
+# join nothing.
+LEAST, EITHER, BROKEN = 20, 5, Decimal("0.01")
 # The same share where the only rows in question bear a minus that the ledger's own payments go without.
 TORN = Decimal("0.2")
 # Prints of one row that are compared: a row a table repeats more often is left as it is.
@@ -97,6 +98,10 @@ def _span(fact):
     return (moment, moment + DAY - timedelta(seconds=1)) if fact.get("midnight") else (moment, moment)
 
 
+def _time(fact):
+    return fact["time"]
+
+
 def _number(value):
     return None if value is None else Decimal(value)
 
@@ -112,7 +117,11 @@ class _Book:
         self.majorities, self.numbers, self.path = majorities, numbers, rows[0]["path"]
         self.loose = [*loose, *(fact for fact in rows if not fact["time"])]
         self.rows = sorted((fact for fact in rows if fact["time"]), key=lambda fact: (fact["time"], fact["row"]))
-        self.times = [fact["time"] for fact in self.rows]
+        self.times = sorted({fact["time"] for fact in self.rows})
+        self.left = defaultdict(set)    # the balances the rows of a moment leave
+        for fact in self.rows:
+            if self._balanced(fact):
+                self.left[fact["time"]].add(Decimal(fact["balance"]))
         self.paired, self.fixed = ({fact["row"] for fact in self.rows if (self.path, fact["row"]) in named}
                                    for named in (paired, fixed))
         self.alike, self.minus = defaultdict(list), {}
@@ -165,11 +174,8 @@ class _Book:
 
     def _starts_from(self, fact, way):
         """Whether a row of the moment before, or of its own, left the balance the row starts from, moving so."""
-        before = Decimal(fact["balance"]) - _change(fact, way)
-        low, high = bisect_left(self.times, fact["time"]), bisect_right(self.times, fact["time"])
-        low = bisect_left(self.times, self.times[low - 1]) if low else 0
-        return any(other is not fact and self._balanced(other) and Decimal(other["balance"]) == before
-                   for other in self.rows[low:high])
+        before, moment = Decimal(fact["balance"]) - _change(fact, way), bisect_left(self.times, fact["time"])
+        return before in self.left[fact["time"]] or moment > 0 and before in self.left[self.times[moment - 1]]
 
     def tied(self, paid, back):
         """Whether more than the balance says that ``back`` returns ``paid``, of the same party."""
@@ -258,10 +264,10 @@ class _Book:
 
     def _followed(self, back, turned):
         """Whether a row of its own moment or the next starts from the balance the row leaves."""
-        low, high = bisect_left(self.times, back["time"]), bisect_right(self.times, back["time"])
-        high = bisect_right(self.times, self.times[high]) if high < len(self.times) else high
+        near = self.times[bisect_left(self.times, back["time"]):][:2]
+        rows = self.rows[bisect_left(self.rows, near[0], key=_time):bisect_right(self.rows, near[-1], key=_time)]
         return any(other is not back and self._balanced(other) and len(moves := self._row(other, turned).moves) == 1
-                   and Decimal(other["balance"]) - moves[0] == Decimal(back["balance"]) for other in self.rows[low:high])
+                   and Decimal(other["balance"]) - moves[0] == Decimal(back["balance"]) for other in rows)
 
     @staticmethod
     def _whole(ledger, turned, share):
@@ -269,7 +275,7 @@ class _Book:
         where one is denied. Money owed moves the other way, and joins nothing read so."""
         joined = Counter(proof.move > 0 for row, proof in ledger.proofs.items() if proof.move and row not in turned)
         broken = sum(proof.verdict == sequences.NONE or proof.stretch is None for proof in ledger.proofs.values())
-        return (len(joined) == 2 and sum(joined.values()) >= LEAST
+        return (sum(joined.values()) >= LEAST and min(joined[True], joined[False]) >= EITHER
                 and broken - 1 <= len(ledger.proofs) * share)    # nothing stands before the first row
 
 
