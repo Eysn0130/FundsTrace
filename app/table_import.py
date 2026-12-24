@@ -2787,34 +2787,46 @@ _TOTAL_REASONS = frozenset((table_structure_reading.TOTAL_REASON, table_structur
 
 
 _HAN = re.compile(r"[一-鿿]")
+# Words of a total, a balance or a footnote. No time, account or currency holds them.
+_OWN_LINE_WORDS = re.compile(r"合计|总计|小计|共计|累计|总[额金收支笔]|发生额|余额|结余|承前|过次|以下空白|"
+                             r"制表|制单|填表|复核|审核|经办|打印|导出|柜员|说明|提示|备注|附注|注释|^注|共[0-9]+[笔条行页项]")
+# What stands in a time cell without telling a time (无, 不详, 2026年7月1日星期三).
+_NO_TIME_WORDS = re.compile(r"[年月日号时分秒点整上中下午晚凌晨早星期周礼拜一二三四五六天]|无|不详|未知|未提供|暂缺|缺失|空白?")
 
 
 def _transaction_row(row, candidates, reason):
     """Whether a row not booked is a transaction all the same: True, False (the source's own total or footer),
     or None where it does not show.
 
-    Such a transaction lacks one of its cells or writes it unreadably, so two
-    of the others show it: its time, an account, its direction, a sum or
-    balance. 制表人 under the account or 共6笔 under the amount is none of these.
+    A total or footer says so in the time or account it leaves unused
+    (本月合计, 制表人 张三). A transaction lacks one of its cells or writes it
+    unreadably, so two of the others show it: its time, an account, its
+    direction, a sum or balance. 共6笔 under the amount is none of these.
     A line read as a footer opens with words of its own; without them it may
     be the last transaction's name, clock or note wrapped onto another line.
     """
-    if reason in (table_structure_reading.TOTAL_REASON, table_structure_reading.SUMMARY_ROW_REASON):
-        return False
-    if reason == table_structure_reading.FOOTER_REASON:
-        opening = _text(row[0]) if row else ""
-        return False if _HAN.search(re.sub(r"[年月日时分秒点上下午]", "", opening)) else None
-
     def cells(*fields):
         return [cell for field in fields for item in candidates.get(field, ()) if item.get("index") is not None
                 and _text(cell := _value(row, item))]
+
+    def prose(cell):
+        return len(_HAN.findall(_NO_TIME_WORDS.sub("", _text(cell))))
+    if reason in (table_structure_reading.TOTAL_REASON, table_structure_reading.SUMMARY_ROW_REASON) or any(
+            _OWN_LINE_WORDS.search(re.sub(r"\s+", "", _enum(cell))) for cell in cells(
+                "trade_time", "self_account", "self_card", "counter_account", "counter_card", "payer_account",
+                "payee_account", "currency")):
+        return False
+    if reason == table_structure_reading.FOOTER_REASON:
+        return False if row and prose(row[0]) else None
     shown = (any(_time(cell) is not None for cell in cells("trade_time")),
              any(not _HAN.search(_text(cell)) for cell in cells(
                  "self_account", "self_card", "counter_account", "counter_card", "payer_account", "payee_account")),
              any(_enum(cell) in _IN | _OUT for cell in cells("direction")),
              any(re.search(r"[0-9]", text := _text(cell)) and not _HAN.search(text) for cell in cells(
                  "amount", "income_amt", "expense_amt", "balance")))
-    return True if sum(shown) >= 2 else None
+    if sum(shown) >= 2:
+        return True
+    return False if any(prose(cell) >= 2 for cell in cells("trade_time")) else None
 
 
 def _total_word_cell(row, candidates, says=table_structure_reading.total_cell):

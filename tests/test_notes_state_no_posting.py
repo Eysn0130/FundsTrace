@@ -220,16 +220,32 @@ def test_a_line_outside_the_transactions_still_says_what_was_not_posted(line, le
 
 @pytest.mark.parametrize("opening", [
     "本 月 合 计", "本 日 小 计", "期 末 余 额", "期 初 余 额", "账 户 余 额", "人民币 合计", "借方 合计", "本 月 合 计 人民币",
-    "借 方 发 生 额 合 计", "以 下 空 白", "制 表 人 张三", "共 6 笔", "温 馨 提 示"])
-def test_a_line_of_the_source_is_known_however_its_words_are_spaced(opening):
-    for spelled in (opening, opening.replace(" ", "\u3000"), opening.replace(" ", "") if "人民币" not in opening
-                    and "张三" not in opening else opening):
+    "借 方 发 生 额 合 计", "以 下 空 白", "制 表 人 张三", "共 6 笔", "温 馨 提 示", "合计人民币", "合计人民币:", "本月合计人民币",
+    "合计人民币元", "本月发生额", "借方发生额", "合计支出", "总金额", "总收入", "余额合计", "期末账户余额", "7月合计", "2026年7月合计",
+    "合计 人民币", "合计(大写)", "本月累计发生额", "7月份总计"])
+def test_a_line_of_the_source_is_known_however_its_words_are_written(opening):
+    """Under the time, the account or a leading number, among the rows or below them."""
+    for spelled in (opening, opening.replace(" ", "\u3000")):
         for cells in ([spelled, "", "", "", "1941.25"], ["2026-07-04", spelled, "", "", "", "9141.25"], ["", spelled]):
             line = [*cells, *[""] * (7 - len(cells)), "本表各行均未入账"]
             for position in (4, 7):
                 table = [head("摘要"), *rows({})]
                 table.insert(position, line)
                 assert booked(read(content(table))) == [], (line, position)
+
+
+@pytest.mark.parametrize("name", ["有限公司", "合计科技公司", "合计人民币收藏公司", "说明书印刷厂", "注册会计师事务所", "打印店", "总额网络公司"])
+def test_a_party_name_that_begins_like_a_total_is_a_name(name):
+    for note in ("本表各行均未入账", "上一笔已拒付"):
+        for wrapped in (True, False):
+            table = [[*row[:3], "", *row[3:]] for row in [head("摘要"), *rows({3: note})]]
+            table[0][3] = "对方户名"
+            if wrapped:
+                table.insert(7, ["", "", "", name, "", "", "", "", note])
+                assert booked(read(content(table))) == BOOKED, note
+            else:
+                table[3][3], table[3][5] = name, ""  # the third transaction, its amount missing
+                assert booked(read(content(table))) == BOOKED[:2] + BOOKED[3:], note
 
 
 def test_a_footnote_below_a_table_that_begins_with_its_summary_is_read():

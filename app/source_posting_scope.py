@@ -53,15 +53,19 @@ _OUTCOME_HEADING = re.compile(
     r"status|result|error|response", re.I)
 # What opens a cell of a line the source itself adds to its table: a total, a
 # balance, who printed it, a footnote (合 计 人民币, 期末余额, 制表人 张三, 注：).
-# A printed table may space the characters out (期 末 余 额).
+# A printed table may space the characters out (期 末 余 额). It must end there,
+# since the cell may name a party (合计科技公司); the times and accounts of a
+# line need no such care (table_import._transaction_row).
 _SOURCE_LINE = re.compile(re.sub(
     r"(?=[一-鿿])", r"\\s*",
-    r"(?:(?:(?:借方|贷方|收入|支出|本页|本月|本日|当日|当页|本年|本期|全部|本表|账户|人民币|交易|累计|发生额|金额|笔数)*"
-    r"(?:合计|总计|小计|累计|共计|总额|总笔数)(?:发生额|金额|笔数|数)?(?:\(?大写\)?)?|交易笔数|"
-    r"(?:期初|期末|上日|上期|上月|昨日|本期|当日|当前|日初|日终|账户|可用)(?:余额|结余)|承前页|过次页|"
+    r"(?:[0-9]+[年月日])*(?:"
+    r"(?:借方|贷方|收入|支出|本页|本月|本日|当日|当页|本年|本期|全部|本表|账户|人民币|交易|金额|笔数|余额)*"
+    r"(?:合计|总计|小计|累计|共计|发生额|总额|总金额|总收入|总支出|总笔数|交易笔数)"
+    r"(?:人民币|借方|贷方|收入|支出|合计|发生额|金额|笔数|数|元|\(?大写\)?)*|"
+    r"(?:期初|期末|上日|上期|上月|昨日|本期|当日|当前|日初|日终|账户|可用)+(?:余额|结余)|承前页|过次页|"
     r"(?:制表|复核|审核|经办|打印|制单|填表|导出)(?:人员?|员|日期|时间|机构|网点|单位)?|柜员号?|"
     r"(?:特别|重要|温馨)?(?:说明|提示)|备注|附注|注释|注)(?=$|[\s:(\[【,.、;/]|[0-9])|"
-    r"共\s*[0-9]+\s*(?:笔|条|行|页|项)|以下(?:空白|无|为空))"))
+    r"共\s*[0-9]+(?:笔|条|行|页|项)|以下(?:空白|无|为空)"))
 _NAME_HEADING = re.compile(r"户名|名称|姓名|name", re.I)
 # Any other description is free text (交易说明, 业务描述, 交易内容).
 _DESCRIPTION_HEADING = re.compile(r"说明|描述|内容|description|detail", re.I)
