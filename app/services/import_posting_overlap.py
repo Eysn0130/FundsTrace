@@ -587,7 +587,9 @@ def _states_another(row, prior, *, numbers=True):
 
 
 # A counted row whose number does not tell it from a registered one (_UntellingNumbers), neither balance saying
-# more: the two are a pending pair of the same side (``same_side_pairs``), for the user to say.
+# more: the two are a pending pair of the same side (``same_side_pairs``), for the user to say. The detail names
+# the registered rows it may repeat, each "member digest:physical row".
+NUMBER_QUESTION_LIMIT = 12
 NUMBER_QUESTION = "shared_number_question"
 NUMBER_QUESTION_REASON = "交易流水号在原件里还写在别的交易上，或由凭证号顶替，两行又没有都写明交易后余额，不能证明与已登记的一笔是不是同一笔；本行照计"
 
@@ -609,7 +611,21 @@ class _UntellingNumbers:
 
     def __init__(self, case, rows, incoming, history):
         self._case, self._rows, self._groups, self._history = case, rows, incoming, history
-        self._incoming, self._registered, self._vouchers, self._numbers = None, {}, {}, {}
+        self._incoming, self._registered, self._vouchers, self._numbers, self._zero = None, {}, {}, {}, {}
+
+    def no_balance(self, row, prior, source):
+        """Whether either row states no balance. A table that writes 0 in every row states none (its bank gives none)."""
+        if None in (row.get("balance"), prior.get("balance")):
+            return True
+        if Decimal(row["balance"]) or Decimal(prior["balance"]):
+            return False
+        if None not in self._zero:
+            self._zero[None] = not any(entry.get("balance") is not None and Decimal(entry["balance"]) for entry in self._rows)
+        if source not in self._zero:
+            self._zero[source] = not db.con().execute("""
+                select count(*) from (select 1 from flow_sources f join flows v on v.case_id=f.case_id and v.id=f.flow_id
+                where f.case_id=? and f.source_id=? and v.balance<>0 limit 1)""", [self._case, source]).fetchone()[0]
+        return self._zero[None] or self._zero[source]
 
     def _repeats(self, number):
         if self._incoming is None:
@@ -2691,7 +2707,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     groups = {}
     # {position: its posting's root}: rows released from an unproved-copy hold (item 1).
     unproved = {}
-    untelling, number_questions = _UntellingNumbers(case, rows, incoming, history), set()
+    untelling, number_questions = _UntellingNumbers(case, rows, incoming, history), defaultdict(dict)
     linked = plan.get("_trial_occurrence_links", {})
     # Registered archive members and evidence tables whose bytes a member of
     # this upload may repeat (item 3), beside ordinary standalone CSVs.
@@ -3681,10 +3697,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                         and not _alternate(original, other)):
                     continue
                 told = not untelling.tell_nothing(key, read_only[key], item, original, prior, other, (src, old_member, old_number))
-                if not told and None in (item.get("balance"), prior.get("balance")):
+                if not told and untelling.no_balance(item, prior, src):
                     # Nothing proves the two one posting: the row counts, and the user is asked (ruling of 2026-12-24).
                     told = True
-                    number_questions.add(pos)
+                    number_questions[pos][f"{sha}:{old_number}"] = None
                 if told and _distinct(item,original,prior,other) or (
                         (sha, old_number) != (members.get(member), number)
                         and _states_another(item, prior, numbers=told)):
@@ -3943,9 +3959,13 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         details = plan["records"][pos - 1]["details"]
         if note not in details.get("reason", ""):
             details["reason"] = (details.get("reason", "") + " " + note).strip()
-    for pos in sorted(number_questions - held - copied_rows):
-        if pos not in implicit and pos not in linked and pos not in plan.get("_card_existing_postings", {}):
-            plan["records"][pos - 1]["details"][NUMBER_QUESTION] = NUMBER_QUESTION_REASON
+    for pos in sorted(number_questions.keys() - held - copied_rows):
+        if pos in implicit or pos in linked or pos in plan.get("_card_existing_postings", {}):
+            continue
+        details = plan["records"][pos - 1]["details"]
+        details[NUMBER_QUESTION] = " ".join(list(number_questions[pos])[:NUMBER_QUESTION_LIMIT])
+        if NUMBER_QUESTION_REASON not in details.get("reason", ""):
+            details["reason"] = (details.get("reason", "") + " " + NUMBER_QUESTION_REASON).strip()
     for pos in sorted(copied_rows - held):
         details = plan["records"][pos - 1]["details"]
         if COPY_NOTE not in details.get("reason", ""):

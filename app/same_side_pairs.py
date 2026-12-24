@@ -55,6 +55,7 @@ from . import db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
+# "shared" (2026-12-24) joins v10: it needs a mark only new imports write, so no registered case reads otherwise.
 POLICY = "same-side-pending-v10"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
@@ -392,28 +393,34 @@ def _shared_numbers(case_id):
     The import marks such a row (``import_posting_overlap.NUMBER_QUESTION``): its number, or the registered row's,
     stands beside other payments too, or is a voucher's, and no balance says more. Both count, a pending pair.
     Two flows one file states apart are two payments (ruling D3), whatever their numbers."""
-    marked = [row["flow_id"] for row in db.q_raw("""
-            select distinct fs.flow_id from import_records r
+    marked = db.q_raw("""
+            select distinct fs.flow_id,json_extract_string(r.details_json,?) said from import_records r
             join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
             join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
             where r.case_id=? and r.disposition='imported' and contains(r.details_json,?)""",
-                                             [case_id, f'"{import_posting_overlap.NUMBER_QUESTION}"'])]
-    if not marked:
+                      [f"$.{import_posting_overlap.NUMBER_QUESTION}", case_id, f'"{import_posting_overlap.NUMBER_QUESTION}"'])
+    asked = {(row["flow_id"], sha, int(number)) for row in marked for item in (row["said"] or "").split()
+             for sha, _, number in (item.partition(":"),) if number.isdecimal()}
+    if not asked:
         return set(), {}
     found = db.q_raw(f"""
-            with asked as materialized (select * from flows where case_id=? and id in (select unnest(?::bigint[])))
-            select a.id as asked,f.id from flows f join asked a on f.case_id=a.case_id and f.id<>a.id
+            with asked as materialized (select unnest(?::bigint[]) id,unnest(?::varchar[]) sha,unnest(?::bigint[]) source_row),
+            placed as (select distinct k.id as asked,fs.flow_id from asked k
+                join import_members m on m.case_id=? and m.sha256=k.sha
+                join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path
+                  and r.source_row=k.source_row
+                join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+                join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active)
+            select a.id as asked,f.id from placed p join flows a on a.case_id=? and a.id=p.asked
+            join flows f on f.case_id=a.case_id and f.id=p.flow_id and f.id<>a.id
               and f.amount=a.amount and f.currency=a.currency
               and (f.trade_time_utc is not null)=(a.trade_time_utc is not null)
               and coalesce(f.trade_time_utc,f.trade_time)=coalesce(a.trade_time_utc,a.trade_time)
               and coalesce(f.payer_account,'')=coalesce(a.payer_account,'')
               and coalesce(f.payee_account,'')=coalesce(a.payee_account,'')
-              and coalesce(f.self_account,'')=coalesce(a.self_account,'')
-              and coalesce(f.trade_no,'')<>coalesce(a.trade_no,'')
-              and (f.balance is null or a.balance is null)
             where f.id in (select id from {db.case_source_flows(case_id)} where case_id=?)
               and a.id in (select id from {db.case_source_flows(case_id)} where case_id=?)""",
-                    [case_id, marked, case_id, case_id])
+                    [*map(list, zip(*sorted(asked))), case_id, case_id, case_id, case_id])
     pairs = {(min(row["asked"], row["id"]), max(row["asked"], row["id"])) for row in found}
     rows = _rows(case_id, {flow_id for pair in pairs for flow_id in pair}) if pairs else {}
     files = {flow_id: {row["member_sha256"] for row in listed} for flow_id, listed in rows.items()}

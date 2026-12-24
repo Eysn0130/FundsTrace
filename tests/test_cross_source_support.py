@@ -452,13 +452,14 @@ def test_a_number_shared_in_one_book_holds_nothing_of_the_other_partys(client, m
     assert "shared_number_question" not in second["rows"][2]["details"]
 
 
-def test_two_fees_no_balance_tells_apart_both_count_and_are_asked(client, make_case):
+@pytest.mark.parametrize("balance", ["", "0.00"], ids=["no balance", "every balance zero"])
+def test_two_fees_no_balance_tells_apart_both_count_and_are_asked(client, make_case, balance):
     """Each file writes its number on a payment and its fee, and neither knows the other's (ruling of 2026-12-24)."""
     cid = make_case("Synthetic fees of two files")
     for carrier, number, amount, counter in ((csv_carrier, "PAY-1", "50.00", "10002"), (workbook_carrier, "PAY-2", "60.00", "10003")):
         source = register(client, cid, carrier([
-            posting(number, "2032-06-07 09:00:00", amount, "支", counter=counter, 交易余额=""),
-            posting(number, "2032-06-07 09:00:00", "0.50", "支", counter="10009", 交易余额="")]))
+            posting(number, "2032-06-07 09:00:00", amount, "支", counter=counter, 交易余额=balance),
+            posting(number, "2032-06-07 09:00:00", "0.50", "支", counter="10009", 交易余额=balance)]))
         assert {row["disposition"] for row in source["rows"].values()} == {"imported"}
     assert funds(client, cid) == (4, [{"currency": "CNY", "amount": "111.00"}])
     assert same_side(client, cid) == [2]
@@ -473,3 +474,20 @@ def test_a_voucher_in_another_column_too_is_no_transaction_number(client, make_c
     second = register(client, cid, workbook_carrier([
         posting("", "2032-06-07 09:00:00", "50.00", "支", 凭证号="777", 传票号="777", 日志号="777")]))
     assert funds(client, cid)[0] == 1, second["rows"]
+
+
+def test_a_fee_named_by_its_own_file_is_asked_about_with_the_other_file_only(client, make_case):
+    """A third file writes PAY-1 and PAY-2: they are two payments, and only PAY-9 may repeat either."""
+    from app import same_side_pairs
+    cid = make_case("Synthetic three files")
+    def fees(*numbers):
+        return [posting(number, "2032-06-07 09:00:00", amount, "支", counter=counter, 交易余额="")
+                for n, number in enumerate(numbers) for amount, counter in ((f"{50 + n * 10 + int(number[4:])}.00", "10002"), ("0.50", "10009"))]
+    for carrier, numbers in ((csv_carrier, ("PAY-1",)), (workbook_carrier, ("PAY-9",)), (csv_carrier, ("PAY-1", "PAY-2"))):
+        register(client, cid, carrier(fees(*numbers)))
+    numbers = {int(row["id"]): row["trade_no"] for row in client.get(
+        f"/api/v1/cases/{cid}/flows?granularity=observations&page_size=100").json()["items"] if row["amount"] == "0.50"}
+    groups, _ = same_side_pairs._groups(int(cid))
+    pairs = {frozenset(numbers[flow] for flow in pair) for group in groups for pair in group["links"]}
+    assert sorted(numbers.values()) == ["PAY-1", "PAY-2", "PAY-9"]
+    assert frozenset(("PAY-1", "PAY-2")) not in pairs and frozenset(("PAY-1", "PAY-9")) in pairs

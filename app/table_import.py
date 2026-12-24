@@ -1346,17 +1346,24 @@ _YEN_MENTION = re.compile(r"日[元圆](?![旦宵])|円|(?<![A-Za-z0-9])JPY(?![A
 
 
 _CURRENCY_LINE = []
+# Columns that hold names and what the parties write: 美元账户 there is a name or a remark, wherever the row stands.
+_WORDED_HEADING = re.compile("户名|名称|姓名|开户|银行|对方|对手|备注|摘要|附言|用途|说明|注释")
 
 
-def _currency_line(row, open_columns):
-    """Whether a row holds one cell, not where the parties write their words, that says no more than a foreign
-    currency's account (美元账户, 港币户): a line about the rows below it, under whatever heading it stands."""
+def _currency_line(row, open_columns, headers):
+    """What one cell alone in its row, saying no more than a foreign currency's account (美元账户, 港币户), is: "line",
+    a heading line about the rows below it, or "words" where names and the parties' words stand. None: no such row."""
     said = [(column, _text(cell)) for column, cell in enumerate(row or ()) if _cell_present(cell)]
-    if len(said) != 1 or said[0][0] not in open_columns:
-        return False
+    if len(said) != 1:
+        return None
     if not _CURRENCY_LINE:
         _CURRENCY_LINE.append(re.compile(rf"[(\[【]?{_foreign_currency_alternatives()}(?:账户|户|币种|明细|交易明细|部分)?[)\]】]?[:：]?"))
-    return bool(_CURRENCY_LINE[0].fullmatch(re.sub(r"\s+", "", _simplified(unicodedata.normalize("NFKC", said[0][1])))))
+    column, text = said[0]
+    if not _CURRENCY_LINE[0].fullmatch(re.sub(r"\s+", "", _simplified(unicodedata.normalize("NFKC", text)))):
+        return None
+    if column < len(headers or ()) and _WORDED_HEADING.search(_text(headers[column])):
+        return "words"
+    return "line" if column in open_columns else None
 
 
 def _yen_note_row(rows, transactions=()):
@@ -13648,9 +13655,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # An account row (开户日期, 余额 elsewhere) is not.
                 sheet_transactions.add(index)
             elif _note_row(row) is not None or index - 1 in kept_notes:
-                if layout is not None and layout[0] == section and _currency_line(row, layout[1].others):
+                told = _currency_line(row, layout[1].others, headers) if layout is not None and layout[0] == section else None
+                if told == "line":
                     kept_notes[index] = list(row)
-                elif index - 1 in kept_notes or _note_row(stated) is not None:
+                elif index - 1 in kept_notes or told is None and _note_row(stated) is not None:
                     kept_notes[index] = list(stated)
             member_count += 1
         if len(document["header_rows"]) > 1:
