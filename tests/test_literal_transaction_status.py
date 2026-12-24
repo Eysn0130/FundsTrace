@@ -239,27 +239,27 @@ def test_strict_feedback_route_freezes_old_reader_and_can_archive_new_status(cli
     assert old_view["feedback"]["profile"] == feedback_import.PROFILE
     assert feedback_import.PROFILE in feedback_import.SPELLING_PROFILES
     # v11 reads currencies as v9 does (a blank currency is CNY, list F9) and
-    # statuses as tables do (D1/F4 and the user ruling of 2026-12-24): the
-    # failure did not happen; 77, 01 and the blank cells (SYN-F2, and SYN-F5
+    # statuses as tables do (D1/F4): the failure did not happen, 77 is
+    # unclear; 01 and the blank cells of complete rows (SYN-F2, and SYN-F5
     # now that its blank currency is CNY) count.
-    ruled = {"failed_transaction": 1, "transaction_valid": 4}
+    ruled = {"failed_transaction": 1, "transaction_valid": 3, "unknown_status": 1}
     assert old_view["feedback"]["reason_counts"] == ruled
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     old_result = complete(client, case, old_view)
-    assert old_result["stage"] == "done" and old_result["result"]["ok"] == 4
+    assert old_result["stage"] == "done" and old_result["result"]["ok"] == 3
     old_restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
-    assert len(client.get(f"/api/v1/cases/{old_restored}/flows", params={"granularity": "observations"}).json()["items"]) == 4
+    assert len(client.get(f"/api/v1/cases/{old_restored}/flows", params={"granularity": "observations"}).json()["items"]) == 3
 
     fresh_case = make_case("Synthetic policy-bound strict feedback status")
     view = preview(client, fresh_case, payload, "synthetic.zip")
     # Bound to the trial's literal status policy, the strict route keeps SYN-F5's
     # blank currency unread and reads statuses as tables do.
     assert view["feedback"]["reason_counts"] == {
-        "failed_transaction": 1, "transaction_valid": 3, "invalid_currency": 1}
-    assert view["feedback"]["currency_totals"] == {"CNY": "6.06"}
+        "failed_transaction": 1, "transaction_valid": 2, "unknown_status": 1, "invalid_currency": 1}
+    assert view["feedback"]["currency_totals"] == {"CNY": "4.04"}
     import_preview_cache.discard(view["import_id"])
     job = complete(client, fresh_case, view)
-    assert job["stage"] == "done" and job["result"]["ok"] == 3
+    assert job["stage"] == "done" and job["result"]["ok"] == 2
     source_id = view["import_id"]
     root = f"/api/v1/cases/{fresh_case}"
     with database._lock:
@@ -271,7 +271,7 @@ def test_strict_feedback_route_freezes_old_reader_and_can_archive_new_status(cli
     assert items[-1]["flow_id"] is None and items[-1]["details"]["validation_issues"] == "invalid_currency"
     assert client.get(root + f"/sources/{source_id}/file").content == payload
     restored = case_packages.import_package(case_packages.export_package(fresh_case)[0])["case_id"]
-    assert len(client.get(f"/api/v1/cases/{restored}/flows", params={"granularity": "observations"}).json()["items"]) == 3
+    assert len(client.get(f"/api/v1/cases/{restored}/flows", params={"granularity": "observations"}).json()["items"]) == 2
 
 
 def test_status_alias_keeps_historical_interpretation_under_literal_policy():
@@ -290,7 +290,7 @@ def test_strict_feedback_keeps_independent_cancellation_admission(unknown_leg):
     plan = feedback_import.parse(io.BytesIO(archive(rows, account=False)), transaction_status_policy=_POLICY)
     assert plan["stats"]["cancelled"] == (2 if unknown_leg is None else 0)
     if unknown_leg is not None:
-        # 77 proves no pair to the strict grammar and withholds nothing (user
-        # ruling of 2026-12-24): an original with 77 counts as one with 01 does.
-        assert len(plan["rows"]) == 2
+        # v9 (2026-12-04): the literal policy reads 77 as unclear (D1/F4), so
+        # an original with 77 is held too instead of counted.
+        assert len(plan["rows"]) == (1 if unknown_leg == 1 else 2)
         assert plan["records"][2]["reason_code"] == "negative_reversal_text"
