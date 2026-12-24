@@ -108,7 +108,8 @@ def test_a_row_that_says_so_takes_back_the_row_before_it(client, make_case, why,
                                                ("09:00:40", B, "20.00", "出", "145.00", "", "冲正")], "144.00"),
     ("nothing stands before it", [("09:00:00", B, "20.00", "进", "125.00", "", "冲正"),
                                   ("09:00:40", B, "20.00", "出", "105.00", "", "转账")], "104.00"),
-    ("another party", [PAID, ("09:00:40", C, "20.00", "进", "105.00", "", "冲正")], "104.00"),
+    ("another party, rows between and the balance elsewhere", [
+        PAID, ("09:00:20", C, "3.00", "出", "82.00", "SYN-8", "转账"), ("09:00:40", C, "20.00", "进", "102.00", "", "冲正")], "101.00"),
     ("days after payments to two parties, nothing to tell them apart", [
         ("2030-05-28 09:00:00", C, "20.00", "出", "", "", "转账"), ("2030-05-29 09:00:00", "", "20.00", "出", "", "", "转账"),
         ("09:00:00", C, "3.00", "出", "", "SYN-8", "转账"), ("09:00:40", C, "20.00", "进", "", "", "冲正")], "104.00"),
@@ -384,12 +385,16 @@ def test_a_reversal_stays_in_its_subaccount(client, make_case, cards, paired):
     assert found == ({4, 5} if paired else set())
 
 
-def test_two_named_parties_without_accounts_are_no_pair(client, make_case):
+@pytest.mark.parametrize("between", [False, True])
+def test_two_named_parties_without_accounts_pair_only_where_the_balance_returns(client, make_case, between):
+    # Of one day a payment and its reversal may name the party differently: the balance that returns to 105.00 tells.
     headers = ["交易时间", "本方账号", "对方户名", "交易金额", "收付标志", "余额", "交易币种", "交易流水号", "摘要"]
     paired, flows, _ = _read(client, make_case, [
         ["2030-06-01 09:00:00", A, "合成甲", "20.00", "出", "85.00", "CNY", "SYN-LONG-7", "转账"],
-        ["2030-06-01 09:00:40", A, "合成乙", "20.00", "进", "105.00", "CNY", "SYN-LONG-7", "冲正"]], headers)
-    assert not paired and [amount for *_, amount in flows] == ["20.00", "20.00"]
+        *([["2030-06-01 09:00:20", A, "合成丙", "3.00", "出", "82.00", "CNY", "SYN-LONG-8", "转账"]] if between else []),
+        ["2030-06-01 09:00:40", A, "合成乙", "20.00", "进", "102.00" if between else "105.00", "CNY", "SYN-LONG-7", "冲正"]], headers)
+    assert paired == (set() if between else {2, 3})
+    assert sorted(amount for *_, amount in flows) == (["20.00", "20.00", "3.00"] if between else [])
 
 
 def test_rows_that_only_share_a_number_survive_a_case_package(client, make_case):
