@@ -14,6 +14,7 @@ import io
 
 import pytest
 
+import playback_frames
 from test_export_integrity import imported
 from test_ledger_mirror_pairs import date_case, track_all
 from test_mirror_pending_groups import decide
@@ -50,7 +51,7 @@ def scene(client, make_case):
 
 
 def projection(client, cid, **window):
-    response = client.post("/api/canvas/investigation/time", json={"case_id": cid, "include_undated": False, **window})
+    response = playback_frames.read(client, {"case_id": cid, "include_undated": False, **window})
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -247,6 +248,7 @@ def test_a_frame_reads_only_the_source_postings_its_point_leaves_open(client, ma
         return information(case_id, ids)
     monkeypatch.setattr(source_ledger, "selected_rows", counted_rows)
     monkeypatch.setattr(source_ledger, "information", counted_information)
+    monkeypatch.setattr(playback_frames, "read", lambda client, body: client.post("/api/canvas/investigation/time", json=body))
     # The day's end leaves nothing open: no source posting is read.
     assert projection(client, cid, until="2037-02-03 23:59:59.999999")["summary"]["time_of_day_unknown"]["source_ledger_count"] == 0
     assert reads == {"canvas": 0, "information": []}

@@ -14,7 +14,7 @@
 
 ## 数字与来源
 
-除另行注明，下表各项都来自 `app/main.py` 的 `_graph`：取数由 `app/canvas_totals.py` 的 `records` 和 `within` 决定，连线和节点合计由 `funds_projection.graph_summaries` 算出。全图、筛选图、时间窗口和播放帧走同一条查询。
+除另行注明，下表各项都来自 `app/main.py` 的 `_graph`：取数由 `app/canvas_totals.py` 的 `records` 和 `within` 决定，连线和节点合计由 `funds_projection.graph_summaries` 算出。全图、筛选图和时间窗口走同一条查询，播放帧见[时间播放](#时间播放)。
 
 | 画布上的数字 | 前端位置 | 接口字段 | 说明 |
 | --- | --- | --- | --- |
@@ -23,7 +23,8 @@
 | 节点收入、支出 | 节点资料、节点提示 | `nodes[].in_*`、`out_*` | 等于该节点各连线与各行小计之和 |
 | 节点下的取现、费用、利息等小计 | `nodeLabel` | `terminal_subtotals` | 没有对手的记录，不造节点。类别只看银行登记的交易类型和渠道 |
 | 未绘制笔数和金额 | `updateGraphLedgerSummary` | `undrawn` | 两端都没有可显示账号的记录。随时间窗口变，不随连线筛选变，因为它们不在任何连线上 |
-| 时间窗口、播放帧的连线、节点、小计 | `displayGraph` | `/api/canvas/investigation/time` 的 `nodes`、`edges`、`undrawn` | 窗口内重新计，不沿用全图的数 |
+| 时间窗口的连线、节点、小计 | `displayGraph` | `/api/canvas/investigation/time` 的 `nodes`、`edges`、`undrawn` | 窗口内重新计，不沿用全图的数 |
+| 播放帧的连线、节点、小计 | `displayGraph`、`scopeGraph` | `/api/canvas/investigation/frame` 的同名字段 | 与同一时刻的 `/time`、`/api/graph/view` 逐项相等 |
 | 窗口和帧的合计 | `summary`、`frameFacts` | `summary.transactions` | 等于窗口内各连线、小计与未绘制之和 |
 | “时间依据不同，未参与播放” | `summary` | `summary.other_clock_count` | 计入窗口合计，但时区依据与播放时间轴不同，不进任何一帧 |
 | 关系金额筛选、线宽、币种选项 | `FundsGraphRelations` | `edges[].amount_totals` | 与连线标签同一个数 |
@@ -38,6 +39,16 @@
 只有户名的对手在各本方账户下各成一个叶子，键为 `ftn_` 开头。它的资料、流水和追踪核对都只取该本方账户下这个户名的记录。`/api/flows` 收到叶子键并带 `account_exact=1` 时按此精确取数，不按户名模糊查。
 
 追踪核对打开时，前端随连线的记录一并送回 `elsewhere_ids`，因为哪条连线计入这一笔取决于当时的窗口和筛选。服务端逐条核实它确与本画布另一连线上的记录是同一笔，否则拒绝。用户作出或撤回认定后，核对窗口按重画后的连线重新取记录。
+
+## 时间播放
+
+播放由 `app/canvas_playback.py` 计数，不逐帧查库：
+
+- 打开播放（`/api/canvas/investigation/playback`）时把窗口内的流水、同笔认定和窗口图一次读出，返回各时间点。
+- 每一帧（`/api/canvas/investigation/frame`）取已到时刻的流水，在内存里按同一规则计：同一笔计一次，记在已到各条中排在最前的代表记录上，合计仍由 `funds_projection` 的解码函数写出。只有流水发生变化的账户和连线才重算。
+- 打开时先把整个窗口在内存里计一遍，与窗口图逐项比较。不一致就不用内存结果，各帧改为逐帧查库，并记入日志。
+- 每一帧都核对案件修订和画布成员。导入、撤回、认定、上图或移出之后，已读出的内容作废，重新读取。
+- 播放期间账户的户名和卡号沿用窗口的，不随帧改变。
 
 ## 供其他模块调用的合计
 
@@ -62,5 +73,7 @@
 ## 守护用例
 
 `tests/canvas_money_reference.py` 从逐行流水独立计算画布应显示的数，不调用产品的汇总代码。`tests/test_canvas_money_reference.py` 用它逐项核对上表和公用合计。
+
+`tests/playback_frames.py` 把播放帧与同一时刻逐条查库的结果逐项比较，`tests/test_canvas_playback.py` 和 `tests/test_time_playback_*.py` 用它守住播放。
 
 两者不一致时改产品代码。只有本文的规则变了，才改参照。
