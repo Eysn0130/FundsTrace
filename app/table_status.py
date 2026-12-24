@@ -336,9 +336,9 @@ def _status_cell(heading, text, kind="", *, receipt=False):
         reading = "unknown"
     coded = kind != "posting"
     return reading, reading == "counted" and bool(
-        (value in COUNTED or _DONE.fullmatch(value)) and _SUCCEEDED.search(value)
+        (value in COUNTED or _DONE.fullmatch(value)) and _SUCCEEDED.search(value) and "处理" not in value
         or _ASKS_SUCCESS.fullmatch(heading) and (value in YES or coded and value in {"1", "01"})
-        or _ASKS_FAILURE.fullmatch(heading) and (value in NO or coded and value in {"0", "00"}))
+        or _ASKS_FAILURE.fullmatch(heading) and "拒付" not in heading and (value in NO or coded and value in {"0", "00"}))
 
 
 def without_denials(text):

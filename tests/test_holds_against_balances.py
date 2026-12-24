@@ -172,7 +172,7 @@ def test_a_success_beside_a_failure_is_settled_by_the_balances(one, two):
 
 
 @pytest.mark.parametrize("one,two", [("失败", ""), ("失败", "失败"), ("失败", "-"), ("失败", "正常"), ("失败", "已处理"), ("失败", "已完成"),
-                                     ("失败", "受理成功"), ("失败", "处理中"), ("失败", "请求成功"), ("失败", "77"), ("失败", "未拒付")])
+                                     ("失败", "受理成功"), ("失败", "处理中"), ("失败", "请求成功"), ("失败", "处理成功"), ("失败", "77"), ("失败", "未拒付")])
 def test_a_failure_that_no_success_contradicts_stands(one, two):
     assert both(one, two, ("500", "470")) == both(two, one, ("500", "470")) == both(one, two, ("", "")) == "AfA"
 
@@ -185,6 +185,12 @@ def test_an_answer_can_be_the_success_beside_a_failure(heading, yes, no):
         return read([[*cells[:8], answer if at == 1 else yes, cells[8]] for at, cells in enumerate(hours(rows))], head)
     assert [reading(yes, balances) for balances in (("400", "370"), ("500", "470"), ("", ""))] == ["AAA", "AfA", "AAA"]
     assert reading(no, ("", "")) == "AfA"
+
+
+def test_a_payment_not_refused_is_no_success_beside_a_failure():
+    head = [*HEAD[:8], "是否拒付", "备注"]
+    rows = [row("", "进", "500", "500"), row("", "出", "100", "", status="失败"), row("", "出", "30", "")]
+    assert read([[*cells[:8], "否", cells[8]] for cells in hours(rows)], head) == "AfA"
 
 
 def test_only_the_balances_answer_a_contradicted_status_without_a_question():

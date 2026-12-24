@@ -54,7 +54,7 @@ def test_an_answer_to_no_question_is_refused(answers):
         parse(ledger("交易金额(元)"), answers)
 
 
-@pytest.mark.parametrize("line", [",,,,,,注：本表金额以万元列示", "2026-07-31,SYN-BOOK1,,,600,,金额单位：万元", "合计,,,,4,,金额单位：万元"])
+@pytest.mark.parametrize("line", [",,,,,,注：本表金额以万元列示", "2026-07-31,SYN-BOOK1,合计,,600,,金额单位：万元", "合计,,,,4,,金额单位：万元"])
 @pytest.mark.parametrize("word", ["元", "万元"])
 def test_a_table_held_by_a_note_is_released_by_the_answer(line, word):
     lines = [*ledger("交易金额"), line]
