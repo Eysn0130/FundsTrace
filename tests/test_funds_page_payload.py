@@ -8,6 +8,20 @@ import pytest
 from app import funds_projection as funds, transaction_time
 from test_funds_projection import event, flow
 
+HIGH = 9007199254740993
+
+
+def page_of(source, params, size, offset, *, observations=False):
+    """The rows of a page and the funds of its whole selection."""
+    page = funds.ledger_page(source, params, size, offset, observations=observations)
+    assert page.total == database_total(source, params, observations)
+    return page.rows, page.funds
+
+
+def database_total(source, params, observations):
+    relation = "selected_observations" if observations else "listed_facts"
+    return funds.db.q_raw(funds.cte(source) + f"select count(*) n from {relation}", params)[0]["n"]
+
 
 @pytest.mark.parametrize("observations", [False, True])
 @pytest.mark.parametrize("offset", [0, 995, 2000])
@@ -28,7 +42,7 @@ def test_unique_event_page_evaluates_wide_payload_only_for_page_representatives(
     try:
         source = """select f.* replace (synthetic_page_payload(id) as summary)
             from flows f where case_id=?"""
-        rows, summary = funds.page_with_summary(source, [cid], 5, offset, observations=observations, unique_source=True)
+        rows, summary = page_of(source, [cid], 5, offset, observations=observations)
         ids = list(range(1000 if observations else 999, 0, -1))[offset:offset + 5]
         assert [row["id"] for row in rows] == ids
         if not observations and offset == 0:
@@ -44,7 +58,6 @@ def test_unique_event_page_evaluates_wide_payload_only_for_page_representatives(
         connection.remove_function("synthetic_page_payload")
 
 
-HIGH = 9007199254740993
 
 
 @pytest.mark.parametrize("observations", [False, True])
@@ -63,7 +76,7 @@ def test_sparse_page_keys_do_not_evaluate_payload_between_representatives(databa
     connection.create_function("synthetic_sparse_payload", payload, ["BIGINT"], "VARCHAR")
     try:
         source = "select f.* replace(synthetic_sparse_payload(id) as summary) from flows f where case_id=?"
-        rows, _ = funds.page_with_summary(source, [cid], 5, 0, observations=observations, unique_source=True)
+        rows, _ = page_of(source, [cid], 5, 0, observations=observations)
         assert [row["id"] for row in rows] == [999, 989, 979, 969, 959]
         assert sorted(calls) == [959, 969, 979, 989, 999]
     finally:
@@ -112,14 +125,30 @@ def mixed_case(database, make_case):
     return cid, other
 
 
-def wide_reference(database, source, params, size, offset, *, observations=False, unique_source=True):
+def wide_reference(database, source, params, size, offset, *, observations=False):
     # Event-granularity pages list each unconfirmed observation (P0-1 keeps
     # both records of a two-ledger mirror pair as rows), so read listed_facts.
     relation = "selected_observations" if observations else "listed_facts"
-    order = transaction_time.sql_order() if unique_source else "trade_time desc nulls last,id desc"
     rows = database.q_raw(funds.cte(source, include_ids=not observations) +
-                         f"select * from {relation} order by {order} limit ? offset ?", [*params, size, offset])
+                         f"select * from {relation} order by {transaction_time.sql_order()} limit ? offset ?", [*params, size, offset])
     return rows, funds.summary(source, params)
+
+
+# The records the totals count, read from their own view: a counterparty only the source ledger states is not theirs.
+FINANCIAL = """(select f.*,''::varchar source_counter_account,''::varchar source_counter_name,
+    ''::varchar source_counter_bank,''::varchar source_counter_id from effective_flows f)"""
+
+
+def wide_listing(source, params, size, offset, *, payload, observations, financial, order=None):
+    """``ledger_page`` for a public listing, read from the complete wide rows of its selection."""
+    order, where = order or transaction_time.sql_order(), source.split(" where ", 1)[1]
+    listed, counted = (f"select * from {view} as flows where {where}" for view in ("effective_visible_flows", FINANCIAL))
+    relation = "selected_observations" if observations else "listed_facts"
+    rows = funds.db.q_raw(funds.cte(listed, include_ids=not observations) +
+                          f"select * from {relation} order by {order} limit ? offset ?", [*params, size, offset])
+    currencies = funds.db.q_raw(f"select count(distinct coalesce(currency,'')) n from ({listed})", params)[0]["n"]
+    return funds.LedgerPage(rows, database_total(listed, params, observations), funds.summary(counted, params),
+                            funds.summary(counted, params, selected=True), currencies)
 
 
 @pytest.mark.parametrize("observations", [False, True])
@@ -133,7 +162,7 @@ def test_unique_page_matches_complete_wide_rows_money_ids_and_time_scope(databas
         from flows f where case_id=? and id in (select unnest(?::bigint[]))"""
     params = ["Synthetic projected ", cid, selected]
     for offset in (0, 1, 99):
-        actual = funds.page_with_summary(source, params, 2, offset, observations=observations, unique_source=True)
+        actual = page_of(source, params, 2, offset, observations=observations)
         reference = wide_reference(database, source, params, 2, offset, observations=observations)
         assert actual == reference
         for row, expected in zip(actual[0], reference[0]):
@@ -152,41 +181,27 @@ def test_unique_page_matches_complete_wide_rows_money_ids_and_time_scope(databas
                 elif row["fact_event_id"] == "SYN-SINGLE":
                     assert row["amount"] == Decimal("0.03") and row["balance"] == Decimal("123.45")
     if selection == "all":
-        rows, _ = funds.page_with_summary(source, params, 50, 0, observations=observations, unique_source=True)
+        rows, _ = page_of(source, params, 50, 0, observations=observations)
         ids = [HIGH + 4, HIGH, 10, 2, HIGH + 7, HIGH + 5, HIGH + 2, HIGH + 1, HIGH + 6, HIGH + 3] if observations else [HIGH + 4, 2, HIGH + 7, HIGH + 5, HIGH + 1, HIGH + 6, HIGH + 3]
         assert [row["id"] for row in rows] == ids
-
-
-@pytest.mark.parametrize("observations", [False, True])
-def test_generic_joined_source_stays_deduplicated_on_original_path(database, make_case, observations):
-    cid, _ = mixed_case(database, make_case)
-    source = """select f.* from flows f cross join (values (1),(2)) copies(n)
-        where case_id=?"""
-    for offset in (0, 3, 99):
-        assert funds.page_with_summary(source, [cid], 3, offset, observations=observations, unique_source=False) == wide_reference(
-            database, source, [cid], 3, offset, observations=observations, unique_source=False)
 
 
 def test_unique_page_rejects_multiple_case_scope(database, make_case):
     mixed_case(database, make_case)
     with pytest.raises(ValueError, match="one case scope"):
-        funds.page_with_summary("select * from flows", [], 2, 0, unique_source=True)
+        page_of("select * from flows", [], 2, 0)
 
 
 @pytest.mark.parametrize("granularity", ["events", "observations"])
 def test_public_unique_pages_match_prior_payload_and_wire_contract(client, database, make_case, monkeypatch, granularity):
     cid, _ = mixed_case(database, make_case)
 
-    def prior(source, params, size, offset, *, order=None, **options):
-        assert order is None  # The default listing asks for no order of its own.
-        return wide_reference(database, source, params, size, offset, **options)
-
     for filters in ({}, {"page": 2}, {"page": 99}, {"account": "SYN-A"}, {"kw": "SYN-10"}, {"kw": "SYN-MISSING"}):
         params = {"granularity": granularity, "page_size": 2, **filters}
         actual = client.get(f"/api/v1/cases/{cid}/flows", params=params)
         assert actual.status_code == 200, (filters, actual.text)
         with monkeypatch.context() as baseline:
-            baseline.setattr(funds, "page_with_summary", prior)
+            baseline.setattr(funds, "ledger_page", wide_listing)
             expected = client.get(f"/api/v1/cases/{cid}/flows", params=params)
         assert expected.status_code == 200 and actual.json() == expected.json()
         for row in actual.json()["items"]:
@@ -229,7 +244,7 @@ def test_two_phase_page_keeps_owner_lock_or_existing_private_snapshot(database, 
             interleaved.setattr(database, "q_raw", between_phases)
             context = database.read_snapshot() if private_snapshot else nullcontext(False)
             with context as active_snapshot:
-                rows, summary = funds.page_with_summary("select * from flows where case_id=?", [cid], 1, 0, unique_source=True)
+                rows, summary = page_of("select * from flows where case_id=?", [cid], 1, 0)
     finally:
         for worker in workers:
             worker.join(2)
@@ -240,7 +255,7 @@ def test_two_phase_page_keeps_owner_lock_or_existing_private_snapshot(database, 
     assert rows[0]["id"] == HIGH and rows[0]["observation_ids"] == [str(HIGH)]
     assert (rows[0]["amount"], rows[0]["balance"], rows[0]["summary"]) == (Decimal("10.25"), Decimal("150.00"), "Synthetic before")
     assert summary["totals"][0]["upper"] == "10.25"
-    fresh, _ = funds.page_with_summary("select * from flows where case_id=?", [cid], 1, 0, unique_source=True)
+    fresh, _ = page_of("select * from flows where case_id=?", [cid], 1, 0)
     assert (fresh[0]["amount"], fresh[0]["balance"], fresh[0]["summary"]) == (Decimal("20.50"), Decimal("77.77"), "Synthetic after")
 
 
@@ -262,7 +277,7 @@ def test_page_payload_mismatch_fails_closed(database, make_case, monkeypatch, da
 
     monkeypatch.setattr(database, "q_raw", unavailable)
     with pytest.raises(ValueError, match="payload does not match selected keys"):
-        funds.page_with_summary("select * from flows where case_id=?", [cid], 1, 0, unique_source=True)
+        page_of("select * from flows where case_id=?", [cid], 1, 0)
 
 
 @pytest.mark.parametrize("observations", [False, True])
@@ -274,5 +289,5 @@ def test_unique_joined_between_source_keeps_existing_window_boundary(database, m
         on e.case_id=f.case_id and e.flow_id=f.id and e.role='payer'
         where f.case_id=? and coalesce(e.entity_id,f.payer_account) between 'SYN-A' and 'SYN-Z'"""
     for offset in (0, 99):
-        assert funds.page_with_summary(source, [cid], 2, offset, observations=observations, unique_source=True) == wide_reference(
+        assert page_of(source, [cid], 2, offset, observations=observations) == wide_reference(
             database, source, [cid], 2, offset, observations=observations)
