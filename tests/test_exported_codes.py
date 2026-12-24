@@ -141,7 +141,8 @@ def test_a_foreign_amount_proves_no_yuan(heading):
 
 
 @pytest.mark.parametrize("heading", ["美元折人民币金额", "外币折人民币金额", "折算人民币(USD)", "折合金额(美元)",
-                                     "人民币入账金额", "入账金额(人民币)", "账户人民币金额", "人民币卡内金额", "人民币扣账金额"])
+                                     "人民币入账金额", "入账金额(人民币)", "账户人民币金额", "人民币卡内金额", "人民币扣账金额", "人民币金额(入账日)", "交易日人民币金额",
+                                     "人民币金额(不含手续费)", "按日终汇率折人民币", "账户折合人民币", "折算人民币单位元"])
 def test_a_yuan_amount_naming_another_currency_still_denies_the_code(heading):
     assert _money(_codes(("001", "10.00", "72.00"), beside=heading)) == []
 
@@ -224,6 +225,41 @@ def test_a_row_whose_balance_did_not_move_is_held_whatever_its_status_code():
     plan = _read([*HEAD, "余额", "交易状态"], *rows)
     assert _held(plan) == [(3, "unknown_status")] and _asked(plan) == [3]
     assert _money(plan) == [("CNY", "100.00", "in"), ("CNY", "10.00", "out")]
+
+
+@pytest.mark.parametrize("heading", ["人民币余额", "账户余额(人民币)", "人民币手续费", "人民币汇率", "人民币账号", "人民币户", "人民币入账日期"])
+def test_what_is_no_yuan_amount_denies_nothing(heading):
+    assert _money(_codes(("001", "10.00", "72.00"), beside=heading)) == [("CNY", "10.00", "out")]
+
+
+@pytest.mark.parametrize("statuses", ["AAAAAA", "IIIIII", "AIAIIA"])
+def test_a_balance_printed_as_nought_throughout_holds_no_row(statuses):
+    rows = [[f"2024-01-{day:02d} 10:00:00", OWN, OTHER, "进" if day % 2 else "出", "人民币", f"{day}0.00", "0.00", status]
+            for day, status in enumerate(statuses, 3)]
+    assert len(_read([*HEAD, "余额", "交易状态"], *rows)["rows"]) == 6
+
+
+def _returned(status):
+    """An unbroken ledger in which money comes back under the payment's own flag now and then."""
+    import datetime
+    rows, balance, clock = [], 500000, datetime.datetime(2024, 1, 3, 9)
+
+    def row(flag, amount, way):
+        nonlocal balance, clock
+        balance += amount * way
+        clock += datetime.timedelta(seconds=40)
+        rows.append([str(clock), OWN, OTHER, flag, "人民币", f"{amount / 100:.2f}", f"{balance / 100:.2f}", status])
+    for number in range(40):
+        row("进" if number % 3 == 0 else "出", 1000 + number * 137, 1 if number % 3 == 0 else -1)
+        if number % 9 == 4:
+            row("出", 1000 + number * 137, 1)
+    return [(row["payer_account"], row["amount"]) for row in _read([*HEAD, "余额", "交易状态"], *rows)["rows"]]
+
+
+def test_an_unexplained_code_reads_returned_money_as_a_success_does():
+    read = _returned("成功")
+    assert len(read) == 44 and sum(payer == OTHER for payer, _amount in read) == 18
+    assert _returned("A") == _returned("I") == read
 
 
 def test_the_version_before_reads_as_it_did():

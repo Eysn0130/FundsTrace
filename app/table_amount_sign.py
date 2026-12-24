@@ -718,8 +718,9 @@ def _standing(facts, unlocated, proven):
     tables = defaultdict(list)
     for fact in facts:
         tables[fact["path"], fact.get("columns")].append(fact)
-    blank = {table for table, rows in tables.items() if len(rows) > 2 and rows[0].get("state")
-             and all(fact.get("state") == rows[0]["state"] and balance(fact) == 0 for fact in rows)}
+    blank = {table for table, rows in tables.items() if len(rows) > 2 and all(balance(fact) == 0 for fact in rows) and (
+        rows[0].get("state") and all(fact.get("state") == rows[0]["state"] for fact in rows)
+        or all(fact.get("doubt") == "unexplained" for fact in rows))}
     found = set()
     for members in _scopes([fact for fact in facts if (fact["path"], fact["header"]) not in unlocated]):
         if not any(fact.get("doubt") for fact in members):

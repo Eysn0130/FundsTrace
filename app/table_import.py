@@ -7930,7 +7930,9 @@ def _cn_cells(rows, header_no, candidates):
 
 
 _YUAN_AMOUNT = re.compile(r"人民币|本位币|本币|rmb|cny|(?:换算|折算|折合|等值)(?:金额|额|发生额)")
-_NO_YUAN_AMOUNT = re.compile(r"余额|汇率|牌价|费|币[种别]|单位|标[志识]|日|时间|行$|[账帐卡户](?!.*额)(?<![入记扣到][账帐])")
+# What a yuan heading asks for besides an amount, by its last word outside brackets. Any other is compared.
+_NO_YUAN_AMOUNT = re.compile(r"(?:余额(?:折[合算]?)?|汇率|牌价|费用?|币[种别]|标[志识]|日期?|时间|行名?|[账帐卡]号|(?<!金)户名?|名称?|代码)"
+                             r"(?:人民币|本位?币|rmb|cny)?$")
 
 
 def _domestic_cells(rows, header_no, candidates, proved_codes={}, open_codes=()):
@@ -7946,7 +7948,8 @@ def _domestic_cells(rows, header_no, candidates, proved_codes={}, open_codes=())
         return proved, read, asked
     heads = [_text(cell) for cell in rows[header_no]]
     amounts = [item for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ()) if "index" in item]
-    yuan = [index for index, head in enumerate(heads) if _YUAN_AMOUNT.search(name := _norm(head)) and not _NO_YUAN_AMOUNT.search(name)]
+    yuan = [index for index, head in enumerate(heads) if _YUAN_AMOUNT.search(name := _norm(head))
+            and not _NO_YUAN_AMOUNT.search(re.sub(r"\([^()]*\)|单位.{0,3}$", "", name))]
     # A heading that names another currency too (折算金额(美元), 非人民币金额) proves nothing.
     foreign = [index for index in yuan if "非人民币" in _text(heads[index]) or _currency_mention().search(_simplified(heads[index]).upper())]
 
