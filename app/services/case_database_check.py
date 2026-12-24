@@ -5,8 +5,8 @@ serializes SELECT only). The tree must hold exactly one statement, and every
 node in it must be of a kind listed here: tables only the snapshot's own,
 unqualified; functions only the listed ones, unqualified; no table function,
 parameter, lambda, sample, time travel or recursive common table expression.
-What then runs is that same tree (``execute``), never the text again, so what
-was checked is what executes.
+What then runs is written from that tree, and only if it reads back as the same
+tree (``execute``): never the text as given, so what was checked is what executes.
 
 This is the second layer. The snapshot itself is locked (no external access,
 no setting change), so a gap here still cannot reach a file, the environment
@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+
+import duckdb
 
 # Expression classes.
 _CLASSES = frozenset({
@@ -77,18 +79,40 @@ class Checked:
     ordered: bool
 
 
-def execute(connection, checked, within=None):
-    """Run the checked tree itself. `within` is a fixed statement of the program's own whose one subquery,
-    written `(select 1)`, the tree takes the place of.
+def _parsed(connection, sql):
+    return json.loads(connection.execute("select json_serialize_sql(?)", [sql]).fetchone()[0])
 
-    The pragma runs it as the connection's own statement, so that `interrupt` ends it. The table function of the
-    same name runs it on a connection of its own, which no interruption reaches."""
-    tree = checked.tree
-    if within is not None:
-        outer = json.loads(connection.execute("select json_serialize_sql(?)", [within]).fetchone()[0])
-        outer["statements"][0]["node"]["from_table"]["subquery"] = json.loads(tree)["statements"][0]
-        tree = json.dumps(outer, ensure_ascii=False)
-    return connection.execute("pragma json_execute_serialized_sql('" + tree.replace("'", "''") + "')")
+
+def _shape(node):
+    """A tree without the places its parts were written at."""
+    if isinstance(node, dict):
+        return {key: _shape(value) for key, value in node.items() if key not in ("query_location", "query_location_length")}
+    return [_shape(value) for value in node] if isinstance(node, list) else node
+
+
+def execute(connection, checked, within=None):
+    """Run a checked statement. `within` is a fixed statement of the program's own whose one subquery, written
+    `(select 1)`, it takes the place of.
+
+    It runs as the connection's own statement, so that `interrupt` ends it. The engine's function that runs a tree
+    does so on a connection of its own, which no interruption reaches. The text is the engine's own writing of the
+    checked tree, and runs only if it reads back, whole and in its place, as exactly that tree."""
+    expected = json.loads(checked.tree)
+    try:
+        inner = text = connection.execute("select json_deserialize_sql(?)", [checked.tree]).fetchone()[0]
+        if within is not None:
+            text, outer = within.replace("(select 1)", f"({inner})"), _parsed(connection, within)
+            outer["statements"][0]["node"]["from_table"]["subquery"] = expected["statements"][0]
+            expected = outer
+        same = _shape(_parsed(connection, text)) == _shape(expected)
+    except (duckdb.InvalidInputException, duckdb.ParserException, duckdb.SerializationException):
+        same = False
+    if not same:
+        raise Rejected("rewrite", "这条语句不能按检查过的样子执行，请换一种写法，例如不用 VALUES 和带引号的字段名。")
+    names = [row[0].lower() for row in connection.execute("describe " + inner).fetchall()]
+    if twice := sorted({name for name in names if names.count(name) > 1}):
+        raise Rejected("columns", f"结果里有重名的列：{'、'.join(twice)}。请用 as 起不同的名字。")
+    return connection.execute(text)
 
 
 def _unqualified(node, *, catalog, schema):

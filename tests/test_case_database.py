@@ -407,6 +407,52 @@ def test_the_checked_tree_is_what_runs(cases, sql):
     assert case_database.query(snap, "select count(*) from ledger_rows").text
 
 
+@pytest.mark.parametrize("written", [
+    "select * from duckdb_settings()", "select getenv('HOME') from ledger_rows", "select 1; drop table ledger_rows",
+    "drop table ledger_rows", "select flow_no from ledger_rows) t order by all; drop table ledger_rows; --",
+    "select count(*) from ledger_rows where false"])
+@pytest.mark.parametrize("order", ["", " order by 1"])
+def test_a_text_that_does_not_read_back_as_the_checked_tree_never_runs(cases, written, order):
+    snap = case_database.snapshot(cases[0])
+    real, ran = snap.connection, []
+
+    class Miswriting:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def execute(self, sql, *args):
+            if "json_deserialize_sql" in sql:
+                return real.execute("select ?", [written])
+            ran.append(sql)
+            return real.execute(sql, *args)
+
+    snap.connection = Miswriting()
+    try:
+        with pytest.raises(case_database.QueryError) as refused:
+            case_database.query(snap, "select count(*) from ledger_rows" + order)
+    finally:
+        snap.connection = real
+    assert refused.value.code == "rewrite" and {sql.split("(")[0] for sql in ran} == {"select json_serialize_sql"}
+    assert case_database.query(snap, "select count(*) from ledger_rows").rows == ((3,),)
+
+
+@pytest.mark.parametrize("order", ["", " order by 2"])
+def test_columns_of_one_name_are_refused(cases, order):
+    snap = case_database.snapshot(cases[0])
+    head = "select l.source_id,l.record_no,999 {},'x' other from source_records l"
+    with pytest.raises(case_database.QueryError) as refused:
+        case_database.query(snap, head.format("RECORD_NO") + order)
+    assert refused.value.code == "columns" and "record_no" in str(refused.value)
+    assert case_database.query(snap, head.format("made_up") + order).total == 3
+
+
+@pytest.mark.parametrize("name", ["chosen_flows", "incoming"])
+def test_a_subquery_cannot_take_the_name_of_what_the_program_registers(cases, name):
+    with pytest.raises(case_database.QueryError) as refused:
+        case_database.query(case_database.snapshot(cases[0]), f"with {name} as (select 1 a) select a from {name}")
+    assert refused.value.code == "cte_name"
+
+
 def test_many_small_sources_and_a_large_one_are_written_in_one_order(cases, monkeypatch):
     def rows():
         snap = case_database.build(cases[0])
@@ -564,7 +610,7 @@ def test_a_file_error_never_passes_on_the_engine_words(cases, error):
             return getattr(real, name)
 
         def execute(self, sql, *args):
-            if "json_execute_serialized_sql" in sql:
+            if "json_deserialize_sql" in sql:
                 raise error('Could not write file "/Users/synthetic-person/spill/tmp.block"')
             return real.execute(sql, *args)
 

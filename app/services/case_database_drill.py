@@ -1,9 +1,11 @@
 """A grant-local route from a checked observation selection to its exact group, supports and original."""
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 import json
 from uuid import uuid4
+
+import duckdb
 
 from .. import analysis_snapshot, principal_ledger, table_financial
 from . import case_database as database, case_database_check as check, imports, trace_review
@@ -67,7 +69,8 @@ def _chosen(connection, checked):
     try:
         yield
     finally:
-        connection.unregister("chosen_flows")
+        with suppress(duckdb.Error):  # What went wrong before is what is told. The next selection takes its place.
+            connection.unregister("chosen_flows")
 
 
 def _read(snap, page, limit):

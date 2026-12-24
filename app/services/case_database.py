@@ -316,6 +316,8 @@ class Snapshot:
 
 
 _BATCH = 8192
+# What the program itself puts beside the tables for a moment (`_clocks`, the drill-down).
+REGISTERED = frozenset({"incoming", "chosen_flows"})
 # Rows put in order at once.
 STRETCH = 200_000
 # Flows from which a case is kept in a file rather than in memory, and its written clocks are read only when asked for.
@@ -616,7 +618,7 @@ def build(case_id, *, store="memory"):
         if path is not None:
             connection.execute("checkpoint")
         reserved = frozenset(name.lower() for (name,) in connection.execute(
-            "select view_name from duckdb_views() union select table_name from duckdb_tables()").fetchall())
+            "select view_name from duckdb_views() union select table_name from duckdb_tables()").fetchall()) | REGISTERED
         rows = {table: connection.execute(f"select count(*) from {table}").fetchone()[0] for table in TABLES}
         _lock(connection)
     except BaseException as error:
@@ -825,6 +827,8 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
             if "source_records" in sql.lower():
                 snap.clocks()  # Stopped, it goes on from there the next time.
             yield checked
+        except check.Rejected as refused:
+            raise QueryError(refused.code, str(refused)) from None
         except duckdb.InterruptException:
             if snap.closing:
                 raise QueryError("snapshot_closed", "这份案件数据快照已关闭，请重试。") from None
