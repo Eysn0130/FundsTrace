@@ -583,7 +583,7 @@ class Flows:
                 name for name in given if given[name] not in OWN_WORDS} and given.get("by") not in ("对方", RETURNED):
             words = {row[0] for row in db.execute("select distinct summary from ledger_rows where summary is not null order by summary limit 500").fetchall()}
             rest = asked
-            for word in sorted(filter(None, words), key=len, reverse=True):
+            for word in sorted(filter(None, words), key=lambda word: (-len(word), word)):
                 rest = rest.replace(word, " ")
             named = [name for name in facts.parties if any(name[at:] in rest for at in range(len(name) - 1))]
             # A tail shared by several names names none of them.

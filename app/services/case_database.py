@@ -25,6 +25,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 
 import duckdb
@@ -43,7 +44,9 @@ TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_m
 # rows as they were written, and each snapshot of a revision must answer it alike.
 # Reuse the product's per-observation fact partition. A conflicted observation
 # stays searchable but is outside the ordinary transaction totals.
-_LEDGER_SQL = funds_projection.cte("select * from effective_flows where case_id=$1") + """, chosen as (
+# Read a range of flows at a time ($2 to $3): the wide rows of a large case fit no memory budget at once,
+# and none of these columns depends on which other flows are read with it.
+_LEDGER_SQL = funds_projection.cte("select * from effective_flows where case_id=$1 and id between $2 and $3") + """, chosen as (
     select fs.flow_id,fs.source_id,fs.source_row record_no,r.member_path,r.source_row src_row
     from flow_sources fs
     join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
@@ -51,7 +54,7 @@ _LEDGER_SQL = funds_projection.cte("select * from effective_flows where case_id=
     join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
     left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
     left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
-    where fs.case_id=$1 and r.disposition in ('imported','duplicate') and op.active is distinct from false
+    where fs.case_id=$1 and fs.flow_id between $2 and $3 and r.disposition in ('imported','duplicate') and op.active is distinct from false
     qualify row_number() over (partition by fs.flow_id order by
         (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1
 )
@@ -75,7 +78,9 @@ from selected_observations f
 left join event_members em on em.case_id=f.case_id and em.flow_id=f.id
 -- One short, lossless group label per event. This member number sets neither order nor display preference.
 left join (select event_id,min(flow_id) member_no from event_members
-           where case_id=$1 and status='confirmed' group by event_id) eg on eg.event_id=f.fact_event_id
+           where case_id=$1 and status='confirmed' and event_id in (
+               select event_id from event_members where case_id=$1 and flow_id between $2 and $3)
+           group by event_id) eg on eg.event_id=f.fact_event_id
 join chosen c on c.flow_id=f.id
 join import_sources s on s.case_id=f.case_id and s.source_id=c.source_id
 left join import_materials mt on mt.case_id=f.case_id and mt.source_id=c.source_id
@@ -83,6 +88,7 @@ where f.case_id=$1 order by f.id"""
 
 # Journal ordinals and member-local physical rows are different keys. A
 # repeated delivery of a ledger is another support, not another observation.
+# Read a range of records at a time too, from ($2,$3) to ($4,$5).
 _RECORDS_SQL = """select r.source_id,r.record_no::varchar record_no,fs.flow_id::varchar flow_no,
     coalesce(mt.material_name,s.filename) file,r.member_path sheet,r.source_row::varchar src_row,
     r.disposition,r.reason_code,s.parser_version,
@@ -96,7 +102,8 @@ left join import_materials mt using(case_id,source_id)
 left join import_source_operations op using(case_id,source_id)
 left join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
 left join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
-where r.case_id=? and op.active is distinct from false and r.disposition<>'removed'
+where r.case_id=$1 and (r.source_id,r.record_no) between ($2,$3) and ($4,$5)
+    and op.active is distinct from false and r.disposition<>'removed'
 order by r.source_id,r.record_no"""
 
 _PENDING_SQL = """select * from (
@@ -287,6 +294,23 @@ class Snapshot:
 
 
 _BATCH = 8192
+# How many flows or records of the case one reading of the main database takes.
+_SEGMENT = 131_072
+
+
+def _flow_ranges(case_id):
+    """``(first, last, count)`` of each range of the case's effective flows, in the order of their ids."""
+    return [tuple(row.values()) for row in db.q_raw("""select min(id) first_id,max(id) last_id,count(*) n from (
+            select id,row_number() over (order by id) place from effective_flows where case_id=?)
+        group by (place-1)//? order by first_id""", [case_id, _SEGMENT])]
+
+
+def _record_ranges(case_id):
+    """``(source, record, source, record)``: the first and the last of each range of the case's records, in their order."""
+    return [tuple(row.values()) for row in db.q_raw("""select arg_min(source_id,place) first_source,arg_min(record_no,place) first_record,
+            arg_max(source_id,place) last_source,arg_max(record_no,place) last_record from (
+            select source_id,record_no,row_number() over (order by source_id,record_no) place from import_records where case_id=?)
+        group by (place-1)//? order by min(place)""", [case_id, _SEGMENT])]
 
 
 def _documents(case_id):
@@ -409,22 +433,25 @@ def _source_record(row, documents):
         return  # An old or incomplete clock declaration proves no precision.
 
 
-def _copy(connection, table, sql, params):
-    """Stream one reading of the main database into a snapshot table, a bounded batch at a time.
+def _copy(connection, table, sql, case_id, ranges=((),)):
+    """Stream the main database into a snapshot table, a range of the case and a bounded batch at a time.
     Every column arrives as text (exact: no float money) and is cast by the table's declared type."""
+    for bounds in ranges:
+        with db.raw_rows(sql, [case_id, *bounds], frames=True) as frames:
+            for frame in frames:
+                _insert(connection, table, frame)
+
+
+def _copy_records(connection, case_id):
+    """``_copy`` of ``source_records``, each with the clock its own cells are registered by."""
     import pandas as pd
-    documents = _documents(params[0]) if table == "source_records" else None
-    with db.raw_rows(sql, params) as rows:
-        batch = []
-        for row in rows:
-            if documents is not None:
-                _source_record(row, documents)
-            batch.append(row)
-            if len(batch) == _BATCH:
-                _insert(connection, table, pd.DataFrame(batch, dtype=object))
-                batch = []
-        if batch:
-            _insert(connection, table, pd.DataFrame(batch, dtype=object))
+    documents = _documents(case_id)
+    for bounds in _record_ranges(case_id):
+        with db.raw_rows(_RECORDS_SQL, [case_id, *bounds]) as rows:
+            while batch := list(islice(rows, _BATCH)):
+                for row in batch:
+                    _source_record(row, documents)
+                _insert(connection, "source_records", pd.DataFrame(batch, dtype=object))
 
 
 def _insert(connection, table, frame):
@@ -443,14 +470,15 @@ def _load(connection, case_id):
     connection.execute("create table main_marks (account varchar, main_mark varchar)")
     with analysis_snapshot.case_read_snapshot(case_id):
         revision = analysis_snapshot.revision(case_id)
-        _copy(connection, "ledger_rows", _LEDGER_SQL, [case_id])
-        _copy(connection, "source_records", _RECORDS_SQL, [case_id])
-        _copy(connection, "pending_members", _PENDING_SQL, [case_id])
+        flows = _flow_ranges(case_id)
+        _copy(connection, "ledger_rows", _LEDGER_SQL, case_id, [(first, last) for first, last, _ in flows])
+        _copy_records(connection, case_id)
+        _copy(connection, "pending_members", _PENDING_SQL, case_id)
         # Every standing flow must come with the original record it is cited by: a flow
         # without one would silently drop out of the inner join.
-        standing = db.q_raw("select count(*) n from effective_flows where case_id=?", [case_id])[0]["n"]
-        _copy(connection, "main_marks", _MAIN_SQL, [case_id])
-        _copy(connection, "pairs_known", _PAIRS_SQL, [case_id])
+        standing = sum(count for _, _, count in flows)
+        _copy(connection, "main_marks", _MAIN_SQL, case_id)
+        _copy(connection, "pairs_known", _PAIRS_SQL, case_id)
     copied = connection.execute("select count(*) from ledger_rows").fetchone()[0]
     if copied != standing:
         raise SnapshotError("ledger_incomplete", f"本案生效流水 {standing} 条，其中 {standing - copied} 条找不到所依的原始记录，"

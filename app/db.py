@@ -1646,8 +1646,10 @@ def q_raw(sql, params=None):
 
 
 @contextmanager
-def raw_rows(sql, params=None):
+def raw_rows(sql, params=None, *, frames=False):
     """Read raw rows in bounded batches on the current transaction/snapshot.
+
+    With ``frames`` each batch is handed over as a data frame of its columns, not row by row.
 
     Consume rows only inside this context, without other database operations;
     its borrowed connection owns the active result until the context exits.
@@ -1666,10 +1668,14 @@ def raw_rows(sql, params=None):
         def iterate():
             nonlocal exhausted
             while True:
-                batch = cur.fetchmany(1024)
-                if not batch:
+                batch = cur.fetch_df_chunk(32) if frames else cur.fetchmany(1024)
+                if not len(batch):
                     exhausted = True
                     return
+                if frames:
+                    yield batch
+                    del batch
+                    continue
                 for row in batch:
                     yield dict(zip(cols, row))
                 del row, batch
