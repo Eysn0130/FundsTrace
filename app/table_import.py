@@ -11641,6 +11641,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     sign_facts, sign_unlocated, sign_used, status_filled, strict_regions = [], set(), set(), {}, {}
+    # The closed members of a frozen archive reading: their adapter decides their money.
+    adapted = set()
     # A workbook's summary-named sheets beside its details (ruling 5).
     named = [table_structure_reading.summary_sheet(sheet["name"]) for sheet in sheets]
     day_watch = ({"totals": {}, "pending": []} if structure and any(named) and not all(named)
@@ -12417,6 +12419,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if profile in EVIDENCE_ARCHIVE_PROFILES:
                     closed_member = (profile not in NATIVE_OBSERVATION_PROFILES and feedback_header_names is not None
                                      and "time_role_declaration" not in row_candidates)
+                    if closed_member:
+                        adapted.add(sheet["path"])
                     if closed_member and any(
                             isinstance(cell := _value(row, item), _WorkbookValue) and cell.formula
                             for field, items in row_candidates.items() if field not in {"summary", "channel", "feedback_reason"}
@@ -12747,12 +12751,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         overrides = amount_sign_overrides
         if overrides is None:
             overrides = table_amount_sign.decide(sign_facts, sign_unlocated)
-            fallback = overrides.pop("fallback", None) if overrides else None
-            held_marks = overrides.pop("held_marks", None) if overrides else None
-            rescue = overrides.pop("rescue", None) if overrides else None
-            if feedback_header_names is not None and profile in EVIDENCE_ARCHIVE_PROFILES and profile not in NATIVE_OBSERVATION_PROFILES:
-                # A frozen archive reading leaves its closed members' money to their adapter, which takes none of these.
-                fallback = held_marks = rescue = None
+            fallback, held_marks, rescue = (
+                {key: value for key, value in (overrides.pop(name, None) or {}).items() if key[0] not in adapted}
+                if overrides else None for name in ("fallback", "held_marks", "rescue"))
             if not overrides and any(fact.get("strict") for fact in sign_facts):
                 # A strict-pairing format always meets its pairing, whatever
                 # the reading changed (review: NOFALL).
