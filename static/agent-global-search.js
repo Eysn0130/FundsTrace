@@ -113,11 +113,11 @@ export function openGlobalSearch({caseList,chatRows=()=>[],openTarget,restore}){
         return [{...row,snippet:snippet||[row.detail,allowed.get(row.caseId)].filter(Boolean).join(' · ')}];
       });
     }else rows=rows.filter(row=>row.type==='chat');
-    // A conversation open in a panel is listed once: as its message found in the history, otherwise as the panel's own.
+    // The panel's own row opens a conversation to go on with it, so the history does not list its title again.
     const open=new Set(rows.filter(r=>r.type==='chat'&&r.harnessId).map(r=>r.caseId+'/'+r.harnessId));
     const durable=historyRows.filter(r=>allowed.has(r.caseId)&&(r.seq!=null||!open.has(r.caseId+'/'+r.sessionId)));
     const backed=new Set(durable.map(r=>r.caseId+'/'+r.sessionId));
-    rows=rows.filter(r=>r.type!=='chat'||!backed.has(r.caseId+'/ft-view-'+r.sessionId)&&!backed.has(r.caseId+'/'+r.harnessId));
+    rows=rows.filter(r=>r.type!=='chat'||!backed.has(r.caseId+'/ft-view-'+r.sessionId));
     rows.push(...durable);
     rows.sort((a,b)=>(b.stamp||0)-(a.stamp||0));
     entries=query?rows:rows.slice(0,6);

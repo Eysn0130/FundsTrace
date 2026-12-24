@@ -12,7 +12,7 @@ const text=s=>typeof s==='string'&&s.length>0;
 const clean=s=>s.replace(/\s+/gu,' ').trim();
 const invalid=()=>{throw Object.assign(Error('DSH_INVALID'),{code:'DSH_INVALID'})};
 const denied=()=>{throw Object.assign(Error('DSH_CONFLICT'),{code:'DSH_CONFLICT'})};
-const MAX_HITS=24, READ_SIZE=128, PAGE_MS=4000;
+const MAX_HITS=24, READ_SIZE=128, PAGE_MS=4000, LIST_MS=8000;
 const liveId=/^session-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 function project(event){
   const user=event.type==='user/message',assistant=event.type==='assistant/message';
@@ -80,7 +80,8 @@ export function createSessionHistory(host,root){
     catch(error){if(error.code==='ENOENT')return null;throw error}
   }
   // A case's own conversations, from the files its Host keeps (Main names the home). Read handles only: nothing is
-  // written there, and a Host running for the case is not disturbed.
+  // written there, and a Host running for the case is not disturbed. As in the panel, a side conversation belongs to
+  // the one it was opened from and is not listed.
   async function inCase(home,work){
     const listed=await readRegistry(home),folder=path.join(home,'dsh','sessions');
     if(!listed)return;
@@ -169,15 +170,19 @@ export function createSessionHistory(host,root){
         items.push({caseId,sessionId:id,title:doc.title,hasMessages:Boolean(doc.messages.length),stamp:doc.updatedAt});
       }
       // One case, or one conversation, that cannot be read leaves the others listed.
+      // So does running out of time: the answer goes back before Main stops waiting for it.
+      const began=Date.now(),late=()=>Date.now()-began>LIST_MS;
       let incomplete=false;
       for(const {caseId,home} of cases){
+        if(late()){incomplete=true;break}
         try{
           await inCase(home,async({persistence,archived})=>{
             for(const id of archived){
               if(hidden(id,caseId))continue;
+              if(late()){incomplete=true;break}
               try{
                 const snapshot=await persistence.stat(id);
-                if(!snapshot)continue;
+                if(!snapshot||snapshot.header.parentSession)continue;
                 const doc=await journal(persistence,snapshot);
                 items.push({caseId,sessionId:id,title:doc.title,hasMessages:Boolean(doc.messages.length),stamp:doc.updatedAt});
               }catch{incomplete=true}
@@ -366,7 +371,7 @@ export function createSessionHistory(host,root){
       try{
         const next=await inCase(home,async({persistence,members,archived})=>{
           const away=new Set(archived);
-          return scan(persistence,(await persistence.list()).filter(({header:{id}})=>members.has(id)&&!hidden(id,caseId)&&(!away.has(id)||action.archived)),
+          return scan(persistence,(await persistence.list()).filter(({header:{id,parentSession}})=>members.has(id)&&!parentSession&&!hidden(id,caseId)&&(!away.has(id)||action.archived)),
             ()=>caseId,cursor?.caseId===caseId?cursor:undefined);
         });
         if(next)return {items,incomplete,next:{caseId,...next}};

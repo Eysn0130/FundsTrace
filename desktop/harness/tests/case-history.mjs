@@ -21,17 +21,21 @@ try {
   // In a case Host: writes conversations through upstream's own session controller and workspace registry.
   const writer = path.join(root, 'synthetic-writer.mjs');
   await writeFile(writer, `
+import {createRequire} from 'node:module';
+import {pathToFileURL} from 'node:url';
+const {createAssistantMessage} = await import(pathToFileURL(createRequire(process.argv[1]).resolve('@deepseek-ai/dsh-llm')).href);
 export const inject = ['sessionController', 'sessions', 'workspaceRegistry'];
 export function apply(ctx) {
   process.on('message', async message => {
     if (message?.type !== 'synthetic-write') return;
     try {
       const space = ctx.workspaceRegistry.list().find(w => w.path === process.cwd());
-      for (const {id, title, text, archived} of message.rows) {
+      for (const {id, title, text, answer, times = 1, archived} of message.rows) {
         await ctx.sessionController.create({sessionId: id, workspaceId: space.id});
         const {agent: {session}} = await ctx.sessionController.resolveAgent(id);
         session.append([['turn/start', {turn: 1}], ['step/start', {turn: 1, step: 1}],
-          ['user/message', {id: id.slice(8), role: 'user', source: {kind: 'user'}, content: [{type: 'text', text}]}, {surfaceOp: 'append'}],
+          ...Array.from({length: times}, (_, i) => ['user/message', {id: i ? id.slice(8, -4) + String(1000 + i) : id.slice(8), role: 'user', source: {kind: 'user'}, content: [{type: 'text', text}]}, {surfaceOp: 'append'}]),
+          ...(answer ? [['assistant/message', {turn: 1, step: 1, message: createAssistantMessage({content: [{type: 'text', text: answer}], source: {provider: 'synthetic', model: 'synthetic'}})}, {surfaceOp: 'append'}]] : []),
           ['step/end', {turn: 1, step: 1}], ['turn/end', {turn: 1, reason: {kind: 'completed'}}]]);
         await ctx.sessionController.rename({sessionId: id, title});
         await ctx.sessions.flush(session);
@@ -71,9 +75,10 @@ export function apply(ctx) {
     assert.equal((await done).error, undefined);
   };
   const session = () => 'session-' + randomUUID();
-  const [kept, away, other, busy] = [session(), session(), session(), session()];
+  const [kept, away, other, busy, long] = Array.from({length: 5}, session);
   let host = await open(1);
-  await write(1, [{id: kept, title: '合成对账讨论', text: '甲公司的合成付款'}, {id: away, title: '合成归档甲', text: '旧的合成问题'},
+  await write(1, [{id: kept, title: '合成对账讨论', text: '甲公司的合成付款', answer: '助手的合成答复'}, {id: away, title: '合成归档甲', text: '旧的合成问题'},
+    {id: long, title: '合成长谈', text: '反复提到', times: 60},
     ...Array.from({length: 14}, (_, i) => ({id: session(), title: '合成批量 ' + i, text: '翻页'}))]);
   await host.end();
   host = await open(2);
@@ -101,10 +106,13 @@ export function apply(ctx) {
   assert.equal(new Set(many.items.map(row => row.sessionId)).size, 14);
   assert.equal(many.items.length, 14, 'each once across pages');
   assert.ok(many.pages > 1);
+  const talk = (await search('反复提到')).items;
+  assert.deepEqual([talk.length, new Set(talk.map(row => row.seq)).size], [60, 60], 'one long conversation goes on where the page stopped');
+  assert.deepEqual(seen(await search('助手的合成答复')), ['1 合成对账讨论']);
   assert.equal(children.has(3) || await stat(homeOf(3)).then(() => true, () => false), false, 'no case was opened for it');
   // The conversation itself, and only from its own case.
   const page = await ask({op: 'read', caseId: '1', sessionId: kept});
-  assert.deepEqual([page.id, page.title, page.messages.map(m => m.text)], [kept, '合成对账讨论', ['甲公司的合成付款']]);
+  assert.deepEqual([page.id, page.title, page.messages.map(m => m.text)], [kept, '合成对账讨论', ['甲公司的合成付款', '助手的合成答复']]);
   await assert.rejects(ask({op: 'read', caseId: '2', sessionId: kept}));
   // A case created again under the same number does not get the earlier one's conversations.
   assert.deepEqual(seen(await ask({op: 'archived'}, [{id: '1', created: '2026-12-20 08:00:00'}])), []);
