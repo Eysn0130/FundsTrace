@@ -50,6 +50,7 @@ import hashlib
 import heapq
 from itertools import islice
 import json
+import re
 
 from . import db, importer, table_import
 from .services import import_posting_overlap
@@ -372,6 +373,62 @@ def _links(case_id):
     return full, pairs - full, rows
 
 
+def _halves(case_id):
+    """``(full, partial, rows)``: one posting two files may each state half of, the balance after it and its number.
+
+    Two flows of one own account, moment, amount, side and currency, one booked with a balance and no transaction
+    number, the other with a number and no balance. ``full``: a further row that is one of them writes what the
+    other was booked with (``import_reprints.ALSO_STATES``), and neither is so told to be a third: one payment by
+    rule. ``partial``: the others, each asked. Not of two flows one file states, nor beside a verified voucher.
+    """
+    from .services import import_reprints
+    stated = import_posting_overlap.stated_trade_no
+    pairs = []
+    for row in db.q_raw(f"""
+            with active as materialized (
+              select id,trade_no,balance,currency,amount,self_account own,payer_account=self_account paid,
+                     trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time) moment,
+                     coalesce(case when payer_account=self_account then payee_account else payer_account end,'') other
+              from flows where case_id=? and coalesce(self_account,'')<>'' and amount<>0
+                and coalesce(payer_account,'')<>coalesce(payee_account,'') and self_account in (payer_account,payee_account)
+                and id in (select id from {db.case_source_flows(case_id)} where case_id=?))
+            select a.id told_id,a.trade_no told_no,a.balance,b.id numbered_id,b.trade_no numbered_no
+            from active a join active b on a.own=b.own and a.moment=b.moment and a.utc=b.utc and a.amount=b.amount
+              and a.currency=b.currency and a.paid=b.paid
+            where a.balance is not null and a.balance<>0 and b.balance is null and coalesce(b.trade_no,'')<>''
+              and (a.other='' or b.other='' or a.other=b.other)
+            qualify count(*) over (partition by a.own,a.moment,a.utc,a.amount,a.currency,a.paid)<={OPEN_PAIR_LIMIT}""",
+                         [case_id, case_id]):
+        if not stated({"trade_no": row["told_no"]}) and stated({"trade_no": row["numbered_no"]}):
+            pairs.append((row["told_id"], row["numbered_id"], row["balance"], row["numbered_no"]))
+    if not pairs:
+        return set(), set(), {}
+    flows = sorted({flow_id for pair in pairs for flow_id in pair[:2]})
+    rows = _rows(case_id, flows)
+    confirmed = _confirmed(case_id, flows)
+    more = import_reprints.also_stated(case_id, flows)
+    reading = import_posting_overlap._number_reading
+    full, partial = set(), set()
+    for told, numbered, balance, number in pairs:
+        both = rows.get(told, []), rows.get(numbered, [])
+        if (told in confirmed or numbered in confirmed or not all(both)
+                or any(not row["kind"] or row["verified"] for found in both for row in found)
+                or {row["member_sha256"] for row in both[0]} & {row["member_sha256"] for row in both[1]}
+                or any(None not in (left["issued"], right["issued"]) and vector_relation(left["issued"], right["issued"]) == "distinct"
+                       for left in both[0] for right in both[1])):
+            continue
+        proved = (any(reading(text) == reading(number) for text in more.get(told, {}).get("trade_no", ()))
+                  or any(Decimal(text) == balance for text in more.get(numbered, {}).get("balance", ())))
+        (full if proved else partial).add((min(told, numbered), max(told, numbered)))
+    partners = defaultdict(set)
+    for left, right in full:
+        partners[left].add(right)
+        partners[right].add(left)
+    single = {(left, right) for left, right in full if len(partners[left]) == 1 and len(partners[right]) == 1}
+    settled = {flow_id for pair in single for flow_id in pair}
+    return single, {pair for pair in partial | full - single if settled.isdisjoint(pair)}, rows
+
+
 # The key the mapped transaction number takes in a row's number vector (F77):
 # an own number, as an unmapped 交易流水号 cell of another file would be.
 TRADE_KEY = "交易流水号"
@@ -384,6 +441,17 @@ def _vector(row):
     if not row.get("trade") or TRADE_KEY in row["issued"]:
         return row["issued"]
     return {**row["issued"], TRADE_KEY: row["trade"]}
+
+
+def _padded(left, right):
+    """Whether only the leading zeros a kind of file drops tell two numbers of digits apart (ruling of 2026-12-24)."""
+    return [kind for kind, _ in left] == [kind for kind, _ in right] == ["9"] and left[0][1].lstrip("0") == right[0][1].lstrip("0")
+
+
+def _workbook(row):
+    """The workbook of a source that a row's sheet belongs to, None for another table."""
+    found = re.fullmatch(r"(|.+/)worksheets/[0-9]{4}", row["member_path"])
+    return (row["source_id"], found[1]) if found else None
 
 
 def _row_relation(left, right, aligned=()):
@@ -406,7 +474,7 @@ def _row_relation(left, right, aligned=()):
     if left["issued"] is None and right["issued"] is None:
         return None
     left_numbers, right_numbers = _vector(left), _vector(right)
-    if left.get("trade") and right.get("trade") and left["trade"] != right["trade"]:
+    if left.get("trade") and right.get("trade") and left["trade"] != right["trade"] and not _padded(left["trade"], right["trade"]):
         # Two stated transaction numbers that differ (F77): the stored facts
         # decide, whatever cells are unknown, as before they were grouped.
         return "distinct"
@@ -436,6 +504,9 @@ def _row_relation(left, right, aligned=()):
         return None
     if relation == "possible":
         return "possible"
+    if _workbook(left) is not None and _workbook(left) == _workbook(right) and left["member_path"] != right["member_path"]:
+        # Two sheets of one workbook are one file (H2): nothing aligned their rows, and a sheet may list another's again.
+        return None if import_posting_overlap.own_readings(left_numbers) else "unproved"
     if left["member_sha256"] != right["member_sha256"]:
         # Files align the rows they write alike; another summary hides that two of them may be one.
         return "unproved" if "special" in (left["kind"], right["kind"]) or (
@@ -477,7 +548,8 @@ def _bucket(row):
             row["verified"], row["scope"],
             row["member_sha256"] if (row["kind"] == "special" or row["unnamed"] or row["own_card"] or row["holder"]
                                      or row["text"] or row["balanced"] is not None) else None,
-            row["unnamed"], row["balanced"], row["own_card"] or "", row["holder"], row["text"])
+            row["unnamed"], row["balanced"], row["own_card"] or "", row["holder"], row["text"],
+            (_workbook(row), row["member_path"]) if _workbook(row) else None)
 
 
 def _number_key(reading):
@@ -575,8 +647,10 @@ def _groups(case_id):
     balanced, holders, texts = {}, {}, {}
     candidates = _candidates(case_id, balanced, holders, texts)
     full, partial, link_rows = _links(case_id)
+    halves, unproved, half_rows = _halves(case_id)
+    full, links = full | halves, {**dict.fromkeys(unproved, "unproved"), **dict.fromkeys(partial, "related")}
     rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
-    for flow_id, found in link_rows.items():
+    for flow_id, found in (*link_rows.items(), *half_rows.items()):
         rows.setdefault(flow_id, found)
     for flow_id, found in rows.items():
         for row in found:
@@ -623,8 +697,8 @@ def _groups(case_id):
                            "relation": {pair: value for pair, value in relation.items() if pair[0] in shown},
                            "key": hashlib.sha256(json.dumps(identities).encode()).hexdigest()[:32],
                            "links": {}, "rule": set()})
-    if full or partial:
-        groups = _with_links(groups, full, partial, rows)
+    if full or links:
+        groups = _with_links(groups, full, links, rows)
     groups.sort(key=lambda group: group["members"][0])
     return groups, rows
 
@@ -634,21 +708,21 @@ def _with_links(groups, full, partial, rows):
 
     Signatures keep the fact group they came from, so two flows of two fact
     groups never relate by their signatures; a flow only a link brings has a
-    signature of its own. ``links``: the partial pairs, pending as
-    ``"related"``; ``rule``: the full pairs, one payment by rule.
+    signature of its own. ``links``: the partial pairs and the relation each
+    is pending as; ``rule``: the full pairs, one payment by rule.
     """
     joined = _Classes()
     for group in groups:
         for flow_id in group["members"]:
             joined.union(group["members"][0], flow_id)
-    for left, right in full | partial:
+    for left, right in full | partial.keys():
         joined.union(left, right)
     parts = defaultdict(list)
     for index, group in enumerate(groups):
         parts[joined.find(group["members"][0])].append((index, group))
     linked, ruled = defaultdict(dict), defaultdict(set)
-    for pair in partial:
-        linked[joined.find(pair[0])][frozenset(pair)] = "related"
+    for pair, relation in partial.items():
+        linked[joined.find(pair[0])][frozenset(pair)] = relation
     for pair in full:
         ruled[joined.find(pair[0])].add(pair)
     for root in (*linked, *ruled):

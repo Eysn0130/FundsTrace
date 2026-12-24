@@ -190,7 +190,7 @@ def test_a_copy_held_before_its_balance_was_read_is_a_duplicate_after_the_upgrad
     send(client, case, "alone", [("a.csv", feedback_table(COLS31, True))])
     restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
     with monkeypatch.context() as old:
-        old.setattr(overlap, "_same_balance_posting", lambda *args, **kwargs: None)
+        old.setattr(import_reprints, "registered", lambda *args: {})
         old.setattr(overlap, "POSTING_IDENTITY_VERSION", 10)
         old.setattr(overlap, "POSTING_IDENTITY_READING", f"posting-identity-v10+{overlap.SOURCE_REFERENCE_POLICY}")
         old.setattr(import_reprints, "across", lambda *args: ({}, {}))
@@ -211,21 +211,24 @@ def test_a_copy_held_before_its_balance_was_read_is_a_duplicate_after_the_upgrad
 
 
 @pytest.mark.parametrize("change,twice,there,same", [
-    ({}, False, {}, True), ({"trade_no": ""}, False, {}, True), ({"balance": "101.00"}, False, {}, False),
-    ({"balance": None}, False, {}, False), ({"seconds": False}, False, {}, False),
-    ({"trade_no": "SYN-2"}, False, {}, False), ({"self_account": ""}, False, {}, False), ({}, True, {}, False),
-    ({}, False, {8: {}}, False), ({}, False, {8: {"balance": "57.00"}}, True),
+    ({"trade_no": ""}, False, {}, "balance"), ({"balance": "101.00"}, False, {}, None), ({"balance": None}, False, {}, "number"),
+    ({"trade_no": "", "seconds": False}, False, {}, None), ({"trade_no": "SYN-2"}, False, {}, None),
+    ({"self_account": ""}, False, {}, None), ({"trade_no": ""}, True, {}, None), ({"trade_no": ""}, False, {8: {}}, None),
+    ({"trade_no": ""}, False, {8: {"balance": "57.00"}}, "balance"),
+    # One number and one balance are one posting, however often it is printed and whatever clock it is written with
+    # (ruling of 2026-12-24, 07:50; before, two rows or no second left the pair held).
+    ({}, False, {}, "posting"), ({}, True, {}, "posting"), ({"seconds": False}, False, {}, "posting"),
+    ({}, False, {8: {}}, "posting"), ({}, False, {8: {"balance": "57.00"}}, "posting"),
 ])
-def test_unknown_numbers_leave_one_posting_to_its_balance(change, twice, there, same):
-    """Two rows of one second, amount, direction and balance on either side, or a number written otherwise, tell nothing."""
-    from app.services import import_posting_overlap as overlap
+def test_a_registered_flow_is_told_by_its_number_or_its_balance(change, twice, there, same):
+    """By the balance alone neither two rows of one second, amount, direction and balance nor a minute tell."""
+    from app.services import import_reprints
     stored = {"self_account": "SYN-A", "payer_account": "SYN-A", "payee_account": "SYN-B", "balance": "100.00",
-              "trade_no": "SYN-1"}
+              "amount": "5.00", "trade_no": "SYN-1"}
     item = {**stored, **change}
-    registered = [(7, stored, "s", "m", "h", 2, None), *((fid, {**stored, **other}, "s", "m", "h", 3, None)
-                                                         for fid, other in there.items())]
-    assert overlap._same_balance_posting(item, registered, [item] * (1 + twice),
-                                         seconds=change.get("seconds", True)) == (7 if same else None)
+    flows = {7: stored, **{flow: {**stored, **other} for flow, other in there.items()}}
+    assert import_reprints.printed_again(item, flows, [item] * twice, sorted, seconds=flows if change.get("seconds", True) else ()) == (
+        (7, same) if same else None)
 
 
 @pytest.mark.parametrize("recorded", ["session", "structure", "decoding"])

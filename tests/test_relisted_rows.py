@@ -199,8 +199,6 @@ OPENING = (1, 1000, 1000)
 @pytest.mark.parametrize("rows,found", [
     ([OPENING, (2, -100, 900), (3, 50, 950), (2, -100, 900)], {3: 1}),
     ([OPENING, (2, -100, 900), (2, -100, 900)], {2: 1}),
-    # Nothing before it, one row after it.
-    ([(2, -100, 900), (2, -100, 900), (3, 50, 950)], {1: 0}),
     # The payments before and after it are of the same amount.
     ([(1, 1100, 1100), (2, -100, 1000), (3, -100, 900), (3, -100, 900), (4, -100, 800)], {3: 2}),
     ([(1, 1100, 1100), (2, -100, 1000), (2, -100, 900), (3, -100, 800), (3, -100, 800)], {4: 3}),
@@ -220,6 +218,10 @@ def test_the_balances_leave_room_for_one(rows, found):
     [(1, 1100, 1100), (2, -100, 900), (2, -100, 900), (3, 50, 950)],
     [(1, 5, 0), (2, 5, 0), (2, 5, 0)],
     [(2, -100, 900), (2, -100, 900)],
+    # The balance after it fits either way: the bank may print the closing balance beside two payments.
+    [(2, -100, 900), (2, -100, 900), (3, 50, 950)],
+    # A row between them is missing, and the balance of long ago is the same by chance.
+    [(1, 1000, 1000), (2, 77, 5), (3, -100, 900), (3, -100, 900), (4, 50, 950)],
     [(1, 5, 5), (2, -100, 900), (2, -100, 900), (3, 7, 7000)],
     [OPENING, (2, -100, None), (2, -100, None), (3, 50, 850)],
 ])
@@ -284,14 +286,13 @@ def test_no_posting_of_a_whole_ledger_is_lost(closing, again):
     """Random ledgers with equal payments in one second and payments sent back within it: no real posting folds,
     and of the rows listed again all but those whose second moves back to where it was are found."""
     left = extra = 0
-    for seed in range(40):
+    for seed in range(60):
         draw, rows, balance, moment = random.Random(seed), [], 100000, 0
         while len(rows) < 300:
             change = draw.choice([-1, 1]) * draw.choice([100, 200, 500, draw.randint(1, 9999)])
             shape = draw.random()
             moment += 1
-            # The second of the first rows has no balance before it to tell the closing style.
-            for step in ([change, -change, change] if shape < .01 and rows else [change] * 2 if shape < .03 and rows else [change]):
+            for step in ([change, -change, change] if shape < .01 else [change] * 2 if shape < .03 else [change]):
                 balance += step
                 rows.append((moment, step, balance))
         if closing:

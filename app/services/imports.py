@@ -976,7 +976,7 @@ def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excl
     fields = (*table_import.STORED_FLOW_FIELDS, "self_account", "self_name")
     def signature(row, default_currency=""):
         if settling:
-            return repr((_reading_facts(row), row.get("self_account") or ""))
+            return repr(_own_movement(row))
         return (importer._row_key(row, default_currency=default_currency),
                 row.get("self_account") or "", row.get("self_name") or "")
     header_profiles = (table_archive.HEADER_PROFILE, table_archive.GUARDED_PROFILE, table_archive.PRECISE_PROFILE, table_archive.REFERENCE_ROLE_PROFILE, table_archive.OPTIONAL_REFERENCE_PROFILE, table_archive.TIME_ROLE_PROFILE, table_archive.ZONED_PROFILE, table_archive.SOURCE_CONTRACT_PROFILE, table_archive.SOURCE_TEXT_PROFILE, table_archive.BANK31_VARIANT_PROFILE, table_archive.SOURCE_LEDGER_PROFILE, table_archive.POSTING_PAIR_PROFILE, table_archive.AUXILIARY_SCOPE_PROFILE, table_archive.NATIVE_OBSERVATION_PROFILE, table_archive.UNORIENTED_PROFILE, table_archive.NATIVE31_PROFILE, table_archive.SOURCE_OBSERVATION_PROFILE, table_archive.AUXILIARY_ROWS_PROFILE, *table_archive.BANK_SOURCE_CSV_PROFILES)
@@ -1303,15 +1303,22 @@ def _bind_occurrence_history(case_id, plan, rows, stats, excluded=(), *, settlin
     _table_history_conflicts(plan, rows, stats, conflicting)
 
 
+def _own_movement(row):
+    """What a row moves on its own account: time, amount, currency, account and side."""
+    own = row.get("self_account") or ""
+    return *_reading_facts(row)[:4], own, bool(own) and row.get("payer_account") == own
+
+
 def _same_original_row(stored, row):
     """Whether two readings of one physical row state one movement of money of one own account.
 
     The row is then the posting it was registered as, whatever else its columns were read as (ruling of
-    2026-12-24): ``held_rows`` books it under those facts. A history check that comes before it (``settling``)
-    leaves such a row to it, and the check after it holds what it could not settle.
+    2026-12-24): ``held_rows`` books it under those facts. The other end may be another as well: a flow that two
+    files state keeps the end of the first. A history check that comes before it (``settling``) leaves such a row
+    to it, and the check after it holds what it could not settle.
     """
-    return (_reading_facts(stored) == _reading_facts(row)
-            and (stored.get("self_account") or "") == (row.get("self_account") or ""))
+    mine, theirs = _own_movement(row), _own_movement(stored)
+    return mine == theirs and (bool(mine[4]) or _reading_facts(stored) == _reading_facts(row))
 
 
 def _bind_table_history(case_id, plan, rows, stats, matched, excluded=(), *, settling=False):

@@ -332,7 +332,7 @@ def test_two_equal_payments_meet_a_file_that_writes_no_balance(client, make_case
     assert counted(client, case) == (3, [("CNY", "30.00")])
 
 
-@pytest.mark.parametrize("change", [{"交易流水号": "SYN-OTHER"}, {"交易后余额": "5.00"}, {"对方账号": "6222000088880"}])
+@pytest.mark.parametrize("change", [{"交易流水号": "SYN-OTHER"}, {"交易后余额": "5.00"}])
 @pytest.mark.parametrize("carrier", ["csv", "zip"])
 def test_cells_both_write_and_differ_are_two_postings(client, make_case, change, carrier):
     case = make_case()

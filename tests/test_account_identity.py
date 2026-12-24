@@ -356,7 +356,8 @@ def test_the_detail_counts_legs_that_differ_in_one_thing():
     verdict = account_identity.copies(_export(_busy(), start=START + timedelta(seconds=7), serial=None), half)
     assert verdict.reason == "copy_short_rows" and verdict.detail == (
         "numbered=0 twins=0 two_ways=30 shifted=0 rows=30 balances=30 counters=6 each_way=15 days=30 amounts=30 sides=3 carried=16 "
-        "coarse=0 placed=0 book rows=30 moments=30 amounts=30 counters=6 sides=3 each_way=15 carried=16")
+        "coarse=0 placed=0 book rows=30 moments=30 amounts=30 counters=6 sides=3 each_way=15 carried=16 "
+        "balances=30 hours=1 own_days=0 related=0")
 
 
 def _rewritten(change, rows=range(10, 14)):

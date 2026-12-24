@@ -37,7 +37,7 @@ import unicodedata
 SHOWN, SECONDS_SHOWN = 5, 20
 # Distances looked at in one table, the most frequent first.
 DISTANCES = 32
-# One second in so many that prints its closing balance beside every row shows that the bank prints it so.
+# One second of several rows in so many that prints its closing balance beside every one shows that the bank does.
 CLOSING = 20
 # Counts tried for the rows of one second. Beyond it only counts that treat every row alike are, and the balance
 # before the second has to tell.
@@ -84,12 +84,10 @@ def relisted(ledgers):
             found[told].update(repeats)
             signs[told] += 1
     proved = found["before"]
-    # Without the balance before it a second that prints its closing balance beside each of several equal
-    # postings reads like one posting listed again.
-    if signs["closing"] * CLOSING <= len(proved) + len(found["after"]) + signs["running"]:
-        proved |= found["after"]
-        if len(proved) + signs["running"] >= SHOWN:
-            proved |= found["none"]
+    # Without the balance right before it a second that prints its closing balance beside each of several equal
+    # postings reads like one posting listed again: the rest of the table has to show that it prints no such.
+    if len(proved) + signs["running"] >= SHOWN and signs["running"] >= signs["closing"] * CLOSING:
+        proved |= found["alone"]
     return proved
 
 
@@ -127,9 +125,9 @@ def _judged(moments, shared):
 
     Each count of the rows, from once each to as often as they are listed, is one reading of the moment. The one
     whose opening balance was left nearest before it and whose closing balance is taken up nearest after it holds;
-    a moment that more than one reading fits is not named. ``told``: "before" where the balance before the
-    moment told, "after" where only the one after it is there, "none" where neither is. A row written without its
-    second needs both, and nothing beside it that moves its amount back.
+    a moment that more than one reading fits is not named. ``told``: "before" where the balance that the moment
+    right before it left told, "alone" where rows between them are missing. A row written without its second needs
+    the balance on both sides, and nothing beside it that moves its amount back.
 
     "closing" and "running" come with nothing repeated: several rows of one second print its closing balance, or
     each its own.
@@ -176,12 +174,13 @@ def _judged(moments, shared):
         fits = found[index]
         best = [number for number, fit in enumerate(fits) if fit == max(fits)]
         links, _, opened = max(fits)
+        right_before = any(at == index - 1 for number in best for at in before[index, number].values())
         forth = len({line.change > 0 for line, _ in tried[0] if line.change}) == 1
         if len(best) == 1 and (every or opened) and (exact or links == 2):
-            chosen, told = best[0], "before"
+            chosen, told = best[0], "before" if right_before else "alone"
         elif exact and every and len(best) == len(tried) and not opened and forth:
             # Nothing states the balance before the second, and nothing in it moves the account back.
-            chosen, told = 0, "after" if links else "none"
+            chosen, told = 0, "alone"
         else:
             continue
         if forth and any(count > 1 and line.change for line, count in tried[chosen]):
@@ -335,14 +334,20 @@ def paired(edges):
     return {row: peer for peer, row in taken.items()}
 
 
+def _masked(left, right):
+    """Whether two names are one where a mask hides some of its characters."""
+    return any("*" in mask and re.fullmatch(".*".join(map(re.escape, re.split(r"\*+", mask))), name)
+               for mask, name in ((left, right), (right, left)))
+
+
 def agree(one, other):
-    """Whether nothing that both rows write differs: "number" or "balance" when they share a transaction number
-    or the balance after the posting, "blank" when only cells that one of them leaves blank tell them apart,
+    """Whether nothing that both rows write differs: "posting" when they share a transaction number and the balance
+    after the posting, "number" or "balance" when they share one of them, "blank" when only cells that one of them leaves blank tell them apart,
     "text" when a remark or a summary does as well, None when they differ. Both dicts hold ``number``, ``digits``
     (the number without the leading zeros a kind of file drops), ``balance``, ``account``, ``name`` and ``texts``.
 
     A text tells no postings apart, and beside a shared number or balance a name does not either: both are written
-    in many ways. Beside both of them not even another account does. Rows that share neither have to be one
+    in many ways. Beside both of them not even another account does (ruling of 2026-12-24, 07:50). Rows that share neither have to be one
     second's to be told by a "text", and numbers that only leading zeros tell apart prove nothing by themselves.
     """
     def apart(left, right):
@@ -354,8 +359,8 @@ def agree(one, other):
     number = one["number"] and one["number"] == other["number"]
     balance = None not in balances and one["moves"]
     if number and balance:
-        return "number"
-    named = apart(one["name"], other["name"])
+        return "posting"
+    named = apart(one["name"], other["name"]) and not _masked(one["name"], other["name"])
     if apart(one["account"], other["account"]) or not (one["account"] and other["account"]) and named:
         return None
     if number or balance:
