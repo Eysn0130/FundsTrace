@@ -224,6 +224,10 @@ def test_a_form_is_read_row_by_row(tmp_path, make):
 @pytest.mark.parametrize("tail,told", [
     ("经核查，下列事项均不存在：\n1. 货款已退回；\n2. 合同已解除。", None),
     ("以下说法不属实：\n1. 货款已退回；\n2. 合同已解除。", "以下说法不属实：1. 货款已退回；2. 合同已解除。"),
+    ("有下列情形之一的，本合同终止：\n1. 乙方已被注销；\n2. 货款被冻结；\n3. 乙方提供虚假材料。", None),
+    ("经向银行、乙方核实，以下情况均不属实，具体为：\n1. 货款已退回；\n2. 合同已解除。",
+     "经向银行、乙方核实，以下情况均不属实，具体为：1. 货款已退回；2. 合同已解除。"),
+    ("附件清单\n1. 合同 QH-HT-90\n货款于5月8日被银行退回。", "货款于5月8日被银行退回。"),
     ("有下列情形之一的，甲方可以解除合同：\n1. 乙方已被注销；\n2. 乙方失联；\n3. 货款被冻结。", None),
     ("问：货款是否已退回？\n答：没有退回。", None),
     ("问：货款后来怎么样？\n答：被银行退回了。", "问：货款后来怎么样？答：被银行退回了。"),
@@ -252,6 +256,7 @@ def test_an_open_point_elsewhere_silences_nothing(more):
 @pytest.mark.parametrize("tail,told", [
     ("该笔200元款项未到账。", True), ("经银行核实，200元并未到账。", True), ("后查明200元实际未支付。", True), ("甲方尚欠200元。", True),
     ("退款金额200元。", True), ("退款金额：200元。", True), ("尚未支付520元，已支付200元。", False),
+    ("已支付200元，尚欠520元。", False), ("已支付200元，其中100元未到账。", True), ("其中100元未能到账。", True),
 ])
 def test_the_amount_that_was_paid_is_told_from_the_one_that_was_not(tail, told):
     text = f"{K} 已支付200元。"
@@ -275,8 +280,9 @@ def test_a_heading_says_which_contract_follows(title):
     assert left_out("合同 QH-HT-94 货款已付清。", blocks) == [("QH-HT-94", "第 5 段", "货款于5月8日被银行退回。")]
 
 
-def test_an_answer_is_about_the_contract_of_its_question():
-    blocks = (("", f"{PAID}合同 QH-HT-94 货款已付清。\n问：{K} 的货款后来怎么样？\n答：被银行退回了。"),)
+@pytest.mark.parametrize("asked", [K, "QH-HT-93 "])
+def test_an_answer_is_about_the_contract_of_its_question(asked):
+    blocks = (("", f"{PAID}合同 QH-HT-94 货款已付清。\n问：{asked}的货款后来怎么样？\n答：被银行退回了。"),)
     assert left_out(PAID, blocks) and not left_out("合同 QH-HT-94 货款已付清。", blocks)
 
 

@@ -14,7 +14,7 @@ _VOID = ("作废|作罢|废止|失效|无效|未生效|终止(?!日期)|中止|�
          "取消|驳回|否决|未获批准|未予批准|未通过|(?<!由有效条款)替代|取代|注销|已过期")
 _MONEY = ("退回(?!地址|修改|的)|退还|返还|退汇|退票|退了|被退|(?<=已)退(?!休)|原路退|退给|转回|打回|冲正|冲回|冲销|冲抵|红冲|追回|划回|扣回|止付|冻结|拦截|"
           r"退款(?=\s*(?:[\d￥¥]|成功|完成|了|已|于))|(?:已|后|并|即|最终|当日|次日)(?:全额|部分|足额)?退款|失败|(?:未|没有?)能?成功|未划出|未结清|未兑付|收到[^，,。]{0,6}退款|尚欠|实际仅|未付(?=$)|"
-          "(?:未|没有?)(?:实际)?(?:入账|到账|支付)")
+          "(?:未|没有?)(?:实际|能)?(?:入账|到账|支付)")
 _DISPUTE = ("不认可|不予认可|不予承认|否认|不属实|不实|与事实不符|伪造|虚构|虚假|是假的|代签|非本人|误付|错付|实为|无此笔|从未(?:签|收)|未加盖|"
             "(?:未|没有)(?:实际)?收到(?!.{0,2}异议)|(?:提出|提过|持|有)[^，,。]{0,6}异议|存在争议")
 _KINDS = {"void": re.compile(_VOID), "money": re.compile(_MONEY), "dispute": re.compile(_DISPUTE)}
@@ -56,7 +56,8 @@ _LABEL = re.compile(r"\s*[^，,。:：]{1,12}[:：][^，,。]*")
 _WHOLE = re.compile(r"(?:[^。！？!?]|[!?](?!\s|$|[\u4e00-\u9fff]))+[。！？!?]?")
 _LEAD = re.compile("(?:以下|下列|如下|均|是否)[^。；;]*[:：]")
 # "下列事项均不存在：" and "有下列情形之一的…：" turn every numbered item below them.
-_TURNS = re.compile("(?:均|不|未(?!尽)|无|没有|否|情形|条件|可以|有权|应|如(?!下)|若)[^，,。]*[:：]$")
+_TURNS = re.compile("(?:均|不|未(?!尽)|无|没有|否|情形|条件|可以|有权|应|如(?!下)|若)[^，,。]*[:：]$|"
+                    "(?:下列|以下)[^。:：]*(?:之一|均|都|未|不)[^。]*[:：]$|(?:如|若|发生|出现|有|未|没有|并无)[^，,。]{0,8}(?:下列|以下)[^。]*[:：]$")
 _ITEM = re.compile(r"\s*(?:[（(]?(?:\d+|[一二三四五六七八九十]+)[.、)）]|[-*+•])")
 _DANGLES = re.compile("(?:未|没有?|不|无|并非|拒绝|不同意|被|将|把|向|对|于|的|和|与|及|[、，,])$")
 _PAGE_MARK = re.compile(r"\s*(?:[-—]+\s*\d+\s*[-—]+|第\s*\d+\s*页(?:[，,\s]*共\s*\d+\s*页)?|\d+\s*/\s*\d+)\s*")
@@ -114,7 +115,8 @@ def _form(values):
 
 def _asked_of(question, answer):
     """The contracts of a question, for an answer that names none."""
-    named = [n for run in _CONTRACT.findall(_coded(question)) for n in re.findall("<([^>]+)>", run)]
+    coded = _coded(question)
+    named = [n for n in re.findall("<([^>]+)>", coded) if n not in _RECORD_NOTE.findall(coded)]
     return "" if not named or _CONTRACT.search(_coded(answer)) else "、".join(f"合同 {n}" for n in named) + " 均，"
 
 
@@ -147,7 +149,7 @@ def _table(rows):
 def _sentences(blocks):
     """(where, as written, to be read) for every whole sentence and table row."""
     lines = [(where, line) for where, text in blocks for line in text.splitlines() if not _PAGE_MARK.fullmatch(line)]
-    result, rows, table, held, listed, last = [], [], None, None, False, ""
+    result, rows, table, held, listed, last, listing = [], [], None, None, False, "", False
 
     def flush():
         nonlocal held, listed, rows
@@ -204,7 +206,9 @@ def _sentences(blocks):
         if listed or not line.strip() or _heading(line):
             flush()
             if _heading(line):
-                result.append((where, "", line))  # Never shown, but it says which contract follows.
+                listing = bool(re.search("附件|依据|参考", line)) or listing and bool(_ITEM.match(line))
+                if not listing:
+                    result.append((where, "", line))  # Never shown, but it says which contract follows. One in a list of papers does not.
             if not line.strip() or _heading(line):
                 continue
         # The page broke the line, not the sentence; a paragraph of a Word file is whole.
@@ -339,8 +343,8 @@ def _part_unpaid(plain, stated):
     """"尚未支付520元，已支付200元" takes nothing back from a page that states the 200元. "200元并未到账" does."""
     parts = [(_sums(part), _KINDS["money"].search(part)) for part in re.split("[，,：:]", re.sub(r"(?<=\d),(?=\d{3})", "", plain))]
     back = [(sums, found) for sums, found in parts if found]
-    return bool(back and not _AMOUNT_BACK.search(plain)
-                and all(sums and not sums & stated and re.match("未|没|尚", found[0]) for sums, found in back)
+    return bool(back and not _AMOUNT_BACK.search(plain) and not re.search("到账|入账|收到|其中", plain)
+                and all(sums and not sums & stated and found[0] in ("尚欠", "未付", "未支付", "未实际支付", "没有支付", "没支付") for sums, found in back)
                 and any(sums & stated for sums, found in parts if not found))
 
 
