@@ -563,3 +563,34 @@ def test_a_copy_being_read_for_one_window_is_not_read_for_another(client, case):
     assert (answer.status_code, answer.json()["error"]["code"]) == (409, "import_intake_wait")
     queue.unclaim(case, listed[0]["entry_id"])
     assert client.post(f"/api/v1/cases/{case}/imports/selections/{listed[0]['entry_id']}/preview").status_code == 200
+
+
+def test_a_file_that_is_no_statement_is_marked_so_until_it_is_chosen_again(client, case):
+    bad, good = b"garbage\x00\x01\x02 not a table\n", _csv("B", "2.00")
+    listed = queue.record(case, GROUP, _sized(("bad.csv", bad), ("b.csv", good)))["items"]
+    # Read from its kept copy and refused by the reader.
+    _keep(case, listed[0], bad)
+    answer = client.post(f"/api/v1/cases/{case}/imports/selections/{listed[0]['entry_id']}/preview")
+    assert answer.status_code == 400, answer.text
+    # Read straight from the window and refused there: the window says so.
+    answer = client.post(f"/api/v1/cases/{case}/imports/selections/forget",
+                         json={"entry_ids": [listed[1]["entry_id"]], "stopped": False, "unreadable": True})
+    assert answer.status_code == 200, answer.text
+    assert [(item["name"], item["state"], item["unreadable"], item["staged"]) for item in queue.pending(case)["items"]] == [
+        ("bad.csv", "missing", True, False), ("b.csv", "missing", True, False)]
+    # Chosen again, the line is read afresh and may keep a copy again.
+    client.post(f"/api/v1/cases/{case}/imports/selections/forget", json={"entry_ids": [listed[1]["entry_id"]], "stopped": False})
+    _keep(case, listed[1], good)
+    assert [(item["name"], item["unreadable"], item["staged"]) for item in queue.pending(case)["items"]] == [
+        ("bad.csv", True, False), ("b.csv", False, True)]
+
+
+def test_an_import_already_committed_from_is_never_marked_unreadable(client, case):
+    a = _csv("A", "1.00")
+    listed = queue.record(case, GROUP, _sized(("a.csv", a)))["items"]
+    _keep(case, listed[0], a)
+    _over_v1(client, case, listed[0])
+    client.post(f"/api/v1/cases/{case}/imports/selections/forget",
+                json={"entry_ids": [listed[0]["entry_id"]], "stopped": False, "unreadable": True})
+    assert queue.pending(case)["items"] == []
+    assert db.q_raw("select state from import_intake_entries where entry_id=?", [listed[0]["entry_id"]])[0]["state"] == "listed"

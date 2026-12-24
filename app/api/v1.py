@@ -392,7 +392,7 @@ async def intake_preview(case_id: CaseId, entry_id: IntakeEntryId, request: Requ
              operation_id="v1_import_selection_forget")
 def intake_forget(case_id: CaseId, body: ImportIntakeForget):
     """Nothing given up is gone on with by itself: the copies go, the lines stay."""
-    return import_intake_queue.forget(case_id, body.entry_ids, body.stopped)
+    return import_intake_queue.forget(case_id, body.entry_ids, body.stopped, body.unreadable)
 
 
 @router.delete("/cases/{case_id}/imports/selections/{entry_id}", response_model=ImportIntakeList,

@@ -63,7 +63,8 @@
       // A second reading for the same case, begun before the first one answered, adds nothing to it.
       if (owedShown.has(key) && !owedWaiting.has(key)) return;
       const unfinished = value.items.filter(entry => entry.state === 'missing' || entry.state === 'partial');
-      const owed = unfinished.length;
+      // A file that was read and is no statement stays in the list, but opening the case does not bring the import up for it.
+      const owed = unfinished.some(entry => !entry.unreadable) ? unfinished.length : 0;
       if (owed && view) { owedWaiting.add(key); return; }
       owedShown.add(key); owedWaiting.delete(key);
       if (!owed) return;

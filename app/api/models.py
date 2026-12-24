@@ -1380,6 +1380,7 @@ class ImportIntakeBinding(ContractModel):
 class ImportIntakeForget(ContractModel):
     entry_ids: list[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]] = Field(min_length=1, max_length=1000)
     stopped: bool = False
+    unreadable: bool = False
 
 
 class ImportIntakeEntry(ContractModel):
@@ -1394,6 +1395,7 @@ class ImportIntakeEntry(ContractModel):
     import_ids: list[str]
     staged: bool = False
     interrupted: bool = False
+    unreadable: bool = False
     files: list[ImportIntakeFile]
 
 

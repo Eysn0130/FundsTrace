@@ -66,6 +66,7 @@ export function createImportWorkflow(options) {
   const unconfirmed = '原任务未确认完成，后续文件未上传';
   const STOPPED_MESSAGE = '已停止后续文件；已提交任务继续处理';
   const OWED_MESSAGE = '上次没有导完，请重新选择这个文件。';
+  const UNREADABLE_MESSAGE = '这个文件上次未能读取，请重新选择。';
   const PARTIAL_MESSAGE = '上次没有导完，其余批次请从导入记录继续。';
   const UNLISTED_MESSAGE = '导入清单未能更新，请重新开始导入。';
   let items = [], serial = 0, selectedId = null, reading = false, running = false, stopped = false, error = '', started = false;
@@ -501,7 +502,8 @@ export function createImportWorkflow(options) {
           }
           // Only a fresh upload can authorize automatic submission. Repreview,
           // recovery and resuming a stopped queue never replay this decision.
-          if (value.automatic === true && !value.layout_model_trial && !item.autoCancelled) {
+          // A stop that came while its listing was still on the way holds it too: what was not committed waits for the user.
+          if (value.automatic === true && !value.layout_model_trial && !item.autoCancelled && !item.stoppedByUser) {
             if (item.columnsPending > 0) update(item, { autoHeld: true });
             else await followImport(item, token, true);
           }
@@ -515,6 +517,8 @@ export function createImportWorkflow(options) {
           }
           const fileFailure = failure?.status === 400 && failure?.failureKind === 'file';
           update(item, { phase: fileFailure ? 'failed' : 'unknown', error: failure.message });
+          // Read and refused as no statement: it stays listed to be chosen again, but is not an import left unfinished.
+          if (fileFailure && item.entry && !item.importId) void selections()?.forget?.([item.entry.entry_id], false, true).catch(() => {});
           if (!fileFailure) stop(unconfirmed);
         }
       }
@@ -566,7 +570,7 @@ export function createImportWorkflow(options) {
           const goesOn = (mine ?? entry.interrupted) && entry.state === 'missing' && entry.staged && !held;
           if (!goesOn && !(entry.state === 'missing' && entry.import_ids.length)) held = true;
           return Object.assign(makeItem(entry.name), goesOn ? { kept: true } : { phase: 'failed', owed: true,
-            error: entry.state === 'partial' ? PARTIAL_MESSAGE : OWED_MESSAGE }, { entry, directory: entry.directory,
+            error: entry.state === 'partial' ? PARTIAL_MESSAGE : entry.unreadable ? UNREADABLE_MESSAGE : OWED_MESSAGE }, { entry, directory: entry.directory,
             materialGroupId: entry.group_id, sizeBytes: entry.files.reduce((total, file) => total + file.size_bytes, 0) });
         });
         if (!lines.length) return;

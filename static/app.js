@@ -102,6 +102,13 @@ function fundsCount(_funds, fallback) {
 function fundsTotal(funds, totals, fallback, currency) { return totalLabel(totals, fallback, currency); }
 function fundsTotalHtml(funds, totals, fallback, currency) { return esc(fundsTotal(funds, totals, fallback, currency)).replace(/\n/g, '<br>'); }
 function fmtTime(s) { return s ? String(s).replace('T', ' ') : ''; }   // 保留来源小数秒
+// 操作时间（非交易时间）：服务按 UTC 记的，按本机时区显示。
+function fmtLocalStamp(utc, seconds = true) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(String(utc || ''));
+  if (!m) return String(utc || '');
+  const at = new Date(Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0))), two = n => String(n).padStart(2, '0');
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}${seconds ? ':' + two(at.getSeconds()) : ''}`;
+}
 
 function toast(msg, type = 'ok', scope = caseContext()) {
   if (scope && !isCurrentCase(scope, scope.canvasId !== undefined)) return false;
@@ -7385,7 +7392,7 @@ function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPl
     const latest = (group.group_verdicts || [])[0];
     const wholeActions = (group.open ? whole('separate', '其余全部不是同一笔') : '')
       + (latest ? whole('open', '撤回整组认定') : '');
-    const wholeNote = latest ? `<p class="sg-judgment">${esc(`整组认定（第 ${latest.seq} 项，${latest.created_at} UTC）：组内各笔互不相同`)}</p>` : '';
+    const wholeNote = latest ? `<p class="sg-judgment">${esc(`整组认定（第 ${latest.seq} 项，${fmtLocalStamp(latest.created_at, false)}）：组内各笔互不相同`)}</p>` : '';
     /* A related pair matches the other facts only in part (F47): its amounts
      * or times may differ, so the group is not one of equal time and amount. */
     const facts = (page?.items || []).some(item => item.relation === 'related') ? '同对手' : '同时同额同对手';
@@ -9454,7 +9461,7 @@ function renderBatchRows(context) {
   $('#batchCount').textContent = `${fmtCount(batchView.rows.length)} 个批次`;
   $('#batchListScroll').hidden = !batchView.rows.length; $('#batchHorizontalScroll').hidden = !batchView.rows.length;
   $('#batchList').innerHTML = batchView.rows.map((batch, index) => `<tr data-batch-id="${esc(batch.id)}">
-    <td><div class="batch-file"><span class="batch-filename">${esc(batch.filename)}</span><span class="batch-mode">${batch.mode === 'A' ? '双边' : batch.mode === 'B' ? '单账户' : '演示'}</span></div><time class="batch-time" datetime="${esc(batch.imported_at || '')}">${esc(fmtTime(batch.imported_at))}</time></td>
+    <td><div class="batch-file"><span class="batch-filename">${esc(batch.filename)}</span><span class="batch-mode">${batch.mode === 'A' ? '双边' : batch.mode === 'B' ? '单账户' : '演示'}</span></div><time class="batch-time" datetime="${esc(batch.imported_at || '')}">${esc(fmtTime(batch.imported_at).slice(0, 19))}</time></td>
     <td class="batch-number${nonzero(batch.rows_imported) ? '' : ' is-zero'}">${esc(fmtCount(batch.rows_imported ?? 0))}</td>
     <td class="batch-number${nonzero(batch.rows_skipped) ? ' has-skipped' : ' is-zero'}">${esc(fmtCount(batch.rows_skipped ?? 0))}</td>
     <td class="batch-number${nonzero(batch.rows_dup) ? '' : ' is-zero'}">${esc(fmtCount(batch.rows_dup ?? 0))}</td>

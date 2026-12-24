@@ -3960,6 +3960,11 @@
             ],
             "title": "State",
             "type": "string"
+          },
+          "unreadable": {
+            "default": false,
+            "title": "Unreadable",
+            "type": "boolean"
           }
         },
         "required": [
@@ -4025,6 +4030,11 @@
           "stopped": {
             "default": false,
             "title": "Stopped",
+            "type": "boolean"
+          },
+          "unreadable": {
+            "default": false,
+            "title": "Unreadable",
             "type": "boolean"
           }
         },
