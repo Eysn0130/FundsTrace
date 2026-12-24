@@ -204,6 +204,9 @@ def install_source_views(connection):
     connection.execute("""create table if not exists own_transfers (
         case_id bigint not null,flow_id bigint not null,direction varchar not null,
         own boolean not null,primary key(case_id,flow_id))""")
+    # The program that found each case's, the rows it found them from and what it stored (own_transfers.refresh).
+    connection.execute("""create table if not exists own_transfer_marks (
+        case_id bigint primary key,program varchar not null,inputs varchar not null,outputs varchar not null)""")
     for column in ("counter_account", "counter_name", "counter_bank"):
         connection.execute(f"alter table source_ledger_index add column if not exists {column} varchar")
     # Financial deduplication can link opposing own ledgers to one flow. Keep

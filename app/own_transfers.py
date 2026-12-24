@@ -15,9 +15,13 @@ keeps that reading.
 account keys (``ledger_key_flows``). Whatever changes a key or a source calls
 ``refresh``: account_keys.refresh, the user's card aliases (mirror_pairs), the
 source index (analysis_snapshot.invalidate), the records judged one payment
-(same_side_pairs.rebuild), the main accounts (main_account_routes), the identity cells an upgrade writes in place
-(upgrade_reread) and the opening of the library.
+(same_side_pairs.rebuild), the main accounts' names (main_account_routes) and the
+identity cells an upgrade writes in place (upgrade_reread), and the opening of the
+library. A case whose stored rows are those its finding was made from keeps it: a large
+case's journals take about a minute to read again.
 """
+from collections import defaultdict
+
 from . import counterparty
 
 # What one row's journal states: the way the import read it (table_import.OWN_ACCOUNT_DIRECTION_FIELD), a typed
@@ -34,8 +38,61 @@ _INSIDE_TYPES = "定期|活期|理财|通知存款|大额存单|结构性存款|
 _LEFT_OUT = '"counterparty_basis":"对手账号栏写的是本方账号或卡号，不作对手'
 
 
+def _program():
+    from . import source_ledger
+    return source_ledger._program()
+
+
+# What a finding is made from, per case, but for the text of import_records.details_json: a record's details are
+# written once with its key (source_ledger._index_facts). The keys an account goes by are read through the view.
+_INPUTS = (("cards", "flow_source_cards", "flow_id,own_account,own_card"),
+           ("cells", "import_identity_cells", "source_id,record_no,side,account_value,card_value,joined_value"),
+           ("entities", "resolution_entities", "entity_id,account_number,bank"),
+           ("evidence", "evidence_sources", "source_id,active"),
+           ("flows", "ledger_key_flows", """id,payer_account,payee_account,self_account,raw_payer_account,raw_payee_account,
+               raw_self_account,payer_name,payee_name,self_name,summary,channel,trade_time,amount,balance,currency"""),
+           ("folds", "same_side_folds", "flow_id,kept_id"),
+           ("links", "flow_sources", "source_id,source_row,flow_id"),
+           ("mains", "effective_main_accounts", "account,name"),
+           ("records", "import_records", "source_id,record_no,member_path,disposition"),
+           ("sources", "import_sources", "source_id,parser_version"))
+_OUTPUTS = (("own", "own_transfers", "flow_id,direction,own"),)
+
+
+def _facts(connection, parts, case_id):
+    """{case: row counts and order-free hash sums, by table}."""
+    scope, parameters = ("where case_id=?", [case_id]) if case_id is not None else ("", [])
+    facts = defaultdict(list)
+    for name, table, values in parts:
+        for case, count, digest in connection.execute(f"""select case_id,count(*),sum(hash({values})::hugeint)
+                from {table} {scope} group by case_id""", parameters).fetchall():
+            facts[case].append(f"{name} {count} {digest}")
+    return {case: ";".join(texts) for case, texts in facts.items()}
+
+
 def refresh(connection, case_id=None):
-    """Find the records of all cases, or of one; ``ledger_key_flows`` stands. True when they changed."""
+    """Bring the finding of all cases, or of one, up to date; ``ledger_key_flows`` stands. True when it changed."""
+    program = _program()
+    inputs, outputs = _facts(connection, _INPUTS, case_id), _facts(connection, _OUTPUTS, case_id)
+    marks = {case: mark for case, *mark in connection.execute("select case_id,program,inputs,outputs from own_transfer_marks"
+             + (" where case_id=?" if case_id is not None else ""), [case_id] if case_id is not None else []).fetchall()}
+    cases = sorted(inputs.keys() | outputs.keys() | marks.keys())
+    stale = [case for case in cases if program is None
+             or marks.get(case) != [program, inputs.get(case, ""), outputs.get(case, "")]]
+    # One pass over the library: a case found alone costs a good part of it.
+    together = case_id is None and (len(stale) > 2 or len(stale) == len(cases))
+    changed = [_find(connection, case) for case in (([None] if together else stale) if stale else ())]
+    outputs = _facts(connection, _OUTPUTS, case_id) if any(changed) else outputs
+    for case in stale:
+        connection.execute("delete from own_transfer_marks where case_id=?", [case])
+        if program is not None and case in inputs:
+            connection.execute("insert into own_transfer_marks(case_id,program,inputs,outputs) values (?,?,?,?)",
+                               [case, program, inputs[case], outputs.get(case, "")])
+    return any(changed)
+
+
+def _find(connection, case_id=None):
+    """Find the records of all cases, or of one, from their stored rows. True when they changed."""
     where, scope = (" and f.case_id=?", [case_id]) if case_id is not None else ("", [])
     of_case = " where case_id=?" if scope else ""
     connection.execute("create or replace temp table _own_before as select * from own_transfers" + of_case, scope)
