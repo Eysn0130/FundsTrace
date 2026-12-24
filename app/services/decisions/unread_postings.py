@@ -360,7 +360,7 @@ _COUNT_LABEL = re.compile("(?:总|查询|共)?(?:笔数|页数|条数|次数|序
 _PAIR_LABEL = re.compile("(?:电话|手机号|邮编|邮政编码|联系方式|编号|账号|卡号|号码|客户号|文书号|单号)$")
 # What opens a line of a note, and the bank's telephone in one.
 _NOTE_NUMBERS = re.compile(r"(?:^|[\n;])\s*\(?\d{1,2}(?:[、)]|\.(?!\d))"
-                           r"|(?:电话|致电|热线|客服|拨打)[:为是号码\s]{0,4}\d[\d-]{4,12}(?![\d.,-]|\s*[元万])")
+                           r"|(?:电话|致电|热线|客服|拨打)[:为是号码\s]{0,4}\d[\d-]{4,12}(?![\d-]|[.,]\d|\s*[元万])")
 # Days a list of accounts writes beside a balance: no payment was made on them.
 _ACCOUNT_DAYS = re.compile("开户|销户|开立|最后|末次|最近|有效|到期|启用|出生|登记|变更|查询|反馈|截至|截止")
 # Figures that are no money whatever the heading: an address of the network, a count of pages or records, a long number.
@@ -415,12 +415,12 @@ def _lists_postings(case_id, source_id, member):
                 paired = len(order) % 2 == 0 and not any(re.search(r"\d", written[column][1]) for column in order[::2])
                 for column, (kind, text) in sorted(written.items()):
                     called = headings.get(column, set())
-                    if _MONEY.search(label) or _COUNT_LABEL.fullmatch(label) or paired and (_PAIR_LABEL.search(label) or _DAYS.search(label)):
+                    if _MONEY.search(label) or _COUNT_LABEL.fullmatch(label) or paired and not any(map(_MONEY.search, called)) and (_PAIR_LABEL.search(label) or _DAYS.search(label)):
                         called = {label}
                     label = "" if re.search(r"\d", text) else text.rstrip(":")
                     day, figure = _reads(kind, _NOTE_NUMBERS.sub(" ", text) if len(written) == 1 else text, called)
                     dated |= day
-                    other_days |= day and not (called and all(_ACCOUNT_DAYS.search(name) or _NO_MONEY.search(name) for name in called))
+                    other_days |= day and (kind == "date" or bool(re.search(r"\d", text))) and not (called and all(_ACCOUNT_DAYS.search(name) or _NO_MONEY.search(name) for name in called))
                     if figure and called and all(_LEFT.search(name) and not _MONEY.search(_LEFT.sub("", name)) for name in called):
                         left = True
                     else:
