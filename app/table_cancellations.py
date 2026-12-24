@@ -487,10 +487,10 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
         found = by_row.get(row)
         return found is None or bool(_KEPT_FAILURES & set(found["details"].get("validation_issues", "").split(",")))
     # A row that says it is a reversal is one (2026-12-24): what the strict pairing could not prove, the one
-    # reversal recognition pairs as in any table, but for a row whose place in its account nobody can tell.
+    # reversal recognition pairs as in any table.
     rescued, rescue_roles = {}, {}
     for key, (partner, role) in fallback["rescue"].items():
-        if not any(row in paired or kept_failure(row) for row in (key[1], partner)):
+        if key[1] not in paired and partner not in paired:
             rescued[key[1]], rescue_roles[key[1]] = partner, role
     extra = {}
     for key, outcome in fallback["extra"].items():
