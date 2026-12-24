@@ -40,14 +40,20 @@ UNVERIFIED, UNREAD, RIVAL = "peer_unverified", "peer_in_unread_column", "peer_re
 registry.register_reasons({UNVERIFIED, UNREAD, RIVAL}, kind="improvable")
 _OPEN_PEER = {UNVERIFIED: "仍须核对原单上的对方身份。", UNREAD: "原表另有一列可能写着对方，尚待识别。",
               RIVAL: "另一账本有同额反向记录，可能就是对方，尚待核对。"}
-# An unread column whose heading speaks of a party, unless it says how, when, how much or why.
+# An unread column is read by its heading, each part of a joint one ("对方户名/备注") by itself.
+_HEADING_PARTS = re.compile(r"[/／、，,；;|（）()及和或与]+")
 _PARTY_HEADING = re.compile("对方|对手|对端|收款|付款|收方|付方|交易方|交易对象|往来|商户|受益|汇款|转入|转出|他行")
-_ASIDE_HEADING = re.compile("方式|方向|标志|标识|类型|类别|状态|金额|余额|币种|时间|日期|摘要|备注|附言|用途|说明|留言")
+# It says when, how much or why, not who; or only what kind of party.
+_ASIDE_HEADING = re.compile("金额|余额|币种|时间|日期|摘要|备注|附言|用途|说明|留言")
+_KIND_HEADING = re.compile("方式|方向|标志|标识|类型|类别|状态")
 # A number under these is no account's, unless the heading says account or card as well.
 _ACCOUNT_HEADING = re.compile("[账帐][号户]|卡号")
 _SERIAL_HEADING = re.compile("流水|凭证|传票|日志|批次|订单|单号|序号|编号|客户|柜员|终端|网点|机构|证件|身份证|电话|手机")
-# Part of a number: masked, or its last digits only.
-_PART = re.compile(r"[0-9]{2,}\s*[*＊xX×]{2,}|[*＊xX×]{2,}\s*[0-9]{2,}|尾号\D{0,2}[0-9]{2,}")
+# An account number not written whole: masked by any repeated sign or a single star, its last digits only, or
+# turned into a decimal by a spreadsheet. Read after NFKC, which writes "…" as three dots.
+_PART = re.compile(r"[0-9]{2,}\s*(?:([^\w\s]|[_xX])\1+|[*#])\s*[0-9]{2,}|[0-9]{2,}\s*([*#xX])\2+|([*#xX])\3+\s*[0-9]{2,}"
+                   r"|[0-9]{8,}\s*[*#]|[*#]\s*[0-9]{8,}|(?:尾号|[末后][三四五六3-6]位)\D{0,2}[0-9]{2,}"
+                   r"|[0-9]{15,}\.0+(?![0-9])|[0-9]\.[0-9]+[eE]\+?[12][0-9]")
 # How far apart two books may date one transfer, in days.
 _PEER_DAYS = 3
 
@@ -295,10 +301,15 @@ def _open_peer(row, header, line, own, *, incoming):
             peer + "_account", "raw_" + peer + "_account", peer + "_card", "source_counter_account")):
         return UNVERIFIED
 
-    def names_an_account(value):
-        # What reads as one of our own numbers names no one else.
-        found = counterparty_numbers.runs(value)
-        return bool(_PART.search(unicodedata.normalize("NFKC", value)) or found and any(key not in own() for *_, key in found))
+    def names_an_account(value, digits=None):
+        """Whether a cell writes an account number, whole or in part, other than one of our own; that many
+        ``digits`` do, however written."""
+        text, found = unicodedata.normalize("NFKC", value), counterparty_numbers.runs(value)
+        if _PART.search(text) or any(key not in own() for *_, key in found):
+            return True
+        for start, end, *_ in reversed(found):
+            value = value[:start] + value[end:]
+        return digits is not None and sum(map(str.isdecimal, value)) >= digits
 
     for index, cell in enumerate(line):
         value = table_import._text(cell["value"]) if cell["present"] else ""
@@ -307,19 +318,32 @@ def _open_peer(row, header, line, own, *, incoming):
         fields = set(cell["fields"])
         if fields & counterparty_numbers.OTHER_END:
             # A name or a bank alone leaves the account unwritten. A bank's own number has 12 digits.
-            if (counterparty_numbers.names_other_end(fields) or names_an_account(value)
+            if (counterparty_numbers.names_other_end(fields) or names_an_account(value, 4)
                     and not (all("bank" in field for field in fields) and re.fullmatch("[0-9]{12}", value.strip()))):
                 return UNVERIFIED
-        elif not fields:
-            heading = header[index]["value"] if index < len(header) else ""
-            if _ASIDE_HEADING.search(heading):
-                continue
-            if _PARTY_HEADING.search(heading):
-                if account_keys.spelling_key(value) not in own():
-                    return UNREAD
-            elif ((_ACCOUNT_HEADING.search(heading) or not _SERIAL_HEADING.search(heading))
-                  and names_an_account(value)):
-                return UNREAD
+        elif not fields and _names_party(header[index]["value"] if index < len(header) else "", value, own, names_an_account):
+            return UNREAD
+
+
+def _names_party(heading, value, own, names_an_account):
+    """Whether a cell of a column the import did not read may write the other party."""
+    parts = [part for part in _HEADING_PARTS.split(heading) if part.strip()] or [""]
+    told = [part for part in parts if not _ASIDE_HEADING.search(part)]
+    if any(_PARTY_HEADING.search(part) and not _KIND_HEADING.search(part) for part in told):
+        return account_keys.spelling_key(value) not in own()
+    if any(_PARTY_HEADING.search(part) or _ACCOUNT_HEADING.search(part) for part in told):
+        return names_an_account(value, 8)
+    return any(not _KIND_HEADING.search(part) and not _SERIAL_HEADING.search(part) for part in told) and names_an_account(value)
+
+
+def _opposite(case_id, ids):
+    """The records that may book one of these again by currency, amount and day: ``[{mine, id}]``."""
+    clock = transaction_time.sql_clock
+    # The narrow stored rows: the effective projection is read for the few of one amount only.
+    return db.q_raw(f"""select m.id mine,f.id from flows m join flows f on f.case_id=m.case_id and f.amount=m.amount
+            and f.currency is not distinct from m.currency and f.id<>m.id
+            and ({clock("f")} is null or abs(datediff('day',{clock("f")},{clock("m")}))<=?)
+        where m.case_id=? and m.id in (select unnest(?::bigint[]))""", [_PEER_DAYS, case_id, sorted(ids)])
 
 
 def _recorded_elsewhere(case_id, ids):
@@ -328,12 +352,7 @@ def _recorded_elsewhere(case_id, ids):
     Same currency and amount, the opposite way, within ``_PEER_DAYS`` either way, not folded with another
     ledger's record, and not naming someone else at its own other end: another number alone may be this
     account's card, so the holder written with it must be another too (`pair_assessed._naming_others`)."""
-    clock = transaction_time.sql_clock
-    # The narrow stored rows first: the effective projection is read for the few of one amount only.
-    near = db.q_raw(f"""select m.id mine,f.id from flows m join flows f on f.case_id=m.case_id and f.amount=m.amount
-            and f.currency is not distinct from m.currency and f.id<>m.id
-            and ({clock("f")} is null or abs(datediff('day',{clock("f")},{clock("m")}))<=?)
-        where m.case_id=? and m.id in (select unnest(?::bigint[]))""", [_PEER_DAYS, case_id, sorted(ids)])
+    near = _opposite(case_id, ids)
     if not near:
         return False
     ids = sorted({row["id"] for row in near})
@@ -762,7 +781,8 @@ def direct_destination(case_id, canvas_id, anchor, decision):
 def unnamed_reached(case_id, changed):
     """The rows which name no one, of the steps traced here, that a changed record may answer to, in the form of
     ``tracing.changed_records``: `_recorded_elsewhere` reads every ledger, so a change to another account can
-    decide such a step otherwise."""
+    decide such a step otherwise. It reads the holder of the number a like record names in that number's own
+    ledger too, whatever the amounts and days changed there."""
     waiting = set()
     for row in db.q_raw("""select t.anchor_id,json_extract_string(t.route_receipt_json,'$.unnamed') unnamed,p.candidate_ids
             from trace_requests t left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
@@ -776,10 +796,18 @@ def unnamed_reached(case_id, changed):
     reach, moved = 2 * _PEER_DAYS, {}
     for item in changed if waiting else ():
         moved.setdefault(item["amount"], []).append(item["clock"])
-    return [row for row in tracing.changed_records(case_id, "id in (select unnest(?::bigint[]))", [sorted(waiting)])
-            if len(row["accounts"]) < 2 and any(clock is None or row["clock"] is None
-                                                or abs((clock.date() - row["clock"].date()).days) <= reach
-                                                for clock in moved.get(row["amount"], ()))] if moved else []
+    if not moved:
+        return []
+    rows = [row for row in tracing.changed_records(case_id, "id in (select unnest(?::bigint[]))", [sorted(waiting)])
+            if len(row["accounts"]) < 2]
+    near = _opposite(case_id, [row["id"] for row in rows]) if rows else []
+    named = {row["id"] for row in db.q_raw("""select id from effective_flows where case_id=? and id in (select unnest(?::bigint[]))
+        and (payer_account in (select unnest(?::varchar[])) or payee_account in (select unnest(?::varchar[])))""",
+        [case_id, sorted({row["id"] for row in near}), *[sorted({item["own"] for item in changed} - {None, ""})] * 2])} if near else ()
+    held = {row["mine"] for row in near if row["id"] in named}
+    return [row for row in rows if row["id"] in held or any(
+        clock is None or row["clock"] is None or abs((clock.date() - row["clock"].date()).days) <= reach
+        for clock in moved.get(row["amount"], ()))]
 
 
 def conditional_range(case_id, anchor_id, reason):

@@ -888,10 +888,11 @@ NARROW = True
 def changed_records(case_id, where, params):
     """The accounts and times of records an import added or a withdrawal is about to remove."""
     from app import transaction_time
-    rows = db.q(f"""select self_account,payer_account,payee_account,amount,trade_time_utc,cast(trade_time as varchar) trade_time
+    rows = db.q(f"""select id,self_account,payer_account,payee_account,amount,trade_time_utc,cast(trade_time as varchar) trade_time
         from effective_flows where case_id=? and {where}""", [case_id, *params])
-    return [{"accounts": {row["payer_account"], row["payee_account"]} - {None, ""}, "clock": transaction_time.clock(row),
-             "own": row["self_account"], "zoned": row["trade_time_utc"] is not None, "amount": row["amount"]} for row in rows]
+    return [{"id": row["id"], "accounts": {row["payer_account"], row["payee_account"]} - {None, ""},
+             "clock": transaction_time.clock(row), "own": row["self_account"], "zoned": row["trade_time_utc"] is not None,
+             "amount": row["amount"]} for row in rows]
 
 
 def number_ties(case_id, batch_id):

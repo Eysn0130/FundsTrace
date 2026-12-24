@@ -167,10 +167,12 @@ def test_other_rows_and_books_which_name_no_one(client, make_case, which):
 @pytest.mark.parametrize("written,reason", [
     ({}, "peer_unverified"),  # a registered payee which its blank cell does not write
     ({"name": C}, "peer_unverified"),
-    ({"name": "丙(6222****0003)"}, "peer_unverified"),
+    ({"name": "丙(6222*0003)"}, "peer_unverified"),
     ({"extra": ("对方开户行", "工行 " + C)}, "peer_unverified"),
     ({"extra": ("交易对象", "丙")}, "peer_in_unread_column"),
     ({"extra": ("他行账号", "6222****0003")}, "peer_in_unread_column"),
+    ({"extra": ("对方标识", C)}, "peer_in_unread_column"),
+    ({"extra": ("对方户名/备注", "丙" + C)}, "peer_in_unread_column"),
     ({"extra": ("待核列", C)}, "peer_in_unread_column"),
 ])
 def test_a_party_written_anywhere_else_stays_open(client, make_case, local, written, reason):
@@ -205,6 +207,34 @@ def test_other_columns_that_name_no_account_leave_it_unnamed(client, make_case, 
     assert len(trace(client, cid, anchor)["picked_ids"]) == 2
 
 
+def _reads(value, *, fields=(), heading=""):
+    from app.services.decisions import trace_route
+    cell = {"present": True, "kind": "text", "value": value, "fields": list(fields)}
+    return trace_route._open_peer({}, [{"value": heading}], [cell], lambda: {A}, incoming=False)
+
+
+@pytest.mark.parametrize("written", [
+    "6222000030000003", "6222 0000 3000 0003", "6222****0003", "6222*0003", "6222...0003", "6222…0003", "6222##0003",
+    "6222——0003", "6222●●0003", "*6222000030000003", "6222xxxx0003", "尾号0003", "末四位0003", "(0003)", "NO6222000030000003",
+    "6222000030000003.00", "6.222E+15"])
+def test_a_number_written_with_a_name_or_a_bank_is_the_party(written):
+    assert _reads("丙" + written, fields=["counter_name"]) == "peer_unverified"
+    assert _reads("工行" + written, fields=["counter_bank"]) == "peer_unverified"
+    assert _reads(written, heading="对方账号/摘要") == _reads(written, heading="往来户") == "peer_in_unread_column"
+
+
+@pytest.mark.parametrize("value,where", [
+    ("丙", {"fields": ["counter_name"]}), ("甲" + A, {"fields": ["counter_name"]}),
+    ("中国工商银行北京分行", {"fields": ["counter_bank"]}), ("102100099996", {"fields": ["counter_bank"]}),
+    ("转账 " + C, {"fields": ["summary"]}), ("付丙 " + C, {"heading": "收款备注"}), ("付丙 " + C, {"heading": "摘要/用途"}),
+    ("个人", {"heading": "对方类型"}), ("转账", {"heading": "付款方式"}), ("贷", {"heading": "交易方向"}),
+    ("2026-05-01 10:00:00", {"heading": "收款时间"}), ("20.01", {"heading": "付款金额"}),
+    ("202605010000123456", {"heading": "凭证号"}), ("8800123456", {"heading": "客户号"}), ("0001", {"heading": "子账户序号"}),
+    ("10.0.0.12", {"heading": "IP地址"}), (A, {"heading": "收款账号"}), ("无", {"heading": "对方账号"})])
+def test_what_names_no_account_is_no_party(value, where):
+    assert _reads(value, **where) is None
+
+
 @pytest.mark.parametrize("day,payer,name,open_", [
     ("2026-05-03", "", "", True), ("2026-04-29", "", "", True), ("2026-05-05", "", "", False),
     # Another number is somebody else's only beside another holder: it may be A's own card.
@@ -228,6 +258,24 @@ def test_a_same_amount_receipt_elsewhere_may_be_the_other_side(client, make_case
         assert [row["reason"] for row in _attempt(client, cid, anchor)] == ["peer_record_elsewhere"]
     _withdraw(client, cid, other)
     assert _drawn(client, cid) == drawn and _step(client, cid, anchor)["status"] == "proven"
+
+
+@pytest.mark.parametrize("name,holder,before,after", [("丙", "甲", "proven", "pending"), ("", "丙", "pending", "proven")])
+def test_the_holder_told_by_the_numbers_own_ledger_decides_the_step_again(client, make_case, name, holder, before, after):
+    cid, ids, _ = _case(client, make_case, _unnamed())
+    anchor = ids[B, A, "100.03"]
+    _, drawn = _ends(ids, anchor)
+    trace(client, cid, anchor)
+    canvas = {"proven": drawn, "pending": {int(anchor)}}
+    raw = statement(E, ("2026-05-03 10:00:00", "PAYER", "进", "20.01"), ("2026-05-03 11:00:00", B, "进", "7.00"))
+    imported(client, cid, raw.replace(b",PAYER,,", f",{C},{name},".encode()), "other.csv")
+    assert _step(client, cid, anchor)["status"] == before and _drawn(client, cid) == canvas[before]
+    # Neither its amounts nor its days are near the step's.
+    raw = statement(C, ("2026-01-05 10:00:00", B, "进", "55.00"), ("2026-01-06 11:00:00", B, "进", "56.00"))
+    last = imported(client, cid, raw.replace("丙".encode(), holder.encode()), "holder.csv")["result"]
+    assert _step(client, cid, anchor)["status"] == after and _drawn(client, cid) == canvas[after]
+    _withdraw(client, cid, last)
+    assert _step(client, cid, anchor)["status"] == before and _drawn(client, cid) == canvas[before]
 
 
 def test_a_copy_that_writes_the_party_opens_the_step(client, make_case):
