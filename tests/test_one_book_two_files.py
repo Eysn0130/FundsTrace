@@ -112,10 +112,10 @@ def test_days_and_times_that_show_less_count_and_are_asked(client, make_case, ro
     assert same_side_pairs.rebuild(case) is False
 
 
-def _listed(rows, *, serial=None, own=ACCOUNT):
+def _listed(rows, *, serial=None, own=ACCOUNT, write=lambda number: number):
     """The same payments in a table of payers and payees, which names no own account and prints no balance."""
     head = ["交易时间", "付款方账号", "付款方户名", "收款方账号", "收款方户名", "交易金额", "币种"] + ["交易流水号"] * bool(serial)
-    lines = [[f"{when:%Y-%m-%d %H:%M:%S}", *((other, "丁", own, "甲") if side == "进" else (own, "甲", other, "丁")), amount, "CNY"]
+    lines = [[f"{when:%Y-%m-%d %H:%M:%S}", *((write(other), "丁", own, "甲") if side == "进" else (own, "甲", write(other), "丁")), amount, "CNY"]
              + [f"{serial}{number:07d}"] * bool(serial) for number, (when, side, amount, _, other) in enumerate(rows)]
     return "listed.csv", ("\n".join(",".join(line) for line in [head, *lines]) + "\n").encode()
 
@@ -150,6 +150,34 @@ def test_payments_alike_are_matched_by_their_count(client, make_case, turned):
     files = [_listed([row] * 3), _file("book.csv", ACCOUNT, book)]
     _import(client, case, *(files[::-1] if turned else files))
     assert counted(client, case) == (3, _sum([row] * 3))
+
+
+@pytest.mark.parametrize("turned", [False, True], ids=["table first", "book first"])
+@pytest.mark.parametrize("times,booked", [(2, 2), (2, 3), (1, 2)])
+@pytest.mark.parametrize("numbered", [False, True])
+def test_two_payments_alike_in_both_files_stay_two(client, make_case, turned, times, booked, numbered):
+    case, [row, *_] = make_case("SYN payments alike in both"), _book(1)
+    book = [(*row[:3], f"{Decimal(row[3]) + number * Decimal(row[2]):.2f}", row[4]) for number in range(booked)]
+    files = [_listed([row] * times, serial="S" if numbered else None), _file("book.csv", ACCOUNT, book, serial="S" if numbered else None)]
+    _import(client, case, *(files[::-1] if turned else files))
+    assert (counted(client, case), _asked(case)) == ((booked, _sum([row] * booked)), 0)
+
+
+@pytest.mark.parametrize("turned", [False, True], ids=["table first", "book first"])
+@pytest.mark.parametrize("write", [lambda number: "", lambda number: number[:4] + "****" + number[-4:]], ids=["blank", "masked"])
+def test_an_end_written_in_part_makes_no_one_payment_and_is_asked(client, make_case, turned, write):
+    case, rows = make_case("SYN end in part"), _book(6)
+    files = [_listed(rows, write=write), _file("book.csv", ACCOUNT, rows)]
+    _import(client, case, *(files[::-1] if turned else files))
+    assert (counted(client, case), _asked(case)) == ((12, _sum(rows * 2)), 6)
+
+
+@pytest.mark.parametrize("turned", [False, True], ids=["table first", "book first"])
+def test_a_masked_end_that_cannot_be_the_other_is_not_asked(client, make_case, turned):
+    case, rows = make_case("SYN other end"), _book(6)
+    files = [_listed(rows, write=lambda number: "9999****0000"), _file("book.csv", ACCOUNT, rows)]
+    _import(client, case, *(files[::-1] if turned else files))
+    assert (counted(client, case), _asked(case)) == ((12, _sum(rows * 2)), 0)
 
 
 @pytest.mark.parametrize("turned", [False, True], ids=["table first", "book first"])

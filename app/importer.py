@@ -809,12 +809,14 @@ def _ledger_key(books, r, default_currency=""):
     and identity for one transfer; whether the two are one transfer is decided
     by the statistics, not by sharing a flow. Only an own account that is an
     endpoint of the row names such a book. A row that declares none is one a
-    book already holds; a book's row that meets a stored one of a table that
-    declares none is kept with its own account, and the two are read as one
-    payment whatever came first (``same_side_pairs._two_ended``).
+    book already holds where it writes both ends whole; a book's row that
+    meets a stored one that declares none is kept with its own account, and
+    the statistics read the two as one payment, whatever came first
+    (``same_side_pairs._two_ended``).
     ``books`` holds the own accounts of each posting key in arrival order: the
     one string of the usual single ledger, or a tuple once a second appears.
     """
+    from . import account_keys
     facts, own = _posting_key(r, default_currency), r.get("self_account") or ""
     if own not in (r.get("payer_account"), r.get("payee_account")):
         own = ""
@@ -823,7 +825,7 @@ def _ledger_key(books, r, default_currency=""):
         books[facts] = own
     elif own != known and (type(known) is str or own not in known):
         first = known if type(known) is str else known[0]
-        if not own:
+        if not own and all(map(account_keys.whole_number, (r.get("payer_account"), r.get("payee_account")))):
             own = first
         else:
             books[facts] = (known, own) if type(known) is str else (*known, own)
