@@ -593,7 +593,7 @@ def test_the_account_table_names_the_holder(client, database, make_case, entries
                          ids=["own", "anothers", "with-its-own-ledger"])
 def test_another_registered_card_of_the_account_is_no_counterparty(client, database, make_case, fixed, owner, ledger, inside):
     """账户资料表, sent later, gives A two cards; the book names the second one with its holder. A card that is B's,
-    or under which a ledger is kept, stays a party of its own."""
+    or under which a ledger is kept, stays a party of its own, unless the fixed tables already make it one account with A."""
     from test_folder_evidence import accepted, account
     case_id = make_case("SYN inside, second card")
     rows = [[*row[:2], OTHER_CARD if row[2] == A else row[2], *row[3:]] for row in JIA]
@@ -608,7 +608,8 @@ def test_another_registered_card_of_the_account_is_no_counterparty(client, datab
     people = [(A, CARD), (owner, OTHER_CARD)]
     accepted(client, case_id, [("syn/账户.csv", table("account", [
         account(number, card, bank=BANK, **{"账户开户名称": "甲"}) for number, card in people]))], scope_bank=None)
-    assert _found(database, case_id) == ([("out", True), ("in", True)] if inside else [])
+    assert _found(database, case_id) == ([("out", True), ("in", True)] if inside or ledger and fixed else [])
+    _reads_the_accounts_once(database, case_id)
 
 
 def _bank_book(rows, own, card):
@@ -1049,20 +1050,24 @@ def test_an_opening_finds_again_only_what_changed(client, database, make_case, m
     assert None in opened() and None in opened()
 
 
-def test_no_statement_reads_the_accounts_of_the_case_twice(client, database, make_case):
-    """Each reading of the view holds the case's endpoints: three at once did not fit the budget of an opening."""
+def _reads_the_accounts_once(database, case_id):
     from app import own_transfers
-    case_id = make_case("SYN inside, one reading")
-    _import(client, case_id, "book.zip", _fixed(A))
     statements = []
 
     class Recorded:
         def execute(self, sql, *parameters):
             statements.append(sql)
             return database.con().execute(sql, *parameters)
-    own_transfers._find(Recorded(), int(case_id))
-    assert _found(database, case_id)
+    assert not own_transfers._find(Recorded(), int(case_id))
     assert max(sql.count("ledger_key_flows") for sql in statements) == 1
+
+
+def test_no_statement_reads_the_accounts_of_the_case_twice(client, database, make_case):
+    """Each reading of the view holds the case's endpoints: three at once did not fit the budget of an opening."""
+    case_id = make_case("SYN inside, one reading")
+    _import(client, case_id, "book.zip", _fixed(A))
+    assert _found(database, case_id)
+    _reads_the_accounts_once(database, case_id)
 
 
 @pytest.mark.parametrize("change", [

@@ -301,7 +301,8 @@ def _other_cards(connection, where, scope):
               and (e.own_key=e.entity or (e.own=e.number or o.entity=e.entity)
                 and (e.own_key in (e.own,e.number) or own.bank='' and own.number in (e.own,e.number))
                 and (select count(*) from resolution_entities a where a.case_id=e.case_id and a.account_number=e.number and a.kind='account' and a.bank<>'')=1)
-              and not exists(select 1 from _own_heard x where x.case_id=e.case_id and (x.number=e.other or x.number=e.other_key and x.kind='key'))
+              and not exists(select 1 from _own_heard x where x.case_id=e.case_id and x.number=e.other)
+              and not exists(select 1 from _own_heard x where x.case_id=e.case_id and x.number=e.other_key and x.kind='key')
               and not exists(select 1 from _own_moves m where m.case_id=e.case_id and m.flow_id=e.id)""")
         for name in ("_own_ends", "_own_heard"):
             connection.execute("drop table " + name)
