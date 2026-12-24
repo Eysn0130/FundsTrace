@@ -461,12 +461,31 @@ OWN, OUT, BACK = "SYN-A1,SYN-B1", "出,10.00,90.00", "进,10.00,100.00"
     (f"02 10:00:00,{OWN},{OUT},,1234", f"05 10:00:00,{OWN},{BACK},冲正,1234", set()),                           # 写明冲正，余额也退回
     (f"02 10:00:00,{OWN},{OUT},,1234", f"03 10:00:00,{OWN},进,10.00,500.00,冲正,1234", {"pair_by_short_serial_next_day"}),
     (f"02 10:00:00,{OWN},{OUT},,1234", f"03 10:00:00,{OWN},进,10.00,500.00,,1234", {"pair_without_evidence"}),
-    (f"02 10:00:00,{OWN},{OUT},,1234", f"05 10:00:00,{OWN},进,10.00,500.00,冲正 原流水号1234,5678", set()),          # 自己的流水号不同
+    (f"02 10:00:00,{OWN},{OUT},,1234", f"05 10:00:00,{OWN},进,10.00,500.00,冲正 原流水号1234,5678", {"pair_by_remark_only"}),          # 摘要自己写的原流水号不作证
     (f"02 10:00:00,{OWN},{OUT},,1234", f"02 10:00:01,SYN-A1,SYN-B2,{BACK},,1234", {"pair_without_evidence"}),       # 对方不同
     (f"02 23:59:45,{OWN},{OUT},,1", f"03 00:00:15,{OWN},{BACK},,2", {"pair_without_evidence"})])
 def test_a_pair_without_words_needs_money_paid_and_then_returned(first, second, found):
     before = f"2026-01-01 10:00:00,{OWN},进,1.00,100.00,,9"
     assert pair_codes(before, f"2026-01-{first}", f"2026-01-{second}") == found
+
+
+def test_a_remark_alone_is_no_ground_for_leaving_two_rows_out():
+    """摘要、备注多由往来人员自填（用户 2026-12-24）：须有状态或类型栏、负数、余额或长流水号佐证。"""
+    def found(head, paid, back, serial="1234"):
+        rows = [f"2026-01-02 10:00:0{second},{OWN},{row},{serial}" for second, row in enumerate((paid, back))]
+        item, source = registered(table(f"{PLAIN},{head},交易流水号", *rows))
+        for record in source.records:
+            record.update(disposition="non_transaction", reason_code="reversal_pair", flow_id=None)
+        return {code for code in tool.reconcile([item], {}, source).wrong if code.startswith("pair")}
+
+    paid, back = "出,10.00,90.00,转账", "进,10.00,500.00,冲正"
+    for head in ("摘要", "摘要说明", "备注", "附言", "用途"):
+        assert found(head, paid, back) == {"pair_by_remark_only"}
+    for head in ("交易类型", "冲正状态", "交易名称"):
+        assert found(head, paid, back) == set()
+    assert found("摘要", paid, back, "20260102123456") == set()
+    assert found("摘要", paid, "进,10.00,100.00,冲正") == set()
+    assert found("摘要", paid, "出,-10.00,500.00,冲正") == set()
 
 
 def test_parties_are_compared_by_name_or_by_the_two_ends():
@@ -615,6 +634,23 @@ def test_merged_rows_that_differ_only_in_wording_or_blanks_are_listed():
     assert not branch.wrong and branch.review["merged_with_other_text"] == 1
     assert found("转账", "转账（续页）") == (set(), {"merged_with_other_text"})
     assert found("转账", "") == (set(), {"merged_with_blank_cells"})
+
+
+def test_one_ledger_exported_under_two_card_numbers_is_listed():
+    head = "交易时间,交易卡号,交易账号,交易对手账卡号,收付标志,交易金额,交易余额,交易流水号,交易网点名称"
+    row = "2026-01-02 10:00:00,{},{},SYN-B1,出,10.00,{},{},{}"
+    def found(two, one=("SYN-C1", "SYN-A1", "90.00", "SYN-1", "甲支行")):
+        report = report_of(table(head, row.format(*one), row.format(*two)), disposition="duplicate", flow_id=3)
+        return set(report.wrong) & {"merged_distinct"}, {code for code in report.review if code.startswith("merged")}
+
+    assert found(("SYN-C2", "SYN-A1", "90.00", "SYN-1", "乙支行")) == (set(), {"merged_under_two_cards"})
+    for other in (("SYN-C2", "SYN-A2", "90.00", "SYN-1", "乙支行"), ("SYN-C2", "SYN-A1", "80.00", "SYN-1", "乙支行"),
+                  ("SYN-C2", "SYN-A1", "90.00", "SYN-2", "乙支行")):
+        assert found(other)[0] == {"merged_distinct"}
+    for blank in range(1, 4):   # 账号、余额、流水号缺一样，就不能证明是同一本账
+        one, two = (tuple("" if index == blank else text for index, text in enumerate((card, "SYN-A1", "90.00", "SYN-1", "甲支行")))
+                    for card in ("SYN-C1", "SYN-C2"))
+        assert found(two, one)[0] == {"merged_distinct"}
 
 
 def test_a_total_that_adds_duplicates_is_listed():

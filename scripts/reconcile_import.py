@@ -33,8 +33,12 @@ docs/automatic-import.md 之前，与其中「方向与余额链不符时方向�
 负号只是方向。依据同为 2026-12-23 的口径裁定。
 
 两行都没有字样时，先付出、后按同额退回，余额回到原数，且流水号相同（短号须同日）的，也是冲正；对方相同、两分钟以内不够；
-先收入后付出是到账后转出，不是冲正。同一时刻分不出先后的列为待看 ``pair_order_unclear``。八位以内的流水号会循环重复，隔日成对报 ``pair_by_short_serial``；写明冲正、只隔一天的
-列为待看。对方写了且不同的不算冲正，先比账号，没写全的比户名。同一时刻的先后靠邻行的余额判断，同额很多又缺行的账里可能判反。
+先收入后付出是到账后转出，不是冲正。同一时刻分不出先后的列为待看 ``pair_order_unclear``。八位以内的流水号会循环重复，
+隔日成对报 ``pair_by_short_serial``；写明冲正、只隔一天的列为待看。对方写了且不同的不算冲正，先比账号，没写全的比户名。
+同一时刻的先后靠邻行的余额判断，同额很多又缺行的账里可能判反。
+
+摘要、备注一类栏多由往来人员自填，里面的字样只作线索（用户 2026-12-24 的口径）：状态或类型栏的字样、负数、余额退回、
+八位以上的相同流水号，一样都没有的，报 ``pair_by_remark_only``。
 
 同一本账里标志相同、金额相同的两行，余额先变动、后退回原值，且下一行从退回后的余额接上，后一行是失败或撤销后的冲回
 （正数、负数都算；须流水号相同、两分钟以内或有冲正一类字样；中间夹有别的行时还须同一对方、余额逐行接得上）：两行都不计入，计入的报 ``hold:rebound``；被冲那一笔自己的变动
@@ -682,16 +686,19 @@ class Region:
             region = region.previous
         return any(whole.search(account_text(_apart(text))) for text in texts)
 
-    def cancels(self, number):
+    def cancels(self, number, remarks=True):
         """这一行自己写明是冲正、撤销、退汇一类，或金额的负号不是写法而是冲销。退款、退货是真实收付，不算；否定写法不算。"""
         row, out = self.table.rows[number], self.read(number)
-        return bool(out.amount and self._reversed_sign(row, out)) or number in self.rebounds or self.says_cancelled(number)
+        return bool(out.amount and self._reversed_sign(row, out)) or number in self.rebounds or self.says_cancelled(number, remarks)
 
-    def says_cancelled(self, number):
-        """这一行有冲正、撤销、退汇一类字样。"""
+    def says_cancelled(self, number, remarks=True):
+        """这一行有冲正、撤销、退汇一类字样。``remarks`` 为假时不看摘要、备注一类往来人员可以自己填写的栏。"""
         row = self.table.rows[number]
         for index, name in enumerate(map(_folded, self.names)):
             text = _folded(row[index].text) if index < len(row) else ""
+            if not remarks and not re.search(r"类型|种类", name) and (
+                    self.heads[index].role == "note" or re.search(r"摘要|说明|备注|附言|附注|用途", name)):
+                continue
             named = re.search(r"冲正|冲销|冲账|撤销|抹账|退汇", name)
             if named and re.fullmatch(r"是|Y|YES|TRUE|1|已.*|成功", text, re.I):
                 return True
@@ -1793,6 +1800,10 @@ def reconcile(tables, unread, source, kept=None):
                     and (days > 1 or len(unproved) < 2):    # 短流水号会循环重复；没有字样的隔日一对就是没有依据
                 report.add(*("wrong", "pair_by_short_serial") if days > 1 else ("review", "pair_by_short_serial_next_day"), member, rows[0][0])
                 continue
+            if two and len(unproved) < 2 and not any(area.cancels(number, remarks=False) for number, *_, area in rows) and not _balance_back(*two) \
+                    and not (len(rows[0][2]) > 8 and rows[0][2] == rows[1][2]):
+                report.add("wrong", "pair_by_remark_only", member, rows[0][0])
+                continue
             for number in unproved[:max(len(rows) - 2 * (len(rows) - len(unproved)), 0)]:
                 report.add("wrong", "pair_without_evidence", member, number)
         for numbers in uses.values():
@@ -1997,16 +2008,23 @@ def _headers_are_not_data(report, table, areas, headers):
 
 def _merged(report, table, area_of, numbers):
     """同一张表里并成一笔的几行：任一格写得不同（序号除外）就是几笔。余额、流水号等都相同，
-    只有说明文字不同的（翻页重印时常见）和完全相同的列为待看。"""
+    只有说明文字不同的（翻页重印时常见）和完全相同的列为待看。同一本账导出两遍时，本方卡号可以写得不同，
+    但须本方账号、余额和流水号都写了且相同；这样的列为 ``merged_under_two_cards``，不算错并。"""
     first = numbers[0]
     for number in numbers[1:]:
         area = area_of[number]
         names = area.names
         balances = [index for index in area.columns("balance") if index < len(table.rows[number]) and table.rows[number][index].text.strip()]
-        differs = blank = text = False
+        differs = blank = text = cards = False
+        ledger = [index for index in area.columns("own") if "账号" in squash(names[index])]
+        one_book = bool(balances and ledger and area_of[first] is area and _serial_of(number, area)) and all(
+            index < len(row) and squash(row[index].text) for index in ledger for row in (table.rows[first], table.rows[number]))
         for index, (one, other) in enumerate(zip_longest(table.rows[first], table.rows[number], fillvalue=EMPTY)):
             left, right = squash(one.text), squash(other.text)
             if left == right or index < len(names) and re.fullmatch(r"序号|行号|NO\.?", squash(names[index]), re.I):
+                continue
+            if left and right and one_book and index in area.columns("own") and index not in ledger:
+                cards = True
                 continue
             if left and right:
                 plain = balances and index < len(names) and (
@@ -2016,7 +2034,7 @@ def _merged(report, table, area_of, numbers):
         if differs:
             report.add("wrong", "merged_distinct", table.member, number)
         else:
-            report.add("review", "merged_with_other_text" if text else "merged_with_blank_cells" if blank else "merged_identical", table.member, number)
+            report.add("review", "merged_under_two_cards" if cards else "merged_with_other_text" if text else "merged_with_blank_cells" if blank else "merged_identical", table.member, number)
 
 
 def _rows_kept(report, table, records, headers):
