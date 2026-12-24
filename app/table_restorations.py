@@ -240,7 +240,7 @@ class _Book:
         return None, {}
 
     def unsaid(self, ways):
-        """{row: "in" or "out"} of the rows ``ways`` ({row: how it moved, or None}) leaves open, by the balances of a
+        """{row: "in" or "out"} of the rows ``ways`` ({row: how it moved, "either" or None}) leaves open, by the balances of a
         ledger they bear out from end to end: the row joins the one before it and the one after it and is read one
         way, and nothing is missing beside it."""
         if not self._held():
@@ -370,8 +370,8 @@ def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=()):
 
 def unsaid(facts, majorities, ways, unlocated=(), doubted=()):
     """{(path, row): "in" or "out"} of the rows that write no direction and that ``ways`` leaves open (None), where
-    the rebuilt ledger has only one. ``ways`` {(path, row): how the row moved} needs only name rows whose own cells
-    do not say it. A row of the file whose account or time is not known may stand anywhere in it. ``doubted``: the
+    the rebuilt ledger has only one. ``ways`` {(path, row): how the row moved, "either" where that waits} needs only
+    name rows whose own cells do not say it. A row of the file whose account or time is not known may stand anywhere in it. ``doubted``: the
     open rows without a balance that the balances around them may decide too."""
     found, torn = {}, {path for path, _ in unlocated}
     for book in _books(facts, majorities) if None in ways.values() else ():

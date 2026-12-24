@@ -187,6 +187,14 @@ def test_the_balances_still_tell_of_a_minus_after_a_refund():
     assert _back(rows, 4) == [("out", False)]
 
 
+def test_a_waiting_row_beside_it_tells_nothing_of_a_minus():
+    # 进 -10 waits: read as its flag it would leave the balances a payment of 10 for the row before it.
+    rows = [_row(1, C, "1.00", "出", "120.00"), _row(2, B, "10.00", "出", "110.00"), _row(3, C, "1.00", "出", "109.00"),
+            _row(4, B, "-10.00", "出"), _row(5, "", "-10.00", "进", "109.00"), _row(6, C, "2.00", "进", "111.00"),
+            _row(7, C, "1.00", "出", "110.00")]
+    assert _back(rows, 4, 5) == [(None, False)] * 2
+
+
 def test_a_reversal_with_its_original_gives_no_other_payment_back():
     rows = [*PLAIN, _row(3, C, "5.00", "出"), _row(4, B, "20.00", "出", number="SYN-1"), _row(5, B, "20.00", "出", number="SYN-2"),
             _row(6, B, "-20.00", "出", number="SYN-2", text="冲正"), _row(7, B, "-20.00", "出")]

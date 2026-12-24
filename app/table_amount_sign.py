@@ -1653,7 +1653,8 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=()):
                 if not turns[fact["flag"]] and not back.get("status_unknown"):
                     direction, taken[key] = (_turned(fact["flag"]), "explicit_direction"), back["row"]
             elif bare and _takes_back(fact, refunded, printed) is not None:
-                direction = taken[key] = None  # A refund that says so gave that row back: this may be it once more, or a payment.
+                # A refund that says so gave that row back: this may be it once more, or a payment.
+                direction = taken[key] = None
             elif (not peers and not fact["held"] and fact["status"] == DECIDED
                   and (notation or stated_out and fact["flag"] == "out"
                        and not proofs["out", True]["in"] and not (balanced and fact["amount"] in paid))):
@@ -1875,14 +1876,13 @@ def decide(facts, unlocated):
     by_key = {(fact["path"], fact["row"]): fact for fact in as_written}
     # A row that writes no direction and that its neighbours in print do not read: the ledger rebuilt from its
     # balances may still have one place for it, as where rows of one moment are printed the other way round. What
-    # an unknown code means is asked of the file.
-    ways = {key: outcome[1] if outcome[0] == "direction" and key not in taken else None
-            for outcomes in (final, fallback) for key, outcome in outcomes.items()
-            if outcome[0] == "direction" or key in taken or outcome == ("question", "missing_direction")
-            and by_key[key].get("code") is None}
+    # an unknown code means is asked of the file. Any other question may have moved either way.
+    ways = {key: (None if key in taken or outcome == ("question", "missing_direction") and by_key[key].get("code") is None
+                  else outcome[1] if outcome[0] == "direction" else "either")
+            for outcomes in (final, fallback) for key, outcome in outcomes.items() if outcome[0] in {"direction", "question"}}
     said = table_restorations.unsaid(once, majorities, ways, unlocated, taken)
     # A copy may have found its place already, as one row of a pair: then neither print is read here.
-    settled = {(key[0], first) for key, first in folded.items() if ways.get(key, "") is not None}
+    settled = {(key[0], first) for key, first in folded.items() if ways.get(key, "") not in {None, "either"}}
     for key, way in table_restorations.spread({key: way for key, way in said.items() if key not in settled}, folded).items():
         (final if key in final else fallback)[key] = ("direction", way, RUNNING_BASIS)
         taken.pop(key, None)
