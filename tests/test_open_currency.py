@@ -254,3 +254,19 @@ def test_signed_amounts_of_two_currencies_in_one_table_all_count(client, make_ca
         found[code] = sorted((row["amount"], row["payer_account"] == OWN) for row in _flows(client, case_id))
     print(found)
     assert found["01"] == sorted((f"{abs(move)}.00", move < 0) for move, _ in moves), found
+
+
+@pytest.mark.parametrize("booked,code,expected", [
+    (None, "01", "01"), ("", "01", "01"), ("人民币", "01", "CNY"), ("美元", "01", "USD"), (None, "USD", "CNY"), ("本外币", "01", None)])
+def test_a_booked_amount_without_a_stated_currency_keeps_the_open_one(client, database, make_case, booked, code, expected):
+    """入账金额 beside a currency nobody can read is no yuan unless the table says so."""
+    case_id = make_case(f"booked {booked} {code}")
+    head = [*HEAD, "入账金额", *(["入账币种"] if booked is not None else [])]
+    row = ["2030-04-01 09:00:00", OWN, PEER, "进", "5.00", "", code, "转账", "35.00", *([booked] if booked is not None else [])]
+    view, _ = _import(client, case_id, "a.csv", _csv(head, [row]))
+    found = _effective(database, case_id)
+    assert found == [("35.00", expected)] if expected else ("CNY" not in [currency for _, currency in found] and len(found) == 1), found
+    [record] = _records(client, case_id, view).values()
+    if expected == "01":
+        assert "01" in record["details"]["currency_basis"]
+    assert ("amount_sign_question" in record["details"]) == (expected in ("01", None))

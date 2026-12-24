@@ -8299,11 +8299,13 @@ def _declared_account_currency(preamble):
     return found.pop() if len(found) == 1 else None
 
 
-def _booked_amount(row, headers, candidates, declared=None):
+def _booked_amount(row, headers, candidates, declared=None, unread=""):
     """F53: the (amount, currency) booked on the account when the region has
     入账金额 with 入账币种 beside its transaction amount, or None.
 
     入账金额 paired with 出账金额 or 支出 is an income column instead (not here).
+    ``unread``: the transaction currency of a row whose cell nobody can read. Where nothing states the
+    booked one, that stays open too: the default would make yuan of it.
     """
     names = [_norm(_text(value)) for value in headers]
     if (not candidates.get("amount") or any(name in BOOKED_PAIRED_HEADINGS for name in names)):
@@ -8321,8 +8323,8 @@ def _booked_amount(row, headers, candidates, declared=None):
     account = [index for index, name in enumerate(names) if name in ACCOUNT_CURRENCY_HEADINGS]
     column = currencies[0] if currencies else account[0] if len(account) == 1 else None
     raw = _text(row[column]) if column is not None and column < len(row) else ""
-    currency = _source_currency(raw) if raw else (declared if not currencies and declared else "CNY")
-    if currency not in _ISO_CURRENCIES:
+    currency = _source_currency(raw) if raw else (declared if not currencies and declared else unread or "CNY")
+    if currency not in _ISO_CURRENCIES and currency != unread:
         return None
     return amount.copy_abs(), currency
 
@@ -13294,15 +13296,19 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
                                       "currency_basis": UNBOUND_CURRENCY_BASIS, "reason": currency_reason}
                 if result is not None and sign_reading and (booked := _booked_amount(
-                        row, headers, row_candidates, declared_account_currency)):
+                        row, headers, row_candidates, declared_account_currency,
+                        open_writing := result["currency"] if result["currency"] not in _ISO_CURRENCIES else "")):
                     # F53 (2026-12-04): the booked amount and currency are what moved
                     # on the account; the transaction amount and currency stay as
                     # source evidence of the same event, never a second payment.
                     amount_value, currency_value = booked
                     sign_used.add("booked_amount")
+                    if currency_value != open_writing and parsed_details.pop(OPEN_CURRENCY, None):
+                        parsed_details.pop(table_amount_sign.QUESTION, None)  # The booked one answers it.
                     parsed_details.update(source_transaction_amount=format(result["amount"], ".2f"),
                                           source_transaction_currency=result["currency"],
-                                          currency_basis=BOOKED_CURRENCY_BASIS)
+                                          currency_basis=(parsed_details["currency_basis"] if currency_value == open_writing
+                                                          and open_writing else BOOKED_CURRENCY_BASIS))
                     result = {**result, "amount": amount_value, "currency": currency_value}
                     parsed_details["flow_sha256"] = flow_digest(result)
                     parsed_details.pop("source_ledger_evidence", None)
