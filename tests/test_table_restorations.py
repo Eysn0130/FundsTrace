@@ -168,13 +168,15 @@ def test_a_refund_a_shop_pays_out_is_a_payment():
 
 def test_the_balance_a_row_states_before_itself_speaks_against_a_return():
     headers = [*HEADERS[:5], "交易前余额", *HEADERS[5:]]
-    body = [*_pads(100), PAID, _back(), *_tail(100)]
-    def read(before):
+    def read(before, clock="09:00:40"):
+        body = [*_pads(100), PAID, _back(clock), *_tail(100)]
         states = ["100.00", *(row[5] for row in body[:-1])]
         states[41] = before
         table = _parse([[*row[:5], state, *row[5:]] for row, state in zip(body, states)], headers)
         return [table[row][1] for row in (42, 43)]
     assert read("120.00") == [OUT, OUT] and read("80.00") == [OUT, BACK]
+    # An hour later it ties the row to the payment, which the balances alone do not.
+    assert read("80.00", "10:00:00") == [OUT, BACK] and read("", "10:00:00") == [OUT, OUT]
 
 
 def test_a_debt_falls_with_what_is_paid():
@@ -190,6 +192,13 @@ def test_a_minus_the_ledger_writes_on_payments_says_nothing():
     paid = _row("2030-06-05 08:00:00", D, "-6.00", "出", "94.00")
     tail = [[*row[:5], f"{float(row[5]) - 6:.2f}", *row[6:]] for row in _tail(100)]
     assert not table_restorations.find(_facts([*_pads(100), PAID, _back("10:00:00", amount="-20.00"), paid, *tail]), {})
+    # Nor one the payment bears as well, where the row before it shows no balance to read it from.
+    rows = [_row("08:59:00", C, "3.00", "出", ""), _row("09:00:00", B, "-20.00", "出", "77.00", LONG + "1"),
+            _back("10:00:00", amount="-20.00", balance="97.00")]
+    pads = [*([row[0].replace("-05-", "-04-"), *row[1:]] for row in _pads(100, 60)), *_pads(100, 60)]
+    assert not table_restorations.find(_facts([*pads, *rows, *_tail(97)]), {})
+    rows[1][3] = "20.00"
+    assert table_restorations.find(_facts([*pads, *rows, *_tail(97)]), {})
 
 
 @pytest.mark.parametrize("flag", ["出", ""])
