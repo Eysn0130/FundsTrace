@@ -1575,6 +1575,7 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
     from datetime import datetime, timezone
     from uuid import uuid4
     from . import analysis_snapshot, mirror_pairs
+    from .services import tracing
     from .services.cases import ServiceError
     if verdict not in VERDICTS or scope not in ("pair", "group"):
         raise ServiceError(422, "same_side_pair_invalid", "认定只能是同一笔、不是同一笔或撤回认定")
@@ -1583,7 +1584,7 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
     named = sorted({int(value) for value in member_ids})
     if scope == "pair" and (len(named) != 2 or len(member_ids) != 2):
         raise ServiceError(422, "same_side_pair_invalid", "须恰好指定同一组的两条记录")
-    with db.case_headroom("same_side_decision", case_id), db._lock, db.transaction():
+    with db.case_headroom("same_side_decision", case_id), tracing.following(case_id), db._lock, db.transaction():
         if analysis_snapshot.revision(case_id) != expected_revision:
             raise ServiceError(409, "analysis_revision_stale", "分析已更新，请重新打开追踪核对后再认定")
         members = {row["flow_id"] for row in db.q_raw(

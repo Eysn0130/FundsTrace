@@ -1302,6 +1302,7 @@ class CanvasCloneIn(BaseModel):
 @app.post("/api/canvases/clone")
 def canvas_clone(body: CanvasCloneIn):
     """把源画布（含默认画布）的上图流水 + 形态另存为一张新画布；源画布保持不变"""
+    from .services import tracing
     with _case_transaction(body.case_id):
         _require_canvas(body.case_id, body.from_canvas)
         name = body.name.strip()
@@ -1314,6 +1315,7 @@ def canvas_clone(body: CanvasCloneIn):
         db.x("insert or ignore into tracked_flows(case_id, flow_id, canvas_id) "
              "select case_id, flow_id, ? from tracked_flows where case_id = ? and canvas_id = ?",
              [new_id, body.case_id, body.from_canvas])
+        tracing.clone(body.case_id, body.from_canvas, new_id)
         copied = db.q("select count(*) c from tracked_flows where case_id = ? and canvas_id = ?",
                       [body.case_id, new_id])[0]["c"]
         return {"ok": True, "canvas_id": new_id, "name": name, "copied": copied}
@@ -2875,6 +2877,15 @@ def _check_canvas_membership(case_id, canvas_id, membership):
                             headers={"X-FundsTrace-Canvas-Error": "membership"})
 
 
+def _check_tracing_current(case_id, canvas_id):
+    """Refuse an export of a canvas whose traced steps wait to be decided again on the ledger as it stands.
+
+    The page reads the canvas again on the refusal, which has them decided. Call under db._lock."""
+    from .services import tracing
+    if tracing.waits_on(case_id, canvas_id):
+        raise HTTPException(409, "追踪结果待更新，请稍后再导出", headers={"X-FundsTrace-Canvas-Error": "revision"})
+
+
 def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None):
     """Check the export's revision and read its same-pair note in one view.
 
@@ -2890,6 +2901,7 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         if expected is not None:
             analysis_snapshot.revision(case_id, expected)
         _check_canvas_membership(case_id, canvas_id, membership)
+        _check_tracing_current(case_id, canvas_id)
         if not note:
             return ""
         # Two-ledger groups, then same-side groups (D8): both still counted as
@@ -3011,6 +3023,7 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         from . import analysis_snapshot, event_resolution, funds_projection, mirror_pairs
         revision = analysis_snapshot.revision(case_id, expected_revision)
         _check_canvas_membership(case_id, canvas_id, membership_digest)
+        _check_tracing_current(case_id, canvas_id)
         rows, pending = _tracked_export_data(case_id, canvas_id)
         # 「原始账簿观察」 lists the selected observations in the same order as 「追踪流水」.
         original_rows = sorted(rows, key=lambda row: (*transaction_time.order_key(row), row["id"]))

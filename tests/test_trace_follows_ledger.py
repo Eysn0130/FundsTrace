@@ -1,0 +1,376 @@
+"""Whatever changes what a traced step was decided on, the step is decided again or the case says it waits.
+
+Each test changes a synthetic case after tracing. Decided again, its canvas is that of a case that
+holds the same records and answers and was traced only then: the same records, dots and amounts.
+"""
+import base64
+from decimal import Decimal
+import io
+import time
+
+from PIL import Image
+import pytest
+
+from app import analysis_snapshot, mirror_pairs
+from app.services import tracing, upgrade_reread
+from test_mirror_pending_groups import decide
+from test_proven_destinations import HEADER, A, B, C, D, E, graph, imported, judge, rows_by, statement, trace
+from test_same_side_pending import _maybe, _state, _upload
+from test_upgrade_reread import revert_current, status, upgrade_amounts
+
+DAY = "2026-06-17 "
+
+
+def marked(client, cid, *accounts):
+    for account in accounts:
+        client.post("/api/main-accounts", json={"case_id": cid, "account": account}).raise_for_status()
+
+
+def flow(client, cid, payer, payee, own, amount="100.00"):
+    """The record of a transfer in ``own``'s ledger."""
+    [found] = [row["id"] for row in client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
+               if (row["raw_payer_account"], row["raw_payee_account"], row["amount"], row["raw_self_account"]) == (payer, payee, amount, own)]
+    return found
+
+
+def canvas(client, database, cid):
+    """The default canvas, its dots and its amounts, by content instead of IDs. It must not wait."""
+    names = {row.pop("id"): tuple(row.values()) for row in database.q_raw("""select id,payer_account,payee_account,
+        cast(amount as varchar) amount,cast(trade_time as varchar) clock,self_account from flows where case_id=?""", [cid])}
+    value = graph(client, cid)
+    assert value["trace_stale"] is False
+    return (sorted(names[int(key)] for key in value["tracked_ids"]),
+            sorted((names[int(item["anchor_id"])], item["direction"], item["reason"]) for item in value["trace_pending"]),
+            sorted((edge["source"], edge["target"], str(edge["total"]), edge["cnt"]) for edge in value["edges"]))
+
+
+def two_books(client, make_case, name):
+    """B receives 100 and pays it to C, whose own ledger books it twenty minutes later: one transfer or two?"""
+    cid = make_case(name)
+    imported(client, cid, statement(B, (DAY + "09:00:00", A, "进", "100.00"), (DAY + "10:00:00", C, "出", "100.00")), "b.csv")
+    imported(client, cid, statement(C, (DAY + "10:20:00", B, "进", "100.00")), "c.csv")
+    marked(client, cid, B)
+    return cid
+
+
+def pair(client, cid, verdict):
+    [group] = client.get(f"/api/context/{flow(client, cid, B, C, B)}", params={
+        "case_id": cid, "canvas_id": 0, "review": "true"}).json()["mirror_groups"]
+    decide(client, cid, group, verdict).raise_for_status()
+
+
+def trace_all(client, cid):
+    trace(client, cid, flow(client, cid, A, B, B))
+    client.post("/api/track", json={"case_id": cid, "flow_ids": [
+        int(flow(client, cid, B, C, B)), int(flow(client, cid, B, C, C))]}).raise_for_status()
+
+
+@pytest.mark.parametrize("verdicts", [("same",), ("separate",), ("same", "separate")])
+def test_a_same_pair_answer_decides_the_steps_it_reaches_again(client, database, make_case, verdicts):
+    traced, fresh = two_books(client, make_case, "SYN traced first"), two_books(client, make_case, "SYN traced last")
+    trace_all(client, traced)
+    assert [item["reason"] for item in graph(client, traced)["trace_pending"]] == ["order_unknown"]
+    for verdict in verdicts:
+        pair(client, traced, verdict)
+        pair(client, fresh, verdict)
+    trace_all(client, fresh)
+    assert canvas(client, database, traced) == canvas(client, database, fresh)
+    assert bool(graph(client, traced)["trace_pending"]) is (verdicts[-1] == "separate")
+
+
+def test_a_same_pair_answer_draws_the_automatic_step_it_allows(client, database, make_case):
+    """No step was traced and none existed: the answer alone makes the one between two main accounts provable."""
+    answered, fresh = two_books(client, make_case, "SYN answered"), two_books(client, make_case, "SYN marked last")
+    marked(client, answered, C)
+    pair(client, answered, "same")
+    pair(client, fresh, "same")
+    marked(client, fresh, C)
+    assert canvas(client, database, answered) == canvas(client, database, fresh)
+    assert flow(client, answered, A, B, B) in map(str, graph(client, answered)["tracked_ids"])
+
+
+def test_an_answer_reaches_the_pairs_it_does_not_name(client, database, make_case):
+    """B pays D twice to one card. The answer about the first payment ties the card to D's account, and the
+    second pair folds by rule: its step is decided again too."""
+    card = "6228480000000000917"
+    cid = make_case("SYN one card two days")
+    rows = [("2026-05-01 09:00:00", A, "进", "100.00"), ("2026-05-01 10:00:00", card, "出", "100.00"),
+            ("2026-05-20 09:00:00", A, "进", "200.00"), ("2026-05-20 10:00:00", card, "出", "200.00")]
+    book = statement(B, *rows).decode().replace(f"{card},,", f"{card},丁,").encode()
+    imported(client, cid, book, "b.csv")
+    imported(client, cid, statement(D, ("2026-05-01 10:00:50", B, "进", "100.00"), ("2026-05-20 10:00:50", B, "进", "200.00")), "d.csv")
+    marked(client, cid, B)
+    anchors = [flow(client, cid, A, B, B, amount) for amount in ("100.00", "200.00")]
+    assert [trace(client, cid, anchor)["decision"]["rule"] for anchor in anchors] == ["order_unknown"] * 2
+    client.post("/api/track", json={"case_id": cid, "flow_ids": [
+        int(flow(client, cid, B, card, B)), int(flow(client, cid, B, D, D))]}).raise_for_status()
+    first = flow(client, cid, B, card, B)
+    [group] = [item for item in client.get(f"/api/context/{first}", params={
+        "case_id": cid, "canvas_id": 0, "review": "true"}).json()["mirror_groups"] if first in item["member_ids"]]
+    decide(client, cid, group, "same").raise_for_status()
+    # The tied card has the numbers of the case read again too (account_identity), which leaves its steps waiting
+    # meanwhile; nobody has to ask.
+    deadline = time.monotonic() + 60
+    while (value := graph(client, cid))["trace_stale"] and time.monotonic() < deadline:
+        time.sleep(.05)
+    assert (value["trace_stale"], value["trace_pending"]) == (False, [])
+    assert int(flow(client, cid, B, card, B, "200.00")) in value["tracked_ids"]
+
+
+def test_answers_within_another_transaction_are_followed_together_after_it(client, database, make_case, monkeypatch):
+    """As the decision queue writes a model's: the case waits, and one pass follows them all, not the whole case."""
+    cid = two_books(client, make_case, "SYN queued answers")
+    trace_all(client, cid)
+    [group] = client.get(f"/api/context/{flow(client, cid, B, C, B)}", params={
+        "case_id": cid, "canvas_id": 0, "review": "true"}).json()["mirror_groups"]
+    asked = []
+    with monkeypatch.context() as patched:
+        patched.setattr(tracing, "refresh_later", asked.append)
+        for verdict in ("same", "separate", "same"):
+            with database.transaction():
+                mirror_pairs.decide(cid, group["group_key"], group["member_ids"], verdict, analysis_snapshot.revision(cid))
+            assert graph(client, cid)["trace_stale"] is True
+        # One undone whole leaves nothing to follow.
+        with pytest.raises(RuntimeError, match="synthetic"), database.transaction():
+            mirror_pairs.decide(cid, group["group_key"], group["member_ids"], "separate", analysis_snapshot.revision(cid))
+            raise RuntimeError("synthetic")
+    assert asked == [cid] * 4
+    assert client.post("/api/track/refresh", json={"case_id": cid}).json()["trace_stale"] is False
+    assert canvas(client, database, cid)[1] == []
+
+
+def test_an_answer_stands_when_its_tracing_fails(client, database, make_case, monkeypatch):
+    cid = two_books(client, make_case, "SYN failed following")
+    trace_all(client, cid)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("synthetic failure")
+    with monkeypatch.context() as patched:
+        patched.setattr(tracing, "rederive", broken)
+        patched.setattr(tracing, "refresh_later", lambda case_id: None)
+        pair(client, cid, "same")
+        assert database.q_raw("select verdict from mirror_decisions where case_id=?", [cid]) == [{"verdict": "same"}]
+        assert graph(client, cid)["trace_stale"] is True
+    client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
+    assert canvas(client, database, cid)[1] == []
+
+
+def test_a_restored_destination_with_its_open_question_stays_as_it_came(client, database, make_case):
+    """A package carries what a local answer drew, with the question, and no originals to prove it again."""
+    cid = make_case("SYN restored destination")
+    imported(client, cid, statement(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00"),
+                                    (DAY + "11:00:00", E, "出", "100.00")), "a.csv")
+    marked(client, cid, A)
+    anchor, chosen = flow(client, cid, B, A, A), flow(client, cid, A, E, A)
+    trace(client, cid, anchor)
+    database.x("update trace_requests set drawn_ids=? where case_id=?", [f"[{chosen}]", cid])
+    database.x("insert into tracked_flows(case_id,flow_id,canvas_id) values (?,?,0)", [cid, int(chosen)])
+    before = canvas(client, database, cid)
+    with database.transaction():
+        analysis_snapshot.invalidate(cid)
+    client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
+    assert canvas(client, database, cid) == before
+    assert len(before[0]) == 2 and len(before[1]) == 1
+
+
+@pytest.mark.parametrize("withdrawn", [False, True])
+def test_a_source_that_says_whose_a_number_is_changes_the_steps_of_records_already_there(
+        client, database, make_case, withdrawn):
+    """B pays 100 on to a card. A later ledger, of other days, states the card beside C's account: the payment
+    is one to C, a main account, and the step between B and C exists. Withdrawn, it does not."""
+    card = "6228480000000000917"
+    book = statement(B, (DAY + "09:00:00", A, "进", "100.00"), (DAY + "10:00:00", card, "出", "100.00")
+                     ).decode().replace(f"{card},,", f"{card},丙,").encode()
+    head = HEADER.replace("本方账号,", "本方账号,本方卡号,")
+    tied = f"{head}\n2026-01-05 10:00:00,{C},{card},丙,{E},戊,进,7.00,CNY,转账\n".encode()
+    cases = []
+    for name, files in (("SYN tied later", (book, tied)), ("SYN tied first", (tied, book))):
+        cid = make_case(name)
+        cases.append(cid)
+        imported(client, cid, statement(C, ("2026-01-03 10:00:00", E, "进", "8.00")), "c.csv")
+        marked(client, cid, C)
+        batches = {}
+        for index, content in enumerate(files):
+            batches[content] = imported(client, cid, content, f"{index}.csv")["result"]["batch_id"]
+            if content == book:
+                marked(client, cid, B)
+    later, first = cases
+    assert canvas(client, database, later) == canvas(client, database, first)
+    assert len(canvas(client, database, later)[0]) == 2
+    if withdrawn:
+        client.delete(f"/api/batches/{batches[tied]}", params={"case_id": first}).raise_for_status()
+        assert canvas(client, database, first)[0] == []
+
+
+def test_a_same_side_answer_settles_the_case_for_its_steps(client, database, make_case):
+    cid = make_case("SYN same side")
+    _upload(client, cid, "s.csv", _maybe(2))
+    [first, second] = [row["id"] for row in database.q_raw("select id from flows where case_id=? order by id", [cid])]
+    payer, payee = (database.q_raw("select payer_account,payee_account from flows where id=?", [first])[0][key]
+                    for key in ("payer_account", "payee_account"))
+    marked(client, cid, payee)
+    trace(client, cid, first)
+    _, _, _, pending = _state(client, cid)
+    assert len(pending) == 1
+    value = client.post("/api/track", json={"case_id": cid, "flow_ids": [first, second]})
+    value.raise_for_status()
+    [group] = graph(client, cid)["same_side_pending"]
+    for verdict in ("same", "open"):
+        client.post(f"/api/v1/cases/{cid}/same-side-decisions", json={
+            "group_key": group["group_key"], "member_ids": [str(first), str(second)], "verdict": verdict, "scope": "pair",
+            "analysis_revision": graph(client, cid)["analysis_revision"]}).raise_for_status()
+        assert graph(client, cid)["trace_stale"] is False
+
+
+def test_a_same_pair_answer_past_the_limit_waits_for_the_background(client, database, make_case, monkeypatch):
+    traced = two_books(client, make_case, "SYN over the limit")
+    trace_all(client, traced)
+    asked = []
+    with monkeypatch.context() as patched:
+        patched.setattr(tracing, "BATCH_STEP_LIMIT", 0)
+        patched.setattr(tracing, "refresh_later", asked.append)
+        pair(client, traced, "same")
+        assert (graph(client, traced)["trace_stale"], asked) == (True, [traced])
+    client.post("/api/track/refresh", json={"case_id": traced}).raise_for_status()
+    assert canvas(client, database, traced)[1] == []
+
+
+def test_withdrawing_one_of_two_exports_of_a_ledger_keeps_what_the_other_states(client, database, make_case):
+    book = [(DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00")]
+    both, one = make_case("SYN two exports"), make_case("SYN one export")
+    batch = imported(client, both, statement(A, *book), "first.csv")["result"]["batch_id"]
+    imported(client, both, statement(A, *book, (DAY + "12:00:00", E, "出", "5.00")), "second.csv")
+    imported(client, one, statement(A, *book, (DAY + "12:00:00", E, "出", "5.00")), "second.csv")
+    for cid in (both, one):
+        marked(client, cid, A)
+        trace(client, cid, flow(client, cid, B, A, A))
+    client.delete(f"/api/batches/{batch}", params={"case_id": both}).raise_for_status()
+    assert canvas(client, database, both) == canvas(client, database, one)
+
+
+# ---- a new reading of an original (upgrade re-read; a replaced registration shares its carry-over) ----
+
+def two_ledgers(client, make_case, name, *, last="50.00"):
+    """A: 100 in, 100 to D or 100 to E. C: 70 in, 70 to D, then ``last`` to E."""
+    cid = make_case(name)
+    imported(client, cid, statement(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00"),
+                                    (DAY + "11:00:00", E, "出", "100.00")), "a.csv")
+    imported(client, cid, statement(C, (DAY + "09:00:00", B, "进", "70.00"), (DAY + "10:00:00", D, "出", "70.00"),
+                                    (DAY + "11:00:00", E, "出", last)), "c.csv")
+    marked(client, cid, A, C)
+    return cid
+
+
+def traced_ledgers(client, make_case, name, **reading):
+    cid = two_ledgers(client, make_case, name, **reading)
+    anchor = flow(client, cid, B, A, A)
+    trace(client, cid, anchor)
+    trace(client, cid, flow(client, cid, B, C, C, "70.00"))
+    judge(client, cid, anchor, flow(client, cid, A, E, A))
+    return cid
+
+
+def reread(client, cid, monkeypatch, readings):
+    upgrade_amounts(monkeypatch, readings)
+    monkeypatch.setattr(tracing, "refresh_later", lambda case_id: None)
+    upgrade_reread.run_pending()
+    assert status(client, cid)["state"] == "current"
+    # Nothing decided on the old reading passes for current, and no file leaves with it.
+    assert graph(client, cid)["trace_stale"] is True
+    assert client.get("/api/export/tracked.xlsx", params={"case_id": cid}).status_code == 409
+    client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
+
+
+def test_a_new_reading_keeps_the_steps_and_judgments_whose_records_are_unchanged(client, database, make_case, monkeypatch):
+    cid = traced_ledgers(client, make_case, "SYN re-read")
+    before = canvas(client, database, cid)
+    assert before[1] == []
+    reread(client, cid, monkeypatch, {("amount", Decimal("50.00")): Decimal("70.00")})
+    fresh = traced_ledgers(client, make_case, "SYN read so from the start", last="70.00")
+    after = canvas(client, database, cid)
+    assert after == canvas(client, database, fresh)
+    # The changed ledger now offers two equal payments: a dot, and the one drawn before is off the canvas.
+    assert [item[2] for item in after[1]] == ["several_exact_amounts"]
+    detail = trace(client, cid, flow(client, cid, B, A, A))
+    assert detail["decision"] == {"status": "judged", "rule": "user_judgment"}
+    # The revert brings the former reading's tracing back.
+    revert_current(client, cid).raise_for_status()
+    client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
+    assert canvas(client, database, cid) == before
+
+
+def test_a_judgment_whose_record_reads_otherwise_shows_its_dot(client, database, make_case, monkeypatch):
+    cid = make_case("SYN re-read choice")
+    imported(client, cid, statement(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00"),
+                                    (DAY + "11:00:00", E, "出", "60.00")), "a.csv")
+    marked(client, cid, A)
+    anchor = flow(client, cid, B, A, A)
+    trace(client, cid, anchor)
+    imported(client, cid, statement(A, (DAY + "10:30:00", E, "出", "100.00")), "late.csv")
+    judge(client, cid, anchor, flow(client, cid, A, E, A, "60.00"))
+    assert graph(client, cid)["trace_pending"] == []
+    reread(client, cid, monkeypatch, {("amount", Decimal("60.00")): Decimal("65.00")})
+    [dot] = graph(client, cid)["trace_pending"]
+    assert (dot["anchor_id"], dot["reason"]) == (flow(client, cid, B, A, A), "judgment_record_gone")
+
+
+def test_a_record_the_user_removed_stays_off_after_a_new_reading(client, database, make_case, monkeypatch):
+    """The automatic step between two main accounts, less the destination the user took off."""
+    cid = make_case("SYN re-read removal")
+    imported(client, cid, statement(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", C, "出", "100.00"),
+                                    (DAY + "11:00:00", E, "出", "50.00")), "a.csv")
+    marked(client, cid, A, C)
+    chosen = int(flow(client, cid, A, C, A))
+    assert chosen in graph(client, cid)["tracked_ids"]
+    client.request("DELETE", "/api/track", json={"case_id": cid, "flow_ids": [chosen]}).raise_for_status()
+    before = canvas(client, database, cid)
+    reread(client, cid, monkeypatch, {("amount", Decimal("50.00")): Decimal("55.00")})
+    assert canvas(client, database, cid) == before
+
+
+# ---- a write no one followed ----
+
+def refusals(client, cid):
+    """Every export of the default canvas: its status, and the kind of refusal the page reads."""
+    picture = io.BytesIO()
+    Image.new("RGB", (4, 4), "white").save(picture, "PNG")
+    image = {"image": "data:image/png;base64," + base64.b64encode(picture.getvalue()).decode(), "case_id": cid, "canvas_id": 0}
+    value = graph(client, cid)
+    answers = [client.get("/api/export/tracked.xlsx", params={"case_id": cid}),
+               client.post("/api/export/graph.png", json=image), client.post("/api/export/graph.pdf", json=image),
+               client.post("/api/export/graph.html", json={
+                   "case_id": cid, "canvas_id": 0, "case_name": "SYN", "nodes": value["nodes"], "edges": value["edges"], "w": 800, "h": 600})]
+    return [(answer.status_code, answer.headers.get("X-FundsTrace-Canvas-Error")) for answer in answers]
+
+
+def test_a_write_that_no_one_followed_leaves_the_case_waiting_and_unexported(client, database, make_case):
+    """As when the program stops between a write and its tracing."""
+    cid, other = traced_ledgers(client, make_case, "SYN stopped between"), traced_ledgers(client, make_case, "SYN other case")
+    assert refusals(client, cid) == [(200, None)] * 4
+    before = canvas(client, database, cid)
+    with database.transaction():
+        analysis_snapshot.invalidate(cid)
+    assert graph(client, cid)["trace_stale"] is True
+    assert refusals(client, cid) == [(409, "revision")] * 4
+    assert refusals(client, other) == [(200, None)] * 4
+    # A canvas that holds no traced step rests on nothing that waits.
+    plain = client.post("/api/canvases/from-flows", json={"case_id": cid, "name": "SYN plain", "snapshot": {},
+                                                          "flow_ids": [int(flow(client, cid, C, D, C, "70.00"))]}).json()["canvas_id"]
+    assert client.get("/api/export/tracked.xlsx", params={"case_id": cid, "canvas_id": plain}).status_code == 200
+    tracing.refresh_all()
+    assert refusals(client, cid) == [(200, None)] * 4
+    assert canvas(client, database, cid) == before
+
+
+def test_a_canvas_saved_as_another_is_decided_again_too(client, database, make_case):
+    cid = make_case("SYN saved as")
+    imported(client, cid, statement(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00")), "a.csv")
+    marked(client, cid, A)
+    anchor = flow(client, cid, B, A, A)
+    trace(client, cid, anchor)
+    copy = client.post("/api/canvases/clone", json={"case_id": cid, "from_canvas": 0, "name": "SYN copy", "snapshot": {}}).json()["canvas_id"]
+    imported(client, cid, statement(A, (DAY + "11:00:00", E, "出", "100.00")), "e.csv")
+    default = graph(client, cid)
+    copied = client.get("/api/graph", params={"case_id": cid, "canvas_id": copy}).json()
+    assert (copied["tracked_ids"], copied["trace_pending"]) == (default["tracked_ids"], default["trace_pending"])
+    assert [int(key) for key in copied["tracked_ids"]] == [int(anchor)]

@@ -694,6 +694,8 @@ create table if not exists trace_status (
     stale boolean not null default false,
     updated_at timestamp default (current_timestamp at time zone 'UTC')
 );
+-- The write of the case (analysis_state.revision) those steps were decided on.
+alter table trace_status add column if not exists basis varchar;
 
 -- An import whose automatic drawing between main accounts did not complete:
 -- it is completed on the next start or opening of the case, as the import

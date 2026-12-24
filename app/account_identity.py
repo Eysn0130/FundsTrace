@@ -1822,7 +1822,9 @@ def _take_up(case_id, former=frozenset()):
     so that a reader fetches it.
     """
     from . import analysis_snapshot, db, event_resolution
+    from .services import tracing
     numbers = _marked(case_id) | set(former)
+    followed = tracing.follows_ledger(case_id)
     if numbers:
         _step()
         # Only the records of those numbers read otherwise now (``former``: the identities that stood
@@ -1833,6 +1835,9 @@ def _take_up(case_id, former=frozenset()):
     elif not db.q_raw("select 1 from ledger_identity_pairs where case_id=? limit 1", [case_id]):
         return
     analysis_snapshot.invalidate(case_id, refresh_source_index=False)
+    if followed and not numbers:
+        # A mark alone joins no record: the steps stand as they were decided.
+        tracing.settle(case_id)
 
 
 def _failed(case_id, error):
