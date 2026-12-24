@@ -194,7 +194,7 @@ it('names the imported file whose bytes a member repeats', () => {
   summary.members = ['worksheets/0001', 'worksheets/0002'].map(sheet => ({ ...summary.members[0], member_path: `内/甲.xls/${sheet}`, role: 'table' }))
     .concat([{ ...summary.members[0], member_path: '乙.csv', role: 'table' }]);
   summary.documents = summary.members.slice(0, 2).map((member, index) => ({ member_path: member.member_path, sheet: `表${index + 1}` }));
-  const repeat = (member_path: string, filename: string) => ({ member_path, filename, source_member: 'worksheets/0001' });
+  const repeat = (member_path: string, filename: string): { member_path: string; filename: string; source_member: string; archive?: string } => ({ member_path, filename, source_member: 'worksheets/0001' });
   const names = (member_repeats: ReturnType<typeof repeat>[]) => {
     summary.member_repeats = member_repeats;
     const found: Record<string, string | undefined> = {};
@@ -203,7 +203,8 @@ it('names the imported file whose bytes a member repeats', () => {
     return found;
   };
   expect(names([repeat('内/甲.xls/worksheets/0001', '单独.xls'), repeat('内/甲.xls/worksheets/0002', '单独.xls')]))
-    .toMatchObject({ '甲.xls': '单独.xls', 表1: '单独.xls', '乙.csv': undefined, '资料.zip': undefined });
+    .toMatchObject({ '甲.xls': '「单独.xls」', 表1: '「单独.xls」', '乙.csv': undefined, '资料.zip': undefined });
+  expect(names([{ ...repeat('乙.csv', '乙.csv'), archive: '旧包.zip' }])).toMatchObject({ '乙.csv': '「旧包.zip」里的「乙.csv」' });
   // A workbook only one sheet of which repeats is not that file.
-  expect(names([repeat('内/甲.xls/worksheets/0001', '单独.xls')])).toMatchObject({ '甲.xls': undefined, 表1: '单独.xls', 表2: undefined });
+  expect(names([repeat('内/甲.xls/worksheets/0001', '单独.xls')])).toMatchObject({ '甲.xls': undefined, 表1: '「单独.xls」', 表2: undefined });
 });

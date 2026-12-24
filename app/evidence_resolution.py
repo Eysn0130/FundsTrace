@@ -1686,9 +1686,11 @@ def registered_copies(case_id, plan, copied, excluded=()):
     """The flows the ``copied`` rows are already registered on, as ``(links, conflicting)``.
 
     ``links``: {record number: flow id} of each row whose very bytes and
-    physical row wrote that active flow with the same facts. ``conflicting``:
-    rows whose bytes are registered under other facts: neither a second
-    payment nor that one.
+    physical row an active source registered on that flow, read as they are
+    read now: with the facts of the flow, or with those the source recorded
+    when it joined a flow stated otherwise (a placeholder number, ``T`` in a
+    time). ``conflicting``: the other ones, registered under other facts:
+    neither a second payment nor that one.
     """
     from . import importer, table_import
     from .import_staging import record_map
@@ -1699,13 +1701,14 @@ def registered_copies(case_id, plan, copied, excluded=()):
     wanted = store.mapping() if store is not None else {}
 
     def facts(row, **options):
-        return importer._row_key(row, **options), row.get("self_account") or "", row.get("self_name") or ""
+        return (importer._row_key(row, **options), importer._posting_key(row, **options),
+                row.get("self_account") or "", row.get("self_name") or "")
 
     for row in plan["rows"]:
         if (number := row["_source_row"]) in copied:
             record = records[number]
             key = members[record["member_path"]], record["source_row"]
-            wanted[key] = [*wanted.get(key, ()), (number, facts(row, default_currency="CNY"))]
+            wanted[key] = [*wanted.get(key, ()), (number, facts(row, default_currency="CNY"), table_import.flow_digest(row))]
     links, met = {}, set()
     cursor = db.con().execute(f"""
         with wanted as materialized (
@@ -1714,42 +1717,55 @@ def registered_copies(case_id, plan, copied, excluded=()):
             where m.case_id=$cid and op.active and m.sha256 in (select unnest($digests::varchar[]))
               and m.source_id not in (select unnest($excluded::varchar[]))
         ), linked as materialized (
-            select w.sha256,r.source_row,f.flow_id from import_records r join wanted w using(source_id,member_path)
+            select w.sha256,r.source_row,json_extract_string(r.details_json,'$.flow_sha256') observed,f.flow_id
+            from import_records r join wanted w using(source_id,member_path)
             join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
             where r.case_id=$cid and r.disposition in ('imported','duplicate')
         )
-        select l.sha256,l.source_row,l.flow_id,{",".join("v." + field for field in fields)}
+        select l.sha256,l.source_row,l.observed,l.flow_id,{",".join("v." + field for field in fields)}
         from flows v join linked l on v.id=l.flow_id where v.case_id=$cid""",
         {"cid": case_id, "digests": sorted(set(members.values())), "excluded": sorted(excluded)})
     while batch := cursor.fetchmany(1024):
-        for digest, position, flow_id, *values in batch:
+        for digest, position, observed, flow_id, *values in batch:
             stored = None
-            for number, own in wanted.get((digest, position), ()):
+            for number, own, reading in wanted.get((digest, position), ()):
                 met.add(number)
                 stored = stored or facts(dict(zip(fields, values)))
-                if own == stored:
+                if own == stored or own[1:] == stored[1:] and reading == observed:
                     links[number] = min(flow_id, links.get(number, flow_id))
-    if copied - met:
-        from .services.cases import ServiceError
-        raise ServiceError(409, "evidence_context_overlap", "相同原件已有未确定的来源范围，本次补充上下文无法安全衔接，未重复入账；请仅补辅助资料，或在新案件导入完整目录")
-    return links, met - links.keys()
+    return links, set(copied) - links.keys()
+
+
+# Plan key: what ``repeated_members`` found when the plan was bound to its case.
+MEMBER_REPEATS = "_member_repeats"
 
 
 def repeated_members(case_id, plan, excluded=()):
-    """{table member path: the imported file its bytes repeat}, the earliest import of each."""
+    """{table member path: (file name, its archive or None, member path)} of the earliest import of the same bytes."""
+    from . import table_archive, table_import
     members = {member["member_path"]: member["sha256"] for member in plan["members"]
                if member.get("role", "table") in ("table", "transaction")}
     if not members:
         return {}
     first = {}
-    for digest, filename, path in db.con().execute("""
-            select m.sha256,s.filename,m.member_path from import_members m
+    for digest, filename, path, shown in db.con().execute("""
+            select m.sha256,s.filename,m.member_path,json_extract_string(u.result_json,['$.table_summary.member_names'])[1]
+            from import_members m
             join import_sources s using(case_id,source_id) join import_source_operations op using(case_id,source_id)
+            left join import_sessions u on u.case_id=m.case_id and u.import_id=m.source_id
             where m.case_id=? and op.active and m.role in ('table','transaction')
               and m.sha256 in (select unnest(?::varchar[])) and m.source_id not in (select unnest(?::varchar[]))
             order by s.imported_at,m.source_id,m.member_path""",
             [case_id, sorted(set(members.values())), sorted(excluded)]).fetchall():
-        first.setdefault(digest, (filename, path))
+        if digest in first:
+            continue
+        if path == "table.csv" or path.startswith("worksheets/"):
+            first[digest] = filename, None, path
+            continue
+        # A name an old packer wrote in GBK is shown as the import showed it.
+        written = json.loads(shown or "{}").get(path, path)
+        inner = table_import.archive_workbook_path(written) or written
+        first[digest] = inner.rsplit("/", 1)[-1], None if filename == table_archive.DIRECTORY_ORIGINAL else filename, path
     return {path: first[digest] for path, digest in members.items() if digest in first}
 
 

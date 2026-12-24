@@ -913,6 +913,9 @@ def _table_history_conflicts(plan, rows, stats, conflicting, *, basis=table_impo
         # A row an earlier structure reading registered as the same money is
         # that flow again (F75): only its text or balance differs.
         conflicting = {number for number in conflicting if number not in linked}
+    if copies := plan.get(_REGISTERED_COPIES):
+        # Read as its registered row is, whatever its flow states in another file's words.
+        conflicting = set(conflicting).difference(copies)
     if not conflicting:
         return
     _note_history_admission(plan, conflicting, basis, rows)
@@ -952,6 +955,21 @@ def _ordinary_csv_member(profile, source, member):
     """The same closed text-CSV eligibility used by D01, never an Excel alias."""
     from app.table_cancellation_links import ordinary_csv_member
     return ordinary_csv_member(profile, source, member)
+
+
+def _beside_registered_copies(case_id, plan, conflicting, excluded):
+    """``conflicting`` without the rows an active source registered from these bytes with this very reading.
+
+    Such a source joined a flow stated in another file's words (``T`` in a
+    time): the file imported again joins it alike, instead of waiting.
+    """
+    if not conflicting:
+        return conflicting
+    links, conflicting = evidence_resolution.registered_copies(case_id, plan, set(conflicting), excluded)
+    if links:
+        plan["_trial_occurrence_links"] = {**plan.get("_trial_occurrence_links", {}), **links}
+        plan[_REGISTERED_COPIES] = sorted({*plan.get(_REGISTERED_COPIES, ()), *links})
+    return conflicting
 
 
 def _bind_archive_header_history(case_id, plan, rows, stats, source, excluded=()):
@@ -1057,6 +1075,7 @@ def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excl
                 or physical in exact and exact[physical] != value
                 or bridged in bridge and bridge[bridged] != value):
             conflicting.add(number)
+    conflicting = _beside_registered_copies(case_id, plan, conflicting, excluded)
     _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
 
 
@@ -1348,6 +1367,7 @@ def _bind_table_history(case_id, plan, rows, stats, matched, excluded=()):
             if row is not None and importer._row_key(dict(zip(fields, facts))) != importer._row_key(row, default_currency="CNY"):
                 conflicting.add(row["_source_row"])
         batch = cursor.fetchmany(1024)
+    conflicting = _beside_registered_copies(case_id, plan, conflicting, excluded)
     _table_history_conflicts(plan, rows, stats, conflicting)
 
 
@@ -1565,8 +1585,8 @@ def _remember_posting_overlap(request, plan):
         request[same_ledger_repeat.SESSION_KEY] = same_ledger_repeat.shown(plan)
 
 
-# Plan key: {member path: (file name, member path) of the imported file it repeats byte for byte}.
-_MEMBER_REPEATS = "_member_repeats"
+# Plan key: the rows of this upload written as the registered rows they repeat byte for byte.
+_REGISTERED_COPIES = "_registered_copies"
 
 
 def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=()):
@@ -1584,18 +1604,23 @@ def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(
     else:
         plan.pop("_trial_occurrence_links", None)
     copied = evidence_resolution.reject_historical_overlap(case_id, plan, excluded_sources)
+    plan.pop(_REGISTERED_COPIES, None)
     if copied:
         # A file this case already imported adds nothing; the other files go on.
         links, conflicting = evidence_resolution.registered_copies(case_id, plan, copied, excluded_sources)
+        if conflicting and excluded_sources:
+            # A replacement never turns rows that counted into held ones.
+            raise ServiceError(409, "evidence_context_overlap", _errors["evidence_context_overlap"])
+        plan[_REGISTERED_COPIES] = sorted(links)
         plan["_trial_occurrence_links"] = {**plan.get("_trial_occurrence_links", {}), **links}
         _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
     # Check again in the commit transaction. Only the same-original checks
     # below can be skipped; the caller still compares cross-file postings.
     matched = _matching_member_digests(case_id, plan)
-    plan.pop(_MEMBER_REPEATS, None)
+    plan.pop(evidence_resolution.MEMBER_REPEATS, None)
     if matched:
         if repeats := evidence_resolution.repeated_members(case_id, plan, excluded_sources):
-            plan[_MEMBER_REPEATS] = repeats
+            plan[evidence_resolution.MEMBER_REPEATS] = repeats
         # A row an earlier structure reading registered differently names
         # its own remedy (withdraw the old source), ahead of the generic hold.
         _bind_reading_history(case_id, plan, rows, stats, excluded_sources)
@@ -1766,9 +1791,10 @@ def _table_summary(plan, filename=None):
             **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
             **({"member_names": plan[table_archive.MEMBER_NAMES_KEY]} if plan.get(table_archive.MEMBER_NAMES_KEY) else {}),
             **({"member_failures": failures} if failures else {}),
-            **({"member_repeats": [{"member_path": path, "filename": name, "source_member": member}
-                                   for path, (name, member) in sorted(plan[_MEMBER_REPEATS].items())]}
-               if plan.get(_MEMBER_REPEATS) else {}),
+            **({"member_repeats": [{"member_path": path, "filename": name, **({"archive": archive} if archive else {}),
+                                    "source_member": member}
+                                   for path, (name, archive, member) in sorted(plan[evidence_resolution.MEMBER_REPEATS].items())]}
+               if plan.get(evidence_resolution.MEMBER_REPEATS) else {}),
             **({"documents_kept": kept} if kept else {}),
             **({"question_counts": question_counts} if question_counts else {}),
             "mapping_evidence": [{key: str(value) for key, value in entry.items()}
@@ -2719,7 +2745,7 @@ def _directory_preview_sync(cancelled, case_id, files, surface, intake_trial=Fal
                         if size > table_archive.MAX_MEMBER_BYTES or total > _max_upload:
                             raise ServiceError(400, "file_too_large", "目录原件累计超过300MB或单文件超过256MB，请分包上传")
                         target.write(block)
-        return _upload_sync(cancelled, case_id, source, "目录原件.zip", surface, True, intake_trial, trial_members=intake_trial)
+        return _upload_sync(cancelled, case_id, source, _DIRECTORY_ORIGINAL, surface, True, intake_trial, trial_members=intake_trial)
 
 
 async def upload_directory(case_id, files, *, surface="v1", intake_trial=False, receive=None, preview_id=None):
@@ -5825,7 +5851,7 @@ def recover_staged_uploads():
 
 
 # The name a folder preview gives the original it registers.
-_DIRECTORY_ORIGINAL = "目录原件.zip"
+_DIRECTORY_ORIGINAL = table_archive.DIRECTORY_ORIGINAL
 # The interrupted import a redo's own preview of the retained original belongs to.
 _REDO_PROBE_OF = "_redo_probe_of"
 # Transaction-local revocation target, never a submitted column revision.

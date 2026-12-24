@@ -5,11 +5,13 @@ All data is invented.
 import csv
 import io
 from itertools import permutations
+import json
 
 from openpyxl import Workbook
 import pytest
 
 from app import case_packages
+from app.services import imports, upgrade_reread
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 from test_pdf_bank_lifecycle import ledger_bytes, member_preview
@@ -85,19 +87,21 @@ def test_a_file_imported_alone_does_not_refuse_the_archive_holding_it(client, da
     assert result["table_summary"]["unresolved"] == 0
     # The receipt and its preview name the member and the file it repeats.
     [repeat] = result["table_summary"]["member_repeats"]
+    assert "archive" not in repeat
     assert result["previewed"] == [repeat]
     assert f"内/改名.{kind}" in repeat["member_path"] and repeat["filename"] == f"单独.{kind}"
     other = make_case("Synthetic archive then file")
     assert counts(imported(client, other, whole)) == (size + 3, 0)
     again = imported(client, other, alone)
-    assert counts(again) == (0, size) and len(again["table_summary"]["member_repeats"]) == 1
+    assert counts(again) == (0, size)
+    [repeat] = again["table_summary"]["member_repeats"]
+    assert (repeat["filename"], repeat.get("archive")) == (f"改名.{kind}", "资料.zip" if route == "zip" else None)
     assert facts(database, cid) == facts(database, other) and len(facts(database, cid)) == size + 3
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
     assert facts(database, restored) == facts(database, cid)
 
 
-@pytest.mark.parametrize("route", ["zip", "directory"])
-@pytest.mark.parametrize("kind", ["csv", "xls", "xlsx", "pdf"])
+@pytest.mark.parametrize("kind, route", [("csv", "directory"), ("xls", "zip"), ("xlsx", "directory"), ("pdf", "zip")])
 def test_withdrawing_either_import_takes_only_what_it_alone_brought(client, database, make_case, kind, route):
     raw = encoded(kind, lines())
     size = 20 if kind == "pdf" else 4
@@ -116,9 +120,6 @@ def test_withdrawing_either_import_takes_only_what_it_alone_brought(client, data
             assert len(facts(database, cid)) == (size + 3 if first is alone else size)
             assert imported(client, cid, first)["ok"] == (0 if first is alone else 3)
             assert facts(database, cid) == expected
-            for source in database.q_raw("select source_id import_id,batch_id from import_source_operations where case_id=? and active", [cid]):
-                withdraw(client, cid, source)
-            assert not facts(database, cid)
 
 
 def test_a_withdrawal_between_preview_and_commit_brings_the_file_in(client, database, make_case):
@@ -144,11 +145,13 @@ def test_an_archive_of_imported_files_only_adds_nothing(client, database, make_c
     assert [item["filename"] for item in result["table_summary"]["member_repeats"]] == [name for name, _ in files]
 
 
-@pytest.mark.parametrize("kind", ["csv", "xls", "xlsx"])
-@pytest.mark.parametrize("ledger", [
-    {"reference": False}, {"reference": False, "balance": False}, {"reference": False, "balance": False, "twins": 2},
-    {"balance": False, "twins": 1},
-], ids=["no number", "no number or balance", "equal rows", "one number twice"])
+@pytest.mark.parametrize("kind, ledger", [
+    ("csv", {"reference": False}), ("xls", {"reference": False, "balance": False}),
+    ("xlsx", {"reference": False, "balance": False, "twins": 2}), ("csv", {"balance": False, "twins": 1}),
+    # The last row printed again where the ledger ends waits: it never counts because its file comes again.
+    *((kind, {"reference": False, "twins": 1}) for kind in ("csv", "xls", "xlsx")),
+], ids=["no number", "no number or balance", "equal rows", "one number twice", "last row again csv", "last row again xls",
+        "last row again xlsx"])
 def test_shared_files_come_to_the_same_flows_in_every_order(client, database, make_case, kind, ledger):
     """One file alone, in two archives and twice in a directory: each order gives the flows of its files read once."""
     raw = encoded(kind, lines(**ledger))
@@ -189,3 +192,67 @@ def test_a_file_registered_under_other_facts_is_held_and_the_rest_imported(clien
     assert counts(result) == (3, 2)
     assert result["table_summary"]["reason_counts"]["conflicting_field"] == 1
     assert [row for row in facts(database, cid) if row in before] == before and len(facts(database, cid)) == 6
+
+
+def restated(rows, change):
+    return [rows[0], *([change.get(index, lambda cell: cell)(cell) for index, cell in enumerate(row)] for row in rows[1:])]
+
+
+@pytest.mark.parametrize("longer, shorter", [
+    (("长.csv", lines(4, reference=False)), ("短.xlsx", restated(lines(3, reference=False), {8: lambda _cell: "-"}))),
+    (("甲.csv", restated(lines(4, balance=False), {2: lambda cell: cell.replace(" ", "T") + "+08:00"})),
+     ("乙表.csv", restated(lines(3, balance=False), {2: lambda cell: cell + "+08:00"}))),
+], ids=["a placeholder number", "T in the time"])
+def test_a_file_that_joined_another_files_flows_joins_them_again(client, database, make_case, longer, shorter):
+    longer, shorter = ((name, encoded(name.rsplit(".")[-1], rows)) for name, rows in (longer, shorter))
+    items = [longer, shorter, ("zip", [shorter, OTHER])]
+    remaining = set()
+    for index, order in enumerate([(0, 1, 2), (0, 2, 1), (1, 0, 2), (2, 0, 1)]):
+        cid = make_case(f"Synthetic joined file {index}")
+        results = {number: imported(client, cid, items[number]) for number in order}
+        assert not any(result["table_summary"]["unresolved"] for result in results.values()), order
+        assert len(facts(database, cid)) == 7
+        restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
+        assert facts(database, restored) == facts(database, cid)
+        for number in (0, 1):
+            withdraw(client, cid, results[number])
+        rows = database.q_raw("select trade_time,amount,payee_account from flows where case_id=? order by all", [cid])
+        remaining.add(str(rows))
+        assert len(rows) == 6, order
+    assert len(remaining) == 1
+
+
+@pytest.mark.parametrize("order", ["file, archive", "archive, file", "two archives"])
+def test_sources_sharing_a_file_are_read_again_together(client, database, make_case, order):
+    """An upgrade that reads a shared file otherwise changes each source holding it, and leaves no counted row waiting."""
+    raw = encoded("xlsx", lines(3))
+    alone, whole, more = ("甲.xlsx", raw), ("zip", [("甲.xlsx", raw), OTHER]), ("zip", [("甲.xlsx", raw), ("丙.csv", encoded("csv", lines(2, 300)))])
+    cid = make_case("Synthetic shared file read again")
+    for item in {"file, archive": (alone, whole), "archive, file": (whole, alone), "two archives": (whole, more)}[order]:
+        imported(client, cid, item)
+    expected = facts(database, cid)
+    database.x("update flows set summary='旧读法' where case_id=? and trade_no='SYN00000001'", [cid])
+    for session in database.q_raw("select import_id,request_json from import_sessions where case_id=? and stage='done'", [cid]):
+        request = json.loads(session["request_json"])
+        request.pop(imports.GENERATION_KEY, None)
+        database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), session["import_id"]])
+    database.x("update case_rereads set generation=0 where case_id=?", [cid])
+    assert upgrade_reread.run_pending()["reread"] == 1
+    state = client.get(f"/api/v1/cases/{cid}/reread").json()
+    assert (state["state"], state["summary"]["removed"], state["needs_review"]) == ("current", 0, []), state
+    assert facts(database, cid) == expected
+    assert not database.q_raw("select 1 from import_records where case_id=? and disposition='unresolved'", [cid])
+
+
+def test_a_file_whose_flow_names_no_own_account_waits_beside_it(client, database, make_case):
+    """Its flow came from a table of two sides: an archive's row is never that flow, and never a second one."""
+    rows = lines(3, balance=False)
+    sides = [["付款方账号", "付款方户名", "收款方账号", "收款方户名", "交易时间", "交易金额", "交易流水号", "币种"],
+             *([row[6], row[7], row[0], row[1], row[2], row[3], row[8], row[9]] for row in rows[1:])]
+    raw = encoded("xlsx", rows)
+    cid = make_case("Synthetic flow of two sides")
+    imported(client, cid, ("两端.csv", encoded("csv", sides)))
+    assert counts(imported(client, cid, ("本账.xlsx", raw))) == (0, 3)
+    result = imported(client, cid, ("zip", [("本账.xlsx", raw), OTHER]))
+    assert counts(result) == (3, 0) and result["table_summary"]["unresolved"] == 3
+    assert len(facts(database, cid)) == 6

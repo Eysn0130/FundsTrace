@@ -139,6 +139,10 @@ UPLOAD_NOTES_KEY = "_upload_currency_notes"
 UPLOAD_KEPT_KEY = "_upload_kept"
 
 
+# The name a chosen directory is stored under; the user never named a file so.
+DIRECTORY_ORIGINAL = "目录原件.zip"
+
+
 def nothing_kept_message(unread):
     listed = "；".join(f"{path}（{reason}）" for path, reason in unread[:5])
     return f"压缩包或文件夹中的文件都已损坏、加密、为空或文字编码无法识别，没有可以收下的资料：{listed}"

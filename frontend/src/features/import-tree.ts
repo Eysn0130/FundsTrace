@@ -9,7 +9,7 @@ export interface ImportTreeNode {
   attachment?: boolean;
   /** The member could not be read; it was retained and not imported. */
   failure?: string;
-  /** The already imported file whose bytes every table of this one repeats. */
+  /** The already imported file whose bytes every table of this one repeats, as shown. */
   repeats?: string;
   containsAttachments?: boolean;
   sizeBytes?: number;
@@ -35,7 +35,7 @@ export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
     const members = summary?.members ?? [];
     const membersByPath = new Map(members.map(member => [member.member_path, member]));
     const failures = new Map((tableSummary?.member_failures ?? []).map(failure => [failure.member_path, failure.reason]));
-    const repeats = new Map((tableSummary?.member_repeats ?? []).map(repeat => [repeat.member_path, repeat.filename]));
+    const repeats = new Map((tableSummary?.member_repeats ?? []).map(repeat => [repeat.member_path, `${repeat.archive ? `「${repeat.archive}」里的` : ''}「${repeat.filename}」`]));
     // Display only: an archive member's name as written (a GBK name read as cp437). Paths stay raw.
     const memberNames = tableSummary?.member_names ?? {};
     for (const member of members) {
