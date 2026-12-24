@@ -497,6 +497,66 @@ def transaction():
                 finally:
                     state.rollback_only = False
 
+
+# Taken to open or close the time canvases may be saved beside a long write, and for each such save.
+_canvas_gate = threading.Lock()
+# What such saves may still add to the engine's one budget, in characters; none outside that time. The engine
+# keeps every version saved until the long write ends, and has no memory to spare for a write at its limit.
+CANVASES_BESIDE = 32 * 1024**2
+_canvases_beside = 0
+
+
+@contextmanager
+def canvases_beside():
+    """Inside the transaction of a long write that uses no canvas row: until this ends, which is before that
+    write commits, ``canvas_write`` does not wait for it."""
+    global _canvases_beside
+    with _canvas_gate:
+        _canvases_beside = CANVASES_BESIDE
+    try:
+        yield
+    finally:
+        with _canvas_gate:
+            _canvases_beside = 0
+
+
+def canvas_write(operation, size=0):
+    """``operation(connection)`` in one transaction. It may read ``cases`` and ``canvases`` and write ``canvases``,
+    by ``size`` characters.
+
+    Saving a canvas needs a few rows of its own, and waited minutes while an import of a large case held the
+    writers' lock. While the holder says so (``canvases_beside``) it runs on a connection of its own instead:
+    nobody else can write then, a case or canvas cannot be deleted, and the two transactions share no row.
+    Once what was saved beside the holder reaches ``CANVASES_BESIDE``, or memory is short, it waits as before.
+    """
+    global _canvases_beside
+    _require_writable()
+    if getattr(_transaction_state, "depth", 0):
+        with transaction() as connection:
+            return operation(connection)
+    beside = True
+    while not _lock.acquire(timeout=0.1 if beside else -1):
+        with _canvas_gate:
+            if _canvases_beside <= size:
+                continue
+            connection = _connect(DB_PATH)
+            try:
+                connection.execute("begin transaction")
+                result = operation(connection)
+                _canvases_beside -= size
+                connection.execute("commit")
+                return result
+            except (duckdb.OutOfMemoryException, duckdb.TransactionException):
+                beside = False  # Rolled back. A commit short of memory is a TransactionException.
+            finally:
+                connection.close()  # An open transaction is rolled back.
+    try:
+        with transaction() as connection:
+            return operation(connection)
+    finally:
+        _lock.release()
+
+
 SCHEMA = """
 create sequence if not exists flow_seq;
 create sequence if not exists batch_seq;
