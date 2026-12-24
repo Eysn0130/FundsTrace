@@ -420,7 +420,7 @@ def _recorded_elsewhere(case_id, ids):
             rivals.append((row, close, mine["self_account"], {mine["self_name"], mine[close + "_name"]}, mine["id"]))
     if not rivals:
         return set()
-    own = {row_id: counterparty_numbers.own_numbers(case_id, SimpleNamespace(id=row_id)) for *_, row_id in rivals}
+    own = {row_id: counterparty_numbers.own_numbers(case_id, SimpleNamespace(id=row_id)) for row_id in {item[-1] for item in rivals}}
     return {row_id for named, (row, close, *_, row_id) in zip(
                 pair_assessed._naming_others(case_id, [item[:4] for item in rivals]), rivals)
             if not (named and all(counterparty_numbers.excludes_own(row[key], own[row_id])
