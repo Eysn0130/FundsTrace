@@ -1089,14 +1089,14 @@ def _query(sql, params=None):
     from . import db
     if getattr(db._transaction_state, "depth", 0):
         return db.q_raw(sql, params)
-    with db.background_transaction(_step, _patience()):
+    with db.import_transaction(single_thread=True):
         return db.q_raw(sql, params)
 
 
 def _run(sql, params=None):
     """``_query`` for a statement that returns no rows."""
     from . import db
-    with nullcontext() if getattr(db._transaction_state, "depth", 0) else db.background_transaction(_step, _patience()):
+    with nullcontext() if getattr(db._transaction_state, "depth", 0) else db.import_transaction(single_thread=True):
         db.x(sql, params)
 
 
@@ -2239,21 +2239,9 @@ def _reading():
     return POLICY if mode() == "on" else f"{POLICY}+{mode()}"
 
 
-# How long a background reading of a large case waits for open pages before it does without the borrowed memory.
-READER_WAIT_SECONDS = 60
-# How long the thread of a finished write does, before it leaves the reading to the worker.
-WRITER_WAIT_SECONDS = 10
-
-
 def _step():
     if _cancel.is_set() and threading.current_thread() is _worker:
         raise _Cancelled
-
-
-def _patience():
-    """How long one statement waits for open pages: the worker as long as they read; a writer that reports
-    to the user leaves the read to the worker instead (``read_now``)."""
-    return None if threading.current_thread() is _worker else WRITER_WAIT_SECONDS
 
 
 def _read(case_id):
@@ -2268,69 +2256,53 @@ def _read(case_id):
     count each record as written.
     """
     from . import db
-    from .services import upgrade_reread
+    from .services import tracing, upgrade_reread
     # Asked to stop, the worker touches the database no more: it may be closing (``stop``).
     _step()
-    # As much memory as the import that wrote the case: a large case has the local models make way. Pages
-    # still reading are waited for without the writers' lock, so that nothing the user does waits behind this.
-    large, nested = upgrade_reread.large_write(case_id), getattr(db._transaction_state, "depth", 0)
-    until = monotonic() + (READER_WAIT_SECONDS if _patience() is None else _patience())
-    while large and not nested and monotonic() < until:
-        _step()
-        if not db.readers_gone(1):
-            continue
-        # A page that opened since is given a second: the models stopped for the loan are not stopped in vain.
-        with db.memory_headroom("ledger_identity", relieve=True, wait=1) as lent:
-            if lent is not None:
-                return _read_under(case_id)
-    with nullcontext() if nested else db.memory_headroom("ledger_identity", relieve=large, wait=False):
-        _read_under(case_id)
-
-
-def _read_under(case_id):
-    """``_read`` under the memory it borrowed."""
-    from . import db
-    from .services import tracing
-    with db.transaction():
-        _step()
-        if not db.q_raw("""select 1 from cases c left join ledger_identity_state s on s.case_id=c.id
-                where c.id=? and (coalesce(s.policy,'')<>? or s.recheck is not null)""", [case_id, _reading()]):
-            return
-        with _guard:
-            if case_id in _tried:
-                return
-            _tried.add(case_id)
-        begun = _written(case_id)
-    # The comparison reads the whole case one statement at a time, each in a short transaction of
-    # its own: writers and readers go between two. What it read is stored only where no write came
-    # between (the analysis revision and the state the case was read from are as they were).
-    compared = _compared(case_id)
-    _step()
-    with db.background_transaction(_step, _patience()):
-        _step()
-        if _written(case_id) != begun:
-            # Compared across a write: the case is read again from the start.
-            with _guard:
-                _tried.discard(case_id)
-            _queue([case_id])
-            return
-        # Identities that stood through the write (it touched none of their numbers) stand on until
-        # those read now are taken up: both in this one transaction, so that a failure leaves the
-        # identities and everything derived under them as they were.
-        stood = bool(db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?",
-                              [case_id, POLICY]))
-        former = _marked(case_id) if stood else set()
-        refresh(case_id, compared)
-        if stood and _taking_up(case_id):
-            _take_up(case_id, former)
-    if mode() != "on":
-        return
-    if not stood:
-        _step()
-        with db.background_transaction(_step, _patience()):
+    # As much memory as the import that wrote the case: a large case has the local models make way.
+    budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
+        "ledger_identity", relieve=upgrade_reread.large_write(case_id))
+    with budget:
+        with db.transaction():
             _step()
-            if _taking_up(case_id):
-                _take_up(case_id)
+            if not db.q_raw("""select 1 from cases c left join ledger_identity_state s on s.case_id=c.id
+                    where c.id=? and (coalesce(s.policy,'')<>? or s.recheck is not null)""", [case_id, _reading()]):
+                return
+            with _guard:
+                if case_id in _tried:
+                    return
+                _tried.add(case_id)
+            begun = _written(case_id)
+        # The comparison reads the whole case one statement at a time, each in a short transaction of
+        # its own: writers and readers go between two. What it read is stored only where no write came
+        # between (the analysis revision and the state the case was read from are as they were).
+        compared = _compared(case_id)
+        _step()
+        with db.import_transaction(single_thread=True):
+            _step()
+            if _written(case_id) != begun:
+                # Compared across a write: the case is read again from the start.
+                with _guard:
+                    _tried.discard(case_id)
+                _queue([case_id])
+                return
+            # Identities that stood through the write (it touched none of their numbers) stand on until
+            # those read now are taken up: both in this one transaction, so that a failure leaves the
+            # identities and everything derived under them as they were.
+            stood = bool(db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?",
+                                  [case_id, POLICY]))
+            former = _marked(case_id) if stood else set()
+            refresh(case_id, compared)
+            if stood and _taking_up(case_id):
+                _take_up(case_id, former)
+        if mode() != "on":
+            return
+        if not stood:
+            _step()
+            with db.import_transaction(single_thread=True):
+                _step()
+                if _taking_up(case_id):
+                    _take_up(case_id)
     if tracing.needs_refresh(case_id):
         tracing.refresh_later(case_id)
 
@@ -2684,11 +2656,6 @@ def read_now(case_id):
         return
     try:
         _read(case_id)
-    except db.PagesReading:
-        # The write is reported now; the case stays unread until the worker has come to it.
-        with _guard:
-            _tried.discard(case_id)
-        _queue([case_id])
     except Exception as error:  # noqa: BLE001 - the write stands
         _failed(case_id, error)
 

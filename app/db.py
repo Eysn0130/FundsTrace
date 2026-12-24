@@ -6,8 +6,7 @@ import json
 import os
 import sys
 import threading
-import time
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager
 
 import duckdb
 
@@ -361,8 +360,8 @@ def memory_headroom(reason: str, *, relieve=False, wait=True):
     re-read or revert, or a restart, puts back the one from before.
     A read snapshot open elsewhere (which a reader may keep until this write
     returns) is waited for no longer than ``wait`` seconds (True: until it
-    closes; False: not at all), and so is another borrower: then nothing is
-    borrowed, and the context yields None.
+    closes; False: not at all): then nothing is borrowed, and the context
+    yields None.
     """
     global _active_headroom, _headroom_text
     _require_writable()
@@ -393,12 +392,7 @@ def memory_headroom(reason: str, *, relieve=False, wait=True):
             raise RuntimeError("memory headroom is set outside a transaction")
         # The startup's own rebuilds hold the writers' lock (``con`` opening the database): they borrow
         # only where no other borrower holds the loan, rather than wait for it out of order.
-        # One that waits for no page, or only so long, waits for another's loan no longer either.
-        if _lock._is_owned() or wait is False:
-            lent = _loans.acquire(blocking=False)
-        else:
-            lent = _loans.acquire(timeout=-1 if wait is True else float(wait))
-        if not lent:
+        if not _loans.acquire(blocking=not _lock._is_owned()):
             yield None
             return
         lending = True
@@ -474,8 +468,7 @@ def _headroom(reason, *, wait=True):
         if target != previous:
             raised_text = None
             try:
-                # Without the writers' lock while a page reads: other writes go on under the raised budget.
-                with between_reads():
+                with _lock, _read_admission:
                     c = con()
                     raised_text = _limit_text(c)
                     _set_memory_limit(c, previous)
@@ -502,16 +495,13 @@ def case_headroom(reason, case_id, *, relieve=True):
 
 
 @contextmanager
-def import_transaction(*, single_thread=False, defer_reset=False):
+def import_transaction(*, single_thread=False):
     """Keep import joins in their declared order while new rows lack statistics.
 
     The outer operation owns the connection through commit/rollback and restores
     its original settings afterwards, including when a query aborts the SQL
-    transaction (when SET itself is no longer allowed). With ``defer_reset`` a
-    page that opened meanwhile is not waited for under the writers' lock: the
-    settings from before are owed (``_settings_owed``), and the caller puts them back.
+    transaction (when SET itself is no longer allowed).
     """
-    global _settings_owed
     _require_writable()
     with _lock:
         if getattr(_transaction_state, "depth", 0):
@@ -528,7 +518,6 @@ def import_transaction(*, single_thread=False, defer_reset=False):
         # Both settings are global to the instance. Mutate them only between
         # complete private-reader lifetimes, not during optimization.
         with _read_admission:
-            _settle_settings(c)
             previous, threads = c.execute(
                 "select current_setting('disabled_optimizers'),current_setting('threads')").fetchone()
             c.execute("set disabled_optimizers=?", [duckdb_engine.policy(previous, "join_order", "build_side_probe_side")])
@@ -539,93 +528,10 @@ def import_transaction(*, single_thread=False, defer_reset=False):
             with transaction() as c:
                 yield c
         finally:
-            _settings_owed = (c, previous, threads if threads > workers else None)
-            if _read_admission.acquire(blocking=not defer_reset):
-                try:
-                    _settle_settings(c)
-                finally:
-                    _read_admission.release()
-
-
-# (connection, disabled optimizers, threads or None) of a write whose settings are still in force: put back
-# by it once no page reads, or by the next write that changes them, before it takes note of its own.
-_settings_owed = None
-
-
-def _settle_settings(c):
-    """Put back the settings an earlier write owes. Under the writers' lock and the read admission."""
-    global _settings_owed
-    if _settings_owed is not None:
-        owner, optimizers, threads = _settings_owed
-        if owner is c:
-            c.execute("set disabled_optimizers=?", [optimizers])
-            if threads is not None:
-                c.execute("set threads=?", [threads])
-        _settings_owed = None
-
-
-def readers_gone(seconds):
-    """Wait, holding nothing, until no read snapshot is open; False where one still is after ``seconds``."""
-    if not _read_admission.acquire(timeout=seconds):
-        return False
-    _read_admission.release()
-    return True
-
-
-class PagesReading(RuntimeError):
-    """Work that may be done later gave up waiting for the pages still reading."""
-
-
-@contextmanager
-def between_reads(step=lambda: None, patience=None):
-    """The writers' lock and the read admission together, at a moment no read snapshot is open.
-
-    While a page still reads, it is waited for without the writers' lock, so that what the user does
-    meanwhile (a withdrawal, a mark) is not kept behind this one. ``step`` is called between two tries and
-    ends the wait by raising; after ``patience`` seconds (None: never) ``PagesReading`` does.
-    A thread that holds the writers' lock already waits under it.
-    """
-    if _lock._is_owned():
-        with _lock, _read_admission:
-            yield
-        return
-    until = None if patience is None else time.monotonic() + patience
-    while True:
-        step()
-        if readers_gone(1):
-            _lock.acquire()
-            if _read_admission.acquire(blocking=False):
-                break
-            _lock.release()
-        if until is not None and time.monotonic() >= until:
-            raise PagesReading("pages are still reading")
-    try:
-        yield
-    finally:
-        _read_admission.release()
-        _lock.release()
-
-
-@contextmanager
-def background_transaction(step, patience=None):
-    """``import_transaction(single_thread=True)`` for work no user waits for: it holds the writers' lock
-    while it runs, never while it waits for a page, neither to begin nor to put the settings back
-    (``between_reads``)."""
-    if _lock._is_owned():
-        with import_transaction(single_thread=True) as c:
-            yield c
-        return
-    try:
-        with ExitStack() as stack:
-            with between_reads(step, patience):
-                c = stack.enter_context(import_transaction(single_thread=True, defer_reset=True))
-            yield c
-    finally:
-        if _settings_owed is not None:
-            # A page opened meanwhile. The next write puts them back where this one has to go.
-            with suppress(PagesReading), between_reads(step, patience):
-                if _con is not None:
-                    _settle_settings(_con)
+            with _read_admission:
+                c.execute("set disabled_optimizers=?", [previous])
+                if threads > workers:
+                    c.execute("set threads=?", [threads])
 
 
 @contextmanager
@@ -642,7 +548,6 @@ def single_thread_transaction():
             raise RuntimeError("thread count is set outside a transaction")
         c = con()
         with _read_admission:
-            _settle_settings(c)
             threads = c.execute("select current_setting('threads')").fetchone()[0]
             if threads > 1:
                 c.execute("set threads=1")

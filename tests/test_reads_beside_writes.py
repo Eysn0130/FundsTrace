@@ -1,12 +1,11 @@
 """What a page shows is read beside a running write, and never lags one that has been committed."""
 from contextlib import contextmanager
 import threading
-import time
 
 import pytest
 
 from app import account_identity, analysis_snapshot
-from app.services import accounts, cases, tracing, upgrade_reread
+from app.services import accounts, cases, upgrade_reread
 from test_case_database import ROWS, _import
 
 FIRST = ROWS + "2026-01-04 09:00:00,SYN-A,SYN-B,5.00,,补货,SYN-A\n"
@@ -221,94 +220,3 @@ def test_withdrawing_from_a_large_case_waits_for_a_reader_to_borrow_its_memory(c
     # The ledgers read again after it, in the background, borrow for themselves.
     assert [reason for reason in borrowed if reason != "ledger_identity"] == (["import"] if large else [])
     assert database.q_raw("select count(*) n from effective_flows where case_id=?", [cid])[0]["n"] == 0
-
-
-@contextmanager
-def page_open(database):
-    """A page whose snapshot stays open until the block ends."""
-    reading, read = threading.Event(), threading.Event()
-
-    def page():
-        with database.read_snapshot():
-            reading.set()
-            assert read.wait(120)
-
-    reader = threading.Thread(target=page)
-    reader.start()
-    try:
-        assert reading.wait(30)
-        yield
-    finally:
-        read.set()
-        reader.join(60)
-
-
-@pytest.mark.parametrize("large", [True, False])
-@pytest.mark.parametrize("opened", ["before", "in a statement", "before the loan ends"])
-def test_a_user_withdraws_while_a_page_keeps_the_background_reading_of_ledgers_waiting(
-        client, database, make_case, monkeypatch, large, opened):
-    """The page opens before the reading starts, while one of its statements runs, or once it has read all."""
-    cid = _import(client, make_case, FIRST, "syn-background")
-    other = _import(client, make_case, FIRST, "syn-withdrawn")
-    [batch] = [row["id"] for row in database.q_raw("select id from batches where case_id=?", [other])]
-    assert account_identity.wait_idle(60)
-    monkeypatch.setattr(upgrade_reread, "large_write", lambda case_id, **_: large and case_id == cid)
-    monkeypatch.setattr(account_identity, "READER_WAIT_SECONDS", 1)
-    optimizers = database.q_raw("select current_setting('disabled_optimizers') o,current_setting('threads') t")
-    arrived, go = threading.Event(), threading.Event()
-
-    def halted(function):
-        def run(*args, **kwargs):
-            if threading.current_thread().name == "ledger-identity" and not arrived.is_set():
-                arrived.set()
-                assert go.wait(60)
-            return function(*args, **kwargs)
-        return run
-    if opened == "in a statement":
-        monkeypatch.setattr(account_identity, "refresh", halted(account_identity.refresh))
-    elif opened == "before the loan ends":
-        monkeypatch.setattr(tracing, "needs_refresh", halted(tracing.needs_refresh))
-    if opened != "before":
-        with database.transaction():
-            account_identity.read_later(cid)
-        assert arrived.wait(60)
-    with page_open(database):
-        go.set()
-        if opened == "before":
-            with database.transaction():
-                account_identity.read_later(cid)
-        answer = []
-        for _ in range(10):                                     # the reading goes on to where the page is in its way
-            assert database._lock.acquire(timeout=10)
-            database._lock.release()
-            time.sleep(0.2)
-        withdrawal = threading.Thread(target=lambda: answer.append(
-            client.delete(f"/api/batches/{batch}", params={"case_id": other})))
-        withdrawal.start()
-        withdrawal.join(45)
-        assert not withdrawal.is_alive(), "the user's withdrawal waits for the page"
-        assert answer[0].status_code == 200, answer[0].text
-    assert account_identity.wait_idle(60)
-    assert account_identity.unread(cid) is None
-    # The settings the reading changed for itself are put back.
-    assert database.q_raw("select current_setting('disabled_optimizers') o,current_setting('threads') t") == optimizers
-    assert database._settings_owed is None
-
-
-def test_a_finished_write_leaves_the_reading_of_ledgers_to_the_background_while_a_page_reads(client, database, make_case, monkeypatch):
-    cid = _import(client, make_case, FIRST, "syn-reported")
-    assert account_identity.wait_idle(60)
-    monkeypatch.setattr(account_identity, "WRITER_WAIT_SECONDS", 1)
-    queue = account_identity._queue
-    monkeypatch.setattr(account_identity, "_queue", lambda case_ids: None)      # the worker comes to it later
-    with database.transaction():
-        account_identity.read_later(cid)
-    monkeypatch.setattr(account_identity, "_queue", queue)
-    with page_open(database):
-        done = threading.Thread(target=account_identity.read_now, args=(cid,))
-        done.start()
-        done.join(30)
-        assert not done.is_alive(), "the write is not reported while a page reads"
-        assert account_identity.unread(cid) is not None
-    assert account_identity.wait_idle(60)
-    assert account_identity.unread(cid) is None
