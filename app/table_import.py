@@ -12388,7 +12388,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         # The closed feedback adapter does not read a formula's stored result (F24).
                         result, disposition, reason = None, "unresolved", "formula_value"
                         parsed_details = {"financial_effect": "undetermined", "validation_issues": reason}
-                    elif (closed_member and reason != table_amount_sign.PAIRED
+                    elif (closed_member
                             and not (profile in XLS_EVIDENCE_ARCHIVE_PROFILES and reason in {"formula_value", "invalid_cell_type"})):
                         result, disposition, reason, parsed_details = _feedback_member_outcome(
                             headers, row, (result, disposition, reason, parsed_details), profile,
@@ -12708,6 +12708,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             fallback = overrides.pop("fallback", None) if overrides else None
             held_marks = overrides.pop("held_marks", None) if overrides else None
             rescue = overrides.pop("rescue", None) if overrides else None
+            if feedback_header_names is not None and profile in EVIDENCE_ARCHIVE_PROFILES and profile not in NATIVE_OBSERVATION_PROFILES:
+                # A frozen archive reading leaves its closed members' money to their adapter, which takes none of these.
+                fallback = held_marks = rescue = None
             if not overrides and any(fact.get("strict") for fact in sign_facts):
                 # A strict-pairing format always meets its pairing, whatever
                 # the reading changed (review: NOFALL).

@@ -957,13 +957,15 @@ class _Ledgers:
 
     def unmoved(self, original, back):
         """Whether the reversal leaves the balance the row above it left: what it took back is a row left out, not
-        an original with rows between. No evidence where the reversal repeats the original's flag and balance, nor
-        where payments leave theirs as well, one from the original on and another up to the reversal, as where a
-        bank writes 0 on every row."""
+        an original with rows between. No evidence where the reversal repeats the flag and balance of a payment or
+        receipt that is no refund, nor where payments leave theirs as well, one from the original on and another up
+        to the reversal, as where a bank writes 0 on every row."""
         def still(fact):
             return self.balance(fact) is not None and self.balance(fact) == self.above(fact)
         rows, first, last = self.rows[_book(back)], self.place(original), self.place(back)
-        if last - first < 2 or not still(back) or all(original[key] == back[key] for key in ("flag", "sign", "balance")):
+        copied = original["sign"] == "+" and not original["refund"] and all(
+            original[key] == back[key] for key in ("flag", "sign", "balance"))
+        if last - first < 2 or copied or not still(back):
             return False
         # An inquiry of 0 and another reversal whose original is left out leave the balance in any book.
         after, before = ([place for place in places if rows[place]["sign"] in {"+", "-"} and not rows[place].get("reversal")

@@ -140,6 +140,10 @@ def test_a_row_that_says_so_takes_back_the_row_before_it(client, make_case, why,
     ("a balance one row alone between leaves as it was", [
         PAID, ("09:10:00", C, "3.00", "出", "85.00", "SYN-8", "转账"), ("09:20:00", C, "4.00", "出", "81.00", "SYN-9", "转账"),
         ("09:40:00", B, "20.00", "进", "81.00", "", "冲正")], "80.00"),
+    # 105.00 -> 85.00 -> 105.00 is the refund; the payment the reversal took back is left out.
+    ("what it took back is not in the table, after a refund written as it is", [
+        PAID, ("09:00:10", B, "-20.00", "出", "105.00", "", "退款"), ("09:10:00", C, "3.00", "出", "102.00", "SYN-8", "转账"),
+        ("09:11:00", C, "3.00", "进", "105.00", "SYN-10", "转账"), ("09:40:00", B, "-20.00", "出", "105.00", "", "冲正")], "104.00"),
     ("the time of day on the reversal alone, whose balance follows the row above it", [
         ("15:00:00", B, "20.00", "进", "125.00", "", "冲正"), ("2030-06-01", B, "20.00", "出", "105.00", "", "转账")], "104.00"),
     ("days after payments of that amount to two parties, one of them its own", [
@@ -341,6 +345,19 @@ def test_a_column_that_marks_reversals_says_so_too(client, make_case):
 ])
 def test_what_says_a_row_is_a_reversal(text, said):
     assert table_amount_sign.reversal(text) is said
+
+
+def test_a_reversal_word_in_a_place_or_a_name_says_nothing(client, make_case):
+    headers = ["交易时间", "本方账号", "对方账号", "对方户名", "交易金额", "收付标志", "余额", "交易币种", "交易流水号", "摘要",
+               "商户名称", "交易网点名称", "交易发生地"]
+    word = "合成撤销冲正"
+    rows = [["2030-06-01 09:00:00", A, B, "合成甲", "20.00", "出", "85.00", "CNY", "SYN-LONG-7", "转账", "", "", ""],
+            *([f"2030-06-01 09:0{at}:00", A, B, word if at == 1 else "合成甲", "20.00", way, balance, "CNY", "SYN-LONG-7", "转账",
+               *(word if at == place else "" for place in (2, 3, 4))]
+              for at, way, balance in ((1, "进", "105.00"), (2, "出", "85.00"), (3, "进", "105.00"), (4, "出", "85.00")))]
+    paired, flows, records = _read(client, make_case, rows, headers)
+    assert not paired and len(flows) == 5
+    assert not any("reversal_role" in record["details"] for record in records.values())
 
 
 @pytest.mark.parametrize("cards,paired", [(("_1", "_2"), False), (("_1", "_1"), True), (("_1", ""), True), (("", ""), True)])
