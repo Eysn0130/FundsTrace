@@ -11,13 +11,19 @@ const ACTIVITY_LABELS = {
 };
 // Whether a tab's address names the file at `relative` in the case's working folder. A tab holds the address it was
 // opened with: relative to that folder, or the Host's absolute one, which is …/session/<id>/ followed by the absolute
-// path with forward slashes (a POSIX path keeps its leading slash; a Windows one starts at its drive letter, and
-// names there differ in neither letter case nor separator).
+// path with forward slashes (a POSIX path keeps its leading slash; a Windows one starts at its drive letter). The
+// Windows folder is matched in either letter case and separator, the file's own path under it exactly.
 function namesCaseFile(sessionId, workRoot, relative) {
   const base = 'dsh-resource://file/session/' + sessionId + '/', root = String(workRoot).replace(/\\/g, '/').replace(/\/+$/, '');
-  const windows = /^[A-Za-z]:\//.test(root), fold = text => windows ? text.replace(/\\/g, '/').toLowerCase() : text;
-  const full = windows || root.startsWith('/') ? fold(base + root + '/' + relative) : null;
-  return address => address === base + relative || full !== null && fold(address) === full;
+  const windows = /^[A-Za-z]:\//.test(root), rest = '/' + relative;
+  return address => {
+    if (address === base + relative) return true;
+    if (!address.startsWith(base) || !(windows || root.startsWith('/'))) return false;
+    const named = windows ? address.slice(base.length).replace(/\\/g, '/') : address.slice(base.length);
+    if (!named.endsWith(rest)) return false;
+    const folder = named.slice(0, named.length - rest.length);
+    return windows ? folder.toLowerCase() === root.toLowerCase() : folder === root;
+  };
 }
 const RUNNING_PREFIX = new RegExp('^(?:深度求索中|' + Object.values(ACTIVITY_LABELS).join('|') + ')(?=，用时|$)');
 function orbActivity(state, density) {

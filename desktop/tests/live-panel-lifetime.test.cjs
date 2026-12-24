@@ -406,13 +406,31 @@ test('a file moved to the trash closes its tab under either address, on Windows 
   // The Windows working folder has backslashes; the Host names the file from its drive letter with forward slashes.
   for (const root of ['D:\\数据\\案件\\workspace', 'D:/数据/案件/workspace', 'd:\\数据\\案件\\workspace\\']) {
     const windows = names('SYN-1', root, '图/白板.canvas');
-    for (const address of [base + '图/白板.canvas', base + 'D:/数据/案件/workspace/图/白板.canvas', base + 'd:/数据/案件/Workspace/图/白板.canvas',
+    for (const address of [base + '图/白板.canvas', base + 'D:/数据/案件/workspace/图/白板.canvas', base + 'd:/数据/案件/Workspace/图/白板.canvas', base + 'D:\\数据\\案件\\WORKSPACE/图/白板.canvas',
       base + 'D:\\数据\\案件\\workspace\\图\\白板.canvas']) assert.equal(windows(address), true, root + ' ' + address);
     for (const address of [base + '白板.canvas', base + 'E:/数据/案件/workspace/图/白板.canvas', base + 'D:/数据/别案/workspace/图/白板.canvas',
-      base + 'D:/数据/案件/workspace/白板.canvas', 'dsh-resource://file/session/SYN-2/D:/数据/案件/workspace/图/白板.canvas'])
+      base + 'D:/数据/案件/workspace/白板.canvas', base + 'D:/数据/案件/workspace/图/白板.CANVAS', base + 'D:/数据/案件/workspace/x/图/白板.canvas', 'dsh-resource://file/session/SYN-2/D:/数据/案件/workspace/图/白板.canvas'])
       assert.equal(windows(address), false, root + ' ' + address);
   }
   // No working folder known: only the relative address is the file.
   const bare = names('SYN-1', '', '白板.canvas');
   assert.equal(bare(base + '白板.canvas'), true); assert.equal(bare(base + '/白板.canvas'), false);
+});
+
+test('the trash notice closes exactly the tabs that name the file, in the session it names', () => {
+  const start = bridge.indexOf('const closeFile = event => {'), code = bridge.slice(start, bridge.indexOf("window.addEventListener('message', closeFile);", start));
+  const helper = bridge.slice(bridge.indexOf('function namesCaseFile('), bridge.indexOf('const RUNNING_PREFIX'));
+  const parent = {}, closed = [], base = 'dsh-resource://file/session/SYN-1/';
+  const tabs = [['relative', base + encodeURIComponent('白板.canvas')], ['full', base + encodeURIComponent('D:/案/workspace/白板.canvas')],
+    ['other', base + encodeURIComponent('D:/案/workspace/别的.canvas')], ['elsewhere', base + encodeURIComponent('E:/案/workspace/白板.canvas')], ['broken', '%E0%A4%A']];
+  const context = { location: { origin: 'http://synthetic.local' }, window: { parent }, decodeURIComponent,
+    ctx: { workspaces: { list: { getSnapshot: () => ({ items: [{ path: 'D:\\案\\workspace' }] }) } },
+      sidebarRight: { tabsIn: id => id === 'SYN-1' ? tabs.map(([id, contentId]) => ({ id, contentId })) : [], close: id => closed.push(id) } } };
+  const closeFile = vm.runInNewContext(helper + code + ';closeFile', context);
+  const notice = { origin: 'http://synthetic.local', source: parent, data: { type: 'fundstrace-preview:close', sessionId: 'SYN-1', path: '白板.canvas' } };
+  for (const ignored of [{ ...notice, origin: 'http://other.local' }, { ...notice, source: {} }, { ...notice, data: { ...notice.data, type: 'other' } },
+    { ...notice, data: { ...notice.data, sessionId: 'SYN-2' } }, { ...notice, data: { ...notice.data, path: '' } }]) closeFile(ignored);
+  assert.deepEqual(closed, []);
+  closeFile(notice);
+  assert.deepEqual(closed, ['relative', 'full']);
 });
