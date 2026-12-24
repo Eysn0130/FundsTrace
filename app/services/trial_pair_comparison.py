@@ -2059,7 +2059,7 @@ def compare(case_id, source_id, body):
         if len(by_record) == 2 and len(set(by_record.values())) == 2:
             first, second = (by_record[number] for number in body.record_nos)
             rule = mirror_pairs.rule_conclusions(int(case_id), [first]).get(first)
-            if rule is not None and int(rule["peer_id"]) == second:
+            if rule is not None and rule["peer_id"] == str(second):
                 result.update(status="same_by_rule", reason="two_ledger_rule",
                               two_ledger_rule={key: rule[key] for key in ("rule", "same_serial", "statement")})
     return result
