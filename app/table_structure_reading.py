@@ -203,6 +203,11 @@ def cut_tails_and_twin_headings():
     return _ACTIVE.get() is True
 
 
+def open_currencies():
+    """Whether a row counts whose currency nobody can read: from v13 on, not where v12 is read again."""
+    return fixed_headings() and _ACTIVE.get() != 12
+
+
 def exported_codes():
     """F87 reads only under the current version."""
     return _ACTIVE.get() is True

@@ -1820,7 +1820,7 @@ _REGION_IDENTITIES = frozenset(("payer_account", "payee_account", "self_account"
                                 "counter_account", "counter_card", "payer_name", "payee_name", "self_name", "counter_name"))
 _REGION_IDENTITY_HEADERS = frozenset(value for field in _REGION_IDENTITIES
                                      for value in _ALIASES.get(field, ())) | {
-    "本方卡号", "交易对方卡号", "交易对方账卡号", "查询帐号", "查询卡号"}
+    "本方卡号", "交易对方卡号", "交易对方账卡号", "查询帐号", "查询账号", "查询卡号"}
 _FINANCIAL_ALIASES = {field: {_norm(value) for value in values}
                       for field, values in table_financial.ALIASES.items()}
 _FINANCIAL_MONEY_HEADERS = frozenset(value for field in table_financial.MONEY_FIELDS
@@ -2713,8 +2713,8 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
                               "交易对方卡号": "counter_card", "交易对方账卡号": "counter_account"}
             if base in identity_roles:
                 fields, basis = [identity_roles[base]], "explicit_identity_role"
-        if query_owner and _norm(header) in {"查询帐号", "查询卡号"}:
-            fields = ["self_account" if _norm(header) == "查询帐号" else "self_card"]
+        if query_owner and _norm(header) in {"查询帐号", "查询账号", "查询卡号"}:
+            fields = ["self_card" if _norm(header) == "查询卡号" else "self_account"]
             basis = "uniform_query_owner"
         if profile in BANK_NAME_PROFILES and _norm(header) == "交易对方账号开户行":
             fields, basis = ["counter_bank"], "explicit_identity_role"
@@ -4959,8 +4959,10 @@ def _cut_blanks(row, headings, full, entries, candidates, *, ended):
     have cut is not taken; a time, an amount, a balance, a status or an account of the payment must be known whole."""
     width, end = len(headings), len(row) - 1
     above = [[other[column].strip() for other in entries] for column in range(width)]
+    # Every column with a name is there, and those without one hold nothing: no cell is missing, whatever this row writes.
+    whole = all(map(str.strip, headings[:len(row)])) and not any(map(str.strip, headings[len(row):]))
     # Beside two columns of amounts a blank side may be the cell missing: _may_have_moved asks more there.
-    if candidates.get("income_amt") or candidates.get("expense_amt") or not row[end].strip() or any(
+    if not whole and (candidates.get("income_amt") or candidates.get("expense_amt")) or not row[end].strip() and not (whole and ended) or any(
             other[column].strip() for other in full for column in range(len(row), width)):
         return None
 
@@ -4969,15 +4971,13 @@ def _cut_blanks(row, headings, full, entries, candidates, *, ended):
     numeric = {"decimal", "digits", "number"}
     parties, selves, times = columns("counter_account", "counter_card"), columns("self_account", "self_card"), columns("trade_time", "time_part")
     sides = columns("payer_account", "payee_account")
-    amounts, balances = columns("amount"), columns("balance")
+    amounts, balances = columns("amount", "income_amt", "expense_amt") if whole else columns("amount"), columns("balance")
     # What the account was booked with replaces the amount: only where both are the same is it known whole and in place.
     booked = {column for column, heading in enumerate(headings) if _norm(heading) in BOOKED_AMOUNT_HEADINGS}
     statuses = columns("status") | {column for column, _ in _status_columns(headings)[0]} | {
         column for column, heading in enumerate(headings) if _TELLS_HOW_TO_TAKE.search(heading)}
     counting = columns(*_ENTRY_FIELDS) | balances | booked | statuses
     kinds = [{_cell_kind(text) for text in texts} for texts in above]
-    # Every column with a name is there, and those without one hold nothing: no cell is missing, whatever this row writes.
-    whole = all(map(str.strip, headings[:len(row)])) and not any(map(str.strip, headings[len(row):]))
     for column, cell in enumerate(map(str.strip, () if whole else row)):
         kind, written = _cell_kind(cell), kinds[column] - {"blank"}
         if kind == "blank":
@@ -4993,7 +4993,7 @@ def _cut_blanks(row, headings, full, entries, candidates, *, ended):
                 or column in columns("direction") and cell not in above[column] and not table_amount_sign.flag_word(_enum(cell))
                 or column in columns("currency") and cell not in above[column] and _source_currency(cell) not in _ISO_CURRENCIES):
             return None
-    if not any(column <= end and _written_amount(row[column]) for column in amounts) or any(
+    if not any(column <= end and _written_amount(row[column]) for column in amounts) or not whole and any(
             _same_number(row[column], row[balance]) for column in amounts for balance in balances if max(column, balance) <= end):
         return None
 
@@ -8199,7 +8199,7 @@ def _beside_payments(rows):
 def _named_candidates(candidates, row, headers, cache):
     """The candidates of a row whose bound currency cell nobody can read (14) beside another currency column of the
     table (币种名称) that names one currency: the row says itself which it is."""
-    if headers is None or not table_structure_reading.fixed_headings() or not any(
+    if headers is None or not table_structure_reading.open_currencies() or not any(
             (text := _text(_value(row, item))) and not _no_entry(text) and _source_currency(text) not in _ISO_CURRENCIES
             for item in candidates.get("currency", ()) if "index" in item and not item.get("coded_bank_csv")):
         return candidates
@@ -8218,7 +8218,7 @@ def _coded_cny(rows, header_no, candidates):
     column names CNY, or where the balances of one own account run on without a break between a row that
     writes it and a row that writes CNY. One row the other way leaves it open, as two numbers in one column do.
     """
-    if header_no is None or not table_structure_reading.fixed_headings():
+    if header_no is None or not table_structure_reading.open_currencies():
         return {}, set()
     heads, bound = rows[header_no] or (), {item["index"] for item in candidates.get("currency", ())
                                            if "index" in item and not item.get("coded_bank_csv")}
@@ -8281,7 +8281,7 @@ def _open_currency(row, currency_candidates, named):
 
     A cell that writes a scale too (人民币万元, CNY K) leaves the amount open, not the currency alone, and two
     currencies named on one row contradict each other: both wait."""
-    if not table_structure_reading.fixed_headings() or len(set(named)) > 1 or any(
+    if not table_structure_reading.open_currencies() or len(set(named)) > 1 or any(
             item.get("required_source_currency") for item in currency_candidates):
         return None
     texts = [text for item in currency_candidates if (text := _text(_value(row, item))) and not _no_entry(text)]
@@ -9747,7 +9747,7 @@ def _booked_amount(row, headers, candidates, declared=None, unread=""):
 
 
 @functools.lru_cache(256)
-def _named_columns(names):
+def _named_columns(names, _folds):  # _norm folds 帐 only under the current reading.
     from .sheet_statements import Section, names_someone
 
     stated = tuple((index, name) for index, name in enumerate(names)
@@ -9761,26 +9761,27 @@ def _named_columns(names):
 def _status_columns(headers):
     """(index, heading) of the columns that say whether a transaction went through, beside the mapped ones
     (受理结果, 入账状态, 失败原因; table_status.outcome_heading), and of the others its parties do not write in."""
-    return _named_columns(tuple(_text(value) for value in headers))
+    return _named_columns(tuple(_text(value) for value in headers), table_structure_reading.exported_codes())
 
 
 @functools.lru_cache(256)
-def _kind_columns(names):
+def _kind_columns(names, _folds):
     return tuple(index for index, name in enumerate(names) if _norm(name) in table_amount_sign.KIND_HEADINGS)
 
 
 def _posting_kind_columns(headers):
     """Columns of a bank's own classification of a posting (交易类型)."""
-    return _kind_columns(tuple(_text(value) for value in headers))
+    return _kind_columns(tuple(_text(value) for value in headers), table_structure_reading.exported_codes())
 
 
 def _reversal_mark_columns(headers, _cache={}):
     """Columns whose heading marks a reversal (是否冲正), for the D6 pairs."""
-    key = tuple(_text(value) for value in headers)
+    names = tuple(_text(value) for value in headers)
+    key = names, table_structure_reading.exported_codes()
     if key not in _cache:
         if len(_cache) > 256:
             _cache.clear()
-        _cache[key] = tuple(index for index, name in enumerate(key)
+        _cache[key] = tuple(index for index, name in enumerate(names)
                             if _norm(name) in table_amount_sign.REVERSAL_MARK_HEADINGS)
     return _cache[key]
 

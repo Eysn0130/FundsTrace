@@ -1080,3 +1080,46 @@ def test_a_counterparty_number_of_another_length_is_taken_from_a_cut_row():
     plan = table_import.parse("\r\n".join("\t".join(row) for row in rows).encode(), suffix=".tsv", _auto_event_profile=True,
                               _structure_reading=True, _amount_sign=True)
     assert _last(plan)[1]["payee_account"] == "1234567890123"
+
+
+@pytest.mark.parametrize("head,first,second,last,expected", [
+    (["收付标志", "交易金额", "余额"], ["贷", "50.00", "110.00"], ["借", "20.00", "90.00"], ["贷", "90.00", "90.00"], "in"),
+    (["收付标志", "交易金额", "余额"], ["贷", "50.00", "110.00"], ["借", "20.00", "90.00"], ["借", "20.00", "20.00"], "out"),
+    (["收入金额", "支出金额", "余额"], ["50.00", "", "110.00"], ["", "20.00", "90.00"], ["20.00", "", "500.00"], "in"),
+    (["收入金额", "支出金额", "余额"], ["50.00", "", "110.00"], ["", "20.00", "90.00"], ["", "20.00", "20.00"], "out")])
+@pytest.mark.parametrize("nameless", [1, 221])
+@pytest.mark.parametrize("newline", ["\r\n", ""])
+def test_a_row_of_every_named_column_counts_whatever_its_amounts(head, first, second, last, expected, nameless, newline):
+    names = ["交易时间", "本方账号", *head, "对方账号", "摘要"]
+    rows = [names + [""] * nameless, *([f"2024-01-0{day} 10:00:00", OWN, *money, "20010000000000000026", "转账"]
+                                       + ([""] * nameless if day < 5 else []) for day, money in ((3, first), (4, second), (5, last)))]
+    plan = table_import.parse(("\r\n".join("\t".join(row) for row in rows) + newline).encode(), suffix=".tsv",
+                              _auto_event_profile=True, _structure_reading=True, _amount_sign=True)
+    row = _last(plan)[1]
+    assert str(row["amount"]) == max(last[:2], key=len) and (row["payee_account"] == OWN) == (expected == "in")
+
+
+@pytest.mark.parametrize("card", ["", "6217000000000000011"])
+def test_the_bureaus_reply_keeps_the_account_that_was_asked_for(card):
+    """Its template writes 查询帐号, which is 查询账号."""
+    from app import table_source_roles
+    names = [name for name in table_source_roles._TRANSACTION_QUERY_ONLY]
+    values = {"查询帐号": OWN, "查询卡号": card, "交易时间": "", "借贷标志": "", "交易金额": "", "交易余额": "", "币种": "人民币",
+              "交易对方账卡号": "20010000000000000026", "交易对方名称": "乙", "查询反馈结果": "成功"}
+    lines = []
+    for day, flag, balance in ((3, "进", "110.00"), (4, "出", "90.00"), (5, "出", "70.00")):
+        row = {**values, "交易时间": f"2024-01-0{day} 10:00:00", "借贷标志": flag, "交易金额": "20.00", "交易余额": balance}
+        lines.append(",".join(row.get(name, "") for name in names))
+    read = [table_import.parse("\n".join([",".join(heads), *lines]).encode(), suffix=".csv", _auto_event_profile=True,
+                               _structure_reading=True, _amount_sign=True)["rows"]
+            for heads in (names, [name.replace("帐", "账") for name in names])]
+    assert [row["self_account"] for row in read[0]] == [OWN] * 3
+    assert [(row["payer_account"], row["payee_account"]) for row in read[0]] == [(row["payer_account"], row["payee_account"]) for row in read[1]]
+
+
+def test_the_reading_before_the_open_currencies_holds_what_it_held():
+    head = "交易时间,本方账号,对方账号,收付标志,交易金额,余额,币种,币种名称"
+    for code, name in (("01", "人民币"), ("14", "美元")):
+        rows = [f"2024-01-0{day} 10:00:00,{OWN},20010000000000000026,贷,10.00,{day}0.00,{code},{name}" for day in (3, 4, 5)]
+        old, new = (table_import.parse("\n".join([head, *rows]).encode(), suffix=".csv", _structure_reading=version) for version in (12, True))
+        assert not old["rows"] and len(new["rows"]) == 3
