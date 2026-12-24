@@ -147,11 +147,14 @@ from .cases import ServiceError
 #      Newest first, a total is told from a payment by the balances also where
 #      every flag of its ledger stands against them; one above every posting is held.
 #      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
-#  31 to 44  taken by changes that enter main before this one.
-#  45  amount-sign-reading-v7: 冲账 is paired with the payment its balance or its
+#  31  taken by a change that enters main before this one.
+#  32  amount-sign-reading-v6: money that came back in a row writing the payment's
+#      own flag counts as it moved, where the balances of its ledger prove it.
+#  33 to 44  taken by changes that enter main before this one.
+#  45  amount-sign-reading-v8: 冲账 is paired with the payment its balance or its
 #      number proves; of one day a reversal pairs with the one payment its balance
 #      returns past though the two name the party differently.
-#  46  amount-sign-reading-v8: a 冲正 whose original the table says failed counts
+#  46  amount-sign-reading-v9: a 冲正 whose original the table says failed counts
 #      nowhere; a table that writes payer and payee pairs its 冲正 as well.
 REREAD_GENERATION = 46
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
@@ -159,7 +162,7 @@ REREAD_GENERATION = 46
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {46: "f477a560457ee47fa82935449bb90893"}
+READINGS_PINNED = {46: "c11be59b6e047c56388c72af35b45cea"}
 
 
 def readings_digest():

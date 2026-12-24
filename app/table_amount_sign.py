@@ -42,6 +42,7 @@ its own rule for the rows it proves.
 from collections import Counter, defaultdict
 from datetime import date, datetime
 from decimal import Decimal
+import hashlib
 from itertools import groupby, islice
 import json
 import re
@@ -61,21 +62,25 @@ SESSION_KEY = "_amount_sign_interpretation"
 # usage (flag_outcomes), never by the flag alone; and an own ledger whose
 # written flags all stand against its balances is read by the balances
 # (flagged_books). Version 5: a row is a reversal where it says so and
-# nowhere else (_reversal_pairs). Version 7: 冲账 pairs with an original its
-# balance or number proves, and of one day so does a reversal that names the
-# party another way. (6 is a change that enters main before this one.)
-# Version 8: a 冲正 whose original the table says failed counts nowhere, and a
+# nowhere else (_reversal_pairs). Version 6 (2026-12-24): money that came back
+# in a row writing the payment's direction again counts as it moved, where the
+# balances prove it (table_restorations).
+# Version 8: 冲账 pairs with an original its balance or number proves, and of
+# one day so does a reversal that writes the same party another way. (7 is a
+# change that enters main before this one.)
+# Version 9: a 冲正 whose original the table says failed counts nowhere, and a
 # table that writes both ends of a row pairs its 冲正 as well (two_ended).
-VERSION = 8
+VERSION = 9
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v8"
+READING = "amount-sign-reading-v9"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
 # 32-column table, a standalone one included (v2 on, F65/F69).
 STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3", "amount-sign-reading-v4",
-                             "amount-sign-reading-v5", "amount-sign-reading-v7", "amount-sign-reading-v8"))
+                             "amount-sign-reading-v5", "amount-sign-reading-v6",
+                             "amount-sign-reading-v8", "amount-sign-reading-v9"))
 
 
 def session_read(request):
@@ -235,7 +240,7 @@ def kind_text(cell):
     """A cell of the bank's own kind of posting without a reversal that is one of the kinds it lists beside
     others (平台发起冲正/联机批交易): the label stands on postings of either kind."""
     parts = re.split("[/／、或]", cell)
-    others = [part for part in parts if not reversal(part)]
+    others = [part for part in parts if part.strip() and not reversal(part)]
     return "/".join(others) if len(parts) > 1 and others else cell
 
 
@@ -844,11 +849,12 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         another way, may be the same: the balance returns past it, or it stands just before and no balance is written.
         A 冲账 says less: the balance or the number ties it to the row, which is a doubt where the two plainly name
         two parties."""
-        went = ledgers.went(back) or ledgers.way(back)
+        moved = ledgers.went(back)
+        went = moved or ledgers.way(back)
         before = [] if named(back) else [
             original for original in day if (original["path"], original["row"]) not in taken and not _says(original)
             and ledgers.moment(original) <= ledgers.moment(back)
-            and ledgers.way(original) != went and not ledgers.refuted(original, back) and not ledgers.kept(original, back)
+            and (ledgers.way(original) != went or not moved and original["sign"] != back["sign"]) and not ledgers.refuted(original, back) and not ledgers.kept(original, back)
             and not unlikely(original, back)]
         if not back.get("reversal"):
             before = [original for original in before if tied(original, back) or ledgers.returned(original, back)]
@@ -1235,37 +1241,49 @@ def _one_party(first, second):
     return names[0] == names[1] or party == "counter_name" and len(names[0]) >= 4 and names[1].startswith(names[0])
 
 
-# A subject of the bank's own books, or a bank, named where the counterparty stands: no other person's name.
-_NO_PERSON = re.compile("(?:汇出|汇入|应解|开出)汇款|待(?:处理|清算|结算|划转|核销|销账|销帐|解付|报解)|过渡|暂收|暂付|挂账|挂帐|内部户"
-                        "|(?:银行|支行|分行|分理处|储蓄所|信用社|营业部|[工农中建交招]行)$")
+# A subject of the bank's own books named where the counterparty stands, and a bank: no other person's name.
+_SUBJECT = re.compile("(?:汇出|汇入|应解|开出)汇款|待(?:处理|清算|结算|划转|核销|销账|销帐|解付|报解)"
+                      "|(?:过渡|暂收|暂付|挂账|挂帐|内部)(?:款项?|资金|科目|专?[户戶]|账户|帐户)?$")
+_BANK = re.compile("(?:银行|支行|分行|分理处|储蓄所|信用社|[工农中建交招]行)(?:.*营业部)?$")
 _MASK = re.compile("[*＊×●○□?？某]+")
 
 
 def _party_text(value):
-    """A name or number as compared: width, spaces, case and bracketed notes off."""
-    text = re.sub(r"\s", "", unicodedata.normalize("NFKC", value or "")).casefold()
-    return re.sub(r"\([^()]*\)", "", text) or text
+    """A name or number as compared: width, spaces and case off."""
+    return re.sub(r"\s", "", unicodedata.normalize("NFKC", value or "")).casefold()
+
+
+def _part_of(one, two, ends=False):
+    """Whether one of two texts is the other masked or cut short (ends: a number, to its first or last digits)."""
+    for part, whole in ((one, two), (two, one)):
+        shown = [re.escape(piece) for piece in _MASK.split(part)]
+        if (_MASK.search(part) and re.fullmatch(".*".join(shown), whole)
+                or len(part) >= 4 and (whole.startswith(part) or whole.endswith(part) if ends else part in whole)):
+            return True
+    return False
 
 
 def _may_be_one(first, second):
     """Whether what two rows write of their counterparty may be one: a side blank, masked, cut short, or naming the
-    account itself, a bank or a subject of its books. The account both write decides, else the name."""
-    if any(_NO_PERSON.search(_party_text(fact.get("counter_name")))
-           or fact.get("counter") and _party_text(fact["counter"]) in {_party_text(fact.get("own")), _party_text(fact.get("card"))}
-           for fact in (first, second)):
+    account itself, a bank or a subject of its books. The account both write in full decides, else the name."""
+    names = [_party_text(fact.get("counter_name")) for fact in (first, second)]
+    if (any(map(_SUBJECT.search, names)) or bool(_BANK.search(names[0])) != bool(_BANK.search(names[1]))
+            or any(fact.get("counter") and _party_text(fact["counter"]) in {_party_text(fact.get("own")), _party_text(fact.get("card"))}
+                   for fact in (first, second))):
         return True
-    for key in ("counter", "counter_name"):
-        one, two = _party_text(first.get(key)), _party_text(second.get(key))
-        if not (one and two):
-            continue
-        for part, whole in ((one, two), (two, one)):
-            shown = [re.escape(piece) for piece in _MASK.split(part)]
-            if (_MASK.search(part) and re.fullmatch(".*".join(shown), whole)
-                    or len(part) >= 2 and part in whole and (
-                        key == "counter_name" or len(part) >= 4 and whole.startswith(part) or len(part) >= 4 and whole.endswith(part))):
-                return True
-        return one == two
-    return True
+    one, two = (_party_text(fact.get("counter")) for fact in (first, second))
+    if one and two:
+        if one == two:
+            return True
+        if not _part_of(one, two, ends=True):
+            return False
+    if not all(names):
+        return True
+    # A note in brackets one side leaves out says nothing; 某某(北京)公司 and 某某(上海)公司 are two.
+    bare = [re.sub(r"\([^()]*\)", "", name) or name for name in names]
+    if (bare[0] == names[0]) != (bare[1] == names[1]):
+        names = bare
+    return names[0] == names[1] or _part_of(*names)
 
 
 def _printed(fact):
@@ -1632,6 +1650,30 @@ def flagged_books(facts):
             for ledger, moved, verdict, against, same in books]
 
 
+def cells_digest(row):
+    """A digest of every cell of a row: the same for the same row printed again."""
+    return hashlib.blake2b("\x1f".join(map(str, row)).encode(), digest_size=12).digest()
+
+
+def _strict_reach(facts, watched):
+    """The rows the strict pairing reads beside its own: the originals its rows may name, and the rows of the moment
+    before either."""
+    strict = {(fact["path"], fact["row"]) for fact in facts if watched(fact)}
+    if not strict:
+        return set()
+    named = {(fact["path"], fact["number"], fact["amount"]) for fact in facts if watched(fact)}
+    beside = {(fact["path"], fact["row"]) for fact in facts
+              if (fact["path"], fact["number"], fact["amount"]) in named} - strict
+    for members in _scopes(facts):
+        before = []
+        for _, tick in groupby(members, key=lambda fact: fact["time"]):
+            tick = list(tick)
+            if any((fact["path"], fact["row"]) in strict or (fact["path"], fact["row"]) in beside for fact in tick):
+                beside |= {(fact["path"], fact["row"]) for fact in (*before, *tick)} - strict
+            before = tick
+    return beside
+
+
 def _account(fact):
     return fact["path"], *_ledger(fact)[2:], fact.get("columns")
 
@@ -1780,6 +1822,7 @@ def decide(facts, unlocated, failed=()):
     pairing leaves unpaired. flagged_negative, wording, kind_wording,
     balance_kind, table: what flagged_books reads a written flag by.
     """
+    from . import table_restorations
     final, status_final, fallback = {}, {}, {}
     _by_subaccount(facts)
     # A ledger whose flags all stand against its balances is turned first, so
@@ -1816,6 +1859,13 @@ def decide(facts, unlocated, failed=()):
     paired = _reversal_pairs(unwatched, ledgers, doubts=doubts) if PAIRS else {}
     if PAIRS and failed:
         paired |= _of_failed(unwatched, failed, ledgers, paired)
+    # Money that came back in a row writing the payment's direction again. A row the table prints twice is one
+    # posting: it is looked for among the first prints, and every copy takes the answer of its first. The strict
+    # pairing reads its originals and the rows before them as the table writes them.
+    folded = table_restorations.copies(facts)
+    once = [fact for fact in facts if (fact["path"], fact["row"]) not in folded]
+    returned = table_restorations.spread(table_restorations.find(
+        once, majorities, paired=paired, fixed=_strict_reach(once, watched), unlocated=unlocated, folded=folded), folded)
     # The shared balance chain (F16), broken at the reversal class (F69).
     proven = _chain_movements(facts, unlocated, chain_breaks(facts, paired))
     codes = _code_meanings(facts, unlocated, proven)
@@ -1850,6 +1900,8 @@ def decide(facts, unlocated, failed=()):
                     continue
                 if key in paired:
                     target(fact)[key] = ("pair", paired[key])
+                elif key in returned:
+                    target(fact)[key] = ("direction", returned[key], RUNNING_BASIS)
                 elif key in flagged:
                     target(fact)[key] = flagged[key]
                 elif fact["flag"] or fact["column"] or fact.get("declared") or fact["sign"] not in {"+", "-"}:
@@ -1879,6 +1931,9 @@ def decide(facts, unlocated, failed=()):
             outcomes = target(fact)
             if key in paired:
                 outcomes[key] = ("pair", paired[key])
+                continue
+            if key in returned:
+                outcomes[key] = ("direction", returned[key], RUNNING_BASIS)
                 continue
             if key in flagged:
                 outcomes[key] = flagged[key]
