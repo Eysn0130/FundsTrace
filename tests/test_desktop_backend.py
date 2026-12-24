@@ -377,6 +377,112 @@ def test_a_slow_start_reports_progress_before_the_single_readiness_line(tmp_path
     assert lines.empty()
 
 
+def _starting_backend(tmp_path, body, **bootstrap):
+    """The desktop service with `body` run before it, its bootstrap sent; (process, queue of its lines)."""
+    root = Path(__file__).resolve().parents[1]
+    script = textwrap.dedent("""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import desktop_backend
+        desktop_backend.STARTING_REPORT_SECONDS = 0.2
+    """) + textwrap.dedent(body) + "\ndesktop_backend.main()\n"
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
+    env.pop("FUNDS_TRACE_LICENSE_SECRET", None)
+    env["FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE"] = str(tmp_path / "absent-public-key.pem")
+    child = subprocess.Popen([sys.executable, "-c", script, str(root)], cwd=tmp_path, env=env, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+    lines = queue.Queue()
+
+    def read():
+        for line in iter(child.stdout.readline, ""):
+            lines.put((time.monotonic(), json.loads(line)))
+        lines.put((time.monotonic(), None))
+    threading.Thread(target=read, daemon=True).start()
+    child.stdin.write(json.dumps({"protocol": 1, "token": TOKEN, "dataDir": str(tmp_path / "data"),
+                                  "synthetic": False, **bootstrap}) + "\n")
+    child.stdin.flush()
+    return child, lines
+
+
+@pytest.mark.parametrize("opened_early", [False, True])
+def test_opening_the_case_library_slowly_never_silences_the_start(tmp_path, opened_early):
+    # After an update the first opening recomputes the library, minutes on a large one, and the host gives up after
+    # 65 seconds without a report. With the knowledge base of a case on disk, and with any step opening the library
+    # before the server is built, the reports go on through the whole opening (here 3 s, reports every 0.2 s).
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    kept, gone = (tmp_path / "data" / "knowledge" / "cases" / key for key in ("1", "77"))
+    for root in (kept, gone):
+        root.mkdir(parents=True)
+    gone.joinpath("case.json").write_text(json.dumps({"case_id": "77", "created_at": "2026-01-01T00:00:00"}), "utf8")
+    child, lines = _starting_backend(tmp_path, f"""
+        real = desktop_backend.read_bootstrap
+        def patched(stream):
+            value = real(stream)
+            import os
+            os.environ["FUND_DATA_DIR"] = value["dataDir"]
+            from app import db
+            connect = db._connect
+            def slow(path):
+                print("opening", file=open("opening", "w"), flush=True)
+                time.sleep(3)
+                return connect(path)
+            db._connect = slow
+            if {opened_early}:
+                from app.services import imports
+                expect = imports.expect_first_screen
+                def early():
+                    db.q("select 1")
+                    expect()
+                imports.expect_first_screen = early
+            return value
+        desktop_backend.read_bootstrap = patched
+    """, knowledgeEngine={"path": str(engine), "sha256": "0" * 64})
+    try:
+        seen = []
+        while not seen or "port" not in seen[-1][1]:
+            seen.append(lines.get(timeout=40))
+            assert seen[-1][1] is not None, "the backend ended before it was ready"
+        assert (tmp_path / "opening").exists()
+        times = [when for when, _ in seen]
+        assert max(later - earlier for earlier, later in zip(times, times[1:])) < 2
+        assert all(value == {"protocol": 1, "starting": True} for _, value in seen[:-1])
+        assert len(seen) >= 8
+        # Settled before readiness: the host empties knowledge/removed right after it.
+        assert not gone.exists() and kept.exists()
+        assert [root.name[:3] for root in (tmp_path / "data" / "knowledge" / "removed").iterdir()] == ["77-"]
+    finally:
+        child.stdin.close()
+        child.wait(timeout=20)
+
+
+def test_a_failed_start_ends_the_progress_reports_at_once(tmp_path):
+    # The reports must not cover a failure: the process ends and the host shows it.
+    child, lines = _starting_backend(tmp_path, """
+        def broken(_stream, real=desktop_backend.read_bootstrap):
+            value = real(_stream)
+            import os
+            os.environ["FUND_DATA_DIR"] = value["dataDir"]
+            from app import db
+            def refuse(path):
+                time.sleep(1)
+                raise RuntimeError("synthetic: the library cannot be opened")
+            db._connect = refuse
+            return value
+        desktop_backend.read_bootstrap = broken
+    """)
+    try:
+        assert child.wait(timeout=30) != 0
+        seen = []
+        while (item := lines.get(timeout=5)[1]) is not None:
+            seen.append(item)
+        assert seen and all(value == {"protocol": 1, "starting": True} for value in seen)
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.stdin.close()
+
+
 @pytest.mark.parametrize("entry_open", [False, True])
 def test_the_knowledge_base_starts_only_when_its_entry_is_open(tmp_path, entry_open):
     # Installed with its engine. Closed (knowledge.ENTRY_OPEN False): nothing is mounted, hashed or created.
