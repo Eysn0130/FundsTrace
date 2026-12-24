@@ -82,8 +82,16 @@ def read(case, facts, run, sides):
 
 
 def _parties(text, others, facts):
-    named = [name for name in others if len(name) > 1 and name in text and name not in facts.own]
-    return [name for name in named if not any(name != other and name in other for other in named)]
+    named = set()
+    for name in sorted((name for name in others if len(name) > 1), key=len, reverse=True):
+        if name in text:
+            named.add(name)
+            text = text.replace(name, " ")  # 合成丁 is not named by 合成丁香公司, but may be beside it.
+    return [name for name in others if name in named and name not in facts.own]
+
+
+def _few(names):
+    return f"“{'、'.join(names[:5])}”" + (f"等 {len(names)} 个对方" if len(names) > 5 else "")
 
 
 def _of(found, facts, whole, others, ask):
@@ -94,10 +102,10 @@ def _of(found, facts, whole, others, ask):
     amounts = list(dict.fromkeys(one for clause in library.telling(found, facts.question, whole)
                                  for one in amounts_of(clause) if one[0] > 0))[:AMOUNTS]
     if not parties:
-        if not amounts:
+        if not amounts and not near:
             return
         # The same amount paid by someone else is no sign of this payment.
-        facts.blocks.append(f"资料里有“{'、'.join(near)}”的字样，但认不准是不是流水里的这个对方，没有按它去查。可以点名这个对方再问。" if near else
+        facts.blocks.append(f"资料里有{_few(near)}的字样，但认不准是不是流水里的这个对方，没有按它去查。可以点名这个对方再问。" if near else
                             "资料里写到的人或单位，在本案流水的对方里没有认出，没有按资料里的金额去查。")
         facts.documents.append(facts.blocks[-1])
         return
@@ -108,5 +116,5 @@ def _of(found, facts, whole, others, ask):
     for name in parties:
         ask(party=name)
     if near:
-        facts.blocks.append(f"资料里还有“{'、'.join(near)}”的字样，没有按它去查。可以点名再问。")
+        facts.blocks.append(f"资料里还有{_few(near)}的字样，没有按它去查。可以点名再问。")
         facts.documents.append(facts.blocks[-1])
