@@ -207,6 +207,26 @@ def test_a_restored_destination_stands_with_its_open_question_until_the_ledger_c
     assert (len(drawn), [reason for _, _, reason in dots]) == (1, ["several_exact_amounts"])
 
 
+def test_a_restored_destination_stands_beside_a_file_that_states_zones(client, database, make_case):
+    """Where some file states a time zone, every new record of the account has the step read again, however far it
+    lies: the question is the one the destination came with, so it stays."""
+    cid = make_case("SYN restored beside zones")
+    zoned = statement(C, (DAY + "09:00:00", D, "进", "7.00")).decode().splitlines()
+    imported(client, cid, f"{zoned[0]},时区\n{zoned[1]},+10:00\n".encode(), "zones.csv")
+    imported(client, cid, statement(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00"),
+                                    (DAY + "11:00:00", E, "出", "100.00"), (DAY + "12:00:00", E, "进", "3.00"),
+                                    (DAY + "13:00:00", E, "出", "2.00")), "a.csv")
+    marked(client, cid, A)
+    anchor, chosen = flow(client, cid, B, A, A), flow(client, cid, A, E, A)
+    trace(client, cid, anchor)
+    database.x("update trace_requests set drawn_ids=? where case_id=?", [f"[{chosen}]", cid])
+    database.x("insert into tracked_flows(case_id,flow_id,canvas_id) values (?,?,0)", [cid, int(chosen)])
+    before = canvas(client, database, cid)
+    assert len(before[0]) == 2 and len(before[1]) == 1
+    imported(client, cid, statement(A, ("2027-08-19 08:00:00", E, "进", "1.00")), "far.csv")
+    assert canvas(client, database, cid) == before
+
+
 @pytest.mark.parametrize("withdrawn", [False, True])
 def test_a_source_that_says_whose_a_number_is_changes_the_steps_of_records_already_there(
         client, database, make_case, withdrawn):

@@ -1505,7 +1505,7 @@ def _reachable(case_id, requests, changed, gone):
         # A row that waits is no record of a window: a whole ledger alone is read against it.
         place = beyond if answered and all(item.get("waiting") for item in relevant) else found
         at = transaction_time.clock(anchor)
-        if unread or at is None or any(item["clock"] is None for item in relevant):
+        if at is None or any(item["clock"] is None for item in relevant):
             place.append((request, anchor, account))
             continue
         key = (account, anchor.get("currency") or "")
@@ -1585,6 +1585,8 @@ def _reachable(case_id, requests, changed, gone):
             place.append((request, anchor, account))
         elif answered:
             beyond.append((request, anchor, account))
+        elif unread:
+            found.append((request, anchor, account))
     return found, beyond
 
 
