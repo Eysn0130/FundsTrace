@@ -6,6 +6,7 @@ from decimal import Decimal
 import re
 from uuid import uuid4
 
+import duckdb
 import pytest
 
 import canvas_money_reference as reference
@@ -316,7 +317,7 @@ def test_people_who_share_an_account_are_not_counted_for_one_another(shared):
     assert "钱乙的流水中，户名写作“钱 乙”的有 1 条，账号相同，已一并计入。" in text
     assert "钱乙用的账号另有 3 笔户名写作别的名字（“孙丙”“钱丁”），收进合计 CNY 1,300.00、USD 400.00，没有计入。" in text
     # Left blank or starred over it may be either: it is given to neither, and said.
-    assert "钱乙用的账号另有 2 笔没有写户名或户名不全，分不清是谁的，收进合计 CNY 110.00，没有计入。" in text
+    assert "钱乙用的账号另有 2 笔户名空着、打码，或对得上不止一个人，分不清是谁的，收进合计 CNY 110.00，没有计入。" in text
     # What the other name was paid under is told where the asked one has nothing at all.
     text = asker(cid)(payer="钱乙")
     assert "没有查到符合条件的流水" in text and "钱乙用的账号另有 1 笔户名写作别的名字（“孙丙”），付出合计 CNY 7.00，没有计入。" in text
@@ -329,6 +330,10 @@ def test_people_who_share_an_account_are_not_counted_for_one_another(shared):
     text = asker(cid)(payee=number)
     assert first(text).startswith("孙丙等多个户名 收进共 7 笔，合计 CNY 1,435.00（6 笔）、USD 400.00（1 笔）。") and "没有计入" not in text
     assert "孙丙等多个户名" in asker(cid)(by="对方")
+    # The record without a name is listed as no one's either.
+    for given in {"payee": number, "at_least": "50.00", "at_most": "50.00"}, {"at_least": "50.00", "at_most": "50.00"}:
+        listed = [line for line in asker(cid)(**given).splitlines() if line.startswith("| 2026-03-07")]
+        assert len(listed) == 1 and "| 孙丙等多个户名 |" in listed[0]
 
 
 def test_what_another_ledger_calls_an_own_account(client, make_case):
@@ -353,10 +358,65 @@ def test_what_another_ledger_calls_an_own_account(client, make_case):
         case_database.release(cid)
 
 
+def test_a_payment_is_told_of_once(client, make_case):
+    """Left blank in one ledger and written 钱乙 in the other it is 钱乙's; and with one way only in the answer, the other
+    way does not tell again what is not counted."""
+    number = "6200000000000107"
+    cid = load(client, make_case, [
+        (LIN, "2026-03-01 09:00:00", LIN, (number, ""), "8000.00", "CNY"), ((number, "钱乙"), "2026-03-01 09:00:00", LIN, (number, "钱乙"), "8000.00", "CNY"),
+        (ZHOU, "2026-03-05 09:00:00", ZHOU, (number, "孙丙"), "5.00", "CNY"), (ZHOU, "2026-03-07 09:00:00", (number, "周*"), ZHOU, "6.00", "CNY")])
+    try:
+        track(db, cid, effective(db, cid))
+        [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+        assert decide(client, cid, group, "same").status_code == 200
+        text = asker(cid)(payee="孙丙")
+        assert first(text).startswith("孙丙 收进共 1 笔，合计 CNY 5.00。") and text.count("8,000.00") == 1
+        assert "孙丙用的账号另有 1 笔户名写作别的名字（“钱乙”），收进合计 CNY 8,000.00，没有计入。" in text
+        text = asker(cid)(party="孙丙")
+        assert text.count("8,000.00") == 1 and text.count("CNY 6.00") == 1
+        # On the account of another the asked name is shown as the record has it.
+        assert any("| 孙丙 |" in line for line in asker(cid)(payee="孙丙").splitlines() if line.startswith("| 2026-03-05"))
+    finally:
+        case_database.release(cid)
+
+
+def test_an_account_under_another_is_one_whole_number_too(client, make_case):
+    from test_folder_evidence import table, transaction
+
+    cid, child = make_case(f"Synthetic child {uuid4().hex[:8]}"), "622200000000001801"
+    accepted(client, cid, [
+        ("tx.csv", table("transaction", [transaction(**{"交易卡号": "", "交易账号": "6222000000000034", "交易对手账卡号": child, "对手户名": name,
+                                                        "对手开户银行": "Synthetic bank", "交易流水号": f"SYN-T{turn}"})
+                                         for turn, name in enumerate(["钱乙", "钱*", ""])])),
+        ("sub.csv", table("subaccount", [{"银行名称": "Synthetic bank", "开户账号": "6222000000000018", "子账户账号": child}]))])
+    try:
+        by_number, by_name = asker(cid)(party=child), asker(cid)(party="钱乙")
+        assert re.search("共 3 笔", first(by_number)) and first(by_number) == first(by_name), (by_number, by_name)
+        assert "户名写作“钱*”的有 1 条" in by_name and "其中 1 条流水没有写对方户名" in by_name
+    finally:
+        case_database.release(cid)
+
+
+def test_one_number_the_case_holds_for_two_accounts():
+    """The second account is not the asked person's, and what it has is told of."""
+    connection = duckdb.connect()
+    for sql in canvas_sums.TABLES.values():
+        connection.execute(sql)
+    number = "6200000000000777"
+    parties, names, _ = canvas_sums._parties([
+        ("fte_a", number, "钱乙", False, 2, "钱乙"), ("fte_b", number, "钱*", False, 1, "钱*"), ("fte_b", number, "孙丙", False, 1, "孙丙"),
+        ("fte_c", "8888", "钱*", False, 1, "钱*"), ("fte_d", number, "钱乙", False, 1, "钱乙"), ("fte_d", "6200000000000888", "赵甲", False, 1, "赵甲")], {})
+    connection.executemany("insert into parties values (?,?,?,?,?,?)", parties)
+    connection.executemany("insert into party_names values (?,?,?,?,?,?,?,?)", names)
+    canvas_sums.ask(connection, "钱乙")
+    assert connection.execute("select key,name,state from asked_names where key<>'' order by all").fetchall() == [
+        ("fte_a", "钱乙", "named"), ("fte_b", "孙丙", "other"), ("fte_b", "钱*", "unsure")]
+
+
 @pytest.mark.parametrize("one, other, same", [
     ("钱乙", "钱*", True), ("钱乙", "*乙", True), ("钱*", "*乙", True), ("钱乙", "钱　乙", True), ("ＡＢ公司", "ab公司", True), ("钱乙", "", True),
     ("合成商贸", "合成商贸有限公司", True), ("平台-钱乙", "钱乙", True), ("合成**公司", "合成商贸公司", True),
-    ("钱乙", "孙*", False), ("钱乙", "孙丙", False), ("张三", "张三丰", False), ("张*", "张家港合成公司", False), ("合成商贸有限公司", "合成科技有限公司", False)])
+    ("钱乙", "孙*", False), ("钱乙", "孙丙", False), ("张三", "张三丰", False), ("钱乙", "钱乙商行", True), ("张*", "张家港合成公司", False), ("合成商贸有限公司", "合成科技有限公司", False)])
 def test_which_names_may_be_one_person(one, other, same):
     assert canvas_sums._same(one, other) is canvas_sums._same(other, one) is same
 

@@ -357,7 +357,7 @@ def _named(side, value):
         return f"coalesce({name},'') in (select coalesce({name},'') from {side}_names where {like(name)})"
     return (f"({written(side + '_name')} or (way='{own_way}' and ({written('own_name')} or own_card=?))"
             f" or {side}_party in (select party from party_numbers where number=?)"
-            f" or {side}_key in (select key from party_names where known and not whole and {like('name')})"
+            f" or {side}_key in (select key from party_names where known and number is null and {like('name')})"
             f" or ({side}_key,{side}_written) in (select key,written from asked_names where asked=? and state in ('named','same')))", [value] * 12)
 
 
@@ -553,7 +553,7 @@ class Flows:
             ways = {row[0] for row in db.execute(_BASE + f"select distinct kind from base where {where}", params).fetchall()}
             if len(ways) == 1 and ways < {"出", "入"}:
                 one_way = {k: v for k, v in given.items() if k not in ("party", "by")}
-                back = self._back(db, {**one_way, "payee" if ways == {"出"} else "payer": given["party"]})
+                back = self._back(db, {**one_way, "payee" if ways == {"出"} else "payer": given["party"]}, alone=False)
         places = []
         order = ORDERS[given.get("order", "不列明细")]
         if order is None and found <= FEW and (who_asked or given.get("by", "不分组") == "不分组"):
@@ -575,7 +575,7 @@ class Flows:
         return self.paired or canvas_pairs.apart(self.facts.question, self.facts.own) or all(
             given.get(name, OWN) not in OWN_WORDS and _ours(given[name], self.facts.own, self.facts.parties) for name in ("payer", "payee"))
 
-    def _back(self, db, given, told=True):
+    def _back(self, db, given, told=True, alone=True):
         """The other direction under the same conditions: one side of a dealing is easily taken for the whole of it."""
         named = [name for name in ("payer", "payee") if not _ours(given.get(name, OWN), self.facts.own, self.facts.parties)]
         if not named and all(given.get(name, OWN) not in OWN_WORDS for name in ("payer", "payee")):
@@ -590,7 +590,7 @@ class Flows:
         free = "summary" in given and (not half or "借" in given["summary"])
         turned = {swapped.get(k, k): v for k, v in given.items() if k != "summary" or not free}
         sql, values, _ = _where(turned)
-        apart = "".join(self._apart(db, turned) + self._spelled(db, turned, sql, values))
+        apart = "".join(self._apart(db, turned) + self._spelled(db, turned, sql, values)) if alone else ""
         # The person may have meant the condition for the one way only, so it is named beside the other.
         held = _where({k: v for k, v in given.items() if k not in ("payer", "payee", "party") and (k != "summary" or not free)})[2]
         kept = [*([f"同样只算 {_text_long(held)}"] if held else []), *(["不限摘要"] if free else [])]
@@ -683,7 +683,7 @@ class Flows:
         self.called = {}
         for person in {value for name in ("payer", "payee", "party") if (value := given.get(name, OWN)) not in OWN_WORDS}:
             canvas_sums.ask(db, person)
-            for party, label in db.execute(f"""select p.party,min(a.label) from asked_names a join parties p using(key) where a.asked=? group by 1
+            for party, label in db.execute(f"""select p.party,min(a.label) from asked_names a join parties p using(key) where a.asked=? and a.label<>'' group by 1
                     union all select p.party,min(n.name) from party_names n join parties p using(key)
                         where not n.known and {canvas_sums.LIKE.format('n.name')} group by 1""", [person] * 4).fetchall():
                 self.called.setdefault(party, set()).add(label)
@@ -695,31 +695,41 @@ class Flows:
         for person in dict.fromkeys(value for name in ("payer", "payee", "party") if (value := given.get(name, OWN)) not in OWN_WORDS):
             names = [name for name in ("payer", "payee", "party") if given.get(name) == person]
             rest, values, _ = _where({key: value for key, value in given.items() if key not in names})
+            numbers = dict(db.execute("""select key,min(number) from party_names where key in (select key from asked_names where asked=? and key<>'')
+                group by 1""", [person]).fetchall())
             for state in [row[0] for row in db.execute(
                     "select distinct state from asked_names where asked=? and state in ('other','unsure') order by 1", [person]).fetchall()]:
-                sums, count, called = [], 0, {}
+                sums, count, called, held = [], 0, {}, set()
                 for side, word in (("payer", "付出"), ("payee", "收进")):
                     if side not in names and "party" not in names:
                         continue
-                    # A payment one ledger of the two writes with the asked name is counted already.
+                    # A payment one ledger of the two writes with the asked name is counted already, and one it
+                    # writes with another's name is that other's.
                     sql = f"""{rest} and ({side}_key,{side}_written) in (select key,written from asked_names where asked=? and state=?)
                         and not coalesce(({where}),false) and (fact_key is null or fact_key not in (
                             select fact_key from sided_rows base where fact_key is not null and ({where})))"""
                     given_ = [*values, person, state, *params, *params]
+                    if state == "unsure":
+                        sql += f""" and (fact_key is null or fact_key not in (select fact_key from sided_rows base where fact_key is not null and ({rest})
+                            and ({side}_key,{side}_written) in (select key,written from asked_names where asked=? and state='other')))"""
+                        given_ += [*values, person]
                     whole = {}
                     for one, _, _ in self._edges(db, sql, given_):
                         whole.setdefault(one.currency, Sum(None, None, one.currency)).add(NOBODY, NOBODY, one.count, one.amount)
                     if whole:
                         count += sum(one.count for one in whole.values())
                         sums.append(f"{word}合计 " + "、".join(f"{_text(currency or '未写')} {_money(one.amount)}" for currency, one in sorted(whole.items())))
-                        for name, n in db.execute(_BASE + f"select {side}_written,count(*) from base where {sql} group by 1", given_).fetchall():
+                        for name, key, n in db.execute(_BASE + f"select {side}_written,{side}_key,count(*) from base where {sql} group by 1,2", given_).fetchall():
                             called[name] = called.get(name, 0) + n
+                            held.add(numbers[key])
                 if not count:
                     continue
                 listed = sorted(called, key=lambda name: (-called[name], name))
                 shown = "".join(f"“{_text(name)}”" for name in listed[:3] if name) + (f"等 {len(listed)} 种" if len(listed) > 3 else "")
-                notes.append(f"{_text(person)}用的账号另有 {count} 笔" + (
-                    f"户名写作别的名字（{shown}）" if state == "other" else "没有写户名或户名不全，分不清是谁的") + f"，{'，'.join(sums)}，没有计入。")
+                # Of several accounts of the person, which.
+                account = f"（{'、'.join(sorted(held)[:3])}{f' 等 {len(held)} 个' if len(held) > 3 else ''}）" if len(set(numbers.values())) > 1 else ""
+                notes.append(f"{_text(person)}用的账号{account}另有 {count} 笔" + (
+                    f"户名写作别的名字（{shown}）" if state == "other" else "户名空着、打码，或对得上不止一个人，分不清是谁的") + f"，{'，'.join(sums)}，没有计入。")
         return notes
 
     def _parties(self):
@@ -992,7 +1002,7 @@ class Flows:
         if alike := sorted(name for name, keys in leaves.items() if len(keys) > 1):
             notes.append(f"{'、'.join(map(_text, alike[:3]))}{f'等 {len(alike)} 个对方' if len(alike) > 3 else ''}没有账号，按户名合在一起，不一定是同一人。")
         bare = db.execute(_BASE + "select count(*) from base where (" + " or ".join(f"""not {side}_own and (nullif(trim({side}_name),'') is null
-                    or ({side}_key,{side}_written) in (select key,written from party_names where whole and name=''))
+                    or ({side}_key,{side}_written) in (select key,written from party_names where number is not null and name=''))
                 and {side}_key in (select key from party_names n join parties p using(key) where n.known and n.name not in ('',coalesce(p.account,'')))"""
             for side in ("payer", "payee")) + f") and ({where})", params).fetchone()[0]
         if bare:
