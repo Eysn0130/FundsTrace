@@ -1336,11 +1336,12 @@ def con():
                 # Materialize each lookup before joining the next table: new
                 # rows in this transaction can have zero cardinality estimates,
                 # otherwise the optimizer joins every flow by case first.
-                from . import table_cancellation_links, table_archive, source_ledger, counterparty
+                from . import table_cancellation_links, table_archive, source_ledger, counterparty, scoped_flows
                 source_ledger.install_source_views(candidate)
-                def source_effective_sql(case=None):
+                def source_effective_sql(case=None, rows="flows"):
                     """The source-effective flows; with ``case`` (a SQL expression) only that case's,
-                    every lookup started from that case's rows (the same rows as filtering the whole)."""
+                    every lookup started from that case's rows (the same rows as filtering the whole);
+                    ``rows``: the relation of the records wanted, when not all of them (scoped_flows)."""
                     scope = (lambda alias: f"and {alias}.case_id={case}") if case is not None else (lambda alias: "")
                     return f"""with recursive {table_cancellation_links.ctes(case=case)},
                     table_cancel_proofs as materialized (
@@ -1369,7 +1370,7 @@ def con():
                     ), table_cancel_candidates as materialized (
                       select r.case_id,r.source_id,r.source_row,r.flow_id,r.source_details_json,
                         r.cancellation_details_json,f.self_account,f.self_name
-                      from flows f
+                      from {rows} f
                       join table_cancel_source_links r on f.case_id=r.case_id and f.id=r.flow_id
                     ), table_same_path_cancelled_links as materialized (
                       select distinct case_id,source_id,source_row,flow_id from table_cancel_candidates
@@ -1415,21 +1416,21 @@ def con():
                       from flow_sources fs join feedback_records r on r.case_id=fs.case_id
                         and r.source_id=fs.source_id and r.record_no=fs.source_row
                     ), feedback_cancelled_flows as materialized (
-                      select f.case_id,f.id from flows f join feedback_links p
+                      select f.case_id,f.id from {rows} f join feedback_links p
                         on p.case_id=f.case_id and p.flow_id=f.id and (p.any_currency or p.currency=f.currency)
                     ), nonfinancial as materialized (
-                      select l.case_id,l.flow_id from source_ledger_index l join flows f
+                      select l.case_id,l.flow_id from source_ledger_index l join {rows} f
                         on l.case_id=f.case_id and l.flow_id=f.id
                       where (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='') {scope('l')}
                     )
-                    select f.* from flows f
+                    select f.* from {rows} f
                     anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
                     anti join feedback_cancelled_flows b on b.case_id=f.case_id and b.id=f.id
                     anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id
                     {"where f.case_id=" + case if case is not None else ""}"""
                 candidate.execute("create or replace view source_effective_flows as " + source_effective_sql())
                 candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
-                                  + source_effective_sql("cid"))
+                                  + scoped_flows.qualified(candidate, source_effective_sql("cid")))
                 # A placeholder counterparty (counterparty.py) names no account:
                 # the key is blank, the original cell stays in raw_* and display.
                 # An own account written like a placeholder (000000) keeps its key;
@@ -1524,8 +1525,10 @@ def con():
                                             "left join (select * from flow_source_card_projection where case_id=cid) c on", 1))
                 if case_projection.count("cid") != 3:
                     raise RuntimeError("case_effective_flows: the effective projection no longer has the three readers this macro scopes")
-                candidate.execute("create or replace macro case_effective_flows(cid) as table " + case_projection)
+                candidate.execute("create or replace macro case_effective_flows(cid) as table "
+                                  + scoped_flows.qualified(candidate, case_projection))
                 source_ledger.install_visible_view(candidate, effective_projection)
+                scoped_flows.install(candidate, effective_projection, source_effective_sql)
                 candidate.execute("""create or replace view effective_account_subjects as
                     with aliases as (
                       select distinct f.case_id,f.payer_account raw_account,e.entity_id
