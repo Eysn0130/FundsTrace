@@ -198,7 +198,7 @@ def test_a_party_written_anywhere_else_stays_open(client, make_case, local, writ
     {"extra": ("柜员终端流水", "202605010000123456")},
     {"extra": ("支付方式", "转账")},
     {"extra": ("收款备注", "转账给 " + C)},
-    {"extra": ("收款账号", A)},
+    {"extra": ("账号标识", A)},
     {"extra": ("证件号码(查询条件)", "110101199001010011")},
 ], ids=["name", "serial", "method", "memo", "own", "asked"])
 def test_other_columns_that_name_no_account_leave_it_unnamed(client, make_case, written):
