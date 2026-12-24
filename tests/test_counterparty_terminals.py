@@ -364,9 +364,13 @@ KINDS = [
     ("柜面", "现金", "other"), ("转账", "还你利息和手续费", "other"),
     # A cash machine also makes transfers: its record says which.
     ("ATM", "取现", "cash"), ("自助设备", "现金存入", "cash"), ("ATM", "", "other"), ("ATM", "转账 取现金", "other"),
-    ("ATM转账", "取现", "other"),
+    ("ATM转账", "取现", "other"), ("ATM存款", "", "cash"), ("CDM", "现金存款", "cash"),
+    # It charges and pays interest too, and neither is cash taken out.
+    ("ATM", "ATM跨行取款手续费", "other"), ("自助设备", "取款手续费", "other"), ("ATM", "存款利息", "other"),
+    ("自助渠道", "还你现金", "other"), ("手机银行自助", "现金", "other"),
     # Named after cash or a charge, and neither.
-    ("现金管理", "", "other"), ("转账取款", "", "other"), ("费用报销", "", "other"), (None, None, "other"),
+    ("非现金", "", "other"), ("非现金交易", "取现", "other"), ("现金理财", "", "other"), ("现金增利赎回", "", "other"),
+    ("现金贷", "", "other"), ("取现还款", "", "other"), ("现金管理", "", "other"), ("转账取款", "", "other"), ("费用报销", "", "other"), (None, None, "other"),
 ]
 
 
