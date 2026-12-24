@@ -1045,3 +1045,31 @@ def test_a_direction_the_balances_gave_neither_shares_nor_orders(client, make_ca
         assert (int(ids[A, C, "30.00"]) in balance_chain.read_from_balances(cid)) == told
     assert ("proof" in _step(client, shared, rows_by(client, shared)[B, A, "100.00"])) == (not told)
     assert (len(graph(client, ordered)["tracked_ids"]) == 2) == (not told)
+
+
+@pytest.mark.parametrize("told", [False, True])
+def test_the_card_gives_no_share_by_a_direction_the_balances_gave(client, make_case, told):
+    from test_trace_review import review
+    cid = make_case("SYN told card")
+    imported(client, cid, _dated_book(
+        ("2026-05-19 07:00:00", E, "进", "30.00", "30.00"), ("2026-05-19 08:00:00", E, "出", "30.00", "0.00"),
+        ("2026-05-19 09:00:00", B, "进", "100.00", "100.00"), ("2026-05-19 10:00:00", C, *(("进", "-30.00") if told else ("出", "30.00")), "70.00"),
+        ("2026-05-19 11:00:00", D, "出", "70.00", "0.00"), ("2026-05-19 12:00:00", E, "进", "5.00", "5.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    anchor = rows_by(client, cid)[B, A, "100.00"]
+    trace(client, cid, int(anchor))
+    clues = [item["evidence"] for item in review(client, cid, anchor, x=5)["suggestions"]["targets"] if item["account"] == D]
+    assert clues
+    for clue in clues:
+        assert (clue["conditional_group_share"] is None) == told and ("全部来自" in clue["judgment"]) == (not told)
+
+
+@pytest.mark.parametrize("minus", ["", "-"])
+def test_a_ledger_that_writes_every_payment_with_a_minus_states_its_ways(client, make_case, minus):
+    cid = make_case("SYN minus is out")
+    imported(client, cid, _dated_book(
+        ("2026-05-19 08:00:00", E, "出", minus + "1.00", "99.00"), ("2026-05-19 09:00:00", B, "进", "100.00", "199.00"),
+        ("2026-05-19 10:00:00", C, "进", "50.00", "249.00"), ("2026-05-19 11:00:00", D, "出", minus + "120.00", "129.00"),
+        ("2026-05-19 12:00:00", E, "出", minus + "1.00", "128.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    assert trace(client, cid, int(rows_by(client, cid)[B, A, "100.00"]))["decision"]["rule"] == "retained_until"

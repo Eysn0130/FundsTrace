@@ -773,9 +773,33 @@ def _keeps_ledger(case_id, account):
 def told_by_balances(case_id, rows):
     """Whether the balances of the ledger gave any of the ``rows`` its direction or amount: they then prove no ledger
     whole, since a row it lacks may have turned that record's way (``balance_chain.read_from_balances``)."""
-    from . import balance_chain
-    told = _once(("told", case_id), lambda: balance_chain.read_from_balances(case_id))
+    told = _told(case_id)
     return bool(told) and any(int(row["id"]) in told for row in rows)
+
+
+def _told(case_id):
+    """``balance_chain.read_from_balances`` but for the payments of a ledger that writes them all with a minus, and
+    nothing else with one: there the minus states the way, and the balances only agree."""
+    from . import balance_chain
+
+    def read():
+        told = balance_chain.read_from_balances(case_id)
+        written = db.q_raw("""with told as (select distinct r.source_id,r.member_path from flow_sources s join import_records r
+                on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+                where s.case_id=? and s.flow_id in (select unnest(?::bigint[]))),
+            read as (select f.id,f.payer_account=f.self_account paid,
+                    starts_with(coalesce(json_extract_string(r.details_json,'$.source_signed_amount'),''),'-') minus,
+                    r.source_id,r.member_path,f.self_account
+                from told join import_records r on r.case_id=? and r.source_id=told.source_id
+                    and r.member_path is not distinct from told.member_path
+                join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+                join flows f on f.case_id=s.case_id and f.id=s.flow_id
+                where f.self_account in (f.payer_account,f.payee_account))
+            select id from (select *,count(*) filter (paid and minus) over book both_,count(*) filter (paid<>minus) over book apart
+                from read window book as (partition by source_id,member_path,self_account))
+            where paid and minus and both_>1 and apart=0""", [case_id, sorted(told), case_id]) if told else []
+        return told - {row["id"] for row in written}
+    return _once(("told", case_id), read)
 
 
 def _movements(case_id, key):
@@ -784,7 +808,7 @@ def _movements(case_id, key):
 
     def read():
         *index, withheld, reach = balance_chain._movement_index(case_id, {key})
-        return *index, withheld | _once(("told", case_id), lambda: balance_chain.read_from_balances(case_id)), reach
+        return *index, withheld | _told(case_id), reach
     return _once(("movements", case_id, *key), read)
 
 

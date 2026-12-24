@@ -170,6 +170,7 @@ def prepare(case_id, account, observations, *, strict_source_clock=False):
     result.update(principal_ledger.read(case_id, account, currency, start, end))
     result["metadata"] = event_resolution.ledger_metadata(case_id, [int(row["id"]) for row in result["rows"]])
     result["spans"] = _clock_spans(case_id, result["rows"])
+    result["told"] = {str(key) for key in ledger_navigation._told(case_id)}
     if (strict_source_clock and kinds == {"unqualified"} and result["rows"]
             and not _shared_wall_clock_source(case_id, account, currency)):
         result["status"] = "unknown"
@@ -365,7 +366,9 @@ def evidence(account, incoming, outgoing, interval, *, retain_scope=False, prove
     # re-evaluated for the card's own narrower interval using the source gaps.
     ledger_ready = interval["status"] == "ready" or (
         interval["status"] == "unknown" and interval["reasons"] == ["source_currency_unproved"])
-    checks["own_balance"] = bool(reconciled and ledger_ready and not unproved_interval)
+    # Balances that gave a record its way agree with it whatever the ledger lacks.
+    told = interval.get("told", set()) & {row["id"] for row in rows}
+    checks["own_balance"] = bool(reconciled and ledger_ready and not unproved_interval and not told)
     nearby = interval["side_balances"]
     opposite = {side: [nearby[key] for key in ids if key in nearby] for side, ids in
                 (("before", source_ids), ("after", target_ids))}
