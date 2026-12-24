@@ -103,7 +103,7 @@ def test_a_source_imported_before_the_reading_is_reread_by_the_former_reading(cl
     current = table_structure_reading.reading
 
     @contextmanager
-    def former(enabled, source_name=""):
+    def former(enabled, source_name="", fixed=None):
         with current(False, source_name):
             yield
 

@@ -319,10 +319,11 @@ def numbers_in(cells, read, own, reused=lambda _key: False):
 # --- reading the case ------------------------------------------------------------
 
 def _aliases(case_id):
-    """The case's account/card relations, distinguishing original bindings from user answers."""
+    """The case's account/card relations and the numbers its standing ledger identities join, distinguishing
+    what the originals bind from user answers."""
     from ... import db
 
-    return db.q_raw("""select a.card,a.account,exists(
+    linked = db.q_raw("""select a.card,a.account,exists(
             select 1 from card_account_bindings b where b.case_id=a.case_id
               and b.card=a.card and b.account=a.account) as original
         from card_account_aliases a where a.case_id=?
@@ -332,6 +333,15 @@ def _aliases(case_id):
         union select endpoint_card,entity_id,state='resolved' and card_state='confirmed' from resolved_endpoints
             where case_id=? and endpoint_card<>''
         union select account_number,entity_id,false from resolution_entities where case_id=?""", [case_id] * 5)
+    held = db.q_raw("select member,ledger from standing_ledger_identities where case_id=?", [case_id])
+    if held:
+        # A ledger one of whose numbers a user's answer ties to a card does not rest on the originals alone.
+        answered = {_key(value) for row in db.q_raw(
+            "select card,account from mirror_card_aliases where case_id=?", [case_id]) for value in row.values() if value}
+        apart = {row["ledger"] for row in held if {_key(row["member"]), _key(row["ledger"])} & answered}
+        linked += [{"card": row["member"], "account": row["ledger"], "original": row["ledger"] not in apart}
+                   for row in held]
+    return linked
 
 
 def _related(written, aliases, originals_only=False):
@@ -377,14 +387,14 @@ def own_numbers(case_id, record, *, originals_only=False, rows=None, aliases=Non
 
 
 def disputed(case_id, keys):
-    """Conflicting cards and shadow comparisons can veto a question, never establish a binding."""
+    """Conflicting cards and ledger identities no reader takes up can veto a question, never establish a binding."""
     from ... import db
 
     rows = db.q_raw("""select card from card_account_conflicts where case_id=?
         union select raw from account_spelling_matches where case_id=?
         union select endpoint_card from resolved_endpoints where case_id=? and card_state='conflict'
-        union select member from ledger_identities where case_id=?
-        union select ledger from ledger_identities where case_id=?""", [case_id] * 5)
+        union select unnest([member,ledger]) from ledger_identities l where case_id=? and not exists(
+            select 1 from standing_ledger_identities s where s.case_id=l.case_id and s.member=l.member)""", [case_id] * 4)
     return any(_key(row["card"]) in keys for row in rows)
 
 
@@ -475,20 +485,22 @@ def excludes_own(value, own):
 
 def names_us(case_id, record, mirror):
     """What the other ledger's matching row writes as its other end: "us" (the record's own account or one
-    of its spellings or cards), "blank" (nothing usable) or "other". "other" contradicts the claim."""
+    of its spellings or cards), "blank" (nothing usable) or "other". "other" contradicts the claim.
+
+    "us" supports the claim, so it rests on the originals alone: a number that is ours only through a
+    user's answer is "blank", neither for nor against."""
     written = getattr(mirror, "counterpart", "") or ""
     if account_keys.unusable_identifier(written):
         return "blank"
     own = own_numbers(case_id, record)
     raw = written
-    has_original = bool(getattr(mirror, "ends", ()))
-    if has_original:
+    if getattr(mirror, "ends", ()):
         from . import evidence_trace
 
         raw = evidence_trace._raw(mirror, "raw_payer_account" if mirror.way == "in" else "raw_payee_account")
     if _key(written) not in own:
         return "other" if all(excludes_own(value, own) for value in {written, raw}) else "blank"
     # The projection can say "us" solely because of a user's same-payment answer.
-    if has_original and _key(raw) not in own_numbers(case_id, record, originals_only=True):
+    if _key(raw) not in own_numbers(case_id, record, originals_only=True):
         return "blank"
     return "us"

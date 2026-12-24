@@ -121,9 +121,10 @@ def test_a_standalone_original_that_no_longer_decodes_names_the_hold(client, dat
 # Review of bf38c8a ---------------------------------------------------------
 
 @pytest.mark.parametrize("first,second", [("alone", "alone"), ("zip", "alone"), ("alone", "zip")])
-def test_a_joined_back_line_meeting_another_spelling_of_its_text_stays_pending(client, make_case, first, second):
+def test_a_joined_back_line_meeting_another_spelling_of_its_text_is_a_duplicate(client, make_case, first, second):
     # 高: R4's summary was split by a bare comma (货款,首付) and joined back on import; a clean copy writes
-    # 货款，首付. The copy is not a new payment: five duplicates, R4 pending; still 6 flows, 210.00.
+    # 货款，首付. The copy is not a new payment: still 6 flows, 210.00. A text tells no payments apart, and R4 is
+    # a duplicate like the rest (posting-identity-v14).
     rows = ledger_rows()
     bad, good = list(rows), list(rows)
     bad[2] = ",".join(rows[2][:7]) + ",货款,首付"
@@ -132,7 +133,7 @@ def test_a_joined_back_line_meeting_another_spelling_of_its_text_stays_pending(c
     send(client, case, first, [("l.csv", raw_lines(LEDGER, *bad))])
     again = send(client, case, second, [("m.csv", raw_lines(LEDGER, *good))])
     assert money(client, case) == (6, [{"currency": "CNY", "amount": "210.00"}])
-    assert [record["disposition"] for record in again] == ["duplicate"] * 2 + ["unresolved"] + ["duplicate"] * 3, [
+    assert [record["disposition"] for record in again] == ["duplicate"] * 6, [
         record["reason_code"] for record in again]
 
 
@@ -157,12 +158,13 @@ def test_a_joined_back_line_of_a_table_with_two_text_columns_is_reread_as_record
 
 
 @pytest.mark.parametrize("layout", ["footer", "trailing"])
-def test_a_dedicated_family_copy_after_a_package_is_held_as_number_unknown(client, database, make_case, layout):
+def test_a_dedicated_family_copy_after_a_package_is_told_by_its_balance(client, database, make_case, layout):
     # 中2: the 31-column table alone (footer or trailing commas) is now read whole for its number cells at
     # import (its member is marked complete; every number column of this family is a mapped field, so no
     # cell is left over). The complete mark travels in a package only beside cells, so after a round trip
-    # (no original) nothing tells whether a clean copy's rows are the same: they are held
-    # overlap_number_unknown, never conflicting_field, and no flow is added (2 flows, 120.00).
+    # (no original) no number tells whether a clean copy's rows are the same. The balance after each posting
+    # does (2026-12-23): one account, second, amount, direction and balance are one posting. No flow is
+    # added (2 flows, 120.00).
     from app import case_packages
     plain = feedback_table(COLS31, False)
     first = feedback_table(COLS31, True) if layout == "footer" else trailing(plain)
@@ -172,12 +174,61 @@ def test_a_dedicated_family_copy_after_a_package_is_held_as_number_unknown(clien
     restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
     again = send(client, restored, "alone", [("b.csv", plain)])
     assert money(client, restored) == (2, [{"currency": "CNY", "amount": "120.00"}])
-    assert {(record["disposition"], record["reason_code"]) for record in again} == {("unresolved", "overlap_number_unknown")}
+    assert {record["disposition"] for record in again} == {"duplicate"}
     # Without the round trip the original is there: the copy's rows are duplicates.
     case = make_case(f"{layout} kept")
     send(client, case, "alone", [("a.csv", first)])
     again = send(client, case, "alone", [("b.csv", plain)])
     assert {(record["disposition"], record["reason_code"]) for record in again} == {("duplicate", "transaction_valid")}
+
+
+def test_a_copy_held_before_its_balance_was_read_is_a_duplicate_after_the_upgrade(client, database, make_case, monkeypatch):
+    """Held as number unknown under posting-identity-v10; read again it is one more print, and no money moves."""
+    from app import case_packages
+    from app.services import import_posting_overlap as overlap, import_reprints, upgrade_reread
+    case = make_case("held before")
+    send(client, case, "alone", [("a.csv", feedback_table(COLS31, True))])
+    restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
+    with monkeypatch.context() as old:
+        old.setattr(import_reprints, "registered", lambda *args: {})
+        old.setattr(overlap, "POSTING_IDENTITY_VERSION", 10)
+        old.setattr(overlap, "POSTING_IDENTITY_READING", f"posting-identity-v10+{overlap.SOURCE_REFERENCE_POLICY}")
+        old.setattr(import_reprints, "across", lambda *args: ({}, {}))
+        held = send(client, restored, "alone", [("b.csv", feedback_table(COLS31, False))])
+    assert {(row["disposition"], row["reason_code"]) for row in held} == {("unresolved", "overlap_number_unknown")}
+    database.x("update case_rereads set generation=27 where case_id=?", [restored])
+    before = money(client, restored)
+
+    def dispositions():
+        return {row["disposition"] for row in database.q_raw("""select r.disposition from import_records r
+            join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+            join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
+            where r.case_id=? and s.filename='b.csv'""", [restored])}
+    assert dispositions() == {"unresolved"}
+    assert upgrade_reread.run_pending()["reread"] == 1
+    assert dispositions() == {"duplicate"} and money(client, restored) == before == (2, [{"currency": "CNY", "amount": "120.00"}])
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+
+
+@pytest.mark.parametrize("change,twice,there,same", [
+    ({"trade_no": ""}, False, {}, "balance"), ({"balance": "101.00"}, False, {}, None), ({"balance": None}, False, {}, "number"),
+    ({"trade_no": "", "seconds": False}, False, {}, None), ({"trade_no": "SYN-2"}, False, {}, None),
+    ({"self_account": ""}, False, {}, None), ({"trade_no": ""}, True, {}, None), ({"trade_no": ""}, False, {8: {}}, None),
+    ({"trade_no": ""}, False, {8: {"balance": "57.00"}}, "balance"),
+    # One number and one balance are one posting, however often it is printed and whatever clock it is written with
+    # (ruling of 2026-12-24, 07:50; before, two rows or no second left the pair held).
+    ({}, False, {}, "posting"), ({}, True, {}, "posting"), ({"seconds": False}, False, {}, "posting"),
+    ({}, False, {8: {}}, "posting"), ({}, False, {8: {"balance": "57.00"}}, "posting"),
+])
+def test_a_registered_flow_is_told_by_its_number_or_its_balance(change, twice, there, same):
+    """By the balance alone neither two rows of one second, amount, direction and balance nor a minute tell."""
+    from app.services import import_reprints
+    stored = {"self_account": "SYN-A", "payer_account": "SYN-A", "payee_account": "SYN-B", "balance": "100.00",
+              "amount": "5.00", "trade_no": "SYN-1"}
+    item = {**stored, **change}
+    flows = {7: stored, **{flow: {**stored, **other} for flow, other in there.items()}}
+    assert import_reprints.printed_again(item, flows, [item] * twice, sorted, seconds=flows if change.get("seconds", True) else ()) == (
+        (7, same) if same else None)
 
 
 @pytest.mark.parametrize("recorded", ["session", "structure", "decoding"])
@@ -244,28 +295,28 @@ def unresolved(client, case):
 @pytest.mark.parametrize("first_name", ["DIFF", "B"])
 @pytest.mark.parametrize("carrier", ["alone", "zip", "directory"])
 def test_a_joined_back_row_and_another_spelling_meet_in_either_order(client, make_case, carrier, first_name, two_texts):
-    # 高: whichever side was joined back, B (货款,首付 split) and DIFF (货款，首付) meet as 4 flows, 100.00,
-    # and one row pending.
+    # 高: whichever side was joined back, B (货款,首付 split) and DIFF (货款，首付) meet as 4 flows, 100.00.
+    # A text tells no payments apart: the row is a repeat, nothing held (posting-identity-v14).
     b, diff, _same = four_row_versions(two_texts)
     first, second = (diff, b) if first_name == "DIFF" else (b, diff)
     case = make_case(f"{carrier} {first_name} {two_texts}")
     send(client, case, carrier, [("first.csv", first)])
     send(client, case, carrier, [("second.csv", second)])
-    assert (money(client, case), unresolved(client, case)) == ((4, [{"currency": "CNY", "amount": "100.00"}]), 1)
+    assert (money(client, case), unresolved(client, case)) == ((4, [{"currency": "CNY", "amount": "100.00"}]), 0)
 
 
 @pytest.mark.parametrize("two_texts", [False, True], ids=["one-text", "two-texts"])
 @pytest.mark.parametrize("order", ["B first", "DIFF first"])
 @pytest.mark.parametrize("carrier", ["zip", "directory"])
 def test_a_joined_back_row_and_another_spelling_in_one_upload(client, make_case, carrier, order, two_texts):
-    # 高: B and DIFF in one upload, in either order: 4 flows, 100.00, one row pending.
+    # 高: B and DIFF in one upload, in either order: 4 flows, 100.00, nothing held (posting-identity-v14).
     b, diff, _same = four_row_versions(two_texts)
     files = [("b.csv", b), ("d.csv", diff)]
     if order == "DIFF first":
         files.reverse()
     case = make_case(f"{carrier} {order} {two_texts}")
     send(client, case, carrier, files)
-    assert (money(client, case), unresolved(client, case)) == ((4, [{"currency": "CNY", "amount": "100.00"}]), 1)
+    assert (money(client, case), unresolved(client, case)) == ((4, [{"currency": "CNY", "amount": "100.00"}]), 0)
 
 
 @pytest.mark.parametrize("order", ["B first", "SAME first"])

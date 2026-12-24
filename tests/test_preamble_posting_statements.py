@@ -151,7 +151,7 @@ def test_a_number_inside_a_running_text_is_no_place_in_the_table(carrier):
 
 @pytest.mark.parametrize("newest_first", [False, True])
 def test_a_running_text_withholds_nothing_whatever_the_balances_or_words(newest_first):
-    """posting-statement-reading-v2: a remark states no posting, so no proof is asked of the row."""
+    """posting-statement-reading-v3: a remark states no posting, so no proof is asked of the row."""
     for table in (ledger({i: RUNNING for i in range(12)}, newest_first=newest_first), ledger({4: RUNNING}, blank={4}, newest_first=newest_first),
                   ledger({4: RUNNING}, balances=False, newest_first=newest_first), ledger({0: RUNNING, 4: RUNNING}, still={0, 4}, newest_first=newest_first)):
         assert outcome(table) == []

@@ -374,8 +374,9 @@ def test_a_mapped_column_reads_as_main(text):
 
 
 def test_a_negative_amount_remark_reads_as_main():
-    """金额以负数表示支出: the former cue holds it; R1 does not release it (same reason code as main)."""
+    """金额以负数表示支出: the former cue holds it; R1 does not release it (same reason code as main). Now it is a remark."""
     raw, suffix, _ = material("金额以负数表示支出", "note")
+    assert booked(raw, suffix) == as_written()
     current = table_import.parse(raw, suffix=suffix, _unit_statement=2)
     former = table_import.parse(raw, suffix=suffix, _unit_statement=False)
     assert [r["reason_code"] for r in current["records"]] == [r["reason_code"] for r in former["records"]]

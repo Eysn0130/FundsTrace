@@ -17,6 +17,7 @@ import pytest
 from app import case_packages, db, identity_complement, table_import
 import time
 
+from earlier_program import earlier_program
 from test_table_structure_reading import WORKBOOK_CARRIERS, assert_same_everywhere, lines, records, workbook_bytes
 from test_automatic_table_import import preview
 
@@ -183,7 +184,7 @@ def test_r2_reads_alike_in_every_carrier(client, make_case):
 
 # Conflicts (H1, B3) ------------------------------------------------------------
 
-def test_two_different_values_of_one_tier_hold_the_row(client, make_case):
+def test_two_different_values_of_one_tier_count_by_the_first_heading_and_are_marked(client, make_case):
     head = ["交易时间", "本方账号", "本端账号", "对方账号", "收付标志", "交易金额", "币种"]
     rows = [["2024-01-05 09:00:00", "SYN-A-1", "SYN-A-2", "SYN-PEER-1", "收", "10.00", "CNY"],
             # One number written with spaces and hyphens is the same number (F15).
@@ -192,8 +193,15 @@ def test_two_different_values_of_one_tier_hold_the_row(client, make_case):
             ["2024-01-07 09:00:00", "6222****1111", "622200001111", "SYN-PEER-3", "付", "3.00", "CNY"],
             # Two numbers without a letters-and-digits key compare by their text (B3).
             ["2024-01-08 09:00:00", "合成甲号", "合成乙号", "SYN-PEER-4", "付", "4.00", "CNY"]]
-    summary = preview(client, make_case(), lines(head, *rows))["table_summary"]
-    assert summary["reason_counts"] == {"transaction_valid": 2, "conflicting_field": 2}
+    case = make_case()
+    view = preview(client, case, lines(head, *rows))
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 4}
+    _job, flows, _stats = committed(client, case, view)
+    # The ledger keeps one spelling of a number that the case writes two ways.
+    assert edges(flows) == sorted([("SYN-PEER-1", "SYN-A-1", "10.00"), ("622200001111", "SYN-PEER-2", "2.00"),
+                                   ("622200001111", "SYN-PEER-3", "3.00"), ("合成甲号", "SYN-PEER-4", "4.00")])
+    marked = [details(record, identity_complement.CONFLICT_FIELD) for record in records(client, case, view)]
+    assert [[mark["kind"] for mark in marks or ()] for marks in marked] == [["differs"], [], ["not_literal"], ["differs"]]
 
 
 def test_a_lower_tier_that_differs_only_marks_the_row(client, make_case):
@@ -220,8 +228,29 @@ def test_a_payment_layout_never_fills_from_its_query_card(client, make_case):
     assert summary["accepted"] == 1
 
 
-def test_a_terminal_header_lets_a_query_column_mark_but_not_fill(client, make_case):
-    # Without a counterparty account column a terminal marks a payment-style statement.
+@pytest.mark.parametrize("fields", [{"商户号": "SYN-M"}, {"终端号": "SYN-T-1"}, {"商户名称": "合成商户", "商户号": "SYN-M", "终端号": "SYN-T-1"}],
+                         ids=["merchant", "terminal", "both"])
+@pytest.mark.parametrize("countered", [True, False], ids=["counterparty", "no-counterparty"])
+def test_a_query_column_is_the_own_one_whatever_merchant_or_terminal_a_row_writes(client, make_case, fields, countered):
+    """User ruling of 2026-12-24 (F85): a heading says what its column holds; a card payment often writes both."""
+    keep = [index for index, name in enumerate(HEAD) if countered or name != "对方账号"]
+    head = [HEAD[index] for index in keep] + [*fields, "查询卡号"]
+    rows = [[item[index] for index in keep] + [*(fields.values() if written else [""] * len(fields)), "SYN-QCARD"]
+            for item, written in ((R2_ROWS[0], False), (R2_ROWS[1], True))]
+    case = make_case()
+    view = preview(client, case, lines(head, *rows))
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+    _job, flows, _stats = committed(client, case, view)
+    peers = ("SYN-PEER-1", "SYN-PEER-2") if countered else ("", "")
+    assert edges(flows) == sorted([(peers[0], "SYN-OWN-1", "100.00"), ("SYN-OWN-1", peers[1], "20.00")])
+    # Only the query card is written: it is the row's own card.
+    rows[1][keep.index(HEAD.index("查询账号"))] = ""
+    assert preview(client, make_case("Synthetic query card"), lines(head, *rows))["table_summary"]["accepted"] == 2
+
+
+def test_a_terminal_header_let_a_query_column_only_mark_under_an_earlier_program(client, make_case, monkeypatch):
+    # Without a counterparty account column a terminal marked a payment-style statement.
+    earlier_program(monkeypatch)
     keep = [index for index, name in enumerate(HEAD) if name != "对方账号"]
     head = [HEAD[index] for index in keep] + ["终端号"]
     rows = [[item[index] for index in keep] + ["SYN-T-1"] for item in R2_ROWS]
@@ -421,12 +450,16 @@ def test_masked_numbers_in_every_tier_leave_no_own_account(client, make_case):
     assert summary["reason_counts"] == {"missing_identity": 1}
 
 
-def test_a_terminal_table_never_takes_its_query_card_for_a_blank_trade_account(client, make_case):
+def test_a_terminal_table_takes_its_query_card_for_a_blank_trade_account(client, make_case):
+    # F85: until then the terminal column kept the row out (missing_identity).
     head = ["交易账号", "查询卡号", "终端号", "交易时间", "交易金额", "收付标志", "交易币种"]
     rows = [["SYN-PAY-A", "SYN-QCARD", "SYN-T", "2025-01-03 10:12:13", "100.10", "入", "CNY"],
             ["", "SYN-QCARD", "SYN-T", "2025-01-03 11:23:24", "25.45", "出", "CNY"]]
-    summary = preview(client, make_case(), lines(head, *rows))["table_summary"]
-    assert summary["reason_counts"] == {"transaction_valid": 1, "missing_identity": 1}
+    case = make_case()
+    view = preview(client, case, lines(head, *rows))
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+    _job, flows, _stats = committed(client, case, view)
+    assert edges(flows) == [("", "SYN-PAY-A", "100.10"), ("SYN-QCARD", "", "25.45")]
 
 
 def test_a_bare_card_beside_a_counterparty_name_without_its_account_never_fills(client, make_case):
@@ -551,25 +584,33 @@ def test_the_uniform_feedback_family_reads_alike_alone_in_a_zip_and_in_a_directo
     assert results["directory"] == results["alone"], results
     assert sorted(item[0] for item in results["alone"][4]) == ["SYN-A"] * 4 + ["SYN-C9"]
     if "zip" in results:
-        # A plain ZIP member of this family keeps its former reference-role
-        # reading (every row conflicting_field before and after I1); its
-        # identity columns are read alike.
-        assert results["zip"][2] == {"conflicting_field": 5}
+        # Its voucher and transaction numbers are two kinds of number (F85):
+        # until then every row of a plain ZIP member was conflicting_field.
+        assert results["zip"] == results["alone"], results
 
 
 @pytest.mark.parametrize("head", [
     ["账号", "查询卡号", "商户号", "交易时间", "交易金额", "收付标志", "交易币种", "对方账号"],
-    ["用户ID", "查询卡号", "商户号", "交易时间", "交易金额", "收付标志", "交易币种", "对方账号"],
     ["交易账号", "查询卡号", "终端号", "交易时间", "交易金额", "收付标志", "交易币种", "对方账号"]])
-def test_an_ordinary_payment_style_table_never_takes_its_query_card_for_its_own(client, make_case, head):
-    first = {"账号": "SYN-PAY-A", "用户ID": "SYN-USER", "交易账号": "SYN-PAY-A"}[head[0]]
-    rows = [[first, "SYN-QCARD", "SYN-M", "2025-01-03 10:12:13", "100.10", "入", "CNY", "SYN-CREDIT"],
+def test_a_payment_style_table_takes_its_query_card_only_where_its_own_account_is_blank(client, make_case, head):
+    """F85: the query card is the own card by its heading; until then the merchant column kept the row out."""
+    rows = [["SYN-PAY-A", "SYN-QCARD", "SYN-M", "2025-01-03 10:12:13", "100.10", "入", "CNY", "SYN-CREDIT"],
             ["", "SYN-QCARD", "SYN-M", "2025-01-03 11:23:24", "25.45", "出", "CNY", "SYN-DEBIT"]]
     case = make_case()
     view = preview(client, case, lines(head, *rows))
-    flows = []
-    if view["table_summary"]["accepted"]:
-        _job, flows, _stats = committed(client, case, view)
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+    _job, flows, _stats = committed(client, case, view)
+    assert edges(flows) == [("SYN-CREDIT", "SYN-PAY-A", "100.10"), ("SYN-QCARD", "SYN-DEBIT", "25.45")]
+
+
+@pytest.mark.parametrize("wallet", ["用户ID", "微信号", "财付通账号"])
+def test_a_wallet_account_heading_never_takes_the_bound_query_card_for_its_own(client, make_case, wallet):
+    head = [wallet, "查询卡号", "商户号", "交易时间", "交易金额", "收付标志", "交易币种", "对方账号"]
+    rows = [["SYN-USER", "SYN-QCARD", "SYN-M", "2025-01-03 10:12:13", "100.10", "入", "CNY", "SYN-CREDIT"],
+            ["", "SYN-QCARD", "SYN-M", "2025-01-03 11:23:24", "25.45", "出", "CNY", "SYN-DEBIT"]]
+    case = make_case()
+    view = preview(client, case, lines(head, *rows))
+    flows = committed(client, case, view)[1] if view["table_summary"]["accepted"] else []
     assert "SYN-QCARD" not in {account for item in flows for account in (item["payer_account"], item["payee_account"])}
 
 
@@ -594,13 +635,15 @@ def test_a_session_prepared_under_the_endpoint_layout_asks_for_a_new_preview(cli
             ["2024-01-06 09:00:00", "", "SYN-CARD-K", "SYN-PEER-2", "付", "2.00", "CNY"]]
     case = make_case()
     with monkeypatch.context() as patch:
+        earlier_program(patch)
         patch.setattr(identity_complement, "active", lambda: False)
         view = preview(client, case, lines(head, *rows))
     assert view["table_summary"]["profile"] == table_import.TYPED_ENDPOINT_PROFILE
     _forget_reading(view)
     import_preview_cache.discard()
     job = complete(client, case, view)
-    assert (job["stage"], job["error_code"]) == ("error", identity_complement.REPREVIEW), job
+    # Several readings of that session have changed since; the answer names them.
+    assert (job["stage"], job["error_code"]) == ("error", "reading_repreview"), job
     assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
 
 
@@ -642,11 +685,11 @@ def test_an_enterprise_query_feedback_outside_the_contract_is_still_read(client,
 
 
 
-@pytest.mark.parametrize("own,extra", [("账号", "商户号"), ("用户ID", "商户号"), ("支付帐号", "商户号"),
-                                       ("交易账号", "商户名称")])
-def test_query_annotations_never_turn_a_payment_table_into_a_query_feedback(client, make_case, own, extra):
-    """Review of af656bc1: two query annotations and a counterparty account do
-    not make a payment or acquiring statement a bank query feedback."""
+@pytest.mark.parametrize("own,extra,wallet", [("账号", "商户号", False), ("用户ID", "商户号", True), ("支付帐号", "商户号", True),
+                                              ("交易账号", "商户名称", False)])
+def test_query_annotations_never_turn_a_payment_table_into_a_query_feedback(client, make_case, own, extra, wallet):
+    """Review of af656bc1: two query annotations and a counterparty account do not make a wallet's
+    statement a bank query feedback. Elsewhere the query card is the own one by its heading (F85)."""
     head = ["姓名(查询条件)", "证件号码(查询条件)", own, "查询卡号", extra, *(["终端号"] if own == "交易账号" else []),
             "交易时间", "交易金额", "收付标志", "交易币种", "对方账号"]
     def cells(first, number, amount, direction):
@@ -659,53 +702,54 @@ def test_query_annotations_never_turn_a_payment_table_into_a_query_feedback(clie
     flows = []
     if view["table_summary"]["accepted"]:
         _job, flows, _stats = committed(client, case, view)
-    assert "SYN-QCARD" not in {account for item in flows for account in (item["payer_account"], item["payee_account"])}
+    assert ("SYN-QCARD" in {item["payer_account"] for item in flows}) is not wallet and (wallet or len(flows) == 2)
 
 
-def test_a_query_feedback_row_writing_a_merchant_only_marks(client, make_case):
+def test_a_query_feedback_row_writing_a_merchant_counts_by_its_query_account(client, make_case):
     head, rows = list(ENTERPRISE), [enterprise_row(1, "贷", "100.00", "1100.00"),
                                     enterprise_row(2, "借", "20.00", "1080.00")]
     head[head.index("查询帐号")] = "查询账号"
     rows[1][ENTERPRISE.index("商户名称")] = "合成商户"
     summary = preview(client, make_case(), lines(head, *rows))["table_summary"]
-    assert summary["reason_counts"] == {"transaction_valid": 1, "missing_identity": 1}
+    assert summary["reason_counts"] == {"transaction_valid": 2}
 
 
-@pytest.mark.parametrize("columns,values", [
-    (["查询账号", "查询卡号", "收单机构"], ["", "SYN-QCARD", "合成收单"]),
-    (["财付通账号", "查询账号", "查询卡号", "商户号"], ["SYN-TENPAY", "", "SYN-QCARD", ""]),
-    (["查询账号", "查询卡号", "微信号", "商户单号"], ["", "SYN-QCARD", "SYN-WECHAT", ""])])
-def test_an_unknown_account_or_extra_column_keeps_a_query_card_from_owning_the_row(client, make_case, columns, values):
-    """Review of cb9d1dea: the query-feedback reading is closed; an account-like
-    column it does not know, or an unknown column written on the row, keeps the
-    query card from filling the row."""
+@pytest.mark.parametrize("columns,values,owns", [
+    (["查询账号", "查询卡号", "收单机构"], ["", "SYN-QCARD", "合成收单"], True),
+    (["财付通账号", "查询账号", "查询卡号", "商户号"], ["SYN-TENPAY", "", "SYN-QCARD", ""], False),
+    (["查询账号", "查询卡号", "微信号", "商户单号"], ["", "SYN-QCARD", "SYN-WECHAT", ""], False)])
+def test_only_a_wallet_heading_keeps_a_query_card_from_owning_the_row(client, make_case, columns, values, owns):
+    """Review of cb9d1dea kept the query card out wherever another column was written on the row; by the
+    ruling of 2026-12-24 only another account's heading does (F85)."""
     head = ["姓名(查询条件)", "证件号码(查询条件)", *columns, "交易时间", "交易金额", "收付标志", "交易币种", "交易对方账号"]
     rows = [["合成甲", "SYN-ID", *values, "2025-01-03 10:12:13", "100.10", "入", "CNY", "SYN-PEER-1"]]
     case = make_case()
     view = preview(client, case, lines(head, *rows))
-    flows = []
-    if view["table_summary"]["accepted"]:
-        _job, flows, _stats = committed(client, case, view)
-    assert "SYN-QCARD" not in {account for item in flows for account in (item["payer_account"], item["payee_account"])}
+    flows = committed(client, case, view)[1] if view["table_summary"]["accepted"] else []
+    assert edges(flows) == ([("SYN-PEER-1", "SYN-QCARD", "100.10")] if owns else [])
 
 
-def test_a_query_and_a_bare_account_that_differ_without_a_first_tier_hold_the_row(client, make_case):
+def test_a_query_account_is_read_before_a_bare_one_that_differs(client, make_case):
     head = ["交易时间", "账号", "查询账号", "对方账号", "收付标志", "交易金额", "币种"]
     rows = [["2024-01-05 09:00:00", "SYN-WALLET", "SYN-BANK", "SYN-PEER-1", "收", "10.00", "CNY"],
             ["2024-01-06 09:00:00", "SYN-BANK", "SYN-BANK", "SYN-PEER-2", "付", "2.00", "CNY"]]
-    summary = preview(client, make_case(), lines(head, *rows))["table_summary"]
-    assert summary["reason_counts"] == {"conflicting_field": 1, "transaction_valid": 1}
+    case = make_case()
+    view = preview(client, case, lines(head, *rows))
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+    _job, flows, _stats = committed(client, case, view)
+    assert edges(flows) == [("SYN-BANK", "SYN-PEER-2", "2.00"), ("SYN-PEER-1", "SYN-BANK", "10.00")]
+    assert [mark["kind"] for mark in details(records(client, case, view)[0], identity_complement.CONFLICT_FIELD)] == ["differs"]
 
 
-def test_a_blank_first_tier_lets_differing_query_and_bare_accounts_hold_the_row(client, make_case):
+def test_a_blank_first_tier_yields_to_the_query_account_beside_a_bare_one_that_differs(client, make_case):
     head = ["交易时间", "本方账号", "账号", "查询账号", "对方账号", "收付标志", "交易金额", "币种"]
     rows = [["2024-01-05 09:00:00", "", "SYN-WALLET", "SYN-BANK", "SYN-PEER-1", "收", "10.00", "CNY"],
             ["2024-01-06 09:00:00", "SYN-OWN", "SYN-WALLET", "SYN-BANK", "SYN-PEER-2", "付", "2.00", "CNY"]]
     case = make_case()
     view = preview(client, case, lines(head, *rows))
-    assert view["table_summary"]["reason_counts"] == {"conflicting_field": 1, "transaction_valid": 1}
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
     _job, flows, _stats = committed(client, case, view)
-    assert edges(flows) == [("SYN-OWN", "SYN-PEER-2", "2.00")]
+    assert edges(flows) == [("SYN-OWN", "SYN-PEER-2", "2.00"), ("SYN-PEER-1", "SYN-BANK", "10.00")]
 
 
 # Review of 48caec55 (high 1, medium 2, medium 4) -----------------------------------
@@ -831,18 +875,18 @@ def test_bare_card_and_account_have_separate_preview_evidence(client, database, 
         ("SYN-ACC-1", ["self_account"]), ("SYN-CARD-1", ["self_card"])]
 
 
-@pytest.mark.parametrize("first,second,shown,reason", [
-    ("卡号", "查询卡号", "查询卡号", "conflicting_field"),
-    ("本方卡号", "卡号", "本方卡号", "transaction_valid"),
+@pytest.mark.parametrize("first,second,shown,own", [
+    ("卡号", "查询卡号", "查询卡号", "SYN-BARE-12"),
+    ("本方卡号", "卡号", "本方卡号", "SYN-PRI-11"),
 ])
-def test_summary_change_does_not_remap_two_card_columns(client, make_case, first, second, shown, reason):
+def test_summary_change_does_not_remap_two_card_columns(client, make_case, first, second, shown, own):
     case = make_case()
     head = ["交易时间", first, second, "对方账号", "收付标志", "交易金额", "币种", "自定附录"]
     data = ["2024-01-05 09:00:00", "SYN-PRI-11", "SYN-BARE-12", "SYN-PEER-1", "收", "10.00", "CNY", "合成文字"]
     view = preview(client, case, lines(head, data))
-    assert view["table_summary"]["reason_counts"] == {reason: 1}
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1}
     changed = remap(client, case, view, summary="自定附录")
-    assert changed["table_summary"]["reason_counts"] == {reason: 1}
+    assert changed["table_summary"]["reason_counts"] == {"transaction_valid": 1}
     for check in (view, changed):
         assert "self_account" not in check["mapping"]
         assert check["mapping"]["self_card"] == shown
@@ -850,7 +894,7 @@ def test_summary_change_does_not_remap_two_card_columns(client, make_case, first
                       for e in check["table_summary"]["mapping_evidence"] if e["field"] in {"self_account", "self_card"}) == [
                           (2, "self_card", 2), (3, "self_card", 2)]
     _job, flows, _stats = committed(client, case, changed)
-    assert [f["raw_self_account"] for f in flows] == (["SYN-PRI-11"] if reason == "transaction_valid" else [])
+    assert [f["raw_self_account"] for f in flows] == [own]
 
 
 def test_old_automatic_card_echo_never_becomes_an_account_on_summary_edit(client, make_case, monkeypatch):
@@ -862,6 +906,7 @@ def test_old_automatic_card_echo_never_becomes_an_account_on_summary_edit(client
     second = ["2024-01-06 09:00:00", "SYN-SAME", "SYN-SAME", "SYN-PEER-2", "付", "5.00", "???", "合成二"]
     key = identity_complement.RECEIPT_KEY
     with identity_complement.reading(1), monkeypatch.context() as old:
+        earlier_program(old)
         old.setitem(imports._READING_GATES, key, (1, identity_complement.REPREVIEW))
         view = preview(client, case, lines(head, first, second))
     assert view["automatic"] is False
@@ -870,9 +915,10 @@ def test_old_automatic_card_echo_never_becomes_an_account_on_summary_edit(client
     assert view["table_summary"]["reason_counts"] == {"conflicting_field": 1, "invalid_currency": 1}
     changed = remap(client, case, view, summary="自定附录")
     assert "self_account" not in changed["mapping"]
-    assert changed["table_summary"]["reason_counts"] == view["table_summary"]["reason_counts"]
+    # Read again, the query card is the own one and the bare card only marks it.
+    assert changed["table_summary"]["reason_counts"] == {"transaction_valid": 1, "invalid_currency": 1}
     job, flows, _stats = committed(client, case, changed)
-    assert not flows
+    assert [f["raw_self_account"] for f in flows] == ["SYN-QUERY-12"]
     assert job["result"]["readings"][key] == identity_complement.POLICY
 
 
@@ -894,7 +940,7 @@ def test_old_mark_only_account_cannot_replace_card_after_summary_edit(client, ma
     assert [f["raw_self_account"] for f in flows] == ([card] if card else [])
 
 
-def test_v1_merchant_query_card_stays_mark_only_on_repreview(client, make_case, monkeypatch):
+def test_v1_merchant_query_card_is_the_own_one_on_repreview(client, make_case, monkeypatch):
     from app.services import imports
 
     case = make_case()
@@ -905,10 +951,11 @@ def test_v1_merchant_query_card_stays_mark_only_on_repreview(client, make_case, 
         view = preview(client, case, lines(head, data))
     assert view["mapping"]["self_card"] == "查询卡号"
     changed = remap(client, case, view, summary="自定附录")
-    assert "self_card" not in changed["mapping"]
-    assert changed["table_summary"]["reason_counts"] == {"missing_identity": 1}
+    # A merchant column beside it does not change whose card the heading names.
+    assert changed["mapping"]["self_card"] == "查询卡号"
+    assert changed["table_summary"]["reason_counts"] == {"transaction_valid": 1}
     _job, flows, _stats = committed(client, case, changed)
-    assert not flows
+    assert [f["raw_self_account"] for f in flows] == ["SYN-222"]
 
 
 @pytest.mark.parametrize("row_proved", [False, True])
@@ -924,6 +971,7 @@ def test_v1_cleared_account_cannot_restore_an_alias_when_committing_or_editing(c
         rows = [["2024-01-05 09:00:00", "", "7890586541", "合成对手", "收", "10.00", "CNY", "合成文字"],
                 ["2024-01-06 09:00:00", "234567891010", "", "合成对手", "付", "5.00", "???", "合成二"]]
     with identity_complement.reading(1), monkeypatch.context() as old:
+        earlier_program(old)
         old.setitem(imports._READING_GATES, identity_complement.RECEIPT_KEY, (1, identity_complement.REPREVIEW))
         view = preview(client, case, lines(head, *rows))
         del view["mapping"]["self_account"]
@@ -940,9 +988,12 @@ def test_v1_cleared_account_cannot_restore_an_alias_when_committing_or_editing(c
     assert not db.q("select id from flows where case_id=?", [case])
     changed = remap(client, case, saved, revision=saved["ready_evidence"]["revision"], summary="自定附录")
     assert "self_account" not in changed["mapping"]
+    if not row_proved:
+        # Two cards that differ withhold nothing: the query card is the own one.
+        expected = {"transaction_valid": 1}
     assert changed["table_summary"]["reason_counts"] == expected
     _job, flows, _stats = committed(client, case, changed)
-    assert not flows
+    assert [f["raw_self_account"] for f in flows] == ([] if row_proved else ["SYN-QUERY-12"])
 
 
 def test_manual_v1_account_choice_survives_summary_edit(client, make_case, monkeypatch):
@@ -983,21 +1034,19 @@ def test_a_bank_query_feedback_with_branch_fields_is_read_by_its_query_account(c
     assert view["mapping"]["self_account"] == "查询账号"
 
 
-def test_merchant_fields_without_branch_fields_keep_the_payment_guard(client, make_case):
+def test_a_query_account_beside_merchant_fields_needs_no_branch_fields(client, make_case):
     head = [name for name in BANK_QUERY_HEAD if name not in ("交易网点名称", "交易网点代码", "传票号", "凭证号", "现金标志")]
     rows = [[value for name, value in zip(BANK_QUERY_HEAD, _bank_query_row(1, "贷", "100.00", "1100.00"))
              if name in head]]
-    view = preview(client, make_case(), lines(head, *rows))
-    flows = []
-    if view["table_summary"]["accepted"]:
-        _job, flows, _stats = committed(client, make_case("again"), view)
-    assert "SYN-QCARD" not in {account for item in flows for account in (item["payer_account"], item["payee_account"])}
+    case = make_case()
+    view = preview(client, case, lines(head, *rows))
+    _job, flows, _stats = committed(client, case, view)
+    assert edges(flows) == [("SYN-PEER-1", "SYN-QACCT", "100.00")]
 
 
-
-def test_generic_bank_like_fields_alone_never_make_a_bank_query_feedback(client, make_case):
+def test_a_query_account_is_the_own_one_without_any_other_bank_field(client, make_case):
     head = ["序号", "查询账号", "交易时间", "交易金额", "收付标志", "交易对方账号", "凭证号", "对方开户行", "商户名称"]
     row = ["1", "SYN-QACCT", "2025-01-03 10:12:13", "100.10", "入", "SYN-PEER-1", "V1", "合成银行", ""]
     view = preview(client, make_case(), lines(head, row))
-    assert view["mapping"].get("self_account") != "查询账号"
-    assert view["table_summary"]["accepted"] == 0
+    assert view["mapping"]["self_account"] == "查询账号"
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1}

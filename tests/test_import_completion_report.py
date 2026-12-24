@@ -47,6 +47,10 @@ def lose_completion_report_once(database, monkeypatch, cid, preview):
     monkeypatch.setattr(database, "x", refuse_once)
     assert imports.commit(str(cid), preview["import_id"], body(preview))["started"]
     wait_for_worker(preview["import_id"])
+    # The background reading of ledger identities the import queued takes the writers' lock too:
+    # once it is done, the lock is the test's own to hold and release.
+    from app import account_identity
+    assert account_identity.wait_idle(60)
     assert len(failures) == 1
     return failures
 

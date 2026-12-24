@@ -73,16 +73,18 @@ def _oracle(layout, combo):
     first, sign, wording, balance = combo
     chain = None if balance == "none" else balance
     if layout == "split":
-        # Anchors make every column's majority positive: a negative is that
-        # column's reversal. These rows have no flag, so their balances come
-        # first (step 1; D4 item 6 needs a column and an agreeing flag, M2).
+        # The heading over a positive states the direction (user ruling of
+        # 2026-12-24). Anchors make every column's majority positive: a
+        # negative is that column's reversal, and its balances come first.
         written = "in" if first == "income" else "out"
-        reading = written if sign == "+" else ("out" if written == "in" else "in")
-        return (chain, "chain") if chain else (reading, "column")
+        if sign == "+":
+            return written, "column"
+        return (chain, "chain") if chain else ("out" if written == "in" else "in", "column")
     flag = None if first == "none" else first
     # Card action words (利息, 消费) never make a debit ledger a card ledger
-    # (review B1); only reversal and refund wording holds a negative.
-    held = sign == "-" and wording in {"reversal", "refund"}
+    # (review B1); only a reversal's name holds a negative. Refund wording is
+    # a remark and says nothing against the sign (2026-12-24).
+    held = sign == "-" and wording == "reversal"
     if wording == "reversal" and flag:
         # Its original is not in the table: it moves as its balance says, else by its flag, which a minus turns.
         return (chain, "chain") if chain else (flag if sign == "+" else "in" if flag == "out" else "out", "flag")
@@ -97,8 +99,10 @@ def _oracle(layout, combo):
         # A ledger whose only 出 is negative and whose 进 is positive: the minus is notation. One balance
         # that reads it as received may be a row left out, and waits.
         return ("question", None) if chain == "in" else ("out", "chain" if chain else "sign")
-    # A conflict, an unwritten positive (each region holds a contradicted
-    # sign reading, so no plus sign counts as written), or a held negative.
+    if held:
+        return (chain, "chain") if chain else ("out", "sign")  # No original and no flag: the sign counts it.
+    # A conflict or an unwritten positive (each region holds a contradicted
+    # sign reading, so no plus sign counts as written).
     return (chain, "chain") if chain else ("question", None)
 
 

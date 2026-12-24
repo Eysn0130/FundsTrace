@@ -759,7 +759,7 @@ def _feedback_journals(check, paths):
                     canonical_amount is None or canonical_amount <= 0
                     or not literal_status_policy and not status_reading and details.get("reported_status") not in ("01", "1")
                     or status_reading and details.get("reported_status") and table_status.status(
-                        [(source_transaction_status.COLUMN, details["reported_status"], "code")]) != "counted"
+                        [(source_transaction_status.COLUMN, details["reported_status"], "code")]) == "not_happened"
                     or "validation_issues" in details):
                 _invalid("反馈包交易须保留正金额和明确的来源状态")
             if disposition in ("non_transaction", "auxiliary") and "canonical_amount" in details:
@@ -2821,8 +2821,17 @@ def _validate_package(content, directory):
 def import_package(content, progress=None):
     """Validate, then restore a package as one new case. ``progress(name)`` is told
     when validation, the write and the ledger rebuild begin, and
-    ``progress("done", result)`` as soon as the case is committed (case_package_jobs)."""
-    progress = progress or (lambda name, result=None: None)
+    ``progress("done", result)`` as soon as the case is committed (case_package_jobs).
+    Which numbers are one ledger is read from the restored case after that, in
+    transactions of its own (account_identity): until then the case counts each
+    record as written."""
+    result = _import_package(content, progress or (lambda name, result=None: None))
+    from . import account_identity
+    account_identity.read_now(result["case_id"])
+    return result
+
+
+def _import_package(content, progress):
     with tempfile.TemporaryDirectory(prefix="fundcase-import-") as tmp:
         progress("validating")
         name, paths, photos, material_groups = _validate_package(content, Path(tmp))

@@ -121,7 +121,7 @@ def test_new_roles_keep_direction_and_separate_the_own_account_from_its_card(cli
     view = preview(client, cid, raw)
     assert view["mapping"]["self_account"] == "本人账号" and view["mapping"]["self_card"] == "本人卡号"
     job = _commit(client, cid, view)
-    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v10"
+    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v11"
     cold_reopen(database)
     base = f"/api/v1/cases/{cid}"
     rows = client.get(base + "/flows?granularity=observations").json()["items"]
@@ -243,7 +243,14 @@ def test_repeated_header_rebinds_amount_before_sampling_any_ledger_values(client
     ("本人账号", ROW[1], "000123456790"), ("对方帐户", ROW[2], "009123450087"),
     ("本人户名", ROW[5], "合成丙"), ("对手名", ROW[6], "合成丁"),
 ])
-def test_a_new_header_cannot_hide_a_conflicting_value_in_an_already_named_role(client, make_case, extra, agree, disagree):
+def test_a_second_heading_of_one_role_withholds_only_a_direction(client, make_case, extra, agree, disagree):
+    """Two directions that disagree leave the row without one, so it waits.
+
+    An account or a name written differently in a second column of the same
+    role changes no amount and no direction: the row counts by the first
+    heading (user ruling of 2026-12-24) and names both cells.
+    """
+    direction = extra in ("进出标识", "交易方向(D:借|C:贷)")
     cid = make_case("SYN conflicting " + extra)
     header = HEAD.copy()
     if extra == "本人账号":
@@ -257,9 +264,11 @@ def test_a_new_header_cannot_hide_a_conflicting_value_in_an_already_named_role(c
     base = f"/api/v1/cases/{cid}"
     records = client.get(base + f"/imports/{view['import_id']}/records").json()["items"]
     assert [row["reason_code"] for row in records] == [
-        "transaction_valid", "conflicting_direction" if extra in ("进出标识", "交易方向(D:借|C:贷)") else "conflicting_field"]
-    [flow] = client.get(base + "/flows").json()["items"]
-    assert (flow["payer_account"], flow["payee_account"], flow["amount"]) == (ROW[1], ROW[2], "10.01")
+        "transaction_valid", "conflicting_direction" if direction else "transaction_valid"]
+    flows = client.get(base + "/flows").json()["items"]
+    assert sorted((flow["payer_account"], flow["payee_account"], flow["payer_name"], flow["payee_name"], flow["amount"])
+                  for flow in flows) == [(ROW[1], ROW[2], ROW[5], ROW[6], amount)
+                                         for amount in ("10.01", "14.50")[:1 if direction else 2]]
 
 
 def test_changed_amount_column_and_competing_direction_in_each_carrier(client, make_case):
@@ -281,7 +290,8 @@ def test_previous_structure_roles_and_an_explicit_name_remap_do_not_inherit_comp
     assert older["rows"][0]["payee_name"] == ROW[6]
     cid = make_case("SYN choose a name")
     view = preview(client, cid, raw)
-    assert view["table_summary"]["reason_counts"] == {"conflicting_field": 1}
+    # Two names that differ withhold nothing; the first heading is kept.
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1}
     path = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
     changed = client.post(path + "/preview", json={"mode": view["mode"], "mapping": {
         **view["mapping"], "counter_name": "对手名"}}).raise_for_status().json()
@@ -296,10 +306,11 @@ def test_same_class_card_claims_do_not_compete_with_the_account(client, make_cas
     first = [*ROW, "0001077123", "0001077123"]
     second = ["2041-01-01 10:02:30", *ROW[1:], "0001077123", "0001077999"]
     view = preview(client, cid, lines(header, first, second))
-    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1, "conflicting_field": 1}
-    assert _commit(client, cid, view)["result"]["ok"] == 1
-    [flow] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
-    assert flow["payer_account"] == ROW[1]
+    # Neither do two card columns that differ: the account names the own side.
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+    assert _commit(client, cid, view)["result"]["ok"] == 2
+    flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert {flow["payer_account"] for flow in flows} == {ROW[1]}
 
 
 def test_one_competing_direction_cannot_be_outvoted_by_the_first_column(client, make_case):
@@ -784,8 +795,9 @@ def test_an_older_description_cannot_book_the_same_row_again(
     later = preview(client, cid, raw, "later.csv")
     job = _commit(client, cid, later)
     assert job["stage"] == "done"
-    assert job["result"]["table_summary"]["unresolved"] == 1
-    assert job["result"]["rows_dup"] == 0
+    # In another file the same cells are the same row, a repeat of the registered one (posting-identity-v14). The
+    # very bytes the old reading registered are held, and name the source to withdraw (F75).
+    assert (job["result"]["rows_dup"], job["result"]["table_summary"]["unresolved"]) == ((1, 0) if additional else (0, 1))
     rows = client.get(base + "/flows?granularity=observations").json()["items"]
     assert sorted((r["summary"], r["amount"]) for r in rows) == (
         [("", "10.01"), ("合成说明乙", "10.01")] if additional else [("", "10.01")])
@@ -816,7 +828,7 @@ def test_withdrawing_the_older_batch_keeps_only_agreeing_description_support(
 
     for attempt in range(2):
         repeat = _commit(client, cid, preview(client, cid, raw, "repeat.csv"))["result"]
-        assert repeat["readings"]["table_structure"] == "table-structure-reading-v10"
+        assert repeat["readings"]["table_structure"] == "table-structure-reading-v11"
         assert (repeat["ok"], repeat["rows_dup"], repeat["table_summary"]["unresolved"]) == (
             (0, 0, 1) if description else (0, 1, 0))
         assert observations(cid) == [("", "10.01")]
@@ -857,14 +869,16 @@ def test_a_changed_description_does_not_lend_old_money_a_conflicting_summary(cli
     assert sorted((r["summary"], r["amount"]) for r in rows) == [("合成乙项", "10.01"), ("合成甲项", "10.01")]
 
 
-def test_distinct_unnumbered_descriptions_in_current_exports_keep_both_transactions(client, make_case):
+def test_descriptions_written_otherwise_in_two_exports_make_no_second_transaction(client, make_case):
+    """A text is no reason to count twice (ruling of 2026-12-24): two exports count as many rows as the fuller one."""
     cid = make_case("SYN current descriptions")
-    for text in ("合成说明甲", "合成说明乙"):
+    for text, counted in (("合成说明甲", (1, 0)), ("合成说明乙", (0, 1))):
         view = preview(client, cid, lines([*HEAD, "摘要描述"], [*ROW, text]))
-        assert _commit(client, cid, view)["result"]["ok"] == 1
+        result = _commit(client, cid, view)["result"]
+        assert (result["ok"], result["rows_dup"]) == counted
     result = client.get(f"/api/v1/cases/{cid}/flows?granularity=observations").json()
     assert sorted((r["summary"], r["amount"]) for r in result["items"]) == [
-        ("合成说明乙", "10.01"), ("合成说明甲", "10.01")]
+        ("合成说明甲", "10.01")]
 
 
 @pytest.mark.parametrize("field,value", [("primary", ""), ("summary", ""), ("balance", "77.10"),
