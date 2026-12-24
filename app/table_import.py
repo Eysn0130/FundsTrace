@@ -7033,7 +7033,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     reversal_role = amount_sign.get("role") if amount_sign is not None else None
     if reversal_role:
         # F69: the one reversal recognition, written where the direction is.
-        notes[table_amount_sign.ROLE_FIELD] = reversal_role["role"]
+        if reversal_role.get("role"):
+            notes[table_amount_sign.ROLE_FIELD] = reversal_role["role"]
         if reversal_role.get("note"):
             notes[table_amount_sign.ROLE_NOTE_FIELD] = reversal_role["note"]
     if sign is not None and sign["status"] == table_amount_sign.PAIRED:
@@ -7453,7 +7454,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"as_listed", "reversed"}, cells, table_amount_sign.TWO_ENDED_REASON, field="orientation")
         notes["reason"] = table_amount_sign.TWO_ENDED_REASON + "。" + table_amount_sign.MODEL_NOTE
-    if reversal_role and reversal_role.get("suspect"):
+    if reversal_role and reversal_role.get("why"):
+        # A row counted by its flag, which may be money back: it has a dot and no reversal role.
+        notes[table_amount_sign.SUSPECT_FIELD] = ""
+        notes[table_amount_sign.SUSPECT_REASON_FIELD] = reversal_role["why"]
+    elif reversal_role and reversal_role.get("suspect"):
         # F69: a reversal whose original is not found counts by its proven
         # direction, and it and the row beside it say so.
         partner, why = reversal_role["suspect"]
