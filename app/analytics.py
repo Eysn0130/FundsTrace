@@ -315,6 +315,7 @@ _ROW_COLUMNS = ("id", "case_id", "payer_account", "payee_account", "self_account
                 "amount", "currency", "trade_no", "trade_time", "trade_time_utc", "trade_time_original", "trade_time_offset")
 
 
+@db.read_lock()
 def _read_facts(case_id):
     """The case's selected facts, one per payment, in time order: ``selected_facts`` read piece by piece.
 
