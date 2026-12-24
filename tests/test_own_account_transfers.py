@@ -249,7 +249,8 @@ def test_a_book_an_earlier_version_registered_with_both_ends_alike_needs_no_new_
     # Opening the library states the same ways again.
     kept = "select * from own_transfers order by flow_id"
     before = database.q(kept)
-    own_transfers._find(database.con())
+    with database._lock:
+        own_transfers._find(database.con())
     assert database.q(kept) == before and [row["direction"] for row in before] == ["out", "in"]
     # The original's own words stay as they were written.
     assert {row["raw_payee_account"] for row in database.q("select raw_payee_account from effective_flows where case_id=? and own_transfer is not null", [case_id])} == {A}
@@ -473,7 +474,8 @@ def test_cells_an_upgrade_writes_in_place_are_read_at_once(client, database, mak
     database.x("""update import_records set details_json=json_merge_patch(details_json,'{"own_account_direction":null}')
         where case_id=? and contains(details_json,'"own_account_direction"')""", [case_id])
     from app import own_transfers
-    own_transfers.refresh(database.con(), case_id)
+    with database._lock:
+        own_transfers.refresh(database.con(), case_id)
     assert CARD in _sums(client, case_id)[3]
     with database.transaction():
         upgrade_reread._mark_read(int(case_id), [], (), cells)
@@ -1045,7 +1047,8 @@ def test_no_statement_reads_the_accounts_of_the_case_twice(client, database, mak
         def execute(self, sql, *parameters):
             statements.append(sql)
             return database.con().execute(sql, *parameters)
-    own_transfers._find(Recorded(), int(case_id))
+    with database._lock:
+        own_transfers._find(Recorded(), int(case_id))
     assert _found(database, case_id)
     assert max(sql.count("ledger_key_flows") for sql in statements) == 1
 
@@ -1064,10 +1067,11 @@ def test_a_change_of_anything_the_finding_reads_is_seen(client, database, make_c
     _import(client, case_id, "a.csv", _csv(FLAGGED, BOOK))
     _card_stated(client, case_id)
     marks = "select inputs from own_transfer_marks"
-    own_transfers.refresh(database.con())
-    before = database.q(marks)
-    database.x(change)
+    # The worker of the ledger identities uses this connection too: only its lock keeps the two apart.
     with database._lock:
+        own_transfers.refresh(database.con())
+        before = database.q(marks)
+        database.x(change)
         own_transfers.refresh(database.con(), int(case_id))
         assert database.q(marks) != before
         assert not own_transfers._find(database.con(), int(case_id))
@@ -1084,7 +1088,6 @@ def test_every_change_of_a_case_finds_its_own_moves_again_at_once(client, databa
 
     def changed(case_id, expected):
         assert asked() and _found(database, case_id) == expected
-        # The worker of the ledger identities derives the case again on the same connection: only its lock keeps the two apart.
         with database._lock:
             assert not own_transfers._find(database.con(), int(case_id)) and _found(database, case_id) == expected
         assert opened() == []
