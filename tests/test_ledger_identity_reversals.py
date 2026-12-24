@@ -149,7 +149,9 @@ def test_one_masked_writing_of_two_holders_lends_neither_its_reversal(client, ma
 
 @pytest.mark.parametrize("later", [0, 3])
 def test_a_table_that_writes_a_payment_plain_and_no_flag(client, make_case, later):
-    """Its rows do not say which way the two moved: that they are the payment of the other export is enough."""
+    """Its rows do not say which way the two moved: that they are the payment of the other export is enough. The
+    payment was taken back and should not count: 60 is right, and one too many is counted, as before (the pairing
+    across files reads the kept rows of such a table the wrong way round)."""
     cid, rows = make_case("identity reversal plus"), _busy()
     full, pay, _ = _reversed(rows, len(rows))
 
@@ -176,3 +178,40 @@ def test_pairs_one_export_leaves_out_part_nothing(client, make_case, why):
     register(client, cid, _export("acc.csv", "本方账号", ACCOUNT, full, words))
     register(client, cid, _export("card.csv", "本方卡号", CARD, card, words))
     assert _read(cid)[0] == {CARD: ACCOUNT} and _totals(client, cid)[0]["upper"] == 120
+
+
+@pytest.mark.parametrize("taken_back", [False, True])
+def test_money_that_stayed_in_one_book_keeps_the_two_apart(client, make_case, taken_back):
+    """One took its 777 back; the other passed it on to somebody else, from the balance it left."""
+    cid, rows = make_case("identity reversal stayed"), _busy(120)
+    stamp, left, early, base = rows[59][0], rows[59][4], rows[29][0], rows[29][4]
+    got = (stamp + timedelta(minutes=10), COUNTERS[1], "贷", Decimal(777), left + 777, "SYN-W1")
+    pair = [got, (stamp + timedelta(minutes=30), COUNTERS[1], "借", Decimal(777), left, "SYN-BACK")] if taken_back else []
+    guest = [(early + timedelta(minutes=5), COUNTERS[2], "贷", Decimal(333), base + 333, "SYN-G1"),
+             (early + timedelta(minutes=9), COUNTERS[3], "借", Decimal(333), base, "SYN-G2")]
+    register(client, cid, _export("acc.csv", "本方账号", ACCOUNT, [*rows[:30], *guest, *rows[30:60], *pair, *rows[60:]], {"SYN-BACK"}), 120)
+    register(client, cid, _export("card.csv", "本方卡号", CARD, [
+        *rows[:60], got, (stamp + timedelta(minutes=50), COUNTERS[4], "借", Decimal(777), left, "SYN-X9"), *rows[60:]]), 120)
+    assert _read(cid)[0] == {} and _totals(client, cid)[0]["upper"] == 244
+
+
+@pytest.mark.parametrize("why", ["kept by one", "a placeholder number", "two receipts and no flag"])
+def test_without_a_balance_a_number_does_not_say_it_was_taken_back(client, make_case, why):
+    cid, start = make_case("identity reversal no balance"), datetime(2030, 1, 2, 10, 0, 7)
+    same = [(start + timedelta(hours=7 * n), f"62170000000002{n % 12:02d}", 1 if n % 2 else -1, 100 + 3 * (n % 97), f"SYNB{n:08d}") for n in range(220)]
+    at, number, flagless = same[100][0], "0" if "placeholder" in why else "SYNW00000001", "no flag" in why
+    way = -1 if flagless else 1
+    pair = [(at + timedelta(minutes=10), PARTY, way, 777, number), (at + timedelta(minutes=40), PARTY, -way, 777, number)]
+    other = [(row[0], row[1], 1, *row[3:]) for row in pair] if flagless else pair[:1]
+    own = [(at + timedelta(minutes=20 + k), "6217000000000203", 1, 911 + k, f"SYNO{k:08d}") for k in range(6)]
+
+    def book(name, column, own, rows, back=None, flagless=False):
+        lines = [f"{row[0]:%Y-%m-%d %H:%M:%S},{own},李四,{row[1]},张三,"
+                 + (f"{row[2] * row[3]}" if flagless else f"{'贷' if row[2] > 0 else '借'},{row[3]}") + f",{row[4]},{'冲正' if row is back else '转账'}"
+                 for row in sorted(rows, key=lambda row: row[0])]
+        return name, "\n".join([f"交易时间,{column},本方户名,对方账号,对方户名,{'' if flagless else '借贷标志,'}交易金额,交易流水号,摘要", *lines, ""]).encode()
+    register(client, cid, book("acc.csv", "本方账号", ACCOUNT, [*same, *pair, *own], pair[1], flagless), 120)
+    register(client, cid, book("card.csv", "本方卡号", CARD, [*same, *other]), 120)
+    joined, held, _ = _read(cid)
+    assert joined == {} and [{*pair} for pair in held] == [{ACCOUNT, CARD}]
+    assert account_identity._taken_back(int(cid)).get(ACCOUNT)

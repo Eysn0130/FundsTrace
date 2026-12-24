@@ -1358,26 +1358,41 @@ def _taken_back(case_id):
 
 def _unless_printed(ours, theirs, printed):
     """``ours`` without the legs ``theirs`` lacks only because its export pairs them off (``printed``): the same
-    moment, amount and balance, and nothing else written differently. One without a balance has to bear the number."""
+    moment, amount and balance, and nothing else written differently. The money may not have stayed here: this
+    export ends with them, or its next row goes on from the balance before them. Without a balance none is left out."""
     if not printed:
         return ours
     lacking = Counter(leg.posting() for leg in ours) - Counter(leg.posting() for leg in theirs)
     slots = {}
     for leg in printed.elements():
         slots.setdefault((leg.clock, leg.amount, leg.balance, leg.currency), []).append(leg)
-    kept = []
-    for leg in ours:
-        posting, slot = leg.posting(), slots.get((leg.clock, leg.amount, leg.balance, leg.currency), ())
+    rows, gone = sorted(ours, key=lambda leg: leg.clock), {}
+    for at, leg in enumerate(rows):
+        posting = leg.posting()
+        if leg.balance is None or not lacking[posting]:
+            continue
+        slot = slots.get((leg.clock, leg.amount, leg.balance, leg.currency), [])
         same = next((row for row in slot if row.direction in (0, leg.direction)
                      and (_serial(row) == _serial(leg) or not (_serial(row) and _serial(leg)))
-                     and (row.counter.strip() == leg.counter.strip() or not (row.counter.strip() and leg.counter.strip()))
-                     and (leg.balance is not None or _serial(leg) and _serial(row))), None) if lacking[posting] > 0 else None
-        if same is None:
-            kept.append(leg)
-        else:
+                     and (row.counter.strip() == leg.counter.strip() or not (row.counter.strip() and leg.counter.strip()))), None)
+        if same is not None:
             slot.remove(same)
             lacking[posting] -= 1
-    return kept
+            # Those side by side were taken back together or not at all.
+            gone[at] = gone[at - 1] if at - 1 in gone else _before(leg)
+    if not gone:
+        return ours
+    after, kept = None, []  # The balances the rows of the next moment, down the export, start from.
+    for at in range(len(rows) - 1, -1, -1):
+        if at in gone and (after is None or gone[at] in after[1]):
+            continue
+        leg = rows[at]
+        kept.append(leg)
+        if after is None or after[0] != leg.clock:
+            after = leg.clock, set()
+        if leg.balance is not None:
+            after[1].add(_before(leg))
+    return kept[::-1]
 
 
 def _joined(case_id, withheld):
