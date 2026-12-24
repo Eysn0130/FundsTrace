@@ -144,9 +144,6 @@ def test_a_cut_table_is_read_as_the_table_it_was_cut_from(case):
     if case == "misaligned_tail":
         # A cell is missing in its middle: neither table books that record.
         assert (reasons.pop(), expected.pop()) == ((5, "row_width"), (5, "invalid_direction"))
-    if case == "shifted_name":
-        # The row above holds name and account the other way round: which cell is the last one's account is left open.
-        assert (flows[-1].pop("payee_account"), booked_rows[-1].pop("payee_account")) == ("", "0000024")
     assert reasons == expected and flows == booked_rows
 
 
@@ -680,7 +677,8 @@ def test_a_role_heading_is_checked_by_its_cells_beside_split_amounts(client, mak
     assert read(client, make_case, tsv(A_HEAD, *rows))[0]["accepted"] == (0 if value == "未知" else 4)
 
 
-@pytest.mark.parametrize("heading", ["核算账号", "我行账户", "开户账号", "客户帐号"])
+# 客户帐号 is 客户账号, which has always named the own account beside another one.
+@pytest.mark.parametrize("heading", ["核算账号", "我行账户", "开户账号"])
 @pytest.mark.parametrize("number", ["12340001", "99990000000000001111"])
 def test_an_own_account_known_before_stays_beside_split_amounts(client, make_case, heading, number):
     head = [heading, *A_HEAD[1:7]]
@@ -1041,3 +1039,44 @@ def test_a_day_left_out_beside_the_posting_day_is_no_moved_row():
                                   ["", "2024-01-04", OWN, "", "", "10.00"]), suffix=".tsv", _structure_reading=True, _amount_sign=True,
                               _auto_event_profile=True, _retain_physical_csv=True, _ordinary_source_posting=True)
     assert "错开一列" not in json.dumps(plan["records"][-1]["details"], ensure_ascii=False)
+
+
+NAMED = ["客户名称", "证件号码", "账号", "交易日期", "交易时间", "借贷标志", "交易金额", "账户余额", "对手账号", "对手户名", "摘要", "备注"]
+
+
+def _last(plan):
+    record = plan["records"][-1]
+    [row] = [row for row in plan["rows"] if row["_source_row"] == record["record_no"]] or [None]
+    return record, row
+
+
+@pytest.mark.parametrize("clock", ["3", "100000", ""])
+@pytest.mark.parametrize("flag,balance", [("出", "70.00"), ("贷", "55.00")])
+@pytest.mark.parametrize("nameless", [1, 221])
+def test_a_row_of_every_named_column_lost_no_cell(clock, flag, balance, nameless):
+    """The header goes on in columns without a name, which hold nothing: the last record is whole without them."""
+    def line(day, clock, flag, balance, note):
+        return ["甲", "X1", OWN, f"2024010{day}", clock, flag, "20.00", balance, "20010000000000000026", "乙", "转账", note]
+    rows = [NAMED + [""] * nameless, line(3, "100000", "贷", "110.00", "ab12") + [""] * nameless,
+            line(4, "110000", "借", "90.00", "ab13") + [""] * nameless, line(5, clock, flag, balance, "ab14")]
+    plan = table_import.parse("\r\n".join("\t".join(row) for row in rows).encode(), suffix=".tsv", _auto_event_profile=True,
+                              _structure_reading=True, _amount_sign=True)
+    record, row = _last(plan)
+    assert record["reason_code"] == "transaction_valid" and (str(row["amount"]), str(row["trade_time"])[:10]) == ("20.00", "2024-01-05")
+    assert (row["payer_account"] if flag == "出" else row["payee_account"]) == OWN
+    # A named column left out is another matter: which one, no cell says.
+    rows[-1] = rows[-1][1:]
+    plan = table_import.parse("\r\n".join("\t".join(row) for row in rows).encode(), suffix=".tsv", _auto_event_profile=True,
+                              _structure_reading=True, _amount_sign=True)
+    assert _last(plan)[1] is None
+
+
+def test_a_counterparty_number_of_another_length_is_taken_from_a_cut_row():
+    head = ["交易时间", "本方账号", "收付标志", "交易金额", "余额", "交易对方账号", "交易对方卡号", "摘要", "附言", "网点", "柜员"]
+    def line(day, flag, balance, party):
+        return [f"2024-01-0{day} 10:00:00", OWN, flag, "20.00", balance, party, "", "转账", "", "", ""]
+    rows = [head, line(3, "贷", "110.00", "12345678901234567"), line(4, "借", "90.00", "1234567890123456789"),
+            line(5, "借", "70.00", "1234567890123")[:8]]
+    plan = table_import.parse("\r\n".join("\t".join(row) for row in rows).encode(), suffix=".tsv", _auto_event_profile=True,
+                              _structure_reading=True, _amount_sign=True)
+    assert _last(plan)[1]["payee_account"] == "1234567890123"
