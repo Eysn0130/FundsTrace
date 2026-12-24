@@ -2300,6 +2300,7 @@ function applyGraphOverview() {
   state.forceFit = true;
   graphMetric('request', { reason: 'overview' });
   renderGraph();
+  watchGraphAsking();
 }
 
 /* ---------------- 图谱 ---------------- */
@@ -3519,8 +3520,8 @@ function syncGraphEdgeLabel(item,outline,anchorOverride,moving=false) {
  * dot itself stays a canvas shape with its place, target and click; only its
  * colour changes, and the breathing is a ring outside the canvas. */
 const DOT_PAINT={open:{fill:'#ffb81c',stroke:'#7a4b00'},asking:{fill:'#3b9eff',stroke:'#0b4a8f'}};
-const ASKING_PULSE_LIMIT=120, ASKING_WATCH_MS=4*60*60*1000, ASKING_READ_MS=30000, ASKING_LIST_MS=10*60*1000;
-const graphAsking={binding:'',positions:new Set(),leaving:new Set(),timer:0,attempts:0,failures:0,started:0,listing:0,request:null,pulseTimer:0,layer:null};
+const ASKING_PULSE_LIMIT=120, ASKING_WATCH_MS=4*60*60*1000, ASKING_READ_MS=30000, ASKING_LIST_MS=10*60*1000, ASKING_REST_MS=60000;
+const graphAsking={binding:'',positions:new Set(),leaving:new Set(),timer:0,attempts:0,failures:0,started:0,listing:0,waited:false,rest:0,request:null,pulseTimer:0,layer:null};
 function graphAskingBinding() { return `${state.caseId}:${state.canvasId||0}:${state.caseGeneration}:${state.canvasGeneration}`; }
 // Only a same-pair group and a traced step are asked in the background.
 function graphHitsAsking(hits) {
@@ -3620,7 +3621,7 @@ function stopGraphAsking(clear) {
 function resetGraphAsking() {
   const watch=graphAsking;
   stopGraphAsking(false);
-  watch.positions.clear();watch.leaving.clear();watch.binding='';
+  watch.positions.clear();watch.leaving.clear();watch.binding='';watch.waited=false;watch.rest=0;
   clearGraphAskingPulses();
 }
 /* Read the queue when a graph was drawn, a review card closed or a traced
@@ -3663,29 +3664,38 @@ async function pollGraphAsking(context) {
   watch.request=null;watch.failures=0;
   // Import questions are queued too; they change no dot and keep no read going.
   const asked=(status.pending||[]).filter(item=>item.domain==='pair'||item.domain==='trace');
-  // The background is still listing its questions and gave none for this canvas yet. Wait for them, but not for
+  // The background is still listing its questions and gave none of the case yet. Wait for them, but not for
   // ever. A status without the field says so by being busy without a position.
   const listing=!asked.length&&(typeof status.listing==='boolean'?status.listing:!!status.busy&&!(status.pending||[]).length);
   if(!listing) { if(watch.listing)watch.attempts=0;watch.listing=0; }
   else watch.listing=watch.listing||Date.now();
   const goOn=asked.length>0||listing&&Date.now()-watch.listing<=ASKING_LIST_MS;
   const next=new Set(asked.map(item=>`${item.domain} ${item.position}`));
-  const ended=[...watch.positions].filter(position=>!next.has(position));
   const drawn=state.lastGraph?.analysis_revision;
   const stale=!!status.analysis_revision&&!!drawn&&status.analysis_revision!==drawn;
+  // Every graph read has the case listed anew. Until that list is there, a question missing from it has not ended:
+  // its dot stays blue instead of flashing yellow after each answer to another one.
+  const relisting=status.listing===true||listing;
+  if(relisting)watch.waited=true;
+  if(status.listing===true&&goOn&&!stale)for(const position of watch.positions)next.add(position);
+  const ended=[...watch.positions].filter(position=>!next.has(position));
   watch.positions=next;
   // An answer was written: the dot stays as it is until the graph that no longer holds it is drawn.
   if(stale)for(const position of ended)watch.leaving.add(position);
   else watch.leaving.clear();
   applyGraphAsking();
-  if(stale&&watch.leaving.size) {
+  // A question listed and answered between two reads was never seen here: once the list is there, a new revision tells.
+  if(stale&&(watch.leaving.size||watch.waited&&!relisting)) {
     const busy=state.graphLoading||layoutJob||state.graphView.exportDepth||state.graphSelection?.status?.().dragging
-      ||window.FundsCanvasEditor?.history?.status?.().busy||state.ctx&&!state.ctx.closed;
-    if(busy)return again();
+      ||window.FundsGraphMotion?.moving(state.graph)||window.FundsCanvasEditor?.history?.status?.().busy||state.ctx&&!state.ctx.closed;
+    // With more questions to come, a graph that is slow to read is not read again for each answer.
+    if(busy||goOn&&Date.now()<watch.rest)return again();
     // One read of the graph per answer. The fresh graph no longer holds an answered dot and starts
     // its own watch; a graph that still holds it shows it as left undecided.
+    const began=Date.now();watch.waited=false;
     try { await reloadGraphAfterAnswer(context); } catch(_) { /* The next graph load reads the queue again. */ }
     if(!current())return;
+    watch.rest=Date.now()+Math.min(ASKING_REST_MS,10*(Date.now()-began));
     watch.leaving.clear();applyGraphAsking();
     if(!watch.timer&&goOn)again();
     return;

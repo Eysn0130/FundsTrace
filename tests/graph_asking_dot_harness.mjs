@@ -189,6 +189,7 @@ test('an answered question keeps its dot until the graph without it is drawn, wi
     [() => { h.state.graphView.exportDepth = 1; }, () => { h.state.graphView.exportDepth = 0; }],
     [() => { h.state.graphSelection = { status: () => ({ dragging: true }) }; }, () => { h.state.graphSelection = null; }],
     [() => { h.context.window.FundsCanvasEditor = { history: { status: () => ({ busy: true }) } }; }, () => { delete h.context.window.FundsCanvasEditor; }],
+    [() => { h.context.window.FundsGraphMotion = { moving: () => true }; }, () => { delete h.context.window.FundsGraphMotion; }],
     [() => { h.state.graphLoading = true; }, () => { h.state.graphLoading = false; }]]) {
     hold(); await h.poll(); release();
     assert.equal(h.loads.length, 1);
@@ -280,6 +281,89 @@ test('the listing field decides over an import question; a second listing and on
   h.reply({ analysis_revision: 'r2', busy: true, listing: false, pending: [] });
   await h.poll();
   assert.deepEqual(h.live(), []);
+});
+
+test('an explicit listing is bounded too, and keeps the reads going without the busy flag', async () => {
+  const h = scene(), importing = { domain: 'import', position: 'group:g1' };
+  let now = 1000;
+  h.context.Date = Object.assign(Object.create(Date), { now: () => now });
+  h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r1', busy: false, listing: true, pending: [] });
+  await h.run(300);
+  assert.equal(h.live().length, 1);
+  h.reply({ analysis_revision: 'r1', busy: true, listing: true, pending: [importing] });
+  now += 10 * 60 * 1000 + 1;
+  await h.poll();
+  assert.deepEqual(h.live(), []);
+});
+
+test('a case listed anew keeps the dots that were blue, until the list is there or the wait is over', async () => {
+  const h = scene();
+  let now = 1000;
+  h.context.Date = Object.assign(Object.create(Date), { now: () => now });
+  h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r1', busy: true, listing: false, pending: [asking, tracing] });
+  await h.run(300);
+  assert.equal(h.fills(), [BLUE, BLUE, YELLOW].join());
+  const painted = h.paints();
+  h.reply({ analysis_revision: 'r1', busy: true, listing: true, pending: [] });
+  await h.poll();
+  h.reply({ analysis_revision: 'r1', busy: true, listing: true, pending: [asking] });
+  await h.poll();
+  assert.equal(h.fills(), [BLUE, BLUE, YELLOW].join());
+  assert.equal(h.paints(), painted, 'no yellow flash');
+  h.reply({ analysis_revision: 'r1', busy: true, listing: false, pending: [tracing] });
+  await h.poll();
+  assert.equal(h.fills(), [YELLOW, BLUE, YELLOW].join(), 'what the new list leaves out has ended');
+  h.reply({ analysis_revision: 'r1', busy: true, listing: true, pending: [] });
+  await h.poll();
+  now += 10 * 60 * 1000 + 1;
+  await h.poll();
+  assert.equal(h.fills(), [YELLOW, YELLOW, YELLOW].join(), 'a list that never comes leaves no dot blue');
+  assert.deepEqual(h.live(), []);
+  assert.equal(h.loads.length, 0);
+});
+
+test('a question listed and answered between two reads has the graph read once', async () => {
+  const h = scene();
+  h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r1', busy: true, listing: true, pending: [] });
+  await h.run(300);
+  h.reply({ analysis_revision: 'r2', busy: true, listing: true, pending: [] });
+  await h.poll();
+  assert.equal(h.loads.length, 0, 'not while it is still being listed');
+  h.reply({ analysis_revision: 'r2', busy: true, listing: false, pending: [tracing] });
+  await h.poll();
+  assert.equal(h.loads.length, 1);
+  await h.poll(); await h.poll();
+  assert.equal(h.loads.length, 1);
+  // Without a listing before it, a revision changed by something else is not this watch's to follow.
+  h.context.resetGraphAsking(); h.context.watchGraphAsking();
+  await h.run(300);
+  assert.equal(h.loads.length, 1);
+});
+
+test('answers in quick succession do not have a slow graph read for each of them', async () => {
+  const h = scene();
+  let now = 1000;
+  h.context.Date = Object.assign(Object.create(Date), { now: () => now });
+  h.context.onLoad = () => { now += 2000; h.state.lastGraph.analysis_revision = 'r2'; };
+  h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r1', busy: true, listing: false, pending: [asking, tracing, { domain: 'pair', position: 'group:more' }] });
+  await h.run(300);
+  h.reply({ analysis_revision: 'r2', busy: true, listing: false, pending: [tracing, { domain: 'pair', position: 'group:more' }] });
+  await h.poll();
+  assert.equal(h.loads.length, 1);
+  h.reply({ analysis_revision: 'r3', busy: true, listing: false, pending: [{ domain: 'pair', position: 'group:more' }] });
+  await h.poll(); now += 19000; await h.poll();
+  assert.equal(h.loads.length, 1);
+  assert.equal(h.step.dot().attrs.fill, BLUE, 'the answered dot waits as it is');
+  now += 1001; await h.poll();
+  assert.equal(h.loads.length, 2);
+  // The last answer waits for nothing.
+  h.reply({ analysis_revision: 'r4', busy: false, listing: false, pending: [] });
+  await h.poll();
+  assert.equal(h.loads.length, 3);
 });
 
 test('a relation with several undecided steps is blue while any of them is asked; the canvas number is part of the position', async () => {
@@ -553,6 +637,9 @@ test('the watch is wired to the events that can start or end a question, and the
   const editor = readFileSync(new URL('../static/canvas-editor.js', import.meta.url), 'utf8');
   assert.match(editor, /window\.watchGraphAsking\?\.\(context\);\n      if \(!checks\.length\) \{/);
   assert.match(slice('function closeContext() {', 'function contextTimeBound('), /mirrorJudgmentClosed\(\);\n[^\n]*\n  if \(previous && !previous\.closed && state\.graph\) watchGraphAsking\(\);\n\}/);
+  // Drawing the same canvas again resets its view, which ends a watch whose dots were gone.
+  assert.match(slice('function applyGraphOverview() {', 'function minimapCameraAvailable('), /renderGraph\(\);\n  watchGraphAsking\(\);\n\}/);
+  assert.match(editor, /renderGraph\(null, reuse\); state\.forceRebuild = false;\n    window\.watchGraphAsking\?\.\(\);/);
   assert.match(slice("graph.on('viewportchange', () => {", "graph.on('wheelzoom'"), /clearGraphHover\(\);\n    scheduleGraphAskingPulses\(\);/);
   assert.match(slice('function initGraph() {', 'if (state.graph) {'), /clearGraphAskingPulses\(\);/);
   assert.match(app, /for\(const type of \['pointermove','wheel'\]\)c\.addEventListener\(type,restPulses,\{capture:true,passive:true\}\);/);
