@@ -160,36 +160,6 @@ def _meets(rule, row, other, dated=frozenset()):
     return abs(_day(other) - _day(row)) <= RULE_DAYS
 
 
-def _reversal_competition(found, rows, reversals, classes=None, dated=frozenset()):
-    """Folds a rule chose while a marked reversal of the other ledger competes in that rule's own window.
-
-    A reversal never folds by rule but still competes (review of daa92cb): when it is a candidate of a
-    folded record (same ends, amount and currency, on the opposite ledger, inside the rule's window), the
-    fold is not made; its records wait with the reversal for judgment, with a dot (_pending). A same-side
-    payment judged one meets it on any relation of its records (``classes``), and a reversal stating only
-    its date spans its whole day (``dated``, _meets; external review of 2026-12-10, item 4, and its second
-    pass, item 8: the day before a window just past midnight too)."""
-    if not reversals:
-        return set()
-    by_key = defaultdict(list)
-    for flow_id in reversals:
-        if (row := rows.get(flow_id)) is not None:
-            by_key[_rule_key(row)].append(row)
-    contested = set()
-    for kept, folded, rule in found:
-        two = [rows.get(kept), rows.get(folded)]
-        if None in two:
-            continue
-        for row, other in (two, two[::-1]):
-            members = [rows[flow_id] for flow_id in (classes.of(row["id"]) if classes else [row["id"]]) if flow_id in rows]
-            if any(reversal["self_account"] != member["self_account"] and reversal["id"] != other["id"]
-                   and _meets(rule, member, reversal, dated)
-                   for member in members for reversal in by_key.get(_rule_key(member), ())):
-                contested.add((kept, folded, rule))
-                break
-    return contested
-
-
 def _serial(value):
     """A record's bank serial (交易流水号) as evidence, or None for a blank or placeholder one."""
     text = unicodedata.normalize("NFKC", value or "").strip().upper()
@@ -1610,6 +1580,13 @@ def _plain_serial(row):
     return text
 
 
+def _written_numbers(row, references):
+    """The numbers a record names a transfer by: its serial and its declared references."""
+    serial = _plain_serial(row)
+    return {("reference", scope, value) for scope, values in (references.get(row["id"]) or {}).items()
+            for value in values} | ({("serial", serial)} if serial is not None else set())
+
+
 def _unnamed_marks(payers, payees, reversals, references, near):
     """The marked records of one relation that no number ties to one record of the other ledger (v38).
 
@@ -1617,30 +1594,39 @@ def _unnamed_marks(payers, payees, reversals, references, near):
     a record takes part in the rules only when it shares a serial or a declared reference with exactly one
     record of the other ledger that ``near(payer, payee)`` admits, and no other record of its own ledger writes
     that number. Any other is left out of the rules, so its mark neither folds it nor keeps the records
-    beside it from folding."""
-    if reversals.isdisjoint(row["id"] for row in (*payers, *payees)):
-        return set()
-
-    def numbers(row):
-        serial = _plain_serial(row)
-        return {("reference", scope, value) for scope, values in (references.get(row["id"]) or {}).items()
-                for value in values} | ({("serial", serial)} if serial is not None else set())
-    written = defaultdict(lambda: ([], []))
-    for side, rows in enumerate((payers, payees)):
-        for row in rows:
-            for number in numbers(row):
-                written[number][side].append(row)
-    unnamed = set()
-    for side, rows in enumerate((payers, payees)):
-        for row in rows:
-            if row["id"] not in reversals:
-                continue
-            shared = [written[number] for number in numbers(row) if written[number][1 - side]]
-            others = {other["id"]: other for sides in shared for other in sides[1 - side]}
-            if (len(others) != 1 or any(len(sides[side]) != 1 for sides in shared)
+    beside it from folding; the numbers it writes still speak (_named_elsewhere)."""
+    sides, left_out = (payers, payees), []
+    while True:
+        written = defaultdict(lambda: ([], []))
+        marked = [(side, row) for side in (0, 1) for row in sides[side] if row["id"] in reversals]
+        if not marked:
+            return left_out
+        for side in (0, 1):
+            for row in sides[side]:
+                for number in _written_numbers(row, references):
+                    written[number][side].append(row)
+        unnamed = []
+        for side, row in marked:
+            shared = [written[number] for number in _written_numbers(row, references) if written[number][1 - side]]
+            others = {other["id"]: other for both in shared for other in both[1 - side]}
+            if (len(others) != 1 or any(len(both[side]) != 1 for both in shared)
                     or not near(*((row, *others.values()) if side == 0 else (*others.values(), row)))):
-                unnamed.add(row["id"])
-    return unnamed
+                unnamed.append(row)
+        if not unnamed:
+            return left_out
+        # A marked record named only by one left out is named by none that stays.
+        left_out += unnamed
+        gone = {row["id"] for row in unnamed}
+        sides = tuple([row for row in rows if row["id"] not in gone] for rows in sides)
+
+
+def _named_elsewhere(row, others, left_out, references):
+    """Whether a marked record left out of the rules writes a number of ``row`` that none of ``others`` does:
+    the number says that ``row`` answers that record, so it folds with no other on time or balances."""
+    ours = _written_numbers(row, references)
+    theirs = {number for other in left_out if other["self_account"] != row["self_account"]
+              for number in _written_numbers(other, references)}
+    return bool(ours & theirs - {number for other in others for number in _written_numbers(other, references)})
 
 
 def _clamped(stamp, delta):
@@ -2103,9 +2089,11 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     for _, members in sorted(by_key.items(), key=_key_order):
         payers = [row for row in members if row["self_account"] == row["payer_account"]]
         payees = [row for row in members if row["self_account"] != row["payer_account"]]
-        if unnamed := _unnamed_marks(payers, payees, reversals, references,
-                                     lambda payer, payee: _may_meet(payer, payee, dated)):
-            payers, payees = ([row for row in side if row["id"] not in unnamed] for side in (payers, payees))
+        left_out = _unnamed_marks(payers, payees, reversals, references,
+                                  lambda payer, payee: _may_meet(payer, payee, dated))
+        if left_out:
+            gone = {row["id"] for row in left_out}
+            payers, payees = ([row for row in side if row["id"] not in gone] for side in (payers, payees))
         if not payers or not payees:
             continue
         union = _linked(payers, payees, dated)
@@ -2169,9 +2157,18 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             ids = {row["id"] for row in every}
             if not left or not right:
                 continue
+            # A marked record left out may stand for the one a side lacks, or carry the number of a record
+            # here. Then only a declared reference folds a pair of this window; the other records wait.
+            elsewhere = {row["id"] for own, others in ((left, right), (right, left)) for row in own
+                         if left_out and _named_elsewhere(row, others, left_out, references)}
+            partial = "number_outside_window" if elsewhere else None
             if len(left) != len(right):
-                wait("counts_unequal", every)
-                continue
+                beside = [row for row in left_out if any(_may_meet(row, other, dated) for other in every)]
+                paying = sum(row["self_account"] == row["payer_account"] for row in beside)
+                if len(left) + paying != len(right) + len(beside) - paying:
+                    wait("counts_unequal", every)
+                    continue
+                partial = "counts_unequal"
             for reason, hit in (("event_conflict", lambda row: row["in_conflict"]),
                                 ("told_apart", lambda row: any(row["id"] in pair and pair <= ids for pair in told)),
                                 ("number_shared", lambda row: any(row["id"] in name and not ids <= name for name in unclear)),
@@ -2222,12 +2219,17 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             if crossing(chosen):
                 wait("number_against_order", every)
                 continue
+            if partial:
+                chosen = [(payer, payee) for payer, payee in chosen if elsewhere.isdisjoint((payer["id"], payee["id"]))
+                          and _shares(references, payer["id"], payee["id"])]
             taken = {row["id"] for pair in chosen for row in pair}
             left, right = ([row for row in side if row["id"] not in taken] for side in (left, right))
             rest = [*left, *right]
             presumed, why = [], None
             if not rest:
                 pass
+            elif partial:
+                why = partial
             elif not any(row["id"] in dated for row in rest):
                 order = lambda row: (_stamp(row), positions.get(row["id"], 0))
                 presumed = list(zip(sorted(left, key=order), sorted(right, key=order)))
@@ -3437,14 +3439,16 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     for row in rows:
         row["_order"] = keys.get(row["id"], ())
     rules = _Rules((), apart)
-    buckets, unnamed = [], set()
+    buckets, unnamed, left_out_of = [], set(), {}
     marked = {row["id"] for row in rows if row["reversal"]}
     for sides in by_key.values():
         # A marked record no number names is asked about, but neither folds nor competes (v38).
         if left_out := _unnamed_marks(*sides, marked, references,
                                       lambda payer, payee: abs(_day(payer) - _day(payee)) <= RULE_DAYS):
-            unnamed |= left_out
-            sides = tuple([row for row in side if row["id"] not in left_out] for side in sides)
+            gone = {row["id"] for row in left_out}
+            unnamed |= gone
+            sides = tuple([row for row in side if row["id"] not in gone] for side in sides)
+            left_out_of.update(dict.fromkeys((row["id"] for side in sides for row in side), left_out))
         if sides[0] and sides[1]:
             buckets.append(sides)
     coverage = classes.pending_coverage if buckets else {}
@@ -3501,6 +3505,9 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
         if not (ours == theirs or not ours or not theirs) or _instruction_conflict(payer, payee):
             return False
         if _numbers_contradict(references, payer["id"], payee["id"]):
+            return False
+        if any(_named_elsewhere(row, (other,), left_out_of.get(row["id"], ()), references)
+               for row, other in ((payer, payee), (payee, payer))):
             return False
         # A receipt booked before its payment is not proved by any number (v31).
         if posting_order(payer, payee, dated) == VIOLATES:
