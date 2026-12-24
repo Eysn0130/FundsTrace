@@ -180,10 +180,10 @@ def test_an_accepted_member_that_no_longer_decodes_holds_its_rows(client, databa
     real = import_posting_overlap._decode_table
     current = {}
 
-    def broken(raw, suffix, profile, reading):
+    def broken(raw, suffix, profile, reading, **kwargs):
         if current.get("registered"):
             raise import_posting_overlap.table.TableImportError("synthetic decode failure")
-        return real(raw, suffix, profile, reading)
+        return real(raw, suffix, profile, reading, **kwargs)
 
     recorded = []
     monkeypatch.setattr(diagnostics, "record", lambda event, **fields: recorded.append((event, fields)))
