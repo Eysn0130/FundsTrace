@@ -22,6 +22,7 @@ from pathlib import Path
 import platform
 import shutil
 import socket
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -251,6 +252,10 @@ def main():
             seconds = round(time.monotonic() - started, 1)
             report["runs"][run.name] = {"loaded": loaded, "seconds": seconds, "answers": answers}
             base = base or answers
+            if args.role == RECHECK:
+                read, write = (statistics.median(answer[key] or 0 for answer in answers.values())
+                               for key in ("read_per_second", "write_per_second"))
+                print(f"{args.role} {run.name}: tokens per second read {read:.1f}, written {write:.2f}")
             print(f"{args.role} {run.name} {loaded} {seconds}s {json.dumps(compare(args.role, base, answers))}", flush=True)
     for path in args.against if base else ():
         other = json.loads(Path(path).read_text("utf-8"))

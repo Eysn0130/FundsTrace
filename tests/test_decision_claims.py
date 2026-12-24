@@ -1,10 +1,12 @@
 """The shared shape of a domain's check of a model conclusion, and the calibration table that opens a unit."""
 import json
+import math
 
 import pytest
 
 from app import db
 from app.services.decisions import calibration, card_queue, claims, evidence_trace, queue
+from app.services.decisions.review import REVIEW_VERSION
 from app.services.desktop_model_trial import Choice
 from test_destination_verification import record
 from test_product_card_queue import (TEST_POLICY, Local, _assert_trace_reads, _script_trace_review,
@@ -68,7 +70,7 @@ def test_an_entry_opens_exactly_its_own_unit():
     found = lambda **key: calibration.lookup(**{"domain": "pair", "claim": "PAIR-SAME", "path": "closed_side",
                                                 "question": "mirror-claim-v1", "model": "review-agent-v7", **key},
                                              entries=(entry,))
-    assert found() is entry
+    assert found() == entry._replace(first_threshold=calibration.carried(entry.first_threshold))
     for other in ({"domain": "trace"}, {"claim": "PAIR-COUNT"}, {"path": "exclusive_number"},
                   {"question": "mirror-claim-v2"}, {"model": "review-agent-v8"}):
         assert found(**other) is None
@@ -88,6 +90,68 @@ def test_two_entries_cannot_claim_one_unit():
     with pytest.raises(ValueError):
         calibration.lookup("pair", "PAIR-SAME", "closed_side", "mirror-claim-v1", "review-agent-v7",
                            entries=(_entry(), _entry(first_threshold=0.9)))
+
+
+FIRST_ANSWERS = "fa-" + "1" * 24
+ON_CPU = f"{FIRST_ANSWERS}:rt-{'2' * 24}:review-v14"
+ON_ADAPTER = f"{FIRST_ANSWERS}:rt-{'3' * 24}:review-v14"
+OTHER_THREADS = calibration.Reviewed(f"{FIRST_ANSWERS}:rt-{'5' * 24}:review-v14", 300, 0)
+
+
+def test_an_entry_holds_on_every_computer_and_its_review_only_where_one_was_measured():
+    entry = _entry(model=ON_CPU, reviews=(OTHER_THREADS,))
+    find = lambda model, *entries: calibration.lookup(*entry[:4], model, entries=entries or (entry,))
+    assert find(ON_CPU).review_threshold == .9
+    # Another review configuration: agreeing first answers still count, its review does not.
+    assert find(ON_ADAPTER) == find(ON_CPU)._replace(review_threshold=None)
+    assert calibration.unit_code(find(ON_ADAPTER)) == calibration.unit_code(find(ON_CPU))
+    assert [found.review_threshold for found in calibration.unit_entries(
+        "pair", "mirror-claim-v1", ON_ADAPTER, entries=(entry,))] == [None]
+    # Other first answers, or a runtime that cannot name itself: nothing.
+    assert find(ON_CPU.replace("fa-1", "fa-4")) is None
+    assert find(ON_CPU.split(":", 1)[1]) is None
+    assert calibration.unit_entries("pair", "mirror-claim-v1", None, entries=(entry,)) == []
+    # Its own full run without a wrong adoption opens it, in the same entry.
+    both = entry._replace(reviews=(OTHER_THREADS, calibration.Reviewed(ON_ADAPTER, 300, 0)))
+    assert find(ON_ADAPTER, both).review_threshold == .9
+    with pytest.raises(ValueError):
+        find(ON_CPU, entry, entry._replace(model=ON_ADAPTER))
+
+
+@pytest.mark.parametrize("changes", [
+    {"reviews": ()}, {"reviews": (calibration.Reviewed(ON_CPU, 300, 0),)},
+    {"reviews": (calibration.Reviewed(ON_ADAPTER, 299, 0),)}, {"reviews": (calibration.Reviewed(ON_ADAPTER, 300, 1),)},
+    {"reviews": (calibration.Reviewed(ON_ADAPTER.replace("fa-1", "fa-4"), 300, 0),)}, {"reviews": ((ON_ADAPTER, 300, 0),)},
+    {"reviews": (calibration.Reviewed(ON_ADAPTER, 300, 0),), "review_threshold": None},
+])
+def test_a_review_threshold_needs_a_second_clean_run_with_the_same_first_answers(changes):
+    with pytest.raises(ValueError):
+        calibration.lookup("pair", "PAIR-SAME", "closed_side", "mirror-claim-v1", ON_CPU,
+                           entries=(_entry(model=ON_CPU, **changes),))
+
+
+@pytest.mark.parametrize("threshold", [.5, .75, .9, .99, .9999])
+def test_an_answer_adopted_on_any_computer_reached_the_measured_threshold_where_it_was_measured(threshold):
+    required = calibration.carried(threshold)
+    assert threshold < required < 1
+    # The largest drift towards a higher confidence here still leaves the measured threshold reached there.
+    odds = math.log(required / (1 - required)) - calibration.DRIFT
+    assert 1 / (1 + math.exp(-odds)) >= threshold - 1e-12
+
+
+def test_a_review_stays_on_the_processor_until_the_adapter_is_measured(monkeypatch):
+    facts = {"parameters_sha256": "p" * 64, "first_parameters_sha256": "f" * 64, "build": "b12548", "backend": "cpu",
+             "weights": {"d1-2b": "w1", "d3-nano": "w2", "qwen35-9b": "w3"}}
+    adapter = {**facts, "parameters_sha256": "q" * 64, "backend": "vulkan"}
+    model = lambda facts: calibration.model_revision(type("Runtime", (), {"facts": lambda self: facts})(), REVIEW_VERSION)
+    assert not calibration.cpu_reviews_only(facts, adapter)      # nothing is measured on either
+    entry = _entry(model=model(facts), reviews=(OTHER_THREADS._replace(model=model({**facts, "parameters_sha256": "r" * 64})),))
+    monkeypatch.setattr(calibration, "ENTRIES", (entry,))
+    assert calibration.cpu_reviews_only(facts, adapter)
+    monkeypatch.setattr(calibration, "ENTRIES", (entry._replace(review_threshold=None, reviews=()),))
+    assert not calibration.cpu_reviews_only(facts, adapter)      # agreeing first answers do not need the reviewer
+    monkeypatch.setattr(calibration, "ENTRIES", (entry._replace(reviews=(calibration.Reviewed(model(adapter), 300, 0),)),))
+    assert not calibration.cpu_reviews_only(facts, adapter)
 
 
 class _Agreeing:
@@ -276,7 +340,7 @@ def test_the_investigation_threshold_never_falls_below_the_routing_threshold(
     decision = _ask_split(client, make_case, lambda code: HELD if code == "C7" else "insufficient",
                           confidence, read=read)
     assert (decision.review_gate.passed, decision.review_gate.reason) == (passed, reason)
-    assert (decision.payload and decision.payload.entry) == (entry if passed else None)
+    assert (decision.payload and decision.payload.entry) == (calibration.lookup(*entry[:5]) if passed else None)
     assert decision.counts["claim_rivals"] == decision.counts["claim_excluded"] == 1
 
 

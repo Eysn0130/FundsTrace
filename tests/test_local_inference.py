@@ -1,12 +1,18 @@
 """Synthetic model sockets, task grants and the optional Windows device."""
 import json
 from pathlib import Path
+from threading import Thread
+from time import sleep
 
 import pytest
 
-from app.services import inference_slot, model_runtime, qwen_device
+from app import db
+from app.services import answer_check, inference_slot, model_runtime, qwen_device
 from app.services.official_review_gateway import OfficialReviewProvider
+from app.services.decisions import calibration
 from app.services.decisions.queue import runtime_revision
+from app.services.decisions.review import REVIEW_VERSION
+from app.services.desktop_model_trial import ProviderError
 from test_agent_model import channel, chat, lab, request
 from test_canvas_query import binding, books, desktop, register, send
 from test_decisions_queue import Domain, Runtime, make_queue, receipt, run
@@ -220,3 +226,133 @@ def test_first_install_binds_the_device_after_the_offline_import(lab, monkeypatc
     assert ready["parameters_sha256"] != waiting["parameters_sha256"]
     assert runtime.facts() == ready and calls == [lab.server]
     assert not lab.started()
+
+
+@pytest.fixture
+def measured_on_the_processor(lab, monkeypatch):
+    """A runtime with an adapter and a unit whose review was measured on the processor only."""
+    runtime = lab.runtime()
+    runtime._device = device = qwen_device.select(ADAPTERS)
+    monkeypatch.setattr(qwen_device, "probe", lambda *args: device)
+    monkeypatch.setattr(qwen_device.Device, "parameters", lambda self, defaults: defaults)
+    monkeypatch.setattr(model_runtime, "CHAT_GRACE_SECONDS", 0)
+    models = [calibration._model(runtime._facts(on), REVIEW_VERSION) for on in (None, device)]
+    other_threads = calibration._model({**runtime._facts(None), "parameters_sha256": "r" * 64}, REVIEW_VERSION)
+    entry = calibration.Entry("pair", "PAIR-SAME", "closed_side", "mirror-claim-v1", models[0], .8, .9, 300, 0, "a" * 64,
+                              reviews=(calibration.Reviewed(other_threads, 300, 0),))
+    monkeypatch.setattr(calibration, "ENTRIES", (entry,))
+    return runtime, device, entry, models
+
+
+def _serving(runtime):
+    return runtime._processes[model_runtime.RECHECK]
+
+
+def test_an_unmeasured_adapter_serves_the_conversation_and_not_the_review(measured_on_the_processor):
+    runtime, device, _, models = measured_on_the_processor
+    assert runtime.facts()["backend"] == "cpu" and calibration.model_revision(runtime, REVIEW_VERSION) == models[0]
+    with runtime.front(20):
+        assert _serving(runtime).device == device
+    with runtime.lease([model_runtime.RECHECK]):
+        reviewing = _serving(runtime)
+        assert reviewing.device is None and reviewing.alive()
+    # Batch work and the next conversation go back to the adapter; the same process serves both.
+    with runtime.front(20, "batch"):
+        served = _serving(runtime)
+        assert served.device == device and not reviewing.alive()
+    with runtime.front(20):
+        assert _serving(runtime) is served
+
+
+def test_a_measured_adapter_keeps_one_process_for_both(measured_on_the_processor, monkeypatch):
+    runtime, device, entry, models = measured_on_the_processor
+    monkeypatch.setattr(calibration, "ENTRIES", (entry._replace(reviews=(calibration.Reviewed(models[1], 300, 0),)),))
+    assert calibration.model_revision(runtime, REVIEW_VERSION) == models[1]
+    with runtime.lease([model_runtime.RECHECK]):
+        reviewing = _serving(runtime)
+        assert reviewing.device == device
+    with runtime.front(20):
+        assert _serving(runtime) is reviewing
+
+
+def test_a_review_that_gave_way_never_stops_the_conversations_model(measured_on_the_processor):
+    runtime, device, _, _ = measured_on_the_processor
+    with runtime.front(20):
+        served = _serving(runtime)
+    with pytest.raises(ProviderError):
+        with runtime.lease([model_runtime.FIRST[0]]):
+            with runtime._state:      # The conversation arrives between the review's claim and its load.
+                runtime._preempted = runtime._lease
+            runtime._ensure(model_runtime.RECHECK, review=True)
+    assert _serving(runtime) is served and served.alive()
+
+
+def test_a_conversation_does_not_wait_for_the_load_of_a_review_on_the_processor(measured_on_the_processor, lab):
+    runtime, device, _, _ = measured_on_the_processor
+    lab.modes(**{model_runtime.RECHECK: {"load_seconds": 60}})
+    failures = []
+
+    def review():
+        try:
+            with runtime.lease([model_runtime.RECHECK]):
+                pass
+        except ProviderError as error:
+            failures.append(str(error))
+
+    thread = Thread(target=review)
+    thread.start()
+    while not lab.started(model_runtime.RECHECK):
+        sleep(.05)
+    lab.modes()
+    with runtime.front(20):
+        assert _serving(runtime).device == device
+    thread.join(20)
+    assert failures == ["model lease ended"] and not thread.is_alive()
+
+
+@pytest.mark.parametrize("confidence,held", [(.75, True), (.76, True), (.90, False)])
+def test_a_computer_whose_first_answers_differ_adopts_nothing(lab, monkeypatch, tmp_path, confidence, held):
+    # The stub server names the first option with a confidence of .75, whatever it is asked.
+    asked = answer_check._question("合成材料", "选一项", YES="是", NO="否")
+    monkeypatch.setattr(answer_check, "QUESTIONS", (asked,))
+    monkeypatch.setattr(answer_check, "EXPECTED", {
+        lab.weights[role]["sha256"]: (("YES", confidence if role == model_runtime.FIRST[1] else .75),)
+        for role in model_runtime.FIRST})
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path)
+    runtime = lab.runtime()
+    before = calibration.model_revision(runtime, REVIEW_VERSION)
+    entry = calibration.Entry("pair", "PAIR-SAME", "closed_side", "mirror-claim-v1", before, .8, None, 300, 0, "a" * 64)
+    with runtime.lease(model_runtime.FIRST):
+        assert calibration.model_revision(runtime, REVIEW_VERSION) == before     # nothing is calibrated: not asked
+    monkeypatch.setattr(calibration, "ENTRIES", (entry,))
+    runtime = lab.runtime()
+    with runtime.lease(model_runtime.FIRST):
+        now = calibration.model_revision(runtime, REVIEW_VERSION)
+    found = calibration.lookup(*entry[:4], now)
+    assert (now == before) == held == (found is not None)
+    log = tmp_path / "logs" / "diagnostics.jsonl"
+    records = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    assert [(record["event"], record["code"]) for record in records] == (
+        [] if held else [("first_answers_differ", "d3_nano")])
+
+
+def test_the_built_in_answers_are_those_of_the_pinned_first_models():
+    manifest = json.loads(Path("desktop/model-manifest.json").read_text())
+    pinned = {entry["sha256"] for entry in manifest["files"] if entry["id"] in model_runtime.FIRST}
+    assert answer_check.EXPECTED.keys() == pinned
+    # Taken with this release and these start parameters. Another of either needs new answers.
+    assert (model_runtime.BUILD, model_runtime._FIRST_PARAMETERS_SHA256) == answer_check.MEASURED_WITH
+    for answers in answer_check.EXPECTED.values():
+        assert len(answers) == len(answer_check.QUESTIONS) >= 3
+        for question, (choice, confidence) in zip(answer_check.QUESTIONS, answers):
+            assert choice in question["questions"]["choice"]["criteria"] and .75 <= confidence < 1
+
+
+def test_a_first_model_without_a_usable_reply_does_not_start(lab, monkeypatch):
+    monkeypatch.setattr(calibration, "ENTRIES", (object(),))
+    monkeypatch.setattr(answer_check, "holds", lambda *_: (_ for _ in ()).throw(OSError()))
+    runtime = lab.runtime()
+    with pytest.raises(model_runtime.Unavailable):
+        with runtime.lease([model_runtime.FIRST[0]]):
+            pass
+    assert runtime.last_start_failure == "answers" and not runtime._processes
