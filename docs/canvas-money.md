@@ -79,7 +79,7 @@
 
 ## 守护用例
 
-`tests/canvas_money_reference.py` 从逐行流水独立计算画布应显示的数，不调用产品的汇总代码。`tests/test_canvas_money_reference.py` 用它逐项核对上表和公用合计，包括画布和导出网页上写出的字。
+`tests/canvas_money_reference.py` 从逐行流水独立计算画布应显示的数，不调用产品的汇总代码。`tests/test_canvas_money_reference.py` 用它逐项核对上表和公用合计，包括画布和导出网页上写出的字。随机案另按原文件逐笔数一遍，撤回一本账后再数一遍，画布与案件统计都须相等。随机案含对方户名为空、写产品名的行，也含“三一”“天一”这类像产品名的真户名。
 
 `tests/playback_frames.py` 把播放帧与同一时刻逐条查库的结果逐项比较，`tests/test_canvas_playback.py` 和 `tests/test_time_playback_*.py` 用它守住播放。
 

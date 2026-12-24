@@ -105,9 +105,12 @@ _LEDGER_OF = re.compile(r"(币种|货币|钞汇|储种|子[账帐]户?号?|账�
 _OWNER = re.compile(r"(?:户\s*名|[账帐]\s*[号户]|卡\s*号|客户|币\s*种|货\s*币|(?i:account|currency|card))[^:：]{0,8}[:：]")
 _FOREIGN_MONEY = re.compile(r"(?:美元|港币|港元|欧元|日元|英镑|澳元|加元|澳大利亚元|加拿大元|新加坡元|瑞士法郎|USD|HKD|EUR|JPY|GBP|AUD|CAD|SGD|CHF)"
                             r"(?:账户|帐户|户|活期|定期|存款|现钞|现汇|钞|汇|交易|对账单|明细|清单)*(?=$|[\s(（])")
-# A line of its own that may say whose, or which money, the rows below it are, with a label known here or not.
+# A line of its own that says whose, or which money, the rows below it are, with a label known here or not.
 _NEW_OWNER = re.compile(rf"^\W*(?:[一二三四五六七八九十\d]{{1,2}}[、.．]\s*)?(?:.{{0,4}}(?:[账帐]\s*号|卡\s*号|户\s*名|储\s*种|币\s*种|货\s*币|介质)"
                         rf"|.{{0,4}}[账帐]\s*户\s*(?:名称|序号|明细)?\s*(?:[:：]|[\w*]*\d)|(?i:account|a/c|card|curr)|.{{0,20}}?{_FOREIGN_MONEY.pattern}|\d[\d* -]{{10,30}}$)")
+_OWNER_WORDS = re.compile(r"定期|活期|储蓄|理财|存款|子户|尾号|姓名|合约")
+# What a page may say anew without naming another ledger.
+_NO_OWNER = re.compile(r"日期|时间|期间|区间|起止|年\s*\d{1,2}\s*月|^\W*\d{4}[-/.年]?\d{0,2}月?\W*$|笔数|条数|机构|网点|柜员|[分支]行|单位\s*[:：]\s*元|(?:流水|明细|清单|对账单|回单)(?:表|单|查询)?\W*$|合计|小计|总计|累计|余额|承前|过次|转下|接上|续")
 _FOOTER = re.compile(r"打印|温馨提示|客服|说明|声明|注[:：]|备注[:：]|盖章|印章|经办|柜员|操作员|复核|验证码|仅供参考|以下空白|下无正文|http|www\.", re.I)
 _FOREIGN = re.compile(r"[A-Za-z()/.,&'\s-]+")
 _CJK = re.compile(r"[\u3400-\u9fff]")
@@ -481,9 +484,15 @@ class _Table:
         self.seen = set()
         self.said, self.switches = set(), []  # Lines that may name an owner; where a new one stands among the rows.
 
-    def owner(self, line, number, new=True):
-        """Mark where a line not said before may name another ledger; it matters only where the balances break."""
-        if not _NEW_OWNER.match(line.text) or re.search(r"对方|对手", line.text):
+    def owner(self, line, number, new=True, alone=True):
+        """Mark where a line not said before may name another ledger; it matters only where the balances break.
+
+        A line that stands ``alone``, no foot of the page and no cell going on, counts unless its words
+        are known to name none; any other only when it says so.
+        """
+        if _page_line(line.text) or re.search(r"对方|对手", line.text) or not _NEW_OWNER.match(line.text) and (
+                not alone or not re.search(r"\w", line.text) or not _OWNER_WORDS.search(line.text) and (
+                    _NO_OWNER.search(line.text) or _FOOTER.search(line.text))):
             return
         said = re.sub(r"[\s:：]", "", line.text)
         if said not in self.said:
@@ -658,6 +667,15 @@ def _row_part(line, header):
     return header is not None and _dayed(line) and not _FOOTER.search(line.text) and any(
         name and field(name) == "trade_time" and _DAY_WORD.match(word.text) and _overlaps(word, span)
         for word in line.words for name, span in zip(header.names, header.spans))
+
+
+def _stands_alone(line, header):
+    """Whether a line among the rows begins with words where only a day, an amount or nothing is written: no cell going on."""
+    word = line.words[0]
+    if not re.search(r"[A-Za-z$\u3400-\u9fff]", word.text) or any(_MONEY.fullmatch(word.text) for word in line.words):
+        return False
+    touched = [field(name) if name else None for name, span in zip(header.names, header.spans) if _overlaps(word, span)]
+    return not touched or all(name in ("trade_time", "amount", "income_amt", "expense_amt", "balance") for name in touched)
 
 
 def _strayed(lines):
@@ -1223,10 +1241,13 @@ class _Document:
                 continue
             if _OWNER.match(text) and not _row_like(line, header) and self._another_ledger([line]):
                 table.hold(f"第 {number} 页表格中间换了账号或币种，却没有新的表头")
-            if not _row_like(line, header) and not _row_part(line, header):
-                table.owner(line, number)
             data.append(line)
         data, foot = self._foot(data, header)
+        for line in data:
+            if not _row_like(line, header) and not _row_part(line, header):
+                table.owner(line, number, alone=_stands_alone(line, header))
+        for line in foot:
+            table.owner(line, number, alone=False)
         for line in foot:
             if any(_MONEY.fullmatch(word.text) for word in line.words):
                 table.hold(f"第 {number} 页表格下方有带金额的内容无法归类：{line.text[:40]}")

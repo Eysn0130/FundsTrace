@@ -321,19 +321,20 @@ export function createImportWorkflow(options) {
       else { update(item, { phase: 'unknown', queryingOnly: false, error: `进度暂无法确认：${failure.message}。请重新查询进度，确认前不会再次提交。` }); task(item); }
     }
   }
-  // The host reloads the case screen after every finished import and refuses writes meanwhile. A write refused
-  // there was never sent, so it is made again once the screen is back, not shown as a result nobody can confirm.
+  // The host reloads the case screen after every finished import and refuses writes meanwhile (case_not_editable).
+  // A write refused there was never sent. It is no result to confirm: it is made again, every moment, until the
+  // screen is back, and the files after it wait their turn. Only a stop, or this file being replaced, ends the wait.
   async function whenEditable(item, token, write) {
     // While it waits the item is marked unsent: a stop then holds it back whatever step it had reached.
     const halted = failure => item.stoppedByUser ? Object.assign(failure, { unsentStop: true }) : failure;
     try {
-      for (let tries = options.editableTries ?? 90; ; tries -= 1) {
+      for (;;) {
         try { item.unsent = false; return await write(); }
         catch (failure) {
           if (failure?.code !== 'case_not_editable') throw failure;
-          if (tries <= 0 || !current(item, token) || item.stoppedByUser) throw halted(failure);
+          if (!current(item, token) || item.stoppedByUser) throw halted(failure);
           item.unsent = true;
-          await new Promise(resolve => setTimeout(resolve, options.intakeWaitMs ?? 1000));
+          await new Promise(resolve => setTimeout(resolve, options.editableWaitMs ?? options.intakeWaitMs ?? 1000));
           if (!current(item, token) || item.stoppedByUser) throw halted(failure);
         }
       }
@@ -351,6 +352,8 @@ export function createImportWorkflow(options) {
   async function runCommit(item, token, pollSignal) {
     if (!current(item, token)) return;
     if (item.entry && item.binding && !item.binding.done) {
+      // Locked from here: the wait for the list may be long, and the mapping must not change under it.
+      update(item, { phase: 'committing', error: '', job: null });
       if (!await bound(item, token)) { if (current(item, token)) update(item, { phase: 'ready', error: item.stoppedByUser ? '' : UNLISTED_MESSAGE }); return; }
       if (!current(item, token)) return;
     }
@@ -398,7 +401,8 @@ export function createImportWorkflow(options) {
       if (settledToken !== undefined && current(item, settledToken)) {
         await poll(item, settledToken, queryingOnly, lifetime.signal);
       }
-      if (submitting && alive() && item.phase !== 'done') stop(unconfirmed);
+      // A submission the user stopped before it was sent is back to a preview: theirs is the only stop.
+      if (submitting && alive() && item.phase !== 'done' && !(item.phase === 'ready' && item.stoppedByUser)) stop(unconfirmed);
     } finally {
       lifetime.signal.removeEventListener('abort', cancelRead);
       receiptChecks.delete(item);

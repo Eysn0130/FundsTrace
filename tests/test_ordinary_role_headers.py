@@ -65,20 +65,36 @@ def test_ordinary_preview_only_recognizes_explicit_roles(client, make_case):
             assert label not in view["mapping"].values(), label
 
 
-def test_bad_or_empty_values_and_competing_columns_do_not_acquire_a_role(client, make_case):
-    cid = make_case("Synthetic disputed columns")
-    for index, heading, bad in [(3, "资金收付标志", "1"), (3, "交易方向(D:借|C:贷)", "C:借"),
-                                (1, "本人账号", "****8888"), (1, "本人卡号", "00000000"),
+def test_one_odd_cell_never_takes_its_role_from_a_heading(client, make_case):
+    """The heading says what its column holds (user ruling of 2026-12-24): a cell nobody can read
+    is that row's alone, and every other row keeps its direction, its owner and its counterparty."""
+    cid = make_case("Synthetic odd cells")
+    for index, heading, bad in [(3, "资金收付标志", "1"), (3, "资金收付标志", "冲"), (3, "交易方向(D:借|C:贷)", "C:借"),
+                                (1, "本人账号", "****8888"), (1, "本人账号", "合成文字"), (1, "本人卡号", "00000000"),
                                 (2, "对方交易账号", "合成乙"), (6, "对方账号姓名", "009123450002 合成乙")]:
-        header, body = HEAD.copy(), ROW.copy()
+        header, body, good = HEAD.copy(), ROW.copy(), ROW.copy()
         header[index], body[index] = heading, bad
-        assert heading not in preview(client, cid, lines(header, ROW, body))["mapping"].values()
-        body[index] = ""
-        assert heading not in preview(client, cid, lines(header, body))["mapping"].values()
+        good[index] = "D" if "D" in heading else ROW[index]
+        view = preview(client, cid, lines(header, good, body, good))
+        assert heading in view["mapping"].values(), heading
+        read = view["preview"][0]
+        assert (read["payer_account"], read["payee_account"], read["amount"]) == (ROW[1], ROW[2], "10.01"), (heading, bad)
+        # A direction or an owner that cannot be read leaves its own row open; another number is still counted.
+        assert view["stats"]["ok"] == (2 if index == 3 or bad == "00000000" else 3), (heading, bad)
+        assert {row["source_row"] for row in view["stats"]["bad_examples"]} <= {3}
+
+
+def test_two_columns_of_one_role_fill_each_other_and_only_a_direction_can_conflict(client, make_case):
+    cid = make_case("Synthetic columns of one role")
     header = [*HEAD[:6], "对手名", "对方客户名"]
-    view = preview(client, cid, lines(header, [*ROW, "合成丙"]))
-    assert "counter_name" not in view["mapping"]
-    assert not view["preview"][0].get("payee_name")
+    view = preview(client, cid, lines(header, [*ROW, "合成丙"], [*ROW, ""]))
+    assert [row["payee_name"] for row in view["preview"]] == ["合成丙", "合成乙"]
+    header = ["交易时间", "本人账号", "开户账号", "对方账号", "交易金额", "进出标识", "增减标志"]
+    rows = [[ROW[0], "", ROW[1], ROW[2], "5.00", "借", ""], [ROW[0], ROW[1], "", ROW[2], "6.00", "", "贷"],
+            [ROW[0], ROW[1], ROW[1], ROW[2], "7.00", "借", "贷"]]
+    view = preview(client, cid, lines(header, *rows))
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2, "conflicting_direction": 1}
+    assert [(row["payer_account"], row["payee_account"]) for row in view["preview"]] == [(ROW[1], ROW[2]), (ROW[2], ROW[1])]
 
 
 def test_two_account_and_card_pairs_retain_physical_rows(client, make_case):
@@ -121,7 +137,7 @@ def test_new_roles_keep_direction_and_separate_the_own_account_from_its_card(cli
     view = preview(client, cid, raw)
     assert view["mapping"]["self_account"] == "本人账号" and view["mapping"]["self_card"] == "本人卡号"
     job = _commit(client, cid, view)
-    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v8"
+    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v12"
     cold_reopen(database)
     base = f"/api/v1/cases/{cid}"
     rows = client.get(base + "/flows?granularity=observations").json()["items"]
@@ -169,7 +185,7 @@ def test_v2_ready_is_compared_under_v2_before_v3_can_change_a_row(client, databa
     view = preview(client, cid, raw, "ledger.zip" if archive else "ledger.csv")
     [stored] = database.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
     request = json.loads(stored["request_json"])
-    assert request["_readings"]["table_structure"] == 8
+    assert request["_readings"]["table_structure"] == table_structure_reading.VERSION
     request["_readings"]["table_structure"] = 2
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), view["import_id"]])
     job = _commit(client, cid, view)
@@ -217,7 +233,8 @@ def test_literal_markers_must_agree_with_their_declared_codes(client, make_case,
     assert client.get(base + f"/sources/{view['import_id']}/file").content == raw
     for bad in ("D:贷", "C:借"):
         invalid = preview(client, cid, lines(header, [*ROW[:3], bad, *ROW[4:]]))
-        assert "direction" not in invalid["mapping"] and invalid["stats"]["ok"] == 0
+        assert invalid["mapping"]["direction"] == heading
+        assert invalid["table_summary"]["reason_counts"] == {"invalid_direction": 1}
 
 
 @pytest.mark.parametrize("other", ["本人账号", "本方账号", "本人账号/卡号"])
@@ -243,7 +260,14 @@ def test_repeated_header_rebinds_amount_before_sampling_any_ledger_values(client
     ("本人账号", ROW[1], "000123456790"), ("对方帐户", ROW[2], "009123450087"),
     ("本人户名", ROW[5], "合成丙"), ("对手名", ROW[6], "合成丁"),
 ])
-def test_a_new_header_cannot_hide_a_conflicting_value_in_an_already_named_role(client, make_case, extra, agree, disagree):
+def test_a_second_heading_of_one_role_withholds_only_a_direction(client, make_case, extra, agree, disagree):
+    """Two directions that disagree leave the row without one, so it waits.
+
+    An account or a name written differently in a second column of the same
+    role changes no amount and no direction: the row counts by the first
+    heading (user ruling of 2026-12-24) and names both cells.
+    """
+    direction = extra in ("进出标识", "交易方向(D:借|C:贷)")
     cid = make_case("SYN conflicting " + extra)
     header = HEAD.copy()
     if extra == "本人账号":
@@ -257,9 +281,11 @@ def test_a_new_header_cannot_hide_a_conflicting_value_in_an_already_named_role(c
     base = f"/api/v1/cases/{cid}"
     records = client.get(base + f"/imports/{view['import_id']}/records").json()["items"]
     assert [row["reason_code"] for row in records] == [
-        "transaction_valid", "conflicting_direction" if extra in ("进出标识", "交易方向(D:借|C:贷)") else "conflicting_field"]
-    [flow] = client.get(base + "/flows").json()["items"]
-    assert (flow["payer_account"], flow["payee_account"], flow["amount"]) == (ROW[1], ROW[2], "10.01")
+        "transaction_valid", "conflicting_direction" if direction else "transaction_valid"]
+    flows = client.get(base + "/flows").json()["items"]
+    assert sorted((flow["payer_account"], flow["payee_account"], flow["payer_name"], flow["payee_name"], flow["amount"])
+                  for flow in flows) == [(ROW[1], ROW[2], ROW[5], ROW[6], amount)
+                                         for amount in ("10.01", "14.50")[:1 if direction else 2]]
 
 
 def test_changed_amount_column_and_competing_direction_in_each_carrier(client, make_case):
@@ -281,7 +307,8 @@ def test_previous_structure_roles_and_an_explicit_name_remap_do_not_inherit_comp
     assert older["rows"][0]["payee_name"] == ROW[6]
     cid = make_case("SYN choose a name")
     view = preview(client, cid, raw)
-    assert view["table_summary"]["reason_counts"] == {"conflicting_field": 1}
+    # Two names that differ withhold nothing; the first heading is kept.
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1}
     path = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
     changed = client.post(path + "/preview", json={"mode": view["mode"], "mapping": {
         **view["mapping"], "counter_name": "对手名"}}).raise_for_status().json()
@@ -296,10 +323,11 @@ def test_same_class_card_claims_do_not_compete_with_the_account(client, make_cas
     first = [*ROW, "0001077123", "0001077123"]
     second = ["2041-01-01 10:02:30", *ROW[1:], "0001077123", "0001077999"]
     view = preview(client, cid, lines(header, first, second))
-    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1, "conflicting_field": 1}
-    assert _commit(client, cid, view)["result"]["ok"] == 1
-    [flow] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
-    assert flow["payer_account"] == ROW[1]
+    # Neither do two card columns that differ: the account names the own side.
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+    assert _commit(client, cid, view)["result"]["ok"] == 2
+    flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert {flow["payer_account"] for flow in flows} == {ROW[1]}
 
 
 def test_one_competing_direction_cannot_be_outvoted_by_the_first_column(client, make_case):
@@ -371,15 +399,17 @@ def test_split_positions_keep_v2_replay_and_explicit_direction_selection(client,
     assert _commit(client, cid, edited)["result"]["ok"] == 0
 
 
-def test_unassigned_markers_neither_supply_a_missing_direction_nor_hide_a_contradiction(client, make_case):
-    cid = make_case("SYN no independent direction")
+def test_a_marker_beside_a_blank_one_gives_the_direction_and_two_that_differ_wait(client, make_case):
+    """A blank cell is no record (user ruling of 2026-12-24): the other marker's word stands."""
+    cid = make_case("SYN two direction labels")
     header = ["交易时间", "本方账号", "对方账号", "交易金额", "进出标识", "资金收付标志"]
     raw = lines(header, [*ROW[:3], "10.01", "借", "贷"],
                 ["2041-01-01 09:02:30", *ROW[1:3], "20.02", "贷", ""])
     view = preview(client, cid, raw)
-    assert "direction" not in view["mapping"]
-    assert view["table_summary"]["reason_counts"] == {"conflicting_direction": 1, "missing_direction": 1}
-    assert _commit(client, cid, view)["result"]["ok"] == 0
+    assert view["table_summary"]["reason_counts"] == {"conflicting_direction": 1, "transaction_valid": 1}
+    assert _commit(client, cid, view)["result"]["ok"] == 1
+    [flow] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert (flow["amount"], flow["payee_account"]) == ("20.02", ROW[1])
 
 
 def test_direction_check_uses_the_final_reading_of_a_negative_expense_column(client, make_case):
@@ -701,7 +731,8 @@ def test_new_holder_rule_cannot_break_an_existing_role_tie(client, make_case, or
     assert "self_name" not in view["mapping"]
     assert _commit(client, cid, view)["result"]["ok"] == 1
     [written] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
-    assert written["amount"] == "10.01" and not written["payer_name"]
+    # Two names differ: the row counts under the heading that writes 户名, in either order (2026-12-24).
+    assert written["amount"] == "10.01" and written["payer_name"] == ("合成甲", "合成丙")[order.index("本人户名")]
     assert written["payee_name"] == ROW[6]
 
 
@@ -816,7 +847,7 @@ def test_withdrawing_the_older_batch_keeps_only_agreeing_description_support(
 
     for attempt in range(2):
         repeat = _commit(client, cid, preview(client, cid, raw, "repeat.csv"))["result"]
-        assert repeat["readings"]["table_structure"] == "table-structure-reading-v8"
+        assert repeat["readings"]["table_structure"] == "table-structure-reading-v12"
         assert (repeat["ok"], repeat["rows_dup"], repeat["table_summary"]["unresolved"]) == (
             (0, 0, 1) if description else (0, 1, 0))
         assert observations(cid) == [("", "10.01")]

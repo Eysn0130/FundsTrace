@@ -405,21 +405,25 @@ def test_a_pending_rows_stored_facts_are_the_same_in_both_passes(client, make_ca
     assert (stored[0]["amount"], stored[0]["balance"]) == ("100.00", "1100.02")
 
 
-def test_a_reversal_without_a_flow_breaks_only_its_own_account(client, make_case):
+@pytest.mark.parametrize("other", [{}, {"交易金额": "不详"}])
+def test_a_reversal_of_another_account_breaks_only_its_own(client, make_case, other):
     """SYN-OTHER's reversal (no balance written) sits between SYN-OWN's 100.00
-    and 95.00: it breaks SYN-OTHER's stream only, so SYN-OWN's 5.00 is still
-    settled as out 5.00, with no break at analysis."""
+    and 95.00: counted by its sign, its original unknown, or held for an amount
+    nobody can read, it leaves SYN-OWN's 5.00 settled as out 5.00, with no break
+    at analysis."""
     from app import event_resolution
     from test_table_cancellations import source, transaction
     rows = [transaction(),
             transaction(**{"交易时间": "2026-01-01 10:01:00", "交易账号": "SYN-OTHER", "交易金额": "-10.00",
-                           "交易余额": "", "摘要说明": "冲正", "交易流水号": "SYN-X"}),
+                           "交易余额": "", "摘要说明": "冲正", "交易流水号": "SYN-X", **other}),
             transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "5.00", "交易余额": "95.00",
                            "收付标志": "", "交易流水号": "SYN-AFTER"})]
     cid = make_case("Synthetic reversal of another account")
     view, _ = imported(client, cid, source(rows)[0])
     found = records(client, cid, view)
-    assert found[3]["disposition"] == "unresolved" and found[4]["disposition"] == "imported"
+    assert found[3]["disposition"] == ("unresolved" if other else "imported") and found[4]["disposition"] == "imported"
+    if not other:
+        assert found[3]["details"]["reversal_note"] == "冲正行，原交易未定" and "possible_reversal_pair" in found[3]["details"]
     flows = {row["trade_no"]: row for row in observations(client, cid)}
     assert flows["SYN-AFTER"]["amount"] == "5.00" and flows["SYN-AFTER"]["payer_account"] == "SYN-OWN"
     metadata = event_resolution.ledger_metadata(cid, [int(flows["SYN-AFTER"]["id"])])

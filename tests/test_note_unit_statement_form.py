@@ -1,7 +1,9 @@
 """Record remarks, ambiguous scales and the unit-statement reading gate (R1).
 
-The former reading is a compatibility control. A declared conversion must
-also pass independent expectations for the affected rows and exact amounts.
+The user's ruling of 2026-12-24: the amount is the unit. Whatever a remark,
+summary or other column of a transaction row says, the amounts stand as
+written; a unit is stated by a heading, an amount, unit or currency cell, or
+text outside the transactions. The former readings (1, 2) stay as controls.
 """
 import io
 import json
@@ -57,12 +59,7 @@ NARRATIVES = ["账户余额不足以扣款", "可用余额以银行系统记录�
 @pytest.mark.parametrize("profile", PROFILES)
 @pytest.mark.parametrize("note", NARRATIVES)
 def test_every_remark_a_balance_narrative_keeps_every_row(note, profile):
-    """A closed narrative (以…为准) is released; one whose 以 the former cue reads (不足以) is held as main."""
-    from app import unit_suspicion
     raw = csv_bytes(records([note] * 4))
-    if not unit_suspicion.release(note):
-        assert read(raw, profile) == read(raw, profile, reading=False)
-        return
     amounts, held = read(raw, profile)
     assert amounts == AMOUNTS and [reason for _row, reason in held] == ["transaction_valid"] * 4
     # The former reading withheld the region: what the reading gate compares.
@@ -70,18 +67,14 @@ def test_every_remark_a_balance_narrative_keeps_every_row(note, profile):
 
 
 @pytest.mark.parametrize("profile", PROFILES)
-def test_a_remark_mentioning_a_quantity_reads_as_on_main(profile):
-    """A remark the former cue finds and that holds a number is not released (advisor's ruling on eca0e51):
-    a quantity cannot be told reliably from a scale statement."""
+def test_a_remark_mentioning_a_quantity_changes_no_amount(profile):
     for note in ("本行ATM存款2万元", "本行代发工资3笔共计5千元"):
         raw = csv_bytes(records(["", note, "", ""]))
-        assert read(raw, profile) == read(raw, profile, reading=False)
-        assert read(raw, profile)[0] == []
+        assert read(raw, profile)[0] == AMOUNTS
+        assert read(raw, profile, reading=2) == read(raw, profile, reading=False)
 
 
 # The narrow release (final review of 5403cc9): kept by the real-case replays.
-# Closed narrative phrases (以…为准, 不足以, 可以 …): released in remark and summary cells; 对方户名, a mapped
-# column, reads as main.
 RELEASED = ["可用余额以银行系统记录为准", "以账户余额为主", "备注：以账户余额为主核对",
             "余额不足，以实际扣款为准", "冲正后余额以次日对账单为准", "可以正常使用"]
 
@@ -91,14 +84,11 @@ RELEASED = ["可用余额以银行系统记录为准", "以账户余额为主", 
 def test_an_ordinary_remark_states_no_unit(note, place):
     column = {"remark": NOTE, "summary": SUMMARY, "other": NAME}[place]
     raw = csv_bytes(records([note] * 4, column))
-    if place == "other":
-        assert read(raw) == read(raw, reading=False)
-    else:
-        amounts, held = read(raw)
-        assert amounts == AMOUNTS and [reason for _row, reason in held] == ["transaction_valid"] * 4
+    amounts, held = read(raw)
+    assert amounts == AMOUNTS and [reason for _row, reason in held] == ["transaction_valid"] * 4
 
 
-# Review of 0b5030c (B1): wordings that must keep the region's rule.
+# Wordings that hold the table where they stand outside its transactions, and nothing inside one.
 DECLARATIONS = [
     "单位:万", "金额单位：万", "单位：百万", "单位:千", "单位：千美元", "单位:万美元", "单位:10000元", "单位：1万元",
     "单位：“万元”", "金额以千位计", "金额需除以100", "amount in cents", "amounts in cents", "Amount unit: cent",
@@ -180,8 +170,7 @@ DECLARATIONS = [
 
 @pytest.mark.parametrize("place", ["remark", "summary", "other", "footer"])
 @pytest.mark.parametrize("statement", DECLARATIONS)
-def test_every_declaration_wording_keeps_the_region(statement, place):
-    """No declaration wording is released: every one reads exactly as the former reading (main)."""
+def test_a_declaration_counts_outside_the_transactions_only(statement, place):
     from app import unit_suspicion
     column = {"remark": NOTE, "summary": SUMMARY, "other": NAME, "footer": NOTE}[place]
     rows = records([""] * 4) if place == "footer" else records(["", "", statement, ""], column)
@@ -190,33 +179,31 @@ def test_every_declaration_wording_keeps_the_region(statement, place):
         rows.append(["注", "", "", "", "", "", "", "", statement])
     raw = csv_bytes(rows)
     assert not unit_suspicion.release(statement)
-    if statement in {"本笔及其余各笔金额以万元计", "本笔与本表金额以分计"}:
-        assert read(raw) == ([], [(n, "unknown_unit") for n in range(2, 6)])
+    if place == "footer":
+        # 本笔及其余各笔 speaks of more than its row since version 1; the reading before it did not see that.
+        assert read(raw) == read(raw, reading=2)
     else:
-        assert read(raw) == read(raw, reading=False)
+        assert read(raw) == (AMOUNTS, [(n, "transaction_valid") for n in range(2, 6)])
 
 
 @pytest.mark.parametrize("note", ["本笔金额以万元列示", "本行金额以万元列示", "本笔金额以万元计", "本笔金额以美分计",
-                                  "本行金额以分计", "本行金额折合USDT入账", "本笔金额USDT", "本笔起按万元计"])
-def test_a_row_scoped_statement_reads_as_main(note):
-    raw = csv_bytes(records(["", "", note, ""]))
-    assert read(raw) == read(raw, reading=False)
+                                  "本行金额以分计", "本行金额折合USDT入账", "本笔金额USDT", "本笔起按万元计",
+                                  "本表金额以万元列示", "本表金额单位为万元", "本文件金额单位为万元", "另表金额以分计"])
+@pytest.mark.parametrize("profile", PROFILES)
+def test_a_remark_naming_its_row_or_the_table_changes_no_amount(note, profile):
+    assert read(csv_bytes(records(["", "", note, ""])), profile) == (AMOUNTS, [(n, "transaction_valid") for n in range(2, 6)])
 
 
 @pytest.mark.parametrize("note", ["金额以美刀计", "金额以10000核算", "金额以「USDT」计", "金额以元表示", "本表币种：港币"])
-def test_a_scale_or_currency_remark_under_a_heading_in_ten_thousands_reads_as_main(note):
+def test_a_heading_in_ten_thousands_stands_whatever_a_remark_says(note):
     raw = (csv_bytes(records(["", note, "", ""])).replace("交易金额".encode(), "交易金额(万元)".encode(), 1))
-    assert read(raw) == read(raw, reading=False)
-    assert read(raw.replace(",CNY,".encode(), ",USD,".encode())) == read(raw.replace(",CNY,".encode(), ",USD,".encode()),
-                                                                     reading=False)
+    assert read(raw)[0] == ["10300.00", "20300.00", "30300.00", "40300.00"]
 
 
-@pytest.mark.parametrize("profile", PROFILES)
-@pytest.mark.parametrize("note", ["本表金额以万元列示", "本表金额单位为万元"])
-def test_a_scoped_declaration_in_a_remark_still_scales_every_row(note, profile):
-    amounts, held = read(csv_bytes(records([note, "", "", ""])), profile)
-    assert amounts == ["10300.00", "20300.00", "30300.00", "40300.00"]
-    assert [reason for _row, reason in held] == ["transaction_valid"] * 4
+@pytest.mark.parametrize("heading", ["单位说明", "计量说明", "金额说明"])
+def test_a_column_named_for_the_unit_still_states_it(heading):
+    raw = csv_bytes(records(["本表金额以万元列示", "", "", ""])).replace("备注".encode(), heading.encode(), 1)
+    assert read(raw) == read(raw, reading=2) and read(raw)[0] != AMOUNTS
 
 
 @pytest.mark.parametrize("cover", ["金额单位：万元", "以下金额以分计"])
@@ -243,8 +230,7 @@ def _workbook(rows):
 
 def test_a_workbook_reads_alike():
     assert read(_workbook(records([NARRATIVES[1]] * 4)), suffix=".xlsx")[0] == AMOUNTS
-    amounts, held = read(_workbook(records(["", "金额单位：万元（下同）", "", ""])), suffix=".xlsx")
-    assert amounts == [] and {reason for _row, reason in held} == {"unknown_unit"}
+    assert read(_workbook(records(["", "金额单位：万元（下同）", "", ""])), suffix=".xlsx")[0] == AMOUNTS
 
 
 def test_a_labelled_date_is_no_record_row():
@@ -282,8 +268,8 @@ def _carried(client, make_case, raw):
 
 @pytest.mark.parametrize("notes,expected", [
     ([NARRATIVES[1]] * 4, AMOUNTS),
-    (["本行ATM存款2万元", "", "此笔按万元列示", ""], []),
-    (["", "", "金额单位：万元（下同）", ""], []),
+    (["本行ATM存款2万元", "", "此笔按万元列示", ""], AMOUNTS),
+    (["", "", "金额单位：万元（下同）", ""], AMOUNTS),
 ])
 def test_single_file_zip_directory_and_case_package_agree(client, database, make_case, notes, expected):
     results, cases = _carried(client, make_case, csv_bytes(records(notes)))
@@ -326,7 +312,7 @@ def test_a_ready_session_from_before_the_reading_needs_a_new_preview(client, dat
 
 def test_a_former_session_the_reading_leaves_alike_commits(client, database, make_case):
     cid = make_case("Synthetic former unit statement session, unchanged rows")
-    view = preview(client, cid, csv_bytes(records(["", "", "金额单位：万元（下同）", ""])))
+    view = preview(client, cid, csv_bytes(records([""] * 4), cover="金额单位：万元（下同）"))
     _former(database, view)
     job = complete(client, cid, view)
     assert job["stage"] == "done", job
@@ -385,44 +371,44 @@ def test_balance_and_unit_readings_pending_together(client, database, make_case,
 
 # External review of c00dfb3 (Codex Astra): its 40 synthetic scenarios, through the parser (the import
 # carriers and the prepared sessions are covered above). Shared table: R2 and R3 pay 2 and 3; C9 summary,
-# C10 remark, C11 an extra field. For each: the factor in yuan per table unit, or None for a row-scoped
-# statement the former reading converts on its own row. No booked row may differ from its true amount.
+# C10 remark, C11 an extra field. Inside a transaction row the amounts stand as written (the user's ruling);
+# below the table the statement holds them.
 ASTRA_HEADER = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "交易币种", "摘要",
                 "备注", "附加字段"]
 ASTRA_SCOPED = "本行出具的全部流水金额以万元列示"
 ASTRA_CASES = [
-    ("ten_million", "交易金额按千万列示", "备注", "10000000"),
-    ("quoted_quantity", "本笔2万元，交易金额按（1万元）显示", "备注", "10000"),
-    ("each_cell", "金额按照每格1万元显示", "附加字段", "10000"),
-    ("cents", "交易金额按“1分”记录", "摘要", ".01"),
-    ("division", "金额按原值÷100显示", "摘要", "100"),
-    ("shift", "导出金额按小数点右移两位显示", "附加字段", ".01"),
-    ("fraction", "导出金额按原值的1/100显示", "备注", "100"),
-    ("row_scope", ASTRA_SCOPED, "格式交易行", "10000"),
-    ("footer_scope", ASTRA_SCOPED, "表尾", "10000"),
-    ("english", "Amounts in thousands of CNY", "表尾", "1000"),
-    ("english_10k", "Amounts in 10k CNY", "备注", "10000"),
-    ("traditional", "金額單位：萬元", "备注", "10000"),
-    ("caption", "所有交易金额（人民币万元）", "备注", "10000"),
-    ("ordinary_hold", "账户余额足以支付本期分摊费用", "备注", "1"),
-    ("ordinary", "本行ATM存款2万元", "备注", "1"),
-    ("bound", "本表金额以万元列示", "备注", "10000"),
-    ("mixed_hold", "本笔2万元，金额单位：万元", "备注", "10000"),
-    ("footer_hold", "金额单位：万元（下同）", "表尾", "10000"),
-    ("newline", "本笔2万元，\n金额单位：仟元", "备注", "1000"),
-    ("capital", "交易金额以壹仟元列示", "摘要", "1000"),
-    ("full_width", "金额（单 位 ： 万 元）", "附加字段", "10000"),
-    ("unit_end", "金额单位：人民币万元整", "备注", "10000"),
-    ("normal_scope", ASTRA_SCOPED, "备注", "10000"),
-    ("row_only", "本笔金额以万元列示", "备注", None),
-    ("scope_control", "", "格式交易行", "1"),
-    ("one_scale", "交易金额按千列示", "备注", "1000"),
-    ("no_brackets", "本笔2万元，交易金额按1万元显示", "备注", "10000"),
-    ("named_division", "金额按原值除以100显示", "摘要", "100"),
-    ("normal_time", ASTRA_SCOPED, "仅金额分组", "10000"),
-    ("normal_amount", ASTRA_SCOPED, "仅时间带偏移", "10000"),
-    ("named_scope", "本行出具的各笔流水金额以万元列示", "表尾", "10000"),
-    ("ordinary_control", "账户余额足以支付本期费用", "备注", "1"),
+    ("ten_million", "交易金额按千万列示", "备注"),
+    ("quoted_quantity", "本笔2万元，交易金额按（1万元）显示", "备注"),
+    ("each_cell", "金额按照每格1万元显示", "附加字段"),
+    ("cents", "交易金额按“1分”记录", "摘要"),
+    ("division", "金额按原值÷100显示", "摘要"),
+    ("shift", "导出金额按小数点右移两位显示", "附加字段"),
+    ("fraction", "导出金额按原值的1/100显示", "备注"),
+    ("row_scope", ASTRA_SCOPED, "格式交易行"),
+    ("footer_scope", ASTRA_SCOPED, "表尾"),
+    ("english", "Amounts in thousands of CNY", "表尾"),
+    ("english_10k", "Amounts in 10k CNY", "备注"),
+    ("traditional", "金額單位：萬元", "备注"),
+    ("caption", "所有交易金额（人民币万元）", "备注"),
+    ("ordinary_hold", "账户余额足以支付本期分摊费用", "备注"),
+    ("ordinary", "本行ATM存款2万元", "备注"),
+    ("bound", "本表金额以万元列示", "备注"),
+    ("mixed_hold", "本笔2万元，金额单位：万元", "备注"),
+    ("footer_hold", "金额单位：万元（下同）", "表尾"),
+    ("newline", "本笔2万元，\n金额单位：仟元", "备注"),
+    ("capital", "交易金额以壹仟元列示", "摘要"),
+    ("full_width", "金额（单 位 ： 万 元）", "附加字段"),
+    ("unit_end", "金额单位：人民币万元整", "备注"),
+    ("normal_scope", ASTRA_SCOPED, "备注"),
+    ("row_only", "本笔金额以万元列示", "备注"),
+    ("scope_control", "", "格式交易行"),
+    ("one_scale", "交易金额按千列示", "备注"),
+    ("no_brackets", "本笔2万元，交易金额按1万元显示", "备注"),
+    ("named_division", "金额按原值除以100显示", "摘要"),
+    ("normal_time", ASTRA_SCOPED, "仅金额分组"),
+    ("normal_amount", ASTRA_SCOPED, "仅时间带偏移"),
+    ("named_scope", "本行出具的各笔流水金额以万元列示", "表尾"),
+    ("ordinary_control", "账户余额足以支付本期费用", "备注"),
 ]
 def astra_table(note, place, suffix=".csv"):
     rows = [ASTRA_HEADER.copy(),
@@ -452,13 +438,12 @@ def astra_table(note, place, suffix=".csv"):
 
 
 @pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
-@pytest.mark.parametrize("key,note,place,factor", ASTRA_CASES, ids=[case[0] for case in ASTRA_CASES])
-def test_scale_and_scope_scenarios_require_independent_amounts(key, note, place, factor, suffix):
+@pytest.mark.parametrize("key,note,place", ASTRA_CASES, ids=[case[0] for case in ASTRA_CASES])
+def test_scale_and_scope_scenarios_require_independent_amounts(key, note, place, suffix):
     raw = astra_table(note, place, suffix)
     current = table_import.parse(raw, suffix=suffix)
-    # A table-wide assignment and a row-only assignment have different scopes.
-    expected = {"bound": ["20000.00", "30000.00"], "row_only": ["20000.00", "3.00"],
-                "scope_control": ["1200.00", "3.00"]}.get(key, [])
+    first = "1200.00" if place in {"格式交易行", "仅金额分组", "仅时间带偏移"} else "2.00"
+    expected = [] if place == "表尾" else [first, "3.00"]
     assert [str(row["amount"]) for row in current["rows"]] == expected
     if not expected:
         assert [(r["source_row"], r["reason_code"]) for r in current["records"] if r["source_row"] in (2, 3)] == [
@@ -467,8 +452,8 @@ def test_scale_and_scope_scenarios_require_independent_amounts(key, note, place,
 
 @pytest.mark.parametrize("carrier", ["alone", "zip", "directory"])
 def test_astra_former_session_books_nothing_wrong(client, database, make_case, carrier):
-    """Astra's prior-session scenario: a session prepared by the former reading with the quoted quantity.
-    Both readings hold the region now, so it commits and books nothing."""
+    """Astra's prior-session scenario: the former reading held the region for a remark; the lone table needs
+    a new preview, a package commits what its preview showed. Neither books a row the preview did not show."""
     cid = make_case(f"Astra prior session {carrier}")
     raw = astra_table("本笔2万元，交易金额按（1万元）显示", "备注")
     with unit_statement_reading.reading(False):
@@ -485,14 +470,14 @@ def test_astra_former_session_books_nothing_wrong(client, database, make_case, c
             view = preview(client, cid, raw)
     _former(database, view)
     job = complete(client, cid, view)
-    assert job["stage"] == "done", job
-    assert job["result"]["ok"] == 0
+    assert (job["stage"], job["error_code"]) == (
+        ("error", unit_statement_reading.REPREVIEW) if carrier == "alone" else ("done", None)), job
     assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
 
 
 @pytest.mark.parametrize("caption", ["订单金额（百度）", "金额（万达广场）", "所有交易金额（人民币万元）", "金额(万元)"])
 def test_a_bracketed_caption_requires_a_scale_word(caption):
-    raw = csv_bytes(records(["", caption, "", ""]))
+    raw = csv_bytes([*records([""] * 4), ["注", *[""] * 7, caption]])
     if caption in {"金额(万元)", "所有交易金额（人民币万元）"}:
         assert read(raw) == ([], [(n, "unknown_unit") for n in range(2, 6)])
     else:
@@ -502,14 +487,16 @@ def test_a_bracketed_caption_requires_a_scale_word(caption):
 @pytest.mark.parametrize("amount_headers", [("交易金额", "金额"), ("交易金额", "交易金额")])
 def test_a_table_scale_without_one_distinct_original_amount_column_holds_the_region(amount_headers):
     raw = (f"交易时间,本方账号,对方账号,收付标志,{','.join(amount_headers)},交易币种,备注\n"
-           "2026-07-01 10:00:00,SYN-A,SYN-B,出,2,2,CNY,本表金额以万元列示\n"
-           "2026-07-02 10:00:00,SYN-A,SYN-B,出,3,,CNY,\n").encode()
+           "2026-07-01 10:00:00,SYN-A,SYN-B,出,2,2,CNY,\n"
+           "2026-07-02 10:00:00,SYN-A,SYN-B,出,3,,CNY,\n"
+           "注,,,,,,,本表金额以万元列示\n").encode()
     assert read(raw, reading=False)[0] == ["20000.00", "30000.00"]
-    assert read(raw) == ([], [(2, "unknown_unit"), (3, "unknown_unit")])
+    amounts, held = read(raw)
+    assert amounts == [] and held[:2] == [(2, "unknown_unit"), (3, "unknown_unit")]
 
 
-@pytest.mark.parametrize("note,where", [("本行开具的各笔流水金额以万元列示", "备注"),
-                                       ("导出金额 = 原值 ÷ 100", "摘要"),
+@pytest.mark.parametrize("note,where", [("本行开具的各笔流水金额以万元列示", "表尾"),
+                                       ("导出金额 = 原值 ÷ 100", "表尾"),
                                        ("Amounts in billions of CNY", "表尾")])
 def test_an_ambiguous_scale_never_reaches_observations_or_an_old_ready(client, database, make_case, note, where):
     raw = astra_table(note, where)
@@ -529,12 +516,13 @@ def test_an_ambiguous_scale_never_reaches_observations_or_an_old_ready(client, d
         (2, "unknown_unit"), (3, "unknown_unit")]
 
 
-@pytest.mark.parametrize("note,before,after,kind", [
-    ("可用余额以银行系统记录为准", [], ["2.00", "3.00"], "added"),
-    ("导出金额 = 原值 ÷ 100", ["2.00", "3.00"], [], "removed"),
+@pytest.mark.parametrize("note,place,before,after,kind", [
+    ("可用余额以银行系统记录为准", "备注", [], ["2.00", "3.00"], "added"),
+    ("金额单位：万元", "备注", [], ["2.00", "3.00"], "added"),
+    ("导出金额 = 原值 ÷ 100", "表尾", ["2.00", "3.00"], [], "removed"),
 ])
 def test_the_unit_reading_rereads_once_or_waits_for_in_place_confirmation(client, database, make_case, monkeypatch,
-                                                           note, before, after, kind):
+                                                           note, place, before, after, kind):
     from app.services import upgrade_reread
     from test_cross_source_support import cold_reopen
     from test_table_currency_region_lifecycle import receipt
@@ -548,7 +536,7 @@ def test_the_unit_reading_rereads_once_or_waits_for_in_place_confirmation(client
     with monkeypatch.context() as former:
         former.setattr(unit_statement_reading, "version", lambda: 0)
         former.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION - 1)
-        view = preview(client, cid, astra_table(note, "备注"))
+        view = preview(client, cid, astra_table(note, place))
         job = complete(client, cid, view)
     assert job["stage"] == "done", job
     assert unit_statement_reading.RECEIPT_KEY not in job["result"]["readings"]
@@ -593,14 +581,16 @@ def test_v2_business_notes_retain_their_amounts_without_changing_v1(note, column
         assert amounts == ([] if version == 1 and (column == NOTE or full_statement) else AMOUNTS)
     identity = csv_bytes(records([note, "", "", ""], NAME))
     assert read(identity, reading=2) == read(identity, reading=1)
-    assert read(identity)[0] == ([] if full_statement else AMOUNTS)
+    assert read(identity)[0] == AMOUNTS
 
 
 @pytest.mark.parametrize("tail", ["100", "货款，金额单位：万元", "按分计", "所有交易金额均已缩小100倍",
                                   "交易金额均为万元人民币", "交易金额均为美元", "每笔数字扩大百倍", "合成订单，本表以分计", "余额×100", "交易金额(千元)"])
 def test_v2_disclaimer_never_masks_a_second_scale(tail):
     note = "测试账户提示，余额请以账户余额为主/" + tail
-    assert read(csv_bytes(records([note, "", "", ""])))[0] == []
+    raw = csv_bytes(records([note, "", "", ""]))
+    assert read(raw, reading=2)[0] == []
+    assert read(raw)[0] == AMOUNTS
 
 
 @pytest.mark.parametrize("standalone", [False, True])
@@ -621,7 +611,7 @@ def test_v1_preview_requires_repreview_before_booking_a_v2_activity(client, data
     assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
     after = complete(client, cid, preview(client, cid, raw))
     assert after["stage"] == "done" and after["result"]["ok"] == 4
-    assert after["result"]["readings"]["unit_statement"] == "unit-statement-reading-v2"
+    assert after["result"]["readings"]["unit_statement"] == "unit-statement-reading-v3"
 
 
 @pytest.mark.parametrize("other,accepted", [
@@ -652,13 +642,14 @@ def test_only_the_reference_after_a_repeated_notice_is_read_as_a_code(other, acc
     assert read(raw, reading=1)[0] == []
     assert read(raw, reading=2)[0] == (AMOUNTS if accepted else [])
     if other == "08":
-        assert read(csv_bytes(records([prefix + other, "", "", ""])))[0] == []
+        assert read(csv_bytes(records([prefix + other, "", "", ""])), reading=2)[0] == []
         other_column = raw.replace("测试账户通知".encode(), "其他账户通知".encode(), 1)
-        assert read(other_column)[0] == []
+        assert read(other_column, reading=2)[0] == []
+        assert read(other_column)[0] == AMOUNTS
 
 @pytest.mark.parametrize("note", ["本行取现，手续费3.25元，金额按分计", "本行取款，手续费3.25万元", "本行取款100元"])
 def test_the_cash_fee_label_cannot_authorize_a_scale_or_rewrite_the_amount(note):
-    assert read(csv_bytes(records([note, "", "", ""])))[0] == []
+    assert read(csv_bytes(records([note, "", "", ""])), reading=2)[0] == []
 
 
 @pytest.mark.parametrize("note", [
@@ -673,3 +664,171 @@ def test_fee_description_is_not_a_table_unit(note):
     assert read(raw, reading=2)[0] == AMOUNTS
     for extra in ("；全表按分计", "，交易金额减半", " 以美元记账"):
         assert read(csv_bytes(records([note + extra, "", "", ""])), reading=2)[0] == []
+
+
+NOTICE = "测试账户本行通知，余额请以账户余额为主/"
+BANK_HEADER = [*HEADER, "交易余额", "交易流水号"]
+
+
+def bank_rows(notes, *, scale=1, n=130, since=0, currency="CNY"):
+    """One account whose balance closes at every step; ``scale`` multiplies the amounts from row ``since`` on."""
+    rows, balance = [], Decimal("50000.00")
+    for i in range(n):
+        amount = Decimal(i % 37 + 1) + Decimal("0.03")
+        balance += amount if i % 2 else -amount
+        rows.append([f"2026-07-{i // 24 + 1:02} {i % 24:02}:00:00", "SYN-0001", "0000-SYN-PEER", "合成乙", "入" if i % 2 else "出",
+                     f"{amount * (scale if i >= since else 1):.2f}", currency, "", notes[i] if i < len(notes) else "",
+                     f"{balance:.2f}", f"SYN-BANK-{i}"])
+    return rows
+
+
+def bank_table(notes, *, tail=(), **shape):
+    return ("\n".join(",".join(_quote(value) for value in row) for row in [BANK_HEADER, *bank_rows(notes, **shape), *tail])
+            + "\n").encode()
+
+
+def held(raw, reading=None, suffix=".csv"):
+    """(booked rows, physical rows held for their unit)."""
+    plan = table_import.parse(raw, suffix=suffix, _unit_statement=reading)
+    return len(plan["rows"]), [r["source_row"] for r in plan["records"] if r["reason_code"] == "unknown_unit"]
+
+
+DESCRIPTIONS = [NOTICE + tail for tail in ("SYN6581A服务单", "SYN6582B转账", "SYN6583C货款")]
+
+
+UNIT_NOTE = NOTICE + "金额单位：万元"
+
+
+@pytest.mark.parametrize("tail", ["SYN6581A服务单", "100", "USD20481", "12500W", "漏万", "SYN6584D货款3万元", "收2041元补万3075元",
+                                  "各行各业货款3万元", "单位：万元", "本表以分计", "所有金额以万元列示", "币种：美元"])
+def test_v3_words_behind_the_notice_are_no_unit(tail):
+    assert held(bank_table([NOTICE + tail])) == (130, [])
+    assert held(bank_table([NOTICE + tail] * 40)) == (130, [])
+
+
+def test_v3_a_booked_table_can_be_found_by_what_was_let_go(client, database, make_case):
+    """Every booked row keeps its remark whole and its source the reading: one query finds all it let go."""
+    cid = make_case("Synthetic remarks let go")
+    job = complete(client, cid, preview(client, cid, bank_table([NOTICE + "漏万", "", NOTICE + "合成货款3万元"])))
+    assert job["result"]["ok"] == 130
+    found = database.q("select r.source_row from import_records r join import_sources s using (case_id, source_id) "
+                       "where s.readings_json like '%unit-statement-reading-v3%' "
+                       "and r.details_json like '%余额请以账户余额为主/%' order by 1")
+    assert [row["source_row"] for row in found] == [2, 4]
+
+
+def test_v3_text_outside_the_transactions_and_the_heading_still_count():
+    assert held(bank_table([*DESCRIPTIONS, "单位：万元"])) == (130, [])
+    assert held(bank_table(DESCRIPTIONS, tail=[["单位：万元", *[""] * 10]]))[0] == 0
+    assert held(bank_table(DESCRIPTIONS, tail=[["注", *[""] * 7, NOTICE + "金额单位：万元", "", ""]]))[0] == 0
+    raw = bank_table([UNIT_NOTE]).decode()
+    # The heading keeps its own scale whatever a remark says.
+    plan = table_import.parse(raw.replace("交易金额", "交易金额(万元)", 1).replace("交易余额", "交易余额(万元)", 1).encode(), suffix=".csv")
+    assert len(plan["rows"]) == 130 and str(plan["rows"][0]["amount"]) == "10300.00"
+
+
+def test_v3_reads_a_workbook_and_each_region_the_same_way():
+    book = Workbook()
+    for row in [BANK_HEADER, *bank_rows([*DESCRIPTIONS, UNIT_NOTE])]:
+        book.active.append(row)
+    stream = io.BytesIO()
+    book.save(stream)
+    assert held(stream.getvalue(), suffix=".xlsx") == (130, [])
+    second = [BANK_HEADER, *bank_rows([NOTICE + "本表以分计"])]
+    assert held(bank_table(DESCRIPTIONS, tail=second)) == (260, [])
+
+
+def test_v3_books_and_rereads_a_bank_table_and_returns(client, database, make_case):
+    cid = make_case("Synthetic printed notice")
+    raw = bank_table([*DESCRIPTIONS, UNIT_NOTE])
+    view = preview(client, cid, raw)
+    assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (130, 0)
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["ok"] == 130
+    rows = client.get(f"/api/v1/cases/{cid}/flows?granularity=observations&page_size=200").json()["items"]
+    assert sorted(Decimal(row["amount"]) for row in rows) == sorted(
+        Decimal(row[5]) for row in bank_rows([]))
+
+
+def cn_table(currencies, *, notes=(), n=60, second=None):
+    """One account whose balance runs on across rows whose currency cell differs."""
+    rows = [row[:6] + [currencies[i] if i < len(currencies) else "CN"] + row[7:] for i, row in enumerate(bank_rows(notes, n=n))]
+    more = [BANK_HEADER, *([*row[:6], "CN", *row[7:10], f"SYN-B-{i}"] for i, row in enumerate(bank_rows([], n=10)))] if second else []
+    return ("\n".join(",".join(_quote(value) for value in row) for row in [BANK_HEADER, *rows, *more]) + "\n").encode()
+
+
+def currency_held(raw, reading=None):
+    plan = table_import.parse(raw, suffix=".csv", _unit_statement=reading)
+    return ([row["currency"] for row in plan["rows"]],
+            [r["source_row"] for r in plan["records"] if r["reason_code"] == "invalid_currency"])
+
+
+def test_v3_cn_beside_cny_in_one_column_is_cny():
+    raw = cn_table(["CNY"] * 20)
+    assert currency_held(raw) == (["CNY"] * 60, [])
+    assert currency_held(raw, 2) == (["CNY"] * 20, list(range(22, 62)))
+    # The same account's balance runs on from the CNY rows into the CN rows.
+    rows = table_import.parse(raw, suffix=".csv")["rows"]
+    balances, amounts = [Decimal(str(r["balance"])) for r in rows], [Decimal(str(r["amount"])) for r in rows]
+    assert abs(balances[20] - balances[19]) == amounts[20]
+    assert currency_held(cn_table(["人民币", "", "rmb"]))[1] == []
+
+
+@pytest.mark.parametrize("currencies", [
+    [], ["", ""], ["CNY", "USD"], ["CNY", "港币"], ["CNY", "美金"], ["CNY", "HKD"], ["CNY", "韩元"], ["CNY", "XYZ"], ["CNY", "币种待核"]])
+def test_v3_cn_alone_or_beside_another_currency_stays_open(currencies):
+    booked, waiting = currency_held(cn_table(currencies))
+    assert len(waiting) >= 60 - len(currencies) and all(currency != "CN" for currency in booked)
+    assert set(range(2 + len(currencies), 62)) <= set(waiting)
+
+
+def test_v3_cn_is_not_read_by_a_foreign_currency_on_a_held_row_or_by_another_region():
+    raw = cn_table(["CNY"] * 5).decode().splitlines()
+    cells = raw[40].split(",")
+    cells[5], cells[6] = "", "USD"  # a row without an amount
+    assert len(currency_held(("\n".join([*raw[:40], ",".join(cells), *raw[41:]]) + "\n").encode())[1]) >= 54
+    booked, waiting = currency_held(cn_table(["CNY"] * 5, second=True))
+    assert waiting == list(range(63, 73)) and len(booked) == 60
+
+
+def cn_member(currencies, **heading):
+    return cn_table(currencies, n=len(currencies), **heading)
+
+
+@pytest.mark.parametrize("currencies,open_rows", [
+    (["CN"] * 10 + ["CNY"] * 20, 0), (["CNY"] * 20 + ["CN"] * 10, 0), (["USD"] + ["CN"] * 10 + ["CNY"] * 20, 10),
+    (["CN"] * 10 + ["CNY"] * 20 + ["USD"], 10), (["说明"] + ["CNY"] * 5 + ["CN"] * 5, 6), (["CN"] * 30, 30)])
+def test_v3_cn_reads_alike_in_a_table_and_in_an_archive(currencies, open_rows):
+    from app import table_archive
+    raw = cn_member(currencies)
+    booked, waiting = currency_held(raw)
+    assert len(waiting) == open_rows and len(booked) == len(currencies) - open_rows
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as package:
+        package.writestr("synthetic-a.csv", raw)
+        package.writestr("synthetic-b.csv", cn_member(["CNY"] * 3))  # one member proves nothing for another
+    plan = table_archive.parse(stream)
+    assert [r["source_row"] for r in plan["records"] if r["reason_code"] == "invalid_currency"] == waiting
+
+
+def test_v3_a_later_region_proves_nothing_for_an_earlier_one():
+    regions = [["CN"] * 30, ["CNY"] * 5 + ["CN"] * 25, ["CN"] * 10]
+    lines = [line for part in regions for line in cn_member(part).decode().splitlines()]
+    assert currency_held(("\n".join(lines) + "\n").encode())[1] == [*range(2, 32), *range(64, 74)]
+    # Nor where the second heading leaves its currency cell blank.
+    lines = lines[:62]
+    lines[31] = lines[31].replace("交易币种", "")
+    assert set(range(2, 32)) <= set(currency_held(("\n".join(lines) + "\n").encode())[1])
+
+
+@pytest.mark.parametrize("heading", ["账户币种", "结算币种", "币种名称", "原币种", "币种说明"])
+def test_v3_cn_yields_to_another_currency_column_and_to_a_preamble_like_a_blank_cell(heading):
+    def beside(value, cell):
+        lines = cn_table(["CNY"] * 5, n=30).decode().splitlines()
+        body = [f"{line.replace(',CN,', f',{cell},')},{value if n > 5 else ''}" for n, line in enumerate(lines[1:], 1)]
+        return ("\n".join([lines[0] + "," + heading, *body]) + "\n").encode()
+    states = [[(r["source_row"], r["disposition"]) for r in table_import.parse(beside("USD", cell), suffix=".csv")["records"]]
+              for cell in ("CN", "")]
+    assert states[0] == states[1] and sum(state == "accepted" for _, state in states[0]) == 5
+    preamble = "币种：156/840\n".encode()
+    assert len(table_import.parse(preamble + cn_table(["CNY"] * 5, n=30), suffix=".csv")["rows"]) == 5

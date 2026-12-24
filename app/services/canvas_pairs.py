@@ -70,8 +70,8 @@ def _surfaces(names):
 def _said(db, question):
     """(the question run together, [(name, where it starts and ends)], the case's own people among them)."""
     question = re.sub(r"[\s“”\"'「」]", "", question)
-    rows = db.execute("""select distinct name,own from parties where name is not null and length(name)>1
-            and contains(?,right(regexp_replace(name,?,''),2))
+    rows = db.execute("""select n.name,bool_or(n.own) from party_names n where known and length(n.name)>1
+            and contains(?,right(regexp_replace(name,?,''),2)) group by 1
         union select distinct n.number,p.own from party_numbers n join parties p on p.party=n.party
             where length(n.number)>5 and contains(?,n.number)""", [question, _FIRM, question]).fetchall() if question else []
     surfaces = _surfaces({name for name, _ in rows})

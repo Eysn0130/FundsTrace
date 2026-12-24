@@ -21,7 +21,7 @@ AWAIT_TRAIN = (
     "之前 PR required 保持等待，不能合并。"
 )
 # Keep in step with scripts/test.py and the workflow's Python matrix and outputs.
-PYTHON_SHARDS = 24
+PYTHON_SHARDS = 32
 SHARD_REPORT = re.compile(r"([0-9a-f]{64}) ([0-9]+) ([0-9]+) ([0-9]+)")
 DOC_MEDIA = {
     ".avif", ".bmp", ".gif", ".ico", ".jpeg", ".jpg", ".png", ".svg",

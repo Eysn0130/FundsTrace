@@ -342,12 +342,12 @@ def test_left_out_steps_are_counted_only_when_they_could_reach_the_end(client, m
 
 
 def test_strict_paths_do_not_need_the_analysis_routes(client, make_case, monkeypatch):
-    """The analysis routes inject analytics.db_q and may fail to load; the canvas must not depend on them."""
+    """The canvas reads its own selection; it must not depend on the analyses' whole-case read."""
     from app import analytics
     case = make_case("Synthetic canvas without analysis routes")
     accepted(client, case, day_sources("2026-01-02", orders=("1", "2")), scope_bank=None)
     tracked(client, case)
-    monkeypatch.setattr(analytics, "db_q", None)
+    monkeypatch.setattr(analytics, "load_flows", None)
     assert checks(strict(client, case, "SYN-X", "SYN-Z")) == [
         [("SYN-B", "2026-01-02", "own_ledger", "2026-01-02 00:05:00", "own_ledger", "credit_first")]]
 

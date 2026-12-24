@@ -57,7 +57,7 @@ class _Row:
     index: int
     page: int
     line: int
-    names: list                      # What the table's columns are read as.
+    names: list                      # What each column is read as, and its heading.
     cells: list
     record: dict
     flow: dict | None
@@ -67,6 +67,7 @@ class _Row:
     kind: tuple = ()                 # How the row states its side, compared with proved rows.
     proved: bool = False
     held: str = ""                   # Why this row alone waits.
+    turned: bool = False             # Whether the balance moved by its amount the way it does not write.
     spelled: bool = True             # Whether its amount and balance are written like the others' of the table.
 
     @property
@@ -83,6 +84,7 @@ class _Break:
     low: int              # The places of the two rows on paper.
     high: int
     firm: bool = False    # The rows after it close again.
+    more: str = ""        # What a subtotal has more than the break tells.
 
     @property
     def text(self):
@@ -160,8 +162,11 @@ def _in_order(rows):
     return sum(a < b for a, b in steps) >= sum(a > b for a, b in steps)
 
 
-def _step(rows, start, opening, exact):
-    """Walk rows in posting order from a balance; the first row that does not close, or None."""
+def _step(rows, start, opening, turned=None):
+    """Walk rows in posting order from a balance; the first row that does not close, or None.
+
+    ``turned`` takes the rows that close by their amount against the side they write.
+    """
     balance, waiting = opening, _ZERO
     for row in rows[start:]:
         if row.size is None:
@@ -172,16 +177,15 @@ def _step(rows, start, opening, exact):
             waiting += row.signed
             continue
         change = row.balance - balance - waiting
-        if exact and row.signed is not None:
-            if change != row.signed:
-                return row
-        elif abs(change) != row.size:
+        if abs(change) != row.size:
             return row
+        if turned is not None and row.signed is not None and change != row.signed:
+            turned.append(row)
         balance, waiting = row.balance, _ZERO
     return None
 
 
-def _chain(rows, opening, closing, breaks):
+def _chain(rows, opening, closing, breaks, paper):
     """Prove one ledger's rows by its running balance; the rows in posting order, or None without balances."""
     known = [row for row in rows if row.balance is not None]
     if not known or len(known) < 2 and opening is None:
@@ -190,13 +194,13 @@ def _chain(rows, opening, closing, breaks):
     for order in (rows, rows[::-1]):
         first = next(index for index, row in enumerate(order) if row.balance is not None)
         start, balance = (0, opening) if opening is not None else (first + 1, order[first].balance)
-        failed = _step(order, start, balance, False)
+        failed = _step(order, start, balance)
         if failed is None and closing is not None and closing not in _ends(order):
             failed = order[-1]
         readings.append((order, start, balance, failed))
     fitting = [reading for reading in readings if reading[3] is None]
     if not fitting:
-        if (order := _segments(rows, readings, closing, breaks)) is not None:
+        if (order := _segments(readings, closing, breaks, paper)) is not None:
             return order
         order, start, balance, failed = readings[0] if _in_order(rows) or not _in_order(rows[::-1]) else readings[1]
         gap = next((gap for row, gap, _change in _breaks(order, start, balance)[0] if row is failed), None)
@@ -208,8 +212,12 @@ def _chain(rows, opening, closing, breaks):
             _implied(timed[0]).get(row.index) != _implied(timed[1]).get(row.index) for row in rows):
         raise _Mismatch("只凭余额不能确定记账先后，方向无法核对")
     order, start, balance, _failed = timed[0]
-    if (failed := _step(order, start, balance, True)) is not None:
-        raise _Mismatch(f"{failed.place}的收支方向与余额变化相反")
+    turned = []
+    _step(order, start, balance, turned)
+    if 2 * len(turned) >= sum(bool(row.signed) for row in order[start:]) and turned:
+        raise _Mismatch(f"{turned[0].place}的收支方向与余额变化相反")
+    for row in turned:
+        row.turned = True
     last = max(index for index, row in enumerate(order) if row.balance is not None)
     if closing is not None and closing != order[last].balance:
         last = len(order) - 1  # The stated closing balance settles the rows after the last printed one.
@@ -252,11 +260,11 @@ def _breaks(order, start, opening):
     return broken, closed
 
 
-def _segments(rows, readings, closing, found_breaks):
+def _segments(readings, closing, found_breaks, paper):
     """The posting order whose balances close in stretches between a few breaks, or None.
 
     The rows the balances close are proved. Which way the rows run must be beyond doubt: read
-    the other way, sides turn over.
+    the other way, sides turn over. ``paper`` gives each row's place in the whole table.
     """
     found = []
     for order, start, opening, _failed in readings:
@@ -266,24 +274,50 @@ def _segments(rows, readings, closing, found_breaks):
     if len(found) != 1:
         return None
     [(order, broken, closed)] = found
-    if closing is not None and closing not in _ends(order) or _split_by_column(order, len(broken)):
+    if closing is not None and closing not in _ends(order):
         return None
+    if (heading := _split_by_column(order, len(broken))) is not None:
+        row, gap, change = broken[0]
+        raise _Mismatch(f"{_Break(row, gap, change, 0, 0).text}，按「{heading}」列分开后余额能多接上几处，可能是不同的账户")
     moving = {row.index for row in closed}
     for row in closed:
         row.proved = row.signed is not None
-    paper, places = {row.index: place for place, row in enumerate(rows)}, {row.index: place for place, row in enumerate(order)}
+    places = {row.index: place for place, row in enumerate(order)}
     for row, gap, change in broken:
         place = places[row.index]
-        beside = paper[order[place - 1].index] if place else paper[row.index]
+        row.turned = bool(row.signed) and gap == -2 * row.signed
+        # The rows since the last balance stand between: any of them may be where the ledger breaks.
+        above = next((above for above in reversed(order[:place]) if above.balance is not None), order[0])
+        beside = paper[above.index]
         after = next((below for below in order[place + 1:] if below.balance is not None), None)
         found_breaks.append(_Break(row, gap, change, *sorted((beside, paper[row.index])), after is not None and after.index in moving))
+        if place == 1:
+            _hold_alone(order, found_breaks[-1])
     return order
 
 
+def _hold_alone(order, first):
+    """Hold a single row above the first break when a column tells it apart from all below: it may be another account's."""
+    row, others = order[0], order[1:]
+    for column, (name, heading) in enumerate(row.names):
+        values = {other.cells[column] or "" for other in others}
+        if _of_ledger(name, heading, order, column) and len(values) == 1 and (row.cells[column] or "") not in values:
+            row.held = f"{first.text}，{row.place}的「{heading}」又与其余各笔不同，可能是另一个账户"
+            return
+
+
+def _of_ledger(name, heading, rows, column):
+    """Whether a column may tell one ledger from another: not a day, a place or the payment's own facts."""
+    if name in _OWN_COLUMNS or re.search(r"日期?$|时间|月份|年[月度份]|网点|机构|柜员|地区|地点|渠道|终端|交易行", heading or ""):
+        return False
+    texts = [text for row in rows if (text := row.cells[column])]
+    return not texts or not all(re.fullmatch(r"(?:19|20)\d{2}[-/.年]?(?:0?[1-9]|1[0-2])(?:[-/.月]?\d{0,2}日?)?(?:\s.*)?", text) for text in texts)
+
+
 def _split_by_column(order, breaks):
-    """Whether one column's values sort the rows into ledgers that break less: two accounts, not rows left out."""
-    for column, name in enumerate(order[0].names):
-        if name in _OWN_COLUMNS:
+    """The heading of a column whose values sort the rows into ledgers that break less: accounts, not rows left out."""
+    for column, (name, heading) in enumerate(order[0].names):
+        if not _of_ledger(name, heading, order, column):
             continue
         groups = defaultdict(list)
         for row in order:
@@ -297,16 +331,18 @@ def _split_by_column(order, breaks):
             if left >= breaks:
                 break
         else:
-            return True
-    return False
+            return heading or ""
+    return None
 
 
-def _repeats(rows, closed=False):
-    """Hold a row printed again: the same day, amount and balance, and no other clock time.
+def _repeats(rows, columns, breaks):
+    """Hold a row printed again: the same account, day, side, amount and balance, and no other clock time.
 
-    Within one day two like payments may leave the same balance. While every balance closes,
-    only a row that comes back after another day counts as printed again.
+    Within one day two like payments may leave the same balance. Only a row of the same second, one
+    right below the other with a balance that did not move, or one that comes back after another
+    day or beyond a break of the balances, counts as printed again.
     """
+    places = {row.index: place for place, row in enumerate(rows)}
     known = defaultdict(list)
     days, turns = None, 0  # How often the day changed so far, and at each row kept.
     turned = {}
@@ -315,15 +351,21 @@ def _repeats(rows, closed=False):
             continue
         turns += days is not None and stamp.date() != days
         days, turned[row.index] = stamp.date(), turns
-        for first in known[stamp.date(), row.size]:
-            if closed and turned[first.index] == turns:
+        key = stamp.date(), row.size, *(row.cells[column] for column in columns["stream"])
+        for first in known[key]:
+            if row.signed is not None and first.signed is not None and row.signed != first.signed:
+                continue
+            at_once = _stamp(first) == stamp and (stamp.hour or stamp.minute or stamp.second)
+            beside = places[row.index] - places[first.index] == 1 and row.balance is not None and row.balance == first.balance
+            if turned[first.index] == turns and not at_once and not beside and not any(
+                    each.low < places[row.index] and each.high > places[first.index] for each in breaks):
                 continue
             clocks = [(at.hour, at.minute) for at in (_stamp(first), stamp) if at.hour or at.minute or at.second]
             if (row.balance is None or first.balance is None or row.balance == first.balance) and len(set(clocks)) < 2:
                 same = "时间和金额都相同，余额没有写全" if row.balance is None or first.balance is None else "时间、金额和余额都相同"
                 row.held, row.proved = f"{row.place}与{first.place}的{same}，可能是重复打印", False
                 break
-        known[stamp.date(), row.size].append(row)
+        known[key].append(row)
 
 
 def _settle_breaks(breaks, rows):
@@ -449,6 +491,11 @@ def _explained(stated, scope, rows, breaks):
     places = {row.index: place for place, row in enumerate(rows)}
     first, last = places[scope[0].index], places[scope[-1].index]
     inside = [each for each in breaks if first <= each.low and each.high <= last]
+    if len(inside) == 1 and inside[0].gap and {"in", "out"} <= set(stated) and all(row.signed is not None for row in scope):
+        came = stated["in"] - sum((row.signed for row in scope if row.signed > 0), _ZERO)
+        paid = stated["out"] + sum((row.signed for row in scope if row.signed < 0), _ZERO)
+        if came > 0 and paid > 0:
+            inside[0].more = f"，小计比已读出的各笔多收入 {came:,.2f}、支出 {paid:,.2f}"
     beside = [each for each in breaks if each not in inside and (each.high == first or each.low == last)]
     if {"in", "out"} <= set(stated) and all(row.signed is not None for row in scope) and all(
             each.gap is not None for each in (*inside, *beside)):
@@ -480,17 +527,21 @@ def _signs(rows, columns, breaks):
     """
     sides = defaultdict(lambda: ([], []))
     for row in rows:
-        if row.flow is not None and row.signed and row.kind and not row.held:
+        if row.flow is not None and row.signed and row.kind and not row.held and not row.turned:
             sides[row.kind][row.signed > 0].append(row)
-    if not sides:
+    against = [row for row in rows if row.turned and not row.held]
+    if not sides and not against:
         return
     amounts = columns["amount"] if not columns["income_amt"] + columns["expense_amt"] else ()
     plus = any(re.search(r"^[¥￥]?[+＋]|[+＋]$", re.sub(r"\s", "", row.cells[column] or "")) for row in rows for column in amounts)
     negative = {kind: groups for kind, groups in sides.items() if kind[1]}
     minus = sum(len(group) for groups in negative.values() for group in groups)
-    against = []
     for kind, groups in sides.items():
         few, many = sorted(groups, key=len)
+        if breaks and amounts and kind[1] and not any(kind[2]) and len(groups[1]) == 1 and not few:
+            # Rows are missing and one row alone says that a minus comes in.
+            against += many
+            continue
         if breaks and not kind[1] and minus and all(not groups[1] for groups in negative.values()) and not (len(kind) > 2 and any(kind[2])):
             # Rows are missing, and the negative amounts of this column go out: a plain one cannot.
             few, many = groups
@@ -499,7 +550,7 @@ def _signs(rows, columns, breaks):
                 continue
         flagged = len(kind) > 2 and any(kind[2])
         # A plain amount among negative ones comes in; among none it tells no side.
-        firm = flagged or plus or not kind[1] and minus >= max(2, 3 * len(few)) and all(len(groups[1]) == 0 for groups in negative.values())
+        firm = flagged or plus or not kind[1] and minus >= max(2, len(few) + 1) and all(len(groups[1]) == 0 for groups in negative.values())
         if few and (firm or len(sides) > 1 and (len(few) == 1 or 5 * len(few) <= len(many))):
             if len(few) == len(many):
                 raise _Mismatch(f"{few[0].place}写的正负或借贷与余额变化相反，可能有流水没有读到")
@@ -512,15 +563,27 @@ def _signs(rows, columns, breaks):
             if len(few) == len(many):
                 raise _Mismatch(f"{few[0].place}写的正负与余额变化相反，可能有流水没有读到")
             against += few
-    if against and not breaks:
-        _repeats(rows)
+    # A positive and a negative amount under one flag, or in one column of a side, cannot go one way.
+    flags = defaultdict(lambda: ([], []))
+    for kind, groups in sides.items():
+        if len(kind) == 2 or any(kind[2]):
+            flags[kind[0], kind[2:]][kind[1]].extend(max(groups, key=len))
+    for positive, minus_rows in flags.values():
+        if positive and minus_rows and (positive[0].signed > 0) == (minus_rows[0].signed > 0):
+            few, many = sorted((positive, minus_rows), key=len)
+            if len(few) == len(many):
+                raise _Mismatch(f"{few[0].place}写的正负与余额变化相反，可能有流水没有读到")
+            against += few
     places = {row.index: place for place, row in enumerate(rows)}
+    for row in against:
+        place = places[row.index]
+        breaks += [_Break(row, _ZERO, None, place - 1, place), _Break(row, _ZERO, None, place, place + 1)]
+    if against:
+        _repeats(rows, columns, breaks)
     for row in against:
         if not row.held:
             row.held = f"{row.place}写的正负或借贷与余额变化相反，相差 {2 * row.size:,.2f}，相邻处可能缺少流水"
         row.proved = False
-        place = places[row.index]
-        breaks += [_Break(row, _ZERO, None, place - 1, place), _Break(row, _ZERO, None, place, place + 1)]
 
 
 def _spelling(rows, columns):
@@ -576,10 +639,10 @@ def _check(table, rows):
         if len(starts) > 1 or len(ends) > 1:
             raise _Mismatch("写有多个不同的期初或期末余额")
         opening, closing = next(iter(starts), None), next(iter(ends), None)
-    chained = {}
+    chained, paper = {}, {row.index: place for place, row in enumerate(rows)}
     if len(columns["balance"]) == 1:
         for key, members in streams.items():
-            chained[key] = _chain(members, opening, closing, breaks)
+            chained[key] = _chain(members, opening, closing, breaks, paper)
         if alone and next(iter(chained.values())) is not None:
             order = next(iter(chained.values()))
             if order[0] is rows[0]:
@@ -588,7 +651,7 @@ def _check(table, rows):
         raise _Mismatch(f"{breaks[0].text}，该处可能换了账户或币种")
     if breaks:
         _spelling(rows, columns)
-    _repeats(rows, not breaks)
+    _repeats(rows, columns, breaks)
     shown = list(breaks)
     _signs(rows, columns, breaks)
     _settle_breaks(shown, rows)
@@ -608,7 +671,7 @@ def _check(table, rows):
 def _tell(missing, held):
     """Name every break of the balances on its own row and, when that row is no payment, on a counted one beside it."""
     for each, rows in missing:
-        row, said = each.row, f"{each.text}，原件此处可能缺少流水或余额有误"
+        row, said = each.row, f"{each.text}{each.more}，原件此处可能缺少流水或余额有误"
         if row.flow is not None and row.record["record_no"] not in held:
             _add_reason(row.record, f"{said}，本笔按原件写明的金额和方向计入。")
         elif row.flow is not None:
@@ -669,13 +732,14 @@ def settle(plan, result):
     held, whole, tables, missing = {}, list(result["holds"]), [], []
     for position, table in enumerate(result["tables"], 1):
         path, rows = f"worksheets/{position:04d}", []
+        names = list(zip(table["fields"], table["rows"][table["header"]]))
         for index, origin in enumerate(table["origins"]):
             record = places.get((path, index + 1))
             if origin is None:
                 continue
             if record is not None:
                 record["details"].update(document_page=str(origin[0]), document_line=str(origin[1]))
-            rows.append(_Row(index, *origin, table["fields"], table["rows"][index], record, flows.get(record["record_no"]) if record else None))
+            rows.append(_Row(index, *origin, names, table["rows"][index], record, flows.get(record["record_no"]) if record else None))
         whole += [reason for reason in table["holds"] if reason not in whole]
         tables.append((table, rows))
     for table, rows in tables:

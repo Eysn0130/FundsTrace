@@ -332,6 +332,22 @@ def test_the_holder_told_by_the_numbers_own_ledger_decides_the_step_again(client
     assert _step(client, cid, anchor)["status"] == before and _drawn(client, cid) == canvas[before]
 
 
+def test_the_holder_told_by_a_move_inside_the_number_decides_the_step_again(client, make_case):
+    """The row says who holds C and no more: neither end nor way of it is another account's."""
+    cid, ids, _ = _case(client, make_case, _unnamed())
+    anchor = ids[B, A, "100.03"]
+    _, drawn = _ends(ids, anchor)
+    trace(client, cid, anchor)
+    raw = statement(E, ("2026-05-03 10:00:00", "PAYER", "进", "20.01"), ("2026-05-03 11:00:00", B, "进", "7.00"))
+    imported(client, cid, raw.replace(b",PAYER,,", f",{C},丙,".encode()), "other.csv")
+    assert _step(client, cid, anchor)["status"] == "proven" and _drawn(client, cid) == drawn
+    last = imported(client, cid, ("交易时间,付款账号,付款户名,收款账号,收款户名,交易金额,币种\n"
+                                  f"2026-01-05 10:00:00,{C},甲,{C},甲,55.00,CNY\n").encode(), "holder.csv")["result"]
+    assert _step(client, cid, anchor)["status"] == "pending" and _drawn(client, cid) == {int(anchor)}
+    _withdraw(client, cid, last)
+    assert _step(client, cid, anchor)["status"] == "proven" and _drawn(client, cid) == drawn
+
+
 def test_a_copy_that_writes_the_party_opens_the_step(client, make_case):
     cid, ids, _ = _case(client, make_case, _unnamed())
     anchor = ids[B, A, "100.03"]

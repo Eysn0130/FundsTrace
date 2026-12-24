@@ -100,11 +100,11 @@ def _selection(cid, source_id, member_path):
     ), _report_endpoint as (
         select *,payer_account account,payee_account counterparty,raw_payer_number account_number,
             raw_payer_name account_name,raw_payee_number counterparty_number,raw_payee_name counterparty_name,'out' direction
-        from _report_support where not exists(select 1 from _report_own)
+        from _report_support where not exists(select 1 from _report_own) and coalesce(payer_account,'')<>''
         union all
         select *,payee_account account,payer_account counterparty,raw_payee_number account_number,
             raw_payee_name account_name,raw_payer_number counterparty_number,raw_payer_name counterparty_name,'in' direction
-        from _report_support where not exists(select 1 from _report_own)
+        from _report_support where not exists(select 1 from _report_own) and coalesce(payee_account,'')<>''
     ), _report_candidates as (select * from _report_own union all select * from _report_endpoint),
     _report_account_labels as (
         select account,coalesce(fact_currency,'') currency,min(account_number) account_number,

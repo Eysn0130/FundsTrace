@@ -81,6 +81,17 @@ READING_SYNONYMS = {
     "direction": ["资金流向", "进出标志", "dr_cr"],
 }
 
+# 只在本表区没有该项的其他列名时才读的写法（table-structure-reading-v10，F83）：同义于上面的词，
+# 但常与真正的交易时间、金额并列出现；并列时让位，两列都是这类写法时也不选。来源为管理员模板的列名对照
+# 与常见流水写法。起息日、创建时间、办理日期、付款时间、支付时间、完成时间含义不同，不在此列。
+LATE_SYNONYMS = {
+    "trade_time": ["记账日", "记帐日", "记帐日期", "记帐时间", "入账日", "入帐日", "入帐日期", "入帐时间", "过账日", "过账日期", "过账时间",
+                   "过帐日期", "账务日期", "帐务日期", "会计日", "工作日期", "发生日", "交易时间戳"],
+    "amount": ["本次发生额", "本笔发生额", "变动金额", "变动额", "出入账金额", "出入帐金额", "实付金额"],
+    "counter_name": ["往来单位简称", "往来单位名称", "往来单位"],
+    "balance": ["合约账户余额"],
+}
+
 # 本方身份列的整格表头（table-structure-reading-v6，用户 12-16 口径）：账号列与卡号列同一性质，
 # 任一有值即可定主端。只在该读法下、且本表区没有其他本方、付款方、收款方列时读取；
 # 前面带“对方、对端、对手”的写法不在此列；查询条件仍按原规则（F48）；
@@ -823,7 +834,9 @@ def _ledger_key(books, r, default_currency=""):
 # Session-level readings a committed source records with its provenance:
 # {name: the versions it may state}. A reading not named here is never stored.
 # "table_structure": table_structure_reading.POLICY (v1, v2 for F75, v3 for role headings,
-# v4 for holder names, v5 for summary descriptions, v6 for further own identity headings, v7 for suffixed split headings, v8 for an own account written as the counterparty). "cell_reading": the cell
+# v4 for holder names, v5 for summary descriptions, v6 for further own identity headings, v7 for suffixed split headings, v8 for an own account written as the counterparty,
+# v9 for an own number above the header read whole, v10 for totals and party headings of two rows,
+# v12 for columns kept to what their headings say). "cell_reading": the cell
 # reading (amount, currency, time spellings, formula results and joined
 # summaries) of table_import.CELL_READING_KEY; versions 1-6 were interim
 # builds and are never committed. "posting_identity": the duplicate reading
@@ -833,18 +846,25 @@ def _ledger_key(books, r, default_currency=""):
 SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "table-structure-reading-v2",
                                             "table-structure-reading-v3", "table-structure-reading-v4",
                                             "table-structure-reading-v5", "table-structure-reading-v6",
-                                            "table-structure-reading-v7", "table-structure-reading-v8"}),
+                                            "table-structure-reading-v7", "table-structure-reading-v8",
+                                            "table-structure-reading-v9", "table-structure-reading-v10",
+                                            "table-structure-reading-v11", "table-structure-reading-v12"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
                                                   "posting-identity-v7+unmapped-source-reference-v5",
                                                   "posting-identity-v8+unmapped-source-reference-v5",
                                                   "posting-identity-v9+unmapped-source-reference-v5",
-                                                  "posting-identity-v10+unmapped-source-reference-v5"}),
+                                                  "posting-identity-v10+unmapped-source-reference-v5",
+                                                  "posting-identity-v11+unmapped-source-reference-v5",
+                                                  "posting-identity-v12+unmapped-source-reference-v5"}),
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",
-                                             "amount-sign-reading-v3", "amount-sign-reading-v4"}),
+                                             "amount-sign-reading-v3", "amount-sign-reading-v4",
+                                             "amount-sign-reading-v5", "amount-sign-reading-v6",
+                                             "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9",
+                                             "amount-sign-reading-v10", "amount-sign-reading-v11"}),
                    # table_import.BALANCE_READING (F11, F13, D4 step 3).
                    "balance_reading": frozenset({"balance-reading-v1"}),
                    # How a registered description's “余额” sentence was read
@@ -853,7 +873,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    # long_number_reading.POLICY (F12).
                    "xlsx_long_numbers": frozenset({"xlsx-long-number-reading-v1"}),
                    # unit_statement_reading.POLICY (R1): unit cues inside record rows.
-                   "unit_statement": frozenset({"unit-statement-reading-v1", "unit-statement-reading-v2"}),
+                   "unit_statement": frozenset({"unit-statement-reading-v1", "unit-statement-reading-v2",
+                                                "unit-statement-reading-v3"}),
                    # same_ledger_repeat.POLICY (I7): recorded where a row of one own
                    # ledger at one moment was written as a repeat the balance proves.
                    "same_ledger_repeat": frozenset({"same-ledger-repeat-v1", "same-ledger-repeat-v2",
