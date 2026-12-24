@@ -562,7 +562,7 @@ def test_asked_who_every_party_has_its_own_sum(ask):
     asked = ask()
     asked.facts.question = "他的钱都付给了谁？"
     text = asked(money="本方付出，别人收了本方的钱", order="金额从大到小", limit=20)
-    assert "个对方" not in text and "| 合成甲 | 合成丙物流 | CNY | 3 | 4,731.25 |" in text and "付出合计 CNY 66,048.17（8 笔）" in text
+    assert "个对方" not in text and "| 合成甲 | 合成丙物流 | CNY | 3 | 4,731.25 |" in text and "付出共 9 笔，合计 CNY 66,048.17（8 笔）" in text
     asked.facts.question = "最大的一笔支出付给了谁？"
     assert "4 个对方" in asked(money="本方付出，别人收了本方的钱", order="金额从大到小", limit=1)
 

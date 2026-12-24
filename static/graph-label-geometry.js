@@ -198,16 +198,58 @@
   }
 
   // Keep the control point halfway along the directed chord. The perpendicular
-  // bend is continuous, bounded and reverses with transfer direction, so the
-  // quadratic cannot overshoot its endpoint along that chord.
+  // bend is a fixed share of the span, so every automatic curve has the same
+  // visible shape at any length (its rise is half the bend, 8% of the span).
+  // It reverses with transfer direction and cannot overshoot its endpoints.
+  // The planner (graph-routing.js) and the GPU arcs (graph-gpu.js) repeat it.
+  const ARC_BEND = .16;
   function compactControlPoint(source, target) {
     if (!point(source) || !point(target)) return null;
     const dx = target.x - source.x, dy = target.y - source.y, span = Math.hypot(dx, dy);
     const middle = { x: source.x / 2 + target.x / 2, y: source.y / 2 + target.y / 2 };
     if (!finite(span)) return null;
     if (span < 1e-9) return middle;
-    const bend = Math.min(28, span * .08);
+    const bend = span * ARC_BEND;
     return { x: middle.x - dy / span * bend, y: middle.y + dx / span * bend };
+  }
+
+  // Two straight relations between the same two accounts, one each way, would
+  // lie on top of each other. Each keeps to the right of its own direction, so
+  // the pair reads as two parallel straight lines and neither becomes a curve.
+  const LANE_GAP = 7;
+  function laneNormal(start, end, lane) {
+    const side = Number(lane);
+    if (!side || !point(start) || !point(end)) return null;
+    const dx = end.x - start.x, dy = end.y - start.y, span = Math.hypot(dx, dy);
+    if (!finite(span) || span < 1e-9) return null;
+    return { x: -dy / span * Math.sign(side), y: dx / span * Math.sign(side) };
+  }
+  function lanePoints(cfg) {
+    if (!cfg?.lane || cfg.controlPoints?.length) return cfg;
+    const start = cfg.startPoint, end = cfg.endPoint, normal = laneNormal(start, end, cfg.lane);
+    if (!normal) return cfg;
+    // Each end sits on its account's outline along the line between the two
+    // centres. Keep the lane inside the smaller account, and slide each end
+    // back along the line so that it still meets the round outline.
+    const centre = node => { const m = node?.getModel?.(); return point(m) ? m : null; };
+    const from = centre(cfg.sourceNode), to = centre(cfg.targetNode);
+    const radius = (c, p) => c ? Math.hypot(p.x - c.x, p.y - c.y) : Infinity;
+    const r0 = radius(from, start), r1 = radius(to, end);
+    const gap = Math.min(LANE_GAP, .6 * Math.min(r0, r1)) * Math.abs(cfg.lane);
+    if (!(gap > 0)) return cfg;
+    const span = Math.hypot(end.x - start.x, end.y - start.y), ax = (end.x - start.x) / span, ay = (end.y - start.y) / span;
+    const back = r => finite(r) ? r - Math.sqrt(Math.max(0, r * r - gap * gap)) : 0;
+    const a = back(r0), b = back(r1);
+    return { ...cfg, startPoint: { ...start, x: start.x + normal.x * gap - ax * a, y: start.y + normal.y * gap - ay * a },
+      endPoint: { ...end, x: end.x + normal.x * gap + ax * b, y: end.y + normal.y * gap + ay * b } };
+  }
+  // The straight shape of the graph engine reads its two ends through this
+  // hook. Other shapes and straight lines without a lane are unaffected.
+  function installStraightLanes(engine) {
+    if (typeof engine?.registerEdge !== 'function' || engine.fundsStraightLanes) return false;
+    engine.registerEdge('line', { getPathPoints: lanePoints }, 'line');
+    engine.fundsStraightLanes = true;
+    return true;
   }
 
   function plain(item) {
@@ -370,6 +412,12 @@
       || !equal(current.matrix, saved.matrix)) return null;
     return { type: current.clipType, attrs: current.clipAttrs };
   }
+  // A unit direction from the line to the side its amount sits on, or null
+  // for an amount drawn on the line itself.
+  function sideOf(config) {
+    const side = config?.side, length = point(side) ? Math.hypot(side.x, side.y) : 0;
+    return !config?.above && length > 1e-9 ? { x: side.x / length, y: side.y / length } : null;
+  }
   function rememberPlacement(state, item, text, config, path, anchor, shown, result) {
     // During a drag the next path changes again. Snapshot the settled path
     // on release instead of cloning every shape and its clip on every move.
@@ -379,7 +427,7 @@
     }
     const visible = children(item).find(shape => named(shape, visibleName)), outline = config.outline || null;
     state.placement = { text, visible, outline, group: item.getContainer?.(), children: children(item).slice(), input: copy({ path, anchor, shown,
-      above: !!config.above, gap: finite(config.gap) ? Math.max(0, config.gap) : 4, base: state.base,
+      above: !!config.above, side: sideOf(config), gap: finite(config.gap) ? Math.max(0, config.gap) : 4, base: state.base,
       fontGeneration, fontStatus: fonts?.status }), keyState: shapeState(state.key), textState: shapeState(text),
       visibleState: shapeState(visible || null), outlineState: shapeState(outline), result: copy(result) };
     return result;
@@ -389,7 +437,7 @@
     if (!prior || prior.text !== text || prior.outline !== outline || prior.group !== item.getContainer?.()
       || prior.visible !== list.find(shape => named(shape, visibleName)) || text && !list.includes(text)
       || outline && !list.includes(outline) || prior.children.length !== list.length || prior.children.some((shape, i) => shape !== list[i])) return null;
-    const input = { path, anchor, shown, above: !!config.above, gap: finite(config.gap) ? Math.max(0, config.gap) : 4,
+    const input = { path, anchor, shown, above: !!config.above, side: sideOf(config), gap: finite(config.gap) ? Math.max(0, config.gap) : 4,
       base: state.base, fontGeneration, fontStatus: fonts?.status };
     if (!equal(prior.input, input) || !sameShape(prior.keyState, state.key) || !sameShape(prior.textState, text)
       || !sameShape(prior.visibleState, prior.visible || null) || !sameShape(prior.outlineState, outline)) return null;
@@ -599,7 +647,8 @@
     const anchor = point(config.anchor) ? config.anchor : key.getPoint?.(0.5);
     // The direct path retains its native style. Only the two-shape fallback
     // needs an independent copy of the original paint and a placement snapshot.
-    const direct = config.singlePath && !config.above && !visible
+    const side = sideOf(config);
+    const direct = config.singlePath && !config.above && !side && !visible
       && !config.outline && !states.get(item)?.outline && config.gap === 4
       && typeof key._applyClip === 'function' && typeof key.onCanvasChange === 'function'
       && (!Object.hasOwn(key, '_applyClip') || key._applyClip === paintGap) && !key.getClip?.();
@@ -621,12 +670,18 @@
       y: config.above ? anchor.y + anchor.y - box.maxY - lineWidth / 2 - gap
         : anchor.y + anchor.y - (box.minY + box.maxY) / 2
     });
+    if (side && box) {
+      // Beside the line: move the centred text along the given direction
+      // until its box clears the stroke by the gap, whatever the line's angle.
+      const reach = Math.abs(side.x) * (box.maxX - box.minX) / 2 + Math.abs(side.y) * (box.maxY - box.minY) / 2 + lineWidth / 2 + gap;
+      attrs(text, { x: text.attr('x') + side.x * reach, y: text.attr('y') + side.y * reach });
+    }
     box = boxOf(text);
     if (!box) return restoreEdge(item, config);
-    if (config.above) {
+    if (config.above || side) {
       restoreEdge(item, config);
       return rememberPlacement(state, item, text, config, path, anchor, shown,
-        { mode: 'above', anchor: { x: anchor.x, y: anchor.y }, bbox: box, gap, clip: false, visibleShape: null });
+        { mode: side ? 'side' : 'above', anchor: { x: anchor.x, y: anchor.y }, bbox: box, gap, clip: false, visibleShape: null });
     }
     const group = item.getContainer?.();
     if (typeof group?.addShape !== 'function' || typeof key.setClip !== 'function') return restoreEdge(item, config);
@@ -677,6 +732,6 @@
       { mode: 'inline', anchor: { x: anchor.x, y: anchor.y }, bbox: box, gap, clip: true, visibleShape: visibleName });
   }
 
-  return Object.freeze({ isSimpleGraph, compactControlPoint, clipInline, measureText, clearTextMeasurements, layoutFont,
+  return Object.freeze({ isSimpleGraph, compactControlPoint, ARC_BEND, LANE_GAP, laneNormal, lanePoints, installStraightLanes, clipInline, measureText, clearTextMeasurements, layoutFont,
     plain, nodeBodyBounds, placeNode, placeEdge, currentInlineArc, moveInlineArc, restoreEdge, paintEdge, syncArrows, useTextLineHit });
 });

@@ -581,3 +581,39 @@ test.each(['preview', 'bind', 'commit'])('stopped while its %s waits for the cas
     expect(tasks.get('import:a.csv-1')).not.toBe('running');
   } finally { flow.dispose(); }
 });
+
+test('a file the reader refuses is reported to the list as unreadable, and the files after it are still imported', async () => {
+  const { client, calls } = service();
+  const preview = client.preview;
+  client.preview = async file => { if (file.name === 'bad.csv') throw Object.assign(new Error('CSV编码无法安全识别'), { status: 400, failureKind: 'file' }); return preview(file); };
+  const marked = [];
+  client.selections.forget = async (ids, stopped, unreadable) => { marked.push([ids, stopped, unreadable]); return { case_id: '1', items: [] }; };
+  const flow = open(client);
+  try {
+    await flow.start();
+    await flow.upload(() => [file('bad.csv', 1), file('b.csv', 2)]);
+    expect(lines(flow)).toEqual([['bad.csv', 'failed'], ['b.csv', 'done']]);
+    expect(marked).toEqual([[['e0'], false, true]]);
+    expect(calls.filter(call => call[0] === 'commit').length).toBe(1);
+  } finally { flow.dispose(); }
+});
+
+test('a stop that comes while a preview is being listed keeps it from being committed by itself', async () => {
+  const { client, calls } = service();
+  let release, listing;
+  const reached = new Promise(resolve => { listing = resolve; });
+  const bind = client.selections.bind;
+  client.selections.bind = async (...args) => { listing(); await new Promise(resolve => { release = resolve; }); return bind(...args); };
+  const flow = open(client);
+  try {
+    await flow.start();
+    const done = flow.upload(() => [file('a.csv', 1), file('b.csv', 2)]);
+    await reached;
+    flow.stop();
+    release();
+    await done;
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(calls.filter(call => call[0] === 'commit')).toEqual([]);
+    expect(lines(flow)).toEqual([['a.csv', 'ready'], ['b.csv', 'skipped']]);
+  } finally { flow.dispose(); }
+});

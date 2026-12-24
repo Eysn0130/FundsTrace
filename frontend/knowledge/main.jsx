@@ -378,7 +378,11 @@ async function settle(b,detaching=false){
 handlers.saveDraft=async()=>{
   const current=binding
   await settled
-  if(current!==binding||!await settle(current)||current!==binding)return false
+  if(current!==binding)return false
+  const saved=await settle(current)
+  if(current!==binding)return false
+  // A draft that cannot be written is the user's choice; otherwise the window could never be closed.
+  if(!saved)return 'held'
   return interrupted.size?'held':true
 }
 function expire(b,title='当前案件或会话已经改变。'){
