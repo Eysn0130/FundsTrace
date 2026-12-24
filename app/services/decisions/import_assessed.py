@@ -16,14 +16,15 @@ from decimal import Decimal
 from hashlib import sha256
 import json
 import re
+import unicodedata
 from typing import NamedTuple
 
-from ... import balance_chain, import_balance_proof, table_financial, table_import
-from . import calibration, claims, import_columns, registry
+from ... import balance_chain, import_balance_proof, table_amount_sign, table_financial, table_import
+from . import calibration, claims, import_columns, import_identity, registry
 
 
 CLAIM = "IMPORT-COLUMN-ASSESSED"
-VERSION = "import-assessed-v1"
+VERSION = "import-assessed-v2"
 KIND = "assessed_column"
 WHOLE, CHAIN = "whole_column", "chain_closed"
 UNREADABLE = "assessed_region_unreadable"
@@ -90,6 +91,71 @@ def _carries(field, column, region, profile):
     # Free text: a column of nothing but numbers, dates, markers or currencies describes no posting.
     return not any(_carries(other, column, region, profile) for other in ("amount", "trade_time", "time_part",
                                                                          "direction", "currency"))
+
+
+# What a channel's cells name: the way a posting was made, never whose it is.
+_CHANNEL = re.compile(
+    r"网银|網銀|网上|網上|手机|手機|掌上|柜[面台员]|櫃[面檯]|自助|终端|線上|线[上下]|电话|電話|短信|微信|支付宝|支付寶|财付通|云闪付|银联|網聯|网联"
+    r"|快捷|二维码|扫码|超级网银|大额|小额|批量|代[收付发扣理]|直[连联]|核心|系统|渠道|通道|接口|客户端|小程序|前置|他行|跨行|本行|行内"
+    r"|(?<![A-Za-z])(?:ATM|CRS|CDM|POS|EBANK|EPAY|APP|WEB|H5|API|WAP|VTM|STM|BEPS|HVPS|IBPS|NPS|TELLER|COUNTER|MOBILE|ONLINE|BRANCH|INTERNET)(?![A-Za-z])",
+    re.IGNORECASE)
+# What a remark adds to a channel (网银代发工资, 手机银行付货款).
+_PURPOSE_WORD = re.compile("费|款|工资|薪|购|买|租|息|税|奖金|货|报销|退|备用金|红包|还[本贷]")
+# The end of an organisation's name, which can hold any word of business before it (合成消费金融有限公司).
+_ORGANISATION = re.compile(
+    r"(?:公司|集团|集團|银行|銀行|支行|分行|营业部|合作社|信用社|联社|中心|商行|商店|商场|超市|酒店|饭店|餐厅|药房|医院|学校|大学|学院|幼儿园"
+    r"|委员会|管理局|财政局|税务局|事务所|经营部|门市部?|工作室|工厂|个体户|[一-鿿]{2}[厂店部局院所社户])(?:[(（].*[)）])?$")
+
+
+def _account_like(text):
+    digits = re.sub(r"[\s\-*]", "", text)
+    return bool(re.fullmatch(r"(?:SYN)?[0-9]{8,32}|[0-9]{4,}\*+[0-9]{2,}", digits, re.IGNORECASE)) or "*" in text and digits.isdigit()
+
+
+def _own_content(field, column, region):
+    """Whether the cells of a text or serial column say its use themselves, rather than fit it for want of anything
+    that says otherwise. A heading that hints at a remark, a channel or a serial can stand over an account, a party's
+    name, a day or another use's text; those are refused, as is a column whose cells show nothing either way."""
+    from . import import_proofs
+
+    cells = [unicodedata.normalize("NFKC", str(text)).strip() for text in _written(region.cells.get(column, ()))]
+    if field in _TEXT:
+        # The same words as a column of the parties is that column's copy.
+        parties = {str(text).strip() for n, role in region.decided.items() if n != column and role in import_identity.ROLES
+                   for text in _written(region.cells.get(n, ()))}
+        def told(text):
+            # 手机银行 and 网上银行 are channels, 合成银行 is a party.
+            named = re.sub("(?:手机|手機|网上|網上|电话|電話|掌上|微信|企业|個人|个人)[银銀]行", "网银", text)
+            if text in parties or _account_like(text) or _ORGANISATION.search(named):
+                return False
+            if field == "channel":
+                return bool(_CHANNEL.search(text)) and not _PURPOSE_WORD.search(text)
+            return bool(import_proofs._purpose(text) or import_proofs._DESCRIPTION.search(text)
+                        or table_amount_sign.action(text) or table_amount_sign.refund(text) or table_amount_sign.reversal(text))
+        # A channel's words turn up in a remark too (网银转账): there every cell must name one, and few differ.
+        said = sum(map(told, cells))
+        if field == "channel":
+            return said == len(cells) and (len(cells) < 8 or len(set(cells)) * 2 <= len(cells))
+        return said * 2 >= len(cells)
+    if field == "trade_no":
+        if any(table_import._time(text) is not None for text in cells):
+            return False
+        days = [n for n, role in region.decided.items() if role == "trade_time"]
+        stamps = [table_import._time(text) if text else None for text in region.cells.get(days[0], ())] if len(days) == 1 else []
+        dated = sum(any(day.strftime(form) in str(text) for form in ("%Y%m%d", "%y%m%d"))
+                    for text, day in zip(region.cells[column], stamps) if text and str(text).strip() and day is not None)
+        if dated * 2 > len(cells):
+            return True  # the number carries its row's own day
+        if sum(map(_account_like, cells)) * 2 >= len(cells):
+            # Digits alone may be the other party's account: only a run of numbers is told from it.
+            if len(cells) < 5 or len({len(text) for text in cells}) != 1 or not all(text.isdigit() for text in cells):
+                return False
+            steps = [int(b) - int(a) for a, b in zip(cells, cells[1:])]
+            return all(step > 0 for step in steps) or all(step < 0 for step in steps)
+        # N0001, N0002: one make throughout. Codes of a party (a member's name, a wallet) come in every make.
+        makes = {re.sub("[0-9]", "9", text) for text in cells}
+        return len(cells[0]) >= 4 and (len(makes) == 1 or min(map(len, cells)) >= 20 and len({len(text) for text in cells}) == 1)
+    return True
 
 
 def _roles(region):
@@ -209,7 +275,7 @@ def verify(region, field, column, profile):
         fits = import_queue._direction_refusal(region, column, require_pair=False) is None
     else:
         fits = import_queue._field_shape(field, column, region, profile) == "fits"
-    if (not fits or not _carries(field, column, region, profile)
+    if (not fits or not _carries(field, column, region, profile) or not _own_content(field, column, region)
             or field == "balance" and import_queue._NOT_BOOK_BALANCE.search(region.headings.get(column, ""))
             # A posting has a time and an amount on every row; an empty one is not this column's use.
             or field in {"amount", "trade_time", "direction"} and len(_written(cells)) != len(cells)):

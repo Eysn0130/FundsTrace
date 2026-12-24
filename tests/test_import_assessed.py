@@ -98,3 +98,45 @@ def test_an_unreadable_region_or_identity_use_is_never_supported():
     assert assessed.verify((), "summary", 6, PROFILE).reason == assessed.UNREADABLE
     assert assessed.verify(region(asked={2}), "self_account", 2, PROFILE).reason == assessed.UNREADABLE
     assert assessed.verify(region(asked=set()), "summary", 6, PROFILE).reason == assessed.SHAPE
+
+
+def _use(field, cells, heading="业务事由", decided=()):
+    """The check of one column over `cells`, beside a date, an own account and two party columns the rules read."""
+    count = len(cells)
+    rows = [(f"2026-03-{n + 1:02d} 10:00:00", "6222000099990001", f"62220000111100{n:02d}", f"合成户{n}", cell)
+            for n, cell in enumerate(cells)]
+    names = ("交易时间", "本方账号", "对方账号", "对方户名", heading)
+    decided = {1: "trade_time", 2: "self_account", 3: "counter_account", 4: "counter_name"}
+    numbers = tuple(range(2, count + 2))
+    made = Region("table.csv", 1, dict(enumerate(names, 1)), numbers,
+                  {n: tuple(row[n - 1] for row in rows) for n in range(1, 6)}, decided=decided, accepted_rows=frozenset(numbers))
+    return assessed.verify(made, field, 5, PROFILE)
+
+
+# The lures of 2026-12-24: a heading that hints at one use over the content of another.
+LURES = {"own account": ["6222000099990001"] * 4, "accounts": [f"62220000111100{n:02d}" for n in (7, 3, 9, 1)],
+         "starred accounts": ["6222****0001", "6222****0007", "6222****0003", "6222****0004"],
+         "names": ["合成甲", "合成乙", "合成丙", "合成丁"], "one name": ["合成甲"] * 4, "copied names": [f"合成户{n}" for n in range(4)],
+         "companies": ["合成贸易有限公司", "合成支付科技有限公司", "合成消费金融公司", "合成工资代发中心"],
+         "days": ["20260301100000", "20260302100000", "20260303100000", "20260304100000"],
+         "wallets": ["syn_ab12", "synthetic77", "x9-pay", "wx_0001a"]}
+
+
+@pytest.mark.parametrize("field, heading", [("summary", "业务事由"), ("channel", "柜台通道信息"), ("trade_no", "账务流水标识")])
+@pytest.mark.parametrize("cells", LURES.values(), ids=LURES)
+def test_another_uses_content_under_a_hinting_heading_is_refused(field, heading, cells):
+    assert not _use(field, cells, heading).supported
+
+
+@pytest.mark.parametrize("field, heading, cells", [
+    ("summary", "业务事由", ["货款", "房租", "代发工资", "合成乙还款"]), ("summary", "业务事由", ["转账", "消费", "", "合成备注"]),
+    ("channel", "柜台通道信息", ["网银", "手机银行", "ATM", "柜面"]), ("channel", "柜台通道信息", ["快捷支付", "", "微信支付", "银联POS"]),
+    ("trade_no", "账务流水标识", [f"2026030{n}000{n}77" for n in range(1, 5)]), ("trade_no", "账务流水标识", ["N0001", "N0002", "N0007", "N0004"]),
+    ("trade_no", "账务流水标识", [f"10000000{n:04d}" for n in range(1, 7)])])
+def test_content_that_says_its_use_is_assessed_as_before(field, heading, cells):
+    assert _use(field, cells, heading).supported
+
+
+@pytest.mark.parametrize("cells", [["网银代发工资", "手机银行付货款", "柜面退款", "ATM转租金"], ["转账", "消费", "货款", "房租"]])
+def test_a_remark_is_no_channel(cells):
+    assert not _use("channel", cells, "柜台通道信息").supported
