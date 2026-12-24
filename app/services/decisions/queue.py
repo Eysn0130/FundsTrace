@@ -463,7 +463,7 @@ class DecisionQueue:
         if status.get("state") != "ready":
             return self._record(item, "not_enabled", "model_not_enabled", revision=revision)
         # A question that changed while queued does not take the models.
-        if item.evidence() != item.snapshot:
+        if binding_sha256(item, item.snapshot, revision) != item.binding_sha256 or item.evidence() != item.snapshot:
             return self._record(item, "stale", "evidence_changed", revision=revision)
         if not item.asked_by_user and self.spent(item.case_id) >= RUN_BUDGET_SECONDS:
             return self._record(item, "failed", "run_budget_exhausted", revision=revision)
@@ -516,6 +516,11 @@ class DecisionQueue:
         if (cut := self._cut_reason(item)) is not None:
             # Whatever it ended with, it ended because it was cut: no answer and no failure.
             return self._ended_by(item, cut, revision)
+        # Startup may have fallen back to CPU during a lazy review load.
+        # No answer crosses that boundary under the old calibration.
+        actual = runtime_revision(runtime)
+        if actual != revision:
+            return self._record(item, "stale", "evidence_changed", revision=actual)
         if isinstance(decision, str):
             outcome, reason = _outcome(decision)
             return self._record(item, outcome, reason, revision=revision)

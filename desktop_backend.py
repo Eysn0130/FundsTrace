@@ -181,7 +181,7 @@ class DesktopBoundary:
             await send(message)
 
         async def reply(status, body):
-            payload = json.dumps(body, separators=(",", ":")).encode("utf-8")
+            payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             await secured_send({"type": "http.response.start", "status": status,
                                 "headers": [(b"content-type", b"application/json")]})
             await secured_send({"type": "http.response.body", "body": payload})
@@ -209,6 +209,7 @@ class DesktopBoundary:
             if self.canvas_queries is None:
                 from app.services.canvas_query import CanvasQueries
                 self.canvas_queries = CanvasQueries()
+                self.application.state.canvas_queries = self.canvas_queries
             return await self.canvas_queries.serve(receive, reply)
         return await self.application(scope, receive, secured_send)
 
