@@ -144,3 +144,24 @@ def test_wages_alike_row_for_row_are_one_card_of_one_holder(client, make_case):
              for month in range(24)]
     _once(client, make_case("two years"), [(own, _rows(wages)) for own in NUMBERS[:2]], wages)
     _apart(client, make_case("ten months"), [(own, _rows(wages[:10])) for own in NUMBERS[:2]], wages[:10] * 2)
+
+
+@pytest.mark.parametrize("heading", ["身份证号", "客户号", "凭证号", "柜员号", "交易网点", "本方开户行"])
+@pytest.mark.parametrize("balance", ["0.00", ""], ids=["zero balance", "no balance"])
+def test_two_accounts_one_batch_pays_alike_differ_in_a_column_nothing_reads(client, make_case, heading, balance):
+    """Fourteen payments of one batch to two accounts, alike but for one column of the original."""
+    head = ["交易时间", "本方账号", "对方账号", "对方户名", "借贷标志", "交易金额", "余额", "币种", "交易流水号", "摘要", heading]
+    lines = [[f"{START + timedelta(days=30 * month):%Y-%m-%d %H:%M:%S}", own, COUNTERS[0], "合成公司", "贷", "500.00", balance, "CNY",
+              f"BATCH{month:02d}", "补贴", f"00{number}"] for number, own in enumerate((ACCOUNT, THIRD), 1) for month in range(14)]
+    case = make_case()
+    register(client, case, ("batch.csv", ("\n".join(map(",".join, [head, *lines])) + "\n").encode()))
+    _check(client, case, 28, 28, "14000.00")
+
+
+@pytest.mark.parametrize("change", [{"对方户名": "合成商店"}, {"对方账号": "SYN-OTHER-PARTY", "对方户名": "合成商店"},
+                                    {"对方账号": "SYN-OTHER-PARTY", "对方户名": ""}], ids=str)
+@pytest.mark.parametrize("numbers", [2, 3])
+def test_a_listing_that_names_the_counterparty_otherwise_adds_no_row(client, make_case, change, numbers):
+    rows = _busy(60)
+    books = [(own, _change(_rows(rows), range(0, 60, 7), **(change if turn else {}))) for turn, own in enumerate(NUMBERS[:numbers])]
+    _once(client, make_case(), books, rows)

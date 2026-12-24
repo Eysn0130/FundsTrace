@@ -2747,6 +2747,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         return bool(stated_trade_no(item) or fid not in vouchered
                     or collision_records[item["_source_row"]].verified)
 
+    # Rows held beside a registered row of the same facts for no reason of their own.
+    undecided = set()
     for key in collisions:
         group = incoming[key]
         if not group:
@@ -3673,6 +3675,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 contested[item["_source_row"]]=(item,original,key,number,by_numbers,
                                                 by_numbers and (other is None or other[2] is None),
                                                 (src, old_member))
+                if not special_pair:
+                    undecided.add(item["_source_row"])
                 if special_pair:
                     unproved_here.add(item["_source_row"])
                 elif other is None and registered_numbers((fid, prior, src, old_member, sha, old_number, alternate)) is None:
@@ -3865,6 +3869,21 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         plan.setdefault("_card_existing_postings", {})[pos] = fid
         details = plan["records"][pos - 1]["details"]
         details["reason"] = (details.get("reason", "") + " " + reason).strip()
+        waiting.discard(pos)
+    # What nothing tells to be a registered posting, nor to be another, counts and is asked beside it. A row of the
+    # same original read another way is that row and stays out, and so does one whose registered row cannot be read.
+    for pos in sorted(waiting & undecided):
+        if (container or evidence or pos in hold_reasons
+                or pos in plan.get("_card_conflict_notes", {}) or pos in plan.get(_REFERENCE_HOLDS, {})):
+            continue
+        held.discard(pos)
+        plan.setdefault("_card_posting_keys", {})[pos] = (
+            DISTINCT_REFERENCE, hashlib.sha256(json.dumps(["v14-open", by_position[pos]["_record_key"]]).encode()).hexdigest(),
+            None, pos)
+        details = plan["records"][pos - 1]["details"]
+        details["reason"] = (details.get("reason", "") + " " + (
+            "本案已登记来源有同一时间、同金额、同方向的一笔，两行所写不足以证明是同一笔，也不足以证明是两笔："
+            "本行照常计入，与那一笔同侧待核。")).strip()
     # Rows of one own ledger at one moment the balance proves repeats of one
     # posting follow their kept row (I7), before copies follow theirs.
     _same_ledger_repeats(plan, incoming, by_position, held, all_copies, actual, collision_records,

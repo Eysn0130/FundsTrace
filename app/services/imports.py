@@ -1363,8 +1363,8 @@ def _bind_table_history(case_id, plan, rows, stats, matched, excluded=(), *, set
     while batch:
         for path, position, *facts in batch:
             row, stored = requested.get((path, position)), dict(zip(fields, facts))
-            if row is not None and not (_same_original_row(stored, row) if settling else
-                                        importer._row_key(stored) == importer._row_key(row, default_currency="CNY")):
+            if row is not None and importer._row_key(stored) != importer._row_key(row, default_currency="CNY") and not (
+                    settling and _same_original_row(stored, row)):
                 conflicting.add(row["_source_row"])
         batch = cursor.fetchmany(1024)
     _table_history_conflicts(plan, rows, stats, conflicting)

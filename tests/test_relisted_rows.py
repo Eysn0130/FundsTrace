@@ -13,6 +13,7 @@ import pytest
 from app import db, posting_prints
 from app.posting_prints import Line
 from test_automatic_table_import import preview
+from test_cross_source_support import register
 from test_folder_evidence import complete
 from test_mirror_pending_groups import export_import
 from test_table_structure_reading import workbook_bytes
@@ -349,3 +350,16 @@ def test_another_text_is_no_other_posting(client, make_case, heading, rows):
     _, result = load(client, case, ("a.csv", table([*listed, again], [*HEAD[:-1], heading])))
     assert (result["ok"], result["rows_dup"]) == (len(rows), 1)
     assert counted(client, case) == total(rows)
+
+
+@pytest.mark.parametrize("book,skipped", [
+    # The next row leaves its balance blank; a second is missing and a balance further on fits by chance.
+    ([(1, 100, 100), (2, -100, 0), (3, 100, 100), (3, -100, 0), (3, 100, 100), (4, -100, None), (5, 50, 50)], "blank"),
+    ([(1, 100, 100), (2, -100, 0), (3, 100, 100), (3, -100, 0), (3, 100, 100), (5, 20, 70), (6, -70, 0), (7, 50, 50)], "missing")])
+def test_a_payment_returned_and_sent_again_within_one_second_counts_each_time(client, make_case, book, skipped):
+    head = "交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,余额,币种"
+    lines = [f"2025-01-03 10:00:{second:02d},6000100020003,合成甲,62220000777,合成乙,{'收' if change > 0 else '付'},{abs(change)}.00,"
+             f"{'' if balance is None else f'{balance}.00'},CNY" for second, change, balance in book]
+    case = make_case(f"SYN sent again {skipped}")
+    register(client, case, ("again.csv", ("\n".join([head, *lines]) + "\n").encode()))
+    assert counted(client, case)[0] == len(book)

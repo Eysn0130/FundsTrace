@@ -1127,15 +1127,15 @@ def test_overlapping_clocks_do_not_change_independent_number_evidence(client, ma
     assert repeat.RECEIPT_KEY not in receipt["readings"]
 
 
-def test_a_strictly_later_witness_does_not_resolve_competing_balance_explanations(client, make_case):
-    # Entry 1000, closing 1200: omitting the third credit would close too.
+def test_a_row_listed_twice_beside_another_of_its_amount_counts_once(client, make_case):
+    # Entry 1000, closing 1200, three rows of 100, two of them alike in every cell: the two different ones moved it.
     cid = make_case("SYN I7 competing movement")
     payment = _row("10:00", "贷", "100.00", "1200.00")
     other = _row("10:00", "贷", "100.00", "1200.00", "SYN-W")
     end = _row("10:01:00", "借", "50.00", "1150.00", "SYN-Z")
     _, receipt = _upload(client, cid, "SYN-I7.csv", _file(OPENING, payment, payment, other, end))
-    assert (receipt["ok"], receipt["rows_dup"]) == (5, 0)
-    assert _paid(client, cid) == (5, "1350.00", [])
+    assert (receipt["ok"], receipt["rows_dup"]) == (4, 1)
+    assert _paid(client, cid) == (4, "1250.00", [])
 
 
 def _use_former_clock_reading(old):

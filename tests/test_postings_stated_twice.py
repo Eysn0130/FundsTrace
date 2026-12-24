@@ -162,3 +162,30 @@ def test_one_original_imported_again_carries_its_postings_alone(client, make_cas
 
 def dict_row(row, change):
     return [change.get(name, cell) for name, cell in zip(HEAD, row)]
+
+
+@pytest.mark.parametrize("blank", ["交易后余额", "交易流水号"])
+@pytest.mark.parametrize("shape", [(0, 0, 1, 2), (0, 1, 2, 0), (0, 1, 2, 0, 1, 2)], ids=["beside", "apart", "whole"])
+@pytest.mark.parametrize("fuller_first", [False, True])
+@pytest.mark.parametrize("carrier", ["csv", "zip"])
+def test_a_row_one_file_lists_twice_and_another_leaves_blank_is_one(client, make_case, blank, shape, fuller_first, carrier):
+    rows = ledger(3)
+    bare = [["" if name == blank else cell for name, cell in zip(HEAD, row)] for row in rows]
+    files = [(HEAD, bare), (HEAD, [rows[place] for place in shape])]
+    case = make_case("SYN listed again")
+    for upload in carried(carrier, files[::-1] if fuller_first else files):
+        load(client, case, upload)
+    assert counted(client, case)[0] == 3
+
+
+@pytest.mark.parametrize("extra", [[], [("备注", "")], [("备注", "甲")]], ids=["none", "blank remark", "remark"])
+@pytest.mark.parametrize("balance", ["1010.00", ""])
+def test_a_remark_column_does_not_keep_an_open_row_out(client, make_case, extra, balance):
+    """One export writes the balance or neither, the other the number alone: both count, and the pair is asked."""
+    head = [*HEAD, *(name for name, _ in extra)]
+    row = ledger(1)[0]
+    case = make_case("SYN open pair")
+    for turn, cells in enumerate(({"交易后余额": balance, "交易流水号": ""}, {"交易后余额": "", "交易流水号": "SN001"})):
+        line = [cells.get(name, cell) for name, cell in zip(HEAD, row)] + [cell for _, cell in extra]
+        load(client, case, (f"{turn}.csv", table([line], head)))
+    assert (counted(client, case)[0], asked(client, case)) == (2, 1)

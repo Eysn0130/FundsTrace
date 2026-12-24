@@ -869,14 +869,16 @@ def test_a_changed_description_does_not_lend_old_money_a_conflicting_summary(cli
     assert sorted((r["summary"], r["amount"]) for r in rows) == [("合成乙项", "10.01"), ("合成甲项", "10.01")]
 
 
-def test_distinct_unnumbered_descriptions_in_current_exports_keep_both_transactions(client, make_case):
+def test_descriptions_written_otherwise_in_two_exports_make_no_second_transaction(client, make_case):
+    """A text is no reason to count twice (ruling of 2026-12-24): two exports count as many rows as the fuller one."""
     cid = make_case("SYN current descriptions")
-    for text in ("合成说明甲", "合成说明乙"):
+    for text, counted in (("合成说明甲", (1, 0)), ("合成说明乙", (0, 1))):
         view = preview(client, cid, lines([*HEAD, "摘要描述"], [*ROW, text]))
-        assert _commit(client, cid, view)["result"]["ok"] == 1
+        result = _commit(client, cid, view)["result"]
+        assert (result["ok"], result["rows_dup"]) == counted
     result = client.get(f"/api/v1/cases/{cid}/flows?granularity=observations").json()
     assert sorted((r["summary"], r["amount"]) for r in result["items"]) == [
-        ("合成说明乙", "10.01"), ("合成说明甲", "10.01")]
+        ("合成说明甲", "10.01")]
 
 
 @pytest.mark.parametrize("field,value", [("primary", ""), ("summary", ""), ("balance", "77.10"),

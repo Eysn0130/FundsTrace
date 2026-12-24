@@ -130,7 +130,8 @@ def _judged(moments, shared):
     whose opening balance was left nearest before it and whose closing balance is taken up nearest after it holds;
     a moment that more than one reading fits is not named. ``told``: "before" where the balance that the moment
     right before it left told, "alone" where rows between them are missing. A row written without its second needs
-    the balance on both sides, and nothing beside it that moves its amount back.
+    the balance on both sides, and nothing beside it that moves its amount back. A moment whose rows move both ways
+    needs the balances of the moments right beside it, on both sides.
 
     "closing" and "running" come with nothing repeated: several rows of one second print its closing balance, or
     each its own.
@@ -162,13 +163,15 @@ def _judged(moments, shared):
             moved = _moved(reading)
             before[index, number] = {balance: left.get(balance - moved) for balance in _closing(reading)}
         left.update(dict.fromkeys(_closing(rows), index) if rows else ())
-    taken, found = {}, {}
+    taken, found, between = {}, {}, set()
     for index in range(len(seconds) - 1, -1, -1):
         tried = readings[index][1] if index in readings else [seconds[index]]
         if index in readings:
             found[index] = [max(((opened is not None) + (balance in taken),
                                  (opened if opened is not None else -1) - taken.get(balance, len(seconds)), opened is not None)
                                 for balance, opened in before[index, number].items()) for number in range(len(tried))]
+            between.update((index, number) for number in range(len(tried)) if any(
+                opened == index - 1 and taken.get(balance) == index + 1 for balance, opened in before[index, number].items()))
         taken.update(dict.fromkeys((line.balance - line.change for line, _ in seconds[index]), index))
         for reading in tried if seconds[index] else ():
             moved = _moved(reading)
@@ -179,6 +182,10 @@ def _judged(moments, shared):
         links, _, opened = max(fits)
         right_before = any(at == index - 1 for number in best for at in before[index, number].values())
         forth = len({line.change > 0 for line, _ in tried[0] if line.change}) == 1
+        if not forth and not between.issuperset((index, number) for number in best):
+            # A payment, its return and the payment again: a moment missing beside them, or one that leaves its
+            # balance blank, lets a balance further away fit by chance.
+            continue
         if len(best) == 1 and (every or opened) and (exact or links == 2):
             chosen, told = best[0], "before" if right_before else "alone"
         elif exact and every and len(best) == len(tried) and not opened and forth:

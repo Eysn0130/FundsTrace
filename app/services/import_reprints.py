@@ -10,6 +10,7 @@ writer, check and package sees one set of facts.
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from decimal import Decimal
 import datetime as dt
@@ -66,6 +67,51 @@ def original_cells(original, aside=frozenset()):
     headings = original[2][0]
     return region, tuple(None if index in aside or index < len(headings) and table._norm(headings[index]) in overlap._ROW_ORDINAL
                          else posting_prints.written(cell) for index, cell in enumerate(found))
+
+
+def _names_own_number(heading):
+    """Whether a heading says that its column holds the own account or card number."""
+    own = ("self_account", "self_card")
+    return (heading in table._IDENTITY_TIERS or heading in table._QUERY_OWNER_HEADINGS or table._own_identity_heading(heading) is not None
+            or table._OWN_IDENTITY_FIELDS.get(heading) in own or table._ORDINARY_ROLES.get(heading) in own)
+
+
+def beside_own_number(case, flows):
+    """``{flow: {what one of its original rows writes}}``: every cell of the row under its header, but for the own
+    account and card numbers and its place in the list. A flow no retained original states is left out."""
+    places = defaultdict(lambda: defaultdict(dict))
+    for row in db.q_raw("""select fs.flow_id,fs.source_id,r.member_path,r.source_row,m.sha256 from flow_sources fs
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+            where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))""", [case, sorted(flows)]):
+        places[row["source_id"]][row["member_path"], row["sha256"]].setdefault(int(row["source_row"]), set()).add(row["flow_id"])
+    found = defaultdict(set)
+    from . import imports
+    for source, members in sorted(places.items()):
+        saved = db.q_raw("""select s.*,p.parser_version from import_sessions s
+            join import_sources p on p.case_id=s.case_id and p.source_id=s.import_id
+            where s.case_id=? and s.import_id=? and s.source_state='retained' and s.result_json is not null
+                -- Written with the rows; the stage follows once the case has been read.
+                and s.stage in ('done','importing')""", [case, source])
+        summary = (json.loads(saved[0]["result_json"] or "{}").get("table_summary") or {}) if saved else {}
+        if not summary.get("documents"):
+            continue
+        own = defaultdict(set)
+        for column in summary.get("mapping_evidence") or ():
+            if column.get("field") in ("self_account", "self_card") and column.get("column_index"):
+                own[column.get("member_path"), int(column.get("header_row") or 0)].add(int(column["column_index"]) - 1)
+        rows = {path: numbers for (path, _), numbers in members.items()}
+        originals = overlap._original_rows(saved[0], {path: sha for path, sha in members}, {
+            document["member_path"]: document for document in summary["documents"]}, {path: set(numbers) for path, numbers in rows.items()},
+            saved[0]["parser_version"], imports._source)
+        for (path, number), original in originals.items():
+            if original and original[2] is not None and (cells := original_cells(original, own[path, original[0]] | {
+                    index for index, heading in enumerate(original[2][0]) if _names_own_number(table._norm(heading))})) is not None:
+                headings = tuple(map(table._norm, original[2][0]))
+                for flow in rows[path].get(number, ()):
+                    found[flow].add((source, path, headings, cells[1]))
+    return found
 
 
 def _described(original, columns, named):
@@ -222,6 +268,42 @@ def restated(plan, incoming, by_position, file_of):
     return [positions for positions in files.values() if len(positions) > 1]
 
 
+def _several(plan, groups, by_position, numbers):
+    """``(position, position) -> bool``: whether the balances show that two rows of one number, second, amount and
+    balance are two postings all the same. A bank prints the closing balance beside each posting of a batch: the
+    moment before left the account short of all of them, not of one. Or the amount came back in between, and
+    another number the bank issued differs."""
+    books, wanted = defaultdict(lambda: defaultdict(set)), {by_position[pos]["self_account"] for positions in groups for pos in positions}
+    size = {pos: len(positions) for positions in groups for pos in positions}
+
+    def moved(row):
+        amount, balance = Decimal(str(row["amount"] or 0)), same_ledger_repeat.decimal(row.get("balance"))
+        side = _own_side(row)
+        return balance, None if side is None or balance is None else amount if side == "payee" else -amount
+
+    def book(pos):
+        return plan["records"][pos - 1]["member_path"], by_position[pos]["self_account"], by_position[pos].get("currency") or ""
+
+    for pos, row in by_position.items():
+        if row.get("self_account") in wanted and row.get("trade_time"):
+            books[book(pos)][str(row["trade_time"])].add(moved(row))
+    order = {key: sorted(moments) for key, moments in books.items()}
+
+    def told(one, other):
+        balance, change = moved(by_position[one])
+        if not change:
+            return False
+        moments, ordered, at = books[book(one)], order[book(one)], str(by_position[one]["trade_time"])
+        place = bisect_left(ordered, at)
+        before = {left for left, _ in moments[ordered[place - 1]]} if place else set()
+        if balance - change not in before and any(balance - count * change in before for count in range(2, size[one] + 1)):
+            return True
+        return (balance - change, -change) in moments[at] and None not in (mine := numbers(one), theirs := numbers(other)) and (
+            overlap._shared_relation(mine, theirs) == "distinct")
+
+    return told
+
+
 def told_twice(plan, groups, by_position, records, numbers, taken):
     """``{position: (position, note)}`` of ``restated``: the number is one, and nothing else both rows write tells
     them apart but names and texts, nor the other account where the balance after both is one. Without a balance
@@ -229,13 +311,14 @@ def told_twice(plan, groups, by_position, records, numbers, taken):
     found = {}
     still = still_accounts(by_position, {by_position[pos]["self_account"] for positions in groups for pos in positions})
     clock = lambda pos: second(by_position[pos], plan["records"][pos - 1]["details"])
+    several = _several(plan, groups, by_position, numbers) if groups else None
     for positions in groups:
         kept, wrote = [], {pos: _written(by_position[pos], still) for pos in positions if pos not in taken}
         full = {pos: sum(map(bool, (row["account"], row["name"], *row["texts"]))) for pos, row in wrote.items()}
         for pos in sorted(wrote, key=lambda pos: (-full[pos], pos)):
             peer = next((peer for peer in kept if (reason := posting_prints.agree(wrote[pos], wrote[peer])) in ("posting", "number")
                          and (reason == "posting" or None not in (clock(pos), clock(peer)))
-                         and _told(reason, numbers(pos), [numbers(peer)])), None)
+                         and _told(reason, numbers(pos), [numbers(peer)]) and not several(pos, peer)), None)
             if peer is None:
                 kept.append(pos)
             elif _facts(by_position[pos]) != _facts(by_position[peer]) or reason == "posting" and _told_apart(numbers(pos), numbers(peer)):
@@ -784,9 +867,11 @@ def _between(plan, groups, settled, by_position, numbers, order, sheets=False):
                 edges[pos] = sorted((peer for peer in free if (pos, peer) in reasons), key=lambda peer: (_SURE[reasons[pos, peer]], peer))
             pairs = posting_prints.paired(dict(sorted(edges.items(), key=lambda item: min(
                 (_SURE[reasons[item[0], peer]] for peer in item[1]), default=9))))
+            # What the file prints twice, number and all, is the one posting its first row was told to be.
+            again = _said_again(plan, {pos: by_position[pos] for pos in mine}, pairs, numbers, lambda path: "")
             for pos in mine:
-                if pos in pairs:
-                    found[pos] = pairs[pos], reasons[pos, pairs[pos]]
+                if (told := pos if pos in pairs else again.get(pos, (None,))[0]) is not None:
+                    found[pos] = pairs[told], reasons[told, pairs[told]]
                 else:
                     kept.append(pos)
     return found
