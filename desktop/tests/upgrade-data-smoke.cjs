@@ -352,7 +352,7 @@ async function verifyCaseImport(ready, current, origin, kind = 'original') {
 async function verifyClosedOperations(database, links) {
   await promisify(execFile)(PYTHON, ['-I', '-B', '-c', `
 import duckdb, json, sys
-with duckdb.connect(sys.argv[1], read_only=True) as db:
+with duckdb.connect(sys.argv[1], read_only=True, config={'disabled_optimizers': 'statistics_propagation'}) as db:
     for link in json.loads(sys.argv[2]):
         rows = db.execute("""select o.source_id, cast(o.batch_id as varchar) from import_source_operations o
             join batches b on b.case_id=o.case_id and b.id=o.batch_id
@@ -678,7 +678,7 @@ async function priorContents(database) {
   const { stdout } = await promisify(execFile)(PYTHON, ['-I', '-B', '-c', `
 import duckdb, hashlib, sys
 digest = hashlib.sha256()
-with duckdb.connect(sys.argv[1], read_only=True) as db:
+with duckdb.connect(sys.argv[1], read_only=True, config={'disabled_optimizers': 'statistics_propagation'}) as db:
     tables = db.execute("select table_name,sql from duckdb_tables() where not internal order by table_name").fetchall()
     assert tables
     for name, ddl in tables:

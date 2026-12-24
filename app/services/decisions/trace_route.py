@@ -388,14 +388,14 @@ def _opposite(case_id, ids):
 
 
 def _recorded_elsewhere(case_id, ids):
-    """Whether another ledger holds a record that may be the other side of one of these rows.
+    """Those of these rows another ledger holds a record for that may be their other side.
 
     Same currency and amount, the opposite way, within ``_PEER_DAYS`` either way, not folded with another
     ledger's record, and not naming someone else at its own other end: another number alone may be this
     account's card, so the holder written with it must be another too (`pair_assessed._naming_others`)."""
     near = _opposite(case_id, ids)
     if not near:
-        return False
+        return set()
     ids = sorted({row["id"] for row in near})
     mates = {}
     for table, key, status in (("fact_fold_members", "kept_id", ""),
@@ -417,14 +417,16 @@ def _recorded_elsewhere(case_id, ids):
         # The other side of what we paid is what it received, and the reverse.
         far, close = ("payee", "payer") if mine["payer_account"] == mine["self_account"] else ("payer", "payee")
         if not row["self_account"] or row["self_account"] == row[far + "_account"]:
-            rivals.append((row, close, mine["self_account"], {mine["self_name"], mine[close + "_name"]}))
+            rivals.append((row, close, mine["self_account"], {mine["self_name"], mine[close + "_name"]}, mine["id"]))
     if not rivals:
-        return False
-    # One book: its rows share the account and its numbers.
-    own = counterparty_numbers.own_numbers(case_id, SimpleNamespace(id=near[0]["mine"]))
-    return not all(named and all(counterparty_numbers.excludes_own(row[key], own)
-                                 for key in (close + "_account", "raw_" + close + "_account"))
-                   for named, (row, close, *_) in zip(pair_assessed._naming_others(case_id, rivals), rivals))
+        return set()
+    # The rows of one book share the account and its numbers.
+    own = {account: counterparty_numbers.own_numbers(case_id, SimpleNamespace(id=row_id))
+           for _, _, account, _, row_id in reversed(rivals)}
+    return {row_id for named, (row, close, account, _, row_id) in zip(
+                pair_assessed._naming_others(case_id, [item[:4] for item in rivals]), rivals)
+            if not (named and all(counterparty_numbers.excludes_own(row[key], own[account])
+                                  for key in (close + "_account", "raw_" + close + "_account")))}
 
 
 def _book(case_id, revision, rows, locators):
@@ -830,37 +832,23 @@ def direct_result(case_id, canvas_id, anchor, decision):
             "pending_reason": decision["rule"], "source_sha256": window.digest}
 
 
-def unnamed_reached(case_id, changed):
-    """The rows which name no one, of the steps traced here, that a changed record may answer to, in the form of
-    ``tracing.changed_records``: `_recorded_elsewhere` reads every ledger, so a change to another account can
-    decide such a step otherwise. It reads the holder of the number a like record names in that number's own
-    ledger too, whatever the amounts and days changed there; a withdrawal decides every such step again anyway
-    (`tracing._journal_changes`)."""
-    waiting = set()
+def rivalled(case_id):
+    """The rows which name no one, of the steps the user traced, that another ledger may name (`_recorded_elsewhere`).
+
+    It reads every ledger: a change to one that no step stands on can decide a step otherwise, and is seen only
+    by asking before and after it (``tracing.watch``)."""
+    rows = set()
     for row in db.q_raw("""select t.anchor_id,json_extract_string(t.route_receipt_json,'$.unnamed') unnamed,p.candidate_ids
             from trace_requests t left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
                  and p.anchor_id=t.anchor_id and p.direction=t.direction
             where t.case_id=? and t.direction='target' and t.origin='user'
               and (t.route_receipt_json is not null or p.reason in (select unnest(?::varchar[])))""", [case_id, sorted(_PENDING)]):
-        waiting.update(map(int, json.loads(row["unnamed"] or "[]")))
+        rows.update(map(int, json.loads(row["unnamed"] or "[]")))
         if row["candidate_ids"]:
-            waiting.update((int(row["anchor_id"]), *map(int, json.loads(row["candidate_ids"]))))
-    # Two records folded with each other may each be as far from a third.
-    reach, moved = 2 * _PEER_DAYS, {}
-    for item in changed if waiting else ():
-        moved.setdefault(item["amount"], []).append(item["clock"])
-    if not moved:
-        return []
-    rows = [row for row in tracing.changed_records(case_id, "id in (select unnest(?::bigint[]))", [sorted(waiting)])
-            if len(row["accounts"]) < 2]
-    near = _opposite(case_id, [row["id"] for row in rows]) if rows else []
-    named = {row["id"] for row in db.q_raw("""select id from effective_flows where case_id=? and id in (select unnest(?::bigint[]))
-        and (payer_account in (select unnest(?::varchar[])) or payee_account in (select unnest(?::varchar[])))""",
-        [case_id, sorted({row["id"] for row in near}), *[sorted({item["own"] for item in changed} - {None, ""})] * 2])} if near else ()
-    held = {row["mine"] for row in near if row["id"] in named}
-    return [row for row in rows if row["id"] in held or any(
-        clock is None or row["clock"] is None or abs((clock.date() - row["clock"].date()).days) <= reach
-        for clock in moved.get(row["amount"], ()))]
+            rows.update((int(row["anchor_id"]), *map(int, json.loads(row["candidate_ids"]))))
+    blank = [row["id"] for row in db.q_raw("""select id from effective_flows where case_id=? and id in (select unnest(?::bigint[]))
+        and (coalesce(payer_account,'')='' or coalesce(payee_account,'')='')""", [case_id, sorted(rows)])] if rows else []
+    return _recorded_elsewhere(case_id, blank) if blank else set()
 
 
 def conditional_range(case_id, anchor_id, reason):

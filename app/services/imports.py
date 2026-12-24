@@ -830,7 +830,7 @@ def _bind_feedback_plan(case_id, parsed, excluded=()):
             currency = row["currency"]
             totals[currency] = totals.get(currency, Decimal("0.00")) + row["amount"]
             by_direction = directions.setdefault(currency, {"in": Decimal("0.00"), "out": Decimal("0.00")})
-            direction = "out" if records[row["_source_row"]]["details"]["source_direction"] == "出" else "in"
+            direction = feedback_import.flow_direction(records[row["_source_row"]]["details"])
             by_direction[direction] += row["amount"]
     updated = plan["stats"]
     updated.update(ok=len(rows), reason_counts=reasons,
@@ -1740,6 +1740,8 @@ def _table_summary(plan, filename=None):
             "accepted": len(plan["rows"]),
             "cancelled": stats.get("cancelled", 0), "excluded_flows": 0, "effective_added": None,
             **{key: stats[key] for key in ("unresolved", "non_monetary", "non_transaction", "auxiliary", "reason_counts", "currency_totals")},
+            # Absent where nothing was counted, and from a preview kept before it was stated.
+            **({"currency_direction_totals": stats["currency_direction_totals"]} if stats.get("currency_direction_totals") else {}),
             "members": plan["members"], "documents": plan["documents"],
             # Absent when there is none, as in the v1 receipt, so the stored
             # legacy receipt and its v1 reading stay the same document.
@@ -3675,6 +3677,10 @@ def _run(import_id, prepared=None, *, defer_events=False):
             "import", relieve=upgrade_reread.large_write(session["case_id"], incoming=processed_total))
         # The final ledger rebuild reads the entire case, not just the
         # new batch. Use the same worker budget as an upgrade re-read.
+        from . import tracing
+        # A replaced registration leaves the case waiting (upgrade_reread.hold_replacement).
+        watched = None if defer_events or request.get(REREAD_REPLACES_KEY) else completing.enter_context(
+            tracing.importing(session["case_id"]))
         with (budget as limit,
               db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
                   session["case_id"], limit, incoming=processed_total)) as con):
@@ -3954,7 +3960,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
             # owed and completed by the refresh in chunks; its receipt says so, and
             # how many automatically drawn steps this batch took off the canvas.
             try:
-                from . import tracing
+                # Said to wait before its own steps are decided: all of the case is decided again after this.
+                waits = watched is None or tracing.marked_stale(session["case_id"])
                 with db.transaction():
                     # Steps traced on the ledgers this batch changed are decided again (M1), then its new steps are registered.
                     phase("更新追踪")
@@ -3962,6 +3969,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]),
                                                    [item["account"] for item in receipt.get("main_detected", [])],
                                                    owe=True, import_id=import_id)
+                    withdrawn += tracing.follow_rest(session["case_id"], watched, int(receipt["batch_id"]))
                     if traced["skipped"] is not None:
                         receipt["trace_skipped"] = {"steps": traced["skipped"], "limit": tracing.BATCH_STEP_LIMIT}
                     if withdrawn:
@@ -3969,8 +3977,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     if traced["skipped"] is not None or withdrawn:
                         db.x("update import_sessions set result_json=? where import_id=? and owner_token=?",
                              [_json(receipt), import_id, OWNER_TOKEN])
-                if traced["skipped"] is not None:
-                    # The owed steps are drawn in the background right away, chunk by chunk.
+                if traced["skipped"] is not None or waits:
+                    # The owed steps are drawn in the background right away, chunk by chunk; so is a case
+                    # that waited before this batch.
                     tracing.refresh_later(session["case_id"])
             except Exception as error:
                 # During a re-read, tracing joins the still-open case transaction.
@@ -3978,6 +3987,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 if (getattr(db._transaction_state, "depth", 0)
                         and getattr(db._transaction_state, "rollback_only", False)):
                     raise
+                tracing.unwatch()
                 diagnostics.record("import_trace_failed", error=error, import_id=import_id)
                 # The import stands; its tracing waits for the next start or opening of the case.
                 try:
@@ -4938,6 +4948,8 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     if not db.q("select id from batches where id=? and case_id=?", [batch_id, case_id]):
         raise ServiceError(404, "batch_not_found", "批次不存在")
     if not defer_projection:
+        from . import tracing
+        watched = tracing.watch(case_id)
         changed_sources = [row["source_id"] for row in db.q_raw("""
             select s.source_id from flow_sources s join flows f on f.id=s.flow_id and f.case_id=s.case_id
               where s.case_id=? and f.batch_id=?
@@ -4964,7 +4976,6 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     # infer another operation from filenames or resurrect removed facts.
     if not defer_projection:
         removed = [row["id"] for row in db.q("select id from flows where batch_id=? and case_id=?", [batch_id, case_id])]
-        from . import tracing
         changed, ties = tracing.changed_records(case_id, "batch_id=?", [batch_id]), tracing.number_ties(case_id, batch_id)
         touched = {account for item in changed for account in item["accounts"]}
         db.x("delete from tracked_flows where case_id=? and flow_id in "
@@ -4994,8 +5005,8 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     analysis_snapshot.invalidate(case_id)
     # The dots and receipts that name a withdrawn record go with it; the
     # anchors they left are decided again on the remaining ledger (F31, F32).
-    from . import tracing
-    return tracing.forget_flows(case_id, removed, touched, changed, batch_id, ties)
+    return (tracing.forget_flows(case_id, removed, touched, changed, batch_id, ties)
+            + tracing.follow_rest(case_id, watched))
 
 
 def get_source_file(case_id, source_id):

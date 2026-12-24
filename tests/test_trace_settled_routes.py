@@ -431,26 +431,43 @@ def test_a_bounded_step_opened_while_off_the_canvas_comes_back_with_its_dot(clie
     assert not graph(client, cid)["trace_pending"] and _step(client, cid, anchor)["route_result"] == "range"
 
 
-def test_two_records_judged_apart_again_put_the_dot_back(client, make_case):
-    raw = ledger(900, ("2026-05-01 09:00:00", B, "进", "100.03"), (OUT[0], C, "出", "20.01"), (OUT[1], D, "出", "30.02"),
-                 ("2026-05-02 09:00:00", B, "进", "5.00"), ("2026-05-02 10:00:00", E, "出", "20.01"))
+@pytest.mark.parametrize("opening", [900, -100], ids=["bounded", "settled"])
+@pytest.mark.parametrize("payer", [A, "6222000000000088"], ids=["own ledger", "ledgers of others"])
+def test_records_judged_one_or_apart_decide_the_step_again(client, make_case, payer, opening):
+    """The receipt of 20.01 may be who the unnamed debit paid, until it is judged one with a payment of its own."""
+    from app.services import tracing
+    rows = [("2026-05-01 09:00:00", B, "进", "100.03"), (OUT[0], C, "出", "20.01"), (OUT[1], D, "出", "30.02"),
+            ("2026-05-02 09:00:00", B, "进", "5.00")]
+    payment = [("2026-05-02 10:00:00", E, "出", "20.01")]
+    raw = ledger(opening, *rows, *(payment if payer == A else ()))
     cid, ids, _ = _case(client, make_case, raw.replace(b"," + C.encode() + b",", b",,"))
-    imported(client, cid, statement(E, ("2026-05-02 10:00:01", A, "进", "20.01")), "other.csv")
+    if payer != A:
+        imported(client, cid, statement(payer, *payment), "payer.csv")
+    imported(client, cid, statement(E, ("2026-05-02 10:00:01", payer, "进", "20.01")), "other.csv")
     anchor = ids[B, A, "100.03"]
     trace(client, cid, anchor)
     pair = [row["id"] for row in db.q_raw(
-        "select id from effective_flows where case_id=? and payer_account=? and payee_account=?", [cid, A, E])]
+        "select id from effective_flows where case_id=? and payer_account=? and payee_account=?", [cid, payer, E])]
     client.post("/api/track", json={"case_id": cid, "flow_ids": pair}).raise_for_status()
     [group] = graph(client, cid)["mirror_pending"]
+
+    def state():
+        dots = [dot["reason"] for dot in graph(client, cid)["trace_pending"] if dot["anchor_id"] == str(anchor)]
+        return dots, _step(client, cid, anchor).get("route_result"), db.q_raw(
+            "select drawn_ids from trace_requests where case_id=? and anchor_id=?", [cid, int(anchor)])
+
+    former = state()
+    assert former[0] and former[1] is None
     for verdict, open_ in (("same", False), ("separate", True)):
         value = graph(client, cid)
         client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
             "group_key": group["group_key"], "member_ids": group["member_ids"], "verdict": verdict,
             "analysis_revision": value["analysis_revision"]}).raise_for_status()
-        if verdict == "same":
-            trace(client, cid, anchor)
-        dots = [dot for dot in graph(client, cid)["trace_pending"] if dot["anchor_id"] == str(anchor)]
-        assert bool(dots) == open_ == ("另一账本" in _step(client, cid, anchor)["proof"]["sentence"])
+        found = state()
+        assert not graph(client, cid)["trace_stale"]
+        assert found == former if open_ else (found[:2] == ([], "range" if opening > 0 else "destination"))
+        tracing.mark_stale(cid)
+        assert tracing.refresh(cid) and state() == found
 
 
 def test_a_debit_taken_off_the_canvas_does_not_bear_on_the_bounds(client, make_case):

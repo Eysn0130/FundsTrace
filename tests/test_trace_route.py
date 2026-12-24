@@ -1427,7 +1427,7 @@ def askable_pair(monkeypatch):
     from app.services.decisions import claims, pair_assessed
 
     fact = claims.Fact("pair_posting_cells", (("SYN", 2),), {"records": 2}, "a" * 64)
-    held = claims.Verified("supported", pair_assessed.CLAIM, pair_assessed.NEAR_PATH, facts=(fact,),
+    held = claims.Verified("supported", pair_assessed.CLAIM, pair_assessed.PAYER_PATH, facts=(fact,),
                            exclusions=(claims.Exclusion("two:separate", fact),), scope_digest="a" * 64)
     monkeypatch.setattr(pair_assessed, "verify", lambda *args: held)
 

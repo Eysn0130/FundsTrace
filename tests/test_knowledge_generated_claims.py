@@ -1,4 +1,6 @@
 """Generated descriptions and return terms checked against synthetic originals."""
+import re
+
 import pytest
 
 from app.services.knowledge import engine, library, lookup, paths, review
@@ -12,6 +14,7 @@ from test_knowledge_wiki_edit import HEAD, change, desk, post, publish, row
 AGREEMENT = "商店甲与公司乙在合同 KB-001 中约定退货办法。"
 TERM = "甲收到退回设备后向乙退还预付款 120.50 元。"
 SOURCE = AGREEMENT + TERM + "退款不属于投资收益。"
+REPLY = "合同 KB-001，" + TERM
 QUESTION = "合同 KB-001 的退货办法是什么？"
 
 
@@ -19,7 +22,8 @@ def test_classifier_is_not_an_amount_or_permission_to_add_other_claims(tmp_path)
     doc = document(tmp_path, 1, "寄存.txt", "仓库登记设备的寄存手续。领取人应交回寄存卡。".encode())
     text = "**仓库登记**：一种用于管理设备寄存与领取的登记流程。"
     chunks = [(doc, doc["chunks"][0])]
-    verify(tmp_path, [doc], chunks, "", text, answer_ok=True, page_ok=True)
+    # The answer rewords the original, so it lists the original instead. A page keeps its own rules.
+    verify(tmp_path, [doc], chunks, "", text, answer_ok=False, page_ok=True)
     for extra in ("登记一元。", "申请金额一。", "申请人民币一元。", "申请金额一百元。", "已到账。"):
         verify(tmp_path, [doc], chunks, "", text + extra, answer_ok=False, page_ok=False)
     page, = review.project(summary([doc], text + "必须现场办理。"), tmp_path, workspace=True)["pages"]
@@ -35,7 +39,9 @@ def test_classifier_is_not_an_amount_or_permission_to_add_other_claims(tmp_path)
 ])
 def test_conditional_refund_keeps_both_parties_and_the_record(tmp_path, text):
     doc = document(tmp_path, 1, "退货.md", SOURCE.encode())
-    verify(tmp_path, [doc], [(doc, doc["chunks"][0])], QUESTION, text, answer_ok=True, page_ok=True)
+    # An arrangement, or a condition in other words, is not used in an answer. The original is listed instead.
+    verify(tmp_path, [doc], [(doc, doc["chunks"][0])], QUESTION, text, answer_ok=not re.search("设备后，|约定", text),
+           page_ok=True)
 
 
 @pytest.mark.parametrize("wrong", [
@@ -81,14 +87,14 @@ def test_question_limits_a_verified_page_to_the_requested_contract(tmp_path):
     doc = document(tmp_path, 1, "退货.md", (SOURCE + other).encode())
     chunks = [(doc, doc["chunks"][0])]
     verify(tmp_path, [doc], chunks, QUESTION, SOURCE + other, answer_ok=False, page_ok=True)
-    verify(tmp_path, [doc], chunks, "合同 KB-001 和合同 KB-002 的退货办法？", SOURCE + other,
+    verify(tmp_path, [doc], chunks, "合同 KB-001 和合同 KB-002 的退货办法？", REPLY + REPLY.replace("KB-001", "KB-002").replace("120.50", "900"),
            answer_ok=True, page_ok=True)
-    verify(tmp_path, [doc], chunks, QUESTION, SOURCE.replace("120.50", "900"), answer_ok=False, page_ok=False)
-    verify(tmp_path, [doc], chunks, QUESTION, SOURCE.replace("KB-001", "KB-002"), answer_ok=False, page_ok=False)
+    verify(tmp_path, [doc], chunks, QUESTION, REPLY.replace("120.50", "900"), answer_ok=False, page_ok=False)
+    verify(tmp_path, [doc], chunks, QUESTION, REPLY.replace("KB-001", "KB-002"), answer_ok=False, page_ok=False)
     verify(tmp_path, [doc], chunks, QUESTION, SOURCE.replace("公司乙", "公司丙"), answer_ok=False, page_ok=False)
     for question in (QUESTION, "KB-001 的情况？", "编号 KB-001 的情况？"):
         for extra in ("另见合同 KB-002。", "KB-002。"):
-            verify(tmp_path, [doc], chunks, question, SOURCE + extra, answer_ok=False, page_ok=True)
+            verify(tmp_path, [doc], chunks, question, REPLY + extra, answer_ok=False, page_ok=True)
     doc["chunks"][0]["content"] = other
     verify(tmp_path, [doc], chunks, QUESTION, SOURCE, answer_ok=False, page_ok=False)
 
@@ -99,7 +105,7 @@ def test_a_question_cannot_change_the_return_term_or_recipient(tmp_path):
                          ("甲在收到退回设备后应向乙退还多少预付款？", True),
                          ("甲收到退回设备后向丙退还多少预付款？", False),
                          ("已退款多少？", False), ("乙是否已收到预付款？", False)]:
-        verify(tmp_path, [doc], [(doc, doc["chunks"][0])], "合同 KB-001 " + question, SOURCE,
+        verify(tmp_path, [doc], [(doc, doc["chunks"][0])], "合同 KB-001 " + question, REPLY,
                answer_ok=ok, page_ok=True)
 
 
