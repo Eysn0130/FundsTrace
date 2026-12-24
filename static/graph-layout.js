@@ -943,7 +943,7 @@
     // Relations alone would string neighbouring centers out in one line. Lean
     // towards the canvas shape only as far as it visibly enlarges the picture.
     let chosen = null;
-    for (const weight of tight?.weight ? [tight.weight] : items.length < 4 ? [1] : tangled || items.length > 150 ? [6] : items.length > 60 ? [4, 10] : [1, 3, 6, 12]) {
+    for (const weight of tight?.weight ? [tight.weight] : items.length < 4 ? (tight ? [1, 6] : [1]) : tangled || items.length > 150 ? [6] : items.length > 60 ? [4, 10] : [1, 3, 6, 12]) {
       const option = yield* arrange(weight);
       if (!chosen || option.extent * (tight ? 1 : 1.08) < chosen.extent) chosen = { ...option, weight };
     }
@@ -1025,9 +1025,9 @@
       const gather = function* () {
         const roomy = yield* gatheredPart(view, members); if (members.length > 400 || zoom(roomy) >= 1) return roomy;
         let best = roomy, most = zoom(roomy) * 1.1;
-        // Counted, never timed: closely related centers get one more attempt, others two.
+        // Counted, never timed: closely related centers get one more attempt with the balance already found.
         const { between, weight } = roomy.effort;
-        for (const stretched of members.length > 150 || between > 30 ? [true] : [true, false]) { const tight = yield* gatheredPart(view, members, { stretched, weight: between ? weight : 0 }), size = zoom(tight); if (size > most) { best = tight; most = size; } }
+        for (const stretched of members.length > 150 || between > 30 ? [true] : [true, false]) { const tight = yield* gatheredPart(view, members, { stretched, weight: between > 30 ? weight : 0 }), size = zoom(tight); if (size > most) { best = tight; most = size; } }
         return best;
       };
       if (!small && (gathered || members.length > 3000)) return turn(yield* gather());
