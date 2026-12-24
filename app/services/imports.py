@@ -3673,11 +3673,11 @@ def _run(import_id, prepared=None, *, defer_events=False):
         from . import upgrade_reread
         budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
             "import", relieve=upgrade_reread.large_write(session["case_id"], incoming=processed_total))
+        completing.enter_context(db._heavy)
         limit = completing.enter_context(budget)
-        completing.enter_context(db._lock)
         # The final ledger rebuild reads the entire case, not just the
         # new batch. Use the same worker budget as an upgrade re-read.
-        with db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
+        with db.background_transaction(session["case_id"], reads=("main_accounts",), single_thread=limit is not None and upgrade_reread.serial_write(
                 session["case_id"], limit, incoming=processed_total)) as con:
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":

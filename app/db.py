@@ -57,6 +57,9 @@ class _WritersLock:
         self._depth = 0
 
     def acquire(self, blocking=True, timeout=-1):
+        if _writer() is not None:
+            # A background write uses its own connection, not the shared one this lock is for.
+            return True
         if in_read_snapshot():
             _violation("writers_lock_in_read_snapshot")
         elif _read_admission._is_owned() and not self._inner._is_owned():
@@ -72,6 +75,11 @@ class _WritersLock:
         return acquired
 
     def release(self):
+        if _writer() is not None and self is _lock:
+            return
+        self._give()
+
+    def _give(self):
         # Changed only by the holder, before it lets go.
         if self.owner == threading.get_ident():
             self._depth -= 1
@@ -86,7 +94,7 @@ class _WritersLock:
         self.release()
 
     def _is_owned(self):
-        return self._inner._is_owned()
+        return self._inner._is_owned() or _writer() is not None
 
 
 class _LoansLock(_WritersLock):
@@ -98,7 +106,9 @@ class _LoansLock(_WritersLock):
     def acquire(self, blocking=True, timeout=-1):
         # A try that does not wait cannot wait on itself: it is taken in any order (``memory_headroom``).
         if blocking and not self._inner._is_owned():
-            if in_read_snapshot():
+            if _writer() is not None:
+                _violation("loans_lock_in_background_write")
+            elif in_read_snapshot():
                 _violation("loans_lock_in_read_snapshot")
             elif _lock._is_owned():
                 _violation("loans_lock_after_writers_lock")
@@ -107,8 +117,34 @@ class _LoansLock(_WritersLock):
         return self._take(blocking, timeout)
 
 
+class _HeavyLock(_WritersLock):
+    """Held for one write that derives a whole case again (``background_transaction``), first of all
+    locks: such writes follow one another, and none waits for the shared connection while it computes."""
+
+    def acquire(self, blocking=True, timeout=-1):
+        if blocking and not self._inner._is_owned():
+            for kind, held in (("read_snapshot", in_read_snapshot()), ("loans_lock", _loans._inner._is_owned()),
+                               ("writers_lock", _lock._inner._is_owned()), ("read_admission", _read_admission._is_owned())):
+                if held:
+                    _violation(f"heavy_lock_after_{kind}")
+                    break
+        return self._take(blocking, timeout)
+
+    def _is_owned(self):
+        return self._inner._is_owned()
+
+
+_writer_state = threading.local()
+
+
+def _writer():
+    """The private connection of this thread's background write, or None."""
+    return getattr(_writer_state, "connection", None)
+
+
 _lock = _WritersLock()
 _loans = _LoansLock()
+_heavy = _HeavyLock()
 _con = None
 _closed = False  # set by close(): the process ends its database and no thread opens it again
 _transaction_state = threading.local()
@@ -501,6 +537,89 @@ def import_transaction(*, single_thread=False):
                 c.execute("set disabled_optimizers=?", [previous])
                 if threads > workers:
                     c.execute("set threads=?", [threads])
+
+
+class StaleBackgroundWrite(RuntimeError):
+    """What a background write read was changed before it could commit: nothing of it was written."""
+
+
+def _fingerprint(connection, case_id, tables):
+    return [connection.execute(f"select count(*),sum(hash(t)::hugeint) from {table} t where case_id=?",
+                               [case_id]).fetchone() for table in tables]
+
+
+@contextmanager
+def background_transaction(case_id, *, reads=(), single_thread=False):
+    """prototype"""
+    global _busy
+    _require_writable()
+    state = _transaction_state
+    if getattr(state, "depth", 0):
+        with transaction() as c:
+            yield c
+        return
+    with _heavy, ExitStack() as after:
+        with _lock:
+            c = con()
+            if case_id is not None and not c.execute("select 1 from analysis_state where case_id=?", [case_id]).fetchone():
+                from . import analysis_snapshot
+                with transaction():
+                    analysis_snapshot.revision(case_id)
+            workers = 1 if single_thread else 4
+            if _active_headroom is not None and _headroom_thread == threading.get_ident() and workers > 1:
+                workers = min(workers, _active_headroom[1])
+                if workers > 1:
+                    workers = min(workers, write_resources.idle_cpus())
+            with _read_admission:
+                previous, threads = c.execute(
+                    "select current_setting('disabled_optimizers'),current_setting('threads')").fetchone()
+                disabled = [value for value in previous.split(",") if value]
+                for name in ("join_order", "build_side_probe_side"):
+                    if name not in disabled:
+                        disabled.append(name)
+                if not os.environ.get("X_KEEP_OPT"):
+                    c.execute("set disabled_optimizers=?", [",".join(disabled)])
+                if threads > workers:
+                    c.execute("set threads=?", [workers])
+            writer = _connect(DB_PATH)
+            writer.execute("begin transaction")
+            begun = _fingerprint(writer, case_id, reads)
+            writer.execute("select 1 from cases limit 1").fetchone()
+        state.after, state.rollback_only, state.depth = after, False, 1
+        state.with_commit = []
+        _writer_state.connection = writer
+        done = False
+        try:
+            yield writer
+            if state.rollback_only:
+                raise TransactionRollbackError("Transaction is rollback-only because a nested operation failed")
+            writer.execute("select 1").fetchone()
+            _writer_state.connection = None
+            state.depth = 0
+            import time as _t
+            with _lock:
+                t0 = _t.monotonic()
+                if _fingerprint(con(), case_id, reads) != begun:
+                    raise StaleBackgroundWrite(f"case {case_id}")
+                t1 = _t.monotonic()
+                writer.execute("commit")
+                if os.environ.get("X_TIME"):
+                    print(f"    background commit: check {t1-t0:.3f} commit {_t.monotonic()-t1:.3f}", flush=True)
+                done = True
+        finally:
+            _writer_state.connection = None
+            state.depth, state.rollback_only = 0, False
+            try:
+                if not done:
+                    writer.execute("rollback")
+            except duckdb.Error:
+                pass
+            finally:
+                writer.close()
+                with _lock, _read_admission:
+                    con().execute("set disabled_optimizers=?", [previous])
+                    if threads > workers:
+                        con().execute("set threads=?", [threads])
 
 
 @contextmanager
@@ -1337,6 +1456,8 @@ def interrupt():
 def con():
     global _con, _ckpt_started, _read_ready, _engine_memory, _headroom_text
     _require_writable()
+    if (writer := _writer()) is not None:
+        return writer
     if not _lock._is_owned():
         # The shared connection is used after this returns: without the lock another thread's
         # transaction may be open on it.
