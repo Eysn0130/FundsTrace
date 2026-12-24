@@ -772,6 +772,9 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
                       and not result.get("_frame", {}).get("base"))
         else:
             result = _graph(case_id, canvas_id)
+    if books is None and decisions.runtime_present(app.state):
+        from .services.decisions import queue
+        queue.opened(app, case_id, canvas_id, (result.get("analysis_revision"), result.get("membership_digest")))
     headers = {"Cache-Control": "no-store", "Vary": "X-FundsTrace-Graph, Accept"}
     if stream:
         return StreamingResponse(graph_transfer.stream_rows(result),
@@ -1686,6 +1689,8 @@ def track_review(body: TrackReviewIn):
         for item in body.trace_reviews:
             if check := trace_route.schedule(app, body.case_id, body.canvas_id, item.anchor_id, expected=item.ticket):
                 checks.append(check)
+        from .services.decisions import queue
+        queue.traced(app, body.case_id)
     return {"ok": True, "checks": checks}
 
 
