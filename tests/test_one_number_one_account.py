@@ -102,16 +102,21 @@ def test_the_own_number_as_counterparty_is_no_loop(client, make_case):
     assert (row["payer_account"], row["payee_account"]) == (OWN, "")
 
 
-def test_a_card_of_two_ledgers_is_not_the_one_that_carries_its_number(client, make_case):
+@pytest.mark.parametrize("mixed", [False, True])
+def test_a_card_of_two_ledgers_is_not_the_one_that_carries_its_number(client, make_case, mixed):
     from test_folder_evidence import accepted, account, table, transaction
 
-    cid = make_case("SYN shared card")
+    cid = make_case(f"SYN shared card {mixed}")
+    # The card alone as the own number, or in the counterparty's column for either an account or a card.
+    alone = ({"交易卡号": "", "交易账号": LEFT, "交易对手账卡号": OWN, "收付标志": "进"} if mixed
+             else {"交易卡号": OWN, "交易账号": "", "交易对手账卡号": LEFT})
     accepted(client, cid, [
-        ("tx.csv", table("transaction", [transaction(**{"交易卡号": OWN, "交易账号": "", "交易对手账卡号": LEFT}),
+        ("tx.csv", table("transaction", [transaction(**alone),
                                          transaction(**{"交易卡号": "", "交易账号": OWN, "交易对手账卡号": LEFT, "交易流水号": "SYN-T2"})])),
         ("accounts.csv", table("account", [account(number=OWN, card=OWN), account(number=RIGHT, card=OWN)]))])
     rows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
     assert len({row["payer_account"] for row in rows}) == 2 and OWN in {row["payer_account"] for row in rows}
+    assert {row["payee_account"] for row in rows} == {LEFT}
 
 
 def test_a_case_imported_before_joins_when_it_opens(client, database, make_case, monkeypatch):

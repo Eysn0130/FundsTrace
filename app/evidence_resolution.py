@@ -811,9 +811,10 @@ def _project(evidence, collect_endpoints, staging):
         # (maintainer rule, 2026-12-03): the number itself is the node, as it is for
         # a record without typed evidence. Only a declared subaccount, a number not
         # written whole and a contradicted record keep an identity of their own.
-        # So does a card of several ledgers: its rows are not those of the one that carries its number.
+        # So does a card of another ledger: a row that writes only the card is not of the account that
+        # carries the same number.
         numbered = (kind != "subaccount" and not bank.startswith("uncertain:") and _whole_number(number)
-                    and (kind != "card" or card_ledgers.get(number, {number}) == {number}))
+                    and (kind == "account" or card_ledgers.get(number, {number}) == {number}))
         key = number if numbered else _entity_id(bank, kind, number)
         stated = "" if bank.startswith("unscoped:") else bank
         target = entities.setdefault(key, {"entity_id": key, "kind": kind, "account_number": number,
@@ -891,7 +892,7 @@ def _project(evidence, collect_endpoints, staging):
                     carrier = number or card
                     direct = {carrier} if (bank, carrier) in typed_accounts else set()
                     linked = card_targets.get((bank, carrier), set())
-                    if not linked and carrier in account_numbers:
+                    if not linked and carrier in account_numbers and card_ledgers.get(carrier, {carrier}) == {carrier}:
                         direct = {carrier}
                     candidates = direct | linked
                     if len(candidates) == 1 and (bank, next(iter(candidates))) not in child_parents and (not linked or next(iter(candidates)) != carrier):
