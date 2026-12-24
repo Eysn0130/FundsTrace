@@ -100,8 +100,8 @@ LIKE = ("case when exists(select 1 from party_names where known and lower(name)=
 
 def _whole(key, numbers):
     """The whole number an end stands for, or None: one account, whoever its records name. An account under another
-    (`fte_`) is keyed by no number, and goes by the one all its records write."""
-    written = {re.sub(r"[\s-]", "", number) for number in numbers}
+    (`fte_`) is keyed by no number, and goes by the only whole one its records write."""
+    written = {number for number in (re.sub(r"[\s-]", "", number) for number in numbers) if re.fullmatch(FULL, number)}
     number = account_keys.spelling_key(key) or ""
     if not re.fullmatch(FULL, number):
         number = written.pop() if key.startswith("fte_") and len(written) == 1 else ""

@@ -430,6 +430,7 @@ class Flows:
 
     def __init__(self, facts, opened, canvas=None):
         self.facts, self.opened, self.canvas = facts, opened, canvas
+        self.called = {}  # Each account asked for by name, and what it is called for that.
 
     def read(self, snap, target):
         """The text for the model. Less its last paragraph it is what the person is shown."""
@@ -590,7 +591,7 @@ class Flows:
         free = "summary" in given and (not half or "借" in given["summary"])
         turned = {swapped.get(k, k): v for k, v in given.items() if k != "summary" or not free}
         sql, values, _ = _where(turned)
-        apart = "".join(self._apart(db, turned) + self._spelled(db, turned, sql, values)) if alone else ""
+        apart = "".join(self._apart(db, turned) + self._spelled(db, turned, sql, values)) if alone or free else ""  # Without the summary it is wider than what was told of already.
         # The person may have meant the condition for the one way only, so it is named beside the other.
         held = _where({k: v for k, v in given.items() if k not in ("payer", "payee", "party") and (k != "summary" or not free)})[2]
         kept = [*([f"同样只算 {_text_long(held)}"] if held else []), *(["不限摘要"] if free else [])]
@@ -1143,9 +1144,9 @@ def who(db, facts):
         facts.own = {row[0] for row in db.execute(
             "select distinct unnest([own_name,own_account]) from ledger_rows").fetchall() if row[0]}
         facts.parties = [database._cell(row[0], 20) for row in db.execute(
-            _BASE + """, others as (select case when payer_several then one_payer else payer_label end label from base where payer_key is not null and not payer_own
-                union all select case when payee_several then one_payee else payee_label end from base where payee_key is not null and not payee_own)
-            select label from others group by 1 order by count(*) desc,1 limit 20""").fetchall()]
+            _BASE + """, others as (select case when payer_several then nullif(trim(payer_name),'') else payer_label end label from base where payer_key is not null and not payer_own
+                union all select case when payee_several then nullif(trim(payee_name),'') else payee_label end from base where payee_key is not null and not payee_own)
+            select label from others where label is not null group by 1 order by count(*) desc,1 limit 20""").fetchall()]
 
 
 def listing(facts):

@@ -380,6 +380,25 @@ def test_a_payment_is_told_of_once(client, make_case):
         case_database.release(cid)
 
 
+def test_the_other_way_without_the_summary_tells_what_it_leaves_out(client, make_case, monkeypatch):
+    number = "6200000000000777"
+    monkeypatch.setitem(globals(), "csv_rows", lambda lines, _csv=csv_rows: _csv(
+        [{**line, "摘要": "借款" if line["收款人名称"] == "钱乙" else "还款"} for line in lines]))
+    cid = load(client, make_case, [
+        (LIN, "2026-03-01 09:00:00", LIN, (number, "钱乙"), "100.00", "CNY"), (LIN, "2026-03-02 09:00:00", (number, "钱*"), LIN, "20.00", "CNY"),
+        (LIN, "2026-03-03 09:00:00", (number, "孙丙"), LIN, "30.00", "CNY"), (LIN, "2026-03-04 09:00:00", LIN, (number, ""), "7.00", "CNY")])
+    try:
+        for given in {"party": "钱乙"}, {"payee": "钱乙"}:
+            ask = asker(cid)
+            text = ask(**given, summary="借款")
+            assert "不限摘要" in text and "户名写作“钱*”的有 1 条" in text, text
+            assert text.count("钱乙用的账号另有 1 笔户名写作别的名字（“孙丙”），付出合计 CNY 30.00，没有计入。") == 1
+            # The one no record names is no party of the case.
+            assert set(ask.facts.parties) == {"钱乙", "钱*", "孙丙"}
+    finally:
+        case_database.release(cid)
+
+
 def test_an_account_under_another_is_one_whole_number_too(client, make_case):
     from test_folder_evidence import table, transaction
 
