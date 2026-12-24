@@ -64,16 +64,34 @@ class Bar(NamedTuple):
 # and counterparties, both ways. A serial does not lower it: real ledgers
 # leave it off some rows and repeat it on others, and a batch number stands
 # once on each payee's ledger. Serials only ever speak against a pair.
-BAR = Bar(rows=50, placed_rows=100, balances=20, counters=5, each_way=5, days=7, amounts=5)
+# Thirty amounts (2026-12-24): a wage paid by batch and the deductions taken by batch give two employees
+# the same rows for years, both ways and with several parties, but of a few amounts.
+BAR = Bar(rows=50, placed_rows=100, balances=20, counters=5, each_way=5, days=7, amounts=30)
 # Equal legs under two numbers, as a share of the legs the two exports can be compared on, above which
 # they are no stray difference of writing but two numberings of two ledgers.
 TWIN_SHARE = Decimal("0.01")
-# Advisor ruling of 2026-12-16 (evening): two exports that state the same rows, balances included,
-# over the days both cover, are one ledger without the bar where at least this many debits carry a
-# serial the bank issued, each written once in its export and alike in both. Two accounts paid alike
-# by one payer differ in what they pay out; a batch number stands on many rows of its export.
-ISSUED_DEBITS = 3
-ISSUED_LENGTH = 8
+
+
+class Whole(NamedTuple):
+    """What two exports that state one book row for row must hold alike where no chain shows it."""
+    rows: int
+    # Distinct times as written, distinct amounts, distinct counterparties.
+    moments: int
+    amounts: int
+    counters: int
+
+
+# Coordinator ruling of 2026-12-24, measured on every pair of own numbers of a real case that hold two
+# rows of one second, amount and direction (176 pairs). Two accounts proved apart never held more than
+# six rows alike and always held some of them on two balances; two numbers of one ledger held none so.
+# Without a chain the rows alone must speak, so both exports must be long and varied. Fewer rows are a
+# possible repeat, which a later judgement reads.
+WHOLE = Whole(rows=50, moments=30, amounts=30, counters=5)
+# A balance column that never moves says nothing, and the rows have to say more.
+WHOLE_FLAT = Whole(rows=200, moments=100, amounts=100, counters=5)
+# The share of its rows, over the days both cover, that each export may hold alone. An export that lies
+# whole inside the other may leave out any number of the other's.
+ALONE_SHARE = Decimal("0.02")
 # The days by which two exports may date one posting apart (a value date and a booking date).
 DATE_SHIFT = 1
 # Choices tried beyond one per row when legs of one instant can be ordered in
@@ -254,19 +272,6 @@ def _serial(leg):
     return (leg.serial or "").strip()
 
 
-def _issued(legs):
-    """Candidate bank serials on one export. Padding, a high start and reverse order do not
-    turn a run of consecutive row numbers into transaction IDs. Check both sides of the ledger
-    before selecting the debits, including entries outside the common period."""
-    from .services.import_posting_overlap import is_placeholder
-    serials = {_serial(leg) for leg in legs if leg.serial}
-    numbers = {int(s) for s in serials if s.isdecimal() and len(s) <= 128}
-    starts = {n for n in numbers if n + 1 in numbers and n + 2 in numbers}
-    return {s for s in serials if not is_placeholder(s) and (
-        any(character.isalpha() for character in s)
-        or s.isdecimal() and ISSUED_LENGTH <= len(s) <= 128 and not any(int(s) - i in starts for i in range(3)))}
-
-
 def _shown(legs):
     """What legs of an amount show of each thing a ``Bar`` asks."""
     legs = [leg for leg in legs if leg.amount]
@@ -311,6 +316,57 @@ def _fuller(one, other):
     """The leg that states the most of one posting written two ways."""
     clock = min((one, other), key=lambda leg: (leg.clock[2], not leg.to_second))
     return clock._replace(serial=one.serial or other.serial, counter=one.counter.strip() or other.counter)
+
+
+def _pair_up(only, slot, alike):
+    """Take the legs of either side of ``only`` that are ``alike``, one to one, out of both: the pairs.
+    ``slot`` is what two such legs have in common."""
+    waiting, gone, rest, pairs = {}, set(), [], []
+    for index, leg in enumerate(only[1]):
+        waiting.setdefault(slot(leg), []).append(index)
+    for leg in only[0]:
+        _step()
+        theirs = waiting.get(slot(leg), ())
+        found = next((index for index in theirs if alike(leg, only[1][index])), None)
+        if found is None:
+            rest.append(leg)
+            continue
+        theirs.remove(found)
+        gone.add(found)
+        pairs.append((leg, only[1][found]))
+    only[0][:] = rest
+    only[1][:] = [leg for index, leg in enumerate(only[1]) if index not in gone]
+    return pairs
+
+
+def _contradict(only):
+    """Whether the legs each export holds alone speak against one book: a movement of one second that
+    either states on a balance, under a number or with a party of its own, or a number whose rows the
+    two do not hold alike."""
+    timed = [{(leg.clock, leg.direction, leg.amount) for leg in side if _to_second(leg)} for side in only]
+    return not timed[0].isdisjoint(timed[1])
+
+
+def _whole(alike, only, sides):
+    """Whether two exports state one book row for row: ``alike`` holds each leg both state, once,
+    ``only`` those one states alone and ``sides`` all legs of each, over the days both cover."""
+    alone = [len(legs) for legs in only]
+    if min(alone) and any(count > ALONE_SHARE * len(side) for count, side in zip(alone, sides)):
+        return False
+    if _contradict(only):
+        return False
+    # A number that stands on several rows is one batch: the two hold all of it alike or none.
+    numbers = [{_serial(leg) for leg in side} - {""} for side in sides]
+    if any(_serial(leg) in numbers[1 - side] for side, legs in enumerate(only) for leg in legs):
+        return False
+    legs = [leg for leg in alike if leg.amount]
+    balances = len({leg.balance for leg in legs})
+    if balances != 1 and 3 * balances < 2 * len(legs):
+        # In and out again and again over the same few balances: only a chain can show one book.
+        return False
+    shown = Whole(len(legs), len({leg.clock for leg in legs}), len({leg.amount for leg in legs}),
+                  len({leg.counter.strip() for leg in legs} - {""}))
+    return all(count >= least for count, least in zip(shown, WHOLE_FLAT if balances == 1 else WHOLE))
 
 
 def _same_rows(left, right, currency):
@@ -429,39 +485,16 @@ def copies(left, right, *, bar=BAR, issued=None):
     # Equal legs under two numbers, each the only leg of its number: one posting cannot be told from
     # the other by anything but the number, and one ledger holds no two postings of one instant and
     # amount that leave one balance. They are compared as legs without a number.
-    unnumbered, twins, as_one = {}, [], []
-    for leg in only[1]:
-        if leg in alone[1]:
-            unnumbered.setdefault(leg._replace(serial=None), []).append(leg)
-    for leg in list(only[0]):
-        if leg in alone[0] and (theirs := unnumbered.get(leg._replace(serial=None))):
-            only[0].remove(leg)
-            only[1].remove(other := theirs.pop())
-            twins.append(leg._replace(serial=None))
-            as_one.append((leg, other, None))
+    as_one = [(one, other, None) for one, other in _pair_up(
+        only, lambda leg: leg._replace(serial=None), lambda one, other: one in alone[0] and other in alone[1])]
+    twins = [one._replace(serial=None) for one, _, _ in as_one]
     # Postings the two exports write two ways, paired one to one on the movement and the day.
-    slots, written, rewritten = {}, [], []
-    for leg in only[1]:
-        slots.setdefault((leg.clock[1].date(), leg.direction, leg.amount, leg.balance), []).append(leg)
-    for leg in list(only[0]):
-        theirs = slots.get((leg.clock[1].date(), leg.direction, leg.amount, leg.balance), ())
-        if leg.balance is not None and (other := next((other for other in theirs if _one_writing(leg, other)), None)):
-            theirs.remove(other)
-            only[0].remove(leg)
-            only[1].remove(other)
-            written.append(_fuller(leg, other))
-            rewritten.append((leg, other, int((leg.clock[2], not leg.to_second) <= (other.clock[2], not other.to_second))))
+    rewritten = [(one, other, int((one.clock[2], not one.to_second) <= (other.clock[2], not other.to_second)))
+                 for one, other in _pair_up(only, lambda leg: (leg.clock[1].date(), leg.direction, leg.amount, leg.balance),
+                                            lambda one, other: one.balance is not None and _one_writing(one, other))]
+    written = [_fuller(one, other) for one, other, _ in rewritten]
     # Postings the two exports date a day apart, all else equal: the leg as each export dates it.
-    undated, shifted = {}, []
-    for leg in only[1]:
-        undated.setdefault(_undated(leg), []).append(leg)
-    for leg in list(only[0]):
-        theirs = undated.get(_undated(leg), ())
-        if leg.balance is not None and (other := next((other for other in theirs if _one_dating(leg, other)), None)):
-            theirs.remove(other)
-            only[0].remove(leg)
-            only[1].remove(other)
-            shifted.append((leg, other))
+    shifted = _pair_up(only, _undated, lambda one, other: one.balance is not None and _one_dating(one, other))
 
     def verdict(status, reason=None, legs=None, placed=(), dated=None):
         detail = f"numbered={numbered} twins={len(twins)} two_ways={len(written)} shifted={len(shifted)}"
@@ -511,24 +544,18 @@ def copies(left, right, *, bar=BAR, issued=None):
     alike = list(held.elements())
     if issued is None:
         alike.extend(twins)
-    if not (only[0] or only[1] or twins or written or shifted):
-        eligible = _issued(exports[0]) & _issued(exports[1])
-        if issued is not None:
-            from .services.import_posting_overlap import _number_reading
-            eligible = {s for s in eligible if s in issued or (left[0].currency, s) in issued}
-            # Use the same spelling rule for uniqueness as for contradictions.
-            # A credit or an entry outside the overlap can reuse a debit ID.
-            for side in exports:
-                if len(eligible) < ISSUED_DEBITS:
-                    break
-                uses = Counter(_number_reading(_serial(leg)) for leg in side if leg.serial)
-                eligible = {s for s in eligible if uses[_number_reading(s)] == 1}
-        if sum(1 for leg in held if leg.direction < 0 and leg in alone[0] and leg in alone[1]
-               and _serial(leg) in eligible) >= ISSUED_DEBITS:
-            joined = verdict("same", legs=alike, placed=set(alike))
-            return joined._replace(detail=joined.detail + " bar=issued")
-    if reason := short(alike, set(alike)):
-        return verdict("open", reason, alike)
+    # The same book row for row, though its balances show no chain or one export holds rows of another.
+    whole = not twins and _whole([*held.elements(), *written, *(one for one, _ in shifted)], only, (left, right))
+
+    def settled(found):
+        if found.status == "same" or not whole:
+            return found
+        joined = verdict("same", legs=alike)
+        return joined._replace(detail=joined.detail + " bar=whole")
+
+    if (reason := short(alike, set(alike))) and (whole or not (only[0] and only[1])):
+        # Too little to join them, and nothing to keep them apart: no days on which each has rows of its own.
+        return settled(verdict("open", reason, alike))
     rest = [(leg, 2) for leg in alike] + [(leg, 0) for side in only for leg in side]
     if issued is not None and twins:
         # A weak reference or a canonical spelling alone cannot fold a
