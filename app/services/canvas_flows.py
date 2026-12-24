@@ -535,7 +535,8 @@ class Flows:
             facts.trades.add(given["trade_no"].upper())
         title = f"**{_text_long(said) or '本案全部往来'}**{span}"
         if given.get("by") == RETURNED:
-            return "\n\n".join([title, self._returned(db, where, params, word, {"when", "clock_from", "clock_to"} & given.keys()), *notes]), []
+            return "\n\n".join([title, self._returned(db, where, params, word, {"when", "clock_from", "clock_to"} & given.keys(),
+                not _ours(given.get("party", OWN), facts.own, facts.parties)), *notes]), []
         parts = [title, self._totals(db, given, where, params, notes)]
         # Only an unfiltered sum can be set against a contract's price, and only one nothing was left out of.
         named = [given[name] for name in ("payer", "payee", "party") if name in given]
@@ -1118,44 +1119,51 @@ class Flows:
         named = next(name for name, sql in ORDERS.items() if sql == order)
         return table + (f"\n\n以上按{'各币种' if by_amount else ''}{named}列出 {len(rows)} 笔，另有 {left} 笔未列。" if left else ""), places
 
-    def _returned(self, db, where, params, word=None, timed=False):
+    def _returned(self, db, where, params, word=None, timed=False, others=False):
         other = "另一笔不限摘要" + ("，但也在同一时间内" if timed else "")
         # One account: one the canvas takes for one, or one number under one name, which each file may have a key of its own
-        # for. A ledger shows what its own account paid and got. A record of no one's ledger shows both ends', and of an
-        # account that is not the own side's only what it dealt in there; two that dealt with one another are told of
-        # once, from the one that paid first.
+        # for. Of an own account its ledger tells, and a record of no one's ledger, which shows both ends'. Any other
+        # account passes on in the others' records what it got there: that is `beside` the question where a ledger is
+        # among them, unless the account was asked for. Two that dealt with one another are told of once, from the own
+        # side, or else from the one that paid first.
         joined = """select a.payer_party party,a.flow_no paid,b.flow_no got from outs a join ins b on {} and a.currency=b.currency and a.amount=b.amount"""
         name = f"starts_with(a.payer_key,'{counterparty.LEAF_PREFIX}') or starts_with(b.payee_key,'{counterparty.LEAF_PREFIX}')"
-        rows = db.execute(_BASE + f""", chosen as (select *,coalesce(fact_key,'flow:'||flow_no) payment,coalesce("time",timestamp 'infinity') moment from base where {where}),
-            outs as (select * from chosen where way='出' or way is null and payer_key is distinct from payee_key),
-            ins as (select * from chosen where way='入' or way is null and payer_key is distinct from payee_key),
-            pairs as (select paid,got,a.way='出' or b.way='入' or a.payer_own own from (
+        found = _BASE + f""", chosen as (select *,coalesce(fact_key,'flow:'||flow_no) payment,coalesce("time",timestamp 'infinity') moment from base where {where}),
+            outs as (select * from chosen where way='出' or payer_key is distinct from payee_key and (way is null or not payer_own)),
+            ins as (select * from chosen where way='入' or payer_key is distinct from payee_key and (way is null or not payee_own)),
+            pairs as (select party,paid,got,a.payer_own own,not a.payer_own and (a.way is not null or b.way is not null) beside from (
                     {joined.format("a.payer_party=b.payee_party")} union
                     {joined.format("a.way='出' and b.way='入' and nullif(trim(a.own_account),'')=trim(b.own_account) and coalesce(trim(a.own_name),'')=coalesce(trim(b.own_name),'')")})
                 join chosen a on a.flow_no=paid join chosen b on b.flow_no=got
                 where (a.fact_key is distinct from b.fact_key or a.fact_key is null) and a.flow_no<>b.flow_no
                     and ({_WRITTEN.format("a.summary")} or {_WRITTEN.format("b.summary")})
-                    and (own or a.kind in ('外','名') and b.kind in ('外','名')
-                        and (a.payee_party is distinct from b.payer_party or (a.moment,a.flow_no)<(b.moment,b.flow_no)))
+                    and (own or a.payee_party is distinct from b.payer_party
+                        or not a.payee_own and (a.moment,a.flow_no)<(b.moment,b.flow_no))
                 qualify row_number() over (partition by party,a.payment,b.payment order by paid,got)=1)
-            select a.flow_no,a."time",a.payer_label,a.payee_label,a.currency,a.amount,
+            """
+        params = [*params, word or "", word or ""]
+        rows = db.execute(found + f"""select a.flow_no,a."time",a.payer_label,a.payee_label,a.currency,a.amount,
                 b.flow_no,b."time",b.payer_label,b.payee_label,
-                a.fact_key is null or b.fact_key is null or a.pending and b.pending doubtful, {name}, count(*) over (), bool_and(own) over ()
+                a.fact_key is null or b.fact_key is null or a.pending and b.pending doubtful, {name},
+                count(*) over (partition by party,a.payee_party,b.payer_party,a.currency,a.amount,a."time",b."time")>1, count(*) over (), bool_and(own) over ()
             from pairs join chosen a on a.flow_no=paid join chosen b on b.flow_no=got
-            order by (a.payee_label=b.payer_label) desc, a.amount desc, a."time", b."time", a.flow_no, b.flow_no limit ?""",
-                          [*params, word or "", word or "", LIST_ROWS]).fetchall()
+            where not beside or ? order by (a.payee_label=b.payer_label) desc, a.amount desc, a."time", b."time", a.flow_no, b.flow_no limit ?""",
+                          [*params, others, LIST_ROWS]).fetchall()
+        beside = 0 if others else db.execute(found + "select count(*) from pairs where beside", params).fetchone()[0]
+        beside = [f"另有 {beside} 对是对方账户收进又付出相同金额的，没有列出。点名问那个对方可以看到。"] if beside else []
         if not rows:
             self.facts.empties += 1
-            whose = "" if db.execute(_BASE + f"select exists(select 1 from base where way is null and {where})", params).fetchone()[0] else "本方"
-            return f"没有同一{whose}账户一出一入、币种和金额都相同的两笔。" + (f"（其中一笔摘要含“{_text(word)}”，{other}）" if word else "")
+            whose = "本方" if beside else ""
+            return "\n\n".join([f"没有同一{whose}账户一出一入、币种和金额都相同的两笔。" + (f"（其中一笔摘要含“{_text(word)}”，{other}）" if word else ""), *beside])
         lines = []
-        for out, out_time, payer, payee, currency, amount, back, back_time, back_payer, back_payee, doubtful, named, count, own in rows:
+        for out, out_time, payer, payee, currency, amount, back, back_time, back_payer, back_payee, doubtful, named, again, count, own in rows:
             lines.append([_text(currency), format(amount, ",f"), f"{_text(payer)} 付给 {_text(payee)}", str(out_time or "未写"),
                           f"{_text(back_payer)} 付给 {_text(back_payee)}", str(back_time or "未写"),
-                          "、".join(word_ for word_, on in (("待核", doubtful), ("没有账号，按户名配", named)) if on)])
+                          "、".join(word_ for word_, on in (
+                              ("待核", doubtful), ("没有账号，按户名配", named), ("与另一对两端、金额、时间都相同，可能重复", again)) if on)])
         return "\n\n".join([(f"其中一笔有这个摘要，{other}。" if word else "") + f"同一{'本方' if own else ''}账户付出又收进相同金额的，有 {count} 对。金额相同不等于就是还款，是不是要另行核实，摘要只作线索。",
                             _table(["币种", "金额", "付出", "付出时间", "收进", "收进时间", "状态"], lines)]
-                           + ([f"另有 {count - len(rows)} 对未列。"] if count > len(rows) else []))
+                           + ([f"另有 {count - len(rows)} 对未列。"] if count > len(rows) else []) + beside)
 
     def seen(self, snap, flows):
         """The records a free query or a drill showed, with both sides as the ledger has them."""

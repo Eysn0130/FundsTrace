@@ -668,6 +668,40 @@ def test_a_table_of_payer_and_payee_shows_what_came_back(client, make_case, rows
         case_database.release(cid)
 
 
+@pytest.mark.parametrize("own", [("06", "1.00", ZHOU), ("05", "500.00", B)])
+def test_what_a_counterparty_passed_on_is_told_of_whoevers_ledger_it_is_in(client, make_case, own):
+    """B got 500 from the own side and paid it on. Of that a ledger of the own side's takes nothing away."""
+    from test_card_ledger_direction import _csv, _import
+    day, amount, payee = own
+    cid = load(client, make_case, [(LIN, f"2026-02-{day} 10:00:00", LIN, payee, amount, "CNY")])
+    _import(client, cid, "ends.csv", _csv(["交易时间", "付款账号", "付款人名称", "收款账号", "收款人名称", "交易金额", "币种"], [
+        *([["2026-02-05 10:00:00", *LIN, *B, "500.00", "CNY"]] if payee != B else []), ["2026-02-09 10:00:00", *B, *C, "500.00", "CNY"]]))
+    try:
+        asked, whole = asker(cid)(by="同额往返", party="孙丙"), asker(cid)(by="同额往返")
+        assert "有 1 对。" in asked and "| 孙丙 付给 吴合成 |" in asked, asked
+        if payee == B:
+            assert "没有同一本方账户一出一入" in whole and "另有 1 对是对方账户收进又付出相同金额的，没有列出。" in whole, whole
+        else:
+            assert "有 1 对。" in whole and "没有列出" not in whole, whole
+    finally:
+        case_database.release(cid)
+
+
+def test_the_same_two_payments_in_two_places_are_marked(client, make_case):
+    """Not settled to be one payment each, they stand as written, and that they may be the same is said."""
+    from test_card_ledger_direction import _csv, _import
+    cid = load(client, make_case, [(LIN, "2026-02-05 10:00:00", LIN, B, "500.00", "CNY"), (LIN, "2026-02-09 10:00:00", B, LIN, "500.00", "CNY")])
+    try:
+        assert "可能重复" not in asker(cid)(by="同额往返")
+        case_database.release(cid)
+        _import(client, cid, "ends.csv", _csv(["交易时间", "付款账号", "付款人名称", "收款账号", "收款人名称", "交易金额", "币种"], [
+            ["2026-02-05 10:00:00", *LIN, *B, "500.00", "CNY"], ["2026-02-09 10:00:00", *B, *LIN, "500.00", "CNY"]]))
+        text = asker(cid)(by="同额往返")
+        assert "有 4 对。" in text and text.count("可能重复") == 4, text
+    finally:
+        case_database.release(cid)
+
+
 def test_an_own_ledger_and_a_table_of_payer_and_payee_show_one_pair(client, make_case):
     """What the own account paid is in its ledger, what came back in the other table alone; then in both, as one payment."""
     from test_card_ledger_direction import _csv, _import
