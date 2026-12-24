@@ -324,6 +324,95 @@ test('a case listed anew keeps the dots that were blue, until the list is there 
   assert.equal(h.loads.length, 0);
 });
 
+test('an answer written while the case is listed anew leaves the other questions blue throughout', async () => {
+  const h = scene(), more = { domain: 'pair', position: 'group:more' };
+  h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r1', busy: true, listing: false, pending: [more, asking, tracing] });
+  await h.run(300);
+  const seen = [];
+  h.context.onLoad = () => { seen.push(h.fills()); h.state.lastGraph.analysis_revision = 'r2'; };
+  h.reply({ analysis_revision: 'r2', busy: true, listing: true, pending: [] });
+  await h.poll(); seen.push(h.fills());
+  await h.poll(); seen.push(h.fills());
+  h.reply({ analysis_revision: 'r2', busy: true, listing: false, pending: [asking, tracing] });
+  await h.poll(); seen.push(h.fills());
+  assert.deepEqual(seen, Array(4).fill([BLUE, BLUE, YELLOW].join()));
+  assert.equal(h.loads.length, 1);
+  // A graph that could not be read is not asked for again and again under the same revision.
+  h.context.onLoad = () => { throw new Error('offline'); };
+  h.reply({ analysis_revision: 'r3', busy: true, listing: true, pending: [] });
+  await h.poll(); await h.poll(); await h.poll();
+  assert.equal(h.loads.length, 2);
+});
+
+test('a question that ended without an answer turns yellow while others are still asked and listed', async () => {
+  const h = scene();
+  let now = 1000;
+  h.context.Date = Object.assign(Object.create(Date), { now: () => now });
+  h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r1', busy: true, listing: true, pending: [asking, tracing] });
+  await h.run(300);
+  assert.equal(h.fills(), [BLUE, BLUE, YELLOW].join());
+  h.reply({ analysis_revision: 'r1', busy: true, listing: true, pending: [tracing], ended: [{ ...asking, reason: 'first_disagreement' }] });
+  await h.poll();
+  assert.equal(h.fills(), [YELLOW, BLUE, YELLOW].join());
+  // One that leaves without a word is kept for as long as a listing is waited for, whatever else is queued.
+  h.reply({ analysis_revision: 'r1', busy: true, listing: true, pending: [asking] });
+  await h.poll();
+  assert.equal(h.fills(), [BLUE, BLUE, YELLOW].join());
+  now += 10 * 60 * 1000 + 1;
+  await h.poll();
+  assert.equal(h.fills(), [BLUE, YELLOW, YELLOW].join());
+  assert.equal(h.live().length, 1);
+});
+
+test('one graph read at a time: an answer written meanwhile keeps its dot and has the next one', async () => {
+  const h = scene(), more = { domain: 'pair', position: 'group:more' };
+  h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r1', busy: true, listing: false, pending: [asking, tracing, more] });
+  await h.run(300);
+  let finish;
+  h.context.refreshStats = () => new Promise(resolve => { finish = resolve; });
+  h.context.onLoad = () => { h.state.lastGraph.analysis_revision = 'r2'; h.context.watchGraphAsking(); };
+  h.reply({ analysis_revision: 'r2', busy: true, listing: false, pending: [tracing, more] });
+  const reading = h.poll();
+  await new Promise(resolve => setImmediate(resolve));
+  h.reply({ analysis_revision: 'r3', busy: true, listing: false, pending: [more] });
+  await h.run(300);
+  assert.equal(h.loads.length, 1);
+  h.context.refreshStats = async () => {};
+  finish(); await reading;
+  assert.equal(h.step.dot().attrs.fill, BLUE);
+  await h.poll();
+  assert.equal(h.loads.length, 2);
+});
+
+test('another canvas inherits neither a listing waited for nor the rest between two graph reads', async () => {
+  const h = scene(), more = { domain: 'pair', position: 'group:more' };
+  let now = 1000;
+  h.context.Date = Object.assign(Object.create(Date), { now: () => now });
+  h.context.onLoad = () => { now += 20000; h.state.lastGraph.analysis_revision = 'r2'; };
+  h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r1', busy: true, listing: true, pending: [asking, tracing, more] });
+  await h.run(300);
+  h.reply({ analysis_revision: 'r2', busy: true, listing: false, pending: [tracing, more] });
+  await h.poll();
+  h.reply({ analysis_revision: 'r3', busy: true, listing: false, pending: [more] });
+  now += 59999; await h.poll();
+  assert.equal(h.loads.length, 1);
+  now += 1; await h.poll();
+  assert.equal(h.loads.length, 2, 'never more than a minute');
+  h.reply({ analysis_revision: 'r2', busy: true, listing: true, pending: [asking, more] });
+  await h.poll();
+  h.context.resetGraphAsking(); h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r4', busy: true, listing: false, pending: [asking, more] });
+  await h.run(300);
+  assert.equal(h.loads.length, 2, 'nothing was listed for this canvas');
+  h.reply({ analysis_revision: 'r4', busy: true, listing: false, pending: [more] });
+  await h.poll();
+  assert.equal(h.loads.length, 3, 'and its first answer does not wait');
+});
+
 test('a question listed and answered between two reads has the graph read once', async () => {
   const h = scene();
   h.context.watchGraphAsking();

@@ -3521,7 +3521,7 @@ function syncGraphEdgeLabel(item,outline,anchorOverride,moving=false) {
  * colour changes, and the breathing is a ring outside the canvas. */
 const DOT_PAINT={open:{fill:'#ffb81c',stroke:'#7a4b00'},asking:{fill:'#3b9eff',stroke:'#0b4a8f'}};
 const ASKING_PULSE_LIMIT=120, ASKING_WATCH_MS=4*60*60*1000, ASKING_READ_MS=30000, ASKING_LIST_MS=10*60*1000, ASKING_REST_MS=60000;
-const graphAsking={binding:'',positions:new Set(),leaving:new Set(),timer:0,attempts:0,failures:0,started:0,listing:0,waited:false,rest:0,request:null,pulseTimer:0,layer:null};
+const graphAsking={binding:'',positions:new Set(),leaving:new Set(),timer:0,attempts:0,failures:0,started:0,listing:0,waited:false,held:0,read:'',rest:0,reloading:null,request:null,pulseTimer:0,layer:null};
 function graphAskingBinding() { return `${state.caseId}:${state.canvasId||0}:${state.caseGeneration}:${state.canvasGeneration}`; }
 // Only a same-pair group and a traced step are asked in the background.
 function graphHitsAsking(hits) {
@@ -3621,7 +3621,7 @@ function stopGraphAsking(clear) {
 function resetGraphAsking() {
   const watch=graphAsking;
   stopGraphAsking(false);
-  watch.positions.clear();watch.leaving.clear();watch.binding='';watch.waited=false;watch.rest=0;
+  watch.positions.clear();watch.leaving.clear();watch.binding='';watch.waited=false;watch.held=0;watch.read='';watch.rest=0;watch.reloading=null;
   clearGraphAskingPulses();
 }
 /* Read the queue when a graph was drawn, a review card closed or a traced
@@ -3677,26 +3677,37 @@ async function pollGraphAsking(context) {
   // its dot stays blue instead of flashing yellow after each answer to another one.
   const relisting=status.listing===true||listing;
   if(relisting)watch.waited=true;
-  if(status.listing===true&&goOn&&!stale)for(const position of watch.positions)next.add(position);
-  const ended=[...watch.positions].filter(position=>!next.has(position));
+  const missing=[...watch.positions].filter(position=>!next.has(position));
+  const over=new Set((status.ended||[]).map(item=>`${item.domain} ${item.position}`));
+  let kept=status.listing===true&&goOn?missing.filter(position=>!over.has(position)):[];
+  watch.held=kept.length?watch.held||Date.now():0;
+  if(watch.held&&Date.now()-watch.held>ASKING_LIST_MS)kept=[];
+  for(const position of kept)next.add(position);
+  const ended=missing.filter(position=>!next.has(position));
   watch.positions=next;
   // An answer was written: the dot stays as it is until the graph that no longer holds it is drawn.
   if(stale)for(const position of ended)watch.leaving.add(position);
   else watch.leaving.clear();
   applyGraphAsking();
   // A question listed and answered between two reads was never seen here: once the list is there, a new revision tells.
-  if(stale&&(watch.leaving.size||watch.waited&&!relisting)) {
-    const busy=state.graphLoading||layoutJob||state.graphView.exportDepth||state.graphSelection?.status?.().dragging
+  // Nor can a kept one be told from an answered one: that revision is read once.
+  if(stale&&(watch.leaving.size||watch.waited&&!relisting||kept.length&&watch.read!==status.analysis_revision)) {
+    const busy=watch.reloading||state.graphLoading||layoutJob||state.graphView.exportDepth||state.graphSelection?.status?.().dragging
       ||window.FundsGraphMotion?.moving(state.graph)||window.FundsCanvasEditor?.history?.status?.().busy||state.ctx&&!state.ctx.closed;
     // With more questions to come, a graph that is slow to read is not read again for each answer.
     if(busy||goOn&&Date.now()<watch.rest)return again();
     // One read of the graph per answer. The fresh graph no longer holds an answered dot and starts
     // its own watch; a graph that still holds it shows it as left undecided.
-    const began=Date.now();watch.waited=false;
+    const began=Date.now(),reloading=watch.reloading={},answered=[...watch.leaving];
+    watch.waited=false;watch.read=status.analysis_revision;
     try { await reloadGraphAfterAnswer(context); } catch(_) { /* The next graph load reads the queue again. */ }
+    if(watch.reloading!==reloading)return;
+    watch.reloading=null;
     if(!current())return;
     watch.rest=Date.now()+Math.min(ASKING_REST_MS,10*(Date.now()-began));
-    watch.leaving.clear();applyGraphAsking();
+    // Another question may have been answered while the statistics were read.
+    for(const position of answered)watch.leaving.delete(position);
+    applyGraphAsking();
     if(!watch.timer&&goOn)again();
     return;
   }

@@ -611,6 +611,8 @@ def test_an_undecided_step_is_asked_without_a_ticket_and_named_as_the_canvas_nam
         into, out = (*into[:3], "100.00"), (into[0], *out[1:3], "100.00")
     imported(client, case_id, ledger(500, into, out, balances=direction == "target"), "a.csv")
     client.post("/api/main-accounts", json={"case_id": case_id, "account": A}).raise_for_status()
+    # The lister below stands in for the product's own, which no domain has registered yet: what is asserted is that
+    # reading the canvas lists the step, and that both sides give it the same name.
     runtime, asked = Runtime(), []
     monkeypatch.setattr(decision_queue, "_feeds", {})
     monkeypatch.setattr(calibration, "ENTRIES", tuple(
