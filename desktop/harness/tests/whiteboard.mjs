@@ -424,7 +424,7 @@ try {
     const doc = await board.saved();
     assert.deepEqual(doc.nodes.map(node => [node.id, node.text]), [['甲', '合成文字'], ['别处', '别处']]);
     // A card removed here while another is added elsewhere stays removed; one removed elsewhere is not brought back by an edit here.
-    await page.locator('.react-flow__node[data-id="甲"]').click(); 
+    await page.locator('.react-flow__node[data-id="甲"]').click();
     await page.evaluate(([extra]) => { const doc = JSON.parse(window.__file.text); doc.nodes.push(extra); window.__elsewhere(JSON.stringify(doc)); }, [card('再一', 900, 300)]);
     await page.keyboard.press('Delete');
     await page.waitForTimeout(1500); await board.settled();
