@@ -558,3 +558,130 @@ def test_a_plain_unit_column_leaves_a_balance_that_runs_in_yuan():
     assert [str(row["balance"]) for row in plan["rows"]] == ["970000.00", "969880.00", "949880.00"]
     plan = unit_book([("支", "3", "万元", "97"), ("支", "2", "万元", "95")], headers)
     assert [str(row["balance"]) for row in plan["rows"]] == ["970000.00", "950000.00"]
+
+
+PLAIN = ("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", "单位", "账户余额")
+
+
+def balances(plan):
+    return [None if row["balance"] is None else str(row["balance"]) for row in plan["rows"]]
+
+
+@pytest.mark.parametrize("rows,amounts", [
+    # 元 rows keep their balance in yuan, 万元 rows theirs in 万元: past the break nothing says yuan.
+    ([("支", "5", "元", "1000095"), ("支", "7", "元", "1000088"), ("支", "3", "万元", "97"), ("支", "2", "", "95"), ("支", "1", "万元", "94")],
+     ["5.00", "7.00", "30000.00", "10000.00"]),
+    ([("支", "1", "万元", "94"), ("支", "2", "", "95"), ("支", "3", "万元", "97"), ("支", "7", "元", "1000088"), ("支", "5", "元", "1000095")],
+     ["10000.00", "30000.00", "7.00", "5.00"]),
+    ([("支", "5", "元", "1000095"), ("支", "7", "元", "1000088"), ("支", "3", "w", "97"), ("支", "2", "w", "95"), ("支", "1", "w", "94")],
+     ["5.00", "7.00"])])
+def test_a_unit_is_proved_only_beside_a_row_of_its_own_closed_segment(rows, amounts):
+    assert booked(unit_book(rows)) == amounts
+
+
+@pytest.mark.parametrize("word", ["百万元", "亿元", "十万元"])
+def test_a_unit_that_says_its_scale_is_never_proved_to_be_another(word):
+    headers = ("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", "金额单位", "账户余额(元)")
+    assert booked(unit_book([("支", "3", word, "97"), ("支", "2", word, "95"), ("支", "1", "", "94")], headers)) == []
+
+
+@pytest.mark.parametrize("rows,expected", [
+    ([("支", "3", "万元", "970000")], [None]),
+    ([("支", "3", "万元", "970000"), ("支", "2", "w", "950000"), ("支", "1", "万元", "940000"), ("支", "4", "w", "900000")],
+     ["970000.00", "950000.00", "940000.00", "900000.00"]),
+    ([("支", "3", "万元", "970000"), ("支", "2", "万元", "123456"), ("支", "1", "万元", "777")], [None] * 3),
+    # A row in yuan and a blank one beside it say nothing of the row in 万元.
+    ([("支", "3", "元", "970000"), ("支", "2", "", "969998"), ("支", "1", "万元", "95")], [None] * 2),
+    # A step in yuan and a step in the unit: neither.
+    ([("支", "3", "万元", "970000"), ("支", "2", "万元", "950000"), ("支", "1", "万元", "10"), ("支", "4", "万元", "6")], [None] * 4)])
+def test_a_balance_beside_a_plain_unit_column_is_multiplied_only_where_its_steps_say_so(rows, expected):
+    assert balances(unit_book(rows, PLAIN)) == expected
+
+
+def test_the_steps_of_a_balance_are_those_of_one_account():
+    rows = [("SYN-A", "3", "970000"), ("SYN-B", "1", "490000"), ("SYN-A", "2", "950000"), ("SYN-B", "4", "450000"), ("SYN-A", "5", "900000")]
+    plan = parse(PLAIN, [[f"2026-01-01 10:00:0{n}", own, "SYN-C", "支", amount, "万元", balance] for n, (own, amount, balance) in enumerate(rows)])
+    assert balances(plan) == [f"{balance}.00" for *_rest, balance in rows]
+
+
+def test_a_balance_heading_that_writes_its_unit_is_left_to_it():
+    plan = unit_book([("支", "3", "万元", "970000")], (*PLAIN[:-1], "账户余额(元)"))
+    assert (booked(plan), balances(plan)) == (["30000.00"], ["970000.00"])
+
+
+@pytest.mark.parametrize("extra,words", [
+    ("数量", ("千", "千", "千")), ("数量", ("万", "万", "万")), ("采购数量", ("块", "块", "块")), ("单价", ("角", "角", "角")), ("数量", ("分", "分", "分")),
+    ("数量", ("块", "件", "个")), ("编号", ("块", "件", "个")), ("编号", ("万", "件", "台"))])
+@pytest.mark.parametrize("money", ["交易金额", "交易金额(元)"])
+@pytest.mark.parametrize("unit", ["单位", "计量单位"])
+def test_the_unit_of_goods_is_no_unit_of_money(extra, words, money, unit):
+    plan = parse(("交易时间", "本方账号", "对方账号", "收付方向", money, extra, unit), [
+        [f"2026-01-0{n}", "SYN-A", "SYN-B", "支", amount, str(n), word] for n, (amount, word) in enumerate(zip(("120", "60", "30"), words), 1)])
+    assert booked(plan) == ["120.00", "60.00", "30.00"]
+
+
+@pytest.mark.parametrize("word,amount", [("万元", "1200000.00"), ("美元", None), ("百万元", None)])
+def test_a_unit_that_names_money_counts_beside_goods_too(word, amount):
+    plan = parse(("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", "数量", "单位"), [
+        ["2026-01-01", "SYN-A", "SYN-B", "支", "120", "2", word]])
+    assert booked(plan) == ([amount] if amount else [])
+
+
+@pytest.mark.parametrize("heading,cell,amounts", [
+    # 金额单位 does not say which of the two it measures, whichever way it is written.
+    ("金额单位：万元", "万元", []), ("金额单位：万元", "", []), ("金额单位(人民币)", "万元", []), ("金额单位", "万元", []),
+    ("单位", "万元", ["30000.00", "20000.00"]), ("单位：万元", "万元", ["30000.00", "20000.00"]), ("单位：万元", "", [])])
+def test_a_unit_beside_income_and_expense_is_never_left_out(heading, cell, amounts):
+    plan = parse(("交易时间", "本方账号", "对方账号", "收入", "支出", heading), [
+        ["2026-01-01", "SYN-A", "SYN-B", "3", "", cell], ["2026-01-02", "SYN-A", "SYN-B", "", "2", cell]])
+    assert booked(plan) == amounts
+
+
+@pytest.mark.parametrize("heading", ["单位", "金额单位"])
+@pytest.mark.parametrize("amount,cell,expected", [("30000元", "万元", None), ("30000元", "元", "30000.00"), ("3", "万元", "30000.00")])
+def test_an_amount_that_writes_yuan_is_not_multiplied(heading, amount, cell, expected):
+    plan = parse(("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", heading), [
+        ["2026-01-01", "SYN-A", "SYN-B", "支", amount, cell], ["2026-01-02", "SYN-A", "SYN-B", "支", "1", "万元"]])
+    assert booked(plan) == [*([expected] if expected else []), "10000.00"]
+
+
+@pytest.mark.parametrize("cell", ["$", "US$", "HK$", "€", "£", "円", "港纸", "新台币", "澳门元", "澳门币", "印尼盾", "卢比", "林吉特", "外币", "原币", "dollar",
+                                  "美元(万)", "万元(美元)", "USD万", "人民币/万元", "万元整", "万元。", "1万元", "10000元", "10K", "W元"])
+def test_no_spelling_of_another_unit_is_read_as_yuan(cell):
+    plan = parse(("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", "单位"), [["2026-01-01", "SYN-A", "SYN-B", "支", "3", cell]])
+    assert booked(plan) in ([], ["30000.00"]) and (not booked(plan) or "万" in cell)
+
+
+@pytest.mark.parametrize("name", ["合成贸易公司", "3号合成店", "个人", "-", "12"])
+def test_a_total_line_does_not_make_a_column_of_names_a_unit(name):
+    plan = parse(("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", "单位"), [
+        ["2026-01-01", "SYN-A", "SYN-B", "支", "3", name], ["合计", "", "", "", "3", "万元"]])
+    assert booked(plan) == ["3.00"]
+
+
+@pytest.mark.parametrize("heading", ["金额单位(人民币万元)", "单位：人民币万元", "金额单位：萬元"])
+def test_a_heading_writes_its_unit_as_a_cell_does(heading):
+    plan = parse(("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", heading), [
+        ["2026-01-01", "SYN-A", "SYN-B", "支", "3", "万元"], ["2026-01-02", "SYN-A", "SYN-B", "支", "3", "元"], ["2026-01-03", "SYN-A", "SYN-B", "支", "3", ""]])
+    assert booked(plan) == ["30000.00", "3.00"]
+
+
+@pytest.mark.parametrize("form", ["csv", "zip", "xlsx"])
+def test_a_page_with_one_row_reads_its_balance_as_the_pages_before_it(client, make_case, form):
+    import zipfile
+
+    rows = [[f"2026-01-01 10:00:0{n}", "SYN-A", "SYN-B", "支", amount, "万元", balance]
+            for n, (amount, balance) in enumerate([("3", "970000"), ("2", "950000"), ("1", "940000"), ("4", "900000")])]
+    lines = [list(PLAIN), *rows[:3], list(PLAIN), rows[3]]
+    content = workbook_bytes([("合成", lines)]) if form == "xlsx" else table_bytes(lines[0], lines[1:])
+    if form == "zip":
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as archive:
+            archive.writestr("合成.csv", content)
+        content = packed.getvalue()
+    case = make_case()
+    view = preview(client, case, content, filename=f"合成.{form}")
+    assert complete(client, case, view)["result"]["ok"] == 4
+    booked_rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
+    assert sorted((row["amount"], row["balance"]) for row in booked_rows) == [
+        ("10000.00", "940000.00"), ("20000.00", "950000.00"), ("30000.00", "970000.00"), ("40000.00", "900000.00")]

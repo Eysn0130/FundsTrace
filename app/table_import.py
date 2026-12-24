@@ -6090,6 +6090,9 @@ def _balance_field(row, candidates, name, notes, issues=None):
         if len(set(found)) > 1:
             issues.append("invalid_balance")
         return found[0] if found else None
+    if any(item.get("scale_open") and _text(_value(row, item)) for item in candidates.get(name, [])):
+        notes["balance_reading"] = "单位列写有元以外的单位，余额按元还是按该单位，前后余额不能证明，余额留空，原格保留可查；金额照常计入"
+        return None
     found, unread = [], []
     for candidate in candidates.get(name, []):
         value = _value(row, candidate)
@@ -6143,26 +6146,30 @@ def _unit_cells(row, candidates):
             if any(_text(_value(row, money)) for money in candidates.get(field, ()))]
 
 
-def _may_name_currency(word):
-    """Whether a unit word that is not read may say another currency than yuan (美元, 万美元, usd, 韩圜)."""
-    return not re.fullmatch("[wk]|(?:人民[币幣]|rmb|cny)?[十百千万萬亿億仟佰拾]*[元圆圓块塊]?(?:人民[币幣]|rmb|cny)?", word)
+# How people write a unit short. Alone it books nothing; the balance chain may confirm it (_chain_unit).
+_SHORT_UNITS = {"w": "万元", "wan": "万元", "万块": "万元", "k": "千元", "千块": "千元", "块": "元"}
+
+
+def _short_unit(word):
+    """The unit a word not read says in short (w, 万塊), or None: 百万元 and 美元 are no unit a balance can prove."""
+    return _SHORT_UNITS.get(word.translate(_UNIT_VARIANTS).replace("塊", "块"))
 
 
 def _chain_unit(row, candidates, read_row):
-    """The movements of a row whose only want is its unit, blank or not read (w, 万块): one under yuan and one under
-    each unit its column writes, 千元 and 万元 besides where a word is not read. A word that may name a currency
-    (美元) is proved by no balance. ``anchored`` where the balance's own heading writes yuan; else a row of the table that writes its unit
-    must close with these balances first (_chain_amounts), for a chain in 万元 closes with 万元 as well."""
+    """The movements of a row whose only want is its unit. Blank: one under yuan and one under each unit its column
+    writes. Written short (w, 万块): the one under the unit it says, and no other. Where the column writes a word
+    no reading covers (美元, 百万元), none. ``anchored`` where the balance's own heading writes yuan; else a row that
+    writes its unit must close in the same closed segment (_chain_amounts), for a chain in 万元 closes with 万元 as well."""
     cells = _unit_cells(row, candidates)
     if len({column for column, _item in cells}) != 1 or candidates.get("balance_unit") or not all("words" in item for _c, item in cells):
         return None
     column, words = cells[0][0], {"元", *(word for _column, item in cells for word in item["words"])}
-    if unread := {word for word in words if word not in _UNIT}:
-        if any(map(_may_name_currency, unread)):
-            return None
-        words = words - unread | {"千元", "万元"}
-    if _text(row[column]) and _unit_word(row[column]) not in unread:
+    if None in (words := {word if word in _UNIT else _short_unit(word) for word in words}):
         return None
+    if written := _unit_word(row[column]):
+        if written in _UNIT:
+            return None
+        words = {_short_unit(written)}
     found, kept = {}, None
     for factor, word in sorted({_UNIT[word]: word for word in sorted(words)}.items()):
         full = read_row(_with_cell(row, column, word))
@@ -6549,14 +6556,16 @@ def _chain_amounts(plan, candidates, chain_rows, breaks=frozenset(), measured=()
     for rows in members.values():
         for stream in balance_chain.streams(rows).values():
             chain = balance_chain.analyse(entry for _, entry in stream)
-            sure = {measured[key] for (key, _), movement in zip(stream, chain.movement) if movement is not None and key in measured}
-            for (key, _), movement in zip(stream, chain.movement):
+            # Only the same closed segment: past a break the balances may run in another unit.
+            sure = {(measured[key], segment) for (key, _), movement, segment in zip(stream, chain.movement, chain.segment)
+                    if movement is not None and segment is not None and key in measured}
+            for (key, _), movement, segment in zip(stream, chain.movement, chain.segment):
                 candidate = candidates.get(key)
                 if candidate is None or movement is None or movement not in candidate["movements"]:
                     continue
                 amount = abs(movement)
                 if units := candidate.get("units"):
-                    if candidate["anchored"] or candidate["headings"] in sure:
+                    if candidate["anchored"] or (candidate["headings"], segment) in sure:
                         proved[key] = {"column": candidate["column"], "amount": units[movement], "direction": None, "original": None,
                                        "basis": f"本行单位格{'空白' if candidate['blank'] else '写法读不出'}；前后余额闭合证明本笔按「{units[movement]}」计为 {amount}，按此计入"}
                     continue
@@ -6667,7 +6676,9 @@ def _financial_candidates(row, candidates):
                         issues.append("unknown_unit")
                 else:
                     factor = next(iter(factors))
-                    if explicit and item["factor"] != factor:
+                    if explicit and item["factor"] != factor or (
+                            factor != 1 and unit_statement_reading.version() >= 3
+                            and re.search(r"[0-9.]\s*[元圆圓]\W*\Z", _text(_value(row, item)))):  # 30000元 beside 万元
                         issues.append("conflicting_unit")
                     elif not explicit:
                         current.update(factor=factor, unit=tokens[0])
@@ -12498,7 +12509,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     model_columns=_model_region(sheet["path"], index),
                     region_rows=(raw_rows, index) if structure else None)
                 candidates = _stated_units(candidates, sheet["path"], index, headers, raw_rows, profile, unit_words)
-                merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix)
+                if [_text(cell) for cell in former] != [_text(cell) for cell in headers]:
+                    merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix)
                 source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
                 fixed_layout = _registered_feedback_layout(headers, profile)
