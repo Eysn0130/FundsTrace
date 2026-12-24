@@ -1345,6 +1345,20 @@ def _note_row(row):
 _YEN_MENTION = re.compile(r"日[元圆](?![旦宵])|円|(?<![A-Za-z0-9])JPY(?![A-Za-z0-9])|(?<![A-Za-z])JP¥", re.I)
 
 
+_CURRENCY_LINE = []
+
+
+def _currency_line(row, open_columns):
+    """Whether a row holds one cell, not where the parties write their words, that says no more than a foreign
+    currency's account (美元账户, 港币户): a line about the rows below it, under whatever heading it stands."""
+    said = [(column, _text(cell)) for column, cell in enumerate(row or ()) if _cell_present(cell)]
+    if len(said) != 1 or said[0][0] not in open_columns:
+        return False
+    if not _CURRENCY_LINE:
+        _CURRENCY_LINE.append(re.compile(rf"[(\[【]?{_foreign_currency_alternatives()}(?:账户|户|币种|明细|交易明细|部分)?[)\]】]?[:：]?"))
+    return bool(_CURRENCY_LINE[0].fullmatch(re.sub(r"\s+", "", _simplified(unicodedata.normalize("NFKC", said[0][1])))))
+
+
 def _yen_note_row(rows, transactions=()):
     """The first note row naming the yen (日元, 日圆, 日圓, 円, JPY, JP¥), in the scope the strict reading reads.
 
@@ -13613,7 +13627,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # An account row (开户日期, 余额 elsewhere) is not.
                 sheet_transactions.add(index)
             elif _note_row(row) is not None or index - 1 in kept_notes:
-                if index - 1 in kept_notes or _note_row(stated) is not None:
+                if layout is not None and layout[0] == section and _currency_line(row, layout[1].others):
+                    kept_notes[index] = list(row)
+                elif index - 1 in kept_notes or _note_row(stated) is not None:
                     kept_notes[index] = list(stated)
             member_count += 1
         if len(document["header_rows"]) > 1:
