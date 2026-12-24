@@ -52,9 +52,11 @@ def beside_writes(reason, *, whole_case=True):
     the memory only a writer can borrow, as it always did
     - for a case that has no revision yet;
     - when the budget beside a running write is too short;
-    - for a read of a large ``whole_case`` while a write runs on borrowed memory: the engine has one budget,
-      and what this read takes the write would miss (it cannot spill, and would roll back hours of work).
-      A loan starts and ends only between snapshots (``db.memory_headroom``), so none starts during a read.
+    - for a large case while a write runs on borrowed memory: the engine has one budget, and what this
+      read takes the write would miss (it cannot spill, and would roll back hours of work). Even one
+      flow's sources can take a table of the case then: an import turns the join order off for everyone.
+      Only a read that joins none of the case's records passes ``whole_case=False``. A loan starts
+      between snapshots (``db.memory_headroom``), so none starts during a read.
     """
     def waits(case_id):
         found = db.q_raw("""select c.id,not exists(select 1 from analysis_state a where a.case_id=c.id) fresh

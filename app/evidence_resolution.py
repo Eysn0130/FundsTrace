@@ -1180,7 +1180,7 @@ def summary(case_id):
     return json.loads(rows[0]["summary_json"]) if rows else None
 
 
-@analysis_snapshot.beside_writes("resolution_registry", whole_case=False)
+@analysis_snapshot.beside_writes("resolution_registry")
 def registry(case_id):
     from .services.cases import require_case
     with db.read_lock():

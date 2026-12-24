@@ -5236,7 +5236,7 @@ def _record_items(cid, source_id, *, disposition=None, member_path=None, source_
             for r in rows]
 
 
-@analysis_snapshot.beside_writes("import_records", whole_case=False)
+@analysis_snapshot.beside_writes("import_records")
 def list_records(case_id, source_id, page=1, page_size=100, disposition=None, member_path=None, include_preview=False, source_row=None, *, pdf_page=None):
     with db.read_lock():
         cid, _ = _journal_source(case_id, source_id, include_pdf=True)

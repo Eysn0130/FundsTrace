@@ -268,7 +268,7 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
                            "payer_card_state", "payee_card_state", "self_card_state")}} for row in rows]}
 
 
-@analysis_snapshot.beside_writes("flow_sources", whole_case=False)
+@analysis_snapshot.beside_writes("flow_sources")
 def flow_sources(case_id, flow_id, page=1, page_size=50):
     from app import bank_posting_pairs
     from .imports import source_is_available
