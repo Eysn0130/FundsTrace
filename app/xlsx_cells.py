@@ -77,6 +77,25 @@ def rows(sheet, value, number):
     ``value`` leaves text and blanks as they are and makes a plain number ``number(value, format)``:
     the Rust module does these two without asking.
     """
+    try:
+        yield from _either_rows(sheet, value, number)
+        return
+    except Exception as error:
+        failed = error
+    try:
+        if _native is not None:
+            # openpyxl reads every sheet that states no dimensions when it opens the workbook, so damage in any of
+            # them is what it reports. Not within the handler: an error raised there would name the first as its
+            # context, and a damaged file would not be taken for one.
+            for found in sheet.parent.worksheets:
+                ReadOnlyWorksheet._get_size(found)
+        raise failed
+    finally:
+        # The error holds this frame and, through its callers, the rows read so far.
+        del failed
+
+
+def _either_rows(sheet, value, number):
     given = 0
     if _native is not None:
         try:
@@ -85,9 +104,9 @@ def rows(sheet, value, number):
                 yield row
             return
         except _native.Declined:
-            # A sheet damaged further on fails before its first row, as it does when it is opened.
-            ReadOnlyWorksheet._get_size(sheet)
-            sheet.reset_dimensions()
+            pass
+        ReadOnlyWorksheet._get_size(sheet)
+        sheet.reset_dimensions()
     for row_no, cells in enumerate(sheet.iter_rows(values_only=False), 1):
         if row_no > given:
             yield [value(row_no, index, cell) for index, cell in enumerate(cells)]

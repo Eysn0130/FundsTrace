@@ -674,6 +674,7 @@ test('the default curve is one rule wherever it is drawn', () => {
   assert.doesNotMatch(read('graph-gpu.js'), /28\.\*zoom/);
   assert.match(read('graph-routing.js'), /const compact=span\*\.16;/, 'the planner starts from the same default curve');
   assert.doesNotMatch(read('graph-routing.js'), /add\(0\);/, 'the planner has no flat candidate');
+  assert.match(read('graph-layout.js'), /BEND = \.16;/, 'the small-canvas layout looks for amounts on the same curve');
 });
 
 test('hidden, empty and missing labels restore a continuous relationship', () => {
