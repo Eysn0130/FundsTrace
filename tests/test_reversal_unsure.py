@@ -57,6 +57,11 @@ def test_a_reversal_that_may_be_of_a_row_that_waits_takes_back_no_other(client, 
     ("an earlier state of the same payment, the reversal of another number", [
         _row("09:00:00", "20.00", number="SYN-LONG-8", status="处理中"), _row("09:00:05", "20.00", number="SYN-LONG-8"),
         _row("09:02:00", "20.00", "进", number="SYN-LONG-9", text="冲正")]),
+    *((f"the text names the payment, {named} for {paid}", [
+        _row("09:00:00", "20.00", number=waits, status="处理中"), _row("09:01:00", "20.00", number=paid),
+        _row("09:02:00", "20.00", "进", number="9", text=f"冲正 原交易流水号：{named}")])
+      for waits, paid, named in [("2", "3", "3"), ("", "3", "3"), ("2", "3", "0003"),
+                                 ("20300608000087654321", "20300608000012345678", "20300608-0000-12345678")]),
     ("one of days before waits, with no number", [
         _row("09:00:00", "20.00", status="处理中", day="2030-05-28"), _row("09:01:00", "20.00"),
         _row("09:02:00", "20.00", "进", text="冲正")]),

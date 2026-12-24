@@ -971,10 +971,15 @@ def _of_failed(facts, failed, ledgers, paired):
     return found, apart
 
 
+def _bare_number(number):
+    """A number without what separates its digits and the zeros before it."""
+    return re.sub(r"[^0-9a-z]", "", (number or "").lower()).lstrip("0")
+
+
 def _another_number(stated, number):
     """Whether the number a text states is plainly not the row's: neither a part of the other, whatever separates its
     digits. A text may cut or mask a number, or leave out its leading zeros; six digits or fewer are a counter's, whole."""
-    one, two = (re.sub(r"[^0-9a-z]", "", (item or "").lower()).lstrip("0") for item in (stated, number))
+    one, two = _bare_number(stated), _bare_number(number)
     if one and two and min(len(one), len(two)) <= 6:
         return one != two
     return bool(one and two) and not (one.startswith(two) or one.endswith(two) or two.startswith(one) or two.endswith(one))
@@ -1032,8 +1037,9 @@ def _of_waiting(facts, failed, ledgers, paired):
         back, taken = rows[key], rows.get((key[0], partner))
         if taken is None or not back.get("reversal") or taken.get("reversal") or ledgers.returned(taken, back):
             continue
-        number = back.get("original_number") or back["number"]
-        if not placeholder_number(number) and taken["number"] == number and (_serial(number) or _one_number(taken, back)):
+        named = back.get("original_number")
+        number = named or back["number"]
+        if _bare_number(named) and _bare_number(named) == _bare_number(taken["number"]) or not named and _one_number(taken, back):
             continue
         for fact in waiting.get((_book(back), back["amount"]), ()):
             # With no number to say so, a row of a day before the payment's is less likely its original.
