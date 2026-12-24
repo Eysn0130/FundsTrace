@@ -9,6 +9,8 @@ import pytest
 
 from test_table_cancellations import round_trip, source
 
+pytestmark = pytest.mark.usefixtures("records_read_alone")
+
 
 def _preview(client, rows):
     cid = client.post("/api/v1/cases", json={"name": "Synthetic CNY reversal pair"}).json()["id"]

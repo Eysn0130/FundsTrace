@@ -1517,7 +1517,25 @@ def con():
                     chosen = f"where f.case_id={case}" if case is not None else ""
                     if not cancellations:
                         return f"with {nonfinancial} {chosen}"
-                    return f"""with recursive {table_cancellation_links.ctes(case=case)},
+                    # A proof cancels a link to the record it names by its key, or to an ordinary CSV with
+                    # the digest of its member. Of some records only the proofs their own links can meet are
+                    # read: a proof is a JSON document, and finding what it speaks of reads those of the case.
+                    linked, copies, met = "", None, ""
+                    if rows != "flows":
+                        copies, met = "linked_copies", "and c.record_key in (select record_key from linked_records)"
+                        linked = f"""linked_positions as materialized (
+                          select fs.case_id,fs.source_id,fs.source_row from flow_sources fs
+                          join {rows} f on f.case_id=fs.case_id and f.id=fs.flow_id
+                        ), linked_records as materialized (
+                          select distinct r.record_key from import_records r
+                          join linked_positions k on r.case_id=k.case_id and r.source_id=k.source_id and r.record_no=k.source_row
+                        ), linked_copies as materialized (
+                          select distinct m.sha256 from import_sources s
+                          join import_members m on m.case_id=s.case_id and m.source_id=s.source_id
+                          where (s.case_id,s.source_id) in (select case_id,source_id from linked_positions)
+                            and {table_cancellation_links.ordinary_sql()}
+                        ), """
+                    return f"""with recursive {linked}{table_cancellation_links.ctes(case=case, copies=copies)},
                     table_cancel_proofs as materialized (
                       select c.case_id,c.record_key,c.member_path,c.source_row,c.details_json,cm.sha256
                       from import_records c
@@ -1526,7 +1544,7 @@ def con():
                         and cm.member_path=c.member_path
                       where p.row_kind='table_record' and p.parser_version in ({table_cancellation_links._profiles(table_archive.CANCELLATION_PROFILES)})
                         and c.disposition='cancelled' and c.reason_code='matched_cancellation'
-                        and {table_cancellation_links.active_support_sql('p')} {scope('c')}
+                        and {table_cancellation_links.active_support_sql('p')} {scope('c')} {met}
                     ), table_cancel_positions as materialized (
                       select c.*,rm.source_id
                       from table_cancel_proofs c
@@ -1581,7 +1599,7 @@ def con():
                         and {table_cancellation_links.active_support_sql('p')}
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_role')='original'
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_policy')='paired-cancellation-v1'
-                        {scope('c')}
+                        {scope('c')} {met}
                     ), feedback_records as materialized (
                       select r.case_id,r.source_id,r.record_no,p.any_currency,p.currency
                       from import_records r join feedback_proofs p on p.case_id=r.case_id and p.record_key=r.record_key
