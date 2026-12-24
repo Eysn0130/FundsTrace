@@ -513,8 +513,8 @@ def test_taking_up_the_identities_derives_the_events_of_their_sources_only(clien
 
 
 def test_two_exports_each_with_a_typed_entity_are_one_node(client, make_case):
-    """Exports whose own endpoints resolve to typed entities (an account in one, a card in the other)
-    are joined on the keys the canvas reads: one node, each posting one payment."""
+    """Exports whose own endpoints name an account in one and only its card in the other are
+    joined on the keys the canvas reads: one node, each posting one payment."""
     from test_folder_evidence import accepted, account, table, transaction
     bank, number, card = "Synthetic bank", "SYN-TYPED-ACC-0001", "SYN-TYPED-CARD-0001"
 
@@ -533,7 +533,8 @@ def test_two_exports_each_with_a_typed_entity_are_one_node(client, make_case):
                                   account(number="", card=card, bank=bank)), zipped=True)
     assert account_identity.wait_idle(120) and account_identity.unread(cid) is None
     own = {row["self_account"] for row in db.q_raw("select self_account from ledger_key_flows where case_id=?", [cid])}
-    assert len(own) == 2 and all(key.startswith("fte_") for key in own)
+    # A number written whole is its own key, whichever column states it (maintainer rule, 2026-12-03).
+    assert own == {number, card}
     canvas = _canvas(client, cid)
     assert len(own & set(canvas["nodes"])) == 1 and sum(edge[2] for edge in canvas["edges"]) == 60
     assert db.q_raw("select count(*) n from same_side_folds where case_id=? and flow_id<>kept_id", [cid]) == [{"n": 60}]
