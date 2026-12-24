@@ -377,11 +377,11 @@ def main():
         wrapped = DesktopBoundary(app, bootstrap["token"], port)
         server = uvicorn.Server(uvicorn.Config(wrapped, log_level="error", access_log=False,
                                               ws="none", lifespan="on", timeout_graceful_shutdown=10))
-        if lost:
-            server.should_exit = True
         try:
-            server.run(sockets=[listener])
+            if not lost:
+                server.run(sockets=[listener])
         finally:
+            server.should_exit = True  # a failed start is not reported as starting while it closes
             if knowledge is not None:
                 # Its workers use the model forwarder below: end them first.
                 knowledge.close()
