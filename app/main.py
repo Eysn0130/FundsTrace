@@ -236,14 +236,10 @@ def _stats(case_id):
         books.require_projection(case_id)
     # Missing generations initialize the source index before any facts are read.
     revision = analysis_snapshot.revision(case_id) if db.q_raw("select 1 from cases where id=?", [case_id]) else None
-    # Accounts are counted below (account_count); the facts need only these columns.
-    result = db.q(funds_projection.cte(
-        "select case_id,id,amount,currency,balance from (select * from effective_flows where case_id=?) _funds_input") + """
-        select
-          (select count(*) from ordinary_facts) as flows,
-          0 as accounts,
-          (select count(*) from batches where case_id = ?) as batches
-    """, [case_id, case_id])[0]
+    funds, fields, _ = funds_projection.summaries("select * from effective_flows where case_id=?", [case_id], unique=True)
+    # Accounts are counted below (account_count).
+    result = {"flows": fields["cnt"], "accounts": 0,
+              "batches": db.q_raw("select count(*) n from batches where case_id=?", [case_id])[0]["n"]}
     result["import_coverage"] = import_coverage(case_id)
     if revision is None:
         return result  # Preserve the legacy empty response for a missing case.
@@ -253,10 +249,8 @@ def _stats(case_id):
     if current_resolution:
         result["resolution"] = current_resolution
         result.update(statistics_policy=evidence_resolution.POLICY, resolution_revision=result["resolution"]["revision"])
-    source = "select * from effective_flows where case_id=?"
-    result["funds"] = funds_projection.summary(source, [case_id])
-    # Read apart: one combined read needs far more of the snapshot's small budget.
-    result["amount_totals"] = funds_projection.summary(source, [case_id], selected=True)["amount_totals"]
+    result["funds"] = funds
+    result["amount_totals"] = fields["amount_totals"]
     result["statistics_policy"] = funds_projection.SELECTION_POLICY
     from . import source_ledger
     result["source_ledger"] = source_ledger.summary(case_id)
