@@ -193,6 +193,19 @@ def test_a_number_that_is_nowhere_is_read_once_and_not_hunted_for(books, desktop
     assert "还没有资料" in shown and "流水号：QH-RX-740" in shown and "本案全部往来" not in shown
 
 
+def test_a_greeting_in_a_case_with_documents_is_no_look_at_the_books(books, desktop, client, monkeypatch):
+    from types import SimpleNamespace
+    from app.services.knowledge import library, lookup
+    known = {"pages": [], "documents": [{"id": "a", "name": "退款登记表.docx", "scans": {}, "chunks": [{"id": "a1", "chunk_index": 0, "content": "退款登记表\n登记编号：QH-RX-739"}]}]}
+    grant = SimpleNamespace(root="synthetic", head="edition")
+    monkeypatch.setattr(lookup, "bind", lambda case: grant)
+    monkeypatch.setattr(library, "snapshot", lambda root, head: known)
+    task = register(desktop, binding(client, books[0]))
+    reply = send(desktop, {"method": "tools/call", "grant": task, "params": {
+        "name": "case_db_answer", "arguments": {"text": "您好，有什么可以帮您？"}, "question": "你好"}})
+    assert "again" not in reply and reply["content"][0]["text"] == "您好，有什么可以帮您？"
+
+
 def test_what_is_read_ahead_ends_with_the_revision_like_any_read(books, desktop, client, monkeypatch):
     from app import analysis_snapshot
     from fastapi import HTTPException

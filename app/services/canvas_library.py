@@ -169,6 +169,13 @@ def _title(question, doc, clauses):
     return best
 
 
+def titled(known, question):
+    """The documents whose title the question says most of."""
+    sizes = [_title(question, *one) for one in known.all]
+    best = max(sizes, default=0)
+    return [one for one, size in zip(known.all, sizes) if best and size == best]
+
+
 def telling(documents, question, asked):
     """The clauses a question is likely after: with its number, an amount, or its own words, in their order."""
     from .canvas_answer import amounts_of
@@ -195,14 +202,14 @@ class Known:
         return bool(self.all)
 
 
-def ahead(case, known, facts, whole, short, others):
+def ahead(case, known, facts, whole, short, loose, others):
     """The documents the question itself names, quoted. Returns them and the full numbers they are known by."""
     def say(block):
         facts.used = True
         facts.blocks.append(block)
         facts.documents.append(block)
 
-    asked = [*whole, *short]
+    asked, short = [*whole, *short, *loose], [*short, *loose]
     if known is None:
         if asked:
             say("**本案知识库现在读不了**，合同、笔录等文字内容没有查到。")
@@ -214,17 +221,20 @@ def ahead(case, known, facts, whole, short, others):
         full = list(dict.fromkeys(number for one in asked for number in stands[one]))
         found = [one for one, text in zip(known.all, texts) if any(
             number in numbers(text) or number in short and _segment(text, number) == [number] for number in full)]
-        missing = [one for one in asked if not stands[one]]
+        missing = [one for one in asked if not stands[one] and one not in loose]
+        if not found and not missing:
+            return [], whole
         whole = list(dict.fromkeys([*whole, *(number for number in full if number not in short)]))
     else:
-        rest = facts.question
+        rest, named = facts.question, []
         for name in sorted({*others, *facts.own}, key=len, reverse=True):
-            rest = rest.replace(name, " ") if len(name) > 1 else rest
-        sizes = [_title(rest, *one) for one in known.all]
-        best = max(sizes, default=0)
-        found, missing = [one for one, size in zip(known.all, sizes) if best and size == best], []
-        if len(found) != 1:
-            return [], whole  # Which one is meant is not clear.
+            if len(name) > 1 and name in rest:
+                rest = rest.replace(name, " ")
+                named += [name] * (name not in facts.own)
+        found, missing = titled(known, rest), []
+        # Which one is meant is not clear, or it is someone else's: 付给乙的合同款 is not in the contract with 丙.
+        if len(found) != 1 or not all(name in "\n".join(found[0][1]) for name in named):
+            return [], whole
     if lookup.bind(case) != known.grant:
         raise lookup.Unavailable("Knowledge binding changed during lookup")
     if len(whole) == 1 and any(re.search("合同|协议", "\n".join([doc["name"], *clauses])) for doc, clauses in found):

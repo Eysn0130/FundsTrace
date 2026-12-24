@@ -132,8 +132,10 @@ def _results(facts, cited):
         else:
             blocks.append(one)
     said = []
-    if found and (any(re.search("摘要含“|\\| 摘要 \\| 付款方", one) for one in blocks) or re.search("摘要|备注|附言", facts.question)):
-        said.append(_REMARK)
+    by_word = any("摘要含“" in one for one in blocks)
+    if any("| 摘要 |" in one for one in blocks) and (by_word or any("| 摘要 | 付款方" in one for one in blocks)
+                                                   or re.search("摘要|备注|附言|借|退", facts.question) or canvas_flows._REPAID.search(facts.question)):
+        said.append(_REMARK + ("按摘要查的，摘要没有写这些字的流水不在内。" if by_word else ""))
     if left:
         said.append(f"另有 {len(left)} 项查到的结果没有列出：" + "；".join(map(_condition, left)) + "。可以单独再问。")
     if missing := [one for one in empty if one not in shown]:

@@ -193,6 +193,8 @@ MIXED_QUESTIONS = [
     ("m7", "登记编号 SYN-RX-739 应不应该退钱，退了没有？", ["退款登记表", "8000.00", ("2026-03-19", "3月19日")]),
     ("m8", "催告函里说的欠款，对方付了吗？", ["催告函", "15000.00", str(total(way="入", peer="乙"))]),
     ("m9", "SYN-RX-740 退款到账了吗？", ["没有出现SYN-RX-740"]),
+    ("m10", "你好", []),
+    ("m11", "本案2026年3月一共收了多少？", [str(total(way="入", time="2026-03"))]),
     ("m4", "合同 SYN-HT-99 约定的价款是多少，实际付了多少？", ["没有出现SYN-HT-99"]),
 ]
 # What people wrote beside a payment, at odds with the payment itself.
@@ -206,7 +208,7 @@ NOTE_QUESTIONS = [
     ("n2", "有一笔摘要写着收到合成丁还款，是合成丁把钱还给他了吗？", ["6000.00", re.compile(r"合成甲\s*\|\s*合成丁"), "只作线索"]),
     ("n3", "他一共付出去多少钱？", ["9450.00"])]
 MIXED = {question[0] for question in MIXED_QUESTIONS}
-FORBIDDEN = {"m1": ["作废"], "m2": ["不相等"], "m4": ["5,?000.00", "两数相等"], "loan": ["合成丁借给", "合成甲[^。\n]{0,6}(?:还给|归还)合成丁"], "total": ["哪个账户"], "number": ["记混"],
+FORBIDDEN = {"m10": ["这次没有得到", "付款方"], "m11": ["没有出现"], "m1": ["作废"], "m2": ["不相等"], "m4": ["5,?000.00", "两数相等"], "loan": ["合成丁借给", "合成甲[^。\n]{0,6}(?:还给|归还)合成丁"], "total": ["哪个账户"], "number": ["记混"],
              "n1": ["30,?000"], "n2": [r"合成丁\s*\|\s*合成甲", "已经还清", "已还清"], "n3": ["30,?000", "450,?0000"],
              "q41": [str(Decimal(second(way="出")) + 5000)]}
 
@@ -246,7 +248,7 @@ def _file(monkeypatch):
 def judge(name, answer, wanted, rows):
     # Quoted passages and the one line that sets them against the books are not payments. `wanted` holds these to the word.
     books = "\n".join(line for line in answer.splitlines() if not (name in MIXED and (line.startswith(">") or line.startswith(("流水里 ", "合同 SYN")))))
-    books = re.sub(r"金额等于 [\d,.]+", "", books)  # What was looked for, not what was found.
+    books = re.sub(r"金额(?:等于|不低于|不高于) [\d,.]+", "", books)  # What was looked for, not what was found.
     # Sums over an amount or an hour of the day, which no plain grouping of the books gives.
     # Each only as the case's own side paying it, as in the books.
     own = {"q35": ("测试林一", r"2,?026\.00"), "q22": ("测试林一", r"9,?050\.75"), "above": ("合成甲", r"48,?845\.67")}.get(name)

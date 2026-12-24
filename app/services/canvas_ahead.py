@@ -11,9 +11,13 @@ from time import monotonic
 
 from . import canvas_library as library
 
-_SHORT = re.compile(r"(?:登记|备案|立案|文书|案)(?:编?号)?(?:是|为|[：:])?\s*(\d{3,8})(?!\d)|(?:编号)(?:是|为|[：:])?\s*(\d{3,8})(?!\d)"
+# A year, a sum or a count is no number of a document.
+_DIGITS = r"(\d{3,8})(?![\d.,，]|\s*[年月日元万亿块角分笔个条次天%])"
+_SHORT = re.compile(rf"(?:登记|备案|立案|文书)(?:编?号)?(?:是|为|[：:])?\s*{_DIGITS}|案号(?:是|为|[：:])?\s*{_DIGITS}"
                     r"|(?<![\dA-Za-z_/.,-])(\d{3,8})\s*号(?:的)?(?:登记|备案|文书|合同|协议|函|决定|通知|判决|裁定|案)")
-_PAYMENT = re.compile(r"(?:流水|交易|订单|凭证|单据?|卡|账|帐|手机|电话)(?:编?号码?)?(?:是|为|[：:])?\s*(?:[A-Za-z]+[-_/]?)*\d[\w/-]*\s*号?")
+# 编号 by itself may as well be a payment's.
+_LOOSE = re.compile(rf"编号(?:是|为|[：:])?\s*{_DIGITS}")
+_PAYMENT = re.compile(r"(?:流水|交易|订单|凭证|单据?|卡|账|帐|手机|电话)(?:编?号码?)?(?:是|为|[：:])?\s*[A-Za-z_/-]*\d[\w/-]*\s*号?")
 _MONEY = re.compile("[钱款付转收退还欠赔价汇]|到账|金额|流水|打过")  # Where a contract has the goods delivered is not asked of the books.
 AMOUNTS, PARTIES, SECONDS = 3, 2, 20
 
@@ -25,20 +29,22 @@ class _Every(set):
 
 
 def numbers(question):
-    """The numbers of documents the question names: whole ones, and the short ones said for them (739 号登记)."""
+    """The numbers of documents the question names: whole ones, the short ones said for them (739 号登记), and those
+    that are a document's only where one has them."""
     rest = library.NUMBER.sub(" ", _PAYMENT.sub(" ", question))
-    return library.contracts(question), list(dict.fromkeys("".join(found) for found in _SHORT.findall(rest)))
+    short = list(dict.fromkeys("".join(found) for found in _SHORT.findall(rest)))
+    return library.contracts(question), short, [one for one in dict.fromkeys(_LOOSE.findall(rest)) if one not in short]
 
 
 def read(case, facts, run, sides):
     """`run` calls one of the canvas's own tools, so that its reading and refusals are the same as the model's.
-    `sides` fills in who the case's own side is and returns the names of all others."""
-    whole, short = numbers(facts.question)
+    `sides` fills in who the case's own side is and returns the names of all others. Returns whether time ran out."""
+    whole, short, loose = numbers(facts.question)
     known = library.documents(case)
-    if not (whole or short or known):
-        return
+    if not (whole or short or known and (loose or library.titled(known, facts.question))):
+        return  # Most questions: the books are not opened for them.
     others = sides()
-    found, whole = library.ahead(case, known, facts, whole, short, others)
+    found, whole = library.ahead(case, known, facts, whole, short, loose, others)
     if not (found or whole or short) or not _MONEY.search(library.ABOUT.sub(" ", facts.question)):
         return
     facts.papers, before, until = {*whole}, len(facts.blocks), monotonic() + SECONDS
@@ -62,12 +68,15 @@ def read(case, facts, run, sides):
             parties = _parties(facts.question, others, facts)
             for name in parties:
                 ask(party=name)
-        if known is not None and not (found or seen or parties) and monotonic() < until:
+        late = monotonic() >= until
+        if known is not None and not (found or seen or parties or late) and sum(
+                bool(_MONEY.search(one)) for one in re.split("[？?。；;！!]|另外|顺便|还有|同时|以及|，再", facts.question)) < 2:
             facts.nowhere = ("知识库里没有这个编号，" + ("流水的流水号和摘要里也没有，" if whole else "") + "换写法再找也没有。"
                              "用户另外点名了对方，就按这个对方查一次流水。没点名就现在结束，不要去查全案。")
     finally:
         facts.objected = asked
     facts.ahead.update(facts.blocks[before:])
+    return late
 
 
 def _parties(text, others, facts):
@@ -75,9 +84,15 @@ def _parties(text, others, facts):
     return [name for name in named if not any(name != other and name in other for other in named)][:PARTIES]
 
 
+def _named(text, name):
+    """合成丁 in 合成丁应退还, not in 合成丁香公司."""
+    return library._names(text, name) or re.search(re.escape(name) + "[退还欠借收偿已未曾因从]", text)
+
+
 def _of(found, facts, whole, others, ask):
     from .canvas_answer import amounts_of
-    parties = _parties("\n".join(clause for _, clauses in found for clause in clauses), others, facts)
+    text = "\n".join(clause for _, clauses in found for clause in clauses)
+    parties = _parties(text, [name for name in others if _named(text, name)], facts)
     amounts = list(dict.fromkeys(one for clause in library.telling(found, facts.question, whole)
                                  for one in amounts_of(clause) if one[0] > 0))[:AMOUNTS]
     if not parties:

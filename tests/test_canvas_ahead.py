@@ -57,11 +57,13 @@ def test_every_number_that_is_missing_is_named(ask, filed):  # noqa: F811
 
 @pytest.mark.parametrize("question", [
     "2026年3月退款有几笔？", "合成甲收到的退款有哪些？", "知识库里有什么资料？", "合同里写的价款是多少？", "付给合成丁的秘书工资多少？", "转账记录有哪些？",
-    "他一共转出去多少钱？", "流水号 SYN-0009 付了多少？", "第 123 号流水是什么？", "302 号房的租金付了吗？", "6210000000000012 这个账户收了多少？"])
+    "他一共转出去多少钱？", "流水号 SYN-0009 付了多少？", "第 123 号流水是什么？", "302 号房的租金付了吗？", "你好", "谢谢",
+    "本案2026年3月一共收了多少？", "本案8000元是谁付的？", "涉案 800 万元去哪了？", "备案2026年的钱有多少？", "编号 12345 的那笔钱是谁付的？",
+    "付给合成乙商贸的运输合同款有多少？", "合成丁的运输合同签了多少钱？", "6210000000000012 这个账户收了多少？"])
 def test_where_no_one_document_is_meant_nothing_is_said_and_the_model_goes_on(ask, filed, question):  # noqa: F811
     filed(FORM, MEETING, TALK, [HEAD.replace("甲方", "运输合同\n甲方"), PRICE], ["咨询合同\n合同编号：QH-HT-22"])
     asked = looked(ask, question)
-    assert not asked.facts.blocks and not asked.facts.documents and not asked.facts.nowhere
+    assert not asked.facts.blocks and not asked.facts.documents and not asked.facts.nowhere and not asked.facts.used
 
 
 def test_a_document_called_by_its_kind_is_the_only_one_of_it(ask, filed):  # noqa: F811
@@ -107,3 +109,39 @@ def test_what_is_not_about_money_is_not_asked_of_the_books(ask, filed):  # noqa:
     filed([HEAD, PRICE, "第四条 交货地点为合成市一号库。"])
     said = looked(ask, "合同 QH-HT-21 约定在哪里交货？").answer("")
     assert "合成市一号库" in said and "付款方" not in said and "流水" not in said
+
+
+def test_the_books_are_not_opened_where_no_document_is_named(ask, filed, monkeypatch):  # noqa: F811
+    filed(FORM, [HEAD, PRICE])
+    monkeypatch.setattr(review, "sides", lambda *args: pytest.fail("opened"))
+    assert not looked(ask, "你好").facts.used
+
+
+def test_a_long_run_of_letters_is_read_at_once():
+    from time import perf_counter
+    began = perf_counter()
+    assert canvas_ahead.numbers("单号 " + "a" * 2000 + " 查一下") == ([], [], [])
+    assert perf_counter() - began < 1
+    assert canvas_ahead.numbers("订单编号 AB12-3 号，登记编号 739 号，编号 4567") == ([], ["739"], ["4567"])
+
+
+def test_a_name_within_a_longer_one_is_another_s(ask, filed):  # noqa: F811
+    filed(["借条\n合成丁香公司借到合成甲人民币 8,000.00 元。"])
+    said = looked(ask, "借条上的钱还了没有？").answer("")
+    assert "合成丁香公司借到" in said and "没有认出" in said and "2026-03-19" not in said
+
+
+def test_the_rest_of_the_question_is_still_open_where_the_number_is_nowhere(ask, filed):  # noqa: F811
+    filed(FORM)
+    asked = looked(ask, "QH-RX-740 退款到账了吗？另外他三月一共收了多少钱？")
+    assert "没有出现 QH-RX-740" in asked.answer("") and not asked.facts.nowhere
+
+
+def test_out_of_time_is_told(ask, filed, monkeypatch):  # noqa: F811
+    filed(FORM)
+    monkeypatch.setattr(canvas_ahead, "SECONDS", 0)
+    asked = ask()
+    asked.facts.question = "QH-RX-740 退款到账了吗？"
+    revision = review.analysis_snapshot.revision(asked.case)
+    assert canvas_ahead.read(asked.case, asked.facts, None, lambda: review.sides(asked.case, revision, asked.facts))
+    assert not asked.facts.nowhere

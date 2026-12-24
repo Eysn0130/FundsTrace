@@ -573,7 +573,7 @@ def test_what_is_written_beside_a_payment_changes_nothing_of_it(client, make_cas
     run = next(t for t in review.for_canvas(scope, lambda: True, facts, lambda one: None) if t.name == "case_db_summary").run
     try:
         facts.question = "备注写着3万元的那笔货款，实际付了多少？"
-        run({"summary": "3万元"})
+        run({"summary": "货款 3 万元"})
         said = canvas_answer.answer(facts, "[[R1]]")
         assert "| 合成甲 | 合成丙物流 | CNY | 3,000.00 | 货款3万元 |" in said and "30,000" not in said and "只作线索" in said
         facts = canvas_flows.Facts(question="")
@@ -592,3 +592,16 @@ def test_not_in_the_summaries_is_not_said_of_the_remarks(ask):
     assert asked.answer("[[R2]]").count("单独的备注列未检索") == 1
     asked = ask()
     assert "备注列" not in asked(payee="合成己")
+    asked = ask()  # The other way round there is one, and its summary is shown.
+    asked(payer="合成丙物流", payee="合成甲", summary="运费")
+    assert "只作线索" in asked.answer("[[R1]]")
+
+
+def test_asked_who_of_a_few_payments_each_is_still_listed(ask):
+    asked = ask()
+    asked.facts.question = "三月的钱都给了谁？"
+    text = asked(payer="本方", when="三月")
+    assert "个对方" not in text and "原件位置" in text and "SYN" in text
+    asked = ask()
+    asked.facts.question = "这个账户转出给谁了，又收进来多少？"
+    assert "87,000.00" in asked(payer="本方")

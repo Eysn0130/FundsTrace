@@ -137,7 +137,7 @@ def sides(case_id, revision, facts):
         raise evidence.Unavailable("stale")
     try:
         with case_database.checked_read(snap, "select flow_no from ledger_rows"):
-            canvas_flows.scope(snap.connection, facts)
+            canvas_flows.who(snap.connection, facts)
             return [row[0] for row in snap.connection.execute(
                 "select distinct trim(peer_name) from ledger_rows where nullif(trim(peer_name),'') is not null order by 1").fetchall()]
     except case_database.SnapshotError as error:
