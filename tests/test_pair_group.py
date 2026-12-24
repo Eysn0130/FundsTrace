@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from app import db, mirror_pairs
+from app import db, mirror_mutual, mirror_pairs
 from app.services.decisions import card_queue, pair_group, pending_clock, queue, registry
 from test_cross_source_support import cold_reopen, register, withdraw
 from test_mirror_pending_groups import decide
@@ -511,6 +511,13 @@ def test_the_entire_pair_and_both_bookends_must_exclude_every_gap(
         client, make_case, local, monkeypatch, mode, stamp):
     cid, anchor, _, _ = _books(client, make_case, mode)
     _gaps(client, cid, "2040-12-01 10:00:00", stamp)
+    if mode == "extended":
+        # More than three days from the pair, the unread row hides nothing the rule for two books that write each
+        # other asks of them. The model's proof reads each book from bookend to bookend, and is asked without the rule.
+        assert {row["rule"] for row in db.q_raw("select rule from mirror_pairs where case_id=?", [cid])} == {"mutual"}
+        monkeypatch.setattr(mirror_mutual, "folds", lambda *_, **__: [])
+        with db.transaction():
+            mirror_pairs.rebuild(cid)
     before = state(client, cid)
     assert before[2] == 1
     _runtime(local, monkeypatch)
