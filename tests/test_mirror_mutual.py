@@ -169,6 +169,26 @@ def test_a_chain_one_book_is_whole_around_folds(client, make_case, gap, lag, fol
     assert _rules(_chain(client, make_case, 6, gap, lag, whole, False)) == [mirror_mutual.RULE] * folded
 
 
+EARLY = [("2041-03-12 09:00:00", OTHER, -43), ("2041-03-12 09:00:00", C, 43)]
+LATE = [(stamp.replace("-12 ", "-19 "), peer, amount) for stamp, peer, amount in EARLY]
+UNPAID, UNRECEIVED = ("09:44:00", B, -43, LOST), ("10:20:00", A, 43, LOST)
+
+
+@pytest.mark.parametrize("ours,theirs,whole", [
+    ([*EARLY, UNPAID, P], [R, UNRECEIVED], (A,)),
+    ([*EARLY, ("2041-03-13 11:00:00", B, -43, LOST), P], [R, UNRECEIVED], (A,)),
+    ([UNPAID, P], [R, UNRECEIVED, *LATE], (B,)),
+    ([*EARLY, UNPAID, P], [R, UNRECEIVED, *LATE], (A, B))])
+def test_the_same_amount_in_and_out_at_the_outer_time_hides_no_missing_row(client, make_case, ours, theirs, whole):
+    """In either order the two come back to where they began: read alone, they make up for a missing 43."""
+    assert _rules(_case(client, make_case, ours, theirs, whole=whole)) == []
+
+
+@pytest.mark.parametrize("ours,theirs,whole", [([*EARLY, P], [R], (A,)), ([P], [R, *LATE], (B,))])
+def test_the_same_amount_in_and_out_at_the_outer_time_of_a_whole_book_folds(client, make_case, ours, theirs, whole):
+    assert _rules(_case(client, make_case, ours, theirs, whole=whole)) == [mirror_mutual.RULE]
+
+
 def _answer(client, cid, group, ids, verdict):
     revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
     response = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
