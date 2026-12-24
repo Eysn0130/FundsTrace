@@ -5731,6 +5731,18 @@ def _party_marks(candidates, field, own, party):
             if value and written and not _same_identity(value, written)]
 
 
+def _rival_marks(row, candidates, taken):
+    """The counterparty, payer or payee columns that write another number of the kind the row counts under."""
+    marks = []
+    for field in ("counter_account", "payer_account", "payee_account"):
+        for items, value in zip(_identity_columns(candidates, field), taken.get(field, ("", ""))):
+            for item in items if value and len(items) > 1 else ():
+                text = _field(row, {field: [item]}, field, [])
+                if text and _literal_identity(text) and not _same_identity(value, text):
+                    marks.append(_identity_cite(item, kind="differs"))
+    return marks
+
+
 def _literal_identity(text):
     """Whether an own number is written out in full (_endpoint_state 原报实值, and not scientific notation)."""
     return _endpoint_state(text) == "原报实值" and not _SCIENTIFIC.fullmatch(unicodedata.normalize("NFKC", text).strip())
@@ -7364,8 +7376,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 notes["source_account_column"] = cited["self_account"]["heading"]
             elif not account_value and "self_card" in cited and fields["self_account"] == card_value:
                 notes["source_account_column"] = cited["self_card"]["heading"]
-        if identity_trace["conflicts"]:
-            notes[identity_complement.CONFLICT_FIELD] = identity_complement.dumps(identity_trace["conflicts"])
+    marks = [*identity_trace.get("conflicts", ()), *(
+        _rival_marks(row, candidates, identities) if source_roles and table_structure_reading.fixed_headings() else ())][:8]
+    if marks:
+        notes[identity_complement.CONFLICT_FIELD] = identity_complement.dumps(marks)
     if fields["self_account"] and "source_account_column" not in notes:
         owner_accounts = [item for item in candidates.get("self_account", ())
                           if item.get("contract_owner") and item.get("identity_kind") == "account"
@@ -7524,7 +7538,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                         if _norm(item["source_name"]) not in _CARD_HEADERS and _text(_value(row, item)))
         if party_marks:
             notes[identity_complement.CONFLICT_FIELD] = identity_complement.dumps(
-                [*identity_trace.get("conflicts", ()), *party_marks][:8])
+                [*marks, *(mark for mark in party_marks if mark not in marks)][:8])
         if bind_parties:
             # A named payer/payee can supply the corresponding ledger fields
             # only after the original direction is known. Keep genuine conflicts.
