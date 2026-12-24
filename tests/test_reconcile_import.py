@@ -384,48 +384,43 @@ def test_readable_rows_left_out_are_listed_by_reason():
         assert report_of(table(PLAIN, ROW.replace("SYN-B1", peer)), **left_out).wrong["dropped:unresolved:row_width"] == 1
     for code in ("matched_cancellation", "reversal_pair"):
         report = report_of(BOOK, disposition="non_transaction", reason_code=code, flow_id=None)
-        assert not report.review and report.info["left_out_cancelled_pair"] == 1
+        assert report.review == {"pair_incomplete": 1} and report.info["left_out_cancelled_pair"] == 1
 
 
 @pytest.mark.parametrize("first, second, head, proved", [
-    (("出", "10.00", "转开"), ("进", "10.00", "转开"), "摘要", False), (("出", "10.00", "转账"), ("进", "10.00", "退汇"), "交易类型", True),
-    (("出", "10.00", "转账"), ("进", "10.00", "冲正"), "摘要", True), (("出", "10.00", "转账"), ("出", "-10.00", "转账"), "摘要", True),
+    (("出", "10.00", "转开"), ("进", "10.00", "转开"), "摘要", False), (("出", "10.00", "转账"), ("进", "10.00", "退汇"), "交易类型", False),
+    (("出", "10.00", "转账"), ("进", "10.00", "冲正"), "摘要", True), (("出", "10.00", "转账"), ("出", "-10.00", "转账"), "摘要", False),
     (("出", "10.00", "否"), ("进", "10.00", "是"), "是否冲正", True), (("出", "10.00", "否"), ("进", "10.00", "否"), "是否冲正", False),
     (("出", "10.00", "退休公司"), ("进", "10.00", "退休公司"), "对方名称", False),
-    *(((("出", "10.00", "转账"), ("进", "10.00", word), "摘要", False)) for word in ("退休金", "退款", "退回", "不可撤销", "未冲正", "撤销委托")),
-    *(((("出", "10.00", "转账"), ("进", "10.00", word), "摘要", True)) for word in ("沖正", "撤銷", "退匯", "退货撤销")),
+    *(((("出", "10.00", "转账"), ("进", "10.00", word), "摘要", False)) for word in ("退休金", "退款", "退回", "退汇", "退匯", "不可撤销", "未冲正", "撤销委托")),
+    *(((("出", "10.00", "转账"), ("进", "10.00", word), "摘要", True)) for word in ("沖正", "撤銷", "撤消", "冲销", "抹账", "退货撤销")),
     *(((("出", "10.00", "转账"), ("进", "10.00", "冲正"), name, True)) for name in ("交易名称", "业务种类", "冲正标志")),
     (("出", "10.00", "未冲正"), ("进", "10.00", "已冲正"), "冲正状态", True), (("出", "10.00", "未冲正"), ("进", "10.00", "未冲正"), "冲正状态", False),
     (("出", "-10.00", "转账"), ("进", "10.00", "转账"), "摘要", False)])
-def test_a_cancelled_pair_needs_a_word_or_a_minus(first, second, head, proved):
+def test_a_cancelled_pair_needs_a_word(first, second, head, proved):
     rows = [f"2026-01-02 10:00:00,SYN-A1,SYN-B1,{flag},{amount},{left},{note},SYN-7" for (flag, amount, note), left in ((first, "90.00"), (second, "300.00"))]
     changes = {"disposition": "non_transaction", "reason_code": "reversal_pair", "flow_id": None}
     item, source = registered(table(f"{PLAIN},{head},交易流水号", *rows))
     for record in source.records:
         record.update(changes)
     report = tool.reconcile([item], {}, source)
-    assert report.wrong["pair_without_evidence"] == (0 if proved else 2)
+    assert report.wrong["pair_without_words"] == (0 if proved else 2)
 
 
 def pairs_reported(head, *rows):
     item, source = registered(table(head, *rows))
     for record in source.records:
         record.update(disposition="non_transaction", reason_code="reversal_pair", flow_id=None)
-    return tool.reconcile([item], {}, source).wrong["pair_without_evidence"]
+    return tool.reconcile([item], {}, source).wrong["pair_without_words"]
 
 
-def test_a_minus_that_only_writes_the_direction_is_no_evidence():
+def test_neither_a_minus_nor_one_serial_nor_the_balance_stands_for_the_word():
     single, split = "交易时间,本方账号,对方账号,交易金额,账户余额,交易流水号", "交易时间,本方账号,对方账号,收入金额,支出金额,账户余额,交易流水号"
     start = "2026-01-02 10:00:00,SYN-A1,SYN-B1"
     assert pairs_reported(single, f"{start},-10.00,90.00,7", f"{start},10.00,300.00,7") == 2
-    assert pairs_reported(split, f"{start},,-10.00,90.00,7", f"{start},10.00,,300.00,7") == 2
-    assert pairs_reported(split, f"{start},,10.00,90.00,7", f"{start},,-10.00,300.00,7") == 0
-    # 付出多数写负、夹一行写正：负号仍是方向
-    assert pairs_reported(split, f"{start},,-10.00,90.00,7", f"{start},10.00,,120.00,7", f"{start},,-20.00,80.00,8", f"{start},,5.00,75.00,9") >= 2
-    # 另一栏填的 0.00 不算正数
-    assert pairs_reported(split, f"{start},0.00,-10.00,90.00,7", f"{start},10.00,0.00,120.00,7") == 2
-    flagged = PLAIN + ",交易流水号"
-    assert pairs_reported(flagged, f"{start},出,-10.00,90.00,7", f"{start},进,10.00,120.00,7", f"{start},出,-20.00,80.00,8", f"{start},出,5.00,75.00,9") >= 2
+    assert pairs_reported(split, f"{start},,10.00,90.00,7", f"{start},,-10.00,300.00,7") == 2
+    assert pairs_reported(PLAIN + ",摘要,交易流水号", f"{start},出,10.00,90.00,转账,20260102123456", f"{start},进,10.00,100.00,转账,20260102123456") == 2
+    assert pairs_reported(PLAIN + ",摘要,交易流水号", f"{start},出,10.00,90.00,转账,1", f"{start},进,10.00,500.00,客户自填 冲正,2") == 0
 
 
 def test_a_plain_amount_in_a_column_written_mostly_negative_is_not_read_as_paid():
@@ -442,97 +437,44 @@ def test_a_placeholder_serial_makes_no_pair(blank):
     assert pairs_reported(PLAIN + ",摘要,交易流水号", *lines) == 0
 
 
-def pair_codes(*rows):
-    item, source = registered(table(PLAIN + ",摘要,交易流水号", *rows))
+@pytest.mark.parametrize("head", ["摘要", "备注", "附言", "用途", "交易类型", "冲正状态", "交易名称", "交易描述", "交易结果"])
+def test_the_word_counts_wherever_the_row_writes_it(head):
+    start = "2026-01-02 10:00:00,SYN-A1,SYN-B1"
+    assert pairs_reported(PLAIN + f",{head}", f"{start},出,10.00,90.00,转账", f"{start},进,10.00,500.00,已冲正") == 0
+    assert pairs_reported(PLAIN + f",{head}", f"{start},出,10.00,90.00,转账", f"{start},进,10.00,100.00,转账") == 2
+
+
+def left_out_pairs(*rows):
+    lines = [f"2026-01-02 {hour:02}:00:00,SYN-A1,SYN-B1,{flag},10.00,,{note},{serial}" for hour, (flag, note, serial) in enumerate(rows, 8)]
+    item, source = registered(table(PLAIN + ",摘要,交易流水号", *lines))
     for record in source.records:
-        if record["source_row"] in (3, 4):
-            record.update(disposition="non_transaction", reason_code="reversal_pair", flow_id=None)
+        record.update(disposition="non_transaction", reason_code="reversal_pair", flow_id=None)
     report = tool.reconcile([item], {}, source)
-    return {code for code in (*report.wrong, *report.review) if code.startswith("pair")}
+    return {code: count for code, count in (*report.wrong.items(), *report.review.items()) if code.startswith("pair")}
 
 
-OWN, OUT, BACK = "SYN-A1,SYN-B1", "出,10.00,90.00", "进,10.00,100.00"
+def test_every_pair_needs_its_own_word_and_two_rows():
+    paid, back = ("出", "转账", 1), ("进", "冲正", 2)
+    assert left_out_pairs(paid, back, ("出", "转账", 3), ("进", "冲正", 4)) == {}
+    assert left_out_pairs(paid, back, ("出", "转账", 3), ("进", "转账", 4)) == {"pair_without_words": 2}
+    assert left_out_pairs(back) == {"pair_incomplete": 1}
+    assert left_out_pairs(paid, back, ("进", "冲正", 4)) == {"pair_incomplete": 1}
 
 
-@pytest.mark.parametrize("first, second, found", [
-    (f"02 10:00:00,{OWN},{OUT},,1234", f"02 10:00:01,{OWN},{BACK},,1234", set()),
-    (f"02 10:00:00,{OWN},{OUT},,1", f"02 10:01:00,{OWN},{BACK},,2", {"pair_without_evidence"}),               # 对方相同、两分钟内不够
-    (f"02 10:00:00,{OWN},{OUT},,1", f"02 10:05:00,{OWN},{BACK},,2", {"pair_without_evidence"}),
-    (f"02 10:00:00,{OWN},{OUT},,1", f"02 10:01:00,SYN-A1,SYN-B2,{BACK},,2", {"pair_without_evidence"}),
-    (f"02 10:00:01,{OWN},{OUT},,1234", f"02 10:00:00,{OWN},{BACK},,1234", {"pair_without_evidence"}),         # 到账后转出
-    (f"02 10:00:00,{OWN},{OUT},,1234", f"02 10:00:00,{OWN},{BACK},,1234", set()),                             # 同刻，看邻行
-    (f"02 10:00:00,{OWN},{OUT},,1234", f"02 10:00:01,{OWN},进,10.00,500.00,,1234", {"pair_without_evidence"}),  # 活期、定期各有余额
-    (f"02 10:00:00,{OWN},{OUT},,1234", f"20 10:00:00,{OWN},{BACK},,1234", {"pair_by_short_serial"}),
-    (f"02 10:00:00,{OWN},{OUT},,20260102123456", f"20 10:00:00,{OWN},{BACK},,20260102123456", set()),
-    (f"02 10:00:00,{OWN},{OUT},,1234", f"20 10:00:00,{OWN},进,10.00,500.00,冲正,1234", {"pair_by_remark_only"}),
-    (f"02 10:00:00,{OWN},{OUT},,20260102123456", f"20 10:00:00,{OWN},进,10.00,500.00,冲正,20260102123456", set()),
-    (f"02 10:00:00,{OWN},{OUT},,1234", f"05 10:00:00,{OWN},{BACK},冲正,1234", set()),                           # 写明冲正，余额也退回
-    (f"02 10:00:00,{OWN},{OUT},,1234", f"03 10:00:00,{OWN},进,10.00,500.00,冲正,1234", {"pair_by_remark_only"}),
-    (f"02 10:00:00,{OWN},{OUT},,1234", f"03 10:00:00,{OWN},进,10.00,500.00,,1234", {"pair_without_evidence"}),
-    (f"02 10:00:00,{OWN},{OUT},,1234", f"05 10:00:00,{OWN},进,10.00,500.00,冲正 原流水号1234,5678", {"pair_by_remark_only"}),          # 摘要自己写的原流水号不作证
-    (f"02 10:00:00,{OWN},{OUT},,1234", f"02 10:00:01,SYN-A1,SYN-B2,{BACK},,1234", {"pair_without_evidence"}),       # 对方不同
-    (f"02 23:59:45,{OWN},{OUT},,1", f"03 00:00:15,{OWN},{BACK},,2", {"pair_without_evidence"})])
-def test_a_pair_without_words_needs_money_paid_and_then_returned(first, second, found):
-    before = f"2026-01-01 10:00:00,{OWN},进,1.00,100.00,,9"
-    assert pair_codes(before, f"2026-01-{first}", f"2026-01-{second}") == found
-
-
-def test_a_remark_alone_is_no_ground_for_leaving_two_rows_out():
-    """摘要、备注多由往来人员自填（用户 2026-12-24）：须有状态或类型栏、负数、余额或长流水号佐证。"""
-    def found(head, paid, back, serial="1234"):
-        rows = [f"2026-01-02 10:00:0{second},{OWN},{row},{serial}" for second, row in enumerate((paid, back))]
-        item, source = registered(table(f"{PLAIN},{head},交易流水号", *rows))
-        for record in source.records:
-            record.update(disposition="non_transaction", reason_code="reversal_pair", flow_id=None)
-        return {code for code in tool.reconcile([item], {}, source).wrong if code.startswith("pair")}
-
-    paid, back = "出,10.00,90.00,转账", "进,10.00,500.00,冲正"
-    for head in ("摘要", "摘要说明", "备注", "附言", "用途"):
-        assert found(head, paid, back) == {"pair_by_remark_only"}
-    for head in ("交易类型", "冲正状态", "交易名称"):
-        assert found(head, paid, back) == set()
-    assert found("摘要", paid, back, "20260102123456") == set()
-    assert found("摘要", paid, "进,10.00,100.00,冲正") == set()
-    assert found("摘要", paid, "出,-10.00,500.00,冲正") == set()
-    for head in ("交易描述", "商品名称", "交易备注类型"):
-        assert found(head, paid, back) == {"pair_by_remark_only"}
-    assert found("冲正状态说明", paid, back) == set()
-    for head in ("交易结果", "处理结果"):
-        assert found(head, paid, back.replace("冲正", "已冲正")) == set()
-    assert (found("摘要", paid, back, "12345678"), found("摘要", paid, back, "123456789")) == ({"pair_by_remark_only"}, set())
-
-
-def test_remarks_do_not_vouch_for_groups_days_or_other_orders():
-    def found(*rows, head="摘要"):
-        lines = [f"2026-01-{day}:00,SYN-A1,{peer},{flag},10.00,{left},{note},{serial}" for day, peer, flag, left, note, serial in rows]
-        item, source = registered(table(f"{PLAIN},{head},交易流水号", *lines))
-        for record in source.records:
-            record.update(disposition="non_transaction", reason_code="reversal_pair", flow_id=None)
-        report = tool.reconcile([item], {}, source)
-        return {code: count for code, count in (*report.wrong.items(), *report.review.items()) if code.startswith("pair")}
-
-    paid, back = ("02 08:00", "SYN-B1", "出", "", "转账", 1), ("02 09:00", "SYN-B1", "进", "", "冲正", 2)
-    again = ("02 10:00", "SYN-B1", "出", "", "转账", 3), ("02 11:00", "SYN-B1", "进", "", "冲正", 4)
-    assert found(paid, back, *again) == {"pair_by_remark_only": 2}
-    assert found(paid, back, again[1]) == {"pair_by_remark_only": 2}
-    assert found(back) == {"pair_by_remark_only": 1}
-    assert found(paid, back, *again, head="交易类型") == {}
-    assert found(("02 08:00", "SYN-B1", "出", "90.00", "转账", 1), ("02 09:00", "SYN-B1", "进", "100.00", "冲正", 2), *again) == {"pair_by_remark_only": 1}
-    flags = [(*row[:4], f"{flag},{row[4]}", row[5]) for flag, row in zip("是是否否", (paid, (*back[:4], "转账", 2), *again))]
-    assert found(*flags, head="冲正标志,摘要") == {"pair_by_remark_only": 1}       # 写明的一对不替别的行作保
-    assert found(*flags[:2], flags[3], head="冲正标志,摘要") == {"pair_by_remark_only": 1}
-    early = ("02 07:00", "SYN-B1", "进", "100.00", "冲正", 9)
-    assert found(early, ("02 08:00", "SYN-B1", "出", "90.00", "转账", 1), ("02 09:00", "SYN-B1", "进", "100.00", "冲正", 2)) == {"pair_by_remark_only": 1}
-    long = [("02 08:00", "SYN-B1", "出", "", "转账", 123456789), ("02 09:00", "SYN-Z9", "进", "", "冲正", 123456789)]
-    assert found(*long) == {"pair_by_remark_only": 1}
-    income = ("02 08:00", "SYN-B1", "进", "100.00", "转账", 1), ("02 08:05", "SYN-B1", "出", "90.00", "冲正", 2)
-    assert found(*income) == {"pair_income_then_payment": 1}
-    assert found(("02 08:00", "SYN-B1", "出", "90.00", "转账", 1), ("20 08:00", "SYN-Z9", "进", "100.00", "冲正", 2)) == {"pair_by_remark_only": 1}
+def test_a_word_on_a_counted_row_is_listed_when_the_other_side_is_there():
+    def listed(*rows):
+        return report_of(table(PLAIN + ",摘要", *(f"2026-01-02 1{hour}:00:00,SYN-A1,{row}" for hour, row in enumerate(rows)))).review["cancel_word_counted"]
+    assert listed("SYN-B1,出,10.00,90.00,转账", "SYN-B1,进,10.00,100.00,冲正") == 1
+    for note in ("退汇", "退款", "未冲正", "转账"):
+        assert listed("SYN-B1,出,10.00,90.00,转账", f"SYN-B1,进,10.00,100.00,{note}") == 0
+    assert listed("SYN-B1,出,10.00,90.00,转账", "SYN-B2,进,10.00,100.00,冲正") == 0
+    assert listed("SYN-B1,出,10.00,90.00,转账", "SYN-B1,进,11.00,101.00,冲正") == 0
 
 
 def test_parties_are_compared_by_name_or_by_the_two_ends():
     def found(head, *rows):
-        return pairs_reported(head + ",交易流水号", *(f"2026-01-02 10:00:{second},{row}" for second, row in zip(("00", "30"), rows)))
+        [region] = tool.regions(tables("a.csv", table(head + ",交易流水号", *(f"2026-01-02 10:00:{second},{row}" for second, row in zip(("00", "30"), rows))))[0])
+        return 2 if tool._same_party((2, region), (3, region)) is False else 0
     named = "交易时间,本方账号,对方户名,收付标志,交易金额,账户余额"
     assert found(named, "SYN-A1,甲公司,出,10.00,90.00,1", "SYN-A1,甲公司,进,10.00,100.00,1") == 0
     assert found(named, "SYN-A1,甲公司,出,10.00,90.00,1", "SYN-A1,乙公司,进,10.00,100.00,1") == 2
@@ -554,20 +496,6 @@ def test_parties_are_compared_by_name_or_by_the_two_ends():
     assert found(ends, "SYN-A1,SYN-A1,SYN-B1,10.00,90.00,1", "SYN-A1,SYN-B1,SYN-A1,10.00,100.00,1") == 0
 
 
-def test_two_pairs_of_one_amount_are_told_apart():
-    def rows(last):
-        return [f"2026-01-{day} 10:00:{clock},SYN-A1,SYN-B1,{flag},10.00,{left},{serial}" for day, clock, flag, left, serial in
-                (("02", "00", "出", "90.00", 1), ("02", "30", "进", "100.00", 1), ("03", "00", "出", "90.00", 1), ("03", "30", "进", "100.00", last))]
-    assert pairs_reported(PLAIN + ",交易流水号", *rows(1)) == 0
-    assert pairs_reported(PLAIN + ",交易流水号", *rows(2)) == 2
-
-
-def test_a_pair_at_one_moment_with_no_neighbour_is_listed():
-    rows = f"2026-01-02 10:00:00,{OWN},{OUT},,1234", f"2026-01-02 10:00:00,{OWN},{BACK},,1234"
-    assert pair_codes(f"2026-01-01 10:00:00,{OWN},进,1.00,,,9", *rows) == {"pair_order_unclear"}
-    assert pair_codes(f"2026-01-01 10:00:00,{OWN},进,1.00,90.00,,9", *rows) == {"pair_without_evidence"}
-
-
 def test_one_proved_pair_does_not_vouch_for_another_of_the_same_amount():
     rows = [("出", "已冲正", 7), ("进", "冲正", 7), ("出", "转账", 8), ("进", "转账", 8)]
     lines = [f"2026-01-02 10:00:00,SYN-A1,SYN-B1,{flag},10.00,,{note},{serial}" for flag, note, serial in rows]
@@ -583,7 +511,7 @@ def given_back(*rows, head=PLAIN + ",摘要"):
 
 @pytest.mark.parametrize("amount", ["10.00", "-10.00"])
 def test_a_debit_given_back_is_counted_on_neither_side(amount):
-    rows = day_by_day(("出", "5.00", "100.00", ""), ("出", "10.00", "90.00", "转账"), ("出", amount, "100.00", "转账退汇"), ("出", "7.00", "93.00", ""), ("进", "1.00", "94.00", ""))
+    rows = day_by_day(("出", "5.00", "100.00", ""), ("出", "10.00", "90.00", "转账"), ("出", amount, "100.00", "转账冲正"), ("出", "7.00", "93.00", ""), ("进", "1.00", "94.00", ""))
     for lines in (rows, rows[::-1]):
         item, source = registered(table(PLAIN + ",摘要", *lines))
         pair = [record for record, line in zip(source.records, lines) if line in rows[1:3]]
@@ -599,55 +527,48 @@ def test_a_debit_given_back_is_counted_on_neither_side(amount):
 def test_rows_of_one_moment_written_out_of_order_are_no_give_back():
     fees = [f"2026-01-02 10:00:00,SYN-A1,SYN-B1,出,5.00,{left}.00,手续费" for left in (995, 990, 985, 975, 980)]
     assert given_back("2026-01-01 10:00:00,SYN-A1,SYN-B1,进,1.00,1000.00,", *fees, "2026-01-03 10:00:00,SYN-A1,SYN-B1,进,1.00,976.00,") == {}
-    paid = [f"2026-01-02 10:00:00,SYN-A1,SYN-B1,出,5.00,{left}.00," for left in (995, 1000)]
+    paid = [f"2026-01-02 10:00:00,SYN-A1,SYN-B1,出,5.00,{left}.00,{note}" for left, note in ((995, ""), (1000, "冲正"))]
     ends = "2026-01-01 10:00:00,SYN-A1,SYN-B1,进,1.00,1000.00,", "2026-01-03 10:00:00,SYN-A1,SYN-B1,进,1.00,1001.00,", "2026-01-04 10:00:00,SYN-A1,SYN-B1,进,1.00,1002.00,"
     assert given_back(ends[0], *paid, *ends[1:]) == {3: "rebound", 4: "rebound"}
-    assert given_back(ends[0], paid[0], paid[1].replace("SYN-B1", "SYN-B2"), *ends[1:]) == {4: "rebound_unproven"}
+    assert given_back(ends[0], paid[0], paid[1].replace("SYN-B1", "SYN-B2"), *ends[1:]) == {}
+    assert given_back(ends[0], paid[0], paid[1].replace("冲正", ""), *ends[1:]) == {}      # 没有字样，余额退回也不算
 
 
 def test_a_debit_may_be_given_back_a_few_rows_later_to_the_same_party():
     rows = [("出", "5.00", "100.00", ""), ("出", "10.00", "90.00", ""), ("出", "7.00", "83.00", ""), ("出", "10.00", "93.00", ""), ("进", "1.00", "94.00", "")]
     lines = day_by_day(*rows)
-    assert given_back(*lines) == {5: "rebound_unproven"}       # 隔了一天又没有别的依据
-    lines[3] += "退汇"
+    for note in ("", "退汇", "退款"):
+        assert given_back(*lines[:3], lines[3] + note, lines[4]) == {}
+    lines[3] += "冲正"
     assert given_back(*lines) == {3: "rebound", 5: "rebound"}
     assert given_back(*lines[:3], lines[3].replace("SYN-B1", "SYN-B2"), lines[4]) == {}
     assert given_back(*lines[:4], lines[4].replace("94.00", "84.00")) == {}
 
 
-@pytest.mark.parametrize("day,clock,serial,why", [("20", "10:00:00", "99", "rebound_unproven"), ("20", "10:00:00", "88", "rebound_unproven"), ("03", "11:00:00", "88", "rebound"), ("03", "10:01:30", "99", "rebound")])
-@pytest.mark.parametrize("party", ["对方户名", "对方账号"])
-def test_a_later_give_back_needs_the_serial_or_two_minutes(party, day, clock, serial, why):
-    head = f"交易时间,本方账号,{party},收付标志,交易金额,账户余额,交易流水号"
-    lines = ["2026-01-02 10:00:00,SYN-A1,甲公司,出,5.00,100.00,1", "2026-01-03 10:00:00,SYN-A1,甲公司,出,10.00,90.00,88", "2026-01-03 10:00:30,SYN-A1,乙公司,出,7.00,83.00,2",
-             f"2026-01-{day} {clock},SYN-A1,甲公司,出,10.00,93.00,{serial}", "2026-01-21 10:00:00,SYN-A1,甲公司,进,1.00,94.00,3"]
-    assert given_back(*lines, head=head)[5] == why
-
-
 def test_a_break_between_the_two_rows_proves_no_give_back():
     head = PLAIN + ",摘要,交易流水号"
     lines = ["2026-01-02 09:00:00,SYN-A1,SYN-B1,进,5.00,100.00,,1", "2026-01-02 10:00:00,SYN-A1,SYN-B1,出,10.00,90.00,,2", "2026-01-02 10:00:20,SYN-A1,SYN-B2,出,7.00,83.00,,3",
-             "2026-01-02 10:01:00,SYN-A1,SYN-B1,出,10.00,93.00,,4", "2026-01-02 11:00:00,SYN-A1,SYN-B2,进,1.00,94.00,,5"]
+             "2026-01-02 10:01:00,SYN-A1,SYN-B1,出,10.00,93.00,冲正,4", "2026-01-02 11:00:00,SYN-A1,SYN-B2,进,1.00,94.00,,5"]
     assert given_back(*lines, head=head) == {3: "rebound", 5: "rebound"}
     broken = [lines[0], lines[1], lines[2].replace("83.00", "40.00"), lines[3].replace("93.00", "50.00"), lines[4].replace("94.00", "51.00")]
-    assert given_back(*broken, "2026-01-02 12:00:00,SYN-A1,SYN-B2,进,1.00,52.00,,6", head=head) == {5: "rebound_unproven"}
+    assert given_back(*broken, "2026-01-02 12:00:00,SYN-A1,SYN-B2,进,1.00,52.00,,6", head=head) == {}
 
 
 def test_a_book_of_payments_only_proves_no_give_back():
     def rows(note):
         return ("出", "5.00", "100.00", ""), ("出", "10.00", "90.00", ""), ("出", "10.00", "100.00", note), ("出", "7.00", "93.00", ""), ("出", "3.00", "90.00", "")
     into = "进", "1.00", "91.00", ""
-    assert given_back(*day_by_day(*rows("退汇"))) == {4: "rebound_unproven"}
-    assert given_back(*day_by_day(*rows("退汇"), into)) == {3: "rebound", 4: "rebound"}
-    assert given_back(*day_by_day(*rows(""), into)) == {4: "rebound_unproven"}      # 隔了一天，也可能是中间漏了一笔两倍金额的收入
+    assert given_back(*day_by_day(*rows("冲正"))) == {}
+    assert given_back(*day_by_day(*rows("冲正"), into)) == {3: "rebound", 4: "rebound"}
+    assert given_back(*day_by_day(*rows(""), into)) == {}      # 没有字样，也可能是中间漏了一笔两倍金额的收入
 
 
 def test_what_the_balances_cannot_settle_is_no_give_back():
     assert given_back(*day_by_day(("出", "5.00", "100.00", ""), ("出", "10.00", "90.00", ""), ("出", "10.00", "80.00", ""))) == {}
     assert given_back(*day_by_day(("出", "5.00", "100.00", ""), ("出", "10.00", "90.00", ""), ("进", "10.00", "100.00", ""))) == {}
-    # 被冲那笔前面断了一处：不能认定，也不能计入
-    assert given_back(*day_by_day(("出", "5.00", "300.00", ""), ("出", "10.00", "90.00", ""), ("出", "10.00", "100.00", ""), ("出", "7.00", "93.00", ""),
-                                  ("进", "1.00", "94.00", ""), ("进", "2.00", "96.00", ""))) == {4: "rebound_unproven"}
+    # 被冲那笔前面断了一处：不能认定
+    assert given_back(*day_by_day(("出", "5.00", "300.00", ""), ("出", "10.00", "90.00", ""), ("出", "10.00", "100.00", "冲正"), ("出", "7.00", "93.00", ""),
+                                  ("进", "1.00", "94.00", ""), ("进", "2.00", "96.00", ""))) == {}
 
 
 def test_rows_left_out_without_anything_counted():
