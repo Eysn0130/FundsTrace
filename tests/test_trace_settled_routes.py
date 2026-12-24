@@ -553,8 +553,18 @@ def test_a_record_of_the_account_far_from_the_step_decides_it_again(client, make
     assert tracing.refresh(cid) and _kept(client, cid, anchor) == before
 
 
+def _by_card(client, cid):
+    """A payment that names its card alone may be of any account."""
+    from test_folder_evidence import accepted, table, transaction
+    accepted(client, cid, [("flows.csv", table("transaction", [transaction(**{
+        "交易账号": "", "交易金额": "50.00", "交易余额": "7.00", "交易时间": "2026-05-01 10:30:30", "交易流水号": "SYN-CARD"})]))])
+    assert [row["state"] for row in db.q_raw("select state from resolved_endpoints where case_id=? and role='self' and state<>'resolved'",
+                                             [cid])] == ["card_only"]
+
+
 @pytest.mark.parametrize("limit", [10, 0], ids=["at once", "past the limit"])
-def test_a_far_record_leaves_what_a_package_brought_as_the_refresh_does(client, make_case, monkeypatch, limit):
+@pytest.mark.parametrize("own", [True, False], ids=["the account's", "a card's"])
+def test_a_far_record_leaves_what_a_package_brought_as_the_refresh_does(client, make_case, monkeypatch, limit, own):
     from app.services import tracing
     cid, ids, _ = _case(client, make_case, _sealed(0))
     trace(client, cid, ids[B, A, "100.03"])
@@ -563,7 +573,7 @@ def test_a_far_record_leaves_what_a_package_brought_as_the_refresh_does(client, 
     brought = _kept(client, other, anchor)
     assert brought[0] == ["no_exact_amount"] and len(brought[1]) == 2
     monkeypatch.setattr(tracing, "BATCH_STEP_LIMIT", limit)
-    imported(client, other, statement(A, FAR), "later.csv")
+    imported(client, other, statement(A, FAR), "later.csv") if own else _by_card(client, other)
     assert _kept(client, other, anchor) == brought
     tracing.mark_stale(other)
     assert tracing.refresh(other) and _kept(client, other, anchor) == brought
@@ -571,17 +581,12 @@ def test_a_far_record_leaves_what_a_package_brought_as_the_refresh_does(client, 
 
 @pytest.mark.parametrize("opening", [1000, 0], ids=["bounded", "drawn"])
 def test_a_record_of_no_settled_account_decides_the_step_again(client, make_case, opening):
-    """A payment that names its card alone may be of any account."""
     from app.services import tracing
-    from test_folder_evidence import accepted, table, transaction
     cid, ids, _ = _case(client, make_case, _sealed(opening))
     anchor = ids[B, A, "100.03"]
     trace(client, cid, anchor)
     before = _kept(client, cid, anchor)
-    accepted(client, cid, [("flows.csv", table("transaction", [transaction(**{
-        "交易账号": "", "交易金额": "50.00", "交易余额": "7.00", "交易时间": "2026-05-01 10:30:30", "交易流水号": "SYN-CARD"})]))])
-    assert [row["state"] for row in db.q_raw("select state from resolved_endpoints where case_id=? and role='self' and state<>'resolved'",
-                                             [cid])] == ["card_only"]
+    _by_card(client, cid)
     found = _kept(client, cid, anchor)
     assert found == (["no_exact_amount"], set()) != before and not graph(client, cid)["trace_stale"]
     tracing.mark_stale(cid)

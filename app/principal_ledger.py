@@ -17,12 +17,12 @@ MAX_WITNESS_CELLS = 500_000
 POLICY = "source-evidence-book-ledger-v4"
 EVIDENCE_LIMITATIONS = ("ledger_coverage_unknown", "credit_availability_unknown", "funds_availability_unknown")
 UNKNOWN_CURRENCIES = ("", "unknown", "未知", "未知币种", "n/a", "none", "null", "nan")
-# Parameters: start, end, start, start. An unqualified midnight on the start
-# day may be a date-only entry posted inside the interval; callers that can
-# read its source evidence drop the ones proved to be a time of day.
 # An own end ``s`` that no accounting ledger ``e`` is known to be: it may be of any.
 UNSETTLED = """(s.state<>'resolved' or coalesce(e.kind,'') not in ('account','subaccount')
                or coalesce(json_extract_string(e.details_json,'$.status'),'') not in ('resolved','name_conflict'))"""
+# Parameters: start, end, start, start. An unqualified midnight on the start
+# day may be a date-only entry posted inside the interval; callers that can
+# read its source evidence drop the ones proved to be a time of day.
 _WINDOW = """(coalesce(f.trade_time_utc,f.trade_time) between ? and ? or coalesce(f.trade_time_utc,f.trade_time) is null
             or (f.trade_time_utc is null and f.trade_time=date_trunc('day',f.trade_time)
                 and f.trade_time>=date_trunc('day',?::timestamp) and f.trade_time<?))"""

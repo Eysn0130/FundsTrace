@@ -949,8 +949,7 @@ def _differ(case_id, watched, *, but=None):
             where ends or ?""", [whole])} | {account for _, account in watched["cards"] ^ _cards(case_id, accounts)} | (
                 watched["kept"] ^ _kept_ledgers(case_id, accounts)) | (
                 # Main only now: no change was followed for the steps the user traced from it while it was none.
-                _mains(case_id) - watched["mains"]) | (
-                {row["account"] for row in _routed(case_id)} if watched["open"] != _open_records(case_id) else set())
+                _mains(case_id) - watched["mains"])
         moved = {row["account"] for row in db.q_raw(f"select distinct unnest([{ends}]) account from trace_moved where ends or sources")}
     finally:
         with contextlib.suppress(Exception):
@@ -961,6 +960,8 @@ def _differ(case_id, watched, *, but=None):
                 "clock": transaction_time.clock(row), "own": row["self_account"],
                 "zoned": row["trade_time_utc"] is not None} for row in rows]
     changed += [{"accounts": {account}, "clock": None, "own": None, "zoned": False} for account in sorted(every - {None, ""})]
+    if watched["open"] != _open_records(case_id):
+        changed.append({"accounts": {row["account"] for row in _routed(case_id)}, "clock": None, "own": None, "zoned": False, "whole": True})
     # The one thing a step reads of the ledgers of others: whether one may name whom its own row does not.
     from .decisions import trace_route
     if rows := sorted(watched["rivals"] ^ trace_route.rivalled(case_id)):
@@ -1490,6 +1491,8 @@ def _reachable(case_id, requests, changed, gone):
         relevant = [item for item in changed if account in item["accounts"]]
         if not relevant:
             continue
+        # One of another ledger bears on a whole ledger alone.
+        relevant = [item for item in relevant if not item.get("whole")]
         at = transaction_time.clock(anchor)
         if at is None or any(item["clock"] is None for item in relevant):
             found.append((request, anchor, account))
