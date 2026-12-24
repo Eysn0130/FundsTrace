@@ -264,3 +264,18 @@ for (const second of ['answers', 'fails']) {
     assert.equal(h.warnings.length, 1);
   });
 }
+
+test('files whose copies were kept are not asked for again: the import opens and goes on', async () => {
+  const kept = (name, position) => ({ ...entry(name), position, staged: true });
+  const h = harness(undefined, undefined, owedPorts([], () => [kept('b.csv', 1), kept('c.csv', 2)]));
+  await h.api.restore(); await turns();
+  assert.deepEqual(h.warnings, ['上次没有导完的 2 项正在接着导入。']);
+  assert.equal(h.mounted.length, 1);
+});
+
+test('behind a file that must be chosen again the kept ones of its selection are asked for too', async () => {
+  const kept = (name, position, group = 'f'.repeat(32)) => ({ ...entry(name), position, staged: true, group_id: group });
+  const h = harness(undefined, undefined, owedPorts([], () => [{ ...entry('b.csv'), position: 1 }, kept('c.csv', 2), kept('x.csv', 0, 'a'.repeat(32))]));
+  await h.api.restore(); await turns();
+  assert.deepEqual(h.warnings, ['上次有 2 项没有导完，请重新选择。']);
+});

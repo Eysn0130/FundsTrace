@@ -1378,7 +1378,15 @@ class ImportIntakeEntry(ContractModel):
     # an archive were committed and the rest wait in the import records. settled: it answers in the import records.
     state: Literal["missing", "working", "partial", "settled"]
     import_ids: list[str]
+    staged: bool = False
     files: list[ImportIntakeFile]
+
+
+class ImportIntakeStored(ContractModel):
+    case_id: Identifier
+    entry_id: str
+    ordinal: int
+    stored: bool
 
 
 class ImportIntakeList(ContractModel):

@@ -74,7 +74,7 @@ export function createImportWorkflow(options) {
   const current = (item, token) => alive() && items.includes(item) && item.request === token;
   const active = item => ['uploading', 'previewing', 'committing', 'polling'].includes(item.phase);
   function publish() {
-    snapshot = { items: items.map(({ files, clockStart, timed, autoCancelled, prepared, autoSubmit, ...item }) => ({ ...item })), selectedId, reading, running, stopped, error, dataVersion, withdrawing };
+    snapshot = { items: items.map(({ files, clockStart, timed, autoCancelled, prepared, autoSubmit, copy, ...item }) => ({ ...item })), selectedId, reading, running, stopped, error, dataVersion, withdrawing };
     for (const listener of listeners) listener();
   }
   function task(item) {
@@ -448,12 +448,21 @@ export function createImportWorkflow(options) {
           let value;
           try {
             const progress = previewId ? [previewId] : [];
-            value = prepared ?? (item.directory ? await options.client.previewDirectory(selected, lifetime.signal, ...progress)
+            const kept = !prepared && item.entry && (item.kept || await item.copy);
+            if (!current(item, token)) return;
+            if (kept) {
+              try { value = await previewKept(item, token, previewId); item.binding = { done: true }; }
+              catch (failure) { if (failure?.code !== 'import_intake_not_staged' || !selected.length) throw failure; }
+            }
+            value ??= prepared ?? (item.directory ? await options.client.previewDirectory(selected, lifetime.signal, ...progress)
               : await options.client.preview(selected[0], lifetime.signal, ...progress));
           } finally { unwatch(); }
           if (!current(item, token)) return;
           accept(item, value);
-          if (item.entry && !prepared) {
+          if (item.entry && !prepared && item.binding?.done) {
+            // Previewed from its kept copy: the service bound it there.
+            for (const row of items) if (row.entry === item.entry) row.binding = item.binding;
+          } else if (item.entry && !prepared) {
             // Every batch made from this file answers for the same line of the list.
             const binding = { ids: [value.import_id, ...(value.next_batches ?? []).map(batch => batch.import_id)], automatic: value.automatic === true, done: false };
             for (const row of items) if (row === item || row.entry === item.entry) row.binding = binding;
@@ -495,10 +504,17 @@ export function createImportWorkflow(options) {
       try {
         const owed = await client.pending(lifetime.signal);
         if (!alive() || owed.case_id !== options.target.caseId) return;
+        // An entry whose bytes were kept goes on by itself, in its place. Behind one that must be chosen again the
+        // rest of that selection waits to be chosen too: what a later file books depends on the earlier ones.
+        const held = new Set();
         const lines = owed.items.filter(entry => ['missing', 'partial'].includes(entry.state) && !items.some(item => item.entry?.entry_id === entry.entry_id))
-          .map(entry => Object.assign(makeItem(entry.name), { phase: 'failed', error: entry.state === 'partial' ? PARTIAL_MESSAGE : OWED_MESSAGE,
-            entry, owed: true, directory: entry.directory, materialGroupId: entry.group_id,
-            sizeBytes: entry.files.reduce((total, file) => total + file.size_bytes, 0) }));
+          .map(entry => {
+            const goesOn = entry.state === 'missing' && entry.staged && !!client.preview && !!client.forget && !held.has(entry.group_id);
+            if (!goesOn) held.add(entry.group_id);
+            return Object.assign(makeItem(entry.name), goesOn ? { kept: true } : { phase: 'failed', owed: true,
+              error: entry.state === 'partial' ? PARTIAL_MESSAGE : OWED_MESSAGE }, { entry, directory: entry.directory,
+              materialGroupId: entry.group_id, sizeBytes: entry.files.reduce((total, file) => total + file.size_bytes, 0) });
+          });
         if (!lines.length) return;
         items = [...lines, ...items];
         if (selectedId === null) selectedId = lines[0].id;
@@ -543,6 +559,50 @@ export function createImportWorkflow(options) {
     }
     return [...again.map(({ item }) => item), ...fresh];
   }
+  // The bytes follow the list, one file after another and without holding up the first import: an entry whose copy
+  // is kept can go on by itself after a stop. Where a copy cannot be kept the file is read directly, as before.
+  function keepCopies(chosen) {
+    const client = selections();
+    if (!client?.store || !client.preview || !client.forget) return;
+    let previous = Promise.resolve();
+    for (const item of chosen) {
+      const files = item.files, entry = item.entry;
+      item.copy = previous = previous.then(async () => {
+        if (!alive() || !items.includes(item)) return false;
+        try {
+          for (const file of files) {
+            const ordinal = entry.files.findIndex(listed => listed.relative_name === (file.webkitRelativePath || file.name));
+            if (ordinal < 0) return false;
+            if (item.phase === 'skipped' || item.stoppedByUser) return false;
+            await client.store(entry.entry_id, ordinal, file, lifetime.signal);
+          }
+          if (item.phase === 'skipped' || item.stoppedByUser) { forgetStopped(); return false; }
+          return true;
+        } catch { return false; }
+      });
+    }
+  }
+  // Files the user stopped are not gone on with by themselves after a restart: their copies are given up, and
+  // the lines stay to be chosen again.
+  function forgetStopped() {
+    const client = selections();
+    if (!client?.forget) return;
+    for (const entry of new Set(items.filter(item => item.entry && (item.phase === 'skipped' || item.stoppedByUser)).map(item => item.entry))) {
+      void client.forget(entry.entry_id, lifetime.signal).catch(() => {});
+    }
+  }
+  async function previewKept(item, token, previewId) {
+    // The service takes the files of one case in the order they were chosen: while an earlier one is still being
+    // committed (the redo after a stop included) this one waits its turn.
+    for (;;) {
+      try { return await selections().preview(item.entry.entry_id, lifetime.signal, ...(previewId ? [previewId] : [])); }
+      catch (failure) {
+        if (failure?.code !== 'import_intake_wait' || !current(item, token)) throw failure;
+        await new Promise(resolve => setTimeout(resolve, options.intakeWaitMs ?? 1000));
+        if (!current(item, token)) throw failure;
+      }
+    }
+  }
   async function receive(read, directory, append) {
     if (!alive() || reading || withdrawing || (!append && (running || items.some(item => active(item) || item.phase === 'unknown' && item.importId)))) return;
     if (append && items.some(item => item.phase === 'unknown' && !item.importId)) {
@@ -570,6 +630,7 @@ export function createImportWorkflow(options) {
       // Lines still owed stay in the list until their file is chosen again or they are removed.
       items = append ? [...items, ...ordered] : [...items.filter(item => item.owed), ...ordered];
       if (!append || selectedId === null || !items.some(item => item.id === selectedId)) selectedId = ordered[0].id;
+      keepCopies(ordered);
       // A fresh selection authorizes those files only. Previously skipped files stay skipped.
       stopped = false;
     } catch (failure) { if (alive() && token === intake) error = failure.message; }
@@ -710,7 +771,7 @@ export function createImportWorkflow(options) {
     if (started || !alive()) return;
     started = true;
     const source = options.resume;
-    if (!source) { await loadOwed(); return; }
+    if (!source) { await loadOwed(); await drain(); return; }
     if (source.case_id !== options.target.caseId || source.surface !== (options.surface || 'v1')) { error = '导入记录与当前案件工作区不一致。'; publish(); return; }
     const item = makeItem(source.filename); item.resume = source; item.importId = source.import_id;
     const saved = source.request || source;
@@ -809,7 +870,10 @@ export function createImportWorkflow(options) {
   return {
     snapshot: () => snapshot,
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
-    start, stop, query, reviewReference, withdraw, dispose, confirmColumns,
+    // What was not committed when the user stopped waits for the user from then on, in this window and the next.
+    stop: () => { for (const item of items) if (item.entry && ['queued', 'uploading', 'previewing', 'ready'].includes(item.phase)) item.stoppedByUser = true;
+      stop(); forgetStopped(); },
+    start, query, reviewReference, withdraw, dispose, confirmColumns,
     reviewMapping: id => prepareReplacement(id, { manual_review: true }),
     repreview: id => repreview(id),
     checkColumns(id, checked) {

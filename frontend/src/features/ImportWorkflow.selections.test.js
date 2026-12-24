@@ -233,3 +233,122 @@ test('when a later part of the list cannot be kept, the part already kept is sto
     expect(flow.snapshot().items.filter(item => item.owed)).toHaveLength(0);
   } finally { flow.dispose(); }
 });
+
+// ---- going on from kept copies ---------------------------------------------------------------------------------
+function keeping(options = {}) {
+  const base = service(), stored = new Set();
+  const { client, calls, entries } = base;
+  let waits = options.waits ?? 0;
+  client.selections.store = async (entryId, ordinal, chosen) => {
+    calls.push(['store', entryId, ordinal, chosen.name]);
+    if (options.full?.(chosen)) throw Object.assign(new Error('暂存空间不足'), { code: 'import_staging_unavailable', status: 507 });
+    stored.add(`${entryId}/${ordinal}`);
+    return { case_id: '1', entry_id: entryId, ordinal, stored: true };
+  };
+  client.selections.forget = async entryId => { calls.push(['forget', entryId]); for (const key of [...stored]) if (key.startsWith(entryId + '/')) stored.delete(key); return client.selections.pending(); };
+  client.selections.preview = async entryId => {
+    const entry = entries.find(row => row.entry_id === entryId);
+    if (!entry.files.every((_, ordinal) => stored.has(`${entryId}/${ordinal}`))) throw Object.assign(new Error('需要重新选择'), { code: 'import_intake_not_staged', status: 409 });
+    if (waits-- > 0) { calls.push(['wait', entry.name]); throw Object.assign(new Error('前一个文件尚未导完'), { code: 'import_intake_wait', status: 409 }); }
+    calls.push(['kept-preview', entry.name]);
+    const value = await client.preview({ name: entry.name });
+    calls.pop();
+    entry.import_ids = [value.import_id];
+    return value;
+  };
+  const pending = client.selections.pending;
+  client.selections.pending = async () => { const list = await pending();
+    return { ...list, items: list.items.map(entry => ({ ...entry, staged: entry.state === 'missing' && entry.files.every((_, ordinal) => stored.has(`${entry.entry_id}/${ordinal}`)) })) }; };
+  return base;
+}
+const kinds = calls => calls.map(call => call[0]);
+
+test('each file is previewed from its kept copy: it is sent once, and the service binds it', async () => {
+  const { client, calls } = keeping();
+  const flow = open(client);
+  try {
+    await flow.start();
+    await flow.upload(() => [file('a.csv', 1), file('b.csv', 2)]);
+    expect(kinds(calls).filter(kind => kind !== 'store')).toEqual(['record', 'kept-preview', 'commit', 'kept-preview', 'commit']);
+    expect(calls.filter(call => call[0] === 'store').map(call => call[3])).toEqual(['a.csv', 'b.csv']);
+    expect(kinds(calls).indexOf('store')).toBeLessThan(kinds(calls).indexOf('kept-preview'));
+    expect((await client.selections.pending()).items).toEqual([]);
+  } finally { flow.dispose(); }
+});
+
+test('a file no copy can be kept of is read directly, as before, and bound by the page', async () => {
+  const { client, calls } = keeping({ full: chosen => chosen.name === 'b.csv' });
+  const flow = open(client);
+  try {
+    await flow.start();
+    await flow.upload(() => [file('a.csv', 1), file('b.csv', 2)]);
+    expect(kinds(calls).filter(kind => kind !== 'store')).toEqual(['record', 'kept-preview', 'commit', 'preview', 'bind', 'commit']);
+    expect(lines(flow)).toEqual([['a.csv', 'done'], ['b.csv', 'done']]);
+  } finally { flow.dispose(); }
+});
+
+test('after a stop the files whose copies were kept go on by themselves, in order, waiting their turn', async () => {
+  const { client, calls, entries } = keeping({ waits: 0 });
+  const first = open(client);
+  const commit = client.commit;
+  client.commit = async (...args) => { const value = await commit(...args); first.dispose(); return value; };
+  await first.start();
+  await first.upload(() => [file('a.csv', 1), file('b.csv', 2), file('c.csv', 3)]);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  client.commit = commit;
+  const group = entries[0].group_id;
+  calls.length = 0;
+  let waits = 2;
+  const preview = client.selections.preview;
+  client.selections.preview = async entryId => { if (waits-- > 0) { calls.push(['wait']); throw Object.assign(new Error('前一个文件尚未导完'), { code: 'import_intake_wait' }); } return preview(entryId); };
+  const again = createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, intakeWaitMs: 1 });
+  try {
+    await again.start();
+    expect(kinds(calls)).toEqual(['wait', 'wait', 'kept-preview', 'commit', 'kept-preview', 'commit']);
+    expect(calls.filter(call => call[0] === 'commit').map(call => [call[1].split('-')[0], call[2] === group])).toEqual([['b.csv', true], ['c.csv', true]]);
+    expect(lines(again)).toEqual([['b.csv', 'done'], ['c.csv', 'done']]);
+    expect((await client.selections.pending()).items).toEqual([]);
+  } finally { again.dispose(); }
+});
+
+test('behind a file that must be chosen again the rest of its selection waits to be chosen too', async () => {
+  const { client, calls } = keeping({ full: chosen => chosen.name === 'b.csv' });
+  const first = open(client);
+  const commit = client.commit;
+  client.commit = async (...args) => { const value = await commit(...args); first.dispose(); return value; };
+  await first.start();
+  await first.upload(() => [file('a.csv', 1), file('b.csv', 2), file('c.csv', 3)]);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  client.commit = commit;
+  calls.length = 0;
+  const again = open(client);
+  try {
+    await again.start();
+    expect(lines(again)).toEqual([['b.csv', 'failed'], ['c.csv', 'failed']]);
+    expect(calls).toEqual([]);
+    await again.append(() => [file('c.csv', 3), file('b.csv', 2)]);
+    expect(calls.filter(call => call[0] === 'commit').map(call => call[1].split('-')[0])).toEqual(['b.csv', 'c.csv']);
+  } finally { again.dispose(); }
+});
+
+test('files the user stopped are not gone on with after a restart: their copies are given up', async () => {
+  const { client, calls, entries } = keeping();
+  const flow = open(client);
+  const preview = client.preview;
+  client.preview = async (...args) => { flow.stop(); return preview(...args); };
+  try {
+    await flow.start();
+    await flow.upload(() => [file('a.csv', 1), file('b.csv', 2), file('c.csv', 3)]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    // Giving a copy up twice changes nothing: a copy that was being written when the user stopped is given up again.
+    expect([...new Set(calls.filter(call => call[0] === 'forget').map(call => entries.find(entry => entry.entry_id === call[1]).name))].sort()).toEqual(['a.csv', 'b.csv', 'c.csv']);
+  } finally { flow.dispose(); }
+  client.preview = preview;
+  calls.length = 0;
+  const again = open(client);
+  try {
+    await again.start();
+    expect(lines(again)).toEqual([['a.csv', 'failed'], ['b.csv', 'failed'], ['c.csv', 'failed']]);
+    expect(kinds(calls)).not.toContain('kept-preview');
+  } finally { again.dispose(); }
+});

@@ -62,11 +62,27 @@
       if (!current(context) || value.case_id !== key) return;
       // A second reading for the same case, begun before the first one answered, adds nothing to it.
       if (owedShown.has(key) && !owedWaiting.has(key)) return;
-      const owed = value.items.filter(entry => entry.state === 'missing' || entry.state === 'partial').length;
+      const unfinished = value.items.filter(entry => entry.state === 'missing' || entry.state === 'partial');
+      const owed = unfinished.length;
       if (owed && view) { owedWaiting.add(key); return; }
       owedShown.add(key); owedWaiting.delete(key);
       if (!owed) return;
-      toast('上次有 ' + owed + ' 项没有导完，请重新选择。', 'warn');
+      // A file whose copy was kept goes on by itself once the import opens. Behind one that must be chosen again
+      // the rest of its selection waits to be chosen too.
+      const held = new Set();
+      const chosenAgain = unfinished.filter(entry => {
+        if (entry.state === 'missing' && entry.staged && !held.has(entry.group_id)) return false;
+        held.add(entry.group_id); return true;
+      }).length;
+      if (chosenAgain) toast('上次有 ' + chosenAgain + ' 项没有导完，请重新选择。', 'warn');
+      else {
+        // Going on writes to the case: the import opens once the case can be edited, not over its first loading.
+        const loading = () => state.firstScreen || state.graphLoading || state.screenRefreshRequired;
+        for (let turn = 0; turn < 300 && loading() && !state.screenFailed && current(context) && !view; turn++) await new Promise(resolve => setTimeout(resolve, 200));
+        if (!current(context)) return;
+        if (view || loading() || state.screenFailed) { owedShown.delete(key); owedWaiting.add(key); return; }
+        toast('上次没有导完的 ' + owed + ' 项正在接着导入。');
+      }
       await display(context);
     } catch (failure) {
       if (owedShown.has(key) && !owedWaiting.has(key)) return;

@@ -65,6 +65,8 @@ async def application_lifespan(application):
                 with db.transaction():
                     analysis_snapshot.revision(row["id"])
         import_service.recover_interrupted()
+        from .services import import_intake_queue
+        import_intake_queue.sweep()  # kept copies of selected files that no entry still needs
     except Exception as error:
         # The startup failure otherwise reaches only stderr, which the desktop discards.
         diagnostics.record("startup_failed", error=error)

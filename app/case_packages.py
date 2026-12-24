@@ -3074,6 +3074,11 @@ def delete_package_case(case_id):
         except Exception:
             pass
         upgrade_reread.remove_folders(snapshots)
+        try:
+            from .services import import_intake_queue
+            import_intake_queue.sweep()  # the kept copies of files this case had listed
+        except Exception:
+            pass
     return {"ok": True, "deleted_flows": deleted}
 
 

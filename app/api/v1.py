@@ -1,5 +1,6 @@
 """Stable v1 routes; the legacy /api endpoints remain independently mounted."""
 import logging
+from types import SimpleNamespace
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, Path, Query, Request, Response, UploadFile
@@ -18,7 +19,7 @@ from .models import SubaccountColumnAction, ReportedResidenceAction, OpeningRepl
 from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest,
                      CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
-from .models import ImportIntakeBinding, ImportIntakeList, ImportIntakeRequest
+from .models import ImportIntakeBinding, ImportIntakeList, ImportIntakeRequest, ImportIntakeStored
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
 from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage, RereadApplyRequest, RereadRevertRequest, RereadStatus
 from .models import SameSideDecisionRequest, SameSideDecisionResult, SameSidePairPage
@@ -338,6 +339,48 @@ def intake_record(case_id: CaseId, body: ImportIntakeRequest):
              operation_id="v1_import_selection_bind")
 def intake_bind(case_id: CaseId, entry_id: IntakeEntryId, body: ImportIntakeBinding):
     return import_intake_queue.bind(case_id, entry_id, body.import_ids, body.automatic)
+
+
+@router.put("/cases/{case_id}/imports/selections/{entry_id}/files/{ordinal}", response_model=ImportIntakeStored,
+            operation_id="v1_import_selection_store", openapi_extra={"requestBody": {"required": True, "content": {
+                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}})
+async def intake_store(case_id: CaseId, entry_id: IntakeEntryId, request: Request, ordinal: int = Path(ge=0, le=999)):
+    return await import_intake_queue.store(case_id, entry_id, ordinal, request.stream())
+
+
+@router.post("/cases/{case_id}/imports/selections/{entry_id}/preview", response_model=ImportPreview,
+             operation_id="v1_import_selection_preview")
+async def intake_preview(case_id: CaseId, entry_id: IntakeEntryId, request: Request):
+    """Preview an entry from its kept copy, exactly as the same files uploaded now would be."""
+    entry, kept = await run_in_threadpool(import_intake_queue.claim, case_id, entry_id)
+    opened = []
+    try:
+        try:
+            for name, path in kept:
+                opened.append(SimpleNamespace(filename=name, file=open(path, "rb")))
+        except OSError:
+            await run_in_threadpool(import_intake_queue.refused, case_id, entry_id)
+            raise cases.ServiceError(409, "import_intake_not_staged", "这个文件需要重新选择") from None
+        try:
+            value = await (directory_upload(case_id, request, opened) if entry["directory"] else upload(case_id, request, opened[0]))
+        except cases.ServiceError as failure:
+            if failure.status == 400:
+                await run_in_threadpool(import_intake_queue.refused, case_id, entry_id)
+            raise
+    finally:
+        for file in opened:
+            file.file.close()
+    await run_in_threadpool(import_intake_queue.bind, case_id, entry_id,
+                            [value["import_id"], *(batch["import_id"] for batch in value.get("next_batches") or [])],
+                            value.get("automatic") is True)
+    return value
+
+
+@router.delete("/cases/{case_id}/imports/selections/{entry_id}/files", response_model=ImportIntakeList,
+               operation_id="v1_import_selection_forget")
+def intake_forget(case_id: CaseId, entry_id: IntakeEntryId):
+    """The files the user stopped are not gone on with by themselves: their copies are given up, the lines stay."""
+    return import_intake_queue.forget(case_id, entry_id)
 
 
 @router.delete("/cases/{case_id}/imports/selections/{entry_id}", response_model=ImportIntakeList,
@@ -982,9 +1025,14 @@ def trial_receipt(case_id: CaseId, receipt_id: Annotated[str, Path(pattern=r"^[0
 
 @router.post("/cases/{case_id}/imports/{import_id}/commit", response_model=CommitStarted, operation_id="v1_commit_import")
 def commit(case_id: CaseId, import_id: ImportId, body: CommitRequest, request: Request):
-    if getattr(request.app.state, "desktop_model_trial", None) is not None:
-        return imports.commit(case_id, import_id, body, trial_roles=True)
-    return imports.commit(case_id, import_id, body)
+    started = imports.commit(case_id, import_id, body, trial_roles=True) \
+        if getattr(request.app.state, "desktop_model_trial", None) is not None else imports.commit(case_id, import_id, body)
+    try:
+        # The import holds its own original from here on: the copy kept for going on after a stop is not needed.
+        import_intake_queue.release(case_id)
+    except Exception:
+        pass
+    return started
 
 
 @router.get("/cases/{case_id}/imports/{import_id}", response_model=ImportJob, operation_id="v1_import_progress")
