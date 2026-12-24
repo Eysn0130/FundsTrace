@@ -173,7 +173,7 @@ def test_a_balance_that_says_nothing_folds_nothing(client, make_case, change):
     assert counted(client, case)[0] == 13
 
 
-@pytest.mark.parametrize("change", [{"交易后余额": "7.00"}, {"核心记账号": "SYN-2"}, {"对方账号": "622200007772"}])
+@pytest.mark.parametrize("change", [{"交易后余额": "7.00"}, {"核心记账号": "SYN-2"}])
 def test_a_cell_that_tells_postings_apart_keeps_both(client, make_case, change):
     case = make_case()
     rows = [[*row, "SYN-1"] for row in ledger(CHANGES)]

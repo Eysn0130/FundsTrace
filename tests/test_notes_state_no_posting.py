@@ -337,6 +337,20 @@ def test_a_transaction_with_such_an_account_or_name_is_no_line_of_the_source(pee
             assert counted(None, {column: text}) == [BOOKED] * 3, column
 
 
+@pytest.mark.parametrize("peer", ["账户余额", "当前余额", "账面余额", "期末余额", "客户小计", "合计", "余额宝"])
+def test_an_account_named_like_a_total_in_a_plain_personal_statement_is_a_posting(peer):
+    """The own account stands above the header, the rows carry a date and no flag: such a row is a payment to a
+    party named so, and its remark speaks for no table."""
+    def counted(note, words):
+        return booked(read(content([["账号：" + OWN], ["交易日期", "交易金额", "余额", "对方账号", "备注"],
+            ["2026-07-01", "-100.00", "900.00", PEER, words], ["2026-07-02", "-20.00", "880.00", peer, note],
+            ["2026-07-03", "50.00", "930.00", PEER, ""]])))
+    plain = counted("货款", "")
+    assert [amount for _, _, amount in plain] == ["100.00", "20.00", "50.00"]
+    for note in ("本表各行均未入账", "本表金额单位为万元", "本表交易金额正数表示本方支出，绝对值为分；负数表示本方收入。", "币种：美元", "失败"):
+        assert counted(note, "") == counted("货款", note) == counted(note, note) == plain, note
+
+
 def test_a_footnote_below_a_table_that_begins_with_its_summary_is_read():
     table = [head("摘要"), *rows({})]
     table = [[row[-1], *row[:-1]] for row in table]

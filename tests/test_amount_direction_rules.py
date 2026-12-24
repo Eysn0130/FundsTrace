@@ -321,16 +321,14 @@ def test_ruling8_graph_exports_state_the_rows_whose_direction_is_undecided(clien
     assert note in png and note in pdf
 
 
-def test_trial_coded_csv_reads_a_reversal_worded_negative_by_the_balance_chain_only(client, database, make_case, monkeypatch):
-    """Trial v98 aligned with D4/D6: "D:借 -x 冲正" agrees in flag and sign but
-    its wording marks a reversal, so neither decides it. The balance chain
-    does when the balance moved by exactly the amount (here it rose: the
-    money came back); otherwise, with no payment it reverses, the row counts
-    as its flag and sign say and is a question for a review (2026-12-24)."""
+def test_trial_coded_csv_reads_a_reversal_worded_negative_by_the_balance_or_against_its_flag(client, database, make_case, monkeypatch):
+    """Trial v98 aligned with D4/D6: "D:借 -x 冲正" takes back what its flag
+    names. The balance says so when it moved by exactly the amount (the second
+    case: it rose); where it cannot tell, the minus turns the flag. Its original
+    is not in the table, so the row counts and is marked for a review (2026-12-24)."""
     from test_automatic_table_import import coded_bank_csv, complete, preview
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
-    for index, (balance, expected, payee) in enumerate((("95.00", ("imported", "transaction_valid"), "SYN-PEER"),
-                                                         ("97.13", ("imported", "transaction_valid"), "000SYN-ACCOUNT"))):
+    for index, balance in enumerate(("95.00", "97.13")):
         case_id = make_case(f"Trial coded reversal {index}")
         payload = coded_bank_csv([
             ("C:贷", "25.13", "100.13", "人民币", "10", "", "SYN-PEER"),
@@ -343,13 +341,13 @@ def test_trial_coded_csv_reads_a_reversal_worded_negative_by_the_balance_chain_o
         assert receipt["stage"] == "done"
         records = {item["source_row"]: item for item in client.get(
             f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]}
-        assert (records[4]["disposition"], records[4]["reason_code"]) == expected
+        assert (records[4]["disposition"], records[4]["reason_code"]) == ("imported", "transaction_valid")
         flows = {row["amount"]: row for row in client.get(f"/api/v1/cases/{case_id}/flows",
                                                           params={"granularity": "observations"}).json()["items"]
                  if row.get("source_ledger") is None}
         assert sorted(flows) == ["1.25", "25.13", "4.25"]
-        assert flows["1.25"]["payee_account"] == payee
-        assert bool(records[4]["details"].get("possible_reversal_reason")) == (index == 0)
+        assert flows["1.25"]["payee_account"] == "000SYN-ACCOUNT"
+        assert records[4]["details"]["possible_reversal_reason"]
 
 
 def test_ruling6_a_direct_read_two_ended_negative_is_registered_for_the_decision_channel(client, make_case):

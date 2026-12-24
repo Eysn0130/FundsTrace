@@ -287,7 +287,7 @@ def test_a_query_account_is_the_own_one_in_a_payment_institution_layout(client, 
     row = ["SYN-Q-1", "2025-01-03 10:12:13", "100.10", "收", "SYN-PEER", "某商户", "SYN-ORDER-1", "成功"]
     view = preview(client, make_case(str(head)), lines(head, row))
     assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1}
-    assert own(view) == {"self_account": "查询账号"}
+    assert own(view) == {("self_account", "1")}
 
 
 @pytest.mark.parametrize("name", ["微信支付账单流水.csv", "支付宝交易明细.csv"])
@@ -296,7 +296,7 @@ def test_a_file_name_does_not_change_whose_the_query_account_is(client, make_cas
     row = ["SYN-Q-1", "2025-01-03 10:12:13", "100.10", "收", "SYN-PEER", "某商户"]
     view = preview(client, make_case(name), lines(head, row), filename=name)
     assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1}
-    assert own(view) == {"self_account": "查询账号"}
+    assert own(view) == {("self_account", "1")}
 
 
 def _pairs(case):

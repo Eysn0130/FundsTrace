@@ -33,7 +33,7 @@ def test_truncated_amount_is_never_a_smaller_sum(tmp_path, tail, false_value, tr
         for amount in (false_value, true_value) if true_value else (false_value,):
             ok = i == 2 and amount == true_value
             verify(tmp_path, [doc], [(doc, first)], "合同001金额？", f"合同001金额人民币{amount}。",
-                   answer_ok=ok, page_ok=ok)
+                   answer_ok=False, page_ok=ok)  # The answer leaves out the rest of that sentence.
 
 
 @pytest.mark.parametrize("header,original,value", [
@@ -93,7 +93,9 @@ def test_table_cites_the_part_for_each_row(tmp_path, position, parts):
 def test_correction_preserves_the_payment_role(tmp_path, suffix, paid):
     doc = document(tmp_path, 1, "付款.txt", f"合同001已支付20元{suffix}。".encode())
     for amount in (20, 80):
-        check(tmp_path, doc, "合同001已支付多少？", f"合同001已支付{amount}元。", amount == paid)
+        # With a refund in the same sentence, an answer that leaves it out lists the original.
+        verify(tmp_path, [doc], [(doc, doc["chunks"][0])], "合同001已支付多少？", f"合同001已支付{amount}元。",
+               answer_ok=amount == paid and "退款" not in suffix, page_ok=amount == paid)
 
 
 @pytest.mark.parametrize("statement", [
@@ -130,7 +132,9 @@ def test_cell_currency_never_overrides_a_header_and_vice_versa(tmp_path):
 def test_a_reservation_belongs_to_the_local_amount(tmp_path):
     source = "合同001金额100元，合同002金额900元，尚待核实。合同003已支付20元，仍有误。"
     doc = document(tmp_path, 1, "清单.txt", source.encode())
-    check(tmp_path, doc, "", "合同001金额100元。", True)
+    chunks = [(doc, doc["chunks"][0])]
+    # An answer that leaves out "尚待核实" lists the original, whichever amount it is about.
+    verify(tmp_path, [doc], chunks, "", "合同001金额100元。", answer_ok=False, page_ok=True)
     check(tmp_path, doc, "", "合同002金额900元。", False)
     check(tmp_path, doc, "", "合同003已支付20元。", False)
     raw = table(["合同编号", "金额（元）", "备注"], ["001", "100", "待核"], ["002", "900", ""])
