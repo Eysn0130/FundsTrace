@@ -12,12 +12,10 @@ from collections import defaultdict, OrderedDict
 from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 import errno
-import glob
 import gzip
 import hashlib
 from itertools import islice
 import json
-from pathlib import Path
 import re
 import shutil
 import tempfile
@@ -53,6 +51,7 @@ WRITE_CHUNK = 50_000
 # A number stated as an account in one place and only as a card or mixed column in another is that account.
 _KIND_RANK = {"account": 0, "card": 1, "identifier": 2, "subaccount": 3}
 _STATE_RANK = {"conflict": 0, "resolved": 1, "unscoped": 2, "card_only": 3, "identifier_undetermined": 4}
+_ENDPOINT_COLUMNS = ("flow_id", "role", "entity_id", "state", "reason", "endpoint_account", "endpoint_card", "card_state")
 _ENDPOINT_ROLES = {role: role for role in ("payer", "payee", "self")}
 
 
@@ -520,12 +519,7 @@ class _ResolutionStaging:
 
 
 class _EndpointRows(list):
-    """Replayable ordered JSON array with no resident list of endpoint dicts.
-
-    JSONEncoder.iterencode's list protocol uses __iter__; the empty backing
-    list is intentional. Persistence consumes this stream only after hashing
-    and the audit snapshot have both finished.
-    """
+    """Replayable ordered endpoints with no resident list of their dicts; the empty backing list is intentional."""
     def __init__(self, staging):
         super().__init__()
         self.staging = staging
@@ -1082,93 +1076,47 @@ def _rebuild(case_id, evidence, staging):
                "evidence_records": evidence.record_count if isinstance(evidence, _CaseEvidence) else len(evidence),
                "note": "仅使用明确类型的来源声明；未提供机构、仅卡及矛盾关系保留局部缺口，不按姓名或余额合并。"}
     # Raw evidence has served all decisions and summary counts. Retaining the
-    # decoded journal during hashing and persistence duplicates the entire case.
+    # decoded journal during persistence duplicates the entire case.
     del evidence
     subject_aliases = _subject_aliases(entities)
-    # A revision identifies the entire immutable response, including evidence
-    # counts that can change without changing the resolved entity projection.
-    revision = _hash_json([summary, entities, endpoints])
-    summary["revision"] = revision
-    # The caller holds the case-write transaction/lock. Reuse an immutable
-    # revision already present; a new one needs no wide ON CONFLICT pipeline.
-    retained = db.q_raw("select 1 from resolution_revisions where case_id=? and revision=?", [case_id, revision])
-    audit = nullcontext(None) if retained else _decision_snapshot({"entities": entities, "endpoints": endpoints})
-    with audit as snapshot:
-        db.x("delete from resolved_endpoints where case_id=?", [case_id])
-        db.x("delete from resolution_entities where case_id=?", [case_id])
-        db.x("delete from resolution_subject_aliases where case_id=?", [case_id])
-        if entities:
-            _insert_projection("resolution_entities", ["case_id", "entity_id", "kind", "account_number", "display_account", "bank", "details_json"],
-                               ([case_id, item["entity_id"], item["kind"], item["account_number"], item["display_account"], item["bank"], _json(item)] for item in _consume_projection(entities)))
-        if endpoints:
-            _insert_projection("resolved_endpoints", ["case_id", "flow_id", "role", "entity_id", "state", "reason", "endpoint_account", "endpoint_card", "card_state"],
-                               ([case_id, item["flow_id"], item["role"], item["entity_id"], item["state"], item["reason"], item["endpoint_account"], item["endpoint_card"], item["card_state"]] for item in _consume_projection(endpoints)))
-        if subject_aliases:
-            _insert_projection("resolution_subject_aliases", ["case_id", "raw_account", "account"],
-                               ([case_id, alias, account] for alias, account in _consume_projection(subject_aliases)))
-        # Release the Python projection before the engine loads its immutable
-        # audit snapshot. The VARCHAR itself still scales with the case size.
-        del entities, endpoints, subject_aliases
-        if snapshot is not None:
-            inserted = db.q_raw("""insert into resolution_revisions(case_id,revision,summary_json,decisions_json)
-                select $case_id,$revision,$summary,
-                    case when filename=$filename and size=$size and sha256(content)=$sha256
-                         then content else error('Resolution snapshot integrity check failed') end
-                from read_text($source) returning revision""",
-                {"case_id": case_id, "revision": revision, "summary": _json(summary), **snapshot})
-            if inserted != [{"revision": revision}]:
-                raise ValueError("Resolution snapshot was not persisted")
+    db.x("delete from resolved_endpoints where case_id=?", [case_id])
+    db.x("delete from resolution_entities where case_id=?", [case_id])
+    db.x("delete from resolution_subject_aliases where case_id=?", [case_id])
+    if entities:
+        _insert_projection("resolution_entities", ["case_id", "entity_id", "kind", "account_number", "display_account", "bank", "details_json"],
+                           ([case_id, item["entity_id"], item["kind"], item["account_number"], item["display_account"], item["bank"], _json(item)] for item in _consume_projection(entities)))
+    if endpoints:
+        _insert_projection("resolved_endpoints", ["case_id", *_ENDPOINT_COLUMNS],
+                           ([case_id, *(item[column] for column in _ENDPOINT_COLUMNS)] for item in _consume_projection(endpoints)))
+    if subject_aliases:
+        _insert_projection("resolution_subject_aliases", ["case_id", "raw_account", "account"],
+                           ([case_id, alias, account] for alias, account in _consume_projection(subject_aliases)))
+    revision = summary["revision"] = _stored_revision(case_id, summary)
+    # The projection is recomputable from the retained originals and records:
+    # a revision keeps its summary, not a second copy of every endpoint.
+    db.x("""insert into resolution_revisions(case_id,revision,summary_json,decisions_json) values (?,?,?,'')
+         on conflict do nothing""", [case_id, revision, _json(summary)])
     db.x("insert into resolution_state(case_id,revision) values (?,?) on conflict(case_id) do update set revision=excluded.revision", [case_id, revision])
     db.x("insert into resolution_projection_versions values (?,?) on conflict(case_id) do update set card_version=excluded.card_version",
          [case_id, CARD_PROJECTION])
     return summary
 
 
-def _json_chunks(value):
-    """The existing canonical UTF-8 JSON protocol, without a whole-case str."""
-    pieces, characters = [], 0
-    encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    for piece in encoder.iterencode(value):
-        pieces.append(piece)
-        characters += len(piece)
-        if characters >= 65536:
-            yield "".join(pieces).encode("utf-8")
-            pieces.clear()
-            characters = 0
-    if pieces:
-        yield "".join(pieces).encode("utf-8")
+def _stored_revision(case_id, summary):
+    """Identify the summary and every stored entity and endpoint, whatever order they were written in.
 
-
-def _hash_json(value):
-    digest = hashlib.sha256()
-    for chunk in _json_chunks(value):
-        digest.update(chunk)
-    return digest.hexdigest()
-
-
-@contextmanager
-def _decision_snapshot(value):
-    # A closed named file can be reopened on Windows. The private directory is
-    # owned only by this operation; failures clean it before the caller commits.
-    with tempfile.TemporaryDirectory(prefix="fundstrace-resolution-", dir=db.DATA_DIR) as directory:
-        with tempfile.NamedTemporaryFile(mode="wb", prefix="decisions-", suffix=".json",
-                                         dir=directory, delete=False) as output:
-            size, digest = 0, hashlib.sha256()
-            for chunk in _json_chunks(value):
-                if output.write(chunk) != len(chunk):
-                    raise OSError("Incomplete resolution snapshot write")
-                size += len(chunk)
-                digest.update(chunk)
-            filename = Path(output.name).as_posix()
-        del value
-        yield {"filename": filename, "source": glob.escape(filename),
-               "size": size, "sha256": digest.hexdigest()}
+    Each row carries its key, so equal digests need equal rows. The engine
+    folds them where they are stored; no whole-case text is built.
+    """
+    folded = [db.q_raw(f"""select count(*) n,cast(bit_xor(md5_number(cast(json_array({columns}) as varchar))) as varchar) digest
+                           from {table} where case_id=?""", [case_id])[0]
+              for table, columns in (("resolution_entities", "entity_id,details_json"), ("resolved_endpoints", ",".join(_ENDPOINT_COLUMNS)))]
+    return hashlib.sha256(_json([summary, folded]).encode()).hexdigest()
 
 
 def _consume_projection(values):
-    # The immutable audit and revision are already complete. Release each
-    # Python row as its database batch is formed, instead of retaining the
-    # entire object graph while the native projection grows.
+    # Release each Python row as its database batch is formed, instead of
+    # retaining the entire object graph while the native projection grows.
     if isinstance(values, _EndpointRows):
         yield from values
         values.clear()

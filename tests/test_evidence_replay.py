@@ -205,15 +205,6 @@ def test_trial_profiles_replay_bound_neutral_observations_without_promoting_pend
     assert client.get(source_url + "/file").raise_for_status().content == raw
 
 
-@pytest.mark.parametrize("value", [
-    {"中文": "合成甲😀\"\\\n\t", "empty": None, "flags": [True, False], "ids": [9007199254740993, -2]},
-    [0, -0.0, 0.1, 1e20, {"z": "x" * 100000, "a": "\u2028中文"}],
-    {"nested": [{"cards": ["000000", "SYN-C"], "names": [], "parent_entity_id": None}]},
-])
-def test_streamed_revision_hash_is_the_exact_existing_json_byte_protocol(value):
-    assert e._hash_json(value) == hashlib.sha256(e._json(value).encode("utf-8")).hexdigest()
-
-
 @pytest.mark.parametrize("variant", ["wide_unused", "missing_scope", "null_scope", "duplicate_scope",
                                      "duplicate_evidence", "escaped_duplicate_scope", "false_evidence",
                                      "unicode_evidence"])

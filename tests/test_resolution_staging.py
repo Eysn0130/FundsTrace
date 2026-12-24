@@ -1,7 +1,6 @@
 """Flow-sized identity state streams without changing the canonical revision."""
 import hashlib
 import json
-from pathlib import Path
 import weakref
 
 import pytest
@@ -73,12 +72,6 @@ def test_pure_replay_streams_ordered_endpoints_and_identical_json(database, monk
         assert len(lookups) == len(entities)
         assert list.__len__(endpoints) == 0 and len(endpoints) == 12
         assert (entities, list(endpoints), conflicts, unresolved) == expected
-        value = [entities, endpoints, conflicts, unresolved]
-        encoded = e._json(list(expected)).encode()
-        assert b"".join(e._json_chunks(value)) == encoded
-        assert e._hash_json(value) == hashlib.sha256(encoded).hexdigest()
-        with e._decision_snapshot({"entities": entities, "endpoints": endpoints}) as info:
-            assert json.loads(Path(info["filename"]).read_text()) == {"entities": entities, "endpoints": expected[1]}
         assert staging.peak_pending <= 2
     assert staging.owner._closed
 
@@ -108,9 +101,8 @@ def test_private_seen_scopes_and_streamed_objects_stay_bounded(database, monkeyp
                 peaks.append(sum(reference() is not None for reference in references))
                 yield current
         monkeypatch.setattr(e._EndpointRows, "__iter__", observed)
-        e._hash_json({"endpoints": endpoints})
-        with e._decision_snapshot({"endpoints": endpoints}) as info:
-            assert info["size"] > 0
+        for _ in range(2):
+            assert sum(1 for _ in endpoints) == 200
         assert max(peaks) <= 2 and all(reference() is None for reference in references)
         assert staging.peak_pending <= 3
     assert staging.owner._closed
@@ -125,21 +117,16 @@ def assert_same_projection(database, cid):
         assert list.__len__(staged_endpoints) == 0
         assert list(staged_endpoints) == endpoints
         assert (staged_entities, staged_conflicts, staged_unresolved) == (entities, conflicts, unresolved)
-        expected = {"entities": entities, "endpoints": endpoints}
-        actual = {"entities": staged_entities, "endpoints": staged_endpoints}
-        encoded = json.dumps(expected, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
-        assert b"".join(e._json_chunks(actual)) == encoded
-        assert e._hash_json(actual) == hashlib.sha256(encoded).hexdigest()
-        with e._decision_snapshot(actual) as info:
-            assert Path(info["filename"]).read_bytes() == encoded
         assert not staging.connection.execute("select count(*) from resolution_seen").fetchone()[0]
     assert staging.owner._closed
-    stored = database.q_raw("""select r.revision,r.summary_json,r.decisions_json from resolution_revisions r
+    stored = database.q_raw("""select r.revision,r.summary_json from resolution_revisions r
         join resolution_state s on s.case_id=r.case_id and s.revision=r.revision where r.case_id=?""", [cid])[0]
     summary = json.loads(stored["summary_json"])
     assert summary.pop("revision") == stored["revision"]
-    assert stored["decisions_json"] == encoded.decode()
-    assert stored["revision"] == e._hash_json([summary, entities, endpoints])
+    assert [json.loads(row["details_json"]) for row in database.q_raw(
+        "select details_json from resolution_entities where case_id=? order by entity_id", [cid])] == entities
+    assert database.q_raw(f"select {','.join(e._ENDPOINT_COLUMNS)} from resolved_endpoints where case_id=? order by flow_id,role", [cid]) == endpoints
+    assert stored["revision"] == e._stored_revision(cid, summary)
 
 
 def test_public_late_declarations_conflicts_deletion_and_restore_match_original_replay(client, database, make_case):
