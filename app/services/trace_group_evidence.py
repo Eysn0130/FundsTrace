@@ -5,13 +5,9 @@ import json
 import re
 import unicodedata
 
-from .. import db, event_resolution, ledger_navigation, principal_ledger, table_import, transaction_time
+from .. import db, event_resolution, ledger_navigation, principal_ledger, transaction_time
 
 
-_CLOCK_COLUMNS = frozenset(map(table_import._norm, (
-    "交易时区", "交易时间时区", "时区", "时区偏移", "交易时区偏移", "交易UTC偏移", "UTC偏移",
-    "time zone", "transaction time zone", "UTC offset", "transaction UTC offset",
-)))
 # Any heading that may speak of a zone, or name the one its times are in ("交易时间(UTC)"). One taken for a zone in error
 # only leaves a step open; one missed orders the records wrongly, so a doubtful heading counts.
 _ZONE_HEADING = re.compile(r"时区|時区|時區|时差|時差|偏移|世界[时時]|[夏冬](?:令[时時]|[时時]制)"
@@ -19,11 +15,16 @@ _ZONE_HEADING = re.compile(r"时区|時区|時區|时差|時差|偏移|世界[�
                            r"|(?:标准|標準|当地|當地|本地|北京|香港|台北|澳门|首尔|悉尼|[美欧][东西]|太平洋|格林[威尼]治|纽约|东京|伦敦|新加坡)"
                            r"(?:交易)?[时時][间間]|[时時][间間]\W*(?:北京|香港|当地|本地)"
                            r"|utc|gmt|zone|(?:local|eastern|central|pacific|mountain|standard|daylight|beijing|hong\s*kong|singapore|china)"
-                           r"[\s_-]*(?:transaction|txn|trade|date)?[\s_/-]*(?:date|time)"
+                           r"[\s_/-]*(?:(?:transaction|txn|trade|date)[\s_/-]*)?(?:date|time)"
                            r"|offset(?!(?:ting)?[\s_-]*acc)|[+\u2212-](?:0?[0-9]|1[0-4]):[0-9]{2}|[+\u2212-][01][0-9]:?[0-9]{2}"
                            r"|[时時][间間]\W*[+\u2212-]\s*[0-9]|time\W*[+\u2212-]\s*[0-9]|[(\[【]\s*[+\u2212-]\s*[0-9]{1,4}(?:小时)?\s*[)\]】]"
                            r"|(?<![a-z])(?:tz|dst|cst|hkt|sgt|jst|kst|ist|msk|cet|cest|bst|est|edt|pst|pdt|et|ae[sd]t|ac[sd]t|aw[sd]t)(?![a-z])"
                            r"|txn?tz")
+
+
+def names_a_zone(heading):
+    """Whether a heading may speak of a time zone, which no import reads into the times (`_ZONE_HEADING`)."""
+    return bool(_ZONE_HEADING.search(unicodedata.normalize("NFKC", str(heading)).casefold()))
 
 
 def _positive_units(value):
@@ -143,7 +144,6 @@ def _shared_wall_clock_source(case_id, account, currency):
                json_extract(result_json,'$.table_summary.documents') documents
         from import_sessions where case_id=? and import_id in (select unnest(?::varchar[]))""",
         [case_id, list(members)])
-    read = len(sessions) == len(members)
     for row in sessions:
         documents = json.loads(row["documents"] or "[]")
         if documents:
@@ -151,10 +151,9 @@ def _shared_wall_clock_source(case_id, account, currency):
                         for heading in doc["columns"]]
         else:
             headings = json.loads(row["columns_json"] or "[]")
-        if any(table_import._norm(heading) in _CLOCK_COLUMNS for heading in headings):
+        if any(map(names_a_zone, headings)):
             return False, False
-        read = read and not any(_ZONE_HEADING.search(unicodedata.normalize("NFKC", str(heading)).casefold()) for heading in headings)
-    return any(book["complete"] for book in books), read
+    return any(book["complete"] for book in books), len(sessions) == len(members)
 
 
 def prepare(case_id, account, observations, *, strict_source_clock=False):

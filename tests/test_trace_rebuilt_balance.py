@@ -195,8 +195,20 @@ def test_a_written_time_zone_nobody_reads_leaves_the_order_open(client, make_cas
     ("交易时间", False), ("交易日期", False), ("Transaction Time", False), ("Posting Date", False), ("Latest Balance", False),
     ("Offset Account", False), ("对方账号", False)])
 def test_a_heading_names_a_time_zone(heading, zone):
-    from app.services.trace_group_evidence import _ZONE_HEADING
-    assert bool(_ZONE_HEADING.search(heading.casefold())) is zone
+    from app.services.trace_group_evidence import names_a_zone
+    assert names_a_zone(heading) is zone
+
+
+@pytest.mark.parametrize("heading", [None, "时区", "Offset Hours", "交易时间+0800", "夏令时"])
+def test_one_file_that_states_a_time_zone_does_not_order_its_records(client, make_case, heading):
+    """All of the account in one file, printed in the order of its written clocks: the zones say another order."""
+    [raw] = _files("9.00", _ROWS)
+    if heading:
+        raw = _zoned(raw, "+08:00", "+08:00", "+10:00", "+08:00", "+08:00", heading=heading)
+    cid, ids, _ = _case(client, make_case, [raw])
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    assert _range(client, cid, anchor) == (None if heading else ("40.03", "50.03"))
 
 
 def _drawn(client, cid, anchor):
