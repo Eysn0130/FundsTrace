@@ -6,7 +6,7 @@ import pytest
 from app import db
 from app.services.decisions import calibration
 from app.services.desktop_model_trial import Choice
-from test_official_review_tools import agent_review, calls, gate
+from test_official_review_tools import agent_review, calls, wire
 from test_pair_group import _books, _refresh, _runtime, _settled, local, model_path, review, state  # noqa: F401
 
 
@@ -27,7 +27,9 @@ def test_checked_pair_suggestion_keeps_both_ledgers_open(client, make_case, loca
     def answer(text, *args, **kwargs):
         if not kwargs.get("tools"):
             return {"choice": blind}
-        return agent_review(runtime, [calls("group_list", {}), gate.says({"confidence": .96, "answer": "R2"})],
+        return agent_review(runtime, [calls("compare_cells", {"record": 1, "other": 2}),
+                                      calls(wire.SUBMIT, {"answer": "R2", "confidence": .96, "basis": ["R1", "R2"],
+                                                          "excluded": []}, "call_2")],
                             text, *args, **kwargs)
 
     runtime.review_counterparty = answer

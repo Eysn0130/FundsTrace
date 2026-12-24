@@ -4979,7 +4979,7 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     if not defer_projection:
         removed = [row["id"] for row in db.q("select id from flows where batch_id=? and case_id=?", [batch_id, case_id])]
         from . import tracing
-        changed = tracing.changed_records(case_id, "batch_id=?", [batch_id])
+        changed, ties = tracing.changed_records(case_id, "batch_id=?", [batch_id]), tracing.number_ties(case_id, batch_id)
         touched = {account for item in changed for account in item["accounts"]}
         db.x("delete from tracked_flows where case_id=? and flow_id in "
              "(select id from flows where batch_id=? and case_id=?)", [case_id, batch_id, case_id])
@@ -5009,7 +5009,7 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     # The dots and receipts that name a withdrawn record go with it; the
     # anchors they left are decided again on the remaining ledger (F31, F32).
     from . import tracing
-    return tracing.forget_flows(case_id, removed, touched, changed, batch_id)
+    return tracing.forget_flows(case_id, removed, touched, changed, batch_id, ties)
 
 
 def get_source_file(case_id, source_id):

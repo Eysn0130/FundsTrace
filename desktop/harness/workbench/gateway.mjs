@@ -6,7 +6,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listOutputs, resolveOutput, renameOutput, trashOutput, saveCanvas, readCanvas, createCanvas } from './outputs.mjs';
+import { below, caseRelative as listedId, listOutputs, resolveOutput, renameOutput, trashOutput, saveCanvas, readCanvas, createCanvas } from './outputs.mjs';
 
 const desktopHeader = 'x-fundstrace-desktop';
 const ownerHeader = 'x-ft-owned-view';
@@ -28,7 +28,7 @@ async function uiAsset(target, uiRoot) {
   if (!type || relative.split('/').some(part => !part || part.startsWith('.'))) return null;
   const root = await realpath(uiRoot);
   const file = await realpath(path.join(root, relative)).catch(() => null);
-  if (!file || !file.startsWith(root + path.sep)) return null;
+  if (!file || !below(root, file)) return null;
   return {type, bytes:await readFile(file)};
 }
 
@@ -154,7 +154,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     const binding = view.binding, host = binding?.host;
     if (!host?.work) { res.writeHead(410).end(); return; }
     // The board names its file as the Host does (absolute inside this case's folder) or relative to it.
-    const caseRelative = id => !path.isAbsolute(id) ? id : id.startsWith(host.work + path.sep) ? id.slice(host.work.length + 1) : '';
+    const caseRelative = id => listedId(host.work, id);
     const url = new URL(target,'http://local'), action = url.pathname.slice((prefix+'outputs/').length);
     const json = (status,value) => res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify(value));
     if (action === 'list' && req.method === 'GET') { json(200,await listOutputs(host.work)); return; }
