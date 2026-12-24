@@ -434,6 +434,9 @@ def _proven(case_id, account, anchor, direction):
     currency = anchor.get("currency") or ""
     if currency.strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES or transaction_time.clock(anchor) is None:
         return pending("order_unknown")
+    # What stands before or after the anchor rests on clocks of one zone.
+    if zone_unread(case_id, account):
+        return pending("order_unknown")
     anchor = {**anchor, "trade_time": transaction_time.text(transaction_time.clock(anchor))}
     at = transaction_time.clock(anchor)
     same, other = ("out", "in") if before else ("in", "out")
@@ -816,8 +819,8 @@ def _closed_book(ledger, low, high, records):
     ``records`` standing between two clocks came; None unless it is closed there and holds them all.
 
     What pins that order is the balance the nearest record standing alone at its time leaves before them, and the one
-    the nearest such record after them begins with: the ledger must close, and no waiting row hide money, from the one
-    to the other."""
+    the nearest such record after them begins with: the ledger must close, and neither a waiting row nor a payment
+    undone since, which posts nothing, hide money, from the one to the other."""
     from . import balance_chain
     case_id, key = ledger.case_id, (ledger.account, ledger.currency)
     if ledger.anchor.get("self_account") != ledger.account:
@@ -845,7 +848,7 @@ def _closed_book(ledger, low, high, records):
     # As in _retained_until: written times and instants agree only within one offset.
     if len({row["trade_time"] - row["trade_time_utc"] if row["trade_time_utc"] is not None else None for row in rows}) != 1:
         return None
-    if unposted_may_cancel(case_id, *key, low, high):
+    if unposted_may_cancel(case_id, *key, low, high) or undone_between(case_id, *key, low, high):
         return None
     index = _once(("movements", case_id, *key), lambda: balance_chain._movement_index(case_id, {key}))
     rebuilt = _once("rebuilt", dict)
@@ -1000,6 +1003,49 @@ def unposted_may_cancel(case_id, account, currency, low, high):
         if len(sums) > _CANCEL_BUDGET:
             return True
     return False
+
+
+def own_digests(case_id, account, numbers):
+    """What the import notes of a row may write for this account's: the digest of a number it is known by."""
+    from . import balance_chain
+    written = _once(("written", case_id, account), lambda: {row["raw_self_account"] for row in db.q_raw(
+        f"select distinct raw_self_account from {_flows(case_id, account)} where case_id=? and self_account=?", [case_id, account])})
+    return {balance_chain.account_key(number) for number in {account, *numbers, *written} if number}
+
+
+def undone_between(case_id, account, currency, low, high):
+    """Whether a payment and what undid it, which post nothing, could stand among the records between two times: the
+    account held less, or more, for a while, and the balances that follow one another then do not show in which order."""
+    from . import balance_chain
+    low, high = _shift(low.replace(tzinfo=None), -WAITING_SLACK), _shift(high.replace(tzinfo=None), WAITING_SLACK)
+    rows = [owner for owner, unit, first, last in _once(("reversed", case_id), lambda: balance_chain.reversed_apart(case_id))
+            if (not unit or unit in (currency, "CNY")) and (first is None or first <= high and last >= low)]
+    return bool(rows) and (None in rows or not own_digests(case_id, account, own_numbers(case_id, account)).isdisjoint(rows))
+
+
+def zone_sources(case_id):
+    """The sources of the case that write a time zone in a column of its own, which no import reads into the times."""
+    from . import table_import
+    from .services.trace_group_evidence import _CLOCK_COLUMNS
+    found = set()
+    for row in db.q_raw("""select import_id,columns_json,json_extract(result_json,'$.table_summary.documents') documents
+            from import_sessions where case_id=?""", [case_id]):
+        documents = json.loads(row["documents"] or "[]")
+        headings = [name for item in documents for name in item["columns"]] if documents else json.loads(row["columns_json"] or "[]")
+        if any(table_import._norm(name) in _CLOCK_COLUMNS for name in headings):
+            found.add(row["import_id"])
+    return found
+
+
+def zone_unread(case_id, account):
+    """Whether the account's own ledger holds bare times of a source that writes their zone apart (``zone_sources``):
+    by such clocks nothing certainly comes before or after anything else."""
+    sources = _once(("zones", case_id), lambda: zone_sources(case_id))
+    return bool(sources) and _once(("zone unread", case_id, account), lambda: bool(db.q_raw(
+        f"""select 1 from {_flows(case_id, account)} f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+            where f.case_id=? and (f.self_account=? or coalesce(f.self_account,'')='' and (f.payer_account=? or f.payee_account=?))
+              and f.trade_time_utc is null and s.source_id in (select unnest(?::varchar[])) limit 1""",
+        [case_id, account, account, account, sorted(sources)])))
 
 
 def _untimed(case_id, account, currency, amount=None):

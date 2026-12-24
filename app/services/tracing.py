@@ -1774,6 +1774,12 @@ def _journal_changes(case_id, batch_id):
             and (r.disposition in ('unresolved','review','cancelled','duplicate') or r.reason_code='reversal_pair'
                  or r.disposition='removed' and r.reason_code='flow_deleted') limit 1""", [case_id, batch_id]):
         found += _on_whole_ledgers(case_id)
+    # Times written beside a zone nobody read place no record of the ledgers they are in (ledger_navigation.zone_unread).
+    if (zoned := ledger_navigation.zone_sources(case_id)) and db.q_raw("""select 1 from import_source_operations
+            where case_id=? and batch_id=? and source_id in (select unnest(?::varchar[])) limit 1""", [case_id, batch_id, sorted(zoned)]):
+        found.append({**change, "accounts": {row["account"] for row in db.q_raw("""select distinct
+                case when t.direction='target' then f.payee_account else f.payer_account end account
+            from trace_requests t join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id where t.case_id=?""", [case_id])}})
     return found
 
 
@@ -1798,11 +1804,12 @@ def _waiting_changed(case_id, batch_id, ties=()):
     """Decide again the steps that waiting rows can answer otherwise since a batch came or went, returning
     how many automatic steps it took off.
 
-    Its own waiting rows reach the destination steps, any of which may rest on balances they could hide
-    from, and one with no time every step of an account it writes. An account whose numbers the batch
+    Its own waiting rows, and its payments undone since, reach the destination steps, any of which may rest on
+    balances they could hide from, and a waiting one with no time every step of an account it writes. An account whose numbers the batch
     ties together (``number_ties``) may have gained or lost one: there the waiting rows of every batch
     reach every step. Past the import's limit the whole case waits for the background refresh, so that
     no import holds the writers' lock for every step."""
+    from app import balance_chain
     if batch_id is None or not (steps := db.q("""select t.canvas_id,t.anchor_id,t.direction,
                 case when t.direction='target' then f.payee_account else f.payer_account end account,
                 t.direction='target' kept
@@ -1810,20 +1817,23 @@ def _waiting_changed(case_id, batch_id, ties=()):
             where t.case_id=?""", [case_id])):
         return 0
     brought = ledger_navigation.waiting_rows(case_id, batch_id=batch_id)
-    if not brought and not ties:
+    undone = balance_chain.reversed_apart(case_id, batch_id=batch_id)
+    if not brought and not undone and not ties:
         return 0
     reached, every, others = [], set(), None
     for account, numbers in ledger_navigation.known_numbers(case_id, {step["account"] for step in steps if step["account"]}).items():
-        rows = brought
+        rows, marks = brought, undone
         if named := [tie for tie in ties if tie & numbers]:
             every.add(account)
             numbers = numbers.union(*named)
             others = ledger_navigation.waiting_rows(case_id) if others is None else others
-            rows = [*brought, *others]
+            rows, marks = [*brought, *others], [*undone, *balance_chain.reversed_apart(case_id)]
         rows = [row for row in rows if not row.whole or row.ends & numbers]
         if any(row.clock is None and row.ends & numbers for row in rows):
             every.add(account)
-        for clock in {row.clock and row.clock.replace(hour=0, minute=0, second=0, microsecond=0) for row in rows}:
+        own = ledger_navigation.own_digests(case_id, account, numbers) if marks else ()
+        clocks = [*(row.clock for row in rows), *(clock for owner, _, clock, _ in marks if owner is None or owner in own)]
+        for clock in {clock and clock.replace(hour=0, minute=0, second=0, microsecond=0) for clock in clocks}:
             reached.append({"accounts": {account}, "clock": clock, "own": None, "zoned": False, "waiting": True,
                             "slack": ledger_navigation.WAITING_SLACK + timedelta(days=1)})
     return rederive(case_id, {account for item in reached for account in item["accounts"]}, changed=reached, limit=BATCH_STEP_LIMIT,
