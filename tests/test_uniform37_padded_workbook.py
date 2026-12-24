@@ -378,8 +378,10 @@ def test_native_sheet_reads_alike_beside_the_literal_and_the_workbook_form(clien
                     build(native, table(variants(), spill={5: ("", "备注外溢")}), *events), reference_policy=policy)
     assert (named["profile"], book["profile"]) == (earlier, version)
     assert currency_facts(book["sheets"][0]) == currency_facts(named["sheets"][0])
-    # A value in the unknown extension keeps its row out, whichever way the references were chosen.
-    assert outcome(book["sheets"][0]) == {2: CONFLICT, 3: CONFLICT, 4: CONFLICT, 5: ADMITTED}
+    # A value in a column no heading names keeps no row out (F85, ruling of 2026-12-24): a blank currency is yuan
+    # there as anywhere, and only the row whose currency nobody can read waits, never the whole import.
+    assert outcome(book["sheets"][0]) == {2: ADMITTED, 3: ("unresolved", "invalid_currency"), 4: ADMITTED, 5: ADMITTED}
+    assert book["sheets"][0][2]["details"]["currency_basis"] == table_import.BLANK_CURRENCY_CNY_BASIS
 
 
 @pytest.mark.parametrize("version", [TABLE, XLS, EVIDENCE])
