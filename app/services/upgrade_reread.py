@@ -224,13 +224,18 @@ from .cases import ServiceError
 #      tables and held to its pages like the same file alone; it was only kept.
 #  53  pdf-v2: where a PDF's balances break and close again, the stretches on
 #      either side count; the whole original waited before.
-REREAD_GENERATION = 53
+#  54  amount-sign-reading-v15: a 冲正 whose original the table says failed counts nowhere, tied to it by a number or a
+#      balance, and counts and is marked where neither tells; it takes back no payment where a row that failed, or
+#      whose status leaves it open, may be its original, nor where its number or the one its text names is another
+#      row's. A table that writes payer and payee pairs its 冲正 as well. 出 beside a minus counted as paid is marked
+#      where the ledger writes as many payments without one or paid the same amount.
+REREAD_GENERATION = 54
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {53: "1a04b7e2857310bf814f61978e6f8151"}
+READINGS_PINNED = {54: "f2e9bcdc54ad248b4eccc3542340b417"}
 
 
 def readings_digest():

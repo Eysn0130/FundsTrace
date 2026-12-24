@@ -545,7 +545,9 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
 def _refuse(record, failure):
     """The strict pairing's finding on a row it could not pair."""
     record.update(disposition="unresolved", reason_code=failure)
-    record["details"].update(reason=REASONS[failure], financial_effect="undetermined")
+    # A row that says nothing of a reversal waits for its direction, and its reason says why (2026-12-24).
+    asked = failure == "cancellation_action_unproven" and table_import.table_amount_sign.QUESTION in record["details"]
+    record["details"].update(reason=asked and record["details"].get("reason") or REASONS[failure], financial_effect="undetermined")
     prior_issues = [issue for issue in record["details"].get("validation_issues", "").split(",")
                     if issue and issue != failure]
     record["details"]["validation_issues"] = ",".join((failure, *prior_issues))
