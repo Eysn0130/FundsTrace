@@ -40,7 +40,7 @@ claims.register_kinds({"pair_posting_cells", "pair_named_ends", "pair_closed_led
 registry.register_reasons({
     "pair_shape_unsupported", "pair_cells_conflict", "pair_ends_unnamed", "pair_names_apart", "pair_order_unproved",
     "pair_clocks_apart", "pair_text_objects", "pair_rival_open", "pair_return_open",
-    "pair_ledger_open", "pair_ledger_short", "pair_unread_open"},
+    "pair_ledger_open", "pair_payee_open", "pair_ledger_short", "pair_unread_open"},
     kind="improvable")
 registry.register_reasons({"pair_unread_unchecked"})
 
@@ -259,6 +259,16 @@ def _booked_elsewhere(case_id, ledgers, pair, rows, numbers):
     return all(_naming_others(case_id, asked))
 
 
+def _paid_before(case_id, ledgers, payer, payee):
+    """Whether the payee's ledger books this amount going out, perhaps to the payer, as far before the receipt as a
+    counterpart is looked for: the receipt may be that payment sent back, whatever the payer's ledger answers."""
+    out = [item for item in ledgers[payee["self_account"]] if item["amount"] == payee["amount"] and _paying(item)
+           and (item["currency"] or "") in ("", payee["currency"])
+           and (item["trade_time"] is None or _days(payee)[0] <= item["trade_time"] <= payee["trade_time"])]
+    names = _known_as(ledgers, payer["self_account"])
+    return not all(_naming_others(case_id, [(item, "payee", payer["self_account"], names) for item in out]))
+
+
 def _unanswered(case_id, ledgers, pair, row, low, high):
     """Whether another ledger books this amount going back, between these times, and `row`'s own does not: with
     its first way missing too, the balances would still close. The two clocks may stand TOLERANCE apart, and such
@@ -454,17 +464,23 @@ def _check(case_id, group, target, records, originals):
             or all(_unanswered(case_id, ledgers, pair, row, *_days(row, mirror_pairs.PENDING_DAYS.days - HORIZON_DAYS))
                    for row in pair)):
         raise Refused("pair_return_open")
+    if _paid_before(case_id, ledgers, payer, payee):
+        raise Refused("pair_return_open")
     spans = _span(pair, group.dated)
     # Around the pair, then over the whole reach of a counterpart: one read of the two ledgers.
-    spanned = _to_neighbours([*spans, *_reach(pair, spans)], ledgers)
+    # The receipt may be a payment of the payee's own, sent back: its ledger is read whole that far back, up to it.
+    earlier = (*spans[1][:2], _days(payee)[0], payee["trade_time"] - timedelta(microseconds=1))
+    spanned = _to_neighbours([*spans, *_reach(pair, spans), earlier], ledgers)
     held = [chained and not _unanswered(case_id, ledgers, pair, row, *span[2:]) for chained, span, row in
-            zip(balance_chain.closed_by_time(case_id, spanned), spanned, (*pair, *pair))]
+            zip(balance_chain.closed_by_time(case_id, spanned), spanned, (*pair, *pair, payee))]
     closed = [side for side, near in zip(("payer", "payee"), held[:2]) if near]
-    reach = [side for side, far in zip(("payer", "payee"), held[2:]) if far and side in closed]
+    reach = [side for side, far in zip(("payer", "payee"), held[2:4]) if far and side in closed]
     if not closed:
         raise Refused("pair_ledger_open")
     if any(_short_of_amount(case_id, ledgers[row["self_account"]], row) for row in pair):
         raise Refused("pair_ledger_short")
+    if not held[4]:
+        raise Refused("pair_payee_open")
     try:
         unread = unread_postings.open_rows(case_id, payer["amount"], *_unread_days(pair))
         if not _booked_elsewhere(case_id, ledgers, pair, unread, set().union(*own.values())):
