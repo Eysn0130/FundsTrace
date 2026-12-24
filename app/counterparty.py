@@ -112,6 +112,12 @@ TERMINAL_KINDS = (
     ("interest", ("利息", "结息")),
     ("cash", ("取现", "取款", "存现", "现金")),
 )
+# Subtotal lines on an own node, in display order (F37).
+TERMINAL_LABELS = {("cash", "out"): "取现", ("cash", "in"): "存现", ("fee", "out"): "费用", ("fee", "in"): "费用退回",
+                   ("interest", "in"): "利息", ("interest", "out"): "利息支出",
+                   ("own", "out"): "本人账户内划转·转出", ("own", "in"): "本人账户内划转·转入",
+                   ("own", "unknown"): "本人账户内划转·收付未定",
+                   ("other", "out"): "无对手方支出", ("other", "in"): "无对手方收入"}
 _CASH_MACHINE = "(?i:ATM|CDM|CRS)|自助(?:设备|终端|柜员|银行|取|存)|自动柜员"
 _CASH_WORDS = "取现|取款|存现|存款|现金"
 # Money moved between accounts, products named after cash, and a posting that says it is not cash.
@@ -134,3 +140,17 @@ def sql_terminal_kind(summary_expression, channel_expression):
         f"(regexp_matches({channel},'{_CASH_WORDS}') and not regexp_matches({channel},'{never}')",
         f"regexp_matches({summary},'{_CASH_WORDS}') and not regexp_matches({said},'{never}'))")) + " then 'cash'"
     return f"case {cases} {machine} else 'other' end"
+
+
+def terminal_records(source):
+    """Records with no counterparty at all, with their own account and subtotal line.
+
+    A move inside one account (own_transfers) is one, whatever name its
+    counterparty cell bears; one that states no way stands on a line of its own."""
+    absent = "case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end"
+    kind = sql_terminal_kind('f.summary', 'f.channel')
+    return f"""select f.*,coalesce(nullif(f.payer_account,''),nullif(f.payee_account,''),f.self_account) _terminal_own,
+            case when f.own_transfer='unknown' then 'unknown' when coalesce(f.payer_account,'')<>'' then 'out' else 'in' end _terminal_direction,
+            case when f.own_transfer='unknown' or f.own_transfer is not null and {kind}='other' then 'own' else {kind} end _terminal_kind
+        from ({source}) f where f.own_transfer='unknown' or (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='')
+          and (f.own_transfer is not null or not {sql_given(absent, name=True)})"""

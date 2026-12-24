@@ -130,7 +130,7 @@ _active_stages = ("parsing", "importing")
 _messages = {"parsing": "解析文件…", "importing": "写入流水…", "done": "导入完成",
              "error": "导入失败，请检查文件与列映射后重试", "ready": "等待确认导入"}
 _errors = {"import_interrupted": "上次导入被中断，未完成的数据已回滚，请确认后重试",
-           "preview_history_changed": "本案其他来源已变化，可入账的原行与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
+           "preview_history_changed": "本案其他来源或自动映射的依据已变化，与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
            "amount_sign_repreview": "金额正负号的收付读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
@@ -1353,7 +1353,7 @@ def _bind_stored_cancellation_history(case_id, plan, rows, stats, source, exclud
     members = {member["member_path"]: member for member in plan["members"]}
     ordinary = any(_ordinary_csv_member(plan["profile"], source, member) for member in members.values())
     archive = plan["profile"] in table_archive.SUPPORTED_PROFILES
-    if not rows or not (ordinary or archive):
+    if not rows:
         return
     # A standalone CSV can be renamed. Inside an archive both the path
     # and the digest must match before a historical proof can apply.
@@ -1363,8 +1363,8 @@ def _bind_stored_cancellation_history(case_id, plan, rows, stats, source, exclud
     cursor = db.con().execute(f"""with recursive {table_cancellation_links.ctes(scoped=True)}
             select member_path,sha256,original_row,cancellation_row,original_details from a02_valid"""
             + (" where proof_source_id not in (select unnest(?::varchar[]))" if excluded else ""),
-            [case_id, *([sorted(excluded)] if excluded else [])])
-    while proofs := cursor.fetchmany(1024):
+            [case_id, *([sorted(excluded)] if excluded else [])]) if ordinary or archive else None
+    while proofs := cursor.fetchmany(1024) if cursor else ():
         for path, digest, original_row, cancellation_row, details in proofs:
             identity = (None if ordinary else path, digest)
             if identity not in identities:
@@ -2884,7 +2884,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 raise ServiceError(409, "preview_changed", "请按当前来源预览修改原列用途")
             request[source_column_use.CHOICES] = [item.model_dump() for item in column_edits]
         column_choice = getattr(body, "column_decisions", None)
-        released_summary = False
+        released = False
         if column_edits is not None or not same_mapping:
             # The user decides this mapping now; a frozen model choice no longer applies.
             if column_choice is not None:
@@ -2892,7 +2892,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             import_column_decision.supersede(request)
         elif (surface == "v1" and column_choice is None and not financial_scope
               and "reference_policy" not in getattr(body, "model_fields_set", vars(body))):
-            released_summary = import_column_decision.release_unqualified_summary(request)
+            released = import_column_decision.release_unqualified(request)
         if column_choice is not None:
             if ("reference_policy" in body.model_fields_set
                     and body.reference_policy != request.get("reference_policy")
@@ -3190,7 +3190,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             from .import_posting_overlap import HOLD
             if (renewed or (session["revoked_revision"] and request.get(REREAD_REPLACES_KEY))
                     or request.get(_REPLACEMENT_BINDING, {}).get("revoked")
-                    or released_summary or posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
+                    or released or posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
                     or request.get(table_import.SOURCE_POSTING_HOLDS_KEY) or import_column_decision.frozen(request)):
                 result["automatic"] = False
             if request.get(_TRIAL_LAYOUT_DECISION, {}).get("origin") == "model_assisted":
@@ -3715,7 +3715,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
                 return
-            import_column_decision.check_summary_overlap(session["case_id"], request, rows)
+            import_column_decision.check_qualified(request)
             if replaced := request.get(REREAD_REPLACES_KEY):
                 # The user confirmed a new reading of this original: its registration goes with this
                 # write, and canvas references and verdicts follow its rows (review H-2).

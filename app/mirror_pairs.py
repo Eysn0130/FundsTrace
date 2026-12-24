@@ -77,7 +77,7 @@ from .table_import import _ISO_CURRENCIES
 # v33: more than six records of one time chain when the ledger rebuilt from its balances closes.
 # v34: what the summaries say neither folds a pair nor holds one back (ruling of 2026-12-24: the parties write
 # them themselves).
-# v35: the transfers between one holder's own accounts (own_transfers, PR 508).
+# v35: a move inside one account is one posting of its own book and takes no part in another pair (own_transfers).
 # v36: two books that name each other fold their only payment and receipt when one of them is whole (mirror_mutual);
 # a 120-second pair waits where both books lack a row there (_broken), where other rows of the amount do not add up
 # (mirror_doubts), or where a lone payment and a lone receipt that far could be the two records' own (_swaps).

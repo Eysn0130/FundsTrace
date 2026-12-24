@@ -653,6 +653,33 @@ def commit(case_id, source_id, batch_id):
     return {"added": added, "duplicates": duplicates}
 
 
+def _named_pages(connection, case_id, flow_ids, members, originals):
+    """``(source_id, record numbers)`` of the records these flows, members and records name, 4096 at a time.
+
+    Found by what names them: a few rows of a large case are not worth a walk through its whole journal."""
+    named = connection.execute("""select r.source_id,r.record_no from import_records r
+        join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        semi join (
+            select source_id,source_row record_no from flow_sources
+            where case_id=? and flow_id in (select unnest(?::bigint[]))
+            union select unnest(?::varchar[]),unnest(?::bigint[])
+            union select source_id,record_no from import_records where case_id=?
+                and (source_id,member_path) in (select (unnest(?::varchar[]),unnest(?::varchar[])))
+        ) n on n.source_id=r.source_id and n.record_no=r.record_no
+        where r.case_id=? order by r.source_id,r.record_no""", [
+            case_id, sorted(flow_ids), [source for source, _ in originals], [number for _, number in originals],
+            case_id, [source for source, _ in members], [path for _, path in members], case_id]).fetchnumpy()
+    sources, numbers = named["source_id"], named["record_no"]
+    first = 0
+    while first < len(numbers):
+        last = first + 1
+        end = min(first + 4096, len(numbers))
+        while last < end and sources[last] == sources[first]:
+            last += 1
+        yield str(sources[first]), numbers[first:last].tolist()
+        first = last
+
+
 @contextmanager
 def _record_pages(case_id, ids, *, members=(), originals=()):
     """Validate full snapshots before retaining only source-read fields.
@@ -667,23 +694,8 @@ def _record_pages(case_id, ids, *, members=(), originals=()):
             connection = db.con()
 
         def iterate():
-            for source_case, source_id, record_nos in _source_record_pages(connection, case_id):
-                bounds = [source_case, source_id, record_nos[0], record_nos[-1], record_nos]
-                locations = db.q_raw("""select r.record_no,r.member_path,s.flow_id
-                    from import_records r left join (
-                        select case_id,source_id,source_row,flow_id from flow_sources
-                        where case_id=? and source_id=? and source_row between ?::bigint and ?::bigint
-                          and source_row in (select unnest(?::bigint[]))) s
-                      on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
-                    where r.case_id=? and r.source_id=? and r.record_no between ?::bigint and ?::bigint
-                      and r.record_no in (select unnest(?::bigint[]))""", [*bounds, *bounds])
-                selected = {row["record_no"] for row in locations if row["flow_id"] in wanted
-                            or (source_id, row["member_path"]) in members
-                            or (source_id, row["record_no"]) in originals}
-                numbers = [number for number in record_nos if number in selected]
-                if not numbers:
-                    continue
-                bounds = [source_case, source_id, numbers[0], numbers[-1], numbers]
+            for source_id, numbers in _named_pages(connection, case_id, wanted, members, originals):
+                bounds = [case_id, source_id, numbers[0], numbers[-1], numbers]
                 rows = []
                 with db.raw_rows("""select r.case_id,r.source_id,r.record_no,r.member_path,r.source_row,
                     r.disposition,r.reason_code,r.ledger_evidence,s.flow_id,
@@ -908,12 +920,21 @@ def financial_selection(case_id, where):
         "select * from case_source_effective_flows(?) where id in (select unnest(?::bigint[]))", [case_id])
 
 
+# Also excludes positive, unoriented source observations from the legacy
+# count of financial rows removed by cancellation.
+_NONPOSITIVE = """select count(*) n from flows f join source_ledger_index l
+    on l.case_id=f.case_id and l.flow_id=f.id where f.case_id=? and (f.amount<=0
+    or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='')"""
+
+
 def nonpositive_count(case_id):
-    # Also excludes positive, unoriented source observations from the legacy
-    # count of financial rows removed by cancellation.
-    return db.q_raw("""select count(*) n from flows f join source_ledger_index l
-        on l.case_id=f.case_id and l.flow_id=f.id where f.case_id=? and (f.amount<=0
-        or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='')""", [case_id])[0]["n"]
+    return db.q_raw(_NONPOSITIVE, [case_id])[0]["n"]
+
+
+def excluded_count(case_id):
+    """How many financial rows of the case the effective view leaves out."""
+    return db.q_raw(f"""select (select count(*) from flows where case_id=?)
+        -(select count(*) from effective_flows where case_id=?)-({_NONPOSITIVE}) n""", [case_id] * 3)[0]["n"]
 
 
 def label(info):
@@ -931,8 +952,7 @@ def selected_rows(case_id, *, canvas_id=None, account=None):
     ids = [row["flow_id"] for row in db.q_raw(selection, selected_params)]
     if not ids:
         return []
-    query = """select f.* from effective_visible_flows f where f.case_id=?
-        and f.id in (select unnest(?::bigint[]))"""
+    query = "select f.* from visible_flow_rows(?,?::bigint[]) f where true"
     params = [case_id, ids]
     if account is not None:
         query += " and (f.payer_account=? or f.payee_account=? or f.self_account=? or f.source_counter_id=?)"
@@ -991,8 +1011,7 @@ def summary(case_id, *, account=None, include_rows=False):
     with db.read_lock():
         indexed = [row["flow_id"] for row in db.q_raw(
             "select flow_id from source_ledger_index where case_id=?", [case_id])]
-        query = """select f.id from effective_visible_flows f where f.case_id=?
-            and f.id in (select unnest(?::bigint[]))"""
+        query = "select f.id from visible_flow_rows(?,?::bigint[]) f where true"
         params = [case_id, indexed]
         if account is not None:
             query += " and (f.payer_account=? or f.payee_account=? or f.self_account=? or f.source_counter_id=?)"
@@ -1006,8 +1025,8 @@ def summary(case_id, *, account=None, include_rows=False):
         result, retained = _summary_counts(case_id, ids)
         if include_rows:
             tail = [value for value in ids if value in retained][-50:]
-            rows = db.q_raw("""select f.* from effective_visible_flows f where f.case_id=?
-                and f.id in (select unnest(?::bigint[])) order by f.trade_time,f.id""", [case_id, tail]) if tail else []
+            rows = db.q_raw("select f.* from visible_flow_rows(?,?::bigint[]) f order by f.trade_time,f.id",
+                            [case_id, tail]) if tail else []
             entries = information(case_id, tail)
             result["records"] = [{"id": str(row["id"]), "trade_no": row["trade_no"] or "",
                 "trade_time": str(row["trade_time"]), "amount": format(money_decimal(row["amount"]), ".2f"),

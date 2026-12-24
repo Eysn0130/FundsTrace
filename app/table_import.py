@@ -3001,6 +3001,16 @@ def _own_ledger(row, candidates):
                  for item in candidates.get(field, ()))
 
 
+def _entry_cells(row, candidates):
+    """A transaction row kept for the rows below it: its cells in the region's known columns only.
+
+    A whole kept row would hold every other source cell of it in memory too.
+    """
+    known = {place for items in candidates.values() for item in items
+             for place in (item.get("index"), *(item.get("owner_name_anchor_indices") or ()))}
+    return [cell if place in known else "" for place, cell in enumerate(row)]
+
+
 def _watch_balances(order, row, candidates, previous):
     """Note which way the balances of two transaction rows run: oldest first (forward) or newest first (reverse)."""
     items = candidates.get("balance", ())
@@ -5081,9 +5091,9 @@ def _excel(raw, suffix, *, mark_errors=False, pdf=False):
             info = archive.infolist()
             if len(info) > 2048 or sum(member.file_size for member in info) > 300 * 1024 * 1024:
                 raise TableImportError("工作簿展开大小超出安全处理范围")
-        from openpyxl import load_workbook
         from openpyxl.styles.numbers import is_datetime
-        workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False)
+        from . import xlsx_cells
+        workbook = xlsx_cells.load(raw)
         sheets, stored_books = [], []
         try:
             digest = hashlib.sha256(raw).hexdigest()
@@ -5097,32 +5107,28 @@ def _excel(raw, suffix, *, mark_errors=False, pdf=False):
                 direction_error_cells = set()
                 stored = _StoredResults(raw, stored_books, index)
 
-                def values():
-                    for row_no, cells in enumerate(sheet.iter_rows(values_only=False), 1):
-                        row = []
-                        for column_index, cell in enumerate(cells):
-                            value = cell.value
-                            cell_type = getattr(cell, "data_type", "")
-                            formula = cell_type == "f"
-                            result = stored.result(row_no, column_index) if formula else None
-                            if cell_type == "e" and table_direction_recheck.could_be_literal(value):
-                                # Preserve historical cell values while withholding
-                                # declaration authority from typed Excel errors.
-                                direction_error_cells.add((row_no, column_index))
-                            if mark_errors and cell_type == "e" and isinstance(value, str):
-                                value = _XlsxError(value)
-                            if formula or isinstance(value, (int, float, dt.date, dt.time)):
-                                fmt = getattr(cell, "number_format", "General")
-                                # A formula keeps its text as the cell value; the result
-                                # Excel stored is offered to the transaction fields (F24).
-                                kept = None if result is None else _WorkbookValue(
-                                    result, fmt, False, _shown_date_only(result, fmt, is_datetime),
-                                    formula_text=value if isinstance(value, str) and value else "=")
-                                value = _WorkbookValue(value, fmt, formula, _shown_date_only(value, fmt, is_datetime), stored=kept)
-                            row.append(value)
-                        yield row
+                def read(row_no, column_index, cell):
+                    value = cell.value
+                    cell_type = getattr(cell, "data_type", "")
+                    formula = cell_type == "f"
+                    result = stored.result(row_no, column_index) if formula else None
+                    if cell_type == "e" and table_direction_recheck.could_be_literal(value):
+                        # Preserve historical cell values while withholding
+                        # declaration authority from typed Excel errors.
+                        direction_error_cells.add((row_no, column_index))
+                    if mark_errors and cell_type == "e" and isinstance(value, str):
+                        value = _XlsxError(value)
+                    if formula or isinstance(value, (int, float, dt.date, dt.time)):
+                        fmt = getattr(cell, "number_format", "General")
+                        # A formula keeps its text as the cell value; the result
+                        # Excel stored is offered to the transaction fields (F24).
+                        kept = None if result is None else _WorkbookValue(
+                            result, fmt, False, _shown_date_only(result, fmt, is_datetime),
+                            formula_text=value if isinstance(value, str) and value else "=")
+                        value = _WorkbookValue(value, fmt, formula, _shown_date_only(value, fmt, is_datetime), stored=kept)
+                    return value
 
-                rows = _collect_rows(values(), previous_count=count)
+                rows = _collect_rows(xlsx_cells.rows(sheet, read, _WorkbookValue), previous_count=count)
                 width = max((len(row) for row in rows), default=0)
                 # XLSX omits trailing empty cells; unlike malformed CSV widths,
                 # missing XML cells are a defined empty worksheet coordinate.
@@ -5478,6 +5484,14 @@ def _value(row, candidate):
     if anchors is not None and not any(index < len(row) and _text(row[index]) for index in anchors):
         return ""
     return row[candidate["index"]] if candidate["index"] < len(row) else ""
+
+
+def _sign_words(row, candidates):
+    """The summary and type cells the amount-sign reading takes its words from."""
+    cells = ((_norm(item.get("source_name", "")), _text(_value(row, item)))
+             for field in ("summary", "channel") for item in candidates.get(field, ()))
+    return "；".join(text for heading, cell in cells
+                    if (text := table_amount_sign.kind_text(cell) if heading in table_amount_sign.KIND_HEADINGS else cell))
 
 
 def _field(row, candidates, name, issues, *, normalize=None):
@@ -7012,16 +7026,14 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     sign, sign_position, sign_text = None, len(issues), ""
     sign_negative = split_negative or amount is not None and amount < 0
     if reading is not None and income is None and expense is None and amount is not None and amount != 0:
-        sign_text = "；".join(_text(_value(row, item)) for field in ("summary", "channel")
-                             for item in candidates.get(field, ()) if _text(_value(row, item)))
+        sign_text = _sign_words(row, candidates)
         sign = table_amount_sign.classify(negative=amount < 0, flag=direction, signed=signed,
                                           sign_direction=sign_direction, off=reading["off"],
                                           text=sign_text, coded=coded_amount, mark=reading.get("mark", False))
         if sign is not None and flag_code is not None:
             sign["code"] = flag_code
     elif reading is not None and split_direction and (income is not None or expense is not None):
-        sign_text = "；".join(_text(_value(row, item)) for field in ("summary", "channel")
-                             for item in candidates.get(field, ()) if _text(_value(row, item)))
+        sign_text = _sign_words(row, candidates)
         sign = table_amount_sign.classify_columns(flag=direction, column="income" if income not in (None, 0) else "expense",
                                                   negative=split_negative, mark=reading.get("mark", False))
     sign = table_amount_sign.overridden(sign, reading.get("override") if reading is not None else None)
@@ -7451,11 +7463,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"as_listed", "reversed"}, cells, table_amount_sign.TWO_ENDED_REASON, field="orientation")
         notes["reason"] = table_amount_sign.TWO_ENDED_REASON + "。" + table_amount_sign.MODEL_NOTE
-    if reading is not None and (reading.get("suspect") or reversal_role and reversal_role.get("suspect")):
-        # Review H1: the strict pairing refused this row's pair; it is counted
-        # by its proven direction and both rows say so. F69: so is a reversal
-        # whose original is not found and the row beside it.
-        partner, why = reading.get("suspect") or reversal_role["suspect"]
+    if reversal_role and reversal_role.get("suspect"):
+        # F69: a reversal whose original is not found counts by its proven
+        # direction, and it and the row beside it say so.
+        partner, why = reversal_role["suspect"]
         notes[table_amount_sign.SUSPECT_FIELD] = "" if partner is None else str(partner)
         notes[table_amount_sign.SUSPECT_REASON_FIELD] = (f"可能为冲正对（与第 {partner} 行），未能证明：{why}"
                                                          if partner is not None else f"可能为冲正，未能证明：{why}")
@@ -7695,7 +7706,6 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "contradiction": bool(sign and sign["contradiction"]), "refund": table_amount_sign.refund(text),
         # F69: the one reversal recognition and the original its text names.
         "reversal": bool(mark) or table_amount_sign.reversal(text), "marked": bool(mark),
-        "strong_reversal": bool(mark) or table_amount_sign.strong_reversal(text),
         "original_number": table_amount_sign.original_number(text),
         "before_balance": format(before, ".2f") if before is not None else None,
         "action": table_amount_sign.action(text), "card_ledger": card, "code": sign.get("code") if sign else None,
@@ -8710,11 +8720,9 @@ MODEL_COLUMN_BASIS = "model_verified"
 # A column use the import's balance-chain rule proved (import_balance_proof), not a model's.
 RULE_COLUMN_BASIS = "rule_verified"
 MODEL_COLUMN_FIELDS = frozenset({"direction", "self_account", "self_name", "counter_account", "counter_name"})
-# The write entry issues this only for a complete summary proof. A basis
-# string on its own cannot lift the ordinary confirmation requirement.
-AGREED_SUMMARY = object()
-# Likewise for any other use proved over its whole column: regions() of the frozen decisions
-# issues it only after that proof. The evidence still reads MODEL_COLUMN_BASIS.
+# The write entry (regions() of the frozen decisions) issues this only for a use proved over
+# its whole column. A basis string on its own cannot lift the ordinary confirmation
+# requirement. The evidence still reads MODEL_COLUMN_BASIS.
 ADMITTED_COLUMN = object()
 _MODEL_COLUMNS = contextvars.ContextVar("model_columns", default=None)
 
@@ -9079,12 +9087,7 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
         index = column - 1
         if field not in _MODEL_COVERS or not 0 <= index < len(headers) or not labels[index]:
             raise ModelColumnError("所选列超出本表区")
-        if basis is AGREED_SUMMARY:
-            if (field != "summary" or len(chosen) != 1 or not summary_heading(headers[index])
-                    or [i for i, h in enumerate(headers) if "summary" in _model_confirm_headings(_text(h), profile)] != [index]):
-                raise ModelColumnError("无法核证唯一的本笔交易摘要列")
-            basis = "model_agreed"
-        elif basis == RULE_COLUMN_BASIS:
+        if basis == RULE_COLUMN_BASIS:
             # Proved by the balance chain over the whole region, by value, not by heading:
             # an amount, an income or expense amount and a balance under a plain unit,
             # and the direction column whose markers read them.
@@ -11638,6 +11641,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     sign_facts, sign_unlocated, sign_used, status_filled, strict_regions = [], set(), set(), {}, {}
+    # The closed members of a frozen archive reading: their adapter decides their money.
+    adapted = set()
     # A workbook's summary-named sheets beside its details (ruling 5).
     named = [table_structure_reading.summary_sheet(sheet["name"]) for sheet in sheets]
     day_watch = ({"totals": {}, "pending": []} if structure and any(named) and not all(named)
@@ -12143,6 +12148,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 disposition, reason = "unresolved", "invalid_cell_type"
                 details["financial_effect"] = "undetermined"
             else:
+                # Only a header asks for the row above it: a transaction is read with that row released.
+                above = None
                 if tier_binding is not None:
                     details[table_tiered_headers.BINDING_FIELD] = tier_binding
                 if discover_compact_clock and _has_compact_dated_clock(row, candidates):
@@ -12204,7 +12211,6 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                      raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
                                      candidates, headers, status_filled, sheet["path"], row),
                                  "status_override": (amount_sign_overrides or {}).get("status", {}).get((sheet["path"], index)),
-                                 "suspect": (amount_sign_overrides or {}).get("suspect", {}).get((sheet["path"], index)),
                                  "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
                                  "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)),
                                  "mark": any(table_amount_sign.marked(_text(row[column]))
@@ -12413,6 +12419,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if profile in EVIDENCE_ARCHIVE_PROFILES:
                     closed_member = (profile not in NATIVE_OBSERVATION_PROFILES and feedback_header_names is not None
                                      and "time_role_declaration" not in row_candidates)
+                    if closed_member:
+                        adapted.add(sheet["path"])
                     if closed_member and any(
                             isinstance(cell := _value(row, item), _WorkbookValue) and cell.formula
                             for field, items in row_candidates.items() if field not in {"summary", "channel", "feedback_reason"}
@@ -12661,7 +12669,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if record["disposition"] in ("accepted", "unresolved") and record["reason_code"] not in _TOTAL_REASONS:
                     if table_structure_reading.stated_totals_and_parties():
                         _watch_balances(last_entry.setdefault("order", {}), row, candidates, previous_entry)
-                    previous_entry = row
+                    previous_entry = _entry_cells(row, candidates)
                 # Rows are summed once their disposition is final: a row
                 # downgraded for its currency, unit or direction is not counted,
                 # and every detail row not counted holds a timed total (F75).
@@ -12743,20 +12751,19 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         overrides = amount_sign_overrides
         if overrides is None:
             overrides = table_amount_sign.decide(sign_facts, sign_unlocated)
-            fallback = overrides.pop("fallback", None) if overrides else None
-            candidates = overrides.pop("candidates", None) if overrides else None
-            held_marks = overrides.pop("held_marks", None) if overrides else None
-            rescue = overrides.pop("rescue", None) if overrides else None
+            fallback, held_marks, rescue = (
+                {key: value for key, value in (overrides.pop(name, None) or {}).items() if key[0] not in adapted}
+                if overrides else None for name in ("fallback", "held_marks", "rescue"))
             if not overrides and any(fact.get("strict") for fact in sign_facts):
                 # A strict-pairing format always meets its pairing, whatever
                 # the reading changed (review: NOFALL).
                 overrides = {"direction": {}, "status": {}, "marks": {}}
-            if fallback or candidates or held_marks or rescue or any(fact.get("strict") for fact in sign_facts):
+            if fallback or held_marks or rescue or any(fact.get("strict") for fact in sign_facts):
                 # B3: the strict pairing reads its held rows first; the rows it
                 # leaves unpaired take these decisions (table_cancellations.resolve_strict).
                 fallback = {"base": {"direction": overrides["direction"], "status": overrides["status"],
                                      "marks": overrides.get("marks", {})},
-                            "extra": fallback or {}, "candidates": candidates or {}, "marks": held_marks or {},
+                            "extra": fallback or {}, "marks": held_marks or {},
                             "rescue": rescue or {}}
             if overrides and (overrides["direction"] or overrides["status"] or overrides.get("marks")):
                 plan["rows"].clear()

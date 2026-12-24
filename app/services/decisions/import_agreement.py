@@ -8,15 +8,12 @@ a suggestion the user confirms (`historical_receipt`); already read into an
 import session it is replayed as `model_agreed` and the user can
 still withdraw it before the import.
 
-The only model agreement that may still enter without the user is a measured
-first-pair agreement on the entire summary column (`SUMMARY_MEASUREMENT`).
-The program refuses a column that does not look like its field
+What may enter without the user is a column assessed under a calibrated unit
+(`import_assessed`). The program refuses a column that does not look like its field
 (`shape_refusal`, `field_shape`) and a column the user withdrew under the same
 heading row before (`import_column_rejections`).
 """
 from datetime import datetime, timezone
-from hashlib import sha256
-import json
 import re
 import unicodedata
 
@@ -25,60 +22,6 @@ from ... import db, table_import
 
 AGREED = "model_agreed"
 PROOF_KIND = "three_vote_agreement"
-SUMMARY_KIND = "summary_column_agreement"
-SUMMARY_VERSION = "summary-column-v3"
-# Independent held-out results for the exact current question, proof and runtime.
-# No measurement means suggestions only. Neither AUTO_FIELDS nor a review vote
-# can open this path.
-SUMMARY_MEASUREMENT: dict | None = None
-
-
-
-
-def summary_gate(runtime_revision):
-    """Return the gate receipt only for the independently measured runtime."""
-    from . import import_columns
-    entry = SUMMARY_MEASUREMENT
-    if (not isinstance(entry, dict) or not isinstance(entry.get("set"), str) or not entry["set"].strip()
-            or type(entry.get("questions")) is not int or entry["questions"] <= 0
-            or type(entry.get("wrong")) is not int or entry["wrong"] != 0
-            or entry.get("material") != import_columns.COLUMN_VERSION
-            or entry.get("proof_version") != SUMMARY_VERSION
-            or entry.get("threshold") != str(import_columns.THRESHOLD)
-            or not isinstance(runtime_revision, str) or not re.fullmatch(r"rt-[0-9a-f]{24}", runtime_revision)
-            or entry.get("runtime_revision") != runtime_revision):
-        return None
-    return {"threshold": entry["threshold"], "threshold_basis": "summary_column_holdout",
-            "material_version": entry["material"],
-            "measurement_sha256": sha256(json.dumps(entry, sort_keys=True, separators=(",", ":")).encode()).hexdigest()}
-
-
-def summary_pair(staged):
-    """A prior pair still needs a live measurement to act without the user."""
-    from . import gates, import_columns
-    gate = staged.get("gate")
-    proof, first = staged.get("proof"), staged.get("first")
-    return (isinstance(gate, dict) and gate.get("material_version") == import_columns.COLUMN_VERSION
-            and gate.get("threshold_basis") == "summary_column_holdout"
-            and gate.get("threshold") == str(import_columns.THRESHOLD)
-            and isinstance(gate.get("measurement_sha256"), str)
-            and re.fullmatch(r"[0-9a-f]{64}", gate["measurement_sha256"]) and staged.get("field") == "summary"
-            and staged.get("kind") == "column_use_decision" and type(staged.get("version")) is int
-            and staged["version"] == 1 and staged.get("basis") == "model_header_choice"
-            and staged.get("admission") == "auto" and staged.get("review", False) is None
-            and isinstance(staged.get("agreement"), dict) and staged["agreement"].get("admitted") is True
-            and staged["agreement"].get("reason") is None
-            and isinstance(proof, dict) and proof.get("kind") == SUMMARY_KIND and proof.get("version") == SUMMARY_VERSION
-            and isinstance(first, list) and len(first) == len(gates.FIRST)
-            and all(isinstance(answer, dict) and answer.get("model") == model and answer.get("choice") == "summary"
-                    and answer.get("confidence_bucket") in ("0_75_0_90", "0_90_0_95", "ge_0_95")
-                    for model, answer in zip(gates.FIRST, first)))
-
-
-def summary_admitted(staged):
-    """Only the exact, currently qualified pair may stand without the user."""
-    return summary_pair(staged) and staged["gate"] == summary_gate(staged.get("runtime_revision"))
-
 
 # Why a staged choice stays a suggestion (`agreement.reason` of the staged decision).
 REASONS = frozenset({"field_not_measured", "review_disagree", "review_abstained", "review_invalid",
@@ -178,25 +121,17 @@ def suggested(staged, reason):
             "agreement": {"admitted": False, "reason": reason}}
 
 
-def current(staged, *, ready=True):
-    """The staged decision as it stands now: a summary agreement whose
-    measurement no longer qualifies, or that the user has since withdrawn
-    under the same heading row, and every historical three-vote receipt, is a
-    suggestion. The original cannot change under one preview revision, so the
-    shape check made at staging still holds."""
+def current(staged):
+    """The staged decision as it stands now: an assessed column whose unit no
+    longer stands, or that the user has since withdrawn under the same heading
+    row, and every historical three-vote receipt, is a suggestion. The original
+    cannot change under one preview revision, so the shape check made at
+    staging still holds."""
     if (staged.get("proof") or {}).get("kind") == "assessed_column" and staged.get("admission") == "auto":
         from . import import_assessed
         if withdrawn(staged.get("header_sha256"), staged["field"], staged["column"]):
             return suggested(staged, "withdrawn_before")
         return staged if import_assessed.unit_entry(staged) else suggested(staged, "first_vote_unmeasured")
-    if staged.get("field") == "summary" and staged.get("admission") == "auto":
-        if not ready or not summary_admitted(staged):
-            reason = "field_not_measured"
-        elif withdrawn(staged.get("header_sha256"), "summary", staged["column"]):
-            reason = "withdrawn_before"
-        else:
-            return staged
-        return suggested(staged, reason)
     if staged.get("proof", {}).get("kind") != PROOF_KIND or staged.get("admission") != "auto":
         return staged
     # A historical three-vote receipt is read, never adopted again.
