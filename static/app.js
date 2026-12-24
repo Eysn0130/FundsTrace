@@ -3567,8 +3567,9 @@ function scheduleGraphAskingPulses() {
 function drawGraphAskingPulses() {
   const watch=graphAsking,graph=state.graph,view=state.graphView,container=$('#graphContainer');
   clearGraphAskingPulses();
-  // A held preview shows the picture where the camera is not yet: wait for it to be committed.
-  if(view.surfacePan||view.gpu?.zooming) { watch.pulseTimer=setTimeout(drawGraphAskingPulses,220);return; }
+  // A held preview shows the picture where the camera is not yet, and accounts travelling to a new
+  // layout are drawn where they will not stay: wait for either to settle.
+  if(view.surfacePan||view.gpu?.zooming||window.FundsGraphMotion?.moving(graph)) { watch.pulseTimer=setTimeout(drawGraphAskingPulses,220);return; }
   if(!graph||graph.destroyed||!container?.appendChild||view.exportDepth||watch.binding!==graphAskingBinding()
     ||window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)return;
   const width=container.clientWidth,height=container.clientHeight,spots=[];

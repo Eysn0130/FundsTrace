@@ -412,6 +412,12 @@ test('a ring breathes around each blue dot in view, rests while the picture move
   await h.run(220);
   assert.equal(h.container.children.length, 0);
   h.state.graphView.gpu = null;
+  // Accounts travelling to a new layout: rings only where the dots come to rest.
+  let moving = true;
+  h.context.window.FundsGraphMotion = { moving: graph => moving && graph === h.state.graph };
+  await h.run(220);
+  assert.equal(h.container.children.length, 0);
+  moving = false;
   await h.run(220);
   assert.equal(h.rings().length, 1);
   // A hidden relation has none either.
