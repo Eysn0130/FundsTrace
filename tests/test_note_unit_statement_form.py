@@ -659,6 +659,7 @@ def test_only_the_reference_after_a_repeated_notice_is_read_as_a_code(other, acc
         assert read(csv_bytes(records([prefix + other, "", "", ""])), reading=2)[0] == []
         other_column = raw.replace("测试账户通知".encode(), "其他账户通知".encode(), 1)
         assert read(other_column, reading=2)[0] == []
+        assert read(other_column)[0] == AMOUNTS
 
 @pytest.mark.parametrize("note", ["本行取现，手续费3.25元，金额按分计", "本行取款，手续费3.25万元", "本行取款100元"])
 def test_the_cash_fee_label_cannot_authorize_a_scale_or_rewrite_the_amount(note):
@@ -713,13 +714,20 @@ UNIT_NOTE = NOTICE + "金额单位：万元"
 # What payers write there, words and figures of size included: their place says they are no unit.
 PAYERS = """SYN6581A服务单 100 08 4.03 zz USD USD20481 USD1000 美元 12500W 120000 摊位费合成 合成百货公寓 合成万佳货款 合成万科物业 房租三千
 2026.7.10-2026.8.9租百 20481993w合成往来 （5万十20481） 合成百货行 收2041元补万3075元 SYN6584D货款3万元 合成万佳货款3万元 货款全部付清3万元
-各行各业货款3万元 合成手表中号3000元 购汇（美元折港币） 单价300元/人 漏万 后三位省略 银行漏万 20481现记204.81 合成甲，乙丙 98765432,SYNTHETIC-TRADING
-合同全部金额3万元 所有费用3万元 每笔手续费2元 代表人合成万某""".split()
+各行各业货款3万元 合成手表中号3000元 购汇（美元折港币） 单价300元/人 漏万 银行漏万 20481现记204.81 合成甲，乙丙 98765432,SYNTHETIC-TRADING
+合同全部金额3万元 所有费用3万元 每笔手续费2元 代表人合成万某 每笔交易为100元
+其他交易已完成3万元 其他交易按合同3万元 以上交易是还款3万元 以上数据为合成万佳3万元 流水都是货款3万元 本页岩砖3万元 样本页印刷3万元 账本页3万元
+本报表软件费3万元 本明细款3万元 本清单货款3万元 该列车票100元 此页广告费3万元 全部流水已结清3万元 全部货款金额已付3万元 基本表演费3万元 日本表3万元
+其他交易为1000 每笔交易为10000元 报表中心3万元 各行业协会会费3万元 其他为万佳货款 全部按百货合同付 金额省略""".split()
 ROW = """单位：万元 金额单位：万元 货款，金额单位：万元 金额以万元列示 按分计 以分计 万元 按佰计 thousand 以K计 10K 余额×100 交易金额(千元)
-本笔金额以万元计 本行金额以万元列示""".split()
-TABLE = """本表以分计 本表金额以万元列示 SYN6584D货款，本表以分计 全表按分计 整表缩小1000倍 此表单位万元 所有金额以万元列示 所有交易金额均已缩小100倍
+本笔金额以万元计 本行金额以万元列示 后三位省略 金额缩小100倍 缩小1000倍 除以100 金额为美元 币种：美元 以美元计 (万元) 计量单位万元 金额换算为分 单位USD
+合成货款按万元计""".split()
+TABLE = """本表以分计 本表金额以万元列示 SYN6584D货款，本表以分计 合成订单本表以分计 全表按分计 整表缩小1000倍 此表单位万元 所有金额以万元列示 所有交易金额均已缩小100倍
 以下金额以分计 以下按佰计 全部金额单位：万元 各笔金额以千元计 金额均为万元 交易金额均为美元 数据统一百元 每笔数字扩大百倍 其余交易金额按万元计 金额单位：万元（下同）
-本页金额以万元计 各行均以万元计 本表币种：港币""".split()
+本页金额以万元计 各行均以万元计 本表币种：港币 本表万 本表K 本表USD
+单位均为万元 全部单位万元 整份单位万元 本工作表单位万元 每页单位万元 全部为美元 所有币种为美元 全部缩小100倍 全部除以100 所有金额省略后三位 所有金额省三个零
+本表已省略000 本表数字以K计 其余行按分计 后同，单位万元 单位：万元(下同)。 金额单位均为万元 统一以万元计 上述金额以万元计 下列金额以分计 对账单金额单位万元
+本账单金额以分计 逐笔金额以分计 各项金额以分计 全部扩大100倍 自本笔起按万元计""".split()
 
 
 @pytest.mark.parametrize("tail", PAYERS)
@@ -736,6 +744,15 @@ def test_v3_a_declaration_naming_no_range_holds_its_own_row(tail):
 @pytest.mark.parametrize("tail", TABLE)
 def test_v3_a_declaration_for_the_table_holds_the_table(tail):
     assert held(bank_table([*DESCRIPTIONS, NOTICE + tail]))[0] == 0
+
+
+@pytest.mark.parametrize("statement", DECLARATIONS)
+def test_v3_reads_a_note_without_the_notice_or_in_another_place_as_before(statement):
+    for column in (NOTE, SUMMARY, NAME):
+        raw = csv_bytes(records(["", "", statement, ""], column))
+        assert read(raw) == read(raw, reading=2)
+    footer = csv_bytes([*records([""] * 4), ["注", *[""] * 7, NOTICE + statement]])
+    assert read(footer) == read(footer, reading=2)
 
 
 def test_v3_only_the_place_behind_the_notice_is_read_so():

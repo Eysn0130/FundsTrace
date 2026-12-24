@@ -5,6 +5,7 @@ import unicodedata
 from bisect import bisect_right
 from collections import defaultdict
 from decimal import Decimal
+from functools import lru_cache
 
 from . import table_import as source, table_sign_declarations, unit_statement_reading, unit_suspicion
 
@@ -319,23 +320,28 @@ def _business_note(value, *, reference_slot=False):
 
 
 # What stands behind the notice's slash is written by the payer or names the transaction. Its place decides, not its
-# words: no unit is taken from it and no row waits for it (漏万, 3万元货款, USD20481). Two things excepted, both complete
-# declarations: one that names the table or all of its figures speaks for the table, one that names no such range for
-# its own row. (unit-statement-reading-v3)
-_SCALE_WORDS = "[万萬千仟亿億兆百佰拾十毫厘釐角分元圆圓块]"
-_FIGURES = "(?:金额|金額|余额|餘額|数额|數額|数字|数值|数据|发生额|發生額|流水|交易)"
-_RANGE = "(?:所有|全部|各笔|每笔|每个|以下|以上|其余|其他|后续)"
-_WHOLE_TABLE = re.compile(
-    r"(?<![代仪钟手电水气])(?:[本此该整全]表|表[内中])|[本此该](?:页|文件|列)|各行(?!各业)|每行|本(?:对账单|报表|明细|清单)|[下后]同[)。]?$"
-    rf"|{_RANGE}.{{0,8}}?{_FIGURES}.{{0,2}}?(?:均|全|都|一律|统一|已|[以按为是用]|单位|[缩扩放乘除×÷*/=:(])"
-    rf"|{_FIGURES}(?:均|全部|都|一律|统一)(?:[以按为是已用缩扩放乘除×÷]|{_SCALE_WORDS})"
-    rf"|{_RANGE}(?:均|都|一律|统一)?[以按为](?:人民币)?{_SCALE_WORDS}")
-_OF_SCALE = re.compile(r"[万萬千仟亿億兆百佰角厘釐毫倍番元圆圓币幣位零%‰×÷*]|分(?:计|列|为|表|记|$)|缩|扩|放大|乘|除以|比例|口径|单位|單位|折[算合]|换算|"
-                       r"thousand|million|billion|cents?|" + _CURRENCY_CODE, re.I)
-_SCALE_ALONE = re.compile(
-    rf"(?:数|数字|金额)?(?:以|按|用)?(?:人民币|美元)?{_SCALE_WORDS}+(?:计|记|列示|为单位|位|为准|为主)?"
-    r"|(?:数|数字|金额)?(?:以|按|用)?(?:(?:x?1?0+)?(?:k|w|m|b|mn|bn|rm|fen|yuan|wanyuan)|(?:in[- ]?)?(?:thousands?|hundreds?|millions?))(?:计|记|位|为准)?",
-    re.I)
+# words: no unit is taken from it and no row waits for it (漏万, 3万元货款, USD20481). A complete declaration alone is
+# excepted: a clause, or the end of one, made up of nothing but these parts, a scale among them. One that names the
+# table or a range of its figures speaks for the table, one that names none for its own row. A word outside the parts
+# (货款, 合同) makes it the payer's. (unit-statement-reading-v3)
+_PARTS = {
+    "table": "[本此该整全](?:工作)?表|表[内中]|[本此该](?:页|文件|列|对?[账帐]单|报表|明细|清单)|整份|[各每]行|[各每]页|(?:其余|其他|以下|以上)行",
+    "range": "所有|全部|全体|各笔|每笔|逐笔|每个|各项|以下|以上|上述|下列|其余|其他|后续|工作表|对?[账帐]单|报表|明细|清单|"
+             "(?:自|从)?[本此该][笔行条]起|[下后]同|之后|all",
+    "even": "均|都|一律|统一",
+    "measure": "单位|單位|币种|幣種|币别|货币|口径",
+    "object": "金额|金額|余额|餘額|数额|數額|数字|数值|数据|发生额|發生額|流水|交易|支出|收入|[本此该][笔行条]|amounts?|figures?|balances?",
+    "verb": "为|為|是|按照?|以|采?用|系|计|計|记|記|列示?|所列|表示|显示|填列|记载|计量|计价|结算|换算|折算|折合|成|省略?|略去?|去掉|抹去|缩[小减]?|"
+            "扩大?|放大|增大|乘以?|除以?|[×÷*/=]|in|are|shown",
+    "scale": "(?:人民币|rmb|cny)?(?:[一壹1]?[十拾百佰千仟万萬亿億兆]+[元圆圓]?|[元圆圓角厘釐]|分)|1?0*[kwm]|(?:美|欧|港|日)分|"
+             "1:10+|10+倍|(?<=[小大扩缩增乘除以×÷*/])10+(?!元)|(?<=[省略掉去补])0{2,}|[十百千万]*倍|[0-9一二两三四五六七八九十]+(?:个?零|个0|位)|人民币|外币|原币|本币|(?:thousand|million|billion|hundred|cent)s?",
+    "small": "已经?|经|应|需|的|了|至|到|及|与|和|后|末|前|注|说明|注意|:|其",
+}
+_PART = {kind: re.compile(pattern) for kind, pattern in _PARTS.items()}
+_CURRENCY = re.compile("|".join(sorted({*map(re.escape, unit_suspicion._CURRENCY_NAMES), *(
+    code.lower() for code in source._ISO_CURRENCIES - {"ALL"}), "rmb"}, key=len, reverse=True)))
+_SCALE_ALONE = re.compile(r"[十拾百佰千仟万萬亿億兆]*[元圆圓角厘釐分]|[十拾百佰千仟万萬亿億兆]+|1?0*(?:k|w|mn|bn)|(?:thousand|million)s?")
+_NOT_OF_TABLE = "日基样账帐剧课"  # 日本表, 样本页
 
 
 def _behind_notice(value):
@@ -344,12 +350,39 @@ def _behind_notice(value):
     return match[2].strip() if match else None
 
 
+def _parts(clause):
+    """(where the longest end of a clause made up of nothing but parts begins, the kinds of its parts)."""
+    ends = {len(clause): frozenset()}
+    for at in range(len(clause) - 1, -1, -1):
+        found = [(match.end(), kind) for kind, part in (*_PART.items(), ("scale", _CURRENCY)) if (match := part.match(clause, at))]
+        for end, kind in sorted(found, reverse=True):
+            if end in ends:
+                ends[at] = ends[end] | {kind}
+                break
+    start = min(ends)
+    if start and "table" in ends[start] and clause[start - 1] in _NOT_OF_TABLE:
+        return start, ends[start] - {"table"}
+    return start, ends[start]
+
+
+@lru_cache(maxsize=4096)
 def _declares(tail):
     """"table", "row" or "": what a complete declaration of a scale behind the notice speaks for."""
-    words = re.sub(r"\s+", "", tail)
-    if _WHOLE_TABLE.search(words) and (_OF_SCALE.search(words) or _statement(tail)):
+    words = re.sub(r"\s+", "", tail).casefold()
+    told, whole, wide = False, False, False
+    for clause in filter(None, re.split(r"[,;。、!()\[\]【】〔〕「」“”\"'.]", words)):
+        start, kinds = _parts(clause)
+        if "scale" in kinds and kinds & {"table", "even", "measure", "object", "verb"}:
+            told = True
+            whole = whole or "table" in kinds or not start and bool(
+                "even" in kinds or "range" in kinds and kinds & {"measure", "verb"})
+        elif not start and kinds & {"table", "range"}:
+            wide = True  # 单位:万元(下同)
+    if told and (whole or wide):
         return "table"
-    return "row" if _statement(tail) or _SCALE_ALONE.fullmatch(words) else ""
+    if _statement(tail):
+        return "table" if re.search(rf"(?<![{_NOT_OF_TABLE}])(?:{_PARTS['table']})", words) else "row"
+    return "row" if told or _SCALE_ALONE.fullmatch(re.sub(r"[()\[\]【】]", "", words)) else ""
 
 
 def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None):
