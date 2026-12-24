@@ -116,6 +116,14 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
     record: (body, signal) => write(signal, combined => recordSelection(caseId, body, combined)),
     bind: (entryId, body, signal) => write(signal, combined => bindSelection(caseId, entryId, body, combined)),
     remove: (entryId, signal) => write(signal, combined => removeSelection(caseId, entryId, combined)),
+    ...(transport.storeSelectionFile && transport.previewSelection && transport.forgetSelectionFiles ? {
+      // Giving copies up and keeping them change nothing of the case: neither waits for it to be editable.
+      forget: (entryIds: string[], stopped: boolean, unreadable = false) => unreadable ? transport.forgetSelectionFiles!(caseId, entryIds, stopped, true)
+        : transport.forgetSelectionFiles!(caseId, entryIds, stopped),
+      store: (entryId: string, ordinal: number, file: Blob, signal?: AbortSignal) => run(signal, combined => transport.storeSelectionFile!(caseId, entryId, ordinal, file, combined)),
+      preview: (entryId: string, signal?: AbortSignal, previewId?: string) => write(signal, combined => previewId
+        ? transport.previewSelection!(caseId, entryId, combined, previewId) : transport.previewSelection!(caseId, entryId, combined)),
+    } : {}),
   };
   const previewDirectory = transport.previewDirectory;
   if (previewDirectory) client.previewDirectory = (files, signal, previewId) => write(signal, combined => previewId
