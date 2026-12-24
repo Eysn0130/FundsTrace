@@ -1188,25 +1188,33 @@ def _insert_projection(table, columns, values):
         del batch
 
 
+# The kinds of column a number stood in when its key still told them apart.
+_FORMER_KINDS = ("account", "subaccount", "card", "identifier")
+
+
 def _subject_aliases(entities):
     """Current typed references only; no historical merge path is authority.
 
     Card keys carry their original bank/type/number. A card with multiple ledger
     targets, a current card-only node or an identity conflict cannot transfer a
     user declaration to a ledger. Raw declarations remain stored on their key.
+    A node that is its number answers for every former key of that number: they
+    differed only by the bank text and the kind of column it stood in.
     """
     candidates = defaultdict(set)
     for item in entities:
         candidates[item["entity_id"]].add(item["entity_id"])
     for item in entities:
-        if item["kind"] not in {"account", "subaccount"} or item["status"] not in {"resolved", "name_conflict"}:
-            continue
+        settled = item["kind"] in {"account", "subaccount"} and item["status"] in {"resolved", "name_conflict"}
+        numbered = item["entity_id"] == item["account_number"]
         for bank in item.get("banks") or [item["bank"]] * bool(item["bank"]):
-            for kind in ("account", "subaccount"):
+            kinds = _FORMER_KINDS if numbered else ("account", "subaccount") if settled else ()
+            for kind in kinds:
                 candidates[_entity_id(bank, kind, item["account_number"])].add(item["entity_id"])
-            for card in item["cards"]:
+            for card in item["cards"] if settled else ():
                 if card != item["account_number"]:
-                    candidates[_entity_id(bank, "card", card)].add(item["entity_id"])
+                    for kind in ("card", "identifier"):
+                        candidates[_entity_id(bank, kind, card)].add(item["entity_id"])
     return sorted((alias, next(iter(targets))) for alias, targets in candidates.items() if len(targets) == 1)
 
 
@@ -1253,33 +1261,38 @@ def _carry_marks(case_id, marks):
                                   [case_id, number if account else node])
         if len(found) == 1:
             moves[node] = found[0]["entity_id"]
-    _move_marks(case_id, moves)
+    _move_marks(case_id, moves, {node for node, (number, *_) in marks.items() if number == moves.get(node)})
 
 
 def follow_node_aliases(case_id):
-    """Move the enlarged nodes of a restored case to the nodes its former keys now name.
+    """Move the marks of a restored case from the former keys of a number to the node that number is now."""
+    marks = " union ".join(f"select account from {table} where case_id=$case_id" for table in _MARK_TABLES)
+    moves = {}
+    for row in db.q_raw(f"""select a.raw_account,e.entity_id,e.bank,e.details_json from resolution_subject_aliases a
+            join resolution_entities e on e.case_id=a.case_id and e.entity_id=a.account and e.entity_id=e.account_number
+            where a.case_id=$case_id and a.raw_account<>a.account and a.raw_account in ({marks})""", {"case_id": case_id}):
+        for bank in json.loads(row["details_json"]).get("banks") or [row["bank"]]:
+            if row["raw_account"] in {_entity_id(bank, kind, row["entity_id"]) for kind in _FORMER_KINDS}:
+                moves[row["raw_account"]] = row["entity_id"]
+    _move_marks(case_id, moves, moves.keys())
 
-    The other marks are read through the aliases (effective_account_subjects).
-    """
-    _move_marks(case_id, {row["raw_account"]: row["account"] for row in db.q_raw(
-        """select a.raw_account,a.account from resolution_subject_aliases a join focus_nodes f
-           on f.case_id=a.case_id and f.account=a.raw_account where a.case_id=?""", [case_id])}, ("focus_nodes",))
 
-
-def _move_marks(case_id, moves, tables=tuple(_MARK_TABLES)):
+def _move_marks(case_id, moves, same_number):
     """Give each new node the marks of its former ones ({former: new}).
 
     Main-account and enlargement marks that meet say one thing: the user's own
-    mark is kept before an automatic one, with whichever name was given. An
-    identity document or a photo that differs from the kept one stays under its
-    former key, never dropped.
+    mark is kept before an automatic one, with whichever name was given. Two
+    identity documents or photos set for one number are one account set twice:
+    the later one stands, as it does when the user sets it again. One set for
+    a card that the account now holds is another statement and stays on its
+    key (effective_account_ids shows neither where they differ).
     """
     former = defaultdict(list)
     for node, now in sorted(moves.items()):
         if node != now:
             former[now].append(node)
     for now, nodes in former.items():
-        for table in tables:
+        for table in _MARK_TABLES:
             rows = db.q_raw(f"select * from {table} where case_id=? and account in (select unnest(?::varchar[])) order by {_MARK_TABLES[table]},account",
                             [case_id, [now, *nodes]])
             if not rows or rows == [row for row in rows if row["account"] == now]:
@@ -1294,10 +1307,12 @@ def _move_marks(case_id, moves, tables=tuple(_MARK_TABLES)):
                 gone = [row["account"] for row in rows if row["account"] != now]
             else:
                 if held is None:
+                    kept = next((row for row in rows if row["account"] in same_number), kept)
                     db.x(f"update {table} set account=? where case_id=? and account=?", [now, case_id, kept["account"]])
                 kept = held or kept
                 same = [key for key in kept if key not in ("case_id", "account", "updated_at")]
-                gone = [row["account"] for row in rows if row["account"] != now and all(row[key] == kept[key] for key in same)]
+                gone = [row["account"] for row in rows if row["account"] != now
+                        and (row["account"] in same_number or all(row[key] == kept[key] for key in same))]
             db.x(f"delete from {table} where case_id=? and account in (select unnest(?::varchar[]))", [case_id, gone])
 
 

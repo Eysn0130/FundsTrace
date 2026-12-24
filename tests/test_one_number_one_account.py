@@ -138,10 +138,10 @@ def test_a_case_imported_before_joins_when_it_opens(client, database, make_case,
         "select distinct entity_id from resolved_endpoints where case_id=? and role='self'", [cid])]
     assert len(own) == 2
     for turn, node in enumerate(own):
-        # Both halves were marked; the documents noted on them differ and neither is chosen.
         database.x("insert into main_accounts(case_id,account,name) values (?,?,'SYN')", [cid, node])
         database.x("insert into focus_nodes(case_id,account) values (?,?)", [cid, node])
-        database.x("insert into account_ids(case_id,account,id_no) values (?,?,?)", [cid, node, f"SYN-DOC-{turn}"])
+        database.x("insert into account_ids(case_id,account,id_no,updated_at) values (?,?,?,make_timestamp(2026,1,?,0,0,0))",
+                   [cid, node, f"SYN-DOC-{turn}", turn + 1])
     database.x("update resolution_projection_versions set card_version='endpoint-cards-v7-counterparty-placeholders' where case_id=?", [cid])
     old = analysis_snapshot.revision(cid)
     with database._lock:
@@ -155,8 +155,10 @@ def test_a_case_imported_before_joins_when_it_opens(client, database, make_case,
     assert edges[:2] == [(OWN, LEFT, 2, "107.01"), (OWN, RIGHT, 2, "107.01")] and len(edges) == 3
     for table in ("main_accounts", "focus_nodes"):
         assert database.q_raw(f"select account from {table} where case_id=?", [cid]) == [{"account": OWN}]
-    documents = database.q_raw("select account,id_no from account_ids where case_id=?", [cid])
-    assert {row["id_no"] for row in documents} == {"SYN-DOC-0", "SYN-DOC-1"} and OWN in {row["account"] for row in documents}
+    # Two documents set for one account: the later one stands, as when it is set again.
+    assert database.q_raw("select account,id_no from effective_account_ids where case_id=?", [cid]) == [
+        {"account": OWN, "id_no": "SYN-DOC-1"}]
+    assert [node["id_no"] for node in _graph(client, cid)["nodes"] if node["account"] == OWN] == ["SYN-DOC-1"]
 
 
 def _event(name, own, name_own, bank, other, name_other, other_bank, way, amount="100.00", scope="SYN-I,SYN-C,SYN-B,SYN-R1", clock="02 10:00:00"):
@@ -287,3 +289,35 @@ def test_a_later_material_leaves_the_node_of_a_subaccount(client, database, make
     nodes = _facts(client, cid)[0]
     accepted(client, cid, [("sub2.csv", table("subaccount", [{"银行名称": "A bank", **declared}]))], scope_bank=None)
     assert _facts(client, cid)[0] == nodes and len(nodes) == 2
+
+
+@pytest.mark.parametrize("way", ["opened", "restored"])
+def test_marks_on_a_card_and_on_a_mixed_column_follow(client, database, make_case, monkeypatch, way):
+    """The standard headings of a folder: 交易卡号 alone on the own side, 交易对手账卡号 opposite."""
+    from app import evidence_resolution
+    from test_folder_evidence import accepted, table, transaction
+
+    cid, card = make_case("SYN card marks " + way), "6222000000000099"
+    with monkeypatch.context() as earlier:
+        earlier.setattr(evidence_resolution, "_whole_number", lambda number: False)
+        accepted(client, cid, [("tx.csv", table("transaction", [transaction(**{
+            "交易卡号": card, "交易账号": "", "交易对手账卡号": LEFT, "对手开户银行": "Synthetic other bank", "交易流水号": "SYN-T1"})]))])
+        nodes = [row["entity_id"] for row in database.q_raw("select entity_id from resolution_entities where case_id=?", [cid])]
+        assert len(nodes) == 2 and all(node.startswith("fte_") for node in nodes)
+        for node in nodes:
+            database.x("insert into main_accounts(case_id,account,name) values (?,?,'SYN')", [cid, node])
+            database.x("insert into focus_nodes(case_id,account) values (?,?)", [cid, node])
+            database.x("insert into account_ids(case_id,account,id_no) values (?,?,'SYN-DOC')", [cid, node])
+            database.x("insert into account_photos(case_id,account,fname) values (?,?,'SYN.png')", [cid, node])
+        package = None
+        if way == "restored":
+            database.x("delete from account_photos where case_id=?", [cid])
+            package = client.get(f"/api/cases/{cid}/export").content
+    if package:
+        assert client.post("/api/cases/import", files={"file": ("s.fundcase", package)}).status_code == 200
+        [cid] = [row["id"] for row in database.q_raw("select max(id) id from cases")]
+    else:
+        database.x("update resolution_projection_versions set card_version='' where case_id=?", [cid])
+        evidence_resolution.ensure_card_projection()
+    for name in ("effective_main_accounts", "effective_account_ids", "focus_nodes", *["effective_account_photos"] * (way == "opened")):
+        assert database.q_raw(f"select account from {name} where case_id=? order by 1", [cid]) == [{"account": LEFT}, {"account": card}], name
