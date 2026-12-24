@@ -104,6 +104,18 @@ def test_a_note_wrapped_onto_a_line_of_its_own_changes_no_row(after):
     assert booked(read(workbook(table), ".xlsx")) == BOOKED
 
 
+@pytest.mark.parametrize("after", [3, 6])
+@pytest.mark.parametrize("beside", [{2: "有限公司"}, {0: "15:00:00"}, {0: "15时00分"}, {0: "15:00:00", 2: "有限公司"}, {2: "0002"}])
+def test_a_name_an_account_or_a_clock_wrapped_beside_the_note_changes_no_row(after, beside):
+    closing = ["合计", "", "", "", "1941.25", "", "", ""]
+    for note in NOTES:
+        wrapped = [beside.get(column, "") for column in range(7)] + [note]
+        table = [head("摘要"), *rows({after: note})]
+        table.insert(after + 1, wrapped)
+        for lines in (table, [*table, closing]):
+            assert booked(read(content(lines))) == BOOKED, note
+
+
 def test_a_workbook_reads_alike():
     table = [head("摘要"), *rows({2: NOTES[0], 3: "本表各行均未入账", 5: "上一笔已拒付"})]
     assert booked(read(workbook(table), ".xlsx")) == BOOKED
@@ -191,6 +203,10 @@ def test_the_note_of_such_a_row_changes_no_other_row_in_any_layout(layout):
     ("2026-07-02,合 计,,,1941.25,9141.25,,本表各行均未入账", set()),
     ("2026-07-02,借方发生额合计,,,1400.00,,,本表各行均未入账", set()),
     ("温馨提示,,,,,,,本表各行均未入账", set()),
+    ("合计 人民币,,,,1941.25,9141.25,,本表各行均未入账", set()),
+    ("合 计 人民币,,,,1941.25,9141.25,,本表各行均未入账", set()),
+    ("2026-07-02,制表人 张三,,,620.50,,,本表各行均未入账", set()),
+    ("制 表 人 张三,,,,,,,本表各行均未入账", set()),
     ("注,,,,,,,第3行已拒付", {2, 4, 5, 6, 7}),
     # Alone under the summary heading, yet opening as a footnote does.
     (",,,,,,,注：本表各行均未入账", set()),
@@ -217,7 +233,8 @@ def held(heading, values):
 @pytest.mark.parametrize("value", ["未入账", "已拒付", "本笔未入账", "本笔交易不成功"])
 def test_a_column_of_the_bank_that_reports_the_outcome_holds_its_row(value):
     for heading in ("处理结果", "交易结果", "失败原因", "返回描述", "返回说明", "返回消息", "退回原因", "退汇原因", "拒收原因",
-                    "处理说明", "处理意见", "入账说明", "到账说明", "成功与否", "交易反馈", "回执", "交易有效性", "交易情况", "交易类型"):
+                    "处理说明", "处理意见", "入账说明", "到账说明", "成功与否", "交易反馈", "回执", "交易有效性", "交易情况", "交易类型",
+                    "退票理由", "拒付理由", "退回理由"):
         assert held(heading, ["", "", value, "", "", ""]) == {4}, heading
 
 
@@ -230,7 +247,7 @@ def test_an_unrecognised_column_holds_its_row_only_where_the_whole_cell_says_so(
         assert held("核算栏", ["", "", value, "", "", ""]) == rows_held, value
 
 
-@pytest.mark.parametrize("heading", ["备注标识", "附言是否加急", "用途标识", "业务摘要", "交易内容", "业务描述", "客户留言", "付款原因", "附加信息"])
+@pytest.mark.parametrize("heading", ["备注标识", "附言是否加急", "用途标识", "业务摘要", "交易内容", "业务描述", "客户留言", "付款原因", "付款理由", "附加信息"])
 def test_a_heading_that_names_a_note_is_a_note(heading):
     for note in NOTES:
         assert held(heading, ["", "", note, "", "", ""]) == set(), note

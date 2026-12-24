@@ -43,7 +43,7 @@ _ADDITIONAL_NOTES = {"附注", "资金说明", "金额说明", _EFFECT_STATEMENT
 # transaction's parties write in states nothing about its posting, whatever
 # else the heading names (备注标识, 失败原因/备注).
 _PARTIES_HEADING = re.compile(
-    r"摘要|备注|附言|附注|附记|用途|事由|留言|理由|附加信息|商品|(?:交易|付款|收款|支付|转账|汇款)原因|"
+    r"摘要|备注|附言|附注|附记|用途|事由|留言|附加信息|商品|(?:交易|付款|收款|支付|转账|汇款|申请)(?:原因|理由)|"
     r"memo|remark|purpose|narrative|comment", re.I)
 # A column in which the source itself reports whether a transaction went through.
 _OUTCOME_HEADING = re.compile(
@@ -51,15 +51,16 @@ _OUTCOME_HEADING = re.compile(
     r"与否|(?:交易|处理|受理|执行|入账|记账|扣款|支付|到账)(?:情况|意见)|"
     r"(?:处理|受理|执行|入账|记账|到账|扣款|退款|银行|系统)(?:说明|描述)|"
     r"status|result|error|response", re.I)
-# What opens a cell of a line the source itself adds to its table, blanks
-# aside: a total, a balance, who printed it, a footnote (合计3笔, 期末余额,
-# 制表人, 注：).
-_SOURCE_LINE = re.compile(
-    r"(?:(?:借方|贷方|收入|支出|本页|本月|本日|当日|当页|本年|本期|全部|本表|账户|人民币|交易|累计|发生额|金额|笔数)*"
+# What opens a cell of a line the source itself adds to its table: a total, a
+# balance, who printed it, a footnote (合 计 人民币, 期末余额, 制表人 张三, 注：).
+_SOURCE_LINE = re.compile(re.sub(
+    r"(?<=[一-鿿])(?=[一-鿿])", r"\\s*",
+    r"\s*(?:(?:(?:借方|贷方|收入|支出|本页|本月|本日|当日|当页|本年|本期|全部|本表|账户|人民币|交易|累计|发生额|金额|笔数)*"
     r"(?:合计|总计|小计|累计|共计|总额|总笔数)(?:发生额|金额|笔数|数)?(?:\(?大写\)?)?|交易笔数|"
     r"(?:期初|期末|上日|上期|上月|昨日|本期|当日|当前|日初|日终|账户|可用)(?:余额|结余)|承前页|过次页|"
     r"(?:制表|复核|审核|经办|打印|制单|填表|导出)(?:人员?|员|日期|时间|机构|网点|单位)?|柜员号?|"
-    r"(?:特别|重要|温馨)?(?:说明|提示)|备注|附注|注释|注)(?=$|[:(\[【,.、;/]|[0-9])|共[0-9]+(?:笔|条|行|页|项)|以下(?:空白|无|为空)")
+    r"(?:特别|重要|温馨)?(?:说明|提示)|备注|附注|注释|注)(?=$|[\s:(\[【,.、;/]|[0-9])|"
+    r"共\s*[0-9]+\s*(?:笔|条|行|页|项)|以下(?:空白|无|为空))"))
 _NAME_HEADING = re.compile(r"户名|名称|姓名|name", re.I)
 # Any other description is free text (交易说明, 业务描述, 交易内容).
 _DESCRIPTION_HEADING = re.compile(r"说明|描述|内容|description|detail", re.I)
@@ -360,7 +361,7 @@ class PostingEvidence:
         """
         def opens(columns):
             return any(isinstance(raw := table._raw(row[i]), str) and _SOURCE_LINE.match(
-                re.sub(r"\s+", "", unicodedata.normalize("NFKC", raw))) for i in columns)
+                unicodedata.normalize("NFKC", raw)) for i in columns)
         filled = [i for i, cell in enumerate(row) if table._text(cell)]
         if filled and filled[0] and all(i < len(names) and i not in spoken for i in filled):
             return opens(filled)
@@ -373,7 +374,7 @@ class PostingEvidence:
     def observe(self, path, header_row, headings, row, number, *, is_header=False, bound_columns=(),
                 booked=False, transaction=None):
         """``booked``: the row was accepted as a transaction. ``transaction``, for the others: whether its cells
-        show a transaction (True), the parser read it as the source's own total or footer (False), or neither (None)."""
+        show a transaction (True), a total or footer of the source's own (False), or neither (None)."""
         key = (path, header_row)
         fields = self.sections.get(key)
         if fields is None:

@@ -2786,21 +2786,24 @@ def _page_sum(sums, currency, category, kind, part=0, basis="booked"):
 _TOTAL_REASONS = frozenset((table_structure_reading.TOTAL_REASON, table_structure_reading.TOTAL_PENDING_REASON))
 
 
-_SOURCE_LINE_REASONS = frozenset((table_structure_reading.TOTAL_REASON, table_structure_reading.FOOTER_REASON,
-                                  table_structure_reading.SUMMARY_ROW_REASON))
 _HAN = re.compile(r"[一-鿿]")
 
 
 def _transaction_row(row, candidates, reason):
-    """Whether a row not booked is a transaction all the same: True, False (read as the source's own total or
-    footer), or None where it does not show.
+    """Whether a row not booked is a transaction all the same: True, False (the source's own total or footer),
+    or None where it does not show.
 
     Such a transaction lacks one of its cells or writes it unreadably, so two
     of the others show it: its time, an account, its direction, a sum or
     balance. 制表人 under the account or 共6笔 under the amount is none of these.
+    A line read as a footer opens with words of its own; without them it may
+    be the last transaction's name, clock or note wrapped onto another line.
     """
-    if reason in _SOURCE_LINE_REASONS:
+    if reason in (table_structure_reading.TOTAL_REASON, table_structure_reading.SUMMARY_ROW_REASON):
         return False
+    if reason == table_structure_reading.FOOTER_REASON:
+        opening = _text(row[0]) if row else ""
+        return False if _HAN.search(re.sub(r"[年月日时分秒点上下午]", "", opening)) else None
 
     def cells(*fields):
         return [cell for field in fields for item in candidates.get(field, ()) if item.get("index") is not None
