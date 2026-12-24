@@ -1,7 +1,7 @@
 """Interactive database concurrency stays bounded across request readers."""
 import pytest
 
-from app import write_resources
+from app import duckdb_engine, write_resources
 
 GiB = 1024**3
 
@@ -37,7 +37,7 @@ def test_existing_lower_thread_budget_is_not_reset_by_later_access(database):
 
 def test_initial_buffer_budget_is_bounded_and_shared_with_snapshot(database):
     limit = database.q_raw("select current_setting('memory_limit') n")[0]['n']
-    with database.duckdb.connect(':memory:') as fresh:
+    with duckdb_engine.connect() as fresh:
         original = fresh.execute("select current_setting('memory_limit')").fetchone()[0]
     value, unit = original.split()
     if unit in {'byte', 'bytes', 'KiB', 'MiB'}:

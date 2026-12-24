@@ -10,7 +10,7 @@ from contextlib import ExitStack, contextmanager
 
 import duckdb
 
-from . import write_resources
+from . import duckdb_engine, write_resources
 from .paths import ROOT, BUNDLE_DIR, DATA_DIR
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -84,7 +84,7 @@ def _connect(path):
     # This must be set at open, before DuckDB creates a 2.0-only file.
     # Readers sharing the same instance must use an identical configuration.
     # Disable overflow before WAL recovery as well as before normal writes.
-    connection = duckdb.connect(str(path), config={"storage_compatibility_version": "v1.5.0", "temp_directory": ""})
+    connection = duckdb_engine.connect(str(path), config={"storage_compatibility_version": "v1.5.0", "temp_directory": ""})
     try:
         # Local to each connection. Native query progress must never share
         # stdout with the startup protocol or a recovery process's JSON.
@@ -410,11 +410,7 @@ def import_transaction(*, single_thread=False):
         with _read_admission:
             previous, threads = c.execute(
                 "select current_setting('disabled_optimizers'),current_setting('threads')").fetchone()
-            disabled = [value for value in previous.split(",") if value]
-            for name in ("join_order", "build_side_probe_side"):
-                if name not in disabled:
-                    disabled.append(name)
-            c.execute("set disabled_optimizers=?", [",".join(disabled)])
+            c.execute("set disabled_optimizers=?", [duckdb_engine.policy(previous, "join_order", "build_side_probe_side")])
         try:
             if threads > workers:
                 with _read_admission:
