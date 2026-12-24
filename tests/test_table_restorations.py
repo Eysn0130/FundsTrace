@@ -1,0 +1,514 @@
+"""Money that came back in a row writing the payment's direction again (2026-12-24): both rows count, the second as
+the money moved, where a whole ledger proves it. Only a row that names a reversal is one."""
+
+from decimal import Decimal
+import random
+
+import pytest
+
+from app import table_amount_sign, table_import, table_restorations
+from test_amount_direction_rules import A, B, C, _csv, _import, _money_flows, _records
+
+HEADERS = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", "交易流水号", "摘要"]
+D, LONG = "0000SYND", "SYN-LONG-"
+MARKS = {"possible_reversal_pair", "reversal_role", "reversal_note"}
+
+
+def _row(clock, party, amount, flag, balance, number="", text="转账", own=A):
+    return [clock if clock.startswith("2030") or not clock else f"2030-06-01 {clock}", own, party, amount, flag, balance, "CNY", number, text]
+
+
+def _pads(level, count=40):
+    """Plain postings out and in again that end at ``level``."""
+    rows = []
+    for n in range(count):
+        amount, paid = 1 + n // 2, n % 2 == 0
+        rows.append(_row(f"2030-05-{1 + n // 2:02d} {8 + n % 2:02d}:00:00", D, f"{amount}.00", "出" if paid else "进",
+                         f"{level - amount if paid else level}.00", f"SYN-PAD-{n}"))
+    return rows
+
+
+def _tail(after):
+    return [] if after is None else [
+        _row(f"2030-06-1{n} 08:00:00", D, "1.00", "出", f"{after - 1 - n}.00", f"SYN-TAIL-{n}") for n in range(3)]
+
+
+def _parse(table, headers=HEADERS):
+    """{source row: (reason, (payer, payee, amount) or None, details)}"""
+    plan = table_import.parse(_csv(headers, table), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    flows = {row["_source_row"]: (row["payer_account"], row["payee_account"], str(row["amount"])) for row in plan["rows"]}
+    return {record["source_row"]: (record["reason_code"], flows.get(record["record_no"]), record["details"])
+            for record in plan["records"]}
+
+
+def _read(level, *rows, after=None, pads=None, headers=HEADERS):
+    """({which of the rows are pairs: their partner}, the flows of the others, details), rows counted from one."""
+    before = _pads(level) if pads is None else pads
+    first = len(before) + 2
+    read = _parse([*before, *rows, *_tail(after)], headers)
+    mine = {row - first + 1: value for row, value in read.items() if first <= row < first + len(rows)}
+    return ({row: int(details["reversal_pair_row"]) - first + 1 for row, (reason, _, details) in mine.items() if reason == "reversal_pair"},
+            {row: flow for row, (_, flow, _) in mine.items() if flow}, {row: details for row, (*_, details) in mine.items()})
+
+
+PAID = _row("09:00:00", B, "20.00", "出", "80.00", LONG + "1")
+OUT, BACK = (A, B, "20.00"), (B, A, "20.00")
+
+
+def _back(clock="09:00:40", party=B, amount="20.00", flag="出", balance="100.00", number=LONG + "2", text="转账"):
+    return _row(clock, party, amount, flag, balance, number, text)
+
+
+# ------------------------------------------------------------------ the flag gives way
+
+@pytest.mark.parametrize("why,row", [
+    ("seconds apart", {}),
+    ("with a minus", {"amount": "-20.00"}),
+    ("with a minus, an hour later", {"clock": "10:00:00", "amount": "-20.00"}),
+    ("one long number, an hour later", {"clock": "10:00:00", "number": LONG + "1"}),
+    ("the second row names no party", {"party": ""}),
+])
+@pytest.mark.parametrize("text", ["转账", "退款"])
+def test_money_that_came_back_counts_as_it_moved(why, row, text):
+    pairs, flows, details = _read(100, PAID, _back(**row, text=text), after=100)
+    assert not pairs and flows == {1: OUT, 2: BACK if row.get("party", B) else ("", A, "20.00")}, why
+    assert details[2]["direction_basis"] == "source_running_balance"
+    assert not MARKS & (details[1].keys() | details[2].keys())
+
+
+def test_money_received_and_returned():
+    pairs, flows, _ = _read(100, _row("09:00:00", B, "20.00", "进", "120.00"), _back(flag="进"), after=100)
+    assert not pairs and flows == {1: BACK, 2: OUT}
+
+
+def test_a_table_that_runs_backwards():
+    read = _parse([*_pads(100), PAID, _back(), *_tail(100)][::-1])
+    assert [read[row][1] for row in (6, 5)] == [OUT, BACK]
+
+
+def test_another_posting_stands_between():
+    pairs, flows, _ = _read(100, PAID, _row("09:00:20", C, "5.00", "出", "75.00"), _back(balance="95.00"), after=95)
+    assert not pairs and flows == {1: OUT, 2: (A, C, "5.00"), 3: BACK}
+
+
+def test_a_payment_tried_again_until_it_holds():
+    rows = [_row(f"09:00:{5 * n:02d}", B, "20.00", "出", "80.00" if n % 2 == 0 else "100.00") for n in range(7)]
+    pairs, flows, _ = _read(100, *rows, after=80)
+    assert not pairs and [flows[row] for row in range(1, 8)] == [OUT, BACK, OUT, BACK, OUT, BACK, OUT]
+
+
+def test_several_returns_leave_the_flags_of_their_ledger_standing():
+    """Each stands against its flag; without them nothing does, and no row of the ledger waits."""
+    rows, level = [], 100
+    for n in range(4):
+        rows += [_row(f"0{n + 1}:00:00", B, "20.00", "出", f"{level - 20}.00"), _row(f"0{n + 1}:00:30", B, "20.00", "出", f"{level}.00"),
+                 _row(f"0{n + 1}:30:00", C, "3.00", "进", f"{level + 3}.00")]
+        level += 3
+    pairs, flows, _ = _read(100, *rows, after=level)
+    assert not pairs and [flows[row] for row in sorted(flows)] == [OUT, BACK, (C, A, "3.00")] * 4
+
+
+@pytest.mark.parametrize("why,rows,after", [
+    ("no payment of that amount", [_back(amount="-20.00", balance="120.00", text="退款")], 120),
+    ("paid by another party", [PAID, _back("10:00:00", party=C, amount="-20.00")], 100),
+    ("tried again at once", [PAID, _back("09:00:00", amount="-20.00"), _row("09:00:02", B, "20.00", "出", "80.00", LONG + "3")], 80),
+    ("a ledger with rows missing", [_row("07:00:00", D, "7.00", "出", "50.00"), _row("08:00:00", D, "50.00", "进", "100.00"), PAID,
+                                    _back("10:00:00", amount="-20.00")], 100),
+])
+def test_a_minus_no_payment_of_the_ledger_bears_is_read_by_the_balances_beside_it(why, rows, after):
+    """出 20.00 is denied only by a whole ledger. 出 -20.00 never said which way it moved, and nothing here writes a
+    payment so: the balances on both sides of it answer."""
+    facts = _facts([*_pads(100), *rows, *_tail(after)])
+    row = 42 + next(n for n, cells in enumerate(rows) if cells[3].startswith("-"))
+    assert table_restorations.find(facts, {}) == {("table.csv", row): "in"}, why
+
+
+@pytest.mark.parametrize("why,rows,after", [
+    ("no row after it", [_back(amount="-20.00", balance="120.00")], None),
+    ("the next row starts elsewhere", [_back(amount="-20.00", balance="120.00")], 90),
+    ("the balances read it as paid", [_back(amount="-20.00", balance="80.00")], 80),
+    ("another minus was paid", [_row("08:00:00", D, "-6.00", "出", "94.00"), _back(amount="-20.00", balance="114.00")], 114),
+    ("another was paid, on a day without a clock", [
+        ["2030-06-01", *_row("", D, "-6.00", "出", "91.00")[1:]], _row("08:00:00", C, "3.00", "出", "97.00"),
+        _row("2030-06-02 08:00:00", D, "1.00", "出", "90.00"), _back("2030-06-02 09:00:00", amount="-20.00", balance="110.00")], 110),
+    ("another was paid at its moment", [
+        _row("09:00:20", B, "20.00", "进", "120.00"), _row("09:10:20", C, "-20.00", "出", "100.00"),
+        _back("09:10:20", amount="-20.00", balance="120.00"), _row("09:20:20", B, "20.00", "出", "100.00")], 100),
+    ("one like it stands before", [_row("08:59:00", C, "3.00", "出", ""), _row("09:00:00", B, "-20.00", "出", "77.00"),
+                                   _back("10:00:00", amount="-20.00", balance="97.00")], 97),
+    ("a row of no known account the day before", [_row("2030-05-31 12:00:00", D, "40.00", "进", "", own=""),
+                                                  _back(amount="-20.00", balance="120.00")], 120),
+    ("half the ledger joins nothing", [cells for n in range(12) for cells in (
+        _row(f"0{n // 2 + 1}:{n % 2 * 30:02d}:00", D, "7.00", "出", f"{300 + 40 * n}.00"),)] + [
+            _row("08:00:00", D, "1.00", "出", "100.00"), _back(amount="-20.00", balance="120.00")], 120),
+])
+def test_a_minus_the_balances_do_not_read_waits(why, rows, after):
+    assert not table_restorations.find(_facts([*_pads(100), *rows, *_tail(after)]), {}), why
+
+
+def test_a_ledger_that_writes_its_payments_with_a_minus_says_nothing_by_one():
+    pads = [[*row[:3], f"-{row[3]}" if row[4] == "出" else row[3], *row[4:]] for row in _pads(100)]
+    assert not table_restorations.find(_facts([*pads, _back(amount="-20.00", balance="120.00"), *_tail(120)]), {})
+
+
+def test_a_ledger_with_more_minuses_than_payments_without_says_nothing_by_one():
+    received = [_row(f"2030-05-{n:02d} 12:00:00", D, "1.00", "进", f"{80 + n}.00") for n in range(1, 21)]
+    pads = [*([row[0].replace("-05-", "-04-"), *row[1:5], f"{float(row[5]) - 20:.2f}", *row[6:]] for row in _pads(100, 12)), *received]
+    returned = [_row(f"{9 + n:02d}:00:00", B, f"-{20 + n}.00", "出", f"{100 + sum(range(20, 21 + n))}.00") for n in range(12)]
+    plain = sum(row[4] == "出" for row in [*pads, *_tail(100)])
+    for count in (plain - 1, plain):
+        rows = returned[:count]
+        found = table_restorations.find(_facts([*pads, *rows, *_tail(int(float(rows[-1][5])))]), {})
+        assert len(found) == (count if count < plain else 0)
+
+
+def test_a_row_that_names_a_reversal_is_left_to_the_step_that_pairs_them():
+    facts = _facts([*_pads(100), PAID, _back(), *_tail(100)])
+    assert table_restorations.find(facts, {})
+    facts[41]["reversal"] = True
+    assert not table_restorations.find(facts, {})
+
+
+def test_a_reversal_is_no_payment_that_came_back():
+    paid = [_row("08:00:00", B, "20.00", "出", "80.00"), _row("08:10:00", B, "20.00", "出", "60.00")]
+    rows = [*paid, _back("09:00:00", balance="80.00"), _back("09:00:40", balance="100.00")]
+    facts = _facts([*_pads(100), *rows, *_tail(100)])
+    facts[42]["reversal"] = True
+    assert not table_restorations.find(facts, {})
+
+
+def test_money_back_in_a_ledger_that_writes_its_payments_with_a_minus_was_received():
+    pads, tail = ([[*row[:3], f"-{row[3]}" if row[4] == "出" else row[3], *row[4:]] for row in rows]
+                  for rows in (_pads(100), _tail(100)))
+    for minus in ("-", ""):
+        rows = [[*PAID[:3], "-20.00", *PAID[4:]], _back(amount=f"{minus}20.00")]
+        assert table_restorations.find(_facts([*pads, *rows, *tail]), {}) == {("table.csv", 43): "in"}
+
+
+def test_a_payment_of_its_day_that_the_balances_have_come_after_is_not_what_came_back():
+    """A date alone reads as midnight, before every clock of the day."""
+    rows = [_back("08:30:00", balance="120.00"), ["2030-06-01", *PAID[1:5], "100.00", *PAID[6:]]]
+    assert not table_restorations.find(_facts([*_pads(100), *rows, *_tail(100)]), {})
+
+
+def test_a_payment_comes_back_once():
+    rows = [PAID, _back(), _back("09:01:00", balance="120.00")]
+    assert _read(100, *rows, after=120)[1] == {1: OUT, 2: OUT, 3: OUT}
+
+
+def test_what_is_a_print_of_a_row():
+    def facts(*cells):
+        return [{"path": "t", "row": row, "cells": cell, "time": cell[0]} for row, cell in enumerate(cells, 1)]
+    assert table_restorations.copies(facts("1a", "2b", "3c", "1a", "2b", "3c", "1a", "2b")) == {
+        ("t", 4): 1, ("t", 5): 2, ("t", 6): 3, ("t", 7): 1, ("t", 8): 2}
+    # Of one moment, or alone: a payment tried again reads so too.
+    assert not table_restorations.copies(facts("1a", "1b", "1a", "1b", "2c", "3d", "2c"))
+
+
+def test_a_run_of_rows_printed_again_reads_as_its_first():
+    body = [*_pads(100), PAID, _back(), *_tail(100)]
+    read = _parse(body * 3)
+    assert [read[row + len(body) * n][1] for n in range(3) for row in (42, 43)] == [OUT, BACK] * 3
+
+
+# ------------------------------------------------------------------ the flag stands
+
+def _paying(level, count=40):
+    """An export of payments alone."""
+    return [_row(f"2030-05-{1 + n // 2:02d} {8 + n % 2:02d}:00:00", D, "1.00", "出", f"{level + count - 1 - n}.00", f"SYN-PAD-{n}")
+            for n in range(count)]
+
+
+def _received(count):
+    """The same with ``count`` receipts at its end."""
+    return [*_paying(100, 32), *([row[0].replace("-05-0", "-05-2"), *row[1:]] for row in _pads(100, 2 * count))]
+
+
+@pytest.mark.parametrize("why,rows,options", [
+    ("no row after it shows its balance", [PAID, _back()], {"after": None}),
+    ("nothing but the balances", [PAID, _back("10:00:00")], {}),
+    ("the word 退款 is no evidence", [PAID, _back("10:00:00", text="退款")], {}),
+    ("a counter for a number", [[*PAID[:7], "000123", "转账"], _back("10:00:00", number="000123")], {}),
+    ("the number of a batch", [[*PAID[:7], LONG + "7", "转账"], _row("09:30:00", C, "2.00", "出", "78.00", LONG + "7"),
+                              _row("09:40:00", C, "2.00", "进", "80.00"), _back("10:00:00", number=LONG + "7")], {}),
+    ("a filler for a number", [[*PAID[:7], "0000000000", "转账"], _back("10:00:00", number="0000000000")], {}),
+    ("two minutes and a second", [PAID, _back("09:02:01")], {}),
+    ("one day without clocks", [["2030-06-01", *PAID[1:]], _row("2030-06-01", B, "20.00", "出", "100.00")], {}),
+    ("one number two days later", [PAID, _back("2030-06-03 09:00:00", number=LONG + "1")], {}),
+    ("another party", [PAID, _back(party=C)], {}),
+    ("three rows are no whole ledger", [PAID, _back()], {"pads": []}),
+    ("nor are nineteen", [PAID, _back()], {"pads": _pads(100, 16)}),
+    ("payments alone do not show what was received", [PAID, _back()], {"pads": _paying(100)}),
+    ("nor do four receipts among them", [PAID, _back()], {"pads": _received(4)}),
+    ("a row is missing elsewhere", [_row("07:00:00", D, "7.00", "出", "50.00"), _row("08:00:00", D, "50.00", "进", "100.00"), PAID, _back()], {}),
+    ("the balances have it come first", [_back("09:00:00"), PAID], {"pads": _pads(80), "after": 80}),
+    ("the ledger closes as written", [PAID, _back(balance="60.00")], {"after": 60}),
+    ("what came between stands in the table", [PAID, _row("09:00:20", D, "40.00", "进", "120.00"), _back()], {}),
+    ("its balance is blank", [PAID, _row("09:00:20", D, "40.00", "进", ""), _back()], {}),
+    ("a row of no known account stands between by the clock", [
+        PAID, _back("09:01:30"), _row("09:00:20", D, "40.00", "进", "", own="")], {}),
+    ("a row without a time stands elsewhere, of twice the amount", [PAID, _back(), _row("09:50:00", D, "1.00", "出", "99.00"),
+                                                                    _row("", D, "40.00", "进", "")], {"after": 99}),
+])
+def test_what_no_whole_ledger_proves_stands_as_written(why, rows, options):
+    pairs, flows, _ = _read(100, *rows, **{"after": 100, **options})
+    mine = [flow for number, flow in flows.items() if rows[number - 1][3] == "20.00"]
+    assert not pairs and mine == [(A, row[2], "20.00") for row in rows if row[3] == "20.00"], why
+
+
+@pytest.mark.parametrize("why,change", [
+    ("whether a hold took money is not known", {"doubt": "hold"}),
+    ("one column writes a success and one a failure", {"doubt": "conflict"}),
+    ("its clock is another", {"utc": "2030-06-01T01:00:40Z"}),
+])
+def test_what_the_cells_of_a_row_leave_open_stands(why, change):
+    facts = _facts([*_pads(100), PAID, _back(), *_tail(100)])
+    assert table_restorations.find(facts, {}) == {("table.csv", 43): "in"}
+    facts[41].update(change)
+    assert not table_restorations.find(facts, {}), why
+    facts = _facts([*_pads(100), _back(amount="-20.00", balance="120.00"), *_tail(120)])
+    assert table_restorations.find(facts, {})
+    facts[40].update(change)
+    assert not table_restorations.find(facts, {}), why
+
+
+def test_a_status_nobody_can_read_leaves_its_row_to_the_flag_beside_a_printed_balance():
+    """00 or N on every row holds none of them (the row counts): the balances prove what came back all the same.
+    A row that prints no balance of its own may not have moved anything."""
+    facts = _facts([*_pads(100), PAID, _back(), *_tail(100)])
+    for fact in facts:
+        fact["doubt"] = "status"
+    assert table_restorations.find(facts, {}) == {("table.csv", 43): "in"}
+    facts[41]["balance"] = None
+    assert not table_restorations.find(facts, {})
+
+
+def test_a_row_the_table_could_not_read_may_be_the_one_between():
+    rows = [*_pads(100), PAID, _row("09:00:20", D, "40.00", "进", "120.00"), _back(), *_tail(100)]
+    facts = [fact for fact in _facts(rows) if fact["row"] != 43]
+    assert table_restorations.find(facts, {}) == {("table.csv", 44): "in"}
+    assert not table_restorations.find(facts, {}, unlocated={("table.csv", facts[0]["header"])})
+
+
+def test_each_subaccount_is_a_ledger_of_its_own():
+    facts = _facts([*_pads(100), PAID, _back(), *_tail(100)])
+    second = [{**fact, "row": fact["row"] + 100, "sub": "2", "balance": str(Decimal(fact["balance"]) + 5000)} for fact in facts]
+    both = [*({**fact, "sub": "1"} for fact in facts), *second]
+    assert table_restorations.find(both, {}) == {("table.csv", 43): "in", ("table.csv", 143): "in"}
+
+
+def test_a_ledger_that_shows_what_was_received_too_is_whole():
+    assert _read(100, PAID, _back(), pads=_received(5), after=100)[1] == {1: OUT, 2: BACK}
+
+
+@pytest.mark.parametrize("lost", [(), (11,), (11, 21, 31), (5, 11, 17, 21, 27, 31)])
+def test_rows_missing_among_payments_of_one_amount_are_missed(lost):
+    """20 out, 20 in, again and again: the ledger joins such rows in several ways and names no gap."""
+    def turns(month, count, left_out=()):
+        return [_row(f"2030-{month}-{1 + n // 2:02d} {8 + n % 2:02d}:00:00", D, "20.00", "进" if n % 2 else "出", "100.00" if n % 2 else "80.00")
+                for n in range(count) if n not in left_out]
+    pads = turns("05", 40, lost)
+    found = table_restorations.find(_facts([*pads, PAID, _back("09:01:30"), *turns("07", 4)]), {})
+    assert found == ({} if lost else {("table.csv", len(pads) + 3): "in"})
+
+
+@pytest.mark.parametrize("moved,level", [(33, 133), (-33, 67)])
+def test_a_reversal_without_its_original_breaks_no_ledger(moved, level):
+    rows = [_row("08:00:00", C, "33.00", "出", f"{level}.00", text="冲正"), _row("09:00:00", B, "20.00", "出", f"{level - 20}.00", LONG + "1"),
+            _back(balance=f"{level}.00")]
+    assert _read(100, *rows, after=level)[1][3] == BACK
+
+
+def test_a_refund_a_shop_pays_out_is_a_payment():
+    """Two customers are paid back, and 40.00 received between them is missing from the export."""
+    rows = [_row("09:00:00", B, "20.00", "出", "80.00", "", "退款"), _row("14:00:00", C, "20.00", "出", "100.00", "", "退款")]
+    assert _read(100, *rows, after=100)[1] == {1: OUT, 2: (A, C, "20.00")}
+
+
+def test_the_balance_a_row_states_before_itself_speaks_against_a_return():
+    headers = [*HEADERS[:5], "交易前余额", *HEADERS[5:]]
+    def read(before, clock="09:00:40"):
+        body = [*_pads(100), PAID, _back(clock), *_tail(100)]
+        states = ["100.00", *(row[5] for row in body[:-1])]
+        states[41] = before
+        table = _parse([[*row[:5], state, *row[5:]] for row, state in zip(body, states)], headers)
+        return [table[row][1] for row in (42, 43)]
+    assert read("120.00") == [OUT, OUT] and read("80.00") == [OUT, BACK]
+    # An hour later it ties the row to the payment, which the balances alone do not.
+    assert read("80.00", "10:00:00") == [OUT, BACK] and read("", "10:00:00") == [OUT, OUT]
+
+
+def test_a_debt_falls_with_what_is_paid():
+    """A card's balance is owed: a second 出 that lowers it is no money of its holder's coming back."""
+    def owed(rows):
+        return [[*row[:5], f"{1000 - float(row[5]):.2f}", *row[6:]] for row in rows]
+    plan = _parse(owed([*_pads(100), PAID, _back(), *_tail(100)]))
+    assert plan[43][1] in {OUT, None}
+
+
+def test_a_minus_the_ledger_writes_on_payments_says_nothing():
+    assert table_restorations.find(_facts([*_pads(100), PAID, _back("10:00:00", amount="-20.00"), *_tail(100)]), {})
+    paid = _row("2030-06-05 08:00:00", D, "-6.00", "出", "94.00")
+    tail = [[*row[:5], f"{float(row[5]) - 6:.2f}", *row[6:]] for row in _tail(100)]
+    assert not table_restorations.find(_facts([*_pads(100), PAID, _back("10:00:00", amount="-20.00"), paid, *tail]), {})
+    # Nor one the payment bears as well, where the row before it shows no balance to read it from.
+    rows = [_row("08:59:00", C, "3.00", "出", ""), _row("09:00:00", B, "-20.00", "出", "77.00", LONG + "1"),
+            _back("10:00:00", amount="-20.00", balance="97.00")]
+    pads = [*([row[0].replace("-05-", "-04-"), *row[1:]] for row in _pads(100, 60)), *_pads(100, 60)]
+    assert not table_restorations.find(_facts([*pads, *rows, *_tail(97)]), {})
+    rows[1][3] = "20.00"
+    assert table_restorations.find(_facts([*pads, *rows, *_tail(97)]), {})
+
+
+@pytest.mark.parametrize("flag", ["出", ""])
+def test_an_income_and_an_expense_column_say_how_the_money_moved(flag):
+    headers = ["交易时间", "本方账号", "对方账号", "收入金额", "支出金额", "收付标志", "余额", "交易币种", "交易流水号", "摘要"]
+    rows = [[*row[:3], *((row[3], "") if row[4] == "进" else ("", row[3])), row[4] and flag and row[4], *row[5:]]
+            for row in [*_pads(100), PAID, _back(), *_tail(100)]]
+    facts = _facts(rows, headers)
+    assert not table_restorations.find(facts, {})
+    if flag:
+        assert [_parse(rows, headers)[row][1] for row in (42, 43)] == [OUT, OUT]
+
+
+def test_two_subaccounts_keep_two_balances():
+    """A demand deposit moved whole into a time deposit of the account: nothing came back."""
+    headers, card = [*HEADERS[:2], "本方卡号", *HEADERS[2:]], "6200000000000000019"
+    rows = [[*row[:2], card + "_1", *row[2:]] for row in [*_pads(100), _row("09:00:00", B, "100.00", "出", "0.00", LONG + "1")]]
+    rows.append([A, card])
+    rows[-1] = [rows[-2][0], A, card + "_2", *_row("09:00:00", B, "100.00", "出", "100.00", LONG + "1")[2:]]
+    read = _parse(rows, headers)
+    assert [read[row][1] for row in (42, 43)] == [(A, B, "100.00")] * 2
+
+
+# ------------------------------------------------------------------ a row that names a reversal
+
+def test_a_reversal_without_its_original_counts_as_the_money_moved_and_is_asked_about():
+    pairs, flows, details = _read(100, _back(balance="120.00", text="冲正"), after=120)
+    assert not pairs and flows == {1: BACK} and details[1]["reversal_role"] == "reversal"
+    # So it does where a movement of its party the other way is too far off to say it was the one.
+    received = _row("08:00:00", B, "20.00", "进", "120.00")
+    paid = _row("09:00:00", C, "20.00", "出", "100.00")
+    pairs, flows, details = _read(100, received, paid, _back("12:00:00", balance="120.00", text="冲正"), after=120)
+    assert not pairs and flows[3] == BACK and details[3]["reversal_role"] == "reversal"
+
+
+NAMED = {"text": "冲正", "party": "", "balance": "80.00"}
+
+
+@pytest.mark.parametrize("why,first,second,back,original", [
+    ("its own number, though the other is nearer", LONG + "1", LONG + "4", {"number": LONG + "1"}, 1),
+    ("the nearest where no number says", LONG + "1", LONG + "4", {"number": LONG + "9"}, 2),
+])
+def test_the_original_is_the_payment_of_its_number_then_the_nearest(why, first, second, back, original):
+    rows = [[*PAID[:7], first, "转账"], _row("09:00:20", C, "20.00", "出", "60.00", second)]
+    pairs, flows, _ = _read(100, *rows, _back(**{**NAMED, **back}), after=80)
+    assert pairs == {original: 3, 3: original} and len(flows) == 1, why
+
+
+@pytest.mark.parametrize("behind", [[], [_row("09:00:50", D, "20.00", "出", "100.00", LONG + "8")]])
+def test_two_payments_of_one_moment_and_batch_leave_the_original_open(behind):
+    batch = LONG + "7"
+    rows = [[*PAID[:7], batch, "转账"], _row("09:00:00", C, "20.00", "出", "60.00", batch)]
+    pairs, flows, details = _read(100, *rows, _back(**{**NAMED, "number": batch}), *behind, after=100 if behind else 80)
+    assert not pairs and [flows[row] for row in (1, 2, 3)] == [OUT, (A, C, "20.00"), ("", A, "20.00")]
+    assert details[3]["reversal_role"] == "reversal" and "possible_reversal_pair" in details[3]
+    # A number of its own tells the one of them.
+    rows[1][7] = LONG + "4"
+    assert _read(100, *rows, _back(**{**NAMED, "number": batch}), *behind, after=100 if behind else 80)[0] == {1: 3, 3: 1}
+
+
+# ------------------------------------------------------------------ whole tables
+
+def test_the_import_books_both_rows(client, make_case):
+    case_id = make_case("Restorations")
+    _import(client, case_id, "book.csv", _csv(HEADERS, [*_pads(100), PAID, _back(), *_tail(100)]))
+    assert sorted(flow for flow in _money_flows(client, case_id) if B in flow) == sorted([OUT, BACK])
+
+
+@pytest.mark.parametrize("rows,left_out,seeds", [(15, .05, 60), (200, .03, 8)])
+def test_random_ledgers_with_rows_left_out_lose_no_payment(rows, left_out, seeds):
+    """Small amounts, refunds among the payments, one number on many rows: a flag that is right never gives way."""
+    for seed in range(seeds):
+        chance, level, table, moment = random.Random(seed), 5000, [], 0
+        for n in range(rows):
+            moment += chance.choice((5, 20, 45, 400))
+            amount, flag = chance.choice((10, 20, 20, 40)), chance.choice("出出进")
+            level += amount if flag == "进" else -amount
+            if chance.random() >= left_out:
+                table.append(_row(f"2030-06-01 {moment // 3600:02d}:{moment % 3600 // 60:02d}:{moment % 60:02d}", chance.choice((B, C, "")),
+                                  f"{amount}.00", flag, f"{level}.00", "" if chance.random() < .4 else f"SYN-{n:07d}",
+                                  chance.choice(("转账", "转账", "退款"))))
+        read = _parse(table)
+        wrong = [row for row, (_, flow, _) in read.items() if flow and (flow[0] == A) != (table[row - 2][4] == "出")]
+        assert not wrong, seed
+
+
+def _facts(rows, headers=HEADERS):
+    """The facts of a table as decide reads them."""
+    taken = []
+    decide = table_amount_sign.decide
+    try:
+        table_amount_sign.decide = lambda facts, unlocated: taken.extend(facts)
+        table_import.parse(_csv(headers, rows), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    finally:
+        table_amount_sign.decide = decide
+    table_amount_sign._by_subaccount(taken)
+    return taken
+
+
+def test_a_long_ledger_of_one_amount_looks_at_a_few_rows_before_each(monkeypatch):
+    """Fees and fixed charges fill ledgers with one amount, and none of them may be what came back."""
+    paid, back = _facts([PAID, _back(party=C)])
+    facts = [{**(paid if n % 2 == 0 else back), "row": n + 2, "number": f"SYN-{n:09d}",
+              "time": f"2030-{1 + n // 40000:02d}-{1 + n // 1440 % 28:02d}T{n // 60 % 24:02d}:{n % 60:02d}:00"} for n in range(6000)]
+    looked, span = [], table_restorations._span
+    monkeypatch.setattr(table_restorations, "_span", lambda fact: looked.append(1) or span(fact))
+    assert not table_restorations.find(facts, {}) and len(looked) < 80 * len(facts)
+
+
+@pytest.mark.parametrize("between", [False, True])
+def test_a_return_right_before_a_row_of_the_strict_pairing_stays_as_written(between):
+    own = [_row("2030-06-02 08:00:00", D, "1.00", "出", "99.00")] if between else []
+    facts = _facts([*_pads(100), PAID, _back(), *own, _row("2030-06-03 08:00:00", D, "-5.00", "出", "104.00" if between else "105.00",
+                                                          "SYN-9", "冲正"), *_tail(104 if between else 105)])
+    facts[42 + between].update(strict=True, held=True, strict_claim=True)
+    decided = table_amount_sign.decide(facts, set())["direction"]
+    assert (decided.get(("table.csv", 43)) == ("direction", "in", "source_running_balance")) is between
+
+
+@pytest.mark.parametrize("beside,reached", [("SYN-9", True), ("SYN-4", False)])
+def test_the_strict_pairing_reads_its_rows_and_those_before_them_as_written(beside, reached):
+    def fact(row, number, strict=False):
+        return {"path": "t", "header": 1, "row": row, "own": A, "card": "", "sub": "", "currency": "CNY", "number": number, "amount": "20.00",
+                "time": f"2030-06-01T09:00:{row:02d}", "strict": strict, "sign": "+", "status": "decided", "reason": None}
+    facts = [fact(1, "SYN-1"), fact(2, beside), fact(3, "SYN-5"), fact(4, "SYN-6"), fact(5, "SYN-9", True)]
+    assert (("t", 2) in table_amount_sign._strict_reach(facts, lambda fact: fact["strict"])) is reached
+
+
+@pytest.mark.parametrize("carrier", ["csv", "zip"])
+@pytest.mark.parametrize("words,original,paired", [
+    ("代付失败冲正", "代付", True), ("冲正退款", "代付", True), ("冲正", "处理中", True), ("冲正", "待确认", True),
+    ("代付", "代付", False), ("退款", "代付", False)])
+def test_a_complete_32_column_table_reads_its_words_alike(client, make_case, carrier, words, original, paired):
+    """A row that says 冲正 is one, whatever else a summary says, its original's included."""
+    from test_review_direction_fixes import _raw_flows, _strict_import, _strict_pair_rows
+    from test_table_cancellations import source, transaction
+    rows = _strict_pair_rows(**{"摘要说明": words})
+    rows[1] = transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "90.00", "交易流水号": "SYN-PAIR",
+                             "摘要说明": original})
+    body, package = source(rows, path="table.csv")
+    case_id = make_case(f"Restorations {carrier}")
+    view, _ = _strict_import(client, case_id, carrier, body, package)
+    records = _records(client, case_id, view)
+    assert ({records[row]["reason_code"] for row in (3, 4)} <= {"reversal_pair", "matched_cancellation"}) is paired
+    assert len(_raw_flows(client, case_id)) == (1 if paired else 3)
+
+
+def test_a_reversal_whose_original_was_left_out_takes_back_no_other_row():
+    """20.00 paid to B at 11:00:20 is missing from the export. Were the receipt of 09:00 what the reversal took
+    back, the balance would have fallen to 50.00."""
+    rows = [_row("09:00:00", B, "20.00", "进", "120.00", LONG + "1"), _row("11:00:00", C, "50.00", "出", "70.00", LONG + "2"),
+            _row("11:00:40", B, "20.00", "出", "70.00", "", "冲正")]
+    pairs, flows, _ = _read(100, *rows, after=70)
+    assert not pairs and flows[1] == BACK

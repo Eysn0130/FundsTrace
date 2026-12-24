@@ -580,6 +580,66 @@ def transaction():
                 finally:
                     state.rollback_only = False
 
+
+# Taken to open or close the time canvases may be saved beside a long write, and for each such save.
+_canvas_gate = threading.Lock()
+# What such saves may still add to the engine's one budget, in characters; none outside that time. The engine
+# keeps every version saved until the long write ends, and has no memory to spare for a write at its limit.
+CANVASES_BESIDE = 32 * 1024**2
+_canvases_beside = 0
+
+
+@contextmanager
+def canvases_beside():
+    """Inside the transaction of a long write that uses no canvas row: until this ends, which is before that
+    write commits, ``canvas_write`` does not wait for it."""
+    global _canvases_beside
+    with _canvas_gate:
+        _canvases_beside = CANVASES_BESIDE
+    try:
+        yield
+    finally:
+        with _canvas_gate:
+            _canvases_beside = 0
+
+
+def canvas_write(operation, size=0):
+    """``operation(connection)`` in one transaction. It may read ``cases`` and ``canvases`` and write ``canvases``,
+    by ``size`` characters.
+
+    Saving a canvas needs a few rows of its own, and waited minutes while an import of a large case held the
+    writers' lock. While the holder says so (``canvases_beside``) it runs on a connection of its own instead:
+    nobody else can write then, a case or canvas cannot be deleted, and the two transactions share no row.
+    Once what was saved beside the holder reaches ``CANVASES_BESIDE``, or memory is short, it waits as before.
+    """
+    global _canvases_beside
+    _require_writable()
+    if getattr(_transaction_state, "depth", 0):
+        with transaction() as connection:
+            return operation(connection)
+    beside = True
+    while not _lock.acquire(timeout=0.1 if beside else -1):
+        with _canvas_gate:
+            if _canvases_beside <= size:
+                continue
+            connection = _connect(DB_PATH)
+            try:
+                connection.execute("begin transaction")
+                result = operation(connection)
+                _canvases_beside -= size
+                connection.execute("commit")
+                return result
+            except (duckdb.OutOfMemoryException, duckdb.TransactionException):
+                beside = False  # Rolled back. A commit short of memory is a TransactionException.
+            finally:
+                connection.close()  # An open transaction is rolled back.
+    try:
+        with transaction() as connection:
+            return operation(connection)
+    finally:
+        _lock.release()
+
+
 SCHEMA = """
 create sequence if not exists flow_seq;
 create sequence if not exists batch_seq;
@@ -1583,8 +1643,8 @@ def con():
                     {key_joins}), stated as (
                     -- The way of a record between two numbers of one ledger is read from its own ends.
                     select k.* replace(coalesce(lf.payer,k.payer_account) as payer_account,
-                      coalesce(lf.payee,k.payee_account) as payee_account,
-                      case when lf.payer is null or lf.payer=lf.payee then k._moved end as _moved),
+                      coalesce(lf.payee,k.payee_account) as payee_account),
+                      lf.payer is not null restated_,
                       k.payer_account is not distinct from k.self_account payer_is_self_,
                       k.payee_account is not distinct from k.self_account payee_is_self_
                     from keyed k left join standing_ledger_leg_folds lf on lf.case_id=k.case_id and lf.flow_id=k.id
@@ -1600,9 +1660,12 @@ def con():
                     left join standing_ledger_identities lp on lp.case_id=k.case_id and lp.member=k.payer_account
                     left join standing_ledger_identities lq on lq.case_id=k.case_id and lq.member=k.payee_account
                     left join standing_ledger_identities ls on ls.case_id=k.case_id and ls.member=k.self_account)
-                    select j.* exclude(ledger_payer_,ledger_payee_,ledger_self_,one_ledger_,payer_is_self_,payee_is_self_) replace(
+                    select j.* exclude(ledger_payer_,ledger_payee_,ledger_self_,one_ledger_,payer_is_self_,payee_is_self_,restated_) replace(
                       ledger_payer_ as payer_account,ledger_payee_ as payee_account,ledger_self_ as self_account,
-                      case when not one_ledger_ then _moved when payer_is_self_ and not payee_is_self_ then 'out'
+                      -- A leg whose other print names another party is no move inside the account (own_transfers).
+                      case when one_ledger_ is not true then case when restated_ and coalesce(ledger_payer_,'')<>''
+                          and coalesce(ledger_payee_,'')<>'' and ledger_payer_<>ledger_payee_ then null else _moved end
+                        when payer_is_self_ and not payee_is_self_ then 'out'
                         when payee_is_self_ and not payer_is_self_ then 'in' else 'unknown' end as _moved,
                       _own or one_ledger_ as _own)
                     from joined j"""
@@ -1827,8 +1890,10 @@ def q_raw(sql, params=None):
 
 
 @contextmanager
-def raw_rows(sql, params=None):
+def raw_rows(sql, params=None, *, frames=False):
     """Read raw rows in bounded batches on the current transaction/snapshot.
+
+    With ``frames`` each batch is handed over as a data frame of its columns, not row by row.
 
     Consume rows only inside this context, without other database operations;
     its borrowed connection owns the active result until the context exits.
@@ -1847,10 +1912,14 @@ def raw_rows(sql, params=None):
         def iterate():
             nonlocal exhausted
             while True:
-                batch = cur.fetchmany(1024)
-                if not batch:
+                batch = cur.fetch_df_chunk(32) if frames else cur.fetchmany(1024)
+                if not len(batch):
                     exhausted = True
                     return
+                if frames:
+                    yield batch
+                    del batch
+                    continue
                 for row in batch:
                     yield dict(zip(cols, row))
                 del row, batch

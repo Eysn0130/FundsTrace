@@ -383,7 +383,7 @@ def test_m7_p24_a_declared_row_of_a_card_ledger_follows_its_declaration(client, 
 
 # M8: 是否冲正=是 in split columns looks for its original by D6.
 
-def test_m8_p26_a_marked_split_row_pairs_with_its_original_or_waits(client, make_case):
+def test_m8_p26_a_marked_split_row_pairs_with_its_original_or_counts(client, make_case):
     case_id = make_case("M8 P26")
     headers = ["交易时间", "本方账号", "对方账号", "收入金额", "支出金额", "交易币种", "交易流水号", "是否冲正"]
     view, job = _import(client, case_id, "marked.csv", _csv(headers, [
@@ -393,8 +393,9 @@ def test_m8_p26_a_marked_split_row_pairs_with_its_original_or_waits(client, make
         ["2030-06-01 12:00:00", A, D, "40.00", "", "CNY", "SYN-N3", "是"]]))
     records = _records(client, case_id, view)
     assert {records[row]["reason_code"] for row in (2, 3)} == {"reversal_pair"}
-    assert records[5]["disposition"] == "unresolved" and "amount_sign_question" in records[5]["details"]
-    assert _money_flows(client, case_id) == [(A, C, "30.00")]
+    # Its original is unknown: it counts under its column and says so (2026-12-24).
+    assert records[5]["disposition"] == "imported" and records[5]["details"]["reversal_note"]
+    assert sorted(_money_flows(client, case_id)) == sorted([(A, C, "30.00"), (D, A, "40.00")])
 
 
 # M9: what a summary names, an action or a party, stops no row from counting by its sign (2026-12-24).
@@ -582,7 +583,7 @@ def test_l9_p28_a_booked_amount_without_its_currency_column_is_never_the_transac
 
 def test_the_committed_source_records_its_reading(client, database, make_case):
     """The unified readings field: the receipt, the records page and
-    import_sources.readings_json carry {"amount_sign": "amount-sign-reading-v8"}, a
+    import_sources.readings_json carry {"amount_sign": "amount-sign-reading-v10"}, a
     name and version registered in importer.SOURCE_READINGS. (The case
     package carries readings_json in the readings layer T1 introduces.)"""
     from app import importer
@@ -590,7 +591,7 @@ def test_the_committed_source_records_its_reading(client, database, make_case):
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "交易币种"]
     view, job = _import(client, case_id, "reading.csv", _csv(headers, [["2030-06-01 09:00:00", A, B, "-1.00", "CNY"]]))
     expected = job["result"]["readings"]
-    assert expected["amount_sign"] == "amount-sign-reading-v8" and importer.valid_readings(expected)
+    assert expected["amount_sign"] == "amount-sign-reading-v10" and importer.valid_readings(expected)
     page = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()
     assert page["readings"] == expected
     [stored] = database.q_raw("select readings_json from import_sources where case_id=?", [int(case_id)])
@@ -725,7 +726,7 @@ def test_low_a_ready_predating_both_readings_records_the_readings_that_read_it(c
                           ["2030-06-01 10:00:00", A, C, "35.00", "进", "CNY", "SYN-L2"]])
     _, fresh = _import(client, make_case("Low fresh"), "low.csv", blob)
     expected = fresh["result"]["readings"]
-    assert expected["amount_sign"] == "amount-sign-reading-v8"
+    assert expected["amount_sign"] == "amount-sign-reading-v10"
     case_id = make_case("Low predating")
     view = _predating_ready(client, database, case_id, "low.csv", blob, _reading_keys())
     job = _commit(client, case_id, view)
@@ -1107,7 +1108,7 @@ def test_a_source_read_by_the_amount_sign_reading_and_its_export_imported_again(
                           ["2030-07-05 12:00:00", A, C, "30.00", "出", "70.00", "CNY", "SYN-E2", "转账"]])
     case_id = make_case("Export imported again")
     view, job = _import(client, case_id, "export.csv", blob)
-    assert job["result"]["readings"]["amount_sign"] == "amount-sign-reading-v8"
+    assert job["result"]["readings"]["amount_sign"] == "amount-sign-reading-v10"
     before = (_money_flows(client, case_id), _totals(_stats(client, case_id)))
     assert before == ([(A, B, "1.00"), (A, C, "30.00")], {"CNY": "31.00"})
     again, repeated = _import(client, case_id, "export-copy.csv", blob)

@@ -146,7 +146,7 @@ REVERSAL_DETAILS = ("reversal_role", "reversal_pair_row", "possible_reversal_pai
 # table_amount_sign.BOOK_KIND_FIELD / LIABILITY_BOOK (F53).
 BOOK_KIND_FIELD, LIABILITY_BOOK = "source_book_kind", "liability"
 ACCOUNT_KEY_POLICY = "balance-chain-account-v1"
-_ORDINARY = frozenset(("余额", "账户余额", "交易余额", "交易后余额", "账面余额", "联机余额", "当前余额", "结存余额",
+_ORDINARY = frozenset(("余额", "账户余额", "合约账户余额", "交易余额", "交易后余额", "账面余额", "联机余额", "当前余额", "结存余额",
                        "本次余额", "本次交易余额", "交易后账面余额", "本笔交易后余额", "本笔交易后账面余额",
                        "balance", "ledgerbalance", "bookbalance", "closingbalance", "runningbalance",
                        "currentbalance", "accountbalance"))

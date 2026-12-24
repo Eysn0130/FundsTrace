@@ -223,35 +223,36 @@ def test_http_mode_b_keeps_direction_amount_column_and_signed_amount_contract(
         assert [(item["source_row"], item["reason"]) for item in preview["stats"]["bad_examples"]] == [(6, "金额无效"), (7, "金额无效")]
     else:
         # D4 (2026-12-04): 支出 with -5.05 agrees and is booked; 收入 with
-        # (6.06) contradicts its sign and goes to the decision channel.
-        assert (preview["stats"]["ok"], preview["stats"]["skipped"]) == (2, 4)
-        assert preview["table_summary"]["currency_totals"] == {"CNY": "7.07"}
+        # (6.06) contradicts its sign and goes to the decision channel. A flag
+        # of 未知 says nothing: the column 支出金额 does (2026-12-24).
+        assert (preview["stats"]["ok"], preview["stats"]["skipped"]) == (3, 3)
+        assert preview["table_summary"]["currency_totals"] == {"CNY": "10.10"}
         assert preview["table_summary"]["reason_counts"] == {
-            "conflicting_direction": 1, "transaction_valid": 2, "invalid_direction": 1,
+            "conflicting_direction": 1, "transaction_valid": 3,
             "conflicting_amount": 1, "sign_direction_conflict": 1,
         }
-        assert [item["source_row"] for item in preview["stats"]["bad_examples"]] == [2, 4, 5]
+        assert [item["source_row"] for item in preview["stats"]["bad_examples"]] == [2, 5, 7]
     result = complete(client, case_id, preview)
     if source_profile == "legacy-v4":
         assert (result["ok"], result["skipped"]) == (4, 2)
         expected = {("SYN-EXPLICIT", "SYN-SELF", "1.01"), ("SYN-INC", "SYN-SELF", "2.02"),
                     ("SYN-SELF", "SYN-EXP", "3.03"), ("SYN-SELF", "SYN-AMOUNT", "4.04")}
     else:
-        assert (result["ok"], result["skipped"]) == (2, 4)
-        expected = {("SYN-INC", "SYN-SELF", "2.02"), ("SYN-SELF", "SYN-NEGATIVE", "5.05")}
+        assert (result["ok"], result["skipped"]) == (3, 3)
+        expected = {("SYN-INC", "SYN-SELF", "2.02"), ("SYN-SELF", "SYN-EXP", "3.03"), ("SYN-SELF", "SYN-NEGATIVE", "5.05")}
         records = journal(client, case_id, preview)
         assert [record["record_no"] for record in records] == list(range(1, 7))
         assert [record["source_row"] for record in records] == list(range(2, 8))
         assert [record["reason_code"] for record in records] == [
-            "conflicting_direction", "transaction_valid", "invalid_direction", "conflicting_amount", "transaction_valid",
+            "conflicting_direction", "transaction_valid", "transaction_valid", "conflicting_amount", "transaction_valid",
             "sign_direction_conflict",
         ]
-        assert [record["disposition"] for record in records] == ["unresolved", "imported", "unresolved", "unresolved", "imported", "unresolved"]
+        assert [record["disposition"] for record in records] == ["unresolved", "imported", "imported", "unresolved", "imported", "unresolved"]
         assert set(records[0]["details"]["validation_issues"].split(",")) == {"conflicting_direction", "conflicting_amount"}
-        assert all(records[index]["flow_id"] is None for index in (0, 2, 3))
-        assert all(records[index]["flow_id"] is not None for index in (4, 5))
+        assert all(records[index]["flow_id"] is None for index in (0, 3))
+        assert all(records[index]["flow_id"] is not None for index in (2, 4, 5))
         expected |= {("SYN-BRACKETS", "SYN-SELF", "-6.06")}
-        assert client.get(f"/api/v1/cases/{case_id}/stats").json()["amount_total"] == "7.07"
+        assert client.get(f"/api/v1/cases/{case_id}/stats").json()["amount_total"] == "10.10"
     assert {(row["payer_account"], row["payee_account"], row["amount"]) for row in flows(client, case_id)} == expected
 
 

@@ -186,3 +186,32 @@ def test_a_table_and_a_book_that_number_a_payment_otherwise_state_two(client, ma
     files = [_listed(rows, serial="N"), _file("book.csv", ACCOUNT, rows, serial="M")]
     _import(client, case, *(files[::-1] if turned else files))
     assert counted(client, case) == (12, _sum(rows * 2))
+
+
+def _package(client, case, *files):
+    from io import BytesIO
+    from zipfile import ZipFile
+    from test_overlap_reading_context import single
+    held = BytesIO()
+    with ZipFile(held, "w") as package:
+        for name, body in files:
+            package.writestr(name, body)
+    single(client, case, "books.zip", held.getvalue())
+
+
+@pytest.mark.parametrize("balance", [False, True], ids=["no balance", "balance"])
+@pytest.mark.parametrize("carrier", ["file", "zip", "directory"])
+@pytest.mark.parametrize("turned", [False, True], ids=["table first", "book first"])
+def test_a_book_that_comes_in_a_package_counts_as_one_that_comes_alone(client, make_case, turned, carrier, balance):
+    """Three payments, in a table of payers and payees and in the book, the latter beside a file of three others."""
+    from test_overlap_reading_context import directory
+    case, rows, others = make_case("SYN packages"), _book(3), _book(3, shops=SHOPS[1:], start="900.00", step=timedelta(days=2, minutes=1))
+    book, beside = _file("book.csv", ACCOUNT, rows, serial="Z", balance=balance), _file("other.csv", SHOPS[0], others)
+    steps = [lambda: register(client, case, _listed(rows, serial="Z")),
+             lambda: directory(client, case, book, beside) if carrier == "directory" else _package(client, case, book, beside)
+             if carrier == "zip" else register(client, case, book)]
+    for step in steps[::-1] if turned else steps:
+        step()
+    assert account_identity.wait_idle(60)
+    counts = rows if carrier == "file" else [*rows, *others]
+    assert counted(client, case) == (len(counts), _sum(counts))

@@ -27,6 +27,7 @@ region it was decided for, and passes every guard a mapped column passes
 redo of a proved or agreed choice waits for the user (`imports._fresh_upload_reproduces`);
 a choice the user confirmed follows the rules of a manual mapping.
 """
+from contextlib import ExitStack
 from datetime import datetime, timezone
 import json
 
@@ -107,8 +108,12 @@ def supersede(request):
     current = request.get(KEY) or {}
     decisions = list(current.get("decisions", ()))
     if frozen_readings(request):
-        # They were proved with the columns the user now changes.
-        _store(request, decisions, list(current.get("superseded", ())), list(current.get("rejected", ())), [])
+        # Units and day orders were proved with the columns the user now changes. Which row is the
+        # heading was not, and without it there is no column for the user to choose.
+        from .decisions import import_readings
+
+        kept = [item for item in frozen_readings(request) if item["reading"] == import_readings.HEADER]
+        _store(request, decisions, list(current.get("superseded", ())), list(current.get("rejected", ())), kept)
     if decisions:
         _store(request, [], [*current.get("superseded", ()), *decisions][-64:], list(current.get("rejected", ())))
         # A confirmation the user went back on is not offered again, and a
@@ -146,6 +151,24 @@ def release_unqualified(request):
 def admit(case_id, import_id, session, request, choices, revision, *, replay_frozen=False):
     """Freeze the staged choices of preview `revision` into `request`, and drop
     the agreed ones the user withdrew, all or none."""
+    with ExitStack() as held:
+        return _admit(case_id, import_id, session, request, choices, revision, _original(session, held), replay_frozen)
+
+
+def _original(session, held):
+    """The retained original, verified and copied once for one batch, and only if a choice reads it."""
+    from . import imports
+
+    copies = []
+
+    def opened():
+        if not copies:
+            copies.append(held.enter_context(imports._source(session, snapshot=True)))
+        return copies[0]
+    return opened
+
+
+def _admit(case_id, import_id, session, request, choices, revision, original, replay_frozen):
     if revision is None:
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
     current = request.get(KEY) or {}
@@ -160,7 +183,7 @@ def admit(case_id, import_id, session, request, choices, revision, *, replay_fro
                 raise ServiceError(422, "column_decision_invalid", "只能撤回本次预览已采用的映射")
             withdrawn.append((choice.receipt_id, entry["decision"]))
             continue
-        if reading := _reading(case_id, import_id, session, request, choice, revision):
+        if reading := _reading(case_id, import_id, session, request, choice, revision, original):
             if any(item["receipt_id"] == reading["receipt_id"] for item in readings):
                 raise ServiceError(422, "column_decision_invalid", "同一映射格只能确认一项建议")
             readings.append(reading)
@@ -390,8 +413,9 @@ def _verify_assessed(case_id, import_id, session, position, staged):
         proof["claim"], proof["path"], proof["scope_digest"])
 
 
-def _reading(case_id, import_id, session, request, choice, revision):
-    """One staged unit or day order, settled again over the retained original now; None for a column choice."""
+def _reading(case_id, import_id, session, request, choice, revision, original):
+    """One staged unit or day order, settled again over the retained original now; None for a column choice.
+    `original` opens the one verified copy a batch of choices reads its members from."""
     from . import imports
     from .decisions import import_queue, import_readings
 
@@ -404,14 +428,29 @@ def _reading(case_id, import_id, session, request, choice, revision):
     scope = staged["scope"]
     if rows[0]["preview_revision"] != revision or scope["preview_revision"] != revision:
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
-    region = (import_queue._whole_region(case_id, import_id, scope)
-              if scope["source_sha256"] == session["sha256"] and not choice.confirmed_by_user else None)
+    profile = imports._table_profile(session)
+    # Another original or another parser version is another table: nothing carries over.
+    bound = (scope["source_sha256"] == session["sha256"] and staged["proof"].get("parser") == profile
+             and not choice.confirmed_by_user)
+    entry = {"member_path": scope["member_path"], "header_row": scope["header_row"], "reading": staged["reading"],
+             "column": staged["column"], "value": staged["value"], "receipt_id": choice.receipt_id, "decision": staged}
+    if staged["reading"] == import_readings.HEADER:
+        rows = import_queue.member_rows(original(), session, scope["member_path"], staged["encoding"], staged["sheet"],
+                                        scope["region_last_row"], profile) if bound else None
+        find = {import_readings.HEADER_VERSION: import_readings.header_row,
+                import_readings.OPEN_HEADER_VERSION: import_readings.open_header}.get(staged["proof"].get("version"))
+        if (not rows or find is None or find(rows, profile) != scope["header_row"]
+                or staged["header_sha256"] != import_queue._header_digest(rows[scope["header_row"]])):
+            raise ServiceError(422, "column_decision_unproven", "原件不足以核定这张表的表头行，请重新预览")
+        return entry
+    region = import_queue._whole_region(case_id, import_id, scope) if bound else None
     if (not region or staged["header_sha256"] != import_queue._header_digest(region.headings)
             or (staged["reading"], staged["column"], staged["value"]) not in import_readings.settle(
-                region, imports._table_profile(session), frozen_readings(request))):
+                region, profile, frozen_readings(request),
+                (lambda factors: import_readings.booked_days(case_id, region, factors))
+                if staged["reading"] == import_readings.DAY else None)):
         raise ServiceError(422, "column_decision_unproven", "原件不足以核定这一列的单位或日期顺序，请重新预览")
-    return {"member_path": scope["member_path"], "header_row": scope["header_row"], "reading": staged["reading"],
-            "column": staged["column"], "value": staged["value"], "receipt_id": choice.receipt_id, "decision": staged}
+    return entry
 
 
 def _staged(case_id, import_id, session, choice, revision):
@@ -556,10 +595,13 @@ def receipt(request):
 
 def readings_receipt(request):
     """Codes only, for the source's receipt: the units and day orders this import read its original by."""
+    from .decisions import import_readings
+
     return [{"reading": entry["reading"], "member_path": entry["member_path"], "header_row": entry["header_row"],
              "column": entry["column"], "value": entry["value"], "decided_by": "rule",
              "proof_kind": entry["decision"]["proof"]["kind"], "proof_version": entry["decision"]["proof"]["version"],
-             "receipt_id": entry["receipt_id"]}
+             "receipt_id": entry["receipt_id"],
+             **({"basis": "凭余额先后推定"} if entry["reading"] == import_readings.DAY else {})}
             for entry in frozen_readings(request)]
 
 

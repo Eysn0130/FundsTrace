@@ -9,7 +9,7 @@ from .cases import ServiceError
 
 
 _QUESTION = "核对同一表区的本方原报余额，分开当前余额、可用余额和对方余额。余额时点须另核。"
-_REPORTED_BALANCE_HEADERS = frozenset({"余额", "账户余额", "帐户余额", "交易余额", "账面余额",
+_REPORTED_BALANCE_HEADERS = frozenset({"余额", "账户余额", "合约账户余额", "帐户余额", "交易余额", "账面余额",
                                       "当前余额", "本次余额", "联机余额", "本次交易余额"})
 _OWN_ACCOUNT_HEADERS = frozenset({"本人账号", "本人帐号", "本方账号", "本方帐号", "交易账号",
                                   "账号", "帐号", "公司账号"})

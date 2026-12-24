@@ -74,8 +74,8 @@ import re
 import unicodedata
 
 
-VERSION = 11
-POLICY = "table-structure-reading-v11"
+VERSION = 12
+POLICY = "table-structure-reading-v12"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -91,7 +91,8 @@ PLAN_FLAG = "_table_structure_read"
 # v8 does not take the row's own account as its counterparty (F80).
 # v9 reads the own number stated above the header whole (F81).
 # v10 reads totals by the balance and party headings of two rows (F82).
-# v11 keeps each column to what its heading says (F84): two writings of one
+# v11 reads the other party's account under a heading of its own by its values (F85).
+# v12 keeps each column to what its heading says (F84): two writings of one
 # name, bank or number, a mark for no entry (无, NULL, -) and a side left blank
 # no longer withhold a row.
 # Decoding is unchanged.
@@ -163,8 +164,13 @@ def whole_own_number():
 
 
 def stated_totals_and_parties():
-    """F82."""
+    """F82 and F83 read from v10 on."""
     return _ACTIVE.get() is True or _ACTIVE.get() == 10
+
+
+def party_accounts():
+    """F85 reads only under the current version."""
+    return _ACTIVE.get() is True
 
 
 def fixed_headings():
@@ -195,6 +201,7 @@ REPREVIEW_MESSAGE = "表头、表尾和本方账号的读法已更新，旧预�
 AFFECTED = "_table_structure_affected"
 DETAIL_FIELD = "table_structure_basis"
 SYNONYM_BASIS = "reading_header_alias"
+PARTY_BASIS = "party_word_and_values"
 QUERY_OWNER_BASIS = "query_condition_owner"
 NAMED_ACCOUNT_BASIS = "own_account_in_name"
 FOOTER_REASON = "footer_note"
@@ -758,8 +765,20 @@ _FREEZE_FIELDS = frozenset(("银行名称", "账号", "冻结措施类型", "冻
 _QUERY_FIELDS = frozenset(("查询账号", "查询帐号", "查询卡号", "查询对象", "查询内容", "查询开始日期", "查询结束日期",
                            "查询起始日期", "查询截止日期", "通知书编号", "文书编号", "报文类型", "查询类型", "查询类型说明",
                            "明细查询操作的传入参数"))
+# 权利优先权反馈（F84）：谁对账户内多少钱主张权利，不是交易。
+_PRIORITY_FIELDS = frozenset(("银行名称", "账户人姓名", "账号", "证件类型代码", "账户人证件号", "权利类型", "权利金额", "权利序号",
+                              "权利人", "权利人姓名", "权利人联系方式", "权利人通讯地址", "证件号码", "备注", "任务流水号", "查控主体类别"))
 _SUMMARY_NAME = SUMMARY_SHEET
-AUXILIARY_ROLES = frozenset(("freeze", "query_notice", "summary"))
+AUXILIARY_ROLES = frozenset(("freeze", "priority", "query_notice", "summary"))
+# Material of measures and feedback: none of its rows is a posting, however many cells it has (F84).
+MATERIAL_ROLES = frozenset(("freeze", "manifest", "priority"))
+UNEVEN_MATERIAL_TEXT = "辅助来源资料，不生成资金流水；本行列数与表头不同，各格按原样保留，不逐列对应"
+
+
+def priority_material(headings):
+    """Whether a header names claims on an account (权利类型 beside 权利金额) and nothing else (F84)."""
+    names = [plain(heading) for heading in headings]
+    return {"权利类型", "权利金额"} <= set(names) <= _PRIORITY_FIELDS | {""} and len(set(names) - {""}) == sum(map(bool, names))
 
 
 def auxiliary_role(headings, sheet_name, workbook):
@@ -772,6 +791,8 @@ def auxiliary_role(headings, sheet_name, workbook):
     names = {plain(heading) for heading in headings} - {""}
     if names and "冻结金额" in names and names <= _FREEZE_FIELDS:
         return "freeze"
+    if stated_totals_and_parties() and priority_material(headings):
+        return "priority"
     if len(names) >= 2 and names <= _QUERY_FIELDS and any(name.startswith("查询") for name in names):
         return "query_notice"
     if workbook and _SUMMARY_NAME.search(sheet_name or ""):

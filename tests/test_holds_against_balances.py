@@ -54,6 +54,50 @@ def test_several_holds_in_a_row_and_at_the_end_of_the_table():
     assert read(hours(HELD[:3])) == "Axx" and read(hours(HELD[:2])) == "Ax"
 
 
+@pytest.mark.parametrize("rows,reading", [
+    # 300 out and 300 back leave the balance where it was, whether or not either moved: both count.
+    ([("出", "300", "", "转账", "处理中"), ("进", "300", "500", "圈存")], "AAA"),
+    ([("出", "300", "", "转账", "处理中"), ("进", "300", "500", "圈存"), ("出", "100", "400")], "AAAA"),
+    ([("出", "300", "", "冻结"), ("进", "300", "500", "解冻"), ("出", "100", "400")], "AAAA"),
+    ([("出", "300", "", "冻结"), ("进", "300", "", "解冻"), ("出", "100", "400")], "AAAA"),
+    # Every balance is written and stands still, or no sum of the rows but none of them reaches it.
+    ([("出", "300", "500", "冻结"), ("进", "300", "500", "解冻"), ("出", "100", "400")], "AxxA"),
+    ([("出", "300", "500", "冻结"), ("进", "300", "", "解冻"), ("出", "100", "400")], "AxxA"),
+    ([("出", "300", "", "冻结"), ("出", "200", "", "冻结"), ("出", "100", "400")], "AxxA"),
+    ([("出", "300", "", "转账", "处理中"), ("进", "200", "500", "圈存")], "A?x"),
+])
+def test_a_hold_beside_a_row_without_a_balance_is_out_only_where_nothing_else_explains_the_next(rows, reading):
+    assert read(hours([row("", "进", "500", "500"), *(row("", *cells) for cells in rows)])) == reading
+
+
+NOW = "2026-07-01 11:00:00"
+
+
+@pytest.mark.parametrize("batch,reading", [
+    # Rows of one moment print the last balance, 600 after 500: together they moved it, so all count.
+    ([("进", "70", "600", "转账"), ("进", "30", "600", "解冻")], "AAAA"),
+    ([("进", "30", "600", "圈存"), ("进", "50", "600", "解冻"), ("进", "20", "600", "解冻")], "AAAAA"),
+    ([("进", "130", "600", "转账"), ("出", "30", "600", "冻结")], "AAAA"),
+    # The others alone make up the 100, wherever the hold stands among them: it moved nothing.
+    ([("进", "100", "600", "转账"), ("出", "30", "600", "冻结")], "AAxA"),
+    ([("出", "30", "600", "冻结"), ("进", "100", "600", "转账")], "AxAA"),
+    ([("进", "70", "600", "转账"), ("出", "40", "600", "冻结"), ("进", "30", "600", "转账")], "AAxAA"),
+])
+def test_rows_of_one_moment_that_print_one_balance_are_added_up(batch, reading):
+    rows = [["2026-07-01 10:00:00", *row("", "进", "500", "500")[1:]], *([NOW, *row("", *cells)[1:]] for cells in batch),
+            ["2026-07-01 12:00:00", *row("", "出", "10", "590")[1:]]]
+    assert read(rows) == reading and read(rows[::-1]) == reading[::-1]
+
+
+def test_a_moment_the_page_opens_with_proves_no_hold():
+    """What stood before 70 and 30 is not written: the 30 may have moved too, and counts with a question."""
+    rows = [[NOW, *row("", *cells)[1:]] for cells in (("进", "70", "600", "转账"), ("进", "30", "600", "解冻"))]
+    after = ["2026-07-01 12:00:00", *row("", "出", "10", "590")[1:]]
+    assert read([*rows, after]) == "AAA" and read([after, *rows[::-1]]) == "AAA"
+    # Another second is another balance.
+    assert read([["2026-07-01 10:59:59", *rows[0][1:]], rows[1], after]) == "AxA"
+
+
 def test_a_hold_whose_balance_moved_by_its_amount_is_a_payment():
     """Four rows of a real ledger read as 余额未变 though each balance was the one before less the amount."""
     rows = [row("", "进", "500", "500"), row("", "出", "100", "400", "冻结"), row("", "出", "50", "350", "止付"),
@@ -79,6 +123,7 @@ def test_a_balance_that_repeats_beside_a_gap_proves_nothing():
 
 @pytest.mark.parametrize("status,counts", [
     ("未拒付", True), ("未失败", True), ("没有失败", True), ("无拒付", True), ("撤销失败", True), ("冲正失败", True), ("失败后重发成功", True),
+    ("付款失败，款项已到账户", True), ("付款失败冲正", True),
     ("", True), ("处理中", True), ("77", True), ("交易已撤销", False), ("交易作废", False), ("订单已取消", False), ("已关闭", False),
     ("交易失败", False), ("未成功", False), ("已拒付", False), ("重发成功后失败", False), ("Declined", False), ("voided", False)])
 def test_only_a_recorded_failure_or_withdrawal_leaves_a_row_out(status, counts):
@@ -163,3 +208,61 @@ def test_no_payment_of_a_whole_ledger_is_ever_read_as_a_limit_change():
             rows.reverse()
             moves.reverse()
         assert not any(mark in "x?" for mark, moving in zip(read(rows), moves) if moving), (seed, rows, read(rows))
+
+
+BOTH = [*HEAD[:8], "处理结果", "备注"]
+
+
+def both(one, two, balances=("400", "370"), head=BOTH):
+    """A payment of 100 whose two status columns say ``one`` and ``two``, between two that both succeeded."""
+    rows = [row("", "进", "500", "500"), row("", "出", "100", balances[0], status=one), row("", "出", "30", balances[1])]
+    return read([[*cells[:8], two if at == 1 else "成功", cells[8]] for at, cells in enumerate(hours(rows))], head)
+
+
+@pytest.mark.parametrize("one,two", [("成功", "失败"), ("失败", "成功"), ("交易失败", "已到账"), ("success", "failed"), ("交易成功", "已撤销"),
+                                     ("付款失败:余额不足", "交易成功"), ("支付完成", "未支付"),
+                                     ("失败", "正常"), ("失败", "已完成"), ("失败", "处理成功")])
+def test_a_success_beside_a_failure_is_settled_by_the_balances(one, two):
+    """One status column records a success, the other a failure (ruling of 2026-12-24): what the balances show moved
+    counts, what they show stood still does not, and where they show neither the row counts."""
+    assert both(one, two) == "AAA"
+    assert both(one, two, ("500", "470")) == "AfA"
+    assert both(one, two, ("", "")) == both(one, two, ("777", "55")) == "AAA"
+
+
+@pytest.mark.parametrize("one,two", [("失败", ""), ("失败", "失败"), ("失败", "-"), ("失败", "已处理"),
+                                     ("失败", "受理成功"), ("失败", "处理中"), ("失败", "请求成功"), ("失败", "77"), ("失败", "未拒付")])
+def test_a_failure_that_no_success_contradicts_stands(one, two):
+    assert both(one, two, ("500", "470")) == both(two, one, ("500", "470")) == both(one, two, ("", "")) == "AfA"
+
+
+@pytest.mark.parametrize("heading,yes,no", [("是否成功", "是", "否"), ("交易是否成功", "1", "否"), ("是否失败", "否", "是"), ("是否到账", "是", "否")])
+def test_an_answer_can_be_the_success_beside_a_failure(heading, yes, no):
+    head = [*HEAD[:8], heading, "备注"]
+    def reading(answer, balances):
+        rows = [row("", "进", "500", "500"), row("", "出", "100", balances[0], status="失败"), row("", "出", "30", balances[1])]
+        return read([[*cells[:8], answer if at == 1 else yes, cells[8]] for at, cells in enumerate(hours(rows))], head)
+    assert [reading(yes, balances) for balances in (("400", "370"), ("500", "470"), ("", ""))] == ["AAA", "AfA", "AAA"]
+    assert reading(no, ("", "")) == "AfA"
+
+
+def test_a_payment_not_refused_is_no_success_beside_a_failure():
+    head = [*HEAD[:8], "是否拒付", "备注"]
+    rows = [row("", "进", "500", "500"), row("", "出", "100", "", status="失败"), row("", "出", "30", "")]
+    assert read([[*cells[:8], "否", cells[8]] for cells in hours(rows)], head) == "AfA"
+
+
+def test_only_the_balances_answer_a_contradicted_status_without_a_question():
+    """Whether each payment is asked about, and what an uncounted one says."""
+    def records(balances):
+        rows = [row("", "进", "500", "500"), row("", "出", "100", balances[0], status="成功"), row("", "出", "30", balances[1])]
+        raw = io.StringIO()
+        csv.writer(raw).writerows([BOTH, *([*cells[:8], "失败" if at == 1 else "成功", cells[8]] for at, cells in enumerate(hours(rows)))])
+        return table_import.parse(raw.getvalue().encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True,
+                                  _structure_reading=True)["records"]
+    asked = lambda found: [table_import.table_amount_sign.QUESTION in record["details"] for record in found]
+    assert asked(records(("400", "370"))) == [False] * 3
+    assert asked(records(("", ""))) == [False, True, False]
+    stood = records(("500", "470"))
+    assert asked(stood) == [False] * 3 and stood[1]["details"]["reported_status"] == "explicit_failure"
+    assert "没有动账" in stood[1]["details"]["reason"]

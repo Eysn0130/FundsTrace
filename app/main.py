@@ -1247,19 +1247,36 @@ def canvases_list(case_id: int = 1):
 @app.post("/api/canvases/save")
 def canvas_save(body: CanvasSaveIn):
     """保存画布：有 id 覆盖更新，无 id 新建"""
-    with _case_transaction(body.case_id):
-        name = body.name.strip()
-        if not name:
-            raise HTTPException(400, "画布名称不能为空")
-        snap = json.dumps(body.snapshot, ensure_ascii=False)
+    snap = json.dumps(body.snapshot, ensure_ascii=False)
+
+    def save(connection):
+        _stored_case(connection, body.case_id)
+        name = _canvas_name(body)
         if body.canvas_id:
-            _require_canvas(body.case_id, body.canvas_id)
-            db.x("update canvases set name = ?, snapshot = ?, updated_at = current_timestamp where id = ?",
-                 [name, snap, body.canvas_id])
+            _stored_canvas(connection, body.case_id, body.canvas_id)
+            connection.execute("update canvases set name = ?, snapshot = ?, updated_at = current_timestamp where id = ?",
+                               [name, snap, body.canvas_id])
             return {"ok": True, "canvas_id": body.canvas_id, "name": name}
-        r = db.q("insert into canvases(case_id, name, snapshot) values (?,?,?) returning id",
-                 [body.case_id, name, snap])[0]
-        return {"ok": True, "canvas_id": r["id"], "name": name}
+        [created] = connection.execute("insert into canvases(case_id, name, snapshot) values (?,?,?) returning id",
+                                       [body.case_id, name, snap]).fetchone()
+        return {"ok": True, "canvas_id": created, "name": name}
+    return db.canvas_write(save, len(snap))
+
+
+def _stored_case(connection, case_id):
+    if not connection.execute("select 1 from cases where id=?", [case_id]).fetchone():
+        raise HTTPException(404, "案件不存在")
+
+
+def _stored_canvas(connection, case_id, canvas_id):
+    if not connection.execute("select 1 from canvases where id=? and case_id=?", [canvas_id, case_id]).fetchone():
+        raise HTTPException(404, "画布不存在", headers={"X-FundsTrace-Canvas-Error": "missing"})
+
+
+def _canvas_name(body):
+    if name := body.name.strip():
+        return name
+    raise HTTPException(400, "画布名称不能为空")
 
 
 @app.post("/api/canvases/from-flows")
@@ -1343,16 +1360,16 @@ def canvas_clone(body: CanvasCloneIn):
 
 @app.post("/api/canvases/rename")
 def canvas_rename(body: CanvasRenameIn):
-    with _case_transaction(body.case_id):
+    def rename(connection):
+        _stored_case(connection, body.case_id)
         if body.canvas_id <= 0:
             raise HTTPException(400, "默认画布不可重命名，请另存为命名画布")
-        _require_canvas(body.case_id, body.canvas_id)
-        name = body.name.strip()
-        if not name:
-            raise HTTPException(400, "画布名称不能为空")
-        db.x("update canvases set name = ?, updated_at = current_timestamp "
-             "where id = ? and case_id = ?", [name, body.canvas_id, body.case_id])
+        _stored_canvas(connection, body.case_id, body.canvas_id)
+        name = _canvas_name(body)
+        connection.execute("update canvases set name = ?, updated_at = current_timestamp where id = ? and case_id = ?",
+                           [name, body.canvas_id, body.case_id])
         return {"ok": True}
+    return db.canvas_write(rename)
 
 @app.delete("/api/canvases/{canvas_id}")
 def canvas_delete(canvas_id: int, case_id: int = 1,

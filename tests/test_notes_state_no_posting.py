@@ -19,7 +19,7 @@ import json
 from openpyxl import Workbook
 import pytest
 
-from app import import_preview_cache, source_posting_scope, table_import
+from app import import_preview_cache, source_posting_scope, table_amount_sign, table_import
 from app.services import upgrade_reread
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
@@ -133,8 +133,26 @@ def test_no_free_text_of_a_transaction_changes_a_row_in_any_layout(shape):
     wide = shape in ("sign", "flag")
     for heading in ["备注", *(FREE_HEADINGS if wide else FREE_HEADINGS[-1:])]:
         for note in [*NOTES, *ANYTHING]:
-            for noted in ({3: note}, *([dict.fromkeys(range(1, 7), note)] if heading == "备注" else [])):
+            # 撤销 beside a flag and a minus names a payment taken back, unless the other payments show the minus is
+            # the table's way to write one: a ledger of nothing but such rows shows no way.
+            every = heading == "备注" and not (shape == "flag and minus" and table_amount_sign.reversal(note))
+            for noted in ({3: note}, *([dict.fromkeys(range(1, 7), note)] if every else [])):
                 assert booked(read(content(shaped(shape, heading, noted)))) == BOOKED, (heading, note, len(noted))
+
+
+@pytest.mark.parametrize("words", ["负数表示支出", "金额以负数表示支出", "负数表示收入", "正数表示支出", "收付标志相反", "本表金额负数表示收入，绝对值为万元"])
+def test_a_sign_explained_in_one_row_reads_the_table_as_if_unwritten(words):
+    """Found again in the review of the funds batch (2026-12-24): one remark 负数表示支出 left the whole table out.
+    With a flag, with a flag and no balance, and with nothing but the sign."""
+    for heading in ("备注", "摘要", "用途", "附言", "对方户名"):
+        table = [head(heading), *rows({})]
+        signed = [table[0], *([*row[:4], ("-" if row[3] == "出" else "") + row[4], *row[5:]] for row in table[1:])]
+        for lines, dropped in ((table, ()), (table, (5,)), (signed, (3,)), (signed, (3, 5))):
+            shown = [[cell for i, cell in enumerate(row) if i not in dropped] for row in lines]
+            assert booked(read(content(shown))) == BOOKED, heading
+            for written in ({3}, set(range(1, len(shown)))):
+                said = [[*row[:-1], words] if number in written else row for number, row in enumerate(shown)]
+                assert booked(read(content(said))) == BOOKED, (heading, dropped, written)
 
 
 def test_a_note_in_every_row_changes_no_row():
@@ -192,7 +210,7 @@ def test_a_number_above_the_header_is_no_row_and_withholds_nothing(cover):
 @pytest.mark.parametrize("unread", [
     {4: ""}, {4: "--"}, {4: "79.50元人民币"}, {4: "人民币79.50元"}, {4: "", 5: ""},   # no amount that can be read
     {0: ""}, {0: "无"}, {0: "2026年7月1日星期三"},                                  # no time that can be read
-    {3: "另"},                                                                     # no direction
+    {3: "另", 5: ""},                                                              # no direction, and no balance that shows it
 ])
 def test_the_note_of_a_row_that_cannot_be_booked_changes_no_other_row(unread):
     """The third row waits for its own cell, whatever its note says; the other five are booked."""
@@ -351,11 +369,69 @@ def test_an_account_named_like_a_total_in_a_plain_personal_statement_is_a_postin
         assert counted(note, "") == counted("货款", note) == counted(note, note) == plain, note
 
 
-def test_a_footnote_below_a_table_that_begins_with_its_summary_is_read():
+def test_a_footnote_below_a_table_that_begins_with_its_summary_is_read_by_its_own_opening():
+    """In the first column too, a line that holds nothing but a remark may go on from the remark above."""
     table = [head("摘要"), *rows({})]
     table = [[row[-1], *row[:-1]] for row in table]
-    for footnote, left in (("本表各行均未入账", 0), ("以上为全部明细", 6)):
+    for footnote, left in (("注：本表各行均未入账", 0), ("本表各行均未入账", 6), ("以上为全部明细", 6)):
         assert len(read(content([*table, [footnote, *[""] * 7]]))["rows"]) == left
+
+
+FOOT = ["交易时间", "本方账号", "对方账号", "对方户名", "收付标志", "交易金额", "凭证号", "交易渠道", "交易网点", "备注"]
+
+
+def footed(line):
+    """How many of three payments are booked above ``line``, the page's last."""
+    raw = io.StringIO()
+    csv.writer(raw).writerows([FOOT, *([f"2026-07-01 1{at}:00:00", OWN, PEER, "合成商行", way, amount, f"90{at}", "柜面", "合成支行", "货款"]
+                                       for at, (way, amount) in enumerate(MOVES[:3])), line])
+    plan = table_import.parse(raw.getvalue().encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
+    return plan["stats"]["ok"]
+
+
+@pytest.mark.parametrize("statement,booked", [
+    ("币种：美元", 0), ("本表币种为美元", 0), ("以上金额均为美元", 0), ("负数表示收入，正数表示支出", 0), ("本表各行均未入账", 0),
+    ("本表仅为付款申请，不作为到账依据", 0), ("上一笔交易已被拒绝", 0), ("以上第2行交易失败", 2), ("单位：万元", 0), ("本表金额以万元列示", 0)])
+def test_a_statement_alone_below_the_last_payment_holds_in_any_column_but_the_parties_own(statement, booked):
+    """The source writes it wherever its page has room, with or without a day; in the remark it may be a wrapped remark."""
+    for heading in ("对方户名", "收付标志", "凭证号", "交易渠道", "交易网点", "备注"):
+        line = [statement if name == heading else "" for name in FOOT]
+        expected = 3 if heading == "备注" else booked
+        assert (footed(line), footed(["2026-07-31", *line[1:]])) == (expected, expected), heading
+        if heading != "备注":  # Whatever else the line holds.
+            for other, text in (("备注", "制表人：张三"), ("交易网点", "第1页"), ("凭证号", "3笔"), ("交易金额", "630"), ("本方账号", OWN), ("收付标志", "出")):
+                if other != heading:
+                    assert footed([text if name == other else cell for name, cell in zip(FOOT, line)]) == booked, (heading, other)
+    for heading in ("对方户名", "交易网点"):
+        for statement in ("币别：美元", "Currency：USD", "开户币种：美元", "注意：以上金额为美元", "（说明）：以上金额为美元", "备注一：以上金额为美元"):
+            assert footed([statement if name == heading else "" for name in FOOT]) == 0, statement
+    for name in ("美元户", "(美元)", "有限公司", "本田汽车", "单位往来款户", "有限公司：美元户", "户名：美元户"):  # A wrapped name.
+        assert footed([name if column == "对方户名" else "" for column in FOOT]) == 3
+    # A name and a remark wrapped together, and a row that is a payment, state nothing.
+    assert footed(["", "", "", "有限公司", "", "", "", "", "", statement]) == 3
+    assert footed(["2026-07-01 15:00:00", OWN, PEER, "", "出", "5.00", "", "合计", statement, ""]) == 4
+
+
+@pytest.mark.parametrize("heading", ["处理结果", "交易状态", "返回信息"])
+def test_the_page_may_say_that_its_payments_failed_and_were_returned(heading):
+    """In a payment's own cell 付款失败，款项退回 is a question about that row; in a line of the source's own it holds what it names."""
+    body = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额"]
+    for first in (True, False):
+        def line(cells, said):
+            return [said, *cells] if first else [*cells, said]
+
+        for said, booked in (("注：本表所列交易均付款失败，款项已退回", 0), ("注：第3行付款失败，款项已退回", 2), ("本表各行均未入账。付款失败的，款项原路退回", 0)):
+            for place in (2, 4):  # Between the payments and below them; row 3 is the second payment either way.
+                rows = [line([f"2026-07-01 1{at}:00:00", OWN, PEER, way, amount], "成功") for at, (way, amount) in enumerate(MOVES[:3])]
+                if place == 2:
+                    rows.insert(2, line([""] * 5, said))
+                else:
+                    rows.append(line([""] * 5, said))
+                raw = io.StringIO()
+                csv.writer(raw).writerows([line(body, heading), *rows])
+                plan = table_import.parse(raw.getvalue().encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True,
+                                          _structure_reading=True)
+                assert plan["stats"]["ok"] == booked, (first, place, said)
 
 
 def held(heading, values):

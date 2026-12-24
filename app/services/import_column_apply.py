@@ -99,7 +99,9 @@ def _freeze(case_id, new_id, preview, items, origin, *, replay_frozen=False):
     """Stage (decision, receipt, confirmed) on the preview's revision and freeze them through the write entry."""
     from app.api.models import ColumnDecisionChoice, RepreviewRequest
 
-    revision = (preview.get("ready_evidence") or {}).get("revision")
+    # A source no heading was recognised in shows no revision: its session keeps the one it was read under.
+    revision = (preview.get("ready_evidence") or {}).get("revision") or import_queue._stored_revision(
+        imports._session(case_id, new_id))
     if revision is None:
         raise _needs_review()
     _restage(case_id, new_id, revision, [(decision, origin, receipt) for decision, receipt, _mine in items])
