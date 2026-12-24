@@ -445,7 +445,7 @@ def test_the_word_counts_wherever_the_row_writes_it(head):
 
 
 def left_out_pairs(*rows):
-    lines = [f"2026-01-02 {hour:02}:00:00,SYN-A1,{(*more, 'SYN-B1')[0]},{flag},10.00,{(*more, '', '')[1]},{note},{serial}" for hour, (flag, note, serial, *more) in enumerate(rows, 8)]
+    lines = [f"2026-01-02 {hour:02}:00:00,SYN-A1,{(*more, 'SYN-B1')[0]},{flag},{(*more, '', '', '10.00')[2] if len(more) > 2 else '10.00'},{more[1] if len(more) > 1 else ''},{note},{serial}" for hour, (flag, note, serial, *more) in enumerate(rows, 8)]
     item, source = registered(table(PLAIN + ",摘要,交易流水号", *lines))
     for record in source.records:
         record.update(disposition="non_transaction", reason_code="reversal_pair", flow_id=None)
@@ -465,24 +465,45 @@ def test_every_pair_needs_its_own_word_and_two_rows():
 
 
 def test_a_pair_must_go_both_ways_with_one_party():
+    before = {"pair_without_words": 1}      # 前面垫一笔别的金额，两行的余额才各有上一行可比
     for serial in (1, 2):
-        assert left_out_pairs(("进", "货款", 1, "SYN-B1", "110.00"), ("进", "冲正", serial, "SYN-B1", "120.00")) == {"pair_both_moved": 1}
+        assert left_out_pairs(("进", "期初", 9, "SYN-B1", "100.00", "1.00"), ("进", "货款", 1, "SYN-B1", "110.00"),
+                              ("进", "冲正", serial, "SYN-B1", "120.00")) == before | {"pair_both_moved": 1}
+    # 中间夹着别的行，冲正行自己没有动账的，不算两笔真实收付
+    assert left_out_pairs(("进", "期初", 9, "SYN-B1", "100.00", "1.00"), ("进", "货款", 1, "SYN-B1", "110.00"), ("进", "别的", 3, "SYN-C1", "115.00", "5.00"),
+                          ("进", "冲正", 2, "SYN-B1", "115.00")) == {"pair_without_words": 2, "pair_same_side": 1}
     assert left_out_pairs(("出", "货款", 1, "SYN-B1", "90.00"), ("出", "冲销", 1, "SYN-B1", "90.00")) == {"pair_same_side": 1}     # 冲销行照抄原行标志
     assert left_out_pairs(("出", "货款", 1), ("进", "冲正", 2, "SYN-Z9")) == {"pair_party_differs": 1}
+    # 冲正行的对方写成银行内部户：各配各的原交易，不拿两条冲正互相配
+    for first, second in ((1, 3), (2, 4)):
+        assert left_out_pairs(("出", "货款", 1, "SYN-C1"), ("进", "冲正", first, "SYN-K9"), ("出", "货款", 3, "SYN-C2"), ("进", "冲正", second, "SYN-K9")) == {"pair_party_differs": 2}
+
+
+def test_a_minus_in_the_paid_column_goes_the_other_way_and_mixed_clocks_do_not_crash():
+    def found(head, *rows):
+        item, source = registered(table(head, *rows))
+        for record in source.records:
+            record.update(disposition="non_transaction", reason_code="reversal_pair", flow_id=None)
+        report = tool.reconcile([item], {}, source)
+        return {code for code in (*report.wrong, *report.review) if code.startswith("pair")}
+    split = "交易时间,本方账号,对方账号,收入金额,支出金额,账户余额,摘要"
+    assert found(split, "2026-01-02 10:00:00,SYN-A1,SYN-B1,,10.00,90.00,货款", "2026-01-02 10:01:00,SYN-A1,SYN-B1,,-10.00,100.00,冲正") == set()
+    assert found(PLAIN + ",摘要", "2026-01-02 10:00,SYN-A1,SYN-B1,出,10.00,90.00,货款", "2026-01-02 10:00:05,SYN-A1,SYN-B1,出,10.00,90.00,冲销") == {"pair_same_side"}
 
 
 def test_rows_written_out_in_full_are_dropped_whatever_names_the_other_side():
     def left(data, documents=()):
         [item] = tables("a.csv", data)
-        [region] = tool.regions(item, [(each["header_row"], each["columns"], each["fields"]) for each in documents])
         source = tool.Source([{"record_no": number, "member_path": item.member, "source_row": number, "disposition": "unresolved", "reason_code": "x",
-                               "flow_id": None} for number in region.numbers()], [dict(each, member_path=item.member) for each in documents], {}, [])
+                               "flow_id": None} for area in tool.regions(item, [(each["header_row"], each["columns"], each["fields"]) for each in documents]) for number in area.numbers()], [dict(each, member_path=item.member) for each in documents], {}, [])
         report = tool.reconcile([item], {}, source)
         return report.wrong["dropped:unresolved:x"]
     ends = "交易时间,本方账号,付款账号,收款账号,交易金额,账户余额"
     assert left(table(ends, "2026-01-02 10:00:00,SYN-A1,SYN-A1,SYN-B1,10.00,90.00")) == 1
     above = table("账号：6200000000001234,,,,", "交易时间,对方账号,收付标志,交易金额,账户余额", "2026-01-02 10:00:00,SYN-B1,出,10.00,90.00")
     assert left(above) == 1
+    pages = above + b"\n" + table("交易时间,对方账号,收付标志,交易金额,账户余额", "2026-01-03 10:00:00,SYN-B1,出,10.00,80.00")
+    assert left(pages) == 2       # 账号只写在首页
     odd = PLAIN.replace("对方账号", "Q7")
     known = [{"header_row": 1, "columns": odd.split(","), "fields": {"counter_account": 2}}]
     assert left(table(odd, ROW), known) == 1

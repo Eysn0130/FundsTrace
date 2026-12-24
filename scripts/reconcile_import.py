@@ -57,7 +57,7 @@ docs/automatic-import.md 之前，与其中「方向与余额链不符时方向�
 
 - 不符（wrong）：原件写得明确，产品写入的值与之不同；金额、方向、本方账号都写明却没有计入（``dropped:处置:原因码``）；
   本方和对方登记成同一账号，收付各算一次（``both_ends_same_account``）；或原件自相矛盾、无法认定，产品却计入。
-- 待看（review）：读得出金额但本方或方向不是逐行写明、或整行与已计入的完全相同，产品没有计入的行（``held:处置:原因码``），原件自身对不上（余额断开、
+- 待看（review）：读得出金额但认不出本方或方向、或整行与已计入的完全相同，产品没有计入的行（``held:处置:原因码``），原件自身对不上（余额断开、
   表尾合计），或线索不足以断定是产品读错。
 - 未核（unverified）：本工具认不出这一格、这一列或这种文件。
 """
@@ -656,6 +656,13 @@ class Region:
                     elif name := re.split(r"第?\d|共\d|打印|币种|账号|卡号|账户|开户|日期|[,;|]", value)[0]:
                         found.setdefault("户名", name)
         return found
+
+    def account_above(self):
+        """表前写明的本方账号；每页重印表头而账号只写在首页的，往前一表区找。"""
+        region = self
+        while region and not (account := region.named_account().get("账号")):
+            region = region.previous
+        return account if region else ""
 
     def titles(self):
         """说得出账户种类的文字：工作表名、表前的账单标题、账户类型一类标签的值，以及账单日一类标签本身。
@@ -1822,17 +1829,24 @@ def _serial_of(number, area):
     return "" if _BLANK_WORD.fullmatch(text) else text
 
 
+def _party_of(number, area):
+    """这一行写的对方：（账号，户名），占位的写法不算。"""
+    out, row = area._read_row(number), area.table.rows[number]
+    ends = out.peer or {"out": out.payee, "in": out.payer}.get(_side(out), ())     # 两端式的表，对方在本方的另一头
+    return ({text for cell in ends if not _BLANK_WORD.fullmatch(text := account_text(cell.text))},
+            {text for index, name in enumerate(map(squash, area.names)) if index < len(row)
+             and re.search(r"(对方|对手).*(户名|姓名|名称)", name) and not re.search(r"开户行|银行|行名|机构|网点", name)
+             and not _BLANK_WORD.fullmatch(text := squash(row[index].text))})
+
+
 def _same_party(one, two):
     """两行的对方是否相同；没有可比的为 None。两边都写了账号且不同的，户名相同也不算同一对方；一边没写账号的比户名。
     账号带星号或只有尾号的，对得上的部分不冲突、户名也不冲突就算相同。"""
-    accounts, names = [], []
-    for number, area in (one, two):
-        out = area._read_row(number)
-        row, ends = area.table.rows[number], out.peer or {"out": out.payee, "in": out.payer}.get(_side(out), ())     # 两端式的表，对方在本方的另一头
-        accounts.append({text for cell in ends if not _BLANK_WORD.fullmatch(text := account_text(cell.text))})
-        names.append({text for index, name in enumerate(map(squash, area.names)) if index < len(row)
-                      and re.search(r"(对方|对手).*(户名|姓名|名称)", name) and not re.search(r"开户行|银行|行名|机构|网点", name)
-                      and not _BLANK_WORD.fullmatch(text := squash(row[index].text))})
+    return _agree(_party_of(*one), _party_of(*two))
+
+
+def _agree(*parties):
+    accounts, names = zip(*parties)
     same_name = bool(names[0] & names[1]) if all(names) else None
     if not all(accounts):
         return same_name
@@ -1843,47 +1857,60 @@ def _same_party(one, two):
 
 
 def _pull(number, area):
-    """这一行把余额往哪边推：标志给出的方向；负数取反，凭余额冲回的也取反。认不出的为 None。"""
-    out = area._read_row(number)
+    """这一行把余额往哪边推：标志或收支栏给出的方向，负数取反。认不出的为 None。"""
+    out, row = area._read_row(number), area.table.rows[number]
     if out.minus:
         return {"in": "out", "out": "in"}[out.minus]
+    for role, other in (("in", "out"), ("out", "in")):
+        if any(index < len(row) and _negative(row[index]) for index in area.columns(role)):
+            return other
     return _side(out)
 
 
-def _both_moved(one, two, pulls):
-    """标志相同的两行，后一行的余额又朝同一边变了一个金额：两笔都真的动了账，不是冲正。"""
-    first, second = sorted((area._read_row(number) for number, area in (one, two)), key=lambda out: (out.moment is not None, out.moment and (out.moment.day, out.moment.clock or ())))
-    if None in (first.balance, second.balance, first.moment, second.moment) or (first.moment.day, first.moment.clock) == (second.moment.day, second.moment.clock):
-        return False
-    return second.balance - first.balance == {"in": abs(first.amount), "out": -abs(first.amount)}.get(pulls[one[0]])
+def _moved(number, area, pull):
+    """这一行的余额确实按标志变了本行金额：与紧挨的上一行或下一行（倒排的表）同一账户比。比不出的为假。"""
+    numbers, out = area.numbers(), area._read_row(number)
+    own, place = [account_text(cell.text) for cell in out.own], bisect(numbers, number) - 1
+    change = {"in": out.amount, "out": -out.amount}.get(pull) if out.balance is not None else None
+    beside = [area._read_row(numbers[index]) for index in (place - 1, place + 1) if 0 <= index < len(numbers)]
+    return change is not None and any(near.balance is not None and [account_text(cell.text) for cell in near.own] == own
+                                      and out.balance - near.balance == change for near in beside)
 
 
 def _cancelled(report, member, rows):
-    """同一账户按冲正对不计入的同额各行，逐对配起来。每对至少一行写明字样；先配一进一出、流水号相同、对方相同的。
-    照抄原行标志的、对方不同的也可能是一对，但只列待看。配不上的：没有字样的是错，有字样的列为待看。"""
-    def fit(one, two):
-        if not (worded[one[0]] or worded[two[0]]):
-            return None
-        party, ways = _same_party(one, two), {pulls[one[0]], pulls[two[0]]}
-        back = ways == {"in", "out"} or one[0] in one[1].returned and two[0] in two[1].returned
-        serial = bool(serials[one[0]]) and serials[one[0]] == serials[two[0]]
-        return party is False, not back, not serial, party is None, abs(one[0] - two[0])
+    """同一账户按冲正对不计入的同额各行，逐对配起来。每对至少一行写明字样；先配流水号相同的，再配一进一出、对方相同、离得近的。
+    照抄原行标志的、对方不同的也可能是一对，但只列待看；标志相同、两行余额又都真的变了的，是两笔真实收付。
+    配不上的：没有字样的是错，有字样的列为待看。"""
+    worded = [area.says_cancelled(number) for number, area in rows]
+    pulls = [_pull(number, area) for number, area in rows]
+    parties = [_party_of(number, area) for number, area in rows]
+    left, serials = set(range(len(rows))), defaultdict(list)
+    for index, (number, area) in enumerate(rows):
+        if serial := _serial_of(number, area):
+            serials[serial].append(index)
 
-    worded = {number: area.says_cancelled(number) for number, area in rows}
-    pulls = {number: _pull(number, area) for number, area in rows}
-    serials = {number: _serial_of(number, area) for number, area in rows}
-    found = sorted((rank, one, two) for one, two in combinations(range(len(rows)), 2) if (rank := fit(rows[one], rows[two])))
-    left = set(range(len(rows)))
-    for rank, one, two in found:
-        if one in left and two in left:
-            left -= {one, two}
-            if rank[1] and _both_moved(rows[one], rows[two], pulls):
+    def match(some):
+        ranked = []
+        for one, two in combinations(some, 2):
+            if worded[one] or worded[two]:
+                (first, area), (second, other) = rows[one], rows[two]
+                back = {pulls[one], pulls[two]} == {"in", "out"} or first in area.returned and second in other.returned
+                same = _agree(parties[one], parties[two])
+                ranked.append((not back, same is False, same is None, abs(first - second), one, two))
+        for same_side, differs, _unsaid, _far, one, two in sorted(ranked):
+            if one not in left or two not in left:
+                continue
+            left.difference_update((one, two))
+            if same_side and all(_moved(*rows[index], pulls[index]) for index in (one, two)):
                 report.add("wrong", "pair_both_moved", member, rows[one][0])
-            elif rank[0] or rank[1]:
-                report.add("review", "pair_party_differs" if rank[0] else "pair_same_side", member, rows[one][0])
+            elif same_side or differs:
+                report.add("review", "pair_same_side" if same_side else "pair_party_differs", member, rows[one][0])
+
+    for some in serials.values():
+        match(some)
+    match(sorted(left))
     for index in sorted(left):
-        number = rows[index][0]
-        report.add(*("review", "pair_incomplete") if worded[number] else ("wrong", "pair_without_words"), member, number)
+        report.add(*("review", "pair_incomplete") if worded[index] else ("wrong", "pair_without_words"), member, rows[index][0])
 
 
 def _words_counted(report, member, area_of, readings, dispositions):
@@ -1928,8 +1955,8 @@ def _left_out(report, region, record, out, where, counted=()):
             report.add("unverified", f"left_out_unread:{reason}")
         else:
             report.info["left_out_not_a_trade"] += 1
-    elif _side(out) and (_numbers(out.own) or not region.columns("own") and region.named_account().get("账号")) \
-            and not region.borrowed & {"amount", "income", "expense", "direction", "self_account"} and _whole_row(region.table.rows[where[1]]) not in counted:
+    elif _side(out) and (_numbers(out.own) or not region.columns("own") and region.account_above()) \
+            and not region.borrowed & {"amount", "income", "expense", "direction", "self_account", "payer_account", "payee_account"} and _whole_row(region.table.rows[where[1]]) not in counted:
         report.add("wrong", f"dropped:{reason}", *where)
     else:
         report.add("review", f"held:{reason}", *where)
