@@ -152,22 +152,21 @@ The Agent workbench's terminal tab uses [node-pty](https://github.com/microsoft/
 The Agent workbench ships the upstream DeepSeek Harness installation for its target, as upstream's desktop app does. Besides the packages above, it includes, unmodified:
 
 - LibreOffice Kit (`@deepseek-ai/libreoffice-kit` and its platform build, 0.2.4) for document previews — Mozilla Public License 2.0; LibreOffice is © The Document Foundation and contributors. Source: https://www.libreoffice.org/about-us/source-code/ and the npm packages' own source references.
-- sharp 0.35.5 (Apache-2.0, © Lovell Fuller and contributors) with its platform build and libvips 8.18 (`@img/sharp-libvips-*` 1.3.4) — GNU Lesser General Public License 3.0 or later, © John Cupitt and contributors; loaded dynamically and unmodified, and replaceable by the user under the LGPL. libvips' bundled libraries are listed in the package's `versions.json`.
-- sherpa-onnx 1.13.8 (Apache-2.0, © Xiaomi Corporation) and its platform build, for voice input.
+- sharp 0.35.5 (Apache-2.0, © Lovell Fuller and contributors) with its platform build and libvips 8.18 (`@img/sharp-libvips-*` 1.3.4; on Windows inside `@img/sharp-win32-x64`) — GNU Lesser General Public License 3.0 or later, © John Cupitt and contributors; loaded dynamically and unmodified, and replaceable by the user under the LGPL. libvips' bundled libraries are listed in the package's `versions.json`.
+- sherpa-onnx 1.13.8 (Apache-2.0, © Xiaomi Corporation) and its platform build, for voice input. The Windows build carries ONNX Runtime 1.28.2 (MIT, © Microsoft Corporation).
 - koffi 3.1.1 (MIT, © Niels Martignène) and its platform build.
 - The upstream computer-use, terminal and inspector packages (MIT, DeepSeek Harness).
 
 Each package keeps its own license files where it ships them; `desktop/harness/runtime/reviewed-packages.tsv` and the stage `manifest.json` list every package, version and declared licence.
 
-The following packages of that installation declare their licence in package.json only (darwin-arm64 stage; other targets ship the matching platform builds). The standard texts of these licences apply: MIT, Apache-2.0, ISC, BSD-2-Clause, BSD-3-Clause, MPL-2.0 and LGPL-3.0-or-later.
+The following packages of that installation declare their licence in package.json only (win32-x64 stage, the released Windows target; other targets ship the matching platform builds). The standard texts of these licences apply: MIT, Apache-2.0, ISC, BSD-2-Clause, BSD-3-Clause, MPL-2.0 and LGPL-3.0-or-later.
 
 - @aws-sdk/credential-provider-http 3.972.90 — Apache-2.0
 - @aws-sdk/credential-provider-login 3.972.95 — Apache-2.0
 - @aws-sdk/nested-clients 3.998.6 — Apache-2.0
 - @earendil-works/pi-ai 1.8.0 — MIT
 - @earendil-works/pi-telemetry 1.8.0 — MIT
-- @img/sharp-libvips-darwin-arm64 1.3.4 — LGPL-3.0-or-later
-- @koromix/koffi-darwin-arm64 3.1.1 — MIT
+- @koromix/koffi-win32-x64 3.1.1 — MIT
 - @xterm/addon-serialize 0.14.0 — MIT
 - @xterm/headless 6.0.0 — MIT
 - brotli 1.3.3 — MIT
@@ -176,8 +175,8 @@ The following packages of that installation declare their licence in package.jso
 - fontkit 2.0.4 — MIT
 - proxy-agent-negotiate 1.1.0 — MIT
 - saxes 6.0.0 — ISC
-- sherpa-onnx-darwin-arm64 1.13.8 — Apache-2.0
 - sherpa-onnx-node 1.13.8 — Apache-2.0
+- sherpa-onnx-win-x64 1.13.8 — Apache-2.0
 
 ## 白板 (JSON Canvas boards)
 
