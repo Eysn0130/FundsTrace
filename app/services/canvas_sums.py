@@ -94,7 +94,7 @@ def load(connection, insert, registered):
 
 
 # Whether a name as written is the one asked for: all of it where the case has it, else a part.
-LIKE = ("case when exists(select 1 from party_names where known and lower(name)=lower(?)) then lower(trim(coalesce({0},'')))=lower(?) "
+LIKE = ("case when exists(select 1 from party_names where lower(name)=lower(?)) then lower(trim(coalesce({0},'')))=lower(?) "
         "else contains(lower(coalesce({0},'')),lower(?)) end")
 
 

@@ -1010,10 +1010,10 @@ class Flows:
                     leaves.setdefault(party.label, set()).add(key)
         if alike := sorted(name for name, keys in leaves.items() if len(keys) > 1):
             notes.append(f"{'、'.join(map(_text, alike[:3]))}{f'等 {len(alike)} 个对方' if len(alike) > 3 else ''}没有账号，按户名合在一起，不一定是同一人。")
-        bare = db.execute(_BASE + "select count(*) from base where (" + " or ".join(f"""not {side}_own and (nullif(trim({side}_name),'') is null
+        bare = db.execute(_BASE + "select count(*) from base where (" + " or ".join(f"""(not {side}_own or way='{other}') and (nullif(trim({side}_name),'') is null
                     or ({side}_key,{side}_written) in (select key,written from party_names where whole and name=''))
                 and {side}_key in (select key from party_names n join parties p using(key) where n.known and n.name not in ('',coalesce(p.account,'')))"""
-            for side in ("payer", "payee")) + f") and ({where})", params).fetchone()[0]
+            for side, other in (("payer", "入"), ("payee", "出"))) + f") and ({where})", params).fetchone()[0]
         if bare:
             notes.append(f"其中 {bare} 条流水没有写对方户名，按账号相同归入。")
         return notes + self._spelled(db, given, where, params)

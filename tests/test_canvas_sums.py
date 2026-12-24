@@ -460,6 +460,7 @@ def test_a_short_own_number_another_ledger_gives_to_someone_else(client, make_ca
         assert "付出合计 CNY 309.00，没有计入。" in text
         text = asker(cid)(payer="钱乙")
         assert first(text).startswith("钱乙 付出共 3 笔，合计 CNY 309.00") and "与钱乙同号（8888）的另有 1 笔户名写作“孙丙”，" in text, text
+        assert "其中 1 条流水没有写对方户名，按账号相同归入。" in text
         assert "合计 CNY 316.00" in first(asker(cid)(payer="8888"))
     finally:
         case_database.release(cid)
@@ -473,6 +474,16 @@ def test_another_firm_on_a_public_number_leaves_the_sum_sure(client, make_case):
         assert "与合成甲公司同号（95588）的另有 1 笔" in ask(payer="林合成", payee="合成甲公司")
         [[paid]] = ask.facts.paid.values()
         assert paid.amount == Decimal("100.00")
+    finally:
+        case_database.release(cid)
+
+
+def test_a_whole_name_known_of_a_shared_number_alone_is_no_part_of_a_longer_one(client, make_case):
+    cid = load(client, make_case, [
+        (LIN, "2026-03-04 09:00:00", LIN, ("8888", "合成甲"), "100.00", "CNY"), (LIN, "2026-03-05 09:00:00", LIN, ("8888", "合成丁"), "20.00", "CNY"),
+        (LIN, "2026-03-06 09:00:00", LIN, ("6200000000000777", "合成甲乙商行"), "7.00", "CNY")])
+    try:
+        assert first(asker(cid)(payee="合成甲")).startswith("合成甲 收进共 1 笔，合计 CNY 100.00。")
     finally:
         case_database.release(cid)
 
