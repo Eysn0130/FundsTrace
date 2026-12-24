@@ -1,4 +1,4 @@
-"""Headings read only where nothing else of the table names the item (F83). Synthetic rows."""
+"""Headings read only where nothing else of the table names the item (F83, F86). Synthetic rows."""
 import csv
 import io
 
@@ -76,3 +76,73 @@ def test_another_date_is_never_taken_for_the_transaction(name):
 
 def test_the_earlier_reading_leaves_them_alone():
     assert not _read(_head(交易日期="记账日"), version=9)["rows"]
+
+
+# F86 (table-structure-reading-v12)
+
+@pytest.mark.parametrize("old, new", [
+    *(("交易日期", name) for name in ("业务日期时间", "本笔交易日期", "动账日期", "交易时点")),
+    *(("发生额", name) for name in ("账面数额", "交易数额", "本次金额", "记账金额", "账面数额(元)"))])
+def test_more_words_for_this_postings_date_and_amount_book_it_too(old, new):
+    known, near = _read(HEAD), _read(_head(**{old: new}))
+    assert [(str(row["trade_time"]), row["amount"], row["balance"]) for row in near["rows"]] == [
+        (str(row["trade_time"]), row["amount"], row["balance"]) for row in known["rows"]]
+    assert not _read(_head(**{old: new}), version=11)["rows"]
+
+
+@pytest.mark.parametrize("beside, value", [("本次金额", "9.00"), ("账面数额", "9.00"), ("业务日期时间", "2026-09-09")])
+def test_none_of_them_competes_with_a_registered_heading(beside, value):
+    assert [(str(row["trade_time"]), row["amount"]) for row in _read(_head(beside), lambda i: (value,))["rows"]] == [
+        (str(row["trade_time"]), row["amount"]) for row in _read(HEAD)["rows"]]
+
+
+def _split(income, expense, *more):
+    lines = _rows(HEAD, lambda i: more)
+    lines[0] = [*HEAD[:5], income, expense, *HEAD[7:], *("本次金额" for _ in more)]
+    for line in lines[1:]:
+        line[5:7] = ["", line[6]] if line[5] == "借" else [line[6], ""]
+    text = io.StringIO()
+    csv.writer(text).writerows(lines)
+    return table_import.parse(io.BytesIO(text.getvalue().encode()), _structure_reading=True, _source_name="syn.csv",
+                              suffix=".csv", _amount_sign=True)
+
+
+def test_an_income_and_an_expense_heading_are_read_as_a_pair_only():
+    known = [(row["amount"], row["payer_account"]) for row in _read(HEAD)["rows"]]
+    for pair in (("存入数额", "取出数额"), ("存入数额", "支出金额"), ("收入金额", "出账数额")):
+        assert [(row["amount"], row["payer_account"]) for row in _split(*pair)["rows"]] == known
+    alone = _split("存入数额", "其他一栏")
+    assert not alone["rows"]
+    # Beside a third column that could be the amount, neither reading is chosen.
+    assert not _split("存入数额", "取出数额", "9.00")["rows"]
+
+
+def _held(plan):
+    return plan["documents"][0]["header_rows"], plan["stats"]["reason_counts"]
+
+
+@pytest.mark.parametrize("head, lacking", [
+    (_head(发生额="钱数"), "missing_amount"), (_head(发生额="原币金额"), "missing_amount"), (_head(交易日期="办理日期"), "missing_time")])
+def test_a_table_that_lacks_one_of_the_two_is_opened_and_held_for_that_column(head, lacking):
+    plan = _read(head)
+    assert not plan["rows"] and _held(plan) == ([1], {lacking: 40})
+    # Its known columns are read as in any table, and an earlier reading still knows no table here.
+    assert {"direction", "summary", "self_account"} <= {entry["field"] for entry in plan["mapping_evidence"]}
+    assert _held(_read(head, version=11)) == ([], {"unknown_table": 41})
+
+
+@pytest.mark.parametrize("head", [
+    _head(交易日期="开户日期"), _head(发生额="积分"), _head(交易日期="办理日期", 发生额="钱数"),
+    # Neither side's account is named: an approval list or a contract, no ledger.
+    _head(发生额="钱数", 本方账号="经办编号", 对方账号="合同编号"), _head(交易日期="审批日期")])
+def test_a_table_that_may_be_no_ledger_stays_unread(head):
+    assert _held(_read(head)) == ([], {"unknown_table": 41})
+
+
+def test_a_column_that_cannot_hold_the_item_opens_nothing():
+    lines = _rows(_head(发生额="钱数"))
+    lines[7][6] = "见附件"
+    text = io.StringIO()
+    csv.writer(text).writerows(lines)
+    plan = table_import.parse(io.BytesIO(text.getvalue().encode()), _structure_reading=True, suffix=".csv", _amount_sign=True)
+    assert _held(plan) == ([], {"unknown_table": 41})

@@ -106,7 +106,7 @@ def settle(text, *fields, decided=KNOWN, least=3):
 
 
 @pytest.mark.parametrize("options, field, column, first", [
-    (EXPENSE, "expense_amt", 5, 4), ({"currency": "资金币别代号"}, "currency", 7, 6),
+    ({"amount": "实际金额"}, "amount", 5, 0), ({"date": "业务时间戳"}, "trade_time", 1, 0), (EXPENSE, "expense_amt", 5, 4), ({"currency": "资金币别代号"}, "currency", 7, 6),
     ({"extra": [("业务时刻", lambda n: f"1{n % 4}:20:3{n % 6}")]}, "time_part", 8, 6)])
 def test_the_check_alone_reads_the_column_and_the_ledger_is_whole(client, make_case, opened, options, field, column, first):
     text, case = book(**options), make_case()
@@ -129,7 +129,7 @@ def test_the_check_alone_reads_the_column_and_the_ledger_is_whole(client, make_c
 
 
 def test_money_time_and_both_split_sides_are_read_together():
-    unknown = book(date="业务日期时间", amount="账面数额", currency="资金币别代号")
+    unknown = book(date="业务时间戳", amount="实际金额", currency="资金币别代号")
     assert settle(unknown, "amount", "trade_time", "currency") == {"amount": 5, "trade_time": 1, "currency": 7}
     split = book(split=True, amount=("本次存入数额", "本次取出数额"))
     assert settle(split, "income_amt", "expense_amt") == {"income_amt": 4, "expense_amt": 5}
@@ -138,9 +138,17 @@ def test_money_time_and_both_split_sides_are_read_together():
 
 
 def test_a_heading_over_other_content_is_never_read():
-    rows = book(extra=[("账面数额", lambda n: f"{n}.00")]).replace("交易金额", "其他", 1)
+    rows = book(extra=[("实际金额", lambda n: f"{n}.00")]).replace("交易金额", "其他", 1)
     assert settle(rows, "amount") == {}
     assert settle(book(currency="资金币别代号", values=("一支行",)), "currency") == {}
+
+
+@pytest.mark.parametrize("options, lacking", [({"amount": "钱数"}, "missing_amount"), ({"date": "办理时间点"}, "missing_time")])
+def test_a_heading_no_rule_knows_is_asked_about_and_never_read_by_its_content(client, make_case, opened, options, lacking):
+    text = book(**options)
+    assert settle(text, "amount", "trade_time") == {}
+    view = preview(client, make_case(), text.encode())
+    assert evidence(view) == set() and view["table_summary"]["reason_counts"] == {lacking: 6}
 
 
 def test_a_table_smaller_than_any_counted_one_is_not_decided(client, make_case, opened):

@@ -206,7 +206,8 @@ def competition(region, field, column, profile):
             kind = "rival_other_use"
         elif not _carries(field, n, region, profile):
             kind = "rival_misfit"
-        elif (uses := import_queue._column_roles(heading, profile)) and field not in uses:
+        elif (uses := import_queue._column_roles(
+                heading, profile, region.decided.values())) and field not in uses:
             kind = "rival_other_use"
         elif field in _TEXT and (import_queue._OTHER_NOTE.fullmatch(name) or _OTHER_SUBJECT.fullmatch(name)
                                  or import_proofs._NUMBERED_ROLE.fullmatch(name)):
@@ -261,6 +262,9 @@ def verify(region, field, column, profile):
     exclusions = tuple(claims.Exclusion(f"column:{n}", fact) for n, fact in rivals)
     if any(fact is None for _n, fact in rivals):
         return refused("insufficient", RIVAL, facts=tuple(facts), exclusions=exclusions, scope_digest=scope)
+    if field == table_import.unfamiliar_use(region.headings.get(column, ""), region.decided.values(), profile):
+        # Its heading says nothing of this use (F86): a path of its own, which only an answer can enter by.
+        path = f"unfamiliar_{path}"
     return claims.checked(claims.Verified("supported", CLAIM, f"{field}__{path}", None, tuple(facts), exclusions, scope))
 
 

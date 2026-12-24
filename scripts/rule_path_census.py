@@ -4,11 +4,18 @@
 ``calibration.RULE_PATHS`` 开哪几条：某条路径要有 300 道反例、放行为零才能开。
 
     TMPDIR=<构建盘目录> python scripts/rule_path_census.py count <文件或目录>... --output 计数.json \\
-        [--remaining <仓库外>/剩余题.json] [--detail <仓库外>/放行位置.jsonl]
+        [--remaining <仓库外>/剩余题.json] [--detail <仓库外>/放行位置.jsonl] \\
+        [--renamed <仓库外>/陌生表头题.json]
 
 反例：取规则已按表头认定用途的表区，把某个用途的真列拿掉，给另一列换上这个用途认得的表头，再交核证。
 真列也这样换一次表头，看核证认不认得出。同一表头族每条路径最多取 5 个表区；``capped`` 按每族最多计 5 道。
 ``same_values`` 是那一列与真列逐行相同，认了也不改变读数，另计。
+
+``missed`` 是真列没认出的原因：核证的原因码，或与它并列、排除不掉的列（按表头认得的用途计，认不得的记 unfamiliar）。
+``unread`` 是没有读成流水表的原件里各行的原因码。
+
+``--renamed`` 另把每张表的金额列、日期列表头逐一改成规则不认得的写法，再从头预览：表开不开、列问不问、核证认不认，
+并写出这些题和它们的真值（同名加 .truth.json）。这是陌生表头上“模型加核证”能多办几列的开发题，``models`` 用 ``--truth`` 读它。
 
 计数结果只有路径、数目和原因码。``--remaining`` 是核证定不了、仍要问模型的题，**含原表内容**，
 只能留在本机，用完即删；``--detail`` 只有文件序号和行列位置。
@@ -20,11 +27,14 @@
     python scripts/rule_path_census.py models 剩余题.json a.json b.json c.json [--truth 真值.json]
 
 ``models`` 报告三个模型意见一致、首判把握不低于 0.75、复核在选项处领先不低于 2.0 的有几题，给了真值再报对几题。
-真值为 {题号: 标准字段 | "NEW" | "NONE"}。
+真值为 {题号: 标准字段 | "NEW" | "NONE"}，或 {题号: {"truth": 同前, "proved": [核证通过的字段]}}；后一种另报模型选定且核证通过、
+也就是真正能写回的有几题。
 """
 import argparse
 from collections import Counter, defaultdict
 import hashlib
+from html import escape
+import io
 import json
 import os
 from pathlib import Path
@@ -33,18 +43,23 @@ import sys
 import tempfile
 import time
 import warnings
+import zipfile
 
 SUFFIXES = {".csv", ".txt", ".tsv", ".xlsx", ".xls", ".zip"}
 # 每个用途两三种核证认得、规则还不直接认的表头。
 HEADINGS = {
-    "amount": ("本笔发生额", "账面金额", "原币金额"),
+    "amount": ("本笔发生额", "账面金额", "实际金额"),
     "income_amt": ("本笔转入金额", "入账额", "贷方金额"),
     "expense_amt": ("本笔转出金额", "出账额", "借方金额"),
     "balance": ("本次余额", "结存余额", "交易后余额"),
-    "trade_time": ("本次日期", "发生时间", "业务日期时间"),
+    "trade_time": ("本次日期", "发生时间", "业务时间戳"),
     "time_part": ("时点", "时分秒", "交易时刻"),
-    "currency": ("原币币种", "货币代码", "资金币别"),
-    "trade_no": ("流水编号", "系统流水号", "业务流水"),
+    "currency": ("记账币种", "交易货币代码", "资金币别"),
+}
+# 规则与近义词表都不认得的写法，用来看表开不开、模型认不认。
+UNFAMILIAR = {
+    "amount": ("钱数", "本笔款额", "动用款项", "数目", "TXN_VAL"),
+    "trade_time": ("办理时间点", "经办日", "动帐时点", "记录日", "TXN_WHEN"),
 }
 FAMILY_REGIONS = FAMILY_COUNTED = 5
 NEEDED = 300
@@ -91,13 +106,23 @@ def _same(region, column, field):
     return any(use == field and written(n) == written(column) for n, use in region.decided.items())
 
 
+def _why(check, region, open_uses):
+    """真列没认出的原因码；有别的列排除不掉时，写明那些列是什么。"""
+    rivals = [int(item.rival.split(":")[1]) for item in check.exclusions if not item.excluded]
+    if not rivals:
+        return {check.reason: 1}
+    return {"beside:" + (",".join(open_uses(region.headings.get(column, ""))) or "unfamiliar") for column in rivals}
+
+
 class Census:
     def __init__(self):
         self.paths = {field: Counter() for field in HEADINGS}
         self.families = defaultdict(Counter)
         self.regions = Counter()
-        self.natural, self.reasons, self.files = Counter(), Counter(), Counter()
-        self.passed, self.remaining = [], []
+        self.natural, self.reasons, self.files, self.unread = Counter(), Counter(), Counter(), Counter()
+        self.missed = {field: Counter() for field in HEADINGS}
+        self.renamed, self.renamed_families = {field: Counter() for field in UNFAMILIAR}, Counter()
+        self.passed, self.remaining, self.unfamiliar, self.truth = [], [], [], {}
 
     def region(self, family, region, verify, covers, open_uses, place):
         if self.regions[family] >= FAMILY_REGIONS:
@@ -107,10 +132,13 @@ class Census:
         for field in HEADINGS:
             found = self.paths[field]
             for column, true, changed in swaps(region, field, covers, open_uses):
-                status = verify(changed, field, column).status
+                check = verify(changed, field, column)
+                status = check.status
                 if true:
                     found["true_columns"] += 1
                     found["true_supported"] += status == "supported"
+                    if status != "supported":
+                        self.missed[field].update(_why(check, changed, open_uses))
                     continue
                 if status == "supported" and _same(region, column, field):
                     found["same_values"] += 1
@@ -127,8 +155,10 @@ class Census:
             capped = sum(min(FAMILY_COUNTED, count) for count in self.families[field].values())
             rows[field] = {**found, "capped": capped, "missing": max(0, NEEDED - capped),
                            "families": len(self.families[field]), "wrong_supported": found["wrong_supported"]}
-        return {"files": dict(self.files), "header_families": len(self.regions), "paths": rows,
-                "asked": dict(self.natural), "skipped": dict(self.reasons)}
+        return {"files": dict(self.files), "unread": dict(self.unread), "header_families": len(self.regions), "paths": rows,
+                "missed": {field: dict(found) for field, found in self.missed.items() if found},
+                "asked": dict(self.natural), "skipped": dict(self.reasons),
+                "renamed": {field: dict(found) for field, found in self.renamed.items() if found}}
 
 
 def _natural(census, asks, regions, verify, text_uses, question, name):
@@ -153,12 +183,84 @@ def _natural(census, asks, regions, verify, text_uses, question, name):
                 census.natural["remaining:" + ",".join(sorted(scope["fields"]))] += 1
                 asked = question(column, columns, scope)
                 if not isinstance(asked, str):
-                    census.remaining.append({"id": f"{name}:{position.split(':', 1)[1]}", "packet": {
-                        "state": asked.text, "questions": {"choice": {
-                            "type": "choice", "instructions": asked.question, "criteria": dict(asked.options)}}}})
+                    census.remaining.append(_packet(f"{name}:{position.split(':', 1)[1]}", asked))
 
 
-def look(census, client, number, path):
+def _reworded(name, data, old, new):
+    """同一份原件，只把一格表头改成另一种写法；改不准就不改。"""
+    if name.lower().endswith(".xlsx"):
+        source, target, found = zipfile.ZipFile(io.BytesIO(data)), io.BytesIO(), 0
+        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as packed:
+            for item in source.infolist():
+                part = source.read(item)
+                if item.filename.endswith(".xml"):
+                    before, after = (f">{escape(text)}<".encode() for text in (old, new))
+                    found += part.count(before)
+                    part = part.replace(before, after)
+                packed.writestr(item, part)
+        return target.getvalue() if found == 1 else None
+    if not name.lower().endswith((".csv", ".txt", ".tsv")):
+        return None
+    for encoding in ("utf-8-sig", "gb18030", "utf-16"):
+        try:
+            text = data.decode(encoding)
+        except UnicodeError:
+            continue
+        cell = re.compile(r'(?m)(^|[,\t;|"])' + re.escape(old) + r'(?=$|[,\t;|"\r])')
+        return cell.sub(lambda found: found[1] + new, text).encode(encoding) if len(cell.findall(text)) == 1 else None
+    return None
+
+
+def rename_headings(census, client, path, data, columns, region):
+    """把这张表的金额列、日期列表头改成不认得的写法，从头预览，记下开表、出题和核证的结果。"""
+    from app.services import imports
+    from app.services.decisions import import_assessed, import_queue
+
+    for field, words in UNFAMILIAR.items():
+        found, family = census.renamed[field], (field, *map(str, columns))
+        true = [column for column, use in region.decided.items() if use == field]
+        if len(true) != 1 or census.renamed_families[family] >= FAMILY_COUNTED:
+            continue
+        word = words[sum(found[key] for key in ("tables", "not_reworded")) % len(words)]
+        changed = _reworded(path.name, data, region.headings[true[0]], word)
+        if changed is None:
+            found["not_reworded"] += 1
+            continue
+        census.renamed_families[family] += 1
+        found["tables"] += 1
+        case = int(client.post("/api/v1/cases", json={"name": f"CENSUS-{time.time_ns()}"}).json()["id"])
+        view = client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": (path.name, changed)}).json()
+        layout = import_queue._layout(case, view["import_id"], view) if "import_id" in view else None
+        if layout is None:
+            found["not_opened"] += 1
+            continue
+        found["opened"] += 1
+        # 余额逐行接得上时，规则不看表头也能认出金额列。
+        found["read_by_rule"] += bool((view.get("table_summary") or {}).get("accepted"))
+        profile = imports._table_profile(layout[0])
+        for position, key, others, scope, headings in import_queue.plan(case, view["import_id"], view, layout=layout)[0]:
+            column = int(key[2][1:])
+            if field not in scope["fields"]:
+                continue
+            opened = import_queue._whole_region(case, view["import_id"], scope)
+            proved = [use for use in scope["fields"] if opened and import_assessed.verify(opened, use, column, profile).supported]
+            kind = "true" if column == true[0] else "other"
+            found[f"{kind}_asked"] += 1
+            found[f"{kind}_proved"] += field in proved
+            asked = import_queue._question(column, others, scope["fields"], scope["header_row"], scope["sample_rows"],
+                                           region_fields=scope["region_fields"] if scope["fields"] != scope["region_fields"] else None)
+            if not isinstance(asked, str):
+                name = f"{hashlib.sha256(changed).hexdigest()[:12]}:{position.split(':', 1)[1]}"
+                census.unfamiliar.append(_packet(name, asked))
+                census.truth[name] = {"truth": field if kind == "true" else "NONE", "proved": proved, "heading": word if kind == "true" else None}
+
+
+def _packet(name, asked):
+    return {"id": name, "packet": {"state": asked.text, "questions": {"choice": {
+        "type": "choice", "instructions": asked.question, "criteria": dict(asked.options)}}}}
+
+
+def look(census, client, number, path, rename=False):
     """预览一份原件并清点它的表区和待问的列。"""
     from app import table_import
     from app.services import imports
@@ -174,6 +276,8 @@ def look(census, client, number, path):
     layout = import_queue._layout(case, view["import_id"], view)
     if layout is None:
         census.files["not_a_table"] += 1
+        summary = view.get("table_summary") or {}
+        census.unread.update((summary.get("reason_counts") or {"no_summary": 1}).keys())
         return
     census.files["read"] += 1
     session, manifest, revision, members, regions, *_rest = layout
@@ -201,6 +305,8 @@ def look(census, client, number, path):
         if region:
             census.region(guess, region, verify, table_import._MODEL_COVERS, open_uses,
                           {"file": number, "member": members.index(member) + 1, "header_row": header})
+        if region and rename and len(ends) == 1:
+            rename_headings(census, client, path, data, columns, region)
     asks, skipped = import_queue.plan(case, view["import_id"], view, layout=layout)
     census.reasons.update(reason for *_rest, reason in skipped)
     _natural(census, asks, read, verify,
@@ -213,10 +319,11 @@ def look(census, client, number, path):
 
 def count(args, parser):
     root = Path(__file__).resolve().parent.parent
-    for target in filter(None, (args.output, args.remaining, args.detail)):
+    truth = args.renamed and args.renamed.with_suffix(".truth.json")
+    for target in filter(None, (args.output, args.remaining, args.detail, args.renamed, truth)):
         if target.exists():
             parser.error("输出文件已存在")
-    for target in filter(None, (args.remaining, args.detail)):
+    for target in filter(None, (args.remaining, args.detail, args.renamed)):
         if target.resolve().is_relative_to(root):
             parser.error("剩余题和位置清单不得放在仓库内")
     files = {}
@@ -237,16 +344,17 @@ def count(args, parser):
         with TestClient(app, raise_server_exceptions=False) as client:
             for number, path in enumerate(sorted(files.values(), key=lambda item: item.stat().st_size), 1):
                 try:
-                    look(census, client, number, path)
+                    look(census, client, number, path, bool(args.renamed))
                 except Exception as error:  # 单份失败不丢其余；只记类型，不记可能含原值的消息
                     census.files[f"tool_error:{type(error).__name__}"] += 1
     report = census.report()
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     if args.detail:
         args.detail.write_text("".join(json.dumps(row) + "\n" for row in census.passed), encoding="utf-8")
-    if args.remaining:
-        args.remaining.touch(mode=0o600)
-        args.remaining.write_text(json.dumps(census.remaining, ensure_ascii=False), encoding="utf-8")
+    for target, content in ((args.remaining, census.remaining), (args.renamed, census.unfamiliar), (truth, census.truth)):
+        if target:
+            target.touch(mode=0o600)
+            target.write_text(json.dumps(content, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=1))
     return 0
 
@@ -264,7 +372,9 @@ def judged(questions, answers, truth=None):
             found["unanswered"] += 1
             continue
         found["answered"] += 1
-        right = None if truth is None or key not in truth else choice == truth[key]
+        told = (truth or {}).get(key)
+        told = told if told is None or isinstance(told, dict) else {"truth": told}
+        right = None if told is None else choice == told["truth"] or {choice, told["truth"]} <= {"NONE", "NEW"}
         agreed = all(vote["choice"] == choice for vote in votes)
         levels = {"review_sure": lead >= LEAD, "three_agree": agreed,
                   "three_agree_sure": agreed and lead >= LEAD and all(vote["confidence"] >= THRESHOLD for vote in votes)}
@@ -274,6 +384,8 @@ def judged(questions, answers, truth=None):
                 found[f"{name}:none"] += choice == "NONE"
                 if right is not None:
                     found[f"{name}:right" if right else f"{name}:wrong"] += 1
+                if told and choice in told.get("proved", ()):
+                    found[f"{name}:written_right" if right else f"{name}:written_wrong"] += 1
     return dict(found)
 
 
@@ -295,6 +407,7 @@ def main(argv=None):
     counting.add_argument("--output", type=Path, required=True)
     counting.add_argument("--remaining", type=Path)
     counting.add_argument("--detail", type=Path)
+    counting.add_argument("--renamed", type=Path)
     asking = commands.add_parser("models")
     asking.add_argument("questions", type=Path)
     asking.add_argument("reports", type=Path, nargs=3)

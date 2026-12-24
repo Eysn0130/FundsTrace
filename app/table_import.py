@@ -27,7 +27,7 @@ import re
 import unicodedata
 import zipfile
 
-from .importer import (FIELD_SYNONYMS, LATE_SYNONYMS, OWN_IDENTITY_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
+from .importer import (FIELD_SYNONYMS, LATE_SYNONYMS, NEAR_SYNONYMS, OWN_IDENTITY_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
                        SPLIT_SUFFIX_STEMS, SPLIT_SUFFIXES, _row_key)
 from . import direction_totals, import_progress, money
 from .table_mapping import (
@@ -1429,6 +1429,8 @@ _ALIASES["currency"].discard(_norm("钞汇标志"))
 _READING_FIELDS = {_norm(word): field for field, words in READING_SYNONYMS.items() for word in words}
 # F83: read only where the region names the item no other way.
 _LATE_FIELDS = {_norm(word): field for field, words in LATE_SYNONYMS.items() for word in words}
+# F86: the same, for more words that name this posting's date or amount.
+_NEAR_FIELDS = {_norm(word): field for field, words in NEAR_SYNONYMS.items() for word in words}
 _OWN_IDENTITY_FIELDS = {_norm(word): field for field, words in OWN_IDENTITY_SYNONYMS.items() for word in words}
 # F79: each split heading with a suffix of its own side, and of the other side (never read).
 _SPLIT_SUFFIXED = {_norm(stem + separator + suffix): (field if side == field else None)
@@ -2344,7 +2346,11 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
 
 
 _MONEY_WORD = re.compile(r"金额|数额|发生额|本金|价款|款额|总额|总价|总计|合计|实付|应付|实收|应收")
+_LATE_TIME_ROLES = {**dict.fromkeys(("交易时间戳", "交易时点", "本笔交易日期", "本笔交易时间", "本次交易日期", "本次交易时间"),
+                                    "transaction"),
+                    **dict.fromkeys(("发生日", "业务日期时间"), "unspecified")}
 _LATE_TAKEN = {"trade_time": ("trade_time",), "amount": ("amount", "income_amt", "expense_amt"),
+               "income_amt": ("amount", "income_amt"), "expense_amt": ("amount", "expense_amt"),
                "counter_name": ("counter_name", "payer_name", "payee_name")}
 
 
@@ -2353,13 +2359,20 @@ def _late_headings(headers, profile, found):
 
     记账日 beside 交易日期 stays what it was, a column of its own; two such
     headings of one item choose neither. 实付金额 is the amount only where no
-    other heading speaks of money (应付金额, 订单金额)."""
+    other heading speaks of money (应付金额, 订单金额). An income or expense
+    heading of this kind needs its other side (F86)."""
+    fields = _LATE_FIELDS | _NEAR_FIELDS if table_structure_reading.near_headings() else _LATE_FIELDS
     placed = {item["index"] for items in found.values() for item in items if "index" in item}
     late = {}
     for index, header in enumerate(headers):
         base, factor, unit = _header_parts(header, profile)
-        if index not in placed and (field := _LATE_FIELDS.get(base)):
+        if index not in placed and (field := fields.get(base)):
             late.setdefault(field, []).append((index, base, factor, unit))
+    sides = {field: len(late.get(field, ())) + len(found.get(field, ())) for field in ("income_amt", "expense_amt")}
+    if set(sides.values()) != {1} or "amount" in late:
+        # One side alone is not guessed, nor which of two such readings states the posting.
+        late = {field: columns for field, columns in late.items()
+                if field not in sides and not (field == "amount" and any(sides.values()))}
     for field, columns in late.items():
         if len(columns) != 1 or any(found.get(name) for name in _LATE_TAKEN[field]):
             continue
@@ -2370,7 +2383,7 @@ def _late_headings(headers, profile, found):
         found[field] = [{"index": index, "factor": factor, "unit": unit, "signed": False,
                          "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "",
                          "basis": table_structure_reading.SYNONYM_BASIS,
-                         **({"time_role": ("transaction" if base == "交易时间戳" else "unspecified" if base == "发生日" else "posting"),
+                         **({"time_role": _LATE_TIME_ROLES.get(base, "posting"),
                              "zoned_time": profile in ZONED_PROFILES,
                              "time_corroborates": False,
                              "time_note_indices": tuple(place for place, value in enumerate(headers)
@@ -2660,10 +2673,15 @@ def _shape(candidates, profile=IDENTITY_PROFILE):
     return None
 
 
+def _reading_time_headings():
+    near = _NEAR_FIELDS if table_structure_reading.near_headings() else {}
+    return _READING_TIME_HEADINGS | {name for name, field in near.items() if field == "trade_time"}
+
+
 def _locate_header(raw, profile=IDENTITY_PROFILE):
     time_names = tuple(_ALIASES["trade_time"] | _FINANCIAL_ALIASES.get("trade_time", set())
                        | _CONTRACT_ALIASES.get("trade_time", set()) | _CLOCK_HEADERS
-                       | (_READING_TIME_HEADINGS if table_structure_reading.active() and profile in READING_PROFILES
+                       | (_reading_time_headings() if table_structure_reading.active() and profile in READING_PROFILES
                           else frozenset())) if type(profile) is str else ()
     for index, row in enumerate(raw):
         # One ordinary cell cannot supply both time and money candidates.
@@ -2682,6 +2700,70 @@ def _locate_header(raw, profile=IDENTITY_PROFILE):
         if candidates.get("trade_time") and any(candidates.get(k) for k in ("amount", "income_amt", "expense_amt")):
             return index, candidates, _shape(candidates, profile)
     return None, {}, None
+
+
+_OPEN_HEADER_ROWS, _OPEN_REGION_ROWS = 100, 200
+_POSTED_MONEY = ("amount", "income_amt", "expense_amt")
+_ACCOUNT_USES = ("self_account", "self_card", "counter_account", "counter_card", "payer_account", "payee_account")
+# Headings that name another event than the posting, or a number that is no sum of money.
+_OTHER_ITEM = {"trade_time": re.compile(
+    r"开户|开卡|销户|销卡|登录|登陆|注册|生日|出生|到期|起息|有效|失效|查询|打印|申请|审批|审核|下单|创建|更新|修改|起始|开始|截止|结束|反馈|"
+    r"发证|签发|birth|expir|login|open|creat|updat|print|query"),
+    "amount": re.compile(
+    r"余额|结余|手续费|工本费|费用|费$|税|[利费汇]率|限额|额度|积分|分数|数量|单价|笔数|次数|份额|序号|行号|网点|机构|柜员|终端|编号|编码|号码|"
+    r"代码|[账帐]号|卡号|[^型]号$|年龄|年份|月份|天数|期数|电话|手机|证件|balance|fee|tax|rate|limit|count|qty|quantity|number|code|no$|id$")}
+
+
+def unfamiliar_use(heading, decided, profile):
+    """The use a heading no rule knows may still have in a region that states no time, or no money, at all (F86).
+
+    `decided` holds the region's fields. It only lets the column be asked about; what it holds never decides it."""
+    fields = set(decided)
+    timed, paid = "trade_time" in fields, bool(fields.intersection((*_POSTED_MONEY, *_MODEL_COVERS["amount"])))
+    if timed == paid or _model_confirm_headings(heading, profile, READING_PROFILES):
+        return None
+    field, base = "amount" if timed else "trade_time", _header_parts(heading, profile)[0]
+    if (not base or table_source_roles.query_condition(heading) or _OTHER_ITEM[field].search(base)
+            or _header_parts(heading, profile)[2] != "元/默认基础单位"):
+        return None
+    return field
+
+
+def _open_header(rows, profile):
+    """The heading row that names an account and either the time or the money of a posting, beside a column that can
+    hold the other under a heading no rule registers (F86), else None. The rows below stay held for that column."""
+    if not table_structure_reading.near_headings() or profile not in READING_PROFILES:
+        return None
+    for index, row in enumerate(rows[:_OPEN_HEADER_ROWS]):
+        if sum(isinstance(cell, str) and bool(cell.strip()) for cell in row or ()) < 3:
+            continue
+        candidates = _candidates(row, profile)
+        paid = [item for field in _POSTED_MONEY for item in candidates.get(field, ())]
+        timed = candidates.get("trade_time", ())
+        if bool(paid) == bool(timed) or not any(candidates.get(field) for field in _ACCOUNT_USES):
+            continue
+        postings = [line for line in rows[index + 1:index + 1 + _OPEN_REGION_ROWS] if line and (
+            any(_time(_value(line, item)) is not None for item in timed)
+            or any(_money_cell(_value(line, item)) for item in paid))]
+        taken = {item["index"] for items in candidates.values() for item in items}
+        if postings and any(_can_state(heading, column, postings, candidates, profile) for column, heading in enumerate(row)
+                            if column not in taken):
+            return index
+    return None
+
+
+def _can_state(heading, column, postings, candidates, profile):
+    """Whether this column can state the item the region lacks, in every one of its postings."""
+    heading = _text(heading)
+    hints = _model_confirm_headings(heading, profile, READING_PROFILES)
+    lacking = _POSTED_MONEY if candidates.get("trade_time") else ("trade_time",)
+    if not set(lacking).intersection(hints) and unfamiliar_use(heading, candidates, profile) is None:
+        return False
+    cells = [line[column] if column < len(line) else None for line in postings]
+    if lacking == ("trade_time",):
+        return all(_time(cell) is not None for cell in cells)
+    written = [cell for cell in cells if _cell_present(cell)]
+    return bool(written) and all(_money_cell(cell) and not re.fullmatch(r"\d{8,}", _text(cell)) for cell in written)
 
 
 def _closing_note(row):
@@ -8881,7 +8963,7 @@ def _later_header(row, candidates, profile=IDENTITY_PROFILE, *, checking_roles=F
     time_aliases = _ALIASES["trade_time"] | (_FINANCIAL_ALIASES["trade_time"] if profile in FINANCIAL_PROFILES else set())
     role_headers = profile in READING_PROFILES and table_structure_reading.role_headers()
     if role_headers:
-        time_aliases = time_aliases | _READING_TIME_HEADINGS
+        time_aliases = time_aliases | _reading_time_headings()
     if not any(_norm(value) in time_aliases or _declared_time_header(value, profile) for item in row
                if (value := _text(item)) and not value[0].isdigit() and len(value) <= 128):
         return False
@@ -9363,6 +9445,7 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
             raise ModelColumnError("请在原表区核对列用途及计量单位")
         if field in _MODEL_CONFIRM_HEADINGS and not by_chain and (
                 field not in _model_confirm_headings(_text(headers[index]), profile, READING_PROFILES)
+                and field != unfamiliar_use(_text(headers[index]), candidates, profile)
                 or field == "trade_no" and query_owner):
             raise ModelColumnError("请在原表区核对列用途及计量单位")
         if any(candidates.get(covered) for covered in _MODEL_COVERS[field]):
@@ -11078,7 +11161,7 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
     enabled = profile in READING_PROFILES and ordinary and _structure_reading
     # A saved session of a closed bank layout replays by that layout's own
     # profile, which keeps F84 and F85 with the amount-sign reading.
-    fixed = ordinary and _structure_reading is True and (enabled is True or bool(options.get("_amount_sign")))
+    fixed = ordinary and _structure_reading in (True, 11) and (enabled in (True, 11) or bool(options.get("_amount_sign")))
     with (table_structure_reading.reading(enabled, _source_name, fixed), long_number_reading.reading(_long_numbers),
           long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement)):
         plan = _parse_entry(source, **options)
@@ -11989,6 +12072,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         stated_headers = _stated_header_rows(sheet["path"], header_no, raw_rows)
         if stated_headers:
             header_no = stated_headers[0] - 1
+        elif header_no is None and structure and not sections:
+            header_no = _open_header(raw_rows, profile)
         if structure and header_no is not None:
             # Read before the loop: container profiles release rows as they go.
             last_entry["row"] = _last_entry_row(raw_rows, header_no)

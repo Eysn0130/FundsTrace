@@ -347,7 +347,7 @@ def _layout(case_id, import_id, preview):
         # Complete ledgers often have dozens of unrelated metadata columns.
         # A missing optional field opens only the physical columns with a
         # relevant heading. Never read the source on this request path.
-        hints = {n: _open_uses(labels[n - 1].removesuffix(f" [列{n}]"), summary["profile"])
+        hints = {n: _column_roles(labels[n - 1].removesuffix(f" [列{n}]"), summary["profile"], present.get(key, ()))
                  for n in targets}
         fields = _open_fields(unique.get(key, {}), reasons[key], present.get(key, set()),
                               hints={field for names in hints.values() for field in names})
@@ -372,8 +372,11 @@ _OTHER_NOTE = re.compile(
     r"(?:信息|内容|说明|栏|名称|类型)?")
 
 
-def _column_roles(heading, profile):
+def _column_roles(heading, profile, decided=()):
+    """The uses a heading allows; an unfamiliar one, the item its region (the `decided` fields) lacks altogether."""
     roles = _open_uses(heading, profile)
+    if not roles and decided and (field := table_import.unfamiliar_use(heading, decided, profile)):
+        return (field,)
     if ("summary" in roles or "channel" in roles) and _OTHER_NOTE.fullmatch(table_import._norm(heading)):
         return tuple(role for role in roles if role not in {"summary", "channel"})
     return roles
@@ -456,6 +459,7 @@ def plan(case_id, import_id, preview, *, layout=None):
             nonbinary = {n for n, values in markers.items()
                          if len(values) > 2 and not any(values & pair for pair in _DIRECTION_MARKERS)}
         scope.update(decided=set(reserved.get((member, header), {})), region_fields=fields)
+        given = {field for uses in reserved.get((member, header), {}).values() for field in uses}
         for n in targets:
             position = prefix + f"c{n}"
             key = (member, header, f"C{n}")
@@ -473,7 +477,7 @@ def plan(case_id, import_id, preview, *, layout=None):
                 continue
             # Only extended roles require a compatible heading. In particular
             # a column of unfamiliar direction markers is still askable.
-            roles = _column_roles(headings[n], profile)
+            roles = _column_roles(headings[n], profile, given)
             choices = tuple(field for field in fields if field in import_columns.FIELDS or field in roles)
             if not choices:
                 skipped.append((position, key, COLUMN_ROLE_CONFLICT))
@@ -991,7 +995,7 @@ def _field_shape(field, column, region, profile):
     on the user's repreview, including documentary units and row conflicts.
     """
     heading = region.headings.get(column, "")
-    if (column in region.decided or field not in _column_roles(heading, profile)
+    if (column in region.decided or field not in _column_roles(heading, profile, region.decided.values())
             or table_import._MODEL_COVERS[field].intersection(region.decided.values())):
         return "misfits"
     cells = region.cells.get(column, ())
