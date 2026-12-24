@@ -657,22 +657,28 @@ def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True
     None when there is none on a side or too many tie there: ties at a neighbouring time are read whole and
     ordered by the chain, never by ID. With ``whole`` false (closed_spans' merged read) a missing or
     crowded side is returned as found, up to NEIGHBOUR_TIES + 1 ties, and each span judges its own sides."""
-    from . import db
+    from . import db, scoped_flows
 
-    columns = f"""select id,payer_account,payee_account,self_account,amount,balance,trade_time from {db.case_flows(case_id)}
-        where case_id=? and self_account=? and currency=? and trade_time is not null"""
-    params = [case_id, account, currency]
-    inside = db.q_raw(columns + " and trade_time between ? and ?", [*params, start, end])
-    sides = [("<", start, "desc")] + ([(">", end, "asc")] if after else [])
-    rows = {int(row["id"]): row for row in inside}
-    for comparison, bound, order in sides:
-        # A nested min/max expands the entire effective projection twice.
-        # Keep one extra row to detect a crowded nearest time, then discard
-        # all farther times. The order within a tie never decides a posting.
-        near = db.q_raw(columns + f" and trade_time {comparison} ? order by trade_time {order} limit ?",
-                        [*params, bound, NEIGHBOUR_TIES + 1])
+    # Keep one extra row on each side to detect a crowded nearest time, then
+    # discard all farther times. The order within a tie never decides a posting.
+    # The account's ledger is read once for the three.
+    sides = [(1, "<", start, "desc")] + ([(2, ">", end, "asc")] if after else [])
+    found = db.q_raw(f"""with ledger as materialized (
+            select id,payer_account,payee_account,self_account,amount,balance,trade_time from {scoped_flows.of(case_id, [account])}
+            where self_account=? and currency=? and trade_time is not null)
+        select *,0 _side from ledger where trade_time between ? and ?""" + "".join(
+        f" union all (select *,{side} from ledger where trade_time {comparison} ? order by trade_time {order} limit ?)"
+        for side, comparison, _, order in sides),
+        [account, currency, start, end, *(value for _, _, bound, _ in sides for value in (bound, NEIGHBOUR_TIES + 1))])
+    split = {side: [] for side in range(3)}
+    for row in found:
+        split[row.pop("_side")].append(row)
+    rows = {int(row["id"]): row for row in split[0]}
+    for side, _, _, order in sides:
+        near = split[side]
         if near:
-            near = [row for row in near if row["trade_time"] == near[0]["trade_time"]]
+            nearest = (max if order == "desc" else min)(row["trade_time"] for row in near)
+            near = [row for row in near if row["trade_time"] == nearest]
         if whole and (not near or len(near) > NEIGHBOUR_TIES):
             return None
         rows.update((int(row["id"]), row) for row in near)
@@ -822,23 +828,30 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     return answers
 
 
+# Past this many accounts, one reading of the whole case costs less than finding their records.
+FEW_LEDGERS = 16
+
+
 def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
     """Index account and counterpart movements once, before judging any window."""
-    from . import db, time_precision
+    from . import db, scoped_flows, time_precision
     # A third ledger may show a missing movement even when no row of the own ledger names it.
     # Read both in one batch, independently of any folds left over from the previous rebuild.
     books = defaultdict(list)
     accounts = sorted({account for account, _ in by_ledger})
+    # A few accounts are read alone, with every record that writes a number their records give as their own.
+    ledgers = (scoped_flows.of_written(case_id, accounts) if len(accounts) <= FEW_LEDGERS
+               else f"(select * from {db.case_flows(case_id)} where case_id={int(case_id)})")
     records = db.q_raw(f"""with wanted as (select unnest(?::varchar[]) account), ledger as (
             select id,payer_account,payee_account,self_account,amount,balance,trade_time,trade_time_utc,currency,
                    raw_payer_account,raw_payee_account,raw_self_account,resolution_policy
-            from {db.case_flows(case_id)} where case_id=?
+            from {ledgers}
         ), numbers as (select distinct raw_self_account from ledger where self_account in (select account from wanted))
         select * from ledger where self_account in (select account from wanted)
              or payer_account in (select account from wanted) or payee_account in (select account from wanted)
              or raw_payer_account in (select * from numbers) or raw_payee_account in (select * from numbers)
         union all by name {_OTHER_BALANCES}
-        union all by name {UNTIMED_SQL}""", [accounts, case_id, case_id, case_id])
+        union all by name {UNTIMED_SQL}""", [accounts, case_id, case_id])
     statements = [data for row in records if row["statement_json"]
                   and (data := read_statement(row["statement_json"])) is not None]
     undated = set()

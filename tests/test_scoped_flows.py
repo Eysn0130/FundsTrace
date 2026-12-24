@@ -1,0 +1,126 @@
+"""Records read for chosen accounts or IDs alone are the rows of the whole view, value by value."""
+from datetime import datetime, timedelta
+import random
+
+import pytest
+
+from app import db, scoped_flows
+
+VIEWS = ("effective_flows", "effective_visible_flows")
+OWN = [f"62280000000000{n:02d}" for n in range(4)]
+OTHERS = [f"6217000000000{n:03d}" for n in range(6)]
+CARDS = [f"62140000000000{n:02d}" for n in range(5)]
+# Numbers as a source may write them: spaced, partly hidden, a placeholder, nothing.
+SPELLED = {f"{number[:4]} {number[4:]}": number for number in [*OWN[:2], OTHERS[0], *CARDS[:2]]}
+PARTIAL = [f"{number[:6]}****{number[-4:]}" for number in (OWN[0], OTHERS[0])]
+WRITTEN = [*OWN, *OTHERS, *CARDS, *SPELLED, *PARTIAL, "0000", "无", "", None]
+ENTITIES = [*OWN[:2], *OTHERS[:2], "acct:1", "acct:O'Neil"]
+
+
+def _fill(case_id, seed):
+    """A case whose stored rows meet in every way the views read them, whatever an import would write."""
+    pick = random.Random(seed)
+    ids = list(range(case_id * 1000, case_id * 1000 + 300))
+    rows = {name: [] for name in ("flows", "ledger", "endpoints", "cards", "partials")}
+    for flow in ids:
+        own = pick.choice([*OWN, *SPELLED, *CARDS[:2], "", None])
+        payer, payee = pick.choice(WRITTEN), pick.choice(WRITTEN)
+        if pick.random() < .8:
+            payer, payee = pick.choice([(own, payee), (payer, own)])
+        rows["flows"].append([flow, case_id, 1, str(flow), datetime(2026, 1, 1) + timedelta(minutes=pick.randrange(5000)),
+                              pick.choice(["甲", "乙", ""]), payer, pick.choice(["", "银行"]), pick.choice(["甲", "乙", ""]),
+                              payee, pick.choice(["", "银行"]), pick.choice(["0", "1.00", "2.50"]), pick.choice([None, "9.00"]),
+                              pick.choice(["CNY", "USD"]), "摘要", own, pick.choice(["甲", "乙", ""])])
+        if pick.random() < .15:
+            rows["ledger"].append([case_id, flow, pick.choice(WRITTEN), "丙", None])
+        if pick.random() < .4:
+            rows["endpoints"] += [[case_id, flow, role, pick.choice(ENTITIES), "confirmed", "", pick.choice(["", *OWN]),
+                                   pick.choice(["", *CARDS]), pick.choice(["confirmed", "missing", "conflict"])]
+                                  for role in pick.sample(["payer", "payee", "self", "counter"], pick.randint(1, 4))]
+        for role, number in (("payer", payer), ("payee", payee), ("self", own)):
+            if number and pick.random() < .3:
+                rows["cards"] += [[case_id, flow, role, number, card] for card in pick.sample(CARDS, pick.choice([1, 1, 2]))]
+        rows["partials"] += [[case_id, flow, number, pick.choice([*OWN, *CARDS, *OTHERS]), "t"]
+                             for number in sorted({payer, payee, own} & set(PARTIAL)) if pick.random() < .7]
+    rows["spellings"] = [[case_id, raw, account] for raw, account in SPELLED.items() if pick.random() < .8]
+    rows["decided"] = [[case_id, card, pick.choice(OWN), f"d{card}"] for card in CARDS[3:]]
+    rows["entities"] = [[case_id, entity, "account", entity, entity, "银行", "{}"] for entity in ENTITIES[::2]]
+    tables = {"flows": "flows(id,case_id,batch_id,trade_no,trade_time,payer_name,payer_account,payer_bank,payee_name,"
+                       "payee_account,payee_bank,amount,balance,currency,summary,self_account,self_name)",
+              "ledger": "source_ledger_index(case_id,flow_id,counter_account,counter_name,counter_bank)",
+              "endpoints": "resolved_endpoints", "cards": "flow_source_cards", "partials": "account_partials",
+              "spellings": "account_spellings", "decided": "mirror_card_aliases", "entities": "resolution_entities"}
+    with db.transaction() as con:
+        for name, found in rows.items():
+            marks = "(" + ",".join("?" * len(found[0])) + ")"
+            con.execute(f"insert into {tables[name]} values " + ",".join([marks] * len(found)), [v for row in found for v in row])
+    return ids
+
+
+def _rows(sql, params=()):
+    return sorted(repr(sorted(row.items())) for row in db.q_raw(sql, list(params)))
+
+
+@pytest.fixture(params=range(2))
+def filled(request, make_case):
+    # Another case holding the same numbers must never be read into this one.
+    cases = [make_case(f"SYN scoped {request.param} {n}") for n in range(2)]
+    return cases[0], [_fill(case, request.param * 10 + n) for n, case in enumerate(cases)][0]
+
+
+@pytest.mark.parametrize("view", VIEWS)
+def test_every_account_reads_the_rows_of_the_whole_view(filled, view):
+    case_id, _ = filled
+    whole = db.q_raw(f"select * from {view} where case_id=?", [case_id])
+    sides = ("payer_account", "payee_account", "self_account")
+    written = {row[prefix + side] for row in whole for side in sides for prefix in ("", "raw_")} - {None}
+    seen = 0
+    for account in sorted(written | set(ENTITIES) | set(CARDS)):
+        expected = sorted(repr(sorted(row.items())) for row in whole if account in [row[side] for side in sides])
+        assert _rows("select * from " + scoped_flows.of(case_id, [account], view)) == expected, account
+        seen += bool(expected)
+    assert seen > 15 and "" in written
+
+
+@pytest.mark.parametrize("view", VIEWS)
+def test_several_accounts_and_chosen_ids_read_the_rows_of_the_whole_view(filled, view):
+    case_id, ids = filled
+    accounts = [OWN[0], OTHERS[1], "acct:O'Neil"]
+    marks = "(select unnest(?::varchar[]))"
+    assert _rows("select * from " + scoped_flows.of(case_id, accounts, view)) == _rows(
+        f"select * from {view} where case_id=? and (payer_account in {marks} or payee_account in {marks} or self_account in {marks})",
+        [case_id, accounts, accounts, accounts])
+    for chosen in ([], ids[:1], random.Random(7).sample(ids, 40), [*ids, 1, 2 ** 62]):
+        expected = _rows(f"select * from {view} where case_id=? and id in (select unnest(?::bigint[]))", [case_id, chosen])
+        assert _rows(f"select * from {view}_among(?,?)", [case_id, chosen]) == expected
+        assert _rows("select * from " + scoped_flows.among(case_id, chosen, view)) == expected
+
+
+def test_records_writing_a_number_of_the_account_are_all_found(filled):
+    case_id, _ = filled
+    whole = db.q_raw("select * from effective_flows where case_id=?", [case_id])
+    for account in [*OWN, *ENTITIES]:
+        numbers = {row["raw_self_account"] for row in whole if row["self_account"] == account}
+        wanted = {row["id"] for row in whole if account in (row["payer_account"], row["payee_account"], row["self_account"])
+                  or {row["raw_payer_account"], row["raw_payee_account"]} & (numbers - {None})}
+        assert wanted <= {row["id"] for row in db.q_raw("select id from " + scoped_flows.of_written(case_id, [account]))}, account
+
+
+def test_a_caller_s_own_names_never_stand_in_for_the_tables(filled):
+    case_id, ids = filled
+    taken = [row["n"] for row in db.q_raw("select table_name n from information_schema.tables where table_schema='main'")]
+    names = "with " + ",".join(f'"{name}" as (select 1 id)' for name in [*taken, "wanted", "asked", "picked_flows"]) + " "
+    for relation in [scoped_flows.among(case_id, ids[:30], view) for view in VIEWS] + [
+            scoped_flows.of(case_id, [OWN[0]]), scoped_flows.of_written(case_id, [OWN[0]])]:
+        assert _rows(names + "select * from " + relation) == _rows("select * from " + relation)
+
+
+def test_every_table_the_views_read_is_one_the_scoped_reading_knows():
+    """A new relation in the views may be a new way for a record to be read on an account.
+
+    Extend ``scoped_flows._ACCOUNT_IDS`` when it is, let ``_fill`` write its rows, then name it here."""
+    known = {"account_partials", "account_spellings", "card_account_aliases", "flow_source_card_projection",
+             "resolution_entities", "resolved_endpoints", "source_effective_flows"}
+    text = db.q_raw("select sql from duckdb_views() where view_name='effective_flows'")[0]["sql"]
+    stored = {row["n"] for row in db.q_raw("select table_name n from information_schema.tables where table_schema='main'")}
+    assert {word for word in text.replace("(", " ").replace(")", " ").split() if word in stored} - {"effective_flows"} == known
