@@ -779,13 +779,13 @@ def test_replacement_requires_both_actual_files(client, make_case, models, datab
     revision = fresh["ready_evidence"]["revision"]
     body = {"mode": fresh["mode"], "mapping": fresh["mapping"], "ready_revision": revision}
     if fault == "before_write":
-        check = import_column_decision.check_summary_overlap
+        check = import_column_decision.check_qualified
 
         def after_parse(*args):
             check(*args)
             change()
 
-        monkeypatch.setattr(import_column_decision, "check_summary_overlap", after_parse)
+        monkeypatch.setattr(import_column_decision, "check_qualified", after_parse)
         client.post(url + "/commit", json=body).raise_for_status()
         result = finished(client, case, fresh["import_id"])
         assert result["stage"] == "error"

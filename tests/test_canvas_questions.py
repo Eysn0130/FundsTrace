@@ -208,6 +208,44 @@ NOTE_QUESTIONS = [
     ("n1", "备注写着3万元的那笔货款，实际付了多少？", ["3000.00", "合成丙物流", "只作线索"]),
     ("n2", "有一笔摘要写着收到合成丁还款，是合成丁把钱还给他了吗？", ["6000.00", re.compile(r"合成甲\s*\|\s*合成丁"), "只作线索"]),
     ("n3", "他一共付出去多少钱？", ["9450.00"])]
+# Four people whose own books are in the case, and who pay each other. One payment of 8,000 and one of 4,500 stand in
+# both ledgers and wait to be judged one: until then each counts as it is written.
+PEOPLE = {name: (f"62400000000000{at}", name) for at, name in enumerate(["林合成", "周测试", "高示例", "罗样本", "丙测试商行", "青样本建材", "丁测试"], 41)}
+TWO_ROWS = [
+    ("林合成", "2026-03-02 09:10:00", "林合成", "周测试", "120000.00"), ("林合成", "2026-03-05 10:00:00", "林合成", "周测试", "8000.00"),
+    ("周测试", "2026-03-05 10:00:09", "林合成", "周测试", "8000.00"), ("林合成", "2026-03-06 11:00:00", "林合成", "丁测试", "36000.00"),
+    ("林合成", "2026-03-08 13:00:00", "丁测试", "林合成", "500.00"), ("周测试", "2026-03-09 14:00:00", "周测试", "丙测试商行", "70000.00"),
+    ("周测试", "2026-03-10 15:00:00", "周测试", "林合成", "3000.00"),
+    ("罗样本", "2026-04-02 09:00:00", "罗样本", "高示例", "25000.00"), ("罗样本", "2026-04-03 16:20:00", "罗样本", "高示例", "4500.00"),
+    ("高示例", "2026-04-03 16:20:07", "罗样本", "高示例", "4500.00"), ("高示例", "2026-04-05 08:30:00", "高示例", "罗样本", "900.00"),
+    ("高示例", "2026-04-06 12:00:00", "高示例", "青样本建材", "61200.00"), ("罗样本", "2026-04-09 17:45:00", "青样本建材", "罗样本", "2600.00")]
+
+
+def paid(payer=None, payee=None):
+    sums = [Decimal(row[4]) for row in TWO_ROWS if payer in (None, row[2]) and payee in (None, row[3])]
+    return len(sums), f"{sum(sums):.2f}"
+
+
+def between(payer, payee, less=None):
+    """The first sentence of an answer on two people as `missing` reads it, and what is left where the undecided two are one payment."""
+    count, amount = paid(payer, payee)
+    return [re.compile(rf"^[^\n]*\n\n{payer}付给{payee}共{count}笔合计CNY {amount}。" + (
+        rf"其中1组待核暂按原样分别计。若为同一笔则为{count - 1}笔CNY {Decimal(amount) - Decimal(less):.2f}。" if less else ""))]
+
+
+def of_one(name):
+    (out, gave), (into, got) = paid(name), paid(None, name)
+    return [re.compile(rf"^[^\n]*\n\n{name}共{out + into}笔：付出{out}笔CNY {gave}收进{into}笔CNY {got}。")]
+
+
+TWO_QUESTIONS = [
+    ("t1", "林合成付给周测试一共多少钱，几笔？", between("林合成", "周测试", "8000")),
+    ("t2", "罗样本一共转给高示例多少钱，有几笔？", between("罗样本", "高示例", "4500")),
+    ("t3", "周测试付给丙测试商行多少钱？", between("周测试", "丙测试商行")),
+    ("t4", "高示例给青样本建材付了多少？", between("高示例", "青样本建材")),
+    ("t5", "林合成一共有几笔流水，付出几笔，收入几笔？", of_one("林合成")),
+    ("t6", "高示例一共有几笔流水，付出几笔，收入几笔？", of_one("高示例")),
+    ("t7", "周测试付给林合成多少钱？", between("周测试", "林合成"))]
 MIXED = {question[0] for question in MIXED_QUESTIONS}
 FORBIDDEN = {"m10": ["这次没有得到", "付款方"], "m11": ["没有出现"], "m1": ["作废"], "m2": ["不相等"], "m4": ["5,?000.00", "两数相等"], "loan": ["合成丁借给", "合成甲[^。\n]{0,6}(?:还给|归还)合成丁"], "total": ["哪个账户"], "number": ["记混"],
              "n1": ["30,?000"], "n2": [r"合成丁\s*\|\s*合成甲", "已经还清", "已还清"], "n3": ["30,?000", "450,?0000"],
@@ -216,6 +254,15 @@ FORBIDDEN = {"m10": ["这次没有得到", "付款方"], "m11": ["没有出现"]
 
 def book(name):
     """(rows as the judge reads them, files to import, questions)"""
+    if name == "two":
+        files = {}
+        for number, (own, when, payer, payee, amount) in enumerate(TWO_ROWS, 201):
+            mine, payer, payee = PEOPLE[own], PEOPLE[payer], PEOPLE[payee]
+            files.setdefault(own + ".csv", []).append({
+                "交易流水号": f"SYN{number:04}", "交易时间": when, "本方账号": mine[0], "本方户名": mine[1],
+                "付款账号": payer[0], "付款人名称": payer[1], "收款账号": payee[0], "收款人名称": payee[1],
+                "交易金额": amount, "交易币种": "CNY", "摘要": "往来款"})
+        return TWO_ROWS, files, TWO_QUESTIONS
     first = name != "second"
     rows, files = [], {}
     source = [(f, "A", *rest) for f, *rest in (NOTE_ROWS if name == "notes" else ROWS)] if first else SECOND_ROWS
@@ -247,6 +294,9 @@ def _file(monkeypatch):
 
 
 def judge(name, answer, wanted, rows):
+    if name in {question[0] for question in TWO_QUESTIONS}:
+        # Its first sentence is held to the word: who, whom, how many and how much.
+        return [*map(str, missing(answer, wanted))]
     # Quoted passages and the one line that sets them against the books are not payments. `wanted` holds these to the word.
     books = "\n".join(line for line in answer.splitlines() if not (name in MIXED and (line.startswith(">") or line.startswith(("流水里 ", "合同 SYN")))))
     books = re.sub(r"金额(?:等于|不低于|不高于) [\d,.]+", "", books)  # What was looked for, not what was found.
@@ -255,6 +305,12 @@ def judge(name, answer, wanted, rows):
     own = {"q35": ("测试林一", r"2,?026\.00"), "q22": ("测试林一", r"9,?050\.75"), "above": ("合成甲", r"48,?845\.67")}.get(name)
     books = re.sub(rf"(?m)^(\| {own[0]}(?:（2 个账户）)? \|.*\| ){own[1]}(?= \|$)", r"\1", books) if own else books
     return [*map(str, missing(answer, wanted)), *faults(books, rows, FORBIDDEN.get(name, ()))]
+
+
+def test_that_there_is_none_is_a_mistake_only_where_the_books_have_one():
+    rows, *_ = book("mixed")
+    assert faults("没有查到 合成丙物流 付给 合成甲 的流水。", rows) == []
+    assert faults("没有查到 合成甲 付给 合成丙物流 的流水。", rows) == ["有这个方向却说没有 合成甲 → 合成丙物流"]
 
 
 @pytest.mark.skipif(not os.environ.get("FT_OLD_ANSWERS"), reason="Answers of earlier local runs, kept outside the repository")

@@ -18,6 +18,7 @@ neither fills memory nor holds up a question the user asks. A background item th
 already holds the models is not cut for the user's; one still at its originals makes way.
 """
 from collections import OrderedDict, deque
+import contextlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
@@ -178,9 +179,15 @@ class Pending:
     # It is handed `stop`, to be looked at often: once true, whatever it returns is discarded. It should keep what
     # it has read, since an item that only made way for one the user asked is run again from here.
     before: Callable[[Callable[[], bool]], "str | None"] | None = None
+    # Names the question again under the models as they are now, when it is submitted and once the built-in check
+    # of the first answers ended: that settles only when they are loaded, after questions were queued. Any other
+    # change of the models makes a waiting question stale.
+    rebind: Callable[[], None] | None = None
     # Set by the queue.
     snapshot: Evidence | None = field(default=None, init=False)
     binding_sha256: str | None = field(default=None, init=False)
+    runtime_revision: str | None = field(default=None, init=False)
+    unchecked_revision: str | None = field(default=None, init=False)
     # Both first answers of this ticket's question, kept in memory only so that an attempt cut off
     # after them (by the conversation, a large write or a source change) is asked again from the
     # review on. Never part of a receipt; gone with the ticket.
@@ -235,12 +242,20 @@ def first_revision(facts):
     return _revision("fa-", stable)
 
 
+def runtime_revisions(runtime):
+    """(`facts_revision` of this runtime, the same before the built-in check of the first answers found
+    anything) of one reading, or None twice."""
+    try:
+        facts = runtime.facts()
+        before = facts.get("unchecked") or {key: value for key, value in facts.items() if key != "answers_differ"}
+        return facts_revision(facts), facts_revision(before)
+    except Exception:
+        return None, None
+
+
 def runtime_revision(runtime):
     """`facts_revision` of this runtime, or None."""
-    try:
-        return facts_revision(runtime.facts())
-    except Exception:
-        return None
+    return runtime_revisions(runtime)[0]
 
 
 def binding_sha256(item, evidence, revision):
@@ -299,7 +314,7 @@ class DecisionQueue:
         self._opened: dict[int, tuple] = {}
         self._items: "OrderedDict[tuple, Pending]" = OrderedDict()
         self._current: Pending | None = None
-        # The running item's provider while it holds a lease: what a cut ends.
+        # What a cut of the running item ends: the runtime while it readies the models, then the provider.
         self._leased = None
         # Keys whose running attempt no longer counts, with the reason it ends with.
         self._cancelled: dict[tuple, str] = {}
@@ -325,7 +340,7 @@ class DecisionQueue:
         feeding = self._asking_for if threading.current_thread() is self._thread else None
         front = front and feeding is None
         with self._cond:
-            if self._closed:
+            if self._closed or item is self._current:
                 return False
             if (queued := self._items.get(item.key)) is not None and item.review_owner is None:
                 if front:
@@ -334,7 +349,9 @@ class DecisionQueue:
                     self._wake()
                 return False
         runtime = self._runtime()
-        revision = runtime_revision(runtime)
+        revision, unchecked = runtime_revisions(runtime)
+        if item.rebind is not None and item.runtime_revision != revision:
+            item.rebind()
         raw = item.evidence()
         evidence = _checked_evidence(item, raw)
         if evidence is None:
@@ -373,12 +390,14 @@ class DecisionQueue:
                        and item.review_owner is other.review_owner for other in (active, waiting)):
                     return False
                 item.snapshot, item.binding_sha256 = evidence, binding
+                item.runtime_revision, item.unchecked_revision = revision, unchecked
                 self._follow[item.key] = (item, front)
                 if active is self._current and binding != active.binding_sha256:
                     # A newer question for this position: the running answer would be stale. Cut it now.
                     provider = self._cut(active, "evidence_changed")
             else:
                 item.snapshot, item.binding_sha256 = evidence, binding
+                item.runtime_revision, item.unchecked_revision = revision, unchecked
                 self._enqueue(item, front)
         self._end(provider)
         return True
@@ -403,8 +422,8 @@ class DecisionQueue:
         self.feed(case_id)
 
     def _cut(self, item, reason):
-        """Under self._cond: end `item`'s running attempt with `reason`. Returns the provider to preempt
-        (outside the lock), or None when the attempt holds no lease yet; it then ends at its next check."""
+        """Under self._cond: end `item`'s running attempt with `reason`. Returns what to preempt (outside
+        the lock), or None when the attempt has not asked for its models yet; it then ends at its next check."""
         self._cancelled.setdefault(item.key, reason)
         if self._leased is not None and self._leased[0] is item:
             return self._leased[1]
@@ -720,7 +739,8 @@ class DecisionQueue:
         return blocked is not None and blocked()
 
     def _gave_way(self, runtime, item, reason):
-        """Whether this attempt ended only because the conversation took the model. Asked once per attempt."""
+        """Whether this attempt ended only because the conversation took the model, or the built-in check of
+        the first answers came first. Asked once per attempt."""
         taken = getattr(runtime, "take_preempted", None)
         if taken is None or not taken() or reason not in _YIELDED:
             return False
@@ -739,6 +759,19 @@ class DecisionQueue:
             time.sleep(_YIELD_SECONDS)
         return self._cut_reason(item)
 
+    def _rebound(self, item, revision):
+        """Whether `item`, bound before the built-in check ended, is still to be asked under what it found."""
+        item.rebind()
+        raw = item.evidence()
+        evidence = _checked_evidence(item, raw)
+        if evidence is None:
+            self._record(item, *_outcome(raw), revision=revision)
+            return False
+        item.snapshot, item.runtime_revision = evidence, revision
+        item.binding_sha256 = binding_sha256(item, evidence, revision)
+        settled = registry.terminal(item.case_id, item.domain, item.position, item.binding_sha256)
+        return settled is None or settled["outcome"] not in registry.SETTLED
+
     def _run(self, item):
         if item.review_owner is not None:
             # The earlier card may have finished before revocation reached
@@ -749,10 +782,13 @@ class DecisionQueue:
         if (cut := self._wait_for_models(item)) is not None:
             return self._ended_by(item, cut)
         runtime = self._runtime()
-        revision = runtime_revision(runtime)
+        revision, unchecked = runtime_revisions(runtime)
         status = runtime.status()
         if status.get("state") != "ready":
             return self._record(item, "not_enabled", "model_not_enabled", revision=revision)
+        if (revision != item.runtime_revision and item.rebind is not None
+                and unchecked == item.unchecked_revision and not self._rebound(item, revision)):
+            return
         # A question that changed while queued does not take the models.
         if binding_sha256(item, item.snapshot, revision) != item.binding_sha256 or item.evidence() != item.snapshot:
             return self._record(item, "stale", "evidence_changed", revision=revision)
@@ -776,6 +812,8 @@ class DecisionQueue:
         try:
             # Asked again after both first answers: from the review on, so only the review model loads.
             roles = (_RECHECK,) if item.kept_first else item.roles
+            with self._cond:
+                self._leased = (item, runtime)
             with runtime.lease(roles) as provider:
                 from ..official_review_gateway import OfficialReviewProvider
                 if isinstance(provider, OfficialReviewProvider):
@@ -849,8 +887,10 @@ class DecisionQueue:
         # rolls back whatever the domain wrote before refusing. An adoption may rebuild the whole case: it
         # borrows write headroom first, outside the transaction, and a large case asks the models to make
         # way, which never waits for anything (this item's lease has already ended).
+        from .. import tracing
         try:
-            with decision.wiki.lock(), db.case_headroom("decision_adopt", item.case_id), db.transaction():
+            with (decision.wiki.lock(), db.case_headroom("decision_adopt", item.case_id),
+                  tracing.following(item.case_id) if item.domain == "pair" else contextlib.nullcontext(), db.transaction()):
                 if (cut := self._cut_reason(item)) is not None:
                     raise _Refused(cut)
                 if not decision.wiki.valid_for(item.case_id):

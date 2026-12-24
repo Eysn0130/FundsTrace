@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import type { ColumnQuestionState, ColumnUseDecision } from '../../../contracts/api-v1';
 import { fieldNames } from './import-fields';
-import { canWithdrawColumn, type ImportItem, type ImportWorkflow } from './import-workflow.mjs';
+import { adoptedColumn, canWithdrawColumn, type ImportItem, type ImportWorkflow } from './import-workflow.mjs';
 import { ImportCellValue, ImportTable } from './ImportTable';
 import { ImportIcon } from './ImportTree';
 
@@ -88,7 +88,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     const suggestions = entries.length ? [] : decisions.filter(row => row.status === 'suggested');
     // Mapping evidence determines the displayed field. The matching receipt
     // only enables actions such as withdrawal, never a second status.
-    const agreed = entries.find(row => row.basis === 'model_agreed');
+    const agreed = entries.find(adoptedColumn);
     const frozen = agreed && decisions.find(row => canWithdrawColumn(row) && row.field === agreed.field);
     return { column, index, document, entries, suggestions, frozen, agreed };
   });
@@ -125,7 +125,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     && (item.preview?.ready_evidence?.revision || item.resume?.request?.ready_revision)
     && documents.length === 1 && documents[0].header_row != null
     && (item.preview?.automatic === true || !item.preview && item.resume?.source_available
-      || fields.some(field => field.agreed?.field === 'summary'));
+      || fields.some(field => field.agreed));
   function change(row: ColumnUseDecision, tick: boolean) {
     // Each original column can be confirmed for at most one field.
     const competing = suggestions.filter(other => matches(other, row.scope, row.column));
