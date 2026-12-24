@@ -7929,12 +7929,12 @@ def _cn_cells(rows, header_no, candidates):
     return found
 
 
-_YUAN_AMOUNT = re.compile(r"人民币|本位币|本币|rmb|cny|(?:换算|折算|折合|等值)(?:金额|额|发生额)")
+_YUAN_AMOUNT = re.compile(r"人民币|本位币|本币|rmb|cny|(?:换算|折算|折合|等值)(?:金额|额|发生额|余额)")
 # What else a yuan heading asks for, outside brackets: a fee or a rate, which is no amount of the row; a balance,
 # compared with the row's balance; a word that only labels, whose cell is an amount where it is written as one (72.00).
 _YUAN_FEE = re.compile(r"(?<!含)(?<!含手续)费用?(?:人民币|本位?币|rmb|cny)?$|^[^额]*(?:汇率|牌价)$")
 _YUAN_BALANCE = re.compile(r"余额(?:[折等][合算值]*)?(?:人民币|本位?币|rmb|cny)?$")
-_OTHER_BALANCE = re.compile(r"可用|冻结|上[日期次]|期初|日终|日均|昨日|最低|对[方手]")
+_OTHER_BALANCE = re.compile(r"可用|冻结|上[日期次笔]|交易前|期初|日终|日均|昨日|最低|对[方手]")
 _YUAN_LABEL = re.compile(r"(?:币[种别]|标[志识]|日期?|时间|行名?|[账帐卡]号|(?<!金)户名?|名称?|代码)$")
 
 
@@ -7943,7 +7943,8 @@ def _domestic_cells(rows, header_no, candidates, proved_codes={}, open_codes=())
 
     The code is the yuan's in domestic banks' own systems. An equal yuan
     amount beside the row's own proves it, one that differs denies it, and so
-    does a yuan balance that differs from the row's balance. Without
+    does a yuan balance that differs from the row's balance, there and on
+    every row of the code that proves nothing itself. Without
     either it is read as CNY unless the column also writes CNY another way
     (156, 人民币): the two then do not mean the same, and the row is asked about.
     """
@@ -7958,20 +7959,23 @@ def _domestic_cells(rows, header_no, candidates, proved_codes={}, open_codes=())
     yuan_balances = {index for index, name in named.items() if _YUAN_BALANCE.search(name)}
     balances = [(item["index"], item.get("factor")) for item in candidates.get("balance", ())
                 if "index" in item and item["index"] not in yuan_balances]
+    # 原币余额, 当前余额 and the like stand in no role, yet show as well what the row's currency is.
+    balances += [(index, 1) for index, head in enumerate(heads) if re.search("(?:余额|结余)$", name := re.sub(r"\([^()]*\)", "", _norm(head)))
+                 and index not in {*yuan_balances, *(place for place, _factor in balances)} and not _OTHER_BALANCE.search(name)]
     # A heading that names another currency too (折算金额(美元), 非人民币金额) proves nothing.
     foreign = [index for index in yuan if "非人民币" in _text(heads[index]) or _currency_mention().search(_simplified(heads[index]).upper())]
 
     def figures(cells, places):
         found = set()
         for index, factor in places:
-            text = _text(cells[index]).replace(",", "") if index < len(cells) else ""
+            text = re.sub(r"\s*(?:元|[CD]R)$", "", _text(cells[index]).replace(",", "")) if index < len(cells) else ""
             if index in labels and not re.fullmatch(r"[+-]?\d+\.\d\d", text):
                 continue
             if _MONEY_TEXT.match(text) and (figure := abs(Decimal(re.sub("[¥$]", "", text)) * (factor or 1))):
                 found.add(figure)
         return found
     for column in {item["index"] for item in candidates.get("currency", ()) if "index" in item and not item.get("coded_bank_csv")}:
-        plain, otherwise = set(), False
+        plain, denied, otherwise = {}, set(), False
         for number, cells in enumerate(rows[header_no + 1:], header_no + 2):
             text = _text(cells[column]) if cells and column < len(cells) else ""
             if text in _DOMESTIC_CODES:
@@ -7980,7 +7984,13 @@ def _domestic_cells(rows, header_no, candidates, proved_codes={}, open_codes=())
                 own = own or other
                 left = figures(cells, balances)
                 worth = figures(cells, [(index, 1) for index in yuan_balances if not _OTHER_BALANCE.search(named[index])])
-                (asked if own and other and own != other or left and worth and left != worth or (column, text) in open_codes else proved if own and other and not foreign else plain).add((number, column))
+                if own and other and own != other or left and worth and left != worth or (column, text) in open_codes:
+                    denied.add(text)
+                    asked.add((number, column))
+                elif own and other and not foreign:
+                    proved.add((number, column))
+                else:
+                    plain[number, column] = text
             elif text and _source_currency(text) == "CNY":
                 # A total's or a note's currency is no row's.
                 otherwise = otherwise or bool(figures(cells, [(item["index"], 1) for item in amounts])) and any(
@@ -7989,7 +7999,9 @@ def _domestic_cells(rows, header_no, candidates, proved_codes={}, open_codes=())
                 break  # Another header: the columns below it are its own.
         # A column the table proves CNY (_coded_cny) is read by that.
         if column not in proved_codes:
-            (asked if otherwise else read).update(plain)
+            # Denied on one row, the code is no yuan on a row that shows neither (an account emptied, a cell left out).
+            for place, code in plain.items():
+                (asked if otherwise or code in denied else read).add(place)
     return proved, read, asked
 
 
