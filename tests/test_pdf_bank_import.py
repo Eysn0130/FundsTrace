@@ -917,3 +917,19 @@ def test_a_lone_row_under_an_unknown_date_name_is_no_box():
     head = [[(20, f"账号：{CARD}"), (300, "币种：人民币")]]
     known = Ledger([("交易日期", *columns[0][1:]), *columns[1:]], head=head)
     assert_whole_hold(document(Ledger(columns, head=head).pages(rows[:1]) + known.pages(rows[1:])), "没有读进表格")
+
+
+@pytest.mark.parametrize("name", ["Tran.Date", "项目", "月份", "交易期间"])
+@pytest.mark.parametrize("form", ["%d/%m/%Y", "%m-%d", "%d%b%Y", "%m月%d日", "%Y-%m-%d"])
+@pytest.mark.parametrize("count", [1, 3])
+def test_rows_under_a_heading_that_reads_like_a_box_are_not_lost_unsaid(name, form, count):
+    items = entries(16)
+    columns = [("交易日期", 20, 90, "left"), ("借方发生额", 120, 200, "right"), ("贷方发生额", 210, 290, "right"), ("余额", 300, 380, "right")]
+
+    def pages(first, form, some):
+        rows = [[f"{time:{form}}", money(-change) if change < 0 else "", money(change) if change > 0 else "", money(balance)]
+                for time, change, balance in some]
+        return Ledger([(first, *columns[0][1:]), *columns[1:]], head=[[(20, f"账号：{CARD}"), (300, "币种：人民币")]]).pages(rows)
+
+    raw = document(pages("交易日期", "%Y-%m-%d", items[:-count]) + pages(name, form, items[-count:]))
+    assert not plan_of(raw)["rows"] and reasons(plan_of(raw))

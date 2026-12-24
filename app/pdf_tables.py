@@ -537,9 +537,10 @@ _TELLER = re.compile(r"(?:柜员|操作员|网点|机构|客服|版本)\s*[A-Za-
 _NAMES_AMOUNT = re.compile(r"[:：]$|(?:收入|支出|借方|贷方|转入|转出|存入|支取|余额|结余|结转|额度|[合总累小]计|总额|金额|发生额|净额|差额|收支差|[入出取存]额|流[入出]|笔数|(?i:credits?|debits?|withdrawals?|deposits?|balance|total))"
                            r"(?:[(（][^)）]{1,6}[)）])?$")
 # What a box of sums names beside its amounts, and of these what covers a time.
-_BOX_MORE = re.compile(r"^(?:[(（][^)）]{1,6}[)）]|[A-Za-z./&]+)$")
+_BOX_MORE = re.compile(r"^(?:[(（][^)）]{1,6}[)）]|(?!(?i:.*(?:date|day|time)))[A-Za-z./&]+)$")
 _BOX_NAME = re.compile(r"币\s*种|货币|[账帐卡]\s*号|户\s*名|项目|类型|储种|钞汇|[笔次]数|利息|可用|冻结|额$|^(?:本期|本页|总)$|" + _BOX_MORE.pattern)
 _BOX_TIME = re.compile(r"月份|期间|周期|(?:起|止|始|束)(?:日期?|时间)$")
+_BOX_DAY = re.compile(_DAY_WORD.pattern + r"|^\d{1,2}([-/])\d{1,2}(?:\1\d{2,4})?$|^\d{1,2}\.\d{1,2}\.\d{2,4}$|\d{1,2}月\d{1,2}日|^\d{1,2}[-/ ]?[A-Za-z]{3}[-/ ]?\d{2,4}$")
 _BOX_MONEY = re.compile(r"(?:人民币|CNY|RMB|[¥￥])?\s*(?:[-－—]+|(?P<number>[+-]?[\d,]+(?:\.\d+)?))?\s*[元笔次]?")
 _NAMES_NUMBER = re.compile(r"(?:余额|结余|金额|发生额|[合总]计|总额|[笔条总页]数|[号户码])\s*[:：]$")
 
@@ -582,11 +583,14 @@ def _dayed(line):
 def _box_values(names, line):
     """Whether every word of a line is a value under its name in a box of sums, and one of them a sum."""
     slack, sums = 2 * line.size, 0
-    timed = any(_BOX_TIME.search(name.text) for name in names.words)
+    # A month or a period is no single day: that would be a row's.
+    timed = [name.text for name in names.words if _BOX_TIME.search(name.text)]
+    if timed and not any(re.search(r"(?:日期?|时间)$", name) for name in timed) and sum(len(_BOX_DAY.findall(word.text)) for word in line.words) == 1:
+        return False
     for word in line.words:
         over = [name.text for name in names.words if name.x0 < word.x1 + slack and name.x1 > word.x0 - slack]
         value = _BOX_MONEY.fullmatch(word.text)
-        if _DAY_WORD.search(word.text) or timed and word.text in ("至", "到", "~", "－", "—", "-"):
+        if _BOX_DAY.search(word.text) or timed and word.text in ("至", "到", "~", "－", "—", "-"):
             if not timed:
                 return False
         elif value and over:
@@ -610,7 +614,7 @@ def _box(names, lines):
     end, above = start, lines[0] if start else names
     # Only the first line of values may hold dates: a dated line further down may be a row.
     while (end < len(lines) and lines[end].y - above.y <= 3 * above.size and _box_values(names, lines[end])
-           and not (end > start and _dayed(lines[end]))):
+           and not (end > start and any(_BOX_DAY.search(word.text) for word in lines[end].words))):
         end, above = end + 1, lines[end]
     return end if end > start else 0
 
