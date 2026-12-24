@@ -680,9 +680,29 @@ def test_what_a_counterparty_passed_on_is_told_of_whoevers_ledger_it_is_in(clien
         asked, whole = asker(cid)(by="同额往返", party="孙丙"), asker(cid)(by="同额往返")
         assert "有 1 对。" in asked and "| 孙丙 付给 吴合成 |" in asked, asked
         if payee == B:
-            assert "没有同一本方账户一出一入" in whole and "另有 1 对是对方账户收进又付出相同金额的，没有列出。" in whole, whole
+            assert "没有同一本方账户一出一入" in whole and "这里没有列出：孙丙。点名问其中一方会列出。" in whole, whole
         else:
             assert "有 1 对。" in whole and "没有列出" not in whole, whole
+    finally:
+        case_database.release(cid)
+
+
+def test_what_an_own_account_got_by_anothers_ledger_alone_is_told_of(client, make_case):
+    """The own ledger of the second account has what it paid on and not what it got."""
+    rows = [(LIN, "2026-02-05 10:00:00", LIN, ZHOU, "500.00", "CNY"), (ZHOU, "2026-02-09 10:00:00", ZHOU, C, "500.00", "CNY")]
+    cid = load(client, make_case, rows)
+    try:
+        whole, asked = asker(cid)(by="同额往返"), asker(cid)(by="同额往返", party="周测试")
+        assert "没有同一本方账户一出一入" in whole and "这里没有列出：周测试。" in whole, whole
+        assert "同一本方账户付出又收进相同金额的，有 1 对。" in asked and "| 周测试 付给 吴合成 |" in asked, asked
+        assert "没有同一" in asker(cid)(by="同额往返", party="林合成")
+    finally:
+        case_database.release(cid)
+    # With what it got in both ledgers there is one pair, of its own ledger, and nothing beside.
+    cid = load(client, make_case, [*rows, (ZHOU, "2026-02-05 10:00:00", LIN, ZHOU, "500.00", "CNY")])
+    try:
+        for text in (asker(cid)(by="同额往返"), asker(cid)(by="同额往返", party="周测试")):
+            assert "有 1 对。" in text and "没有列出" not in text, text
     finally:
         case_database.release(cid)
 
