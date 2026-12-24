@@ -95,6 +95,9 @@ NEUTRAL_PREAMBLES = ["币种：全部", "查询条件：币种：全部 起始�
 STRICTLY_HELD = {"币种：人民币 第1页", "币种：$", "美元账户交易明细", "币种说明：见附表",
                  "货币资金：1,000.00"}
 # The CNY cells a preamble can contradict: (currency heading, cell, recorded basis).
+# These name a foreign currency without saying whose it is: a blank cell is not
+# taken for yuan (unit-statement-reading-v4), one written 人民币 stays.
+ASKED_WHERE_BLANK = {"币种：$", "美元账户交易明细"}
 CNY_CELLS = {"bound CNY": ("币种", "人民币", None), "bound blank": ("币种", "", BLANK_BASIS),
              # ¥ is also the yen sign: it yields to what a blank cell yields to.
              "bound yen sign": ("币种", "¥", "原表币种栏本行写¥，按人民币计"),
@@ -119,7 +122,7 @@ def test_a_preamble_contradicts_a_cny_cell_only_by_stating_a_foreign_currency(cl
         held = cover in FOREIGN_LABELS or cover in BLANK_ONLY_LABELS or cover in STRICTLY_HELD
         reason = "原表第 1 行的币种说明不能确认为人民币，金额待核。"
     else:
-        held = cover in FOREIGN_LABELS or cover in BLANK_ONLY_LABELS and kind.endswith(("blank", "sign"))
+        held = cover in FOREIGN_LABELS or (cover in BLANK_ONLY_LABELS or cover in ASKED_WHERE_BLANK) and kind.endswith(("blank", "sign"))
         reason = "表前第 1 行写明的币种与原列不一致，金额待核。"
     if held:
         assert [(row["reason_code"], row["details"]["reason"]) for row in rows] == [("invalid_currency", reason)]

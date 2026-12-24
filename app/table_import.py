@@ -1576,6 +1576,15 @@ def currency_note_row(rows, transactions):
                                     for number in range(1, last + 2)], heading=False)
 
 
+def _closing_currency_row(rows, transactions):
+    """The first line below the last transaction that keeps blank currency cells from CNY, as one above the header would."""
+    if not _block_currency_read() or not rows or not transactions:
+        return None
+    closing = max(transactions) + 1
+    found = _preamble_foreign_currency([rows.get(number, ()) for number in range(closing, max(rows) + 1)])[1]
+    return found and closing + found - 1
+
+
 def _enum(value):
     # Header normalization is deliberately more permissive than value parsing.
     # Never delete signs or internal characters from a financial enum value.
@@ -11391,7 +11400,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
            prove_previous_money=False, reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, ordinary_source_posting=False,
            posting_selection=None, transaction_text_columns=False, foreign_elsewhere=None,
-          withhold_sheets=None, report_currency_notes=False, withhold_yen=None, day_month_orders=None,
+          withhold_sheets=None, report_currency_notes=False, withhold_yen=None, withhold_blank=None, day_month_orders=None,
           amount_sign=False, amount_sign_overrides=None, strict_pairing=frozenset(), chain_amounts=None,
           chain_readings=None, chain_carry=None, own_fills=None):
     """Interpret every source record and return a write-free versioned plan.
@@ -11400,7 +11409,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     non-CNY currency; a table without a currency column then keeps no CNY
     default. withhold_sheets carries the same decision for sheets of this
     source, found by a first pass (see currency_note_row); withhold_yen holds
-    the ¥ currency cells of sheets whose notes name the yen (see _yen_note_row).
+    the ¥ currency cells of sheets whose notes name the yen (see _yen_note_row);
+    withhold_blank the blank ones of sheets whose closing lines state a foreign
+    currency (see _closing_currency_row).
     amount_sign_overrides carries the amount-sign reading's second-pass
     decisions (see table_amount_sign.decide).
     chain_amounts holds what a first pass found the balance chain proves for
@@ -11836,7 +11847,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # Currency notes are read after this pass, by the rows it actually turned
     # into transactions; a sheet that kept a CNY default under a foreign note
     # (its own or another sheet's) is parsed once more with that note.
-    note_rows, note_transactions, defaulted, yen_signed = {}, {}, set(), set()
+    note_rows, note_transactions, defaulted, yen_signed, blank_read = {}, {}, set(), set(), set()
     precision_candidates, chain_rows, kept_readings = {}, {}, {}
     # (member, row) -> (own account cell, own card cell) of rows read by tier (I1).
     identity_rows = {}
@@ -11859,6 +11870,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         sheet_transactions = note_transactions.setdefault(sheet["path"], set())
         forced, forced_question = (withhold_sheets or {}).get(sheet["path"], (None, None))
         yen_forced = (withhold_yen or {}).get(sheet["path"])
+        blank_forced = (withhold_blank or {}).get(sheet["path"], (None, None))
         sections = confirmed_sections.get(sheet["path"], {})
         if confirmed_layout is not None and not sections:
             _append_auxiliary_sheet(plan, sheet, confirmed_field_description=True,
@@ -12598,6 +12610,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     currency_reason = money_format_reason(format_column)
                 else:
                     currency_reason = None
+                if not currency_reason and result is not None and parsed_details.get("currency_basis") in BLANK_LIKE_CNY_BASES:
+                    currency_reason, question = blank_forced
+                    if not currency_reason:
+                        blank_read.add(sheet["path"])
                 if (not currency_reason and result is not None
                         and parsed_details.get("currency_basis") == SIGN_CURRENCY_CNY_BASIS):
                     # ¥ is also the yen sign: a note of this sheet naming the
@@ -13083,7 +13099,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         if sign_fallback:
             result[table_amount_sign.FALLBACK] = sign_fallback
         return result
-    if withhold_sheets is None and (defaulted or yen_signed):
+    if withhold_sheets is None and (defaulted or yen_signed or blank_read):
         names = {sheet["path"]: sheet["name"] or sheet["path"] for sheet in sheets}
         needed = {}
         for path in defaulted:
@@ -13097,7 +13113,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 if _block_currency_read() else None)
         yen_needed = {path: f"原表第 {row} 行写到日元，本行币种格的¥不能确认为人民币，金额待核。"
                       for path in yen_signed if (row := _yen_note_row(note_rows[path], note_transactions[path]))}
-        if needed or yen_needed:
+        blank_needed = {path: (f"原表第 {row} 行写明的币种与原列不一致，金额待核。", _currency_question(row, note_rows[path].get(row)))
+                        for path in blank_read if (row := _closing_currency_row(note_rows[path], note_transactions[path]))}
+        if needed or yen_needed or blank_needed:
             # Release this pass before the second one holds its own copy.
             plan["rows"].clear()
             plan["records"].clear()
@@ -13109,7 +13127,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                        else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
             # The chain's kept readings and checks belong to its own second pass.
             return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "withhold_sheets": needed,
-                             "withhold_yen": yen_needed, "chain_readings": None, "chain_carry": None})
+                             "withhold_yen": yen_needed, "withhold_blank": blank_needed, "chain_readings": None, "chain_carry": None})
     if day_watch is not None and _summary_rows(day_watch):
         structure_used.add("summary_row")
     if any(entry["basis"] == table_structure_reading.SPLIT_BASIS for entry in plan["mapping_evidence"]):

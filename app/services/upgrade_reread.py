@@ -146,19 +146,19 @@ from .cases import ServiceError
 #      Newest first, a total is told from a payment by the balances also where
 #      every flag of its ledger stands against them; one above every posting is held.
 #      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
-#  33  amount-sign-reading-v6: a flag that writes a code beside its word
-#      (0-借, C-收入, 借/付) is read by the word.
-#      unit-statement-reading-v4: a currency column writing 01 or 001 and nothing
-#      else is CNY; a blank currency cell below a line that states the own account
-#      with one foreign currency (账号：6222…｜美元) is that currency, and a cell
-#      that names another one is held.
-REREAD_GENERATION = 33
+#  40  unit-statement-reading-v4: the currency the lines above and below the
+#      transactions state is read however its label is spaced (币　种：美元) or
+#      written beside the own number (账号：6222… USD). A blank currency cell is
+#      that currency, one that names another is held; a currency named without
+#      saying whose it is holds the rows and asks (currency_question). A currency
+#      column writing 01 or 001 and nothing else is CNY.
+REREAD_GENERATION = 40
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {33: "e0e85efa8a735bf98dc6ffa53c59997f"}
+READINGS_PINNED = {40: "04f2512f5b28088b73e25623fc731dcc"}
 
 
 def readings_digest():
