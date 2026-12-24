@@ -79,7 +79,7 @@ archive-v64／v65 及其后继 archive-v67／v68 的完整原生 28 列身份证
 
 ### 收付方向的统一先后（D4）
 
-金额正负号的读法有自己的版本，记在表格准备会话上（`_amount_sign_interpretation`，当前为 5；2 起冲正识别与标记统一，见下文“冲正的统一识别与标记”；3 起第 4 步改读全项目共用的余额链；4 起标志旁的负数、整本与余额相反的标志按余额认定，见「标志与余额相反」；5 起号相同、方向相反的两行须另有依据才算冲正），做法与币种解读版本、判重读法相同，不新增表格解析版本，`import_sources.parser_version` 不变；提交后读法按统一的读法字段记在来源上：回执和来源记录页带可选字段 `readings`，持久写进 `import_sources.readings_json`（本读法现为 `{"amount_sign": "amount-sign-reading-v5"}`，此前提交的来源保留 `amount-sign-reading-v1` 至 `amount-sign-reading-v4`；名称和版本须登记在 `importer.SOURCE_READINGS`），会话过期后仍可查；案件包由读法层（T1 引入的 `readings` 层）随来源带出并校验，本读法只登记名称和版本。规则实现集中在 `app/table_amount_sign.py`，各表格版本共用。只适用于有本方账号的本方账簿（两端式表没有本方，不适用）。
+金额正负号的读法有自己的版本，记在表格准备会话上（`_amount_sign_interpretation`，当前为 7；2 起冲正识别与标记统一，见下文“冲正的统一识别与标记”；3 起第 4 步改读全项目共用的余额链；4 起标志旁的负数、整本与余额相反的标志按余额认定，见「标志与余额相反」；5 起只有写明冲正的行才是冲正；7 起冲账由余额或同号证明的才配对，同日对方写法不同而余额退回的冲正也配），做法与币种解读版本、判重读法相同，不新增表格解析版本，`import_sources.parser_version` 不变；提交后读法按统一的读法字段记在来源上：回执和来源记录页带可选字段 `readings`，持久写进 `import_sources.readings_json`（本读法现为 `{"amount_sign": "amount-sign-reading-v7"}`，此前提交的来源保留当时的版本；名称和版本须登记在 `importer.SOURCE_READINGS`），会话过期后仍可查；案件包由读法层（T1 引入的 `readings` 层）随来源带出并校验，本读法只登记名称和版本。规则实现集中在 `app/table_amount_sign.py`，各表格版本共用。只适用于有本方账号的本方账簿（两端式表没有本方，不适用）。
 
 | 先后 | 依据 | 读法 | 什么算矛盾 | 定不了时 |
 | --- | --- | --- | --- | --- |
