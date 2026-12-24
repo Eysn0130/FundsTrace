@@ -124,7 +124,8 @@ test('a board named in full is found inside its case folder on either platform, 
   assert.equal(caseRelative('D:\\a', 'd:/A/b.canvas', win), 'b.canvas', 'drive letter and folder case do not matter on Windows');
   assert.equal(caseRelative('D:\\a\\', 'D:/a/x/../b.canvas', win), 'b.canvas');
   for (const outside of ['D:/b.canvas', 'D:/a/../b.canvas', 'D:/ab/b.canvas', 'D:/a', 'E:/a/b.canvas', '//server/share/a/b.canvas',
-    '\\\\server\\share\\b.canvas', '/a/b.canvas', 'D:/a/../../b.canvas']) assert.equal(caseRelative('D:\\a', outside, win), '', outside);
+    '\\\\server\\share\\b.canvas', 'D:/a/../../b.canvas']) assert.equal(caseRelative('D:\\a', outside, win), '', outside);
+  // (A path with no drive, /a/b.canvas, is on the process's current drive on Windows: not a fixed answer, not asserted.)
   assert.equal(caseRelative('\\\\server\\share\\a', '//server/share/a/b.canvas', win), 'b.canvas');
   for (const outside of ['\\\\?\\D:\\a\\b.canvas', '//?/D:/a/b.canvas', '\\\\.\\D:\\a\\b.canvas', 'D:/a/']) assert.equal(caseRelative('D:\\a', outside, win), '', outside);
   assert.equal(caseRelative('D:\\a', 'D:/a/图/b.canvas/', win), '图/b.canvas');
