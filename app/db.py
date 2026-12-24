@@ -497,6 +497,60 @@ def transaction():
                 finally:
                     state.rollback_only = False
 
+
+# Taken to open or close the time canvases may be saved beside a long write, and for each such save.
+_canvas_gate = threading.Lock()
+_canvases_beside = False
+
+
+@contextmanager
+def canvases_beside():
+    """Inside the transaction of a long write that uses no canvas row: until this ends, which is before that
+    write commits, ``canvas_write`` does not wait for it."""
+    global _canvases_beside
+    with _canvas_gate:
+        _canvases_beside = True
+    try:
+        yield
+    finally:
+        with _canvas_gate:
+            _canvases_beside = False
+
+
+def canvas_write(operation):
+    """``operation(connection)`` in one transaction. It may read ``cases`` and ``canvases`` and write ``canvases``.
+
+    Saving a canvas needs a few rows of its own, and waited minutes while an import of a large case held the
+    writers' lock. While the holder says so (``canvases_beside``) it runs on a connection of its own instead:
+    nobody else can write then, a case or canvas cannot be deleted, and the two transactions share no row,
+    so neither can make the other fail. Short of memory beside the holder, it waits for the lock as before.
+    """
+    _require_writable()
+    if getattr(_transaction_state, "depth", 0):
+        with transaction() as connection:
+            return operation(connection)
+    beside = True
+    while not _lock.acquire(timeout=0.1 if beside else -1):
+        with _canvas_gate:
+            if not _canvases_beside:
+                continue
+            connection = _connect(DB_PATH)
+            try:
+                connection.execute("begin transaction")
+                result = operation(connection)
+                connection.execute("commit")
+                return result
+            except duckdb.OutOfMemoryException:
+                beside = False
+            finally:
+                connection.close()  # An open transaction is rolled back.
+    try:
+        with transaction() as connection:
+            return operation(connection)
+    finally:
+        _lock.release()
+
+
 SCHEMA = """
 create sequence if not exists flow_seq;
 create sequence if not exists batch_seq;
