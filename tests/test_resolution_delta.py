@@ -86,12 +86,6 @@ class Case:
         near = r.choice(NEAR)
         family = r.choice(("", source, source, source, "shared"))
         members = r.sample(["a.csv", "REQ/甲银行交易明细信息.csv", "REQ/甲银行账户信息.csv", "REQ/乙银行交易明细信息.csv", "REQ/甲银行关联子账户信息.csv"], 3)
-        self.db.x("insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version) values (?,?,'x','x',1,'m','{}','',?)",
-                  [source, self.cid, e.TABLE_PROFILE])
-        self.db.x("insert into evidence_sources values (?,?,1,true)", [source and self.cid, source])
-        for path in members:
-            self.db.x("insert into import_members values (?,?,?,'transaction',?,1,'utf-8',1)",
-                      [self.cid, source, path, r.choice(("same", source)) + path])
         records = []
         for position in range(1, (rows or r.randint(1, 6)) + 1):
             role = r.choices(("transaction", "account", "subaccount", "manifest"), (40, 5, 2, .4 if family else 0))[0]
@@ -112,6 +106,15 @@ class Case:
                                 "account": "", "card": "", "identifier_type": "account", "bank": "", "name": ""}
             details = {"资料": "合成"} if r.random() < .03 else {e.DETAIL_FIELD: e._json(evidence), "evidence_family": family}
             records.append({"no": position, "flow": flow, "evidence": evidence, "role": role, "path": r.choice(members), "details": e._json(details)})
+        self.put(source, records, members, lambda path: r.choice(("same", source)) + path)
+
+    def put(self, source, records, members, sha=lambda path: path):
+        self.db.x("insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version) values (?,?,'x','x',1,'m','{}','',?)",
+                  [source, self.cid, e.TABLE_PROFILE])
+        self.db.x("insert into evidence_sources values (?,?,1,true)", [self.cid, source])
+        for path in members:
+            self.db.x("insert into import_members values (?,?,?,'transaction',?,1,'utf-8',1)",
+                      [self.cid, source, path, sha(path)])
         self.sources[source] = {"records": records, "active": True}
         self.db.executemany("insert into import_records values (?,?,?,?,?,?,?,'',?)", [
             [self.cid, source, item["no"], item["path"], item["no"], f"{source}{item['no']}", self.disposition(item), item["details"]] for item in records])
@@ -211,3 +214,104 @@ def test_a_projection_that_is_not_the_stored_revision_is_rebuilt_whole(client, d
     accepted(client, cid, [("tx.csv", table("transaction", [transaction()]))])
     database.x(edit, [cid])
     assert not assert_as_whole(database, cid, monkeypatch)
+
+
+REQUEST = "REQ/甲银行交易明细信息.csv"
+
+
+def _end(number="", kind="account", bank=""):
+    return {"account": number, "card": "", "identifier_type": kind, "bank": bank, "name": ""}
+
+
+def _paid(own, other, flow, *, kind="account", bank="", family="F"):
+    """One outgoing record of ``own``'s ledger."""
+    evidence = {"role": "transaction", "scope_eligible": "yes", "own_side": "payer",
+                "endpoints": {"payer": _end(own), "payee": _end(other, kind, bank), "self": _end(own)}}
+    return _record(evidence, flow, REQUEST, family)
+
+
+def _record(evidence, flow=None, path="a.csv", family="F"):
+    return {"flow": flow, "evidence": evidence, "role": evidence["role"], "path": path,
+            "details": e._json({e.DETAIL_FIELD: e._json(evidence), "evidence_family": family})}
+
+
+def _manifest(family="F"):
+    return _record({"role": "manifest", "scope_eligible": "yes", "request": "REQ", "bank": "甲银行"}, family=family)
+
+
+def _registered(number, card, bank):
+    return _record({"role": "account", "scope_eligible": "yes", "account": number, "card": card, "bank": bank, "name": "", "currency": ""},
+                   path="REQ/甲银行账户信息.csv")
+
+
+@pytest.fixture
+def stated(database, make_case, monkeypatch):
+    """A case of records written out, among enough other ones for a part to be worth rebuilding."""
+    cid = make_case("SYN stated records")
+    case = Case(database, cid, 0)
+
+    def put(source, *records):
+        for position, item in enumerate(records, 1):
+            item["no"] = position
+        case.put(source, list(records), sorted({item["path"] for item in records}))
+    put("rest", *(_paid(f"62280000{index:08}", f"62170000{index:08}", 1000 + index, family="rest") for index in range(40)))
+    return case, put, lambda: assert_as_whole(database, cid, monkeypatch)
+
+
+@pytest.mark.parametrize("place", ["evidence", "record"])
+def test_a_repeated_key_is_read_as_the_whole_case_reads_it(stated, place):
+    """JSON keeps the last of two equal keys; the engine reads the first (a package edited by hand)."""
+    case, put, compare = stated
+    compare()
+    item, other = _paid(WHOLE[0], WHOLE[1], 1), _paid(WHOLE[2], WHOLE[3], 1)
+    if place == "record":
+        item["details"] = other["details"][:-1] + "," + item["details"][1:]
+    else:
+        text = json.loads(item["details"])[e.DETAIL_FIELD].replace(f'"account":"{WHOLE[1]}"', f'"account":"{WHOLE[4]}","account":"{WHOLE[1]}"')
+        item["details"] = e._json({e.DETAIL_FIELD: text, "evidence_family": "F"})
+    put("edited", item)
+    assert not compare()
+    case.turn("edited")
+    assert not compare()
+
+
+def test_a_manifest_withdrawn_alone_takes_its_bank_from_the_familys_other_source(stated):
+    case, put, compare = stated
+    put("manifest", _manifest())
+    put("ledger", _paid(WHOLE[0], WHOLE[1], 1))
+    compare()
+    case.turn("manifest")
+    assert not compare()
+
+
+def test_a_register_against_its_manifest_counts_as_the_whole_case_counts_it(stated):
+    case, put, compare = stated
+    put("contradicted", _manifest(), _registered(WHOLE[0], WHOLE[1], "乙银行"), _paid(WHOLE[0], WHOLE[2], 1))
+    compare()
+    put("other", _paid(WHOLE[5], WHOLE[6], 2, family="other"))
+    assert not compare()
+
+
+@pytest.mark.parametrize("beside", [None, "card", "other"])
+def test_a_bank_pair_that_comes_or_goes_with_another_source_retypes_its_records(stated, monkeypatch, beside):
+    """The pair is proven over the whole case: a source of other accounts can prove or undo it."""
+    from app import bank_posting_pairs
+    case, put, compare = stated
+    own, pairs = WHOLE[:2], []
+    monkeypatch.setattr(bank_posting_pairs, "source_role_pairs", lambda cid: pairs)
+    put("paired", _manifest(), *(_paid(own[turn], own[1 - turn], turn + 1, kind="account_or_card", bank="103") for turn in (0, 1)))
+    if beside:
+        # A second record of the same payments, whose reason hides the pair's.
+        put("register", _record({"role": "account", "scope_eligible": "no", "account": own[1], "card": WHOLE[9], "bank": "乙银行", "name": "", "currency": ""},
+                                family="second"))
+        seen = [_paid(own[turn], own[1 - turn] if beside == "card" else WHOLE[8], turn + 1, bank="乙银行", family="second") for turn in (0, 1)]
+        for item in seen:
+            item["evidence"]["endpoints"]["payee"].update({"account": "", "card": WHOLE[9], "identifier_type": "card"} if beside == "card" else {})
+            item["details"] = e._json({e.DETAIL_FIELD: e._json(item["evidence"]), "evidence_family": "second"})
+        put("second", *seen)
+    compare()
+    proven = [{"flow_ids": [1, 2], "source_id": "paired", "member_path": REQUEST, "bank_code": "103", "own_accounts": set(own)}]
+    for turn, now in enumerate((proven, [], proven)):
+        pairs[:] = now
+        put(f"unrelated{turn}", _paid(WHOLE[20 + turn], WHOLE[30 + turn], 100 + turn, family=f"unrelated{turn}"))
+        assert compare()

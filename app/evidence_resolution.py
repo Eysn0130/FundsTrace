@@ -26,6 +26,8 @@ from . import account_keys, counterparty, db, table_direction_recheck, table_tie
 from .table_import import PAYMENT_SOURCE_PROFILE, CSV_TAIL_FINANCIAL_PROFILES, DEPOSIT_CSV_TRIAL_PROFILES, TRIAL_MEMBER_ARCHIVE_PROFILE, TRIAL_TABLE_PROFILES
 
 POLICY = "typed-account-evidence-v1"
+# Raised with every change to what this projection concludes, the number, placeholder and pair rules it
+# reads included: accounts that no changed source touches keep their stored rows (resolution_delta).
 CARD_PROJECTION = "endpoint-cards-v8-one-number-one-account"
 _SCOPED_EQUAL_REASON = "scoped_equal_account_card_declaration"
 DETAIL_FIELD = "resolution_evidence"
