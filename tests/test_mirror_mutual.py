@@ -73,8 +73,6 @@ def test_the_only_payment_and_receipt_are_one_transfer(client, make_case, ours, 
     ([P], [R, ("2041-03-02 10:00:00", A, 43)]),
     # As many of each, and one of them far from its own.
     ([P, ("2041-03-20 10:00:00", B, -43)], [R, ("2041-03-20 10:02:01", A, 43)]),
-    # Either receipt may follow either payment.
-    ([P, ("10:01:00", B, -43)], [R, ("10:01:05", A, 43)]),
     # A row of the amount whose other end is blank, masked, or bears the peer's name under another number.
     ([P, ("2041-03-17 10:00:00", "", -43)], [R]),
     ([P], [R, ("2041-03-17 10:00:00", "", 43)]),

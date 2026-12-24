@@ -9,7 +9,7 @@ import pytest
 from app import analytics, db, mirror_mutual, mirror_pairs
 from app.services import case_database
 from test_cross_source_support import register
-from test_mirror_mutual import A, B, C, LOST, P, R, _case, _ledger, _rules
+from test_mirror_mutual import A, B, C, EARLY, LOST, P, R, UNPAID, UNRECEIVED, _case, _ledger, _rules
 from test_mirror_second_review import HEAD, book
 from test_ledger_mirror_pairs import listing
 
@@ -54,11 +54,16 @@ def test_as_many_payments_as_receipts_are_that_many_transfers(client, make_case,
     (*TWO, ()),
     # Each book lacks the other half of a transfer: three were made, and each writes two.
     ([("09:59:00", B, -43, LOST), *TWO[0]], [R, ("10:01:05", A, 43), ("10:02:30", A, 43, LOST)], (A, B)),
+    # And where the same amount in and out at the outer time would make up for the missing one.
+    ([*EARLY, UNPAID, *TWO[0]], [*TWO[1], UNRECEIVED], (A,)),
     # One book lacks a row beside the last of them.
     ([*TWO[0], ("10:00:30", C, -7, LOST)], TWO[1], (A,)),
     # The amount came back at once and left again, beside one of them.
     ([*TWO[0], ("10:01:10", C, 43), ("10:01:20", C, -43)], TWO[1], (A,)),
-    # Only the second of them is in doubt: C's book, below, writes a payment near it that A's lacks.
+    # Only the last receipt may be the first sent on and come again; only the first payment may have come back and gone.
+    (TWO[0], [*TWO[1], ("10:00:50", C, -43, {"name": ""})], (A,)),
+    ([*TWO[0], ("10:00:20", C, 43, {"name": ""})], TWO[1], (A,)),
+    # C's book, below, writes a payment near them that A's lacks.
     (*LATER, (B,)),
 ])
 def test_a_group_that_may_hide_another_transfer_waits_whole(client, make_case, ours, theirs, whole):
