@@ -336,6 +336,23 @@ def test_a_reason_for_failure_and_a_reply_count_only_by_the_failure_they_write()
         assert _read(heading, "银行已拒绝", beside=("",)) == WAITS, heading
 
 
+def test_only_a_failure_alone_or_with_a_known_reason_leaves_its_row_out():
+    """Whatever else follows the word may tell of money that moved: the row counts and asks."""
+    for heading in ("处理说明", "返回信息", "失败原因"):
+        for value in ("失败", "交易失败！", "失败[E01]", "交易失败，户名不符", "付款失败，对方账户已销户", "交易失败，未入账", "交易失败，请重新提交", "交易失败：入账账户不存在", "交易失败，转入账号有误"):
+            assert _read(heading, value, beside=("",)) == FAILED, (heading, value)
+        for value in ("付款失败冲正", "付款失败，已冲正", "转账失败冲回", "代付失败款项转回", "付款失败，已重付", "付款失败，款项已返还", "付款失败，原路返回", "付款失败，次日已付",
+                      "付款失败，已汇出", "付款失败，挂账", "转账失败，资金已划回", "付款失败，账户异常，资金划回", "付款失败，余额不足，次日又付", "付款失败，退款成功", "付款失败，请退回", "付款失败，客户到柜台办理"):
+            assert _read(heading, value, beside=("",)) == ASKED, (heading, value)
+        for value in ("失败标志：否", "失败=否", "失败(否)", "失败笔数0", "失败0笔", "未发生失败"):
+            assert _read(heading, value, beside=("",)) == COUNTED, (heading, value)
+    # The state of the transaction is a failure whatever its reason, unless money moved after it.
+    for value in ("交易失败，户名不符", "交易失败，请联系客服", "交易失败，未入账", "失败，原因详见回单"):
+        assert _read("交易状态", value) == FAILED, value
+    for value in ("付款失败，款项已返还", "付款失败冲正", "ATM取款失败冲正", "付款失败，退款成功", "上次付款失败，本次正常"):
+        assert _read("交易状态", value) in {ASKED, WAITS}, value
+
+
 def test_a_column_that_names_something_else_reports_no_outcome():
     """The parties' words, the state of an account and the outcome of a query are not the transaction's."""
     for heading in ("备注说明", "交易说明", "付款说明", "用途", "账户状态", "查询反馈结果", "核对状态", "退款状态"):
@@ -351,8 +368,14 @@ def test_a_heading_is_read_whole():
             assert _read(heading, value) == COUNTED, (heading, value)
     for heading in ("状态(账户)", "交易状态(冲正)"):
         assert _read(heading, "已关闭") == COUNTED, heading
-    # Any other bracket leaves the heading as it is.
-    for heading in ("交易状态(中文)", "状态(成功/失败/处理中)", "交易状态(S-成功;F-失败)", "交易状态【必填】"):
+    # A bracket that is no list of values changes what the heading asks: 否 there is no failure of the transaction.
+    for heading in ("是否到账(实时)", "是否到账(微信提醒)", "是否入账(当日)", "是否记账(手工)", "是否成功(回单)"):
+        assert _read(heading, "否", beside=("否",)) == COUNTED, heading
+    for heading in ("状态(凭证)", "订单状态(物流)", "处理结果(投诉)", "交易状态(核心)"):
+        assert _read(heading, "已作废") == ASKED, heading
+    # The values it may hold, their codes and remarks on its form leave the heading as it is.
+    for heading in ("交易状态(中文)", "状态(成功/失败/处理中)", "交易状态(S-成功;F-失败)", "交易状态【必填】", "交易状态(成功/失败/已撤销)", "交易状态(0成功1失败2冲正)",
+                    "状态(成功/失败/冲正/退款)", "处理结果(成功/失败/待审核)", "交易状态(0表示成功，1表示失败)", "交易状态(1-成功)"):
         assert [_read(heading, value) for value in ("失败", "已撤销", "处理中", "F")] == [FAILED, FAILED, ASKED, ASKED], heading
     for heading in ("状态(账户)", "返回码(短信)", "交易状态(冲正)"):
         assert _read(heading, "失败") == COUNTED, heading
@@ -376,6 +399,15 @@ def test_whatever_is_written_against_the_transaction_there_is_asked_about(headin
         assert _read(heading, value) == ASKED, value
     for value in ("失败：无", "未失败", "未拒付", "无异常", "失败重发成功", "撤销失败", "代付失败退回", "退款", "柜面办理", "9001", "成功"):
         assert _read(heading, value) == COUNTED, value
+
+
+def test_a_type_of_transaction_that_names_a_failure_is_not_one():
+    """支票退票 and 退票费 are business of their own: only a whole cell says how this transaction went."""
+    for heading in ("交易类型", "业务种类", "交易渠道"):
+        for value in ("支票退票", "退票", "退票费", "信用卡拒付", "超时退款", "作废发票退款", "余额不足手续费", "Close Account", "DISCLOSURE"):
+            assert _read(heading, value) == COUNTED, (heading, value)
+        for value in ("交易失败", "交易已拒付", "本笔已作废", "余额不足", "closed"):
+            assert _read(heading, value) == ASKED, (heading, value)
 
 
 def test_an_answer_that_the_row_does_not_stand_is_asked_about():

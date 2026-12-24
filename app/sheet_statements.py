@@ -89,8 +89,8 @@ _CLOCK = re.compile(r"[0-9]{1,2}[:时点]")
 _MIDNIGHT = re.compile(r"[\sT]+00:00(?::00(?:\.0+)?)?$")
 _NO_TIME_WORDS = re.compile(r"[年月日号时分秒点整上中下午晚凌晨早星期周礼拜一二三四五六天]|无|不详|未知|未提供|暂缺|缺失|空白?")
 # How the source begins a statement, where a name may be wrapped from the row above (单位：万元, 本表各行均未入账).
-_LEAD = re.compile(r"[:：]|^(?:本(?:表|页|文件|行|笔|账户|工作表)|以[上下]|上述|[上前下]一?[笔行条]|全[部表]|所有|各[笔行]|均|[正负]数|"
-                   r"正负|金额|单位|币种|第\s*[0-9]+\s*[笔行条])")
+_LEAD = re.compile(r"^[^:：]{0,6}(?:单位|币种|货币|说明|声明|提示|备注|注)\s*[:：]|^(?:本(?:表|页|文件|行|笔|账户|工作表)|以[上下]|上述|[上前下]一?[笔行条]|全[部表]|所有|"
+                   r"各[笔行]|均|[正负]数|正负|金额|单位|币种|第\s*[0-9]+\s*[笔行条])")
 _NAME_HEADING = re.compile(r"户名|名称|姓名|name", re.I)
 # Any other description is free text (交易说明, 业务描述, 交易内容).
 _DESCRIPTION_HEADING = re.compile(r"说明|描述|内容|description|detail", re.I)
