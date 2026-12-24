@@ -703,10 +703,13 @@ def test_a_break_in_the_balances_leaves_its_next_row_to_a_question(newest):
 
 @pytest.mark.parametrize("newest", (False, True))
 def test_two_balances_that_bear_a_minus_out_let_the_first_row_stand_on_its_sign(newest):
-    book = [("", way, way) for way in (800000, -3000, 1250)]
-    assert [(row[0], row[-1]) for row in first_rows(book, newest=newest)] == [("in", None), ("out", None), ("in", None)]
-    book = [("", way, way) for way in (-800000, -3000, 1250)]
-    assert [(row[0], row[-1]) for row in first_rows(book, newest=newest)] == [("out", None), ("out", None), ("in", None)]
+    for first in (800000, -800000):
+        book = [("", way, way) for way in (first, -3000, 1250, -700)]
+        assert [(row[0], row[-1]) for row in first_rows(book, newest=newest)] == [
+            ("in" if first > 0 else "out", None), ("out", None), ("in", None), ("out", None)]
+        # One minus is too few to say what a minus means here.
+        found = first_rows(book[:3], newest=newest)
+        assert [row[0] for row in found[1:]] == ["out", "in"] and [row[-1] for row in found] == ["direction", None, None]
 
 
 def test_each_account_of_a_table_has_a_first_row_of_its_own():

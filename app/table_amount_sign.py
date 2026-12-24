@@ -2609,7 +2609,7 @@ def decide(facts, unlocated):
         denying = _agreed(signs) == "out" and signs["out"] >= 3
         # Two rows whose balances show a minus as paid, and none that shows otherwise, let the signs speak for the
         # rows no balance reaches: a ledger's first, and the first after a break. Else the others cannot (2026-12-24).
-        vouched = signs["in"] >= 2 and not signs["out"]
+        vouched = not signs["out"] and _plus_shown([fact for fact in others if fact["sign"] == "-"], placed)["in"] >= 2
         unlinked = set()
 
         def unseen(fact):
