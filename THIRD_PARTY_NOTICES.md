@@ -152,22 +152,24 @@ The Agent workbench's terminal tab uses [node-pty](https://github.com/microsoft/
 The Agent workbench ships the upstream DeepSeek Harness installation for its target, as upstream's desktop app does. Besides the packages above, it includes, unmodified:
 
 - LibreOffice Kit (`@deepseek-ai/libreoffice-kit` and its platform build, 0.2.4) for document previews — Mozilla Public License 2.0; LibreOffice is © The Document Foundation and contributors. Source: https://www.libreoffice.org/about-us/source-code/ and the npm packages' own source references.
-- sharp 0.35.5 (Apache-2.0, © Lovell Fuller and contributors) with its platform build and libvips 8.18 (`@img/sharp-libvips-*` 1.3.4) — GNU Lesser General Public License 3.0 or later, © John Cupitt and contributors; loaded dynamically and unmodified, and replaceable by the user under the LGPL. libvips' bundled libraries are listed in the package's `versions.json`.
-- sherpa-onnx 1.13.8 (Apache-2.0, © Xiaomi Corporation) and its platform build, for voice input.
+- sharp 0.35.5 (Apache-2.0, © Lovell Fuller and contributors) with its platform build and libvips 8.18 (`@img/sharp-libvips-*` 1.3.4; on Windows inside `@img/sharp-win32-x64`) — GNU Lesser General Public License 3.0 or later, © John Cupitt and contributors; loaded dynamically and unmodified, and replaceable by the user under the LGPL. libvips' bundled libraries are listed in the package's `versions.json`.
+- sherpa-onnx 1.13.8 (Apache-2.0, © Xiaomi Corporation) and its platform build, for voice input. On Windows its library comes from upstream's own release of the same version without text to speech ([archive](https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-no-tts.tar.bz2)), in place of the npm build, which links espeak-ng (GPL-3.0-or-later). The Windows build carries ONNX Runtime 1.28.2 (MIT, © Microsoft Corporation; its own [third-party notices](https://github.com/microsoft/onnxruntime/blob/v1.28.2/ThirdPartyNotices.txt)).
+- Compiled into the sherpa-onnx library: OpenFst (© Google LLC), kaldifst 1.8.0, kaldi-decoder 0.3.0, kaldi-native-fbank 1.22.3 and simple-sentencepiece 0.7 (these five Apache-2.0), darts-clone 0.32 (BSD-2-Clause, © 2008-2014 Susumu Yata), KISS FFT (BSD-3-Clause, © Mark Borgerding), nlohmann/json 3.12.0 (MIT, © Niels Lohmann), Eigen 3.4.0 (MPL-2.0, unmodified, [source](https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz)) and hclust-cpp (BSD-2-Clause, © 2011 Daniel Müllner, © 2018 Christoph Dalitz). Its Node binding compiles in node-addon-api (MIT, © 2017 Node.js API collaborators).
+- pdf.js 6.3.289 (Apache-2.0, © Mozilla Foundation) for PDF previews, with its embedded character maps, decoders, QuickJS (MIT) and fonts. Among them the Liberation Sans 1.07.4 fonts are under the GNU General Public License v2 with font exceptions ([source](https://packages.debian.org/source/bookworm/fonts-liberation)). The licence texts of these parts and of the libraries in the previous item ship in `resources/licenses/agent-workbench-NOTICES.txt`.
+- The npm packages bundled inside the workbench's client scripts (such as React, Lexical, Shiki, KaTeX, xterm.js, FortuneSheet, ExcelJS and SheetJS), under MIT, ISC, BSD, Apache-2.0 and CC0-1.0, and the 72 syntax grammars Shiki carries under their own authors' licences, among them the HCL grammar (MPL-2.0, © IBM Corp., [source](https://github.com/hashicorp/syntax/blob/2ec7cd10c9d6134e836bf85eb0f5aa010512bff4/syntaxes/hcl.tmGrammar.json)). DOMPurify and JSZip offer a choice and are used under Apache-2.0 and MIT. The full list with licence texts ships in `resources/licenses/agent-workbench-bundled-NOTICES.txt`.
 - koffi 3.1.1 (MIT, © Niels Martignène) and its platform build.
-- The upstream computer-use, terminal and inspector packages (MIT, DeepSeek Harness).
+- The upstream computer-use, terminal and inspector packages (MIT, DeepSeek Harness). The inspector carries the Chrome DevTools front end (BSD-3-Clause, © The Chromium Authors) with its own third-party parts, among them axe-core 4.11.4 (MPL-2.0, [source](https://github.com/dequelabs/axe-core/tree/v4.11.4)); their licence files ship beside them.
 
 Each package keeps its own license files where it ships them; `desktop/harness/runtime/reviewed-packages.tsv` and the stage `manifest.json` list every package, version and declared licence.
 
-The following packages of that installation declare their licence in package.json only (darwin-arm64 stage; other targets ship the matching platform builds). The standard texts of these licences apply: MIT, Apache-2.0, ISC, BSD-2-Clause, BSD-3-Clause, MPL-2.0 and LGPL-3.0-or-later.
+The following packages of that installation declare their licence in package.json only (win32-x64 stage, the released Windows target; other targets ship the matching platform builds). The standard texts of these licences apply: MIT, Apache-2.0, ISC, BSD-2-Clause, BSD-3-Clause, MPL-2.0 and LGPL-3.0-or-later.
 
 - @aws-sdk/credential-provider-http 3.972.90 — Apache-2.0
 - @aws-sdk/credential-provider-login 3.972.95 — Apache-2.0
 - @aws-sdk/nested-clients 3.998.6 — Apache-2.0
 - @earendil-works/pi-ai 1.8.0 — MIT
 - @earendil-works/pi-telemetry 1.8.0 — MIT
-- @img/sharp-libvips-darwin-arm64 1.3.4 — LGPL-3.0-or-later
-- @koromix/koffi-darwin-arm64 3.1.1 — MIT
+- @koromix/koffi-win32-x64 3.1.1 — MIT
 - @xterm/addon-serialize 0.14.0 — MIT
 - @xterm/headless 6.0.0 — MIT
 - brotli 1.3.3 — MIT
@@ -176,8 +178,8 @@ The following packages of that installation declare their licence in package.jso
 - fontkit 2.0.4 — MIT
 - proxy-agent-negotiate 1.1.0 — MIT
 - saxes 6.0.0 — ISC
-- sherpa-onnx-darwin-arm64 1.13.8 — Apache-2.0
 - sherpa-onnx-node 1.13.8 — Apache-2.0
+- sherpa-onnx-win-x64 1.13.8 — Apache-2.0
 
 ## 白板 (JSON Canvas boards)
 

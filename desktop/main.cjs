@@ -554,7 +554,7 @@ else {
       ]) : null);
       const primary = createWindow(true, { chromeVisible: false });
       const primaryContents = windowContents(primary);
-      startup = createStartup(primary, { contentInset: 0, focusContents: primaryContents, appearance: resolvedAppearance(),
+      startup = createStartup(primary, { contentInset: 0, focusContents: primaryContents, focusTop: TITLEBAR_HEIGHT, appearance: resolvedAppearance(),
         onFailure: () => void fail('循迹启动页面无法显示，请关闭后重新打开应用。') });
       await Promise.all([shells.get(primary).loaded, startup.loaded]);
       if (quitting || primary.isDestroyed()) return;
