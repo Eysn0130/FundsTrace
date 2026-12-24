@@ -346,7 +346,11 @@
     if (target.resolutionRevision !== revision || expected.resolutionRevision !== revision) {
       invalidateResolution(); return false;
     }
-    try { await replaceTracked(context, expected.trackedIds, target.trackedIds); }
+    let written = target.trackedIds;
+    try {
+      const receipt = await replaceTracked(context, expected.trackedIds, target.trackedIds);
+      if (Array.isArray(receipt?.tracked_ids)) written = receipt.tracked_ids;
+    }
     catch (error) {
       if (current() && (error.name === 'TypeError' || error.name === 'SyntaxError')) uncertain(context);
       throw error;
@@ -360,7 +364,7 @@
     catch (error) {
       if (current()) {
         try {
-          await replaceTracked(context, target.trackedIds, expected.trackedIds);
+          await replaceTracked(context, written, expected.trackedIds);
           if (current() && window.FundsTableDrafts?.membershipChanged) await refreshRows(context);
         } catch (_) {
           if (!current()) return false;
@@ -373,6 +377,13 @@
     if (!current()) return false;
     if (!read) return false;
     const graph = read.graph;
+    const same = (left, right) => JSON.stringify([...left].sort(order)) === JSON.stringify([...right].sort(order));
+    if (Array.isArray(graph.tracked_ids) && !same(written, target.trackedIds) && same(graph.tracked_ids, written)) {
+      // The ledger changed since: a step whose anchor came back drew what holds now. The history no longer applies.
+      await loadGraph(false, context);
+      if (current()) { invalidateResolution(); applyGraphOverview(); }
+      return false;
+    }
     if (!Array.isArray(graph.tracked_ids)
       || (target.membershipDigest && graph.membership_digest!==target.membershipDigest)
       || JSON.stringify([...graph.tracked_ids].sort(order)) !== JSON.stringify([...target.trackedIds].sort(order))) {
