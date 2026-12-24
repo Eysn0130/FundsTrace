@@ -225,7 +225,7 @@ def test_a_number_written_in_a_column_of_the_party_is_the_party(written):
         assert _reads(written, heading=heading) == "peer_in_unread_column", heading
 
 
-@pytest.mark.parametrize("heading", ["证件号码(查询条件)", "对方账号（查询条件）", "查询对象名称", "本方账户标识", "Account Balance", "账户有效期", "收付标志",
+@pytest.mark.parametrize("heading", ["证件号码(查询条件)", "对方账号（查询条件）", "查询对象名称", "本方账户标识", "Account Balance", "账户余额 Account Balance", "己方账号", "账户有效期", "收付标志",
     "待核列", "", "交易类型", "渠道标识", "证件号码", "客户信息", "交易地点"])
 def test_a_heading_that_names_no_party_means_none_whatever_the_cells_look_like(heading):
     for value in (C, "转账至" + C, "110101199001010011", "6222****0003"):
@@ -250,12 +250,14 @@ def test_every_heading_the_import_knows_the_other_end_by_is_read_in_a_second_col
 
 @pytest.mark.parametrize("heading", [
     "Beneficiary Account", "Counterparty Card", "Payee Full Name", "Counterparty Name / Remark", "收（付）款人名称", "對方賬號", "對方帳號",
-    "对 方 账 号", "收 款 人 名 称", "对方\n账号", "入账方名称", "收票人", "转账对象", "汇入行", "贷方账号", "交易对象"])
+    "对 方 账 号", "收 款 人 名 称", "对方\n账号", "入账方名称", "收票人", "转账对象", "汇入行", "贷方账号", "交易对象",
+    "受款人戶名", "轉出戶名", "借方单位名称", "贷方开户行", "对应户名", "来往户名", "转账户名", "对 方 户 名/备 注", "对 方 账 号/日 期",
+    "Payor Name", "Receiver Name", "Opponent Name", "Other Party Name", "Transferee Name", "Creditor Name"])
 def test_the_party_is_known_by_name_however_the_heading_spells_it(heading):
     assert _reads("丙", heading=heading) == "peer_in_unread_column"
 
 
-@pytest.mark.parametrize("heading", ["账（卡）号", "账卡号", "Account Number", "转账卡号", "付款渠道", "转入转出", "收款/付款方式"])
+@pytest.mark.parametrize("heading", ["账（卡）号", "账卡号", "Account Number", "转账卡号", "付款渠道", "付款结果", "Merchant City", "转入转出", "收款/付款方式"])
 def test_a_heading_of_an_account_or_a_kind_takes_a_number(heading):
     assert _reads(C, heading=heading) == "peer_in_unread_column" and _reads("转账", heading=heading) is None
 

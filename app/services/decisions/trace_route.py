@@ -44,15 +44,17 @@ _OPEN_PEER = {UNVERIFIED: "仍须核对原单上的对方身份。", UNREAD: "�
 # a heading means what it says, whatever its cells look like.
 _HEADING_PARTS = re.compile(r"[\W_及和或与]+")
 # English words stand apart without being parts.
-_ENGLISH_PARTS = re.compile(r"[^\w\s.'-]+")
+_ENGLISH_GAP = re.compile(r"(?<=[a-z0-9])[\s.'-]+(?=[a-z0-9])")
+_TRADITIONAL = str.maketrans("轉銀應來單證憑帐", "转银应来单证凭账")
 _PARTY_HEADING = re.compile(
-    "对方|对手|对端|对象|收款|付款|收方|付方|收票|出票人|交易方|往来|商户|受益|汇款|汇入|汇出|转入|转出|他行|[入出进]账方"
-    "|[借贷]方(?=[户账卡姓名])|counter(?=part|account|name|card|bank)|payee|payer|benefici|recipient|remit|sender|merchant")
-_OWN_HEADING = re.compile("本[方人端]|主端|我[方行]|调单|^(?:own|self)")
-_ACCOUNT_HEADING = re.compile("账[号户]|卡号|[方款]卡|账卡|account|acct|card|iban")
+    "对方|对手|对端|对象|对应(?=[户账单名])|收款|付款|受款|收方|付方|收票|出票人|交易方|往来|来往|商户|受益|汇款|汇入|汇出"
+    "|转入|转出|转账(?=户名|人|方)|他行|[入出进]账方|[借贷]方(?=[户账卡姓名单开行])|counter(?=part|account|name|card|bank)"
+    "|otherparty|opponent|pay(?:ee|er|or)|receiver|recipient|benefici|remit|sender|originator|transfer(?:ee|or)|creditor|debtor|merchant")
+_OWN_HEADING = re.compile("本[方人端]|主端|[我己]方|我行|调单|^(?:own|self|our|my)")
+_ACCOUNT_HEADING = re.compile("(?<!转)账[号户]|卡号|[方款]卡|账卡|account|acct|card|iban")
 _MEMO_HEADING = re.compile("摘要|备注|附言|用途|说明|留言|remark|memo|note|purpose|narrat|descri|summary")
 _FIGURE_HEADING = re.compile("(?<![大小定全差])额(?!外)|手续费|利率|币种|时间|日期|日$|有效期|amount|balance|currency|date|time|fee")
-_KIND_HEADING = re.compile("方式|方向|渠道|种类|标志|标识|类型|类别|状态|type|kind|status|channel|flag")
+_KIND_HEADING = re.compile("方式|方向|渠道|种类|标志|标识|类型|类别|状态|结果|原因|type|kind|status|channel|flag|category|city|result|reason|code")
 _SERIAL_HEADING = re.compile("流水|凭证|传票|日志|批次|订单|单号|序号|编号|行号|代码|网点|机构")
 # The number of a paper, whoever it is addressed to.
 _PAPER_HEADING = re.compile("(?:流水|凭证|传票|日志|批次|订单|单)(?:号码?|编号)?$")
@@ -344,21 +346,24 @@ def _open_peer(row, header, line, own, *, incoming):
 def _party_digits(heading):
     """How many digits make a cell under this heading the other party's number: 0 when any value names the
     party, None when none does. What the data were asked for by ("查询条件") is no party."""
-    heading = table_import._simplified(unicodedata.normalize("NFKC", heading)).casefold().replace("帐", "账")
+    heading = table_import._simplified(unicodedata.normalize("NFKC", heading)).translate(_TRADITIONAL).casefold()
+    heading = _ENGLISH_GAP.sub("", heading)
     whole = "".join(_HEADING_PARTS.split(heading))
     if "查询条件" in whole or "查询对象" in whole:
         return None
-    if table_import._norm(heading) in _PARTY_LABELS or whole in _PARTY_LABELS:
+    if whole in _PARTY_LABELS:
         return 0
     if _BOTH_WAYS.fullmatch(whole):
         return 4
-    parts = [joined for part in (_ENGLISH_PARTS if heading.isascii() else _HEADING_PARTS).split(heading)
-             if (joined := "".join(_HEADING_PARTS.split(part)))]
-    if parts and _BARE_WAY.match(parts[-1]):
-        parts = [part for part in parts[:-1] if not _BARE_WAY.fullmatch(part)] + parts[-1:]
+    # Also with its spaces closed up, alone and as a whole: "对 方 户 名/备 注", "账(卡)号".
+    parts = {whole}
+    for split in (_HEADING_PARTS.split(heading), _HEADING_PARTS.split("".join(heading.split()))):
+        split = [part for part in split if part]
+        if split and _BARE_WAY.match(split[-1]):
+            split = [part for part in split[:-1] if not _BARE_WAY.fullmatch(part)] + split[-1:]
+        parts.update(split)
     found = []
-    # The whole as well: "对 方 账 号", "账(卡)号".
-    for part in {*parts, whole}:
+    for part in parts:
         party, account = _PARTY_HEADING.search(part), _ACCOUNT_HEADING.search(part)
         if (_FIGURE_HEADING.search(part) or not party and _OWN_HEADING.search(part) or _PAPER_HEADING.search(part) and not account
                 or _MEMO_HEADING.search(part) and not (account or re.search("户名|名称|全称|姓名|信息|name", part))):
