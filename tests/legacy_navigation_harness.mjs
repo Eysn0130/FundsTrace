@@ -2646,16 +2646,21 @@ test('saved mixed edge types, bends and label geometry survive redraw and full s
       {source:'SYN-HUB',target:'SYN-00001',type:'polyline',controlPoints:[{x:7,y:8}]},
       {source:'SYN-HUB',target:'SYN-00002',type:'quadratic'},
       {source:'SYN-HUB',target:'SYN-HUB',type:'loop'}]});renderGraph();`);
-  assert.equal(h.element('#edgeTypeSel').disabled,true,'object formatting requires a selected relationship');
   const globalType=h.run('state.edgeType');
+  assert.equal(h.element('#edgeTypeSel').disabled,false,'with no relationship selected the control names the line of the whole canvas');
+  assert.equal(h.element('#edgeTypeSel').value,globalType);assert.equal(h.element('#edgeTypeSel').title,'全部关系线型');
   let snapshot=await h.run('window.__collectSnapshot({scope:"all"})');
   assert.deepEqual(Array.from(snapshot.edges,edge=>edge.type),['line','polyline','quadratic','quadratic','loop']);
   assert.deepEqual(JSON.parse(JSON.stringify(snapshot.edges[1].controlPoints)),[{x:7,y:8}]);
   assert.equal(snapshot.edges[0].lx,123.25);assert.equal(snapshot.edges[0].label,'¥10,000,000,000,000,000.01\nUSD 0.01\n2笔');
   h.element('#edgeTypeSel').onchange({target:{value:'line'}});
   snapshot=await h.run('window.__collectSnapshot({scope:"all"})');
-  assert.deepEqual(Array.from(snapshot.edges,edge=>edge.type),['line','polyline','quadratic','quadratic','loop'],
-    'an unselected control cannot replace saved per-edge types');
+  assert.deepEqual(Array.from(snapshot.edges,edge=>edge.type),['line','polyline','quadratic','line','loop'],
+    'an unselected control changes the canvas line and cannot replace saved per-edge types');
+  assert.equal(h.run('state.edgeType'),'line');assert.equal(snapshot.display.edgeType,'line');
+  h.element('#edgeTypeSel').onchange({target:{value:globalType}});
+  snapshot=await h.run('window.__collectSnapshot({scope:"all"})');
+  assert.deepEqual(Array.from(snapshot.edges,edge=>edge.type),['line','polyline','quadratic','quadratic','loop']);
   h.run('selectItem(state.graph.getEdges()[2])');
   assert.equal(h.element('#edgeTypeSel').disabled,false);
   assert.equal(h.element('#edgeTypeSel').value,'quadratic');
