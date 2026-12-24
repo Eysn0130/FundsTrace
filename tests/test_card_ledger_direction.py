@@ -168,6 +168,16 @@ def test_an_ordinary_ledger_keeps_its_signs(client, make_case):
         assert sorted(flows) == booked, name
 
 
+def test_the_balance_of_a_contract_account_says_what_the_signs_mean(client, make_case):
+    """合约账户余额 is the balance of the account: with it a table under a card number needs no other word."""
+    headers = ["合约编号", "卡号", "客户名称", "交易日期", "交易时间", "交易金额", "合约账户余额", "对手账号", "对手方客户名称"]
+    flows, records = _way(client, make_case, "contract balance", headers, [
+        ["SYN-1", DEBIT, "合成客户", "20260105", "100000", "500.00", "500.00", SHOP, "合成甲"], ["SYN-1", DEBIT, "合成客户", "20260106", "100000", "-120.00", "380.00", SHOP, "合成乙"],
+        ["SYN-1", DEBIT, "合成客户", "20260107", "100000", "-80.00", "300.00", SHOP, "合成丙"]])
+    assert sorted(flows) == [(False, "120.00"), (False, "80.00"), (True, "500.00")]
+    assert not any("amount_sign_question" in item["details"] for item in records.values())
+
+
 def test_a_reversal_without_its_original_in_a_bill_counts_by_its_sign(client, make_case):
     flows, records = _read(client, make_case, "r4", _bill([
         ("20260105", "合成甲", "75.00", "消费"), ("20260106", "合成乙", "30.00", "消费"), ("20260107", "合成丙", "-99.00", "消费撤销"),

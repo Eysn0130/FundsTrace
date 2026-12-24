@@ -155,7 +155,8 @@ def split_suffixes():
 
 
 def own_counterparty():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (8, 9, 10) or _FIXED.get()
+    # A closed bank layout keeps the own number at both ends: own_transfers counts the row once, the way it was read.
+    return _ACTIVE.get() is True or _ACTIVE.get() in (8, 9, 10)
 
 
 def whole_own_number():

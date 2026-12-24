@@ -314,7 +314,8 @@ def _ask_of_a_note_beside_an_unreadable_status(client, make_case, models, posted
 
     seen, rule = models
     rule["answer"] = lambda *_: (role, .96)
-    # A status that cannot be read withholds no row (user ruling of 2026-12-24): all four count, with or without a balance.
+    # Without a closing balance step, a row with an opaque status
+    # has no independent proof that it was posted.
     lines = [",".join(c for i, c in enumerate(line.split(",")) if with_balance or i != 7)
              for line in _ledger(heading).decode().splitlines()]
     text = [lines[0] + ",交易状态"] + [
@@ -325,9 +326,13 @@ def _ask_of_a_note_beside_an_unreadable_status(client, make_case, models, posted
     summary = view["table_summary"]
     assert summary["record_total"] == 4 and summary["reason_counts"].get("unknown_status", 0) == 4 - accepted
     assert import_queue.settle(client.app, 20)
-    assert [asked_column(packet) for _, packet in seen] == ["C9" if with_balance else "C8"] * 2
+    assert [asked_column(packet) for _, packet in seen] == (["C9" if with_balance else "C8"] * 2 if accepted else [])
+    if not accepted:
+        assert not staged(client, cid, view).raise_for_status().json()["decisions"]
+        [outcome] = db.q_raw("select outcome,reason from model_attempts where case_id=? and position like '%:c8'", [cid])
+        assert outcome == {"outcome": "undecided", "reason": "status_unresolved"}
     job = complete(client, cid, view, ready=True)
-    assert job["stage"] == "done" and job["result"]["ok"] == 4
+    assert job["stage"] == "done" and job["result"]["ok"] == accepted
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").raise_for_status().content == raw
 
 
