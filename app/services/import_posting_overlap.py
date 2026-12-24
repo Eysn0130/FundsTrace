@@ -594,7 +594,8 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # export may repeat the new observation after its older support is gone.
 # v9: Check optional summary readings and the issuer’s 交易唯一编码.
 # v10: a cell that is "nan" alone (any case, outer spaces) is a placeholder.
-POSTING_IDENTITY_VERSION = 10
+# v11: number cells nobody can compare leave the balance after the posting to tell (_same_balance_posting).
+POSTING_IDENTITY_VERSION = 11
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"

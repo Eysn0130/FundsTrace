@@ -181,6 +181,33 @@ def test_a_dedicated_family_copy_after_a_package_is_told_by_its_balance(client, 
     assert {(record["disposition"], record["reason_code"]) for record in again} == {("duplicate", "transaction_valid")}
 
 
+def test_a_copy_held_before_its_balance_was_read_is_a_duplicate_after_the_upgrade(client, database, make_case, monkeypatch):
+    """Held as number unknown under posting-identity-v10; read again it is one more print, and no money moves."""
+    from app import case_packages
+    from app.services import import_posting_overlap as overlap, upgrade_reread
+    case = make_case("held before")
+    send(client, case, "alone", [("a.csv", feedback_table(COLS31, True))])
+    restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
+    with monkeypatch.context() as old:
+        old.setattr(overlap, "_same_balance_posting", lambda *args, **kwargs: None)
+        old.setattr(overlap, "POSTING_IDENTITY_VERSION", 10)
+        old.setattr(overlap, "POSTING_IDENTITY_READING", overlap.POSTING_IDENTITY_READING.replace("v11", "v10"))
+        held = send(client, restored, "alone", [("b.csv", feedback_table(COLS31, False))])
+    assert {(row["disposition"], row["reason_code"]) for row in held} == {("unresolved", "overlap_number_unknown")}
+    database.x("update case_rereads set generation=27 where case_id=?", [restored])
+    before = money(client, restored)
+
+    def dispositions():
+        return {row["disposition"] for row in database.q_raw("""select r.disposition from import_records r
+            join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+            join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
+            where r.case_id=? and s.filename='b.csv'""", [restored])}
+    assert dispositions() == {"unresolved"}
+    assert upgrade_reread.run_pending()["reread"] == 1
+    assert dispositions() == {"duplicate"} and money(client, restored) == before == (2, [{"currency": "CNY", "amount": "120.00"}])
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+
+
 @pytest.mark.parametrize("change,twice,there,same", [
     ({}, False, {}, True), ({"trade_no": ""}, False, {}, True), ({"balance": "101.00"}, False, {}, False),
     ({"balance": None}, False, {}, False), ({"seconds": False}, False, {}, False),
