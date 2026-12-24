@@ -90,6 +90,13 @@ def test_a_minus_no_balance_reads_counts_and_is_asked_about(client, make_case, w
     assert not asked or details["possible_reversal_reason"].endswith("可能是退回的款项"), why
 
 
+def test_a_minus_of_an_amount_paid_before_counts_and_is_asked_about(client, make_case):
+    """The ledger writes a balance and paid the same amount: 出 and its minus still agree (maintainer, 2026-12-04)."""
+    rows = [_row("08:00:00", "5.00", "进", "105.00", party=C), _row("09:00:00", "20.00"), _row("10:00:00", "-20.00")]
+    _, flows, records = _read(client, make_case, rows, HEADERS)
+    assert flows.count((A, B, "20.00")) == 2 and "possible_reversal_pair" in records[4]["details"]
+
+
 @pytest.mark.parametrize("columns", ["plain", "strict"])
 def test_a_minus_beside_a_receipt_waits_and_says_why(client, make_case, columns):
     """The sign and the flag contradict each other and no balance settles it: never guessed (maintainer, 2026-12-04)."""
