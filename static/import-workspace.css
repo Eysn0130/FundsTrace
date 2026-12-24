@@ -453,7 +453,7 @@
 .funds-trace .ft-reconcile > div { min-width:0; }
 .funds-trace .ft-reconcile dt { color:var(--ft-muted); font-size:12px; line-height:18px; }
 .funds-trace .ft-reconcile dd { margin:0; font-size:16px; font-weight:600; line-height:24px; font-variant-numeric:tabular-nums; }
-.funds-trace .ft-reconcile dd > span { display:block; font-size:13px; line-height:20px; white-space:nowrap; }
+.funds-trace .ft-reconcile dd > span { display:block; color:inherit; font-size:13px; line-height:20px; white-space:nowrap; }
 .funds-trace .ft-reconcile dd > small { margin-left:4px; color:var(--ft-muted); font-size:12px; font-weight:400; }
 .funds-trace .ft-member-failure-detail { display:block; color:var(--ft-muted); font-size:12px; line-height:18px; overflow-wrap:anywhere; }
 .funds-trace .ft-material-hash { display:flex; align-items:center; gap:8px; min-width:0; }
