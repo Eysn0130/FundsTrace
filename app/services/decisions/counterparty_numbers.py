@@ -319,6 +319,8 @@ def _aliases(case_id):
 
     return db.q_raw("""select a.card,a.account,exists(
             select 1 from card_account_bindings b where b.case_id=a.case_id
+              and b.card=a.card and b.account=a.account)
+          or exists(select 1 from registered_cards b where b.case_id=a.case_id
               and b.card=a.card and b.account=a.account) as original
         from card_account_aliases a where a.case_id=?
         union select raw_account,account,false from resolution_subject_aliases where case_id=?

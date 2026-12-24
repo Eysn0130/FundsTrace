@@ -4090,7 +4090,8 @@ def _card_bindings(case_id, cards):
     """``{card: {account}}`` the tables of the case state beside each of these numbers."""
     bound = defaultdict(set)
     if cards:
-        for row in db.q_raw("""select card,account from card_account_bindings
+        for row in db.q_raw("""select card,account from (select case_id,card,account from card_account_bindings
+                union all select case_id,card,account from registered_cards)
                 where case_id=? and card in (select unnest(?::varchar[]))""", [case_id, sorted(cards)]):
             bound[row["card"]].add(row["account"])
     return bound

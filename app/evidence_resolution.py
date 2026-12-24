@@ -28,7 +28,7 @@ from .table_import import PAYMENT_SOURCE_PROFILE, CSV_TAIL_FINANCIAL_PROFILES, D
 POLICY = "typed-account-evidence-v1"
 # Raised with every change to what this projection concludes, the number, placeholder and pair rules it
 # reads included: accounts that no changed source touches keep their stored rows (resolution_delta).
-CARD_PROJECTION = "endpoint-cards-v9-one-number-one-account"
+CARD_PROJECTION = "endpoint-cards-v10-one-node-per-card"
 _SCOPED_EQUAL_REASON = "scoped_equal_account_card_declaration"
 DETAIL_FIELD = "resolution_evidence"
 TRIAL_LEAF_OCCURRENCE_PREFIX = "trial-leaf:"
@@ -742,11 +742,20 @@ def _compute(evidence, *, collect_endpoints=True, staging=None):
     return _project(evidence, collect_endpoints, staging)
 
 
+def own_ledger_numbers(case_id):
+    """The numbers the case's records name as their own account, those of plain tables (no typed evidence) too."""
+    return {number for row in db.q_raw("""select distinct c.account_value number from import_identity_cells c
+        join flow_sources f on f.case_id=c.case_id and f.source_id=c.source_id and f.source_row=c.record_no
+        where c.case_id=? and c.side='self' and coalesce(c.account_value,'')<>''""", [case_id])
+        for number in (row["number"], account_keys.spelling_key(row["number"])) if number}
+
+
 def _project(evidence, collect_endpoints, staging):
+    named_own = own_ledger_numbers(evidence.case_id) if isinstance(evidence, _CaseEvidence) else ()
     evidence = contextualize(evidence)
     card_targets, scoped_card_targets, parent_claims = defaultdict(set), defaultdict(set), []
     declarations = []
-    explicit_accounts, stated_accounts, own_ledgers, source_conflicts = set(), set(), set(), 0
+    explicit_accounts, stated_accounts, own_ledgers, source_conflicts = set(), set(), set(named_own), 0
     has_scoped_card = False
     for source_id, position, flow_id, data in evidence:
         source_conflicts += bool(data.get("_source_scope_conflict"))
@@ -932,6 +941,12 @@ def _project(evidence, collect_endpoints, staging):
                         number, card, reason = "", carrier, "card_ledger_undetermined"
                     else:
                         number, card, reason, ambiguity = carrier, "", "mixed_identifier_undetermined", True
+                written = number, card
+                if (not mixed and card in ("", number) and number not in own_ledgers and _whole_number(number)
+                        and len(card_ledgers.get(number, ())) == 1 and number not in card_ledgers[number]):
+                    # A full number that keeps no ledger and is registered as one account's card is that card,
+                    # also in a column of counterparty accounts.
+                    number, card = "", number
                 scoped_equal = False
                 if not number:
                     targets = card_targets.get((bank, card), set())
@@ -948,6 +963,8 @@ def _project(evidence, collect_endpoints, staging):
                         number, reason = next(iter(targets)), "account_card_declaration"
                     elif not targets and card_account(card):
                         number, reason = card_account(card), "account_card_declaration"
+                    if not number:
+                        number, card = written
                 if collect_endpoints and (reason == _SCOPED_EQUAL_REASON) != scoped_first:
                     continue
                 kind = "identifier" if ambiguity else "subaccount" if (bank, number) in subaccounts else "account" if number else "card"
@@ -1028,6 +1045,8 @@ def _project(evidence, collect_endpoints, staging):
             target["unregistered_cards"] = beside
         if target["entity_id"] in own_ledgers and card_ledgers.get(target["entity_id"], set()) - {target["entity_id"]}:
             target["own_ledger"] = True
+        if folded := [card for card in target["cards"] if card not in own_ledgers and card_account(card) == target["entity_id"]]:
+            target["folded_cards"] = folded
         target["reliable_cards"] = sorted(target["reliable_cards"])
         target["names"] = sorted(target["names"])
         # Use the typed ledger number. Source associations do not establish
@@ -1095,7 +1114,7 @@ def rebuild(case_id):
         # decoded journal during persistence duplicates the entire case.
         del evidence
         subject_aliases = _subject_aliases(entities)
-        for table in ("resolved_endpoints", "resolution_entities", "resolution_subject_aliases"):
+        for table in ("resolved_endpoints", "resolution_entities", "resolution_subject_aliases", "registered_cards"):
             db.x(f"delete from {table} where case_id=?", [case_id])
         _insert_entities(case_id, entities)
         _insert_endpoints(case_id, endpoints)
@@ -1126,6 +1145,9 @@ def _summary(entities, endpoints, unresolved, conflicts, auxiliary, records):
 
 
 def _insert_entities(case_id, entities):
+    cards = [(card, item["entity_id"]) for item in entities for card in item.get("folded_cards", ())]
+    if cards:
+        db.x("insert into registered_cards select ?,unnest(?::varchar[]),unnest(?::varchar[])", [case_id, *map(list, zip(*cards))])
     if entities:
         _insert_projection("resolution_entities", ["case_id", "entity_id", "kind", "account_number", "display_account", "bank", "details_json"],
                            ([case_id, item["entity_id"], item["kind"], item["account_number"], item["display_account"], item["bank"], _json(item)] for item in _consume_projection(entities)))
@@ -1227,6 +1249,9 @@ def _subject_aliases(entities):
             for card in registered[item["entity_id"]] if settled else ():
                 for kind in ("card",) if card in own_ledgers else ("card", "identifier"):
                     candidates[_entity_id(bank, kind, card)].add(item["entity_id"])
+        # A card that keeps no ledger was a node by its number while no register held it.
+        for card in item.get("folded_cards", ()):
+            candidates[card].add(item["entity_id"])
     return sorted((alias, next(iter(targets))) for alias, targets in candidates.items() if len(targets) == 1)
 
 
@@ -1402,6 +1427,7 @@ def registry(case_id):
             item.pop("banks", None)
             item.pop("unregistered_cards", None)
             item.pop("own_ledger", None)
+            item.pop("folded_cards", None)
         return {"case_id": str(cid), "resolution": summary(cid), "entities": items}
 
 

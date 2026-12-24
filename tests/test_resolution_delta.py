@@ -9,7 +9,8 @@ from test_cross_source_support import withdraw
 from test_folder_evidence import accepted, account, table, transaction
 
 TABLES = {"resolution_entities": "*", "resolved_endpoints": "*", "resolution_subject_aliases": "*", "resolution_state": "*",
-          "resolution_inputs": "*", "resolution_projection_versions": "*"}
+          "resolution_inputs": "*", "resolution_projection_versions": "*",
+          "registered_cards": "*", "resolution_own_numbers": "*"}
 WHOLE = [f"62220000{index:08}" for index in range(70)]
 ODD = ["10086", "0012", "6222****0018", "SYN-A", "000000", "无", "null", "--", "N/A", "0"]
 NEAR = [WHOLE[index:index + 5] for index in range(0, 70, 5)]
@@ -151,9 +152,24 @@ class Case:
         self.db.x("update import_records set details_json=? where case_id=? and source_id=? and record_no=?",
                   [item["details"], self.cid, source, item["no"]])
 
+    def plain(self):
+        """A plain table, without typed evidence, comes or goes: it keeps a ledger under a number a register names."""
+        cards = [item["evidence"]["card"] for held in self.sources.values() for item in held["records"] if item["role"] == "account"]
+        source, number = "plain", self.random.choice([card for card in cards if card] or WHOLE)
+        if self.db.q_raw("select 1 from flow_sources where case_id=? and source_id=?", [self.cid, source]):
+            self.db.x("delete from flow_sources where case_id=? and source_id=?", [self.cid, source])
+            return
+        self.flow += 1
+        self.db.x("delete from import_identity_cells where case_id=? and source_id=?", [self.cid, source])
+        self.db.x("insert into flow_sources values (?,?,1,?,'imported')", [self.cid, source, self.flow])
+        self.db.x("""insert into import_identity_cells(case_id,source_id,record_no,side,account_value)
+            values (?,?,1,'self',?)""", [self.cid, source, number])
+
     def step(self):
         r = self.random
-        for _ in range(r.choice((1, 1, 1, 2))):
+        if r.random() < .4:
+            self.plain()
+        for _ in range(r.choice((0, 1, 1, 1, 2))):
             what = r.random()
             if what < .5:
                 self.add()

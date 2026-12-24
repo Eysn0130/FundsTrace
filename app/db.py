@@ -1010,6 +1010,16 @@ create table if not exists resolution_inputs (
     case_id integer not null, source_id varchar not null, digest varchar not null, journal varchar not null,
     primary key (case_id, source_id)
 );
+-- The numbers that records name as their own account when the projection was stored (resolution_delta).
+create table if not exists resolution_own_numbers (
+    case_id integer not null, number varchar not null,
+    primary key (case_id, number)
+);
+-- Cards the account register gives to one account and no record keeps a ledger under: derived with the projection.
+create table if not exists registered_cards (
+    case_id integer not null, card varchar not null, account varchar not null,
+    primary key (case_id, card)
+);
 create table if not exists resolution_subject_aliases (
     case_id integer not null, raw_account varchar not null, account varchar not null,
     primary key (case_id, raw_account)

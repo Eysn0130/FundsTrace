@@ -256,6 +256,8 @@ def install_source_views(connection):
     # A user's "same" answer about a payment to such a number and the receipt
     # on an own account states the alias too (mirror_card_aliases, F34 ruling
     # of 2026-12-04); with the answer withdrawn or replaced, it is gone.
+    # So does the account register for a card that keeps no ledger of its own
+    # (registered_cards, evidence_resolution), as it does for typed endpoints.
     # Both numbers are read by their spelling key (F15, account_keys).
     connection.execute("""create or replace view card_account_bindings as
         select distinct c.case_id,coalesce(k.account,c.own_card) card,coalesce(a.account,c.own_account) account
@@ -267,14 +269,16 @@ def install_source_views(connection):
     connection.execute("""create or replace view card_account_aliases as
         select case_id,card,min(account) account from (
             select case_id,card,account from card_account_bindings
-            union all select case_id,card,account from mirror_card_aliases)
+            union all select case_id,card,account from mirror_card_aliases
+            union all select case_id,card,account from registered_cards)
         group by case_id,card having count(distinct account)=1""")
     # A card stated beside two or more accounts names none of them (above); it
     # waits for review rather than silently staying its own node (I1). Read only.
     connection.execute("""create or replace view card_account_conflicts as
         select case_id,card,list(distinct account order by account) accounts from (
             select case_id,card,account from card_account_bindings
-            union all select case_id,card,account from mirror_card_aliases)
+            union all select case_id,card,account from mirror_card_aliases
+            union all select case_id,card,account from registered_cards)
         group by case_id,card having count(distinct account)>1""")
     # Aggregate before joining a flow reader: aliases must not multiply money
     # rows. Multiple cards for one posting/owner have no preferred card.

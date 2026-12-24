@@ -76,7 +76,7 @@ def _digests(case_id):
 
 
 def remember(case_id, digests=None):
-    """Keep what each source contributed to the projection just stored."""
+    """Keep what each source, and the own accounts of plain tables, contributed to the projection just stored."""
     if digests is None:
         _read_inputs(case_id)
         digests = _digests(case_id)
@@ -86,6 +86,8 @@ def remember(case_id, digests=None):
         contributed, journals = zip(*digests.values())
         db.x("insert into resolution_inputs select ?,unnest(?::varchar[]),unnest(?::varchar[]),unnest(?::varchar[])",
              [case_id, list(digests), list(contributed), list(journals)])
+    db.x("delete from resolution_own_numbers where case_id=?", [case_id])
+    db.x("insert into resolution_own_numbers select ?,unnest(?::varchar[])", [case_id, sorted(e.own_ledger_numbers(case_id))])
 
 
 def _stands(case_id):
@@ -132,6 +134,7 @@ class Touched(e._CaseEvidence):
         db.x("""delete from resolution_subject_aliases where case_id=$case_id and account in (select entity_id
             from resolution_entities where case_id=$case_id and account_number in (select token from _resolution_touched))""", {"case_id": case_id})
         db.x("delete from resolution_entities where case_id=? and account_number in (select token from _resolution_touched)", [case_id])
+        db.x("delete from registered_cards where case_id=? and account in (select token from _resolution_touched)", [case_id])
         entities = [item for item in entities if item["account_number"] in self.numbers]
         e._insert_aliases(case_id, e._subject_aliases(entities))
         e._insert_entities(case_id, entities)
@@ -211,6 +214,10 @@ def _widen(case_id, changed, rewritten):
         select token from ({_written('_resolution_gone')})
         union select w.token from _resolution_written w where w.owner in (select flow_id from _resolution_flows)
             or w.owner in (select owner from _resolution_input where source_id in (select unnest(?::varchar[])))""", [changed])
+    # A registered card that a plain table begins or ceases to keep a ledger under.
+    db.x("""insert into _resolution_touched select distinct declared[2] from _resolution_input where role='account' and (
+        declared[2] in (select unnest($now::varchar[])) <> (declared[2] in (select number from resolution_own_numbers where case_id=$case_id)))
+        and declared[2] not in (select token from _resolution_touched)""", {"now": sorted(e.own_ledger_numbers(case_id)), "case_id": case_id})
     while db.q_raw("""insert into _resolution_touched select distinct w.token from _resolution_written w
             where exists(select 1 from _resolution_written t semi join _resolution_touched using(token) where t.owner=w.owner and t.side=w.side)
               and not exists(select 1 from _resolution_touched t where t.token=w.token) returning 1"""):
