@@ -203,7 +203,7 @@ def build_report(case_id, results, case_info):
         date_only = cases.get(name, {}).get("date_only_observations", 0)
         missing = cases.get(name, {}).get("unassessed_observations", 0) - date_only
         if date_only:
-            add(f'<p class="note">{names[name]}：{date_only:,} 条观察只有日期、没有具体时刻，未参与按时刻的候选计算；仍保留在来源资金范围中。</p>')
+            add(f'<p class="note">{names[name]}：{date_only:,} 条观察只写日期或零点，未参与按时刻的候选计算；仍保留在来源资金范围中。</p>')
         if missing:
             add(f'<p class="note">{names[name]}：{missing:,} 条观察缺少本规则所需的有效金额或时间，未参与候选计算；仍保留在来源资金范围中。</p>')
 

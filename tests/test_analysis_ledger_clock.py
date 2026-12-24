@@ -148,7 +148,7 @@ def test_date_only_credit_gives_no_minute_delay_or_proved_order(client, make_cas
     unknown_time = int(credit_time[11:] in ("", "00:00:00"))
     assert result["fast_flows"]["unassessed_observations"] == unknown_time
     assert result["fast_flows"]["date_only_observations"] == unknown_time
-    assert ("快进快出容差配对：1 条观察只有日期、没有具体时刻" in html) == bool(unknown_time)
+    assert ("快进快出容差配对：1 条观察只写日期或零点" in html) == bool(unknown_time)
     assert "缺少本规则所需的有效金额或时间" not in html
 
 

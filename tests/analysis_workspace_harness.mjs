@@ -1115,7 +1115,7 @@ test('observations left out for want of a time of day are told apart from those 
     h.network(() => value); await h.run('run()');
     return h.element('results').textContent;
   };
-  const dateOnly = /694 条流水只有日期、没有具体时刻，未参与按时刻的分析。/, lacking = /条流水缺少有效金额或时间，未参与分析。/;
+  const dateOnly = /694 条流水只写日期或零点，未参与按时刻的分析。/, lacking = /条流水缺少有效金额或时间，未参与分析。/;
   let text = await shown({ unassessed_observations: 694, date_only_observations: 694 });
   assert.match(text, dateOnly); assert.doesNotMatch(text, lacking);
   text = await shown({ unassessed_observations: 696, date_only_observations: 694 });

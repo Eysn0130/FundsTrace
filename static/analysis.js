@@ -414,7 +414,7 @@ function renderResultCategory(name) {
   $('#analysisScopeNote').textContent = `${name === 'paths' ? '按交易段累加，非去重本金。' : ''}`;
   let content = '';
   const dateOnly = value.date_only_observations || 0, lacking = (value.unassessed_observations || 0) - dateOnly;
-  const deferredNote = (dateOnly ? `${count(dateOnly)} 条流水只有日期、没有具体时刻，未参与按时刻的分析。` : '')
+  const deferredNote = (dateOnly ? `${count(dateOnly)} 条流水只写日期或零点，未参与按时刻的分析。` : '')
     + (lacking ? `${count(lacking)} 条流水缺少有效金额或时间，未参与分析。` : '');
   const boundedScope = deferredNote + (value.truncated ? '已达上限，可能还有未列出的结果。' : '');
   if (name === 'cycles') {
