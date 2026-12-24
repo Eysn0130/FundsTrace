@@ -208,7 +208,7 @@ def path_result(case_id, body, path, by_id, *, budget=None):
         return unavailable("path_has_no_internal_ledger")
     if len(accounts) > 20:
         return unavailable("path_account_resource_limit", limited=True)
-    if currency.strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES:
+    if principal_ledger.unknown_currency(currency):
         return unavailable("currency_evidence_unknown")
     steps = path.get("steps", [])
     if len(steps) < 2:

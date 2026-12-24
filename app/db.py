@@ -1513,7 +1513,8 @@ def con():
                       where (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='') {scope('l')}
                     )
                     select f.* from {rows} f
-                    anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id"""
+                    anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
+                    anti join ({source_ledger.open_currency_twins_sql(case)}) twin on twin.case_id=f.case_id and twin.flow_id=f.id"""
                     chosen = f"where f.case_id={case}" if case is not None else ""
                     if not cancellations:
                         return f"with {nonfinancial} {chosen}"

@@ -74,8 +74,8 @@ import re
 import unicodedata
 
 
-VERSION = 12
-POLICY = "table-structure-reading-v12"
+VERSION = 13
+POLICY = "table-structure-reading-v13"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -95,6 +95,7 @@ PLAN_FLAG = "_table_structure_read"
 # v12 keeps each column to what its heading says (F84): two writings of one
 # name, bank or number, a mark for no entry (无, NULL, -) and a side left blank
 # no longer withhold a row.
+# v13 counts a row whose currency nobody can read, that currency open as written.
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
 _REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10)
@@ -103,7 +104,7 @@ _REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10)
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
             "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6",
             "table-structure-reading-v7", "table-structure-reading-v8", "table-structure-reading-v9",
-            "table-structure-reading-v10", "table-structure-reading-v11", POLICY)
+            "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then

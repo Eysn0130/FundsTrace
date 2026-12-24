@@ -497,6 +497,37 @@ def install_visible_view(connection, projection_sql):
         projection_sql.replace("from source_effective_flows f", "from source_visible_flows f")))
 
 
+def open_currency_twins_sql(case=None):
+    """(case_id, flow_id, kept_id): a posting whose currency nobody can read (01) that another original of the case
+    prints with its currency named: one posting, read as the original that names it.
+
+    The same own account, transaction number, moment, amount, balance and way, out of no common original, and a
+    number or a clock to tell it by: two accounts of one number may open with the same sum on one day. Several alike
+    are matched one to one, and nothing is where the others name two currencies. Read from the records as they
+    stand, whichever came first, so that withdrawing the one that names it brings the other back."""
+    from .principal_ledger import KNOWN_CURRENCIES
+    known = "(" + ",".join(f"'{name}'" for name in KNOWN_CURRENCIES) + ")"
+    chosen = f"and case_id={case}" if case is not None else ""
+    facts = ("case_id,self_account own,coalesce(trade_no,'') number,coalesce(trade_time_utc,trade_time) moment,trade_time_utc is not null zoned,"
+             "amount,balance,self_account=payer_account paid")
+    keys = "case_id,own,number,moment,zoned,amount,balance,paid"
+    return f"""
+        with open_prints as materialized (
+          select *,row_number() over (partition by {keys} order by id) nth from (select id,{facts} from flows
+            where upper(trim(coalesce(currency,''))) not in {known} and trim(coalesce(currency,''))<>'' and amount>0
+              and balance is not null and coalesce(self_account,'')<>'' and trade_time is not null
+              and (coalesce(trade_no,'')<>'' or trade_time<>date_trunc('day',trade_time)) {chosen})
+        ), named_prints as materialized (
+          select n.*,row_number() over (partition by {keys},currency order by id) nth from (select id,currency,{facts} from flows
+            where currency in {known} and exists (select 1 from open_prints) {chosen}) n
+          semi join open_prints o using({keys})
+        )
+        select o.case_id,o.id flow_id,min(n.id) kept_id from open_prints o join named_prints n using({keys},nth)
+        where not exists (select 1 from flow_sources a join flow_sources b on b.case_id=a.case_id and b.source_id=a.source_id
+          where a.case_id=o.case_id and a.flow_id=o.id and b.flow_id=n.id)
+        group by o.case_id,o.id having count(distinct n.currency)=1"""
+
+
 def source_visible_sql(flows="flows", ledger="source_ledger_index", effective="source_effective_flows"):
     # The own card is the one the projection reads anyway (self_source_card, with_counter_sql);
     # joined here too, every reader of either view would derive it twice.

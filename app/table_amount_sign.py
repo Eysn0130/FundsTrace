@@ -975,7 +975,7 @@ def placeholder_number(number):
 
 def _book(fact):
     """One own account and currency of one file, whichever printed header a row stands under."""
-    return fact["path"], fact["own"], fact["currency"]
+    return fact["path"], fact["own"], fact["currency"] or fact.get("open_currency") or ""
 
 
 def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
@@ -1800,6 +1800,22 @@ def _stands_before(ledger):
               [rows, rows[::-1]])
     return max(sum(Decimal(fact["balance"]) + _written(fact) == Decimal(after["balance"])
                    for fact, after in zip(order, order[1:])) for order in orders)
+
+
+def one_currency(facts):
+    """Take the currency nobody can read from the rows of an account whose table writes another beside it, and return
+    the (path, header) they stand under. One balance column may then run through both, and the rows of either
+    alone would close by chance."""
+    written = defaultdict(set)
+    for fact in facts:
+        written[fact["path"], fact["own"]].add(fact["currency"])
+    regions = set()
+    for fact in facts:
+        if fact.get("open_currency") and len(written[fact["path"], fact["own"]]) > 1:
+            fact["currency"] = ""
+            if fact["sign"] != "0":
+                regions.add((fact["path"], fact["header"]))
+    return regions
 
 
 def flagged_books(facts):
