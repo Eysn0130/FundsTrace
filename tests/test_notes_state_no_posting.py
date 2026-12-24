@@ -398,9 +398,40 @@ def test_a_statement_alone_below_the_last_payment_holds_in_any_column_but_the_pa
         line = [statement if name == heading else "" for name in FOOT]
         expected = 3 if heading == "备注" else booked
         assert (footed(line), footed(["2026-07-31", *line[1:]])) == (expected, expected), heading
+        if heading != "备注":  # Whatever else the line holds.
+            for other, text in (("备注", "制表人：张三"), ("交易网点", "第1页"), ("凭证号", "3笔"), ("交易金额", "630"), ("本方账号", OWN), ("收付标志", "出")):
+                if other != heading:
+                    assert footed([text if name == other else cell for name, cell in zip(FOOT, line)]) == booked, (heading, other)
+    for heading in ("对方户名", "交易网点"):
+        for statement in ("币别：美元", "Currency：USD", "开户币种：美元", "注意：以上金额为美元", "（说明）：以上金额为美元", "备注一：以上金额为美元"):
+            assert footed([statement if name == heading else "" for name in FOOT]) == 0, statement
+    for name in ("美元户", "(美元)", "有限公司", "本田汽车", "单位往来款户", "有限公司：美元户", "户名：美元户"):  # A wrapped name.
+        assert footed([name if column == "对方户名" else "" for column in FOOT]) == 3
     # A name and a remark wrapped together, and a row that is a payment, state nothing.
     assert footed(["", "", "", "有限公司", "", "", "", "", "", statement]) == 3
     assert footed(["2026-07-01 15:00:00", OWN, PEER, "", "出", "5.00", "", "合计", statement, ""]) == 4
+
+
+@pytest.mark.parametrize("heading", ["处理结果", "交易状态", "返回信息"])
+def test_the_page_may_say_that_its_payments_failed_and_were_returned(heading):
+    """In a payment's own cell 付款失败，款项退回 is a question about that row; in a line of the source's own it holds what it names."""
+    body = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额"]
+    for first in (True, False):
+        def line(cells, said):
+            return [said, *cells] if first else [*cells, said]
+
+        for said, booked in (("注：本表所列交易均付款失败，款项已退回", 0), ("注：第3行付款失败，款项已退回", 2), ("本表各行均未入账。付款失败的，款项原路退回", 0)):
+            for place in (2, 4):  # Between the payments and below them; row 3 is the second payment either way.
+                rows = [line([f"2026-07-01 1{at}:00:00", OWN, PEER, way, amount], "成功") for at, (way, amount) in enumerate(MOVES[:3])]
+                if place == 2:
+                    rows.insert(2, line([""] * 5, said))
+                else:
+                    rows.append(line([""] * 5, said))
+                raw = io.StringIO()
+                csv.writer(raw).writerows([line(body, heading), *rows])
+                plan = table_import.parse(raw.getvalue().encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True,
+                                          _structure_reading=True)
+                assert plan["stats"]["ok"] == booked, (first, place, said)
 
 
 def held(heading, values):

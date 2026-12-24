@@ -10,6 +10,7 @@ import csv
 from decimal import Decimal
 import io
 import json
+import zipfile
 
 import pytest
 
@@ -180,3 +181,64 @@ def test_two_numbers_for_the_other_side_count_under_one_and_mark_the_row(head, c
     assert (flow["payer_account"], flow["payee_account"], str(flow["amount"])) == (*parties, "5.00")
     conflicts = json.loads(record["details"].get("identity_conflict", "[]"))
     assert [(item["heading"], item["kind"]) for item in conflicts] == ([(marked, "differs")] if marked else [])
+
+
+# Two columns of one matter that write different things, by a table's form. None names an amount, a direction, a
+# currency or the own account, so none may take a row out or change what it adds up to (2026-12-24).
+MATTERS = [("交易流水号", "凭证号"), ("交易流水号", "日志号"), ("交易流水号", "传票号"), ("交易流水号", "业务编号"), ("交易流水号", "流水号"),
+           ("交易流水号", "订单号"), ("交易流水号", "核心流水号"), ("交易流水号", "交易编号"), ("对方户名", "对手户名"), ("本方户名", "户名"),
+           ("对方开户行", "对手开户银行"), ("本方开户行", "开户行"), ("对方账号", "对手账号"), ("对方账号", "对方卡号"), ("本方卡号", "交易卡号"),
+           ("对方卡号", "对手卡号"), ("摘要", "备注"), ("摘要", "交易摘要"), ("交易类型", "业务类型"), ("交易渠道", "渠道"),
+           ("交易网点", "网点名称"), ("交易时间", "记账日期"), ("交易时间", "入账时间"), ("余额", "可用余额"), ("交易状态", "状态")]
+WRITTEN = {"交易时间": ("2024-01-0{n} 09:00:0{n}", "2024-02-0{n}"), "余额": ("", "7{n}.00"), "交易状态": ("成功", "正常"),
+           "对方账号": ("621700000000010{n}", "621700000000020{n}"), "本方卡号": ("622200000000010{n}", "622200000000020{n}"),
+           "对方卡号": ("622200000000030{n}", "622200000000040{n}")}
+FORMS = {"flag": ([("交易时间", None), ("本方账号", OWN), ("收付标志", ("收", "付", "付")), ("交易金额", ("100.00", "20.00", "7.50"))]),
+         "split": ([("交易时间", None), ("本方账号", OWN), ("收入金额", ("100.00", "", "")), ("支出金额", ("", "20.00", "7.50"))]),
+         "two-ended": ([("交易时间", None), ("付款方账号", ("SYN-P", OWN, OWN)), ("收款方账号", (OWN, "SYN-P", "SYN-Q")),
+                        ("交易金额", ("100.00", "20.00", "7.50"))])}
+
+
+def two_columns(form, matter):
+    """The table of one form with both columns of the matter, each row writing the two differently."""
+    first, second = matter
+    head = [name for name, _ in FORMS[form] if name != first] + [first, second]
+    rows = []
+    for n in range(1, 4):
+        cells = {name: (WRITTEN["交易时间"][0].format(n=n) if held is None else held if isinstance(held, str) else held[n - 1])
+                 for name, held in FORMS[form]}
+        cells.update(zip(matter, (text.format(n=n) for text in WRITTEN.get(first, ("甲{n}", "乙{n}1")))))
+        rows.append([cells[name] for name in head])
+    return head, rows
+
+
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("matter", MATTERS, ids="-".join)
+def test_two_columns_of_one_matter_that_differ_change_no_total(form, matter):
+    head, rows = two_columns(form, matter)
+    plan = table_import.parse(lines(head, *rows), suffix=".csv", _structure_reading=True, _auto_event_profile=True, _amount_sign=True)
+    assert [record["disposition"] for record in plan["records"]] == ["accepted"] * 3
+    assert [str(flow["amount"]) for flow in plan["rows"]] == ["100.00", "20.00", "7.50"]
+    assert [OWN in {flow["payee_account"]} for flow in plan["rows"]] == [True, False, False]
+
+
+@pytest.mark.parametrize("carrier", ["csv", "xlsx"])
+def test_two_columns_of_one_matter_change_no_total_of_an_archive(client, make_case, carrier):
+    """Every form and matter as a member of one archive: 75 tables of 127.50 each, committed and counted."""
+    from test_signed_amount_direction import _import, _xlsx
+    packed = io.BytesIO()
+    archive = zipfile.ZipFile(packed, "w")
+    for form in FORMS:
+        for place, matter in enumerate(MATTERS):
+            head, rows = two_columns(form, matter)
+            # Another day for each table: no row repeats one of another's.
+            rows = [[cell.replace("2024-", f"20{30 + place}-") for cell in row] for row in rows]
+            own = {"flag": "1", "split": "2", "two-ended": "3"}[form]
+            rows = [[cell.replace(OWN, OWN[:-1] + own) for cell in row] for row in rows]
+            archive.writestr(f"{form}-{place}.{carrier}", _xlsx(head, rows, text=True) if carrier == "xlsx" else lines(head, *rows))
+    archive.close()
+    case_id = make_case(f"Two columns {carrier}")
+    _, job = _import(client, case_id, "tables.zip", packed.getvalue())
+    assert job["stage"] == "done"
+    stats = client.get(f"/api/v1/cases/{case_id}/stats").json()
+    assert (stats["flows"], stats["amount_totals"]) == (225, [{"currency": "CNY", "amount": "9562.50"}])

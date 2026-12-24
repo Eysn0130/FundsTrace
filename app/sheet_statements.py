@@ -88,6 +88,10 @@ _SERIAL_HEADING = re.compile(r"(?:序|编|行|项|笔)[号次数]|no\.?|#", re.I
 _CLOCK = re.compile(r"[0-9]{1,2}[:时点]")
 _MIDNIGHT = re.compile(r"[\sT]+00:00(?::00(?:\.0+)?)?$")
 _NO_TIME_WORDS = re.compile(r"[年月日号时分秒点整上中下午晚凌晨早星期周礼拜一二三四五六天]|无|不详|未知|未提供|暂缺|缺失|空白?")
+# How the source begins a statement, where a name may be wrapped from the row above (单位：万元, 本表各行均未入账; not
+# 有限公司：美元户 nor the response code R2：已拒付).
+_LEAD = re.compile(r"^(?![^:：]*(?:户名|名称|开户[行银名]|公司|[支分]行|网点|返回|应答|响应)|[Rr]?[0-9]+\s*[:：])[^:：]+[:：]|^(?:本(?:表|页|文件|行|笔|账户|工作表)|以[上下]|上述|[上前下]一?[笔行条]|全[部表]|所有|"
+                   r"各[笔行]|均|[正负]数|正负|金额|单位|币种|第\s*[0-9]+\s*[笔行条])")
 _NAME_HEADING = re.compile(r"户名|名称|姓名|name", re.I)
 # Any other description is free text (交易说明, 业务描述, 交易内容).
 _DESCRIPTION_HEADING = re.compile(r"说明|描述|内容|description|detail", re.I)
@@ -133,30 +137,34 @@ class Section:
         said = [i for i, cell in enumerate(row) if table._cell_present(cell)]
         if not said or self._source_line(row, shown, typed):
             return SOURCE
-        if not shown - {"footer", "time"}:
+        if not shown - {"footer", "time"} or not shown - {"footer", "sum"}:
             days = {i for i in said if typed.get(i) == "time"
                     and not _CLOCK.search(_MIDNIGHT.sub("", unicodedata.normalize("NFKC", table._text(row[i]))))}
-            words = [i for i in said if i not in days]
+            rest = [i for i in said if i not in days]
+            words = [i for i in rest if typed.get(i) != "sum"]
             if not any(i in typed for i in words) and not self.parties.issuperset(words):
-                return SOURCE if len(words) == 1 else LINE
+                return SOURCE if len(rest) == 1 and not _NAME_HEADING.search(self.names[rest[0]]) else LINE
         return PAYMENT if len(shown - {"footer"}) > 1 else UNCLEAR
 
-    def speaks(self, column, kind, typed):
+    def speaks(self, column, kind, typed, cell):
         """Whether what the cell at ``column`` (from 0) says may hold for more than its own row."""
         if kind not in {LINE, UNCLEAR}:
             return kind == SOURCE
-        # In a row that may have lost its other cells, words in place of a time or an account, at the start of the
-        # row or beyond the heading. A name may go on from the row above.
-        return column >= len(self.names) or not _NAME_HEADING.search(self.names[column]) and (
+        if column >= len(self.names):
+            return True
+        if column not in self.parties and _LEAD.search(table._text(cell).strip()):
+            return True  # No name and no branch, wrapped or whole, begins so.
+        # In a row that may have lost its other cells, also words in place of a time or an account or at its start.
+        return not _NAME_HEADING.search(self.names[column]) and (
             column not in self.parties if kind == LINE else (column in typed or not column) and column in self.others)
 
-    def states(self, column, kind, typed):
+    def states(self, column, kind, typed, cell):
         """``speaks``, or the column is kept for what holds for the table (金额符号约定)."""
-        return column < len(self.names) and self.names[column] in _CONTRACT_HEADINGS or self.speaks(column, kind, typed)
+        return column < len(self.names) and self.names[column] in _CONTRACT_HEADINGS or self.speaks(column, kind, typed, cell)
 
     def stated(self, row, kind, typed):
         """The row with None for each cell in which a transaction speaks of itself alone."""
-        return [cell if self.states(column, kind, typed) else None for column, cell in enumerate(row)]
+        return [cell if self.states(column, kind, typed, cell) else None for column, cell in enumerate(row)]
 
     def _source_line(self, row, shown, typed):
         """Whether a row that was not booked is a line of the source's own (a total, a footer), read whole.
@@ -270,5 +278,5 @@ def payment_words(rows, first, candidates, profile=None):
         if first is None or index <= first:
             return False
         at, _, section = region(index)
-        return index != at and not section.states(column, *kind(index))
+        return index != at and not section.states(column, *kind(index), rows[index][column])
     return said

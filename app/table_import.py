@@ -5611,11 +5611,18 @@ def _descriptive(name):
     return (name in _DESCRIPTIVE_FIELDS or name in ACCOUNT_CARD_FIELDS) and table_structure_reading.fixed_headings()
 
 
+def _writes_number(text):
+    """Whether a cell writes an account rather than its holder's name: a digit, or the @ of an address."""
+    return bool(re.search(r"[\d@]", text))
+
+
 def _closest_value(name, values):
     """The first value written under the closest heading; of numbers, one written out in full before a masked one."""
     if name in ACCOUNT_CARD_FIELDS:
         stated = [value for value in values if not _identity_placeholder(value)]
-        values = [value for value in stated if _literal_identity(value)] or stated or values
+        full = [value for value in stated if _literal_identity(value)]
+        # A name written under a number's heading is none, where another column writes one.
+        values = [value for value in full if _writes_number(value)] or full or stated or values
     return next((value for value in values if not _no_entry(value)), values[0] if values else "")
 
 
@@ -5805,7 +5812,8 @@ def _rival_marks(row, candidates, taken):
         for items, value in zip(_identity_columns(candidates, field), taken.get(field, ("", ""))):
             for item in items if value and len(items) > 1 else ():
                 text = _field(row, {field: [item]}, field, [])
-                if text and _literal_identity(text) and not _same_identity(value, text):
+                if (text and not _identity_placeholder(text) and _literal_identity(text) and not _same_identity(value, text)
+                        and (_writes_number(text) or not _writes_number(value))):
                     marks.append(_identity_cite(item, kind="differs"))
     return marks
 
@@ -5836,6 +5844,8 @@ def _ranked_identity(row, candidates, issues, trace):
         read = []
         for item in items:
             text = _field(row, {"self_account": [item]}, "self_account", issues)
+            if text and _no_entry(text):
+                text = ""
             if text and not _literal_identity(text):
                 # An all-zero, masked or scientific-notation number is no
                 # value: it is not taken, holds no lower tier back, and marks
@@ -6204,7 +6214,9 @@ def _pending_row_facts(row, candidates, headers, candidate):
         owners = [item for items in _identity_columns(candidates, "self_account") for item in items
                   if item.get("identity_fill") != "dot"]
     account = next((text for item in owners if (text := _text(_value(row, item)))
-                    and (not _ranked(candidates) or _literal_identity(text))), None)
+                    and (not _ranked(candidates) or _literal_identity(text))
+                    # A cell that states no number places the row in no account's stream: it breaks them all.
+                    and not (table_structure_reading.fixed_headings() and (_no_entry(text) or _identity_placeholder(text)))), None)
     currency_cells = [_text(_value(row, item)) for item in candidates.get("currency", ())]
     written = [cell for cell in currency_cells if cell]
     currency = ("CNY" if not written else (code if len({_source_currency(cell) for cell in written}) == 1
@@ -7058,7 +7070,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             doubt = "status" if status_reading == "unknown" else "hold" if held else None
             if doubt == "status" and not held and all(
                     not cell[1] or table_status.code(*cell[:2]) for cell in cells):
-                state = "|".join(cell[1] for cell in cells)
+                state = "|".join("=".join(map(_norm, cell[:2])) for cell in cells if cell[1])
         if (action_reading in {"hold", "unclear"} or status_reading is not None
                 and any(_enum(cell[1]) not in _FORMER_STATUS_VALUES for cell in cells)):
             _sign_used(amount_sign, "status")
@@ -7945,7 +7957,7 @@ def _named_columns(names):
 
     stated = tuple((index, name) for index, name in enumerate(names)
                    if _norm(name) not in _ALIASES["status"] and table_status.outcome_heading(name))
-    known = set().union(*(_ALIASES[role] for role in _ALIASES if role != "channel"))
+    known = set().union(*(_ALIASES[role] for role in _ALIASES if role not in {"channel", "direction", "currency", "trade_no"}))
     parties = Section(names).parties
     return stated, tuple((index, name) for index, name in enumerate(names) if name and index not in parties
                          and _norm(name) not in known and not names_someone(name) and (index, name) not in stated)
@@ -8057,6 +8069,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"counted", "not_counted"}, _question_cells(row, candidates, status_columns), table_status.STANDING_REASON, field="status")
         notes["reason"] = table_status.STANDING_REASON + "。" + table_amount_sign.STATUS_NOTE
+        notes.update(_asked_currency(row, candidates))
         return
     if sign is None or sign["status"] == table_amount_sign.DECIDED or not issues or set(issues) - _SIGN_QUESTION_ISSUES:
         return
@@ -8069,6 +8082,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
               else table_amount_sign.UNDECIDED_REASON)
     notes[table_amount_sign.QUESTION] = table_amount_sign.question(sign["candidates"], _question_cells(row, candidates), reason)
     notes["reason"] = reason + "。" + table_amount_sign.MODEL_NOTE
+    notes.update(_asked_currency(row, candidates))
 
 
 def _question_cells(row, candidates, status_columns=None, currency=False):
@@ -11991,7 +12005,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     sign_facts, sign_unlocated, sign_used, strict_regions, plus_written = [], set(), set(), {}, {}
-    asked_codes = set()  # (member, "same", code): the codes on every row that a row already asks about
+    asked_codes = {}  # (member, "same", codes on every row): the record that asks about them
     # A workbook's summary-named sheets beside its details (ruling 5).
     named = [table_structure_reading.summary_sheet(sheet["name"]) for sheet in sheets]
     day_watch = ({"totals": {}, "pending": []} if structure and any(named) and not all(named)
@@ -12253,6 +12267,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # continue it: a later page reprinting it continues it again.
         statement_own = own_account
         for index, row in enumerate(raw_rows, start=1):
+            one_code = None
             interpreted = summable = False
             above, above_row = above_row, row
             if not index % 1024:
@@ -13016,7 +13031,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 and (text := _text(_value(row, item))) and _literal_identity(text)), "")
                 identity_rows[(sheet["path"], index)] = (account or result.get("self_account") or "", tuple(written))
             if disposition == "accepted" and one_code and table_amount_sign.QUESTION in details:
-                asked_codes.add(one_code)
+                asked_codes[one_code] = None
             if disposition == "accepted" and identity_complement.CONFLICT_FIELD in details:
                 counted = plan.setdefault(identity_complement.QUESTION_COUNTS, {})
                 counted[identity_complement.CONFLICT_FIELD] = counted.get(identity_complement.CONFLICT_FIELD, 0) + 1
@@ -13040,6 +13055,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                         bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())),
                                         line=line, typed=evidence[1])
             plan["records"].append(record)
+            if one_code in asked_codes and asked_codes[one_code] is None:
+                asked_codes[one_code] = record
             if sign_reading and (not interpreted or sum(map(_cell_present, row or ())) <= 2):
                 sign_notes = [*sign_notes, *(_text(cell) for cell in stated if cell is not None and _cell_present(cell))]
             if (structure and (own_account or statement_own) and region_header is not None and record["disposition"] != "accepted"
@@ -13256,6 +13273,18 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         text_columns.finish(plan)
     if posting_evidence is not None:
         posting_evidence.constrain(plan)
+        if any(record["disposition"] != "accepted" for record in asked_codes.values()):
+            # The row that asked for its table was withheld: every row asks for itself.
+            plan["rows"].clear()
+            plan["records"].clear()
+            note_rows.clear()
+            for sheet in sheets:
+                sheet["rows"] = []
+            decoded = (None if arguments["decoded_csv"] is None
+                       else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
+            return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "amount_sign_overrides": {
+                **amount_sign_overrides, "status": {key: value for key, value in amount_sign_overrides["status"].items()
+                                                    if not isinstance(value, tuple)}}})
     if posting_selection is not None:
         from . import posting_proposal
         posting_proposal.scoped(plan, posting_selection, sheets)

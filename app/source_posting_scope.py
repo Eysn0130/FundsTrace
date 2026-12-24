@@ -322,7 +322,7 @@ class PostingEvidence:
         # the transaction, and no other cell states anything of its posting.
         entry = not self.notes and header_row is not None and not is_header
         for i,cell in enumerate(row):
-            if entry and i not in section.outcomes and not section.speaks(i, line, typed):
+            if entry and i not in section.outcomes and not section.speaks(i, line, typed, cell):
                 continue
             if i + 1 in bound_columns:
                 # A complete scale or endpoint declaration already has an
@@ -348,11 +348,17 @@ class PostingEvidence:
             # 未入账. It is not the row's status field, and a cell that only
             # names a bank, this row or this table withholds nothing.
             # 未失败 and 撤销失败 in an outcome cell record no failure of the transaction.
-            said = table_status.without_denials(raw) if entry and i in section.outcomes else raw
+            own = entry and i in section.outcomes
+            if (own and line == sheet_statements.PAYMENT and table_status.moved_after_failure(raw)
+                    and section.names[i] not in {sheet_statements.EFFECT_STATEMENT, *table._ALIASES["feedback_reason"]}):
+                # A payment that says 付款失败，款项退回 counts and is asked about (table_status.status). The same words in
+                # a line of the source's own hold what they name.
+                continue
+            said = table_status.without_denials(raw) if own else raw
             for scope,target,kind in _claims(said,number,statement_field=nominated or header_row is None,
                                              mention=False,failure_word=i not in notes or i in statuses,
                                              identifiers=self.notes):
-                if (entry and line != sheet_statements.SOURCE and i in section.outcomes
+                if (entry and i in section.outcomes and not section.speaks(i, line, typed, cell)
                         and section.names[i] != sheet_statements.EFFECT_STATEMENT and (scope, target) != ("row", number)):
                     # An outcome cell reports its own transaction: R14 there is
                     # a response code, no row number.
