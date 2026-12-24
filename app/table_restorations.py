@@ -239,13 +239,24 @@ class _Book:
             candidates = proved
         return None, {}
 
-    def _row(self, fact, turned):
+    def unsaid(self, ways):
+        """{row: "in" or "out"} of the rows ``ways`` ({row: how it moved, or None}) leaves open, by the balances of a
+        ledger they bear out from end to end: the row joins the one before it and the one after it and is read one
+        way, and nothing is missing beside it."""
+        ledger = sequences.rebuild([self._row(fact, (), ways) for fact in self.rows])
+        if len(ledger.gaps) > len(self.rows) * BROKEN:
+            return {}
+        return {fact["row"]: "in" if move > 0 else "out" for fact in self.rows if ways.get(fact["row"], "") is None
+                and (move := ledger.proofs[fact["row"]].move) and ledger.span(*_span(fact)).state == sequences.CLOSED}
+
+    def _row(self, fact, turned, ways=None):
         if fact["amount"] is None or fact.get("status_unknown") or fact["status"] == "other" and Decimal(fact["amount"]):
             moves = ()
         else:
             # Rows an earlier step paired moved the balance too, one there and one back, and so did a reversal
             # whose original is not found, which may write either way.
-            way = (None if fact["row"] in self.paired or fact.get("reversal") else signs._turned(fact["flag"]) if fact["row"] in turned
+            way = (ways[fact["row"]] if ways and fact["row"] in ways else
+                   None if fact["row"] in self.paired or fact.get("reversal") else signs._turned(fact["flag"]) if fact["row"] in turned
                    else signs._read(fact, self.majorities) if fact["flag"] or fact["column"] else fact["direction"])
             amount = Decimal(fact["amount"])
             moves = (amount,) if way == "in" else (-amount,) if way == "out" else (amount, -amount)
@@ -305,11 +316,8 @@ class _Numbers:
                     fact["path"], fact["number"], fact["time"][:10]]} == {paid["row"], back["row"]})
 
 
-def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=()):
-    """{(path, row): "in" or "out"} of the rows of a table whose money moved against their flag. ``facts``: its rows
-    as ``decide`` reads them, without those of ``folded`` (copies); ``paired``: the rows of a reversal; ``fixed``:
-    rows that are left as they are written."""
-    found, ledgers, loose = {}, defaultdict(list), defaultdict(list)
+def _books(facts, majorities, paired=(), fixed=(), unlocated=(), folded=()):
+    ledgers, loose = defaultdict(list), defaultdict(list)
     numbers = _Numbers(facts, unlocated, folded)
     for fact in facts:
         if fact["own"] and fact["currency"]:
@@ -318,5 +326,26 @@ def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=()):
             loose[fact["path"]].append(fact)
     for rows in ledgers.values():
         if len({bool(fact.get("utc")) for fact in rows if fact["time"]}) == 1:
-            found.update(_Book(rows, majorities, numbers, loose[rows[0]["path"]], paired, fixed).settle())
+            yield _Book(rows, majorities, numbers, loose[rows[0]["path"]], paired, fixed)
+
+
+def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=()):
+    """{(path, row): "in" or "out"} of the rows of a table whose money moved against their flag. ``facts``: its rows
+    as ``decide`` reads them, without those of ``folded`` (copies); ``paired``: the rows of a reversal; ``fixed``:
+    rows that are left as they are written."""
+    found = {}
+    for book in _books(facts, majorities, paired, fixed, unlocated, folded):
+        found.update(book.settle())
+    return found
+
+
+def unsaid(facts, majorities, ways, unlocated=()):
+    """{(path, row): "in" or "out"} of the rows that write no direction and that ``ways`` leaves open (None), where
+    the rebuilt ledger has only one. ``ways`` {(path, row): how the row moved} needs only name rows whose own cells
+    do not say it. A row of the file whose account or time is not known may stand anywhere in it."""
+    found, torn = {}, {path for path, _ in unlocated}
+    for book in _books(facts, majorities) if None in ways.values() else ():
+        mine = {fact["row"]: ways[book.path, fact["row"]] for fact in book.rows if (book.path, fact["row"]) in ways}
+        if None in mine.values() and not book.loose and book.path not in torn:
+            found.update({(book.path, row): way for row, way in book.unsaid(mine).items()})
     return found

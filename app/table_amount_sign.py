@@ -1687,6 +1687,15 @@ def decide(facts, unlocated):
                                  if status == CONFLICT_STATUS
                                  else "negative_amount" if fact["sign"] == "-" else "missing_direction")
     by_key = {(fact["path"], fact["row"]): fact for fact in as_written}
+    # A row that writes no direction and that its neighbours in print do not read: the ledger rebuilt from its
+    # balances may still have one place for it, as where rows of one moment are printed the other way round. What
+    # an unknown code means is asked of the file.
+    ways = {key: outcome[1] if outcome[0] == "direction" else None
+            for outcomes in (final, fallback) for key, outcome in outcomes.items()
+            if outcome[0] == "direction" or outcome == ("question", "missing_direction")
+            and by_key[key].get("code") is None}
+    for key, way in table_restorations.spread(table_restorations.unsaid(once, majorities, ways, unlocated), folded).items():
+        (final if key in final else fallback)[key] = ("direction", way, RUNNING_BASIS)
 
     def changed(outcomes):
         result = {}

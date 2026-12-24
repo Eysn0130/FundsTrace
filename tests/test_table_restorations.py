@@ -500,3 +500,77 @@ def test_a_reversal_whose_original_was_left_out_takes_back_no_other_row():
             _row("11:00:40", B, "20.00", "出", "70.00", "", "冲正")]
     pairs, flows, _ = _read(100, *rows, after=70)
     assert not pairs and flows[1] == BACK
+
+
+# ------------------------------------------------------------------ rows that write no direction
+
+def _unsaid(rows, after, pads=None, change=None, unlocated=()):
+    """{which of the rows that write no direction: how they moved, or None}"""
+    before = _pads(100) if pads is None else pads
+    facts = _facts([*before, *rows, *_tail(after)])
+    if change:
+        change(facts)
+    read = (table_amount_sign.decide(facts, set(unlocated)) or {}).get("direction", {})
+    return {n: (read.get(("table.csv", len(before) + 1 + n)) or (None, None))[1] for n, row in enumerate(rows, 1) if not row[4]}
+
+
+# Two rows of one moment that the table prints the other way round: 20.00 came in, then 5.00 went out.
+TURNED = [_row("09:00:00", C, "5.00", "", "115.00"), _row("09:00:00", B, "20.00", "", "120.00")]
+
+
+@pytest.mark.parametrize("why,rows,after,expected", [
+    ("printed in the order they moved", TURNED[::-1], 115, {1: "in", 2: "out"}),
+    ("printed the other way round", TURNED, 115, {1: "out", 2: "in"}),
+    ("after a row that moved nothing", [_row("08:30:00", D, "0.00", "", "100.00"), *TURNED], 115, {1: None, 2: "out", 3: "in"}),
+    ("printed twice", [*TURNED, _row("10:00:00", D, "1.00", "出", "114.00"), *TURNED, _row("10:00:00", D, "1.00", "出", "114.00")],
+     114, {1: "out", 2: "in", 4: "out", 5: "in"}),
+    ("two places for it, one way", [_row("09:00:00", D, "5.00", "进", "100.00"), _row("09:00:00", B, "5.00", "", "95.00"),
+                                    _row("09:00:00", C, "40.00", "", "135.00"), _row("09:00:00", D, "5.00", "出", "95.00")],
+     135, {2: "out", 3: "in"}),
+    ("after a payment that was reversed", [
+        _row("08:00:00", B, "7.00", "出", "93.00", "SYN-9"), _row("08:30:00", B, "7.00", "出", "100.00", "SYN-9", "冲正"), *TURNED],
+     115, {3: "out", 4: "in"}),
+])
+def test_a_row_without_a_direction_has_the_one_its_place_in_the_ledger_gives(why, rows, after, expected):
+    assert _unsaid(rows, after) == expected, why
+
+
+def _all(**cells):
+    return lambda facts: [fact.update(cells) for fact in facts]
+
+
+@pytest.mark.parametrize("why,rows,after,options", [
+    ("nothing before it", [_row("2030-04-01 09:00:00", C, "5.00", "", "100.00")], None, {"pads": []}),
+    ("nothing after it", [_row("09:01:00", C, "20.00", "", "140.00"), _row("09:01:00", B, "20.00", "进", "120.00")], None, {}),
+    ("a ledger with many rows missing", [*(_row(f"0{n}:00:00", D, "7.00", "出", f"{300 + 40 * n}.00") for n in range(1, 7)),
+                                         _row("08:00:00", D, "1.00", "出", "100.00"), *TURNED], 115, {}),
+    ("a posting missing beside it", [_row("09:00:00", B, "40.00", "", "55.00"), _row("09:00:00", C, "5.00", "", "95.00")], 75, {}),
+    ("the money owed on a card", TURNED, 115, {"change": _all(card_ledger=True)}),
+    ("a row of no known account", [*TURNED, _row("11:00:00", D, "40.00", "进", "", own="")], 115, {}),
+    ("a row that could not be read", TURNED, 115, {"unlocated": {("table.csv", 1)}}),
+    ("a minus its words speak against", [TURNED[0], _row("09:00:00", B, "-20.00", "", "120.00", text="退款")], 115, {}),
+    ("a code used both ways", [_row("08:10:00", D, "3.00", "", "103.00"), _row("08:20:00", D, "3.00", "", "100.00"), *TURNED], 115, 
+     {"change": lambda facts: [fact.update(code="7") for fact in facts if not fact["flag"]]}),
+])
+def test_a_row_without_a_direction_waits_where_the_ledger_has_no_one_place_for_it(why, rows, after, options):
+    assert None in _unsaid(rows, after, **options).values(), why
+
+
+def test_no_row_without_a_direction_is_read_against_how_it_moved():
+    """Whole ledgers, many rows of one moment, printed in any order."""
+    rnd, read = random.Random(4), 0
+    for _ in range(40):
+        level, rows, true = 100, [], []
+        for moment in range(4):
+            group = []
+            for _ in range(rnd.choice((1, 2, 2, 3))):
+                amount, way = rnd.choice((5, 20, 20, 40)), rnd.choice(("进", "出"))
+                level += amount if way == "进" else -amount
+                group.append((_row(f"09:0{moment}:00", B, f"{amount}.00", way if rnd.random() < .4 else "", f"{level}.00"), way))
+            rnd.shuffle(group)
+            rows += [row for row, _ in group]
+            true += [way for _, way in group]
+        for n, way in _unsaid(rows, level).items():
+            assert way in (None, {"进": "in", "出": "out"}[true[n - 1]]), rows
+            read += way is not None
+    assert read > 100
