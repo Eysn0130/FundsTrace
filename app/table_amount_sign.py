@@ -524,11 +524,40 @@ def report_codes(values):
     return bool(found) and found <= set(REPORT_CODES)
 
 
-def turns_report_codes(text):
-    """Whether a note names 01 or 02 beside a side and does not, throughout, say 01 received and 02 paid."""
-    text = _NO_SIDE.sub(" ", unicodedata.normalize("NFKC", text))
-    rest = _CODES_RIGHT.sub(" ", text)
-    return bool(_CODE_NAMED.search(text) and _ANY_SIDE.search(text) and (_CODE_NAMED.search(rest) or _ANY_SIDE.search(rest)))
+def turns_report_codes(texts):
+    """Whether the notes say of 01 or 02 anything but received and paid.
+
+    Only a code written right beside words is read (01-收, 02 付款, 收(01)); the number of a page or of a note says
+    nothing. A word that names a side speaks for its code alone; any other (提现, 正) only where both codes are given
+    words, and different ones."""
+    others = {"1": set(), "2": set()}
+    for text in texts:
+        text = _NO_SIDE.sub(" ", unicodedata.normalize("NFKC", text))
+        for both in _CODES_LISTED.finditer(text):
+            if not (_SIDE_IN.match(both[1]) and _SIDE_OUT.match(both[2])):
+                return True
+        text = _CODES_LISTED.sub(" ", text)
+        said = {"1": set(), "2": set()}
+        for found in _CODE_FIRST.finditer(text):
+            zero, code, link, word = found.groups()
+            right, wrong = (_SIDE_IN, _SIDE_OUT) if code == "1" else (_SIDE_OUT, _SIDE_IN)
+            if right.match(word):
+                said[code].add("")
+            elif (side := wrong.match(word)) and (zero or side.end() == len(word)) or zero and re.search("表示|代表|[为是指]", link):
+                return True
+            elif zero or link:
+                said[code].add(word)
+                if zero:
+                    others[code].add(word)
+        if _differ(said) or _CODE_SIGNED.search(text) or any(
+                not (_SIDE_IN if (found[2] or found[4]) == "1" else _SIDE_OUT).match(found[1] or found[3]) for found in _CODE_LAST.finditer(text)):
+            return True
+    return _differ(others)
+
+
+def _differ(said):
+    """Whether both codes are given words, not all of them right, and not the same ones (01 人民币, 02 人民币)."""
+    return bool(said["1"] and said["2"] and said["1"] != said["2"])
 
 
 def letter_code(value):
@@ -544,9 +573,14 @@ _LETTERS_FIRST = re.compile(rf"{_LETTER % 'I'}[\s、,/]*{_LETTER % 'O'}{_SAYS}{_
                             rf"|{_LETTER % 'I'}{_SAYS}{_SAID_IN}|{_LETTER % 'O'}{_SAYS}{_SAID_OUT}", re.I)
 _WORDS_FIRST = re.compile(rf"{_SAID_IN}[\s\-:=(]*{_LETTER % 'I'}|{_SAID_OUT}[\s\-:=(]*{_LETTER % 'O'}", re.I)
 _ANY_LETTER, _ANY_SIDE = re.compile(_LETTER % "[IO]", re.I), re.compile(f"{_SAID_IN}|{_SAID_OUT}", re.I)
-_MEANS = r"[^\w]*(?:分别)?(?:表示|代表|为|是)?[^\w]*(?:资金|款项)?"
-_CODES_RIGHT = re.compile(rf"(?<!\d)0?1[、,/和]0?2{_MEANS}{_SAID_IN}[、,/和]{_SAID_OUT}|(?<!\d)0?1{_MEANS}{_SAID_IN}|(?<!\d)0?2{_MEANS}{_SAID_OUT}出?", re.I)
-_CODE_NAMED = re.compile(r"(?<!\d)0[12](?!\d)|(?<![\d.,])[12](?![\d.,页行笔条张份年月日])")
+_SIDE_IN, _SIDE_OUT = (re.compile(rf"(?:资金|款项)?{side}", re.I) for side in (_SAID_IN, _SAID_OUT))
+_LINK = r"(?:[\-:=—–~>(\[\"'“”]|分别|表示|代表|为|是|指)"
+_WORD, _COUNTED = r"[^\W\d_]+", r"(?!\d|%|[.,]\d|\s*[页行笔条张份年月日号个户次])"
+_CODES_LISTED = re.compile(rf"(?<![\d.])0?1\s*[、,/和及]\s*0?2(?!\d)\s*(?:{_LINK}\s*)+({_WORD}?)\s*[、,/和及]\s*({_WORD})")
+_CODE_FIRST = re.compile(rf"(?<![\d.])(?<!\d[-/:,])(0?)([12]){_COUNTED}\s*(?:[.、,]\s*)?((?:{_LINK}\s*)*)({_WORD})")
+_CODE_SIGNED = re.compile(r"(?<![\d.])0?(?:1\s*[:=(]\s*[-−]|2\s*[:=(]\s*\+)(?!\s*\d)")
+_CODE_LAST = re.compile(rf"({_SAID_IN}|{_SAID_OUT})(?:\s*(?:{_LINK}|用|以|填|写)\s*)+0?([12]){_COUNTED}"
+                        rf"|({_SAID_IN}|{_SAID_OUT})\s*0([12])(?!\d)(?!\s*(?:[.、,]\s*)?(?:{_LINK}\s*)*[^\W\d_])", re.I)
 # Words that name the column, or no side (收付标志, 录入).
 _NO_SIDE = re.compile(r"(?:收付|收支|借贷|进出|出入|收款付款)(?:款)?(?:标志|标识|方向)?|\S{1,4}(?:标志|标识)|录入|输入|导入|导出|输出")
 

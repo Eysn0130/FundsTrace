@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from app import table_import, table_status, table_structure_reading
+from app import table_amount_sign, table_import, table_status, table_structure_reading
 from test_cut_tails_and_twin_headings import booked
 from test_automatic_table_import import preview
 
@@ -175,6 +175,13 @@ def test_the_code_alone_or_beside_a_foreign_currency_is_the_yuan(code):
     assert _money(_codes((code, "10.00", ""), beside="备注")) == [("CNY", "10.00", "out")]
     plan = _codes((code, "10.00", ""), ("美元", "20.00", ""), ("014", "30.00", ""), beside="备注")
     assert _money(plan) == [("CNY", "10.00", "out"), ("USD", "20.00", "out")] and _open(plan) == [4]
+
+
+@pytest.mark.parametrize("above", ["币种：美元", "美元账户交易明细"])
+def test_a_row_with_a_booked_amount_beside_never_counts_the_amount_of_the_code_nobody_can_read(above):
+    row = ["2024-01-03 10:00:00", OWN, OTHER, "出", "01", "10.00", "72.00"]
+    assert _money(_read([above, *[""] * 6], [*HEAD, "入账金额"], row)) == []
+    assert _money(_read([above, *[""] * 7], [*HEAD, "入账金额", "入账币种"], [*row, "人民币"])) == []
 
 
 @pytest.mark.parametrize("above", [["账号：" + OWN, "币种：美元"], ["美元账户交易明细", ""], ["币种：美元", ""]])
@@ -552,9 +559,22 @@ def test_a_transaction_report_writes_01_received_and_02_paid():
 
 @pytest.mark.parametrize("note", ["01付 02收", "资金收付标志：01-资金付出，02-资金收入", "1-付 2-收", "01=转出，02=转入", "01-汇出 02-汇入",
                                   "01、02分别表示付、收", "付-01 收-02", "01-取款，02-存款", "01：往账 02：来账", "01表示扣款，02表示增加",
-                                  "01-减少 02-增加", "01=OUT 02=IN", "01-Debit，02-Credit"])
+                                  "01-减少 02-增加", "01=OUT 02=IN", "01-Debit，02-Credit", "01-提现，02-充值", "01:消费 02:退款",
+                                  "01 withdrawal 02 deposit", "01:paid 02:received", "01：负 02：正", "付01收02", "付款用01，收款用02", "01.付 02.收", "1=负，2=正"])
 def test_a_source_that_says_otherwise_of_the_codes_is_not_read_so(note):
     assert _report("02", "01", note=note) == []
+
+
+@pytest.mark.parametrize("note", ["第 1 页 存款明细", "共 1 页 存单", "说明：2、本表仅含存款账户", "打印柜员 01 存款中心", "附件01：流水明细", "共2笔，收入1笔",
+                                  "01 收 02 付", "01.收 02.付", "收(01) 付(02)"])
+def test_a_number_that_is_no_code_leaves_the_codes_as_the_report_means_them(note):
+    assert _report("02", "01", note=note) == [("out", "10.00"), ("in", "20.00")]
+
+
+def test_codes_listed_one_to_a_row_are_read_together():
+    turns = table_amount_sign.turns_report_codes
+    assert turns(["01 提现", "02 充值"]) and turns(["01 付", "02 收"])
+    assert not turns(["01 收", "02 付"]) and not turns(["合计 01 人民币 3.00", "合计 02 人民币 4.00"]) and not turns(["1 甲 个人存款账户"])
 
 
 @pytest.mark.parametrize("codes, options", [

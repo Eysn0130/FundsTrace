@@ -1016,6 +1016,9 @@ def test_a_state_as_long_as_those_above_may_still_be_a_longer_one_cut(last):
     record, _row = _last_record([*WHOLE, "交易状态", "备注", ""], rows, [*NEWEST_LAST, last], "")
     assert (record["disposition"], record["reason_code"]) == ("unresolved", "row_width")
     assert _last_record([*WHOLE, "交易状态", "备注", ""], rows, [*NEWEST_LAST, "成功"], "")[0]["disposition"] == "accepted"
+    # Two payments alike: the balance may have moved by the one above alone.
+    alike = [*NEWEST_LAST[:3], "100.00", "800.00", last]
+    assert _last_record([*WHOLE, "交易状态", "备注", ""], rows, alike, "")[0]["reason_code"] == "row_width"
 
 
 @pytest.mark.parametrize("heading, above, last", [

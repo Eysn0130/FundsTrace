@@ -5014,9 +5014,10 @@ def _cut_blanks(row, headings, full, entries, candidates, *, ended):
     if not ended:
         if end in amounts | balances | times and not _whole_last_cell(row, end, [other[:len(row)] for other in entries], candidates, joined=""):
             return None
-        # A state as long as those above may still be a longer one cut (交易失败): only the row's own balance vouches for it.
+        # A state as long as those above may still be a longer one cut (交易失败): only the balance vouches for it, going on
+        # by this row's amount and not by the one above.
         known = text in above[end] and not longer or (
-            any(_balance_joins(entries[-1], row, amounts, [balance]) in {"later", "both"} for balance in balances if balance <= end)
+            any(_balance_joins(entries[-1], row, amounts, [balance]) == "later" for balance in balances if balance <= end)
             if end in statuses else lengths == {len(text)})
         if end in counting - amounts - balances - times - booked and not known:
             return None
@@ -13883,8 +13884,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         text for sheet in sheets for row in sheet["rows"] if row
         if table_amount_sign.names_letter(text := " ".join(filter(None, map(_text, row))))
         and not any(_time(cell) is not None for cell in row if _cell_present(cell)))
-    codes_turned = exported_codes and any(
-        table_amount_sign.turns_report_codes(" ".join(filter(None, map(_text, row)))) for sheet in sheets for row in sheet["rows"] if row
+    codes_turned = exported_codes and table_amount_sign.turns_report_codes(
+        " ".join(filter(None, map(_text, row))) for sheet in sheets for row in sheet["rows"] if row
         if not any(_time(cell) is not None for cell in row if _cell_present(cell)))
     for sheet in sheets:
         raw_rows = sheet["rows"]
@@ -14757,7 +14758,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     currency_reason = (f"{'表前' if preamble_row <= header_no else '原表'}第 {preamble_row} 行写明的币种与原列不一致，"
                                        "金额待核。")
                 elif (block_currency and in_block and result is not None and result["currency"] != block_currency
-                      and not (parsed_details.get("currency_basis") or "").startswith(OPEN_CURRENCY_BASIS)
+                      and not (table_structure_reading.exported_codes() and (parsed_details.get("currency_basis") or "").startswith(OPEN_CURRENCY_BASIS))
                       and not (sign_reading and _booked_amount(row, headers, row_candidates, declared_account_currency))):
                     # Two foreign currencies contradict each other alike; a card's booked currency is told apart below.
                     question = currency_questions.get(block_line)
@@ -14806,7 +14807,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         and any((index, item.get("index")) in code_asked for item in row_candidates.get("currency", ()))):
                     currency_reason = "本行币种写01或001，同行人民币金额不相等，或同列另以别的写法写人民币，不能确认为人民币，金额待核。"
                     question = _currency_question(index, row)
-                if (currency_reason and result is not None and not booked and _block_currency_read()
+                if (currency_reason and question and result is not None and table_structure_reading.exported_codes() and _block_currency_read()
+                        and not _booked_amount(row, headers, row_candidates, declared_account_currency)
                         and parsed_details.get("currency_basis") in {DOMESTIC_CODE_CNY_BASIS, DOMESTIC_CODE_BASIS}):
                     # 01 is the yuan's by custom alone: where the source names a foreign currency it is a code nobody
                     # can read, and keeps no payment out.
