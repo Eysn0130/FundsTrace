@@ -732,14 +732,17 @@ def _undone_beside(case_id, account, currency, low, high):
     once = ledger_navigation._once
     if not (undone := once(("undone", case_id), lambda: balance_chain.reversed_apart(case_id))):
         return False
-    holders = once(("spellings", case_id), lambda: {
-        balance_chain.account_key(number): row["self_account"] for row in db.q_raw(
+    written = once(("spellings", case_id), lambda: [
+        (row["self_account"], account_keys.spelling_key(number) or number, balance_chain.account_key(number)) for row in db.q_raw(
             "select distinct self_account,raw_self_account from effective_flows where case_id=?", [case_id])
-        for number in (row["self_account"], row["raw_self_account"]) if number})
-    ours = {balance_chain.account_key(number) for number in ledger_navigation.own_numbers(case_id, account)}
+        for number in (row["self_account"], row["raw_self_account"]) if number])
+    # Under another name one number spelled apart is two accounts of the case: the number decides, as for the waiting rows.
+    numbers = ledger_navigation.own_numbers(case_id, account)
+    ours = {digest for holder, number, digest in written if holder == account or number in numbers}
+    others = {digest for *_, digest in written} - ours
     low, high = (ledger_navigation._shift(stamp.replace(tzinfo=None), way * ledger_navigation.WAITING_SLACK)
                  for stamp, way in ((low, -1), (high, 1)))
-    return any((owner in ours or holders.get(owner, account) == account) and (not unit or unit in (currency, "CNY"))
+    return any(owner not in others and (not unit or unit in (currency, "CNY"))
                and (first is None or first <= high and last >= low) for owner, unit, first, last in undone)
 
 

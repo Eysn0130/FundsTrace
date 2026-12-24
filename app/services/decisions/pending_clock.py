@@ -193,7 +193,10 @@ _stood = {}
 
 
 def _stands(session):
-    """Raise unless the registered original is there, byte for byte; one untouched since it was last read is not read again."""
+    """Raise unless the registered original is there, byte for byte; one untouched since it was last read is not read again.
+
+    Windows gives the time of creation for the last of these times: there a rewrite of one size that also puts the time of
+    change back is not seen."""
     try:
         file = imports._path(session["import_id"], session["suffix"]).lstat()
         now = session["source_state"], file.st_ino, file.st_size, file.st_mtime_ns, file.st_ctime_ns

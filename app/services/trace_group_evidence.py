@@ -13,8 +13,9 @@ _CLOCK_COLUMNS = frozenset(map(table_import._norm, (
     "time zone", "transaction time zone", "UTC offset", "transaction UTC offset",
 )))
 # Any heading that speaks of a zone, or names the one its times are in ("交易时间(UTC)").
-_ZONE_HEADING = re.compile(r"时区|時區|时差|時差|(?:标准|標準|当地|當地|本地|北京)[时時][间間]|utc|gmt|zone|local\s*time|offset(?!\s*acc)"
-                           r"|(?<![a-z])(?:cst|hkt|sgt|jst|kst|ist|msk|cet|cest|bst|est|edt|pst|pdt)(?![a-z])")
+_ZONE_HEADING = re.compile(r"时区|時区|時區|时差|時差|[夏冬]令[时時]|[东東]八[区區]|(?:标准|標準|当地|當地|本地|北京|香港)(?:交易)?[时時][间間]"
+                           r"|utc|gmt|zone|(?:local|eastern|central|pacific)\s*time|time\s*offset|^\s*offset\s*$|[+-][01][0-9]:?[0-9]{2}"
+                           r"|(?<![a-z])(?:tz|dst|cst|hkt|sgt|jst|kst|ist|msk|cet|cest|bst|est|edt|pst|pdt)(?![a-z])")
 
 
 def _positive_units(value):
