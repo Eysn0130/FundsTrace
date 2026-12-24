@@ -99,7 +99,7 @@ function harness({ legacyRevision = false, accountOperations = false } = {}) {
     resetGraphView() { state.graphView = newView(); state.graphSelection = selection; selection.clear(); },
     cancelGraphLayout() {}, revokeZoomOptimization() {}, revokePhotoCrop() {}, closeDrawer() {}, resetBatchView() {},
     beginDisplayGesture() {}, finishDisplayGesture() {}, invalidateResolution() {},
-    updateHeader() {}, updateGraphViewStatus() {}, syncEdgeTypeControl() {}, rebuildGraphViewport() {}, scheduleGraphViewport() {}, scheduleGraphLabels() {},
+    updateHeader() {}, updateGraphViewStatus() {}, syncEdgeTypeControl() {}, watchGraphAsking() {}, rebuildGraphViewport() {}, scheduleGraphViewport() {}, scheduleGraphLabels() {},
     syncFlowTableScroll() {}, closeBatchMenu() {}, fmtCount: String, hasNodeDrafts: () => false, leaveNodeDrafts: async () => true,
     command() {}, syncControls() {}, membership,
     trackedWrites: new Set(), publishMembership() {}, graphMetric() {}, savePositions() {}, syncNodeWorkspaceControls() {},

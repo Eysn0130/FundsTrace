@@ -25,7 +25,10 @@ function harness() {
   const context = vm.createContext({ state: { graphView: { traceDotNodes: new Set(), cardMarkNodes: new Set(), exportDepth: 0 } },
     graphTextSize: text => ({ width: String(text).length * 6 + 12 }), effectiveGraphLabelStyle: () => ({ fill: '#223344' }),
     indexNodeHit: () => ({ minX: 0, maxX: 1, minY: 0, maxY: 1 }) });
-  vm.runInContext(app.slice(start, end), context);
+  // The dot's colour comes from the 2+1 queue state kept beside the edge dots.
+  const asking = app.indexOf('const DOT_PAINT='), askingEnd = app.indexOf('/* P0-3: a small dot', asking);
+  assert.ok(asking >= 0 && askingEnd > asking);
+  vm.runInContext(app.slice(asking, askingEnd) + app.slice(start, end), context);
   return context;
 }
 const names = item => item.children.map(shape => shape.name).filter(name => name !== 'text-shape');
