@@ -2,13 +2,16 @@
 
 A credit card or other liability ledger turns the sign around: a purchase is
 positive, a repayment negative. D4 step 2 ("a plus sign is income") applies
-to deposit ledgers only; on a card ledger a row's direction is read where its
-action word and its sign agree, then by the balance chain read the other way,
-then 2+1. 还款 is neither a reversal nor evidence that a plus sign is income.
+to deposit ledgers only; on a card ledger the sign says a row's direction as
+the balances show the book to write it, never its summary (2026-12-24). 还款 is neither a reversal nor evidence that a plus sign is income.
 A table that states 入账金额 and 入账币种 beside its transaction amount counts
 the booked amount and currency once; the transaction amount stays evidence.
 All values are synthetic and worked by hand.
 """
+from decimal import Decimal
+
+import pytest
+
 from test_signed_amount_direction import _csv, _import, _money_flows, _records, _stats, _totals
 
 CARD, SHOP, DEBIT = "0000CARD1", "0000SHOP1", "0000DEBIT1"
@@ -104,6 +107,75 @@ def test_a_card_that_writes_payments_minus_waits_or_follows_its_balances(client,
         flows, _ = _statement(client, make_case, f"F53 {name}", [(*row, value) for row, value in zip(rows, balances)], balance=True)
         # The first row has no balance before it: the notation the other three prove reads it too.
         assert flows == sorted([(CARD, SHOP, "75.00"), (CARD, SHOP, "30.00"), (SHOP, CARD, "100.00"), (CARD, SHOP, "12.00")])
+
+
+F53 = [("75.00", "消费"), ("30.00", "消费"), ("-60.00", "还款"), ("12.50", "消费"), ("8.00", "消费")]
+F53_FLOWS = sorted([(CARD, SHOP, "75.00"), (CARD, SHOP, "30.00"), (SHOP, CARD, "60.00"), (CARD, SHOP, "12.50"),
+                    (CARD, SHOP, "8.00")])
+
+
+def _running(rows, start, way):
+    """The rows with a balance that moves by the signed amount (``way`` 1) or against it (-1)."""
+    found, balance = [], Decimal(start)
+    for amount, summary in rows:
+        balance += way * Decimal(amount)
+        found.append((amount, summary, str(balance)))
+    return found
+
+
+def test_a_debt_paid_in_advance_keeps_its_statement(client, make_case):
+    """Money owed is positive: 100 owed, 500 repaid, and the balance is below zero from there on."""
+    rows = [("100.00", "转账"), ("-500.00", "转账"), *((amount, "转账") for amount, _ in F53)]
+    flows, records = _statement(client, make_case, "F53 advance", _running(rows, 0, 1), balance=True)
+    assert flows == sorted([*F53_FLOWS, (CARD, SHOP, "100.00"), (SHOP, CARD, "500.00")])
+    assert not any("amount_sign_question" in item["details"] for item in records.values())
+
+
+def test_a_book_paid_in_advance_from_its_first_row_waits(client, make_case):
+    """Every balance is below zero: a debt written so, or money paid in advance. The words deny the first."""
+    rows = [("-500.00", "还款"), *F53]
+    flows, records = _statement(client, make_case, "F53 all below", _running(rows, 100, 1), balance=True)
+    assert flows == []
+    assert all("amount_sign_question" in records[row]["details"] for row in range(3, 9))
+
+
+def test_one_row_against_its_balance_counts_by_its_sign(client, make_case):
+    """Six rows show a plus is a payment; the seventh is a plus beside a balance that falls."""
+    rows = _running([*F53, ("9.00", "消费")], 100, 1)
+    rows += [("6.00", "消费", str(Decimal(rows[-1][2]) - 6))]
+    flows, records = _statement(client, make_case, "F53 odd", rows, balance=True)
+    assert flows == sorted([*F53_FLOWS, (CARD, SHOP, "9.00"), (CARD, SHOP, "6.00")])
+    assert records[9]["details"].get("balance_chain_breakpoint")
+
+
+@pytest.mark.parametrize("signed", [True, False])
+def test_a_balance_that_may_be_what_is_left_to_spend_never_turns_a_statement(client, make_case, signed):
+    """5,000 less each purchase: a debt repaid by purchases, or what is left to spend. The words deny the first,
+    and say no direction themselves: the whole book waits."""
+    rows = F53 if signed else [row for row in F53 if not row[0].startswith("-")]
+    flows, records = _statement(client, make_case, "F53 left", _running(rows, 5000, -1), balance=True)
+    assert flows == []
+    assert all("amount_sign_question" in records[row]["details"] for row in range(3, 3 + len(rows)))
+    if signed:
+        # Without a word for either, the balances decide, and every row asks.
+        plain = [(amount, "转账") for amount, _ in rows]
+        flows, records = _statement(client, make_case, "F53 left plain", _running(plain, 5000, -1), balance=True)
+        assert len(flows) == 5 and all("amount_sign_question" in records[row]["details"] for row in range(3, 8))
+
+
+def test_signs_nothing_speaks_for_count_and_ask(client, make_case):
+    flows, records = _statement(client, make_case, "F53 plain", [(amount, "转账") for amount, _ in F53])
+    assert flows == F53_FLOWS
+    assert all("amount_sign_question" in records[row]["details"] for row in range(3, 8))
+
+
+def test_a_header_printed_again_keeps_one_notation(client, make_case):
+    """The second page has no minus of its own."""
+    case_id = make_case("F53 pages")
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "币种", "摘要"]
+    rows = [[f"2026-01-{day:02} 10:00:00", CARD, SHOP, amount, "CNY", summary] for day, (amount, summary) in enumerate(F53, 5)]
+    _import(client, case_id, "pages.csv", _csv(["信用卡账单（合成）", *[""] * 5], [headers, *rows[:3], headers, *rows[3:]]))
+    assert _money_flows(client, case_id) == F53_FLOWS
 
 
 def test_x06_a_usd_purchase_booked_in_cny_counts_once_in_cny(client, make_case):

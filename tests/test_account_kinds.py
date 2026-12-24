@@ -379,3 +379,37 @@ def test_two_kinds_under_one_card_say_nothing_of_an_account_the_material_does_no
     view, _ = _import(client, case_id, "flags.csv", _csv([*HEADERS, "本方卡号"], rows))
     assert _money_flows(client, case_id) == sorted(_flows(A, SAVINGS))
     assert not _questions(_records(client, case_id, view))
+
+
+@pytest.mark.parametrize("kinds", [("借记卡",), ("借记卡", "信用卡")])
+def test_a_card_heading_over_a_deposit_reads_no_sign(client, make_case, kinds):
+    """客户借记卡交易流水（含信用卡还款）: the material calls the account a deposit, the heading names a card."""
+    case_id = make_case("SYN kinds heading")
+    for index, kind in enumerate(kinds):
+        _import(client, case_id, f"账户信息{index}.csv", _csv(MATERIAL, _material((A, CARD_A, kind))))
+    headers = [name for name in HEADERS if name != "收付标志"]
+    body = _csv(["交易流水（含信用卡还款）", *[""] * (len(headers) - 1)], [headers, *_signed(_book(A, SHOPPING, balances=False))])
+    view, _ = _import(client, case_id, "flags.csv", body)
+    assert _money_flows(client, case_id) == []
+    assert len(_questions(_records(client, case_id, view))) == len(SHOPPING)
+
+
+def test_signs_the_words_deny_wait_on_a_card_only_the_material_names(client, make_case):
+    """消费 written plus and 还款 minus: a card statement's notation under no such heading. Never the other way round."""
+    case_id = make_case("SYN kinds turned")
+    _import(client, case_id, "账户信息.csv", _csv(MATERIAL, _material((A, CARD_A, "信用卡"))))
+    rows = [("in", "20.00", "消费"), ("in", "50.00", "消费"), ("out", "70.00", "还款"), ("in", "4.00", "消费")]
+    headers = [name for name in HEADERS if name != "收付标志"]
+    view, _ = _import(client, case_id, "flags.csv", _csv(headers, _signed(_book(A, rows, balances=False))))
+    assert _money_flows(client, case_id) == []
+    assert len(_questions(_records(client, case_id, view))) == 4
+
+
+def test_an_unflagged_purchase_taken_back_pairs(client, make_case):
+    """−88.00 消费 and +88.00 消费冲正 on a debt written above zero: both leave the money where it was."""
+    case_id = make_case("SYN kinds unflagged back")
+    _import(client, case_id, "账户信息.csv", _csv(MATERIAL, _material((A, CARD_A, "信用卡"))))
+    movements = [*SHOPPING, ("out", "88.00", "消费"), ("in", "88.00", "消费冲正")]
+    headers = [name for name in HEADERS if name != "收付标志"]
+    _import(client, case_id, "flags.csv", _csv(headers, _signed(_book(A, movements, owed=True))))
+    assert _money_flows(client, case_id) == sorted(_flows(A, SHOPPING))

@@ -991,8 +991,8 @@ def direction_question_count(case_id, canvas_id=None, flow_ids=None):
 
 def reversal_suspects(case_id, flow_ids):
     """Money observations counted while their row waits for review: the strict
-    reversal pairing refused to pair it (review H1), or the account material
-    and the balances disagree about its flag (table_amount_sign.DOUBT_REASON)."""
+    reversal pairing refused to pair it (review H1), or its
+    flag or sign counts though something speaks against it (table_amount_sign.DOUBT_REASON and the like)."""
     ids = sorted({int(value) for value in flow_ids})
     if not ids:
         return set()
@@ -1057,7 +1057,7 @@ def direction_question_export_note(count, counts=None):
                    "已按证明的方向计入或待判定")
         note = f"{note}；{suspect}" if note else suspect
     if counts.get("counted_direction"):
-        doubted = f"本案 {counts['counted_direction']} 条记录的账户资料与流水不符，已按收付标志计入，待判定"
+        doubted = f"本案 {counts['counted_direction']} 条记录的方向依据不足，或账户资料与流水不符，已按收付标志或正负号计入，待判定"
         note = f"{note}；{doubted}" if note else doubted
     return note
 

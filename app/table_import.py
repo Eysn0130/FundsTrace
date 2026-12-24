@@ -7061,8 +7061,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 account_kind and sign is not None and sign["basis"] == table_amount_sign.BOOK_BASIS):
             # The material this row's direction rests on, by its own original position.
             notes[account_kinds.BASIS_FIELD] = "账户资料：" + cited
-    if card_book or account_kind == account_kinds.OWED:
-        # F53: a liability book; a deposit-type balance chain must not read it.
+    if card_book or account_kind in {account_kinds.OWED, account_kinds.CONFLICT}:
+        # F53: a liability book, or one that may be; a deposit-type balance chain must not read it.
         notes[table_amount_sign.BOOK_KIND_FIELD] = table_amount_sign.LIABILITY_BOOK
     if reading is not None:
         _amount_sign_fact(row, candidates, notes, sign, issues, amount=amount, fields=fields,
