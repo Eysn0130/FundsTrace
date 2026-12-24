@@ -2982,6 +2982,7 @@ def import_package(content, progress=None):
                     source_ledger.refresh_index(con, new_cid)
                     if "import_sources" in paths:
                         evidence_resolution.rebuild(new_cid)
+                        evidence_resolution.follow_node_aliases(new_cid)
                     event_resolution.rebuild(new_cid)
                     from . import analysis_snapshot
                     analysis_snapshot.invalidate(new_cid)

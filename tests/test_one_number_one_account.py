@@ -129,9 +129,11 @@ def test_a_case_imported_before_joins_when_it_opens(client, database, make_case,
     cid = make_case("SYN split before " + written)
     with monkeypatch.context() as earlier:
         earlier.setattr(evidence_resolution, "_whole_number", lambda number: False)
-        CARRIERS["folders"](client, cid, _book("a.csv", LEFT, 2, banks=BANKS[written][0]),
-                            _book("b.csv", RIGHT, 3, banks=BANKS[written][1]))
-        assert len(_facts(client, cid)[0]) == 4
+        # The first ledger also writes the own number as the counterparty's, which names nobody.
+        name, first = _book("a.csv", LEFT, 2, banks=BANKS[written][0])
+        own_again = _book("a.csv", OWN, 9, banks=BANKS[written][0])[1].splitlines(keepends=True)[1:]
+        CARRIERS["folders"](client, cid, (name, first + b"".join(own_again)), _book("b.csv", RIGHT, 3, banks=BANKS[written][1]))
+        assert len([node for node in _facts(client, cid)[0] if node.startswith("fte_")]) == 4
     own = [row["entity_id"] for row in database.q_raw(
         "select distinct entity_id from resolved_endpoints where case_id=? and role='self'", [cid])]
     assert len(own) == 2
@@ -148,8 +150,9 @@ def test_a_case_imported_before_joins_when_it_opens(client, database, make_case,
         database.con()
     evidence_resolution.ensure_card_projection()
     assert analysis_snapshot.revision(cid) != old
-    assert _facts(client, cid) == ([OWN, LEFT, RIGHT], 0, [{"currency": "CNY", "amount": "214.02"}],
-                                   [(OWN, LEFT, 2, "107.01"), (OWN, RIGHT, 2, "107.01")])
+    nodes, pending, totals, edges = _facts(client, cid)
+    assert (nodes[:3], len(nodes), pending, totals) == ([OWN, LEFT, RIGHT], 4, 0, [{"currency": "CNY", "amount": "321.03"}])
+    assert edges[:2] == [(OWN, LEFT, 2, "107.01"), (OWN, RIGHT, 2, "107.01")] and len(edges) == 3
     for table in ("main_accounts", "focus_nodes"):
         assert database.q_raw(f"select account from {table} where case_id=?", [cid]) == [{"account": OWN}]
     documents = database.q_raw("select account,id_no from account_ids where case_id=?", [cid])
@@ -222,3 +225,65 @@ def test_a_declared_subaccount_is_one_whatever_bank_text(client, make_case):
         {"银行名称": "Synthetic bank", "开户账号": OWN, "子账户账号": child}]))])
     nodes, _, _, edges = _facts(client, cid)
     assert len(nodes) == 2 and child not in nodes and [edge[2] for edge in edges] == [3]
+
+
+def _marked(database, cid, own, turn):
+    """An automatic and a manual mark on the halves of one account, in both orders."""
+    for half, node in enumerate(own):
+        by_hand = half == turn
+        database.x("insert into main_accounts(case_id,account,name,source) values (?,?,?,?)",
+                   [cid, node, "SYN 甲" if by_hand else "", "manual" if by_hand else "auto"])
+        database.x("insert into focus_nodes(case_id,account,scale) values (?,?,?)", [cid, node, 2.5 if by_hand else 1.6])
+
+
+@pytest.mark.parametrize("turn", [0, 1])
+@pytest.mark.parametrize("way", ["opened", "restored"])
+def test_the_mark_set_by_hand_is_kept(client, database, make_case, monkeypatch, turn, way):
+    from app import evidence_resolution
+
+    cid = make_case(f"SYN marks {way} {turn}")
+    with monkeypatch.context() as earlier:
+        earlier.setattr(evidence_resolution, "_whole_number", lambda number: False)
+        CARRIERS["folders"](client, cid, _book("a.csv", LEFT, 2, banks=BANKS["differ"][0]),
+                            _book("b.csv", RIGHT, 3, banks=BANKS["differ"][1]))
+        own = [row["entity_id"] for row in database.q_raw(
+            "select distinct entity_id from resolved_endpoints where case_id=? and role='self' order by 1", [cid])]
+        assert len(own) == 2
+        _marked(database, cid, own, turn)
+        package = client.get(f"/api/cases/{cid}/export").content
+    if way == "opened":
+        database.x("update resolution_projection_versions set card_version='' where case_id=?", [cid])
+        evidence_resolution.ensure_card_projection()
+    else:
+        assert client.post("/api/cases/import", files={"file": ("s.fundcase", package)}).status_code == 200
+        [cid] = [row["id"] for row in database.q_raw("select max(id) id from cases")]
+    assert database.q_raw("select account,name,source from effective_main_accounts where case_id=?", [cid]) == [
+        {"account": OWN, "name": "SYN 甲", "source": "manual"}]
+    assert database.q_raw("select account,scale from focus_nodes where case_id=?", [cid]) == [{"account": OWN, "scale": 2.5}]
+
+
+@pytest.mark.parametrize("bank", ["Synthetic bank", "Synthetic bank branch"])
+def test_a_number_that_is_a_card_here_and_an_account_there_stays_open(client, database, make_case, bank):
+    from test_folder_evidence import accepted, account, table, transaction
+
+    cid, card = make_case("SYN both " + bank), "6222000000000099"
+    accepted(client, cid, [("tx.csv", table("transaction", [transaction(**{
+        "交易卡号": "", "交易账号": RIGHT, "交易对手账卡号": card, "对手开户银行": bank, "交易流水号": "SYN-T1"})])),
+        ("accounts.csv", table("account", [account(number=OWN, card=card)]))])
+    _folder(client, cid, _event("own.csv", card, "甲", "Synthetic bank", LEFT, "乙", "样例银行", "借", "3.00", ",,,", "09 10:00:00"))
+    [end] = database.q_raw("""select e.entity_id,e.state from resolved_endpoints e join flows f on f.id=e.flow_id and f.case_id=e.case_id
+        where e.case_id=? and e.role<>'self' and f.self_account=? and e.entity_id<>?""", [cid, RIGHT, RIGHT])
+    assert end["entity_id"] != OWN and end["state"] != "resolved"
+
+
+def test_a_later_material_leaves_the_node_of_a_subaccount(client, database, make_case):
+    from test_folder_evidence import accepted, table, transaction
+
+    cid, child = make_case("SYN child key"), "622200000000001801"
+    declared = {"开户账号": OWN, "子账户账号": child}
+    accepted(client, cid, [("tx.csv", table("transaction", [transaction(**{
+        "交易卡号": "", "交易账号": RIGHT, "交易对手账卡号": child, "交易流水号": "SYN-T1"})])),
+        ("sub.csv", table("subaccount", [{"银行名称": "Synthetic bank", **declared}]))])
+    nodes = _facts(client, cid)[0]
+    accepted(client, cid, [("sub2.csv", table("subaccount", [{"银行名称": "A bank", **declared}]))], scope_bank=None)
+    assert _facts(client, cid)[0] == nodes and len(nodes) == 2
