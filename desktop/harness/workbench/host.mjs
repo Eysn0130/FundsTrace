@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHarnessPolicy, verifyHarnessPolicy, localProvider } from '../policy/policy.mjs';
 import { verifyStage, verifyNode } from '../runtime/verify.cjs';
 import { caseHomeName, loadRegistry, purgePlan, saveRegistry } from './registry.mjs';
+import { unarchiveLive, unarchiveStored } from './case-archive.mjs';
 import { carryBack, collectSpeech, goodSettings, keepGood, layKept, markSynced, readKept, restoreGood, seedSpeech, speechAssets } from './profile-sync.mjs';
 import { disabledRows } from '../policy/policy.mjs';
 
@@ -242,6 +243,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       config:{...(local ? {model:local.model} : {waiting:true}), httpTimeoutMs:LOCAL_MODEL_TIMEOUT_MS}});
     if (role==='case' && kb) entries.push(kb.entry,kb.preset);
     const queries = role==='case' && canvasBridge;
+    if (role==='case') entries.push({id:'fundstrace-case-archive',name:path.join(adapterRoot,'workbench/case-archive.mjs')});
     if (queries) entries.push({id:'fundstrace-case-query',name:path.join(adapterRoot,'workbench/canvas-plugin.mjs')});
     const overlay=fixture?.overlay || local?.overlay || '';
     // Reopen history only for this window and the same case incarnation.
@@ -267,9 +269,9 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const record=homes.get(home) ?? {caseKey,running:0,keep:role==='settings'};
     homes.set(home,record); record.caseKey??=caseKey;
     if (record.reserved) record.reserved--; else record.running++;
-    let released=false, copiedKeys=false, settingsUsed, startedWith, composing=false;
+    let released=false, copiedKeys=false, serving, settingsUsed, startedWith, composing=false;
     record.role??=role;
-    const release=()=>{ if(!released){released=true;record.running--;} };
+    const release=()=>{ if(!released){released=true;record.running--;record.hosts?.delete(serving);} };
     // Any refusal before the Host is running releases the case home too (so a later purge can still remove it).
     try {
     const work=path.join(home,'workspace'),agents=path.join(home,'agents');
@@ -427,6 +429,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       if(role==='case' && kb && !first[0].readback?.modelProviders?.includes('fundstrace-knowledge')) console.error('[agent-workbench] knowledge provider unavailable in this case Host');
       if (local?.model==='qwen35-9b') canvas?.enable(local.entry.config.baseURL);
       mark('hostReady',phase);
+      if (role==='case') (record.hosts??=new Set()).add(serving=child);
       // These settings start a Host: they are what a later, failing change goes back to.
       if (role==='case' && settingsUsed && startedWith) await inTurn(()=>quietly('settings record',()=>keepGood(settingsUsed,startedWith)));
       // sinceLaunch: from Main's own start to this Host being ready (start-up evidence; numbers only).
@@ -471,6 +474,31 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       await inTurn(()=>quietly('settings restore',()=>restoreGood(settings,kept,error.startedWith,settingsQuiet)));
       return host;
     }
+  };
+  // The homes of these cases (id and created_at as GET /api/cases returns them) that hold conversations, for the
+  // settings Host to read. No Host is started for them.
+  startHost.homes=async cases=>{
+    const found=[];
+    const root=caseRoot && await realpath(caseRoot).catch(error=>{ if (error?.code!=='ENOENT') throw error; });
+    for (const {id,created} of cases) {
+      const caseKey=id+'-'+created;
+      const at=caseRoot ? (root ? [path.join(root,caseHomeName(caseKey))] : []) : [...homes].filter(([,record])=>record.caseKey===caseKey).map(([home])=>home);
+      for (const home of at) if (await lstat(path.join(home,'dsh','storages')).then(info=>info.isDirectory(),()=>false)) found.push({caseId:id,home});
+    }
+    return found;
+  };
+  startHost.unarchive=async ({id,created},sessionId)=>{
+    // Within the registry's turn: a Host starting now waits there before it reads the home.
+    const live=await withRegistry(async()=>{
+      const [at]=await startHost.homes([{id,created}]);
+      if (!at) throw Object.assign(Error('DSH_CONFLICT'),{code:'DSH_CONFLICT'});
+      const record=homes.get(at.home), [child]=record?.hosts ?? [];
+      if (child) return child;
+      // Starting or stopping: the file is that Host's.
+      if (record?.running) throw Object.assign(Error('DSH_CONFLICT'),{code:'DSH_CONFLICT'});
+      await unarchiveStored(at.home,sessionId);
+    });
+    if (live) await unarchiveLive(live,sessionId);
   };
   // cases: the full list from GET /api/cases (null when it could not be read).
   startHost.purge=async cases=>{
