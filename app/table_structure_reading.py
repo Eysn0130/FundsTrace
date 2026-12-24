@@ -531,6 +531,11 @@ def beside_own_numbers(rows, text):
             for cell in _stated_numbers(rows, text, kind)] if whole_own_number() else []
 
 
+def states_own_number(row, text):
+    """Whether a line states an own or query number by its label."""
+    return any(_stated_numbers([row], text, kind) for kind in ("account", "query"))
+
+
 def _without_fragments(cells):
     """The stated numbers without a remark that only shows part of the one whole number (尾号0018) or a year (2023版)."""
     whole = {_number_key(cell["value"]) for cell in cells if cell["whole"]}

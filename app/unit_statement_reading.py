@@ -1,4 +1,4 @@
-"""Unit statements inside record rows (R1; unit-statement-reading-v3).
+"""Unit statements inside record rows (R1; unit-statement-reading-v4).
 
 Version 3 (the user's ruling of 2026-12-24): the amount is the unit. What a
 transaction row writes outside its amount, currency and unit columns is a remark
@@ -20,12 +20,16 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 LEGACY_POLICY = "unit-statement-reading-v1"
-POLICY = "unit-statement-reading-v3"
+POLICY = "unit-statement-reading-v4"
 # What each receipt was read by.
-POLICIES = {1: LEGACY_POLICY, 2: "unit-statement-reading-v2", 3: POLICY}
+POLICIES = {1: LEGACY_POLICY, 2: "unit-statement-reading-v2", 3: "unit-statement-reading-v3",
+            4: POLICY}
 SESSION_KEY = "_unit_statement_reading"
 RECEIPT_KEY = "unit_statement"
-VERSION = 3
+# The 2+1 question of a row a heading line keeps from the CNY default (version 4).
+CURRENCY_QUESTION_FIELD = "currency_question"
+CURRENCY_QUESTION_POLICY = "currency-question-v1"
+VERSION = 4
 REPREVIEW = "unit_statement_repreview"
 REPREVIEW_MESSAGE = "表内计量说明和币种写法的读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。"
 LABEL = "表内计量说明和币种写法的读法"
