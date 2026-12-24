@@ -2819,7 +2819,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
             context.prec = 40
             for row in plan["rows"]:
                 totals[row["currency"]] = totals.get(row["currency"], Decimal(0)) + row["amount"]
-                directions.add(row)
+                directions.add(row, plan["records"])
         plan["stats"] = {"total": len(plan["records"]), "ok": len(plan["rows"]),
                          "skipped": len(plan["records"]) - len(plan["rows"]), "bad_examples": examples,
                          **counts, "reason_counts": reasons,

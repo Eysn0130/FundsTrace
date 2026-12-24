@@ -3,7 +3,9 @@ import io
 import zipfile
 from decimal import Decimal
 
-from app import feedback_import
+import pytest
+
+from app import feedback_import, table_import
 from app.direction_totals import DirectionTotals
 from test_automatic_table_import import preview
 from test_folder_evidence import complete
@@ -42,6 +44,29 @@ def test_rows_already_in_the_case_stay_in_the_sums_of_the_file(client, make_case
     assert again["accepted"] == 2 and again["currency_direction_totals"] == first["currency_direction_totals"]
 
 
+def test_an_own_account_written_at_both_ends_keeps_the_side_the_row_states(client, make_case):
+    own = "syn@example.com"
+    rows = [f"2026-01-0{day} 09:00:00,{own},{own},{side},{amount},CNY,合成" for day, side, amount in
+            ((1, "收入", "10.00"), (2, "支出", "3.00"), (3, "收入", "0.50"))]
+    text = "\n".join([HEAD, *rows])
+    expected = {"CNY": {"in": "10.50", "out": "3.00"}}
+    assert _totals(client, make_case("合成本方自对手"), text)["currency_direction_totals"] == expected
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        bundle.writestr("前.csv", "\n".join([HEAD, _row(1, "支出", "1.00")]))
+        bundle.writestr("后.csv", text)
+    assert _totals(client, make_case("合成自对手压缩包"), buffer.getvalue(), name="合成.zip")["currency_direction_totals"] == {
+        "CNY": {"in": "10.50", "out": "4.00"}}
+
+
+@pytest.mark.parametrize("reading", [False, 7])
+def test_an_earlier_reading_keeps_the_side_too(reading):
+    rows = ["2026-01-01 09:00:00,6222000000000001,6222000000000001,收入,10.00,CNY,合成",
+            "2026-01-02 09:00:00,6222000000000001,6222000000000002,支出,3.00,CNY,合成"]
+    plan = table_import.parse("\n".join([HEAD, *rows]).encode(), suffix=".csv", _structure_reading=reading)
+    assert plan["stats"]["currency_direction_totals"] == {"CNY": {"in": "10.00", "out": "3.00"}}
+
+
 def test_a_table_of_payers_and_payees_has_no_side(client, make_case):
     text = ("交易时间,付款方账号,收款方账号,交易金额,币种\n2026-01-01 09:00:00,SYN-A1,SYN-B2,10.00,CNY\n"
             "2026-01-02 09:00:00,SYN-B2,SYN-A1,2.50,CNY\n")
@@ -67,9 +92,10 @@ def test_a_file_with_nothing_counted_states_no_sums(client, make_case):
 def test_the_sums_are_exact_beyond_the_default_precision():
     totals = DirectionTotals()
     for amount in ("99999999999999999999999999999.99", "0.01"):
-        totals.add({"currency": "CNY", "amount": Decimal(amount), "self_account": "A", "payer_account": "B", "payee_account": "A"})
-    # The account at both ends moved nothing between them that either side could claim.
-    totals.add({"currency": "CNY", "amount": Decimal("1.00"), "self_account": "A", "payer_account": "A", "payee_account": "A"})
+        totals.add({"currency": "CNY", "amount": Decimal(amount), "self_account": "A", "payer_account": "B", "payee_account": "A"}, [])
+    # An account at both ends, of a row that keeps no side.
+    totals.add({"currency": "CNY", "amount": Decimal("1.00"), "self_account": "A", "payer_account": "A", "payee_account": "A",
+                "_source_row": 4}, [{"record_no": 4, "details": {}}])
     assert totals.result() == {"CNY": {"in": "100000000000000000000000000000.00", "out": "0.00", "undirected": "1.00"}}
 
 

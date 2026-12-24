@@ -12462,7 +12462,7 @@ def refresh_stats(plan):
     directions = direction_totals.DirectionTotals()
     for row in plan["rows"]:
         totals[row["currency"]] = totals.get(row["currency"], Decimal(0)) + row["amount"]
-        directions.add(row)
+        directions.add(row, plan["records"])
     plan["stats"] = {"total": len(plan["records"]), "ok": len(plan["rows"]), "skipped": len(plan["records"]) - len(plan["rows"]), "bad_examples": examples, **counts, "reason_counts": reasons, "currency_totals": {key: format(value, ".2f") for key, value in sorted(totals.items())},
                      "currency_direction_totals": directions.result()}
     return plan

@@ -258,7 +258,7 @@ class Statistics:
             context.prec = 50
             for row in plan["rows"]:
                 self.totals[row["currency"]] = self.totals.get(row["currency"], Decimal(0)) + row["amount"]
-                self.directions.add(row)
+                self.directions.add(row, plan["records"])
         self.total += len(plan["records"])
         self.ok += len(plan["rows"])
 
