@@ -3961,15 +3961,20 @@ def _own_account_goes_on(rows, header_no, candidates, stated):
         if texts == heading:
             another = False
             continue
+        times = [_value(texts, item) for item in candidates.get("trade_time", ())]
+        if any(_time(cell) is not None for cell in times):
+            if another:
+                return False
+            continue
+        # With no time, amounts may be another account's subtotal: what its mapped columns hold stays an entry's own.
         entry = _writes_entry(texts, candidates)
-        # A label where the time stands makes a line of an entry's amounts; a remark of an entry is its own content.
-        titled = entry and any(_LINE_LABEL.search(re.sub(r"\s+", "", unicodedata.normalize("NFKC", _text(_value(texts, item)))))
-                               for item in candidates.get("trade_time", ()))
-        if titled and _speaks_of_another([_text(_value(texts, item)) for item in candidates["trade_time"]], stated):
+        total = any(table_structure_reading.total_cell(text) for text in texts if text)
+        if _speaks_of_another(texts if total or not entry else [*map(_text, times), *_unmapped_texts(texts, candidates)], stated):
+            if entry:
+                return False
+            another = True
+        elif another and entry and not total:
             return False
-        if entry and another:
-            return False
-        another = another or not entry and _speaks_of_another(texts, stated)
     return True
 
 
