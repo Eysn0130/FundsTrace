@@ -2,11 +2,18 @@
 
 Synthetic rows only. Which identifiers are one ledger is in test_ledger_identity.
 """
+import pytest
+
 from app import account_identity, analysis_snapshot
 from app.services import upgrade_reread
 from test_cross_source_support import register
 from test_ledger_identity import ACCOUNT, CARD, _book, _busy, _read
 from test_upgrade_reread import HEADER, ROWS, counted, load, revert_current, status, upgrade
+
+
+@pytest.fixture(autouse=True)
+def _former_amount_sign(former_amount_sign_reading):
+    """The reading the synthetic upgrade of test_upgrade_reread stands beside: it leaves the signed row open."""
 
 
 def _case(client, make_case, name):

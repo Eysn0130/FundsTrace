@@ -16,13 +16,13 @@ import sys
 def _rows(db, case_id):
     """``{number: [(id, currency, slot, amount, other end)]}`` of the records with an own number."""
     found = {}
-    for row in db.q_raw("""select id,self_account k,coalesce(trade_time_utc,trade_time) at,amount,balance,currency,
+    for row in db.q_raw("""select id,self_account k,coalesce(trade_time_utc,trade_time) stamp,amount,balance,currency,
                 case when payee_account=self_account and payer_account<>self_account then 1
                      when payer_account=self_account and payee_account<>self_account then -1 else 0 end dir,
                 case when payee_account=self_account then payer_account else payee_account end other
             from ledger_key_flows where case_id=? and coalesce(self_account,'')<>''""", [case_id]):
         found.setdefault(row["k"], []).append(
-            (row["id"], row["currency"], (row["at"], row["dir"], row["amount"], row["balance"]), row["amount"], row["other"]))
+            (row["id"], row["currency"], (row["stamp"], row["dir"], row["amount"], row["balance"]), row["amount"], row["other"]))
     return found
 
 

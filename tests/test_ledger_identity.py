@@ -217,7 +217,8 @@ def test_one_table_that_holds_the_ledger_under_both_numbers_states_each_posting_
 def test_a_row_one_table_prints_twice_is_one_posting_where_the_ledger_runs_through_it_once(client, make_case):
     """Each number's rows state one posting twice, the counterparty by two of its numbers. The
     balance before it and the row after it show one posting. At the end of the ledger nothing follows to
-    show it: the two rows count as written, and the other number's two are the same two, not two more."""
+    show it: the two rows count as written, marked as possibly counted twice, and the other number's two are
+    the same two, not two more."""
     for position, legs in ((70, {"records": 282, "legs": 140, "held": 0}), (139, {"records": 282, "legs": 141, "held": 0})):
         cid = make_case(f"identity printed twice {position}")
         rows = _busy(140)
@@ -228,6 +229,8 @@ def test_a_row_one_table_prints_twice_is_one_posting_where_the_ledger_runs_throu
         register(client, cid, ("both.csv", account + card.split(b"\n", 1)[1]))
         joined, held, found = _read(cid)
         assert len(joined) == 1 and held == {} and found == legs
+        [ledger] = joined.values()
+        assert account_identity.node_marks(cid, {ledger})[ledger]["legs"] == (0 if position == 70 else 1)
 
 
 def test_two_postings_of_one_instant_that_print_the_balance_after_both_stay_two(client, make_case):

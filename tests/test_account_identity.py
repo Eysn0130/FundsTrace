@@ -6,6 +6,8 @@ Every case is synthetic. X and Y are two ledger keys (an account and a card, two
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+import pytest
+
 from app import account_identity, balance_chain
 from app.account_identity import Bridge, Leg
 
@@ -353,8 +355,8 @@ def test_the_detail_counts_legs_that_differ_in_one_thing():
     half = minutes[:30] + _export(_busy(), start=START + timedelta(seconds=7), serial=None)[30:]
     verdict = account_identity.copies(_export(_busy(), start=START + timedelta(seconds=7), serial=None), half)
     assert verdict.reason == "copy_short_rows" and verdict.detail == (
-        "numbered=0 twins=0 two_ways=30 shifted=0 rows=30 balances=30 counters=6 each_way=15 days=30 amounts=30 "
-        "coarse=0 placed=0 book rows=30 moments=30 amounts=30 counters=6 carried=16")
+        "numbered=0 twins=0 two_ways=30 shifted=0 rows=30 balances=30 counters=6 each_way=15 days=30 amounts=30 sides=3 "
+        "coarse=0 placed=0 book rows=30 moments=30 amounts=30 counters=6 sides=3 each_way=15 carried=16")
 
 
 def _rewritten(change, rows=range(10, 14)):
@@ -532,6 +534,99 @@ def test_two_employees_paid_and_debited_by_the_same_batches_are_two_ledgers():
             assert account_identity.copies(bare, bare).status == "open"
 
 
+def _swept(days, payers):
+    """Money another of ``payers`` pays in each morning, a sum of its own every day, sent on whole in the
+    evening to one account."""
+    rows = []
+    for day in range(days):
+        at = START + timedelta(days=day)
+        rows += [(at.replace(hour=9, second=5), f"SYN-PAYER-{day % payers}", 1000 + 17 * day, f"SYN-IN-{day:04d}"),
+                 (at.replace(hour=17, second=9), "SYN-POOL", -1000 - 17 * day, f"SYN-OUT-{day:04d}")]
+    return _legs(rows)
+
+
+def _borrower(years):
+    """A wage that differs from month to month, a loan repaid by equal principal, two fixed deductions and
+    the interest of each quarter."""
+    rows, balance = [], Decimal(0)
+    for month in range(12 * years):
+        at = datetime(2016 + month // 12, month % 12 + 1, 10, 9, 0, 5)
+        interest = (Decimal(240000 - 2000 * month) * Decimal("0.0035")).quantize(Decimal("0.01"))
+        moves = [(at, "SYN-EMPLOYER", Decimal(9000 + 37 * (month % 11) + month)),
+                 (at.replace(day=15, second=1), "SYN-LENDER", -2000 - interest),
+                 (at.replace(day=16, second=2), "SYN-FUND", Decimal(-500)), (at.replace(day=17, second=2), "SYN-UNION", Decimal(-20))]
+        balance += sum(amount for _, _, amount in moves)
+        if month % 3 == 2:
+            moves.append((at.replace(day=21, second=3), "SYN-INTEREST", (balance * Decimal("0.0005")).quantize(Decimal("0.01"))))
+            balance += moves[-1][2]
+        rows += [(stamp, party, amount, f"SYN-B-{month}-{place}") for place, (stamp, party, amount) in enumerate(moves)]
+    return _legs(rows)
+
+
+def _collects(count, payers):
+    """Receipts alone, each of its own amount."""
+    return _legs([(START + timedelta(days=30 * number, seconds=number), f"SYN-PAYER-{number % payers}", 1000 + 137 * number,
+                   f"SYN-C-{number}") for number in range(count)])
+
+
+@pytest.mark.parametrize("legs", [_swept(100, 4), _swept(300, 12), _borrower(3), _borrower(10), _collects(20, 8), _collects(240, 12)],
+                         ids=["swept", "swept_many", "borrower", "borrower_long", "collects", "collects_long"])
+def test_sums_that_differ_every_time_do_not_make_two_batch_accounts_one(legs):
+    """Review of 2026-12-24, second round: payers whose batches differ in amount from day to day or month to
+    month gave two accounts as many rows, times and amounts alike as the bars asked. What such accounts lack
+    is dealings of their own both ways with several others. Equal numbers, numbers of their own, none, and a
+    balance left out of one export or both are read alike."""
+    def written(serial=None, balances=True):
+        return [leg._replace(serial=serial and serial.format(number), balance=leg.balance if balances else None)
+                for number, leg in enumerate(legs)]
+
+    for ours, theirs in ((legs, legs), (written("SYN-Q-{:05d}"), legs), (written(), written()), (legs, written("", False)),
+                         (written(balances=False), written(balances=False))):
+        for sourced in (False, True):
+            assert account_identity.copies(ours, theirs, sourced=sourced).status == "open"
+
+
+def test_a_long_book_whose_two_exports_leave_the_balances_out_is_one_ledger():
+    """No balance on either side leaves what a balance that never moves leaves: the rows, and the same bar."""
+    book = [leg._replace(balance=None) for leg in _flat(240)]
+    found = account_identity.copies(book, book)
+    assert found.status == "same" and found.detail.endswith(" bar=flat") and len(found.paired) == 240
+    assert account_identity.copies(book[:190], book).status == "open"
+
+
+@pytest.mark.parametrize("serial", ["SYN-L-{:03d}", "SYN-Q-{:03d}", None])
+def test_two_books_alike_until_a_day_and_each_its_own_after_are_two(serial):
+    """Review of 2026-12-24: two hundred rows alike, then three of each side alone on balances that never meet
+    again. So few rows alone hid that no one book holds them. Rows each export leaves out of one book do meet."""
+    rows = _busy(200)
+    end = Decimal(rows[-1][1])
+
+    def tail(moves, hour):
+        found, balance = [], end
+        for day, amount in enumerate(moves):
+            balance += amount
+            found.append(Leg(f"SYN-{hour}-{day}", balance_chain.clock(START + timedelta(days=200 + day, hours=hour)),
+                             1 if amount > 0 else -1, abs(Decimal(amount)), balance, "CNY", f"SYN-TAIL-{hour}-{day}"))
+        return found
+
+    ours, theirs = _export(rows), _export(rows, serial=serial)
+    assert account_identity.copies(ours, theirs, sourced=True).status == "same"
+    parted = account_identity.copies(ours + tail((50000, 30000, 11), 1), theirs + tail((-900, -800, -12), 3), sourced=True)
+    assert parted.status == "open" and parted.shared in (0, 200)
+    # The first export lacks rows 60 and 61, the second 62 and 63: one book holds all four in their order.
+    ours, theirs = ours[:60] + ours[62:], theirs[:62] + theirs[64:]
+    found = account_identity.copies(ours, theirs, sourced=True)
+    assert found[0] == "same" and found[3:5] == (2, 2)
+
+
+def test_two_currencies_numbered_otherwise_are_two_numberings():
+    """Each currency of the two exports is one book under numbers of its own, and the pair says so."""
+    ours, theirs = ([leg._replace(currency=unit, serial=f"{own}-{unit}-{number}") for unit in ("CNY", "USD")
+                     for number, leg in enumerate(_export(_busy(60)))] for own in ("SYN-A", "SYN-B"))
+    found = account_identity.copies(ours, theirs, sourced=True)
+    assert found.status == "same" and found.renumbered and len(found.paired) == 120
+
+
 def test_a_shorter_book_needs_more_parties_and_hardly_an_amount_twice():
     """Twenty rows of ten counterparties, each amount its own, lying whole in the longer book, are one
     ledger; with five counterparties, or where each states a row the other lacks, they stay open. So do nineteen."""
@@ -662,5 +757,11 @@ def test_a_transfer_the_other_export_shows_no_trace_of_is_no_transfer_between_tw
     # Nothing is known of it before its first row and after its last.
     late = START + timedelta(days=90)
     assert moved(slots, [(X, late, False, amount, balance, -1)]) == 1
+    # Both name the other for the amount, days apart: a transfer between banks over a holiday. So does a
+    # receipt that names nobody within the days a transfer takes.
+    days = (balance_chain.clock(at + timedelta(days=20)), amount, Decimal(900), 1)
+    assert moved(slots | {days}) == 0
+    assert moved(slots | {days}, [*record, (Y, days[0][1], False, amount, Decimal(900), 1)]) == 2
+    assert moved(slots | {(balance_chain.clock(at + timedelta(days=8)), *receipt[1:])}) == 1
     # A balance column that never moves shows nothing.
     assert moved({(clock, sum_, Decimal(0), way) for clock, sum_, _, way in slots}) == 1
