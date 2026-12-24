@@ -519,7 +519,8 @@ def paths(body):
         selected = [row for row in selected if row["trade_time"] is not None and row["currency"] in _ISO_CURRENCIES and row["amount"] is not None and row["amount"] > 0]
     summary["selected_count"] = len(selected)
     summary["funds"] = funds_projection.summarize_rows(selected)
-    summary["amount_totals"] = funds_projection.public_fields(summary["funds"])["amount_totals"]
+    summary["transactions"] = funds_projection.transaction_fields(selected)
+    summary["amount_totals"] = summary["transactions"]["amount_totals"]
     # The other relations a fact's records stand on (a same-side payment judged
     # one across an evidence record and a table row) are real connections of
     # the fact, never a second count (ruling on 4e3a1a2).
@@ -618,6 +619,9 @@ def paths(body):
     # A hop check may compare the transit account's own record of a fact that the
     # canvas or window left out; its evidence is returned with the check.
     scope_ids = {str(flow_id) for row in selected for flow_id in [row["id"], *mirrors.get(row["id"], [])]}
+    undecided = iter(funds_projection.undecided_among(
+        body.case_id, [[[row["id"], *mirrors.get(row["id"], [])] for row in values] for _, steps, _ in found
+                       for _, _, _, values in steps]))
     records = {entry["id"]: entry for row in selected for entry in row.get("_entries", ())}
     outside = set()
     result = []
@@ -630,8 +634,8 @@ def paths(body):
                                   "source_display_account": _display_account(source, metadata),
                                   "target_display_account": _display_account(target, metadata),
                                   "funds": funds_projection.summarize_rows(values),
-                                  "count": funds_projection.public_fields(funds_projection.summarize_rows(values))["cnt"],
-                                  "amount": funds_projection.public_fields(funds_projection.summarize_rows(values))["total"],
+                                  "count": len(values), "undecided_groups": next(undecided),
+                                  "amount": funds_projection.transaction_fields(values)["amount_totals"][0]["amount"],
                                   "flow_ids": [str(row["id"]) for row in values],
                                   # Folded observations keep their own clock: mixed bases give no range.
                                   **_step_times(values, [by_id[flow_id] for row in values
@@ -681,7 +685,7 @@ def paths(body):
             "limits": {"max_hops": body.max_hops, "max_paths": body.max_paths, "search_steps": min(examined, MAX_SEARCH_STEPS),
                        "max_search_steps": MAX_SEARCH_STEPS, "max_search_states": MAX_SEARCH_STATES,
                        "max_canvas_flows": MAX_FLOWS},
-            **_resolution_metadata(body),
+            **_resolution_metadata(body), "statistics_policy": funds_projection.SELECTION_POLICY,
             "semantics": "simple_directed_paths; same_currency; " +
                          ("strictly_increasing_transit_ledger_times; " if chronological else "topological_only; ") +
                          "relationship_amounts_are_not_principal; separate_recorded_book_first_exit_attribution"}

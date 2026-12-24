@@ -120,20 +120,20 @@ from .cases import ServiceError
 #      with a suffix of its own side (借方发生额_取, 贷方发生额_存) is that column.
 #  25  table-structure-reading-v8 (F80): a counterparty account written as the
 #      row's own account names no counterparty; the row is no longer its own payer and payee.
-#  27  unit-statement-reading-v3: one bank notice (账户…，余额请以账户余额为主/…) repeated
-#      word for word in one column before at least three different business
-#      descriptions separates the notice from what follows it. Only closed
-#      forms of a description are let go; one not recognised that names no
-#      measure holds its own row where the balance chain proves the scale.
+#  26  amount-sign-reading-v4: a negative beside a written flag is read by its
+#      balances and its own ledger's usage, and an own ledger whose flags all
+#      stand against its balances by the balances.
+#  29  (27 and 28 belong to other changes.) unit-statement-reading-v3: behind a
+#      bank's account notice (账户…，余额请以账户余额为主/…) only a complete
+#      declaration speaks of a unit, for its own row unless it names the table or
+#      a range of its figures; anything else there is what the payer wrote.
 #      A currency cell written CN is CNY where its column writes CNY too and
 #      nothing else. A number inside a longer identifier of a running remark
 #      (GW…R4287X7) is no reference to a row where the row's balance follows.
-#      (26 is the direction reading of another change.)
-#  28  table-structure-reading-v9 (F81): the own number stated above the header
+#      table-structure-reading-v9 (F81): the own number stated above the header
 #      is read whole (written in groups, beside a name, with a currency); a part
 #      of a number, or one of several, is never registered as the own account.
-#      (26 and 27 belong to other readings.)
-#  29  table-structure-reading-v10 (F82): a row that states a total (收入合计,
+#      table-structure-reading-v10 (F82): a row that states a total (收入合计,
 #      本页合计 ...) and moves no balance is not counted, a dated one included;
 #      a two-row header whose upper cell names a party (对方信息, 本方信息) gives
 #      the plain 账号, 户名 and 开户行 below it to that party.
@@ -144,7 +144,7 @@ REREAD_GENERATION = 29
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {29: "db6bf334e7c1b8a140f25807d1e82d11"}
+READINGS_PINNED = {29: "20419bc3913b4b9a3fbbc42c23d4e7ec"}
 
 
 def readings_digest():

@@ -1184,12 +1184,17 @@ def undecided_count(case_id, canvas_id=None, flow_ids=None):
     """Groups with an open pair among the records a canvas or an export shows (case-wide without either)."""
     if canvas_id is not None:
         return len(pending_on_canvas(case_id, canvas_id, flow_ids=flow_ids))
+    return len(undecided_groups(case_id, flow_ids))
+
+
+def undecided_groups(case_id, flow_ids=None):
+    """The case's groups with an open pair, or those with one among the records an export shows."""
     shown = None if flow_ids is None else sorted({int(value) for value in flow_ids})
     rows = db.q_raw("""select g.group_key,g.oversize,coalesce(g.settled,false) settled,m.flow_id,
             (?::bigint[] is null or list_contains(?::bigint[],m.flow_id)) shown
         from same_side_groups g join same_side_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
         where g.case_id=? order by g.group_key,m.flow_id""", [shown, shown, case_id])
-    return len(_pending(case_id, rows))
+    return _pending(case_id, rows)
 
 
 def outside_count(case_id, canvas_id=None, flow_ids=None):

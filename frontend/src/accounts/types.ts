@@ -35,10 +35,13 @@ export type AccountWorkspaceActions = Readonly<{
   downloadTemplate(signal: AbortSignal): void | Promise<void>;
   viewFlows(account: string, signal: AbortSignal): void | Promise<void>;
 }>;
+/** The list's order. An amount order compares one currency; `__none__` names records that state none. */
+export type AccountOrder = Readonly<{ sort?: 'account' | 'count' | 'in_amount' | 'out_amount'; order?: 'asc' | 'desc'; currency?: string }>;
+export const orderOf = ({ sort, order, currency }: AccountOrder): AccountOrder => ({ ...(sort ? { sort } : {}), ...(order ? { order } : {}), ...(currency ? { currency } : {}) });
 export type AccountRegistryApi = Readonly<{
-  list(caseId: string, query: { source: AccountSource; q: string; page: number; pageSize: number; accountExact?: boolean }, signal: AbortSignal): Promise<AccountPage>;
+  list(caseId: string, query: { source: AccountSource; q: string; page: number; pageSize: number; accountExact?: boolean } & AccountOrder, signal: AbortSignal): Promise<AccountPage>;
   /** The same page with each account's counts, totals, period and banks. Absent on a host that does not offer it. */
-  activity?(caseId: string, query: { source: AccountSource; q: string; page: number; pageSize: number; accountExact?: boolean }, signal: AbortSignal): Promise<AccountPage>;
+  activity?(caseId: string, query: { source: AccountSource; q: string; page: number; pageSize: number; accountExact?: boolean } & AccountOrder, signal: AbortSignal): Promise<AccountPage>;
   suggestions?(caseId: string, query: { source: AccountSource; q: string; offset: number; limit: number }, signal: AbortSignal): Promise<AccountSuggestions>;
   profile(caseId: string, account: string, signal: AbortSignal): Promise<AccountProfile>;
   photoUrl(caseId: string, account: string, updatedAt: string, original?: boolean): string;

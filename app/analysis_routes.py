@@ -92,8 +92,8 @@ def run_analysis(body: RunIn):
     with db._lock:
         revision = analysis_snapshot.revision(body.case_id, body.expected_revision)
         result = evidence_resolution.decorate_analysis(body.case_id, analytics.run_all(body.case_id, _params(body.params)))
-        result["statistics_policy"] = funds_projection.POLICY
-        result["source_snapshot"]["statistics_policy"] = funds_projection.POLICY
+        result["statistics_policy"] = funds_projection.SELECTION_POLICY
+        result["source_snapshot"]["statistics_policy"] = funds_projection.SELECTION_POLICY
         return wire_money({**result, "analysis_revision": revision, "case_event_summary": event_resolution.summary(body.case_id)})
 
 
@@ -107,7 +107,7 @@ def trace_paths(body: PathsIn):
         result = evidence_resolution.decorate_analysis(body.case_id, analytics.trace_paths(body.case_id, body.src, body.dst,
                                                 max_hops=body.max_hops, max_paths=body.max_paths,
                                                 order=body.order))
-        result["statistics_policy"] = funds_projection.POLICY
+        result["statistics_policy"] = funds_projection.SELECTION_POLICY
         return wire_money({**result, "analysis_revision": revision, "case_event_summary": event_resolution.summary(body.case_id)})
 
 
@@ -117,8 +117,8 @@ def download_report(body: RunIn):
     with db._lock:
         revision = analysis_snapshot.revision(body.case_id, body.expected_revision)
         results = evidence_resolution.decorate_analysis(body.case_id, analytics.run_all(body.case_id, _params(body.params)))
-        results["statistics_policy"] = funds_projection.POLICY
-        results["source_snapshot"]["statistics_policy"] = funds_projection.POLICY
+        results["statistics_policy"] = funds_projection.SELECTION_POLICY
+        results["source_snapshot"]["statistics_policy"] = funds_projection.SELECTION_POLICY
         results["analysis_revision"] = revision
         results["case_event_summary"] = event_resolution.summary(body.case_id)
         case_name = db.q("select name from cases where id = ?", [body.case_id])[0]["name"]

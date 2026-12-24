@@ -955,13 +955,13 @@ test('the analysis header shows one count and amount as currently determined, ne
   assert.equal(h.element('caseStats').textContent, '流水 2 笔 · 2 个账户');
 });
 
-test('existing algorithm results display unresolved funds ranges instead of exact observed totals', async () => {
+test('existing algorithm results display one amount as currently decided and name open same-payment groups', async () => {
   const funds = {status:'bounded',count:{lower:0,upper:2},totals:[{currency:'CNY',amount:null,lower:'0.00',upper:'200.00'}]};
   const h = harness(); await h.ready();
-  const value = cycleResult(); value.cycles.funds = funds; Object.assign(value.cycles.cycles[0],{total:null,funds,metric_basis:'observation_clue'});
+  const value = cycleResult(); value.cycles.funds = funds; Object.assign(value.cycles.cycles[0],{total:'200.00',undecided_groups:1,funds,metric_basis:'observation_clue'});
   await finishedRun(h,value);
-  assert.match(h.element('results').textContent,/CNY 0\.00–200\.00（待核）/);
-  assert.doesNotMatch(h.element('results').textContent,/¥300\.00/);
+  assert.match(h.element('results').textContent,/¥200\.00\s*待认定 1 组/);
+  assert.doesNotMatch(h.element('results').textContent,/–200\.00|（待核）/);
   assert.equal(h.element('analysisScopeNote').textContent,'');
   assert.match(h.element('results').textContent,/98\.8%/);
 });
@@ -1071,15 +1071,39 @@ test('a fast-flow pair without a sender name retains the display account or comp
     const pair = { account:'SYN-B', in_flow:{id:'31', amount:'0.01', currency:'CNY', from:'',
       from_acct:'00090071992547409931', from_acct_display_account:displayed, time:'2026-01-10 10:00:00'},
       out_flows:[{id:'32', amount:'0.01', currency:'CNY', to:'', to_acct:'000SYN-C'}],
-      out_total:'0.01', diff:null, currency:'CNY', max_delay_min:0 };
+      out_total:'0.01', diff:'0.00', currency:'CNY', max_delay_min:0 };
     const input = {fast_flows:{count:1, window_minutes:30, tolerance:0, pairs:[pair]}};
     h.run("render(" + JSON.stringify(input) + ",['fast_flows'])");
     const cells=h.element('results').querySelector('.analysis-pair').querySelectorAll('td');
     assert.ok(cells[1].textContent.includes(displayed || pair.in_flow.from_acct));
     if (displayed) assert.ok(!cells[1].textContent.includes(pair.in_flow.from_acct));
     assert.ok(cells[2].textContent.includes('000SYN-C'));
-    assert.match(cells[3].textContent,/差额待核/);
+    assert.match(cells[3].textContent,/差额 ¥0\.00/);
     assert.match(cells[4].textContent,/0 分钟/);
     assert.equal(cells[5].querySelector('.btn-detail').getAttribute('aria-expanded'),'false');
   }
+});
+
+test('the narrow findings layout never fixes the height of a result cell', () => {
+  // Below 960px a result row's cells are laid out as blocks, where a height cuts the lower
+  // lines (amount, return ratio, period) and squeezes an opened detail instead of growing with it.
+  const css = readFileSync(new URL('../static/analysis.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [];
+  let depth = 0, scope = '', start = 0;
+  for (let index = 0; index < css.length; index += 1) {
+    if (css[index] === '{') {
+      const prelude = css.slice(start, index).trim();
+      if (depth === 0 && prelude.startsWith('@')) scope = prelude; else rules.push({ scope: depth ? scope : '', selector: prelude, body: css.slice(index + 1, css.indexOf('}', index)) });
+      depth += 1; start = index + 1;
+    } else if (css[index] === '}') { depth -= 1; if (depth === 0) scope = ''; start = index + 1; }
+  }
+  // The nested detail table keeps real table cells at every width; only the result rows themselves become blocks.
+  const fixed = rules.filter(rule => /\.analysis-table\s*>\s*tbody\s*>\s*tr\s*>\s*td\b/.test(rule.selector) && /(^|;)\s*height:\s*\d/.test(rule.body));
+  assert.ok(fixed.length > 0);
+  for (const rule of fixed) assert.equal(rule.scope, '@container findings (width >= 960px)', rule.selector);
+  // A cycle's timing may break between its start, its end and its span, so three actions are never pushed past the right
+  // edge of a table that is wide enough to be a table; each of the three stays on one line.
+  const timing = rules.filter(rule => /\.analysis-timing\b(?!\s+span)/.test(rule.selector.split(',').find(part => /\.analysis-timing\b/.test(part)) || 'span') && /white-space:\s*nowrap/.test(rule.body));
+  assert.deepEqual(timing.map(rule => rule.selector), []);
+  assert.ok(rules.some(rule => /\.analysis-timing span/.test(rule.selector) && /white-space:\s*nowrap/.test(rule.body)));
 });

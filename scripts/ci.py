@@ -10,18 +10,18 @@ import sys
 
 
 GROUPS = ("python", "react", "desktop")
-# Full Python regressions run only on integration trains (head branch train/...),
-# on PRs labelled full-ci, or never; other PRs get the light checks and wait.
+# Full Python regressions run only on integration trains (head branch train/...) and
+# on PRs labelled full-ci. Other PRs that touch Python run the "affected" job and
+# report under the workflow's other name for this gate, so the "PR required" check
+# stays absent and main stays closed to them until a full run reports it.
+REQUIRED_CHECK = "PR required"
+JOBS = ("plan", "python", "affected", "upgrade", "react", "desktop")
 AWAIT_TRAIN = (
-    "等待集成车次：本 PR 涉及 Python，全量测试只在车次（train/ 分支）或加 full-ci 标签时运行；"
-    "其余检查已通过，成员 PR 在此显示未通过是预期的。"
+    "本 PR 的自身检查已通过。全量 Python 测试随集成车次（train/ 分支）或 full-ci 标签运行，"
+    "之前 PR required 保持等待，不能合并。"
 )
-
-
-class AwaitTrain(ValueError):
-    """Every selected light check passed, but the full Python run was not requested."""
 # Keep in step with scripts/test.py and the workflow's Python matrix and outputs.
-PYTHON_SHARDS = 28
+PYTHON_SHARDS = 24
 SHARD_REPORT = re.compile(r"([0-9a-f]{64}) ([0-9]+) ([0-9]+) ([0-9]+)")
 DOC_MEDIA = {
     ".avif", ".bmp", ".gif", ".ico", ".jpeg", ".jpg", ".png", ".svg",
@@ -33,6 +33,14 @@ DESKTOP_INPUTS = {
     "requirements-desktop.lock", "scripts/build_desktop_backend.py",
     "scripts/build-windows.ps1", "scripts/test-windows-installer.ps1",
 }
+# Shipped in the installer; PACKAGED_TEST and desktop/tests read them from the checkout.
+PACKAGED_TEST = "tests/test_desktop_resources.py"
+PACKAGED_DOCUMENTS = {
+    "LICENSE", "THIRD_PARTY_NOTICES.md", "docs/licensing.md", "docs/licensing.en.md",
+}
+# Tests named after a changed module, on top of the changed tests themselves.
+RELATED_PER_FILE = 3
+RELATED_LIMIT = 12
 PYTHON_SCRIPTS = {
     "scripts/benchmark.py", "scripts/cleanup_imports.py",
     "scripts/patch_g6_validation.py", "scripts/preview_synthetic.py",
@@ -50,7 +58,9 @@ def classify(paths):
                 or path.startswith("resources/review-skills/")
                 or path == "docs/decision-acceptance.md"):
             required.update(GROUPS)
-        elif suffix == ".md" or path == "LICENSE":
+        elif path in PACKAGED_DOCUMENTS:
+            required.update(("python", "desktop"))
+        elif suffix == ".md":
             continue
         elif path.startswith("docs/") and (
             suffix in DOC_MEDIA
@@ -59,11 +69,16 @@ def classify(paths):
             continue
         elif path in DESKTOP_INPUTS or path.startswith("desktop/"):
             required.update(("python", "desktop"))
+        elif path.startswith("frontend/knowledge/"):
+            required.update(("react", "desktop"))  # desktop/tests imports its citation module
         elif path.startswith("frontend/"):
             required.add("react")
+        elif path.startswith("static/"):
+            # The React build bundles files from static/, and desktop/tests run its scripts.
+            required.update(GROUPS)
         elif path.startswith(("contracts/", "app/api/")) or path == "scripts/export_api_contract.py":
             required.update(("python", "react"))
-        elif path.startswith(("app/", "static/", "tests/", "benchmarks/")) or path in {
+        elif path.startswith(("app/", "tests/", "benchmarks/")) or path in {
             "run.py", "run.bat", *PYTHON_SCRIPTS,
         }:
             required.add("python")
@@ -84,12 +99,48 @@ def changed_paths(base, head, root):
     return [os.fsdecode(path) for path in result.stdout.split(b"\0") if path]
 
 
+def affected_tests(paths, root):
+    """Changed test files, then the tests that mention each changed source file most.
+
+    An early signal for one PR, never a substitute for the full run: the choice
+    follows names, not calls.
+    """
+    root = Path(root)
+    tests = {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+             for path in sorted((root / "tests").glob("test_*.py"))}
+    # The plan job already ran this file, and a deleted test has nothing to run.
+    tests.pop("tests/test_ci.py", None)
+    selected = [path for path in dict.fromkeys(paths) if path in tests]
+    ranked = []
+    for path in dict.fromkeys(paths):
+        source = PurePosixPath(path)
+        if path in PACKAGED_DOCUMENTS:
+            ranked.append([PACKAGED_TEST] if PACKAGED_TEST in tests else [])
+            continue
+        # The runner's own name, "test", is a word in every file; only test_ci.py covers it.
+        if path in tests or path == "scripts/test.py" or source.suffix.lower() == ".md":
+            continue
+        name = source.name if source.suffix != ".py" else (
+            source.parent.name if source.stem == "__init__" else source.stem)
+        mention = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
+        counts = {test: len(mention.findall(text)) for test, text in tests.items()}
+        # A test file named after the source comes first, then the most mentions.
+        key = "test_" + source.stem.replace("-", "_")
+        ranked.append(sorted((test for test in tests if counts[test]),
+                             key=lambda test: (not PurePosixPath(test).stem.startswith(key), -counts[test], test)))
+    related = []
+    for position in range(RELATED_PER_FILE):
+        for candidates in ranked:
+            if position < len(candidates) and candidates[position] not in (*selected, *related):
+                related.append(candidates[position])
+    return selected + related[:RELATED_LIMIT]
+
+
 def check_gate(needs):
-    """Raise unless every selected check passed; Python counts only when run in full."""
-    jobs = {"plan", *GROUPS}
-    if not isinstance(needs, dict) or set(needs) != jobs:
-        raise ValueError("CI_NEEDS must contain exactly plan, python, react and desktop")
-    if not all(isinstance(needs[job], dict) for job in jobs):
+    """Raise unless every selected check passed; True once this commit may enter main."""
+    if not isinstance(needs, dict) or set(needs) != set(JOBS):
+        raise ValueError("CI_NEEDS must contain exactly " + ", ".join(JOBS))
+    if not all(isinstance(needs[job], dict) for job in JOBS):
         raise ValueError("each CI job must have a result object")
     if needs["plan"].get("result") != "success":
         raise ValueError("plan did not succeed")
@@ -101,16 +152,16 @@ def check_gate(needs):
     ):
         raise ValueError("plan outputs must be exactly python/react/desktop/full with true/false strings")
     awaiting = outputs["python"] == "true" and outputs["full"] == "false"
-    for group in GROUPS:
-        run = outputs[group] == "true" and not (group == "python" and awaiting)
-        expected = "success" if run else "skipped"
-        actual = needs[group].get("result")
+    run = {group: outputs[group] == "true" for group in GROUPS}
+    run.update(python=run["python"] and not awaiting, affected=awaiting, upgrade=run["python"])
+    for job, selected in run.items():
+        expected = "success" if selected else "skipped"
+        actual = needs[job].get("result")
         if actual != expected:
-            raise ValueError(f"{group} must be {expected}; got {actual!r}")
-    if awaiting:
-        raise AwaitTrain(AWAIT_TRAIN)
-    if outputs["python"] == "true":
+            raise ValueError(f"{job} must be {expected}; got {actual!r}")
+    if run["python"]:
         check_python_shards(needs["python"].get("outputs"))
+    return not awaiting
 
 
 def check_python_shards(outputs):
@@ -181,11 +232,18 @@ def main(argv=None):
     plan.add_argument("--head", required=True)
     plan.add_argument("--full", required=True, choices=("true", "false"),
                       help="whether this run may execute the full Python regressions")
-    commands.add_parser("gate", help="validate CI_NEEDS job results")
+    affected = commands.add_parser("affected", help="list the test files a commit diff touches first")
+    affected.add_argument("--base", required=True)
+    affected.add_argument("--head", required=True)
+    gate = commands.add_parser("gate", help="validate CI_NEEDS job results")
+    gate.add_argument("--check-name", required=True,
+                      help="the name this result is reported under on the pull request")
     args = parser.parse_args(argv)
     try:
-        if args.command == "plan":
-            root = Path(__file__).resolve().parents[1]
+        root = Path(__file__).resolve().parents[1]
+        if args.command == "affected":
+            print("\n".join(affected_tests(changed_paths(args.base, args.head, root), root)))
+        elif args.command == "plan":
             links = outside_links(args.head, root)
             if links:
                 raise ValueError("symbolic links leave the repository: " + ", ".join(links))
@@ -199,12 +257,10 @@ def main(argv=None):
                 f"{key}={outputs[key]}" for key in (*GROUPS, "full")
             ))
         else:
-            check_gate(json.loads(os.environ.get("CI_NEEDS", "")))
-            print("CI gate passed")
-    except AwaitTrain as error:
-        # A titled annotation shows on the PR's checks list, not only in the log.
-        print(f"::error title=等待集成车次::{error}")
-        return 1
+            complete = check_gate(json.loads(os.environ.get("CI_NEEDS", "")))
+            if complete != (args.check_name == REQUIRED_CHECK):
+                raise ValueError(f"{args.check_name!r} is the wrong name for this result")
+            print("CI gate passed" if complete else f"::notice title=等待集成车次::{AWAIT_TRAIN}")
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f"CI {args.command} failed: {error}", file=sys.stderr)
         return 1
