@@ -35,6 +35,8 @@ LAYOUTS = {
     "payer and payee": ("付款账号", "付款户名", "收款账号", "收款户名", "交易金额", "币种"),
     "own, payer and payee": ("本方账号", "收付标志", "付款账号", "付款户名", "收款账号", "收款户名", "交易金额", "币种"),
     "both sides twice": ("本方账号", "对方账号", "对方户名", "付款账号", "收款账号", "付款户名", "收款户名", *MONEY),
+    # No own column: the own side is the payer or payee the flag names.
+    "flag, payer and payee": ("收付标志", "付款账号", "付款户名", "收款账号", "收款户名", "交易金额", "余额", "币种"),
     "own above the header": ("对方账号", "对方户名", *MONEY),
     "card in the rows": ("本方账号", "本方卡号", "对方账号", "对方户名", *MONEY),
 }
@@ -195,6 +197,42 @@ def test_a_payment_two_kinds_of_table_brought_in_restores_as_it_was(client, data
     assert _facts(client, restored.json()["case_id"]) == before and before[0]["total"] == 2
 
 
+@pytest.mark.parametrize("how", ["file", "folder"])
+@pytest.mark.parametrize("apart", [False, True])
+def test_two_ledgers_of_one_payment_restore_as_they_were(client, make_case, how, apart):
+    """Each party's own table lists the payment under one number, in one import or in two."""
+    head = ("交易流水号", "本方账号", "本方户名", "收付标志", "付款账号", "付款户名", "收款账号", "收款户名", "交易金额", "币种")
+    lines = [["2026-01-01 10:00:00", "SYN-T1", *((OWN, "合成甲", "出") if own else (OTHER, "合成乙", "进")),
+              OWN, "合成甲", OTHER, "合成乙", "10.00", "CNY"] for own in (True, False)]
+    case = make_case("SYN both ledgers")
+    for part in ([lines[:1], lines[1:]] if apart else [lines]):
+        _imported(client, case, how, "\n".join([",".join(("交易时间", *head)), *map(",".join, part), ""]).encode("utf-8-sig"))
+    before = _facts(client, case)
+    restored = _restore(client, _package(client, case))
+    assert restored.status_code == 200, restored.text
+    assert _facts(client, restored.json()["case_id"]) == before
+
+
+@pytest.mark.parametrize("how", ["file", "folder"])
+def test_numbers_a_workbook_shows_with_leading_zeros_restore_as_they_were(client, make_case, how):
+    import openpyxl
+    book, case = openpyxl.Workbook(), make_case("SYN zeros")
+    book.active.append(["交易时间", "收付标志", "付款账号", "付款户名", "收款账号", "收款户名", "交易金额", "余额", "币种"])
+    book.active.append(["2026-01-01 10:00:00", "出", 11110001, "合成甲", 99990003, "合成乙", "10.00", "990.00", "CNY"])
+    book.active.append(["2026-01-01 10:01:00", "进", 99990003, "合成乙", 11110001, "合成甲", "20.00", "1010.00", "CNY"])
+    for name in ("C2", "E2", "C3", "E3"):
+        book.active[name].number_format = "0" * 16
+    stream = io.BytesIO()
+    book.save(stream)
+    view = (single_preview(client, case, stream.getvalue(), filename="rows.xlsx") if how == "file"
+            else preview(client, case, [("合成目录/合成流水.xlsx", stream.getvalue())], scope_bank=None))
+    assert complete(client, case, view, ready=bool(view.get("ready_evidence") or view.get("layout_review")))["result"]["ok"] == 2
+    before = _facts(client, case)
+    restored = _restore(client, _package(client, case))
+    assert restored.status_code == 200, restored.text
+    assert _facts(client, restored.json()["case_id"]) == before
+
+
 def _forged(content, change, *, sealed):
     """The package with its 10.00 payment changed and every digest naming that payment worked out again, the
     package's own (``sealed``) or that one left out."""
@@ -235,7 +273,8 @@ def _forged(content, change, *, sealed):
                                       ("folder", ("本方账号", "本方户名", "对方账号", "对方户名", "收入金额", "支出金额", "余额", "币种")),
                                       ("folder", PARTIES)])
 def test_the_own_side_of_a_payment_does_not_give_way(client, database, make_case, how, head):
-    """Turned round, or paid from another account: refused though every digest in the package was worked out again."""
+    """Refused though every digest in the package was worked out again: a payment turned round, and one whose own
+    account is not that of its record's ledger entry, where the table lets the import write one."""
     case = make_case("SYN forged side")
     if how == "bank":
         accepted(client, case, [("tx.csv", table("transaction", [transaction(交易金额="10.00")]))])
@@ -244,7 +283,9 @@ def test_the_own_side_of_a_payment_does_not_give_way(client, database, make_case
         _imported(client, case, how, "\n".join([",".join(("交易时间", *head)), *rows, ""]).encode("utf-8-sig"))
     content = _package(client, case)
     turned = "payer_account=payee_account,payee_account=payer_account,payer_name=payee_name,payee_name=payer_name,payer_bank=payee_bank,payee_bank=payer_bank"
-    changes = (turned,) if head == PARTIES else (turned, "payer_account='SYN-ELSE'", "payer_account=''", "self_account='SYN-ELSE'")
+    kept = head is not None and "收付标志" not in head
+    changes = (turned,) if kept else (turned, "payer_account='SYN-ELSE'", "payer_account=''", "self_account='SYN-ELSE'",
+                                      "payer_account='SYN-ELSE',self_account='SYN-ELSE'")
     cases = database.q_raw("select count(*) n from cases")[0]["n"]
     for change in changes:
         for sealed in (True, False):
@@ -252,6 +293,20 @@ def test_the_own_side_of_a_payment_does_not_give_way(client, database, make_case
             assert answer.status_code == 400, (change, sealed, answer.text)
     assert database.q_raw("select count(*) n from cases")[0]["n"] == cases
     assert _restore(client, _forged(content, "amount=amount", sealed=True)).status_code == 200
+
+
+def test_a_row_left_of_a_withdrawn_import_keeps_its_own_account(client, make_case):
+    """The second import of a table only links the payments of the first; once that is withdrawn it alone holds them."""
+    case, rows = make_case("SYN left alone"), [
+        f"2026-01-01 10:0{side}:00," + ",".join(FACTS[name][side] for name in OWN_AND_COUNTER) for side in (0, 1)]
+    content = "\n".join([",".join(("交易时间", *OWN_AND_COUNTER)), *rows, ""]).encode("utf-8-sig")
+    first = _imported(client, case, "file", content)
+    assert _imported(client, case, "file", content + b"\n")["rows_dup"] == 2
+    assert client.delete(f"/api/batches/{first['batch_id']}", params={"case_id": case}).status_code == 200
+    content = _package(client, case)
+    assert _restore(client, content).status_code == 200
+    answer = _restore(client, _forged(content, "self_account=payee_account,self_name=payee_name", sealed=True))
+    assert answer.status_code == 400, answer.text
 
 
 def _another(details):

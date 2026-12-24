@@ -820,10 +820,8 @@ def _feedback_journals(check, paths, unlike):
                     _invalid("反馈包身份摘要缺少流水来源")
                 _, name, account, payer, payee, amount, currency = linked
                 own_name, own_account, own_bank = payer if side == "出" else payee
-                if disposition == "duplicate" and own_name + own_account and (name, account) != (own_name, own_account):
-                    # The payment's first import may have named no own account, or written its holder otherwise.
-                    if account not in ("", payer[1], payee[1]):
-                        _invalid("反馈包流水本方名称或账号与规范身份不一致")
+                if disposition == "duplicate" and (name, account) != (own_name, own_account) and account in ("", own_account):
+                    # As in ``_table_journals``: a first import that named no own account, or its holder otherwise.
                     unlike.add((source_id, path, source_row))
                     name, account = own_name, own_account
                     linked_flows[source_id, number] = (disposition, name, account, *linked[3:])
@@ -1188,19 +1186,6 @@ def _ordered_records(check, query):
                             [source_id, low] + ([high] if high is not None else [])).fetchall()
 
 
-def _linked_own(flow, own):
-    """Whether a duplicate row of ``own`` may link ``flow``, which an earlier import brought in: that one named
-    the same own account, none, or the payment's other party (its own ledger)."""
-    return (flow["self_account"] or "") in (own or "", "", flow["payer_account"] or "", flow["payee_account"] or "")
-
-
-def _as_declared(account, endpoint):
-    """Whether ``account`` is one of the numbers an identity declaration states for a side, or none is of use there."""
-    from . import account_keys, table_import
-    stated = [endpoint[key] for key in ("account", "card")]
-    return table_import._same_account(account, stated) if account else all(map(account_keys.unusable_identifier, stated))
-
-
 def _turned(flow, parties):
     """Whether ``flow`` pays the other way from ``parties``, its payer's and payee's stated accounts."""
     kept = flow["payer_account"] or "", flow["payee_account"] or ""
@@ -1213,8 +1198,10 @@ def _table_journals(check, paths, unlike):
     A record's flow is the one its flow_sha256 names. Its parties are not derived from the declared cells
     again: an import may leave a side blank, fill it from another column or a line above the header, or read
     one of two numbers. A record whose declaration names another counterparty goes to ``unlike`` as
-    (source, member, row) and refuses nothing. The own side does not give way: the own account stays the payer
-    of what it paid and the payee of what it received."""
+    (source, member, row) and refuses nothing. Two things are no reading of cells and still refuse: a flow that
+    pays the other way from its record's parties, and one whose own side is not the own account of the record's
+    ledger entry, which the import wrote after all of that. Against a digest worked out again on purpose no rule
+    here is proof."""
     tables = check.execute("select source_id,parser_version,imported_at,sha256 from import_sources where row_kind='table_record'").fetchall()
     if not tables:
         return
@@ -1918,7 +1905,8 @@ def _table_journals(check, paths, unlike):
                     unlike.add((source_id, path, source_row))
                     stated = {**stated, **{field: kept[field] for field in _PARTIES}}
                 if disposition == "duplicate" and any((stated[field] or "") != (kept[field] or "") for field in ("self_account", "self_name")):
-                    if not _linked_own(kept, stated["self_account"]):
+                    # The payment's first import may have named no own account, or written its holder otherwise.
+                    if kept["self_account"] and kept["self_account"] != stated["self_account"]:
                         _invalid("来源记账与保留原始分录不一致")
                     unlike.add((source_id, path, source_row))
                     stated = {**stated, **{field: kept[field] for field in ("self_account", "self_name")}}
@@ -2035,14 +2023,6 @@ def _table_journals(check, paths, unlike):
                 if flow_id is not None:
                     original = dict(zip(flow_fields, facts))
                     ends = {side: item["account"] or item["card"] for side, item in evidence.get("endpoints", {}).items()}
-                    own_side = evidence.get("own_side")
-                    if own_side:
-                        held, own = original[own_side + "_account"] or "", original["self_account"] or ""
-                        # A table may write the own number once as the row's own and once, otherwise, as its payer or payee.
-                        if held != own and not (_as_declared(held, evidence["endpoints"][own_side])
-                                                and (_as_declared(own, evidence["endpoints"]["self"])
-                                                     or disposition == "duplicate" and _linked_own(original, held))):
-                            _invalid("身份声明的本方与保留流水不一致")
                     if {"payer", "payee"} <= ends.keys() and _turned(original, (ends["payer"], ends["payee"])):
                         _invalid("身份声明与保留流水的收付方向不一致")
                     for side, item in evidence.get("endpoints", {}).items():
