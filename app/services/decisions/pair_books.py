@@ -12,7 +12,7 @@ _COLUMNS = ("payer_name", "payee_name")
 
 
 class Case:
-    """What the pairs of a case share, and the pairs' own rows, while `mirror_pairs._model_revision` stands."""
+    """What the pairs of a case share, and the pairs' own rows, while `pair_assessed._standing` holds."""
 
     def __init__(self, case_id, pairs=(), revision=None):
         self.case_id, self.revision = case_id, revision
@@ -98,7 +98,7 @@ class Books:
     def _rows(self):
         rows = self.case.members.rows
         accounts = {rows[flow_id]["self_account"] for pair in self._pairs for flow_id in pair if flow_id in rows}
-        return balance_chain.movement_rows(self.case_id, sorted(accounts), _COLUMNS)
+        return balance_chain.movement_rows(self.case_id, sorted(accounts - {None}), _COLUMNS)
 
     def ledgers(self, pair):
         """{own account: its records} of both ledgers, and under None what other ledgers book to or from either."""

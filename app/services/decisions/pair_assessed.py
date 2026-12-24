@@ -706,18 +706,26 @@ def prove(case_id, payer_id, payee_id):
 
 def prove_all(case_id, pairs):
     """((payer id, payee id), what `prove` answers of them) of many pairs, in an order of its own: pairs around the
-    same ledgers are read, and stand or fall with a change of the case, together."""
+    same ledgers are read together, and none of them is answered when the case changes meanwhile. Answers already
+    given are not taken back."""
     pairs, case = sorted(set(pairs)), None
     for some in _shares(case_id, pairs):
-        revision = mirror_pairs._model_revision(case_id)
+        revision = _standing(case_id)
         if case is None or case.revision != revision:
             case = pair_books.Case(case_id, pairs, revision)
         read = pair_books.Books(case, some)
         found = [(pair, _proved(read, pair)) for pair in some]
         # Several reads made these answers. Only an unchanged case makes them one.
-        if mirror_pairs._model_revision(case_id) != revision:
+        if _standing(case_id) != revision:
             found = [(pair, _insufficient("pair_unread_unchecked")) for pair, _ in found]
         yield from found
+
+
+def _standing(case_id):
+    """What these reads stand on: the scope of a model proof, and the answers a user gave, which that scope leaves
+    out so that one answer does not undo every proof."""
+    [answers] = db.q_raw("select max(seq) last,count(*) n from mirror_decisions where case_id=?", [case_id])
+    return mirror_pairs._model_revision(case_id), answers["last"], answers["n"]
 
 
 def _shares(case_id, pairs):

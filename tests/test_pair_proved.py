@@ -7,6 +7,7 @@ import itertools
 
 import pytest
 
+from app import db, mirror_pairs
 from app.services.decisions import pair_assessed, pair_books
 from test_cross_source_support import register
 from test_mirror_second_review import A, B, HEAD, book
@@ -138,7 +139,6 @@ def test_an_unread_row_of_a_third_ledger_that_writes_the_payee_by_name_leaves_th
 
 
 def test_a_case_that_changes_meanwhile_proves_nothing(client, make_case, monkeypatch):
-    from app import mirror_pairs
     seen = iter(range(99))
     monkeypatch.setattr(mirror_pairs, "_model_revision", lambda case_id: next(seen))
     assert _prove(client, make_case, [P], [R]) == "pair_unread_unchecked"
@@ -196,3 +196,59 @@ def test_a_case_changed_while_its_pairs_were_read_answers_none_of_them(client, m
     monkeypatch.setattr(pair_assessed.mirror_pairs, "_model_revision", lambda case_id: str(next(revisions)))
     [(_, held)] = pair_assessed.prove_all(cid, [tuple(flows)])
     assert held.reason == "pair_unread_unchecked" and not held.path
+
+
+def _two_proved(client, make_case):
+    """A pays B, and five days later C: two pairs of one case, each proved alone."""
+    cid, later = make_case("Synthetic answers under way"), "2041-03-20 10:00:0"
+    books = {A: [P, (later + "0", C, -57)], B: [R], C: [(later + "4", A, 57)]}
+    ids = {(own, amount): int(register(client, cid, book(f"{own}.csv", _ledger(own, moves), head=HEAD))["rows"][n + 3]["flow_id"])
+           for own, moves in books.items() for n, (_, _, amount) in list(enumerate(moves))[-1:]}
+    first = db.q_raw("select id from flows where case_id=? and self_account=? and amount=43", [cid, A])[0]["id"]
+    pairs = [(first, ids[B, 43]), (ids[A, -57], ids[C, 57])]
+    assert [pair_assessed.prove(cid, *pair).path for pair in pairs] == [pair_assessed.BOTH_PATH] * 2
+    return cid, pairs
+
+
+def _tell_apart(client, cid, pair):
+    [group] = mirror_pairs.rule_groups(cid, pair) or mirror_pairs.groups_for_rows(cid, pair)
+    response = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
+        "group_key": group["group_key"], "member_ids": list(map(str, pair)), "verdict": "separate", "scope": "pair",
+        "analysis_revision": client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]})
+    assert response.status_code == 200, response.text
+
+
+def test_a_pair_the_user_tells_apart_between_two_shares_is_not_proved(client, make_case, monkeypatch):
+    cid, pairs = _two_proved(client, make_case)
+    monkeypatch.setattr(pair_assessed, "SHARE_ROWS", 1)
+    answers = pair_assessed.prove_all(cid, pairs)
+    done, held = next(answers)
+    assert held.path == pair_assessed.BOTH_PATH
+    [other] = set(pairs) - {done}
+    _tell_apart(client, cid, other)
+    [(pair, held)] = answers
+    assert pair == other and held == pair_assessed.prove(cid, *other) and held.reason == "pair_shape_unsupported"
+
+
+def test_a_pair_the_user_tells_apart_while_its_share_is_read_leaves_the_share_unanswered(client, make_case, monkeypatch):
+    cid, pairs = _two_proved(client, make_case)
+    proved, told = pair_assessed._proved, []
+
+    def answered_meanwhile(read, pair):
+        held = proved(read, pair)
+        if not told:
+            told.append(_tell_apart(client, cid, pair))
+        return held
+
+    monkeypatch.setattr(pair_assessed, "_proved", answered_meanwhile)
+    assert [held.reason for _, held in pair_assessed.prove_all(cid, pairs)] == ["pair_unread_unchecked"] * 2
+
+
+def test_a_record_with_no_own_account_refuses_its_own_pair_only(client, make_case):
+    cid, pairs = _two_proved(client, make_case)
+    alone = pair_assessed.prove(cid, *pairs[0])
+    with db.transaction():
+        db.con().execute("update flows set self_account=null where case_id=? and id=?", [cid, pairs[1][1]])
+    together = dict(pair_assessed.prove_all(cid, pairs))
+    assert together == {pairs[0]: alone, pairs[1]: pair_assessed.prove(cid, *pairs[1])}
+    assert alone.path == pair_assessed.BOTH_PATH and not together[pairs[1]].path

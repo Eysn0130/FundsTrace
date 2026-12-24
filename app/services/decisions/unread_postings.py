@@ -29,7 +29,7 @@ from typing import NamedTuple
 import unicodedata
 import zipfile
 
-from ... import db, import_originals, mirror_pairs, table_import, table_structure_reading, table_time_formats
+from ... import db, identity_complement, import_originals, mirror_pairs, table_import, table_structure_reading, table_time_formats
 from .. import imports, trace_review
 from ..cases import ServiceError
 
@@ -123,13 +123,13 @@ def _numbers(texts):
 
 
 @lru_cache(maxsize=512)
-def _mapped(names, profile, reading):
+def _mapped(names, profile, reading, complement):
     """What a row of headings maps to: worked out once, for every row beneath it. Not to be changed."""
     return table_import._candidates(names, profile)
 
 
 def _columns(names, profile):
-    return _mapped(tuple(names), profile, table_structure_reading.active())
+    return _mapped(tuple(names), profile, table_structure_reading.active(), identity_complement.version())
 
 
 def _another_kind(heading, profile):
