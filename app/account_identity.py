@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v2``).
+"""Which identifiers name one ledger (``ledger-identity-v3``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -42,7 +42,7 @@ from . import balance_chain, counterparty
 
 # v2: the identities are read by effective_flows and the repeated legs counted once in
 # same_side_folds; a case read under v1 (stored only) is read again.
-POLICY = "ledger-identity-v2"
+POLICY = "ledger-identity-v3"
 
 
 class Bar(NamedTuple):
@@ -1570,12 +1570,8 @@ def _joined(case_id, withheld):
                 return "counter_posts_twice"
             return None
 
-        verdicts, paired, parted, listed = {}, {}, set(), {}
-
-        def root(key):
-            while listed.setdefault(key, key) != key:
-                key = listed[key]
-            return key
+        # ``held_in``: {number: {another that one table lists its book under as well: rows that one lacks}}.
+        verdicts, paired, parted, held_in = {}, {}, set(), {}
 
         for left, right in compared:
             _step()
@@ -1584,7 +1580,9 @@ def _joined(case_id, withheld):
             if reason in (None, "number_differs"):
                 ours, theirs = legs.get(left, ()), legs.get(right, ())
                 if one_table(left, right) and (verdict := _listed(ours, theirs, lambda: same_texts(flows, left, right))):
-                    listed[root(left)] = root(right)
+                    for key, other, side, lacks in ((left, right, ours, verdict.only_left), (right, left, theirs, verdict.only_right)):
+                        if lacks <= (1 - LISTED_SHARE) * len(side):
+                            held_in.setdefault(key, {})[other] = lacks
                 else:
                     verdict = copies(ours, theirs, sourced=True, related=_related(left, right))
                 if verdict.renumbered:
@@ -1632,8 +1630,10 @@ def _joined(case_id, withheld):
             reason = verdicts[pair][0] if pair in verdicts else apart(left, right)
             if pair in verdicts and reason is None:
                 return None
-            if (reason or "copy_").startswith("copy_") and root(left) == root(right):
-                # One table lists one book under them and a third: what the two do not hold alike the third holds.
+            both = [held_in.get(key, {}) for key in pair]
+            if (reason or "copy_").startswith("copy_") and any(
+                    pair not in parted or not (both[0][other] or both[1][other]) for other in both[0].keys() & both[1].keys()):
+                # One table lists the book of either whole under a third number: what the two do not hold alike it holds.
                 return None
             if reason in CLASHES - {"copy_union_open"} or (reason or "").startswith(_SET_APART):
                 return reason

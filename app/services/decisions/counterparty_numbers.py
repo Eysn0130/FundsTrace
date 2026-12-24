@@ -277,6 +277,11 @@ NUMBER_COLUMN, TEXT_COLUMN = "number", "text"
 _NUMBER_FIELDS = frozenset(field for field in OTHER_END if field.endswith(("_account", "_card")))
 
 
+def names_other_end(fields):
+    """Whether the import mapped a column to the other end's account or card."""
+    return not _NUMBER_FIELDS.isdisjoint(fields)
+
+
 def scanned(evidence, header_row):
     """How a column of one table area is read, by the import's mapping: NUMBER_COLUMN (mapped to the other
     end's account or card), TEXT_COLUMN (the other end's name or bank, free text, or unmapped) or None (not

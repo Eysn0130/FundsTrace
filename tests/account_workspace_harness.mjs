@@ -223,7 +223,7 @@ function harness() {
     preferenceStorage: { setItem() {} }, cancelGraphLayout() {}, resetGraphView() {}, newGraphPresentation: () => ({}),
     revokeZoomOptimization() {}, updateGraphViewStatus() {}, layoutJob: null,
     syncEdgeTypeControl() {}, syncFlowCkCount() {}, updateHeader() {}, resetBatchView() {},
-    scheduleGraphLabels() {}, syncGraphEdgeLabel() {}, rebuildGraphViewport() {}, applyGraphLabels() {}, refreshAutoLabelAnchors() {}, nodePhotoUrl: node => node.photo_at ? '/synthetic-photo.png' : '',
+    scheduleGraphLabels() {}, syncGraphEdgeLabel() {}, rebuildGraphViewport() {}, applyGraphLabels() {}, nodePhotoUrl: node => node.photo_at ? '/synthetic-photo.png' : '',
     jsonOpts: value => ({ headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value) }),
     switchTab: tab => { state.tab = tab; }, doSearch: (page, options) => { searches.push({ page, options, fields: Object.fromEntries(['fAccount', 'fName', 'fCounter', 'fKw', 'fMin', 'fMax', 'fFrom', 'fTo'].map(id => [id, document.getElementById(id).value])), tracked: document.getElementById('fTracked').checked }); },
     exploreNeighborhood: account => contextOpens.push(account),
@@ -1111,6 +1111,19 @@ test('node browse displays its public account and replaces stale exact-value tok
   h.element('fAccount').value=display+' edited';await h.element('fAccount').fire('input').completion;
   params=JSON.parse(h.run('JSON.stringify(Object.fromEntries(searchParams(1)))'));
   assert.equal(params.account,undefined);assert.equal(params.account_exact,undefined);assert.equal(params.entity,display+' edited');
+});
+
+test('browsing a counterparty known by name only selects exactly the records its leaf stands for', async () => {
+  const h=harness(),own='fte_00000000000000000001',leaf='ftn_00000000000000000000000000000001';
+  h.state.lastGraph.nodes=[graphNode(own,{display_account:'SYN-OWN'}),
+    graphNode(leaf,{name:'合成对手',display_account:'',account_number:'',name_leaf:{own_account:own}})];
+  networkReady(h);await h.open(leaf);
+  h.element('fName').value='SYN-STALE';
+  await h.element('ndBrowse').click();await flush();
+  h.run(section('function searchParams(page)', '\nasync function doSearch('));
+  const params=JSON.parse(h.run('JSON.stringify(Object.fromEntries(searchParams(1)))'));
+  assert.deepEqual([params.account,params.account_exact,params.name],[leaf,'1',undefined]);
+  assert.equal(h.element('fAccount').value,'合成对手');
 });
 
 for(const source of ['profile','graph']) test(`counterparty browse uses known ${source} display values and keeps both exact identities`,async()=>{

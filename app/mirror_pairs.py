@@ -77,7 +77,8 @@ from .table_import import _ISO_CURRENCIES
 # v30: a model's "same" answer states no card alias (advisor ruling of 2026-12-16).
 # v31: a number proves a transfer only when the receipt may follow the payment (posting_order, AHEAD).
 # v32: a 120-second pair with a lone record of its relation within LONE_REACH waits with it (lone_nearby).
-POLICY = "ledger-mirror-pairs-v32"
+# v33: more than six records of one time chain when the ledger rebuilt from its balances closes.
+POLICY = "ledger-mirror-pairs-v33"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait

@@ -39,7 +39,7 @@ from . import balance_chain, table_financial, table_contracts, table_time_format
 from . import table_amount_sign, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import table_structure_reading
-from . import long_number_reading
+from . import feedback_limits, long_number_reading
 from . import unit_statement_reading
 from . import identity_complement
 from .account_keys import spelling_key as _spelling_key
@@ -1536,7 +1536,7 @@ DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason",
                             table_structure_reading.TOTAL_QUESTION_FIELD, identity_complement.COLUMNS_FIELD,
                             identity_complement.CONFLICT_FIELD, identity_complement.BALANCE_FIELD,
                             # The proof of a row written as a same-ledger repeat (I7).
-                            same_ledger_repeat.DETAIL_FIELD})
+                            same_ledger_repeat.DETAIL_FIELD, feedback_limits.DETAIL_FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
@@ -12780,6 +12780,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if disposition != "accepted":
                 # A row downgraded after its total question was asked is not marked (F75).
                 details.pop(table_structure_reading.TOTAL_QUESTION_FIELD, None)
+            if reason in feedback_limits.REASONS and candidates.get("feedback_reason"):
+                accounts, cards = _identity_columns(candidates, "self_account")
+                if limit := feedback_limits.detail(
+                        [_text(_value(row, item)) for item in candidates["feedback_reason"]],
+                        *(next(filter(None, (_text(_value(row, item)) for item in items)), "") for items in (accounts, cards))):
+                    details[feedback_limits.DETAIL_FIELD] = limit
             if result is not None and _ranked(candidates):
                 # The row's own account and every card it writes, for the balance alert (H2, H-4).
                 accounts, cards = _identity_columns(candidates, "self_account")
