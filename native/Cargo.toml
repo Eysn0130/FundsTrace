@@ -1,0 +1,28 @@
+[package]
+name = "fundstrace-native"
+version = "0.2.1"
+edition = "2021"
+rust-version = "1.85"
+description = "FundsTrace modules written in Rust, called from app/ through app/native.py"
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+# One binary for every Python from 3.11 on.
+pyo3 = { version = "=0.30.1", features = ["abi3-py311"] }
+# DEFLATE in Rust: no C compiler or system zlib in the build.
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
+
+[build-dependencies]
+pyo3-build-config = "=0.30.1"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+# strip leaves a module that macOS 27.3 refuses to load (ld-27200, mis-aligned LINKEDIT string pool).
+strip = false
+# A panic must reach Python as an exception, never end the process.
+panic = "unwind"

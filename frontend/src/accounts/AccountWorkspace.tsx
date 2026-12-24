@@ -378,7 +378,7 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
                 <td>{item.photo_at && <><img className="aw-icon" src="/static/ui-icons/check.svg" alt="" /><span className="sr-only">已上传</span></>}</td>
               </tr>;
             })}</tbody>
-          </table>{listLoading && !page ? <div className="aw-empty" role="status">正在加载当前案件账户…</div> : page && !page.items.length && <div className="aw-empty"><h2>{query.q ? '没有匹配的账户' : source === 'identity' ? '暂无身份证对照记录' : '暂无流水账户'}</h2><p>{query.q ? '调整户名或账号后重新查询。' : source === 'identity' ? '可导入对照表，或为流水账户补充身份证号。' : '导入流水后，本案涉及的账户会显示在这里。'}</p>
+          </table>{listLoading && !page ? <div className="aw-empty" role="status">正在加载当前案件账户…</div> : page && !page.items.length && <div className="aw-empty"><h2>{query.q ? '没有匹配的账户' : source === 'identity' ? '暂无身份证对照记录' : '暂无账户'}</h2>{(query.q || source === 'identity') && <p>{query.q ? '调整户名或账号后重新查询。' : '可导入对照表，或为流水账户补充身份证号。'}</p>}
           {!query.q && source === 'identity' && <button className="aw-button" disabled={!!busy} onClick={() => {
             selectSource('flows'); sourceTabs.current.flows?.focus();
           }}>查看本案流水账户</button>}
