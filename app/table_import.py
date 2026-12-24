@@ -6755,7 +6755,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     status_candidates = candidates.get("status", [])
     # D1/F4/F49 (2026-12-04): what a status or a business action states is
     # read directly; an unclear one goes to the balance chain, then 2+1.
-    status_override, doubt = None, None
+    status_override, doubt, state = None, None, None
     if amount_sign is not None:
         status_override = amount_sign.get("status_override")
         if status_override == "void":
@@ -6769,7 +6769,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                   else "code" if code_basis
                   else "unknown_code" if item.get("numeric_status_policy") == "unknown"
                   else "") for item in status_candidates]
-        cells += [(heading, _text(row[index]) if index < len(row) else "", "")
+        cells += [(heading, _text(row[index]) if index < len(row) else "", table_status.outcome_heading(heading))
                   for index, heading in amount_sign.get("status_columns", ())]
         status_reading = table_status.status(cells, receipt=amount_sign.get("receipt", False))
         action_text = "；".join(_text(_value(row, item)) for field in ("summary", "channel")
@@ -6781,6 +6781,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # where they cannot tell, it counts with a question for 2+1.
         if status_override != "counted":
             doubt = "status" if status_reading == "unknown" else "hold" if action_reading in {"hold", "unclear"} else None
+            if doubt == "status" and action_reading not in {"hold", "unclear"} and all(
+                    not cell[1] or table_status.code(cell[1]) for cell in cells):
+                state = "|".join(cell[1] for cell in cells)
         if (action_reading in {"hold", "unclear"} or status_reading is not None
                 and any(_enum(cell[1]) not in _FORMER_STATUS_VALUES for cell in cells)):
             _sign_used(amount_sign, "status")
@@ -7470,7 +7473,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                           times=times, zoned=zoned_fields, balance=balance, before=before, text=sign_text,
                           negative=sign_negative, coded=coded_amount, card=reading.get("card", False), book=reading.get("book") or {},
                           mark=reading.get("mark", False),
-                          doubt=doubt, standing=status_override == "pending", status_columns=reading.get("status_columns", ()))
+                          doubt=doubt, state=state, standing=status_override == "pending",
+                          status_columns=reading.get("status_columns", ()))
     if issues:
         return None, "unresolved", issues[0], {**notes, "validation_issues": ",".join(issues), "financial_effect": "undetermined"}
     if amount == 0:
@@ -7605,13 +7609,14 @@ def _booked_amount(row, headers, candidates, declared=None):
 
 
 def _status_columns(headers, _cache={}):
-    """(index, heading) of the status columns D1/F49 add (受理结果, 当前状态, …)."""
+    """(index, heading) of the columns that say whether a transaction went through, beside the mapped ones
+    (受理结果, 入账状态, 失败原因; table_status.outcome_heading)."""
     key = tuple(_text(value) for value in headers)
     if key not in _cache:
         if len(_cache) > 256:
             _cache.clear()
         _cache[key] = tuple((index, name) for index, name in enumerate(key)
-                            if _norm(name) in table_status.STATUS_HEADINGS)
+                            if _norm(name) not in _ALIASES["status"] and table_status.outcome_heading(name))
     return _cache[key]
 
 
@@ -7642,7 +7647,7 @@ _SIGN_QUESTION_ISSUES = frozenset((table_amount_sign.CONFLICT, "conflicting_dire
 
 def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, currency, times, zoned, balance,
                       before, text, negative, coded, card=False, book, mark=False, status_columns=(),
-                      declared=False, doubt=None, standing=False):
+                      declared=False, doubt=None, state=None, standing=False):
     """Record the facts pass two needs and, for an undecided row, its 2+1 question."""
     stamp = times[0] if times else None
     status = sign["status"] if sign is not None else "other"
@@ -7668,7 +7673,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "balance_kind": book.get("kind"), "table": book.get("table"), "columns": book.get("names"),
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
-        "coded": coded, "sign": "-" if negative else "+" if amount else "0", "doubt": doubt,
+        "coded": coded, "sign": "-" if negative else "+" if amount else "0", "doubt": doubt, "state": state,
         "limit_type": any(map(table_status.limit_label, (book.get("type") or "").split())),
         "unworded": sign.get("unworded") if sign else None,
         "amount": format(amount.copy_abs(), ".2f") if amount is not None else None,

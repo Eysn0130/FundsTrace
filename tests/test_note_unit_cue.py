@@ -237,6 +237,13 @@ def test_a_remark_alone_below_a_posting_goes_on_from_it_and_elsewhere_speaks_for
     assert amounts(ledger(",,,合成乙有限,,,,,,,", line)) == plain
 
 
+@pytest.mark.parametrize("line", ["注：单位万元", "注:本表金额单位为万元", "说明：金额以万元列示"])
+def test_a_footnote_mark_before_a_unit_hides_none_of_it(line):
+    header, *rows = ledger().decode().splitlines()
+    for lines in ((line, header, *rows), (header, *rows, line)):
+        assert not {"30.00", "50.00", "10.00"} & set(amounts("\n".join((*lines, "")).encode()))
+
+
 # Review of eb79e5ba: a formula is read by the result the workbook stored.
 @pytest.mark.parametrize("note", TABLE_NOTES)
 def test_an_amount_written_as_a_formula_is_an_amount(note):
