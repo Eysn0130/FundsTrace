@@ -241,7 +241,9 @@ def _statuses(*values, notes=()):
 def test_an_unexplained_status_code_counts_as_a_blank_one():
     assert _money(_statuses("I", "A", "")) == [("CNY", "10.00", "out")] * 3
     plan = _statuses("I", "失败", "F", "X")
-    assert _asked(plan) == [4, 5] and len(plan["rows"]) == 3
+    # Without a balance to look at, the codes explained nowhere ask once for the table.
+    assert _asked(plan) == [2, 4, 5] and len(plan["rows"]) == 3
+    assert _asked(_statuses("I", "A", "A")) == [2]
 
 
 @pytest.mark.parametrize("note", ["I：失败，A：成功", "说明：I-已撤销", "A 表示交易成功 I 表示交易失败", "I为未入账", "I：退回", "“I”表示失败",

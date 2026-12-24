@@ -20,7 +20,7 @@ from functools import lru_cache
 import hashlib
 import io
 from ipaddress import ip_address
-from itertools import chain, islice
+from itertools import chain, islice, pairwise
 import json
 from pathlib import Path
 import re
@@ -1876,6 +1876,7 @@ CODED_CURRENCY_CNY_BASIS = "原表币种栏本行写银行自编代码，同表�
 OPEN_CURRENCY_BASIS = "原表币种栏的写法认不出是哪种货币，本行照常计入，币种待定"
 MONEY_NAMES_CURRENCY_BASIS = "原表币种栏本行的写法认不出，按金额栏写明的币种计"
 OPEN_CURRENCY = "_open_currency"  # the writing itself, kept off the record
+OPEN_STATUS = ("status",)  # in its place: a status code nobody explains, one question of the table whichever it is
 _SCALE_IN_CURRENCY = re.compile(
     r"[万萬千仟百佰亿億兆分角厘]|thousand|million|billion|cent|(?:(?<![a-z])|^(?:cny|rmb|usd|hkd|eur|jpy|gbp))(?:[kmw]|wan)\W*$|\d\s*0{2}", re.I)
 CURRENCY_REASON = "币种栏的写法不能认定是哪种货币"
@@ -4856,46 +4857,90 @@ def _whole_last_cell(row, column, above, candidates, *, joined):
     return text in written and not any(value != text and value.startswith(text) for value in written)
 
 
+_COUNTER_NUMBER = re.compile(r"(?:交易)?(?:对方|对手|对手方|对端|收款|付款).*[账卡]\D*号?")
+_OWN_NUMBER = re.compile(r"(?:本方|本人|本端|我方|交易|查询|客户)?[账卡]\D*号")
+
+
 def _broken_off(rows, start, last, candidates):
     """"hold", "cell" or "" of the last cell of a file without a last line end whose last record has every cell.
 
-    Most such files are whole. A cell is broken off where it shows: a sum with fewer decimals than all above it, or one
-    the balances write longer; a number that begins a longer one of its column. The row waits where its amount or its
-    own account is broken, and counts without the cell elsewhere. What the balances prove stands."""
+    Most such files are whole. A cell is broken off where it shows: a sum with fewer decimals than those beside it, or
+    one the balances write longer; a day shorter than every one above; a number that begins a longer one of its column.
+    The row waits where its amount, its day or its own account is broken, and counts without the cell elsewhere. What
+    the balances prove stands."""
     row, column = rows[last], len(rows[start]) - 1
-    text = unicodedata.normalize("NFKC", row[column]).strip().replace(",", "")
-    fields = {field for field, items in candidates.items() for item in items if item.get("index") == column}
-    above = [other for other in rows[start + 1:last] if len(other) > column and other[column].strip()
-             and _cell_kind(other[column]) in {"decimal", "digits", "number"}]
-    money = {"amount", "income_amt", "expense_amt"}
-    if not text or not above:
-        return ""
-    if fields & (money | {"balance"}):
-        def value(cells, *names):
-            texts = [cells[item["index"]] for name in names for item in candidates.get(name, ())
-                     if "index" in item and item["index"] < len(cells) and cells[item["index"]].strip()]
-            return _signed_number(texts[0]) if len(texts) == 1 and _cell_kind(texts[0]) in {"decimal", "digits", "number"} else None
-        # The sums the balances of the row above make this cell: the step of an amount, either side of a balance.
-        before, after, amount = value(above[-1], "balance"), value(row, "balance"), value(row, *money)
-        if "balance" in fields:
-            made = [before + amount, before - amount] if before is not None and amount is not None else []
-        else:
-            made = [abs(after - before)] if before is not None and after is not None else []
+
+    def places(*names):
+        return [item["index"] for name in names for item in candidates.get(name, ()) if "index" in item]
+    ins, outs, sums = places("income_amt"), places("expense_amt"), places("amount")
+    money, balances, times = {*ins, *outs, *sums}, places("balance"), places("trade_time", "time_part")
+    owns, others = places("self_account", "self_card"), places(*(
+        side + kind for side in ("counter", "payer", "payee") for kind in ("_account", "_card")))
+    text = unicodedata.normalize("NFKC", row[column]).strip()
+    entries = [other for other in rows[start + 1:last] if len(other) == len(row) and any(other[place].strip() for place in times)
+               and any(re.search("[0-9]", other[place]) for place in money)]
+    if not entries or not re.search("[0-9]", text):
+        return ""   # A mark for no entry is no part of a number.
+
+    def number(cells, place):
+        """(value, digits written) of a cell of money, whatever sign or unit stands beside it."""
+        written = re.sub(r"[^0-9.+-]", "", unicodedata.normalize("NFKC", cells[place]))
         try:
-            written = Decimal(text)
+            return Decimal(written), written
         except DecimalException:
-            written = None
-        if written is not None and (written in made or "balance" not in fields and abs(written) in made):
+            return None, written
+    if column in money or column in balances:
+        def moved(cells):
+            """The movements a row may state: one where its column or its flag says which way, else both."""
+            found = [(place, value) for place in money if (value := number(cells, place)[0])]
+            if len(found) != 1:
+                return ()
+            [(place, value)] = found
+            ways = {table_amount_sign.flag_word(_enum(cells[flag])) for flag in places("direction")} - {None, ""}
+            if place in ins or place in outs:
+                return (value if place in ins else -value,)
+            return (abs(value) * (1 if ways == {"in"} else -1),) if len(ways) == 1 and value > 0 else (value, -value)
+
+        def step(earlier, later):
+            """How far the only balance moved between two rows of one own account, else None."""
+            if len(balances) != 1:
+                return None
+            before, after = number(earlier, balances[0])[0], number(later, balances[0])[0]
+            return None if before is None or after is None else after - before
+        value, written = number(row, column)
+        if column in money and any(number(row, place)[0] for place in money - {column}) and not value:
+            return ""   # The other side of the row states its money.
+        ledgers = {}   # Several accounts may take turns; each has its own balance.
+        for other in entries:
+            ledgers.setdefault(tuple(other[place].strip() for place in owns), []).append(other)
+        mine = ledgers.get(tuple(row[place].strip() for place in owns), [])
+        # Oldest first a balance moves by its own row, newest first by the row above; some rows fit either.
+        fits = [found for ledger in ledgers.values() for earlier, later in pairwise(ledger) if (way := step(earlier, later)) and (
+            found := {name for name, seen in (("old", way in moved(later)), ("new", -way in moved(earlier))) if seen})]
+        order, made = set.intersection({"old", "new"}, *fits), []
+        if mine and column in balances:
+            before = number(mine[-1], column)[0]
+            if before is not None and len(balances) == 1:
+                made = [*(before + way for way in moved(row) if "old" in order), *(before - way for way in moved(mine[-1]) if "new" in order)]
+        elif mine and "old" in order and (way := step(mine[-1], row)):
+            made = [abs(way)]
+        if value is not None and (value in made or column in money and abs(value) in made):
             return ""
-        places = {len(other[column].strip().partition(".")[2]) for other in above}
-        if len(places) == 1 and len(text.partition(".")[2]) < min(places) or any(
-                format(sum_, "f").lstrip("-").startswith(text.lstrip("-")) for sum_ in made if sum_):
-            return "cell" if "balance" in fields else "hold"
+        beside = [number(other, column)[1] for other in entries if re.search("[0-9]", other[column])] or [
+            number(other, place)[1] for other in entries for place in (*money, *balances) if re.search("[0-9]", other[place])]
+        decimals = {len(other.partition(".")[2]) for other in beside}
+        if written.endswith(".") or len(decimals) == 1 and len(written.partition(".")[2]) < min(decimals) or any(
+                len(longer := format(abs(whole), "f")) > len(written.lstrip("+-")) and longer.startswith(written.lstrip("+-")) for whole in made):
+            return "cell" if column in balances else "hold"
         return ""
-    owns, others = {"self_account", "self_card"}, {side + kind for side in ("counter", "payer", "payee") for kind in ("_account", "_card")}
-    if fields & (owns | others) and text.isdigit() and any(
-            other[column].strip() != text and other[column].strip().startswith(text) for other in above):
-        return "cell" if not fields & owns else "hold"
+    above = [unicodedata.normalize("NFKC", other[column]).strip() for other in entries]
+    if column in times:
+        lengths = set(map(len, filter(None, above)))
+        return "hold" if len(lengths) == 1 and len(text) < min(lengths) else ""
+    name = _norm(rows[start][column])
+    other = column in others or column not in owns and bool(_COUNTER_NUMBER.fullmatch(name))
+    if (other or column in owns or _OWN_NUMBER.fullmatch(name)) and any(value != text and value.startswith(text) for value in above):
+        return "cell" if other else "hold"
     return ""
 
 
@@ -5075,12 +5120,12 @@ def _cut_blanks(row, headings, full, entries, candidates, *, ended, note=False):
         return True
     joins = {_balance_joins(entries[-1], row, amounts, [balance]) for balance in balances if balance <= end}
     goes_on = any(joins)
-    if note and split and joins == {"later"}:
+    if note and split:
         # A balance that rises by what stands under the money out, or falls by the money in, stands beside its place.
-        [balance] = [column for column in balances if column <= end]
-        rises = _signed_number(row[balance]) > _signed_number(entries[-1][balance])
         side = next(column for column in amounts if column <= end and row[column].strip())
-        if rises != (side in columns("income_amt")) and _signed_number(row[side]) > 0:
+        if any(_balance_joins(entries[-1], row, amounts, [balance]) == "later" and _signed_number(row[side]) > 0
+               and (_signed_number(row[balance]) > _signed_number(entries[-1][balance])) != (side in columns("income_amt"))
+               for balance in balances if balance <= end):
             return None
     if not whole and (note or not goes_on) and moves(max(column for column in counting if column <= end)) or any(
             not whole and row[column].strip() not in above[column] and moves(column) for column in sides if column <= end):
@@ -9668,6 +9713,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         return None, "unresolved", issues[0], {**notes, "validation_issues": ",".join(issues), "financial_effect": "undetermined"}
     if amount == 0:
         return None, "non_monetary", "zero_amount", {**notes, "financial_effect": "no_movement"}
+    # A code nobody explains counts as none written; where no balance shows the money moved, the table asks once.
+    open_code = doubt == "unexplained" and not amount_sign.get("balances")
     doubt = None if doubt == "unexplained" else doubt
     asked = sign and (sign.get("doubt") or sign["basis"] == table_amount_sign.SIGN_BASIS
                       and (sign.get("asked") or reading.get("asked")))
@@ -9683,6 +9730,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"cny", "other"}, _question_cells(row, candidates, currency=True), CURRENCY_REASON, field="currency")
         notes[OPEN_CURRENCY] = open_currency
+    elif open_code:
+        notes[table_amount_sign.QUESTION] = table_amount_sign.question(
+            {"counted", "not_counted"}, _question_cells(row, candidates, status_places), table_status.UNKNOWN_REASON, field="status")
+        notes[OPEN_CURRENCY] = OPEN_STATUS
     result = {key: fields[key] for key in ("trade_no", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account", "payee_bank", "self_name", "self_account", "summary", "channel")}
     result.update(trade_time=times[0], amount=abs(amount), balance=balance, currency=currency)
     if zone_error:

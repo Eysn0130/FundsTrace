@@ -1260,3 +1260,67 @@ def test_a_counterparty_broken_off_is_left_out(last, taken, asked):
     row, question = _open_end(head, [line(3, "贷", "50.00", "110.00", "20010000000000000026"), line(4, "借", "20.00", "90.00", "20010000000000000026"),
                                      line(5, "借", "10.00", "80.00", last)])
     assert (row["payee_account"], question) == (taken, asked)
+
+
+def test_two_columns_of_balances_do_not_stop_the_file():
+    head = ["交易时间", "本方账号", "收入金额", "支出金额", "余额", "账户余额", "对方账号", "摘要", "备注"]
+    rows = [["50.00", "", "110.00", "110.00", "20010000000000000026", "转账", "x"], ["", "20.00", "90.00", "90.00", "20010000000000000026", "转账", "x"],
+            ["30.30", "", "120.30", "120.30", "", "结息"]]
+    lines = [head, *([f"2024-01-0{day} 10:00:00", OWN, *row] for day, row in enumerate(rows, 3))]
+    plan = table_import.parse(("\r\n".join(map("\t".join, lines)) + "\r\n").encode(), suffix=".tsv",
+                              _auto_event_profile=True, _structure_reading=True, _amount_sign=True)
+    assert len(plan["rows"]) >= 2
+
+
+FLAGGED = ["余额", "收付标志", "交易金额"]
+SPLIT = ["余额", "收入金额", "支出金额"]
+
+
+@pytest.mark.parametrize("head,rows,amount", [
+    # Newest first the step is what the row above moved, and says nothing of this one.
+    (FLAGGED, [["3186.00", "贷", "150.00"], ["3036.00", "借", "1.00"], ["3037.00", "贷", "1"]], None),
+    (FLAGGED, [["400", "贷", "60"], ["340", "贷", "100"], ["240", "贷", "1"]], "1.00"),
+    # The column wrote nothing above, or not in the row above.
+    (SPLIT, [["110.00", "50.00", ""], ["160.00", "50.00", ""], ["130.00", "", "3"]], None),
+    (SPLIT, [["110", "", "20"], ["160", "50", ""], ["130", "", "3"]], None),
+    (SPLIT, [["110.00", "", "20.00"], ["160.00", "50.00", ""], ["130.00", "", "30"]], "30.00"),
+    # A mark for no entry on the side that did not move.
+    (SPLIT, [["110.00", "-", "20.00"], ["160.00", "50.00", "-"], ["190.00", "30.00", "-"]], "30.00"),
+    (SPLIT, [["110.00", "0", "20.00"], ["160.00", "50.00", "0.00"], ["190.00", "30.00", "0"]], "30.00")])
+def test_only_a_sum_that_shows_it_is_broken_off(head, rows, amount):
+    row, asked = _open_end(["交易时间", "本方账号", *head], [[f"2024-01-0{day} 10:00:00", OWN, *cells] for day, cells in enumerate(rows, 3)])
+    assert (row and str(row["amount"]), asked) == (amount, amount is None)
+
+
+def test_the_balance_of_another_account_proves_and_denies_nothing():
+    rows = [["2024-01-03 10:00:00", OWN, "110", "贷", "50"], ["2024-01-04 10:00:00", OWN, "340", "贷", "230"],
+            ["2024-01-05 10:00:00", "30010000000000000099", "240", "贷", "10"]]
+    row, asked = _open_end(["交易时间", "本方账号", *FLAGGED], rows)
+    assert (str(row["amount"]), asked) == ("10.00", False)
+
+
+@pytest.mark.parametrize("head,rows,kept", [
+    (["收入金额", "支出金额", "余额"], [["60", "0", "400"], ["0", "60", "340"], ["0", "30", "31"]], False),
+    (["收付标志", "交易金额", "余额"], [["贷", "60", "400"], ["贷", "100", "340"], ["贷", "30", "24"]], False),
+    (["收付标志", "交易金额", "余额"], [["贷", "60.00", "400.00"], ["贷", "100.00", "340.00"], ["贷", "30.00", "240"]], True)])
+def test_a_balance_broken_off_in_either_order(head, rows, kept):
+    row, asked = _open_end(["交易时间", "本方账号", *head], [[f"2024-01-0{day} 10:00:00", OWN, *cells] for day, cells in enumerate(rows, 3)])
+    assert row["amount"] in (30, 30) and (row["balance"] is not None, asked) == (kept, not kept)
+
+
+@pytest.mark.parametrize("number,cut", [("6222****1234", "6222****12"), ("6222-0200-1111", "6222-0200"), ("NRA10010000123", "NRA1001"),
+                                        ("20010000000000000026", "200100000")])
+@pytest.mark.parametrize("head", ["对方账号", "对方账号/卡号", "对方账卡号"])
+def test_any_writing_of_a_number_broken_off_is_left_out(number, cut, head):
+    row, asked = _open_end(["交易时间", "本方账号", "收付标志", "交易金额", "余额", head],
+                           [[f"2024-01-0{day} 10:00:00", OWN, *cells] for day, cells in enumerate((
+                               ["贷", "50.00", "110.00", number], ["借", "20.00", "90.00", number], ["借", "10.00", "80.00", cut]), 3)])
+    assert row["payee_account"] == "" and asked
+
+
+@pytest.mark.parametrize("last,counted", [("2024-01-15 10:00:00", True), ("2024-01-1", False)])
+def test_a_day_broken_off_waits(last, counted):
+    row, asked = _open_end(["本方账号", "收付标志", "交易金额", "余额", "交易时间"],
+                           [[OWN, "贷", "50.00", "110.00", "2024-01-13 10:00:00"], [OWN, "借", "20.00", "90.00", "2024-01-14 10:00:00"],
+                            [OWN, "借", "10.00", "80.00", last]])
+    assert (bool(row), asked) == (counted, not counted)

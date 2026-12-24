@@ -110,3 +110,34 @@ def test_a_row_that_counts_says_which_way_the_money_went_or_asks(head, balances)
     for row in plan["rows"]:
         assert (row["self_account"] and row["self_account"] in (row["payer_account"], row["payee_account"])
                 or table_amount_sign.QUESTION in details[row["_source_row"]])
+
+
+TRANSFER_HEAD = ("交易流水号,网银客户ID,服务ID,交易状态,交易货币,交易金额,换算RMB金额,付款账户类型,付款账户序号,付款账户帐号,付款账户名称,"
+                 "付款账户省行联行号,付款网银机构号,付款网银机构名称,收款账户类型,收款账户序号,收款账户帐号,收款账户名称,收款账户联行号,收款账户机构号,"
+                 "收款账户银行名称,收款客户名称,收款行CNAPS号,交易日期,提交日期,手续费,汇划费_邮电费,客户附言,时间戳,钞汇标志,类型,转入币种,"
+                 "转入转出标志,收款人电话,本币,转出货币,信息,付费币种,RECNO").split(",")
+
+
+@pytest.mark.parametrize("word", ["帐", "账"])
+@pytest.mark.parametrize("end", ["\n", ""])
+def test_a_bank_transfer_list_names_both_ends_of_every_row(word, end):
+    rows = []
+    for number, (state, payer, payee, name) in enumerate((("I", 1, 1, "乙某某"), ("A", 2, 2, "丙某"), ("A", 1, 2, "丙某"), ("I", 2, 3, "丁某某")), 1):
+        day = f"2024010{number + 2} 10:00:00"
+        values = {"交易流水号": f"100000001{number}", "网银客户ID": "10000001", "服务ID": "PB01", "交易状态": state, "交易货币": "001",
+                  "交易金额": f"{number}00", "换算RMB金额": f"{number}00", "付款账户序号": f"2000000{payer}",
+                  "付款账户帐号": f"620000000000000000{payer}", "付款账户名称": "甲某某", "付款网银机构号": "40001", "收款账户序号": "-1",
+                  "收款账户帐号": f"621000000000000000{payee}", "收款账户名称": name, "收款客户名称": name, "交易日期": day, "提交日期": day,
+                  "时间戳": day, "钞汇标志": "00", "RECNO": str(number), **(
+                      {"收款账户银行名称": "某银行", "收款行CNAPS号": "102000000001", "手续费": "1.00", "汇划费_邮电费": "0.50"} if state == "I"
+                      else {"收款账户类型": "119", "收款账户联行号": "40002", "收款人电话": "13000000000", "信息": "ok"})}
+        rows.append([values.get(head, "") for head in TRANSFER_HEAD])
+    head = [name.replace("帐", word) for name in TRANSFER_HEAD]
+    plan = table_import.parse(("\n".join(map("\t".join, [head, *rows])) + end).encode(), suffix=".tsv", _auto_event_profile=True,
+                              _structure_reading=True, _amount_sign=True)
+    assert [(row["payer_account"][-1], row["payer_name"], row["payee_account"][-1], row["payee_name"], str(row["amount"]), row["currency"])
+            for row in plan["rows"]] == [("1", "甲某某", "1", "乙某某", "100.00", "CNY"), ("2", "甲某某", "2", "丙某", "200.00", "CNY"),
+                                         ("1", "甲某某", "2", "丙某", "300.00", "CNY"), ("2", "甲某某", "3", "丁某某", "400.00", "CNY")]
+    # I and A are explained nowhere: one question for the file.
+    asked = [json.loads(record["details"][table_amount_sign.QUESTION]) for record in plan["records"] if table_amount_sign.QUESTION in record["details"]]
+    assert [question["field"] for question in asked] == ["status"]
