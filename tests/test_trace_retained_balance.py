@@ -1003,3 +1003,45 @@ def test_a_move_that_states_no_way_across_midnight_reaches_the_step(client, make
     client.delete(f"/api/batches/{batch['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
     canvas = graph(client, cid)
     assert len(canvas["tracked_ids"]) == 2 and canvas["trace_pending"] == []
+
+
+@pytest.mark.parametrize("told", [False, True])
+def test_a_direction_the_balances_gave_proves_no_ledger_whole(client, make_case, told):
+    """C's 30.00 is marked out and written negative. Read by the balance as money in, it may as well have left while
+    60.00 the file lacks came in; then not all of B's 100.00 was there until D was paid."""
+    cid = make_case("SYN told by balances")
+    imported(client, cid, _dated_book(
+        ("2026-05-19 08:00:00", E, "出", "1.00", "99.00"), ("2026-05-19 09:00:00", B, "进", "100.00", "199.00"),
+        ("2026-05-19 10:00:00", C, *(("出", "-30.00") if told else ("进", "30.00")), "229.00"), ("2026-05-19 11:00:00", D, "出", "77.00", "152.00"),
+        ("2026-05-19 12:00:00", E, "出", "1.00", "151.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    from app import balance_chain
+    ids = rows_by(client, cid)
+    assert (int(ids[C, A, "30.00"]) in balance_chain.read_from_balances(cid)) == told
+    rule = trace(client, cid, int(ids[B, A, "100.00"]))["decision"]["rule"]
+    assert (rule == "retained_until") == (not told)
+
+
+@pytest.mark.parametrize("told", [False, True])
+def test_a_direction_the_balances_gave_neither_shares_nor_orders(client, make_case, monkeypatch, model_path, told):  # noqa: F811
+    """The same of the shares of B's 100.00 in two payments, and of which came first of two receipts of one second."""
+    from app import balance_chain
+    from app.services.decisions import trace_route
+    monkeypatch.setattr(trace_route, "MODEL_PATH", False)
+    out = ("进", "-30.00") if told else ("出", "30.00")
+    shared, ordered = make_case("SYN told shares"), make_case("SYN told order")
+    imported(client, shared, _dated_book(
+        ("2026-05-19 08:00:00", E, "进", "10.00", "10.00"), ("2026-05-19 09:00:00", B, "进", "100.00", "110.00"),
+        ("2026-05-19 10:00:00", C, *out, "80.00"), ("2026-05-19 11:00:00", D, "出", "20.00", "60.00"),
+        ("2026-05-19 12:00:00", E, "进", "5.00", "65.00")), "a.csv")
+    imported(client, ordered, _dated_book(
+        ("2026-05-19 07:00:00", E, "进", "9.00", "129.00"), ("2026-05-19 08:00:00", C, *out, "99.00"), ("2026-05-19 09:00:00", B, "进", "100.00", "249.00"),
+        ("2026-05-19 09:00:00", C, "进", "50.00", "149.00"), ("2026-05-19 11:00:00", D, "出", "100.00", "149.00"),
+        ("2026-05-19 12:00:00", E, "进", "5.00", "154.00")), "a.csv")
+    for cid in (shared, ordered):
+        client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+        ids = rows_by(client, cid)
+        trace(client, cid, int(ids[B, A, "100.00"]))
+        assert (int(ids[A, C, "30.00"]) in balance_chain.read_from_balances(cid)) == told
+    assert ("proof" in _step(client, shared, rows_by(client, shared)[B, A, "100.00"])) == (not told)
+    assert (len(graph(client, ordered)["tracked_ids"]) == 2) == (not told)

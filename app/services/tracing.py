@@ -37,12 +37,13 @@ BATCH_STEP_LIMIT = 10
 # v16: a single debit that spends the account to zero carries the whole credit,
 # and a debit whose original names no one is drawn once its share is proved.
 # v17: only a column whose heading names the other party or an account may write the party.
-# v18: a move inside the account is a debit or a credit of its ledger; one that states no way may be either.
 # v18: mixed money whose shares the ledger bounds answers with the range, without a dot.
 # v20: credits of the inflow's own time, and debits of the next credit's, stand where that ledger's balances place them.
 # v21: of payments and receipts only counted as one group, none is read as another's other side.
 # v22: what another ledger books is read from the account's own record of it, or not at all.
-TRACE_POLICY = "trace-window-v23"
+# v23: a move inside the account is a debit or a credit of its ledger; one that states no way may be either.
+# v24: a record whose way or amount only the balances tell proves no ledger whole.
+TRACE_POLICY = "trace-window-v24"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 

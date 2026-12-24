@@ -770,6 +770,24 @@ def _keeps_ledger(case_id, account):
         for flows in ("flows", _flows(case_id, account))))
 
 
+def told_by_balances(case_id, rows):
+    """Whether the balances of the ledger gave any of the ``rows`` its direction or amount: they then prove no ledger
+    whole, since a row it lacks may have turned that record's way (``balance_chain.read_from_balances``)."""
+    from . import balance_chain
+    told = _once(("told", case_id), lambda: balance_chain.read_from_balances(case_id))
+    return bool(told) and any(int(row["id"]) in told for row in rows)
+
+
+def _movements(case_id, key):
+    """The ``_movement_index`` of one own ledger, in which a record ``told_by_balances`` closes nothing."""
+    from . import balance_chain
+
+    def read():
+        *index, withheld, reach = balance_chain._movement_index(case_id, {key})
+        return *index, withheld | _once(("told", case_id), lambda: balance_chain.read_from_balances(case_id)), reach
+    return _once(("movements", case_id, *key), read)
+
+
 def _retained_until(ledger, anchor_span):
     """The written time of the next debit when the account's own closed ledger shows the whole anchor still
     there, or None.
@@ -816,12 +834,11 @@ def _retained_until(ledger, anchor_span):
     if _other_ledgers_between(case_id, account, anchor, anchor_span[0], end, [int(anchor["id"])], others=others):
         return None
     span = written, debit["trade_time"]
-    index = _once(("movements", case_id, account, ledger.currency),
-                  lambda: balance_chain._movement_index(case_id, {(account, ledger.currency)}))
+    index = _movements(case_id, (account, ledger.currency))
     # Either order will do; the times are the quicker one to read.
     rebuilt = _once("rebuilt", dict)
     if not (balance_chain.closed_by_time(case_id, [(account, ledger.currency, *span)], index=index, rebuilt=rebuilt)[0]
-            or balance_chain.closed_rows(case_id, account, ledger.currency, *span)):
+            or (rows := balance_chain.closed_rows(case_id, account, ledger.currency, *span)) and not told_by_balances(case_id, rows)):
         return None
     return debit["trade_time_original"] or transaction_time.text(debit["trade_time"])
 
@@ -876,7 +893,7 @@ def _closed_book(ledger, low, high, records):
         return None
     if unposted_may_cancel(case_id, *key, low, high) or undone_between(case_id, *key, low, high):
         return None
-    index = _once(("movements", case_id, *key), lambda: balance_chain._movement_index(case_id, {key}))
+    index = _movements(case_id, key)
     rebuilt = _once("rebuilt", dict)
     written = [row["trade_time"] for row in rows]
     if not balance_chain.closed_by_time(case_id, [(*key, min(written), max(written))], index=index, rebuilt=rebuilt)[0]:
@@ -1571,7 +1588,7 @@ def _proof(case_id, account, anchor, decision, direction):
             {"id": key, "trade_time": value, "trade_time_utc": None} for key, value in clocks.items()]):
         return unverified()
     rows = balance_chain.closed_rows(case_id, account, currency, min(clocks.values()), max(clocks.values()), after=False)
-    if rows is None:
+    if rows is None or told_by_balances(case_id, rows):
         return unverified()
     try:
         signed = [principal_ledger.units(row["amount"]) * (1 if row["payee_account"] == account else -1) for row in rows]

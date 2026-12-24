@@ -664,7 +664,8 @@ def _closed_blocks(case_id, rows):
         return False
     ordered = db.q_raw("""select * from effective_visible_flows
         where case_id=? and id in (select unnest(?::bigint[])) order by trade_time""", [case_id, list(span)])
-    if len(ordered) != 4 or [r["id"] for r in ordered[1:3]] != [credit["id"], debit["id"]]:
+    if (len(ordered) != 4 or [r["id"] for r in ordered[1:3]] != [credit["id"], debit["id"]]
+            or ledger_navigation.told_by_balances(case_id, ordered)):
         return False
     # A credit ending at zero came from a negative balance. Neither an
     # overdraft nor a default currency is evidence for a bookend.
@@ -760,7 +761,8 @@ def _assess(case_id, rows, verdicts, peers=None):
     if None in times:
         return None, "部分原行缺少记账时刻"
     closed = balance_chain.closed_rows(case_id, account, anchor["currency"], min(times), max(times), after=False)
-    if not closed or [str(row["id"]) for row in closed[-len(ids):]] != ids:
+    if (not closed or [str(row["id"]) for row in closed[-len(ids):]] != ids
+            or ledger_navigation.told_by_balances(case_id, closed)):
         if share_only or not _closed_blocks(case_id, rows):
             return None, "从入账前一笔到末笔候选出账的余额衔接或原行顺序未通过核对"
     entries = [{"id": str(row["id"]), "direction": "out" if index else "in",
