@@ -1006,7 +1006,9 @@ function newGraphView(labelMode) {
 }
 function resetGraphView() {
   window.FundsGraphMotion?.finish();
-  resetGraphAsking();
+  // Another case or canvas, or a graph being replaced, withdraws what was asked. The full graph,
+  // undo and redo reset the view of the same canvas: its questions are still in the queue.
+  if (state.graphLoading || graphAsking.binding !== graphAskingBinding()) resetGraphAsking();
   state.graphView.syncHidden=null;
   state.graphView.gpu?.dispose();
   $('#graphContainer')?.classList?.remove('graph-node-moving');

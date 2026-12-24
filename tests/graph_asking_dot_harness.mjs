@@ -392,20 +392,52 @@ test('no ring outlives its dot: a relation drawn away, a stopped watch, another 
   assert.equal(h.container.children.length, 0);
   assert.deepEqual(h.timers.filter(timer => timer.live).map(timer => timer.delay), []);
 
-  // Another case: withdrawn before its graph arrives.
-  const next = scene();
-  next.context.watchGraphAsking(); next.reply({ analysis_revision: 'r1', busy: true, pending: [asking, tracing] });
-  await next.run(300); await next.run(220);
-  assert.equal(next.rings().length, 2);
-  const reading = next.poll();
-  await new Promise(resolve => setImmediate(resolve));
-  next.context.resetGraphAsking();
-  assert.equal(next.container.children.length, 0, 'the rings leave with the view');
-  assert.deepEqual(next.timers.filter(timer => timer.live).map(timer => timer.delay), [], 'and nothing is read for it any more');
-  await reading;
-  next.pair.sync();
-  assert.equal(next.pair.dot().attrs.fill, YELLOW, 'what the former binding was asked is forgotten');
-  assert.match(slice('function resetGraphView() {', 'clearGraphHover();'), /^function resetGraphView\(\) \{\n  resetGraphAsking\(\);/, 'the view reset withdraws it first');
+  // The real first statement of the view reset, run for each way the view is reset.
+  const reset = h => vm.runInContext(`(function () {${slice('function resetGraphView() {', '  state.graphView.syncHidden=null;').replace('function resetGraphView() {', '')}})()`, h.context);
+  const asked = async () => {
+    const next = scene();
+    next.context.watchGraphAsking(); next.reply({ analysis_revision: 'r1', busy: true, pending: [asking, tracing] });
+    await next.run(300); await next.run(220);
+    assert.equal(next.rings().length, 2);
+    return next;
+  };
+  // The full graph, undo and redo reset the view of the same canvas: its questions are still asked.
+  const same = await asked();
+  reset(same);
+  assert.equal(same.fills(), [BLUE, BLUE, YELLOW].join(), 'the dots stay blue');
+  assert.equal(same.rings().length, 2);
+  assert.deepEqual(same.live(), [1500], 'and the queue is still read');
+  same.pair.sync();
+  assert.equal(same.pair.dot().attrs.fill, BLUE, 'a relation drawn again after the reset is still blue');
+  // Another case or canvas: withdrawn before its graph arrives, even with a read in flight.
+  for (const leave of [h => { h.state.caseId = 3; h.state.caseGeneration = 2; }, h => { h.state.canvasId = 7; h.state.canvasGeneration = 2; },
+    h => { h.state.graphLoading = true; }]) {
+    const next = await asked();
+    const reading = next.poll();
+    await new Promise(resolve => setImmediate(resolve));
+    leave(next); reset(next);
+    assert.equal(next.container.children.length, 0, 'the rings leave with the view');
+    assert.deepEqual(next.timers.filter(timer => timer.live).map(timer => timer.delay), [], 'and nothing is read for it any more');
+    await reading;
+    next.state.graphLoading = false; next.pair.sync();
+    assert.equal(next.pair.dot().attrs.fill, YELLOW, 'what the former binding was asked is forgotten');
+    assert.deepEqual(next.live(), []);
+  }
+});
+
+test('an answer read for a canvas that was left refreshes nothing of the next one', async () => {
+  for (const [leaveAt, expected] of [['graph', ['graph:caller']], ['stats', ['graph:caller', 'stats']]]) {
+    const h = scene();
+    h.context.watchGraphAsking();
+    h.reply({ analysis_revision: 'r1', busy: true, pending: [asking] });
+    await h.run(300);
+    const leave = () => { h.state.canvasId = 7; h.state.canvasGeneration = 2; };
+    if (leaveAt === 'graph') h.context.onLoad = leave;
+    else h.context.refreshStats = async () => { h.order.push('stats'); leave(); };
+    h.reply({ analysis_revision: 'r2', busy: false, pending: [] });
+    await h.poll();
+    assert.deepEqual(h.order, expected, `left during the ${leaveAt} read`);
+  }
 });
 
 test('rings are capped on a canvas with very many questions', async () => {
