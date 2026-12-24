@@ -865,9 +865,12 @@ def test_trial_requires_scoped_use_code_and_definition_for_each_competing_accoun
 def test_unknown_headers_get_original_coordinates_and_only_a_read_only_trial(client, database, make_case):
     case, other = make_case("导入试算"), make_case("另一案件")
     view, url, revision = setup_review(client, case)
-    assert view["table_summary"]["accepted"] == 0 and view["ready_evidence"] is None
+    # The rule finds the heading row among headings it cannot all name; no row counts and the time column stays open.
+    assert view["table_summary"]["accepted"] == 0
+    assert [scope["header_row"] for scope in view["ready_evidence"]["scopes"]] == [1]
+    assert [column["field"] for column in view["table_summary"]["documents"][0]["open_columns"]] == ["trade_time"]
     [member] = view["layout_review"]["members"]
-    assert member == {"member_path": "table.csv", "sheet": "", "source_rows": 3, "header_rows": []}
+    assert member == {"member_path": "table.csv", "sheet": "", "source_rows": 3, "header_rows": [1]}
     before = database.q_raw("select * from import_sessions where import_id=?", [view["import_id"]])
 
     response = client.post(url, json={**revision, "member_path": "table.csv"})
@@ -898,7 +901,7 @@ def test_unknown_headers_get_original_coordinates_and_only_a_read_only_trial(cli
     prove = client.post(url.replace("layout-review", "ready-evidence") + "/verify", json={
         **revision, "field": "self_account", "claims": [{"member_path": "table.csv", "header_row": 1, "column": 2}],
     })
-    assert prove.status_code == 409
+    assert prove.status_code == 200 and prove.json()["evidence_status"] != "supported"  # the heading alone does not tell
     assert database.q_raw("select * from import_sessions where import_id=?", [view["import_id"]]) == before
     assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
 
