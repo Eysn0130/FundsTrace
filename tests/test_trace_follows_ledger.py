@@ -373,6 +373,46 @@ def test_a_step_traced_from_either_ledger_of_one_transfer_is_followed_past_the_o
     assert [reason for _, _, reason in followed[1]] == ["several_exact_amounts"]
 
 
+def bilateral(*rows):
+    """A table that names no own account."""
+    return ("交易时间,付款账号,收款账号,交易金额\n" + "".join(",".join(row) + "\n" for row in rows)).encode()
+
+
+@pytest.mark.parametrize("change", ["arrives", "withdrawn"])
+@pytest.mark.parametrize("kind", ["target", "source", "ledger"])
+def test_records_with_no_own_column_are_an_accounts_ledger_only_while_it_has_none(client, database, make_case, kind, change):
+    """B's own ledger decides its steps where the case has one: a bilateral record ends no window of them. The first
+    own records of B, or the withdrawal of the last, change what its whole ledger is (``ledger``)."""
+    cid = make_case("SYN no own column")
+    if kind == "ledger":
+        imported(client, cid, bilateral(("2026-06-14 09:00:00", A, B, "100.00"), ("2026-06-14 10:00:00", B, C, "100.00"),
+                                        ("2026-06-16 12:00:00", D, B, "7.00")), "two.csv")
+        other = statement(B, ("2026-06-25 10:00:00", E, "进", "3.00"), ("2026-06-26 10:00:00", E, "出", "2.00"))
+    else:
+        imported(client, cid, statement(B, ("2026-06-14 09:00:00", A, "进", "100.00"), ("2026-06-14 10:00:00", C, "出", "100.00")), "b.csv")
+        imported(client, cid, bilateral(("2026-06-16 12:00:00", D, B, "7.00") if kind == "target" else
+                                        ("2026-06-10 12:00:00", B, D, "7.00")), "two.csv")
+        other = statement(B, ("2026-06-20 10:00:00", E, "出", "100.00") if kind == "target" else
+                          ("2026-06-05 10:00:00", E, "进", "100.00"))
+    marked(client, cid, B)
+    if change == "withdrawn":
+        batch = imported(client, cid, other, "other.csv")["result"]["batch_id"]
+    payer, payee = (B, C) if kind == "source" else (A, B)
+    [anchor] = [row["id"] for row in database.q_raw(
+        "select id from flows where case_id=? and payer_account=? and payee_account=?", [cid, payer, payee])]
+    trace(client, cid, anchor, "source" if kind == "source" else "target")
+    before = canvas(client, database, cid)
+    if change == "arrives":
+        imported(client, cid, other, "other.csv")
+    else:
+        client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
+    followed = canvas(client, database, cid)
+    with database.transaction():
+        analysis_snapshot.invalidate(cid)
+    client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
+    assert followed == canvas(client, database, cid) != before
+
+
 def test_a_cancellation_another_batch_proves_changes_the_steps_while_it_is_there(client, database, make_case, monkeypatch):
     """Two equal payments follow the receipt. The package that comes later proves the first was cancelled, so the
     other is the destination; withdrawn, there are two again."""

@@ -864,7 +864,7 @@ def watch(case_id, *, waiting=False):
     if accounts:
         db.x("create or replace temp table trace_standing as " + _STANDING.format(flows=db.case_flows(case_id)),
              [case_id, case_id, case_id, accounts, accounts, accounts])
-    return {"accounts": accounts, "cards": _cards(case_id, accounts)}
+    return {"accounts": accounts, "cards": _cards(case_id, accounts), "kept": _kept_ledgers(case_id, accounts)}
 
 
 def unwatch():
@@ -900,13 +900,14 @@ def _differ(case_id, watched, *, but=None):
         whole = db.q_raw("select count(*) n from trace_moved where not ends")[0]["n"] > DIFFER_LIMIT
         rows = [] if whole else db.q_raw(f"select {ends},trade_time_utc,trade_time from trace_moved where not ends")
         every = {row["account"] for row in db.q_raw(f"""select distinct unnest([{ends}]) account from trace_moved
-            where ends or ?""", [whole])} | {account for _, account in watched["cards"] ^ _cards(case_id, accounts)}
+            where ends or ?""", [whole])} | {account for _, account in watched["cards"] ^ _cards(case_id, accounts)} | (
+                watched["kept"] ^ _kept_ledgers(case_id, accounts))
         moved = {row["account"] for row in db.q_raw(f"select distinct unnest([{ends}]) account from trace_moved where ends or sources")}
     finally:
         with contextlib.suppress(Exception):
             db.x("drop table trace_moved")
     from app import transaction_time
-    # A record of another account now joined or left a whole ledger: every step of either account (no time).
+    # A whole ledger is another one now (it joined another number's, or is read from other records): every step (no time).
     changed = [{"accounts": {row["payer_account"], row["payee_account"], row["self_account"]} - {None, ""},
                 "clock": transaction_time.clock(row), "own": row["self_account"],
                 "zoned": row["trade_time_utc"] is not None} for row in rows]
@@ -991,6 +992,13 @@ _STANDING = """select f.id,f.self_account,f.payer_account,f.payee_account,f.trad
     left join event_members e on e.case_id=? and e.flow_id=f.id and e.status='confirmed'
     where f.self_account in (select unnest(?::varchar[])) or f.payer_account in (select unnest(?::varchar[]))
        or f.payee_account in (select unnest(?::varchar[]))"""
+
+
+def _kept_ledgers(case_id, accounts):
+    """Those with records of their own ledger. Records with no own column are the ledger of the others only
+    (``ledger_navigation._keeps_ledger``): with its first own record, or without its last, an account's changes whole."""
+    return {row["self_account"] for row in db.q_raw("""select distinct self_account from flows
+        where case_id=? and self_account in (select unnest(?::varchar[]))""", [case_id, accounts])}
 
 
 def _cards(case_id, accounts):
@@ -1425,9 +1433,9 @@ def _reachable(case_id, requests, changed, gone):
         key = (account, anchor.get("currency") or "")
         if key not in ledgers:
             rows = db.q("""select id,payer_account,trade_time_utc,cast(trade_time as varchar) trade_time from effective_flows
-                where case_id=? and (self_account=? or coalesce(self_account,'')='') and (payer_account=? or payee_account=?)
+                where case_id=? and (self_account=? or ? and coalesce(self_account,'')='') and (payer_account=? or payee_account=?)
                   and payer_account is distinct from payee_account and currency=? and trade_time is not null""",
-                        [case_id, account, account, account, key[1]])
+                        [case_id, account, not ledger_navigation._keeps_ledger(case_id, account), account, account, key[1]])
             dated = ledger_navigation._dated(case_id, rows)
             sides = {}
             for kind in ("out", "in"):
