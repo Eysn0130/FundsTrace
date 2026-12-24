@@ -100,10 +100,10 @@ _SERIAL = re.compile(r"流水|编号|查询|验证|防伪|序列|单号|回单|�
 _CARD = re.compile(r"(?<![\w*-])\d[\d-]+\d(?![\w*-])")
 _GROUPS = re.compile(r"\d{4}(?:-\d{4}){2,}(?:-\d{1,4})?")
 # What a statement line says its table is of: each new value starts another ledger.
-_LEDGER_OF = re.compile(r"(币种|货币|钞汇|储种|子[账帐]户?号?|账户序号|分户账号|(?i:currency|\bccy|\bcur))[^:：]{0,4}[:：]\s*(\S+)")
+_LEDGER_OF = re.compile(r"(币种|货币|钞汇|储种|子[账帐]户?号?|账户序号|分户账号|(?i:currency|\bccy|\bcur(?=\s*[:：])))[^:：]{0,4}[:：]\s*(\S+)")
 _OWNER = re.compile(r"(?:户\s*名|[账帐]\s*[号户]|卡\s*号|客户|币\s*种|货\s*币|(?i:account|currency|card))[^:：]{0,8}[:：]")
 _FOREIGN_MONEY = re.compile(r"(?:美元|港币|港元|欧元|日元|英镑|澳元|加元|澳大利亚元|加拿大元|新加坡元|瑞士法郎|USD|HKD|EUR|JPY|GBP|AUD|CAD|SGD|CHF)"
-                            r"(?=$|\s|[(（]|账户|帐户|户|活期|定期|存款|现钞|现汇|钞|汇|明细)")
+                            r"(?:账户|帐户|户|活期|定期|存款|现钞|现汇|钞|汇|交易|对账单|明细|清单)*(?=$|[\s(（])")
 _FOOTER = re.compile(r"打印|温馨提示|客服|说明|声明|注[:：]|备注[:：]|盖章|印章|经办|柜员|操作员|复核|验证码|仅供参考|以下空白|下无正文|http|www\.", re.I)
 _FOREIGN = re.compile(r"[A-Za-z()/.,&'\s-]+")
 _CJK = re.compile(r"[\u3400-\u9fff]")
@@ -534,7 +534,9 @@ _NAMED_NUMBER = re.compile(r"[:：][^\s:：]+|(?:余额|笔数|条数|总数|记
 
 # Under a known heading the columns tell a teller's number from an amount.
 _TELLER = re.compile(r"(?:柜员|操作员|网点|机构|客服|版本)\s*[A-Za-z]?\d+(?=\s|$)")
-_NAMES_AMOUNT = re.compile(r"[:：]$|(?:收入|支出|借方|贷方|余额|结余|[合总]计|总额|金额|发生额|笔数)$")
+_NAMES_AMOUNT = re.compile(r"[:：]$|(?:收入|支出|借方|贷方|转入|转出|存入|支取|余额|结余|结转|额度|[合总累小]计|总额|金额|发生额|笔数|(?i:credit|debit|balance|total))"
+                           r"(?:[(（][^)）]{1,6}[)）])?$")
+_BOX_NAME = re.compile(r"日期?$|^[(（].{1,6}[)）]$|^(?:本期|总|本页|(?i:total))$")
 _NAMES_NUMBER = re.compile(r"(?:余额|结余|金额|发生额|[合总]计|总额|[笔条总页]数|[号户码])\s*[:：]$")
 
 
@@ -573,16 +575,30 @@ def _dayed(line):
     return _DAY_WORD.search(_NAMED_DATE.sub(" ", _SPAN.sub(" ", line.text))) is not None
 
 
-def _row_part(line, header, above=None):
+def _box(names, values):
+    """Whether two lines are a box of sums: names alone, and nothing but their values under them.
+    Names with a trade date among them are a table's heading."""
+    if (len(names.words) < 2 or values.y - names.y > 3 * names.size
+            or not any(_NAMES_AMOUNT.search(word.text) for word in names.words)
+            or not all(_NAMES_AMOUNT.search(word.text) or _BOX_NAME.search(word.text) for word in names.words)
+            or any(field(word.text) == "trade_time" for word in names.words)):
+        return False
+    slack = 2 * values.size
+    return all((word.text in ("元", "笔") or _DAY_WORD.fullmatch(word.text) or _NUMBER.fullmatch(re.sub(r"[元笔]$", "", word.text)))
+               and any(name.x0 < word.x1 + slack and name.x1 > word.x0 - slack for name in names.words) for word in values.words)
+
+
+def _boxes(lines):
+    return {id(line) for pair in zip(lines, lines[1:]) if _box(*pair) for line in pair}
+
+
+def _row_part(line, header):
     """Whether a line reads as part of a row set on several lines: bare amounts, or a bare date in the date's column."""
     if _note_kind(line) is not None:
         return False
     amounts = [(before, word) for before, word in zip([None, *line.words], line.words) if _MONEY.fullmatch(word.text)]
     if len(amounts) >= 2 and not all(before and _NAMES_AMOUNT.search(before.text) for before, _word in amounts):
-        # A box of sums prints each name over its amount.
-        return not (above is not None and not re.search(r"\d", above.text) and not any(field(word.text) == "trade_time" for word in above.words)
-                    and all(any(_NAMES_AMOUNT.search(name.text) and name.x0 < word.x1 + 2 * line.size and name.x1 > word.x0 - 2 * line.size
-                                for name in above.words) for _before, word in amounts))
+        return True
     return header is not None and _dayed(line) and not _FOOTER.search(line.text) and any(
         name and field(name) == "trade_time" and _DAY_WORD.match(word.text) and _overlaps(word, span)
         for word in line.words for name, span in zip(header.names, header.spans))
@@ -893,13 +909,16 @@ def _statement_key(line):
     return text if re.search(r"[账帐卡户]号|单位|币|金额|元", text) else re.sub(r"\d", "#", text)
 
 
+_LEFT_OUT = "有流水样的文字横置、隐藏或落在页面之外，没有读入"
+
+
 class _Document:
     def __init__(self):
         self.tables, self.current, self.header = [], None, None
         self.loose, self.holds = [], []
         self.pages = self.pictures = self.characters = self.unmapped = self.hidden = 0
         self.numbered, self.read, self.headers = None, set(), []
-        self.left, self.covered, self.paper = {}, [], None
+        self.left, self.marks, self.covered, self.paper, self.boxes = [], None, [], None, set()
 
     def hold(self, reason):
         if reason not in self.holds:
@@ -912,15 +931,22 @@ class _Document:
         lines = _lines(page)
         if page["unseen"]:
             self.hold(f"第 {number} 页有 {page['unseen']} 处文字缺少中文字体，读不出来")
-        if page["turned"] and not lines or _ledger_aside(page["aside"]):
-            self.left.setdefault(tuple(page["aside"]), []).append(number)
+        # What every page repeats is a watermark, and what stands beside it must be no row.
+        self.marks = set(page["aside"]) if self.marks is None else self.marks & set(page["aside"])
+        beside = [text for text in page["aside"] if text not in self.marks]
+        if _ledger_aside(beside) or beside and page["turned"] and not lines:
+            self.hold(f"第 {number} 页{_LEFT_OUT}")
+        elif number == 1 and page["aside"] or _ledger_aside(page["aside"]) or page["turned"] and not lines:
+            self.left.append((number, page["aside"]))
         rows = sum(len(table.segments) for table in self.tables)
-        headers = self.headers = [self.header]
+        headers, self.boxes = [self.header], _boxes(lines)
+        self.headers = headers
         self._page(number, page, lines)
         # Whatever became of a line that reads as a row, it is among the rows or the original waits.
         headers = [header for header in headers if header is not None] or [None]
-        if any(id(line) not in self.read and any(_row_like(line, header) or _row_part(line, header, above) for header in headers)
-               for above, line in zip([None, *lines], lines)):
+        unread = [line for line in lines if id(line) not in self.read and id(line) not in self.boxes]
+        if (any(_row_like(line, header) or _row_part(line, header) for line in unread for header in headers)
+                or headers == [None] and sum(_dayed(line) and not _FOOTER.search(line.text) for line in unread) > 1):
             self.hold(f"第 {number} 页有流水样的行没有读进表格")
         self.read.clear()
         pictures = {tuple(picture) for picture in page["pictures"]}
@@ -977,26 +1003,25 @@ class _Document:
 
     def _next_statements(self, lines, start):
         """Where, above another heading, the running table ends and the next one's own statements begin."""
-        last = max((index for index in range(start, len(lines)) if _row_like(lines[index], self.header)
-                    or _priced(lines[index]) and _note_kind(lines[index]) is None and not _OWNER.search(lines[index].text)),
+        last = max((index for index in range(start, len(lines)) if id(lines[index]) not in self.boxes and _row_like(lines[index], self.header)
+                    or id(lines[index]) not in self.boxes and _priced(lines[index]) and _note_kind(lines[index]) is None and not _OWNER.search(lines[index].text)),
                    default=start - 1)
         for index in range(last + 1, len(lines)):
             line, above, kind = lines[index], lines[index - 1] if index else lines[index], _note_kind(lines[index])
-            if (kind == "opening" or _OWNER.search(line.text)
+            if (kind == "opening" or id(line) in self.boxes or _OWNER.search(line.text)
                     or kind is None and line.y - above.y > 2.2 * max(line.size, above.size)):
                 return index
         return len(lines)
 
     def _heads_page(self, above):
         """Whether the lines above a page's first heading hold no data of the running table."""
-        return not any(_row_like(line, self.header) or _note_kind(line) is None and sum(_MONEY.fullmatch(word.text) is not None for word in line.words) >= 2
-                       for line in above)
+        return not any(_row_like(line, self.header) or _row_part(line, None) for line in above if id(line) not in self.boxes)
 
     def _page_top(self, lines):
         """How many first lines of a page without a heading are its running head."""
         count = 0
         for line in lines:
-            if (_page_line(line.text) or not _row_like(line, self.header) and (
+            if (_page_line(line.text) or id(line) in self.boxes or not _row_like(line, self.header) and (
                     _statement_key(line) in self.current.seen or re.search(r"[:：]", line.text) and not _priced(line))):
                 count += 1
             else:
@@ -1204,9 +1229,10 @@ class _Document:
             self._all_pages(self.pages)
         # What every page repeats, a watermark or the paper's own ground, is no row and hides none.
         several = self.pages > 1
-        for numbers in self.left.values():
-            if not several or len(numbers) < self.pages:
-                self.hold(f"第 {numbers[0]} 页有流水样的文字横置、隐藏或落在页面之外，没有读入")
+        for number, texts in self.left:
+            beside = [text for text in texts if not several or text not in self.marks]
+            if _ledger_aside(beside) or beside and not several and not self.characters:
+                self.hold(f"第 {number} 页{_LEFT_OUT}")
         for number, blank in self.covered:
             if sum(picture[0] for picture in blank if not several or picture not in self.paper) > 0.3:
                 self.pictures += 1

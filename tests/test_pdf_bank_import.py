@@ -847,3 +847,35 @@ def test_a_cancelled_reading_stops_at_once():
 
 def test_a_web_table_that_mentions_a_pdf_is_still_a_web_table():
     assert pdf_tables.is_pdf(b"\xef\xbb\xbf%PDF-1.7") and not pdf_tables.is_pdf(b"<html><title>%PDF-1.4</title>")
+
+
+@pytest.mark.parametrize("heading", ["every", "first"])
+@pytest.mark.parametrize("at", [40, 380, 560])
+@pytest.mark.parametrize("names", [("支出合计", "收入合计"), ("总支出(元)", "总收入(元)")])
+def test_a_box_of_sums_on_every_page_joins_no_row(heading, at, names):
+    items = entries(36)
+    ledger, rows = plain_list(items, per_page=12, heading=heading)
+    above = ledger.head
+
+    def head(number, count):
+        changes = [change for _t, change, _b in items[12 * (number - 1):12 * number]]
+        sums = money(-sum(change for change in changes if change < 0)), money(sum(change for change in changes if change > 0))
+        return above(number, count) + [[(at + 100 * index, text) for index, text in enumerate(line)] for line in (names, sums)]
+
+    ledger.head = head
+    plan = plan_of(ledger.raw(rows))
+    assert flows(plan) == expected(items)
+    assert {row[side] for row in plan["rows"] for side in ("payer_name", "payee_name")} == {"测试甲", "测试乙", "测试丁贸易有限公司"}
+    assert {row["summary"] for row in plan["rows"]} == {row["summary"] for row in plan_of(plain_list(items)[0].raw(rows))["rows"]}
+
+
+def test_a_hidden_row_beside_a_repeated_watermark_is_missed_on_no_page():
+    items = entries(30)
+    ledger, rows = plain_list(items, per_page=10)
+    for lost in range(3):
+        pages = ledger.pages(rows)
+        for number, page in enumerate(pages):
+            page.text(200, 500, "张三 8812 2024-12-31", 20, matrix=(0.8, 0.6, -0.6, 0.8))
+            if number == lost:
+                page.text(900, 300, "20240105 100000").text(1000, 300, "消费 12.34 987.66")
+        assert_whole_hold(document(pages), "没有读入")
