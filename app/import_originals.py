@@ -434,7 +434,7 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, 
         return {number: [shared[value[1]] if isinstance(value, tuple) else value for value in result.get(number, [])] for number in wanted}, kinds
 
 
-def _xls_rows(source, sheet_index, sheet_name, wanted, *, pdf=False):
+def _xls_rows(source, sheet_index, sheet_name, wanted):
     import olefile
     import xlrd
     from . import table_xls
@@ -444,7 +444,7 @@ def _xls_rows(source, sheet_index, sheet_name, wanted, *, pdf=False):
     if not raw.startswith(table_xls.OLE_MAGIC):
         # An HTML table, Excel 2003 XML or OOXML saved under a BIFF name is
         # read back through the same reader that registered it.
-        sheets = table_xls.read_workbook(raw, pdf=pdf)
+        sheets = table_xls.read_workbook(raw, pdf=True)
         if not 1 <= sheet_index <= len(sheets) or sheet_name and sheets[sheet_index - 1]['name'] != sheet_name:
             raise ValueError('工作表与冻结来源不一致')
         result, kinds = {}, {}
@@ -526,7 +526,7 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
                 raise ValueError('工作表坐标未登记')
             if member['encoding'] == 'xlsx':
                 return _xlsx_rows(stream, int(match[1]), document.get('sheet', ''), wanted, shown_dates=shown_dates)
-            return _xls_rows(stream, int(match[1]), document.get('sheet', ''), wanted, pdf=physical == path)
+            return _xls_rows(stream, int(match[1]), document.get('sheet', ''), wanted)
         return _csv_rows(stream, member['encoding'], document, wanted, profile, for_layout=for_layout), {}
 
     if suffix in {'.zip', '.rar', '.7z'}:
@@ -754,8 +754,7 @@ def iter_region_rows(source, suffix, member, document, profile, first, last, *,
             match = re.search(r'(?:^|/)worksheets/([0-9]{4})$', path)
             if match is None:
                 raise ValueError('工作表坐标未登记')
-            found, kinds = _xls_rows(stream, int(match[1]), document.get('sheet', ''), set(range(first, last + 1)),
-                                     pdf=physical == path)
+            found, kinds = _xls_rows(stream, int(match[1]), document.get('sheet', ''), set(range(first, last + 1)))
             for number in sorted(found):
                 yield number, {column: (kinds.get((number, column), 'text'), value)
                                for column, value in enumerate(found[number], 1)}

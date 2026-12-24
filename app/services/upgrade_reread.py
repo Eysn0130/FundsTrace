@@ -123,19 +123,21 @@ from .cases import ServiceError
 #  26  amount-sign-reading-v4: a negative beside a written flag is read by its
 #      balances and its own ledger's usage, and an own ledger whose flags all
 #      stand against its balances by the balances.
-REREAD_GENERATION = 26
+#  39  pdf-v1 in archives and directories: a text PDF member is read as its
+#      tables and held to its pages like the same file alone; it was only kept.
+REREAD_GENERATION = 39
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {26: "d08819699d05c102bf86a8863d07d03a"}
+READINGS_PINNED = {39: "083f899c09f08e3af4da5c9ac3100b87"}
 
 
 def readings_digest():
     """A digest of every versioned reading of registered originals in this program."""
     from app import importer, pdf_import, pdf_text_import, table_archive, table_contracts, table_import
-    from app import table_sign_declarations, table_time_formats, feedback_import, evidence_resolution, table_cancellations
+    from app import pdf_tables, table_sign_declarations, table_time_formats, feedback_import, evidence_resolution, table_cancellations
     from .import_posting_overlap import POSTING_IDENTITY_VERSION
     from .imports import SOURCE_CURRENCY_INTERPRETATION_VERSION
     readings = {"profiles": sorted({*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES,
@@ -143,7 +145,7 @@ def readings_digest():
                                     pdf_import.PROFILE, pdf_text_import.PROFILE, importer.PARSER_VERSION}),
                 "versions": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
                              POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION,
-                             table_cancellations.REFERENCE_READING],
+                             table_cancellations.REFERENCE_READING, pdf_tables.READING],
                 "source_readings": {name: sorted(versions) for name, versions in importer.SOURCE_READINGS.items()},
                 "current": {profile: current_readings(profile, amount_sign=True) for profile in sorted({
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES})

@@ -4727,7 +4727,7 @@ def xlsx_member_digest(workbook_digest, index, title):
 
 
 def archive_workbook_path(member_path):
-    worksheet = re.fullmatch(r"(.+\.(?:xls|xlsx|xlsm|et|html?|docx))/worksheets/[0-9]{4}", member_path, re.IGNORECASE)
+    worksheet = re.fullmatch(r"(.+\.(?:xls|xlsx|xlsm|et|html?|docx|pdf))/worksheets/[0-9]{4}", member_path, re.IGNORECASE)
     return worksheet[1] if worksheet else None
 
 
@@ -10360,15 +10360,15 @@ def confirmed_plan_sha256(plan):
 SOURCE_POSTING_HOLDS_KEY = "_source_posting_holds_v1"
 
 
-def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=True, _unit_statement=None, _pdf=True, **options):
+def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=True, _unit_statement=None, **options):
     """Interpret a table; ``_structure_reading`` applies table_structure_reading.
 
     The reading is for a new or re-made ordinary preview and the sessions it
     prepared. Trial, confirmed-layout and archive parses keep their own rules.
-    ``_pdf``: a text PDF alone is read as its tables, whose rows then answer to
-    the page's own balances and totals (pdf_ledger); an archive member is not.
+    A text PDF is read as its tables, whose rows then answer to the page's own
+    balances and totals (pdf_ledger).
     """
-    pdf_raw = _pdf_original(source, options["suffix"]) if _pdf else None
+    pdf_raw = _pdf_original(source, options["suffix"])
     profile = options.get("profile") or (TIME_ROLE_XLS_PROFILE if options["suffix"].lower() == ".xls" else PROFILE)
     enabled = profile in READING_PROFILES and not any(options.get(key) for key in (
         "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout")) and _structure_reading

@@ -726,7 +726,7 @@ def _bind_feedback_plan(case_id, parsed, excluded=()):
     frame, _sheet, _mode, _mapping, rows, stats = parsed
     plan = frame.attrs.get("feedback_plan")
     if case_id is not None:
-        evidence_resolution.reject_historical_overlap(case_id, plan)
+        evidence_resolution.reject_historical_overlap(case_id, plan, excluded)
     if (case_id is None or plan is None
             or not (rows or plan.get("cancelled_rows"))):
         return
@@ -1575,7 +1575,7 @@ def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(
         plan["_trial_occurrence_links"] = links
     else:
         plan.pop("_trial_occurrence_links", None)
-    evidence_resolution.reject_historical_overlap(case_id, plan)
+    evidence_resolution.reject_historical_overlap(case_id, plan, excluded_sources)
     # Check again in the commit transaction. Only the same-original checks
     # below can be skipped; the caller still compares cross-file postings.
     matched = _matching_member_digests(case_id, plan)
@@ -2401,8 +2401,9 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                                     or evidence_resolution.declared_auxiliary_family(source))
                 readings = table_archive.leaf_readings(source)
                 archive_profile = table_archive.evidence_profile(source)
-                if archive_profile == table_archive.BANK_SOURCE_EVIDENCE_PROFILE and readings and ".xls" in readings:
-                    # A member read as BIFF by its bytes, whatever its name, needs the XLS-capable reading.
+                if (archive_profile == table_archive.BANK_SOURCE_EVIDENCE_PROFILE and readings
+                        and (".xls" in readings or ".pdf" in readings and not intake_trial)):
+                    # A member read as BIFF by its bytes, whatever its name, or as a PDF needs the XLS-capable reading.
                     archive_profile = table_archive.BANK_SOURCE_XLS_PROFILE
             # A table archive with members beyond the CSV-only reading (XLS,
             # XLSX, text, attachments) is read like a directory.
@@ -3522,6 +3523,10 @@ def _refuse_same_ledger_repeats(request, plan, import_id):
         _refuse_readings([same_ledger_repeat.RECEIPT_KEY], request, import_id)
 
 
+def _pdf_members(holder):
+    return {path: reading for path, reading in ((holder or {}).get(_MEMBER_READINGS) or {}).items() if str(reading).startswith("pdf-")}
+
+
 def _parse_committed(session, request):
     """Read a committed session's retained original as its frozen request states."""
     from . import ordinary_posting_review as posting_owner
@@ -3633,7 +3638,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
         if financial_scope:
             posting_owner.require_current(session,financial_scope,request.get("ready_revision"),ready=False)
         layout = request.get(_CONFIRMED_LAYOUT)
-        if str(request.get(_READING, "")).startswith("pdf-") and request[_READING] != pdf_tables.READING:
+        if any(str(reading).startswith("pdf-") and reading != pdf_tables.READING
+               for reading in (request.get(_READING), *(request.get(_MEMBER_READINGS) or {}).values())):
             raise ServiceError(409, pdf_tables.REPREVIEW, pdf_tables.REPREVIEW_MESSAGE)
         profile = _table_profile(session)
         is_pdf_review = profile == pdf_import.PROFILE
@@ -3646,6 +3652,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
         _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")
         table_plan = _frame.attrs.get("table_plan")
+        if request.get(_MEMBER_ISOLATION) and _pdf_members(table_plan) != _pdf_members(request):
+            # Previewed when a PDF in an archive was only kept, not read.
+            raise ServiceError(409, pdf_tables.REPREVIEW, pdf_tables.REPREVIEW_MESSAGE)
         if import_column_decision.frozen(request):
             # The receipt names only column uses this task actually read.
             import_column_decision.check_applied(request, table_plan)

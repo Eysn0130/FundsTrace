@@ -16,7 +16,7 @@ import struct
 import zipfile
 import zlib
 
-from . import direction_totals, feedback_import, table_import, table_cancellations, import_attachments, import_progress, pdf_text_observations, rar_archive, table_xls
+from . import direction_totals, feedback_import, table_import, table_cancellations, import_attachments, import_progress, pdf_glyphs, pdf_tables, pdf_text_observations, rar_archive, table_xls
 
 
 IDENTITY_PROFILE = "funds-trace-table-archive-v1"
@@ -131,7 +131,7 @@ DAMAGED_CONTAINER_REASON = "压缩包损坏或不完整"
 ENCRYPTED_MEMBER_REASON = "压缩包已加密，需要密码"
 # Member names an isolated session reads, so it may retain them as unreadable.
 ISOLATED_MEMBER_KINDS = frozenset((".csv", ".tsv", ".txt", ".dat", ".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm",
-                                   ".docx", ".zip", ".rar", ".7z"))
+                                   ".docx", ".pdf", ".zip", ".rar", ".7z"))
 ENCRYPTED_ARCHIVE_MESSAGE = "压缩包已加密，需要密码；请解除密码后重新上传"
 # The currency notes and defaulted members one package read reports (never stored).
 UPLOAD_NOTES_KEY = "_upload_currency_notes"
@@ -153,6 +153,8 @@ MAX_BATCHED_EXPANDED_BYTES = 4 * EVIDENCE_MAX_EXPANDED_BYTES
 _PACKAGE_MEMBER_ERRORS = frozenset((
     "新反馈包包含需使用原规则的旧版交易表，整包未接纳；未降级解释资金记录",
     "反馈包记录数超出安全处理范围",
+    # The reader was stopped or could not start: nothing is known of the file.
+    pdf_glyphs.CANCELLED, pdf_glyphs.UNAVAILABLE,
 ))
 UNREADABLE_REASON = "intake_member_unreadable"
 RETENTION_DETAIL = "member_retention_policy"
@@ -2270,6 +2272,8 @@ def plain_member_reason(reason):
     """Plain wording for why a member was not imported; the reader's own message stays the detail."""
     if reason in _PLAIN_MEMBER_REASONS or reason.endswith("：未识别表头"):
         return reason
+    if reason.endswith(pdf_tables.NOT_IMPORTED) and reason != pdf_glyphs.DAMAGED:
+        return reason.removesuffix(pdf_tables.NOT_IMPORTED)
     if "损坏" in reason and "加密" in reason:
         return "文件损坏、加密或不是能识别的表格"
     if "密码" in reason or "加密" in reason:
@@ -2556,7 +2560,12 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                     # Keep no second chunk buffer through member interpretation.
                     chunks.clear()
                     import_progress.next_member(0 if depth else size)
-                    if member_isolation and not metadata:
+                    if (member_isolation and suffix in {".pdf", ".xls"} and pdf_tables.is_pdf(payload)
+                            and profile in XLS_EVIDENCE_PROFILES and not (pdf_member_observations or trial_members)):
+                        # A text PDF is read as its tables, as the same file alone.
+                        plan.setdefault("_member_readings", {})[path] = pdf_tables.READING
+                        suffix = ".xls"
+                    elif member_isolation and not metadata:
                         # A workbook is read by its leading bytes; the name stays the member path.
                         if reading := table_xls.reading_kind(io.BytesIO(payload), suffix):
                             plan.setdefault("_member_readings", {})[path] = reading
@@ -2647,7 +2656,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
 
                             def member_parse(**extra):
                                 return table_import.parse(
-                                            io.BytesIO(payload), suffix=suffix, _pdf=False,
+                                            io.BytesIO(payload), suffix=suffix,
                                             profile=member_profile,
                                             _ordinary_source_posting=ordinary_source_posting,
                                             reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
@@ -2670,7 +2679,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 part = (_auxiliary(payload, path, header, encoding, role, evidence=profile in EVIDENCE_PROFILES and not source_auxiliary,
                                                    native_observations=native_observations, delimiter=delimiter) if role
                                         else table_import.parse(
-                                            io.BytesIO(payload), suffix=suffix, _pdf=False,
+                                            io.BytesIO(payload), suffix=suffix,
                                             profile=member_profile,
                                             _ordinary_source_posting=ordinary_source_posting,
                                             reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY

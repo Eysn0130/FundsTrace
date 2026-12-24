@@ -50,6 +50,7 @@ REPREVIEW_MESSAGE = "PDF 的读法已更新，请按同一原件重新预览后�
 NO_TEXT = "无法读取文字：这份 PDF 是扫描件或图片，未导入"
 NO_CODES = "无法读取文字：这份 PDF 的字体没有可用的文字编码，未导入"
 NO_TABLE = "PDF 中没有找到带交易时间和金额的流水表格，未导入"
+NOT_IMPORTED = "，未导入"
 
 # Headings bank PDFs print that the workbook readings do not know. They apply to PDF
 # tables only, so no registered workbook changes its reading.
@@ -987,7 +988,7 @@ class _Document:
         self.loose, self.holds = [], []
         self.pages = self.pictures = self.characters = self.unmapped = self.hidden = 0
         self.numbered, self.read, self.headers = None, set(), []
-        self.bare = []  # Pages with text and no row.
+        self.bare, self.strayed = [], None  # Pages with text and no row; the first with a line that reads as one.
         self.left, self.marks, self.covered, self.paper, self.boxes = [], None, [], None, set()
 
     def hold(self, reason):
@@ -1019,6 +1020,7 @@ class _Document:
         if headers == [None] and len(dayed := [line for line in unread if _dayed(line) and not _FOOTER.search(line.text)]) > 1:
             strayed += dayed
         if strayed := strayed or _strayed(unread):
+            self.strayed = self.strayed or number
             more = f"等 {len(strayed)} 行" if len(strayed) > 1 else ""
             self.hold(f"第 {number} 页有流水样的行没有读进表格：{strayed[0].text[:40]}{more}")
         self.read.clear()
@@ -1314,6 +1316,8 @@ class _Document:
                 self.hold(f"第 {number} 页主要是图片，图里的内容读不到")
         tables = [table for table in self.tables if table.segments]
         if not tables:
+            if self.strayed:
+                raise pdf_glyphs.PdfReadError(f"PDF 第 {self.strayed} 页有流水样的行，但没有认出表头，未导入")
             raise pdf_glyphs.PdfReadError(NO_TEXT if self.pictures or self.hidden
                                           else NO_CODES if self.unmapped > 0.02 * self.characters else NO_TABLE)
         return {"pages": self.pages, "holds": self.holds, "bare": self.bare,
@@ -1588,6 +1592,9 @@ def is_pdf(head):
 # Reading an original costs seconds and the same one is read for its preview, its
 # commit and every cell lookup, so the last few results are kept, packed.
 _KEPT_BYTES = 48 * 1024 * 1024
+# Failures that may lie in the machine or the moment, not in the original.
+_PASSING = frozenset((pdf_glyphs.CANCELLED, pdf_glyphs.UNAVAILABLE, pdf_glyphs.STALLED,
+                      pdf_glyphs.TOO_LARGE, pdf_glyphs.DAMAGED))
 _kept, _keeping = OrderedDict(), threading.Lock()
 
 
@@ -1599,14 +1606,23 @@ def result(raw):
         if packed is not None:
             _kept.move_to_end(key)
     if packed is None:
-        found = read(raw)
+        try:
+            found = read(raw)
+        except pdf_glyphs.PdfReadError as error:
+            if str(error) in _PASSING:
+                raise
+            # A letter or a scan in an archive is not read again for its commit.
+            found = error
         packed = zlib.compress(pickle.dumps(found, protocol=pickle.HIGHEST_PROTOCOL), 1)
         with _keeping:
             _kept[key] = packed
             while len(_kept) > 1 and sum(map(len, _kept.values())) > _KEPT_BYTES:
                 _kept.popitem(last=False)
-        return found
-    return pickle.loads(zlib.decompress(packed))
+    else:
+        found = pickle.loads(zlib.decompress(packed))
+    if isinstance(found, pdf_glyphs.PdfReadError):
+        raise found
+    return found
 
 
 def sheets(raw):
