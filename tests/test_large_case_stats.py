@@ -6,7 +6,7 @@ from test_large_case_pages import ROWS, large_case
 
 
 def imported_case(database, make_case):
-    """``large_case`` with the import journal its records came from, a hundred of them excluded since."""
+    """``large_case`` with the import journal its records came from, a hundred of them of no amount."""
     cid = large_case(database, make_case)
     database.x("""insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,row_kind,parser_version,mapping_json,sheet)
         select 'SYN'||n,?,'SYN'||n||'.csv',sha256('SYN'||n),1,'append','table_record','funds-trace-table-v54','{}','' from range(1,9) r(n)""", [cid])

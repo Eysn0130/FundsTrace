@@ -153,12 +153,6 @@ def import_coverage(case_id, *, known_excluded=None):
                            "select null::varchar,null::varchar,null::bigint where false")
         pair_values = ("values " + ",".join("(?,?,?)" for _ in resolution_pairs) if resolution_pairs else
                        "select null::varchar,null::varchar,null::varchar where false")
-        from . import source_ledger
-        excluded = known_excluded
-        if excluded is None:
-            # Counted apart: beside the classified records, the projected flows of a large case exceed its budget.
-            excluded = db.q_raw("""select (select count(*) from flows where case_id=?)
-                -(select count(*) from effective_flows where case_id=?) n""", [case_id, case_id])[0]["n"] - source_ledger.nonpositive_count(case_id)
         return db.q_raw(f"""
             with recursive {table_cancellation_links.ctes(scoped=True)},
               conflicts(member_path,sha256,source_row) as (
@@ -440,7 +434,10 @@ def import_coverage(case_id, *, known_excluded=None):
               table_import.HISTORY_CONFLICT_BASIS, table_import.ARCHIVE_HISTORY_CONFLICT_BASIS,
               table_import.FINANCIAL_CONFLICT_BASIS,
               case_id, excluded])[0]
+    from . import source_ledger
     with db.read_lock():
+        # Counted apart: beside the classified records, the projected flows of a large case exceed its budget.
+        excluded = source_ledger.excluded_count(case_id) if known_excluded is None else known_excluded
         resolution_pairs = _header_resolution_pairs(case_id)
         row = read_coverage(set(), resolution_pairs)
         event_conflicts = db.q_raw("""select count(*) n from event_members m join effective_flows f
