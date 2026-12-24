@@ -12388,7 +12388,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         # The closed feedback adapter does not read a formula's stored result (F24).
                         result, disposition, reason = None, "unresolved", "formula_value"
                         parsed_details = {"financial_effect": "undetermined", "validation_issues": reason}
-                    elif (closed_member
+                    elif (closed_member and reason != table_amount_sign.PAIRED
                             and not (profile in XLS_EVIDENCE_ARCHIVE_PROFILES and reason in {"formula_value", "invalid_cell_type"})):
                         result, disposition, reason, parsed_details = _feedback_member_outcome(
                             headers, row, (result, disposition, reason, parsed_details), profile,
