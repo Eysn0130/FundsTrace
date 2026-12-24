@@ -14,10 +14,10 @@ def test_fresh_standalone_history_preserves_facts_without_decoding_plan_again(cl
     samples = []
     original = imports._bind_table_history
 
-    def observed(case_id, plan, rows, stats, *rest):
+    def observed(case_id, plan, rows, stats, *rest, **options):
         store = plan['_plan_store']
         before = store.decode_calls
-        result = original(case_id, plan, rows, stats, *rest)
+        result = original(case_id, plan, rows, stats, *rest, **options)
         samples.append(store.decode_calls - before)
         return result
 

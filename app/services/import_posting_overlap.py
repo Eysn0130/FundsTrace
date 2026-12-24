@@ -2682,8 +2682,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     compared = {key: [row for row in group if row["_source_row"] not in prints] for key, group in compared.items()}
     relisted = import_reprints.relisted(plan, compared, by_position, actual, collision_records, roles, prints)
     compared = {key: [row for row in group if row["_source_row"] not in relisted] for key, group in compared.items()}
-    booked, others = import_reprints.across(case, plan, compared, by_position, similar, shared, own_numbers, file_of,
-                                            session, snapshot, excluded)
+    booked, others = import_reprints.across(
+        case, plan, compared, by_position, similar, shared, own_numbers,
+        lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)), file_of, session, snapshot, excluded)
     prints.update(others)
     for pos, kept in list(relisted.items()):
         if kept in prints or kept in booked or not import_reprints.same_facts(by_position[pos], by_position[kept]):

@@ -795,8 +795,9 @@ def test_an_older_description_cannot_book_the_same_row_again(
     later = preview(client, cid, raw, "later.csv")
     job = _commit(client, cid, later)
     assert job["stage"] == "done"
-    assert job["result"]["table_summary"]["unresolved"] == 1
-    assert job["result"]["rows_dup"] == 0
+    # In another file the same cells are the same row, a repeat of the registered one (posting-identity-v14). The
+    # very bytes the old reading registered are held, and name the source to withdraw (F75).
+    assert (job["result"]["rows_dup"], job["result"]["table_summary"]["unresolved"]) == ((1, 0) if additional else (0, 1))
     rows = client.get(base + "/flows?granularity=observations").json()["items"]
     assert sorted((r["summary"], r["amount"]) for r in rows) == (
         [("", "10.01"), ("合成说明乙", "10.01")] if additional else [("", "10.01")])

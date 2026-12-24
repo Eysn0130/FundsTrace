@@ -1219,7 +1219,9 @@ def test_a_third_payment_can_restore_the_balance_between_identical_edge_rows(cli
             [debit, debit, _row("10:00:30", "贷", "50.00", "950.00", "SYN-B"), credit])
     view, receipt = _upload(client, cid, "SYN-D3.csv", _file(*rows))
     assert (receipt["ok"], receipt["rows_dup"]) == (4, 0)
-    assert _paid(client, cid) == (4, "350.00", [])
+    # At the very second the credit proves two debits; elsewhere it may have, and they are asked about
+    # (posting-identity-v14).
+    assert _paid(client, cid) == (4, "350.00", [] if clock == "10:00:20" else [1])
     assert {record["disposition"] for record in _records(cid, view["import_id"]).values()} == {"imported"}
 
 
@@ -1255,15 +1257,18 @@ def test_edge_witnesses_never_guess_a_missing_offset(client, make_case, clock, f
     other = _row(clock, "贷", "100.00", "1050.00" if fold else "1000.00", "SYN-C")
     _, receipt = _upload(client, cid, "SYN-zone.csv", _file(debit, debit, after, other))
     assert (receipt["ok"], receipt["rows_dup"]) == ((3, 1) if fold else (4, 0))
-    assert _paid(client, cid) == ((3, "250.00", []) if fold else (4, "350.00", []))
+    # Paid back at the very instant, or at a time nothing places, the balances have room for both debits: they
+    # count, and one balance after both is asked about (posting-identity-v14).
+    assert _paid(client, cid) == ((3, "250.00", []) if fold else (4, "350.00", [1]))
 
 
 def test_revert_does_not_add_another_canvases_copy_of_a_folded_flow(client, make_case, monkeypatch):
-    from app.services import import_posting_overlap, upgrade_reread
+    from app.services import import_posting_overlap, import_reprints, upgrade_reread
     from test_cross_source_support import cold_reopen
     cid = make_case("SYN keep per-canvas references")
     with monkeypatch.context() as former:
         former.setattr(import_posting_overlap, "_same_ledger_repeats", lambda *args, **kwargs: None)
+        former.setattr(import_reprints, "relisted", lambda *args: {})
         _upload(client, cid, "SYN-book.csv", TWICE)
     a, b = [row["id"] for row in db.q_raw("select id from flows where case_id=? and amount=100 order by id", [cid])]
     expected = {}

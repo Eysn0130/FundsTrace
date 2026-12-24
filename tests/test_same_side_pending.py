@@ -1264,7 +1264,8 @@ def test_a_source_read_through_its_originals_and_a_table_row_alike_are_counted_a
     # of the coordinator's later ruling: the same number unproved, or a missing or possibly different
     # one, is a payment of its own with a dot (``unproved`` or ``possible``). On 27b3468 (1, 0, 1) for
     # "same" (the later row held, no dot) and (2, 0, 0) for "possible" (no dot); before that (1, 0, 1).
-    assert (count, same_side_pairs.undecided_count(case_id), held) == (2, 1, 0)
+    # Since posting-identity-v14 the bank rows, one transaction number and one balance in one second, are one.
+    assert (count, same_side_pairs.undecided_count(case_id), held) == ((2, 1, 0) if kind == "direct" else (1, 0, 0))
 
 
 @pytest.mark.parametrize("variant", ["same", "possible"])
@@ -1293,8 +1294,9 @@ def test_a_trial_table_row_and_a_table_row_alike_are_counted_and_pending_in_eith
         and id in (select id from source_effective_flows where case_id=?)""", [case_id, case_id])[0]["n"]
     # Ruling 2026-12-04 (item 5): a possibly different number makes a payment of its own (formerly 1);
     # item 1 of the later ruling: so does the same number unproved, and both carry a dot (27b3468: (1, 0)
-    # for "same", (2, 0) for "possible").
-    assert (count, same_side_pairs.undecided_count(case_id)) == (2, 1)
+    # for "same", (2, 0) for "possible"). Since posting-identity-v14 one transaction number and one balance in
+    # one second are one payment.
+    assert (count, same_side_pairs.undecided_count(case_id)) == (1, 0)
 
 
 def test_two_equal_rows_an_archive_kept_apart_before_read_as_such_and_stay_judgeable(client, database, make_case, monkeypatch):
