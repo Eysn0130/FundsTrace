@@ -2858,7 +2858,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 raise ServiceError(409, "preview_changed", "请按当前来源预览修改原列用途")
             request[source_column_use.CHOICES] = [item.model_dump() for item in column_edits]
         column_choice = getattr(body, "column_decisions", None)
-        released_summary = False
+        released = False
         if column_edits is not None or not same_mapping:
             # The user decides this mapping now; a frozen model choice no longer applies.
             if column_choice is not None:
@@ -2866,7 +2866,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             import_column_decision.supersede(request)
         elif (surface == "v1" and column_choice is None and not financial_scope
               and "reference_policy" not in getattr(body, "model_fields_set", vars(body))):
-            released_summary = import_column_decision.release_unqualified_summary(request)
+            released = import_column_decision.release_unqualified(request)
         if column_choice is not None:
             if ("reference_policy" in body.model_fields_set
                     and body.reference_policy != request.get("reference_policy")
@@ -3164,7 +3164,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             from .import_posting_overlap import HOLD
             if (renewed or (session["revoked_revision"] and request.get(REREAD_REPLACES_KEY))
                     or request.get(_REPLACEMENT_BINDING, {}).get("revoked")
-                    or released_summary or posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
+                    or released or posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
                     or request.get(table_import.SOURCE_POSTING_HOLDS_KEY) or import_column_decision.frozen(request)):
                 result["automatic"] = False
             if request.get(_TRIAL_LAYOUT_DECISION, {}).get("origin") == "model_assisted":
@@ -3683,7 +3683,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
                 return
-            import_column_decision.check_summary_overlap(session["case_id"], request, rows)
+            import_column_decision.check_qualified(request)
             if replaced := request.get(REREAD_REPLACES_KEY):
                 # The user confirmed a new reading of this original: its registration goes with this
                 # write, and canvas references and verdicts follow its rows (review H-2).

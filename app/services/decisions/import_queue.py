@@ -575,11 +575,6 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     if narrowed:
         binding["question_version"] = import_columns.SCOPED_QUESTION_VERSION
         binding["region_fields"] = ",".join(scope["region_fields"])
-    summary_gate = (import_agreement.summary_gate(runtime_revision(runtime()))
-                    if not narrowed and scope["fields"] == ("summary",) else None)
-    if summary_gate:
-        binding["summary_measurement"] = summary_gate["measurement_sha256"]
-
     if "direction" in scope["fields"]:
         binding["proof_version"] = import_proofs.PROOF_VERSION
         if DIRECTION_HINT_VERSION and not narrowed:
@@ -588,8 +583,6 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     def evidence():
         if isinstance(asked, str):
             return asked
-        if summary_gate and import_agreement.summary_gate(runtime_revision(runtime())) != summary_gate:
-            return "stale"
         if not _live(case_id, import_id, revision):
             return "stale"
         if (calibration.model_revision(runtime(), review.REVIEW_VERSION) != unit[2]
@@ -809,23 +802,10 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             region = _whole_region(case_id, import_id, scope)
             shapes[column] = ("stale" if region is None else "too_few" if not region
                               else _field_shape(field, column, region, policy))
-            if (summary_gate and field == "summary" and shapes[column] == "fits"
-                    and decision.review is None and decision.review_gate is None and decision.gate.passed
-                    and decision.gate.choice == "summary" and decision.material_sha256 == asked.sha256
-                    and not import_agreement.withdrawn(_header_digest(headings), field, column)):
-                try:
-                    proof = import_proofs.summary(case_id, import_id, scope, column, material(decision))
-                except ServiceError:
-                    return "stale"
-                if proof:
-                    # Persist the successful first-pair check in the separate
-                    # attempt receipt in the very same transaction as staging.
-                    decision = replace(decision, counts={**decision.counts, "summary_verified_column": column},
-                                       payload={**decision.payload, "summary_proof": proof})
         elif field in import_agreement.SHAPED:
             texts = _whole_column(case_id, import_id, scope, column)
             shapes[column] = "stale" if texts is None else import_agreement.field_shape(field, texts)
-        if "summary_proof" in decision.payload or field not in import_assessed.FIELDS:
+        if field not in import_assessed.FIELDS:
             return decision
         check = checks.get(field) or assess(field)
         if isinstance(check, str):
@@ -870,8 +850,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 return SHAPE_VETO
             if shape != "fits":
                 return SHAPE_UNTOLD
-        # A review vote never proves a column. Only a separately measured
-        # agreement on a fully checked summary may enter the preview unaided.
+        # A review vote never proves a column. Only an assessed use of a
+        # calibrated unit may enter the preview unaided.
         staged = {
             "kind": "column_use_decision", "version": 1,
             "scope": {key: scope[key] for key in ("source_sha256", "member_path", "header_row",
@@ -894,12 +874,6 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             staged["gate"]["investigation_binding"] = item.binding_sha256
         if narrowed:
             staged["gate"]["question_version"] = import_columns.SCOPED_QUESTION_VERSION
-        if proof := decision.payload.get("summary_proof"):
-            staged["material_counts"].pop("summary_verified_column")
-            if (_current(case_id, import_id, revision) and analysis_snapshot.revision(int(case_id)) == analysis
-                    and not import_agreement.withdrawn(staged["header_sha256"], field, column)):
-                staged.update(proof={**proof, "binding_sha256": item.binding_sha256, "analysis_revision": analysis},
-                              admission="auto", agreement={"admitted": True, "reason": None}, gate=summary_gate)
         if proof := decision.payload.get("assessed_proof"):
             staged["gate"].update(threshold_basis="calibrated_unit", unit_question=unit[1], unit_model=unit[2])
             candidate = {**staged, "proof": {**proof, "binding_sha256": item.binding_sha256}}
