@@ -1,6 +1,7 @@
 """Ordinary two-ledger review cards, with synthetic originals and a local stand-in."""
 from datetime import date
 import json
+import time
 
 import pytest
 
@@ -22,6 +23,13 @@ from test_trace_review import review
 # The closure proof refuses with its bare code; the check of one posting on each side names what is missing.
 REFUSED = {"proof_failed", "pair_text_objects", "pair_ledger_open", "pair_shape_unsupported", "pair_unread_open",
            "pair_unread_unchecked"}
+
+
+# The modes that wait for one reason that no remark states: the payment's local number stands on an equal receipt
+# of months before too, so the rules cannot tell which one it names (number_outside_window). That receipt is outside
+# the pending group and outside its closed books; it adds one record of 43.00 to every total of these modes.
+# The remarks below still matter: the closure proof of two records reads that each names the other (_reciprocal).
+NUMBERED_ELSEWHERE = {"linked", "forced", "forced-empty", "conflict", "extended", "one-edge-missing", "zoned"}
 
 
 def _books(client, make_case, mode="linked"):
@@ -53,6 +61,8 @@ def _books(client, make_case, mode="linked"):
         received[-1][0] = "2041-04-01 11:00:00"
     if mode == "one-edge-missing":
         received.pop()
+    if mode in NUMBERED_ELSEWHERE:
+        received.insert(0, row("2040-08-01 09:00:00", B, A, "贷", 43, 499, "SN-P008"))
     if mode == "zoned":
         for item in [*paid, *received]:
             item[0] += "+08:00"
@@ -71,7 +81,8 @@ def _books(client, make_case, mode="linked"):
         left = register(client, cid, book("debit.csv", paid))
     right = register(client, cid, book("credit.csv", received))
     index = 2 if mode in {"bare", "isolated"} else 3
-    return cid, int(left["rows"][index]["flow_id"]), int(right["rows"][index]["flow_id"]), right
+    return (cid, int(left["rows"][index]["flow_id"]),
+            int(right["rows"][index + (mode in NUMBERED_ELSEWHERE)]["flow_id"]), right)
 
 
 def _question():
@@ -93,23 +104,47 @@ def _refresh(client, cid, anchor, opened):
                       headers={"X-FundsTrace-Review": opened["review"]["token"]})
 
 
+def test_a_models_answer_has_the_steps_it_reaches_decided_again_at_once(client, database, make_case, local, monkeypatch):
+    """The queue enters ``tracing.following`` before its transaction: the case never waits for the background."""
+    from app.services import tracing
+    cid, anchor, _, _ = _books(client, make_case)
+    [row] = database.q_raw("select payer_account,payee_account from flows where id=?", [anchor])
+    for account in row.values():
+        client.post("/api/main-accounts", json={"case_id": cid, "account": account}).raise_for_status()
+    client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [anchor], "direction": "target", "x": 5}).raise_for_status()
+    before = client.get("/api/graph", params={"case_id": cid}).json()
+    assert before["trace_stale"] is False
+    asked, differ, seen = [], tracing._differ, []
+    monkeypatch.setattr(tracing, "refresh_later", asked.append)
+    monkeypatch.setattr(tracing, "_differ", lambda *args, **kwargs: seen.append(differ(*args, **kwargs)) or seen[-1])
+    _runtime(local, monkeypatch)
+    review(client, cid, anchor)
+    assert _settled(client, cid, "pair")["outcome"] == "adopted"
+    deadline = time.monotonic() + 60
+    # The receipt commits with the answer; the steps follow it.
+    while ((after := client.get("/api/graph", params={"case_id": cid}).json())["trace_stale"] or not seen) and time.monotonic() < deadline:
+        time.sleep(.05)
+    assert (asked, after["trace_stale"], after["analysis_revision"] != before["analysis_revision"]) == ([], False, True)
+
+
 def test_ordinary_card_cites_two_original_rows_and_user_can_override(client, database, make_case, local, monkeypatch):
     cid, anchor, peer, _ = _books(client, make_case)
-    assert state(client, cid) == (6, "90.00", 1)
+    assert state(client, cid) == (7, "133.00", 1)
+    assert mirror_pairs.unproven_reasons(cid) == {"number_outside_window": 1}
     runtime = _runtime(local, monkeypatch)
     opened = review(client, cid, anchor)
     check = opened["review"]["model_check"]
     assert check["domain"] == "pair" and check["position"] == "group:" + opened["mirror_groups"][0]["group_key"]
     assert _settled(client, cid, "pair")["outcome"] == "adopted"
-    assert state(client, cid) == (5, "47.00", 0)
+    assert state(client, cid) == (6, "90.00", 0)
     assert [call[0] for call in runtime.seen] == ["d1-2b", "d3-nano"]
     assert runtime.seen[0][1:] == runtime.seen[1][1:]
     packet = json.loads(runtime.seen[0][1])
     assert packet["锚点"] == "R1"
-    for index, amount, number in ((1, "957", "SN-P008"), (2, "543", "SN-R009")):
+    for index, line, amount, number in ((1, 3, "957", "SN-P008"), (2, 4, "543", "SN-R009")):
         entry = packet["记录"][f"R{index}"]
         table = packet["表"][entry["表"]]
-        assert (table["表头行"], entry["原行"]) == (1, 3)  # journal ordinal 2, physical line 3
+        assert (table["表头行"], entry["原行"]) == (1, line)  # one more than its journal ordinal
         assert [[*column[:2], value] for column, value in
                 zip(table["列号、原表头、用途"], entry["按列顺序的原值"], strict=True)][6:10] == [
             [7, "交易金额", "43.00"], [8, "余额", amount], [9, "币种", "CNY"], [10, "交易流水号", number]]
@@ -128,12 +163,12 @@ def test_ordinary_card_cites_two_original_rows_and_user_can_override(client, dat
     assert {r["mirror_role"] for r in [refreshed["anchor"], *refreshed["rows"]]
             if r["id"] in receipt["member_ids"]} == {"kept", "folded"}
     cold_reopen(database)
-    assert state(client, cid) == (5, "47.00", 0)
+    assert state(client, cid) == (6, "90.00", 0)
     [answered] = review(client, cid, peer)["mirror_groups"]
     assert answered["verdict"] == "same" and answered["group_key"] == receipt["group_key"]
     assert decide(client, cid, answered, "separate").status_code == 200
     assert _refresh(client, cid, anchor, opened).status_code == 409
-    assert state(client, cid) == (6, "90.00", 0)
+    assert state(client, cid) == (7, "133.00", 0)
     assert "model_check" not in review(client, cid, anchor)["review"] and len(runtime.seen) == 2
     assert [r["actor"] for r in db.q_raw("select actor from mirror_decisions where case_id=? order by seq", [cid])] == [
         "model", "user"]
@@ -150,7 +185,7 @@ def test_unmeasured_card_cannot_publish_or_resubmit_on_readback(client, make_cas
     assert card["review"]["model_check"]["state"] == "unresolved"
     assert card["analysis_revision"] == opened["analysis_revision"]
     assert len(runtime.seen) == 2 and not db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])
-    assert state(client, cid) == (6, "90.00", 1)
+    assert state(client, cid) == (7, "133.00", 1)
 
 
 @pytest.mark.parametrize("mode,choice,accepted", [
@@ -177,9 +212,9 @@ def test_clock_matching_must_be_forced_in_the_complete_closed_books(
     if mode == "forced-empty":
         assert "SYN-SLIP" in runtime.seen[0][1] and "SYN-LOG" in runtime.seen[0][1]
     if accepted:
-        # Two debits, two credits, four one-unit bookends. Only the first
+        # Two debits, two credits, four one-unit bookends, the distant receipt. Only the first
         # pair was proposed. The other one is now isolated and folds by rule.
-        assert before == (8, "176.00", 1) and state(client, cid) == (6, "90.00", 0)
+        assert before == (9, "219.00", 1) and state(client, cid) == (7, "133.00", 0)
         assert len(db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])) == 1
         assert mirror_pairs.groups_for_rows(cid, [peer])[0]["member_ids"] == [str(anchor), str(peer)]
     else:
@@ -192,12 +227,12 @@ def test_model_folds_expire_on_a_competing_import_and_source_withdrawal(client, 
     runtime = _runtime(local, monkeypatch)
     review(client, cid, peer)
     assert _settled(client, cid, "pair")["outcome"] == "adopted"
-    assert state(client, cid) == (5, "47.00", 0)
+    assert state(client, cid) == (6, "90.00", 0)
     # One payment and one receipt are one question, whichever of them is opened.
     assert json.loads(runtime.seen[0][1])["锚点"] == "R1"
     monkeypatch.delattr(client.app.state, "model_runtime")
     register(client, cid, book("extra.csv", [row("10:00:50", B, A, "贷", 43, 586, "SN-R012")]))
-    assert state(client, cid) == (7, "133.00", 1)
+    assert state(client, cid) == (8, "176.00", 1)
     assert not mirror_pairs.valid_decision_ids(cid)
     assert withdraw(client, cid, right) == 200
     assert not mirror_pairs.valid_decision_ids(cid)
@@ -217,7 +252,7 @@ def test_manual_refusal_before_publication_wins(client, make_case, local, monkey
     assert _settled(client, cid, "pair")["outcome"] == "stale"
     assert db.q_raw("select actor,verdict from mirror_decisions where case_id=?", [cid]) == [
         {"actor": "user", "verdict": "separate"}]
-    assert state(client, cid) == (6, "90.00", 0)
+    assert state(client, cid) == (7, "133.00", 0)
 
 
 def test_no_partial_originals_go_to_a_model(client, make_case, local, monkeypatch):
@@ -227,7 +262,7 @@ def test_no_partial_originals_go_to_a_model(client, make_case, local, monkeypatc
     card = review(client, cid, anchor)
     assert card["review"]["model_check"]["state"] == "unresolved" and not runtime.seen
     assert _settled(client, cid, "pair")["reason"] == "pair_original_unavailable"
-    assert state(client, cid) == (6, "90.00", 1)
+    assert state(client, cid) == (7, "133.00", 1)
 
 
 @pytest.mark.parametrize("read,confidence,reason", [
@@ -241,7 +276,7 @@ def test_disagreement_enters_review_of_the_same_physical_rows(client, make_case,
     from test_official_review_tools import agent_review, calls, wire
 
     cid, anchor, _, _ = _books(client, make_case, "forced")
-    assert state(client, cid) == (8, "176.00", 1)
+    assert state(client, cid) == (9, "219.00", 1)
     runtime = _runtime(local, monkeypatch, reviewed=.90)
     runtime.host = runtime
     runtime.available = lambda: None
@@ -264,7 +299,7 @@ def test_disagreement_enters_review_of_the_same_physical_rows(client, make_case,
     runtime.review_counterparty = review_originals
     review(client, cid, anchor)
     row = _settled(client, cid, "pair")
-    assert state(client, cid) == ((6, "90.00", 0) if reason is None else (8, "176.00", 1))
+    assert state(client, cid) == ((7, "133.00", 0) if reason is None else (9, "219.00", 1))
     assert (row["outcome"], row["reason"]) == ("adopted" if reason is None else "undecided", reason)
     assert len(asked) == 2
     counts = json.loads(row["counts_json"])
@@ -444,7 +479,7 @@ def test_only_distant_original_days_allow_the_ordinary_pair_to_settle(client, da
     _gaps(client, make_case("SYN other case"), "2041-03-02 10:00:20")
     # Physical rows 3 and 4, journal ordinals 2 and 3. Keep both unknown postings in the journal.
     source = _gaps(client, cid, "2041-01-01 10:00:00.123456", "2041-03-13")
-    assert state(client, cid) == (7, "92.00", 1)
+    assert state(client, cid) == (8, "135.00", 1)
     runtime = _runtime(local, monkeypatch)
     opened = review(client, cid, anchor)
     assert _settled(client, cid, "pair")["outcome"] == "adopted"
@@ -452,11 +487,11 @@ def test_only_distant_original_days_allow_the_ordinary_pair_to_settle(client, da
     assert receipt["member_ids"] == [str(anchor), str(peer)]
     assert len(runtime.seen) == 2 and all("SN-GAP" not in material for _, material, _ in runtime.seen)
     cold_reopen(database)
-    assert state(client, cid) == (6, "49.00", 0)
+    assert state(client, cid) == (7, "92.00", 0)
     assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='unresolved'", [cid]) == [{"n": 2}]
     assert withdraw(client, cid, source) == 200
     assert not mirror_pairs.valid_decision_ids(cid)
-    assert state(client, cid) == (6, "90.00", 1)
+    assert state(client, cid) == (7, "133.00", 1)
 
 
 @pytest.mark.parametrize("mode,stamp", [
@@ -509,7 +544,7 @@ def test_a_journal_claim_cannot_exclude_a_rival_without_the_matching_local_cell(
     _runtime(local, monkeypatch)
     review(client, cid, anchor)
     assert _settled(client, cid, "pair")["reason"] in REFUSED
-    assert state(client, cid) == (7, "92.00", 1)
+    assert state(client, cid) == (8, "135.00", 1)
 
 
 def test_a_split_clock_cannot_supply_the_missing_day_even_if_its_digits_look_like_a_date(
@@ -528,7 +563,7 @@ def test_a_split_clock_cannot_supply_the_missing_day_even_if_its_digits_look_lik
     _runtime(local, monkeypatch)
     review(client, cid, anchor)
     assert _settled(client, cid, "pair")["reason"] in REFUSED
-    assert state(client, cid) == (7, "92.00", 1)
+    assert state(client, cid) == (8, "135.00", 1)
 
 
 def _count_snapshots(monkeypatch):

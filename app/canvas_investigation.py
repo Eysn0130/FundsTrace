@@ -131,11 +131,18 @@ def _ends(row):
 
     A side known by name only ends at its leaf under the own account (F37), as in main._graph."""
     payer, payee = row["payer_account"] or None, row["payee_account"] or None
+    if row.get("own_transfer"):
+        return payer, payee  # inside one account (own_transfers): no counterparty, whatever name its cell bears
     if payer is None and payee and counterparty.given(row["payer_name"], name=True):
         payer = counterparty.leaf_key(payee, row["payer_name"])
     elif payee is None and payer and counterparty.given(row["payee_name"], name=True):
         payee = counterparty.leaf_key(payer, row["payee_name"])
     return payer, payee
+
+
+def _nodes(row):
+    """The nodes that show a record: its ends, or the account alone of a move inside it that states no way."""
+    return {end for end in _ends(row) if end} or ({row["self_account"]} if row.get("own_transfer") == "unknown" else set())
 
 
 def _on_one_clock(rows, observed):
@@ -211,7 +218,7 @@ def _load(body, *, drawing=False):
         if any(source not in accounts or target not in accounts for source, target in allowed):
             raise HTTPException(422, "可见关系的两端须包含在可见账号集合中")
         graphable = [row for row in graphable if _ends(row) in allowed
-                     or drawing and not all(_ends(row)) and accounts.intersection(_ends(row))]
+                     or drawing and not all(_ends(row)) and accounts.intersection(_nodes(row))]
     absolute = any(value is not None and value.tzinfo is not None for value in (body.start, body.end))
     comparable_scope = [row for row in graphable if getattr(body, "currency", None) is None or row["currency"] == body.currency]
     if absolute and not any(row.get("trade_time_utc") is not None for row in comparable_scope):
@@ -270,7 +277,7 @@ def _load(body, *, drawing=False):
         "mirror_duplicate_count": len(graphable) - len(scope_rows),
         "missing_time_count": sum(row["trade_time"] is None for row in scope_rows),
         "excluded_undated_count": sum(row["trade_time"] is None for row in scope_rows) if not body.include_undated else 0,
-        "excluded_non_graphable_count": sum(not (any(_ends(row)) if drawing else row["payer_account"] and row["payee_account"])
+        "excluded_non_graphable_count": sum(not (_nodes(row) if drawing else row["payer_account"] and row["payee_account"])
                                             for row in rows),
         **time_summary, "scope_time_basis": time_summary["time_basis"],
         "time_basis": selected_time["time_basis"], "time_ordering": selected_time["time_ordering"], "time_filter_basis": "utc" if (body.start or body.end) is not None and (body.start or body.end).tzinfo is not None else "source_wall_clock",
@@ -498,18 +505,25 @@ def time_projection(body, draw, *, ledger_display=False):
     summary["other_clock_count"] = unplaced
     ledger = drawn.get("ledger_summary") if ledger_display else None
     return {
-        "case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": body.scope,
-        "window": {"start": _stamp(body.start), "end": _stamp(body.end), "include_undated": body.include_undated,
-                   "until": _stamp(body.until)},
-        "summary": summary, "funds": summary["funds"], "time_min": summary["time_min"], "time_max": summary["time_max"],
-        "nodes": drawn["nodes"], "edges": drawn["edges"], "undrawn": drawn["undrawn"],
+        **stated(body, summary, drawn["undrawn"], policy), "nodes": drawn["nodes"], "edges": drawn["edges"],
         "flows": [_flow(row, mirrors, references, by_id, _display_record(row, mirrors)) for row in selected],
         "timeline": [{"time": _stamp(stamp), "funds": funds_projection.summarize_rows(values),
                       **funds_projection.public_fields(funds_projection.summarize_rows(values))}
                      for stamp, values in sorted(timeline.items())],
-        "complete": True, "limits": {"max_canvas_flows": MAX_FLOWS, "max_provenance": MAX_PROVENANCE},
         **({"ledger_summary": ledger} if ledger else {}),
-        **policy, "statistics_policy": funds_projection.SELECTION_POLICY, "transaction_count": len(eligible),
+    }
+
+
+def stated(body, summary, undrawn, policy):
+    """What a projection states of its whole selection, beside its accounts, relations and records."""
+    from . import funds_projection
+    return {
+        "case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": body.scope,
+        "window": {"start": _stamp(body.start), "end": _stamp(body.end), "include_undated": body.include_undated,
+                   "until": _stamp(body.until)},
+        "summary": summary, "funds": summary["funds"], "time_min": summary["time_min"], "time_max": summary["time_max"],
+        "undrawn": undrawn, "complete": True, "limits": {"max_canvas_flows": MAX_FLOWS, "max_provenance": MAX_PROVENANCE},
+        **policy, "statistics_policy": funds_projection.SELECTION_POLICY, "transaction_count": summary["selected_count"],
         "semantics": "selected_confirmed_events_and_unresolved_observations; explicit_utc_or_unqualified_wall_clock; inclusive_window",
     }
 

@@ -42,7 +42,7 @@ def rows(database, case_id, canvas_id=0, *, whole_case=False):
     with _plain_reads(database):
         found = database.q_raw("""select f.id,coalesce(f.payer_account,'') payer,coalesce(f.payee_account,'') payee,
                 coalesce(trim(f.payer_name),'') payer_name,coalesce(trim(f.payee_name),'') payee_name,
-                cast(f.amount as varchar) amount,coalesce(f.currency,'') currency,f.trade_time
+                cast(f.amount as varchar) amount,coalesce(f.currency,'') currency,f.trade_time,f.own_transfer,f.self_account
             from effective_flows f where f.case_id=? order by f.id""", [case_id])
         members = {row["flow_id"] for row in database.q_raw(
             "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
@@ -54,10 +54,12 @@ def rows(database, case_id, canvas_id=0, *, whole_case=False):
     for row in found:
         row["cents"] = cents(row["amount"])
         row["fact"] = ("event", event[row["id"]]) if row["id"] in event else ("record", kept.get(row["id"], row["id"]))
-        # A side known by name only ends at a leaf of the own account it stands under.
+        # A side known by name only ends at a leaf of the own account it stands under. A move inside one account has
+        # no other side, whatever name is written there; one that states no way stands on its account alone.
+        row["inside"] = row["self_account"] if row["own_transfer"] == "unknown" else None
         for side, other in (("payer", "payee"), ("payee", "payer")):
             row[side + "_end"] = (row[side] or (("leaf", row[other], row[side + "_name"])
-                                                if row[other] and row[side + "_name"] else None))
+                                                if row[other] and row[side + "_name"] and not row["own_transfer"] else None))
     return found
 
 
@@ -88,6 +90,12 @@ class Sum:
         return self.count, dict(sorted(self.money.items()))
 
 
+def standing(fact, records):
+    """The record that stands for a payment: the one kept for it, or without it the lowest number."""
+    kind, key = fact
+    return next((row for row in records if kind == "record" and row["id"] == key), min(records, key=lambda row: row["id"]))
+
+
 def expected(selected):
     """What a canvas holding exactly these records must show."""
     payments = defaultdict(list)
@@ -95,12 +103,11 @@ def expected(selected):
         payments[row["fact"]].append(row)
     edges, incoming, outgoing, subtotals, relations = (defaultdict(Sum) for _ in range(5))
     total, undrawn, accounts, elsewhere = Sum(), Sum(), set(), defaultdict(int)
-    for (kind, key), records in payments.items():
-        # The record kept for the payment stands for it; without it, the lowest number does.
-        shown = next((row for row in records if kind == "record" and row["id"] == key), min(records, key=lambda row: row["id"]))
+    for fact, records in payments.items():
+        shown = standing(fact, records)
         payer, payee = shown["payer_end"], shown["payee_end"]
         for row in records:
-            accounts |= {end for end in (row["payer_end"], row["payee_end"]) if end}
+            accounts |= {end for end in (row["payer_end"], row["payee_end"], row["inside"]) if end}
             if row["payer_end"] and row["payee_end"]:
                 edges[row["payer_end"], row["payee_end"]]  # a relation of a record counted elsewhere is still drawn
                 if (row["payer_end"], row["payee_end"]) != (payer, payee):
@@ -111,6 +118,8 @@ def expected(selected):
             edges[payer, payee].add(shown)
         elif payer or payee:
             subtotals[payer or payee, "out" if payer else "in"].add(shown)
+        elif shown["inside"]:
+            subtotals[shown["inside"], "unknown"].add(shown)
         else:
             undrawn.add(shown)
         if payer:
@@ -119,7 +128,7 @@ def expected(selected):
             incoming[payee].add(shown)
     return {
         "nodes": {account: {"in": incoming[account].value, "out": outgoing[account].value,
-                            "alone": {way: subtotals[account, way].value for way in ("in", "out")
+                            "alone": {way: subtotals[account, way].value for way in ("in", "out", "unknown")
                                       if subtotals[account, way].count}} for account in accounts},
         "edges": {ends: value.value for ends, value in edges.items()},
         "relations": {ends: value.value for ends, value in relations.items()},
@@ -160,6 +169,7 @@ def drawn(graph):
             continue
         key = ends[edge["source"]], ends[edge["target"]]
         assert key not in edges, "a relation is drawn twice"
+        assert key[0] != key[1], "a relation joins an account to itself"
         edges[key] = edge["cnt"], money(edge["amount_totals"])
         _single(edge["total"], edge["amount_totals"])
         if edge.get("counted_elsewhere"):

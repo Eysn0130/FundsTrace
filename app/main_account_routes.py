@@ -37,9 +37,14 @@ def _mains(case_id):
 def _retraced(case_id, change):
     """Mark or unmark main accounts, then register and decide the automatic steps again as an import
     does; the answer says how many automatically drawn steps went (Mid of the review of d1151cd)."""
+    from . import analysis_snapshot, own_transfers
     from .services import tracing
     before = _mains(case_id)
     result = change()
+    # A main account's name tells its own moves from another party's.
+    if (db.q_raw("select 1 from own_transfers where case_id=? limit 1", [case_id])
+            and own_transfers.refresh(db.con(), case_id)):
+        analysis_snapshot.invalidate(case_id, refresh_source_index=False)
     withdrawn = tracing.mains_changed(case_id, before ^ _mains(case_id))
     if withdrawn and isinstance(result, dict):
         result = {**result, "trace_withdrawn": {"steps": withdrawn}}

@@ -502,9 +502,17 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
     taken = {**paired, **rescued}
     # F69: the strict pairing's rows carry the one reversal marking too. A
     # row it left unpaired keeps the reading's mark for it (an unmatched
-    # reversal and the row beside it).
-    held = {key: mark for key, mark in fallback.get("marks", {}).items()
-            if key[1] not in taken and (mark.get("suspect") or (None,))[0] not in taken}
+    # reversal and the row beside it); a reversal keeps its own where the
+    # row beside it went to another.
+    held = {}
+    for key, mark in fallback.get("marks", {}).items():
+        if key[1] in taken:
+            continue
+        if (mark.get("suspect") or (None,))[0] in taken:
+            if mark["role"] != "reversal":
+                continue
+            mark = {**mark, "suspect": (None, "原交易未定")}
+        held[key] = mark
     marks = {**fallback["base"].get("marks", {}), **held}
     if not record:
         marks.update({(path, row): {"role": role} for row, role in roles.items()})

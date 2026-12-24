@@ -6,7 +6,7 @@ import json
 import pytest
 
 from app import db, mirror_pairs
-from app.services.decisions import calibration, card_queue, evidence_pair, pair_assessed, pair_group, queue, registry
+from app.services.decisions import calibration, card_queue, evidence_pair, pair_assessed, pair_books, pair_group, queue, registry
 from test_cross_source_support import cold_reopen, register, withdraw
 from test_mirror_pending_groups import decide, name_pairs
 from test_mirror_second_review import A, B, HEAD, Z, book, row, state
@@ -127,7 +127,9 @@ def test_without_a_calibrated_unit_nothing_is_written(client, make_case, local, 
     ({"summary": ("退回", "")}, "pair_text_objects"),
     ({"summary": ("第 1 期 AB01", "第 2 期 AB02")}, "pair_text_objects"),
     *[({"summary": ("", word)}, "pair_text_objects") for word in (
-        "冲帐", "抹帐", "退票", "红冲", "原路返还", "撤回", "REFUND", "Reversal")],
+        "冲帐", "退票", "红冲", "原路返还", "撤回", "REFUND", "Reversal")],
+    # 抹帐 states a reversal in every spelling (ruling of 2026-12-24, PR 469): a reversal is no plain pair to begin with.
+    ({"summary": ("", "抹帐")}, "pair_shape_unsupported"),
     *[({"kind": ("转账", word)}, "pair_text_objects") for word in ("代付", "退款", "委托代付")],
     ({"clocks": ("10:01:00", "10:00:05")}, "pair_order_unproved"),
     # The other ledger's balances miss the very amount once more.
@@ -502,7 +504,8 @@ def test_competition_lists_every_posting_an_independent_search_finds(client, mak
     cid, anchor, peer = _books(client, make_case, received=extra)
     rows = {r["id"]: r for r in db.q_raw("select * from effective_flows where case_id=?", [cid])}
     pair = rows[anchor], rows[peer]
-    found = {rival.flow_id: rival.why for rival in pair_assessed.competition(cid, pair)}
+    books = pair_books.Books(pair_books.Case(cid, [(anchor, peer)]), [(anchor, peer)])
+    found = {rival.flow_id: rival.why for rival in pair_assessed.competition(books, pair)}
     expected = {key: "names_another" if C in (r["payer_account"], r["payee_account"]) else None
                 for key, r in rows.items() if key not in (anchor, peer) and r["amount"] == 43
                 and any(r["self_account"] == own["self_account"]

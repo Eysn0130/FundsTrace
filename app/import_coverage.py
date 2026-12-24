@@ -153,11 +153,6 @@ def import_coverage(case_id, *, known_excluded=None):
                            "select null::varchar,null::varchar,null::bigint where false")
         pair_values = ("values " + ",".join("(?,?,?)" for _ in resolution_pairs) if resolution_pairs else
                        "select null::varchar,null::varchar,null::varchar where false")
-        from . import source_ledger
-        ledger_observations = source_ledger.nonpositive_count(case_id)
-        excluded_sql = ("?" if known_excluded is not None else
-                        "(select count(*) from flows where case_id=?) - (select count(*) from effective_flows where case_id=?) - ?")
-        excluded_params = [known_excluded] if known_excluded is not None else [case_id, case_id, ledger_observations]
         return db.q_raw(f"""
             with recursive {table_cancellation_links.ctes(scoped=True)},
               conflicts(member_path,sha256,source_row) as (
@@ -432,14 +427,17 @@ def import_coverage(case_id, *, known_excluded=None):
                                           and disposition='non_monetary') non_monetary_records,
                    count(*) filter (where not unsupported_rule and identity_conflict=0
                                           and disposition='cancelled') cancelled_records,
-                   {excluded_sql} excluded_flows
+                   ? excluded_flows
             from evaluations where assessment_rank=1
         """, [case_id] + [value for key in conflicts for value in key] + [value for key in resolution_pairs for value in key]
               + [case_id, table_import.FINANCIAL_CONFLICT_BASIS, table_import.ROLE_CONFLICT_BASIS,
               table_import.HISTORY_CONFLICT_BASIS, table_import.ARCHIVE_HISTORY_CONFLICT_BASIS,
               table_import.FINANCIAL_CONFLICT_BASIS,
-              case_id] + excluded_params)[0]
+              case_id, excluded])[0]
+    from . import source_ledger
     with db.read_lock():
+        # Counted apart: beside the classified records, the projected flows of a large case exceed its budget.
+        excluded = source_ledger.excluded_count(case_id) if known_excluded is None else known_excluded
         resolution_pairs = _header_resolution_pairs(case_id)
         row = read_coverage(set(), resolution_pairs)
         event_conflicts = db.q_raw("""select count(*) n from event_members m join effective_flows f
