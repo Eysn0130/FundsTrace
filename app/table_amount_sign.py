@@ -666,7 +666,7 @@ def _standing(facts, unlocated, proven):
     for members in _scopes([fact for fact in facts if (fact["path"], fact["header"]) not in unlocated]):
         if not any(fact.get("doubt") for fact in members):
             continue
-        if (members[0]["path"], members[0].get("columns")) in blank:
+        if all((fact["path"], fact.get("columns")) in blank for fact in members):
             continue
         days = {fact["time"][:10] for fact in members if fact.get("midnight")}
         page = sorted(members, key=lambda fact: fact["row"])
