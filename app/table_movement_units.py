@@ -324,20 +324,24 @@ _UNIT_HEADING = re.compile(r"(.*?[单單]位)\s*(?:[(\[【:/\-_]\s*(.*?)\s*[)\]�
 
 
 # What a unit word may write besides the name of a currency: 1万元整, 人民币/万元, 美元(万).
-_SCALE = re.compile(r"[\d十百千万萬亿億仟佰拾整约約.,。、()\[\]【】:：/\- ]|人民[币幣]|rmb|cny")
-# w, 千, 块, 分: said of goods and of money alike.
-_BARE = ("", "w", "k", "wan", "块", "塊", "角", "分", "厘")
+_SCALE = re.compile(r"[/每]笔|[\d十百千万萬亿億仟佰拾整约約.,。、()\[\]【】:：/\- ]|人民[币幣]|rmb|cny|[一壹]|不?含[税稅]")
+# 千, 块, 分: said of goods and of money alike.
+_BARE = ("", "块", "塊", "角", "分", "厘")
+# w and k are a scale of nothing but money here.
+_SHORT = ("w", "k", "wan")
 _FOREIGN_WORD = re.compile("[美欧歐日韩韓港澳台加英泰][元圆圓圜幣币金镑鎊铢銖纸紙]|新(?:加坡|西[兰蘭])?[元币幣]|(?:加拿大|澳大利[亚亞]|台[湾灣]|澳[门門])[元币幣]"
-                           "|新?[台臺][币幣]|(?:瑞士)?法郎|[卢盧]布|[卢盧]比|越南盾|印尼盾|林吉特|外[币幣]|原[币幣]|(?:us|hk|a|c|s|nt)?[$]|[€£₩฿₽円]|dollars?|euros?|pounds?|yen|won|baht")
-# 数量, 单价: the 单位 beside them measures goods.
-_GOODS_HEADING = re.compile("(?:.{0,6}(?:数量|數量)|.{0,6}(?:单价|單價))(?:[(（].*)?")
+                           "|新?[台臺][币幣]|(?:瑞士)?法郎|[卢盧]布|[卢盧]比|越南盾|印尼盾|林吉特|外[币幣]|原[币幣]|离岸|(?:us|hk|a|c|s|nt|mop)?[$]|[€£₩฿₽₫円]|rm|usdt|btc|eth|泰达币|比特币|dollars?|euros?|pounds?|yen|won|baht")
+# 数量, 单价: the 单位 beside them measures goods. Beside 商品名称 it may, and 块 then counts pieces.
+_COUNT_HEADING = re.compile("(?:.{0,6}(?:数量|數量|单价|單價|件数|件數|个数|個數|销量|銷量|重量))(?:[(（].*)?")
+_GOODS_HEADING = re.compile(".{0,4}(?:商品|品名|货物|貨物|货品|貨品|规格|規格|型号|型號|价格|價格).{0,4}")
+_PIECES = re.compile("[件個个台臺套箱包只隻张張条條份瓶袋盒本支辆輛批次斤克吨噸升米双雙桶组組片根把卷捆株头頭匹]+|平方米?|立方米?|公斤|千克|毫升|kg|g|t|l|ml|m|pcs")
 
 
 def _counted_in(word):
     """What a word of a unit column leaves once its scale is taken off (美元 of 万美元, "" of 百万), or None where
     it says no scale and names no money: a name, a dash, a number."""
     rest = _SCALE.sub("", word)
-    if rest in _BARE:
+    if rest in _BARE or rest in _SHORT:
         return rest if rest or re.search("[十百千万萬亿億仟佰拾]", word) else None
     rest = re.sub("^(?:wan|[wk])?[元圆圓](?=.)|^(?:wan|[wk])(?=[元圆圓]$)", "", rest)
     return rest if rest in {"元", "圆", "圓", "圜"} or source._names_currency(rest) or rest in MINOR_UNITS or _FOREIGN_WORD.fullmatch(rest) else None
@@ -365,13 +369,17 @@ def _balance_scale(candidates, rows, units):
 
     A step is two rows of one account next to each other. A row whose unit is blank or not read still lets the
     other's amount close the balances in yuan."""
+    def exact(row, item):
+        """The cell's number: beside amounts in 万元 it may have more than two decimals."""
+        value = source._money(source._value(row, item), {**item, "factor": item["factor"] * 10000} if item["factor"] else item)[0]
+        return None if value is None else value / 10000
     [balance] = candidates["balance"]
     own = [item for name in ("self_account", "self_card") for item in candidates.get(name, ())]
     closing, before = {"yuan": 0, "unit": 0}, {}
     for row in rows:
-        written = source._money(source._value(row, balance), balance)[0]
+        written = exact(row, balance)
         moved = [(abs(value), field, item) for field in _MOVEMENT for item in candidates.get(field, ())
-                 if (value := source._money(source._value(row, item), item)[0])]
+                 if (value := exact(row, item))]
         if written is None or len(moved) != 1:
             continue
         [(amount, field, item)] = moved
@@ -397,15 +405,17 @@ def _balance_scale(candidates, rows, units):
 def _measures_money(posted, spoken, headers, candidates):
     """Whether a column headed 单位 or 计量单位 is the unit of the amounts: a posting writes a unit other than yuan.
 
-    万, 块 and 分 are also said of goods. They count only where nothing else shows goods or names: no 数量 or 单价
-    beside them, no 件 or 个 in the column, and an amount whose heading leaves its unit open."""
+    万, 块 and 分 are also said of goods. They count only where nothing else shows goods: no 数量 or 单价 beside
+    them, no 件 or 个 in the column, and an amount whose heading leaves its unit open."""
     words = posted or spoken
     if not any(source._UNIT.get(word, 0) != 1 and _counted_in(raw) is not None for word, raw in words):
         return False
     if any(source._UNIT.get(word, 0) != 1 and _counted_in(raw) not in (None, *_BARE) for word, raw in words):
         return True
-    return not (any(_counted_in(raw) is None and re.search(r"[^\W\d]", raw) and word not in source._UNIT for word, raw in words)
-                or any(_GOODS_HEADING.fullmatch(source._text(cell).strip()) for cell in headers)
+    names = [source._text(cell).strip() for cell in headers]
+    pieces = all(_counted_in(raw) in ("块", "塊", None) for word, raw in words if source._UNIT.get(word, 0) != 1)
+    return not (any(_PIECES.fullmatch(raw) for _word, raw in words)
+                or any(_COUNT_HEADING.fullmatch(name) or pieces and _GOODS_HEADING.fullmatch(name) for name in names)
                 or all(item.get("unit") != "元/默认基础单位" for field in _MOVEMENT for item in candidates.get(field, ())))
 
 
@@ -418,8 +428,8 @@ def blank_units(candidates, headers, rows, profile, seen):
     blank ones wait. Where it writes yuan alone they are yuan, and a column blank throughout, under a heading that
     names no unit, is no unit column at all. A column headed 单位 or 计量单位 is the unit column of every amount
     without one of its own where it measures money (``_measures_money``). It does not say whether the balance is in it
-    too: one whose heading writes no unit is read in the scale its own steps show, and is left empty (``scale_open``)
-    where they show none. The pages of ``rows`` that print these ``headers`` again are read as one table, once for all in ``seen``."""
+    too: one whose heading writes no unit is read in the scale its own steps show; where they show none it is left empty (``scale_open``:
+    the unit column) in every row that does not write yuan. The pages of ``rows`` that print these ``headers`` again are read as one table, once for all in ``seen``."""
     if unit_statement_reading.version() < 3:
         return candidates
     columns = {field: [item["index"] for item in items if "index" in item]
@@ -507,7 +517,8 @@ def blank_units(candidates, headers, rows, profile, seen):
                 if read["balance"] == "unit" and len({items[0]["index"] for items in measured.values()}) == 1:
                     found[name + "_unit"] = next(iter(measured.values()))
                 else:
-                    found[name] = [{**item, "scale_open": True} if item.get("unit") == "元/默认基础单位" else item for item in found[name]]
+                    places = tuple(sorted({item["index"] for items in measured.values() for item in items}))
+                    found[name] = [{**item, "scale_open": places} if item.get("unit") == "元/默认基础单位" else item for item in found[name]]
     return found
 
 

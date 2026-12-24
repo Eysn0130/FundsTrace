@@ -591,7 +591,7 @@ def test_a_unit_that_says_its_scale_is_never_proved_to_be_another(word):
      ["970000.00", "950000.00", "940000.00", "900000.00"]),
     ([("支", "3", "万元", "970000"), ("支", "2", "万元", "123456"), ("支", "1", "万元", "777")], [None] * 3),
     # A row in yuan and a blank one beside it say nothing of the row in 万元.
-    ([("支", "3", "元", "970000"), ("支", "2", "", "969998"), ("支", "1", "万元", "95")], [None] * 2),
+    ([("支", "3", "元", "970000"), ("支", "2", "", "969998"), ("支", "1", "万元", "95")], ["970000.00", None]),
     # A step in yuan and a step in the unit: neither.
     ([("支", "3", "万元", "970000"), ("支", "2", "万元", "950000"), ("支", "1", "万元", "10"), ("支", "4", "万元", "6")], [None] * 4)])
 def test_a_balance_beside_a_plain_unit_column_is_multiplied_only_where_its_steps_say_so(rows, expected):
@@ -685,3 +685,42 @@ def test_a_page_with_one_row_reads_its_balance_as_the_pages_before_it(client, ma
     booked_rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
     assert sorted((row["amount"], row["balance"]) for row in booked_rows) == [
         ("10000.00", "940000.00"), ("20000.00", "950000.00"), ("30000.00", "970000.00"), ("40000.00", "900000.00")]
+
+
+@pytest.mark.parametrize("last", [("支", "1", "万元", "700000"), ("支", "1", "万元", "95.9994")])
+@pytest.mark.parametrize("third,amount", [(("", "2"), "2.00"), (("支", "2.004"), "2.00")])
+def test_a_row_in_yuan_keeps_its_balance_and_its_proof_beside_an_open_scale(last, third, amount):
+    direction, written = third
+    plan = unit_book([("支", "3", "元", "970000"), (direction, written, "元", "969998"), ("支", "4", "元", "969994"), last, ("支", "5", "元", "600000")], PLAIN)
+    assert booked(plan) == ["3.00", amount, "4.00", "10000.00", "5.00"]
+    assert balances(plan)[:3] == ["970000.00", "969998.00", "969994.00"] and balances(plan)[3] in (None, "959994.00")
+
+
+def test_a_balance_in_the_unit_with_four_decimals_is_read():
+    plan = unit_book([("支", "3.1234", "万元", "97.0000"), ("支", "2.5678", "万元", "94.4322"), ("支", "1.0001", "万元", "93.4321")], PLAIN)
+    assert balances(plan) == ["970000.00", "944322.00", "934321.00"]
+
+
+@pytest.mark.parametrize("word", ["无", "NULL", "N/A", "nan", "None", "未知", "不详", "其他", "空", "合成"])
+def test_a_word_that_is_no_unit_does_not_make_the_others_yuan(word):
+    plan = unit_book([("支", "3", "万", ""), ("支", "2", "万", ""), ("支", "1", word, "")], PLAIN)
+    assert booked(plan) == ["30000.00", "20000.00"]
+
+
+@pytest.mark.parametrize("extra", ["数量", "单价", "商品名称"])
+@pytest.mark.parametrize("word", ["w", "k", "10K"])
+def test_a_short_scale_is_no_measure_of_goods(extra, word):
+    plan = parse(("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", extra, "单位"), [["2026-01-01", "SYN-A", "SYN-B", "支", "3", "2", word]])
+    assert booked(plan) == []
+
+
+@pytest.mark.parametrize("extra", ["件数", "个数", "销量", "重量", "商品名称", "品名", "货物名称", "规格", "价格"])
+def test_pieces_of_goods_are_no_yuan(extra):
+    plan = parse(("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", extra, "单位"), [["2026-01-01", "SYN-A", "SYN-B", "支", "3", "2", "块"]])
+    assert booked(plan) == ["3.00"]
+
+
+@pytest.mark.parametrize("cell", ["一万元", "壹万元", "万元（含税）", "不含税万元", "万元/笔", "USDT", "泰达币", "比特币", "₫", "MOP$", "RM", "离岸人民币"])
+def test_a_unit_written_with_other_words_waits(cell):
+    plan = parse(("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", "单位"), [["2026-01-01", "SYN-A", "SYN-B", "支", "3", cell]])
+    assert booked(plan) in ([], ["30000.00"])

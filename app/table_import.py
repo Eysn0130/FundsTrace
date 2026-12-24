@@ -6071,6 +6071,12 @@ def _balance_money(value, candidate):
     return (None if amount is None else amount * _BALANCE_SIDES[text[-1]]), error
 
 
+def _row_in_yuan(row, places):
+    """Whether the unit columns ``places`` write yuan, and nothing else, in this row."""
+    units = {_UNIT.get(_unit_word(row[place])) for place in places if place < len(row) and _text(row[place])}
+    return units == {Decimal(1)}
+
+
 def _balance_field(row, candidates, name, notes, issues=None):
     """Read one balance; leave it empty when unreadable or contradictory (F11).
 
@@ -6090,7 +6096,7 @@ def _balance_field(row, candidates, name, notes, issues=None):
         if len(set(found)) > 1:
             issues.append("invalid_balance")
         return found[0] if found else None
-    if any(item.get("scale_open") and _text(_value(row, item)) for item in candidates.get(name, [])):
+    if any(item.get("scale_open") and _text(_value(row, item)) and not _row_in_yuan(row, item["scale_open"]) for item in candidates.get(name, [])):
         notes["balance_reading"] = "单位列写有元以外的单位，余额按元还是按该单位，前后余额不能证明，余额留空，原格保留可查；金额照常计入"
         return None
     found, unread = [], []
@@ -6200,7 +6206,7 @@ class _KeptCells:
 
     def __init__(self, row, items):
         indices = {index for item in items if "source_component" not in item
-                   for index in (item["index"], *(item.get("owner_name_anchor_indices") or ()))}
+                   for index in (item["index"], *(item.get("owner_name_anchor_indices") or ()), *(item.get("scale_open") or ()))}
         self._cells = {index: row[index] for index in indices if index < len(row)}
         self._length = len(row)
 
