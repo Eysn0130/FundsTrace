@@ -1,0 +1,260 @@
+"""F87 (table-structure-reading-v13): what a bank's own system exports without explaining it.
+
+原币金额 as the only amount, a timestamp written 2020-01-02-03.04.05.123456, the
+domestic currency code 001 and the transaction status I or A. All data is
+synthetic; the expected money is written by hand from the rows.
+"""
+import csv
+import io
+import json
+
+import pytest
+
+from app import table_import, table_status, table_structure_reading
+from test_cut_tails_and_twin_headings import booked
+from test_automatic_table_import import preview
+
+OWN, OTHER = "10010000000000000018", "20010000000000000026"
+HEAD = ["交易时间", "本方账号", "对方账号", "收付标志", "币种", "交易金额"]
+
+
+def _csv(*rows):
+    out = io.StringIO()
+    csv.writer(out).writerows(rows)
+    return out.getvalue().encode()
+
+
+def _read(*rows, version=None):
+    with table_structure_reading.reading(version if version is not None else True):
+        return table_import.parse(_csv(*rows), suffix=".csv", _auto_event_profile=True, _retain_physical_csv=True,
+                                  _ordinary_source_posting=True, _structure_reading=version if version is not None else True,
+                                  _amount_sign=True, _reported_bank_name_roles=True)
+
+
+def _money(plan):
+    return [(row["currency"], format(row["amount"], ".2f"), "out" if row["payer_account"] == OWN else "in") for row in plan["rows"]]
+
+
+def _held(plan):
+    return [(record["source_row"], record["reason_code"]) for record in plan["records"] if record["disposition"] == "unresolved"]
+
+
+ORIGINAL = ["账号", "交易日期", "借贷标志", "币种", "原币金额", "余额", "对方账号", "摘要"]
+
+
+@pytest.mark.parametrize("currency,code", [("人民币", "CNY"), ("美元", "USD")])
+def test_the_original_amount_is_the_only_amount(client, make_case, currency, code):
+    rows = [ORIGINAL, [OWN, "20240103", "出", currency, "100.00", "900.00", OTHER, "转"],
+            [OWN, "20240104", "进", currency, "50.00", "950.00", OTHER, "转"]]
+    assert _money(_read(*rows)) == [(code, "100.00", "out"), (code, "50.00", "in")]
+    case = make_case(f"Synthetic original amount {code}")
+    view = preview(client, case, _csv(*rows), "原币.csv")
+    assert sorted(booked(client, case, view)) == [("in", "50.00"), ("out", "100.00")]
+
+
+@pytest.mark.parametrize("beside", ["入账金额", "人民币金额", "手续费金额", "折算金额"])
+def test_beside_another_amount_or_without_a_currency_the_original_amount_is_left_alone(beside):
+    both = _read([*ORIGINAL, beside], [OWN, "20240103", "出", "美元", "100.00", "900.00", OTHER, "转", "720.00"])
+    assert ("USD", "100.00", "out") not in _money(both) and ("CNY", "100.00", "out") not in _money(both)
+    head = [name for name in ORIGINAL if name != "币种"]
+    assert _money(_read(head, [OWN, "20240103", "出", "100.00", "900.00", OTHER, "转"])) == []
+
+
+@pytest.mark.parametrize("stamp,read", [
+    ("2020-01-02-03.04.05.123456", "2020-01-02 03:04:05.123456"), ("2020-01-02-03.04.05", "2020-01-02 03:04:05"),
+    ("2020-01-02-23:04:05.1", "2020-01-02 23:04:05.100000"), ("2020-01-02 03.04.05.123456", "2020-01-02 03:04:05.123456"),
+    ("2020-01-02-03.04.05.123456789", "2020-01-02 03:04:05.123456")])
+def test_a_dashed_stamp_is_the_time_it_writes(stamp, read):
+    plan = _read(HEAD, [stamp, OWN, OTHER, "出", "人民币", "10.00"])
+    assert [str(row["trade_time"]) for row in plan["rows"]] == [read]
+
+
+@pytest.mark.parametrize("stamp", ["2020-01-02-24.04.05", "2020-13-02-03.04.05", "2020-01-02-03.60.05", "2020-01-02-030405"])
+def test_an_impossible_stamp_stays_held(stamp):
+    assert _held(_read(HEAD, [stamp, OWN, OTHER, "出", "人民币", "10.00"])) == [(2, "invalid_time")]
+
+
+def _codes(*cells, beside="换算RMB金额"):
+    return _read([*HEAD, beside], *[[f"2024-01-{day:02d} 10:00:00", OWN, OTHER, "出", code, amount, yuan]
+                                    for day, (code, amount, yuan) in enumerate(cells, 3)])
+
+
+def test_an_equal_yuan_amount_proves_the_domestic_code():
+    plan = _codes(("001", "10.00", "10.00"), ("156", "20.00", "20.00"), ("001", "1,030.00", "1030"))
+    assert _money(plan) == [("CNY", "10.00", "out"), ("CNY", "20.00", "out"), ("CNY", "1030.00", "out")]
+    basis = [record["details"].get("currency_basis") for record in plan["records"] if record["disposition"] == "accepted"]
+    assert basis[0] == basis[2] == table_import.YUAN_AMOUNT_CNY_BASIS
+
+
+def test_a_different_yuan_amount_denies_the_code_and_asks():
+    plan = _codes(("001", "10.00", "71.00"), ("001", "20.00", "20.00"))
+    assert _money(plan) == [("CNY", "20.00", "out")] and _held(plan) == [(2, "invalid_currency")]
+    [question] = [record["details"]["currency_question"] for record in plan["records"] if record["disposition"] == "unresolved"]
+    assert json.loads(question)["line"] == 2
+
+
+@pytest.mark.parametrize("heading", ["折算金额(美元)", "美元等值金额", "非人民币金额"])
+def test_a_foreign_amount_proves_no_yuan(heading):
+    assert _money(_codes(("001", "10.00", "10.00"), ("156", "20.00", "20.00"), beside=heading)) == [("CNY", "20.00", "out")]
+
+
+@pytest.mark.parametrize("heading", ["美元折人民币金额", "外币折人民币金额", "折算人民币(USD)", "折合金额(美元)"])
+def test_a_yuan_amount_naming_another_currency_still_denies_the_code(heading):
+    assert _money(_codes(("001", "10.00", "72.00"), beside=heading)) == []
+
+
+@pytest.mark.parametrize("beside", ["到账日期", "到账行", "扣款账号"])
+def test_the_original_amount_is_read_beside_what_is_no_money(beside):
+    assert _money(_read([*ORIGINAL, beside], [OWN, "20240103", "出", "人民币", "100.00", "", OTHER, "转", ""])) == [("CNY", "100.00", "out")]
+
+
+@pytest.mark.parametrize("other", ["156", "CNY", "人民币"])
+def test_the_code_beside_another_spelling_of_the_yuan_is_asked_about(other):
+    plan = _codes(("001", "10.00", ""), (other, "20.00", ""), beside="备注")
+    assert _money(plan) == [("CNY", "20.00", "out")] and _held(plan) == [(2, "invalid_currency")]
+    assert all("currency_question" in record["details"] for record in plan["records"] if record["disposition"] == "unresolved")
+
+
+@pytest.mark.parametrize("code", ["01", "001"])
+def test_the_code_alone_or_beside_a_foreign_currency_is_the_yuan(code):
+    assert _money(_codes((code, "10.00", ""), beside="备注")) == [("CNY", "10.00", "out")]
+    plan = _codes((code, "10.00", ""), ("美元", "20.00", ""), ("014", "30.00", ""), beside="备注")
+    assert _money(plan) == [("CNY", "10.00", "out"), ("USD", "20.00", "out")] and _held(plan) == [(4, "invalid_currency")]
+
+
+def test_a_foreign_heading_still_keeps_the_code_from_the_yuan():
+    rows = [["账号：" + OWN, "币种：美元", *[""] * 4], HEAD, ["2024-01-03 10:00:00", OWN, OTHER, "出", "001", "10.00"]]
+    assert _money(_read(*rows)) == [] and _held(_read(*rows))
+
+
+def _asked(plan):
+    return [record["source_row"] for record in plan["records"] if "amount_sign_question" in record["details"]]
+
+
+def _statuses(*values, notes=()):
+    return _read([*HEAD, "交易状态"], *[[f"2024-01-{day:02d} 10:00:00", OWN, OTHER, "出", "人民币", "10.00", value]
+                                    for day, value in enumerate(values, 3)], *notes)
+
+
+def test_an_unexplained_status_code_counts_as_a_blank_one():
+    assert _money(_statuses("I", "A", "")) == [("CNY", "10.00", "out")] * 3
+    plan = _statuses("I", "失败", "F", "X")
+    assert _asked(plan) == [4, 5] and len(plan["rows"]) == 3
+
+
+@pytest.mark.parametrize("note", ["I：失败，A：成功", "说明：I-已撤销", "A 表示交易成功 I 表示交易失败", "I为未入账", "I：退回", "“I”表示失败",
+                                  "I、A分别表示失败、成功", "Ｉ：失败", "I: failed", "A=Active I=Inactive", "失败(I)", "I 待处理；A 完成", "I Inactive A Active"])
+def test_a_status_code_the_source_explains_is_not_read_as_blank(note):
+    assert _asked(_statuses("I", "A", notes=[[note, *[""] * 6]])) == [2, 3]
+
+
+@pytest.mark.parametrize("notes", [[["交易状态", "I", "失败", "x"]], [["状态说明", "I", "失败", "A", "成功"]], [["失败", "I"]], [["I", "A"], ["失败", "成功"]]])
+def test_a_list_of_codes_explains_them(notes):
+    assert _asked(_statuses("I", "A", notes=[[*note, *[""] * (7 - len(note))] for note in notes])) == [2, 3]
+
+
+def test_a_remark_that_only_contains_the_letter_explains_nothing():
+    assert not table_status.explains_codes(["中国A股", "A公司", "VISA 成功", "A座", "计划A已处理", "", None])
+
+
+def test_an_earlier_version_reads_none_of_these():
+    assert _held(_read(HEAD, ["2020-01-02-03.04.05.123456", OWN, OTHER, "出", "人民币", "10.00"], version=12)) == [(2, "invalid_time")]
+
+
+def _flags(*cells, head=None):
+    return _read([*HEAD, "余额"], *[[f"2024-01-{day:02d} 10:00:00", OWN, OTHER, flag, "人民币", amount, balance]
+                                  for day, (flag, amount, balance) in enumerate(cells, 3)])
+
+
+def _sides(plan):
+    return [(amount, side) for _currency, amount, side in _money(plan)]
+
+
+def test_a_pair_of_i_and_o_says_in_and_out():
+    assert _sides(_flags(("I", "100.00", ""), ("O", "30.00", ""), ("i", "5.00", ""))) == [("100.00", "in"), ("30.00", "out"), ("5.00", "in")]
+
+
+def test_the_balances_overrule_an_i_or_o_and_mark_the_row():
+    plan = _flags(("I", "80.00", "80.00"), ("I", "20.00", "100.00"), ("O", "30.00", "130.00"), ("I", "5.00", "135.00"), ("O", "35.00", "100.00"))
+    assert _sides(plan) == [("80.00", "in"), ("20.00", "in"), ("30.00", "in"), ("5.00", "in"), ("35.00", "out")]
+    assert [record["source_row"] for record in plan["records"] if "balance_chain_breakpoint" in record["details"]] == [4]
+
+
+@pytest.mark.parametrize("others", [(), (("借", "20.00", ""), ("贷", "5.00", ""))])
+def test_one_letter_alone_or_beside_other_words_waits_for_the_balances(others):
+    plan = _flags(("O", "30.00", ""), *others)
+    assert _held(plan) == [(2, "missing_direction")]
+    assert all("amount_sign_question" in record["details"] for record in plan["records"] if record["disposition"] == "unresolved")
+    assert _sides(_flags(("O", "30.00", "70.00"), ("O", "20.00", "50.00"), ("O", "5.00", "45.00"))) == [
+        ("30.00", "out"), ("20.00", "out"), ("5.00", "out")]
+    assert _sides(_flags(("O", "30.00", "70.00"), ("O", "20.00", "90.00"), ("O", "5.00", "95.00")))[1:] == [("20.00", "in"), ("5.00", "in")]
+
+
+DEBT = [("O", "100.00", "100.00"), ("O", "30.00", "130.00"), ("I", "120.00", "10.00"), ("O", "5.00", "15.00"), ("O", "6.00", "21.00")]
+
+
+def test_a_ledger_kept_by_what_is_owed_reads_the_letters_as_it_reads_the_words():
+    words = [({"I": "进", "O": "出"}[flag], *rest) for flag, *rest in DEBT]
+    assert _sides(_flags(*DEBT)) == _sides(_flags(*words)) and _held(_flags(*DEBT)) == _held(_flags(*words))
+    assert ("30.00", "in") not in _sides(_flags(*DEBT))
+
+
+def test_each_own_ledger_answers_for_its_own_letters():
+    def row(day, own, flag, amount, balance):
+        return [f"2024-01-{day:02d} 10:00:00", own, OTHER, flag, "人民币", amount, balance]
+    debt = "30010000000000000042"
+    plan = _read([*HEAD, "余额"], row(3, OWN, "I", "100.00", "100.00"), row(4, OWN, "O", "30.00", "70.00"), row(5, OWN, "I", "50.00", "120.00"),
+                 row(6, OWN, "O", "7.00", "113.00"), row(7, debt, "O", "200.00", "200.00"), row(8, debt, "O", "33.00", "233.00"))
+    assert [("out" if item["payer_account"] == debt else "in") for item in plan["rows"] if format(item["amount"], ".2f") == "33.00"] in ([], ["out"])
+    # Paid beyond nothing, a balance written without its sign says no direction.
+    plan = _flags(("I", "100.00", "100.00"), ("O", "30.00", "70.00"), ("I", "50.00", "120.00"), ("O", "20.00", "100.00"),
+                  ("O", "300.00", "200.00"), ("O", "40.00", "240.00"))
+    assert ("40.00", "in") not in _sides(plan)
+    plan = _flags(("I", "100.00", "100.00"), ("O", "30.00", "70.00"), ("O", "70.00", "0.00"), ("O", "40.00", "40.00"),
+                  ("I", "40.00", "0.00"), ("I", "10.00", "10.00"), ("O", "5.00", "5.00"))
+    assert ("40.00", "in") not in _sides(plan)[:4] and ("40.00", "out") not in _sides(plan)[4:]
+
+
+def test_a_letter_against_another_flag_column_is_held():
+    head = [*HEAD, "借贷标志"]
+    rows = [["2024-01-03 10:00:00", OWN, OTHER, flag, "人民币", amount, other]
+            for flag, amount, other in (("I", "10.00", "贷"), ("O", "30.00", "贷"), ("O", "7.00", "借"))]
+    assert _held(_read(head, *rows)) == [(3, "conflicting_direction")]
+    assert _held(_read(head, *rows[1:])) == [(2, "conflicting_direction")]
+
+
+def test_letters_the_source_turns_round_or_a_total_beside_them():
+    assert _sides(_flags(("I", "10.00", ""), ("O", "30.00", ""))) == [("10.00", "in"), ("30.00", "out")]
+    rows = [[*HEAD, "余额"], ["2024-01-03 10:00:00", OWN, OTHER, "I", "人民币", "10.00", ""],
+            ["2024-01-04 10:00:00", OWN, OTHER, "O", "人民币", "30.00", ""]]
+    assert _money(_read(*rows, ["I：借 O：贷", *[""] * 6])) == []
+    for note in ("支出：I 收入：O", "支出(I)/收入(O)", "I：转出 O：转入", "I=D O=C", "入账标志：I-支出，O-收入", "收款 I支 O收",
+                 "数据由系统录入，I：支出，O：收入", "in this statement I = debit, O = credit", "I、O分别表示支出、收入", "I：减少 O：增加"):
+        assert _money(_read(*rows, [note, *[""] * 6])) == [], note
+    for cells in (["收付标志", "I", "支出", "借方"], ["说明", "I：", "支出"], ["I=", "支出", "O=", "收入"]):
+        assert _money(_read(*rows, [*cells, *[""] * (7 - len(cells))])) == [], cells
+    for note in ("收入：I 支出：O", "I-收入 O-支出", "I：贷 O：借", "I/O", "收付标志：I-收入，O-支出", "收付标志 I收 O付",
+                 "I、O分别表示收入、支出", "I类户转出", "收O型圈货款"):
+        assert len(_money(_read(*rows, [note, *[""] * 6]))) == 2, note
+    assert len(_money(_read(*rows, ["", "", "", "合计", "", "40.00", ""]))) == 2
+
+
+@pytest.mark.parametrize("heading,other", [("原币币种", "美元"), ("入账额", "720.00"), ("清算额", "720.00"), ("等值", "720.00"), ("本币", "720.00"), ("折人民币", "720.00")])
+def test_the_original_amount_beside_another_currency_or_amount_is_left_alone(heading, other):
+    assert _money(_read([*ORIGINAL, heading], [OWN, "20240103", "出", "人民币", "100.00", "", OTHER, "转", other])) == []
+
+
+@pytest.mark.parametrize("heading", ["折人民币", "折合人民币", "人民币", "RMB", "交易人民币金额", "本位币金额", "折算金额", "人民币金额"])
+def test_every_yuan_amount_heading_proves_or_denies_the_code(heading):
+    assert _money(_codes(("001", "10.00", "10.00"), ("156", "20.00", "20.00"), beside=heading)) == [
+        ("CNY", "10.00", "out"), ("CNY", "20.00", "out")]
+    plan = _codes(("001", "100.00", "710.00"), ("001", "20.00", "20.00"), beside=heading)
+    assert _money(plan) == [("CNY", "20.00", "out")]
+    assert all("currency_question" in record["details"] for record in plan["records"] if record["disposition"] == "unresolved")
+
+
+def test_a_pair_of_letters_is_booked(client, make_case):
+    rows = [[*HEAD, "余额"], ["2024-01-03 10:00:00", OWN, OTHER, "I", "人民币", "100.00", "100.00"],
+            ["2024-01-04 10:00:00", OWN, OTHER, "O", "人民币", "30.00", "70.00"]]
+    case = make_case("Synthetic letters")
+    assert sorted(booked(client, case, preview(client, case, _csv(*rows), "标志.csv"))) == [("in", "100.00"), ("out", "30.00")]

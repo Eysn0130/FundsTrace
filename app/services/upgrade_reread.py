@@ -196,13 +196,28 @@ from .cases import ServiceError
 #      (amount-sign-reading-v10): the row is not counted unless the balances show that it
 #      moved money. Where no such code stands, only a balance that repeats the one before
 #      it leaves the row out.
-REREAD_GENERATION = 36
+#  43  unit-statement-reading-v4: the currency the lines above and below the
+#      transactions state is read however its label is spaced (币　种：美元) or
+#      written beside the own number (账号：6222… USD). A blank currency cell is
+#      that currency, one that names another is held; a currency named without
+#      saying whose it is holds the rows and asks (currency_question). A currency
+#      column writing 01 or 001 and nothing else is CNY.
+#      table-structure-reading-v13 (F86): a last record whose blank tail was cut no longer
+#      leaves the whole table out; 客户帐号 and alike are the own account beside split
+#      amounts too; 对方交易账号 names the counterparty, 对方记账账号 where that is blank;
+#      a time written to the minute and to the second counts by the latter.
+#      F87: 原币金额 is the amount where no other
+#      heading speaks of money; 2020-01-02-03.04.05.123456 is read; the currency
+#      code 001 is CNY cell by cell, proved by an equal yuan amount and asked about
+#      where it cannot be; a status I or A nowhere explained counts as blank;
+#      a flag I or O is in or out, or what the balances prove.
+REREAD_GENERATION = 43
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {36: "4105f89af540300f6f2b7b2fccc7cc3d"}
+READINGS_PINNED = {43: "b1297c1a9700cb153a40225639ee7313"}
 
 
 def readings_digest():

@@ -91,6 +91,15 @@ LATE_SYNONYMS = {
     "counter_name": ["往来单位简称", "往来单位名称", "往来单位"],
     "balance": ["合约账户余额"],
 }
+# 同上，自 table-structure-reading-v13（F86）起读。
+LATER_SYNONYMS = {
+    "balance": ["存款账户余额"], "summary": ["摘要名称"],
+    # 对方行名、对方银行等已在同义词表；其余“对方＋行名、银行、银行名称”的写法（table_mapping.reported_counter_bank_name_header）。
+    "counter_bank": [party + name for party in ("交易对方", "交易对手", "对手方", "对手", "对方") for name in ("行名", "银行", "银行名称")],
+}
+
+# 自 table-structure-reading-v13（F87）起，另有币种列、又没有别的金额列时才读的写法。
+ORIGINAL_AMOUNT_SYNONYMS = {"amount": ["原币金额"]}
 
 # 本方身份列的整格表头（table-structure-reading-v6，用户 12-16 口径）：账号列与卡号列同一性质，
 # 任一有值即可定主端。只在该读法下、且本表区没有其他本方、付款方、收款方列时读取；
@@ -836,7 +845,7 @@ def _ledger_key(books, r, default_currency=""):
 # "table_structure": table_structure_reading.POLICY (v1, v2 for F75, v3 for role headings,
 # v4 for holder names, v5 for summary descriptions, v6 for further own identity headings, v7 for suffixed split headings, v8 for an own account written as the counterparty,
 # v9 for an own number above the header read whole, v10 for totals and party headings of two rows,
-# v12 for columns kept to what their headings say). "cell_reading": the cell
+# v12 for columns kept to what their headings say, v13 for cut last records and bank export codes). "cell_reading": the cell
 # reading (amount, currency, time spellings, formula results and joined
 # summaries) of table_import.CELL_READING_KEY; versions 1-6 were interim
 # builds and are never committed. "posting_identity": the duplicate reading
@@ -848,7 +857,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                             "table-structure-reading-v5", "table-structure-reading-v6",
                                             "table-structure-reading-v7", "table-structure-reading-v8",
                                             "table-structure-reading-v9", "table-structure-reading-v10",
-                                            "table-structure-reading-v11", "table-structure-reading-v12"}),
+                                            "table-structure-reading-v11", "table-structure-reading-v12",
+                                            "table-structure-reading-v13"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
@@ -874,7 +884,7 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    "xlsx_long_numbers": frozenset({"xlsx-long-number-reading-v1"}),
                    # unit_statement_reading.POLICY (R1): unit cues inside record rows.
                    "unit_statement": frozenset({"unit-statement-reading-v1", "unit-statement-reading-v2",
-                                                "unit-statement-reading-v3"}),
+                                                "unit-statement-reading-v3", "unit-statement-reading-v4"}),
                    # same_ledger_repeat.POLICY (I7): recorded where a row of one own
                    # ledger at one moment was written as a repeat the balance proves.
                    "same_ledger_repeat": frozenset({"same-ledger-repeat-v1", "same-ledger-repeat-v2",

@@ -84,9 +84,9 @@ def test_spellings_read_before_keep_their_reading_and_record(client, value, curr
     assert _totals(client, cid) == {currency: "3.00"}
 
 
-@pytest.mark.parametrize("value", ["01", "001", "1", "10", "CNX", "XYZ", "本外币", "人民币/美元", "RMBX"])
+@pytest.mark.parametrize("value", ["1", "10", "CNX", "XYZ", "本外币", "人民币/美元", "RMBX"])
 def test_a_row_code_or_another_value_stays_pending_with_its_reason(client, value):
-    # 01 or 001 is a row-level code whose meaning varies by bank: it is not guessed.
+    # A code no list knows is not guessed (01 and 001: tests/test_heading_currency.py).
     cid = _case(client, f"Synthetic undecided currency {value}")
     view = _preview(client, cid, f"{HEAD},币种\nSYN-1,2026-01-02 10:00:00,SYN-A,SYN-B,3.00,{value}\n")
     assert view["stats"]["accepted"] == 0

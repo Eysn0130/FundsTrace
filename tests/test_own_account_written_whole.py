@@ -262,17 +262,22 @@ def test_titles_join_one_number_and_no_two():
 
 
 @pytest.mark.parametrize("cells", ["", "CNY"])
-@pytest.mark.parametrize("first,later,total", [
-    (CARD, CARD + "/USD", "120.00"), (CARD, CARD + "（美元）", "120.00"), (CARD + "（人民币）", CARD + "（英镑）", "120.00"),
-    (SPACED + "/CNY", CARD + "美元户", "120.00"), (CARD, CARD + " 币种：美元", "120.00"),
-    (CARD, SPACED, "240.00"), (CARD + "/CNY", DASHED + " 币种：人民币", "240.00"), (CARD + "/USD", CARD + "/USD", None)])
-def test_a_later_page_in_a_foreign_currency_is_no_page_of_the_yuan_book(client, make_case, first, later, total, cells):
-    """One number may hold several currencies: the dollars of a later page are never booked as yuan."""
+@pytest.mark.parametrize("first,later,written,blank", [
+    (CARD, CARD + "/USD", {"CNY": "120.00"}, {"USD": "120.00"}), (CARD, CARD + "（美元）", {"CNY": "120.00"}, {"USD": "120.00"}),
+    (CARD + "（人民币）", CARD + "（英镑）", {"CNY": "120.00"}, {"GBP": "120.00"}),
+    (SPACED + "/CNY", CARD + "美元户", {"CNY": "120.00"}, {"USD": "120.00"}),
+    (CARD, CARD + " 币种：美元", {"CNY": "120.00"}, {"USD": "120.00"}),
+    (CARD, SPACED, {"CNY": "240.00"}, {}), (CARD + "/CNY", DASHED + " 币种：人民币", {"CNY": "240.00"}, {}),
+    (CARD + "/USD", CARD + "/USD", {}, {"USD": "240.00"})])
+def test_a_later_page_in_a_foreign_currency_is_no_page_of_the_yuan_book(client, make_case, first, later, written, blank, cells):
+    """One number may hold several currencies: the dollars of a later page are never booked as yuan.
+
+    A blank cell is in the currency the page states; one written CNY contradicts it and is held."""
     at = OWN_HEAD.index("币种")
     page = [[cells if index == at else cell for index, cell in enumerate(row)] for row in OWN_ROWS]
     after = [[row[0].replace("2024-01", "2024-02"), *row[1:]] for row in page]
     body = lines(["账号：" + first], OWN_HEAD, *page, ["账号：" + later], OWN_HEAD, *after)
-    assert preview(client, make_case(), body)["table_summary"]["currency_totals"] == ({"CNY": total} if total else {})
+    assert preview(client, make_case(), body)["table_summary"]["currency_totals"] == (written if cells else {**written, **blank})
 
 
 def test_a_later_page_in_the_same_foreign_currency_goes_on(client, make_case):

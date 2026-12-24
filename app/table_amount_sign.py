@@ -494,6 +494,63 @@ _FLAG_NOTE = re.compile(r"^(?P<main>[^()（）]+)[(（](?P<note>[^()（）]+)[)�
 _FLAG_CODED = re.compile(r"(?P<code>[0-9A-Z]{1,3})(?P<mark>[-_:：.．、|~—–/]*)(?P<word>\D+)|(?P<word2>\D+?)(?P<mark2>[-_:：.．、|~—–/]*)(?P<code2>[0-9A-Z]{1,3})", re.I)
 
 
+# The export flags I and O: in and out where a column writes both and nothing else (paired_letters).
+LETTERS = {"i": "in", "o": "out"}
+LETTER_BREAK_NOTE = "收付标志 I、O 与余额链不符，方向按余额计，待核"
+
+
+def paired_letters(values):
+    """Whether a flag column writes I and O and, blanks apart, nothing else."""
+    found = set()
+    for value in values:
+        if value := letter_code(value):
+            found.add(value)
+            if value not in LETTERS:
+                return False
+    return found == set(LETTERS)
+
+
+def letter_code(value):
+    """A flag as a code: without spaces, small and in half width."""
+    return unicodedata.normalize("NFKC", re.sub(r"\s+", "", value or "")).lower()
+
+
+_LETTER = r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9类型])"
+_SAID_IN = (r"(?:收入|收款|转入|汇入|存入|流入|入账|到账|来账|贷方|收方|进账|增加|(?<![A-Za-z])(?:in(?:come|flow)?|credit|cr?)(?![A-Za-z])|[收进贷入存])")
+_SAID_OUT = (r"(?:支出|支付|付款|转出|汇出|支取|流出|出账|扣款|往账|借方|付方|减少|(?<![A-Za-z])(?:out(?:flow)?|debit|dr?)(?![A-Za-z])|[支付借出扣取])")
+_SAYS = r"[\s\-:=(\"'“”]*(?:分别)?(?:表示|代表|为|是)?[\s\-:=(\"'“”]*"
+_LETTERS_FIRST = re.compile(rf"{_LETTER % 'I'}[\s、,/]*{_LETTER % 'O'}{_SAYS}{_SAID_IN}[\s、,/]*{_SAID_OUT}"
+                            rf"|{_LETTER % 'I'}{_SAYS}{_SAID_IN}|{_LETTER % 'O'}{_SAYS}{_SAID_OUT}", re.I)
+_WORDS_FIRST = re.compile(rf"{_SAID_IN}[\s\-:=(]*{_LETTER % 'I'}|{_SAID_OUT}[\s\-:=(]*{_LETTER % 'O'}", re.I)
+_ANY_LETTER, _ANY_SIDE = re.compile(_LETTER % "[IO]", re.I), re.compile(f"{_SAID_IN}|{_SAID_OUT}", re.I)
+# Words that name the column, or no side (收付标志, 录入).
+_NO_SIDE = re.compile(r"(?:收付|收支|借贷|进出|出入|收款付款)(?:款)?(?:标志|标识|方向)?|\S{1,4}(?:标志|标识)|录入|输入|导入|导出|输出")
+
+
+def names_letter(text):
+    return bool(_ANY_LETTER.search(unicodedata.normalize("NFKC", text)))
+
+
+def turns_letters(texts):
+    """Whether a note says of I or O anything but in and out (I：借 O：贷, 支出(I)).
+
+    A note that writes one of them beside a word of a side must say, for each
+    letter, that I is in or O is out, all with the letter first or all with
+    the word first; else the letters are not taken for a pair."""
+    for text in texts:
+        if not isinstance(text, str) or not ("I" in text or "O" in text or "i" in text or "o" in text or not text.isascii()):
+            continue
+        text = _NO_SIDE.sub(" ", unicodedata.normalize("NFKC", text))
+        if not _ANY_LETTER.search(text) or not _ANY_SIDE.search(text):
+            continue
+        if not _ANY_LETTER.search(_LETTERS_FIRST.sub(" ", text)):
+            continue
+        rest = _WORDS_FIRST.sub(" ", text)
+        if _ANY_LETTER.search(rest) or _ANY_SIDE.search(rest):
+            return True
+    return False
+
+
 def flag_word(value, *, beside=None):
     """'in' or 'out' for a flag writing the established words miss, or None.
 
@@ -502,7 +559,7 @@ def flag_word(value, *, beside=None):
     def plain(text):
         word = re.sub(r"\s+", "", text or "")
         return ("in" if word in _IN or word in FLAG_IN else "out" if word in _OUT or word in FLAG_OUT else None)
-    word = plain(value)
+    word = plain(value) or LETTERS.get(letter_code(value))
     if word:
         return word
     found = _FLAG_NOTE.match(re.sub(r"\s+", "", value or ""))
@@ -1417,8 +1474,13 @@ def _column_majorities(facts, way=None):
     return usual, asked
 
 
+def _file_code(code):
+    """Whether a flag is a number, or an I or O no pair explains."""
+    return bool(code) and (code.isdigit() or code in LETTERS)
+
+
 def _code_meanings(facts, unlocated, proven):
-    """F6: numeric flag codes with one meaning for the whole file.
+    """F6: numeric flag codes, and a lone I or O (F87), with one meaning for the whole file.
 
     A code means a direction when every row carrying it whose balance chain
     decides reads that direction, at least one does, and no two codes read
@@ -1431,7 +1493,7 @@ def _code_meanings(facts, unlocated, proven):
         regions[fact["path"], fact["header"]].append(fact)
     votes, read = defaultdict(Counter), []
     for region, members in regions.items():
-        coded = [fact for fact in members if (fact.get("code") or "").isdigit()]
+        coded = [fact for fact in members if _file_code(fact.get("code"))]
         if region in unlocated or not coded:
             continue
         card = _card_region(members)
@@ -1443,7 +1505,7 @@ def _code_meanings(facts, unlocated, proven):
     meanings = {code: next(iter(found)) for code, found in votes.items() if len(found) == 1}
     if len(set(meanings.values())) != len(meanings):
         return {}
-    codes = sorted({fact["code"] for fact in facts if (fact.get("code") or "").isdigit()})
+    codes = sorted({fact["code"] for fact in facts if _file_code(fact.get("code"))})
     if len(codes) == 2 and len(meanings) < 2 and all(len(found) == 1 for found in votes.values()):
         return _two_codes(read, codes) or meanings
     return meanings
@@ -2374,6 +2436,11 @@ def decide(facts, unlocated):
             spoken = [fact for fact in members if fact["row"] in against | agree and not fact["flag"]]
             if any(fact["row"] in against for fact in spoken):
                 columns_asked.update(_asked(spoken, against, any(fact["row"] in agree for fact in spoken)))
+        # Whether the balances confirm (True) or deny (False) each flag I or O, in the order of its own ledger.
+        lettered = defaultdict(list)
+        for fact in sorted((fact for fact in members if fact.get("letter")), key=lambda fact: (fact["time"] or "", fact["row"])):
+            moved = chain[fact["row"]][0]
+            lettered[_ledger(fact)].append((fact["row"], None if moved is None else moved == fact["flag"]))
         for fact in members:
             key = fact["path"], fact["row"]
             if fact["status"] == "other":
@@ -2385,10 +2452,18 @@ def decide(facts, unlocated):
             if key in returned:
                 outcomes[key] = ("direction", returned[key], RUNNING_BASIS)
                 continue
+            direction, basis = chain[fact["row"]]
+            if (direction and direction != fact["flag"] and not fact.get("reversal")
+                    and (ledger := lettered[_ledger(fact)] if fact.get("letter") else ())):
+                # I and O say less than a word: between two rows that follow them the balances overrule
+                # one, with a question. Elsewhere the row is read as with 进 and 出.
+                place = [row for row, _told in ledger].index(fact["row"])
+                if 0 < place < len(ledger) - 1 and ledger[place - 1][1] and ledger[place + 1][1]:
+                    outcomes[key] = ("direction", direction, basis, True, LETTER_BREAK_NOTE)
+                    continue
             if key in flagged:
                 outcomes[key] = flagged[key]
                 continue
-            direction, basis = chain[fact["row"]]
             doubt = None if (turn := opposed.get(key)) is None or not direction else OWED_REASON if turn else OPPOSED_REASON
             code = fact.get("code")
             if code is not None and not fact["column"] and not fact["held"]:

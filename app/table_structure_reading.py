@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v10).
+"""Ordinary statement structures read by rule (table-structure-reading-v12).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -40,6 +40,22 @@ decision and is never shown as a pending layout.
   A two-row header whose upper cell names a party (对方信息, 本方信息, 付款方信息)
   gives the plain party labels below it (账号, 户名, 开户行) to that party: over
   a merge the merged columns, else the run of such labels from that cell on.
+- F87 (v13, 2026-12-24): what a bank's own system exports. 原币金额 beside a
+  currency column is the amount where no other heading speaks of money. The
+  currency code 001 is CNY, proved by an equal yuan amount of the row; a row
+  whose yuan amount differs, or an unproved one in a column that also writes
+  CNY another way, is asked about. A transaction status written I or A that
+  the source nowhere explains counts as a blank one. A flag column that writes
+  I and O alone means in and out; one of them alone, or beside other words, is
+  a code the balances decide, and balances against a flag I or O overrule it.
+- F86 (v13, 2026-12-24): a last record that lost only its blank tail is read
+  with those cells blank. With its time, amount, direction, currency and own
+  account in place it counts, and is asked about, also where its balance does
+  not go on or its status is lost; one that lost any of these, or whose cells
+  may stand under other headings than their own, is held alone. Role headings (客户帐号 ...) are read beside split amounts as beside
+  one. 对方交易账号 names the counterparty and 对方记账账号 only where it is
+  blank. A time written twice, to the minute and to the second, is the latter;
+  where they truly differ the row counts by it and is marked.
 - F81 (v9, 2026-12-23): the own number stated above the header is read whole:
   written in groups (spaces, tabs, hyphens, line breaks), beside the holder's
   name, or followed by a currency. A suffix (-1) stays part of the number as
@@ -74,8 +90,8 @@ import re
 import unicodedata
 
 
-VERSION = 12
-POLICY = "table-structure-reading-v12"
+VERSION = 13
+POLICY = "table-structure-reading-v13"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -95,13 +111,17 @@ PLAN_FLAG = "_table_structure_read"
 # v12 keeps each column to what its heading says (F84): two writings of one
 # name, bank or number, a mark for no entry (无, NULL, -) and a side left blank
 # no longer withhold a row.
+# v13 reads a last record whose blank tail was cut, role headings beside split
+# amounts, the counterparty's two accounts and a time written twice (F86);
+# 原币金额 as the only amount, 2020-01-02-03.04.05.123456, the domestic currency
+# code 001 cell by cell, the unexplained status I or A and the flags I and O (F87).
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10)
+_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10, 12)
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
             "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6",
             "table-structure-reading-v7", "table-structure-reading-v8", "table-structure-reading-v9",
-            "table-structure-reading-v10", POLICY)
+            "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -139,47 +159,62 @@ def session_reading(version):
 
 
 def role_headers():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7, 8, 9, 10)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7, 8, 9, 10, 12)
 
 
 def holder_names():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7, 8, 9, 10)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7, 8, 9, 10, 12)
 
 
 def summary_descriptions():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7, 8, 9, 10)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7, 8, 9, 10, 12)
 
 
 def split_suffixes():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (7, 8, 9, 10)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (7, 8, 9, 10, 12)
 
 
 def own_counterparty():
     # A closed bank layout keeps the own number at both ends: own_transfers counts the row once, the way it was read.
-    return _ACTIVE.get() is True or _ACTIVE.get() in (8, 9, 10)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (8, 9, 10, 12)
 
 
 def whole_own_number():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (9, 10)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (9, 10, 12)
 
 
 def stated_totals_and_parties():
     """F82 and F83 read from v10 on."""
-    return _ACTIVE.get() is True or _ACTIVE.get() == 10
+    return _ACTIVE.get() is True or _ACTIVE.get() in (10, 12)
 
 
 def party_accounts():
-    """F85 reads only under the current version."""
+    """F85."""
+    return _ACTIVE.get() is True or _ACTIVE.get() == 12
+
+
+def cut_tails_and_twin_headings():
+    """F86 reads only under the current version."""
+    return _ACTIVE.get() is True
+
+
+def exported_codes():
+    """F87 reads only under the current version."""
     return _ACTIVE.get() is True
 
 
 def fixed_headings():
-    """F84 and F85 (user ruling of 2026-12-24) read only under the current version, closed bank layouts included."""
+    """F84 and F85 (user ruling of 2026-12-24) read from v12 on, closed bank layouts included."""
     return _FIXED.get()
 
 
+def dashed_stamps():
+    """Whether 2020-01-02-03.04.05.123456 is read (F87); a replay of an earlier version leaves it out."""
+    return _ACTIVE.get() not in _REPLAYED
+
+
 def own_identity_headings():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7, 8, 9, 10)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7, 8, 9, 10, 12)
 
 
 SUMMARY_DESCRIPTION = "摘要描述"
@@ -211,6 +246,11 @@ TOTAL_REASON = "total_line"
 TOTAL_QUESTION_FIELD = "total_line_question"
 TOTAL_QUESTION_CODE = "total_mismatch_counted"
 TOTAL_QUESTION_COUNT = "_total_line_questions"
+# A counted row whose two time columns of one name differ beyond the seconds (F86).
+TIME_QUESTION_FIELD = "time_columns_question"
+# The last record of a file ends early: held where nothing shows which cells it
+# lost, counted with its doubts ("balance", "status") where only these are open (F86).
+TAIL_QUESTION_FIELD = "cut_tail_question"
 # A total its page's counted and listed rows both miss, beside rows read but
 # not counted: held, never counted (F75).
 TOTAL_PENDING_REASON = "total_line_pending"
@@ -238,7 +278,7 @@ def reading(enabled, source_name="", fixed=None):
 
     ``fixed`` states F84 and F85 apart from the rest, for a profile that keeps its own reading."""
     tokens = ((_ACTIVE, _ACTIVE.set(enabled)), (_SOURCE_NAME, _SOURCE_NAME.set(source_name or "")),
-              (_FIXED, _FIXED.set(enabled is True if fixed is None else fixed)))
+              (_FIXED, _FIXED.set(enabled is True or enabled == 12 if fixed is None else fixed)))
     try:
         yield
     finally:
@@ -575,6 +615,11 @@ def beside_own_numbers(rows, text):
             for cell in _stated_numbers(rows, text, kind)] if whole_own_number() else []
 
 
+def states_own_number(row, text):
+    """Whether a line states an own or query number by its label."""
+    return any(_stated_numbers([row], text, kind) for kind in ("account", "query"))
+
+
 def _without_fragments(cells):
     """The stated numbers without a remark that only shows part of the one whole number (尾号0018) or a year (2023版)."""
     whole = {_number_key(cell["value"]) for cell in cells if cell["whole"]}
@@ -669,6 +714,17 @@ def split_own_number(text):
             if cell["whole"] and (written := re.search(r"[\s\-]*".join(map(re.escape, key)), plain)):
                 return plain[:written.start()], key, plain[written.end():]
     return plain, "", ""
+
+
+def stated_own_numbers(rows, text):
+    """The own or query numbers some lines state whole, each by its key (number_key)."""
+    return frozenset(_number_key(cell["value"]) for kind in ("account", "query") for cell in _stated_numbers(rows, text, kind)
+                     if cell["whole"])
+
+
+def number_key(value):
+    """An account number without the blanks and hyphens it is written with."""
+    return _number_key(unicodedata.normalize("NFKC", value))
 
 
 def _number_key(value):

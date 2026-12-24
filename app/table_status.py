@@ -291,6 +291,26 @@ def receipt_material(texts):
     return any(isinstance(text, str) and _RECEIPT.search(text) for text in texts)
 
 
+# Codes a bank's system leaves in 交易状态 without saying what they mean.
+_UNEXPLAINED = frozenset(("i", "a"))
+_RESULT = (r"(?:交易)?(?:成功|失败|正常|异常|有效|无效|已|未|撤销|作废|冲正|处理|受理|取消|关闭|入账|记账|退回|退票|冻结|抹账|中止|待|完成|拒绝|接受|挂|初始|(?:inactive|active|fail|success|pending))")
+_EXPLAINED = re.compile(
+    rf"(?<![A-Za-z0-9])[IA]\s*(?:[/、,]\s*[A-Z]\s*)?(?:分别)?(?:[:=]|表示|代表|为|是)\s*\S"
+    rf"|(?<![A-Za-z0-9\u4e00-\u9fff])[IA][\s\-(|]*{_RESULT}|(?:成功|失败|正常|无效|作废)[\s\-(:|]*[IA](?![A-Za-z0-9\u4e00-\u9fff])", re.I)
+_QUOTES = re.compile(r"[\"'“”‘’「」]")
+
+
+def unexplained(text):
+    """Whether a status cell writes I or A and nothing else."""
+    return _plain(text) in _UNEXPLAINED
+
+
+def explains_codes(texts):
+    """Whether a heading or a note says what the status codes I and A mean (I：失败, “I”表示失败, 失败(I))."""
+    return any(isinstance(text, str) and len(text) > 1 and ("I" in text or "A" in text or not text.isascii() or "i" in text or "a" in text)
+               and _EXPLAINED.search(_QUOTES.sub("", unicodedata.normalize("NFKC", text))) for text in texts)
+
+
 def status(values, *, receipt=False):
     """'counted', 'not_happened', 'conflicting', 'instruction', 'unknown' or None (no status cell).
 

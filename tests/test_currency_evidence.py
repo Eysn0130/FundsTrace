@@ -318,7 +318,7 @@ def test_a_traditional_yen_note_holds_a_yen_sign_cell(client, make_case):
     source = register(client, cid, ("plain.csv", _encode([["注：日圓帳戶"], [*HEAD, "币种"], [*FIRST, "¥"]], ".csv")))
     [row] = _movements(source)
     assert (row["reason_code"], row["details"]["reason"]) == (
-        "invalid_currency", "原表第 1 行写到日元，本行币种格的¥不能确认为人民币，金额待核。")
+        "invalid_currency", "表前第 1 行写明的币种与原列不一致，金额待核。")
     assert funds(client, cid)[0] == 0
 
 
@@ -547,14 +547,14 @@ def test_a_unit_statement_holds_a_blank_currency_cell(client, make_case):
 
 
 @pytest.mark.parametrize("cell", ["", "人民币"])
-def test_a_payment_statement_does_not_contradict_a_currency_column(client, make_case, cell):
-    # With a currency column only labels, amount statements and account kinds
-    # are read against it; 所有款项均以美元支付 is neither.
+def test_a_payment_statement_contradicts_only_a_blank_currency_cell(client, make_case, cell):
+    # 所有款项均以美元支付 says of no account that it is in dollars: a cell that
+    # names its currency stands, a blank one is asked about.
     cid = make_case("Synthetic payment statement over a currency column")
     source = register(client, cid, ("plain.csv", _encode([["所有款项均以美元支付"], [*HEAD, "币种"], [*FIRST, cell]], ".csv")))
     [row] = _movements(source)
-    assert row["reason_code"] == "transaction_valid"
-    assert funds(client, cid) == CNY_1234
+    assert row["reason_code"] == ("transaction_valid" if cell else "invalid_currency")
+    assert funds(client, cid) == (CNY_1234 if cell else (0, []))
 
 
 @pytest.mark.parametrize("cover", ["Unit: 元", "Unit: CNY", "单位：元", "所有款项均以人民币支付", "按美元汇率折算为人民币",
