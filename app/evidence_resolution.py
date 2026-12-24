@@ -893,8 +893,19 @@ def _project(evidence, collect_endpoints, staging):
             context = _scoped_relation_context(item, bank)
             if context is not None:
                 scoped_card_targets[context, item["card"]].add(item["account"])
+    card_ledgers = defaultdict(set)
+    for (_, card), ledgers in card_targets.items():
+        card_ledgers[card].update(ledgers)
+    # A subaccount table may write the main account by its card. Where the register gives that card to one account
+    # and holds no account of its number, the account is meant; the card names no main account of the account itself.
+    declared = {item["account"] for _, item in declarations}
+    main_cards = {card: next(iter(ledgers)) for card, ledgers in card_ledgers.items()
+                  if len(ledgers) == 1 and card not in declared and all(map(_whole_number, (card, *ledgers)))}
     parents, subaccounts, parent_accounts, incomplete_parents = defaultdict(set), set(), set(), set()
     for scope, item in parent_claims:
+        if item["parent"] in main_cards:
+            main = main_cards[item["parent"]]
+            item = {**item, "parent": main if main != item["account"] else ""}
         possible = {item["bank"]} if item["bank"] else {"unscoped:" + scope}
         if len(possible) == 1:
             bank = next(iter(possible))
@@ -917,10 +928,8 @@ def _project(evidence, collect_endpoints, staging):
     for (bank, child), values in parents.items():
         for parent in values:
             children_by_parent[bank, parent].add(child)
-    entities, banks = {}, defaultdict(set)
-    card_ledgers = defaultdict(set)
-    for (_, card), ledgers in card_targets.items():
-        card_ledgers[card].update(ledgers)
+    # The bank texts that stand beside a node's own number, and those beside a card of it.
+    entities, banks, card_banks = {}, defaultdict(set), defaultdict(set)
     # A declared subaccount is one, too, whatever bank text stands beside it, where its declarations
     # agree on its parent.
     child_parent = defaultdict(set)
@@ -944,7 +953,7 @@ def _project(evidence, collect_endpoints, staging):
              if (accounts := {account for account in ledgers if (card, account) not in typed_keys})}
     beside = {card: beside.get(card, set()) | typed_cards.get(card, set()) for card in beside.keys() | typed_cards.keys()}
     nodes, owners, claims = _card_accounts(
-        registered, beside, {item["account"] for _, item in declarations} | child_parent.keys()
+        registered, beside, declared | child_parent.keys()
         | parent_numbers | {parent for _, parent in parent_accounts}, one_child, whole)
     if case is not None:
         # Two holders' number is one of theirs where a table without typed evidence writes it.
@@ -954,7 +963,7 @@ def _project(evidence, collect_endpoints, staging):
     # A ledger recurs as both self and one side of many observations. Cache
     # only within this replay: the mutable targets belong to these declarations.
     @lru_cache(maxsize=128)
-    def entity(bank, kind, number):
+    def entity(bank, kind, number, by_card=False):
         if not number:
             raise ValueError("empty typed entity identifier")
         # One number is one account, whichever file, column or bank text states it
@@ -974,7 +983,7 @@ def _project(evidence, collect_endpoints, staging):
             declared = "resolved" if stated else "unscoped"
             target["status"] = min(target["status"] or declared, declared, key=_STATE_RANK.__getitem__)
         if stated and (numbered or child):
-            banks[key].add(stated)
+            (card_banks if by_card else banks)[key].add(stated)
         if numbered:
             if _KIND_RANK[kind] < _KIND_RANK[target["kind"]]:
                 target["kind"] = kind
@@ -1035,12 +1044,12 @@ def _project(evidence, collect_endpoints, staging):
                 if not bank:
                     bank = "unscoped:" + source_id
                 mixed = item["identifier_type"] == "account_or_card"
-                ambiguity = False
+                ambiguity = by_card = False
                 reason = item.get("_projection_reason") or ("explicit_account" if number else "card_only")
                 carrier = number if card in ("", number) else "" if number else card
                 if carrier in owners or number in owners:
                     # Whatever column writes it, the card is its account's node.
-                    number, card = owners[carrier or number], carrier or card
+                    number, card, by_card = owners[carrier or number], carrier or card, True
                     reason = "typed_identifier_relation" if mixed else "account_card_declaration"
                 elif mixed and carrier in nodes and carrier not in one_child:
                     # Several accounts claim it, or it is one itself: it is its own node.
@@ -1078,7 +1087,7 @@ def _project(evidence, collect_endpoints, staging):
                 if collect_endpoints and (reason == _SCOPED_EQUAL_REASON) != scoped_first:
                     continue
                 kind = "identifier" if ambiguity else "subaccount" if (bank, number) in subaccounts else "account" if number else "card"
-                target = entity(bank, kind, number or card)
+                target = entity(bank, kind, number or card, by_card)
                 if card:
                     target["cards"].add(card)
                 if item["name"]:
@@ -1144,11 +1153,13 @@ def _project(evidence, collect_endpoints, staging):
             if projection["card_state"] == "confirmed" and projection["entity_id"] in entities:
                 entities[projection["entity_id"]]["reliable_cards"].add(projection["endpoint_card"])
         projection = None  # Do not retain the final streamed endpoint during later passes.
-    for key, stated in banks.items():
-        # Bank texts that differ are kept with their records, never chosen between.
+    for key in banks.keys() | card_banks.keys():
+        # Bank texts that differ are kept with their records, never chosen between; what stands beside a card
+        # does not take away the one its account has.
+        stated = banks[key] or card_banks[key]
         entities[key]["bank"] = next(iter(stated)) if len(stated) == 1 else ""
-        if len(stated) > 1:
-            entities[key]["banks"] = sorted(stated)
+        if len(every := banks[key] | card_banks[key]) > 1:
+            entities[key]["banks"] = sorted(every)
     for target in entities.values():
         target["cards"] = sorted(target["cards"])
         number = target["account_number"]

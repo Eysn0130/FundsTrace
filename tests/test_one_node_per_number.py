@@ -272,6 +272,43 @@ def test_a_subaccount_table_takes_no_card_from_the_main_account(client, database
 
 
 @pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("children", [["622200000000001801"], [A], [A, "622200000000001801"]])
+@pytest.mark.parametrize("listed", ["first", "last"])
+def test_a_main_account_written_by_its_card_is_the_account_of_that_card(client, database, make_case, form, children, listed):
+    """The register holds the number as the card of one account and never as an account."""
+    cid = make_case(f"SYN main card {form} {children} {listed}")
+    if listed == "first":
+        _register(client, cid, (A, CARD))
+    accepted(client, cid, [("sub.csv", table("subaccount", [
+        {"银行名称": "Synthetic bank", "开户账号": CARD, "子账户账号": child} for child in children]))])
+    _plain(client, cid, "b.csv", PAYER, B)
+    FORMS[form](client, cid, "a.csv", PAYEE, A)
+    if listed == "last":
+        _register(client, cid, (A, CARD))
+    assert _facts(client, database, cid) == _expected("both", "last")
+    assert not database.q_raw("select 1 from resolution_entities where case_id=? and account_number=?", [cid, CARD])
+
+
+def test_the_main_account_written_by_card_and_by_number_is_one(client, database, make_case):
+    cid, child = make_case("SYN main account twice"), "622200000000001801"
+    _register(client, cid, (A, CARD))
+    for number, main in enumerate((A, CARD)):
+        accepted(client, cid, [(f"sub{number}.csv", table("subaccount", [{"银行名称": "Synthetic bank", "开户账号": main, "子账户账号": child}]))])
+    [row] = database.q_raw("""select json_extract_string(details_json,'$.parent_entity_id') parent from resolution_entities
+        where case_id=? and account_number=?""", [cid, child])
+    assert row["parent"] == A
+
+
+def test_the_bank_beside_a_card_takes_none_from_its_account(client, database, make_case):
+    cid = make_case("SYN bank beside a card")
+    _register(client, cid, (A, CARD))
+    accepted(client, cid, [("tx.csv", table("transaction", [transaction(**{
+        "交易账号": B, "交易卡号": "", "交易时间": "2026-01-06 10:00:00", "收付标志": "出", "交易金额": "5.00", "交易余额": "5.00",
+        "交易对手账卡号": CARD, "对手户名": "甲", "对手开户银行": "合成银行某支行", "交易流水号": "SYN-1"})]))])
+    assert database.q_raw("select bank from resolution_entities where case_id=? and entity_id=?", [cid, A]) == [{"bank": "Synthetic bank"}]
+
+
+@pytest.mark.parametrize("form", FORMS)
 @pytest.mark.parametrize("listed", ["first", "last"])
 def test_a_payment_to_ones_own_card_stays_inside_the_account(client, database, make_case, form, listed):
     cid = make_case(f"SYN own card {form} {listed}")
