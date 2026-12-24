@@ -515,6 +515,26 @@ def test_an_account_main_again_catches_up_with_what_came_meanwhile(client, make_
     assert tracing.refresh(cid) and _kept(client, cid, anchor) == found
 
 
+@pytest.mark.parametrize("opening,limit", [(900, 10), (-100, 10), (900, 0)], ids=["bounded", "drawn", "past the limit"])
+def test_a_record_of_the_account_far_from_the_step_decides_it_again(client, make_case, monkeypatch, opening, limit):
+    """The shares rest on the account's whole ledger. A record months later in another file, of no balance, leaves
+    no one file that prints it: the step says so at once, or once the refresh it is left to is done."""
+    from app.services import tracing
+    cid, ids, _ = _case(client, make_case, _unnamed(opening=opening))
+    anchor = ids[B, A, "100.03"]
+    paid = set(map(int, trace(client, cid, anchor)["picked_ids"]))
+    before = _kept(client, cid, anchor)
+    assert before == ([], paid) and len(paid) == (0 if opening > 0 else 2)
+    monkeypatch.setattr(tracing, "BATCH_STEP_LIMIT", limit)
+    later = imported(client, cid, statement(A, ("2026-09-01 10:30:00", E, "进", "2.00")), "later.csv")["result"]
+    for found in ((["no_exact_amount"], set()), before):
+        assert not limit or not graph(client, cid)["trace_stale"]
+        tracing.refresh(cid)
+        assert _kept(client, cid, anchor) == found and not graph(client, cid)["trace_stale"]
+        if found != before:
+            _withdraw(client, cid, later)
+
+
 def test_the_user_may_still_answer_a_bounded_step(client, make_case):
     cid, ids, _ = _case(client, make_case, _unnamed(opening=900))
     anchor, paid = ids[B, A, "100.03"], ids[A, D, "30.02"]
