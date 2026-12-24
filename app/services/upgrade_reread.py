@@ -203,13 +203,20 @@ from .cases import ServiceError
 #      changes that enter main beside this one.)
 #  47  amount-sign-reading-v12: an account whose every row writes one same flag while its balances rise and fall
 #      is read by the balances that prove a row; its other rows count as written, with a question.
-REREAD_GENERATION = 47
+#  48  table-structure-reading-v13. F87: a total that names the date or page it closes, or how many rows and
+#      how much (7月份合计, 第1页小计, 合计(3笔)), is read as 合计 is, also in a name
+#      column. F88: own account and card columns blank in every transaction row are
+#      read as no such column, so the account stated above the header or in the file
+#      or sheet name is every row's own.
+#      An own account in a cell merged down is every row's of the merge. F89: of statements one below the other
+#      each takes the account its own first lines state. F90: a total that names a kind (转账合计) is one by the balance and the sum.
+REREAD_GENERATION = 48
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {47: "543674967edcaa90403af0f5e580fb26"}
+READINGS_PINNED = {48: "ee3fb1bfb7292bc363eb7f7b5f04972e"}
 
 
 def readings_digest():
