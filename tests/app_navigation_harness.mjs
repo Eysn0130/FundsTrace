@@ -635,7 +635,11 @@ test('the case panel and both canvas import surfaces share the workbench write b
       assert.match(reason, phase === 'screenFailed' ? /只读/ : /载入/);
       const reply = await h.requestImport();
       assert.equal(reply.ok, false); assert.equal(reply.error, reason);
-      await assert.rejects(h.workflow.acquireExternal(h.binding, h.id, surface), { message: reason });
+      // Only a canvas that will settle by itself invites the same import again.
+      const waits = phase !== 'screenFailed';
+      assert.equal(h.navigation.importWaits(h.binding), waits);
+      assert.equal(reply.code, waits ? 'case_not_editable' : undefined);
+      await assert.rejects(h.workflow.acquireExternal(h.binding, h.id, surface), { message: reason, code: waits ? 'case_not_editable' : 'import-unresolved' });
       assert.equal(h.reads.length, 0);
       assert.equal(h.workflow.externalStatus(h.binding).length, 0);
       delete h.state[phase];
