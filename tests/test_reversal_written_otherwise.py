@@ -30,7 +30,7 @@ def test_a_proven_original_is_taken_back(client, make_case, why, rows):
         PAID, ("09:00:20", C, "3.00", "出", "82.00", "SYN-8", "转账"), ("15:00:00", B, "20.00", "进", "102.00", "", "冲账")], False),
     ("冲账 with nothing before it", [("09:00:00", B, "20.00", "进", "125.00", "", "冲账")], False),
     ("a 冲账 that failed", [PAID, (*BACK_AT, "冲账失败")], False),
-    ("冲账 of another party", [PAID, (*BACK_AT[:1], C, *BACK_AT[2:], "还款冲账")], False),
+    ("冲账 of another party", [PAID, (*BACK_AT[:1], C, *BACK_AT[2:], "还款冲账")], True),
     ("冲账 weeks later with nothing between", [
         ("2030-05-10 09:00:00", B, "20.00", "出", "85.00", "", "转账"), ("2030-06-01 09:00:00", B, "20.00", "进", "105.00", "", "货款冲账")], False),
     ("冲账 the day after with nothing between", [
@@ -54,6 +54,58 @@ def test_an_unproven_one_counts(client, make_case, why, rows, marked):
     assert not paired, why
     record = records[len(rows) + 2]
     assert record["disposition"] == "imported" and ("reversal_role" in record["details"]) is marked, why
+
+
+NAMED = ["交易时间", "本方账号", "对方账号", "对方户名", "交易金额", "收付标志", "余额", "交易币种", "交易流水号", "摘要"]
+
+
+def _named(paid, back, number=("", ""), balance=("85.00", "105.00")):
+    """A payment and its 冲账 half a minute later, each with the (account, name) it writes of its counterparty."""
+    return [["2030-06-01 08:00:00", A, C, "合成丙", "5.00", "进", "105.00", "CNY", "SYN-0", "转账"],
+            ["2030-06-01 09:00:00", A, *paid, "20.00", "出", balance[0], "CNY", number[0], "转账"],
+            ["2030-06-01 09:00:30", A, *back, "20.00", "进", balance[1], "CNY", number[1], "冲账"],
+            ["2030-06-01 23:00:00", A, C, "合成丙", "1.00", "出", "104.00", "CNY", "SYN-9", "转账"]]
+
+
+@pytest.mark.parametrize("why,paid,back", [
+    ("one side blank", (B, "合成乙"), ("", "")),
+    ("a name beside an account", ("", "合成乙"), (B, "")),
+    ("a masked name", ("", "合成乙某人"), ("", "合**人")),
+    ("a masked account", ("6200000000000011234", "合成乙"), ("620000******1234", "")),
+    ("the last digits of the account", ("6200000000000011234", "合成乙"), ("1234", "合成乙")),
+    ("full width and a note in brackets", ("", "合成ＡＢ商贸（测试）"), ("", "合成ab商贸")),
+    ("a name cut short", ("", "合成甲乙商贸有限公司"), ("", "合成甲乙商贸")),
+    ("the bank's own subject", (B, "SYNTHETIC"), ("A000000000000000001", "合成待处理汇出汇款")),
+    ("the bank itself", (B, "合成乙"), ("A000000000000000002", "合成银行")),
+])
+def test_a_party_written_another_way_is_no_other_party(client, make_case, why, paid, back):
+    paired, _, records = _read(client, make_case, _named(paid, back), NAMED)
+    assert paired == {3, 4}, why
+    assert [records[row]["details"]["reversal_role"] for row in (3, 4)] == ["reversed", "reversal"], why
+
+
+@pytest.mark.parametrize("why,paid,back,number,balance", [
+    ("two names, the balance back", ("", "合成乙"), ("", "合成丁"), ("", ""), ("85.00", "105.00")),
+    ("two accounts, the balance back", (B, "合成乙"), ("6200000000000099999", "合成乙"), ("", ""), ("85.00", "105.00")),
+    ("two masked names of other letters", ("", "合成乙"), ("", "测*丁"), ("", ""), ("85.00", "105.00")),
+    ("two names, one number, no balance", ("", "合成乙"), ("", "合成丁"), ("SYN-LONG-7", "SYN-LONG-7"), ("", "")),
+])
+def test_an_offset_of_plainly_another_party_counts_and_names_the_row_it_may_take_back(
+        client, make_case, why, paid, back, number, balance):
+    paired, flows, records = _read(client, make_case, _named(paid, back, number, balance), NAMED)
+    assert not paired and len(flows) == 4, why
+    details = records[4]["details"]
+    assert (details["reversal_role"], details["possible_reversal_pair"]) == ("reversal", "3"), why
+    assert "对方不同" in details["possible_reversal_reason"], why
+    # The payment it may take back is a plain posting and bears no mark.
+    assert "reversal_role" not in records[3]["details"] and "possible_reversal_pair" not in records[3]["details"], why
+
+
+def test_of_two_payments_the_offset_takes_the_one_whose_party_may_be_its_own(client, make_case):
+    rows = _named(("", "合成乙"), ("", "合成乙某"), ("SYN-LONG-7", "SYN-LONG-7"), ("", ""))
+    rows.insert(2, ["2030-06-01 09:00:10", A, "", "合成丁", "20.00", "出", "", "CNY", "SYN-LONG-7", "转账"])
+    paired, _, _ = _read(client, make_case, rows, NAMED)
+    assert paired == {3, 5}
 
 
 @pytest.mark.parametrize("clock", ["", " 09:00:00"])

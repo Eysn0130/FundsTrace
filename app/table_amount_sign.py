@@ -45,6 +45,7 @@ from decimal import Decimal
 from itertools import groupby, islice
 import json
 import re
+import unicodedata
 
 from .table_structure_reading import split_own_number
 
@@ -736,7 +737,7 @@ def _book(fact):
     return fact["path"], fact["own"], fact["currency"]
 
 
-def _reversal_pairs(facts, ledgers, taken=()):
+def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
     """{(path, row): its partner's row}: each row that says it reverses another, with the row it takes back.
 
     2026-12-24: a row whose summary, remark, kind or mark column says 冲正 (REVERSAL_WORDS) is a reversal; one
@@ -745,8 +746,9 @@ def _reversal_pairs(facts, ledgers, taken=()):
     that the balances do not deny: the row whose number the text names, else one of the reversal's own number,
     else the nearest; of an earlier day, with nothing but amount and party to tie it, only where both rows name
     that party, and of more than a day before only where every row of the amount does. Where none can be told, the
-    reversal counts and is marked for 2+1."""
-    found, taken = {}, set(taken)
+    reversal counts and is marked for 2+1. ``doubts`` receives {(path, row): the row it may take back} of each 冲账
+    whose original only the party speaks against."""
+    found, taken, apart_from = {}, set(taken), {}
     books, copies = defaultdict(list), defaultdict(list)
     for fact in facts:
         if _pairable(fact):
@@ -835,14 +837,23 @@ def _reversal_pairs(facts, ledgers, taken=()):
 
     def written_otherwise(back, day):
         """The one row of the day that moved the amount the other way before the reversal, whoever the two name: the
-        balance returns past it, or it stands just before and no balance is written."""
+        balance returns past it, or it stands just before and no balance is written. A 冲账 says less: the balance or
+        the number ties it to the row, and where the two plainly name two parties the row is a doubt."""
         went = ledgers.went(back) or ledgers.way(back)
         before = [] if named(back) else [
             original for original in day if (original["path"], original["row"]) not in taken and not _says(original)
             and ledgers.moment(original) <= ledgers.moment(back)
             and ledgers.way(original) != went and not ledgers.refuted(original, back) and not ledgers.kept(original, back)
             and not unlikely(original, back)]
+        if not back.get("reversal"):
+            before = [original for original in before if tied(original, back) or ledgers.returned(original, back)]
+            before = [original for original in before if _may_be_one(original, back)] or before
         if len({_printed(original) for original in before}) != 1:
+            return None
+        if not back.get("reversal"):
+            if _may_be_one(before[0], back):
+                return before[0]
+            apart_from[back["path"], back["row"]] = before[0]["row"]
             return None
         blank = None in (ledgers.balance(before[0]), ledgers.balance(back))
         return before[0] if ledgers.returned(before[0], back) or (
@@ -885,13 +896,15 @@ def _reversal_pairs(facts, ledgers, taken=()):
                   worded, numbers=True)
         sweep(rows, lambda fact: (None, fact["counter"]),
               lambda back: () if named(back) else (back["counter"], "") if back["counter"] else (None,))
-        left = [fact for fact in rows if fact.get("reversal") and (fact["path"], fact["row"]) not in taken]
+        left = [fact for fact in rows if _says(fact) and (fact["path"], fact["row"]) not in taken]
         days = defaultdict(list)
         for fact in rows if left else ():
             days[fact["time"][:10]].append(fact)
         for back in left:
             if original := written_otherwise(back, days[back["time"][:10]]):
                 pair(back, original)
+    if doubts is not None:
+        doubts.update({key: row for key, row in apart_from.items() if key not in found and (key[0], row) not in taken})
     return found
 
 
@@ -1152,6 +1165,37 @@ def _one_party(first, second):
     return names[0] == names[1] or party == "counter_name" and len(names[0]) >= 4 and names[1].startswith(names[0])
 
 
+# A subject of the bank's own books, or a bank, named where the counterparty stands: no other person's name.
+_NO_PERSON = re.compile("(?:汇出|汇入|应解|开出)汇款|待(?:处理|清算|结算|划转|核销|销账|销帐|解付|报解)|过渡|暂收|暂付|挂账|挂帐|内部户"
+                        "|(?:银行|支行|分行|分理处|储蓄所|信用社|营业部|[工农中建交招]行)$")
+_MASK = re.compile("[*＊×●○□?？某]+")
+
+
+def _party_text(value):
+    """A name or number as compared: width, spaces, case and bracketed notes off."""
+    text = re.sub(r"\s", "", unicodedata.normalize("NFKC", value or "")).casefold()
+    return re.sub(r"\([^()]*\)", "", text) or text
+
+
+def _may_be_one(first, second):
+    """Whether what two rows write of their counterparty may be one: a side blank, masked, cut short, or naming a bank
+    or a subject of its books. The account both write decides, else the name."""
+    if any(_NO_PERSON.search(_party_text(fact.get("counter_name"))) for fact in (first, second)):
+        return True
+    for key in ("counter", "counter_name"):
+        one, two = _party_text(first.get(key)), _party_text(second.get(key))
+        if not (one and two):
+            continue
+        for part, whole in ((one, two), (two, one)):
+            shown = [re.escape(piece) for piece in _MASK.split(part)]
+            if (_MASK.search(part) and re.fullmatch(".*".join(shown), whole)
+                    or len(part) >= 2 and part in whole and (
+                        key == "counter_name" or len(part) >= 4 and whole.startswith(part) or len(part) >= 4 and whole.endswith(part))):
+                return True
+        return one == two
+    return True
+
+
 def _printed(fact):
     return tuple(fact.get(key) for key in ("time", "sub", "counter", "counter_name", "amount", "sign", "flag", "number", "balance"))
 
@@ -1182,11 +1226,14 @@ def _roles(facts, paired):
     return marks
 
 
-def _unmatched_marks(facts, paired, outcomes, included):
+def _unmatched_marks(facts, paired, outcomes, included, doubts=None):
     """F69: a reversal row left without its original is marked so, and each
     row just beside it in its ledger or under its own number, with an equal amount and no direction, is marked as
-    possibly reversed by it. included: the reversal rows to mark."""
-    marks = {}
+    possibly reversed by it. included: the reversal rows to mark. A 冲账 in ``doubts`` names the row it may take back;
+    that row, a plain posting, bears no mark."""
+    marks = {(fact["path"], fact["row"]): {"role": "reversal", "note": UNMATCHED_NOTE, "suspect": (
+                 doubts[fact["path"], fact["row"]], "写明冲账，余额退回原数或流水号相同，但两行写的对方不同")}
+             for fact in facts if doubts and (fact["path"], fact["row"]) in doubts and included(fact)}
 
     def undirected(fact):
         outcome = outcomes.get((fact["path"], fact["row"]))
@@ -1689,7 +1736,8 @@ def decide(facts, unlocated):
     owing = {(fact["path"], fact["row"]) for ledger, _, verdict, against in books
              if verdict == "owing" or verdict == "question" and len(against) * 2 > len(ledger) for fact in ledger}
     ledgers = _Ledgers(facts, majorities, owing)
-    paired = _reversal_pairs(unwatched, ledgers) if PAIRS else {}
+    doubts, held_doubts = {}, {}
+    paired = _reversal_pairs(unwatched, ledgers, doubts=doubts) if PAIRS else {}
     # The shared balance chain (F16), broken at the reversal class (F69).
     proven = _chain_movements(facts, unlocated, chain_breaks(facts, paired))
     codes = _code_meanings(facts, unlocated, proven)
@@ -1825,14 +1873,14 @@ def decide(facts, unlocated):
         return result
 
     outcomes = {**final, **fallback}
-    marks = ({**_unmatched_marks(facts, paired, outcomes, lambda fact: not watched(fact)), **_roles(facts, paired)}
+    marks = ({**_unmatched_marks(facts, paired, outcomes, lambda fact: not watched(fact), doubts), **_roles(facts, paired)}
              if PAIRS else {})
-    # Marks for the strict pairing's own rows, if it leaves them unpaired.
-    held_marks = _unmatched_marks(facts, paired, outcomes, watched) if PAIRS else {}
     # The pair of each strict-read reversal, with the role of its row, if the strict pairing forms none.
-    rescue = ({key: partner for key, partner in _reversal_pairs(facts, ledgers, paired).items()
+    rescue = ({key: partner for key, partner in _reversal_pairs(facts, ledgers, paired, held_doubts).items()
                if watched_rows[key] or watched_rows[key[0], partner]} if PAIRS else {})
     rescue = {key: (rescue[key], mark["role"]) for key, mark in _roles(facts, rescue).items()}
+    # Marks for the strict pairing's own rows, if it leaves them unpaired.
+    held_marks = _unmatched_marks(facts, paired, outcomes, watched, held_doubts) if PAIRS else {}
     overrides, fallback = changed(final), changed(fallback)
     if (not overrides and not status_final and not fallback and not marks and not held_marks and not rescue):
         return None
