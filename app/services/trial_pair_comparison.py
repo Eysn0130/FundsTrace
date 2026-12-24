@@ -1893,11 +1893,11 @@ def canvas_ledger_pairs(case_id, flow_ids, *, include_competition=False, cross_s
         left, right = key = tuple(sorted(pair["flow_ids"]))
         if not {left, right} <= effective.keys():
             continue
-        if any(effective[flow] != (pair["currency"], pair["amount"]) for flow in key):
+        # A narrower source that leaves the rival out does not settle what a wider one contests.
+        if pair.get("contested") or any(effective[flow] != (pair["currency"], pair["amount"]) for flow in key):
             conflicting.update(key)
             continue
-        if not pair.get("contested"):
-            pairs.setdefault(key, pair)
+        pairs.setdefault(key, pair)
         partners[left].add(right)
         partners[right].add(left)
     return [pair for key, pair in pairs.items() if selected.intersection(key)

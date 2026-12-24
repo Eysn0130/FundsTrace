@@ -1371,7 +1371,7 @@ def test_native32_log_proves_scoped_ledger_correspondence_not_settlement(client,
 
 # The parties write the remark and the summary themselves: neither says that the rival is no posting.
 @pytest.mark.parametrize("state", ["same", "other_code", "success", "failed", "remark", "summary"])
-def test_native32_reference_rival_is_not_dismissed_by_a_status_literal(client, make_case, monkeypatch, state):
+def test_native32_reference_rival_is_not_dismissed_by_a_status_literal_or_a_remark(client, make_case, monkeypatch, state):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     case = make_case()
     base = f"/api/v1/cases/{case}"
@@ -1643,8 +1643,9 @@ def test_registered_csv32_cross_source_cards_recall_only_reciprocal_observation_
     assert client.delete(source_a + "/operation", params={"expected_batch_id": batch_a}).status_code == 200
 
 
-def _rival_books(client, case, rival):
-    """One payment that two sources each pair with another receipt; the first also holds a rival of its receipt."""
+def _rival_books(client, case, rival, second="00000000129"):
+    """One payment paired in two sources, the second one's receipt on the account ``second``; only the first
+    source also holds a rival of its receipt."""
     from app import table_import
     from test_automatic_table_import import preview
     from test_feedback31_reference import payload
@@ -1672,7 +1673,7 @@ def _rival_books(client, case, rival):
                            params={"member_path": "table.csv"}).raise_for_status().json()["items"]
         flows = {item["source_row"]: int(item["flow_id"]) for item in items}
         return flows[3], flows[6]
-    return *source("one.csv", "00000000122", rival), *source("two.csv", "00000000129")
+    return *source("one.csv", "00000000122", rival), *source("two.csv", second)
 
 
 @pytest.mark.parametrize("rival", [(), ({},), ({"备注": "交易冲正"},), ({"交易类型": "转账冲正"},)])
@@ -1686,6 +1687,19 @@ def test_a_contested_pair_still_contradicts_another_source(client, make_case, mo
     with analysis_snapshot.case_read_snapshot(case):
         for chosen in ((payment,), (payment, receipt), (payment, other), (other,)):
             assert pairs.canvas_ledger_pairs(case, chosen) == []
+
+
+@pytest.mark.parametrize("rival,settled", [((), True), (({},), False), (({"备注": "交易冲正"},), False), (({"交易类型": "转账冲正"},), True)])
+def test_a_narrower_source_without_the_rival_does_not_settle_the_pair(client, make_case, monkeypatch, rival, settled):
+    from app import analysis_snapshot
+    from app.services import trial_pair_comparison as pairs
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    case = make_case()
+    payment, receipt, *same = _rival_books(client, case, rival, "00000000122")
+    assert [payment, receipt] == same
+    with analysis_snapshot.case_read_snapshot(case):
+        for chosen in ((payment,), (receipt,), (payment, receipt)):
+            assert [set(pair["flow_ids"]) for pair in pairs.canvas_ledger_pairs(case, chosen)] == [{payment, receipt}] * settled
 
 
 @pytest.mark.parametrize("words,rival", [({}, True), ({"备注": "交易冲正"}, True), ({"摘要说明": "冲正"}, True),
