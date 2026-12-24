@@ -196,13 +196,15 @@ from .cases import ServiceError
 #      (amount-sign-reading-v10): the row is not counted unless the balances show that it
 #      moved money. Where no such code stands, only a balance that repeats the one before
 #      it leaves the row out.
-REREAD_GENERATION = 36
+#  37  amount-sign-reading-v11: an account whose every row writes one same flag while its balances rise and fall
+#      is read by the balances that prove a row; its other rows count as written, with a question.
+REREAD_GENERATION = 37
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {36: "4105f89af540300f6f2b7b2fccc7cc3d"}
+READINGS_PINNED = {37: "ac37313ce4dff43753a4cbcc834e4dad"}
 
 
 def readings_digest():
