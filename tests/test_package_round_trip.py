@@ -295,7 +295,7 @@ def test_the_own_side_of_a_payment_does_not_give_way(client, database, make_case
     assert _restore(client, _forged(content, "amount=amount", sealed=True)).status_code == 200
 
 
-def test_a_row_left_of_a_withdrawn_import_keeps_its_own_account(client, make_case):
+def test_a_row_left_of_a_withdrawn_import_restores(client, make_case):
     """The second import of a table only links the payments of the first; once that is withdrawn it alone holds them."""
     case, rows = make_case("SYN left alone"), [
         f"2026-01-01 10:0{side}:00," + ",".join(FACTS[name][side] for name in OWN_AND_COUNTER) for side in (0, 1)]
@@ -305,8 +305,25 @@ def test_a_row_left_of_a_withdrawn_import_keeps_its_own_account(client, make_cas
     assert client.delete(f"/api/batches/{first['batch_id']}", params={"case_id": case}).status_code == 200
     content = _package(client, case)
     assert _restore(client, content).status_code == 200
-    answer = _restore(client, _forged(content, "self_account='SYN-ELSE'", sealed=True))
-    assert answer.status_code == 400, answer.text
+    # The flow still may not turn round; what the withdrawn table called its own side nothing left can tell.
+    turned = "payer_account=payee_account,payee_account=payer_account,payer_name=payee_name,payee_name=payer_name"
+    assert _restore(client, _forged(content, turned, sealed=True)).status_code == 400
+
+
+@pytest.mark.parametrize("own", ["6217000022220002", "现金", "6222****0001"])
+@pytest.mark.parametrize("left", ["both", "second"])
+def test_a_first_table_whose_own_side_is_neither_end_restores(client, make_case, own, left):
+    case, facts = make_case("SYN own is neither end"), "6222000011110001,合成甲,6222000099990003,合成乙"
+    first = _imported(client, case, "file", ("交易时间,本方账号,付款账号,付款户名,收款账号,收款户名,交易金额,余额,币种\n"
+                      f"2026-01-01 10:00:00,{own},{facts},10.00,990.00,CNY\n").encode("utf-8-sig"))
+    second = _imported(client, case, "file", ("交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,余额,币种\n"
+                       f"2026-01-01 10:00:00,{facts},出,10.00,990.00,CNY\n").encode("utf-8-sig"))
+    assert second["rows_dup"] == 1
+    if left == "second":
+        assert client.delete(f"/api/batches/{first['batch_id']}", params={"case_id": case}).status_code == 200
+    answer = _restore(client, _package(client, case))
+    assert answer.status_code == 200, answer.text
+    assert _facts(client, answer.json()["case_id"]) == _facts(client, case)
 
 
 @pytest.mark.parametrize("left", ["both", "both and a copy", "payee and the copy", "payee"])

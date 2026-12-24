@@ -820,8 +820,8 @@ def _feedback_journals(check, paths, unlike):
                     _invalid("反馈包身份摘要缺少流水来源")
                 _, name, account, payer, payee, amount, currency = linked
                 own_name, own_account, own_bank = payer if side == "出" else payee
-                if disposition == "duplicate" and (name, account) != (own_name, own_account) and account in ("", payer[1], payee[1]):
-                    # As in ``_table_journals``: a first import that named no own account, its holder otherwise, or the other end's.
+                if disposition == "duplicate" and (name, account) != (own_name, own_account) and account in ("", own_account):
+                    # As in ``_table_journals``: a first import that named no own account, or its holder otherwise.
                     unlike.add((source_id, path, source_row))
                     name, account = own_name, own_account
                     linked_flows[source_id, number] = (disposition, name, account, *linked[3:])
@@ -1200,7 +1200,7 @@ def _table_journals(check, paths, unlike):
     one of two numbers. A record whose declaration names another counterparty goes to ``unlike`` as
     (source, member, row) and refuses nothing. Two things are no reading of cells and still refuse: a flow that
     pays the other way from the parties its record states, and one whose own side is not the own account of the
-    record's ledger entry, which the import wrote after all of that. A record with neither a ledger entry nor an
+    ledger entry of the record that wrote it, made after all of that (a duplicate knows only its own table). A record with neither a ledger entry nor an
     identity declaration states no parties to compare. Against a digest worked out again on purpose no rule here
     is proof."""
     tables = check.execute("select source_id,parser_version,imported_at,sha256 from import_sources where row_kind='table_record'").fetchall()
@@ -1906,11 +1906,8 @@ def _table_journals(check, paths, unlike):
                     unlike.add((source_id, path, source_row))
                     stated = {**stated, **{field: kept[field] for field in _PARTIES}}
                 if disposition == "duplicate" and any((stated[field] or "") != (kept[field] or "") for field in ("self_account", "self_name")):
-                    # The payment's first import may have named no own account, or written its holder otherwise;
-                    # up to v0.1.17 the books of its two ends shared one flow, which keeps the own side of the first.
-                    if (kept["self_account"] and kept["self_account"] != stated["self_account"]
-                            and {kept["self_account"], stated["self_account"]} != {kept["payer_account"], kept["payee_account"]}):
-                        _invalid("来源记账与保留原始分录不一致")
+                    # The flow keeps the own side its first import wrote, which this record does not know: none, its
+                    # holder otherwise, a card, 现金, or (up to v0.1.17) the other end of the payment.
                     unlike.add((source_id, path, source_row))
                     stated = {**stated, **{field: kept[field] for field in ("self_account", "self_name")}}
                 if flow_id is not None and (ledger_entry["kind"] == "context"
