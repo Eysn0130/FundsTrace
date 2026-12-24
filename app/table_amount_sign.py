@@ -2045,6 +2045,8 @@ def flag_outcomes(books, proven, paired):
         balanced = any(fact.get("balance") is not None for fact in ledger)
         paid = {fact["amount"] for fact in ledger if _plain_flag(fact) and fact["flag"] == "out"}
         notation = minus_is_out and not signs["out", "+"] and not signs["in", "-"] and verdict in {"stand", "rows", "owing", "unshown"}
+        written_minus = any(fact["flag"] == "out" and fact["sign"] == "-" and not fact["held"] and not _says(fact)
+                            for fact in ledger)
         for fact in ledger:
             key = fact["path"], fact["row"]
             if key not in proved:
@@ -2059,7 +2061,9 @@ def flag_outcomes(books, proven, paired):
             elif verdict == "question" or steady and proved[key] == "in" and (not taken_back or plain["out"] > plain["in"] or fact["flag"] == "in"):
                 direction = None
             elif fact.get("reversal") and not proved[key]:
-                direction = _turned(fact["flag"]), "explicit_direction"  # It takes back what its flag names.
+                # It takes back what its flag names, unless the ledger writes every payment 出 with a minus.
+                usual = fact["flag"] == "out" and written_minus and not signs["out", "+"]
+                direction = "out" if usual else _turned(fact["flag"]), "explicit_direction"
             elif minus_is_out and not proved[key] and set(peers) == {"in"}:
                 direction = None
             elif proved[key]:

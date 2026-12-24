@@ -133,13 +133,9 @@ def test_no_free_text_of_a_transaction_changes_a_row_in_any_layout(shape):
     wide = shape in ("sign", "flag")
     for heading in ["备注", *(FREE_HEADINGS if wide else FREE_HEADINGS[-1:])]:
         for note in [*NOTES, *ANYTHING]:
-            # 撤销 beside a flag and a minus names a payment taken back, which no balance here denies: the row counts
-            # the other way and is marked (tests/test_reversal_needs_evidence.py, 2026-12-24).
-            if heading == "备注" and shape == "flag and minus" and table_amount_sign.reversal(note):
-                turned = [(b, a, amount) if number == 3 else (a, b, amount) for number, (a, b, amount) in enumerate(BOOKED, 1)]
-                assert booked(read(content(shaped(shape, heading, {3: note})))) == turned, (heading, note)
-                continue
-            every = heading == "备注"
+            # 撤销 beside a flag and a minus names a payment taken back, unless the other payments show the minus is
+            # the table's way to write one: a ledger of nothing but such rows shows no way.
+            every = heading == "备注" and not (shape == "flag and minus" and table_amount_sign.reversal(note))
             for noted in ({3: note}, *([dict.fromkeys(range(1, 7), note)] if every else [])):
                 assert booked(read(content(shaped(shape, heading, noted)))) == BOOKED, (heading, note, len(noted))
 
