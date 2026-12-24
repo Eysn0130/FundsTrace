@@ -576,3 +576,72 @@ def test_an_asked_for_refresh_waits_for_one_under_way_only_so_long(client, make_
     finally:
         lock.release()
     assert client.post("/api/track/refresh", json={"case_id": cid}).json()["trace_stale"] is False
+
+
+# The program ends while a refresh is under way --------------------------------
+
+def test_a_refresh_ends_between_two_chunks_when_the_program_does(client, database, make_case, monkeypatch):
+    """Nothing is read or written after ``stop``, though it gave up waiting; the next start ends as a complete pass."""
+    import threading
+    import time
+    whole = two_waiting_cases(client, database, make_case, "SYN whole before the end")
+    refreshed(client, whole)
+    expected = canvas(client, database, whole)
+    cid, other = (two_waiting_cases(client, database, make_case, name) for name in ("SYN ended under way", "SYN not begun"))
+    monkeypatch.setattr(tracing, "REFRESH_CHUNK", 1)
+    deciding, go_on, working, calls = threading.Event(), threading.Event(), tracing.rederive, []
+
+    def held(*args, **kwargs):
+        calls.append(args)
+        deciding.set()
+        assert go_on.wait(60)
+        return working(*args, **kwargs)
+    monkeypatch.setattr(tracing, "rederive", held)
+    start = threading.Thread(target=tracing.refresh_all, args=(tracing.ending(),))
+    start.start()
+    assert deciding.wait(60)
+    began = time.monotonic()
+    assert tracing.stop(0.2) is False and time.monotonic() - began < 30
+    go_on.set()
+    start.join(60)
+    assert not start.is_alive() and tracing.stop(0) is True
+    assert len(calls) == 1 and all(graph(client, case_id)["trace_stale"] for case_id in (cid, other))
+
+    monkeypatch.setattr(tracing, "rederive", working)
+    tracing.refresh_all()
+    for case_id in (cid, other):
+        assert graph(client, case_id)["trace_stale"] is False and canvas(client, database, case_id) == expected
+
+
+def test_a_refresh_asked_for_before_the_program_ends_does_not_begin_after_it(client, database, make_case, monkeypatch):
+    import threading
+    cid = two_waiting_cases(client, database, make_case, "SYN asked for, not begun")
+    begun, reads = [], []
+    with monkeypatch.context() as held:
+        held.setattr(threading.Thread, "start", lambda thread: begun.append(thread))
+        end = tracing.ending()
+        tracing.refresh_later(cid)
+    assert tracing.stop(0) is True
+    [later] = begun
+    with monkeypatch.context() as closed:
+        for name in ("transaction", "q", "q_raw"):
+            closed.setattr(database, name, lambda *args, **kwargs: reads.append(args))
+        later.run()
+        tracing.refresh_all(end)
+    assert reads == [] and graph(client, cid)["trace_stale"] is True
+    assert tracing.refresh(cid) is True
+
+
+def test_the_service_ends_its_refreshes_before_the_database_closes(client, monkeypatch):
+    import asyncio
+    from app import main
+    ended = []
+    monkeypatch.setattr(tracing, "refresh_all", lambda end: ended.append(end))
+    monkeypatch.setattr(tracing, "stop", ended.append)
+
+    async def served():
+        async with main.application_lifespan(main.app):
+            pass
+    asyncio.run(served())
+    limit = [item for item in ended if isinstance(item, (int, float))]
+    assert limit == [5]

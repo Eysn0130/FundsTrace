@@ -89,6 +89,7 @@ async def application_lifespan(application):
     from .services import tracing
 
     from . import account_identity
+    ending = tracing.ending()
 
     def refresh():
         # Where the ledger identities are switched on, the cases not read yet are queued for their worker.
@@ -97,11 +98,14 @@ async def application_lifespan(application):
         except Exception as error:
             diagnostics.record("ledger_identity_failed", error=error)
         try:
-            tracing.refresh_all()
+            tracing.refresh_all(ending)
         except Exception as error:
             diagnostics.record("trace_refresh_failed", error=error)
     threading.Thread(target=refresh, name="trace-refresh", daemon=True).start()
     yield
+    # Before the database closes: a refresh of the tracing ends with the steps it is deciding, and its case keeps
+    # waiting for the next start. The host waits 12 seconds in all.
+    tracing.stop(5)
     # The case being read for its ledger identities ends at its next step and stays unread.
     account_identity.stop(10)
 
