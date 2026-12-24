@@ -168,6 +168,59 @@ def _blocks(plan, groups, by_position, actual, records):
     return found
 
 
+def _copied(plan, incoming, by_position, actual, records, file_of, order, taken):
+    """``{position: position}``: rows of a table that one file states twice, the same in every cell (ruling of 2026-12-24).
+
+    The sheets of one workbook are read as two files are: rows of one own account that write the same under the same
+    headings are matched by their count, and a sheet adds what the others lack. Below another heading row of one
+    sheet, or without an own account, only a whole table says as much, and it has to list more than one row.
+    """
+    headed = {document["member_path"]: sorted(document.get("header_rows") or ()) for document in plan["documents"]}
+    tables = defaultdict(list)
+    for group in incoming.values():
+        for row in group:
+            entry = plan["records"][row["_source_row"] - 1]
+            member = entry["member_path"]
+            tables[member, bisect_left(headed.get(member, ()), entry["source_row"])].append(row["_source_row"])
+    if len(tables) < 2:
+        return {}
+    said, whole = {}, {}
+    for (member, region), positions in tables.items():
+        for pos in positions:
+            # A row nothing in the upload is like was not read, and has no copy.
+            original = actual.get((member, records[pos].number)) if pos in records else None
+            if (cells := original_cells(original)) is not None and not records[pos].verified:
+                said[pos] = tuple(map(posting_prints.written, original[2][0])), cells[1], _facts(by_position[pos])
+        if positions and all(pos in said for pos in positions):
+            whole[member, region] = Counter(said[pos] for pos in positions)
+    found = {}
+
+    def match(earlier, positions):
+        free = defaultdict(list)
+        for pos in earlier:
+            free[said[pos]].append(pos)
+        for pos in positions:
+            if pos not in taken and free[said[pos]]:
+                found[pos] = free[said[pos]].pop(0)
+
+    place = lambda table: (order.get(table[0], 0), *table)
+    firsts = defaultdict(list)
+    for table in sorted(whole, key=place):
+        lines = firsts[file_of(table[0]), frozenset(whole[table].items())]
+        if len(whole[table]) > 1 and lines:
+            match(sorted(tables[lines[0]]), sorted(tables[table]))
+        lines.append(table)
+    kept = defaultdict(list)
+    members = defaultdict(list)
+    for member, region in sorted(tables, key=place):
+        members[member] += [pos for pos in sorted(tables[member, region]) if pos in said and pos not in taken and by_position[pos].get("self_account")]
+    for member, positions in members.items():
+        file = file_of(member)
+        match(kept[file], [pos for pos in positions if pos not in found])
+        kept[file] += [pos for pos in positions if pos not in found]
+    return found
+
+
 def _holders(case, accounts):
     """``{account: holder}`` the case registers."""
     return {row["account"]: row["name"] for row in db.q_raw(
@@ -187,9 +240,14 @@ def within(case, plan, incoming, by_position, actual, records, roles, file_of):
     if not groups:
         return {}
     number = lambda pos: records[pos].number
+    order = {entry["member_path"]: turn for turn, entry in enumerate(plan["members"])}
     links = _blocks(plan, groups, by_position, actual, records)
     notes = {pos: f"本行与同表第{number(kept)}行逐格相同，所在的整段在表内重复列出，与该行是同一笔，不新增资金。"
              for pos, kept in links.items()}
+    for pos, kept in _copied(plan, incoming, by_position, actual, records, file_of, order, links).items():
+        links[pos] = kept
+        notes[pos] = (f"本行与同一文件内{'另一张表' if records[pos].member != records[kept].member else '前一张相同的表'}第{number(kept)}行"
+                      "逐格相同，是同一张表再列一遍，与该行是同一笔，不新增资金。")
     alike, holders = {}, set()
     for group in groups:
         found = defaultdict(list)
