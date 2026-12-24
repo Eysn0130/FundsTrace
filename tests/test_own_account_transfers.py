@@ -689,7 +689,7 @@ def test_a_card_with_its_own_ledger_stays_a_party_however_it_is_written(client, 
 
 @pytest.mark.parametrize("says", ["ledger", "account table", "own bank", "other bank", "its own account", "spelled",
                                   "a payment to it", "spelled table", "table without an account", "the row", "no name", "own name", "payer named", "another row",
-                                  "a spaced row", "a dotted row", "a row paying it", "a row it pays"])
+                                  "a spaced row", "a dotted row", "a row paying it", "a row it pays", "its own card"])
 def test_whatever_says_the_card_is_someone_elses_keeps_the_payment(client, database, make_case, says):
     """A pays 300 to OTHER_CARD. The table gives A that card, and another source, of whatever form, does not agree."""
     from test_folder_evidence import accepted, account
@@ -723,7 +723,7 @@ def test_whatever_says_the_card_is_someone_elses_keeps_the_payment(client, datab
         more = [("Other bank", "", "乙", OTHER_CARD)]
     before = _state(client, database, case_id)
     accepted(client, case_id, [("syn/账户.csv", table("account", [account(number, card, bank=bank, **{"账户开户名称": name}) for bank, card, name, number in
-             [(BANK, CARD, "甲", A), (BANK, OTHER_CARD, "甲", A), *more]]))], scope_bank=None)
+             [(BANK, CARD, "乙" if says == "its own card" else "甲", A), (BANK, OTHER_CARD, "甲", A), *more]]))], scope_bank=None)
     assert _state(client, database, case_id) == before and before[3] == []
 
 

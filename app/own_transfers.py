@@ -243,16 +243,20 @@ def _other_cards(connection, where, scope):
                 select f.case_id,f.entity_id,f.account_number number,f.bank,unnest(json_extract_string(f.details_json,'$.reliable_cards[*]')) card
                 from resolution_entities f where f.kind='account' and f.bank<>'' and f.account_number<>''""" + where + """)
             group by case_id,card having count(distinct entity_id)=1
-        ), named as (
-            select case_id,card,min(name) as name from (
+        ), names as (
+            select distinct case_id,card,name from (
                 select case_id,trim(said->>'$.name') as name,unnest([regexp_replace(coalesce(said->>'$.card',''),'[^0-9A-Za-z]','','g'),
                     regexp_replace(coalesce(said->>'$.account',''),'[^0-9A-Za-z]','','g')]) card
                 from (select f.case_id,json_extract_string(f.details_json,'$.resolution_evidence')::json said from import_records f
                       join evidence_sources b on b.case_id=f.case_id and b.source_id=f.source_id and b.active
                       where f.disposition='auxiliary' and contains(f.details_json,'"resolution_evidence"')""" + where + """)
                 where said->>'$.role'='account' and coalesce(trim(said->>'$.name'),'')<>'')
-            group by case_id,card having count(distinct name)=1
-        ) select c.*,n.name from registered c join named n on n.case_id=c.case_id and n.card=c.card""", scope * 2)
+        ), named as (
+            select case_id,card,min(name) as name from names group by case_id,card having count(*)=1
+        ) select c.*,n.name from registered c join named n on n.case_id=c.case_id and n.card=c.card
+          -- The account is the holder's too, by whatever card a table names it.
+          where not exists(select 1 from names a where a.case_id=c.case_id and a.card=regexp_replace(c.number,'[^0-9A-Za-z]','','g')
+            and a.name<>n.name)""", scope * 2)
     # The few cards stand on the right of each join, so what the case says of all its numbers is only passed over.
     for said in ("""select f.case_id,unnest(list_prepend(f.account_number,json_extract_string(f.details_json,'$.cards[*]'))) card,f.account_number number
                     from resolution_entities f where f.kind in ('account','subaccount')""",
