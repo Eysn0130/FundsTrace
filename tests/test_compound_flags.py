@@ -110,6 +110,48 @@ def test_a_row_without_a_currency_among_foreign_flags_is_asked_about():
     assert [row["currency"] for row in plan["rows"]] == ["CNY", "CNY"]
 
 
+def _two_tables(first, below, flags=("借-美元", "贷-美元")):
+    """Rows of 10.00 and 5.00 under NO_CURRENCY, a blank row, then another header and rows of 3.00 and 4.00."""
+    import csv
+    import io
+    text = io.StringIO()
+    write = csv.writer(text).writerows
+    write([NO_CURRENCY, *([*_row(day, amount, flag)[:6], "转账"] for day, amount, flag in zip((1, 2), ("10.00", "5.00"), first)), []])
+    write([below, *([{"收付标志": flag, "交易金额": amount, "交易时间": f"2030-06-0{day} 09:00:00", "本方账号": A, "对方账号": B,
+                      "币种": "USD"}.get(name, "1月1日元旦购汇USD款") for name in below]
+                    for day, amount, flag in zip((3, 4), ("3.00", "4.00"), flags))])
+    plan = table_import.parse(text.getvalue().encode(), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    return [(str(row["amount"]), row["currency"]) for row in plan["rows"]]
+
+
+def test_each_table_of_a_sheet_reads_its_own_flags():
+    moved = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "摘要"]
+    yuan = [("10.00", "CNY"), ("5.00", "CNY")]
+    assert _two_tables(("借", "贷"), moved) == [*yuan, ("3.00", "USD"), ("4.00", "USD")]
+    assert _two_tables(("借-美元", "贷-美元"), moved, ("借", "贷")) == [("10.00", "USD"), ("5.00", "USD"), ("3.00", "CNY"), ("4.00", "CNY")]
+    # The summary, or the currency column, of the later table stands where the first has its flag.
+    for name in ("摘要", "币种"):
+        below = ["交易时间", "本方账号", "对方账号", "交易金额", name, "收付标志"]
+        assert _two_tables(("借", "贷"), below, ("借", "贷"))[:2] == yuan
+
+
+def test_the_same_header_printed_again_is_the_same_table():
+    assert _two_tables(("借-美元", "贷-美元"), NO_CURRENCY, ("借", "贷")) == [("10.00", "USD"), ("5.00", "USD")]
+    assert _two_tables(("借", "贷"), NO_CURRENCY) == [("3.00", "USD"), ("4.00", "USD")]
+
+
+def test_an_unread_foreign_currency_is_the_only_question():
+    record = _parse([_row(1, "10.00", "借-韩元")])["records"][-1]
+    assert record["reason_code"] == "invalid_currency" and table_amount_sign.QUESTION in record["details"]
+
+
+def test_a_currency_column_that_agrees_with_the_flag_needs_no_other():
+    names = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "账户币种"]
+    plan = table_import.parse(_csv(names, [[*_row(1, "10.00", "借-美元")[:5], "USD", "CNY"]]), suffix=".csv",
+                              _amount_sign=True, _structure_reading=True)
+    assert [row["currency"] for row in plan["rows"]] == ["USD"]
+
+
 def test_a_row_of_unknown_currency_turns_no_row_beside_it():
     rows = [_row(1, "10.00", "贷-USD", "110.00"), _row(2, "10.00", "贷", "120.00"), _row(3, "5.00", "待定-USD", "115.00")]
     assert [row["payee_account"] == A for row in _parse(rows)["rows"]][1:] in ([], [False])

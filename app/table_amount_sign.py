@@ -566,11 +566,12 @@ def compound_flag(value):
     """What each part of a flag of several parts writes out (借-人民币, C-贷-CNY, 贷-冲正, 借:转账); None for one part.
 
     currencies: every currency a part names, None among them for one that is foreign and not read (韩元, US$).
-    sided: whether a part is a word or a letter of direction. direction and mark (as marked() reads it): None unless every part is known and none contradicts another, so
+    sided: whether a part is a word or a letter of direction.
+    direction and mark (as marked() reads it): None unless every part is known and none contradicts another, so
     借-待定, 借-未冲正, 贷-冲正:N and C-借-USD leave the direction to the balances."""
-    from .table_import import _CURRENCY, _ISO_CURRENCIES, _format_text_names_other_currency
+    from .table_import import _CURRENCY, _ISO_CURRENCIES, _format_text_names_other_currency, _simplified
     names = {**dict.fromkeys(_ISO_CURRENCIES), **_CURRENCY}
-    text = unicodedata.normalize("NFKC", value or "").strip().upper()
+    text = _simplified(unicodedata.normalize("NFKC", value or "")).strip().upper()
     named = "|".join(re.escape(name) if not name.isascii() else rf"(?<![A-Z]){name}(?![A-Z])"
                      for name in sorted(names, key=len, reverse=True))
     parts = [part for part in _FLAG_PARTS.split(re.sub(f"({named})", r"|\1|", _FLAG_MARKED.sub(r"|\1|", text))) if part]
@@ -588,10 +589,11 @@ def compound_flag(value):
             marks.add(mark)
         elif part in _FLAG_ORDINARY or re.fullmatch(code, part):
             coded = True
+        elif _format_text_names_other_currency(part):
+            currencies.add(None)
+            known &= len(part) <= 4  # 韩元, US$: no more than the currency.
         elif part not in _FLAG_BESIDE:
             known = False  # Neither a word above nor a bank's own code.
-            if _format_text_names_other_currency(part):
-                currencies.add(None)
     # Beside a word of reversal a code may be its answer: 冲正:N, 冲正0.
     known = known and len(sides) == 1 and len(currencies) < 2 and len(marks) < 2 and not (marks and coded)
     return {"direction": next(iter(sides)) if known else None, "mark": next(iter(marks), None) if known else None,
