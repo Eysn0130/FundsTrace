@@ -1,4 +1,4 @@
-"""DuckDB 2.0.1 bounds a left join onto an empty table at no rows (app/duckdb_engine.py).
+"""DuckDB 2.0.1 bounds a left join whose right side cannot match at no rows (app/duckdb_engine.py).
 
 The expected values are counted from the rows each test writes, never read back from the engine.
 """
@@ -15,7 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 ROWS = 500
 # 500 movements in 5 groups, the lowest amount 0: each group sums above 1000, all of them to 124750.
 MOVEMENTS = f"""create table movements as select i id, i % 5 g, i::decimal(18,2) amount from range({ROWS}) t(i)"""
-LOOKUP = "create table endpoints(flow_id bigint,role varchar,entity varchar)"
+# No endpoint has the role asked for: the lookup is empty, or it holds 300 rows of another role.
+LOOKUPS = {
+    "empty": "create table endpoints(flow_id bigint,role varchar,entity varchar)",
+    "other role": "create table endpoints as select i::bigint flow_id,'self' role,'SYN-'||i entity from range(300) t(i)",
+}
 JOINED = """(select m.*,coalesce(e.entity,'') entity from movements m
     left join endpoints e on e.flow_id=m.id and e.role='counter')"""
 STATEMENTS = {
@@ -32,9 +36,9 @@ STATEMENTS = {
 }
 
 
-def _wrong(connection):
+def _wrong(connection, lookup):
     connection.execute(MOVEMENTS)
-    connection.execute(LOOKUP)
+    connection.execute(LOOKUPS[lookup])
     found = {}
     for name, (sql, expected) in STATEMENTS.items():
         rows = len(connection.execute(sql).fetchall())
@@ -43,15 +47,18 @@ def _wrong(connection):
     return found
 
 
-def test_limits_and_judged_sums_hold_over_an_empty_lookup():
+@pytest.mark.parametrize("lookup", LOOKUPS)
+def test_limits_and_judged_sums_hold_over_a_lookup_without_a_match(lookup):
     with duckdb_engine.connect() as connection:
-        assert _wrong(connection) == {}
+        assert _wrong(connection, lookup) == {}
 
 
-def test_the_engine_still_needs_the_switch():
+@pytest.mark.parametrize("lookup", LOOKUPS)
+def test_the_engine_still_needs_the_switch(lookup):
     """Fails with the first engine that counts these right by itself: DISABLED_OPTIMIZERS can then go."""
+    right = {"empty": {"ordered limit"}, "other role": {"ordered limit", "not exists"}}[lookup]
     with duckdb.connect() as connection:
-        assert {"limit", "having", "sum joined"} <= set(_wrong(connection))
+        assert set(_wrong(connection, lookup)) == set(STATEMENTS) - right
 
 
 def _policy(connection):
@@ -108,19 +115,31 @@ def test_money_views_of_a_case_with_no_lookups_answer_by_the_rows_asked_for(data
         assert count("group by payee_account having sum(case when amount>=0 then 1 else 0 end)=10", "payee_account") == 4, view
 
 
-# ``duckdb.connect`` and the module's own shared connection, in Python files and in the Python that
-# scripts and tests hold as text.
-OPENERS = re.compile(r"\bduckdb\s*\.\s*(?:connect|sql|query|execute|cursor|default_connection|from_\w+|read_\w+)\s*\("
-                     r"|\bfrom\s+duckdb\s+import\b|\bimport\s+duckdb\s+as\b")
+# Every way to a connection of the module's own, in Python files and in the Python that scripts and
+# tests hold as text. A test may still replace ``database.duckdb.connect``.
+OPENERS = re.compile(r"\bduckdb\s*\.\s*(?:connect|sql|query|execute|cursor|default_connection|table|view|values|df|arrow"
+                     r"|DuckDBPyConnection|from_\w+|read_\w+)\s*(?P<call>\()"
+                     r"|(?<![.\w])duckdb\s*\.\s*connect\b"
+                     r"|\bfrom\s+duckdb\s+import\b|\bimport\b[^\n;]*\bduckdb\s+as\b"
+                     r"|\b(?:__import__|import_module)\s*\(\s*['\"]duckdb['\"]")
 SUFFIXES = {".py", ".ps1", ".cjs", ".mjs", ".js", ".yml", ".sh"}
 OWNERS = {"app/duckdb_engine.py", "tests/test_engine_defects.py"}
 
 
+def _arguments(text, opening):
+    depth = 0
+    for at in range(opening, len(text)):
+        depth += (text[at] in "([{") - (text[at] in ")]}")
+        if not depth:
+            return text[opening:at + 1]
+    return text[opening:]
+
+
 def _openings(text):
     for found in OPENERS.finditer(text):
-        call = text[found.start():found.start() + 240]
+        call = _arguments(text, found.start("call")).replace('"', "'") if found["call"] else ""
         # A script that must not import the application names the switch itself.
-        if not all(f"'{name}'" in call.replace('"', "'") for name in ("disabled_optimizers", *duckdb_engine.DISABLED_OPTIMIZERS)):
+        if not all(f"'{name}'" in call for name in ("disabled_optimizers", *duckdb_engine.DISABLED_OPTIMIZERS)):
             yield text.count("\n", 0, found.start()) + 1
 
 
@@ -129,8 +148,11 @@ def test_no_connection_is_opened_around_the_switch():
                              capture_output=True, text=True).stdout.splitlines()
     scanned = [name for name in tracked if Path(name).suffix in SUFFIXES and name not in OWNERS and (ROOT / name).is_file()]
     assert {"app/db.py", "app/services/case_database.py", "scripts/test-windows-installer.ps1"} <= set(scanned)
-    assert [f"{name}:{line}" for name in scanned
-            for line in _openings((ROOT / name).read_text(encoding="utf-8", errors="replace"))] == []
+    texts = {name: (ROOT / name).read_text(encoding="utf-8", errors="replace") for name in scanned}
+    assert [f"{name}:{line}" for name, text in texts.items() for line in _openings(text)] == []
+    # The list is one for all connections of an instance, and ``reset`` empties it.
+    assert [name for name, text in texts.items() if name.startswith("app/")
+            and re.search(r"\b(?:set|reset)\s+(?:\w+\s+)?disabled_optimizers\b", text, re.I)] == ["app/db.py"]
 
 
 @pytest.mark.parametrize("text,lines", [
@@ -138,9 +160,15 @@ def test_no_connection_is_opened_around_the_switch():
     ("rows = db.duckdb.sql('select 1')", [1]),
     ("from duckdb import connect", [1]),
     ("import duckdb as engine", [1]),
+    ("import json, duckdb as engine", [1]),
+    ("open_ = duckdb.connect\ncon = open_(path)", [1]),
+    ("engine = __import__('duckdb')", [1]),
+    ("rows = duckdb.values([1])", [1]),
     ("duckdb.connect(path, config={'disabled_optimizers': 'statistics_propagation'})", []),
     ("duckdb.connect(path, config={'disabled_optimizers': 'join_order'})", [1]),
+    ("a = duckdb.connect(path)\nb = duckdb.connect(config={'disabled_optimizers': 'statistics_propagation'})", [1]),
     ("connection = duckdb_engine.connect(path)\nexcept duckdb.Error:", []),
+    ("connect = database.duckdb.connect", []),
 ])
 def test_the_scan_sees_each_way_around_the_switch(text, lines):
     assert list(_openings(text)) == lines
