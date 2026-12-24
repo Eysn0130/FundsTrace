@@ -758,7 +758,7 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
     from . import analysis_snapshot
     from .services import book_scope
     stream = False
-    with analysis_snapshot.case_read_snapshot(case_id):
+    with analysis_snapshot.case_read_snapshot(case_id, book=True):
         if books := book_scope.active:
             books.require_projection(case_id, canvas_id)
         if books is None and frame and re.fullmatch(r"rows-v1(:[0-9a-f]{32})?", frame):
@@ -786,7 +786,7 @@ def canvas_investigation_time(body: canvas_investigation.TimeInvestigationIn):
     # Reopening a saved time window is part of the workbench's first screen.
     # The binding, observed rows and resulting totals must share its snapshot.
     from . import analysis_snapshot
-    with analysis_snapshot.case_read_snapshot(body.case_id):
+    with analysis_snapshot.case_read_snapshot(body.case_id, book=True):
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
         return canvas_investigation.time_projection(
@@ -797,7 +797,7 @@ def canvas_investigation_time(body: canvas_investigation.TimeInvestigationIn):
 def canvas_investigation_playback(body: canvas_investigation.TimeInvestigationIn):
     """Read a window once for its playback: its points in time, and what it states as a whole."""
     from . import analysis_snapshot, canvas_playback
-    with analysis_snapshot.case_read_snapshot(body.case_id):
+    with analysis_snapshot.case_read_snapshot(body.case_id, book=True):
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
         return canvas_playback.start(body, partial(_graph, figures_only=True))
@@ -838,7 +838,7 @@ def _funds_directional(incoming, outgoing):
 def graph_view(body: canvas_investigation.TimeInvestigationIn) -> dict:
     """Read the active business view; viewport culling is never a scope input."""
     from . import analysis_snapshot
-    with analysis_snapshot.case_read_snapshot(body.case_id):
+    with analysis_snapshot.case_read_snapshot(body.case_id, book=True):
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
         return _graph(body.case_id, body.canvas_id, body)
@@ -934,11 +934,11 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
 
     ``figures_only`` leaves out what a time window and its frames do not redraw: source postings, which
     they show none of, and the pending marks, which stay the whole canvas's."""
-    from . import canvas_totals, funds_projection, event_resolution, analysis_snapshot
+    from . import canvas_totals, case_book, funds_projection, event_resolution, analysis_snapshot
     # A counterparty known by name only ends at a grey leaf under its own
     # account (F37): the leaf key stands for the empty side in the drawing and
     # in a view's relation filter, never in the facts.
-    canvas_source, canvas_params = canvas_totals.records(case_id, canvas_id)
+    canvas_source, canvas_params = case_book.selected(*canvas_totals.records(case_id, canvas_id))
     source, params = f"select f.* from ({canvas_source}) f where true", list(canvas_params)
     windowed_sql, windowed_params = "", []
     if view is not None:
