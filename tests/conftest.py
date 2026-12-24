@@ -162,3 +162,19 @@ def pytest_sessionfinish(session, exitstatus):
             db._con.close()
             db._con = None
     _sandbox.cleanup()
+
+
+@pytest.fixture
+def records_read_alone(database):
+    """Every record read by its ID alone counts as reading the whole case counts it: asked when called, and after the test.
+
+    The proofs of cancellation are read for the records asked for only (scoped_flows, db.source_effective_sql)."""
+    def check():
+        for view in ("effective_flows", "effective_visible_flows"):
+            whole = {(row["case_id"], row["id"]) for row in database.q_raw(f"select case_id,id from {view}")}
+            flows = [(row["case_id"], row["id"]) for row in database.q_raw("select case_id,id from flows")]
+            alone = {key for key in flows if database.q_raw(f"select id from {view}_among(?,?)", [key[0], [key[1]]])}
+            assert alone == whole, view
+
+    yield check
+    check()

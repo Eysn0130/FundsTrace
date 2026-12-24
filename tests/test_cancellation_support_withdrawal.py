@@ -11,7 +11,7 @@ from test_table_cancellations import source, transaction
 @pytest.mark.parametrize('archive_first', [False, True])
 @pytest.mark.parametrize('withdraw_proof_first', [False, True])
 def test_live_operation_controls_cancellation_exclusion_and_reopen(
-        client, database, make_case, monkeypatch, archive_first, withdraw_proof_first):
+        client, database, make_case, monkeypatch, records_read_alone, archive_first, withdraw_proof_first):
     cid = make_case('Synthetic revocable cancellation proof')
     rows = [transaction(**{'交易金额': '8.00', '交易余额': '20.00'}),
             transaction(**{'交易时间': '2026-01-01 10:01:00', '交易流水号': 'SYN-REVOKE', '交易金额': '3.21', '交易余额': '16.79'}),
@@ -42,6 +42,7 @@ def test_live_operation_controls_cancellation_exclusion_and_reopen(
         assert len(page['items']) == (3 if count == 1 else 2)
         assert page['funds']['observation_count'] == count
     assert_current(1, '8.00')
+    records_read_alone()  # The ZIP takes back the original of the table imported beside it.
     first, last = ('zip', 'csv') if withdraw_proof_first else ('csv', 'zip')
     assert client.delete(f"/api/batches/{receipts[first]['batch_id']}", params={'case_id': cid}).status_code == 200
     count, total = (2, '11.21') if withdraw_proof_first else (1, '8.00')

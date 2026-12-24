@@ -11,7 +11,7 @@ from test_feedback_package import _archive, _members, _mutate
 from package_formats import layered
 
 # These regressions exercise historical feedback profiles, not new native28 intake.
-pytestmark = pytest.mark.usefixtures("legacy_feedback_reader")
+pytestmark = pytest.mark.usefixtures("legacy_feedback_reader", "records_read_alone")
 
 
 def paired_source(**options):
