@@ -166,8 +166,7 @@ from .cases import ServiceError
 #      (currency, unit, sign, receipt, posting); only a status or outcome column
 #      withholds its row, and only by a failure it records that no other one of its row
 #      contradicts with a success (the balances settle those); a refund counts, a
-#      reversal without its original counts, a hold is told by the balances. A card's
-#      bill without a title or flag is told by its whole table; signs no one can read wait.
+#      reversal without its original counts, a hold is told by the balances.
 #      In a column that asks 是否成功 and writes 1 or 01 for a success, 2 or 02 records none
 #      (amount-sign-reading-v10): the row is not counted unless the balances show that it
 #      moved money. Where no such code stands, only a balance that repeats the one before

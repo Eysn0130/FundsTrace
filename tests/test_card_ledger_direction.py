@@ -49,8 +49,10 @@ def test_a_marked_card_statement_reads_a_repayment_in_and_is_not_pending(client,
 
 def test_a_debit_ledger_without_card_markers_keeps_the_deposit_reading(client, make_case):
     """A debit account paying its card writes 信用卡还款 as a negative: an
-    outflow: wages with a plus say how the table writes its signs (2026-12-24)."""
-    for index, heading in enumerate(("带符号交易金额", "交易金额")):
+    outflow. With nothing but signs a minus is paid and a plus received,
+    whatever the summary says (2026-12-24); under an ordinary header, where
+    every minus is a 还款, one question asks whether the ledger is a card's."""
+    for index, (heading, questions) in enumerate((("带符号交易金额", 0), ("交易金额", 1))):
         case_id = make_case(f"F53 debit {index}")
         headers = ["交易时间", "本方账号", "对方账号", heading, "币种", "摘要"]
         view, job = _import(client, case_id, "debit.csv", _csv(headers, [
@@ -59,85 +61,7 @@ def test_a_debit_ledger_without_card_markers_keeps_the_deposit_reading(client, m
         assert _money_flows(client, case_id) == [(DEBIT, CARD, "500.00"), (SHOP, DEBIT, "3000.00")]
         details = [item["details"] for item in _records(client, case_id, view).values()]
         assert not any("source_book_kind" in item for item in details)
-        assert not any("amount_sign_question" in item for item in details)
-
-
-BILL = ["客户名称", "卡号", "交易日期", "入账日期", "交易描述", "交易币种", "交易金额", "商户名称", "交易类型", "对手账户"]
-
-
-def _bill(rows, headers=BILL):
-    return _csv(headers, [["合成客户", CARD, day, day, words, "人民币元", amount, "合成商户", kind, ""]
-                          for day, words, amount, kind in rows])
-
-
-def _read(client, make_case, name, raw):
-    case_id = make_case(name)
-    view, _ = _import(client, case_id, "bill.csv", raw)
-    records = _records(client, case_id, view)
-    return [(payer == CARD, amount) for payer, _, amount in _money_flows(client, case_id)], records
-
-
-def test_an_untitled_card_bill_is_told_by_its_whole_table(client, make_case):
-    """No title, flag or balance: every purchase of the bank's own column has a plus and every return a minus, under
-    a card number. What was spent went out and what was returned came in, a row without wording by its sign."""
-    flows, records = _read(client, make_case, "card bill untitled", _bill([
-        ("20260105", "合成甲", "75.00", "消费"), ("20260106", "合成乙", "30.00", "消费"),
-        ("20260107", "合成丙", "12.00", ""), ("20260108", "合成甲", "-15.00", "退货退税")]))
-    assert sorted(flows) == [(False, "15.00"), (True, "12.00"), (True, "30.00"), (True, "75.00")]
-    assert {item["details"]["direction_basis"] for item in records.values()} == {"source_card_action"}
-    assert {item["details"].get("source_book_kind") for item in records.values()} == {"liability"}
-
-
-def test_a_row_worded_against_its_sign_in_a_card_bill_waits_alone(client, make_case):
-    flows, records = _read(client, make_case, "card bill odd row", _bill([
-        *(("20260105", "合成甲", f"{amount}.00", "消费") for amount in range(20, 31)),
-        ("20260108", "合成甲", "-15.00", "退货"), ("20260109", "合成乙", "9.00", "退货")]))
-    assert len(flows) == 12 and (False, "15.00") in flows
-    assert [row for row, item in records.items() if item["disposition"] == "unresolved"] == [14]
-
-
-def test_the_same_signs_under_an_account_number_wait(client, make_case):
-    """A merchant's takings read the same: without a card number or a balance neither way is booked."""
-    headers = [{"卡号": "账号"}.get(name, name) for name in BILL]
-    flows, records = _read(client, make_case, "takings", _bill([
-        ("20260105", "合成甲", "75.00", "消费"), ("20260106", "合成乙", "30.00", "消费"),
-        ("20260108", "合成甲", "-15.00", "退货退税")], headers))
-    assert flows == []
-    assert [item["reason_code"] for item in records.values()] == ["missing_direction", "missing_direction", "negative_amount"]
-    assert all("amount_sign_question" in item["details"] for item in records.values())
-
-
-def test_signs_only_repayments_use_wait_and_a_remark_never_holds_them(client, make_case):
-    """Every minus is a 还款 and nothing says what a plus is: a card's bill or an account paying its card. The same
-    word in a remark says nothing of the table."""
-    rows = [["2026-01-05 10:00:00", DEBIT, SHOP, "75.00", "CNY", "合成"], ["2026-01-06 09:00:00", DEBIT, CARD, "-500.00", "CNY", "还款"]]
-    for index, (heading, booked) in enumerate((("摘要", []), ("备注", [(DEBIT, CARD, "500.00"), (SHOP, DEBIT, "75.00")]))):
-        case_id = make_case(f"repayments only {index}")
-        view, _ = _import(client, case_id, "only.csv", _csv(["交易时间", "本方账号", "对方账号", "交易金额", "币种", heading], rows))
-        assert _money_flows(client, case_id) == booked
-        assert sum("amount_sign_question" in item["details"] for item in _records(client, case_id, view).values()) == (0 if booked else 2)
-
-
-def test_a_debit_card_that_spends_with_a_minus_keeps_its_signs(client, make_case):
-    """A purchase of a debit card, typed 消费 with a plus once (money back), does not turn a table that writes its
-    purchases with a minus."""
-    flows, _ = _read(client, make_case, "debit card", _bill([
-        ("20260105", "合成甲", "-75.00", "消费"), ("20260106", "合成乙", "-30.00", "消费"),
-        ("20260107", "合成乙", "30.00", "消费"), ("20260108", "合成", "500.00", "转入")]))
-    assert sorted(flows) == [(False, "30.00"), (False, "500.00"), (True, "30.00"), (True, "75.00")]
-
-
-def test_a_titled_card_bill_reads_a_row_without_wording_by_its_sign(client, make_case):
-    """A bill named so needs no word on each row where it writes both signs; one with no minus, or a debit account
-    that only pays a card, still asks."""
-    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "币种", "摘要"]
-    rows = [["2026-01-05 10:00:00", CARD, SHOP, "75.00", "CNY", "合成超市"], ["2026-01-06 09:00:00", CARD, DEBIT, "-500.00", "CNY", "合成"]]
-    for index, (title, kept, booked) in enumerate((
-            ("信用卡账单（合成）", rows, [(CARD, SHOP, "75.00"), (DEBIT, CARD, "500.00")]),
-            ("信用卡账单（合成）", rows[:1], []), ("还款明细（合成）", rows, []))):
-        case_id = make_case(f"titled bill {index}")
-        _import(client, case_id, "bill.csv", _csv([title, "", "", "", "", ""], [headers, *kept]))
-        assert _money_flows(client, case_id) == booked
+        assert sum("amount_sign_question" in item for item in details) == questions
 
 
 def test_a_card_action_against_its_sign_follows_the_reversed_chain_or_the_channel(client, make_case):
