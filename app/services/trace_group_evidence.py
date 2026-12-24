@@ -14,7 +14,7 @@ _ZONE_HEADING = re.compile(r"时区|時区|時區|时差|時差|偏移|世界[�
                            r"|[东東西]\s*(?:[一二三四五六七八九十]+|[0-9]{1,2})\s*[区區]"
                            r"|(?:标准|標準|当地|當地|本地|北京|香港|台北|澳门|首尔|悉尼|[美欧][东西]|太平洋|格林[威尼]治|纽约|东京|伦敦|新加坡)"
                            r"(?:交易)?[时時][间間]|[时時][间間]\W*(?:北京|香港|当地|本地)"
-                           r"|utc(?!o(?!f)|u)|gmt|zone|(?:local|eastern|central|pacific|mountain|standard|daylight|beijing|hong\s*kong|singapore|china)"
+                           r"|utc|gmt|zone|(?:local|eastern|central|pacific|mountain|standard|daylight|beijing|hong\s*kong|singapore|china)"
                            r"[\s_/-]*(?:(?:transaction|txn|trade|date)[\s_/-]*)?(?:date|time)"
                            r"|offset(?!(?:ting)?[\s_-]*acc)|[+\u2212-](?:0?[0-9]|1[0-4]):[0-9]{2}|[+\u2212-][01][0-9]:?[0-9]{2}"
                            r"|[时時][间間]\W*[+\u2212-]\s*[0-9]|time\W*[+\u2212-]\s*[0-9]|[(\[【]\s*[+\u2212-]\s*[0-9]{1,4}(?:小时)?\s*[)\]】]"
@@ -25,8 +25,10 @@ _ZONE_HEADING = re.compile(r"时区|時区|時區|时差|時差|偏移|世界[�
 def names_a_zone(heading):
     """Whether a heading may speak of a time zone, which no import reads into the times (`_ZONE_HEADING`)."""
     text = unicodedata.normalize("NFKC", str(heading)).casefold()
-    # A bank may space or break a heading between its characters; joined up it loses the word breaks and the sign.
-    return any(_ZONE_HEADING.search(form) for form in (text, re.sub(r"[\s_-]+", "", text)))
+    # A bank may space or break a heading between its characters. Joined up it loses the word breaks and the sign,
+    # and "out c…" or "input c…" would read as UTC.
+    joined = re.sub(r"[op]utc", "", re.sub(r"[\s_-]+", "", text))
+    return any(_ZONE_HEADING.search(form) for form in (text, joined))
 
 
 def _positive_units(value):
