@@ -61,12 +61,14 @@ async def application_lifespan(application):
         # Even the empty default case can be the first one opened. Initialize only
         # missing generations before recovery or refresh can take the writer lock.
         from . import analysis_snapshot
-        from .services import book_scope
+        from .services import book_scope, case_database
         for row in db.q_raw(_CASES_WITHOUT_REVISION):
             if book_scope.active is None or row["id"] == book_scope.active.case_id:
                 with db.transaction():
                     analysis_snapshot.revision(row["id"])
         import_service.recover_interrupted()
+        # What the last run left of the cases it read for questions.
+        case_database.sweep_orphans()
         from .services import import_intake_queue
         try:
             import_intake_queue.sweep(startup=True)  # kept copies of selected files that no entry still needs
@@ -102,6 +104,7 @@ async def application_lifespan(application):
             diagnostics.record("trace_refresh_failed", error=error)
     threading.Thread(target=refresh, name="trace-refresh", daemon=True).start()
     yield
+    case_database.release()
     # The case being read for its ledger identities ends at its next step and stays unread.
     account_identity.stop(10)
 
@@ -345,11 +348,15 @@ def delete_case(case_id: int):
     queue = getattr(app.state, "decision_queue", None)
     if queue is not None:
         queue.drop_case(case_id)
+    # So does the copy on disk that a large case is read from for questions.
+    from .services import case_database
+    case_database.release(case_id)
     result = delete_package_case(case_id)
     from . import canvas_playback
     canvas_playback.forget(case_id)
     if queue is not None:
         queue.drop_case(case_id)  # anything queued while the case was being deleted
+    case_database.release(case_id)
     # The desktop's knowledge base moves the case's library out at once (to the Recycle Bin via Main).
     knowledge = getattr(app.state, "knowledge", None)
     if knowledge is not None:
@@ -751,7 +758,7 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
     from . import analysis_snapshot
     from .services import book_scope
     stream = False
-    with analysis_snapshot.case_read_snapshot(case_id):
+    with analysis_snapshot.case_read_snapshot(case_id, book=True):
         if books := book_scope.active:
             books.require_projection(case_id, canvas_id)
         if books is None and frame and re.fullmatch(r"rows-v1(:[0-9a-f]{32})?", frame):
@@ -765,6 +772,9 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
                       and not result.get("_frame", {}).get("base"))
         else:
             result = _graph(case_id, canvas_id)
+    if books is None and decisions.runtime_present(app.state):
+        from .services.decisions import queue
+        queue.opened(app, case_id, canvas_id, (result.get("analysis_revision"), result.get("membership_digest")))
     headers = {"Cache-Control": "no-store", "Vary": "X-FundsTrace-Graph, Accept"}
     if stream:
         return StreamingResponse(graph_transfer.stream_rows(result),
@@ -779,7 +789,7 @@ def canvas_investigation_time(body: canvas_investigation.TimeInvestigationIn):
     # Reopening a saved time window is part of the workbench's first screen.
     # The binding, observed rows and resulting totals must share its snapshot.
     from . import analysis_snapshot
-    with analysis_snapshot.case_read_snapshot(body.case_id):
+    with analysis_snapshot.case_read_snapshot(body.case_id, book=True):
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
         return canvas_investigation.time_projection(
@@ -790,7 +800,7 @@ def canvas_investigation_time(body: canvas_investigation.TimeInvestigationIn):
 def canvas_investigation_playback(body: canvas_investigation.TimeInvestigationIn):
     """Read a window once for its playback: its points in time, and what it states as a whole."""
     from . import analysis_snapshot, canvas_playback
-    with analysis_snapshot.case_read_snapshot(body.case_id):
+    with analysis_snapshot.case_read_snapshot(body.case_id, book=True):
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
         return canvas_playback.start(body, partial(_graph, figures_only=True))
@@ -831,7 +841,7 @@ def _funds_directional(incoming, outgoing):
 def graph_view(body: canvas_investigation.TimeInvestigationIn) -> dict:
     """Read the active business view; viewport culling is never a scope input."""
     from . import analysis_snapshot
-    with analysis_snapshot.case_read_snapshot(body.case_id):
+    with analysis_snapshot.case_read_snapshot(body.case_id, book=True):
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
         return _graph(body.case_id, body.canvas_id, body)
@@ -927,11 +937,11 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
 
     ``figures_only`` leaves out what a time window and its frames do not redraw: source postings, which
     they show none of, and the pending marks, which stay the whole canvas's."""
-    from . import canvas_totals, funds_projection, event_resolution, analysis_snapshot
+    from . import canvas_totals, case_book, funds_projection, event_resolution, analysis_snapshot
     # A counterparty known by name only ends at a grey leaf under its own
     # account (F37): the leaf key stands for the empty side in the drawing and
     # in a view's relation filter, never in the facts.
-    canvas_source, canvas_params = canvas_totals.records(case_id, canvas_id)
+    canvas_source, canvas_params = case_book.selected(*canvas_totals.records(case_id, canvas_id))
     source, params = f"select f.* from ({canvas_source}) f where true", list(canvas_params)
     windowed_sql, windowed_params = "", []
     if view is not None:
@@ -1710,6 +1720,8 @@ def track_review(body: TrackReviewIn):
         for item in body.trace_reviews:
             if check := trace_route.schedule(app, body.case_id, body.canvas_id, item.anchor_id, expected=item.ticket):
                 checks.append(check)
+        from .services.decisions import queue
+        queue.traced(app, body.case_id)
     return {"ok": True, "checks": checks}
 
 

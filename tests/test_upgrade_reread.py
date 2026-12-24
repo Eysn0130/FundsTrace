@@ -1922,7 +1922,7 @@ def test_two_rows_once_taken_for_a_reversal_by_their_number_count_again_and_are_
                                                        ("5.00", "支", "SYN-LONG-8")]))
     cid = make_case("Synthetic number without evidence")
     with monkeypatch.context() as former:
-        former.setattr(table_amount_sign, "_reversal_pairs", lambda facts, ledgers, taken=(): {
+        former.setattr(table_amount_sign, "_reversal_pairs", lambda facts, ledgers, taken=(), doubts=None: {
             (fact["path"], fact["row"]): 5 - fact["row"] for fact in facts if fact["number"] == "SYN-LONG-7"})
         former.setattr(table_amount_sign, "READING", "amount-sign-reading-v4")
         load(client, cid, text)
@@ -2152,6 +2152,33 @@ def test_memory_failure_keeps_the_case_and_retries_one_original_at_a_time(
     assert database.q_raw("select current_setting('threads') n") == [{"n": 3}]
     assert counted(client, cid) == (3, "150.00")
     assert revert_current(client, cid).status_code == 200
+    assert facts(database, cid) == before
+
+
+def test_a_revert_shown_before_the_ledgers_were_read_still_reverts(client, database, make_case, monkeypatch):
+    """The background reading of which numbers are one ledger moves the revision and writes nothing of the user's: a
+    revert confirmed before it is taken (2026-12-24: it was refused as changed). Any other write still refuses it."""
+    from app import account_identity, analysis_snapshot
+    monkeypatch.setattr(account_identity, "read_later", lambda *a, **kw: None)
+    cid = make_case("SYN revert beside the ledger reading")
+    load(client, cid, HEADER + ROWS)
+    before = facts(database, cid)
+    upgrade(monkeypatch)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    shown = status(client, cid)["revert_revision"]
+    for _ in range(2):
+        with database.transaction(), upgrade_reread.same_write(cid):
+            analysis_snapshot.invalidate(cid, refresh_source_index=False)
+    moved = status(client, cid)["revert_revision"]
+    assert moved and moved != shown
+    ask = lambda revision: client.post(f"/api/v1/cases/{cid}/reread/revert", json={"expected_revision": revision})
+    assert ask("0" * 32).status_code == 409
+    with database.transaction():
+        held = analysis_snapshot.revision(cid)
+        analysis_snapshot.invalidate(cid)
+    assert ask(shown).status_code == ask(moved).status_code == 409
+    database.x("update case_rereads set write_revision=? where case_id=?", [analysis_snapshot.revision(cid), cid])
+    assert held == moved and ask(shown).status_code == 200
     assert facts(database, cid) == before
 
 

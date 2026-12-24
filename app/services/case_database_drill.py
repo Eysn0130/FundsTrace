@@ -1,11 +1,14 @@
 """A grant-local route from a checked observation selection to its exact group, supports and original."""
 from collections import OrderedDict
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 import json
 from uuid import uuid4
 
+import duckdb
+
 from .. import analysis_snapshot, principal_ledger, table_financial
-from . import case_database as database, imports, trace_review
+from . import case_database as database, case_database_check as check, imports, trace_review
 from .cases import ServiceError
 from .decisions import evidence, import_identity
 
@@ -58,17 +61,28 @@ def _has_subquery(expr):
     return isinstance(expr, dict) and (expr.get("class") == "SUBQUERY" or any(map(_has_subquery, expr.values())))
 
 
+@contextmanager
+def _chosen(connection, checked):
+    """The flows a checked selection names, as `chosen_flows`."""
+    _selection(checked)
+    connection.register("chosen_flows", check.execute(connection, checked, "select flow_no from (select 1)").df())
+    try:
+        yield
+    finally:
+        with suppress(duckdb.Error):  # What went wrong before is what is told. The next selection takes its place.
+            connection.unregister("chosen_flows")
+
+
 def _read(snap, page, limit):
     if page.by not in GROUPS and page.group != ():
         raise database.QueryError("group", "请选择所列分组方式。")
     # A group key is rebound as original typed values, including SQL NULL,
     # never parsed from the short display or retyped by the model.
-    with database.checked_read(snap, page.sql) as checked:
-        _selection(checked)
-        params = [checked.tree]
+    with database.checked_read(snap, page.sql) as checked, _chosen(snap.connection, checked):
+        params = []
         selection = """with chosen as (
             select l.*, exists(select 1 from pending_members p where p.flow_no=l.flow_no) pending
-            from ledger_rows l semi join json_execute_serialized_sql(?) f on f.flow_no=l.flow_no
+            from ledger_rows l semi join chosen_flows f on f.flow_no=l.flow_no
         ) """
         if page.group is None:
             # Counterparties are listed largest first within a currency and way, so the first page answers "who most".
@@ -101,6 +115,8 @@ def _read(snap, page, limit):
                 where s.disposition in ('imported','duplicate') and {predicate}
                 order by l.flow_no,s.source_id,s.record_no"""
             params.extend(page.group)
+            if snap.unread:
+                snap.clocks([row[0] for row in snap.connection.execute(sql + " limit ? offset ?", [*params, limit + 1, page.offset]).fetchall()])
         cursor = snap.connection.execute(sql + " limit ? offset ?", [*params, limit + 1, page.offset])
         return [d[0] for d in cursor.description], cursor.fetchall()
 
