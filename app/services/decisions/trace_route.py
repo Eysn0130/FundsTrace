@@ -40,20 +40,24 @@ UNVERIFIED, UNREAD, RIVAL = "peer_unverified", "peer_in_unread_column", "peer_re
 registry.register_reasons({UNVERIFIED, UNREAD, RIVAL}, kind="improvable")
 _OPEN_PEER = {UNVERIFIED: "仍须核对原单上的对方身份。", UNREAD: "原表另有一列可能写着对方，尚待识别。",
               RIVAL: "另一账本有同额反向记录，可能就是对方，尚待核对。"}
-# An unread column is read by its heading, each part of a joint one ("对方户名/备注") by itself.
-_HEADING_PARTS = re.compile(r"[/／、，,；;|（）()及和或与]+")
+# An unread column is read by its heading, each part of a joint one ("对方户名/备注") by itself. In doubt a cell
+# counts as writing the party: only what these say outright to be something else does not.
+_HEADING_PARTS = re.compile(r"[\W_及和或与]+")
 _PARTY_HEADING = re.compile("对方|对手|对端|收款|付款|收方|付方|交易方|交易对象|往来|商户|受益|汇款|转入|转出|他行")
-# It says when, how much or why, not who; or only what kind of party.
-_ASIDE_HEADING = re.compile("金额|余额|币种|时间|日期|摘要|备注|附言|用途|说明|留言")
-_KIND_HEADING = re.compile("方式|方向|标志|标识|类型|类别|状态")
-# A number under these is no account's, unless the heading says account or card as well.
 _ACCOUNT_HEADING = re.compile("[账帐][号户]|卡号")
-_SERIAL_HEADING = re.compile("流水|凭证|传票|日志|批次|订单|单号|序号|编号|客户|柜员|终端|网点|机构|证件|身份证|电话|手机")
-# An account number not written whole: masked by any repeated sign or a single star, its last digits only, or
-# turned into a decimal by a spreadsheet. Read after NFKC, which writes "…" as three dots.
-_PART = re.compile(r"[0-9]{2,}\s*(?:([^\w\s]|[_xX])\1+|[*#])\s*[0-9]{2,}|[0-9]{2,}\s*([*#xX])\2+|([*#xX])\3+\s*[0-9]{2,}"
-                   r"|[0-9]{8,}\s*[*#]|[*#]\s*[0-9]{8,}|(?:尾号|[末后][三四五六3-6]位)\D{0,2}[0-9]{2,}"
-                   r"|[0-9]{15,}\.0+(?![0-9])|[0-9]\.[0-9]+[eE]\+?[12][0-9]")
+_MEMO_HEADING = re.compile("摘要|备注|附言|用途|说明|留言")
+_FIGURE_HEADING = re.compile("金额|余额|发生额|手续费|币种|时间|日期")
+_KIND_HEADING = re.compile("方式|方向|标志|标识|类型|类别|状态")
+_SERIAL_HEADING = re.compile("流水|凭证|传票|日志|批次|订单|单号|序号|编号|行号|客户|柜员|终端|网点|机构|证件|身份证|电话|手机")
+# "收款/付款方式": the first word shares what follows the second.
+_BARE_WAY = re.compile("收款?|付款?|转入|转出|汇款")
+# Signs that stand for digits left out, and words that say only the last ones are written.
+_MASK = re.compile(r"[*#?~•●○◎■□◆◇★☆⋯∗×]|([^\w\s]|[_xX])\s?\1|[0-9][xX][0-9]"
+                   r"|尾(?!款)|末|后.{0,2}位|[0-9]\.[0-9]+[eE]\+?[0-9]{2}")
+# Whole values that are no account's: a decimal amount, a date with its time, a network address.
+_PLAIN_VALUE = re.compile(r"[-+¥]?(?:[0-9]{1,11}|[0-9]{1,3}(?:,[0-9]{3}){1,3})\.[0-9]{1,2}"
+                          r"|(?:19|20)[0-9]{2}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?(?:[ T]*[0-9]{1,2}[:时.][0-9]{2}(?:[:分.][0-9.]+秒?)?)?"
+                          r"|[0-9]{1,3}(?:\.[0-9]{1,3}){3}|[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}")
 # How far apart two books may date one transfer, in days.
 _PEER_DAYS = 3
 
@@ -301,15 +305,18 @@ def _open_peer(row, header, line, own, *, incoming):
             peer + "_account", "raw_" + peer + "_account", peer + "_card", "source_counter_account")):
         return UNVERIFIED
 
-    def names_an_account(value, digits=None):
-        """Whether a cell writes an account number, whole or in part, other than one of our own; that many
-        ``digits`` do, however written."""
-        text, found = unicodedata.normalize("NFKC", value), counterparty_numbers.runs(value)
-        if _PART.search(text) or any(key not in own() for *_, key in found):
+    def writes_a_number(value, digits):
+        """Whether a cell writes a number other than our own, in ``digits`` digits however spelled, or in part."""
+        text = unicodedata.normalize("NFKC", value).strip()
+        if digits > 4 and (_PLAIN_VALUE.fullmatch(text) or counterparty_numbers._dated(text)):
+            return False
+        found = counterparty_numbers.runs(text)
+        if any(key not in own() for *_, key in found):
             return True
         for start, end, *_ in reversed(found):
-            value = value[:start] + value[end:]
-        return digits is not None and sum(map(str.isdecimal, value)) >= digits
+            text = text[:start] + text[end:]
+        count = sum(map(str.isdecimal, text))
+        return count >= digits or count >= 2 and bool(_MASK.search(text))
 
     for index, cell in enumerate(line):
         value = table_import._text(cell["value"]) if cell["present"] else ""
@@ -318,22 +325,35 @@ def _open_peer(row, header, line, own, *, incoming):
         fields = set(cell["fields"])
         if fields & counterparty_numbers.OTHER_END:
             # A name or a bank alone leaves the account unwritten. A bank's own number has 12 digits.
-            if (counterparty_numbers.names_other_end(fields) or names_an_account(value, 4)
+            if (counterparty_numbers.names_other_end(fields) or writes_a_number(value, 4)
                     and not (all("bank" in field for field in fields) and re.fullmatch("[0-9]{12}", value.strip()))):
                 return UNVERIFIED
-        elif not fields and _names_party(header[index]["value"] if index < len(header) else "", value, own, names_an_account):
-            return UNREAD
+        elif fields <= counterparty_numbers.FREE_TEXT:
+            digits = _party_digits(header[index]["value"] if index < len(header) else "", memo=bool(fields))
+            if digits is not None and (writes_a_number(value, digits) if digits else account_keys.spelling_key(value) not in own()):
+                return UNREAD
 
 
-def _names_party(heading, value, own, names_an_account):
-    """Whether a cell of a column the import did not read may write the other party."""
-    parts = [part for part in _HEADING_PARTS.split(heading) if part.strip()] or [""]
-    told = [part for part in parts if not _ASIDE_HEADING.search(part)]
-    if any(_PARTY_HEADING.search(part) and not _KIND_HEADING.search(part) for part in told):
-        return account_keys.spelling_key(value) not in own()
-    if any(_PARTY_HEADING.search(part) or _ACCOUNT_HEADING.search(part) for part in told):
-        return names_an_account(value, 8)
-    return any(not _KIND_HEADING.search(part) and not _SERIAL_HEADING.search(part) for part in told) and names_an_account(value)
+def _party_digits(heading, *, memo=False):
+    """How many digits make a cell of this column the other party's number: 0 when any value names the party,
+    None when none does. ``memo``: the import read the column as free text, which only a part of its heading
+    that asks for the party or an account makes more."""
+    parts = [part for part in _HEADING_PARTS.split(heading) if part] or [""]
+    if _BARE_WAY.match(parts[-1]):
+        parts = [part for part in parts[:-1] if not _BARE_WAY.fullmatch(part)] + parts[-1:]
+    found = []
+    for part in parts:
+        party, account = _PARTY_HEADING.search(part), _ACCOUNT_HEADING.search(part)
+        if _FIGURE_HEADING.search(part) or _MEMO_HEADING.search(part) and not (account or "户名" in part or "名称" in part):
+            continue
+        coded = _KIND_HEADING.search(part) or _MEMO_HEADING.search(part)
+        if party and not coded:
+            found.append(0)
+        elif party or account and not (coded or _SERIAL_HEADING.search(part)) or re.search("[账帐]号|卡号", part) and coded:
+            found.append(4)
+        elif account or not (memo or _SERIAL_HEADING.search(part)):
+            found.append(8)
+    return min(found, default=None)
 
 
 def _opposite(case_id, ids):
@@ -782,7 +802,8 @@ def unnamed_reached(case_id, changed):
     """The rows which name no one, of the steps traced here, that a changed record may answer to, in the form of
     ``tracing.changed_records``: `_recorded_elsewhere` reads every ledger, so a change to another account can
     decide such a step otherwise. It reads the holder of the number a like record names in that number's own
-    ledger too, whatever the amounts and days changed there."""
+    ledger too, whatever the amounts and days changed there; a withdrawal decides every such step again anyway
+    (`tracing._journal_changes`)."""
     waiting = set()
     for row in db.q_raw("""select t.anchor_id,json_extract_string(t.route_receipt_json,'$.unnamed') unnamed,p.candidate_ids
             from trace_requests t left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
