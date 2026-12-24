@@ -420,12 +420,10 @@ def _recorded_elsewhere(case_id, ids):
             rivals.append((row, close, mine["self_account"], {mine["self_name"], mine[close + "_name"]}, mine["id"]))
     if not rivals:
         return set()
-    # The rows of one book share the account and its numbers.
-    own = {account: counterparty_numbers.own_numbers(case_id, SimpleNamespace(id=row_id))
-           for _, _, account, _, row_id in reversed(rivals)}
-    return {row_id for named, (row, close, account, _, row_id) in zip(
+    own = {row_id: counterparty_numbers.own_numbers(case_id, SimpleNamespace(id=row_id)) for *_, row_id in rivals}
+    return {row_id for named, (row, close, *_, row_id) in zip(
                 pair_assessed._naming_others(case_id, [item[:4] for item in rivals]), rivals)
-            if not (named and all(counterparty_numbers.excludes_own(row[key], own[account])
+            if not (named and all(counterparty_numbers.excludes_own(row[key], own[row_id])
                                   for key in (close + "_account", "raw_" + close + "_account")))}
 
 

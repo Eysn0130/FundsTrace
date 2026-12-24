@@ -539,16 +539,24 @@ def _owe(case_id, batch_id, import_id, accounts):
          [case_id, int(batch_id), import_id, json.dumps(sorted(named))])
 
 
+def _mains(case_id):
+    return {row["account"] for row in db.q("select account from effective_main_accounts where case_id=?", [case_id])}
+
+
 def mains_changed(case_id, accounts):
     """Main accounts were marked or unmarked: register and decide again as an import does (Mid of the
     review of d1151cd). The automatic steps are decided again, those of an account no longer main or
-    paid to one are taken off; the marked accounts' steps are registered. Past the limit, the whole
+    paid to one are taken off; the marked accounts' steps are registered. The steps the user traced from an
+    account marked now are decided again too: no change was followed for them while it was none. Past the limit, the whole
     case waits for the background refresh. Returns how many automatic steps it took off."""
     accounts = sorted(set(filter(None, accounts)))
     if not accounts:
         return 0
-    steps = db.q("""select r.canvas_id,r.anchor_id,r.direction,a.payee_account account from trace_requests r
-        join effective_flows a on a.case_id=r.case_id and a.id=r.anchor_id where r.case_id=? and r.origin='auto'""", [case_id])
+    marked = _mains(case_id) & set(accounts)
+    steps = [row for row in db.q("""select r.canvas_id,r.anchor_id,r.direction,r.origin,case when r.direction='target'
+            then a.payee_account else a.payer_account end account from trace_requests r
+        join effective_flows a on a.case_id=r.case_id and a.id=r.anchor_id where r.case_id=?""", [case_id])
+        if row["origin"] == "auto" or row["account"] in marked]
     if len(steps) > BATCH_STEP_LIMIT:
         mark_stale(case_id)
         _owe(case_id, ACCOUNTS_ONLY, None, accounts)
@@ -903,7 +911,7 @@ def watch(case_id, *, waiting=False):
              [case_id, case_id, case_id, accounts, accounts, accounts])
     from .decisions import trace_route
     return {"accounts": accounts, "cards": _cards(case_id, accounts), "kept": _kept_ledgers(case_id, accounts),
-            "rivals": trace_route.rivalled(case_id)}
+            "mains": _mains(case_id), "rivals": trace_route.rivalled(case_id)}
 
 
 def unwatch():
@@ -940,7 +948,9 @@ def _differ(case_id, watched, *, but=None):
         rows = [] if whole else db.q_raw(f"select {ends},trade_time_utc,trade_time from trace_moved where not ends")
         every = {row["account"] for row in db.q_raw(f"""select distinct unnest([{ends}]) account from trace_moved
             where ends or ?""", [whole])} | {account for _, account in watched["cards"] ^ _cards(case_id, accounts)} | (
-                watched["kept"] ^ _kept_ledgers(case_id, accounts))
+                watched["kept"] ^ _kept_ledgers(case_id, accounts)) | (
+                # Main only now: no change was followed for the steps the user traced from it while it was none.
+                _mains(case_id) - watched["mains"])
         moved = {row["account"] for row in db.q_raw(f"select distinct unnest([{ends}]) account from trace_moved where ends or sources")}
     finally:
         with contextlib.suppress(Exception):
