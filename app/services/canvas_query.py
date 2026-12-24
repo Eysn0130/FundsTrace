@@ -88,7 +88,7 @@ class _Task:
                 if (set(params["arguments"]) - {"late", "other"} != {"text"} or type(said) is not str
                         or type(late) is not bool or type(other) is not bool):
                     raise HTTPException(400)
-                if late and not self.facts.blocks:
+                if late and not (self.facts.blocks or self.facts.unfinished or self.facts.unread):
                     return {"content": [{"type": "text", "text": ""}]}
                 if self.facts.used or self.facts.earlier:
                     # The model may write for minutes. What it read is shown only while the books are still the same.
@@ -145,6 +145,14 @@ class _Task:
         except evidence.Unavailable:
             self.closed.set()
             raise HTTPException(409) from None
+        except case_database.QueryError as error:
+            if error.code == "snapshot_closed":
+                self.closed.set()
+                raise HTTPException(409) from None
+            if not self.facts.unread:  # Else the answer says already that nothing could be read.
+                self.facts.unfinished.add(canvas_flows.PAIR)
+            return
+        self.facts.unfinished.discard(canvas_flows.PAIR)
         if pair:
             self._run("case_db_summary", {"payer": pair[0], "payee": pair[1]})
 

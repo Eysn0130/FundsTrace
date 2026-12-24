@@ -951,6 +951,9 @@
     try {
       const { checks } = await api('/api/track/review', { method: 'POST', ...jsonOpts(body), ...observe() });
       if (!live()) return;
+      // The steps were sent after their graph was drawn: let the canvas read the queue once more,
+      // also when none was sent here, since the background may list questions of its own.
+      window.watchGraphAsking?.(context);
       if (!checks.length) { inflightTraceReviews.delete(revoke); return; }
       const positions = new Set(checks.map(item => item.position));
       // Only the host owns the investigation deadline. A slow, still

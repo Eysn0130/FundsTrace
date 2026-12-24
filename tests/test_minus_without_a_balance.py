@@ -192,7 +192,8 @@ def test_the_word_refund_never_changes_how_a_minus_moved(why, rows, expected):
         worded[place - 1][-1] = text
         way, marks = _read(worded)[place][1:3]
         assert way == expected, (why, text)
-        # Beside a word that says so nothing is left to ask.
+        # Beside a word that says so nothing is left to ask. (A second -20.00 after one payment of 20.00 waits where
+        # the first is a refund and is read as paid where it is not: the refund took the only like row.)
         assert bool(marks.get("possible_reversal_pair")) == (expected == "in" and text == "转账"), (why, text)
 
 

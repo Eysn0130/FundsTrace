@@ -36,12 +36,13 @@ def clear(case_id):
 def concerned(case_id):
     """Whether which records are one payment may change a pair of two files."""
     return bool(db.q_raw("select 1 from case_reversals where case_id=? limit 1", [case_id])
-                or any(row["role"] for row in _marked(case_id)))
+                or any(row["role"] or (posting := sign.read_posting(row["posting"])) and posting["offset"]
+                       for row in _marked(case_id) if row["posting"]))
 
 
 def _marked(case_id):
     """The records of active sources that a file left as a reversal without its original, or kept out as a pair, and
-    those it records as not successful, which have no role."""
+    those without a role: a 冲账 without its original, and a row recorded as not successful."""
     return db.q_raw(f"""select r.source_id,r.record_no,r.member_path,r.source_row,r.reason_code in ('{sign.PAIRED}','matched_cancellation') kept,
             json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting,
             json_extract_string(r.details_json,'$.{sign.ROLE_FIELD}') as role,
@@ -49,6 +50,10 @@ def _marked(case_id):
         from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and r.disposition<>'removed' and contains(r.details_json,'"{sign.POSTING_FIELD}"')
           and {active_support_sql('p')} order by r.source_id,r.record_no""", [case_id])
+
+
+def _failed(row):
+    return not row["role"] and not row["offset"]
 
 
 def rebuild(case_id):
@@ -59,10 +64,10 @@ def rebuild(case_id):
     numbers = {_position(row): row["record_no"] for row in kept}
     for row in kept:
         row["partner"] = numbers.get((row["source_id"], row["member_path"], int(row["partner_row"] or 0)), row["record_no"])
-    alone = [row for row in told if not row["kept"] and row["role"] == "reversal"]
+    alone = [row for row in told if not row["kept"] and (row["role"] == "reversal" or row["offset"])]
     if not kept and not alone:
         return False
-    idle = [row for row in told if not row["role"]] if alone else []
+    idle = [row for row in told if _failed(row)] if alone else []
     keys = _keys(case_id)
     accounts = _accounts(case_id, keys, alone, kept, idle)
     if not accounts:
@@ -176,10 +181,14 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
             fact["balance"] = format(flows[balanced["flow_id"]]["balance"], ".2f")
         fact["number"] = fact["number"] or next((flows[link["flow_id"]]["trade_no"] for link in rows
                                                  if flows[link["flow_id"]]["trade_no"]), "")
+        words = [said[key] for link in rows if (key := (link["source_id"], link["record_no"])) in said]
+        if words:
+            # As the row writes it: a minus counted by its flag is a plus among the flows.
+            fact.update({key: words[0][key] for key in ("flag", "sign", "held")})
         fact.update(rows=[((link["source_id"], link["record_no"]), link["flow_id"]) for link in rows],
                     sources={link["source_id"] for link in rows}, own=own,
                     chain_balance=chained(mappings[balanced["source_id"]]), owed=any(link["owed"] for link in rows),
-                    reversal=bool(words := [said[key] for link in rows if (key := (link["source_id"], link["record_no"])) in said]),
+                    reversal=any(not row["offset"] for row in words), offset=any(row["offset"] for row in words),
                     original_number=next((row["original_number"] for row in words if row["original_number"]), ""))
         books[own, fact["currency"]].append(fact)
     for row in (*kept, *idle, *(row for row in alone if (row["source_id"], row["record_no"]) not in met)):
@@ -188,9 +197,9 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
             books[own, row["currency"] or "CNY"].append(_fact(
                 **{key: row[key] for key in ("currency", "amount", "sign", "flag", "time", "midnight", "balance", "number", "held",
                                              "owed", "chain_balance", "sub", "counter_name", "original_number", "reason")},
-                counter=keys.get(row["counter"], row["counter"]), own=own, rows=[(record, None)] if row["role"] and not row["kept"] else [],
-                sources={row["source_id"]}, position=_position(row), record=record, reversal=row["role"] == "reversal",
-                partner=(row["source_id"], row.get("partner")), kept=row["role"] if row["kept"] else None, idle=not row["role"]))
+                counter=keys.get(row["counter"], row["counter"]), own=own, rows=[] if row["kept"] or _failed(row) else [(record, None)],
+                sources={row["source_id"]}, position=_position(row), record=record, reversal=row["role"] == "reversal" and not row["offset"], offset=row["offset"],
+                partner=(row["source_id"], row.get("partner")), kept=row["role"] if row["kept"] else None, idle=_failed(row)))
     # One ledger is money held or money owed whole: what the table of one file shows is so in the others.
     owing = {(keys.get(row["own"], row["own"]), row["currency"] or "CNY") for row in (*kept, *alone) if row["owed"]}
     for book, facts in books.items():
@@ -206,7 +215,7 @@ def _position(row):
 
 def _fact(**known):
     return {"path": "", "header": 0, "status": sign.DECIDED, "reason": None, "refund": False, "doubt": None,
-            "held": False, "column": None, "witness": None, "original_number": "", "owed": False, "kept": None, "idle": False, **known}
+            "held": False, "column": None, "witness": None, "original_number": "", "owed": False, "kept": None, "idle": False, "offset": False, **known}
 
 
 def _of_flow(flow, link, keys):
@@ -264,7 +273,7 @@ def _pairs(facts):
                 for row in fact["rows"]:
                     found[row] = (posting["kept"], certain, *(posting["partner"] if certain else posting["record"]), _flows(fact))
     facts = [fact for fact in facts if id(fact) not in gone]
-    if any(fact["reversal"] and not fact["kept"] for fact in facts):
+    if any(sign._says(fact) and not fact["kept"] for fact in facts):
         printed = [fact for fact in printed if id(fact) not in gone]
         for row, fact in enumerate(printed):
             fact["row"] = row
@@ -272,7 +281,8 @@ def _pairs(facts):
         owing, answered = {("", fact["row"]) for fact in printed if fact["owed"]}, {("", fact["row"]) for fact in facts if fact["kept"]}
         ledgers = sign._Ledgers(facts, {}, owing)
         never, unclear = sign._never_moved(facts, idle, answered) if idle else ({}, set())
-        paired = {**sign._reversal_pairs(facts, ledgers, {*answered, *never, *unclear}), **never}
+        doubts = {}
+        paired = {**sign._reversal_pairs(facts, ledgers, {*answered, *never, *unclear}, doubts), **never}
         if idle:
             left = [fact for fact in idle if ("", fact["row"]) not in never]
             paired.update(sign._undone(facts, left, dict.fromkeys((*paired, *answered)), lambda fact: ("", fact["row"]) not in unclear))
@@ -282,6 +292,12 @@ def _pairs(facts):
             if not fact["sources"] & other["sources"]:
                 for row in fact["rows"]:
                     found[row] = (value["role"], True, *other["record"], _flows(fact) | _flows(other))
+        for mark, row in doubts.items():
+            # A 冲账 that only the party speaks against counts, and is asked about with the row it may take back.
+            fact, other = printed[mark[1]], printed[row]
+            if mark not in paired and not fact["kept"] and not fact["sources"] & other["sources"]:
+                for row in fact["rows"]:
+                    found[row] = ("reversal", False, *other["record"], _flows(fact) | _flows(other))
     return found
 
 
@@ -363,5 +379,7 @@ def note(case_id, flow_id):
     if row["paired"]:
         return (f"本行与《{row['filename']}》第 {row['source_row']} 行是同一对冲正（跨文件配对），"
                 "两条都保留原行，不计入统计和画布。")
+    if not row["reason_code"] or row["reason_code"] not in (sign.PAIRED, "matched_cancellation"):
+        return f"本行可能冲正《{row['filename']}》第 {row['source_row']} 行：{sign.OFFSET_PARTY}；本行照常计入，待判定。"
     return (f"《{row['filename']}》第 {row['source_row']} 行的时间、金额、对方与本行相同，在那份文件里已配成一对冲正；"
             "没有相同的余额或流水号可证明是同一笔，本行照常计入，待判定。")

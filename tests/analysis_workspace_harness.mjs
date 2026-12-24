@@ -1107,3 +1107,19 @@ test('the narrow findings layout never fixes the height of a result cell', () =>
   assert.deepEqual(timing.map(rule => rule.selector), []);
   assert.ok(rules.some(rule => /\.analysis-timing span/.test(rule.selector) && /white-space:\s*nowrap/.test(rule.body)));
 });
+
+test('observations left out for want of a time of day are told apart from those lacking an amount or time', async () => {
+  const h = harness(); await h.ready(); await h.algorithms(['fast_flows']);
+  const shown = async counts => {
+    const value = emptyResult(['fast_flows']); Object.assign(value.fast_flows, counts);
+    h.network(() => value); await h.run('run()');
+    return h.element('results').textContent;
+  };
+  const dateOnly = /694 条流水只写日期或零点，未参与按时刻的分析。/, lacking = /条流水缺少有效金额或时间，未参与分析。/;
+  let text = await shown({ unassessed_observations: 694, date_only_observations: 694 });
+  assert.match(text, dateOnly); assert.doesNotMatch(text, lacking);
+  text = await shown({ unassessed_observations: 696, date_only_observations: 694 });
+  assert.match(text, dateOnly); assert.match(text, /2 条流水缺少有效金额或时间，未参与分析。/);
+  text = await shown({ unassessed_observations: 0, date_only_observations: 0 });
+  assert.doesNotMatch(text, /条流水/);
+});
