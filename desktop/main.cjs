@@ -499,7 +499,9 @@ else {
           if (!menuReady || quitting) return;
           const key = input.key.toLowerCase();
           if (key === 'alt') {
-            if (input.type === 'keyDown' && !input.control && !input.meta && !input.shift) altMenuPending = true;
+            // A held Alt repeats its key-down. Only the press itself arms the
+            // menu, so a repeat cannot arm it again after the mouse was used.
+            if (input.type === 'keyDown' && !input.isAutoRepeat && !input.control && !input.meta && !input.shift) altMenuPending = true;
             if (input.type === 'keyUp') {
               if (altMenuPending) { event.preventDefault(); openMenu(win); }
               altMenuPending = false;
@@ -522,13 +524,21 @@ else {
         };
         if (process.platform !== 'darwin') {
           const cancelAltMenu = () => { altMenuPending = false; };
+          // Alt held while the mouse works is a modifier for that pointer
+          // action (Alt-drag slides an amount along its line on the canvas),
+          // so releasing it afterwards must not open the menu.
+          const pointerUse = (_event, mouse) => { if (mouse?.type === 'mouseDown') altMenuPending = false; };
           contents.on('before-input-event', shortcuts);
           captionContents.on('before-input-event', shortcuts);
+          contents.on('before-mouse-event', pointerUse);
+          captionContents.on('before-mouse-event', pointerUse);
           win.on('blur', cancelAltMenu);
           win.once('closed', () => {
             win.removeListener('blur', cancelAltMenu);
             contents.removeListener('before-input-event', shortcuts);
             captionContents.removeListener('before-input-event', shortcuts);
+            contents.removeListener('before-mouse-event', pointerUse);
+            captionContents.removeListener('before-mouse-event', pointerUse);
           });
         }
         contents.setWindowOpenHandler(({ url }) => {
