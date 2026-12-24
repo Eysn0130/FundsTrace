@@ -342,7 +342,8 @@ def currency_headings(candidates):
 
 
 # Headings that name a unit and not whose. 单位 may also be an employer: what the column holds decides.
-_UNIT_HEADINGS = frozenset(("单位", "單位", "计量单位", "計量單位", "数额单位", "计价单位"))
+_UNIT_HEADINGS = frozenset(("单位", "單位", "计量单位", "計量單位", "数额单位", "计价单位",
+                            "交易单位", "记账单位", "金额计量单位"))
 
 
 # 金额单位：万元, 金额单位(人民币), 单位/元: a unit's heading with the unit or the currency written after it.
@@ -382,10 +383,12 @@ def _counted_in(word):
 def _unit_heading(cell, profile):
     """(the money fields a heading gives a unit to, or () for one that names no field; the word after it, or "")
     of a unit's heading, or None."""
-    match = _UNIT_HEADING.fullmatch(unicodedata.normalize("NFKC", source._text(cell)).strip())
+    # 单 位, 单位(币): a gap in the heading and a bracket that only says money name no other thing.
+    match = _UNIT_HEADING.fullmatch(re.sub(r"(?<=[一-鿿])\s+(?=[一-鿿])", "", unicodedata.normalize("NFKC", source._text(cell)).strip()))
     if match is None:
         return None
     stem, word = source._norm(match[1]), match[2] or match[3] or ""
+    word = "" if word in {"币", "幣"} else word
     fields = tuple(field for field in _MONEY if stem in source._FINANCIAL_ALIASES.get(field + "_unit", ()))
     if not fields and stem not in _UNIT_HEADINGS:
         return None

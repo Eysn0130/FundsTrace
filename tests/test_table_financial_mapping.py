@@ -431,7 +431,7 @@ def test_public_automatic_financial_import_retains_gaps_reimports_and_package(cl
     assert client.get(f"/api/v1/cases/{restored}/sources/{restored_source}/file").status_code == 404
 
 
-@pytest.mark.parametrize("heading", ["单位", "计量单位", "计价单位"])
+@pytest.mark.parametrize("heading", ["单位", "计量单位", "计价单位", "单 位", "单位(币)", "单位（币）", "交易单位", "记账单位", "金额计量单位"])
 @pytest.mark.parametrize("cells,amounts", [
     (("万元", "万元"), ["10000.00", "20000.00"]), (("分", "元"), ["0.01", "2.00"]), (("万元", ""), ["10000.00"]), (("万元", "合成百货"), ["10000.00"]),
     (("元", "元"), ["1.00", "2.00"]), (("", ""), ["1.00", "2.00"]), (("合成百货", "合成贸易公司"), ["1.00", "2.00"]), (("个人", "元"), ["1.00", "2.00"])])
@@ -439,6 +439,15 @@ def test_a_plain_unit_heading_is_read_by_what_its_column_holds(heading, cells, a
     plan = parse(["date", "payer_account", "payee_account", "amount", heading], [
         [f"2026-01-0{day}", "SYN-A", "SYN-B", str(day), cell] for day, cell in enumerate(cells, 1)])
     assert [str(row["amount"]) for row in plan["rows"]] == amounts
+
+
+@pytest.mark.parametrize("heading,cells", [
+    ("工作单位", ("合成万元商行", "合成贸易公司")), ("单位地址", ("合成路1号", "合成路2号")), ("单位电话", ("13000000000", "10000")), ("反馈单位", ("合成银行", "")),
+    ("主体类别", ("单位", "个人")), ("单位性质", ("企业", "个体"))])
+def test_a_heading_about_an_organisation_never_scales_an_amount(heading, cells):
+    plan = parse(["date", "payer_account", "payee_account", "amount", heading], [
+        [f"2026-01-0{day}", "SYN-A", "SYN-B", str(day), cell] for day, cell in enumerate(cells, 1)])
+    assert [str(row["amount"]) for row in plan["rows"]] == ["1.00", "2.00"]
 
 
 def test_a_plain_unit_column_covers_the_split_amounts_and_leaves_a_column_its_own_unit():
