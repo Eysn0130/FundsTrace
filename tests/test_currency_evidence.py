@@ -331,12 +331,12 @@ def test_a_bound_currency_cell_written_in_traditional_cny_books_cny(client, make
     assert funds(client, cid) == CNY_1234
 
 
-def test_a_bound_currency_cell_written_as_hkd_in_traditional_stays_pending(client, make_case):
+def test_a_bound_currency_cell_written_as_hkd_in_traditional_is_never_yuan(client, make_case):
     cid = make_case("Synthetic bound traditional HKD")
     source = register(client, cid, ("plain.csv", _encode([[*HEAD, "币种"], [*FIRST, "港幣"]], ".csv")))
     [row] = _movements(source)
-    assert row["reason_code"] == "invalid_currency"
-    assert funds(client, cid)[0] == 0
+    assert row["reason_code"] == "transaction_valid" and "港幣" in row["details"]["currency_basis"]
+    assert funds(client, cid)[0] == 1 and funds(client, cid) != CNY_1234
 
 
 @pytest.mark.parametrize("heading", ["外币符号", "外币名称", "外币代码", "币符"])

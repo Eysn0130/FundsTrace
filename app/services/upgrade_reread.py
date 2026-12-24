@@ -201,15 +201,15 @@ from .cases import ServiceError
 #      number proves; of one day a reversal pairs with the one payment its balance
 #      returns past though the two name the party differently. (37 to 45 are taken by
 #      changes that enter main beside this one.)
-#  47  table-structure-reading-v13 (ruling of 2026-12-24): a row whose currency cell nobody can read (01, 本外币)
+#  48  table-structure-reading-v13 (ruling of 2026-12-24): a row whose currency cell nobody can read (01, 本外币)
 #      counts, its currency open as written; another currency column or the money heading of the row names it.
-REREAD_GENERATION = 47
+REREAD_GENERATION = 48
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {47: "f8a8f9c3093208036c3e915556938ce1"}
+READINGS_PINNED = {48: "f8a8f9c3093208036c3e915556938ce1"}
 
 
 def readings_digest():

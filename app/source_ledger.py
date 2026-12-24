@@ -521,11 +521,19 @@ def open_currency_twins_sql(case=None):
           select n.*,row_number() over (partition by {keys},currency order by id) nth from (select id,currency,{facts} from flows
             where currency in {known} and exists (select 1 from open_prints) {chosen}) n
           semi join open_prints o using({keys})
+        ), print_pairs as materialized (
+          select o.case_id,o.id flow_id,n.id kept_id,n.currency from open_prints o join named_prints n using({keys},nth)
+        ), print_origins as materialized (
+          -- Each side by its own flow first: joined by source, every record of one would meet every record of it.
+          select p.case_id,p.flow_id,p.kept_id,a.source_id from print_pairs p
+          join flow_sources a on a.case_id=p.case_id and a.flow_id=p.flow_id
+        ), one_original as materialized (
+          select distinct p.case_id,p.flow_id,p.kept_id from print_origins p
+          join flow_sources b on b.case_id=p.case_id and b.flow_id=p.kept_id and b.source_id=p.source_id
         )
-        select o.case_id,o.id flow_id,min(n.id) kept_id from open_prints o join named_prints n using({keys},nth)
-        where not exists (select 1 from flow_sources a join flow_sources b on b.case_id=a.case_id and b.source_id=a.source_id
-          where a.case_id=o.case_id and a.flow_id=o.id and b.flow_id=n.id)
-        group by o.case_id,o.id having count(distinct n.currency)=1"""
+        select case_id,flow_id,min(kept_id) kept_id from print_pairs p
+        anti join one_original s using(case_id,flow_id,kept_id)
+        group by case_id,flow_id having count(distinct currency)=1"""
 
 
 def source_visible_sql(flows="flows", ledger="source_ledger_index", effective="source_effective_flows"):
