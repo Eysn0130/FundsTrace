@@ -238,7 +238,7 @@ def kind_text(cell):
     """A cell of the bank's own kind of posting without a reversal that is one of the kinds it lists beside
     others (平台发起冲正/联机批交易): the label stands on postings of either kind."""
     parts = re.split("[/／、或]", cell)
-    others = [part for part in parts if not reversal(part)]
+    others = [part for part in parts if part.strip() and not reversal(part)]
     return "/".join(others) if len(parts) > 1 and others else cell
 
 
@@ -847,11 +847,12 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         another way, may be the same: the balance returns past it, or it stands just before and no balance is written.
         A 冲账 says less: the balance or the number ties it to the row, which is a doubt where the two plainly name
         two parties."""
-        went = ledgers.went(back) or ledgers.way(back)
+        moved = ledgers.went(back)
+        went = moved or ledgers.way(back)
         before = [] if named(back) else [
             original for original in day if (original["path"], original["row"]) not in taken and not _says(original)
             and ledgers.moment(original) <= ledgers.moment(back)
-            and ledgers.way(original) != went and not ledgers.refuted(original, back) and not ledgers.kept(original, back)
+            and (ledgers.way(original) != went or not moved and original["sign"] != back["sign"]) and not ledgers.refuted(original, back) and not ledgers.kept(original, back)
             and not unlikely(original, back)]
         if not back.get("reversal"):
             before = [original for original in before if tied(original, back) or ledgers.returned(original, back)]
@@ -1177,37 +1178,49 @@ def _one_party(first, second):
     return names[0] == names[1] or party == "counter_name" and len(names[0]) >= 4 and names[1].startswith(names[0])
 
 
-# A subject of the bank's own books, or a bank, named where the counterparty stands: no other person's name.
-_NO_PERSON = re.compile("(?:汇出|汇入|应解|开出)汇款|待(?:处理|清算|结算|划转|核销|销账|销帐|解付|报解)|过渡|暂收|暂付|挂账|挂帐|内部户"
-                        "|(?:银行|支行|分行|分理处|储蓄所|信用社|营业部|[工农中建交招]行)$")
+# A subject of the bank's own books named where the counterparty stands, and a bank: no other person's name.
+_SUBJECT = re.compile("(?:汇出|汇入|应解|开出)汇款|待(?:处理|清算|结算|划转|核销|销账|销帐|解付|报解)"
+                      "|(?:过渡|暂收|暂付|挂账|挂帐|内部)(?:款项?|资金|科目|专?[户戶]|账户|帐户)?$")
+_BANK = re.compile("(?:银行|支行|分行|分理处|储蓄所|信用社|[工农中建交招]行)(?:.*营业部)?$")
 _MASK = re.compile("[*＊×●○□?？某]+")
 
 
 def _party_text(value):
-    """A name or number as compared: width, spaces, case and bracketed notes off."""
-    text = re.sub(r"\s", "", unicodedata.normalize("NFKC", value or "")).casefold()
-    return re.sub(r"\([^()]*\)", "", text) or text
+    """A name or number as compared: width, spaces and case off."""
+    return re.sub(r"\s", "", unicodedata.normalize("NFKC", value or "")).casefold()
+
+
+def _part_of(one, two, ends=False):
+    """Whether one of two texts is the other masked or cut short (ends: a number, to its first or last digits)."""
+    for part, whole in ((one, two), (two, one)):
+        shown = [re.escape(piece) for piece in _MASK.split(part)]
+        if (_MASK.search(part) and re.fullmatch(".*".join(shown), whole)
+                or len(part) >= 4 and (whole.startswith(part) or whole.endswith(part) if ends else part in whole)):
+            return True
+    return False
 
 
 def _may_be_one(first, second):
     """Whether what two rows write of their counterparty may be one: a side blank, masked, cut short, or naming the
-    account itself, a bank or a subject of its books. The account both write decides, else the name."""
-    if any(_NO_PERSON.search(_party_text(fact.get("counter_name")))
-           or fact.get("counter") and _party_text(fact["counter"]) in {_party_text(fact.get("own")), _party_text(fact.get("card"))}
-           for fact in (first, second)):
+    account itself, a bank or a subject of its books. The account both write in full decides, else the name."""
+    names = [_party_text(fact.get("counter_name")) for fact in (first, second)]
+    if (any(map(_SUBJECT.search, names)) or bool(_BANK.search(names[0])) != bool(_BANK.search(names[1]))
+            or any(fact.get("counter") and _party_text(fact["counter"]) in {_party_text(fact.get("own")), _party_text(fact.get("card"))}
+                   for fact in (first, second))):
         return True
-    for key in ("counter", "counter_name"):
-        one, two = _party_text(first.get(key)), _party_text(second.get(key))
-        if not (one and two):
-            continue
-        for part, whole in ((one, two), (two, one)):
-            shown = [re.escape(piece) for piece in _MASK.split(part)]
-            if (_MASK.search(part) and re.fullmatch(".*".join(shown), whole)
-                    or len(part) >= 2 and part in whole and (
-                        key == "counter_name" or len(part) >= 4 and whole.startswith(part) or len(part) >= 4 and whole.endswith(part))):
-                return True
-        return one == two
-    return True
+    one, two = (_party_text(fact.get("counter")) for fact in (first, second))
+    if one and two:
+        if one == two:
+            return True
+        if not _part_of(one, two, ends=True):
+            return False
+    if not all(names):
+        return True
+    # A note in brackets one side leaves out says nothing; 某某(北京)公司 and 某某(上海)公司 are two.
+    bare = [re.sub(r"\([^()]*\)", "", name) or name for name in names]
+    if (bare[0] == names[0]) != (bare[1] == names[1]):
+        names = bare
+    return names[0] == names[1] or _part_of(*names)
 
 
 def _printed(fact):

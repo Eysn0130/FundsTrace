@@ -83,6 +83,9 @@ def _named(paid, back, number=("", ""), balance=("85.00", "105.00")):
     ("a name cut short", ("", "合成甲乙商贸有限公司"), ("", "合成甲乙商贸")),
     ("the bank's own subject", (B, "SYNTHETIC"), ("A000000000000000001", "合成待处理汇出汇款")),
     ("the bank itself", (B, "合成乙"), ("A000000000000000002", "合成银行")),
+    ("the bank's own business hall", (B, "合成乙"), ("A000000000000000002", "合成银行某地分行营业部")),
+    ("a subject at the end of the name", (B, "合成乙"), ("A000000000000000003", "合成暂收款项")),
+    ("a middle part of the name", ("", "某地合成甲乙商贸有限公司"), ("", "合成甲乙商贸")),
 ])
 def test_a_party_written_another_way_is_no_other_party(client, make_case, why, paid, back):
     paired, _, records = _read(client, make_case, _named(paid, back), NAMED)
@@ -90,10 +93,23 @@ def test_a_party_written_another_way_is_no_other_party(client, make_case, why, p
     assert [records[row]["details"]["reversal_role"] for row in (3, 4)] == ["reversed", "reversal"], why
 
 
+def test_a_minus_beside_the_payments_flag_takes_a_masked_party_back(client, make_case):
+    rows = _named(("", "合成乙"), ("", "合*"), ("SYN-LONG-7", "SYN-LONG-7"), ("", ""))
+    rows[2][4:6] = ["-20.00", "出"]
+    paired, _, _ = _read(client, make_case, rows, NAMED)
+    assert paired == {3, 4}
+
+
 @pytest.mark.parametrize("why,paid,back,number,balance", [
     ("two names, the balance back", ("", "合成乙"), ("", "合成丁"), ("", ""), ("85.00", "105.00")),
     ("two accounts, the balance back", (B, "合成乙"), ("6200000000000099999", "合成乙"), ("", ""), ("85.00", "105.00")),
     ("two masked names of other letters", ("", "合成乙"), ("", "测*丁"), ("", ""), ("85.00", "105.00")),
+    ("a longer name of another person", ("", "合成甲乙"), ("", "合成甲"), ("", ""), ("85.00", "105.00")),
+    ("two companies told apart in brackets", ("", "合成科技(甲地)有限公司"), ("", "合成科技（乙地）有限公司"), ("", ""), ("85.00", "105.00")),
+    ("the last digits of the account under another name", ("6200000000000011234", "合成乙"), ("1234", "测试丁"), ("", ""), ("85.00", "105.00")),
+    ("a merchant whose name ends like a branch", ("", "合成乙"), ("", "合成证券营业部"), ("", ""), ("85.00", "105.00")),
+    ("a place whose name holds a subject", ("", "合成乙"), ("", "合成过渡安置中心"), ("", ""), ("85.00", "105.00")),
+    ("two banks", ("", "合成甲银行"), ("", "测试乙银行"), ("", ""), ("85.00", "105.00")),
     ("two names, one number, no balance", ("", "合成乙"), ("", "合成丁"), ("SYN-LONG-7", "SYN-LONG-7"), ("", "")),
 ])
 def test_an_offset_of_plainly_another_party_counts_and_names_the_row_it_may_take_back(
@@ -196,3 +212,9 @@ def test_a_payment_and_its_offset_of_one_moment_printed_the_other_way_round(clie
                 ("09:30:00", "1.00", "出", "104.00", "SYN-6", "转账"))]
     paired, _, records = _read(client, make_case, rows)
     assert {row: int(records[row]["details"]["reversal_pair_row"]) for row in paired} == {3: 4, 4: 3, 5: 6, 6: 5}
+
+
+@pytest.mark.parametrize("cell,kept", [("冲正、", "冲正、"), ("、冲正", "、冲正"), ("冲正/", "冲正/"), ("冲正或", "冲正或"),
+                                       ("冲正、转账", "转账"), ("转账", "转账")])
+def test_a_kind_beside_an_empty_one_stands_alone(cell, kept):
+    assert table_amount_sign.kind_text(cell) == kept
