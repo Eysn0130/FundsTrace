@@ -23,7 +23,7 @@ it('shows original and counted rows even at zero, and does not make the parts me
 
 it('names the duplicates among the counted rows once the import is committed', () => {
   const { container, rerender } = render(<div className="funds-trace"><TableSummary summary={base} complete duplicates={3} /></div>);
-  expect(figures(container).计入笔数).toBe('7其中重复 3');
+  expect(figures(container).计入笔数).toBe('7 其中重复 3');
   expect(figures(container)).not.toHaveProperty('重复');
   rerender(<div className="funds-trace"><TableSummary summary={base} complete duplicates={0} /></div>);
   expect(figures(container).计入笔数).toBe('7');
@@ -31,22 +31,30 @@ it('names the duplicates among the counted rows once the import is committed', (
   expect(figures(container).计入笔数).toBe('7');
 });
 
-it('gives income and expense by currency exactly as the receipt writes them, and nothing when it has none', () => {
-  const totals = { CNY: { in: '90071992547409931234.50', out: '0.10' }, USD: { in: '0.00', out: null }, '': { in: '0.2', out: '0.1' } };
+it('gives income, expense and undirected amounts by currency exactly as the receipt writes them', () => {
+  const totals = { CNY: { in: '90071992547409931234.50', out: '0.10', undirected: '5.00' }, USD: { in: '0.00', out: null }, '': { in: '0.2', out: '0.1', undirected: null } };
   const { container, rerender } = render(<div className="funds-trace"><ReconcileFigures
     summary={{ ...base, currency_direction_totals: totals } as unknown as TableSummaryData} /></div>);
   const row = (label: string) => [...container.querySelectorAll('.ft-reconcile > div')].find(item => item.querySelector('dt')!.textContent === label) as HTMLElement;
-  expect([...row('收入合计').querySelectorAll('dd > span')].map(item => item.textContent))
-    .toEqual(['90,071,992,547,409,931,234.50 CNY', '0.00 USD', '0.20 未标注币种']);
-  // A side the receipt leaves undetermined is not shown as zero; the two decimals are never added up here.
-  expect([...row('支出合计').querySelectorAll('dd > span')].map(item => item.textContent)).toEqual(['0.10 CNY', '0.10 未标注币种']);
-  expect(within(container).queryByText(/0\.30|净/)).toBeNull();
+  const shown = (label: string) => [...row(label).querySelectorAll('dd > span')].map(item => item.textContent);
+  expect(shown('收入合计')).toEqual(['90,071,992,547,409,931,234.50 CNY', '0.00 USD', '0.20 未标注币种']);
+  // A side the receipt could not determine keeps its currency and shows —, never zero.
+  expect(shown('支出合计')).toEqual(['0.10 CNY', '— USD', '0.10 未标注币种']);
+  // Only the currencies that have such an amount; the three are never added up here.
+  expect(shown('未分方向')).toEqual(['5.00 CNY']);
+  expect(within(container).queryByText(/0\.30|5\.10|净/)).toBeNull();
+  expect(container.querySelector('.ft-reconcile-row > span')!.textContent).toBe('导入时');
+  rerender(<div className="funds-trace"><ReconcileFigures summary={{ ...base, currency_direction_totals: { CNY: { in: '1.00', out: '2.00' } } } as unknown as TableSummaryData} /></div>);
+  expect(figures(container)).not.toHaveProperty('未分方向');
   rerender(<div className="funds-trace"><ReconcileFigures summary={base} /></div>);
-  expect(figures(container)).not.toHaveProperty('收入合计'); expect(figures(container)).not.toHaveProperty('支出合计');
-  for (const broken of [null, 'x', { CNY: null }, { CNY: { in: 5 } }]) {
+  for (const label of ['收入合计', '支出合计', '未分方向']) expect(figures(container)).not.toHaveProperty(label);
+  for (const broken of [null, 'x', { CNY: null }, {}]) {
     rerender(<div className="funds-trace"><ReconcileFigures summary={{ ...base, currency_direction_totals: broken } as unknown as TableSummaryData} /></div>);
     expect(figures(container)).not.toHaveProperty('收入合计');
   }
+  // A value of the wrong kind is not read as an amount.
+  rerender(<div className="funds-trace"><ReconcileFigures summary={{ ...base, currency_direction_totals: { CNY: { in: 5, out: '1.00', undirected: 2 } } } as unknown as TableSummaryData} /></div>);
+  expect(shown('收入合计')).toEqual(['— CNY']); expect(figures(container)).not.toHaveProperty('未分方向');
   expect(screen.queryByText('金额格式错误')).toBeNull();
 });
 
@@ -54,7 +62,7 @@ it('stands beside one member\'s report only when that member is the whole file',
   const member = (path: string) => ({ member_path: path, role: 'table', row_count: 1, size_bytes: 1, encoding: 'utf-8', sha256: 'a'.repeat(64) });
   const one = { ...base, members: [member('table.csv')] }, two = { ...base, members: [member('a.csv'), member('b.csv')] };
   const { container } = render(<div className="funds-trace">{memberFigures(one, 'table.csv', 4)}</div>);
-  expect(figures(container).计入笔数).toBe('7其中重复 4');
+  expect(figures(container).计入笔数).toBe('7 其中重复 4');
   for (const none of [memberFigures(one, 'other.csv', 4), memberFigures(two, 'a.csv', 4), memberFigures(base, 'table.csv'), memberFigures(null, 'table.csv'), memberFigures(undefined, 'table.csv')])
     expect(none).toBeUndefined();
 });
