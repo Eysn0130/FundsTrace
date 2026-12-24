@@ -108,10 +108,9 @@ def test_different_issued_numbers_still_add_independent_payments(
 def test_unadopted_first_cannot_gain_a_second_payment_when_manually_confirmed(
         client, database, make_case, measured, monkeypatch, archive):
     case = make_case("SYN new summary evidence")
-    with monkeypatch.context() as off:
-        off.setattr(calibration, "ENTRIES", ())
-        first = _complete(client, case, preview(client, case, _data()))
-        assert first["ok"] == 4
+    monkeypatch.setattr(calibration, "ENTRIES", ())
+    first = _complete(client, case, preview(client, case, _data()))
+    assert first["ok"] == 4
     if archive:
         _, case = export_import(client, case)
     view = preview(client, case, _data(ending="\r\n"))
