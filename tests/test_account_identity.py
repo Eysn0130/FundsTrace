@@ -485,6 +485,28 @@ def _legs(rows):
     return legs
 
 
+@pytest.mark.parametrize("came,went", [(5, 55), (0, 55), (5, 60), (0, 60)])
+def test_money_each_book_took_in_and_passed_on_between_two_common_rows_parts_them(came, went):
+    """Review of 2026-12-24, fifth round: what passes through breaks no balance, also where it comes in at the very
+    second of the common row before it and goes out at the very second of the one after it."""
+    def book(amount, label):
+        rows, at = [], START
+        for number in range(120):
+            stamp = at + timedelta(minutes=number)
+            rows.append((stamp, f"SYN-P-{number % 9}", 900 + 7 * number if number % 2 else -100 - 3 * number, f"SYN-{number}"))
+            if number == 40:
+                rows += [(stamp + timedelta(seconds=came), f"SYN-GUEST-{label}", amount, f"SYN-{label}-IN"),
+                         (stamp + timedelta(seconds=went), "SYN-POOL", -amount, f"SYN-{label}-OUT")]
+        return _legs([(at - timedelta(days=1), "SYN-OWNER", 90000, "SYN-FIRST"), *rows])
+
+    ours, theirs = book(31, "X"), book(47, "Y")
+    assert len(set(ours) & set(theirs)) == 121
+    for sourced in (False, True):
+        assert account_identity.copies(ours, theirs, sourced=sourced).status == "open"
+    # One export alone may lack the two rows: that leaves one book.
+    assert account_identity.copies(ours, [leg for leg in theirs if "-Y-" not in leg.serial]).status == "same"
+
+
 def test_two_accounts_swept_by_one_batch_are_two_ledgers():
     """Review of 2026-12-24: two accounts of one company, credited by one payer and swept to one account at
     the same seconds every day, a batch number on each row. Three debits under equal serials joined them
