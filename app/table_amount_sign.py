@@ -1896,6 +1896,9 @@ def flag_outcomes(books, proven, paired, ledgers):
                     proofs[fact["flag"], bool(fact["held"])][direction] += 1
                     if fact["flag"] == "out" and not fact.get("reversal") and not fact.get("marked"):
                         alike[direction] += 1
+        # Balances that stand before each posting (flagged_books) say nothing of how a row moved.
+        ahead = (not any(moved.get(fact["row"]) for fact in ledger if not fact.get("witness"))
+                 and _stands_before(ledger) >= 3)
         minus_is_out = signs["out", "-"] >= signs["out", "+"]
         # A minus takes a payment back only where the table writes its payments without one: more of them,
         # and a balance that proves one of those paid.
@@ -1917,7 +1920,7 @@ def flag_outcomes(books, proven, paired, ledgers):
                       and not fact.get("kind_refund"))
             # The balances about it say that it was received, though they do not prove it: it was not paid.
             ways = (ledgers.closes(fact) if fact["flag"] == "out" and not proved[key] and not fact.get("reversal")
-                    and fact["time"] is not None and verdict != "unshown" else set())
+                    and fact["time"] is not None and verdict != "unshown" and not ahead else set())
             received = (fact["flag"] == "out" and not proved[key] and not fact.get("reversal") and fact["time"] is not None
                         and (moved.get(fact["row"]) == {"in"} or ways == {"in"}))
             # The balances say that some of the open rows about it came back, not which.
