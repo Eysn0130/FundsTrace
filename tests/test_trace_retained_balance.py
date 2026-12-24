@@ -486,10 +486,13 @@ def test_steps_decided_together_answer_as_each_does_from_the_views(client, make_
     for room, copied in ((0, False), (sizes[0], True)):
         with monkeypatch.context() as patch:
             patch.setattr(ledger_navigation, "_copy_room", lambda: room)
+            made, drop = [], ledger_navigation._drop
+            patch.setattr(ledger_navigation, "_drop", lambda name: (made.append(db.q_raw(f"select count(*) n from {name}")[0]["n"]), drop(name)))
             with db.transaction(), ledger_navigation.one_reading():
                 assert answers() == expected
                 assert bool(db.q_raw(held)) is copied
-                assert all(db.q_raw(f"select count(*) n from temp.{row['table_name']}")[0]["n"] <= room for row in db.q_raw(held))
+            # None is made too large and dropped again: in a transaction it would keep its memory.
+            assert bool(made) is copied and all(size <= room for size in made)
         assert not db.q_raw(held)
 
 

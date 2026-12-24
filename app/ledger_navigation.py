@@ -407,16 +407,14 @@ def _flows(case_id, account, view="effective_flows", ids=()):
             oldest = next(iter(_reading.tables))
             _drop(_reading.tables.pop(oldest))
             del _reading.kept[oldest]
-        if not (room := _copy_room()):
+        # Counted before it is copied: in a transaction, a copy made too large would keep its memory.
+        own = "where case_id=? and (self_account=? or payer_account=? or payee_account=?)"
+        values = [case_id, account, account, account]
+        if not (room := _copy_room()) or db.q_raw(f"select count(*) n from {view} {own}", values)[0]["n"] > room:
             return view
         _reading.made += 1
         name = f"temp.trace_read_{_reading.made}"
-        db.con().execute(f"""create or replace temp table {name} as select * from {view}
-            where case_id=? and (self_account=? or payer_account=? or payee_account=?) limit {room + 1}""",
-                         [case_id, account, account, account])
-        if db.q_raw(f"select count(*) n from {name}")[0]["n"] > room:
-            _drop(name)
-            return view
+        db.con().execute(f"create or replace temp table {name} as select * from {view} {own}", values)
         _reading.tables[key] = name
         return name
     table = _once(key, copy)
