@@ -199,7 +199,6 @@ _ENDS = tuple(f"{side}_{what}" for side in ("counter", "payer", "payee") for wha
 
 
 _CLOCK = re.compile(r"[0-9]{1,2}[:时][0-5][0-9]|[0-9]{14}")
-_NAMES = tuple(f"{side}_name" for side in ("self", "counter", "payer", "payee"))
 _LABEL = re.compile("^[一-鿿]{0,6}(?:时间|日期|期间|人|员|单位|机构|网点|柜员号?|账号|户名|编号|验证码|余额|总额|合计|发生额)[:：]?$")
 _SUMMED = re.compile("(?:总额|總額|总计|总数|合计|小计|累计|发生额|余额|过次页|承前页)$")
 _DATE_WORDS = re.compile("[年月日号时点分秒上下午早晚星期周]")
@@ -214,8 +213,9 @@ def line_kind(row, candidates, column=None):
     lies between scales nothing and holds the table for a question.
 
     A posting shows itself by its time and its amount with one thing more (a side, a number, a balance, decimals,
-    a sign, a clock), by one of the two beside a side and a number, or, broken, by a number of its own or of the
-    other side beside anything else read. A total, or words where the time belongs, is none."""
+    a sign, a clock); broken, by a side beside an account or a number of its own, or by its time or its amount
+    beside the other party's account or both its account and its number. A total, or words where the time belongs,
+    is none."""
     reading = source.table_structure_reading
 
     def cells(*fields):
@@ -258,20 +258,18 @@ def line_kind(row, candidates, column=None):
                             or isinstance(value, datetime.time) or _CLOCK.search(text(cell)) for cell in times)
     amounts = cells(*_MOVEMENT)
     valued = any(map(money, amounts))
-    if not (timed and valued):
-        words = {item["index"] for field in ("summary", "channel", *_NAMES) for item in candidates.get(field, ()) if "index" in item}
-        if any(_LABEL.search(text(cell)) for index, cell in enumerate(row) if index != column and index not in words):
-            return "unclear"  # 打印时间 or 期末余额 in the first column, beside a number: a footer's line
-    named = linked or any(map(number, cells("self_account", "self_card")))
-    balanced = any(map(money, cells("balance")))
-    # A date beside a bare count (2026-08-01, 4) shows nothing more than a footer does.
-    if (timed and valued and (clocked or named or side or balanced
-                              or any(re.search(r"[.][0-9]|^[-+(]|-$", text(cell)) for cell in amounts))
-            or (timed or valued) and side and named
-            or clocked and (named or side)
-            or linked and (timed or valued or side)):
-        return "posting"
-    return "unclear"
+    placed = {item["index"] for items in candidates.values() for item in items if "index" in item}
+    if not (timed and valued) and column != 0 and 0 not in placed and _LABEL.search(text(row[0])):
+        return "unclear"  # 打印时间 or 期末余额 where the rows write their number: a footer's line
+    if timed and valued:
+        # A date beside a bare count (2026-08-01, 4) shows nothing more than a footer does.
+        balanced = any(map(money, cells("balance")))
+        whole = (clocked or linked or side or balanced or any(map(number, cells("self_account", "self_card")))
+                 or any(re.search(r"[.][0-9]|^[-+(]|-$", text(cell)) for cell in amounts))
+        return "posting" if whole else "unclear"
+    # A footer can write a time, an amount, an account or a number, but no side and no other party.
+    other, own, serial = (any(map(number, cells(*fields))) for fields in (_ENDS, ("self_account", "self_card"), ("trade_no",)))
+    return "posting" if side and (other or own or serial) or (timed or valued) and (other or own and serial) else "unclear"
 
 
 def stated_amounts(candidates):
@@ -304,12 +302,9 @@ def outweighed(row, column, candidates, headings):
         isinstance(value, str) and (_statement(value) or ("",))[0] in {"本行", "本笔"})
 
 
-def currency_headings(candidates, rows=()):
+def currency_headings(candidates):
     """``candidates`` with a heading that writes a currency and no unit (交易金额(人民币), 交易金额(CNY)) read as one
-    that writes no unit: yuan unless a unit column or a note states another, which then is no contradiction (v3).
-
-    ``currency_only`` marks those a blank unit cell leaves in yuan: not where the unit column writes another unit
-    on any of ``rows`` (a merged or once-written 万元 may be meant for all)."""
+    that writes no unit: yuan unless a unit column or a note states another, which then is no contradiction (v3)."""
     if unit_statement_reading.version() < 3:
         return candidates
     def read(item):
@@ -317,13 +312,63 @@ def currency_headings(candidates, rows=()):
                 or not re.search(r"(?:人民[币幣]|rmb|cny)\s*[)）\]】]?\s*$", source._text(item.get("source_name")), re.I)):
             return item
         return {**item, "unit": "元/默认基础单位", "unit_currency": "CNY", "currency_only": True}
-    found = {field: [read(item) for item in items] if field in _MONEY else items for field, items in candidates.items()}
-    for field in found.keys() & set(_MONEY):
-        columns = [item["index"] for item in found.get(field + "_unit", ()) if "index" in item]
-        if columns and any(item.get("currency_only") for item in found[field]) and any(
-                index < len(row or ()) and (word := source._unit_token(source._raw(row[index]) or "")) and source._UNIT.get(word) != 1
-                for row in rows for index in columns):
-            found[field] = [{**item, "currency_only": False} for item in found[field]]
+    return {field: [read(item) for item in items] if field in _MONEY else items for field, items in candidates.items()}
+
+
+def blank_units(candidates, headers, rows, profile, seen):
+    """``candidates`` whose unit columns say what a blank unit cell of the table takes, as ``blank`` (v3).
+
+    A blank cell only says nothing was entered there (the user's ruling of 2026-12-24). Where every other posting
+    of the column writes one unit, in a merged cell or once, the blank ones take it; where they write several, or
+    only a line that is no posting writes one, ``blank`` is empty and those rows wait. A column blank throughout
+    is no unit column at all. The pages of ``rows`` that print these ``headers`` again are one table,
+    read once for all in ``seen``."""
+    columns = {field: [item["index"] for item in items if "index" in item]
+               for field, items in candidates.items() if field.endswith("_unit") and field[:-5] in _MONEY}
+    if unit_statement_reading.version() < 3 or not any(columns.values()):
+        return candidates
+    heading = tuple(source._text(cell) for cell in headers)
+
+    def dated_amount(row):
+        """Whether a line that is no posting may still be booked: words in its unit cell then count."""
+        return (not any(source.table_structure_reading.total_cell(source._text(cell)) for cell in row)
+                and any(source._time(row[item["index"]]) is not None for item in candidates.get("trade_time", ())
+                        if "index" in item and item["index"] < len(row))
+                and any(source._money_cell(row[item["index"]]) for field in _MOVEMENT for item in candidates.get(field, ())
+                        if "index" in item and item["index"] < len(row) and source._text(row[item["index"]])))
+    if heading not in seen:
+        inside, posted, spoken = False, {}, {}
+        for row in rows:
+            if not row:
+                continue
+            if tuple(source._text(cell) for cell in row) == heading:
+                inside = True
+                continue
+            if inside and source._later_header(row, candidates, profile):
+                inside = False
+            if not inside:
+                continue
+            for index in {index for found in columns.values() for index in found if index < len(row)}:
+                word = source._unit_token(source._raw(row[index]) or "")
+                if word and line_kind(row, candidates, index) == "posting":
+                    posted.setdefault(index, set()).add(word)
+                elif word in source._UNIT or word in MINOR_UNITS or word and dated_amount(row):
+                    spoken.setdefault(index, set()).add(word)
+        seen[heading] = posted, spoken
+    posted, spoken = seen[heading]
+
+    def meaning(word):
+        return MINOR_UNITS.get(word) or ("CNY", source._UNIT[word]) if word in source._UNIT or word in MINOR_UNITS else (word, None)
+    found = dict(candidates)
+    for field, places in columns.items():
+        words = set().union(*(posted.get(index, ()) for index in places))
+        others = set().union(*(spoken.get(index, ()) for index in places))
+        if not words | others:
+            del found[field]
+            continue
+        one = words and len({meaning(word) for word in words | others}) == 1 and meaning(min(words))[1] is not None
+        # 元 beside 人民币元 is one unit; the plainer word adds no currency the row itself does not write.
+        found[field] = [{**item, "blank": min(words, key=lambda word: (len(word), word)) if one else ""} for item in candidates[field]]
     return found
 
 
@@ -547,14 +592,14 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         return {item["index"] + 1 for field, items in mapping.items() if field != "summary" for item in items
                 if "index" in item}
     mapped = {first + 1: mapped_columns(initial)}
-    maps = {first + 1: initial}
+    maps, seen = {first + 1: initial}, {}
     for pos in range(first + 2, len(rows) + 1):
         row = rows[pos - 1]
         if not row or included is not None and pos not in included:
             continue
         if pos in sections or source._later_header(row, candidates, profile):
             boundaries.append(pos)
-            candidates = currency_headings(source._candidates(row, profile))
+            candidates = blank_units(currency_headings(source._candidates(row, profile)), row, rows, profile, seen)
             scalar_columns[pos] = unit_columns(candidates)
             record_scopes[pos] = record_columns(candidates)
             mapped[pos] = mapped_columns(candidates)

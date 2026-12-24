@@ -258,7 +258,7 @@ def _witness(region, column, order, days, booked):
 
     def beside(stated, sure):
         # Rows whose two readings are one day speak for neither.
-        told = [(index, day) for index, day in stated if day and days[order][index] != days[other][index]]
+        told = [(index, day) for index, day in stated if day and days[order][index] and days[order][index] != days[other][index]]
         near = {each: sum(abs((days[each][index] - day).days) <= _NEAR_DAYS for index, day in told) for each in days}
         if near[other]:
             votes.append(False)
@@ -280,7 +280,7 @@ def _witness(region, column, order, days, booked):
     if around and around != order:
         votes.append(False)
     for start, end in _periods(region):
-        inside = {each: all(start <= day <= end for day in days[each]) for each in days}
+        inside = {each: all(start <= day <= end for day in days[each] if day) for each in days}
         if not inside[order]:
             votes.append(False)
         elif not inside[other]:
@@ -292,11 +292,13 @@ def _chain_order(region, roles, combination, factors, column):
     """(order, the months its telling places fall in, both readings' stamps) of a wholly undecided
     date column where the chain leaves exactly one order that never runs back, or None."""
     texts = [str(text or "").strip() for text in region.cells.get(column, ())]
-    parts = [table_time_formats.day_month_parts(text) for text in texts]
-    if not all(parts) or any(max(pair) > 12 for pair in parts):
+    # A blank cell writes no day: it neither speaks for an order nor stops one.
+    parts = [table_time_formats.day_month_parts(text) for text in texts if text]
+    if not parts or not all(parts) or any(max(pair) > 12 for pair in parts):
         return None
-    stamps = {order: [table_import._time(text, day_month=order) for text in texts] for order in ("dmy", "mdy")}
-    if any(stamp is None for each in stamps.values() for stamp in each):
+    stamps = {order: [table_import._time(text, day_month=order) if text else None for text in texts]
+              for order in ("dmy", "mdy")}
+    if any(stamp is None for each in stamps.values() for text, stamp in zip(texts, each) if text):
         return None
     proof = _prove(region, roles, combination, factors)
     if proof is None:
@@ -304,6 +306,8 @@ def _chain_order(region, roles, combination, factors, column):
     keys, last = [roles[name] for name in ("self_account", "currency") if name in roles], {}
     back, places = {"dmy": 0, "mdy": 0}, {"dmy": [], "mdy": []}
     for index in range(len(texts)) if proof.order == "forward" else reversed(range(len(texts))):
+        if not texts[index]:
+            continue
         account = tuple(region.cells[key][index] for key in keys)
         if (before := last.get(account)) is not None:
             runs = {order: stamps[order][index] >= stamps[order][before] for order in stamps}
@@ -324,7 +328,7 @@ def _day_order(region, roles, combination, factors, column, booked):
     if told is None:
         return None
     order, places, stamps = told
-    witness = _witness(region, column, order, {each: [stamp.date() for stamp in stamps[each]] for each in stamps},
+    witness = _witness(region, column, order, {each: [stamp and stamp.date() for stamp in stamps[each]] for each in stamps},
                        booked(factors) if booked else {})
     many = len(places) >= DAY_PLACES and len(set(places)) >= DAY_MONTHS
     return order if witness or witness is None and many else None

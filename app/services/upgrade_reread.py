@@ -146,7 +146,7 @@ from .cases import ServiceError
 #      Newest first, a total is told from a payment by the balances also where
 #      every flag of its ledger stands against them; one above every posting is held.
 #      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
-#  31  region readings settled at upload (decisions/import_readings.py): units, day orders and heading rows the
+#  36  region readings settled at upload (decisions/import_readings.py): units, day orders and heading rows the
 #      whole table bears out; a table lacking only its time or its amount keeps its heading row, so that
 #      column can be asked of the models and chosen by the user. One whose heading row was not found is read again.
 #      table-structure-reading-v11 (F84): freeze, feedback and rights material whose lines have another number
@@ -155,13 +155,13 @@ from .cases import ServiceError
 #      and the values together; one query-account column with no other account is the own one. A row of amount 0
 #      whose balance is proved not to move is settled without its direction or status.
 #      A broken posting's remark holds no table; (人民币) or (CNY) in a heading names a currency, no unit.
-REREAD_GENERATION = 31
+REREAD_GENERATION = 36
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {31: "5257e5e8bf7110a48468bddd6bda788c"}
+READINGS_PINNED = {36: "5257e5e8bf7110a48468bddd6bda788c"}
 
 
 def readings_digest():
@@ -1128,7 +1128,7 @@ def _new_mapped_column(preview, old):
 
 
 def _headings(case_id, preview, surface):
-    """The preview with the heading rows a new upload is given by rule (generation 30)."""
+    """The preview with the heading rows a new upload is given by rule (generation 36)."""
     from .decisions import import_queue
 
     if surface != "v1" or not preview.get("table_summary"):

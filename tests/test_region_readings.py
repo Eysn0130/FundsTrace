@@ -477,9 +477,10 @@ def test_a_yuan_written_in_the_currency_column_is_a_unit_in_either_script(cell):
 
 @pytest.mark.parametrize("heading,booked", [
     ("款项", ["5.00", "7.00"]), ("款项(元)", ["5.00", "7.00"]), ("款项(万元)", ["50000.00", "70000.00"]), ("款项万元", ["50000.00", "70000.00"]),
-    ("款项人民币", ["5.00", "7.00"]), ("款项(人民币)", ["5.00", "7.00"]),
+    ("款项人民币", ["5.00", "7.00"]), ("款项(人民币)", ["5.00", "7.00"]), ("款项(本币)", ["5.00", "7.00"]), ("参加元旦款项", ["5.00", "7.00"]),
+    ("外币折人民币款项", ["5.00", "7.00"]),
     *((heading, []) for heading in ("款项(美元)", "款项(千)", "款项(USD)", "款项美元", "款项(单位)", "美元款项", "款项(US$)", "款项($)", "款项(HK$)", "款项USD",
-                                    "款项(k)", "万元款项", "款项亿元", "款项百万元", "款项(千美元)"))])
+                                    "款项(k)", "款项万", "万元款项", "款项亿元", "款项百万元", "款项(千美元)"))])
 def test_a_named_amount_column_is_read_on_the_scale_its_heading_writes(heading, booked):
     """A unit or a currency the rules do not read holds the rows; it is never taken for yuan."""
     head = tuple({"交易时间": "本笔时间戳", "交易金额": heading}.get(name, name) for name in NOTED)
@@ -530,3 +531,13 @@ def test_a_foreign_amount_column_needs_the_currency_the_table_writes(heading):
     assert _rows(_read(_table(head, *rows), header_rows={"table.csv": [1]}, model_columns=chosen), "table.csv")[1] == []
     plan = _read(_table((*head, "币种"), *((*row, "USD") for row in rows)), header_rows={"table.csv": [1]}, model_columns=chosen)
     assert [(str(row["amount"]), row["currency"]) for row in plan["rows"]] == [("5.00", "USD"), ("7.00", "USD")]
+
+
+@pytest.mark.parametrize("heading,cells,booked", [
+    ("外币款项", ("USD", ""), ["USD"]), ("原币款项", ("", ""), []), ("折人民币款项", ("USD", "USD"), []), ("外币折人民币款项", ("USD", "CNY"), ["CNY"]),
+    ("本币款项", ("USD", ""), ["CNY"]), ("款项", ("USD", ""), ["USD", "CNY"])])
+def test_the_currency_a_chosen_heading_names_is_not_overruled_by_the_column(heading, cells, booked):
+    head = (*tuple({"交易时间": "本笔时间戳", "交易金额": heading}.get(name, name) for name in NOTED), "币种")
+    plan = _read(_table(head, *((*_record(f"{n}.00", f"N{n}", ""), cell) for n, cell in enumerate(cells, 1))), header_rows={"table.csv": [1]},
+                 model_columns={("table.csv", 1): {"trade_time": (2, "manual_override"), "amount": (3, "manual_override")}})
+    assert [row["currency"] for row in plan["rows"]] == booked

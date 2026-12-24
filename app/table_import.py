@@ -1532,7 +1532,7 @@ _AMOUNT_HEADING_TAIL = re.compile(r"(?:金额|额|amount|balance|汇率|rate)\S{
 _CURRENCY_SIGN_HEADING = re.compile(r"(?:原|交易|外|本|记账|结算)?币(?:符号?|名称|代码|简称)")
 _PLACEHOLDER_CURRENCY = re.compile(r"[-—–_]*|无|無|156")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
-DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row", "zero_basis",
+DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row", "zero_basis", "unit_basis",
                             table_structure_reading.TOTAL_QUESTION_FIELD, identity_complement.COLUMNS_FIELD,
                             identity_complement.CONFLICT_FIELD, identity_complement.BALANCE_FIELD,
                             # The proof of a row written as a same-ledger repeat (I7).
@@ -6538,12 +6538,14 @@ def _financial_candidates(row, candidates):
             continue
         tokens = [_unit_token(_value(row, item)) for item in unit_columns
                   if _text(_value(row, item))]
+        # What the column's other rows say of a blank cell (table_movement_units.blank_units).
+        blank = next((item["blank"] for item in unit_columns if "blank" in item), None) if not tokens else None
         from .table_movement_units import MINOR_UNITS
         factors = {MINOR_UNITS[token][1] if token in MINOR_UNITS else _UNIT.get(token) for token in tokens}
         named_units = {MINOR_UNITS[token][0] if token in MINOR_UNITS else "CNY"
                        for token in tokens if token in MINOR_UNITS or token in {"人民币元", "cny"}}
         items = candidates.get(field, [])
-        if field == "amount" and tokens and not items and any(candidates.get(key) for key in ("income_amt", "expense_amt")):
+        if (field == "amount" and not items and (tokens or blank is not None and _UNIT.get(blank) != 1) and any(candidates.get(key) for key in ("income_amt", "expense_amt"))):
             # A generic amount unit does not declare which split column it
             # describes. Income, expense and balance have their own scopes.
             issues.append("unknown_unit")
@@ -6557,7 +6559,14 @@ def _financial_candidates(row, candidates):
                 elif len(factors) > 1:
                     issues.append("conflicting_unit")
                 elif not factors:
-                    if not explicit and not item.get("currency_only"):
+                    if explicit:
+                        pass
+                    elif blank:
+                        currency, factor = MINOR_UNITS.get(blank) or (current.get("unit_currency", ""), _UNIT[blank])
+                        if current.get("unit_currency") and current["unit_currency"] != currency:
+                            issues.append("currency_unit_conflict")
+                        current.update(factor=factor, unit=blank, unit_currency=currency, unit_filled=True)
+                    elif blank is not None or not item.get("currency_only"):
                         issues.append("unknown_unit")
                 else:
                     factor = next(iter(factors))
@@ -6928,6 +6937,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if financial:
         candidates, financial_issues = _financial_candidates(row, candidates)
         issues.extend(financial_issues)
+        # A scaled amount whose own unit cell is blank says where its unit came from.
+        filled = sorted({item["unit"] for field in table_financial.MONEY_FIELDS for item in candidates.get(field, ())
+                         if item.get("unit_filled") and item["factor"] != 1 and _text(_value(row, item))})
+        if filled:
+            notes["unit_basis"] = f"单位列本行为空，按本列其余各行写的「{'、'.join(filled)}」计"
     critical_fields = set(candidates) - {"summary", "channel", "feedback_reason"}
     if any(isinstance(value := _value(row, item), _WorkbookValue) and value.formula and value.stored is None
            for field in critical_fields for item in candidates[field]):
@@ -7575,6 +7589,12 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if not currencies and not default_cny and not blank_cny and (
             required_currency or amount is not None and amount != 0 and not observation_only):
         issues.append("invalid_currency")
+    if not currencies and any(item.get("currency_written") and _text(_value(row, item))
+                              for name in table_financial.MONEY_FIELDS for item in candidates.get(name, ())):
+        # The column is named for foreign money: a row that writes no currency is not known to be yuan.
+        blank_cny = default_cny = False
+        if "invalid_currency" not in issues:
+            issues.append("invalid_currency")
     currency = currencies[0] if currencies else ("CNY" if default_cny or blank_cny else "")
     # A money cell written with an RMB or CNY mark states CNY like such a heading (F8).
     unit_currencies = {candidate.get("unit_currency") or "CNY" for name in (*table_financial.MONEY_FIELDS, *(table_contracts.MONEY_FIELDS if source_contract else ())) for candidate in candidates.get(name, []) if _text(_value(row, candidate)) and (candidate.get("unit_currency") or _written_cny(_value(row, candidate)))}
@@ -8638,10 +8658,11 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                 raise TableImportError("已证本方、对方或流水列不支持改指其他物理列")
             error = "region_mapping_conflict"
             continue
-        base, factor, unit = (_chosen_money_parts(headers[index], profile, currency=bool(candidates.get("currency")))
-                              if manual_mapping_evidence and field in table_financial.MONEY_FIELDS
-                              else _header_parts(headers[index], profile))
-        explicit = {"index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED, "source_name": _text(headers[index]), "unit_currency": "CNY" if unit in {"人民币元", "cny"} else ""}
+        base, factor, unit = _header_parts(headers[index], profile)
+        chosen = {}
+        if manual_mapping_evidence and field in table_financial.MONEY_FIELDS:
+            base, chosen = _chosen_money(headers[index], profile, currency=bool(candidates.get("currency")))
+        explicit = {"index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED, "source_name": _text(headers[index]), "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "", **chosen}
         if profile in TIME_ROLE_PROFILES and field in {"trade_time", "time_part"}:
             explicit["time_role"] = _source_time_role(base)
             explicit["time_corroborates"] = profile in ZONED_PROFILES and base in _TIME_CORROBORATION_HEADERS
@@ -9160,10 +9181,10 @@ def _units_stated(path):
     return bool(readings and any(member == _member_path(path) for member, _ in readings.units))
 
 
-def _stated_units(candidates, path, header_row, headers, rows=()):
+def _stated_units(candidates, path, header_row, headers, rows, profile, seen):
     """``candidates`` with the frozen units of this region's money columns."""
-    from .table_movement_units import currency_headings
-    candidates = currency_headings(candidates, rows)
+    from .table_movement_units import blank_units, currency_headings
+    candidates = blank_units(currency_headings(candidates), headers, rows, profile, seen)
     readings = _REGION_READINGS.get()
     if not readings or not readings.units:
         return candidates
@@ -9278,7 +9299,24 @@ _FOREIGN_WORDS = re.compile(
     + r"|港幣|日圆|日圓|韩元|泰铢|卢布|台币|澳门元|[美港日欧澳加韩台]币|(?:US|HK|NT|S|A|C)?[$＄]|[€£₩฿₽]"
     + r"|(?<![a-z])(?:" + "|".join(sorted(code.lower() for code in _ISO_CURRENCIES if code != "CNY")) + r")(?![a-z])", re.I)
 _OTHER_CURRENCY = re.compile("外币|外幣|原币|原幣|外汇|外匯")
+_HOME_CURRENCY = re.compile("人民[币幣]|本位?[币幣]|(?<![a-z])(?:rmb|cny)(?![a-z])", re.I)
+# 折人民币金额 beside 外币 or 美元 is the yuan the other column comes to.
+_CONVERTED = re.compile("折(?:合|算)?(?:成|为|為)?(?:人民[币幣]|本位?[币幣]|rmb|cny)", re.I)
+# 当日币种 and 增加元 hold no 日币 and no 加元.
+_NO_CURRENCY_WORDS = re.compile("[当當今每昨本][日]|[增参參追附外累][加]|[币幣]种")
 _SCALED_YUAN = re.compile("[十百千万萬亿億]+[元圆圓]")
+
+
+def _chosen_money(heading, profile, *, currency=False):
+    """``_chosen_money_parts`` as (base, the column's factor, unit and currency)."""
+    base, factor, unit = _chosen_money_parts(heading, profile, currency=currency)
+    text = unicodedata.normalize("NFKC", _text(heading))
+    foreign = _FOREIGN_WORDS.search(_NO_CURRENCY_WORDS.sub(" ", text)) and not _CONVERTED.search(text)
+    home = bool(_HOME_CURRENCY.search(text)) and not foreign
+    item = {"factor": factor, "unit": unit, "unit_currency": "CNY" if home or unit in {"人民币元", "cny"} else ""}
+    if factor is not None and not home and _OTHER_CURRENCY.search(text):
+        item["currency_written"] = True  # 外币金额: only a currency the row writes says which
+    return base, item
 
 
 def _chosen_money_parts(heading, profile, *, currency=False):
@@ -9292,8 +9330,8 @@ def _chosen_money_parts(heading, profile, *, currency=False):
         return base, factor, unit
     text = unicodedata.normalize("NFKC", _text(_header_value(heading, profile))).strip()
     token = _unit_token(text)
-    if (_FOREIGN_WORDS.search(text) or any(_names_currency(token[place:]) and _source_currency(token[place:]) != "CNY"
-                                          for place in range(1, len(token) - 1)) or _OTHER_CURRENCY.search(text) and not currency):
+    if not _CONVERTED.search(text) and (
+            _FOREIGN_WORDS.search(_NO_CURRENCY_WORDS.sub(" ", text)) or _OTHER_CURRENCY.search(text) and not currency):
         return base, None, token
     parts = re.fullmatch(r"(.*?)\s*[(\[【/]\s*([^()\[\]【】/]+?)\s*[)\]】]?", text)
     if parts:
@@ -9301,6 +9339,8 @@ def _chosen_money_parts(heading, profile, *, currency=False):
         token = _unit_token(declared)
         if token in _UNIT:
             return _norm(parts[1]), _UNIT[token], token
+        if re.fullmatch("本位?[币幣]|[¥￥]", declared):
+            return _norm(parts[1]), Decimal(1), "人民币元"
         if not declared or _CHOSEN_UNIT.search(declared) or re.fullmatch("[kmw]", declared, re.I) or _names_currency(declared):
             return _norm(parts[1]), None, token
         text, token = parts[1], _unit_token(parts[1])
@@ -9310,7 +9350,7 @@ def _chosen_money_parts(heading, profile, *, currency=False):
             # 款项百万元 is no 万元, nor is 万元款项元 one thing.
             known = (len(word) > 1 or word == "元") and scales in ([], [word])
             return _norm(token[:-len(word)]), _UNIT[word] if known else None, word
-    if scales or re.search("亿元?$|億元?$", token):
+    if scales or re.search("[十百千万萬亿億]元?$", token):
         return base, None, token
     for word, name in (("人民币", "人民币元"), ("rmb", "cny")):
         if token.endswith(word) and len(token) > len(word):
@@ -9405,12 +9445,14 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
                 or (candidates.get("payer_account") or candidates.get("payer_name"))
                 and (candidates.get("payee_account") or candidates.get("payee_name"))):
             raise ModelColumnError("请按原表核对本方或查询身份，不能用此建议指定原列")
-        base, factor, unit = (_chosen_money_parts(headers[index], profile, currency=bool(candidates.get("currency")))
-                              if field in table_financial.MONEY_FIELDS else _header_parts(headers[index], profile))
+        base, factor, unit = _header_parts(headers[index], profile)
+        chosen = {}
+        if field in table_financial.MONEY_FIELDS:
+            base, chosen = _chosen_money(headers[index], profile, currency=bool(candidates.get("currency")))
         candidates[field] = [{"index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED,
                               "source_name": _text(headers[index]),
                               "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "",
-                              "basis": basis, "mapping_evidence_basis": basis}]
+                              "basis": basis, "mapping_evidence_basis": basis, **chosen}]
         if field in {"trade_time", "time_part"}:
             candidates[field][0].update(time_role=_source_time_role(base),
                                         time_corroborates=base in _TIME_CORROBORATION_HEADERS,
@@ -12032,8 +12074,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives,
             model_columns=_model_region(sheet["path"], header_no + 1 if header_no is not None else None),
             region_rows=(raw_rows, header_no + 1) if structure and header_no is not None else None)
+        unit_words = {}
         if header_no is not None:
-            candidates = _stated_units(candidates, sheet["path"], header_no + 1, headers, raw_rows[header_no + 1:])
+            candidates = _stated_units(candidates, sheet["path"], header_no + 1, headers, raw_rows, profile, unit_words)
         preamble_withhold = _preamble_withholds_cny(raw_rows[:preamble_end]) if preamble_end else None
         own_account, own_pending = None, None
         identity_fallback = None
@@ -12358,7 +12401,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives,
                     model_columns=_model_region(sheet["path"], index),
                     region_rows=(raw_rows, index) if structure else None)
-                candidates = _stated_units(candidates, sheet["path"], index, headers, raw_rows[index:])
+                candidates = _stated_units(candidates, sheet["path"], index, headers, raw_rows, profile, unit_words)
                 source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
                 fixed_layout = _registered_feedback_layout(headers, profile)

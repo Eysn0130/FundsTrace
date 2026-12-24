@@ -302,9 +302,45 @@ def test_a_footer_labelled_in_the_serial_column_is_no_posting(line, note):
 
 @pytest.mark.parametrize("word", ["(人民币)", "(CNY)", "/人民币"])
 @pytest.mark.parametrize("cells,booked", [
-    (("万元", "", ""), ["10000.00"]), (("", "", "万元"), ["30000.00"]), (("", "", ""), ["1.00", "2.00", "3.00"]), (("元", "", ""), ["1.00", "2.00", "3.00"]),
+    (("万元", "", ""), ["10000.00", "20000.00", "30000.00"]), (("", "", "万元"), ["10000.00", "20000.00", "30000.00"]),
+    (("万元", "元", ""), ["10000.00", "2.00"]), (("万元", "千元", ""), ["10000.00", "2000.00"]), (("", "", ""), ["1.00", "2.00", "3.00"]), (("元", "", ""), ["1.00", "2.00", "3.00"]),
     (("万元",) * 3, ["10000.00", "20000.00", "30000.00"])])
-def test_a_blank_unit_beside_another_unit_is_not_read_as_yuan(word, cells, booked):
+def test_a_blank_unit_follows_the_one_unit_of_its_column(word, cells, booked):
     header = WITH_BALANCE.replace("交易金额", "交易金额" + word).replace("交易币种", "金额单位")
     rows = [f"2026-07-0{day} 10:00:00,SYN-BOOK,SYN-PEER,合成乙,出,{day}.00,,{unit},SYN-N{day},," for day, unit in enumerate(cells, 1)]
     assert amounts("\n".join((header, *rows, "")).encode()) == booked
+
+
+def test_the_pages_of_one_table_share_what_its_unit_column_writes():
+    header = WITH_BALANCE.replace("交易金额", "交易金额(人民币)").replace("交易币种", "金额单位")
+    row = lambda day, unit: f"2026-07-0{day} 10:00:00,SYN-BOOK,SYN-PEER,合成乙,出,{day}.00,,{unit},SYN-N{day},,"
+    assert amounts("\n".join((header, row(1, "万元"), row(2, ""), header, row(3, ""), "")).encode()) == ["10000.00", "20000.00", "30000.00"]
+    assert amounts("\n".join((header, row(1, "万元"), row(2, ""), header, row(3, "元"), row(4, ""), "")).encode()) == ["10000.00", "3.00"]
+
+
+# Second review of the follow-up batch (27e663ba): a footer is told by what it lacks, not by a list of labels.
+@pytest.mark.parametrize("line", [
+    "制表人：合成甲,2026-08-01 10:00:00,T0012,,,,,,", "第1页,2026-08-01 10:00:00,T0012,,,,,,", "操作员：合成,2026-08-01 10:00:00,T0012,,,,,,",
+    "打印：,2026-08-01 10:00:00,T0012,,,,,,", "打印时间(北京),2026-08-01 10:00:00,,,,,,,T0012", "期末,2026-08-31 23:59:59,SYN-BOOK1,,,,,920.00,"])
+def test_a_footer_with_no_side_and_no_other_party_is_no_posting(line):
+    header = "序号,交易时间,本方账号,对方账号,对方户名,收付标志,交易金额,账户余额,交易流水号,备注"
+    plain = [f"{day},2026-07-0{day} 10:00:00,SYN-BOOK,SYN-PEER,合成乙,出,{day}.00,,SYN-N{day}," for day in range(1, 4)]
+    assert amounts("\n".join((header, *plain, f"{line},金额单位：万元", "")).encode()) == []
+
+
+@pytest.mark.parametrize("kind", ["个人", "法人", "自然人", "事业单位", "金融机构", "营业网点"])
+@pytest.mark.parametrize("note", ["单位代发工资3000元", "本行转入500元", "单位往来款2万元"])
+def test_a_party_kind_beside_a_broken_posting_holds_nothing(kind, note):
+    header = "交易时间,本方账号,对方账号,对方户名,对方类型,收付标志,交易金额,交易流水号,备注"
+    row = lambda day, amount, text="": f"2026-07-0{day} 10:00:00,SYN-BOOK1,SYN-PEER1,合成乙,{kind},出,{amount},SYN-N{day},{text}"
+    assert amounts("\n".join((header, row(1, "30.00"), row(2, "50.00"), row(3, "", note), "")).encode()) == ["30.00", "50.00"]
+
+
+@pytest.mark.parametrize("word", ["", "(人民币)", "(CNY)"])
+@pytest.mark.parametrize("last", ["", ",,,,,,,制表人：合成,,,", ",,,,,,,共1页,,,", "合计,,,,,6.00,,共3笔,,,"])
+def test_a_unit_column_no_posting_fills_is_no_unit_column(word, last):
+    header = WITH_BALANCE.replace("交易金额", "交易金额" + word).replace("交易币种", "金额单位")
+    row = lambda day: f"2026-07-0{day} 10:00:00,SYN-BOOK,SYN-PEER,合成乙,出,{day}.00,,,SYN-N{day},,"
+    assert amounts("\n".join((header, row(1), row(2), header, row(3), last, "")).encode()) == ["1.00", "2.00", "3.00"]
+    # What the table says of its unit elsewhere still stands.
+    assert "1.00" not in amounts("\n".join(("金额单位：万元", header, row(1), row(2), "")).encode())

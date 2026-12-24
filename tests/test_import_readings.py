@@ -456,6 +456,18 @@ def test_a_day_order_stands_on_many_places_over_several_months(written, order):
     assert _order(region()) == []
 
 
+def test_a_blank_date_neither_speaks_for_an_order_nor_stops_one():
+    """The user's ruling of 2026-12-24: a blank cell only says nothing was entered there."""
+    for blanks in ((0,), (-1,), (7,), (0, 7, 13, -1)):
+        rows, region = _dated()
+        for index in blanks:
+            rows[index][0] = ""
+        assert _order(region()) == [("day_order", 1, "dmy")]
+    rows, region = _dated()
+    rows[7][0] = "未记录"
+    assert _order(region()) == []
+
+
 def test_too_few_places_or_months_leave_the_day_order_open():
     assert _order(_dated(**SHORT)[1]()) == []
     # Four month ends are four places at most where each month has one day beyond it.
