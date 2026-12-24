@@ -19,7 +19,7 @@ from .models import SubaccountColumnAction, ReportedResidenceAction, OpeningRepl
 from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest,
                      CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
-from .models import ImportIntakeBinding, ImportIntakeList, ImportIntakeRequest, ImportIntakeStored
+from .models import ImportIntakeBinding, ImportIntakeForget, ImportIntakeList, ImportIntakeRequest, ImportIntakeStored
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
 from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage, RereadApplyRequest, RereadRevertRequest, RereadStatus
 from .models import SameSideDecisionRequest, SameSideDecisionResult, SameSidePairPage
@@ -338,7 +338,7 @@ def intake_record(case_id: CaseId, body: ImportIntakeRequest):
 @router.post("/cases/{case_id}/imports/selections/{entry_id}/sessions", response_model=ImportIntakeList,
              operation_id="v1_import_selection_bind")
 def intake_bind(case_id: CaseId, entry_id: IntakeEntryId, body: ImportIntakeBinding):
-    return import_intake_queue.bind(case_id, entry_id, body.import_ids, body.automatic)
+    return import_intake_queue.bind(case_id, entry_id, body.import_ids, body.automatic, read_directly=True)
 
 
 @router.put("/cases/{case_id}/imports/selections/{entry_id}/files/{ordinal}", response_model=ImportIntakeStored,
@@ -388,11 +388,11 @@ async def intake_preview(case_id: CaseId, entry_id: IntakeEntryId, request: Requ
     return value
 
 
-@router.delete("/cases/{case_id}/imports/selections/files", response_model=ImportIntakeList,
-               operation_id="v1_import_selection_forget")
-def intake_forget(case_id: CaseId):
-    """Nothing the user stopped is gone on with by itself: the copies are given up, the lines stay."""
-    return import_intake_queue.forget(case_id)
+@router.post("/cases/{case_id}/imports/selections/forget", response_model=ImportIntakeList,
+             operation_id="v1_import_selection_forget")
+def intake_forget(case_id: CaseId, body: ImportIntakeForget):
+    """Nothing given up is gone on with by itself: the copies go, the lines stay."""
+    return import_intake_queue.forget(case_id, body.entry_ids, body.stopped)
 
 
 @router.delete("/cases/{case_id}/imports/selections/{entry_id}", response_model=ImportIntakeList,

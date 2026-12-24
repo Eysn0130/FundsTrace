@@ -1368,6 +1368,11 @@ class ImportIntakeBinding(ContractModel):
     automatic: bool = False
 
 
+class ImportIntakeForget(ContractModel):
+    entry_ids: list[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]] = Field(min_length=1, max_length=1000)
+    stopped: bool = False
+
+
 class ImportIntakeEntry(ContractModel):
     entry_id: str
     group_id: str

@@ -75,6 +75,7 @@ export type ImportHeaderRoleMatch = { "column": number; "heading": string; };
 export type ImportIntakeBinding = { "import_ids": Array<string>; "automatic"?: boolean; };
 export type ImportIntakeEntry = { "entry_id": string; "group_id": string; "position": number; "name": string; "directory": boolean; "state": "missing" | "working" | "partial" | "settled"; "import_ids": Array<string>; "staged"?: boolean; "interrupted"?: boolean; "files": Array<ImportIntakeFile>; };
 export type ImportIntakeFile = { "relative_name": string; "size_bytes": number; "modified_ms"?: (number | null); };
+export type ImportIntakeForget = { "entry_ids": Array<string>; "stopped"?: boolean; };
 export type ImportIntakeList = { "case_id": string; "items": Array<ImportIntakeEntry>; };
 export type ImportIntakeListed = { "position": number; "name": string; "directory"?: boolean; "files": Array<ImportIntakeFile>; };
 export type ImportIntakeRequest = { "group_id": string; "entries": Array<ImportIntakeListed>; };

@@ -512,6 +512,7 @@ export function createImportWorkflow(options) {
     return turn ??= new Promise(resolve => {
       locks.request(`funds-import-go-on:${options.target.caseId}`, { ifAvailable: true }, lock => {
         resolve(!!lock);
+        if (lifetime.signal.aborted) return undefined;
         return lock && new Promise(release => lifetime.signal.addEventListener('abort', release, { once: true }));
       }).catch(() => resolve(false));
     });
@@ -573,6 +574,12 @@ export function createImportWorkflow(options) {
       }
       listed.push(...entries);
     }
+    // A file chosen again is the file as it is now: whatever copy was kept of its line is given up before any of
+    // the new bytes are sent, so that after another stop nothing older is gone on with.
+    if (client.forget && again.length) {
+      const ids = again.map(({ line }) => line.entry.entry_id);
+      for (let start = 0; start < ids.length; start += 1000) await client.forget(ids.slice(start, start + 1000), false);
+    }
     // Only now, with the new files listed, do the lines being replaced give up their place.
     fresh.forEach((item, index) => { item.entry = listed[index]; });
     again.sort((left, right) => items.indexOf(left.line) - items.indexOf(right.line));
@@ -609,7 +616,13 @@ export function createImportWorkflow(options) {
   // the lines stay to be chosen again.
   function forgetStopped() {
     const client = selections();
-    if (client?.forget && items.some(item => item.entry && (item.phase === 'skipped' || item.stoppedByUser))) void client.forget().catch(() => {});
+    if (!client?.forget) return;
+    const ids = [...new Set(items.filter(item => item.entry && (item.phase === 'skipped' || item.stoppedByUser)).map(item => item.entry.entry_id))];
+    for (let start = 0; start < ids.length; start += 1000) {
+      const part = ids.slice(start, start + 1000);
+      // Not answered, it is asked once more: what the user stopped must not go on by itself.
+      void client.forget(part, true).catch(() => client.forget(part, true)).catch(() => {});
+    }
   }
   // A file that cannot go on from its copy and has no file in this window waits to be chosen again, and so does
   // every kept file behind it: none is imported past it.
@@ -627,7 +640,7 @@ export function createImportWorkflow(options) {
     for (;;) {
       try { return await selections().preview(item.entry.entry_id, lifetime.signal, ...(previewId ? [previewId] : [])); }
       catch (failure) {
-        if (!['import_intake_wait', 'preview_busy'].includes(failure?.code) || !current(item, token) || item.stoppedByUser) throw failure;
+        if (!['import_intake_wait', 'preview_busy', 'case_not_editable'].includes(failure?.code) || !current(item, token) || item.stoppedByUser) throw failure;
         await new Promise(resolve => setTimeout(resolve, options.intakeWaitMs ?? 1000));
         if (!current(item, token) || item.stoppedByUser) throw failure;
       }

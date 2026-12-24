@@ -21,10 +21,10 @@ describe('case-bound HTTP adapter', () => {
     });
     const selections = bound.session.client.selections!;
     expect(await selections.store!('e'.repeat(32), 0, new Blob(['synthetic']))).toMatchObject({ stored: true });
-    await expect(selections.preview!('e'.repeat(32))).rejects.toThrow('不可编辑');
+    await expect(selections.preview!('e'.repeat(32))).rejects.toMatchObject({ code: 'case_not_editable' });
     bound.revoke();
-    await selections.forget!();
-    expect(forgotten).toHaveBeenCalledWith('1');
+    await selections.forget!(['e'.repeat(32)], true);
+    expect(forgotten).toHaveBeenCalledWith('1', ['e'.repeat(32)], true);
   });
   it('rechecks captured mutations while keeping receipt and job reads available', async () => {
     const mutate = vi.fn(unused);

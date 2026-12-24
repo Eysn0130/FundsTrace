@@ -241,7 +241,7 @@ def test_going_on_from_kept_copies_after_a_stop_books_what_one_run_would_have(cl
     assert not (queue._root() / listed[0]["entry_id"]).exists(), "a committed file keeps no second copy"
     # c may not overtake b.
     early = client.post(f"/api/v1/cases/{case}/imports/selections/{listed[2]['entry_id']}/preview")
-    assert (early.status_code, early.json()["error"]["code"]) == (409, "import_intake_wait")
+    assert (early.status_code, early.json()["error"]["code"]) == (409, "import_intake_held")
     for entry in owed:
         _over_v1(client, case, entry)
     assert queue.pending(case)["items"] == []
@@ -361,9 +361,10 @@ def test_what_the_user_stopped_keeps_its_line_but_is_not_kept_a_copy_of_again(cl
     a, b = _csv("A", "1.00"), _csv("B", "2.00")
     listed = queue.record(case, GROUP, _sized(("a.csv", a), ("b.csv", b)))["items"]
     _keep(case, listed[0], a)
-    answer = client.delete(f"/api/v1/cases/{case}/imports/selections/files")
+    answer = client.post(f"/api/v1/cases/{case}/imports/selections/forget",
+                         json={"entry_ids": [entry["entry_id"] for entry in listed], "stopped": True})
     assert answer.status_code == 200, answer.text
-    assert [(item["name"], item["state"], item["staged"]) for item in answer.json()["items"]] == [
+    assert [(item["name"], item["state"], item["staged"]) for item in queue.pending(case)["items"]] == [
         ("a.csv", "missing", False), ("b.csv", "missing", False)]
     assert not (queue._root() / listed[0]["entry_id"]).exists()
     # A copy that was still on its way when the user stopped is refused: chosen again, the file is read directly.
@@ -427,8 +428,8 @@ def test_files_of_a_case_keep_their_order_across_selections(client, case):
     held = client.post(f"/api/v1/cases/{case}/imports/selections/{second['entry_id']}/preview")
     assert (held.status_code, held.json()["error"]["code"]) == (409, "import_intake_held")
     _keep(case, first, a)
-    waits = client.post(f"/api/v1/cases/{case}/imports/selections/{second['entry_id']}/preview")
-    assert (waits.status_code, waits.json()["error"]["code"]) == (409, "import_intake_wait")
+    still = client.post(f"/api/v1/cases/{case}/imports/selections/{second['entry_id']}/preview")
+    assert (still.status_code, still.json()["error"]["code"]) == (409, "import_intake_held")
     _over_v1(client, case, first)
     _over_v1(client, case, second)
     assert queue.pending(case)["items"] == []
@@ -483,3 +484,47 @@ def test_only_what_an_ended_process_left_is_marked_as_interrupted(case):
     assert [item["interrupted"] for item in queue.pending(case)["items"]] == [False]
     queue._listed_here.discard(listed[0]["entry_id"])  # as after a restart
     assert [item["interrupted"] for item in queue.pending(case)["items"]] == [True]
+
+
+def test_a_copy_given_up_without_a_stop_may_be_kept_again_and_another_case_cannot_give_it_up(client, case, make_case):
+    a = _csv("A", "1.00")
+    listed = queue.record(case, GROUP, _sized(("a.csv", a)))["items"]
+    _keep(case, listed[0], a)
+    other = str(make_case("Synthetic other"))
+    assert client.post(f"/api/v1/cases/{other}/imports/selections/forget", json={"entry_ids": [listed[0]["entry_id"]]}).status_code == 200
+    assert queue.pending(case)["items"][0]["staged"]
+    assert client.post(f"/api/v1/cases/{case}/imports/selections/forget", json={"entry_ids": [listed[0]["entry_id"]]}).status_code == 200
+    assert not queue.pending(case)["items"][0]["staged"] and not any(queue._root().iterdir())
+    _keep(case, listed[0], a)
+    assert queue.pending(case)["items"][0]["staged"]
+
+
+def test_an_older_copy_is_gone_once_other_bytes_are_asked_in_or_the_file_was_read_directly(client, case, monkeypatch):
+    first, last = _csv("A", "1.00"), _csv("A", "9.00")
+    listed = queue.record(case, GROUP, _sized(("a.csv", first)))["items"]
+    entry = listed[0]["entry_id"]
+    _keep(case, listed[0], first)
+    # The bytes chosen again find no room: the older copy does not stand in for them.
+    monkeypatch.setattr(queue, "STAGED_LIMIT", 1)
+    with pytest.raises(ServiceError) as refused:
+        _keep(case, listed[0], last)
+    assert refused.value.code == "import_staging_unavailable"
+    assert not queue.pending(case)["items"][0]["staged"] and not (queue._root() / entry / "0").exists()
+    monkeypatch.undo()
+    # Kept again, then read directly by the page: what the page read is what the entry stands for.
+    _keep(case, listed[0], first)
+    value = upload(case, "a.csv", last)
+    answer = client.post(f"/api/v1/cases/{case}/imports/selections/{entry}/sessions", json={"import_ids": [value["import_id"]], "automatic": True})
+    assert answer.status_code == 200, answer.text
+    assert not queue.pending(case)["items"][0]["staged"] and not (queue._root() / entry).exists()
+
+
+def test_a_copy_being_read_for_one_window_is_not_read_for_another(client, case):
+    a = _csv("A", "1.00")
+    listed = queue.record(case, GROUP, _sized(("a.csv", a)))["items"]
+    _keep(case, listed[0], a)
+    queue.claim(case, listed[0]["entry_id"])
+    answer = client.post(f"/api/v1/cases/{case}/imports/selections/{listed[0]['entry_id']}/preview")
+    assert (answer.status_code, answer.json()["error"]["code"]) == (409, "import_intake_wait")
+    queue.unclaim(case, listed[0]["entry_id"])
+    assert client.post(f"/api/v1/cases/{case}/imports/selections/{listed[0]['entry_id']}/preview").status_code == 200

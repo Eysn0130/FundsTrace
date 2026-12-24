@@ -141,7 +141,7 @@ def _entry(cid, entry_id):
     return rows[0]
 
 
-def bind(case_id, entry_id, import_ids, automatic):
+def bind(case_id, entry_id, import_ids, automatic, *, read_directly=False):
     """Point an entry at the sessions its preview made, replacing an earlier attempt.
 
     The earlier sessions were previews nothing was committed from; they are
@@ -171,6 +171,9 @@ def bind(case_id, entry_id, import_ids, automatic):
             db.x("insert into import_intake_sessions(entry_id,case_id,part,import_id) values (?,?,?,?)",
                  [entry_id, cid, part, import_id])
         db.x("update import_intake_entries set automatic=? where entry_id=?", [bool(automatic), entry_id])
+        if read_directly:
+            # The page read the file itself: an older copy is not what was read, and is never gone on with.
+            _drop(entry_id)
         value = _view(cid, "entry_id=?", [entry_id], finished=True)
     if stale:
         imports._discard_ready(stale)
@@ -198,7 +201,9 @@ def _release(cid):
     kept = {row["entry_id"] for row in db.q_raw("select distinct entry_id from import_intake_files where case_id=? and stored", [cid])}
     if not kept:
         return
-    needed = {item["entry_id"] for item in _view(cid, "true", [], finished=True)["items"] if item["state"] == "missing"}
+    marks = ",".join("?" * len(kept))
+    needed = {item["entry_id"] for item in _view(cid, f"e.entry_id in ({marks})", sorted(kept), finished=True)["items"]
+              if item["state"] == "missing"}
     for entry_id in kept - needed:
         _drop(entry_id)
 
@@ -272,15 +277,26 @@ def _admit(case_id, entry_id, ordinal):
             raise _missing()
         size = rows[0]["size_bytes"]
         _release(cid)
+        # Bytes are on their way to take this copy's place: from here on the older ones are not the file chosen,
+        # whether or not the new ones arrive.
+        db.x("update import_intake_files set stored=false where entry_id=? and ordinal=?", [entry_id, ordinal])
+        try:
+            _kept(entry_id, ordinal).unlink(missing_ok=True)
+        except OSError:
+            pass
         held = db.q_raw("select coalesce(sum(size_bytes),0) n from import_intake_files where stored")[0]["n"]
         root = _root(create=True)
+        partial = None
         with _guard:
-            if size > imports._max_upload or held + sum(_incoming.values()) + size > STAGED_LIMIT \
-                    or shutil.disk_usage(root).free < 3 * size + FREE_RESERVE:
-                raise _unavailable()
-            partial = root / f"incoming-{uuid.uuid4().hex}"
-            _incoming[str(partial)] = size
-        return cid, size, partial
+            # Refused only once the older copy is gone for good, outside this transaction.
+            room = size <= imports._max_upload and held + sum(_incoming.values()) + size <= STAGED_LIMIT \
+                and shutil.disk_usage(root).free >= 3 * size + FREE_RESERVE
+            if room:
+                partial = root / f"incoming-{uuid.uuid4().hex}"
+                _incoming[str(partial)] = size
+    if not room:
+        raise _unavailable()
+    return cid, size, partial
 
 
 def _settle(cid, entry_id, ordinal, size, partial, file, written, digest):
@@ -369,16 +385,19 @@ def claim(case_id, entry_id):
         entry, mine = _waiting(cid, entry_id)
         if not mine["staged"]:
             raise ServiceError(409, "import_intake_not_staged", "这个文件需要重新选择")
-        if db.q_raw("select 1 from import_sessions where case_id=? and stage in ('parsing','importing') limit 1", [cid]):
+        if db.q_raw("select 1 from import_sessions where case_id=? and stage in ('parsing','importing') limit 1", [cid]) \
+                or (_kept(entry_id) / "claimed").exists():  # or this very copy is being read for another window
             raise ServiceError(409, "import_intake_wait", "前一个文件尚未导完")
         for item in _view(cid, "true", [], finished=False)["items"]:
             if item["entry_id"] == entry_id:
                 break
-            if item["state"] == "working" or item["state"] == "missing" and item["staged"] and not item["import_ids"]:
+            if item["state"] == "working":
                 raise ServiceError(409, "import_intake_wait", "前一个文件尚未导完")
             if item["state"] == "missing" and not item["import_ids"]:
-                # An earlier file has to be chosen again first; this one is not gone on with past it.
-                raise ServiceError(409, "import_intake_held", "排在前面的文件需要先重新选择")
+                # An earlier file has not had its turn: it waits to be chosen again, or for whoever goes on with
+                # it. This one is not gone on with past it; a window holding the file itself reads it directly,
+                # as the user's own order.
+                raise ServiceError(409, "import_intake_held", "排在前面的文件还没有导入")
         files = db.q_raw("select ordinal,relative_name,sha256 from import_intake_files where entry_id=? order by ordinal", [entry_id])
     kept = [(file["relative_name"], _kept(entry_id, file["ordinal"])) for file in files]
     try:
@@ -402,16 +421,19 @@ def unclaim(case_id, entry_id):
         pass
 
 
-def forget(case_id):
-    """The user stopped: nothing of this case that is not committed yet is gone on with by itself. The copies
-    are given up and the entries stay listed, to be chosen again."""
+def forget(case_id, entry_ids, stopped):
+    """Give up the copies of these entries of the case; they stay listed, to be chosen again. Stopped by the
+    user, they are marked so: no copy is kept of them again, and nothing goes on with them by itself."""
     with db.transaction():
         cid = int(imports._cid(case_id))
-        for item in _view(cid, "true", [], finished=False)["items"]:
-            if item["state"] == "missing":
-                db.x("update import_intake_entries set state='stopped' where entry_id=? and state='listed'", [item["entry_id"]])
-                _drop(item["entry_id"])
-        return _view(cid, "true", [], finished=False)
+        for entry_id in dict.fromkeys(entry_ids):
+            rows = db.q_raw("select state from import_intake_entries where entry_id=? and case_id=?", [entry_id, cid])
+            if not rows or rows[0]["state"] == "removed":
+                continue
+            if stopped and _view(cid, "e.entry_id=?", [entry_id], finished=True)["items"][0]["state"] == "missing":
+                db.x("update import_intake_entries set state='stopped' where entry_id=? and state='listed'", [entry_id])
+            _drop(entry_id)
+        return {"case_id": str(cid), "items": []}
 
 
 def refused(case_id, entry_id):
