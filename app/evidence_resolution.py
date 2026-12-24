@@ -1199,17 +1199,19 @@ def _subject_aliases(entities):
     targets, a current card-only node or an identity conflict cannot transfer a
     user declaration to a ledger. Raw declarations remain stored on their key.
     A node that is its number answers for every former key of that number: they
-    differed only by the bank text and the kind of column it stood in.
+    differed only by the bank text and the kind of column it stood in. Where
+    another account holds the number as a card, it answers for the account keys.
     """
     candidates = defaultdict(set)
     for item in entities:
         candidates[item["entity_id"]].add(item["entity_id"])
+    held = {card for item in entities for card in item["cards"] if card != item["account_number"]}
     for item in entities:
         settled = item["kind"] in {"account", "subaccount"} and item["status"] in {"resolved", "name_conflict"}
         numbered = item["entity_id"] == item["account_number"]
+        own_kinds = _FORMER_KINDS if numbered and item["account_number"] not in held else _FORMER_KINDS[:2] if numbered or settled else ()
         for bank in item.get("banks") or [item["bank"]] * bool(item["bank"]):
-            kinds = _FORMER_KINDS if numbered else ("account", "subaccount") if settled else ()
-            for kind in kinds:
+            for kind in own_kinds:
                 candidates[_entity_id(bank, kind, item["account_number"])].add(item["entity_id"])
             for card in item["cards"] if settled else ():
                 if card != item["account_number"]:
@@ -1252,32 +1254,41 @@ def _carry_marks(case_id, marks):
     An endpoint that now names nobody (the own number as the counterparty's)
     says nothing about the node.
     """
-    moves = {}
+    moves, same_number = {}, set()
     for node, (number, account, ends) in marks.items():
-        found = db.q_raw("""select distinct e.entity_id from resolved_endpoints e
+        found = db.q_raw("""select distinct e.entity_id,n.account_number from resolved_endpoints e
+            join resolution_entities n on n.case_id=e.case_id and n.entity_id=e.entity_id
             join (select unnest(?::bigint[]) flow_id,unnest(?::varchar[]) role) o on o.flow_id=e.flow_id and o.role=e.role
             where e.case_id=? and e.entity_id<>''""", [[end["flow_id"] for end in ends], [end["role"] for end in ends], case_id])
-        found = found or db.q_raw("select entity_id from resolution_entities where case_id=? and entity_id=?",
+        found = found or db.q_raw("select entity_id,account_number from resolution_entities where case_id=? and entity_id=?",
                                   [case_id, number if account else node])
         if len(found) == 1:
             moves[node] = found[0]["entity_id"]
-    _move_marks(case_id, moves, {node for node, (number, *_) in marks.items() if number == moves.get(node)})
+            if found[0]["account_number"] == number:
+                same_number.add(node)
+    _move_marks(case_id, moves, same_number)
 
 
 def follow_node_aliases(case_id):
-    """Move the marks of a restored case from the former keys of a number to the node that number is now."""
+    """Move the marks of a restored case from its former keys to the nodes they now name.
+
+    A mark on a card that an account holds is read through the alias and stays
+    where it was set; only its enlargement, which no view follows, moves.
+    """
     marks = " union ".join(f"select account from {table} where case_id=$case_id" for table in _MARK_TABLES)
-    moves = {}
-    for row in db.q_raw(f"""select a.raw_account,e.entity_id,e.bank,e.details_json from resolution_subject_aliases a
-            join resolution_entities e on e.case_id=a.case_id and e.entity_id=a.account and e.entity_id=e.account_number
+    moves, same_number = {}, set()
+    for row in db.q_raw(f"""select a.raw_account,e.entity_id,e.account_number,e.bank,e.details_json from resolution_subject_aliases a
+            join resolution_entities e on e.case_id=a.case_id and e.entity_id=a.account
             where a.case_id=$case_id and a.raw_account<>a.account and a.raw_account in ({marks})""", {"case_id": case_id}):
-        for bank in json.loads(row["details_json"]).get("banks") or [row["bank"]]:
-            if row["raw_account"] in {_entity_id(bank, kind, row["entity_id"]) for kind in _FORMER_KINDS}:
-                moves[row["raw_account"]] = row["entity_id"]
-    _move_marks(case_id, moves, moves.keys())
+        moves[row["raw_account"]] = row["entity_id"]
+        if any(row["raw_account"] == _entity_id(bank, kind, row["account_number"])
+               for bank in json.loads(row["details_json"]).get("banks") or [row["bank"]] for kind in _FORMER_KINDS):
+            same_number.add(row["raw_account"])
+    _move_marks(case_id, moves, set(), ("focus_nodes",))
+    _move_marks(case_id, {node: now for node, now in moves.items() if node in same_number}, same_number)
 
 
-def _move_marks(case_id, moves, same_number):
+def _move_marks(case_id, moves, same_number, tables=tuple(_MARK_TABLES)):
     """Give each new node the marks of its former ones ({former: new}).
 
     Main-account and enlargement marks that meet say one thing: the user's own
@@ -1292,7 +1303,7 @@ def _move_marks(case_id, moves, same_number):
         if node != now:
             former[now].append(node)
     for now, nodes in former.items():
-        for table in _MARK_TABLES:
+        for table in tables:
             rows = db.q_raw(f"select * from {table} where case_id=? and account in (select unnest(?::varchar[])) order by {_MARK_TABLES[table]},account",
                             [case_id, [now, *nodes]])
             if not rows or rows == [row for row in rows if row["account"] == now]:
@@ -1306,10 +1317,12 @@ def _move_marks(case_id, moves, same_number):
                      [now, *fields.values(), case_id, (held or kept)["account"]])
                 gone = [row["account"] for row in rows if row["account"] != now]
             else:
-                if held is None:
-                    kept = next((row for row in rows if row["account"] in same_number), kept)
+                one = [row for row in rows if row["account"] == now or row["account"] in same_number]
+                kept = one[0] if one else kept
+                if kept["account"] != now:
+                    # The later one of the same number replaces the one on the node.
+                    db.x(f"delete from {table} where case_id=? and account=?", [case_id, now])
                     db.x(f"update {table} set account=? where case_id=? and account=?", [now, case_id, kept["account"]])
-                kept = held or kept
                 same = [key for key in kept if key not in ("case_id", "account", "updated_at")]
                 gone = [row["account"] for row in rows if row["account"] != now
                         and (row["account"] in same_number or all(row[key] == kept[key] for key in same))]

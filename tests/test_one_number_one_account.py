@@ -321,3 +321,119 @@ def test_marks_on_a_card_and_on_a_mixed_column_follow(client, database, make_cas
         evidence_resolution.ensure_card_projection()
     for name in ("effective_main_accounts", "effective_account_ids", "focus_nodes", *["effective_account_photos"] * (way == "opened")):
         assert database.q_raw(f"select account from {name} where case_id=? order by 1", [cid]) == [{"account": LEFT}, {"account": card}], name
+
+
+def _reopened(client, database, cid, way, package):
+    from app import evidence_resolution
+
+    if way == "opened":
+        database.x("update resolution_projection_versions set card_version='' where case_id=?", [cid])
+        evidence_resolution.ensure_card_projection()
+        return cid
+    assert client.post("/api/cases/import", files={"file": ("s.fundcase", package)}).status_code == 200
+    return database.q_raw("select max(id) id from cases")[0]["id"]
+
+
+def _set_document(database, cid, node, number, day):
+    database.x("insert into account_ids(case_id,account,id_no,updated_at) values (?,?,?,make_timestamp(2026,1,?,0,0,0))", [cid, node, number, day])
+
+
+@pytest.mark.parametrize("later", ["folder", "single"])
+@pytest.mark.parametrize("way", ["opened", "restored"])
+def test_the_later_document_of_a_number_stands_also_on_its_own_key(client, database, make_case, monkeypatch, way, later):
+    from app import evidence_resolution
+
+    cid = make_case(f"SYN later {way} {later}")
+    with monkeypatch.context() as earlier:
+        earlier.setattr(evidence_resolution, "_whole_number", lambda number: False)
+        CARRIERS["folders"](client, cid, _book("a.csv", LEFT, 2, banks=BANKS["differ"][0]),
+                            _book("b.csv", RIGHT, 3, banks=BANKS["differ"][1]))
+        register(client, cid, _book("c.csv", LEFT, 5))
+        nodes = {row["self_account"] for row in database.q_raw("select distinct self_account from effective_flows where case_id=?", [cid])}
+        assert len(nodes) == 3 and OWN in nodes
+        folder = min(nodes - {OWN})
+        _set_document(database, cid, OWN, "SYN-SINGLE", 2)
+        _set_document(database, cid, folder, "SYN-FOLDER", 3 if later == "folder" else 1)
+        package = client.get(f"/api/cases/{cid}/export").content
+    cid = _reopened(client, database, cid, way, package)
+    assert database.q_raw("select account,id_no from effective_account_ids where case_id=?", [cid]) == [
+        {"account": OWN, "id_no": "SYN-" + later.upper()}]
+
+
+@pytest.mark.parametrize("way", ["opened", "restored"])
+def test_marks_of_a_subaccount_and_of_a_card_now_read_as_its_account(client, database, make_case, monkeypatch, way):
+    from app import evidence_resolution
+    from test_folder_evidence import accepted, account, table, transaction
+
+    cid, card, child = make_case("SYN child marks " + way), "6222000000000099", "622200000000001801"
+    banks = ("A bank", "B bank")
+    with monkeypatch.context() as earlier:
+        earlier.setattr(evidence_resolution, "_whole_number", lambda number: False)
+        accepted(client, cid, [
+            ("tx.csv", table("transaction", [transaction(**{"交易卡号": "", "交易账号": RIGHT, "交易对手账卡号": other, "对手开户银行": bank,
+                                                            "交易流水号": f"SYN-{bank}{other}"}) for bank in banks for other in (child, card)])),
+            ("accounts.csv", table("account", [account(number=OWN, card=card)])),
+            ("sub.csv", table("subaccount", [{"银行名称": bank, "开户账号": "6222000000000115", "子账户账号": child} for bank in banks]))], scope_bank=None)
+        for number, title in ((child, "SYN-CHILD"), (card, "SYN-CARD")):
+            nodes = [row["entity_id"] for row in database.q_raw(
+                "select entity_id from resolution_entities where case_id=? and account_number=? order by 1", [cid, number])]
+            assert len(nodes) == 2
+            for day, node in enumerate(nodes, 1):
+                database.x("insert into focus_nodes(case_id,account,scale) values (?,?,2)", [cid, node])
+                if number == child:
+                    _set_document(database, cid, node, f"{title}-{day}", day)
+        package = client.get(f"/api/cases/{cid}/export").content
+    cid = _reopened(client, database, cid, way, package)
+    [node] = [row["entity_id"] for row in database.q_raw(
+        "select entity_id from resolution_entities where case_id=? and account_number=?", [cid, child])]
+    assert database.q_raw("select account,id_no from effective_account_ids where case_id=?", [cid]) == [{"account": node, "id_no": "SYN-CHILD-2"}]
+    assert {row["account"] for row in database.q_raw("select account from focus_nodes where case_id=?", [cid])} == {node, OWN}
+
+
+@pytest.mark.parametrize("disputed", [False, True])
+@pytest.mark.parametrize("way", ["opened", "restored"])
+def test_a_mark_on_a_card_never_reaches_the_account_of_the_same_number(client, database, make_case, monkeypatch, way, disputed):
+    """The number is an account of its own at one bank and, elsewhere, the card of another account."""
+    from app import evidence_resolution
+    from test_folder_evidence import accepted, account, table, transaction
+
+    cid, card, second, third = make_case(f"SYN card and account {way} {disputed}"), "6222000000000099", "6222000000000107", "6222000000000115"
+    with monkeypatch.context() as earlier:
+        earlier.setattr(evidence_resolution, "_whole_number", lambda number: False)
+        rows = [{"交易卡号": card, "交易账号": ""}, {"交易卡号": "", "交易账号": card}, {"交易卡号": second if disputed else "", "交易账号": OWN}]
+        accepted(client, cid, [("tx.csv", table("transaction", [transaction(**{**row, "交易对手账卡号": LEFT, "交易流水号": f"SYN-T{turn}"})
+                                                               for turn, row in enumerate(rows)])),
+                               ("second.csv", table("account", [account(number=third, card=second)]))])
+        accepted(client, cid, [("accounts.csv", table("account", [account(number=OWN, card=card, bank="Y bank")]))], scope_bank=None)
+        [node] = [row["entity_id"] for row in database.q_raw(
+            "select entity_id from resolution_entities where case_id=? and account_number=? and kind='card'", [cid, card])]
+        database.x("insert into main_accounts(case_id,account,name) values (?,?,'SYN')", [cid, node])
+        database.x("insert into focus_nodes(case_id,account,scale) values (?,?,2)", [cid, node])
+        _set_document(database, cid, node, "SYN-DOC", 2)
+        package = client.get(f"/api/cases/{cid}/export").content
+    cid = _reopened(client, database, cid, way, package)
+    # A restored case has no former endpoints to follow: under a disputed account the mark stays on its former key.
+    expected = [{"account": node if disputed and way == "restored" else OWN}]
+    for name in ("effective_main_accounts", "effective_account_ids", "focus_nodes"):
+        assert database.q_raw(f"select account from {name} where case_id=?", [cid]) == expected, name
+
+
+@pytest.mark.parametrize("registered", [False, True])
+@pytest.mark.parametrize("bank", ["Synthetic bank", "Synthetic bank branch", ""])
+def test_only_the_account_register_makes_another_number_the_own_account(client, make_case, registered, bank):
+    """A second card opposite its own account: a ledger row that writes both numbers side by side does not join them."""
+    from test_folder_evidence import accepted, account, table, transaction
+
+    cid, card = make_case(f"SYN own card opposite {registered} {bank}"), "6222000000000099"
+    rows = [transaction(**{"交易卡号": card, "交易账号": OWN, "交易对手账卡号": LEFT, "交易流水号": "SYN-T1"}),
+            transaction(**{"交易卡号": "", "交易账号": OWN, "交易对手账卡号": card, "对手开户银行": bank, "交易流水号": "SYN-T2"})]
+    files = [("tx.csv", table("transaction", rows))]
+    if registered:
+        files.append(("accounts.csv", table("account", [account(number=OWN, card=card)])))
+    accepted(client, cid, files)
+    nodes, _, totals, edges = _facts(client, cid)
+    opposite = OWN if registered else card
+    assert sorted(edge[:3] for edge in edges) == sorted([(OWN, LEFT, 1), (OWN, opposite, 1)])
+    assert nodes == sorted({OWN, LEFT, opposite})
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert stats["flows"] == 2 and totals == [{"currency": "CNY", "amount": "20.50"}]
