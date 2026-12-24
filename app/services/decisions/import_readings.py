@@ -462,6 +462,7 @@ def _closes(body, uses, names, profile):
             return None if amount is None else format(amount, "f")
 
         class Body:
+            decided = {}
             rows = tuple(range(len(body)))
             cells = {column: tuple(text(row, column) for row in body)
                      for column in {column for row in body for column in row} | set(uses)}

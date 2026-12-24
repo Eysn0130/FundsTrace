@@ -13276,10 +13276,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     if posting_selection is not None:
         from . import posting_proposal
         posting_proposal.scoped(plan, posting_selection, sheets)
+    keeps_heading = False
     if (physical_source and len(sheets) == 1 and profile == VOUCHER_REFERENCE_PROFILE and not plan["rows"]
             and plan["records"] and all(item["reason_code"] == "unknown_table" for item in plan["records"])
             # A region whose own-account cell waits for a decision keeps it.
-            and not any(table_structure_reading.PENDING_FIELD in document for document in plan["documents"])):
+            and not any(table_structure_reading.PENDING_FIELD in document for document in plan["documents"])
+            and not (keeps_heading := _lacks_one_heading(sheets[0]["rows"], profile))):
         from . import source_column_use
         if source_column_use.aligned_direction_column(sheets[0]["rows"]) is not None:
             return _csv_source_only_plan(sheets[0], profile=CSV_ALIGNED_DIRECTION_SOURCE_PROFILE)
@@ -13335,9 +13337,23 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     if (ordinary_source_posting and physical_source and profile == VOUCHER_REFERENCE_PROFILE
             and posting_selection is None and len(plan["documents"]) == 1
             and not plan["documents"][0]["header_rows"] and not plan["rows"]
+            and not keeps_heading
             and set(plan["stats"]["reason_counts"]) <= {"unknown_table", "blank_record"}):
         return _reported_header_plan(raw, discover_markers=True) or _paired_marker_header_plan(raw) or plan
     return plan
+
+
+def _lacks_one_heading(rows, profile):
+    """Whether a table no heading was found in is a ledger that only leaves its time or its amount unnamed.
+
+    Its heading row is then settled after the preview (import_queue.settle_headers) and the unnamed column
+    asked about; kept as columns of an unknown source it would never be booked."""
+    from .services.decisions import import_queue, import_readings
+    if not table_time_columns.active() or not 1 < len(rows) <= import_queue.RULE_ROWS:
+        return False
+    cells = {number: {column: text for column, cell in enumerate(row, 1) if (text := _text(cell))}
+             for number, row in enumerate(rows, 1)}
+    return import_readings.header_row(cells, profile) is not None or import_readings.open_header(cells, profile) is not None
 
 
 def refresh_stats(plan):

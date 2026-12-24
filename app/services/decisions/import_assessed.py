@@ -4,17 +4,23 @@ A model only names a column's use. The program then reads the entire region
 back, asks whether every written cell can carry that use, lists every other
 physical column as a competitor and removes each with a fact it recomputes.
 Money, balance and direction columns must also close every balance step that
-can be computed, at least one, without the rule's minimum of steps.
+can be computed, at least one, without the rule's minimum of steps. Over a long
+table a few steps may stay open where rows are missing or stand out of order
+within their instant (`_ordered`); that is a unit of its own.
 
 Unlike the balance-chain rule this proves nothing beyond doubt, so a supported
 result is only a candidate: nothing is adopted without a calibration entry of
 exactly its unit (`calibration`). No cell value, heading text or model reply
 leaves this module, only codes, positions, counts and digests.
 """
+from collections import Counter
 from collections.abc import Mapping
+from datetime import datetime, time
 from decimal import Decimal
 from hashlib import sha256
+from itertools import groupby
 import json
+from operator import itemgetter
 import re
 import unicodedata
 from typing import NamedTuple
@@ -24,9 +30,12 @@ from . import calibration, claims, import_columns, import_identity, registry
 
 
 CLAIM = "IMPORT-COLUMN-ASSESSED"
-VERSION = "import-assessed-v2"
+VERSION = "import-assessed-v3"
 KIND = "assessed_column"
-WHOLE, CHAIN = "whole_column", "chain_closed"
+WHOLE, CHAIN, ORDERED = "whole_column", "chain_closed", "chain_ordered"
+# ORDERED: rows of one instant printed in another order, and postings the file leaves out, break a true chain.
+# It takes this many steps, this share of them closing, and no step that closes with its sign turned.
+_ORDERED_STEPS, _ORDERED_SHARE = 20, Decimal("0.9")
 UNREADABLE = "assessed_region_unreadable"
 SHAPE = "assessed_shape_refused"
 RIVAL = "assessed_rival_open"
@@ -35,8 +44,8 @@ CHAIN_BROKEN = "assessed_chain_broken"
 FACTS_CHANGED = "assessed_facts_changed"
 registry.register_reasons({UNREADABLE}, kind="unfinished")
 registry.register_reasons({SHAPE, RIVAL, CHAIN_MISSING, CHAIN_BROKEN, FACTS_CHANGED}, kind="improvable")
-_FACTS = ("column_fits", "chain_closes", "rival_none", "rival_decided", "rival_identity", "rival_empty",
-          "rival_other_use", "rival_misfit", "rival_chain_broken")
+_FACTS = ("column_fits", "chain_closes", "chain_orders", "rival_none", "rival_decided", "rival_identity", "rival_empty",
+          "rival_other_use", "rival_misfit", "rival_chain_broken", "rival_chain_astray")
 claims.register_kinds(_FACTS)
 
 _MONEY = frozenset({"amount", "income_amt", "expense_amt", "balance"})
@@ -188,6 +197,114 @@ def _roles(region):
     return {role: n for n, role in region.decided.items() if given.count(role) == 1}
 
 
+def _read_chain(region, roles):
+    """(combination, balance column, [rows of one account and currency, ...]) of the balance equation, or None."""
+    balance = roles.get("balance")
+    amount, income, expense = (roles.get(name) for name in ("amount", "income_amt", "expense_amt"))
+    if balance is None or (amount is None) == (income is None or expense is None):
+        return None
+    if amount is not None and "direction" not in roles and not any(
+            str(text).strip().startswith("-") for text in _written(region.cells[amount])):
+        # An unsigned amount without a direction column names no movement.
+        return None
+    combination = import_balance_proof.Combination(
+        amount, *((income, expense) if amount is None else (None, None)), balance,
+        roles.get("direction") if amount is not None else None)
+    # Two columns may both state the own account; each of them keeps its rows apart.
+    keys = sorted({roles[name] for name in ("self_account", "currency") if name in roles}
+                  | {n for n, role in region.decided.items() if role in ("self_account", "currency") and n not in roles.values()})
+    groups = {}
+    for index in range(len(region.rows)):
+        row = {None: index, **{column: texts[index] for column, texts in region.cells.items()}}
+        groups.setdefault(tuple(row.get(key) for key in keys), []).append(row)
+    return combination, balance, list(groups.values())
+
+
+def _stamps(region, roles):
+    """The time of each row over the region's time columns, a bare date with the clock beside it; None where
+    no column states one, and None in a row whose times cannot be read or disagree."""
+    columns = sorted({n for n, role in region.decided.items() if role in ("trade_time", "time_part") and n not in roles.values()}
+                     | {roles[name] for name in ("trade_time", "time_part") if name in roles})
+    if not columns:
+        return None
+    found = []
+    for texts in zip(*(region.cells[n] for n in columns)):
+        days, clocks = set(), set()
+        for text in texts:
+            text = str(text or "").strip()
+            if (clock := table_financial.clock(text)) is not None:
+                clocks.add(clock)
+            elif (stamp := table_import._time(text) if text else None) is None:
+                days.add(None)
+            else:
+                days.add(stamp.date())
+                if not table_import._date_only(text):
+                    clocks.add(stamp.time())
+        day = days.pop() if len(days) == 1 else None
+        found.append(None if day is None or len(clocks) > 1 else datetime.combine(day, *(clocks or {time()})))
+    return found
+
+
+def _ordered(region, roles):
+    """(steps, closing, turned) of the balance equation where the rows of one instant may stand in any order.
+
+    A row closes when the balance before it is the balance another row of the same instant leaves, or what the
+    instant before left; every balance serves one row. `turned` counts the rows that do so only with the opposite
+    sign. The instants follow the clock, or the rows where none is read. None where a row states no balance, no
+    movement or no time."""
+    from . import import_queue
+
+    if (read := _read_chain(region, roles)) is None:
+        return None
+    combination, balance, groups = read
+    stamps = _stamps(region, roles)
+    totals = []
+    for rows in groups:
+        entries = []
+        for row in rows:
+            index = row[None]
+            movement = import_balance_proof._movement(row, combination, import_queue._chain_money, import_queue._chain_flag)
+            after = import_queue._chain_money(row.get(balance))
+            stamp = index if stamps is None else stamps[index]
+            if movement is None or after is None or stamp is None:
+                return None
+            if movement:
+                entries.append((stamp, after - movement, after, movement))
+        if len(entries) < 2:
+            continue
+        entries.sort(key=itemgetter(0))
+        ways = []
+        for forward in (True, False) if stamps is None else (True,):
+            closing = turned = 0
+            carried = Counter()
+            for _stamp, block in groupby(entries if forward else entries[::-1], key=itemgetter(0)):
+                block = list(block)
+                left = Counter(after for _s, _before, after, _m in block)
+                open_rows = []
+                for _s, before, after, movement in block:
+                    if left[before] > (before == after):
+                        left[before] -= 1
+                        closing += 1
+                    else:
+                        open_rows.append((after, movement))
+                for after, movement in open_rows:
+                    if carried[after - movement] > 0:
+                        carried[after - movement] -= 1
+                        closing += 1
+                    elif carried[after + movement] > 0 or left[after + movement] > 0:
+                        turned += 1
+                carried = +left or carried
+            ways.append((len(entries) - 1, closing, turned))
+        totals.append(max(ways, key=itemgetter(1)))
+    return tuple(map(sum, zip(*totals))) if totals else None
+
+
+def _closes_ordered(read):
+    """Whether what `_ordered` counted proves the columns read together."""
+    return (read is not None and read[0] >= _ORDERED_STEPS and not read[2]
+            and read[1] >= _ORDERED_SHARE * read[0])
+
+
 def _chain(region, roles):
     """(steps, closes) of the balance equation under `roles` {field: column}.
 
@@ -198,25 +315,12 @@ def _chain(region, roles):
     None never excludes a competitor."""
     from . import import_queue
 
-    balance = roles.get("balance")
-    amount, income, expense = (roles.get(name) for name in ("amount", "income_amt", "expense_amt"))
-    if balance is None or (amount is None) == (income is None or expense is None):
+    if (chain := _read_chain(region, roles)) is None:
         return 0, None
-    if amount is not None and "direction" not in roles and not any(
-            str(text).strip().startswith("-") for text in _written(region.cells[amount])):
-        # An unsigned amount without a direction column names no movement.
-        return 0, None
-    combination = import_balance_proof.Combination(
-        amount, *((income, expense) if amount is None else (None, None)), balance,
-        roles.get("direction") if amount is not None else None)
-    keys = [roles[name] for name in ("self_account", "currency") if name in roles]
-    groups = {}
-    for index in range(len(region.rows)):
-        row = {column: texts[index] for column, texts in region.cells.items()}
-        groups.setdefault(tuple(row.get(key) for key in keys), []).append(row)
+    combination, balance, groups = chain
     clock = roles.get("trade_time")
     steps, orders, unread = 0, set(), False
-    for rows in groups.values():
+    for rows in groups:
         entries, carried = [], Decimal(0)
         for row in rows:
             movement = import_balance_proof._movement(row, combination, import_queue._chain_money, import_queue._chain_flag)
@@ -244,13 +348,15 @@ def _chain(region, roles):
     return steps, True if steps and len(orders) == 1 and not unread else None
 
 
-def competition(region, field, column, profile):
+def competition(region, field, column, profile, *, ordered=False):
     """Every other physical column of the region: (column, exclusion fact or None), in column order.
 
     The set is complete by construction: it is the region's own columns less
     the asked one. A column is removed only by what the rules already decided,
     by its content, by a heading naming another subject, or by a balance chain
-    it breaks. An unfamiliar heading over fitting content stays open."""
+    it breaks. An unfamiliar heading over fitting content stays open.
+    `ordered`: the asked column itself closes only as `_ordered` reads it, so a
+    money column goes only where fewer than half of its own steps close so."""
     from . import import_proofs, import_queue
 
     roles = _roles(region)
@@ -277,7 +383,11 @@ def competition(region, field, column, profile):
             kind = "rival_other_use"
         elif field in CHAINED:
             steps, closes = _chain(region, {**roles, field: n})
-            if closes is False:
+            if ordered:
+                if (read := _ordered(region, {**roles, field: n})) is not None and read[1] * 2 < read[0]:
+                    kind, numbers = "rival_chain_astray", {**numbers, "steps": read[0], "closing": read[1]}
+                    read = [n, heading, list(cells)]
+            elif closes is False:
                 kind, numbers = "rival_chain_broken", {**numbers, "steps": steps}
         found.append((n, _fact(kind, region, n, numbers, read) if kind else None))
     return found
@@ -307,16 +417,20 @@ def verify(region, field, column, profile):
         return refused("refuted", SHAPE)
     facts = [_fact("column_fits", region, column, {"rows": len(cells), "written": len(_written(cells))},
                    [column, region.headings.get(column, ""), list(cells)])]
-    path = WHOLE
+    path, ordered = WHOLE, False
     if field in CHAINED:
         roles = {**_roles(region), field: column}
         steps, closes = _chain(region, roles)
-        if not closes:
+        if not closes and (ordered := _closes_ordered(counted := _ordered(region, roles))):
+            facts.append(_fact("chain_orders", region, column, {"steps": counted[0], "closing": counted[1]}, sorted(roles.items())))
+            path = ORDERED
+        elif not closes:
             return refused("refuted" if closes is False else "insufficient",
                            CHAIN_BROKEN if closes is False else CHAIN_MISSING, facts=tuple(facts))
-        facts.append(_fact("chain_closes", region, column, {"steps": steps}, sorted(roles.items())))
-        path = CHAIN
-    rivals = competition(region, field, column, profile)
+        else:
+            facts.append(_fact("chain_closes", region, column, {"steps": steps}, sorted(roles.items())))
+            path = CHAIN
+    rivals = competition(region, field, column, profile, ordered=ordered)
     scope = _digest([VERSION, region.member_path, region.header_row, list(region.rows), field, column,
                      [[n, fact.kind if fact else None, fact.digest if fact else None] for n, fact in rivals],
                      [fact.digest for fact in facts]])

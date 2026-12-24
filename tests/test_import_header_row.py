@@ -81,10 +81,12 @@ def _xlsx(*lines):
     return kept.getvalue()
 
 
-# A CSV alone whose amount heading is unread is not here: the parser keeps such a file as
-# source rows only (csv_physical_source_only) before this rule is reached.
+# Rows in no order of time: which column is the time is then left to the question.
+MIXED = [ROWS[1], ROWS[0], ROWS[2]]
+
+
 @pytest.mark.parametrize("field, head, column, form", [
-    ("amount", AMOUNT, 5, "xlsx"), ("amount", AMOUNT, 5, "zip"),
+    ("amount", AMOUNT, 5, "csv"), ("amount", AMOUNT, 5, "xlsx"), ("amount", AMOUNT, 5, "zip"),
     ("trade_time", TIME, 1, "csv"), ("trade_time", TIME, 1, "xlsx"), ("trade_time", TIME, 1, "zip")])
 def test_a_table_without_a_known_heading_is_opened_asked_and_booked(
         client, make_case, models, monkeypatch, field, head, column, form):
@@ -94,7 +96,8 @@ def test_a_table_without_a_known_heading_is_opened_asked_and_booked(
         (field, 0.95) if asked_column(text) == f"C{column}" else ("NONE", 0.99))
     _calibrate(client, monkeypatch, "amount__chain_closed", "trade_time__whole_column")
     case = make_case()
-    content = {"csv": _csv, "xlsx": _xlsx, "zip": lambda *lines: _zip({"甲/明细.csv": _csv(*lines)})}[form](head, *ROWS)
+    content = {"csv": _csv, "xlsx": _xlsx, "zip": lambda *lines: _zip({"甲/明细.csv": _csv(*lines)})}[form](
+        head, *(MIXED if field == "trade_time" else ROWS))
     view = preview(client, case, content, filename=f"合成.{form}")
     # The heading row alone books nothing.
     assert view["table_summary"]["accepted"] == 0
@@ -105,6 +108,16 @@ def test_a_table_without_a_known_heading_is_opened_asked_and_booked(
     ready = _adopt(client, case, view, [decision]).raise_for_status().json()
     job = complete(client, case, ready, ready=True)
     assert job["stage"] == "done" and job["result"]["ok"] == 3
+    rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
+    assert sorted((r["trade_time"], r["amount"], r["balance"]) for r in rows) == [(r[0], r[4], r[5]) for r in ROWS]
+
+
+@pytest.mark.parametrize("form", ["csv", "xlsx"])
+def test_a_time_the_whole_column_tells_is_booked_without_a_question(client, make_case, form):
+    case = make_case()
+    view = preview(client, case, {"csv": _csv, "xlsx": _xlsx}[form](TIME, *ROWS), filename=f"合成.{form}")
+    assert view["table_summary"]["accepted"] == 3
+    assert complete(client, case, view, ready=True)["result"]["ok"] == 3
     rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
     assert sorted((r["trade_time"], r["amount"], r["balance"]) for r in rows) == [(r[0], r[4], r[5]) for r in ROWS]
 
@@ -138,7 +151,7 @@ def test_a_heading_row_is_bound_to_its_original_and_parser(client, make_case, mo
             decision["scope"]["source_sha256"] = "0" * 64
         kept(case_id, import_id, revision, position, decision)
     monkeypatch.setattr(import_queue, "_stage", altered)
-    view = preview(client, make_case(), _csv(TIME, *ROWS))
+    view = preview(client, make_case(), _csv(TIME, *MIXED))
     assert view["table_summary"]["documents"][0]["header_rows"] == []
     assert not db.q_raw("select 1 from import_column_decisions")
 

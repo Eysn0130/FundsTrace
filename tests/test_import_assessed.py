@@ -161,3 +161,45 @@ def test_a_bare_date_is_no_time_beside_a_column_of_clocks(name, cells, passes):
 @pytest.mark.parametrize("cells", [["网银代发工资", "手机银行付货款", "柜面退款", "ATM转租金"], ["转账", "消费", "货款", "房租"]])
 def test_a_remark_is_no_channel(cells):
     assert not _use("channel", cells, "柜台通道信息").supported
+
+
+def _long(order=None, *, count=30, drop=(), turn=(), day_only=False, extra=()):
+    """A ledger of `count` postings, three to an instant, printed in `order`; `drop` rows are left out of the file."""
+    rows, balance = [], 1000
+    for n in range(count):
+        out = n % 3 == 1
+        amount = 7 * n + 3
+        balance += -amount if out else amount
+        clock = f"2026-01-{n // 3 + 1:02d}" + ("" if day_only else " 10:00:00")
+        rows.append((clock, "SYN-A", ("贷" if out else "借") if n in turn else ("借" if out else "贷"),
+                     f"{amount}.00", f"{balance}.00", "货款"))
+    kept = [rows[n] for n in (order or range(count)) if n not in drop]
+    return {"rows": kept, "extra": [(name, make(kept)) for name, make in extra]}
+
+
+SHUFFLED = [n + step for n in range(0, 30, 3) for step in (2, 0, 1)]
+
+
+@pytest.mark.parametrize("field, column", [("balance", 5), ("amount", 4), ("direction", 3)])
+@pytest.mark.parametrize("made", [
+    {"order": SHUFFLED}, {"order": SHUFFLED[::-1]}, {"drop": (10, 20)}, {"order": SHUFFLED, "drop": (10,)},
+    {"order": SHUFFLED, "day_only": True}], ids=["shuffled", "reversed", "missing", "both", "days"])
+def test_rows_of_one_instant_in_any_order_and_a_few_missing_ones_still_prove_a_long_table(field, column, made):
+    result = check(field, column, **_long(**made))
+    assert (result.status, result.path) == ("supported", f"{field}__chain_ordered")
+
+
+@pytest.mark.parametrize("made", [
+    {"order": SHUFFLED, "count": 30, "turn": (13,)}, {"order": SHUFFLED[:18], "count": 18}, {"drop": (4, 9, 14, 19, 24)}],
+    ids=["one flag turned", "too short", "too many breaks"])
+def test_a_turned_flag_a_short_table_or_many_breaks_prove_nothing(made):
+    for field, column in (("balance", 5), ("amount", 4), ("direction", 3)):
+        assert not check(field, column, **_long(**made)).supported
+
+
+def test_a_second_column_that_mostly_closes_stays_a_competitor_of_an_ordered_chain():
+    # The second money column differs in every sixth row: it still closes more than half of the steps.
+    near = ("计价数", lambda rows: [str(int(row[3][:-3]) + (n % 6 == 5)) + ".00" for n, row in enumerate(rows)])
+    assert check("amount", 4, **_long(SHUFFLED, extra=[near])).reason == assessed.RIVAL
+    far = ("计价数", lambda rows: [f"{n + 1}.50" for n, _row in enumerate(rows)])
+    assert check("amount", 4, **_long(SHUFFLED, extra=[far])).supported
