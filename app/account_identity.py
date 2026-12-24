@@ -1412,6 +1412,21 @@ def _unless_printed(ours, theirs, printed):
     return kept
 
 
+def _as_compared(ours, theirs, printed):
+    """The legs two exports are compared by, each without what the other lacks only because it pairs it off
+    (``printed``: what each prints and pairs off). Where each states money alone that came and went, the two are
+    compared as they state them: a row left out would hide what ``_passed_through`` tells two accounts by."""
+    less = _unless_printed(ours, theirs, printed[1]), _unless_printed(theirs, ours, printed[0])
+    if len(less[0]) == len(ours) and len(less[1]) == len(theirs):
+        return ours, theirs
+    for unit in {leg.currency for leg in ours}:
+        sides = [Counter(leg.posting() for leg in side if leg.currency == unit) for side in (ours, theirs)]
+        alike = sides[0] & sides[1]
+        if alike and _passed_through(list(alike), [list((side - alike).elements()) for side in sides]):
+            return ours, theirs
+    return less
+
+
 def _joined(case_id, withheld):
     """``({member: (ledger, basis)}, {(left, right): (verdict, records, detail)}, [(flow, flow, aside)])``:
     the keys two exports prove one ledger, every coinciding pair with ``same`` or the reason no rule
@@ -1534,8 +1549,7 @@ def _joined(case_id, withheld):
             reason, verdict = apart(left, right), None
             if reason in (None, "number_differs"):
                 ours, theirs = legs.get(left, ()), legs.get(right, ())
-                verdict = copies(_unless_printed(ours, theirs, taken.get(right)),
-                                 _unless_printed(theirs, ours, taken.get(left)), sourced=True)
+                verdict = copies(*_as_compared(ours, theirs, (taken.get(left), taken.get(right))), sourced=True)
                 if verdict.renumbered:
                     reason = apart(left, right, renumbered=True)
             if reason:

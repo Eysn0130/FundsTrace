@@ -197,7 +197,8 @@ def test_money_that_stayed_in_one_book_keeps_the_two_apart(client, make_case, ta
 
 def _written(name, column, own, rows, backwards=False):
     """An export with its currency column; ``rows`` end with their currency where it is not CNY."""
-    lines = [f"{row[0]:%Y-%m-%d %H:%M:%S},{own},李四,{row[1]},张三,{row[2]},{row[3]:.2f},{row[6] if len(row) > 6 else 'CNY'},{row[4]:.2f},{row[5]},"
+    lines = [f"{row[0]:%Y-%m-%d %H:%M:%S},{own},李四,{row[1]},张三,{row[2]},{row[3]:.2f},{row[6] if len(row) > 6 else 'CNY'},"
+             f"{'' if row[4] is None else format(row[4], '.2f')},{row[5]},"
              f"{'冲正' if row[5] == 'SYN-BACK' else '转账'}" for row in rows]
     head = f"交易时间,{column},本方户名,对方账号,对方户名,借贷标志,交易金额,币种,余额,交易流水号,摘要"
     return name, "\n".join([head, *(lines[::-1] if backwards else lines), ""]).encode()
@@ -222,6 +223,29 @@ def test_money_that_stayed_keeps_the_two_apart_in_whatever_order_a_moment_is_pri
         other = [got, (rows[60][0] if "next" in why else got[0], COUNTERS[4], "借", much, left, "SYN-X9")]
     register(client, cid, _written("acc.csv", "本方账号", ACCOUNT, [*rows[:30], *guest, *rows[30:cut], got, back, *rows[cut:]], backwards), 120)
     register(client, cid, _written("card.csv", "本方卡号", CARD, [*rows[:cut], *other, *rows[cut:]], backwards), 120)
+    assert _read(cid)[0] == {} and _totals(client, cid)[0]["upper"] == 244
+
+
+@pytest.mark.parametrize("taken_back", [False, True])
+@pytest.mark.parametrize("why", ["passed on", "passed on in the moment of the next row", "paid, and received again at the end"])
+def test_money_passed_on_in_a_row_without_a_balance_keeps_the_two_apart(client, make_case, why, taken_back):
+    """Each states money alone that came and went: what one took back is not left out to hide it."""
+    cid, rows, much = make_case("identity reversal blank"), _busy(120), Decimal(777)
+    end = "end" in why
+    cut = 120 if end else 60
+    stamp, left, early, base = rows[cut - 1][0], rows[cut - 1][4], rows[29][0], rows[29][4]
+    guest = [(early + timedelta(minutes=5), COUNTERS[2], "贷", Decimal(333), base + 333, "SYN-G1"),
+             (early + timedelta(minutes=9), COUNTERS[3], "借", Decimal(333), base, "SYN-G2")]
+    first, last, held = ("借", "贷", left - much) if end else ("贷", "借", left + much)
+    got = (stamp + timedelta(minutes=10), COUNTERS[1], first, much, held, "SYN-W1")
+    back = (stamp + timedelta(minutes=30), COUNTERS[1], last, much, left, "SYN-BACK")
+    at = rows[60][0] if "moment" in why else stamp + timedelta(minutes=20 if end else 50)
+    on = (at, COUNTERS[4], "借", much, None, "SYN-X9")
+    register(client, cid, _written("acc.csv", "本方账号", ACCOUNT, [
+        *rows[:30], *guest, *rows[30:cut], *([got, back] if taken_back else []), *rows[cut:]]), 120)
+    # The receipt at the end is an ordinary one there.
+    name, data = _written("card.csv", "本方卡号", CARD, [*rows[:cut], *([on, back] if end else [got, on]), *rows[cut:]])
+    register(client, cid, (name, data.replace("冲正".encode(), "转账".encode())), 120)
     assert _read(cid)[0] == {} and _totals(client, cid)[0]["upper"] == 244
 
 
