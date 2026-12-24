@@ -6,13 +6,17 @@ tries it first and otherwise runs its own Python code.
 
 FUNDS_TRACE_NATIVE=1 uses the Rust module and fails where it is missing, 0 uses only
 Python. Unset, ENABLED decides, and a missing module (a source checkout that did not
-run scripts/build_native.py) leaves everything to Python.
+run scripts/build_native.py) leaves everything to Python. A module built from other
+sources than the checkout holds counts as missing.
 """
 import os
+import sys
+
+from . import code_identity
 
 SETTING = "FUNDS_TRACE_NATIVE"
-# Off until the packaged module is verified on the Windows acceptance machine.
-ENABLED = False
+# On since 2026-12-24: imports of the packaged program gave the same records either way on the Windows acceptance machine.
+ENABLED = True
 
 
 def _load(setting):
@@ -22,6 +26,8 @@ def _load(setting):
         return None
     try:
         from . import _native
+        if not getattr(sys, "frozen", False) and _native.SOURCES != code_identity.native_sources():
+            raise ImportError("app/_native was built from other sources: run scripts/build_native.py")
     except ImportError:
         if setting == "1":
             raise

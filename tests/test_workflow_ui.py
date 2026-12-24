@@ -28,7 +28,7 @@ def test_legacy_bad_csv_has_a_machine_classified_file_failure(client, database, 
 @pytest.mark.parametrize("fault", [MemoryError, OSError, sqlite3.OperationalError, RuntimeError])
 def test_wrapped_excel_resource_or_unknown_failure_cannot_continue_a_queue(
         client, database, make_case, monkeypatch, fault):
-    import openpyxl
+    from app import xlsx_cells
 
     book = Workbook()
     book.active.append(["date", "payer_account", "payee_account", "amount"])
@@ -39,7 +39,7 @@ def test_wrapped_excel_resource_or_unknown_failure_cannot_continue_a_queue(
     def fail(*args, **kwargs):
         raise fault("SYN-INTERNAL-RESOURCE-MARKER")
 
-    monkeypatch.setattr(openpyxl, "load_workbook", fail)
+    monkeypatch.setattr(xlsx_cells, "load", fail)
     response = client.post(f"/api/import/preview?case_id={cid}", files={"file": ("synthetic.xlsx", stream.getvalue())})
     assert response.status_code == 400
     assert response.headers["x-fundstrace-import-failure-kind"] == "unknown"
@@ -52,7 +52,7 @@ def test_wrapped_excel_resource_or_unknown_failure_cannot_continue_a_queue(
                                              ("cycle", "unknown")])
 def test_public_excel_failure_checks_both_exception_links_and_cycles(
         client, make_case, monkeypatch, chain, expected):
-    import openpyxl
+    from app import xlsx_cells
     from app.table_import import TableImportError
 
     book = Workbook()
@@ -70,7 +70,7 @@ def test_public_excel_failure_checks_both_exception_links_and_cycles(
     def fail(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(openpyxl, "load_workbook", fail)
+    monkeypatch.setattr(xlsx_cells, "load", fail)
     response = client.post(f"/api/import/preview?case_id={cid}", files={"file": ("synthetic.xlsx", stream.getvalue())})
     assert response.status_code == 400
     assert response.headers["x-fundstrace-import-failure-kind"] == expected
