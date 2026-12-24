@@ -258,6 +258,23 @@ def test_an_unsettled_move_alone_on_the_canvas_keeps_its_account(client, make_ca
     assert sorted(line(seen.json())) == [(A, [label]), (SHOP, [])]
 
 
+def test_an_unsettled_move_that_changes_is_followed_a_day_around(client, database, make_case):
+    """Its way unknown, it bears on the steps near it as another ledger's record does, also when an answer changed it."""
+    from datetime import timedelta
+    from app.services import tracing
+    case_id = make_case("SYN inside, followed")
+    _import(client, case_id, "two.csv", _csv([name for name in TWO_ENDED if name != "余额"], [
+        ["2026-01-05 10:00:00", SHOP, A, "1000.00", "CNY", "转账"], ["2026-01-06 10:00:00", A, A, "300.00", "CNY", "活期转定期"]]))
+    assert client.post("/api/main-accounts", json={"case_id": case_id, "account": A, "name": "甲"}).status_code == 200
+    with database.transaction():
+        watched = tracing.watch(case_id)
+        database.x("update flow_sources set disposition='duplicate' where case_id=?", [case_id])
+        changed, _ = tracing._differ(case_id, watched)
+        tracing.unwatch()
+    assert {(frozenset(item["accounts"]), item.get("slack")) for item in changed} == {
+        (frozenset({SHOP, A}), None), (frozenset({A}), timedelta(days=1))}
+
+
 def test_another_partys_name_beside_the_own_number_stays(client, make_case):
     """Banks also write the own number for purchases, cash and interest: those keep the reading they had."""
     from app.services import case_database

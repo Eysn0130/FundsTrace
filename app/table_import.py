@@ -41,6 +41,7 @@ from . import reported_account_material, source_transaction_status, table_counte
 from . import table_structure_reading
 from . import feedback_limits, long_number_reading
 from . import unit_statement_reading
+from . import pdf_ledger, pdf_tables
 from . import identity_complement
 from .account_keys import spelling_key as _spelling_key
 from . import same_ledger_repeat
@@ -571,6 +572,7 @@ REASONS = {
     "balance_amount_conflict": "本笔交易前后账面余额差与金额不一致，未计入资金统计",
     "balance_direction_conflict": "余额变化与收支方向矛盾，未计入资金统计",
     "row_width": "来源记录列数与表头不同，未计入资金统计",
+    pdf_ledger.REASON: "PDF 中的余额、小计或合计不能证明本行，未计入资金统计",
     "zero_amount": "零金额记录不计入资金统计",
     "blank_record": "空白记录不计入资金统计",
     "preamble": "表头前说明记录不计入资金统计",
@@ -1535,6 +1537,8 @@ _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交�
 DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row",
                             table_structure_reading.TOTAL_QUESTION_FIELD, identity_complement.COLUMNS_FIELD,
                             identity_complement.CONFLICT_FIELD, identity_complement.BALANCE_FIELD,
+                            # Where a row stands in its PDF: page, and data row on that page.
+                            "document_page", "document_line",
                             # The proof of a row written as a same-ledger repeat (I7).
                             same_ledger_repeat.DETAIL_FIELD, feedback_limits.DETAIL_FIELD,
                             "own_account_direction"})
@@ -2238,6 +2242,9 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
             fields, basis = ["currency"], "exact_header_alias"
         if declared_time:
             basis = "explicit_time_format"
+        if reading and (field := pdf_tables.heading_field(_norm(_text(header)))):
+            # Headings printed in PDF ledgers only; 收入/支出金额 is one signed column, not a unit.
+            fields, basis, factor, unit = [field], table_structure_reading.SYNONYM_BASIS, Decimal(1), "元/默认基础单位"
         if not fields and reading and (field := _READING_FIELDS.get(base)):
             fields, basis = [field], table_structure_reading.SYNONYM_BASIS
         if (not fields and reading and table_structure_reading.split_suffixes() and not split_contradicted
@@ -5065,10 +5072,10 @@ def archive_workbook_path(member_path):
     return worksheet[1] if worksheet else None
 
 
-def _excel(raw, suffix, *, mark_errors=False):
+def _excel(raw, suffix, *, mark_errors=False, pdf=False):
     if suffix == ".xls":
         from .table_xls import read_workbook
-        return read_workbook(raw)
+        return read_workbook(raw, pdf=pdf)
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
             info = archive.infolist()
@@ -10762,17 +10769,21 @@ def confirmed_plan_sha256(plan):
 SOURCE_POSTING_HOLDS_KEY = "_source_posting_holds_v1"
 
 
-def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=True, _unit_statement=None, **options):
+def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=True, _unit_statement=None, _pdf=True, **options):
     """Interpret a table; ``_structure_reading`` applies table_structure_reading.
 
     The reading is for a new or re-made ordinary preview and the sessions it
     prepared. Trial, confirmed-layout and archive parses keep their own rules.
+    ``_pdf``: a text PDF alone is read as its tables, whose rows then answer to
+    the page's own balances and totals (pdf_ledger); an archive member is not.
     """
+    pdf_raw = _pdf_original(source, options["suffix"]) if _pdf else None
     profile = options.get("profile") or (TIME_ROLE_XLS_PROFILE if options["suffix"].lower() == ".xls" else PROFILE)
     enabled = profile in READING_PROFILES and not any(options.get(key) for key in (
         "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout")) and _structure_reading
     with (table_structure_reading.reading(enabled, _source_name), long_number_reading.reading(_long_numbers),
-          long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement)):
+          long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement),
+          pdf_tables.headings(pdf_raw is not None)):
         plan = _parse_entry(source, **options)
         unit_read = unit_statement_reading.version()
     if isinstance(plan, dict):
@@ -10788,7 +10799,25 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
         plan[unit_statement_reading.PLAN_FLAG] = unit_read
         if long_numbers[0]:
             plan[long_number_reading.AFFECTED] = True
+        if pdf_raw is not None:
+            pdf_ledger.settle(plan, pdf_tables.result(pdf_raw))
     return plan
+
+
+def _pdf_original(source, suffix):
+    """The bytes of an original read as a PDF, or None."""
+    if suffix.lower() != ".xls":
+        return None
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        return bytes(source) if pdf_tables.is_pdf(source) else None
+    source.seek(0)
+    head = source.read(1024)
+    source.seek(0)
+    if not pdf_tables.is_pdf(head):
+        return None
+    raw = _bytes(source)
+    source.seek(0)
+    return raw
 
 
 def _parse_entry(source, *, suffix, mode=None, mapping=None, reference_policy=None, voucher_reference=False,
@@ -11346,7 +11375,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     else:
         mark_errors = scan_tiers or profile in TRIAL_XLSX_PROFILES | BANK_FEEDBACK39_WORKBOOK_PROFILES | {PAYMENT_SOURCE_PROFILE}
         try:
-            sheets = _excel(raw, suffix, mark_errors=mark_errors) if suffix in {".xlsx", ".xls"} else _csv(raw, suffix, profile)
+            sheets = _excel(raw, suffix, mark_errors=mark_errors, pdf=pdf_tables.reading()) if suffix in {".xlsx", ".xls"} else _csv(raw, suffix, profile)
         except _CSVRecordSyntaxError:
             if (physical_source and ordinary_source_posting and posting_selection is None and not source_column_edits
                     and (sheet := _literal_tab_sheet(raw)) is not None):

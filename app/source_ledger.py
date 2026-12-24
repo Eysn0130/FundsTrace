@@ -3,12 +3,16 @@ from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal, localcontext
+from functools import cache
 import hashlib
 import json
 import os
+import re
 import tempfile
 
-from . import db, table_direction_recheck
+import duckdb
+
+from . import code_identity, db, table_direction_recheck
 from .money import money_decimal
 
 POLICY = "source-ledger-observations-v1"
@@ -232,7 +236,9 @@ def install_source_views(connection):
           on f.case_id=c.case_id and f.source_id=c.source_id and f.source_row=c.record_no
         join flows w on w.case_id=f.case_id and w.id=f.flow_id
         where c.side='counter' and coalesce(c.account_value,'')<>'' and coalesce(c.card_value,'')<>''""")
-    refresh_index(connection)
+    connection.execute("""create table if not exists source_index_marks (
+        case_id bigint primary key,program varchar not null,inputs varchar not null,outputs varchar not null)""")
+    _refresh_stale(connection)
     # The import planner builds the right side. Stream flows and build
     # only the card records, not all postings for each card view.
     connection.execute("""create or replace view flow_source_card_aliases as
@@ -254,11 +260,11 @@ def install_source_views(connection):
     # Both numbers are read by their spelling key (F15, account_keys).
     connection.execute("""create or replace view card_account_bindings as
         select distinct c.case_id,coalesce(k.account,c.own_card) card,coalesce(a.account,c.own_account) account
-        from flows f join flow_source_cards c on f.case_id=c.case_id and f.id=c.flow_id
+        from (select * from flow_source_cards where (case_id,flow_id) not in (select case_id,flow_id from resolved_endpoints)) c
+        join flows f on f.case_id=c.case_id and f.id=c.flow_id and f.self_account=c.own_account
         left join account_spellings k on k.case_id=c.case_id and k.raw=c.own_card
         left join account_spellings a on a.case_id=c.case_id and a.raw=c.own_account
-        where coalesce(k.account,c.own_card)<>coalesce(a.account,c.own_account) and c.own_account=f.self_account
-          and not exists(select 1 from resolved_endpoints e where e.case_id=c.case_id and e.flow_id=c.flow_id)""")
+        where coalesce(k.account,c.own_card)<>coalesce(a.account,c.own_account)""")
     connection.execute("""create or replace view card_account_aliases as
         select case_id,card,min(account) account from (
             select case_id,card,account from card_account_bindings
@@ -273,14 +279,36 @@ def install_source_views(connection):
         group by case_id,card having count(distinct account)>1""")
     # Aggregate before joining a flow reader: aliases must not multiply money
     # rows. Multiple cards for one posting/owner have no preferred card.
-    connection.execute("""create or replace view flow_source_card_projection as
-        select c.case_id,c.flow_id,
-            min(c.own_card) filter(where c.role='payer') payer_card,
-            min(c.own_card) filter(where c.role='payee') payee_card,
-            case when count(distinct c.own_card) filter(where c.own_account=f.self_account)=1
-                then min(c.own_card) filter(where c.own_account=f.self_account) end self_card
-        from flows f join flow_source_card_aliases c on f.case_id=c.case_id and f.id=c.flow_id
-        where c.display_eligible group by c.case_id,c.flow_id""")
+    # Each role of a posting has one account, so its display-eligible card
+    # (flow_source_card_aliases) is the only card stated for the role. Counted
+    # in one aggregate: a large case states a card per record, and ranking them
+    # through the alias view for every page took most of its budget.
+    connection.execute(f"create or replace view flow_source_card_projection as {_CARD_PROJECTION}")
+
+
+def _stated_card(role):
+    """The display-eligible card of one role: the only one stated for it, unless typed evidence disputes it."""
+    of = f"filter(where c.role='{role}')"
+    return f"""case when count(*) {of}=1 and not bool_or(coalesce(e.card_state,'')='conflict') {of}
+                then min(c.own_card) {of} end"""
+
+
+_CARD_PROJECTION = f"""
+        select case_id,flow_id,payer_card,payee_card,
+            -- The own account's card, unless two of its roles state different ones (null is no statement).
+            case when least(own_payer,own_payee,stated_self)=greatest(own_payer,own_payee,stated_self)
+                then least(own_payer,own_payee,stated_self) end self_card
+        from (select *,case when payer_owns then payer_card end own_payer,case when payee_owns then payee_card end own_payee from (
+            select c.case_id,c.flow_id,{_stated_card("payer")} payer_card,{_stated_card("payee")} payee_card,
+                {_stated_card("self")} stated_self,
+                bool_or(c.role='payer' and c.own_account=f.self_account) payer_owns,
+                bool_or(c.role='payee' and c.own_account=f.self_account) payee_owns
+            from flows f join flow_source_cards c on f.case_id=c.case_id and f.id=c.flow_id
+            left join resolved_endpoints e on e.case_id=c.case_id and e.flow_id=c.flow_id and e.role=c.role
+            where c.own_card<>c.own_account and c.own_account=case c.role
+                when 'payer' then f.payer_account when 'payee' then f.payee_account when 'self' then f.self_account end
+            group by c.case_id,c.flow_id))
+        where coalesce(payer_card,payee_card,stated_self) is not null"""
 
 
 def _source_record_pages(connection, case_id, source_id=None):
@@ -302,8 +330,87 @@ def _source_record_pages(connection, case_id, source_id=None):
             yield source_case, source_id, record_nos
 
 
+@cache
+def _program():
+    """The program that builds the index, or None when it cannot be told from another one."""
+    identity = code_identity.load()
+    return None if identity is None else _json({**identity, "duckdb": duckdb.__version__})
+
+
+def _index_facts(connection, case_id=None, without=None):
+    """{case: (inputs, outputs)}: row counts and order-free hash sums, by table.
+
+    Inputs are every stored value the index and the cards are built from, except the
+    text of import_records.details_json: a record's details are written once with its key
+    and never changed. ``without`` leaves out one source, whose rows all name it.
+    """
+    from .table_cancellation_links import active_support_sql
+    parts = (("cards", True, "flow_source_cards", "flow_id,role,own_account,own_card"),
+             ("index", True, "source_ledger_index", "flow_id,counter_account,counter_name,counter_bank"),
+             ("flows", False, "flow_sources", "source_id,source_row,flow_id"),
+             ("members", False, "import_members", "source_id,member_path"),
+             ("records", False, "import_records", "source_id,record_no,member_path,disposition"),
+             ("sources", False, "import_sources", f"source_id,parser_version,{active_support_sql('t')}"))
+    selects, parameters = [], []
+    for name, built, table, values in parts:
+        scope = []
+        if case_id is not None:
+            scope.append("t.case_id=?")
+            parameters.append(case_id)
+        if without is not None and not built:
+            scope.append("t.source_id<>?")
+            parameters.append(without)
+        selects.append(f"""select t.case_id,'{name}' part,{built} built,count(*) n,sum(hash({values})::hugeint) digest
+            from {table} t {"where " + " and ".join(scope) if scope else ""} group by t.case_id""")
+    facts = defaultdict(lambda: ["", ""])
+    for case, built, text in connection.execute(
+            "select case_id,built,string_agg(part||' '||n||' '||digest,';' order by part) from ("
+            + " union all ".join(selects) + ") group by case_id,built", parameters).fetchall():
+        facts[case][built] = text
+    return {case: tuple(value) for case, value in facts.items()}
+
+
+def _index_marks(connection, case_id=None):
+    scope, parameters = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
+    return {case: values for case, *values in connection.execute(
+        "select case_id,program,inputs,outputs from source_index_marks" + scope, parameters).fetchall()}
+
+
+def _is_marked(mark, facts):
+    """Whether this program built the index from these inputs and it is unchanged since."""
+    if facts == ("", ""):
+        return mark is None or mark[1:] == ["", ""]
+    return _program() is not None and mark == [_program(), *facts]
+
+
+def _mark_index(connection, case_id=None):
+    facts = _index_facts(connection, case_id) if _program() is not None else {}
+    for case in _index_marks(connection, case_id).keys() - facts.keys():
+        connection.execute("delete from source_index_marks where case_id=?", [case])
+    for case, values in facts.items():
+        connection.execute("""insert into source_index_marks(case_id,program,inputs,outputs) values (?,?,?,?)
+            on conflict(case_id) do update set program=excluded.program,inputs=excluded.inputs,outputs=excluded.outputs""",
+            [case, _program(), *values])
+
+
+def _refresh_stale(connection):
+    """At every start, rebuild the cases another program built or whose stored rows moved since.
+
+    Reading every record's evidence again takes about as long as importing it into the
+    index did, so a case with the same program, inputs and index is left as it stands.
+    """
+    marks, facts = _index_marks(connection), _index_facts(connection)
+    for case in sorted(marks.keys() | facts.keys()):
+        if not _is_marked(marks.get(case), facts.get(case, ("", ""))):
+            refresh_index(connection, case)
+
+
 def refresh_index(connection, case_id=None, source_id=None):
     """Rebuild by default; a source scope only adds immutable source support."""
+    # An added source keeps the mark only where the index was whole without it.
+    whole = source_id is None or _is_marked(
+        _index_marks(connection, case_id).get(case_id),
+        _index_facts(connection, case_id, source_id).get(case_id, ("", "")))
     if source_id is None:
         scope, parameters = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
         connection.execute("delete from source_ledger_index" + scope, parameters)
@@ -331,6 +438,8 @@ def refresh_index(connection, case_id=None, source_id=None):
             [source_case, record_source, record_nos[0], record_nos[-1], record_nos,
              source_case, record_source, record_nos[0], record_nos[-1]])
     refresh_cards(connection, case_id, source_id)
+    if whole:
+        _mark_index(connection, case_id)
 
 
 def refresh_cards(connection, case_id=None, source_id=None):
@@ -369,18 +478,31 @@ def install_visible_view(connection, projection_sql):
     # case and ID instead of materializing every wide row in both books.
     # The ledger index is unique on (case_id, flow_id), so an observation
     # present in both sets still appears exactly once.
-    connection.execute("""create or replace view source_visible_flows as
-        select f.*,coalesce(l.counter_account,'') source_counter_account,
+    # The own card is the one the projection reads anyway (self_source_card);
+    # joined here too, every reader of either view would derive it twice.
+    records = """select f.*,coalesce(l.counter_account,'') source_counter_account,
             coalesce(l.counter_name,'') source_counter_name,coalesce(l.counter_bank,'') source_counter_bank,
-            coalesce(c.self_card,'') source_own_card
+            ''::varchar source_own_card
         from flows f left join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
-        left join flow_source_card_projection c on c.case_id=f.case_id and c.flow_id=f.id
         where l.flow_id is not null or exists (
-            select 1 from source_effective_flows a where a.case_id=f.case_id and a.id=f.id)""")
-    connection.execute("create or replace view effective_visible_flows as " +
-        "select f.*,coalesce(e.entity_id,'') source_counter_id from (" +
+            select 1 from source_effective_flows a where a.case_id=f.case_id and a.id=f.id)"""
+    connection.execute("create or replace view source_visible_flows as " + records)
+    visible = ("select f.* replace (coalesce(f.self_source_card,'') as source_own_card),coalesce(e.entity_id,'') source_counter_id from (" +
         projection_sql.replace("from source_effective_flows f", "from source_visible_flows f") +
         ") f left join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='counter'")
+    connection.execute("create or replace view effective_visible_flows as " + visible)
+    # The rows of one page: the same view, whose per-record readers start from those records alone. Joined
+    # to the view instead, a page reads the card and the visibility of every record of the case.
+    chosen = "where case_id=cid and {} in (select unnest(ids))"
+    records = (records.replace("from flows f", f"from (select * from flows {chosen.format('id')}) f")
+               .replace("from source_effective_flows a", "from case_source_effective_flows(cid) a"))
+    cards = _CARD_PROJECTION.replace("join flow_source_cards c on",
+                                     f"join (select * from flow_source_cards {chosen.format('flow_id')}) c on")
+    rows = (visible.replace("from source_visible_flows f", f"from ({records}) f")
+            .replace("left join flow_source_card_projection c on", f"left join ({cards}) c on"))
+    if rows.count("unnest(ids)") != 2 or rows.count("cid") != 3:
+        raise RuntimeError("visible_flow_rows: the visible projection no longer has the readers this macro scopes")
+    connection.execute("create or replace macro visible_flow_rows(cid,ids) as table " + rows)
 
 
 def _commit_records(case_id, source_id, batch_id, records):
@@ -763,12 +885,27 @@ def decorate(case_id, rows):
     return rows
 
 
-def financial_source(source_sql):
-    financial = """(select f.*,
-        ''::varchar source_counter_account,''::varchar source_counter_name,''::varchar source_counter_bank,''::varchar source_counter_id
-        from effective_flows f)"""
-    return source_sql.replace("from effective_visible_flows as flows", "from " + financial + " as flows").replace(
-        "from effective_visible_flows", "from " + financial + " as effective_visible_flows")
+# The columns whose value the effective projection sets (db.py): every other one is the record's own.
+_PROJECTED = re.compile(r"account|bank|card|counter|resolution|own_transfer")
+
+
+def visible_selection(where):
+    """The records of ``effective_visible_flows as flows`` that meet ``where``, for a reader of their own columns only.
+
+    Unless the filter reads a projected column, the projection is not joined: its lookups hold a row per
+    record, which a large case cannot afford once per page."""
+    view = "effective_visible_flows" if _PROJECTED.search(where) else "source_visible_flows"
+    return f"select * from {view} as flows where {where}"
+
+
+def financial_selection(case_id, where):
+    """How the totals of ``visible_selection(where)`` are read: from the financial records that meet the filter
+    without the counterparty only the source ledger states."""
+    stated = re.sub(r"\b(?:flows\.)?source_counter_(?:account|name|bank|id)\b", "''", where)
+    view = "effective_flows" if _PROJECTED.search(where) else "source_effective_flows"
+    from .funds_projection import Financial
+    return Financial(f"select * from {view} as flows where {stated}", stated if stated != where else None,
+        "select * from case_source_effective_flows(?) where id in (select unnest(?::bigint[]))", [case_id])
 
 
 def nonpositive_count(case_id):

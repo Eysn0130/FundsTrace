@@ -822,16 +822,13 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     return answers
 
 
-def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
-    """Index account and counterpart movements once, before judging any window."""
-    from . import db, time_precision
-    # A third ledger may show a missing movement even when no row of the own ledger names it.
-    # Read both in one batch, independently of any folds left over from the previous rebuild.
-    books = defaultdict(list)
-    accounts = sorted({account for account, _ in by_ledger})
-    records = db.q_raw(f"""with wanted as (select unnest(?::varchar[]) account), ledger as (
+def movement_rows(case_id, accounts, columns=()):
+    """Every record of these ledgers, or of another naming one of them, by its account or a number it is written
+    under; then, with no id, what the case states of other balances and of rows without a time."""
+    from . import db
+    return db.q_raw(f"""with wanted as (select unnest(?::varchar[]) account), ledger as (
             select id,payer_account,payee_account,self_account,amount,balance,trade_time,trade_time_utc,currency,
-                   raw_payer_account,raw_payee_account,raw_self_account,resolution_policy
+                   raw_payer_account,raw_payee_account,raw_self_account,resolution_policy{"".join("," + name for name in columns)}
             from {db.case_flows(case_id)} where case_id=?
         ), numbers as (select distinct raw_self_account from ledger where self_account in (select account from wanted))
         select * from ledger where self_account in (select account from wanted)
@@ -839,6 +836,25 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
              or raw_payer_account in (select * from numbers) or raw_payee_account in (select * from numbers)
         union all by name {_OTHER_BALANCES}
         union all by name {UNTIMED_SQL}""", [accounts, case_id, case_id, case_id])
+
+
+def rows_about(rows, accounts):
+    """Of the ``movement_rows`` of more ledgers, copies of those read for these accounts alone."""
+    numbers = {row["raw_self_account"] for row in rows if row["id"] is not None and row["self_account"] in accounts} - {None}
+    return [dict(row) for row in rows if row["id"] is None
+            or not accounts.isdisjoint((row["self_account"], row["payer_account"], row["payee_account"]))
+            or not numbers.isdisjoint((row["raw_payer_account"], row["raw_payee_account"]))]
+
+
+def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, records=None):
+    """Index account and counterpart movements once, before judging any window. ``records``: the
+    ``movement_rows`` of these ledgers, when the caller has read them; they are changed here."""
+    from . import time_precision
+    # A third ledger may show a missing movement even when no row of the own ledger names it.
+    # Read both in one batch, independently of any folds left over from the previous rebuild.
+    books = defaultdict(list)
+    if records is None:
+        records = movement_rows(case_id, sorted({account for account, _ in by_ledger}))
     statements = [data for row in records if row["statement_json"]
                   and (data := read_statement(row["statement_json"])) is not None]
     undated = set()

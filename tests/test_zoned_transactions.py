@@ -236,13 +236,12 @@ def test_strong_event_reference_compares_instants_and_keeps_balances(client, mak
                 assert result.status_code == 200, result.text
             from app import funds_projection
             selected_source = "select * from effective_flows where case_id=?"
-            page, _ = funds_projection.page_with_summary(selected_source, [cid], 50, 0,
-                observations=True, unique_source=True)
+            page = funds_projection.ledger_page(selected_source, [cid], 50, 0, observations=True).rows
             assert len(page) == 2 and all(row["fact_time_pending"] is True for row in page)
             assert len({row["fact_pending_reference"] for row in page}) == 1
             assert page[0]["fact_pending_reference"] is not None
-            single, _ = funds_projection.page_with_summary(selected_source + " and id=?",
-                [cid, page[0]["id"]], 50, 0, observations=True, unique_source=True)
+            single = funds_projection.ledger_page(selected_source + " and id=?",
+                [cid, page[0]["id"]], 50, 0, observations=True).rows
             assert len(single) == 1 and single[0]["fact_time_pending"] is False
             with monkeypatch.context() as chunks:
                 chunks.setattr(funds_projection, "CHUNK", 1)
