@@ -254,6 +254,20 @@ def test_a_blank_own_cell_the_chain_does_not_carry_stays_waiting(client, make_ca
 
 
 
+@pytest.mark.parametrize("cell", ["", "无", "-", "*", "0", "0000000000", "NULL"])
+@pytest.mark.parametrize("place", [0, 1, 2])
+def test_an_own_cell_not_given_beside_a_counterparty_account_never_fails_the_file(client, make_case, place, cell):
+    """The other rows are counted, and the middle one by the account its balances carry."""
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "账户余额"]
+    rows = [["2024-01-05 09:00:00", "收", "100.00", "1100.00"], ["2024-01-06 09:00:00", "付", "20.00", "1080.00"],
+            ["2024-01-07 09:00:00", "付", "30.00", "1050.00"]]
+    content = lines(head, *([row[0], cell if place == n else "SYN-ACCT-01", f"SYN-PEER-0{n}", *row[1:]]
+                            for n, row in enumerate(rows)))
+    view = preview(client, make_case(f"{place}{cell}"), content)
+    assert view["table_summary"]["reason_counts"] == (
+        {"transaction_valid": 3} if place == 1 else {"transaction_valid": 2, "missing_identity": 1})
+
+
 def test_a_value_with_no_digit_never_keys_its_row(client, make_case):
     for heading in ("公司账号", "账/卡号"):
         content = lines([heading, *TAIL], [CARD, *ROWS[0]], ["张三", *ROWS[1]])

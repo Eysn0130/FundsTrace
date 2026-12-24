@@ -1,0 +1,216 @@
+"""Which cells of a sheet speak for the sheet, and which for one transaction.
+
+User ruling of 2026-12-24: a heading says what its column means, and nothing a
+cell holds may change that. The parties of a payment write much of its text
+themselves (摘要, 备注, 户名, 开户行). So
+
+- a cell of a transaction gives its own row's value in its own column; it
+  states nothing of another row, another column or the table;
+- what holds for the table (unit, currency, sign, kind of material, whether its
+  rows were posted) is read above the heading, in it, in a line of the source's
+  own among the rows (合计, 制表人, 注：) and in the sheet's name;
+- a row that cannot be told from a transaction is taken for one;
+- a blank cell is no record: nothing else is inferred from it.
+
+Every reader that looks through a whole sheet for such statements asks here.
+"""
+import re
+import unicodedata
+from bisect import bisect_right
+
+from . import retained_directions as original
+from . import table_import as table
+
+# A transaction with its cells; a line of the source's own; and a row that shows too little to be either.
+PAYMENT, SOURCE, UNCLEAR = "payment", "source", "unclear"
+
+EFFECT_STATEMENT = "交易效力说明"
+ADDITIONAL_NOTES = frozenset(("附注", "资金说明", "金额说明", EFFECT_STATEMENT))
+# The columns of a transaction kept for what holds for its table: a sign, a unit, a leg, what the paper proves.
+_CONTRACT_HEADINGS = frozenset(("金额符号约定", "金额说明", "腿说明", "单位说明", "计量说明", "币额说明", "币种说明",
+                                "重要提示", "特别提示", "温馨提示", "回执说明"))
+# Headings read in this order (Section). A column the
+# transaction's parties write in states nothing about its posting, whatever
+# else the heading names (备注标识, 失败原因/备注).
+_PARTIES_HEADING = re.compile(
+    r"摘要|备注|附言|附注|附记|用途|事由|留言|附加信息|商品|(?:交易|付款|收款|支付|转账|汇款|申请)(?:原因|理由)|"
+    r"memo|remark|purpose|narrative|comment", re.I)
+# A column in which the source itself reports whether a transaction went through.
+_OUTCOME_HEADING = re.compile(
+    r"状态|结果|效力|有效|是否|成败|成功|失败|标志|标识|标记|拒|退回|退汇|退票|错误|异常|响应|应答|返回|反馈|回执|"
+    r"与否|(?:交易|处理|受理|执行|入账|记账|扣款|支付|到账)(?:情况|意见)|"
+    r"(?:处理|受理|执行|入账|记账|到账|扣款|退款|银行|系统)(?:说明|描述)|"
+    r"status|result|error|response", re.I)
+# What opens a cell of a line the source itself adds to its table: a total, a
+# balance, who printed it, a footnote (合 计 人民币, 期末余额, 制表人 张三, 注：).
+# A printed table may space the characters out (期 末 余 额). It must end there,
+# since the cell may name a party (合计科技公司).
+_SOURCE_LINE = re.compile(re.sub(
+    r"(?=[一-鿿])", r"\\s*",
+    r"(?:[0-9]+[年月日])*(?:"
+    r"(?:借方|贷方|收入|支出|本页|本月|本日|当日|当页|本年|本期|全部|本表|账户|人民币|交易|金额|笔数|余额)*"
+    r"(?:合计|总计|小计|累计|共计|发生额|总额|总金额|总收入|总支出|总笔数|交易笔数)"
+    r"(?:人民币|借方|贷方|收入|支出|合计|发生额|金额|笔数|数|元|\(?大写\)?)*|"
+    r"(?:期初|期末|上日|上期|上月|昨日|本期|当日|当前|日初|日终)+(?:账户|可用)?(?:余额|结余)|承前页|过次页|"
+    r"(?:制表|复核|审核|经办|打印|制单|填表|导出)(?:人员?|员|日期|时间|(?:机构|网点|单位)(?=\s*:))?|柜员号?|"
+    r"(?:特别|重要|温馨)?(?:说明|提示)|备注|附注|注释|注)(?=$|[\s:(\[【,.、;/]|[0-9])|"
+    r"共\s*[0-9]+(?:笔|条|行|页|项)(?:交易|流水|记录|明细|数据)?(?!\s*[\u4e00-\u9fff])|以下(?:空白|无|为空)"))
+# In a cell that holds a number, a time or an account but no name, a total is
+# told by the word it ends with, whatever period or side it names before it
+# (7月份合计, 转入合计, 一季度发生额共6笔); 余额宝 and 总金库 end otherwise.
+_TOTAL_WORDS = re.compile(
+    r"(?:合计|总计|小计|累计|共计|总额|总数|发生额|笔数|总(?:金额|借方|贷方|收入|支出)|(?:借方|贷方|收入|支出|转入|转出)金额)"
+    r"(?:借方|贷方|收入|支出|发生额|金额|笔数|数|元|大写|共)*$|"
+    r"(?:[期年月日季][初末终]|[上前本当昨今][日月年期页季天]|当前|账面)(?:账户|账面)?(?:余额|结余|结存|结转)$|"
+    r"[承转过接][前上次下]页$|^[本当全][日月年页期季]计$")
+# These tell a line that shows no more of a transaction than a time and a sum.
+# Those ending in a balance also stand for the account a payment was made from
+# (支付宝余额), so such a line must hold its sum.
+_LINE_WORDS = re.compile(
+    r"^(?:制表|复核|审核|经办|打印|制单|填表|导出|操作)(?:人|员|日期|时间|柜员|(?:机构|网点|单位):|(?![一-鿿]))|^柜员|"
+    r"^(?:特别|重要|温馨)?(?:说明|提示|备注|附注|注释|注)(?![一-鿿])|^第[0-9]+页|"
+    r"^以下(?:空白|无|为空)")
+_SUM_WORDS = re.compile(r"(?:余额|结余|结存|金额|汇总|记录数)$")
+_HAN = re.compile(r"[一-鿿]+")
+_CURRENCY_WORDS = re.compile(r"人民币|RMB|CNY|元(?![一-鿿])", re.I)
+_SERIAL_HEADING = re.compile(r"(?:序|编|行|项|笔)[号次数]|no\.?|#", re.I)
+# What stands in place of a time, or writes one, without saying anything else (无, 不详, 2026年7月1日星期三).
+_NO_TIME_WORDS = re.compile(r"[年月日号时分秒点整上中下午晚凌晨早星期周礼拜一二三四五六天]|无|不详|未知|未提供|暂缺|缺失|空白?")
+_NAME_HEADING = re.compile(r"户名|名称|姓名|name", re.I)
+# Any other description is free text (交易说明, 业务描述, 交易内容).
+_DESCRIPTION_HEADING = re.compile(r"说明|描述|内容|description|detail", re.I)
+
+
+def _prose(text):
+    """How many Chinese characters of a cell say something else than a time or its absence."""
+    return sum(map(len, _HAN.findall(_NO_TIME_WORDS.sub("", text))))
+
+
+class Section:
+    """The columns below one heading, by who writes them.
+
+    ``outcomes``: in these the source reports whether a transaction went
+    through (交易状态, 失败原因). ``others``: neither those nor a place where the
+    parties write their words (摘要, 用途, any 说明).
+    """
+    def __init__(self, headings):
+        self.names = names = [table._norm(table._text(heading)) for heading in headings]
+        self.notes = frozenset(i for i, name in enumerate(names) if name in original._NOTE_HEADINGS | ADDITIONAL_NOTES)
+        self.statuses = tuple(i for i, name in enumerate(names) if name in table._ALIASES["status"])
+        outcomes, others = set(), set()
+        for i, name in enumerate(names):
+            if i in self.statuses or name == EFFECT_STATEMENT:
+                outcomes.add(i)
+            elif i not in self.notes and not _PARTIES_HEADING.search(name):
+                if _OUTCOME_HEADING.search(name):
+                    outcomes.add(i)
+                elif not _DESCRIPTION_HEADING.search(name):
+                    others.add(i)
+        self.outcomes, self.others = frozenset(outcomes), frozenset(others)
+
+    def kind(self, row, shown, typed):
+        """PAYMENT, SOURCE or UNCLEAR, for a row read whole. ``shown``, ``typed``: table_import._row_evidence."""
+        if self._source_line(row, shown, typed):
+            return SOURCE
+        return PAYMENT if len(shown - {"footer"}) > 1 else UNCLEAR
+
+    def speaks(self, column, kind, typed):
+        """Whether what the cell at ``column`` (from 0) says may hold for more than its own row."""
+        if kind != UNCLEAR:
+            return kind == SOURCE
+        # Words in place of a time or an account, at the start of the row or beyond the heading. Elsewhere
+        # they go on from the row above or belong to a transaction that lost its other cells.
+        return column >= len(self.names) or (
+            (column in typed or not column) and column in self.others and not _NAME_HEADING.search(self.names[column]))
+
+    def states(self, column, kind, typed):
+        """``speaks``, or the column is kept for what holds for the table (金额符号约定)."""
+        return column < len(self.names) and self.names[column] in _CONTRACT_HEADINGS or self.speaks(column, kind, typed)
+
+    def stated(self, row, shown, typed):
+        """The row with None for each cell in which a transaction speaks of itself alone."""
+        kind = self.kind(row, shown, typed)
+        return [cell if self.states(column, kind, typed) else None for column, cell in enumerate(row)]
+
+    def _source_line(self, row, shown, typed):
+        """Whether a row that was not booked is a line of the source's own (a total, a footer), read whole.
+
+        ``shown``: what of a transaction its cells show; ``typed``: its columns
+        of a time, an account, a currency or a sum, whose cells hold no name
+        (table_import._row_evidence). ``others``: the columns its parties do
+        not write in. Where nothing settles it the row is no such line: what its
+        note says then changes nothing.
+        """
+        names, others = self.names, self.others
+        if "total" in shown:
+            return True
+        if {"time", "account", "direction"} <= shown or {"time", "accounts"} <= shown:
+            return False
+        said = {i: unicodedata.normalize("NFKC", raw).strip() for i, cell in enumerate(row)
+                if isinstance(raw := table._raw(cell), str) and raw.strip()}
+        count = len(shown & {"time", "account", "accounts", "direction", "sum"})
+        for i, text in said.items():
+            words = _CURRENCY_WORDS.sub("", re.sub(r"\s+", "", text))
+            total = any(map(_TOTAL_WORDS.search, _HAN.findall(words)))
+            opens = _SOURCE_LINE.match(text)
+            party = i < len(names) and i not in others
+            name = i < len(names) and _NAME_HEADING.search(names[i])
+            if (i in typed or not i) and not party and not name:
+                if total or (opens or _LINE_WORDS.search(words) or "sum" in shown and _SUM_WORDS.search(words)) and (
+                        typed.get(i) == "time" or count < 3 and "account" not in shown):
+                    return True
+            elif opens and (count < 2 and (not party or not i) or total and not party and not shown & {"account", "direction"}):
+                return True
+        first = min(said, default=None)
+        if first and all(i < len(names) and i not in others for i in said):
+            # Text in the parties' columns alone goes on from the row above,
+            # unless it opens like a footnote itself (注：).
+            return any(map(_SOURCE_LINE.match, said.values()))
+        if first == 0 and "footer" in shown and _prose(said[0]):
+            return not (names and _NAME_HEADING.search(names[0]))
+        # A number or a time gives way to words only in such a line (盖章, 以下无正文).
+        return count < 2 and "account" not in shown and any(
+            _prose(text) > 1 for i, text in said.items()
+            if typed.get(i) == "time" or not i and names and _SERIAL_HEADING.fullmatch(names[0]))
+
+
+def payment_words(rows, first, candidates, profile=None):
+    """A test (row, column), counted from one, for the cells in which a transaction speaks of itself alone.
+
+    ``first`` is the index of the sheet's first heading, None where it has
+    none. The later headings are looked for only once a cell asks, which must
+    be before any row is released. A reader that goes row by row asks the
+    section it is in instead (Section.stated).
+    """
+    regions, judged, last = [], {}, None
+
+    def region(index):
+        if not regions:
+            regions.append((first, candidates, Section(rows[first])))
+            for at in range(first + 1, len(rows)):
+                if rows[at] and table._later_header(rows[at], regions[-1][1], profile):
+                    regions.append((at, table._candidates(rows[at], profile), Section(rows[at])))
+        return regions[bisect_right([at for at, *_ in regions], index) - 1]
+
+    def judge(index):
+        nonlocal last
+        _, found, section = region(index)
+        if last is None:
+            last = next((at for at in range(len(rows) - 1, first, -1)
+                         if len(table._row_evidence(rows[at], region(at)[1], None)[0]) > 1), first)
+        shown, typed = table._row_evidence(rows[index], found, None)
+        if not shown and index > last and sum(map(table._cell_present, rows[index])) <= 2:
+            shown = frozenset(("footer",))
+        return section.kind(rows[index], shown, typed), typed
+
+    def said(number, column):
+        index, column = number - 1, column - 1
+        if first is None or index <= first:
+            return False
+        at, _, section = region(index)
+        if index == at:
+            return False
+        if index not in judged:
+            judged[index] = judge(index)
+        return not section.states(column, *judged[index])
+    return said
