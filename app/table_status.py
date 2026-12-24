@@ -29,6 +29,10 @@ balance chain, then the decision channel (2+1), then the yellow dot.
   nothing: the row counts with a question for 2+1, and waits only where the
   balances right before and after it show that it moved nothing. One code on
   every row of a table tells no row from another and is asked about once.
+- A column that asks whether the transaction succeeded (是否成功, 成功标志) and writes 1 or 01 for a success writes 2 or
+  02 for none (user ruling of 2026-12-24: a failure on record is a failure): the row is not counted, unless the
+  balances show that it moved money (success_code). Under 是否失败 a 2 denies the failure. Any other code there, and
+  the same digits under any other heading (状态码, 返回码, 交易类型), say nothing without their codebook.
 - 是/否 and Y/N read by their heading: 是否成功, 是否入账, 是否失败, 是否拒付.
 - Accepted-only values (受理成功, 已受理, 已提交) in receipt material
   (回执, 不作为…到账依据) are instruction observations: not counted, no dot.
@@ -173,6 +177,7 @@ NOTED_REASON = "原文写有冻结、圈存、预授权等字样，余额未能�
 UNKNOWN_REASON = "交易状态的写法不能认定成功或失败，已照常计入"
 CONTRADICTED_REASON = "同一行的状态列一列写成功、一列写失败，余额未能核对本行是否动账，已照常计入"
 CONTRADICTED_STANDING = "同一行的状态列一列写成功、一列写失败，前后余额显示本行没有动账，按失败不计入"
+REFUSED_REASON = "本列问是否成功，本行写 2 或 02，即未成功，余额也没有显示动账，不计入"
 STANDING_REASON = "交易状态的写法不能认定成功或失败，前后余额显示本行没有动账"
 
 
@@ -292,6 +297,27 @@ def status(values, *, receipt=False):
     return next(reading for reading in ("not_happened", "instruction", "unknown", "counted") if reading in readings)
 
 
+def success_code(values):
+    """"yes" or "no" where a column that asks whether the transaction succeeded answers with a code (1 or 01, 2 or 02),
+    else None. A "no" stands only where the same column writes a "yes" elsewhere (table_amount_sign.decide) and no
+    other cell of the row records a success."""
+    codes = [_success_code(*cell[:2]) for cell in values]
+    if "no" in codes:
+        return None if any(_status_cell(*cell)[1] for cell in values) else "no"
+    return "yes" if "yes" in codes else None
+
+
+@functools.lru_cache(8192)
+def _success_code(heading, text):
+    # A heading that lists its codes (1成功 2处理中) says itself what a 2 is.
+    listed, heading, value = _plain(heading), _heading(heading), _plain(text)
+    if "2" in listed and not re.search("2[^0-9]{0,3}(?:失败|未成功|不成功|否)", listed):
+        return None
+    if value not in {"1", "01", "2", "02"} or "成功" not in heading or not _ASKS_SUCCESS.fullmatch(heading):
+        return None
+    return "yes" if value in {"1", "01"} else "no"
+
+
 @functools.lru_cache(8192)
 def contradicted(names, texts):
     """Whether one of a row's outcome columns records a success and another a failure: status() leaves the row to the
@@ -328,7 +354,7 @@ def _status_cell(heading, text, kind="", *, receipt=False):
         reading = "counted"
     elif _ASKS_SUCCESS.fullmatch(heading) and value in YES | NO | {"1", "01"}:
         reading = ("not_happened" if value in NO else "counted")
-    elif _ASKS_FAILURE.fullmatch(heading) and value in YES | NO | {"1", "01", "0", "00"}:
+    elif _ASKS_FAILURE.fullmatch(heading) and value in YES | NO | {"1", "01", "0", "00", "2", "02"}:
         reading = ("not_happened" if value in YES | {"1", "01"} else "counted")
     elif value in ACCEPTED_ONLY:
         reading = "instruction" if receipt else "unknown"
