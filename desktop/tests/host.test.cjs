@@ -308,7 +308,9 @@ test('distribution manifest prevents cross-platform packaging and includes host 
   // The Agent panel's Harness sits beside app.asar in the layout Main reads (main.cjs runtimePaths).
   assert.deepEqual(builder.extraResources.slice(2).map(item => [path.relative(path.resolve(__dirname, '../..'), item.from).split(path.sep).join('/'), item.to]), [
     ['build/desktop/harness/node', 'harness-node'],
-    ['desktop/harness', 'harness-adapter'], ['docs/prototypes/agent-workbench', 'harness-adapter/ui']]);
+    ['desktop/harness', 'harness-adapter'], ['docs/prototypes/agent-workbench', 'harness-adapter/ui'],
+    ['desktop/licenses/agent-workbench-NOTICES.txt', 'licenses/agent-workbench-NOTICES.txt'],
+    ['desktop/licenses/agent-workbench-bundled-NOTICES.txt', 'licenses/agent-workbench-bundled-NOTICES.txt']]);
   const adapter = builder.extraResources[3].filter;
   for (const kept of ['workbench/**', 'policy/**', 'knowledge/**', 'runtime/verify.cjs', 'runtime/reviewed.json']) assert.ok(adapter.includes(kept), kept);
   for (const left of ['!tests/**', '!**/node_modules/**']) assert.ok(adapter.includes(left), left);
