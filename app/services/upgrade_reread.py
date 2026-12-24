@@ -163,13 +163,16 @@ from .cases import ServiceError
 #      another row; both count and the 冲正 is marked. 出 beside a minus that no
 #      balance reaches still counts as paid, and is marked where the ledger writes
 #      as many payments without a minus or paid the same amount.
-REREAD_GENERATION = 51
+#  52  amount-sign-reading-v14: nor where the row of the number a 冲正 names or bears
+#      failed, or leaves its direction, account or currency unread; nor, in a table
+#      of payer and payee, where the row that waits leaves one of them blank.
+REREAD_GENERATION = 52
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {51: "59908492820897c0e786718bf04558f8"}
+READINGS_PINNED = {52: "88ef20630268b4acdd28e47c6efee86b"}
 
 
 def readings_digest():

@@ -7497,14 +7497,15 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes["reason"] = reason + "。" + table_amount_sign.STATUS_NOTE
     if blank_incomplete and issues and issues[0] == "unknown_status":
         notes.setdefault("reason", table_status.BLANK_REASON)
-    if amount_sign is not None and mode == "A" and amount and times and issues in ([], ["negative_amount"], ["unknown_status"]):
+    if amount_sign is not None and mode == "A" and amount and times and (issues in ([], ["negative_amount"]) or "unknown_status" in issues
+                                                                      and set(issues) <= {"unknown_status", "missing_identity"}):
         words = _sign_words(row, candidates)
         notes[table_amount_sign.FACT] = {
             "ends": (fields["payer_account"], fields["payee_account"]), "amount": format(amount.copy_abs(), ".2f"),
             "negative": amount < 0, "currency": currency or "CNY", "number": fields["trade_no"] or "",
             "time": times[0].isoformat(sep=" "),
             "reversal": bool(amount_sign.get("mark")) or table_amount_sign.reversal(words),
-            "original_number": table_amount_sign.original_number(words), "waits": issues == ["unknown_status"]}
+            "original_number": table_amount_sign.original_number(words), "waits": "unknown_status" in issues}
     if issues:
         return None, "unresolved", issues[0], {**notes, "validation_issues": ",".join(issues), "financial_effect": "undetermined"}
     if amount == 0:

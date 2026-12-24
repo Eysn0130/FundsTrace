@@ -100,18 +100,33 @@ def test_a_number_the_text_names_is_of_no_other_payment(client, make_case, why, 
     ("it went through, of another amount", _row("09:00:00", "21.00", number="SYN-LONG-7")),
     ("its time does not read", _row("待补", "20.00", number="SYN-LONG-7", day="")),
     ("its amount is blank", _row("09:00:00", "", number="SYN-LONG-7")),
+    ("its direction does not read, of another amount", _row("09:00:00", "21.00", "", number="SYN-LONG-7")),
+    ("its direction is no word of one", _row("09:00:00", "20.00", "待查", number="SYN-LONG-7")),
+    ("its own account is blank", [*_row("09:00:00", "20.00", number="SYN-LONG-7")[:1], "", *_row("", "20.00", number="SYN-LONG-7")[2:]]),
+    ("its currency does not read", [*_row("09:00:00", "20.00", number="SYN-LONG-7")[:6], "??", *_row("", "20.00", number="SYN-LONG-7")[7:]]),
+    ("it failed, of another amount", _row("09:00:00", "21.00", number="SYN-LONG-7", status="失败")),
 ])
-def test_a_reversal_bearing_the_number_of_another_row_takes_back_no_other(client, make_case, why, other):
-    rows = [FIRST, other, _row("09:01:00", "20.00", number="SYN-LONG-8"),
-            _row("09:02:00", "20.00", "进", number="SYN-LONG-7", text="冲正")]
+@pytest.mark.parametrize("paid", ["SYN-LONG-8", ""])
+@pytest.mark.parametrize("back", [("SYN-LONG-7", "冲正"), ("SYN-LONG-9", "冲正 原交易流水号：SYN-LONG-7")])
+def test_a_reversal_of_the_number_of_another_row_takes_back_no_other(client, make_case, why, other, paid, back):
+    rows = [FIRST, other, _row("09:01:00", "20.00", number=paid), _row("09:02:00", "20.00", "进", number=back[0], text=back[1])]
     paired, _, records = _read(client, make_case, rows, HEADERS)
     assert not paired and records[4]["disposition"] == "imported" and _open(records[5]), why
+
+
+def test_a_reversal_takes_back_the_row_of_its_number_though_its_direction_is_blank(client, make_case):
+    rows = [FIRST, _row("09:00:00", "20.00", "", number="SYN-LONG-7"), _row("09:01:00", "20.00", number="SYN-LONG-8"),
+            _row("09:02:00", "20.00", "进", number="SYN-LONG-7", text="冲正")]
+    assert _read(client, make_case, rows, HEADERS)[0] == {3, 5}
 
 
 @pytest.mark.parametrize("why,other", [
     ("a fee given back", _row("09:01:30", "0.50", "进", number="SYN-LONG-7", text="手续费")),
     ("a fee", _row("09:01:30", "0.50", number="SYN-LONG-7", text="手续费")),
     ("a payment of months before", _row("09:01:30", "21.00", number="SYN-LONG-7", day="2030-03-01")),
+    ("a row of nothing", _row("09:01:30", "0.00", number="SYN-LONG-7")),
+    ("a fee whose direction does not read", _row("09:01:30", "0.50", "", number="SYN-LONG-7", text="手续费")),
+    ("the row of another account", [*_row("09:01:30", "20.00", number="SYN-LONG-7")[:1], C, B, *_row("", "20.00", number="SYN-LONG-7")[3:]]),
 ])
 def test_a_row_of_that_number_that_cannot_be_the_original_does_not_stand_in_its_way(client, make_case, why, other):
     rows = [FIRST, _row("09:01:00", "20.00", number="SYN-LONG-8"), other,
@@ -136,6 +151,22 @@ def test_a_table_of_both_ends_reads_a_row_that_waits_the_same(client, make_case,
     found, _, records = _read(client, make_case, rows, ENDED)
     assert found == paired and records[2]["disposition"] == "unresolved", why
     assert paired or records[3]["disposition"] == "imported" and _open(records[4]), why
+
+
+@pytest.mark.parametrize("why,ends,back,paired", [
+    ("its payee is blank", (A, ""), (B, A, "20.00"), set()),
+    ("its payer is blank", ("", B), (B, A, "20.00"), set()),
+    ("its payee is blank, a minus", (A, ""), (A, B, "-20.00"), set()),
+    ("the end it writes is another's", (C, ""), (B, A, "20.00"), {3, 4}),
+    ("the end it writes is another's, a minus", ("", A), (A, B, "-20.00"), {3, 4}),
+])
+def test_a_row_that_waits_and_leaves_one_end_blank_may_be_the_original(client, make_case, why, ends, back, paired):
+    rows = [["2030-06-01 09:00:00", *ends, "20.00", "CNY", "", "转账", "处理中"],
+            ["2030-06-01 09:01:00", A, B, "20.00", "CNY", "", "转账", "成功"],
+            ["2030-06-01 09:02:00", *back, "CNY", "", "冲正", "成功"]]
+    found, _, records = _read(client, make_case, rows, ENDED)
+    assert found == paired and records[2]["disposition"] == "unresolved", why
+    assert paired or records[3]["disposition"] == "imported", why
 
 
 @pytest.mark.parametrize("word", ["转账", "退款"])
