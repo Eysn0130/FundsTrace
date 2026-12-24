@@ -225,7 +225,8 @@ def test_a_number_written_in_a_column_of_the_party_is_the_party(written):
         assert _reads(written, heading=heading) == "peer_in_unread_column", heading
 
 
-@pytest.mark.parametrize("heading", ["证件号码(查询条件)", "对方账号（查询条件）", "待核列", "", "交易类型", "渠道标识", "证件号码", "客户信息", "交易地点"])
+@pytest.mark.parametrize("heading", ["证件号码(查询条件)", "对方账号（查询条件）", "查询对象名称", "本方账户标识", "Account Balance", "账户有效期", "收付标志",
+    "待核列", "", "交易类型", "渠道标识", "证件号码", "客户信息", "交易地点"])
 def test_a_heading_that_names_no_party_means_none_whatever_the_cells_look_like(heading):
     for value in (C, "转账至" + C, "110101199001010011", "6222****0003"):
         assert _reads(value, heading=heading) is None and _reads(value, fields=["channel"], heading=heading) is None
@@ -237,6 +238,26 @@ def test_a_heading_that_names_no_party_means_none_whatever_the_cells_look_like(h
     "大额对方账号", "交易流水对方户名", "汇款凭证收款人", "收款卡流水", "对方账号\\摘要"])
 def test_each_part_of_a_joint_heading_is_read(heading):
     assert _reads("丙" + C, heading=heading) == "peer_in_unread_column"
+
+
+def test_every_heading_the_import_knows_the_other_end_by_is_read_in_a_second_column_too():
+    from app import table_import
+    from app.services.decisions import counterparty_numbers, trace_route
+    for field in counterparty_numbers.OTHER_END:
+        for heading in table_import._ALIASES.get(field, ()):
+            assert trace_route._party_digits(heading) == 0, heading
+
+
+@pytest.mark.parametrize("heading", [
+    "Beneficiary Account", "Counterparty Card", "Payee Full Name", "Counterparty Name / Remark", "收（付）款人名称", "對方賬號", "對方帳號",
+    "对 方 账 号", "收 款 人 名 称", "对方\n账号", "入账方名称", "收票人", "转账对象", "汇入行", "贷方账号", "交易对象"])
+def test_the_party_is_known_by_name_however_the_heading_spells_it(heading):
+    assert _reads("丙", heading=heading) == "peer_in_unread_column"
+
+
+@pytest.mark.parametrize("heading", ["账（卡）号", "账卡号", "Account Number", "转账卡号", "付款渠道", "转入转出", "收款/付款方式"])
+def test_a_heading_of_an_account_or_a_kind_takes_a_number(heading):
+    assert _reads(C, heading=heading) == "peer_in_unread_column" and _reads("转账", heading=heading) is None
 
 
 def test_a_free_text_column_asks_for_the_party_only_by_its_heading():
