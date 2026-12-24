@@ -105,6 +105,15 @@ test('source launch isolates runtime and Python settings, preserving only normal
   assert.throws(() => launchConfig({ packaged: false, repoRoot: directory, python: 'python', dataDir: directory }), /absolute/);
 });
 
+test('the choice between the Rust and the Python code reaches the backend, any other value does not', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'funds-trace-native-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const python = path.join(directory, 'python'); fs.writeFileSync(python, 'not executed');
+  const passed = value => launchConfig({ packaged: false, repoRoot: directory, python, dataDir: path.join(directory, 'data'),
+    env: value === undefined ? {} : { FUNDS_TRACE_NATIVE: value } }).env.FUNDS_TRACE_NATIVE;
+  assert.deepEqual(['0', '1', 'yes', '', undefined].map(passed), ['0', '1', undefined, undefined, undefined]);
+});
+
 test('only an isolated source launch passes trial model and PDF configuration', t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'funds-trace-model-trial-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
