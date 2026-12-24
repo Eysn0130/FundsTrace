@@ -905,6 +905,23 @@ def _remember_history_admission(request, plan):
     request[_HISTORY_ADMISSION] = _history_admission(plan)
 
 
+def _repeated_beside(plan, rows, conflicting):
+    """The rows left in ``rows`` that state the same money as a ``conflicting`` row of their own file.
+
+    With that row gone nothing would show such a row for the repeated line it
+    may be, and it would count as a payment of its own.
+    """
+    from app.import_staging import record_map
+    records = record_map(plan)
+
+    def stated(row):
+        return (records[row["_source_row"]]["member_path"], importer._posting_key(row, default_currency="CNY"),
+                row.get("self_account") or "", row.get("self_name") or "")
+
+    held = {stated(row) for row in rows if row["_source_row"] in conflicting}
+    return {row["_source_row"] for row in rows if row["_source_row"] not in conflicting and stated(row) in held}
+
+
 def _table_history_conflicts(plan, rows, stats, conflicting, *, basis=table_import.HISTORY_CONFLICT_BASIS,
                              reason="同一来源已存在不同资金解释，本次未新增流水，防止重复累计", named=None):
     """Hold rows as unresolved; ``named`` gives some their own (reason code, text) instead of conflicting_field."""
@@ -918,6 +935,10 @@ def _table_history_conflicts(plan, rows, stats, conflicting, *, basis=table_impo
         conflicting = set(conflicting).difference(copies)
     if not conflicting:
         return
+    from . import import_posting_overlap
+    if basis != import_posting_overlap.BASIS:  # Those holds were judged with every row in view.
+        beside = _repeated_beside(plan, rows, conflicting).difference(plan.get(_REGISTERED_COPIES) or (), linked)
+        conflicting = {*conflicting, *beside} if beside else conflicting
     _note_history_admission(plan, conflicting, basis, rows)
     for number in conflicting:
         code, text = (named or {}).get(number, ("conflicting_field", reason))
@@ -1320,6 +1341,7 @@ def _bind_occurrence_history(case_id, plan, rows, stats, excluded=()):
         if facts is not None and (importer._row_key(row, default_currency="CNY"), row.get("self_account") or "",
                                   row.get("self_name") or "") not in facts:
             conflicting.add(row["_source_row"])
+    conflicting = _beside_registered_copies(case_id, plan, conflicting, excluded)
     _table_history_conflicts(plan, rows, stats, conflicting)
 
 

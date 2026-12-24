@@ -3,6 +3,7 @@
 All data is invented.
 """
 import csv
+from decimal import Decimal
 import io
 from itertools import permutations
 import json
@@ -10,11 +11,13 @@ import json
 from openpyxl import Workbook
 import pytest
 
-from app import case_packages
+from app import case_packages, table_import
 from app.services import imports, upgrade_reread
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
+from test_identity_dedup_p0 import _import as table_file
 from test_pdf_bank_lifecycle import ledger_bytes, member_preview
+from test_same_side_pending import BANK39_VALUES
 from test_table_contract_lifecycle import FACT_COLUMNS
 from xls_fixtures import workbook
 
@@ -256,3 +259,82 @@ def test_a_file_whose_flow_names_no_own_account_waits_beside_it(client, database
     result = imported(client, cid, ("zip", [("本账.xlsx", raw), OTHER]))
     assert counts(result) == (3, 0) and result["table_summary"]["unresolved"] == 3
     assert len(facts(database, cid)) == 6
+
+
+def bank39(*, twins):
+    """A bank feedback workbook of three numberless rows, the last printed again ``twins`` times."""
+    columns, rows, held = sorted(table_import.BANK_FEEDBACK_39_COLUMNS), [], 500
+    for number in range(3):
+        held -= 100 + number
+        stated = {**BANK39_VALUES, "交易时间": f"2026-03-04 09:1{number}:11", "交易金额": f"{100 + number}.00",
+                  "交易余额": f"{held}.00", "交易流水号": "", "日志号": ""}
+        rows.append([stated.get(name, "") for name in columns])
+    return encoded("xlsx", [columns, *rows, *([rows[-1]] * twins)])
+
+
+def total(database, cid):
+    return tuple(database.q_raw("select count(*) n,sum(amount) amount from flows where case_id=?", [cid])[0].values())
+
+
+@pytest.mark.parametrize("route", ["zip", "directory"])
+@pytest.mark.parametrize("twins", [0, 1, 2])
+def test_a_line_printed_again_beside_a_held_row_is_no_new_payment(client, database, make_case, route, twins):
+    # The archive reads the holder's name otherwise than the file alone (F62), so its rows wait.
+    # One line printed again waits; three equal lines are a payment each, as in any file (ruling D3).
+    raw = bank39(twins=twins)
+    for order in permutations((("bank39.xlsx", raw), (route, [("bank39.xlsx", raw), OTHER]))):
+        cid = make_case(f"Synthetic printed line of a held file, {order[0][0]} first")
+        for item in order:
+            if item[0] == "bank39.xlsx":
+                table_file(client, cid, *item)
+            else:
+                imported(client, cid, item)
+        expected = (8, Decimal("840.00")) if twins == 2 else (6, Decimal("636.00"))
+        assert total(database, cid) == expected, [name for name, _ in order]
+
+
+@pytest.mark.parametrize("balance", [True, False])
+@pytest.mark.parametrize("kind", ["csv", "xlsx"])
+def test_a_printed_line_waits_with_the_row_registered_under_other_facts(client, database, make_case, kind, balance):
+    raw = encoded(kind, lines(3, reference=False, balance=balance, twins=1))
+    cid = make_case("Synthetic printed line under other facts")
+    imported(client, cid, (f"甲.{kind}", raw))
+    before = total(database, cid)
+    database.x("update flows set payee_bank='另一读法' where case_id=? and amount=12", [cid])
+    result = imported(client, cid, ("zip", [(f"甲.{kind}", raw), OTHER]))
+    assert counts(result) == (3, 2) and result["table_summary"]["unresolved"] == 2
+    assert total(database, cid) == (before[0] + 3, before[1] + 333)
+
+
+@pytest.mark.parametrize("kind", ["csv", "xlsx"])
+def test_a_file_named_for_another_account_adds_no_printed_line(client, database, make_case, kind):
+    raw = encoded(kind, [row[2:] for row in lines(3, reference=False, twins=1)])
+    cid = make_case("Synthetic file named for two accounts")
+    imported(client, cid, (f"甲_6222020200099998888.{kind}", raw))
+    imported(client, cid, ("zip", [(f"乙_6222020200099991111.{kind}", raw), OTHER]))
+    assert total(database, cid) == (6, Decimal("366.00"))
+
+
+@pytest.mark.parametrize("twins", [0, 1])
+@pytest.mark.parametrize("route, kind", [("zip", "xlsx"), ("directory", "xlsx"), ("directory", "csv")])
+@pytest.mark.parametrize("spelling", ["placeholder", "offset"])
+def test_the_same_archive_again_joins_the_flows_it_joined(client, database, make_case, spelling, route, kind, twins):
+    if spelling == "placeholder":
+        longer, shorter = lines(5, reference=False), [row[:] for row in lines(3, reference=False, twins=twins)]
+        for row in shorter[1:]:
+            row[8] = "-"
+    else:
+        longer, shorter = lines(5), [row[:] for row in lines(3, twins=twins)]
+        for row in longer[1:]:
+            row[2] = row[2].replace(" ", "T") + "+08:00"
+        for row in shorter[1:]:
+            row[2] += "+08:00"
+    whole = (route, [(f"短.{kind}", encoded(kind, shorter)), OTHER])
+    cid = make_case("Synthetic archive imported twice beside a longer file")
+    imported(client, cid, ("长.csv", encoded("csv", longer)))
+    imported(client, cid, whole)
+    assert total(database, cid) == (8, Decimal("393.00"))
+    again = imported(client, cid, whole)
+    assert again["ok"] == 0 and again["rows_dup"] + again["table_summary"]["unresolved"] == 6 + twins
+    assert again["table_summary"]["unresolved"] <= twins
+    assert total(database, cid) == (8, Decimal("393.00"))
