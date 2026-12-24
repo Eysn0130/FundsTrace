@@ -21,7 +21,7 @@
 | 连线金额、笔数 | `edgeLabel` | `edges[].amount_totals`、`cnt` | 代表记录在该连线上的各笔 |
 | “已计入另一连线” | `edgeLabel`、`countedElsewhereText` | `counted_elsewhere`、`counted_on`、`elsewhere_ids` | 只作说明，不带金额。`elsewhere_ids` 是其中的记录 |
 | 节点收入、支出 | 节点资料、节点提示 | `nodes[].in_*`、`out_*` | 等于该节点各连线与各行小计之和 |
-| 节点下的取现、费用、利息等小计 | `nodeLabel` | `terminal_subtotals` | 没有对手的记录，不造节点 |
+| 节点下的取现、费用、利息等小计 | `nodeLabel` | `terminal_subtotals` | 没有对手的记录，不造节点。类别只看银行登记的交易类型和渠道 |
 | 未绘制笔数和金额 | `updateGraphLedgerSummary` | `undrawn` | 两端都没有可显示账号的记录。随时间窗口变，不随连线筛选变，因为它们不在任何连线上 |
 | 时间窗口、播放帧的连线、节点、小计 | `displayGraph` | `/api/canvas/investigation/time` 的 `nodes`、`edges`、`undrawn` | 窗口内重新计，不沿用全图的数 |
 | 窗口和帧的合计 | `summary`、`frameFacts` | `summary.transactions` | 等于窗口内各连线、小计与未绘制之和 |

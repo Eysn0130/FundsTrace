@@ -300,7 +300,8 @@ def test_a_decision_and_its_source_withdrawn_change_every_figure_at_once(client,
                 (own, peer): transfer, (peer, own): (1, "70.00")}
             [node] = [node for node in shown["nodes"] if node["account"] == own]
             assert (node["out_cnt"], node["out_amt"], node["in_cnt"], node["in_amt"]) == (*out, 1, "70.00")
-            assert [(line["label"], line["cnt"], line["total"]) for line in node["terminal_subtotals"]] == [("取现", 1, "30.00")]
+            # Only the summary names cash, and the payer wrote it: it groups nothing.
+            assert [(line["label"], line["cnt"], line["total"]) for line in node["terminal_subtotals"]] == [("无对手方支出", 1, "30.00")]
         assert_workbook(client, case_id, rows)
         return graph
 
