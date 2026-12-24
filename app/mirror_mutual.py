@@ -1,4 +1,4 @@
-"""Transfers two ledgers both write, each naming the other, counted once where one ledger is whole (``mutual``, v35).
+"""Transfers two ledgers both write, each naming the other, counted once where one ledger is whole (``mutual``, v36).
 
 Two account books that each write the other's account, one amount paid out here and received there within
 TOLERANCE, are one transfer when nothing else in either book could be its counterpart: over REACH either side as
@@ -12,7 +12,7 @@ book this payment's receipt. So the payer's book must be proved by its balances 
 balances, but not balances that prove a gap; and no other row of the case may speak against the pair
 (``mirror_doubts``). No remark is read, and a pair a user told apart is never folded.
 
-Where the clocks let several payments exchange their receipts (v36), each is still one transfer with one of them:
+Where the clocks let several payments exchange their receipts (v41), each is still one transfer with one of them:
 as many of each stand there, and the one book is whole around them all. They fold together under a code of their
 own (``mutual_group``). How many they are is then known, never which receipt is whose.
 """

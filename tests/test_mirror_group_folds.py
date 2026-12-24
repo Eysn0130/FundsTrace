@@ -1,4 +1,4 @@
-"""Payments and receipts of two books that could be exchanged fold together, counted and never matched (v36).
+"""Payments and receipts of two books that could be exchanged fold together, counted and never matched (v41).
 
 A pays 43 to B twice or more within two minutes. How many transfers they are is certain where one book is whole; which
 receipt is whose is not, and nothing the product shows may say so."""
