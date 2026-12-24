@@ -6099,8 +6099,8 @@ def _balance_field(row, candidates, name, notes, issues=None):
         if len(set(found)) > 1:
             issues.append("invalid_balance")
         return found[0] if found else None
-    if any(item.get("scale_open") and _text(_value(row, item)) and not _row_in_yuan(row, item["scale_open"]) for item in candidates.get(name, [])):
-        notes["balance_reading"] = "单位列写有元以外的单位，余额按元还是按该单位，前后余额不能证明，余额留空，原格保留可查；金额照常计入"
+    if any("scale_open" in item and _text(_value(row, item)) and not _row_in_yuan(row, item["scale_open"]) for item in candidates.get(name, [])):
+        notes["balance_reading"] = "金额写有元以外的单位，余额按元还是按该单位，前后余额不能证明，余额留空，原格保留可查；金额照常计入"
         return None
     found, unread = [], []
     for candidate in candidates.get(name, []):
@@ -6656,7 +6656,7 @@ def _financial_candidates(row, candidates):
                   if _text(_value(row, item))]
         # Whether a blank cell is known to mean yuan, or None where the column was not asked (blank_units).
         blank = next((item["blank_yuan"] for item in unit_columns if "blank_yuan" in item), None) if not tokens else None
-        from .table_movement_units import MINOR_UNITS
+        from .table_movement_units import MARKED, MINOR_UNITS
         factors = {MINOR_UNITS[token][1] if token in MINOR_UNITS else _UNIT.get(token) for token in tokens}
         named_units = {MINOR_UNITS[token][0] if token in MINOR_UNITS else "CNY"
                        for token in tokens if token in MINOR_UNITS or token in {"人民币元", "cny"}}
@@ -6689,6 +6689,10 @@ def _financial_candidates(row, candidates):
                             factor != 1 and unit_statement_reading.version() >= 3
                             and re.search(r"[0-9.]\s*[元圆圓]\W*\Z", _text(_value(row, item)))):  # 30000元 beside 万元
                         issues.append("conflicting_unit")
+                    elif not explicit and factor != 1 and any(item.get("marked_yuan") for item in unit_columns) and MARKED.fullmatch(
+                            _text(_value(row, item)).strip()):
+                        # ¥30000 beside 万元, and the balances in yuan move by 30000.
+                        current.update(unit="元", unit_disproved=tokens[0])
                     elif not explicit:
                         current.update(factor=factor, unit=tokens[0])
                     if named_units:
@@ -7054,6 +7058,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if financial:
         candidates, financial_issues = _financial_candidates(row, candidates)
         issues.extend(financial_issues)
+        if disproved := next((item["unit_disproved"] for items in candidates.values() for item in items if "unit_disproved" in item), None):
+            notes["balance_chain_basis"] = f"单位格写「{disproved}」，金额原格写有人民币符号；余额列按元，前后余额证明本表这类金额按元，按元计入，单位格待核"
     critical_fields = set(candidates) - {"summary", "channel", "feedback_reason"}
     if any(isinstance(value := _value(row, item), _WorkbookValue) and value.formula and value.stored is None
            for field in critical_fields for item in candidates[field]):
