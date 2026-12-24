@@ -8304,11 +8304,9 @@ MODEL_COLUMN_BASIS = "model_verified"
 # A column use the import's balance-chain rule proved (import_balance_proof), not a model's.
 RULE_COLUMN_BASIS = "rule_verified"
 MODEL_COLUMN_FIELDS = frozenset({"direction", "self_account", "self_name", "counter_account", "counter_name"})
-# The write entry issues this only for a complete summary proof. A basis
-# string on its own cannot lift the ordinary confirmation requirement.
-AGREED_SUMMARY = object()
-# Likewise for any other use proved over its whole column: regions() of the frozen decisions
-# issues it only after that proof. The evidence still reads MODEL_COLUMN_BASIS.
+# The write entry (regions() of the frozen decisions) issues this only for a use proved over
+# its whole column. A basis string on its own cannot lift the ordinary confirmation
+# requirement. The evidence still reads MODEL_COLUMN_BASIS.
 ADMITTED_COLUMN = object()
 _MODEL_COLUMNS = contextvars.ContextVar("model_columns", default=None)
 
@@ -8666,12 +8664,7 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
         index = column - 1
         if field not in _MODEL_COVERS or not 0 <= index < len(headers) or not labels[index]:
             raise ModelColumnError("所选列超出本表区")
-        if basis is AGREED_SUMMARY:
-            if (field != "summary" or len(chosen) != 1 or not summary_heading(headers[index])
-                    or [i for i, h in enumerate(headers) if "summary" in _model_confirm_headings(_text(h), profile)] != [index]):
-                raise ModelColumnError("无法核证唯一的本笔交易摘要列")
-            basis = "model_agreed"
-        elif basis == RULE_COLUMN_BASIS:
+        if basis == RULE_COLUMN_BASIS:
             # Proved by the balance chain over the whole region, by value, not by heading:
             # an amount, an income or expense amount and a balance under a plain unit,
             # and the direction column whose markers read them.

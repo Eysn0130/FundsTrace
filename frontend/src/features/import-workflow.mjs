@@ -37,14 +37,6 @@ export function hasFixedPdfLayout(preview) {
   return profile === 'pdf-review-v1' || profile === 'pdf-text-ledger-v1' || profile === 'pdf-text-observation-v1';
 }
 
-// A summary may be staged for automatic repreview. The server reopens
-// the bound source and verifies the decision before it changes the mapping.
-function verifiedSummary(row) {
-  return row?.field === 'summary' && row.basis === 'model_header_choice' && row.admission === 'auto'
-    && row.gate?.material_version === 'import-column-use-v13' && row.agreement?.admitted === true
-    && row.gate.threshold_basis === 'summary_column_holdout' && /^[0-9a-f]{64}$/.test(row.gate.measurement_sha256)
-    && row.proof?.kind === 'summary_column_agreement' && row.proof.version === 'summary-column-v3';
-}
 // A column the server checked whole and holds adoptable without the user. The
 // server proves it again before anything is read with it.
 function assessedColumn(row) {
@@ -53,11 +45,12 @@ function assessedColumn(row) {
     && row.proof?.kind === 'assessed_column' && row.proof.level === 'assessed'
     && /^[0-9a-f]{64}$/.test(row.proof.calibration_sha256);
 }
+// Mapping evidence of a column the preview reads by a model's adopted answer.
+export const adoptedColumn = row => row.basis === 'model_agreed' || row.basis === 'model_verified';
 // Undo belongs to an existing frozen receipt, independent of today's admission gate.
 export function canWithdrawColumn(row) {
   return row?.status === 'frozen' && (row.proof?.kind === 'three_vote_agreement'
-    || row.proof?.kind === 'assessed_column'
-    || row.field === 'summary' && row.proof?.kind === 'summary_column_agreement');
+    || row.proof?.kind === 'assessed_column');
 }
 
 export function createImportWorkflow(options) {
@@ -117,9 +110,9 @@ export function createImportWorkflow(options) {
     }
     columnWatches.delete(item);
     update(item, { retiredRevision: undefined, dirty: false, phase: 'ready', error: '', referenceReview: undefined, ...clearedColumns });
-    // The public mapping evidence does not contain a receipt ID. A previously
-    // agreed column can still be withdrawn when there are no new questions.
-    if (value.column_questions || value.column_review_positions || value.table_summary?.mapping_evidence?.some(row => row.basis === 'model_agreed')) {
+    // The public mapping evidence does not contain a receipt ID. A column
+    // already adopted can still be withdrawn when there are no new questions.
+    if (value.column_questions || value.column_review_positions || value.table_summary?.mapping_evidence?.some(adoptedColumn)) {
       void watchColumns(item);
     }
   }
@@ -181,20 +174,7 @@ export function createImportWorkflow(options) {
         const waitingForPlan = response.planned === false && performance.now() < deadline + COLUMN_WAIT_MS;
         const pending = unplanned + (questions.length
           ? questions.filter(cell => cell.state === 'deciding').length : response.pending ?? 0);
-        const [row] = decisions;
-        if (suggested && item.autoHeld && item.phase === 'ready' && !retry && !expired && !stopped &&
-            !item.batch && !item.directory && !item.resume && !item.replacement && !item.checkedColumns?.length &&
-            response.planned && planned.size === item.preview.column_questions && decisions.length === 1 &&
-            verifiedSummary(row) && questions.some(cell => cell.position === row.position &&
-              cell.column === row.column && cell.member_path === row.scope.member_path && cell.header_row === row.scope.header_row) &&
-            questions.every(cell => cell.position === row.position || cell.reason === 'field_rule_only')) {
-          // The attempt can be committed just before the queue releases its
-          // slot. A pending reply neither authorizes a write nor cancels it.
-          watch.awaitingSummary = true;
-          if (!pending && response.pending === 0 && questions.some(cell =>
-            cell.position === row.position && cell.state === 'decided')) watch.summary = row.position;
-          else if (!pending) item.autoHeld = false;
-        } else if (suggested && !retry && !stopped && !item.batch && !item.directory && !item.replacement &&
+        if (suggested && !retry && !stopped && !item.batch && !item.directory && !item.replacement &&
             !item.checkedColumns?.length && !watch.revoked &&
             decisions.every(row => assessedColumn(row) || row.status === 'frozen' && row.basis === 'rule_balance_chain')) {
           // Every answer so far can stand without the user. The rule result goes
@@ -204,13 +184,13 @@ export function createImportWorkflow(options) {
           if (!pending && response.planned) {
             watch.assessed = decisions.filter(row => row.status === 'suggested').map(row => row.position);
           }
-        } else if (suggested || watch.awaitingSummary) item.autoHeld = false;
+        } else if (suggested) item.autoHeld = false;
         else if (item.autoHeld && (!pending || expired)) { item.autoHeld = false; item.autoSubmit = true; }
         const checkedColumns = item.checkedColumns?.filter(id => decisions.some(row => row.position === id && row.status === 'suggested'));
         const unpublished = response.planned === false && !waitingForPlan;
         update(item, { checkedColumns, columnQuestions: questions, columnDecisions: decisions,
           columnsPending: unpublished ? 0 : pending, columnError: unpublished ? '字段进度尚未返回，请稍后从导入记录查看。' : '' });
-        if (item.autoSubmit || watch.summary || watch.assessed) void drain();
+        if (item.autoSubmit || watch.assessed) void drain();
         if (unpublished || !pending && !waitingForPlan) return;
       }
     } catch (failure) {
@@ -432,8 +412,7 @@ export function createImportWorkflow(options) {
         && !item.job.withdrawn && item.job.source_available === true && !item.loadingMembers && options.client.previewLateColumns) return watch;
   }
   async function drain() {
-    const awaitingSubmit = item => item.phase === 'ready' && !item.dirty &&
-      (item.autoSubmit || (item.autoHeld && columnWatches.get(item)?.summary));
+    const awaitingSubmit = item => item.phase === 'ready' && !item.dirty && item.autoSubmit;
     if (!alive() || running || withdrawing || stopped || items.some(item => active(item) || item.phase === 'unknown')
       || !items.some(item => item.phase === 'queued' || awaitingSubmit(item) || assessedReady(item))) return;
     running = true;
@@ -450,14 +429,6 @@ export function createImportWorkflow(options) {
           else if (await replaceSource(item, { column_decisions: choices }, true) === 'same_reading') {
             await followImport(item, ++item.request, true);
           }
-          continue;
-        }
-        const summary = item.autoHeld && columnWatches.get(item)?.summary;
-        if (summary) {
-          // Never turn a mapping decision into consent to commit or to
-          // replace a batch. A fresh revision goes back to the ready screen.
-          item.autoHeld = false;
-          await refreshPreview(item, [{ receipt_id: summary, confirmed_by_user: false }]);
           continue;
         }
         if (item.autoSubmit) {
