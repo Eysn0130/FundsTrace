@@ -604,3 +604,39 @@ def test_an_account_an_import_marks_main_again_gets_its_chain_back(client, datab
         refreshed(client, cid)
         settled(client, cid)
     assert chain_rows(client, database, cid) == chain
+
+
+def test_an_account_marked_main_again_in_another_spelling_gets_its_chain_back(client, database, make_case):
+    from test_proven_destinations import C
+    chain = {(A, B, "100.00"), (B, C, "100.00")}
+    cid = make_case("SYN marked again spelled otherwise")
+    seed_c(client, cid)
+    chain_import(client, cid)
+    assert client.request("DELETE", "/api/main-accounts", json={"case_id": cid, "account": C}).status_code == 200
+    spelled = "-".join(C[at:at + 4] for at in range(0, len(C), 4)).encode()
+    later = statement(C, ("2026-07-01 08:00:00", E, "进", "2.00")).replace(C.encode(), spelled)
+    assert spelled in later
+    imported(client, cid, later, "c1.csv", mark_own=True)
+    assert (graph(client, cid)["trace_stale"], chain_rows(client, database, cid)) == (False, chain)
+
+
+def test_steps_marked_again_keep_what_they_draw_when_a_later_step_goes(client, database, make_case):
+    """B→C is drawn by the step of B; C→D by the step of C, new with this import: only C→D goes with D."""
+    from test_proven_destinations import C
+    from test_trace_follows_ledger import bilateral
+    cid, day = make_case("SYN marked again then another unmarked"), "2026-06-17 "
+
+    def marks(method, *accounts):
+        for account in accounts:
+            assert client.request(method, "/api/main-accounts", json={"case_id": cid, "account": account}).status_code == 200
+
+    imported(client, cid, bilateral((day + "09:00:00", A, B, "100.00"), (day + "10:00:00", B, C, "100.00"),
+                                    ("2026-05-01 10:00:00", E, D, "7.00")), "t.csv")
+    marks("DELETE", *tracing.main_accounts(cid))
+    marks("POST", B, D, C)
+    marks("DELETE", C)
+    imported(client, cid, bilateral((day + "11:00:00", C, D, "100.00"), ("2026-06-20 10:00:00", E, C, "9.00")), "c1.csv", mark_own=True)
+    chain = {(A, B, "100.00"), (B, C, "100.00")}
+    assert chain < chain_rows(client, database, cid)
+    marks("DELETE", D)
+    assert chain_rows(client, database, cid) == chain
