@@ -187,6 +187,12 @@ def test_an_answer_can_be_the_success_beside_a_failure(heading, yes, no):
     assert reading(no, ("", "")) == "AfA"
 
 
+def test_a_payment_not_refused_is_no_success_beside_a_failure():
+    head = [*HEAD[:8], "是否拒付", "备注"]
+    rows = [row("", "进", "500", "500"), row("", "出", "100", "", status="失败"), row("", "出", "30", "")]
+    assert read([[*cells[:8], "否", cells[8]] for cells in hours(rows)], head) == "AfA"
+
+
 def test_only_the_balances_answer_a_contradicted_status_without_a_question():
     """Whether each payment is asked about, and what an uncounted one says."""
     def records(balances):

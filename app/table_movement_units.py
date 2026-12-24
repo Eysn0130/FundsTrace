@@ -195,11 +195,12 @@ _DATE_WORDS = re.compile("[年月日号时点分秒上下午早晚星期周一�
 # A cell that says nothing but what the source itself adds below its rows, without its spaces (本月合计, 过次页, 期末余额,
 # 第1页, 制表人：合成甲).
 _FOOT = re.compile(
-    "(?:(?:[0-9]{4}年)?(?:[0-9]{1,2}月)?份?)(?:借方|贷方|收入|支出|转入|转出|[本当上][页月日年期季周]|全[部月年]|本表|账户|人民币|交易)*"
-    "(?:合计|总计|小计|累计|共计|发生额|总额|总金额|总数)(?:金额|笔数|借方|贷方|收入|支出|人民币|元)*:?|"
+    "(?:(?:[0-9]{4}年)?(?:[0-9]{1,2}月)?份?)(?:借方|贷方|收入|支出|转入|转出|[本当上][页月日年期季周]|全[部月年]|本表|账户|人民币|交易|余额)*"
+    "(?:合计|总计|小计|累计|共计|发生额|总额|总金额|总数|总?笔数|总收入|总支出|总借方|总贷方)(?:金额|笔数|借方|贷方|收入|支出|人民币|元)*:?|"
     "(?:承前|承上|接上|过次|转次|转下|接下)[页頁]:?|"
-    "(?:[期日月年][初末终]|[上本当][期日月年]|昨日)(?:账户|可用|账面)?(?:余额|结余|结存):?|"
-    "(?:第[0-9]+页)?[,/;]?(?:共[0-9]+页)?(?<=页)")
+    "(?:[期日月年季][初末终]|[上本当][期日月年季页]|昨日|当前|账面|账户|可用)*(?:余额|结余|结存|结转)(?:[上下][期日月年季页])?:?|"
+    "(?:本[页期月年])?共(?:计)?[0-9]+(?:笔|条|行|项)(?:交易|流水|记录|明细|数据)?|以下(?:空白|无|为空)|"
+    "(?:第[0-9]+页)?[,/;]?(?:共[0-9]+页)?(?<=页)|[0-9]+/[0-9]+页?|page[0-9]+(?:(?:of|/)[0-9]+)?", re.I)
 # These can also be what a posting says of itself (经办:甲).
 _PRINTED = re.compile(
     "(?:制表|复核|审核|经办|打印|制单|填表|导出|操作)(?:(?:人员?|员|日期|时间|机构|网点|单位):?|(?:人员?|员|日期|时间|机构|网点|单位)?:.*)")
@@ -255,13 +256,13 @@ def line_kind(row, candidates, column=None):
     paid = any(source._time(cell) is not None for cell in times) and any(map(money, cells(*_MOVEMENT)))
     # Dated and with its amount, a row can also be a payment to someone called 合计; to an account called so (期末余额)
     # where it also writes a balance and which way the money went.
-    known = paid and any(map(money, cells("balance"))) and (
-        side or any(re.search("^[-+(]|-$", text(cell)) for cell in cells(*_MOVEMENT)))
+    directed = side or any(re.search("^[-+(]|-$", text(cell)) for cell in cells(*_MOVEMENT))
+    known = paid and directed and any(map(money, cells("balance")))
     parties = {item["index"] for field in (*_NAMES, *(_ENDS if known else ())) for item in candidates.get(field, ())
                if "index" in item} if paid else ()
-    shaped = side and (linked or any(map(number, cells("self_account", "self_card")))) and (
+    shaped = directed and (linked or any(map(number, cells("self_account", "self_card")))) and (
         any(source._time(cell) is not None for cell in times) or any(map(money, cells(*_MOVEMENT))))
-    if not (paid and side and linked) and any(
+    if not (paid and directed and linked) and any(
             reading.total_cell(said) or reading.running_total_cell(said) or _FOOT.fullmatch(re.sub(r"\s", "", said))
             or not shaped and _PRINTED.fullmatch(re.sub(r"\s", "", said))
             for index, cell in enumerate(row) if index != column and index not in parties and (said := text(cell))):

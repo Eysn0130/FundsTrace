@@ -422,9 +422,22 @@ def statement(line, **more):
 @pytest.mark.parametrize("own", ["", "SYN-BOOK1"])
 @pytest.mark.parametrize("amount,balance", [("600.00", ""), ("", "1400.00"), ("", "")])
 @pytest.mark.parametrize("label", ["合计", "本页合计", "本月合计", "本期合计", "总计", "小计", "累计", "过次页", "承前页", "期末余额",
-                                   "期初余额", "第1页", "第1页/共3页", "制表人", "制表人：合成甲", "打印日期"])
+                                   "期初余额", "第1页", "第1页/共3页", "制表人", "上期结转", "上年结转", "本页结转", "结转下页",
+                                   "共2笔", "交易笔数", "总收入", "总支出金额", "余额合计", "账户余额", "当前余额", "以下空白", "1/2页", "Page 1", "制表人：合成甲", "打印日期"])
 def test_a_dated_footer_holds_the_table_for_its_unit(label, amount, balance, own):
     assert statement(f"2026-07-31,{own},,,,{amount},{balance},,,{label},金额单位：万元") == []
+    if amount:
+        assert statement(f",{own},,,,{amount},,,,{label},金额单位：万元") == []
+
+
+@pytest.mark.parametrize("summary", ["经办：合成丙", "操作员：甲", "打印：合同", "累计", "小计", "本期余额", "上期结转", "共2笔"])
+def test_a_signed_posting_is_no_footer_whatever_its_summary(summary):
+    head = "交易时间,本方账号,对方账号,对方户名,交易金额,账户余额,交易流水号,摘要,备注"
+    raw = "\n".join((head, "2026-07-01 10:00:00,SYN-BOOK1,SYN-PEER1,合成乙,500.00,1500.00,SYN-N1,货款,",
+                     f"2026-07-02 10:00:00,SYN-BOOK1,SYN-PEER1,合成乙,-20.00,1480.00,SYN-N2,{summary},金额单位：万元", "")).encode()
+    records = {record["source_row"]: record["reason_code"] for record in table_import.parse(
+        raw, suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE)["records"]}
+    assert "unknown_unit" not in records.values()
 
 
 @pytest.mark.parametrize("place", ["交易网点", "备注"])
