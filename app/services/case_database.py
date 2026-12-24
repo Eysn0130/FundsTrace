@@ -690,8 +690,10 @@ def release(case_id=None):
         gone = [_cache.pop(key) for key in keys]
     for item in gone:
         item.closing = True  # Whoever still reads it is not waited for.
-        with contextlib.suppress(duckdb.Error):
-            item.connection.interrupt()
+        while not item.lock.acquire(timeout=0.1):
+            with contextlib.suppress(duckdb.Error):
+                item.connection.interrupt()
+        item.lock.release()
         item.close()
 
 
@@ -801,7 +803,7 @@ def _render(columns, rows, total, more, *, char_limit, cell_limit, keyed, clue):
 def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
     """One serialized read, including any trusted grouping over the checked selection."""
     with snap.lock:
-        if snap.closed:
+        if snap.closed or snap.closing:
             raise QueryError("snapshot_closed", "这份案件数据快照已关闭，请重试。")
         try:
             checked = check.check(snap.connection, sql, TABLES, snap.reserved)
@@ -853,8 +855,7 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
             if refused := case_money_guard.refusal(checked.tree, currencies or (), folded):
                 raise QueryError("total", refused)
         # Fixed order: the statement's own ORDER BY, else every column left to right.
-        wrapper = "select * from json_execute_serialized_sql(?)" + ("" if checked.ordered else " order by all")
-        cursor = snap.connection.execute(wrapper, [checked.tree])
+        cursor = check.execute(snap.connection, checked, None if checked.ordered else "select * from (select 1) order by all")
         columns = [d[0] for d in cursor.description]
         kept, total = [], 0
         while total <= COUNT_LIMIT:

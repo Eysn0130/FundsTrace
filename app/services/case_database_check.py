@@ -5,8 +5,8 @@ serializes SELECT only). The tree must hold exactly one statement, and every
 node in it must be of a kind listed here: tables only the snapshot's own,
 unqualified; functions only the listed ones, unqualified; no table function,
 parameter, lambda, sample, time travel or recursive common table expression.
-What then runs is that same tree (``json_execute_serialized_sql``), never the
-text again, so what was checked is what executes.
+What then runs is that same tree (``execute``), never the text again, so what
+was checked is what executes.
 
 This is the second layer. The snapshot itself is locked (no external access,
 no setting change), so a gap here still cannot reach a file, the environment
@@ -75,6 +75,20 @@ class Checked:
     tree: str
     tables: tuple
     ordered: bool
+
+
+def execute(connection, checked, within=None):
+    """Run the checked tree itself. `within` is a fixed statement of the program's own whose one subquery,
+    written `(select 1)`, the tree takes the place of.
+
+    The pragma runs it as the connection's own statement, so that `interrupt` ends it. The table function of the
+    same name runs it on a connection of its own, which no interruption reaches."""
+    tree = checked.tree
+    if within is not None:
+        outer = json.loads(connection.execute("select json_serialize_sql(?)", [within]).fetchone()[0])
+        outer["statements"][0]["node"]["from_table"]["subquery"] = json.loads(tree)["statements"][0]
+        tree = json.dumps(outer, ensure_ascii=False)
+    return connection.execute("pragma json_execute_serialized_sql('" + tree.replace("'", "''") + "')")
 
 
 def _unqualified(node, *, catalog, schema):

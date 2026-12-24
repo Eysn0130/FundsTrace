@@ -138,15 +138,23 @@ def test_the_statement_check_refuses_before_running(cases, statement, code):
     assert refused.value.code == code
 
 
-def test_a_cartesian_product_is_interrupted_by_the_timeout(cases):
+ENDLESS = ("select count(*) from ledger_rows a, ledger_rows b, ledger_rows c, ledger_rows d, ledger_rows e, "
+           "ledger_rows f, ledger_rows g, ledger_rows h, ledger_rows i, ledger_rows j, ledger_rows k, "
+           "ledger_rows l, ledger_rows m, ledger_rows n, ledger_rows o, ledger_rows p, ledger_rows q, "
+           "ledger_rows r, ledger_rows s, ledger_rows t, ledger_rows u where a.summary || b.summary <> 'x'")
+
+
+@pytest.mark.parametrize("order", ["", " order by 1"])
+def test_a_cartesian_product_is_interrupted_by_the_timeout(cases, order):
+    import time
     snap = case_database.snapshot(cases[0])
-    statement = ("select count(*) from ledger_rows a, ledger_rows b, ledger_rows c, ledger_rows d, ledger_rows e, "
-                 "ledger_rows f, ledger_rows g, ledger_rows h, ledger_rows i, ledger_rows j, ledger_rows k, "
-                 "ledger_rows l, ledger_rows m, ledger_rows n, ledger_rows o, ledger_rows p, ledger_rows q, "
-                 "ledger_rows r, ledger_rows s, ledger_rows t, ledger_rows u where a.summary || b.summary <> 'x'")
+    began = time.monotonic()
     with pytest.raises(case_database.QueryError) as stopped:
-        case_database.query(snap, statement, timeout=0.5)
+        case_database.query(snap, ENDLESS + order, timeout=0.5)
     assert stopped.value.code == "timeout"
+    # At the limit, not whenever the statement would have ended, and nobody else is kept waiting.
+    assert time.monotonic() - began < 5 and snap.lock.acquire(timeout=1)
+    snap.lock.release()
     # The snapshot still answers afterwards.
     assert case_database.query(snap, "select count(*) from ledger_rows").total == 1
 
@@ -355,6 +363,48 @@ def test_a_copy_finished_late_neither_closes_a_newer_one_nor_outlives_its_case(c
         case_database.snapshot(case)
     assert gone.value.status_code == 404
     assert not [key for key in case_database._cache if key[0] == case] and not [*(database.DATA_DIR / "case-query").iterdir()]
+
+
+def test_closing_a_case_ends_the_query_that_reads_it(cases):
+    import threading
+    import time
+    snap, ended = case_database.snapshot(cases[0]), []
+
+    def ask():
+        try:
+            case_database.query(snap, ENDLESS, timeout=60)
+        except case_database.QueryError as error:
+            ended.append(error.code)
+    reader = threading.Thread(target=ask)
+    reader.start()
+    while not snap.lock.locked():
+        time.sleep(0.01)
+    time.sleep(0.3)
+    began = time.monotonic()
+    case_database.release(cases[0])
+    assert time.monotonic() - began < 5 and snap.closed
+    reader.join(5)
+    assert ended == ["snapshot_closed"]
+
+
+@pytest.mark.parametrize("sql", [
+    "select flow_no,amount,summary from ledger_rows",
+    "select flow_no,amount from ledger_rows order by amount desc,flow_no",
+    "select currency,count(*),sum(amount) from ledger_rows group by currency",
+    "select 'it''s; drop table ledger_rows; --' note, $$a'b$$ other, '中文' word from ledger_rows limit 1",
+    "with chosen as (select * from ledger_rows where amount > 1) select count(*) n from chosen",
+    "select flow_no from ledger_rows union all select flow_no from ledger_rows",
+])
+def test_the_checked_tree_is_what_runs(cases, sql):
+    """The same rows, names and order as when the engine's own table function runs the tree."""
+    from app.services import case_database_check
+    snap = case_database.snapshot(cases[0])
+    checked = case_database_check.check(snap.connection, sql, case_database.TABLES, snap.reserved)
+    expected = snap.connection.execute("select * from json_execute_serialized_sql(?)" + ("" if checked.ordered else " order by all"), [checked.tree])
+    names, rows = [column[0] for column in expected.description], expected.fetchall()
+    result = case_database.query(snap, sql)
+    assert (list(result.columns), list(result.rows)) == (names, rows) and rows
+    assert case_database.query(snap, "select count(*) from ledger_rows").text
 
 
 def test_many_small_sources_and_a_large_one_are_written_in_one_order(cases, monkeypatch):

@@ -656,3 +656,26 @@ def test_a_case_that_could_not_be_read_is_said_so_once(two, client, desktop, mon
         "name": "case_db_answer", "arguments": {"text": "一共 1.00 元。"}, "question": "林合成付给周测试一共多少钱？"}}
     shown = send(desktop, ask)["content"][0]["text"] or send(desktop, ask)["content"][0]["text"]
     assert shown.count("没有算出来") == 1 and "1.00" not in shown
+
+
+def test_a_query_of_the_models_own_that_ran_out_of_time_is_told_of(two, client, desktop, monkeypatch):  # noqa: F811
+    import duckdb
+    from app.services import canvas_ahead, case_database_check
+    monkeypatch.setattr(canvas_ahead, "read", lambda *_: False)
+    grant = register(desktop, binding(client, {"case_id": two, "analysis_revision": analysis_snapshot.revision(two)}))
+
+    def asked(name, **given):
+        return send(desktop, {"method": "tools/call", "grant": grant, "params": {
+            "name": name, "arguments": given, "question": "全案一共多少钱？"}})["content"][0]["text"]
+
+    def short(*_, **__):
+        raise duckdb.InterruptException("synthetic")
+    sql = "select count(*) from ledger_rows"
+    with monkeypatch.context() as patch:
+        patch.setattr(case_database_check, "execute", short)
+        assert "已中止" in asked("case_db_query", sql=sql)
+    asked("case_db_summary")
+    shown = asked("case_db_answer", text="[[R1]]")
+    assert "本案全部往来" in shown and "没有算出来，以上不含那次的结果" in shown
+    asked("case_db_query", sql=sql)
+    assert "没有算出来" not in asked("case_db_answer", text="[[R1]]")

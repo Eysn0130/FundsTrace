@@ -1,6 +1,7 @@
 """The same case query tools, granted separately to one review question or one live canvas session."""
 from copy import deepcopy
 from dataclasses import dataclass
+import json
 
 from fastapi import HTTPException
 
@@ -64,6 +65,8 @@ def _query_result(snap, target, *, bound=False, canvas=False):
     except case_database.QueryError as error:
         if error.code in ("snapshot_closed", "io"):
             raise evidence.Unavailable(error.code) from None
+        if canvas and error.code in ("memory", "timeout"):
+            raise  # Answered to the model all the same, and told of to the person.
         # A refused or failed statement is answered, not a failed review: its one line (the check's reason, or
         # the engine's words about the statement) lets the model write another within its budget of calls.
         text, cut = evidence.render(str(error), CHAR_LIMIT)
@@ -256,6 +259,7 @@ def _bound(scope, active, permitted, *, canvas):
             return evidence.Finding(f"{error}不要再查，直接结束。", {"refused": 1}, (), False)
         if snap.case_id != case_id or snap.revision != revision or snap.closed:
             raise evidence.Unavailable("stale")
+        asked = name + json.dumps(target, ensure_ascii=False, sort_keys=True)
         try:
             if name == SCHEMA_TOOL:
                 text, cut = evidence.render((
@@ -275,6 +279,8 @@ def _bound(scope, active, permitted, *, canvas):
                                 if place is None or isinstance(place, drill.Place) else [])
                     if result.numbers.get("original_rows"):
                         canvas.opened(place.source)
+            if canvas:
+                canvas.facts.unfinished.discard(asked)
         except evidence.Unavailable:
             revoked = True
             raise
@@ -283,6 +289,8 @@ def _bound(scope, active, permitted, *, canvas):
         except (case_database.SnapshotError, case_database.QueryError) as error:
             if error.code in ("snapshot_closed", "io"):
                 raise evidence.Unavailable(error.code) from None
+            if canvas and name != SUMMARY_TOOL and error.code in ("memory", "timeout"):
+                canvas.facts.unfinished.add(asked)  # The summary keeps its own.
             text, cut = evidence.render(str(error), limit)
             result = evidence.Finding(text, {"refused": 1}, (), cut)
         if canvas and not described and name == QUERY_TOOL and result.numbers.get("refused"):
