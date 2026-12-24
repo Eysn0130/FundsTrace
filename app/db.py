@@ -946,6 +946,13 @@ create table if not exists same_side_group_pairs (
     relation varchar not null, judged varchar,
     primary key (case_id, left_id, right_id)
 );
+-- Reversals whose original is in another file (case_reversals.py), derived on every import and withdrawal.
+create table if not exists case_reversals (
+    -- A row whose way is still asked may have no flow, so source_id and record_no name it.
+    case_id integer not null, source_id varchar not null, record_no bigint not null, flow_id bigint,
+    role varchar not null, paired boolean not null, partner_source varchar not null, partner_record bigint not null,
+    primary key (case_id, source_id, record_no)
+);
 create table if not exists same_side_folds (
     case_id integer not null, flow_id bigint not null, kept_id bigint not null,
     primary key (case_id, flow_id)
@@ -1365,6 +1372,7 @@ def con():
                     anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
                     anti join feedback_cancelled_flows b on b.case_id=f.case_id and b.id=f.id
                     anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id
+                    anti join (select case_id,flow_id from case_reversals where paired and flow_id is not null) x on x.case_id=f.case_id and x.flow_id=f.id
                     {"where f.case_id=" + case if case is not None else ""}"""
                 candidate.execute("create or replace view source_effective_flows as " + source_effective_sql())
                 candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
