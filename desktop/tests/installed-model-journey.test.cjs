@@ -279,15 +279,16 @@ test('the Windows probe checks the owned executable, CPU command and all model D
           if ($n -eq 302 -and $bad -ne 'short') { $argsLine = $argsLine.Replace('--ctx-size 8192','--ctx-size 32768') }
           if ($n -eq 300 -and $bad -eq 'wide') { $argsLine = $argsLine.Replace('--ctx-size 8192','--ctx-size 32768') }
           if ($n -ne 302) { $argsLine += ' --batch-size 8192 --ubatch-size 8192' }
-          if ($n -eq 302 -or ($bad -eq 'first-workers' -and $n -eq 300)) {
-            $argsLine = $argsLine.Replace('--threads 4', '--threads 8')
-          }
-          if ($bad -eq 'wrong-workers' -and $n -eq 302) { $argsLine = $argsLine.Replace('--threads 8','--threads 7') }
+          if ($bad -eq 'first-workers' -and $n -eq 300) { $argsLine = $argsLine.Replace('--threads 4', '--threads 8') }
+          if ($bad -eq 'first-batch' -and $n -eq 300) { $argsLine = $argsLine.Replace('--threads 4', '--threads-batch 4 --threads 4') }
+          if ($n -eq 302 -and $bad -ne 'no-batch') { $argsLine = $argsLine.Replace('--threads 4', '--threads-batch 8 --threads 4') }
+          if ($bad -eq 'wrong-workers' -and $n -eq 302) { $argsLine = $argsLine.Replace('-batch 8','-batch 7') }
+          if ($bad -eq 'writes-with-eight' -and $n -eq 302) { $argsLine = $argsLine.Replace('--threads 4','--threads 8') }
           if ($bad -eq 'alias' -and $n -eq 302) { $argsLine += ' --alias d1-2b' }
           $parent = if ($bad -eq 'parent' -and $n -eq 302) { 333 } else { 222 }
           return @{ ParentProcessId=$parent; CommandLine=$argsLine }
       }
-      foreach ($bad in 'missing','library','image','alias','parent','short','wide','first-workers','wrong-workers') {
+      foreach ($bad in 'missing','library','image','alias','parent','short','wide','first-workers','first-batch','no-batch','wrong-workers','writes-with-eight') {
           try { $null = & $env:FT_SYN_SCRIPT -OwnerProcess 111 } catch { continue }
           throw 'Invalid observation accepted'
       }
