@@ -480,8 +480,10 @@ def install_visible_view(connection, projection_sql):
             coalesce(l.counter_name,'') source_counter_name,coalesce(l.counter_bank,'') source_counter_bank,
             ''::varchar source_own_card
         from flows f left join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
-        where l.flow_id is not null or exists (
-            select 1 from source_effective_flows a where a.case_id=f.case_id and a.id=f.id)"""
+        where (l.flow_id is not null or exists (
+            select 1 from source_effective_flows a where a.case_id=f.case_id and a.id=f.id))"""
+    stated = records.replace("exists (\n            select 1 from source_effective_flows a where a.case_id=f.case_id and a.id=f.id)",
+                             "f.id in (select unnest(effective))")
     connection.execute("create or replace view source_visible_flows as " + records)
     visible = ("select f.* replace (coalesce(f.self_source_card,'') as source_own_card),coalesce(e.entity_id,'') source_counter_id from (" +
         projection_sql.replace("from source_effective_flows f", "from source_visible_flows f") +
@@ -499,6 +501,14 @@ def install_visible_view(connection, projection_sql):
     if rows.count("unnest(ids)") != 2 or rows.count("cid") != 3:
         raise RuntimeError("visible_flow_rows: the visible projection no longer has the readers this macro scopes")
     connection.execute("create or replace macro visible_flow_rows(cid,ids) as table " + rows)
+    # One whole case, whose source-effective records the reader already has (case_book).
+    book = (visible.replace("from source_visible_flows f", f"from ({stated} and f.case_id=cid) f")
+            .replace("(select * from card_account_aliases)", "(select * from card_account_aliases where case_id=cid)")
+            .replace("left join flow_source_card_projection c on",
+                     "left join (select * from flow_source_card_projection where case_id=cid) c on"))
+    if book.count("unnest(effective)") != 1 or book.count("cid") != 3:
+        raise RuntimeError("case_visible_flows: the visible projection no longer has the readers this macro scopes")
+    connection.execute("create or replace macro case_visible_flows(cid,effective) as table " + book)
 
 
 def _commit_records(case_id, source_id, batch_id, records):

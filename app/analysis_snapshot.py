@@ -44,13 +44,16 @@ def revision(case_id, expected=None):
 
 
 @contextmanager
-def case_read_snapshot(case_id):
+def case_read_snapshot(case_id, *, book=False):
     """Keep the entire case analysis read in one committed view.
 
     A new/old case without a generation must initialize under the writer lock,
     before reading its facts; that first request retains the complete old lock
     path. Unsupported engine syntax also retains that path, never a writable
     private connection. Normal populated cases never acquire the writer lock.
+
+    With ``book``, a small case's flows are resolved once for the whole read (case_book): for a page
+    that reads them many times, and no other case's.
     """
     db._require_snapshot_entry()
     with db.read_snapshot() as active:
@@ -59,6 +62,9 @@ def case_read_snapshot(case_id):
                 revision(case_id)
             yield
             return
+        if book:
+            from . import case_book
+            case_book.lay_out(case_id)
         if db.q_raw("select 1 from analysis_state where case_id=?", [case_id]):
             yield
             return
