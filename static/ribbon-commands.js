@@ -118,7 +118,8 @@
       ['btnNodeBorder', ids.length && !edge, '请先选择账户'],
       ['btnNodeSize', ids.length && !edge, '请先选择账户'],
       ['btnTextStyle', ids.length || edge, '请选择账户或关系，再设置文字样式'],
-      ['btnEdgeStyle', edge, '请先选择一条关系'],
+      // Without a selected relation the menu still sets the line of the whole canvas.
+      ['btnEdgeStyle', true, ''],
     ]) {
       const button = $('#' + id);
       if (!button) continue;

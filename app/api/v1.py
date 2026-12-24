@@ -60,6 +60,13 @@ def install_error_handlers(app):
         return await fallback(request, error)
 
 
+def _failure_kind(error):
+    """file: the reader refused the file itself. One rule for the response header and for the selection list."""
+    return getattr(error, "failure_kind", "file" if error.code in {
+        "unsupported_file_type", "file_too_large", "directory_file_count", "unsafe_directory_path",
+        "duplicate_directory_path"} else "unknown")
+
+
 class ContractRoute(APIRoute):
     def get_route_handler(self):
         handler = super().get_route_handler()
@@ -69,9 +76,7 @@ class ContractRoute(APIRoute):
                 return await handler(request)
             except cases.ServiceError as error:
                 response = error_response(error.status, error.code, error.message)
-                response.headers["X-FundsTrace-Import-Failure-Kind"] = getattr(error, "failure_kind",
-                    "file" if error.code in {"unsupported_file_type", "file_too_large", "directory_file_count",
-                                             "unsafe_directory_path", "duplicate_directory_path"} else "unknown")
+                response.headers["X-FundsTrace-Import-Failure-Kind"] = _failure_kind(error)
                 return response
             except RequestValidationError:
                 return error_response(422, "invalid_request", "请求参数无效，请检查案件、页码和必填字段")
@@ -364,7 +369,10 @@ async def intake_preview(case_id: CaseId, entry_id: IntakeEntryId, request: Requ
                 file.file.close()
     except cases.ServiceError as failure:
         # Not a statement: the copy is given up. Busy: it is asked for again in a moment.
-        await run_in_threadpool(import_intake_queue.refused if failure.status == 400 else import_intake_queue.unclaim, case_id, entry_id)
+        if failure.status == 400:
+            await run_in_threadpool(import_intake_queue.refused, case_id, entry_id, _failure_kind(failure) == "file")
+        else:
+            await run_in_threadpool(import_intake_queue.unclaim, case_id, entry_id)
         raise
     except OSError:
         await run_in_threadpool(import_intake_queue.refused, case_id, entry_id)
@@ -392,7 +400,7 @@ async def intake_preview(case_id: CaseId, entry_id: IntakeEntryId, request: Requ
              operation_id="v1_import_selection_forget")
 def intake_forget(case_id: CaseId, body: ImportIntakeForget):
     """Nothing given up is gone on with by itself: the copies go, the lines stay."""
-    return import_intake_queue.forget(case_id, body.entry_ids, body.stopped)
+    return import_intake_queue.forget(case_id, body.entry_ids, body.stopped, body.unreadable)
 
 
 @router.delete("/cases/{case_id}/imports/selections/{entry_id}", response_model=ImportIntakeList,

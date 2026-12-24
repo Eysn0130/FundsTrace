@@ -119,11 +119,14 @@ def _results(facts, cited):
     cited = {facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)}
     found = [one for one in every if one in facts.found()]
     empty = [one for one in every if one not in found and one not in facts.documents]
-    kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(facts.ahead & {*found}), *(() if found else empty[-SHOWN:])}
+    kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(facts.ahead & {*found}), *(() if found else empty[-SHOWN:]),
+            *(one for one in every if facts.first and facts.first in one)}
     shown = [one for one in every if one in kept]
     if listed := canvas_flows.listing(facts):
         shown = ([] if not found else [one for one in shown if one not in facts.documents]) + [listed] + [
             one for one in shown if one in facts.documents]
+    # The two people the question names, and the way it asks about, come before all else.
+    shown.sort(key=lambda one: not facts.first or facts.first not in one)
     room, blocks, left = LARGEST, [], [one for one in found if one not in kept]
     for one in shown:
         room -= len(one.encode())
