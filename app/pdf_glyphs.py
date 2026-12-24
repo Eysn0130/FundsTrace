@@ -12,8 +12,8 @@ standard input and is never written to disk. ``pages`` yields one dictionary a p
     page writes stays in the text. ``faint`` marks white or transparent text.
 ``rules``
     ``[vertical, position, start, end]`` of drawn straight lines.
-``picture``
-    The share of the page its largest picture covers.
+``picture``, ``pictures``
+    The share of the page its pictures cover, and ``[share, top, bottom]`` of each.
 ``shapes``
     Drawn figures that are no straight lines (a text turned into outlines is many of them).
 ``unmapped``, ``hidden``, ``turned``, ``fields``
@@ -23,8 +23,8 @@ standard input and is never written to disk. ``pages`` yields one dictionary a p
 ``unseen``
     Strings the machine cannot place because it has no font for their characters.
 ``stray``
-    Whether characters left out of the runs (invisible, off the page, or set at a
-    right angle to the text) state both a date and an amount, as a ledger row does.
+    Whether characters left out of the runs (invisible, off the page, or at another
+    angle than the text) state both a date and an amount, as a ledger row does.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -94,6 +94,17 @@ def _apply(matrix, x, y):
     return a * x + c * y + e, b * x + d * y + f
 
 
+def _spoken(glyphs):
+    """Characters as text, apart where the page leaves a gap or begins another line."""
+    text, end = [], None
+    for char, x, y, width, size, angle, *_rest in glyphs:
+        if end is not None and math.dist(end, (x, y)) > 0.3 * size:
+            text.append(" ")
+        text.append(char)
+        end = x + width * math.cos(math.radians(angle)), y + width * math.sin(math.radians(angle))
+    return "".join(text)
+
+
 class _Reader:
     def __init__(self, raw):
         import ctypes
@@ -129,14 +140,15 @@ class _Reader:
             place = self._placer(turn, left, bottom, right, top)
             quarter = turn % 180 != 0
             width, height = (top - bottom, right - left) if quarter else (right - left, top - bottom)
-            rules, picture, shapes, unseen = self._drawings(page, place, width * height, seen)
+            rules, covered, pictures, shapes, unseen = self._drawings(page, place, width * height, seen)
             kept = [glyph for glyph in glyphs if glyph[5] == turn]
-            aside = "".join(glyph[0] for glyph in glyphs if glyph[5] != turn and glyph[5] % 90 == 0)
+            aside = [glyph for glyph in glyphs if glyph[5] != turn]
             return {"number": index + 1, "width": round(width, 2), "height": round(height, 2),
-                    "runs": self._runs(kept, place), "rules": rules, "picture": round(picture, 3), "shapes": shapes,
+                    "runs": self._runs(kept, place), "rules": rules, "picture": round(min(1.0, covered), 3),
+                    "pictures": pictures, "shapes": shapes,
                     "unmapped": unmapped, "hidden": hidden, "unseen": unseen,
                     "turned": sum(count for angle, count in votes.items() if angle != turn),
-                    "stray": any(_DATED.search(text) and _PRICED.search(text) for text in (aside, lost)),
+                    "stray": any(_DATED.search(text) and _PRICED.search(text) for text in map(_spoken, (aside, lost))),
                     "fields": self._fields(page)}
         finally:
             page.close()
@@ -181,36 +193,33 @@ class _Reader:
                 unmapped += 1
                 continue
             blank = chr(code).isspace() or code == 0xA0
-            if invisible:
-                hidden += not blank
-                lost.append(" " if blank else chr(code))
-                continue
             api.FPDFText_GetMatrix(handle, index, pmatrix)
             em = api.FPDFText_GetFontSize(handle, index)
             size, stretch = em * math.hypot(matrix.c, matrix.d), em * math.hypot(matrix.a, matrix.b)
-            angle = round(math.degrees(math.atan2(matrix.b, matrix.a))) % 360
-            for upright in (0, 90, 180, 270, 360):
-                if abs(angle - upright) <= 1:
-                    angle = upright % 360
-            if not left - 1 <= x.value <= right + 1 or not bottom - 1 <= y.value <= top + 1:
-                lost.append(" " if blank else chr(code))
+            angle = round(math.degrees(math.atan2(matrix.b, matrix.a)) % 360, 1) % 360
+            if abs(angle - 90 * round(angle / 90)) <= 0.2:
+                angle = 90 * round(angle / 90) % 360
+            # An embedded font measures alike everywhere. For any other the box would come from the font this machine
+            # puts in its place, and the same original would read differently elsewhere: the stated advance counts.
+            face = (c.cast(font, c.c_void_p).value if font else 0), code
+            if face not in advances:
+                stated = (font and api.FPDFFont_GetIsEmbedded(font) == 0
+                          and api.FPDFFont_GetGlyphWidth(font, code, 1000.0, pwide))
+                advances[face] = wide.value / 1000 if stated and wide.value > 0 else None
+            advance = advances[face]
+            width = (advance * stretch if advance is not None
+                     else loose.right - loose.left if angle % 180 == 0 else loose.top - loose.bottom)
+            if invisible or not left - 1 <= x.value <= right + 1 or not bottom - 1 <= y.value <= top + 1:
+                hidden += invisible and not blank
+                lost.append((" " if blank else chr(code), x.value, y.value, width, size, angle))
                 continue
             unreadable = (code < 0x20 or code in (0xFFFD, 0xFFFE, 0xFFFF) or 0xE000 <= code <= 0xF8FF
                           or api.FPDFText_HasUnicodeMapError(handle, index) == 1)
             if unreadable and not blank:
                 unmapped += 1
             char = " " if blank else "\ufffd" if unreadable else chr(code)
-            # The advance the document states. A character's box would come from whatever font this machine
-            # puts in place of one that is not embedded, and the same original would read differently elsewhere.
-            face = (c.cast(font, c.c_void_p).value if font else 0), code
-            if face not in advances:
-                stated = font and api.FPDFFont_GetGlyphWidth(font, code, 1000.0, pwide)
-                advances[face] = wide.value / 1000 if stated and wide.value > 0 else None
-            advance = advances[face]
-            width = (advance * stretch if advance is not None
-                     else loose.right - loose.left if angle % 180 == 0 else loose.top - loose.bottom)
             glyphs.append((char, x.value, y.value, width, size, angle, number, faint))
-        return glyphs, unmapped, hidden, "".join(lost), objects
+        return glyphs, unmapped, hidden, lost, objects
 
     @staticmethod
     def _runs(glyphs, place):
@@ -251,7 +260,7 @@ class _Reader:
 
     def _drawings(self, page, place, area, seen):
         api, c = self.api, self.c
-        rules, picture, shapes, unseen = [], 0.0, 0, 0
+        rules, covered, pictures, shapes, unseen = [], 0.0, [], 0, 0
         identity = (1, 0, 0, 1, 0, 0)
         stack = [(api.FPDFPage_GetObject(page, index), identity, 0) for index in range(api.FPDFPage_CountObjects(page))]
         own = api.FS_MATRIX()
@@ -270,17 +279,20 @@ class _Reader:
                     stack.extend((api.FPDFFormObj_GetObject(item, index), matrix, depth + 1)
                                  for index in range(api.FPDFFormObj_CountObjects(item)))
             elif kind == api.FPDF_PAGEOBJ_IMAGE:
-                corners = [_apply(matrix, x, y) for x, y in ((0, 0), (1, 0), (0, 1), (1, 1))]
+                corners = [place(*_apply(matrix, x, y)) for x, y in ((0, 0), (1, 0), (0, 1), (1, 1))]
                 wide = max(x for x, _ in corners) - min(x for x, _ in corners)
-                high = max(y for _, y in corners) - min(y for _, y in corners)
-                picture = max(picture, min(1.0, wide * high / area) if area else 0.0)
+                top, bottom = min(y for _, y in corners), max(y for _, y in corners)
+                share = wide * (bottom - top) / area if area else 0.0
+                covered += share
+                if share > 0.005 and len(pictures) < 1000:
+                    pictures.append([round(min(share, 1.0), 4), round(top, 1), round(bottom, 1)])
             else:
                 before = len(rules)
                 self._path(item, matrix, place, rules)
                 shapes += len(rules) == before
                 if len(rules) > MAX_PAGE_RULES:
                     raise PdfReadError("large")
-        return rules, picture, shapes, unseen
+        return rules, covered, pictures, shapes, unseen
 
     def _path(self, item, matrix, place, rules):
         api, c = self.api, self.c

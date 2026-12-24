@@ -371,6 +371,10 @@ def _hold(plan, held):
     table_import.refresh_stats(plan)
 
 
+def _plain(account):
+    return re.sub(r"[^0-9A-Za-z]", "", account).upper()
+
+
 def settle(plan, result):
     """Mark where each row stands in the PDF, and hold what the PDF does not prove."""
     flows = {row["_source_row"]: row for row in plan["rows"]}
@@ -389,8 +393,9 @@ def settle(plan, result):
         tables.append((table, rows))
     for table, rows in tables:
         planned = [row for row in rows if row.flow is not None]
-        own = {re.sub(r"\D", "", account) for row in planned if (account := row.flow.get("self_account"))}
-        if table["accounts"] and not ({"self_account", "self_card"} & set(table["fields"])) and not own <= {re.sub(r"\D", "", account) for account in table["accounts"]}:
+        own = {_plain(account) for row in planned if (account := row.flow.get("self_account"))}
+        if (table["accounts"] and not {"self_account", "self_card"} & set(table["fields"])
+                and not own <= {_plain(account) for account in table["accounts"]}):
             whole.append("读出的本方账号与表头上方写明的账号不一致")
             continue
         try:
