@@ -540,8 +540,11 @@ def test_a_leaf_opened_on_the_canvas_states_what_the_canvas_draws(client, databa
     assert [(item["acct"], item["in_cnt"], item["out_cnt"]) for item in panel["top_counterparties"]] == [("SYN-A", 2, 1)]
 
 
-def test_a_leafs_listing_holds_its_own_records_and_nobody_elses(client, database, make_case):
-    """Opened from its panel, the listing is the leaf's records: not a like-named party's, not another own account's."""
+@pytest.mark.parametrize("part", (600_000, 2))
+def test_a_leafs_listing_holds_its_own_records_and_nobody_elses(client, database, make_case, monkeypatch, part):
+    """Opened from its panel, the listing is the leaf's records: not a like-named party's, not another own account's.
+    A large case is searched for them part by part."""
+    monkeypatch.setattr("app.scoped_flows.LARGEST_PART", part)
     case_id = make_case("SYN leaf listing")
     ids = insert(database, case_id, [{"payee_account": "", "payee_name": "外一"},
                                      {"payer_account": "", "payer_name": " 外一", "payee_account": "SYN-A"},

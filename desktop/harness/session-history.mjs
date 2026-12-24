@@ -5,13 +5,15 @@ import {mkdir,readFile,writeFile,link,unlink,realpath,readdir} from 'node:fs/pro
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
+import {readRegistry} from './workbench/case-archive.mjs';
 
 const digest=s=>createHash('sha256').update(s).digest('hex');
 const text=s=>typeof s==='string'&&s.length>0;
 const clean=s=>s.replace(/\s+/gu,' ').trim();
 const invalid=()=>{throw Object.assign(Error('DSH_INVALID'),{code:'DSH_INVALID'})};
 const denied=()=>{throw Object.assign(Error('DSH_CONFLICT'),{code:'DSH_CONFLICT'})};
-const MAX_HITS=24, READ_SIZE=128;
+const MAX_HITS=24, READ_SIZE=128, PAGE_MS=4000, LIST_MS=8000;
+const liveId=/^session-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 function project(event){
   const user=event.type==='user/message',assistant=event.type==='assistant/message';
   if(!user&&!assistant)return null;
@@ -77,7 +79,24 @@ export function createSessionHistory(host,root){
     try{return await readFile(path.join(links,digest(id)),'utf8')}
     catch(error){if(error.code==='ENOENT')return null;throw error}
   }
-  return async function operate({action,scopes,allowLink=false}){
+  // A case's own conversations, from the files its Host keeps (Main names the home). Read handles only: nothing is
+  // written there, and a Host running for the case is not disturbed. As in the panel, a side conversation belongs to
+  // the one it was opened from and is not listed.
+  async function inCase(home,work){
+    const listed=await readRegistry(home),folder=path.join(home,'dsh','sessions');
+    if(!listed)return;
+    const members=new Set(listed.spaces.filter(w=>samePath(w.path,path.join(home,'workspace'))).flatMap(w=>w.sessionIds));
+    if(!members.size)return;
+    try{if(await realpath(folder)!==folder)throw Error('Case conversations were replaced')}
+    catch(error){if(error.code==='ENOENT')return;throw error}
+    const {default:plugin,...named}=await import(pathToFileURL(createRequire(process.argv[1]).resolve('@deepseek-ai/dsh-session-persistence-jsonl')).href);
+    const scope=host.isolate('sessionPersistence'),reader=scope.plugin(plugin??named,{root:folder});
+    try{
+      await reader.await();
+      return await work({persistence:scope.get('sessionPersistence'),members,archived:listed.archived.filter(id=>members.has(id))});
+    }finally{await reader.dispose()}
+  }
+  return async function operate({action,scopes,allowLink=false,homes=[]}){
     if(!action||!Array.isArray(scopes))invalid();
     const owners=new Map();
     for(const scope of scopes){
@@ -89,9 +108,8 @@ export function createSessionHistory(host,root){
     // decision to omit a Session, scoped to the backend's case incarnation.
     if(action.op==='removedLive'||action.op==='removeLive'){
       if(!owner||!scopes.some(s=>s.id===action.caseId&&s.created===action.created))denied();
-      const idPattern=/^session-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-      if(action.op==='removedLive')return {ids:(await removedMarkers(owner)).filter(id=>idPattern.test(id))};
-      if(!text(action.sessionId)||!idPattern.test(action.sessionId))invalid();
+      if(action.op==='removedLive')return {ids:(await removedMarkers(owner)).filter(id=>liveId.test(id))};
+      if(!text(action.sessionId)||!liveId.test(action.sessionId))invalid();
       await markRemoved(owner,action.sessionId);
       return {};
     }
@@ -141,6 +159,8 @@ export function createSessionHistory(host,root){
     // The upstream DSH journal (including an explicitly linked workspace) stays intact.
     const removed=new Map(await Promise.all([...owners].map(async ([key,id])=>[id,new Set(await removedMarkers(key))])));
     const hidden=(id,caseId)=>removed.get(caseId)?.has(digest(id))||removed.get(caseId)?.has(id);
+    const cases=homes.filter(h=>[...owners.values()].includes(h.caseId));
+    const ownCase=liveId.test(action.sessionId??'')&&owner?cases.filter(h=>h.caseId===action.caseId):[];
     if(action.op==='archived'){
       const items=[];
       for(const id of registry.archivedSessionIds){
@@ -149,11 +169,41 @@ export function createSessionHistory(host,root){
         const doc=await journal(persistence,snapshot);
         items.push({caseId,sessionId:id,title:doc.title,hasMessages:Boolean(doc.messages.length),stamp:doc.updatedAt});
       }
-      return {items};
+      // One case, or one conversation, that cannot be read leaves the others listed.
+      // So does running out of time: the answer goes back before Main stops waiting for it.
+      const began=Date.now(),late=()=>Date.now()-began>LIST_MS;
+      let incomplete=false;
+      for(const {caseId,home} of cases){
+        if(late()){incomplete=true;break}
+        try{
+          await inCase(home,async({persistence,archived})=>{
+            for(const id of archived){
+              if(hidden(id,caseId))continue;
+              if(late()){incomplete=true;break}
+              try{
+                const snapshot=await persistence.stat(id);
+                if(!snapshot||snapshot.header.parentSession)continue;
+                const doc=await journal(persistence,snapshot);
+                items.push({caseId,sessionId:id,title:doc.title,hasMessages:Boolean(doc.messages.length),stamp:doc.updatedAt});
+              }catch{incomplete=true}
+            }
+          });
+        }catch{incomplete=true}
+      }
+      return {items,...(incomplete?{incomplete}:{})};
     }
     if(action.op==='restoreArchived'||action.op==='removeArchived'||action.op==='remove'){
       const id=action.sessionId;
       if(!owner||!text(id)||id.length>256)invalid();
+      if(action.op!=='remove')for(const {home} of ownCase){
+        const found=await inCase(home,({members,archived})=>({member:members.has(id),archived:archived.includes(id)}));
+        if(!found?.member)continue;
+        if(!found.archived||hidden(id,action.caseId))denied();
+        // The case's list is not this Host's to change: Main has it changed (host.mjs).
+        if(action.op==='restoreArchived')return {restoreIn:'case'};
+        await markRemoved(owner,id);
+        return {};
+      }
       const snapshot=await persistence.stat(id);
       if(action.op==='remove'){
         if(!/^ft-view-[a-f0-9-]{36}$/.test(id)||(snapshot&&!samePath(snapshot.header.cwd,caseWorkspacePath(root,owner))))denied();
@@ -260,37 +310,72 @@ export function createSessionHistory(host,root){
     }
     if(action.op==='read'){
       if(!owner||!text(action.sessionId)||(action.seq==null)!=(action.messageId==null))invalid();
-      const snapshot=await persistence.stat(action.sessionId);
-      if(!snapshot||belongs(snapshot.header)!==action.caseId)denied();
-      const {title,messages}=await journal(persistence,snapshot);
+      let doc;
+      for(const {home} of ownCase)doc??=await inCase(home,async({persistence,members})=>{
+        const snapshot=members.has(action.sessionId)&&await persistence.stat(action.sessionId);
+        return snapshot?journal(persistence,snapshot):undefined;
+      });
+      if(!doc){
+        const snapshot=await persistence.stat(action.sessionId);
+        if(!snapshot||belongs(snapshot.header)!==action.caseId)denied();
+        doc=await journal(persistence,snapshot);
+      }
+      const {title,messages}=doc;
       const at=action.seq==null?0:messages.findIndex(m=>m.seq===action.seq&&m.id===action.messageId);
       if(at<0)denied();
       const start=action.start==null?Math.max(0,at-10):action.start;
       if(!Number.isSafeInteger(start)||start<0||(start>0&&start>=messages.length))invalid();
-      return {id:snapshot.header.id,title,start,total:messages.length,messages:messages.slice(start,start+25)};
+      return {id:action.sessionId,title,start,total:messages.length,messages:messages.slice(start,start+25)};
     }
     if(action.op!=='search'||typeof action.query!=='string'||action.query.length>1024)invalid();
     const term=clean(action.query).toLocaleLowerCase(),cursor=action.cursor;
-    if(cursor&&(!text(cursor.id)||!Number.isSafeInteger(cursor.seq)||cursor.seq<0))invalid();
-    const archived=new Set(registry.archivedSessionIds),items=[];
-    const snapshots=(await persistence.list()).filter(s=>belongs(s.header)&&!hidden(s.header.id,belongs(s.header))&&(!archived.has(s.header.id)||action.archived)&&
-      (!cursor||s.header.id>=cursor.id)).sort((a,b)=>a.header.id<b.header.id?-1:a.header.id>b.header.id?1:0);
+    // A page continues in the case it stopped in (cursor.caseId); without one it is still at this Host's own journals.
+    if(cursor&&((cursor.caseId==null?!text(cursor.id):typeof cursor.id!=='string'||!text(cursor.caseId))||!Number.isSafeInteger(cursor.seq)||cursor.seq<0))invalid();
+    const items=[],began=Date.now();
     let count=0,incomplete=false;
-    for(const snapshot of snapshots){
-      const id=snapshot.header.id,after=id===cursor?.id?cursor.seq:0;
-      if(++count>12)return {items,incomplete,next:{id,seq:0}};
-      let doc;
-      try{doc=await journal(persistence,snapshot)}catch{incomplete=true;continue}
-      if(!doc.messages.length)continue;
-      const base={type:'chat',history:true,caseId:belongs(snapshot.header),sessionId:id,title:doc.title,stamp:doc.messages.at(-1).time};
-      let matched=false;
-      if(term&&action.body!==false)for(const m of doc.messages){
-        if(m.seq<after)continue;
-        const excerpt=snippet(m.text,term);if(excerpt===null)continue;
-        if(items.length>=MAX_HITS)return {items,incomplete,next:{id,seq:m.seq}};
-        items.push({...base,seq:m.seq,messageId:m.id,snippet:excerpt,stamp:m.time});matched=true;
+    /** Search these conversations in id order; returns where the page is full, or undefined at their end. */
+    async function scan(persistence,snapshots,caseOf,from){
+      const rows=snapshots.filter(s=>!from||s.header.id>=from.id).sort((a,b)=>a.header.id<b.header.id?-1:a.header.id>b.header.id?1:0);
+      for(const snapshot of rows){
+        const id=snapshot.header.id,after=id===from?.id?from.seq:0;
+        if(++count>12)return {id,seq:0};
+        let doc;
+        try{doc=await journal(persistence,snapshot)}catch{incomplete=true;continue}
+        if(!doc.messages.length)continue;
+        const base={type:'chat',history:true,caseId:caseOf(snapshot.header),sessionId:id,title:doc.title,stamp:doc.messages.at(-1).time};
+        let matched=false;
+        if(term&&action.body!==false)for(const m of doc.messages){
+          if(m.seq<after)continue;
+          const excerpt=snippet(m.text,term);if(excerpt===null)continue;
+          if(items.length>=MAX_HITS)return {id,seq:m.seq};
+          items.push({...base,seq:m.seq,messageId:m.id,snippet:excerpt,stamp:m.time});matched=true;
+        }
+        if(!matched&&!after&&(!term||snippet(doc.title,term)!==null))items.push(base);
       }
-      if(!matched&&!after&&(!term||snippet(doc.title,term)!==null))items.push(base);
+    }
+    if(cursor?.caseId==null){
+      const archived=new Set(registry.archivedSessionIds);
+      const next=await scan(persistence,(await persistence.list()).filter(s=>belongs(s.header)&&!hidden(s.header.id,belongs(s.header))&&
+        (!archived.has(s.header.id)||action.archived)),belongs,cursor);
+      if(next)return {items,incomplete,next};
+    }
+    let at=0;
+    if(cursor?.caseId!=null){
+      at=cases.findIndex(h=>h.caseId===cursor.caseId);
+      // The case's home went away in between.
+      if(at<0)return {items,incomplete:true};
+    }
+    for(let i=at;i<cases.length;i++){
+      const {caseId,home}=cases[i];
+      if(i>at&&Date.now()-began>PAGE_MS)return {items,incomplete,next:{caseId,id:'',seq:0}};
+      try{
+        const next=await inCase(home,async({persistence,members,archived})=>{
+          const away=new Set(archived);
+          return scan(persistence,(await persistence.list()).filter(({header:{id,parentSession}})=>members.has(id)&&!parentSession&&!hidden(id,caseId)&&(!away.has(id)||action.archived)),
+            ()=>caseId,cursor?.caseId===caseId?cursor:undefined);
+        });
+        if(next)return {items,incomplete,next:{caseId,...next}};
+      }catch{incomplete=true}
     }
     return {items,incomplete};
   };

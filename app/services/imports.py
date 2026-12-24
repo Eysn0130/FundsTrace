@@ -27,7 +27,7 @@ from urllib.parse import urlencode
 
 import anyio
 
-from app import db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
+from app import analysis_snapshot, db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import table_amount_sign
 from app import table_structure_reading
@@ -3703,15 +3703,19 @@ def _run(import_id, prepared=None, *, defer_events=False):
         from . import upgrade_reread
         budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
             "import", relieve=upgrade_reread.large_write(session["case_id"], incoming=processed_total))
+        # A new reading of a registered original rewrites the canvases that show its rows; no other import uses one.
+        canvases = (nullcontext() if getattr(db._transaction_state, "depth", 0) or request.get(REREAD_REPLACES_KEY)
+                    or request.get(UPGRADE_REREAD_KEY) else db.canvases_beside())
         # The final ledger rebuild reads the entire case, not just the
         # new batch. Use the same worker budget as an upgrade re-read.
         from . import tracing
         # A replaced registration leaves the case waiting (upgrade_reread.hold_replacement).
         watched = None if defer_events or request.get(REREAD_REPLACES_KEY) else completing.enter_context(
             tracing.importing(session["case_id"]))
+        mains, newly_main = None, set()
         with (budget as limit,
               db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
-                  session["case_id"], limit, incoming=processed_total)) as con):
+                  session["case_id"], limit, incoming=processed_total)) as con, canvases):
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
                 return
@@ -3925,6 +3929,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 upgrade_reread.follow_replacement(session["case_id"])
                 carrying = False
             if not is_pdf and not request.get(UPGRADE_REREAD_KEY):
+                mains = tracing.main_accounts(session["case_id"])
                 _mark_mains(session["case_id"], receipt, request)
             if provenance["parser_version"] in evidence_resolution.PROFILES:
                 # Provenance/write fidelity and the durable receipt summary are
@@ -3948,6 +3953,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     # A former import whose link this import moved changed too.
                     event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
                         {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
+            if mains is not None:
+                newly_main = tracing.main_accounts(session["case_id"]) - mains
             from . import materials
             if previous_reading := request.get(UPGRADE_REREAD_KEY) or request.get(REREAD_REPLACES_KEY):
                 # The new reading of a registered original keeps its batch and number;
@@ -3999,8 +4006,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     # Steps traced on the ledgers this batch changed are decided again (M1), then its new steps are registered.
                     phase("更新追踪")
                     withdrawn = tracing.after_import(session["case_id"], int(receipt["batch_id"]))
+                    withdrawn += tracing.mains_marked(session["case_id"], newly_main)
                     traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]),
-                                                   [item["account"] for item in receipt.get("main_detected", [])],
+                                                   [*(item["account"] for item in receipt.get("main_detected", [])), *newly_main],
                                                    owe=True, import_id=import_id)
                     withdrawn += tracing.follow_rest(session["case_id"], watched, int(receipt["batch_id"]))
                     if traced["skipped"] is not None:
@@ -4026,7 +4034,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 try:
                     with db.transaction():
                         tracing.mark_stale(session["case_id"], int(receipt["batch_id"]), import_id,
-                                           [item["account"] for item in receipt.get("main_detected", [])])
+                                           [*(item["account"] for item in receipt.get("main_detected", [])), *newly_main])
                 except Exception as marking:
                     if (getattr(db._transaction_state, "depth", 0)
                             and getattr(db._transaction_state, "rollback_only", False)):
@@ -4867,14 +4875,20 @@ def source_metadata(case_id, source_id):
                 "active_batch_id": str(batch_id) if batch_id is not None else None, "withdrawn": original["active"] is False}
 
 
+# A page of a large case reads for seconds; one that holds its snapshot longer is not waited for.
+READER_WAIT_SECONDS = 60
+
+
 @contextlib.contextmanager
 def _withdrawal(case_id):
     """A withdrawal rebuilds the same ledgers as an import, even for a tiny batch."""
     from . import upgrade_reread
     with db._lock, ExitStack() as stack:
         # A graph reader may keep its old snapshot until the withdrawal
-        # returns. Never wait for that reader to change global settings.
-        if getattr(db._transaction_state, "depth", 0) or not db._read_admission.acquire(blocking=False):
+        # returns. Do not wait for that reader to change global settings,
+        # except where the rebuild needs the borrowed budget: a large case.
+        if getattr(db._transaction_state, "depth", 0) or not db._read_admission.acquire(
+                timeout=READER_WAIT_SECONDS if upgrade_reread.large_write(_cid(case_id)) else 0):
             stack.enter_context(db.transaction())
             yield _cid(case_id)
             return
@@ -4882,6 +4896,7 @@ def _withdrawal(case_id):
             cid = _cid(case_id)
             limit = stack.enter_context(db.memory_headroom("import", relieve=upgrade_reread.large_write(cid)))
             stack.enter_context(db.import_transaction(single_thread=upgrade_reread.serial_write(cid, limit)))
+            stack.enter_context(db.canvases_beside())
         finally:
             db._read_admission.release()
         yield cid
@@ -5267,8 +5282,9 @@ def _record_items(cid, source_id, *, disposition=None, member_path=None, source_
             for r in rows]
 
 
+@analysis_snapshot.beside_writes("import_records")
 def list_records(case_id, source_id, page=1, page_size=100, disposition=None, member_path=None, include_preview=False, source_row=None, *, pdf_page=None):
-    with db._lock:
+    with db.read_lock():
         cid, _ = _journal_source(case_id, source_id, include_pdf=True)
         condition, params = (" and disposition=?", [disposition]) if disposition is not None else ("", [])
         if member_path is not None:
@@ -5588,9 +5604,14 @@ def _source_references(source_id):
 
 
 def list_sessions(case_id, limit=100, import_id=None):
+    _report_committed(wait=False)
+    return _list_sessions(case_id, limit, import_id)
+
+
+@analysis_snapshot.beside_writes("import_sessions", whole_case=False)
+def _list_sessions(case_id, limit, import_id):
     from .decisions.import_queue import COMMITTED_REVISION
 
-    _report_committed(wait=False)
     cid = _cid(case_id)
     limit = max(1, min(int(limit), 200))
     if import_id is None:

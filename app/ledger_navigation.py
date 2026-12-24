@@ -7,7 +7,7 @@ from itertools import groupby
 import operator
 from typing import NamedTuple
 
-from . import account_keys, db, event_resolution, principal_ledger, time_precision, transaction_time
+from . import account_keys, db, event_resolution, principal_ledger, scoped_flows, time_precision, transaction_time
 import json
 import re
 import threading
@@ -110,16 +110,17 @@ def context_window(case_id, account, anchor, count, *, own_entry):
     if mixed is not None:
         return mixed
     at = transaction_time.text(transaction_time.clock(anchor))
-    totals = _query("""select count(*) total,
+    table = _flows(case_id, account, "effective_visible_flows")
+    totals = _query(f"""select count(*) total,
         count(*) filter(where trade_time < cast(? as timestamp)) earlier,
         count(*) filter(where trade_time is null) undated
-        from effective_visible_flows where case_id=? and (payer_account=? or payee_account=? or own_transfer='unknown' and self_account=?)""",
+        from {table} where case_id=? and (payer_account=? or payee_account=? or own_transfer='unknown' and self_account=?)""",
         [at, case_id, account, account, account])[0]
     output = {"rows": [anchor], "total": totals["total"], "pos": None,
               "ordering": {"status": "unknown", "reasons": ["anchor_time_unknown"]}}
     if not at:
         return output
-    source = "from effective_visible_flows f where case_id=? and (payer_account=? or payee_account=? or own_transfer='unknown' and self_account=?)"
+    source = f"from {table} f where case_id=? and (payer_account=? or payee_account=? or own_transfer='unknown' and self_account=?)"
     params = [case_id, account, account, account]
     # A day whose records the clocks cannot order against the anchor is read whole, apart from the ranks.
     day = _anchor_day(case_id, {**anchor, "trade_time": at}, source, params)
@@ -389,17 +390,28 @@ def _drop(name):
 
 
 def _flows(case_id, account, view="effective_flows", ids=()):
-    """What to read the account's records of ``view`` from: within ``one_reading``, a temporary table of every
-    record it is an end or the own side of; else the view, which computes the whole case for each question.
+    """What to read the account's records of ``view`` from: every record it is an end or the own side of,
+    computed from those records alone (scoped_flows), and within ``one_reading`` kept in a temporary table.
 
-    The same questions are put to either. An account with more records than there is room for is read from the
-    view. ``ids``: records the question needs whatever their accounts are; the table answers only when it holds
-    them all."""
-    if getattr(_reading, "kept", None) is None or db.in_read_snapshot() or not account:
+    The same questions are put to either. An account with more records than there is room for is not kept.
+    ``ids``: records the question needs whatever their accounts are; those the account's do not hold are added."""
+    if not account:
         return view
-    if view == "effective_visible_flows" and _flows(case_id, account) == "effective_flows":
+    ids = sorted(set(map(int, ids)))
+    if getattr(_reading, "kept", None) is None or db.in_read_snapshot() or not (table := _kept_copy(case_id, account, view)):
+        return scoped_flows.of(case_id, [account], view, ids)
+    if ids:
+        held = {row["id"] for row in db.q_raw(f"select id from {table} where id in (select unnest(?::bigint[]))", [ids])}
+        if missing := [item for item in ids if item not in held]:
+            return f"(select * from {table} union all select * from {scoped_flows.among(case_id, missing, view)})"
+    return table
+
+
+def _kept_copy(case_id, account, view):
+    """The temporary table of the account's records of ``view``, or None when there is no room for it."""
+    if view == "effective_visible_flows" and not _kept_copy(case_id, account, "effective_flows"):
         # The effective records are asked for the most, and what is visible is no less.
-        return view
+        return None
     key = view, case_id, account
 
     def copy():
@@ -407,21 +419,17 @@ def _flows(case_id, account, view="effective_flows", ids=()):
             oldest = next(iter(_reading.tables))
             _drop(_reading.tables.pop(oldest))
             del _reading.kept[oldest]
-        # Counted before it is copied: in a transaction, a copy made too large would keep its memory.
-        own = "where case_id=? and (self_account=? or payer_account=? or payee_account=?)"
-        values = [case_id, account, account, account]
-        if not (room := _copy_room()) or db.q_raw(f"select count(*) n from {view} {own}", values)[0]["n"] > room:
-            return view
+        # Counted before it is copied: in a transaction, a copy made too large would keep its memory. The
+        # records that may be the account's are no fewer than those that are.
+        if not (room := _copy_room()) or db.q_raw(
+                "select count(*) n from account_flow_ids(?,?)", [case_id, [account]])[0]["n"] > room:
+            return None
         _reading.made += 1
         name = f"temp.trace_read_{_reading.made}"
-        db.con().execute(f"create or replace temp table {name} as select * from {view} {own}", values)
+        db.con().execute(f"create or replace temp table {name} as select * from {scoped_flows.of(case_id, [account], view)}")
         _reading.tables[key] = name
         return name
-    table = _once(key, copy)
-    if ids and table != view and db.q_raw(f"select count(*) n from {table} where id in (select unnest(?::bigint[]))",
-                                          [sorted(set(map(int, ids)))])[0]["n"] < len(set(map(int, ids))):
-        return view
-    return table
+    return _once(key, copy)
 
 
 def _proven(case_id, account, anchor, direction):
@@ -863,10 +871,9 @@ def known_numbers(case_id, accounts):
     card other accounts claim as well. Nobody knows whose that card is, so it is not nobody's concern."""
     accounts = sorted(accounts)
     known = {account: {account_keys.spelling_key(account) or account} for account in accounts}
-    for row in db.q_raw("""with wanted as (select unnest(?::varchar[]) account),
+    for row in db.q_raw(f"""with wanted as (select unnest(?::varchar[]) account),
             flows as materialized (select id,self_account,raw_self_account,payer_account,raw_payer_account,payee_account,raw_payee_account
-                from effective_flows where case_id=? and (self_account in (select * from wanted)
-                    or payer_account in (select * from wanted) or payee_account in (select * from wanted)))
+                from {scoped_flows.of(case_id, accounts)})
         select account,raw_account raw from effective_account_subjects where case_id=? and account in (select * from wanted)
         union select self_account,raw_self_account from flows where self_account in (select * from wanted)
         union select payer_account,raw_payer_account from flows where payer_account in (select * from wanted)
@@ -877,7 +884,7 @@ def known_numbers(case_id, accounts):
             where case_id=? and entity_id in (select * from wanted)
         union select f.self_account,c.own_card from flow_source_cards c join flows f on f.id=c.flow_id
             where c.case_id=? and c.own_account=f.raw_self_account and f.self_account in (select * from wanted)""",
-                        [accounts, *[case_id] * 5]):
+                        [accounts, *[case_id] * 4]):
         if row["raw"]:
             known[row["account"]].add(account_keys.spelling_key(row["raw"]) or row["raw"])
     return known
@@ -1394,8 +1401,7 @@ def _proof(case_id, account, anchor, decision, direction):
         own_id = int(bridge["id"])
     ids = [own_id, *chosen]
     effective = {int(row["id"]): row for row in db.q_raw(
-        """select id,trade_time,amount,self_account,payer_account,payee_account from effective_flows
-           where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, ids])}
+        """select id,trade_time,amount,self_account,payer_account,payee_account from effective_flows_among(?,?)""", [case_id, ids])}
     own = effective.get(own_id)
     if not own or own.get("self_account") != account or own.get("payer_account" if before else "payee_account") != account:
         return unverified()

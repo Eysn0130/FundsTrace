@@ -19,6 +19,10 @@ export const syntheticProvider = 'fundstrace-synthetic';
 export const localProvider = 'fundstrace-local';
 
 export const disabledRows = Object.freeze(['ui-sidebar', 'ui-trajectory', 'desktop-product-telemetry', 'product-analytics', 'plugin-package-inventory-deepseek']);
+// The packages behind those rows: a second row of the same package under another id (a bundle can bring one) is
+// held to the same rule.
+const disabledPackages = Object.freeze(['@deepseek-ai/dsh-client-ui-sidebar', '@deepseek-ai/dsh-client-ui-trajectory',
+  '@deepseek-ai/dsh-host-product-telemetry-otel', '@deepseek-ai/dsh-client-product-analytics', '@deepseek-ai/dsh-plugin-package-inventory-deepseek']);
 const enabledRows = ['ui-sidebar-browser'];
 const AUTO_REVIEW = "- insert:\n    - id: auto-review\n      name: '@deepseek-ai/dsh-experimental-auto-review'\n";
 
@@ -31,10 +35,14 @@ async function codec(runtimeDir) {
 }
 
 /** Build FundsTrace's overlay (applied after upstream's bundles and the user's own layer) from --dump-default-config. */
-export async function createHarnessPolicy({runtimeDir, dump, localProfile}) {
+export async function createHarnessPolicy({runtimeDir, dump, localProfile, pristine}) {
   const {parseEntryYaml, stringifyEntryYaml} = await codec(runtimeDir);
   const rows = parseEntryYaml(dump);
-  if (fingerprint(rows) !== defaultFingerprint) throw Error('Unrecognized Harness web bundle composition');
+  // A bundle the user switched on in the plugin manager (voice input, a market package) is part of their default
+  // dump. The release is then recognised on a profile nobody has changed (pristine: its --dump-default-config),
+  // and the overlay is built for the composition the user actually runs; verifyHarnessPolicy checks the result.
+  if (fingerprint(rows) !== defaultFingerprint
+    && (typeof pristine !== 'function' || fingerprint(parseEntryYaml(await pristine())) !== defaultFingerprint)) throw Error('Unrecognized Harness web bundle composition');
   const byId = new Map(rows.map(row => [row.id, row]));
   const row = id => { const found = byId.get(id); if (!found) throw Error('Missing Harness capability ' + id); return found; };
   const patches = [
@@ -86,6 +94,10 @@ export async function verifyHarnessPolicy({runtimeDir, dump, extraEntries = []})
   walk(rows);
   const byId = new Map(flat.map(row => [row.id, row]));
   for (const id of disabledRows) if (byId.get(id)?.disabled !== true) throw Error('A kept-off capability is on: ' + id);
+  // Every row of a kept-off id or package, not only the last one of its id.
+  for (const row of flat) {
+    if ((disabledRows.includes(row.id) || disabledPackages.includes(row.name)) && row.disabled !== true) throw Error('A kept-off capability is on: ' + row.id);
+  }
   for (const id of enabledRows) if (byId.get(id)?.disabled === true) throw Error('The browser tab is off');
   return true;
 }

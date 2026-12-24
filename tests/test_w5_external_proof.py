@@ -86,8 +86,10 @@ def test_external_evidence_is_scoped_and_needs_distinct_own_entries(client, make
 
     monkeypatch.setattr(database, "q_raw", count_reads)
     assert balance_chain.closed_by_time(cid, spans * 25) == [False, True] * 25
-    # All records write precise nonzero seconds, so no source-precision lookup is needed.
-    assert len(queries) == 1
+    # One count chooses how the ledgers are read, then one read answers all fifty spans. All records write
+    # precise nonzero seconds, so no source-precision lookup is needed.
+    counts = [sql for sql in queries if "account_flow_ids(?,?)) wanted" in sql]
+    assert (len(counts), len(queries)) == (1, 2)
 
 
 @pytest.mark.parametrize("clock,missing", [(DAY, True), (f"{DAY} 09:58", True), ("09:58:09", False)])

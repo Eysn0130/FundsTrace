@@ -563,11 +563,15 @@ def _case_members(case_id, revision):
         return None
 
     def compute():
-        index = defaultdict(set)
-        for row in db.q_raw("""select distinct fs.flow_id,fs.source_id,r.member_path from flow_sources fs
+        # Most flows of a case lie in one member: those of a member share one set.
+        index, shared = {}, {}
+        with db.raw_rows("""select distinct fs.flow_id,fs.source_id,r.member_path from flow_sources fs
                 join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-                where fs.case_id=?""", [case_id]):
-            index[str(row["flow_id"])].add((row["source_id"], row["member_path"]))
+                where fs.case_id=?""", [case_id]) as rows:
+            for row in rows:
+                flow_id, member = str(row["flow_id"]), (row["source_id"], row["member_path"])
+                found = frozenset({*index.get(flow_id, ()), member})
+                index[flow_id] = shared.setdefault(found, found)
         return index
     return _cached(case_id, revision, None, compute)
 
@@ -657,22 +661,28 @@ def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True
     None when there is none on a side or too many tie there: ties at a neighbouring time are read whole and
     ordered by the chain, never by ID. With ``whole`` false (closed_spans' merged read) a missing or
     crowded side is returned as found, up to NEIGHBOUR_TIES + 1 ties, and each span judges its own sides."""
-    from . import db
+    from . import db, scoped_flows
 
-    columns = f"""select id,payer_account,payee_account,self_account,amount,balance,trade_time from {db.case_flows(case_id)}
-        where case_id=? and self_account=? and currency=? and trade_time is not null"""
-    params = [case_id, account, currency]
-    inside = db.q_raw(columns + " and trade_time between ? and ?", [*params, start, end])
-    sides = [("<", start, "desc")] + ([(">", end, "asc")] if after else [])
-    rows = {int(row["id"]): row for row in inside}
-    for comparison, bound, order in sides:
-        # A nested min/max expands the entire effective projection twice.
-        # Keep one extra row to detect a crowded nearest time, then discard
-        # all farther times. The order within a tie never decides a posting.
-        near = db.q_raw(columns + f" and trade_time {comparison} ? order by trade_time {order} limit ?",
-                        [*params, bound, NEIGHBOUR_TIES + 1])
+    # Keep one extra row on each side to detect a crowded nearest time, then
+    # discard all farther times. The order within a tie never decides a posting.
+    # The account's ledger is read once for the three.
+    sides = [(1, "<", start, "desc")] + ([(2, ">", end, "asc")] if after else [])
+    found = db.q_raw(f"""with ledger as materialized (
+            select id,payer_account,payee_account,self_account,amount,balance,trade_time from {scoped_flows.of(case_id, [account])}
+            where self_account=? and currency=? and trade_time is not null)
+        select *,0 _side from ledger where trade_time between ? and ?""" + "".join(
+        f" union all (select *,{side} from ledger where trade_time {comparison} ? order by trade_time {order} limit ?)"
+        for side, comparison, _, order in sides),
+        [account, currency, start, end, *(value for _, _, bound, _ in sides for value in (bound, NEIGHBOUR_TIES + 1))])
+    split = {side: [] for side in range(3)}
+    for row in found:
+        split[row.pop("_side")].append(row)
+    rows = {int(row["id"]): row for row in split[0]}
+    for side, _, _, order in sides:
+        near = split[side]
         if near:
-            near = [row for row in near if row["trade_time"] == near[0]["trade_time"]]
+            nearest = (max if order == "desc" else min)(row["trade_time"] for row in near)
+            near = [row for row in near if row["trade_time"] == nearest]
         if whole and (not near or len(near) > NEIGHBOUR_TIES):
             return None
         rows.update((int(row["id"]), row) for row in near)
@@ -951,17 +961,17 @@ def _runs(rows, reach):
 def movement_rows(case_id, accounts, columns=()):
     """Every record of these ledgers, or of another naming one of them, by its account or a number it is written
     under; then, with no id, what the case states of other balances and of rows without a time."""
-    from . import db
+    from . import db, scoped_flows
     return db.q_raw(f"""with wanted as (select unnest(?::varchar[]) account), ledger as (
             select id,payer_account,payee_account,self_account,amount,balance,trade_time,trade_time_utc,currency,
                    raw_payer_account,raw_payee_account,raw_self_account,resolution_policy{"".join("," + name for name in columns)}
-            from {db.case_flows(case_id)} where case_id=?
+            from {scoped_flows.of_written(case_id, accounts)}
         ), numbers as (select distinct raw_self_account from ledger where self_account in (select account from wanted))
         select * from ledger where self_account in (select account from wanted)
              or payer_account in (select account from wanted) or payee_account in (select account from wanted)
              or raw_payer_account in (select * from numbers) or raw_payee_account in (select * from numbers)
         union all by name {_OTHER_BALANCES}
-        union all by name {UNTIMED_SQL}""", [accounts, case_id, case_id, case_id])
+        union all by name {UNTIMED_SQL}""", [accounts, case_id, case_id])
 
 
 def rows_about(rows, accounts):

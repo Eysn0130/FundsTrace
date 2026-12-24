@@ -99,7 +99,7 @@ function harness({ legacyRevision = false, accountOperations = false } = {}) {
     resetGraphView() { state.graphView = newView(); state.graphSelection = selection; selection.clear(); },
     cancelGraphLayout() {}, revokeZoomOptimization() {}, revokePhotoCrop() {}, closeDrawer() {}, resetBatchView() {},
     beginDisplayGesture() {}, finishDisplayGesture() {}, invalidateResolution() {},
-    updateHeader() {}, updateGraphViewStatus() {}, syncEdgeTypeControl() {}, rebuildGraphViewport() {}, scheduleGraphViewport() {}, scheduleGraphLabels() {},
+    updateHeader() {}, updateGraphViewStatus() {}, syncEdgeTypeControl() {}, watchGraphAsking(bound) { sandbox.askingWatches.push(bound?.caseId); }, askingWatches: [], rebuildGraphViewport() {}, scheduleGraphViewport() {}, scheduleGraphLabels() {},
     syncFlowTableScroll() {}, closeBatchMenu() {}, fmtCount: String, hasNodeDrafts: () => false, leaveNodeDrafts: async () => true,
     command() {}, syncControls() {}, membership,
     trackedWrites: new Set(), publishMembership() {}, graphMetric() {}, savePositions() {}, syncNodeWorkspaceControls() {},
@@ -457,6 +457,15 @@ for (const path of ['/api/cases', '/api/canvases?', '/api/canvases/7?', '/api/gr
     assert.equal(flowQueries(h).length, 0);
     assert.equal(h.state.canvasId, canvas);
   });
+
+test('each published graph reads the 2+1 queue once, for its own binding', async () => {
+  const h = harness({ accountOperations: true });
+  h.authorities.set('1:0', data());
+  await h.context.loadGraph();
+  assert.deepEqual(plain(h.context.askingWatches), [h.state.caseId]);
+  await h.context.loadGraph();
+  assert.equal(h.context.askingWatches.length, 2);
+});
 
 test('a scoped opening cannot publish a background graph before its snapshot, even on retry', async () => {
   const h = harness({ accountOperations: true }), gate = deferred();

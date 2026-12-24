@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import duckdb
 
-from app import db, transaction_time
+from app import analysis_snapshot, db, transaction_time
 from app.import_coverage import import_coverage
 from app.money import money_decimal
 
@@ -63,9 +63,10 @@ def undecided_groups(case_id):
     return [{"currency": currency, "count": count} for currency, count in sorted(counts.items())]
 
 
+@analysis_snapshot.beside_writes("case_counts")
 def _case_counts(cid):
-    from app import analysis_snapshot, funds_projection
-    with db.memory_headroom("case_counts"), db._lock:
+    from app import funds_projection
+    with db.read_lock():
         if not raw_query("select 1 from cases where id=?", [cid]):
             return None  # Deleted since the list was read.
         key, revision = (str(db.DB_PATH), cid), analysis_snapshot.revision(cid)
@@ -78,7 +79,8 @@ def _case_counts(cid):
 
 
 def list_cases(with_counts=False):
-    items = [case_json(row) for row in raw_query("select id,name,created_at from cases order by id")]
+    with db.read_snapshot():
+        items = [case_json(row) for row in raw_query("select id,name,created_at from cases order by id")]
     if with_counts:
         # One case at a time, so that other requests are served in between.
         counted = [(item, _case_counts(int(item["id"]))) for item in items]
@@ -121,11 +123,10 @@ def account_count(case_id):
         return len(accounts)
 
 
+@analysis_snapshot.beside_writes("case_stats")
 def stats(case_id):
-    from app import analysis_snapshot, evidence_resolution, event_resolution, funds_projection
-    # A large case's projections need more than the resting budget, which may
-    # not spill: borrow write headroom as a long write does (never the models').
-    with db.memory_headroom("case_stats"), db._lock:
+    from app import evidence_resolution, event_resolution, funds_projection
+    with db.read_lock():
         cid = require_case(case_id)
         source = "select * from effective_flows where case_id=?"
         funds, fields, currency_counts = funds_projection.summaries(source, [cid], unique=True)
@@ -210,9 +211,10 @@ def _flow_filters(time_from, time_to, min_amount, max_amount, currency):
     return conditions, params, bool(clause) and basis == "utc"
 
 
+@analysis_snapshot.beside_writes("case_flows")
 def flows(case_id, account, kw, page, page_size, granularity="events", *, time_from="", time_to="",
           min_amount=None, max_amount=None, currency=None, sort="time_desc"):
-    with db._lock:
+    with db.read_lock():
         cid = require_case(case_id)
         conditions, params = ["case_id=?"], [cid]
         if account.strip():
@@ -227,23 +229,23 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
             conditions.append("(summary ilike ? or trade_no ilike ?)")
             params += [f"%{kw.strip()}%"] * 2
         filters, bindings, zoned = _flow_filters(time_from, time_to, min_amount, max_amount, currency)
-        if zoned and not raw_query("select 1 from effective_visible_flows as flows where " + " and ".join(conditions)
-                                   + " and trade_time_utc is not null limit 1", params):
+        from app import funds_projection, source_ledger
+        if zoned and not source_ledger.any_zoned(cid, " and ".join(conditions), params):
             raise ServiceError(422, "time_basis_incomparable", "当前范围没有可与UTC窗口比较的显式时区记录")
         conditions += filters
         params += bindings
         where = " and ".join(conditions)
-        from app import funds_projection, source_ledger
         # effective_visible_flows preserves one row per case/id: its source is flows
         # with existence filters and endpoint/entity joins on unique keys.
+        chosen, chosen_params, financial = source_ledger.visible_selection(cid, where, params)
         listing = funds_projection.ledger_page(
-            source_ledger.visible_selection(where), params, page_size, (page - 1) * page_size,
+            chosen, chosen_params, page_size, (page - 1) * page_size,
             payload=("select * from visible_flow_rows(?,?::bigint[])", [cid]), observations=granularity == "observations", order=FLOW_ORDERS[sort],
-            financial=source_ledger.financial_selection(cid, where))
+            financial=financial)
         if sort.startswith("amount") and not currency and listing.currencies > 1:
             raise ServiceError(422, "currency_required", "所选范围有多个币种，按金额排序须指定币种")
         rows, funds, selected = listing.rows, listing.funds, listing.selected
-        from app import event_resolution, analysis_snapshot
+        from app import event_resolution
         events = {item["flow_id"]: item for item in event_resolution.members(cid, [str(row["id"]) for row in rows])}
         revision = analysis_snapshot.revision(cid)
         source_ledger.decorate(cid, rows)
@@ -266,11 +268,12 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
                            "payer_card_state", "payee_card_state", "self_card_state")}} for row in rows]}
 
 
+@analysis_snapshot.beside_writes("flow_sources")
 def flow_sources(case_id, flow_id, page=1, page_size=50):
     from app import bank_posting_pairs
     from .imports import source_is_available
 
-    with db._lock:
+    with db.read_lock():
         cid = require_case(case_id)
         if len(flow_id) > 19 or int(flow_id) > 9_223_372_036_854_775_807 or not raw_query(
                 "select id from flows where case_id=? and id=?", [cid, int(flow_id)]):

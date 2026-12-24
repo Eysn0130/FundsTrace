@@ -1,11 +1,12 @@
 """The flow pages of a large case open within the shipped memory budget, with the rows and totals they always had."""
 from dataclasses import replace
 from itertools import product
+import json
 import random
 
 import pytest
 
-from app import analysis_snapshot, funds_projection as funds, source_ledger, transaction_time
+from app import analysis_snapshot, funds_projection as funds, scoped_flows, source_ledger, transaction_time
 
 ROWS = 160_000
 
@@ -130,7 +131,7 @@ def test_a_page_reads_what_the_complete_projection_reads(database, make_case, se
 
     cid, ids, draw = shared_case(database, make_case, seed)
     where = "case_id=? and id in (select unnest(?::bigint[]))"
-    source, financial = source_ledger.visible_selection(where), source_ledger.financial_selection(cid, where)
+    source, _, financial = source_ledger.visible_selection(cid, where, [])
     seen = set()
     for size, observations, order in product((60, 25), (False, True), (None, "amount desc nulls last,id desc")):
         selection = [cid, sorted(draw.sample(ids, size))]
@@ -212,12 +213,16 @@ def named_case(database, make_case):
     return cid, foreign
 
 
-def test_every_filter_finds_the_records_it_found_row_by_row(client, database, make_case, monkeypatch):
-    """The entities and identities a filter names are read once; the frozen filter asks them of every record."""
+@pytest.mark.parametrize("part", (None, 37))
+def test_every_filter_finds_the_records_it_found_row_by_row(client, database, make_case, monkeypatch, part):
+    """The entities and identities a filter names are read once; the frozen filter asks them of every record.
+    A large case is asked part by part (scoped_flows.found), and finds the same."""
     from test_legacy_flow_page import frozen_response
 
     cid, _ = named_case(database, make_case)
-    sizes = set()
+    if part:
+        monkeypatch.setattr(scoped_flows, "LARGEST_PART", part)
+    sizes, answers = set(), set()
     for text in ("SYN-B1", "SYN-CARD-3", "syn-card-1", "SYN-CARD-9", "acct:5", "SYN-ID-3", "%", "SYN-NONE"):
         exact = {"account": text, "account_exact": "true"}, {"counter": text, "counter_exact": "true"}
         for params in ({"account": text}, {"counter": text}, {"entity": text}, *(exact if text == "acct:5" else ())):
@@ -226,11 +231,58 @@ def test_every_filter_finds_the_records_it_found_row_by_row(client, database, ma
             assert expected.status_code == actual.status_code == 200, (params, actual.text)
             assert actual.json() == expected.json(), params
             sizes.add(actual.json()["total"])
+        # Beside other conditions, page by page, and in a window that asks for zoned times.
+        narrowed = {"case_id": cid, "size": 7, "account": text, "min_amount": "8", "tfrom": "2026-01-02 00:00:00", "tto": "2026-01-05 00:00:00"}
+        zoned = {"case_id": cid, "size": 7, "counter": text, "tfrom": "2026-01-02T00:00:00Z", "tto": "2026-01-05T00:00:00Z"}
+        for query in (narrowed, {**narrowed, "page": 2}, {**narrowed, "page": 99, "granularity": "observations"}, zoned):
+            expected, actual = frozen_response(client, monkeypatch, query), client.get("/api/flows", params=query)
+            assert (actual.status_code, actual.json()) == (expected.status_code, expected.json()), query
+            answers.add(actual.status_code)
         listed = client.get(f"/api/v1/cases/{cid}/flows", params={"account": text, "page_size": 200}).json()
         legacy = client.get("/api/flows", params={"case_id": cid, "account": text, "size": 200}).json()
         assert [int(row["id"]) for row in listed["items"]] == [row["id"] for row in legacy["rows"]]
         assert (listed["total"], listed["funds"]) == (legacy["total"], legacy["funds"])
-    assert len(sizes) > 12, sizes
+    assert len(sizes) > 12 and answers == {200, 422}, (sizes, answers)
+
+
+def test_suggested_accounts_are_those_the_records_name(database, make_case, monkeypatch):
+    """What the candidates' one reading of the records finds, against each record's own ends, cards and names."""
+    from app.services import account_suggestions
+
+    monkeypatch.setattr("app.evidence_resolution.decorate_accounts", lambda case_id, rows: rows)
+    cid, _ = named_case(database, make_case)
+    database.x("insert into account_ids(case_id,account,id_no) values (?,'SYN-NOWHERE','SYN-ID-N')", [cid])
+    ends = [(row[side + "_account"], row[side + "_name"] or "") for row in database.q_raw(
+        "select * from effective_visible_flows where case_id=?", [cid]) for side in ("payer", "payee")]
+    named = {account for account, _ in ends if account and account.strip()}
+    fields = {(account, 0, account) for account in named} | {(account, 2, name) for account, name in ends if account in named and name.strip()}
+    names = {account: max(name for other, name in ends if other == account) for account in named}
+    identity = {row["account"]: row["id_no"] for row in database.q_raw("select * from effective_account_ids where case_id=?", [cid])}
+    fields |= {(account, 1, number) for account, number in identity.items() if account in named and number}
+    for row in database.q_raw("select * from resolution_entities where case_id=?", [cid]):
+        if row["entity_id"] in named:
+            fields |= {(row["entity_id"], 0, text) for text in (row["account_number"], *json.loads(row["details_json"])["cards"])}
+    fields |= {(row["account"], 0, row["own_card"]) for row in database.q_raw("""select distinct c.account,c.own_card
+        from flow_source_card_aliases c join effective_visible_flows f on f.case_id=c.case_id and f.id=c.flow_id where c.case_id=?""", [cid])
+        if row["account"] in named}
+    kinds = set()
+    for text in ("SYN", "syn-card-1", "SYN-A", "SYN-A1", "acct:", "SYN-ID", "SYN B", "SYN-NOWHERE", "1"):
+        best = {}
+        for account, order, value in fields:
+            if text.lower() in (stated := value.strip().lower()):
+                near = 0 if stated == text.lower() else 1 if stated.startswith(text.lower()) else 2
+                best[account] = min(best.get(account, (9,)), (near, order, value))
+        expected = [(account, names[account], identity.get(account), ("account", "id", "name")[order], value)
+                    for account, (near, order, value) in sorted(best.items(), key=lambda item: (item[1][:2], item[0]))]
+        with database.read_lock():
+            found = database.q_raw(account_suggestions._CANDIDATES.format(source_sql="select account from flow_accounts"),
+                                   [cid] * 8 + [text.lower()] * 3 + [1000, 0])
+        assert [(row["account"], row["name"], row["id_no"], row["matched_field"], row["matched_text"]) for row in found] == expected, text
+        kinds |= {row["matched_field"] for row in found}
+        suggested = [item["account"] for offset in range(0, 90, 30)
+                     for item in account_suggestions.suggest_accounts(cid, text, "flows", 30, offset)["items"]]
+        assert suggested == [row[0] for row in expected]
+    assert kinds == {"account", "id", "name"}
 
 
 def test_a_counted_selection_is_the_same_by_its_ids_and_by_its_filter(client, database, make_case, monkeypatch):

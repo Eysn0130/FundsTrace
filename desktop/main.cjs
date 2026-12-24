@@ -667,6 +667,7 @@ else {
           const hostsReady = runtimes.ready('harness').then(({runtimeDir, verified}) => prepareHosts({runtimeDir,
             verify: verified === 'quick' || verified === 'full' ? 'manifest' : 'quick',
             settingsProfile:() => workbenchSettingsService?.profile(), settingsRoot,
+            settingsQuiet:work => workbenchSettingsService ? workbenchSettingsService.exclusive(work) : work(),
             nodePath:paths.executable, temporaryRoot,
             // The installed app keeps each case's conversations and files (registry.mjs); deleted cases' go to the
             // Recycle Bin. Development runs keep them in the run's temporary folder.
@@ -688,6 +689,8 @@ else {
             return start({ ...options, kb });
           };
           startHost.purge = async cases => (await hostsReady).purge?.(cases);
+          startHost.homes = async cases => (await hostsReady).homes(cases);
+          startHost.unarchive = async (scope, sessionId) => (await hostsReady).unarchive(scope, sessionId);
           agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell, uiRoot:paths.uiRoot,
             async confirmVersion(id, file, backup, closing, editing) {
               const owner = [...windows].find(win => !win.isDestroyed() && windowContents(win)?.id === id);
@@ -980,8 +983,16 @@ else {
                 allowLink:rows.every(c=>c.scoped_canvas_id==null)};
             };
             const access=await caseAccess();
-            const result=await harnessSettings.request('history',{action:value,...access},isCurrent);
+            // Each case keeps its conversations in a home of its own; the settings Host reads them there, whether or not
+            // the case is open.
+            const homes=workbenchStartHost?await workbenchStartHost.homes(access.scopes):[];
+            const result=await harnessSettings.request('history',{action:value,...access,homes},isCurrent);
             if(!isCurrent()||JSON.stringify(access)!==JSON.stringify(await caseAccess()))throw Error('DSH_CONFLICT');
+            if(result.restoreIn==='case'){
+              // Checked as an archived conversation of this case: its own Host, or its own list, takes it back.
+              await workbenchStartHost.unarchive(access.scopes.find(s=>s.id===value.caseId),value.sessionId);
+              return {};
+            }
             return result;
           }
           const result = await harnessSettings.request(action, value, isCurrent);
