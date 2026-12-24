@@ -7,13 +7,14 @@ memory than the interactive budget when a case has millions of them.
 
 Whether a record is effective, and what each of its columns says, depends on the record itself, its own
 links and the maps, never on which other records are asked for. So the same view text over fewer records
-gives the same rows. Four table macros do that:
+gives the same rows. Table macros do that:
 
     effective_flows_among(case, ids)              the rows of effective_flows of the case with these IDs
-    effective_flows_of(case, accounts)            those that name one of the accounts at either end or as own side
     effective_visible_flows_among(case, ids)      likewise of effective_visible_flows
-    effective_visible_flows_of(case, accounts)
+    visible_flow_rows(case, ids)                  the same, by the name the pages of the ledger read it under
     account_flow_ids(case, accounts)              the IDs of the records that may name one of the accounts
+
+``of`` and ``of_written`` write the reading of whole accounts with them, for whoever puts it in a query.
 
 An account's records are found by its number, a card that may be its own, a spelling or a partial number read
 as either, or a typed endpoint. That may find too many (a card stated beside two accounts belongs to neither),
@@ -27,23 +28,49 @@ import re
 
 from . import source_ledger
 
+# Reading records alone finds them first and then looks each table up for them: past this share of the case,
+# reading the case whole costs no more.
+LARGEST_SHARE = 1 / 3
+
+
+def _listed(accounts):
+    return "[" + ",".join("'" + str(account).replace("'", "''") + "'" for account in accounts) + "]::varchar[]"
+
+
+def _whole(case_id, accounts, view):
+    """The case's rows of ``view``, when the accounts hold too much of it to be read alone; else None."""
+    from . import db
+    [held] = db.q_raw("""select (select count(*) from account_flow_ids(?,?)) wanted,
+        (select count(*) from flows where case_id=?) records""", [case_id, list(accounts), case_id])
+    if held["wanted"] <= held["records"] * LARGEST_SHARE:
+        return None
+    return f"{db.case_flows(case_id) if view == 'effective_flows' else view} where case_id={int(case_id)}"
+
 
 def among(case_id, ids, view="effective_flows"):
     """What to read in place of ``view`` when only these records are asked for."""
-    return f"{view}_among({int(case_id)},[{','.join(str(int(item)) for item in ids)}])"
+    return f"{view}_among({int(case_id)},[{','.join(str(int(item)) for item in ids)}]::bigint[])"
 
 
-def of(case_id, accounts, view="effective_flows"):
-    """What to read in place of ``view`` when only records naming one of these accounts are asked for."""
-    listed = ",".join("'" + str(account).replace("'", "''") + "'" for account in accounts)
-    return f"{view}_of({int(case_id)},[{listed}])"
+def of(case_id, accounts, view="effective_flows", ids=()):
+    """What to read in place of ``view`` when only the records naming one of these accounts at either end or as
+    own side are asked for, and those with these IDs."""
+    case, listed, extra = int(case_id), _listed(accounts), ",".join(str(int(item)) for item in ids)
+    named = " or ".join(f"{end} in (select unnest({listed}))" for end in ("payer_account", "payee_account", "self_account"))
+    if extra:
+        named += f" or id in ({extra})"
+    if whole := _whole(case_id, accounts, view):
+        return f"(select * from {whole} and ({named}))"
+    wanted = f"select id from account_flow_ids({case},{listed})" + (f" union select unnest([{extra}]::bigint[])" if extra else "")
+    return f"(select * from {view}_among({case},(select list(id) from ({wanted}))) where {named})"
 
 
 def of_written(case_id, accounts):
     """``of``, less its condition on the names, with every record that writes at either end a number the
     accounts' records write as their own: a superset of both, for a reader that tells them apart itself."""
-    listed = ",".join("'" + str(account).replace("'", "''") + "'" for account in accounts)
-    return f"effective_flows_written({int(case_id)},[{listed}])"
+    if whole := _whole(case_id, accounts, "effective_flows"):
+        return f"(select * from {whole})"
+    return f"effective_flows_written({int(case_id)},{_listed(accounts)})"
 
 
 # What the projection reads, by its text in db.py, and the few rows of it that the wanted records need.
@@ -92,15 +119,22 @@ _ACCOUNT_IDS = """asked as materialized (select distinct unnest(accounts::varcha
           union select e.flow_id from resolved_endpoints e where e.case_id=cid and e.entity_id in (select account from asked)
           -- An end is blank for many reasons, so a blank "account" is looked for in every record.
           union select f.id from flows f where f.case_id=cid and '' in (select account from asked))"""
-_NAMES_ASKED = ("payer_account in (select account from asked) or payee_account in (select account from asked)"
-                " or self_account in (select account from asked)")
+
+
+# What the maps, the cards and db.py's source_effective_sql read of a record. That text fails to bind when it needs more.
+_READ_AGAIN = ",".join("f." + name for name in (
+    "case_id", "id", "payer_account", "payee_account", "self_account", "self_name", "currency", "amount"))
+_WANTED_FLOWS = "(select * from flows where case_id=cid and id in (select id from {}))"
 
 
 def _picked_sql(source_effective_sql):
-    """The rows of every table that bear on the wanted records."""
+    """The rows of every table that bear on the wanted records.
+
+    What is read more than once is held in the columns those readings need, never as whole records: the records
+    and their endpoints stream through the projection as those of the whole case do (_WANTED_FLOWS)."""
     return f"""picked_flows as materialized (
-          select f.* from flows f where f.case_id=cid and f.id in (select id from wanted)
-        ), picked_endpoints as materialized (
+          select {_READ_AGAIN} from flows f where f.case_id=cid and f.id in (select id from wanted)
+        ), picked_endpoints as not materialized (
           select e.* from resolved_endpoints e where e.case_id=cid and e.flow_id in (select id from wanted)
         ), picked_entities as materialized (
           select e.* from resolution_entities e
@@ -119,7 +153,11 @@ def _picked_sql(source_effective_sql):
           select c.* from flow_source_cards c where c.case_id=cid and c.own_card in (
             select card from picked_keys
             union select s.raw from account_spellings s where s.case_id=cid and s.account in (select card from picked_keys))
-        ), picked_bindings as materialized ({source_ledger.card_bindings_sql(cards="picked_card_rows")}
+        ), picked_card_endpoints as materialized (
+          select e.case_id,e.flow_id from resolved_endpoints e
+          where e.case_id=cid and e.flow_id in (select flow_id from picked_card_rows)
+        ), picked_bindings as materialized ({
+          source_ledger.card_bindings_sql(cards="picked_card_rows", endpoints="picked_card_endpoints")}
         ), picked_decided as materialized (
           select * from mirror_card_aliases where case_id=cid
         ), picked_aliases as materialized (
@@ -128,18 +166,18 @@ def _picked_sql(source_effective_sql):
           where card in (select card from picked_keys)
         ), picked_own_cards as materialized (
           select c.* from flow_source_cards c where c.case_id=cid and c.flow_id in (select id from wanted)
-        ), picked_card_aliases as materialized ({
-          source_ledger.source_card_aliases_sql("picked_flows", "picked_own_cards", "picked_endpoints")}
-        ), picked_cards as materialized ({source_ledger.card_projection_sql("picked_flows", "picked_card_aliases")}
-        ), picked_effective as materialized (select * from ({source_effective_sql("cid", rows="picked_flows")}))"""
+        ), picked_cards as materialized ({
+          source_ledger.card_projection_sql("picked_flows", "picked_own_cards", "picked_endpoints")}
+        ), picked_effective as materialized (
+          select case_id,id from ({source_effective_sql("cid", rows="picked_flows")}))"""
 
 
-def _qualified(connection, sql):
+def qualified(connection, sql):
     """Name the stored tables by schema: a macro reads the names of whoever calls it, so that a caller's own
     ``with flows as`` would otherwise stand in for the table."""
     stored = {row[0] for row in connection.execute(
         "select table_name from information_schema.tables where table_schema='main'").fetchall()}
-    if taken := stored & set(re.findall(r"\b(\w+)(?:\([\w,\s]*\))? as (?:materialized )?\(", sql)):
+    if taken := stored & set(re.findall(r"\b(\w+)(?:\([\w,\s]*\))? as (?:(?:not )?materialized )?\(", sql)):
         raise RuntimeError(f"scoped_flows: names of stored tables are also defined in the query: {sorted(taken)}")
     return re.sub(r"\b(from|join)(\s+)(\w+)\b(?!\.)", lambda found: found[0] if found[3] not in stored
                   else f"{found[1]}{found[2]}main.{found[3]}", sql)
@@ -147,22 +185,20 @@ def _qualified(connection, sql):
 
 def install(connection, projection_sql, source_effective_sql):
     def macro(name, sql):
-        connection.execute(f"create or replace macro {name} as table " + _qualified(connection, sql))
+        connection.execute(f"create or replace macro {name} as table " + qualified(connection, sql))
 
     macro("account_flow_ids(cid,accounts)", f"with {_ACCOUNT_IDS} select id from wanted")
     picked = _picked_sql(source_effective_sql)
-    visible = f"""), picked_ledger as materialized (
-          select l.* from source_ledger_index l where l.case_id=cid and l.flow_id in (select id from wanted)
-        ), picked_visible as materialized ({
-          source_ledger.source_visible_sql("picked_flows", "picked_ledger", "picked_cards", "picked_effective")})"""
+    visible = f"""picked_ledger as materialized (
+          select l.* from source_ledger_index l where l.case_id=cid and l.flow_id in (select id from wanted))"""
     for view, rows, projection in (
-            ("effective_flows", picked, _scoped(projection_sql, "picked_effective")),
-            ("effective_visible_flows", picked[:-1] + visible,
-             source_ledger.with_counter_sql(_scoped(projection_sql, "picked_visible"), "picked_endpoints"))):
+            ("effective_flows", picked, _scoped(projection_sql, _WANTED_FLOWS.format("picked_effective"))),
+            ("effective_visible_flows", f"{picked}, {visible}", source_ledger.with_counter_sql(_scoped(
+                projection_sql, f"({source_ledger.source_visible_sql(_WANTED_FLOWS.format('wanted'), 'picked_ledger', 'picked_effective')})"),
+                "picked_endpoints"))):
         macro(f"{view}_among(cid,ids)",
               f"with wanted as materialized (select distinct unnest(ids::bigint[]) id), {rows} select * from ({projection})")
-        macro(f"{view}_of(cid,accounts)", f"""with asked as (select unnest(accounts::varchar[]) account)
-            select * from {view}_among(cid,(select list(id) from account_flow_ids(cid,accounts))) where {_NAMES_ASKED}""")
+    macro("visible_flow_rows(cid,ids)", "select * from effective_visible_flows_among(cid,ids)")
     macro("effective_flows_written(cid,accounts)", """with asked_ids as materialized (
           select id from account_flow_ids(cid,accounts)
         ), asked_numbers as materialized (

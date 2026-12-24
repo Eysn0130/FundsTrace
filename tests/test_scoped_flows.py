@@ -1,6 +1,7 @@
 """Records read for chosen accounts or IDs alone are the rows of the whole view, value by value."""
 from datetime import datetime, timedelta
 import random
+import re
 
 import pytest
 
@@ -15,7 +16,7 @@ def _spaced(number):
     return f"{number[:4]} {number[4:]}"
 
 
-SPELLED = {_spaced(number): number for number in [*OWN[:2], OTHERS[0], *CARDS[:2]]}
+SPELLED = {_spaced(number): number for number in [*OWN[:2], OTHERS[0], *CARDS[:3]]}
 PARTIAL = [f"{number[:6]}****{number[-4:]}" for number in (OWN[0], OTHERS[0])]
 WRITTEN = [*OWN, *OTHERS, *CARDS, *SPELLED, *PARTIAL, "0000", "无", "", None]
 ENTITIES = [*OWN[:2], *OTHERS[:2], "acct:1", "acct:O'Neil"]
@@ -23,12 +24,15 @@ ENTITIES = [*OWN[:2], *OTHERS[:2], "acct:1", "acct:O'Neil"]
 
 def _stated_cards(number, pick):
     """The cards a record states beside a number. Two cards name one account each: one by its plain number, one
-    where source and record write both apart; the rest are stated beside several accounts and name none."""
+    where source and record write both apart. The third is stated beside two accounts, by the second in another
+    writing only, and the rest beside several: they name none."""
     if number in (OWN[0], _spaced(OWN[0])):
         return [CARDS[0]]
     if number == _spaced(OWN[1]):
         return [_spaced(CARDS[1])]
-    return pick.sample([CARDS[2], "6214999900000000"], pick.choice([1, 1, 2]))
+    if number in OWN[2:]:
+        return [CARDS[2] if number == OWN[2] else _spaced(CARDS[2])]
+    return pick.sample(["6214999900000000", "6214999900000001"], pick.choice([1, 1, 2]))
 
 
 def _moves_kept():
@@ -93,8 +97,14 @@ def filled(request, make_case):
     return cases[0], [_fill(case, request.param * 10 + n) for n, case in enumerate(cases)][0]
 
 
+@pytest.fixture(params=(1, 0), ids=("alone", "from the whole case"))
+def share(request, monkeypatch):
+    """Every account read alone, or every one as an account that holds most of its case."""
+    monkeypatch.setattr(scoped_flows, "LARGEST_SHARE", request.param)
+
+
 @pytest.mark.parametrize("view", VIEWS)
-def test_every_account_reads_the_rows_of_the_whole_view(filled, view):
+def test_every_account_reads_the_rows_of_the_whole_view(filled, share, view):
     case_id, _ = filled
     whole = db.q_raw(f"select * from {view} where case_id=?", [case_id])
     assert {row["card"] for row in db.q_raw("select card from card_account_aliases where case_id=?", [case_id])} == {
@@ -110,20 +120,24 @@ def test_every_account_reads_the_rows_of_the_whole_view(filled, view):
 
 
 @pytest.mark.parametrize("view", VIEWS)
-def test_several_accounts_and_chosen_ids_read_the_rows_of_the_whole_view(filled, view):
+def test_several_accounts_and_chosen_ids_read_the_rows_of_the_whole_view(filled, share, view):
     case_id, ids = filled
     accounts = [OWN[0], OTHERS[1], "acct:O'Neil"]
     marks = "(select unnest(?::varchar[]))"
     assert _rows("select * from " + scoped_flows.of(case_id, accounts, view)) == _rows(
         f"select * from {view} where case_id=? and (payer_account in {marks} or payee_account in {marks} or self_account in {marks})",
         [case_id, accounts, accounts, accounts])
+    assert _rows("select * from " + scoped_flows.of(case_id, [], view)) == []
+    assert _rows("select * from " + scoped_flows.of(case_id, accounts[:1], view, [*ids[:30], 1])) == _rows(
+        f"select * from {view} where case_id=? and (? in (payer_account,payee_account,self_account) or id in (select unnest(?::bigint[])))",
+        [case_id, accounts[0], ids[:30]])
     for chosen in ([], ids[:1], random.Random(7).sample(ids, 40), [*ids, 1, 2 ** 62]):
         expected = _rows(f"select * from {view} where case_id=? and id in (select unnest(?::bigint[]))", [case_id, chosen])
         assert _rows(f"select * from {view}_among(?,?)", [case_id, chosen]) == expected
         assert _rows("select * from " + scoped_flows.among(case_id, chosen, view)) == expected
 
 
-def test_records_writing_a_number_of_the_account_are_all_found(filled):
+def test_records_writing_a_number_of_the_account_are_all_found(filled, share):
     case_id, _ = filled
     whole = db.q_raw("select * from effective_flows where case_id=?", [case_id])
     for account in [*OWN, *ENTITIES]:
@@ -133,7 +147,7 @@ def test_records_writing_a_number_of_the_account_are_all_found(filled):
         assert wanted <= {row["id"] for row in db.q_raw("select id from " + scoped_flows.of_written(case_id, [account]))}, account
 
 
-def test_a_caller_s_own_names_never_stand_in_for_the_tables(filled):
+def test_a_caller_s_own_names_never_stand_in_for_the_tables(filled, share):
     case_id, ids = filled
     taken = [row["n"] for row in db.q_raw("select table_name n from information_schema.tables where table_schema='main'")]
     names = "with " + ",".join(f'"{name}" as (select 1 id)' for name in [*taken, "wanted", "asked", "picked_flows"]) + " "
@@ -142,12 +156,46 @@ def test_a_caller_s_own_names_never_stand_in_for_the_tables(filled):
         assert _rows(names + "select * from " + relation) == _rows("select * from " + relation)
 
 
+def test_an_account_holding_most_of_the_case_is_read_from_the_whole_case(make_case):
+    """Kept at once, its rows would take more memory than the case streamed through its maps."""
+    case_id = make_case("SYN one large ledger")
+    db.x("""insert into flows(id,case_id,batch_id,trade_no,trade_time,payer_account,payee_account,amount,currency,self_account)
+        select i,?,1,i::varchar,timestamp '2026-01-01',own,'P'||i,1,'CNY',own
+        from (select i,case when i%10<4 then 'LARGE' else 'SMALL'||i%7 end own from range(1000) t(i))""", [case_id])
+    assert "account_flow_ids" not in scoped_flows.of(case_id, ["LARGE"])
+    assert "written" not in scoped_flows.of_written(case_id, ["LARGE"])
+    assert "account_flow_ids" in scoped_flows.of(case_id, ["SMALL1"])
+    for account in ("LARGE", "SMALL1"):
+        assert _rows("select * from " + scoped_flows.of(case_id, [account])) == _rows(
+            "select * from effective_flows where case_id=? and self_account=?", [case_id, account])
+
+
+KNOWN = {"account_partials", "account_spellings", "batches", "flow_source_cards", "flow_sources", "flows", "import_members",
+         "import_records", "import_source_operations", "import_sources", "mirror_card_aliases", "resolution_entities",
+         "resolved_endpoints", "source_ledger_index"}
+
+
+def _stored():
+    return {row["n"] for row in db.q_raw("select table_name n from information_schema.tables where table_schema='main'")}
+
+
 def test_every_table_the_views_read_is_one_the_scoped_reading_knows():
-    """A new relation in the views may be a new way for a record to be read on an account.
+    """A new relation in the views, or in a view they read, may be a new way for a record to be read on an account.
 
     Extend ``scoped_flows._ACCOUNT_IDS`` when it is, let ``_fill`` write its rows, then name it here."""
-    known = {"account_partials", "account_spellings", "card_account_aliases", "flow_source_card_projection",
-             "resolution_entities", "resolved_endpoints", "source_effective_flows"} | ({"own_transfers"} if _moves_kept() else set())
-    text = db.q_raw("select sql from duckdb_views() where view_name='effective_flows'")[0]["sql"]
-    stored = {row["n"] for row in db.q_raw("select table_name n from information_schema.tables where table_schema='main'")}
-    assert {word for word in text.replace("(", " ").replace(")", " ").split() if word in stored} - {"effective_flows"} == known
+    text = {row["view_name"]: row["sql"] for row in db.q_raw("select view_name,sql from duckdb_views() where not internal")}
+    stored, reached, waiting = _stored(), set(), {"effective_visible_flows"}
+    while waiting:
+        name = waiting.pop()
+        reached.add(name)
+        waiting |= {word for word in re.findall(r"\w+", text.get(name, "")) if word in stored} - reached
+    assert reached - text.keys() == KNOWN | ({"own_transfers"} if _moves_kept() else set())
+
+
+def test_the_macros_name_every_stored_table_by_its_schema():
+    """A name left bare would be read from whoever calls the macro (``qualified`` knows ``from`` and ``join`` alone)."""
+    macros = {row["n"]: row["sql"] for row in db.q_raw("""select function_name n,macro_definition sql from duckdb_functions()
+        where function_type='table_macro' and (function_name similar to '(case_|effective_|account_flow|visible_flow).*')""")}
+    assert len(macros) == 7
+    for name, sql in macros.items():
+        assert not {found for found in re.findall(r"(?<![\w.\"])\"?(\w+)\"?(?![\w(.\"])", sql) if found in _stored()}, name

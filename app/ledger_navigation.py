@@ -397,22 +397,21 @@ def _flows(case_id, account, view="effective_flows", ids=()):
     ``ids``: records the question needs whatever their accounts are; those the account's do not hold are added."""
     if not account:
         return view
-    table = scoped_flows.of(case_id, [account], view)
-    if getattr(_reading, "kept", None) is not None and not db.in_read_snapshot():
-        table = _kept_copy(case_id, account, view, table)
+    ids = sorted(set(map(int, ids)))
+    if getattr(_reading, "kept", None) is None or db.in_read_snapshot() or not (table := _kept_copy(case_id, account, view)):
+        return scoped_flows.of(case_id, [account], view, ids)
     if ids:
-        ids = sorted(set(map(int, ids)))
         held = {row["id"] for row in db.q_raw(f"select id from {table} where id in (select unnest(?::bigint[]))", [ids])}
         if missing := [item for item in ids if item not in held]:
             return f"(select * from {table} union all select * from {scoped_flows.among(case_id, missing, view)})"
     return table
 
 
-def _kept_copy(case_id, account, view, records):
-    if view == "effective_visible_flows" and not _kept_copy(
-            case_id, account, "effective_flows", scoped_flows.of(case_id, [account])).startswith("temp."):
+def _kept_copy(case_id, account, view):
+    """The temporary table of the account's records of ``view``, or None when there is no room for it."""
+    if view == "effective_visible_flows" and not _kept_copy(case_id, account, "effective_flows"):
         # The effective records are asked for the most, and what is visible is no less.
-        return records
+        return None
     key = view, case_id, account
 
     def copy():
@@ -424,10 +423,10 @@ def _kept_copy(case_id, account, view, records):
         # records that may be the account's are no fewer than those that are.
         if not (room := _copy_room()) or db.q_raw(
                 "select count(*) n from account_flow_ids(?,?)", [case_id, [account]])[0]["n"] > room:
-            return records
+            return None
         _reading.made += 1
         name = f"temp.trace_read_{_reading.made}"
-        db.con().execute(f"create or replace temp table {name} as select * from {records}")
+        db.con().execute(f"create or replace temp table {name} as select * from {scoped_flows.of(case_id, [account], view)}")
         _reading.tables[key] = name
         return name
     return _once(key, copy)

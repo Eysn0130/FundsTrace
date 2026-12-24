@@ -615,6 +615,8 @@ create table if not exists trace_status (
     stale boolean not null default false,
     updated_at timestamp default (current_timestamp at time zone 'UTC')
 );
+-- The write of the case (analysis_state.revision) those steps were decided on.
+alter table trace_status add column if not exists basis varchar;
 
 -- An import whose automatic drawing between main accounts did not complete:
 -- it is completed on the next start or opening of the case, as the import
@@ -1367,7 +1369,7 @@ def con():
                     {"where f.case_id=" + case if case is not None else ""}"""
                 candidate.execute("create or replace view source_effective_flows as " + source_effective_sql())
                 candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
-                                  + source_effective_sql("cid"))
+                                  + scoped_flows.qualified(candidate, source_effective_sql("cid")))
                 # A placeholder counterparty (counterparty.py) names no account:
                 # the key is blank, the original cell stays in raw_* and display.
                 # An own account written like a placeholder (000000) keeps its key;
@@ -1457,7 +1459,8 @@ def con():
                                             "left join (select * from flow_source_card_projection where case_id=cid) c on", 1))
                 if case_projection.count("cid") != 3:
                     raise RuntimeError("case_effective_flows: the effective projection no longer has the three readers this macro scopes")
-                candidate.execute("create or replace macro case_effective_flows(cid) as table " + case_projection)
+                candidate.execute("create or replace macro case_effective_flows(cid) as table "
+                                  + scoped_flows.qualified(candidate, case_projection))
                 source_ledger.install_visible_view(candidate, effective_projection)
                 scoped_flows.install(candidate, effective_projection, source_effective_sql)
                 candidate.execute("""create or replace view effective_account_subjects as

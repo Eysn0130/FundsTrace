@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ImportReviewPage, ImportReviewRecord, ImportOriginalCell, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1 } from '../panel/host';
 import { linkAbortSignal } from '../panel/cancellation';
-import { feedbackReason } from './ImportDetails';
+import { feedbackReason, originalPlace } from './ImportDetails';
 import { ImportCellValue, ImportTable } from './ImportTable';
 import { ImportIcon } from './ImportTree';
 import { ImportFullValue } from './ImportFullValue';
@@ -44,15 +44,15 @@ function issueText(row: ImportReviewRecord) {
   const codes = reasons(row);
   const problems = problemFields(row, codes);
   const values = (row.original || []).filter(cell=>cell.fields.some(field=>problems.has(field))).map(cell=>`${cell.header}：${cellText(cell)}`);
-  const messages = codes.map(code => code === 'conflicting_direction' && row.reason_code === code
+  const messages = codes.map(code => (code === 'conflicting_direction' || code === 'pdf_unverified') && row.reason_code === code
     ? row.details.reason || feedbackReason(code) : feedbackReason(code));
-  return [`原始第 ${row.source_row} 行 · ${messages.join('；')}`,...values].join('\n');
+  return [`${originalPlace(row)} · ${messages.join('；')}`,...values].join('\n');
 }
 function cellIssueText(row: ImportReviewRecord, field: string, original?: ImportOriginalCell) {
   const keys=original?.fields || (field==='trade_time'?['trade_time','time_part','_time2']:field==='amount'?['amount','income_amt','expense_amt']:field==='direction'?['direction','income_amt','expense_amt']:[field]);
   const codes=reasons(row).filter(reason=>keys.some(key=>problemFields(row,[reason]).has(key)));
   const cells=original?[original]:(row.original||[]).filter(cell=>cell.fields.some(key=>keys.includes(key)));
-  return [`${(codes.length?codes:reasons(row)).map(feedbackReason).join('；')} · 原始第 ${row.source_row} 行`,
+  return [`${(codes.length?codes:reasons(row)).map(feedbackReason).join('；')} · ${originalPlace(row)}`,
     ...(cells.length?cells.map(cell=>{
       const typed = codes.includes('negative_amount') && row.member_path.startsWith('worksheets/') && cell.kind === 'text';
       return `${typed ? `原始第 ${cell.column} 列` : '原始值'} · ${cell.header}：${cellText(cell)||'（空白）'}${typed ? '（Excel 文本）' : ''}`;
@@ -309,7 +309,7 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
     {(!!counts?.review || issuePlaceholder) && <div className="ft-review-navigation" aria-hidden={issuePlaceholder || undefined}>
       {!!counts?.review && <>
         <ImportIcon name="import-circle-alert"/>
-        <span className="ft-review-current">{selected ? `原始第 ${selected.source_row} 行 · ${feedbackReason(selected.reason_code)}` : `待核对 ${counts.review} 行`}</span>
+        <span className="ft-review-current">{selected ? `${originalPlace(selected)} · ${feedbackReason(selected.reason_code)}` : `待核对 ${counts.review} 行`}</span>
         <div className="ft-review-navigation-actions">
           <button type="button" className="icon-button" aria-label="上一处待核对" disabled={!data?.issue || data.issue.index <= 1} onClick={()=>navigate(-1)}><ImportIcon name="chevron-left"/></button>
           {data?.issue && <span aria-live="polite">{data.issue.index} / {counts.review}</span>}
@@ -336,7 +336,7 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
               return <td key="row" className="ft-review-row-number" data-fit-cell="true">{compareEnabled && <input type="checkbox"
                 aria-label={`选择原始第 ${row.source_row} 行核对双侧`} checked={picked}
                 disabled={!row.original?.length || row.disposition === 'removed' || (!picked && pickedRows.length === 2)}
-                onChange={() => pick(row)} />}{bad&&<button type="button" className="ft-row-issue" aria-label={`原始第 ${row.source_row} 行：${reasons(row).map(feedbackReason).join('；')}`} onPointerEnter={event=>show(event.currentTarget,row)} onFocus={event=>show(event.currentTarget,row)} onPointerLeave={leave} onBlur={event=>{delete event.currentTarget.dataset.ftValueDismissed;if(!(event.relatedTarget as HTMLElement|null)?.closest('.ft-value-popover'))hide();}} onClick={event=>show(event.currentTarget,row,true)}><ImportIcon name="import-circle-alert"/></button>}<ImportCellValue>{row.source_row}</ImportCellValue>{row.disposition==='duplicate'&&<span className="ft-row-disposition">重复</span>}{!bad&&!['imported','duplicate'].includes(row.disposition)&&<span className="ft-row-disposition">{row.disposition==='removed'?'已移除':'未计入'}</span>}</td>;
+                onChange={() => pick(row)} />}{bad&&<button type="button" className="ft-row-issue" aria-label={`${originalPlace(row)}：${reasons(row).map(feedbackReason).join('；')}`} onPointerEnter={event=>show(event.currentTarget,row)} onFocus={event=>show(event.currentTarget,row)} onPointerLeave={leave} onBlur={event=>{delete event.currentTarget.dataset.ftValueDismissed;if(!(event.relatedTarget as HTMLElement|null)?.closest('.ft-value-popover'))hide();}} onClick={event=>show(event.currentTarget,row,true)}><ImportIcon name="import-circle-alert"/></button>}<ImportCellValue>{row.source_row}</ImportCellValue>{row.disposition==='duplicate'&&<span className="ft-row-disposition">重复</span>}{!bad&&!['imported','duplicate'].includes(row.disposition)&&<span className="ft-row-disposition">{row.disposition==='removed'?'已移除':'未计入'}</span>}</td>;
             }
             if(!values&&!row.original)return index===1?<td key="unavailable" colSpan={columns.length-1}>原始单元格不可用</td>:null;
             const original=column.index===-2?row.original?.find(cell=>cell.column===extras[index-base.length].column&&cell.header===extras[index-base.length].header):undefined;
