@@ -437,6 +437,11 @@ def _proven(case_id, account, anchor, direction):
     anchor = {**anchor, "trade_time": transaction_time.text(transaction_time.clock(anchor))}
     at = transaction_time.clock(anchor)
     same, other = ("out", "in") if before else ("in", "out")
+    # Of a group counted as one, no record of the account is known to be the other ledger's one: its place here is unknown.
+    if (anchor.get("self_account") or "") != account and db.q_raw("""select 1 from mirror_pairs where case_id=? and rule=?
+            and flow_id in (select ? union all select kept_id from same_side_folds where case_id=? and flow_id=?) limit 1""",
+            [case_id, GROUPED, int(anchor["id"]), case_id, int(anchor["id"])]):
+        return {**pending("order_unknown"), "note": OTHER_LEDGER}
     # An anchor another ledger books shares no proven clock with the account's own ledger (W3t): an own
     # record within the skew of it may stand on either side, and the step is unplaced (v21, external
     # review 4, T1).
@@ -450,11 +455,6 @@ def _proven(case_id, account, anchor, direction):
             start, width = datetime.combine(at.date(), time.min), timedelta(days=1, microseconds=-1)
         if _ledger_records(case_id, account, anchor, "any", ">=", _shift(start, -_SKEW - timedelta(microseconds=999_999)),
                            until=_shift(start, _SKEW + width + timedelta(microseconds=999_999)), limit=1):
-            return {**pending("order_unknown"), "note": OTHER_LEDGER}
-        # Of a group counted as one, no record of the account is known to be this one: its place there is unknown.
-        if db.q_raw("""select 1 from mirror_pairs where case_id=? and rule=? and flow_id in (select ? union all
-                select kept_id from same_side_folds where case_id=? and flow_id=?) limit 1""",
-                    [case_id, GROUPED, int(anchor["id"]), case_id, int(anchor["id"])]):
             return {**pending("order_unknown"), "note": OTHER_LEDGER}
     ledger = _StepLedger(case_id, account, anchor)
     # A record that states only its date may fall anywhere in that day (H1).

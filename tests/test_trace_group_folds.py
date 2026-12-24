@@ -6,12 +6,12 @@ from test_trace_refresh import settled
 import pytest
 
 
-def _case(client, make_case, received):
+def _case(client, make_case, received, written=A):
     """B pays A 100 three times; A's own ledger shows the three receipts at the clocks given, and 100 paid to D."""
     cid = make_case("SYN three and three")
     imported(client, cid, statement(B, *((f"2026-05-19 10:00:{second}", A, "出", "100.00") for second in ("01", "21", "41"))), "b.csv")
     imported(client, cid, statement(A, *((f"2026-05-19 {clock}", B, "进", "100.00") for clock in received),
-                                    ("2026-05-19 10:20:00", D, "出", "100.00"), ("2026-05-19 11:00:00", E, "进", "7.00")), "a.csv")
+                                    ("2026-05-19 10:20:00", D, "出", "100.00"), ("2026-05-19 11:00:00", E, "进", "7.00")).replace(A.encode(), written.encode()), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     settled(client, cid)
     rows = db.q("select *,cast(trade_time as varchar) clock from effective_flows where case_id=? order by trade_time", [cid])
@@ -54,13 +54,15 @@ def test_a_repeated_record_of_the_anchor_itself_never_competes(client, make_case
     assert _competing(cid, got[0]) & _ids(got) == _ids(got[1:])
 
 
-@pytest.mark.parametrize("rule,status", [("three_day", "proven"), ("mutual_group", "pending")])
-def test_a_payment_of_a_group_has_no_known_place_in_the_other_ledger(client, make_case, rule, status):
-    """The receipts stand past the clocks' skew: only a proven pair says which of them is this payment."""
-    cid, paid, got = _case(client, make_case, ("10:30:11", "10:30:31", "10:30:51"))
-    _fold(cid, paid, got, rule)
-    decision = ledger_navigation.proven(cid, A, {**paid[2], "trade_time": paid[2]["clock"]}, "target")
-    assert decision["status"] == status, decision
+@pytest.mark.parametrize("written", [A, f"{A[:4]}-{A[4:8]}-{A[8:12]}-{A[12:]}"], ids=["one spelling", "two spellings"])
+def test_a_payment_of_a_group_has_no_known_place_in_the_other_ledger(client, make_case, written):
+    """The receipts stand past the clocks' skew, and nothing says which of them is this payment."""
+    cid, paid, got = _case(client, make_case, ("10:30:11", "10:30:31", "10:30:51"), written)
+    assert len(got) == 3
+    _fold(cid, paid, got, "mutual_group")
+    for flow in paid:
+        decision = ledger_navigation.proven(cid, A, {**flow, "trade_time": flow["clock"]}, "target")
+        assert (decision["status"], decision["rule"]) == ("pending", "order_unknown")
 
 
 def test_a_pair_that_becomes_part_of_a_group_is_decided_again(client, make_case):
@@ -73,7 +75,9 @@ def test_a_pair_that_becomes_part_of_a_group_is_decided_again(client, make_case)
         watched = tracing.watch(cid)
         try:
             _fold(cid, paid, got, "mutual_group")
-            changed, _ = tracing._differ(cid, watched)
+            tracing.follow_rest(cid, watched)
         finally:
             tracing.unwatch()
-    assert drawn and changed
+    anchor = int(paid[2]["id"])
+    assert len(drawn) == 2 and set(graph(client, cid)["tracked_ids"]) == {anchor}
+    assert graph(client, cid)["trace_pending"] == [{"anchor_id": str(anchor), "direction": "target", "reason": "order_unknown"}]

@@ -38,8 +38,8 @@ BATCH_STEP_LIMIT = 10
 # and a debit whose original names no one is drawn once its share is proved.
 # v17: only a column whose heading names the other party or an account may write the party.
 # v18: mixed money whose shares the ledger bounds answers with the range, without a dot.
-# v21: of payments and receipts only counted as one group, none is read as another's other side.
 # v20: credits of the inflow's own time, and debits of the next credit's, stand where that ledger's balances place them.
+# v21: of payments and receipts only counted as one group, none is read as another's other side.
 TRACE_POLICY = "trace-window-v21"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
