@@ -1278,7 +1278,7 @@ def _admit_rules(case_id, import_id, preview, revision, receipts):
         return imports.repreview(case_id, import_id, RepreviewRequest(
             mode=preview["mode"], mapping=preview["mapping"], ready_revision=revision,
             column_decisions=[ColumnDecisionChoice(receipt_id=receipt) for receipt in receipts]))
-    except ServiceError:
+    except Exception:
         # Not admitted (the preview moved on): no rule result is left behind as a suggestion.
         with db.transaction() as con:
             con.execute(f"""delete from import_column_decisions where import_id=? and preview_revision=?
@@ -1408,8 +1408,27 @@ def _same_tables(left, found, documents):
 
 
 def apply_rules(case_id, import_id, preview):
-    """Rules first: the balance-chain rule decides the open money, balance and
-    direction columns of a ready preview, before any question and with no model.
+    """Rules first, before any question and with no model: units and day orders, the columns the balance
+    chain proves, then those the whole-column check decides by itself (`import_verified`).
+
+    A rule's decision asks nothing of the user: the import stays as automatic as it was, unless the rows
+    now read show a reason to wait."""
+    from .. import imports
+    from . import import_verified
+
+    preview = settle_readings(case_id, import_id, preview)
+    for rule in (_balance_columns, import_verified.apply):
+        result = rule(case_id, import_id, preview)
+        if result is not preview:
+            result["automatic"] = preview.get("automatic") if preview.get("automatic") is not True else (
+                not _waits(preview, result,
+                           json.loads(imports._session(case_id, import_id)["request_json"] or "{}")))
+            preview = result
+    return preview
+
+
+def _balance_columns(case_id, import_id, preview):
+    """The balance-chain rule decides the open money, balance and direction columns of a ready preview.
 
     Returns the preview read again with the decided columns, or the preview
     itself where the rule decides nothing. Each decision is staged on the
@@ -1419,7 +1438,6 @@ def apply_rules(case_id, import_id, preview):
     from app import import_balance_proof
     from .. import imports
 
-    preview = settle_readings(case_id, import_id, preview)
     layout = _layout(case_id, import_id, preview)
     if layout is None:
         return preview
@@ -1446,18 +1464,13 @@ def apply_rules(case_id, import_id, preview):
     if not receipts:
         return preview
     try:
-        result = _admit_rules(case_id, import_id, preview, revision, receipts)
+        return _admit_rules(case_id, import_id, preview, revision, receipts)
     except ServiceError as refused:
         if not _live(case_id, import_id, revision):
             raise
         # The columns stay open; the readings settled above are the session's and stay shown.
         _log.info("balance rule not applied: %s", refused.code)
         return preview
-    # A rule's decision asks nothing of the user: the import stays as automatic as it was,
-    # unless the rows now read show a reason to wait.
-    result["automatic"] = preview.get("automatic") if preview.get("automatic") is not True else (
-        not _waits(preview, result, json.loads(imports._session(case_id, import_id)["request_json"] or "{}")))
-    return result
 
 
 def enqueue(app, case_id, import_id, preview, *, layout=None):

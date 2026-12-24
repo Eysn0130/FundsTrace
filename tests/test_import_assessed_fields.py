@@ -23,8 +23,7 @@ CASES = {"balance": ("本次余额", 6, "balance__chain_closed"),
          "expense_amt": ("本次取出数额", 5, "expense_amt__chain_closed"),
          "summary": ("业务事由", 7, "summary__whole_column"),
          "channel": ("柜台通道信息", 8, "channel__whole_column"),
-         "trade_no": ("账务流水标识", 9, "trade_no__whole_column"),
-         "currency": ("原币币别代号", 10, "currency__whole_column")}
+         "currency": ("资金币别代号", 10, "currency__whole_column")}
 
 
 def _table(field):

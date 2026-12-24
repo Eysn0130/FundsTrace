@@ -8305,6 +8305,9 @@ MODEL_COLUMN_FIELDS = frozenset({"direction", "self_account", "self_name", "coun
 # its whole column. A basis string on its own cannot lift the ordinary confirmation
 # requirement. The evidence still reads MODEL_COLUMN_BASIS.
 ADMITTED_COLUMN = object()
+# The same for a use the whole-column check decided by itself (decisions/import_verified.py); the evidence
+# reads RULE_COLUMN_BASIS. Unlike the balance-chain rule's columns, its heading must name the use.
+ADMITTED_RULE_COLUMN = object()
 _MODEL_COLUMNS = contextvars.ContextVar("model_columns", default=None)
 
 
@@ -8658,10 +8661,10 @@ def summary_heading(heading):
 def _inject_model_columns(candidates, headers, labels, chosen, profile, query_owner):
     names = [_norm(_text(header)) for header in headers]
     for field, (column, basis) in sorted(chosen.items()):
-        index = column - 1
+        index, by_chain = column - 1, basis == RULE_COLUMN_BASIS
         if field not in _MODEL_COVERS or not 0 <= index < len(headers) or not labels[index]:
             raise ModelColumnError("所选列超出本表区")
-        if basis == RULE_COLUMN_BASIS:
+        if by_chain:
             # Proved by the balance chain over the whole region, by value, not by heading:
             # an amount, an income or expense amount and a balance under a plain unit,
             # and the direction column whose markers read them.
@@ -8672,9 +8675,11 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
                 raise ModelColumnError("余额链认定只用于本方金额、余额与方向列")
         elif basis is ADMITTED_COLUMN:
             basis = MODEL_COLUMN_BASIS
+        elif basis is ADMITTED_RULE_COLUMN:
+            basis = RULE_COLUMN_BASIS
         elif field in _MODEL_CONFIRM_HEADINGS and basis != "manual_override":
             raise ModelColumnError("请在原表区核对列用途及计量单位")
-        if field in _MODEL_CONFIRM_HEADINGS and basis != RULE_COLUMN_BASIS and (
+        if field in _MODEL_CONFIRM_HEADINGS and not by_chain and (
                 field not in _model_confirm_headings(_text(headers[index]), profile, READING_PROFILES)
                 or field == "trade_no" and query_owner):
             raise ModelColumnError("请在原表区核对列用途及计量单位")
