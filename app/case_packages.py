@@ -17,7 +17,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, duckdb_engine, balance_chain, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
+from . import db, diagnostics, duckdb_engine, balance_chain, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -125,6 +125,10 @@ MAX_PACKAGE_BYTES = 512 * 1024 * 1024
 MAX_PACKAGE_EXPANDED_BYTES = 2 * 1024 * 1024 * 1024
 MAX_PACKAGE_MEMBER_BYTES = 512 * 1024 * 1024
 MAX_PACKAGE_META_BYTES = 1024 * 1024
+CONTENT_DIGEST = "content_sha256"
+# In meta.json: a digest of the own sides the case keeps though no record left in it wrote them (``_own_sides_kept``).
+OWN_SIDES_KEPT = "own_sides_kept"
+_PARTIES = tuple(f"{side}_{field}" for side in ("payer", "payee") for field in ("name", "account", "bank"))
 MAX_PACKAGE_MEMBERS = 10_000
 MAX_PACKAGE_ROWS = 10_000_000
 # Rows per Parquet group, written and checked: a default group of wide
@@ -284,21 +288,24 @@ def export_package(case_id):
             material_metadata=materials.package_metadata(case_id)
             if material_metadata is not None:
                 metadata['materials']=material_metadata
-            encoded_meta=json.dumps(metadata,ensure_ascii=False,separators=(',',':')).encode('utf-8')
+            if has_table_records and (kept := _own_sides_kept(con, case_id)):
+                metadata[OWN_SIDES_KEPT] = kept
+            digests = {}
+            # The digest has one length whatever the members hold: the budget counts it before it is known.
+            encoded_meta = _encoded_meta({**metadata, CONTENT_DIGEST: _content_digest(metadata, digests)})
             if len(encoded_meta)>MAX_PACKAGE_META_BYTES:
                 raise HTTPException(409,'检材登记元数据超出案件包处理范围，无法生成完整案件包')
             expanded_bytes = len(encoded_meta)
-            archive.writestr("meta.json",encoded_meta)
 
             def write_member(path, name):
                 nonlocal expanded_bytes
                 size = path.stat().st_size
                 _require_export_budget(size <= MAX_PACKAGE_MEMBER_BYTES, "ZIP 成员大小超出处理范围")
                 expanded_bytes += size
-                _require_export_budget(len(archive.infolist()) < MAX_PACKAGE_MEMBERS, "ZIP 成员数量超出处理范围")
+                _require_export_budget(len(archive.infolist()) < MAX_PACKAGE_MEMBERS - 1, "ZIP 成员数量超出处理范围")
                 _require_export_budget(expanded_bytes <= MAX_PACKAGE_EXPANDED_BYTES, "ZIP 展开大小超出处理范围")
                 with path.open("rb") as source, archive.open(name, "w") as target:
-                    shutil.copyfileobj(source, target, 1024 * 1024)
+                    digests[name] = _copied(source, target)
                 _require_export_budget(buf.tell() <= MAX_PACKAGE_BYTES, "压缩文件不能超过 512MiB")
 
             has_journals = any(con.execute(f"select 1 from {table} where case_id=? limit 1", [case_id]).fetchone()
@@ -385,9 +392,52 @@ def export_package(case_id):
                 if name not in written:
                     write_member(path, f"photos/{name}")
                     written.add(name)
+            archive.writestr("meta.json", _encoded_meta({**metadata, CONTENT_DIGEST: _content_digest(metadata, digests)}))
         # The central directory and end record also count toward the input limit.
         _require_export_budget(buf.tell() <= MAX_PACKAGE_BYTES, "压缩文件不能超过 512MiB")
         return buf.getvalue(), case_name
+
+
+def _own_sides_kept(con, case_id):
+    """A digest of the flows, and their own sides, that no record left in the case explains to a restore: the import
+    that wrote one was withdrawn and a row that only links the flow names another own account, not the other end of
+    the payment. None where there is none."""
+    return _sides_digest(con.execute("""with linked as (
+                select flow_id from flow_sources where case_id=? group by flow_id having bool_and(disposition='duplicate'))
+            select distinct f.id,f.self_account from linked l join flows f on f.case_id=? and f.id=l.flow_id
+                join flow_sources s on s.case_id=? and s.flow_id=f.id
+                join import_records r on r.case_id=? and r.source_id=s.source_id and r.record_no=s.source_row,
+                lateral (select json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.row.self_account') as own) e
+            where r.disposition='duplicate' and coalesce(f.self_account,'')<>'' and e.own<>f.self_account
+                and not coalesce((f.payer_account=e.own and f.payee_account=f.self_account) or (f.payee_account=e.own and f.payer_account=f.self_account),false)
+            order by f.id""", [case_id] * 4).fetchall())
+
+
+def _sides_digest(sides):
+    return hashlib.sha256(json.dumps([[flow, own] for flow, own in sides], separators=(",", ":")).encode("ascii")).hexdigest() if sides else None
+
+
+def _encoded_meta(metadata):
+    return json.dumps(metadata, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _copied(source, target):
+    """Copy a member; its SHA-256."""
+    digest = hashlib.sha256()
+    while chunk := source.read(1024 * 1024):
+        digest.update(chunk)
+        target.write(chunk)
+    return digest.hexdigest()
+
+
+def _content_digest(meta, digests):
+    """One digest of all a package holds: what meta.json says beside it, and each member by name.
+
+    It proves a restore reads what the export wrote, so the restore need not derive the rows from their
+    original cells again. Earlier versions ignore it; a package without one is theirs."""
+    stated = {key: value for key, value in meta.items() if key != CONTENT_DIGEST}
+    return hashlib.sha256(json.dumps([stated, sorted(digests.items())], sort_keys=True,
+                                     separators=(",", ":")).encode("ascii")).hexdigest()
 
 
 def _invalid(message):
@@ -539,7 +589,7 @@ def _feedback_amount(details, field="canonical_amount"):
     return None
 
 
-def _feedback_journals(check, paths):
+def _feedback_journals(check, paths, unlike):
     """Check the closed archive record ledger without needing the original ZIP."""
     from . import feedback_import, source_transaction_status
 
@@ -793,6 +843,11 @@ def _feedback_journals(check, paths):
                     _invalid("反馈包身份摘要缺少流水来源")
                 _, name, account, payer, payee, amount, currency = linked
                 own_name, own_account, own_bank = payer if side == "出" else payee
+                if disposition == "duplicate" and (name, account) != (own_name, own_account) and account in ("", own_account):
+                    # As in ``_table_journals``: a first import that named no own account, or its holder otherwise.
+                    unlike.add((source_id, path, source_row))
+                    name, account = own_name, own_account
+                    linked_flows[source_id, number] = (disposition, name, account, *linked[3:])
                 if own_name != name or own_account != account:
                     _invalid("反馈包流水本方名称或账号与规范身份不一致")
                 if not legacy and (amount is None or amount <= 0 or amount != canonical_amount):
@@ -1154,8 +1209,23 @@ def _ordered_records(check, query):
                             [source_id, low] + ([high] if high is not None else [])).fetchall()
 
 
-def _table_journals(check, paths):
-    """Validate automatic-table journals independently of bank-feedback rules."""
+def _turned(flow, parties):
+    """Whether ``flow`` pays the other way from ``parties``, its payer's and payee's stated accounts."""
+    kept = flow["payer_account"] or "", flow["payee_account"] or ""
+    return kept[0] != kept[1] and kept == (parties[1] or "", parties[0] or "")
+
+
+def _table_journals(check, paths, unlike, sealed, kept_sides):
+    """Validate automatic-table journals independently of bank-feedback rules.
+
+    A record's flow is the one its flow_sha256 names. Its parties are not derived from the declared cells
+    again: an import may leave a side blank, fill it from another column or a line above the header, or read
+    one of two numbers. A record whose declaration names another counterparty goes to ``unlike`` as
+    (source, member, row) and refuses nothing; one that pays the other way does refuse. A ledger entry was made
+    after all of that, so its flow must be the same in every field but what it leaves blank, a duplicate's
+    holder, and the own side of a duplicate, which knows only its own table. A record with neither a ledger entry nor an
+    identity declaration states no parties to compare. Against a digest worked out again on purpose no rule here
+    is proof."""
     tables = check.execute("select source_id,parser_version,imported_at,sha256 from import_sources where row_kind='table_record'").fetchall()
     if not tables:
         return
@@ -1350,6 +1420,9 @@ def _table_journals(check, paths):
                     (r.disposition not in ('imported','duplicate') or r.disposition<>f.disposition))) limit 1""").fetchone():
         _invalid("自动表格流水来源与记录处置不一致")
 
+    # The flows no record in the package says it wrote: the imports that did were withdrawn.
+    unwritten = {flow for flow, in check.execute(
+        "select flow_id from flow_sources group by flow_id having bool_and(disposition='duplicate')").fetchall()}
     flow_fields = tuple(field.strip() for field in ZONED_FLOW_COLS.split(",")
                         if field.strip() not in ("id", "batch_id"))
     batches = _ordered_records(check, """select r.source_id,r.record_no,r.member_path,r.source_row,r.record_key,
@@ -1364,6 +1437,7 @@ def _table_journals(check, paths):
     reference_counts, reference_columns, reference_occurrences = {}, {}, {}
     physical_layouts, field_description_sources, pdf_observations = {}, set(), {}
     field_description_members, wrong_field_notes = set(), []
+    third_sides = {}
     accepted = ("imported", "duplicate")
     dispositions = (*accepted, "unresolved", "non_monetary", "non_transaction", "auxiliary", "removed")
     for rows in batches:
@@ -1847,15 +1921,37 @@ def _table_journals(check, paths):
                     _invalid("来源记账范围与来源表头不一致")
                 # As below, only a duplicate link may name its flow under the
                 # other date/clock separator.
+                kept = dict(zip(flow_fields, facts))
+                stated = ledger_entry["row"]
+                if flow_id is not None and any((stated[field] or "") != (kept[field] or "") for field in _PARTIES):
+                    # The import may fill what its entry leaves blank, not with the own number where the entry has
+                    # it not; a duplicate's table may spell its holder otherwise.
+                    own_side = {"out": "payer", "in": "payee"}.get(ledger_entry["direction"])
+                    own_name = f"{own_side}_name" if disposition == "duplicate" else None
+                    if any((stated[field] or "") != (kept[field] or "") and stated[field] and field != own_name for field in _PARTIES) or any(
+                            (kept[f"{side}_account"] or "") != (stated[f"{side}_account"] or "")
+                            and ((kept[f"{side}_account"] or "") == stated["self_account"]) != (side == own_side) for side in ("payer", "payee")):
+                        _invalid("来源记账与保留原始分录不一致")
+                    unlike.add((source_id, path, source_row))
+                    stated = {**stated, **{field: kept[field] for field in _PARTIES}}
+                if disposition == "duplicate" and any((stated[field] or "") != (kept[field] or "") for field in ("self_account", "self_name")):
+                    # The flow keeps the own side its first import wrote, which this record does not know: none, its
+                    # holder otherwise, a card, 现金, or (up to v0.1.17) the other end of the payment. With no record left
+                    # that wrote it, a package of this program answers for any but the first and the last in its meta.json.
+                    if (sealed and kept["self_account"] and kept["self_account"] != stated["self_account"] and flow_id in unwritten
+                            and {kept["self_account"], stated["self_account"]} != {kept["payer_account"], kept["payee_account"]}):
+                        third_sides[flow_id] = kept["self_account"]
+                    unlike.add((source_id, path, source_row))
+                    stated = {**stated, **{field: kept[field] for field in ("self_account", "self_name")}}
                 if flow_id is not None and (ledger_entry["kind"] == "context"
                         or not (import_validation.duplicate_digest_matches(
-                                    table_import.flow_digest(ledger_entry["row"]), dict(zip(flow_fields, facts)),
-                                    (ledger_entry["row"].get("trade_no") or "",),
+                                    table_import.flow_digest(stated), kept,
+                                    (stated.get("trade_no") or "",),
                                     respelled=source_profiles[source_id] in respelled_duplicate_profiles)
                                 if disposition == "duplicate"
-                                else table_import.flow_digest(ledger_entry["row"])
-                                == table_import.flow_digest(dict(zip(flow_fields, facts))))
-                        or any(ledger_entry["row"][field] != dict(zip(flow_fields, facts)).get(field, "")
+                                else table_import.flow_digest(stated)
+                                == table_import.flow_digest(kept))
+                        or any(stated[field] != kept.get(field, "")
                                for field in ("self_account", "self_name"))):
                     _invalid("来源记账与保留原始分录不一致")
             literal = ledger_entry.get("direction_literal") if ledger_entry is not None else None
@@ -1945,7 +2041,7 @@ def _table_journals(check, paths):
                     _invalid("事件参考声明与来源处置不一致")
             if event_resolution.LEDGER_FIELD in details:
                 ledger_evidence = event_resolution.validate_ledger(details[event_resolution.LEDGER_FIELD])
-                if role != "table" or disposition not in {"imported", "duplicate", "cancelled", "removed"}:
+                if role != "table" or disposition not in {"imported", "duplicate", "unresolved", "cancelled", "removed"}:
                     _invalid("账本声明与来源处置不一致")
                 if (ledger_evidence["posting_scope"] and
                         int(ledger_evidence["posting_scope"]) != header_regions.get((source_id, path))):
@@ -1959,16 +2055,21 @@ def _table_journals(check, paths):
                     _invalid("自动表格身份声明与来源角色不一致")
                 if flow_id is not None:
                     original = dict(zip(flow_fields, facts))
+                    ends = {side: item["account"] or item["card"] for side, item in evidence.get("endpoints", {}).items()}
+                    if {"payer", "payee"} <= ends.keys() and _turned(original, (ends["payer"], ends["payee"])):
+                        _invalid("身份声明与保留流水的收付方向不一致")
                     for side, item in evidence.get("endpoints", {}).items():
                         if side == "counter":
                             if (source_profiles[source_id] not in table_import.SOURCE_OBSERVATION_PROFILES
-                                    or source_ledger.FIELD not in details or ledger_entry["direction"] != "unknown"
-                                    or any(item[key] != ledger_entry.get("counterparty", {}).get(key, "") for key in ("account", "name", "bank"))
-                                    or item["card"]):
+                                    or source_ledger.FIELD not in details or ledger_entry["direction"] != "unknown"):
                                 _invalid("中性对方声明与来源观察不一致")
-                            continue
-                        if (item["account"] or item["card"]) != (original.get(side + "_account") or ""):
-                            _invalid("身份声明与保留流水端点不一致")
+                            named = ledger_entry.get("counterparty", {})
+                            same = not item["card"] and all(item[key] == named.get(key, "") for key in ("account", "name", "bank"))
+                        else:
+                            same = (item["account"] or item["card"]) == (original.get(side + "_account") or "")
+                        if not same:
+                            unlike.add((source_id, path, source_row))
+                            break
             # Auxiliary members can carry no money contract. Validate any
             # contract they do carry; table members keep the full requirement.
             if (contract_rule and role != "attachment"
@@ -2154,6 +2255,8 @@ def _table_journals(check, paths):
                     "record_key": key, "disposition": disposition,
                     "reason_code": reason, "details": details,
                 })
+    if sealed and _sides_digest(sorted(third_sides.items())) != kept_sides:
+        _invalid("来源记账与保留原始分录不一致")
     if address_qualifications:
         from . import residential_scope_notes
         for source_id,entries in address_qualifications.items():
@@ -2326,7 +2429,7 @@ def _validation_memory():
     return max(step, min(2 * 1024**3, spare // step * step))
 
 
-def _validate_package(content, directory):
+def _validate_package(content, directory, unlike=None):
     """Validate and canonicalize every input before opening the database transaction."""
     source = io.BytesIO(content) if isinstance(content, (bytes, bytearray, memoryview)) else content
     source.seek(0, os.SEEK_END)
@@ -2356,6 +2459,7 @@ def _validate_package(content, directory):
                 _invalid("缺少 meta.json / flows.parquet")
             with archive.open("meta.json") as member:
                 meta = json.loads(member.read(MAX_PACKAGE_META_BYTES + 1).decode("utf-8"))
+            exported = dict(meta) if isinstance(meta, dict) else {}
             if isinstance(meta, dict) and type(meta.get("format")) is int and meta["format"] > LATEST_FORMAT:
                 _invalid("案件包版本较新，请升级程序后再导入")
             if not isinstance(meta, dict) or type(meta.get("format")) is not int or meta["format"] not in range(1, LATEST_FORMAT + 1):
@@ -2393,14 +2497,14 @@ def _validate_package(content, directory):
                 _invalid("来源文件策略无效")
             if not isinstance(meta.get("name"), str) or not meta["name"].strip():
                 _invalid("案件名无效")
-            paths, photos = {}, {}
+            paths, photos, digests = {}, {}, {}
             for name in names:
                 if not (name.endswith(".parquet") or name.startswith("photos/")):
                     continue
                 path = directory / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(name) as member, path.open("xb") as target:
-                    shutil.copyfileobj(member, target, 1024 * 1024)
+                    digests[name] = _copied(member, target)
                 if name.endswith(".parquet"):
                     paths[name[:-8]] = path
                 else:
@@ -2761,6 +2865,10 @@ def _validate_package(content, directory):
                 if check.execute("""select 1 from flow_sources f join import_source_operations o using(source_id)
                       where not o.active limit 1""").fetchone():
                     _invalid("已撤回的导入操作仍含活动来源链接")
+                if CONTENT_DIGEST in exported and check.execute("""select 1 from flows f
+                      join import_source_operations o on o.batch_id=f.batch_id join import_sources s on s.source_id=o.source_id
+                      where s.row_kind='table_record' and f.id not in (select flow_id from flow_sources) limit 1""").fetchone():
+                    _invalid("导入批次里有流水没有来源记录")
                 if has_resolution and check.execute("""select 1 from evidence_sources e
                       left join import_source_operations o using(source_id)
                       where o.source_id is null or o.active is distinct from e.active
@@ -2776,8 +2884,9 @@ def _validate_package(content, directory):
                 for table in JOURNAL_PKG_COLS:
                     if table in paths and check.execute(f"select 1 from {table} j left join import_sources s on s.source_id=j.source_id where s.source_id is null or s.row_kind not in ('archive_record','table_record','pdf_record','pdf_text_record','pdf_observation_record') limit 1").fetchone():
                         _invalid("记录日志引用了不存在或不支持的来源")
-                _feedback_journals(check, paths)
-                _table_journals(check, paths)
+                unlike = set() if unlike is None else unlike
+                _feedback_journals(check, paths, unlike)
+                _table_journals(check, paths, unlike, CONTENT_DIGEST in exported, exported.get(OWN_SIDES_KEPT))
                 _pdf_journals(check, paths)
                 _pdf_text_journals(check, paths)
             from .services import materials
@@ -2815,6 +2924,9 @@ def _validate_package(content, directory):
         _invalid("校验内存不足，未写入案件")
     except (duckdb.Error, ValueError, TypeError, OverflowError) as exc:
         _invalid(f"Parquet 数据损坏、字段无效或超出处理预算（{type(exc).__name__}）")
+    # Last, so that what is wrong with the content is named where a rule above can name it.
+    if CONTENT_DIGEST in exported and exported[CONTENT_DIGEST] != _content_digest(exported, digests):
+        _invalid("内容与导出时不一致，文件可能损坏、缺少内容或被改过")
     return meta["name"].strip(), paths, photos, material_groups
 
 
@@ -2834,7 +2946,8 @@ def import_package(content, progress=None):
 def _import_package(content, progress):
     with tempfile.TemporaryDirectory(prefix="fundcase-import-") as tmp:
         progress("validating")
-        name, paths, photos, material_groups = _validate_package(content, Path(tmp))
+        unlike = set()
+        name, paths, photos, material_groups = _validate_package(content, Path(tmp), unlike)
         progress("writing")
         photo_root = db.DATA_DIR / "photos"
         photo_root.mkdir(parents=True, exist_ok=True)
@@ -3036,13 +3149,16 @@ def _import_package(content, progress):
                     raise HTTPException(507, "恢复案件时内存不足，未写入案件。请关闭占用内存的其他应用"
                                              "（包括正在进行的智能判断或对话）后重试。") from error
                 raise
+            if unlike:
+                rows = sorted({row for _source, _member, row in unlike})[:20]
+                result["party_notes"] = len(unlike)
+                diagnostics.record("package_parties_noted", rows=f"{len(unlike)}:{','.join(map(str, rows))}")
             # Committed, its photos published: told before the validation files
             # (gigabytes for a large case) are removed. A failure to tell it
             # changes neither the case nor its photos.
             try:
                 progress("done", result)
             except Exception as error:  # noqa: BLE001 - the restore stands
-                from . import diagnostics
                 diagnostics.record("case_package_progress_failed", error=error, code="case_package_import")
             return result
 
