@@ -1,0 +1,91 @@
+"""One sheet with one statement below the other, each under its own 账号：… (F89, ruling of 2026-12-24). All values are synthetic."""
+import csv
+import io
+
+import pytest
+
+from app import table_import
+
+FIRST, SECOND, THIRD, PEER = "6200990000000001", "6200990000000002", "6200990000000003", "6200990000000009"
+HEAD = ["交易时间", "收付标志", "交易金额", "余额", "对方账号", "摘要"]
+TOP = ["账号：" + FIRST, "户名：甲"]
+
+
+def flow(day, flag, amount, balance):
+    return [f"2026-07-0{day} 10:00:00", flag, amount, balance, PEER, ""]
+
+
+ONE = [flow(1, "进", "100.00", "100.00"), flow(2, "出", "20.00", "80.00")]
+TWO = [flow(3, "进", "50.00", "50.00"), flow(4, "出", "5.00", "45.00")]
+
+
+def owners(*rows):
+    """{day: own account's last digit} of the counted rows."""
+    width, text = max(map(len, rows)), io.StringIO()
+    csv.writer(text).writerows([*row, *[""] * (width - len(row))] for row in rows)
+    plan = table_import.parse(text.getvalue().encode(), suffix=".csv", _ordinary_source_posting=True,
+                              _amount_sign=True, _structure_reading=True)
+    return {row["trade_time"].day: row["self_account"][-1:] for row in plan["rows"]}
+
+
+def of(first=None, second=None):
+    return {**({1: first, 2: first} if first else {}), **({3: second, 4: second} if second else {})}
+
+
+@pytest.mark.parametrize("own", [False, True], ids=["no own column", "own column blank"])
+@pytest.mark.parametrize("between", [
+    [["账号：" + SECOND, "户名：乙"]],
+    [["账号：" + SECOND, "户名：乙"], HEAD],
+    [["合成银行对账单"], ["账号：" + SECOND], ["户名：乙"], HEAD],
+    [["账号：" + FIRST, "合计"], ["账号：" + SECOND]],
+])
+def test_each_statement_takes_its_own_account(own, between):
+    def table(rows):
+        return [["—", *row] if own else row for row in rows]
+    head = ["本方账号", *HEAD] if own else HEAD
+    lines = [head if line is HEAD else line for line in between]
+    assert owners(TOP, head, *table(ONE), *lines, *table(TWO)) == of("1", "2")
+
+
+@pytest.mark.parametrize("between", [
+    [["账号：6200****0002"]], [["账号：" + SECOND], ["账号：" + THIRD]], [["户名：乙"]], [["乙", SECOND]],
+    [["以下为另一客户"]], [["账号：" + SECOND + "/USD"]]])
+def test_rows_below_another_that_cannot_be_told_are_nobodys(between):
+    got = owners(TOP, HEAD, *ONE, *between, *TWO)
+    assert 3 not in got and 4 not in got
+
+
+@pytest.mark.parametrize("between", [[TOP], [["第 1 页"]], [["客户签名："]], [["客服电话：95599"]], [HEAD]])
+def test_a_line_that_names_no_other_account_ends_nothing(between):
+    assert owners(TOP, HEAD, *ONE, *between, *TWO) == of("1", "1")
+
+
+def test_a_table_with_another_heading_takes_only_the_account_above_it():
+    head = ["交易日期", "收入", "支出", "余额", "对方账号"]
+    rows = [["2026-07-03", "50.00", "", "50.00", PEER], ["2026-07-04", "", "5.00", "45.00", PEER]]
+    assert owners(TOP, HEAD, *ONE, ["账号：" + SECOND], ["户名：乙"], head, *rows) == of("1", "2")
+    assert owners(TOP, HEAD, *ONE, ["合成银行"], head, *rows) == of("1")
+    assert owners(["清单"], HEAD, *ONE, ["账号：" + SECOND], *TWO) == of(None, "2")
+
+
+def test_a_page_goes_on_with_the_account_of_its_own_statement():
+    later = [flow(5, "进", "1.00", "46.00")]
+    assert owners(TOP, HEAD, *ONE, ["账号：" + SECOND], HEAD, *TWO, HEAD, *later) == {**of("1", "2"), 5: "2"}
+
+
+def test_a_total_of_another_account_tells_nothing_of_the_rows_around_it():
+    assert owners(TOP, HEAD, *ONE, ["账号：" + SECOND, "", "120.00"], *TWO) == {}
+    assert owners(TOP, HEAD, *ONE, ["账号：" + SECOND], *TWO, ["账号：" + SECOND + " 小计", "", "55.00"]) == of("1", "2")
+
+
+def test_lines_below_every_entry_are_its_details():
+    rows = [line for entry, peer in zip([*ONE, *TWO], (SECOND, THIRD, SECOND, THIRD)) for line in (entry, ["账号：" + peer])]
+    assert owners(TOP, HEAD, *rows) == of("1", "1")
+    # Written below its rows, an account is not that of the next ones.
+    assert owners(["清单"], HEAD, *ONE, ["账号：" + FIRST], *TWO, ["账号：" + SECOND]) == {}
+
+
+def test_an_earlier_reading_keeps_what_it_read():
+    text = "\n".join(",".join(row) for row in ([*TOP, "", "", "", ""], HEAD, *ONE, ["账号：" + SECOND, *[""] * 5], *TWO))
+    plan = table_import.parse(text.encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=12)
+    assert {row["self_account"] for row in plan["rows"]} == {FIRST}

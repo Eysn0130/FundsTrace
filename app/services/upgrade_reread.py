@@ -202,6 +202,8 @@ from .cases import ServiceError
 #      column. F88: own account and card columns blank in every transaction row are
 #      read as no such column, so the account stated above the header or in the file
 #      or sheet name is every row's own.
+#      An own account in a cell merged down is every row's of the merge. F89: of statements one below the other
+#      each takes the account its own first lines state. F90: a total that names a kind (转账合计) is one by the balance and the sum.
 REREAD_GENERATION = 46
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

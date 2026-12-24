@@ -31,6 +31,13 @@ decision and is never shown as a pending layout.
   number, or a vertically merged number cell) whose cells complement each
   other into one transaction are read as that transaction; the other rows
   are recorded as its parts. Complete rows are never joined.
+- F90 (v13, 2026-12-24): a timed row whose text names a kind before its total
+  word (转账合计, 7月份货款合计) may be a payer's remark. It is a total only
+  where its amount is the sum of the counted rows and its balance has not
+  moved; one that cannot be told is counted and asked.
+- F89 (v13, 2026-12-24): statements printed one below the other in a table
+  without own numbers each take the account their own 账号：… line states;
+  what another line leaves untold is nobody's, never the one's before.
 - F88 (v13, 2026-12-24): own account and card columns that write no number in
   any transaction row are read as no such column (F3, F25), so one table with
   — in its own column is not left out whole. One written number, several
@@ -104,7 +111,8 @@ PLAN_FLAG = "_table_structure_read"
 # name, bank or number, a mark for no entry (无, NULL, -) and a side left blank
 # no longer withhold a row.
 # v13 reads a total that names the date or page it closes (F87) and fills an own
-# column left blank in every row from what is stated above it (F88).
+# column left blank in every row from what is stated above it (F88). Each statement of a
+# sheet takes its own account (F89), and a total that names a kind is told by balance and sum (F90).
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
 _REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
@@ -205,6 +213,11 @@ def dated_totals():
 
 def blank_own_column():
     """F88."""
+    return _since(13)
+
+
+def own_account_segments():
+    """F89."""
     return _since(13)
 
 
@@ -685,6 +698,11 @@ def own_account(rows, text):
             "name": names[0] if len({cell["value"] for cell in names}) == 1 else None}
 
 
+def stated_names(rows, text):
+    """Each cell of ``rows`` that states a holder by its label."""
+    return _stated(rows, text, "name")
+
+
 def same_own_number(first, second):
     """Whether two stated own numbers are one, however grouped (F81); before v9, as written."""
     return first == second or whole_own_number() and _number_key(first) == _number_key(second)
@@ -1159,6 +1177,17 @@ def total_cell(text):
         return False
     return (len(text) <= 40 and bool(_STATED_TOTAL.fullmatch(text))
             or dated_totals() and len(text) <= 60 and _states_dated_total(text))
+
+
+_KIND_TOTAL = re.compile(r".{1,40}(?:合计|小计|总计|累计|共计)(?:金额|[数额])?(?:共?\d{1,9}笔|\(共?\d{1,9}笔\))?(?::?¥?\d[\d,]*(?:\.\d{1,2})?元?)?:?")
+
+
+def kind_total_cell(text):
+    """Whether a cell ends in a total word behind words that name something else (转账合计, 7月份货款合计) (F90)."""
+    if "计" not in text and "計" not in text:
+        return False
+    text = _total_text(text)
+    return bool(_KIND_TOTAL.fullmatch(text)) and not total_cell(text) and not _RUNNING_TOTAL_CELL.fullmatch(text)
 
 
 def plain_total_cell(text):

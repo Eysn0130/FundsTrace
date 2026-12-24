@@ -445,32 +445,40 @@ def test_a_number_the_rows_write_is_never_covered_by_the_one_above(days):
     assert [row["self_account"] for row in parsed(["账号：" + CARD], SPLIT_HEAD, *rows)["rows"]] == [OTHER] * 2
 
 
-def test_an_account_on_another_line_of_the_table_leaves_the_blank_column_open():
+def owners(*table):
+    """The own account of each transaction of a table, by its day."""
+    return {row["trade_time"].day: row["self_account"] for row in parsed(*table)["rows"]}
+
+
+def days(own, first, count=3):
+    return dict.fromkeys(range(first, first + count), own)
+
+
+def test_an_account_on_another_line_of_the_table_ends_the_one_stated_above():
     rows, head = split_rows("—"), ["账号：" + CARD]
     # In the own column of a line without a time.
     for line in (["", OTHER, "", "", "", "", "", ""], ["期初余额", OTHER, "", "", "", "1000.00", "", ""]):
         assert parsed(head, SPLIT_HEAD, line, *rows)["stats"]["ok"] == 0
-    # Stated halfway down, with no heading of its own.
-    assert parsed(head, SPLIT_HEAD, *rows, ["账号：" + OTHER], *split_rows("—", day=5))["stats"]["ok"] == 0
+    # Stated halfway down, with no heading of its own: the rows below it are that account's (F89).
+    assert owners(head, SPLIT_HEAD, *rows, ["账号：" + OTHER], *split_rows("—", day=5)) == {**days(CARD, 1), **days(OTHER, 5)}
     assert parsed(head, SPLIT_HEAD, *rows, head, *split_rows("—", day=5))["stats"]["ok"] == 6
     # On a later page too, and written with no colon.
-    for line in (["账号：" + OTHER], ["账号 " + OTHER], ["账　　号：" + OTHER], ["户    名：李四 账    号：" + OTHER], ["Acct " + OTHER],
-                 ["账户 6222****0026"], [OTHER], ["户名：李四"], ["账号：" + OTHER, "", "", "150.00", "30.00"]):
-        assert parsed(head, SPLIT_HEAD, *rows, SPLIT_HEAD, *split_rows("—", day=4), line, *split_rows("—", day=7))["stats"]["ok"] == 0
-    # Its own subtotal, right above a reprinted heading.
-    assert parsed(head, SPLIT_HEAD, *rows, ["账号：" + OTHER, "", "", "150.00", "30.00"], SPLIT_HEAD, *split_rows("—", day=5))["stats"]["ok"] == 0
-    # In whichever cell the subtotal names it.
     amounts = ["", "", "150.00", "30.00"]
-    for line in ([OTHER, *amounts], ["6222****0026", *amounts], ["小计", *amounts, "", "", "", "账号：" + OTHER]):
-        assert parsed(head, SPLIT_HEAD, *rows, line, SPLIT_HEAD, *split_rows("—", day=5))["stats"]["ok"] == 0, line
+    for line, own in ((["账号：" + OTHER], OTHER), (["账号 " + OTHER], None), (["账　　号：" + OTHER], None),
+                      (["户    名：李四 账    号：" + OTHER], None), (["Acct " + OTHER], None), (["账户 6222****0026"], None),
+                      ([OTHER], None), (["户名：李四"], None)):
+        got = owners(head, SPLIT_HEAD, *rows, SPLIT_HEAD, *split_rows("—", day=4), line, *split_rows("—", day=7))
+        assert got == {**days(CARD, 1), **days(CARD, 4), **(days(own, 7) if own else {})}, line
+    # Beside an amount it may be the total of the rows above it: neither those nor the ones below are told.
+    for line in ([OTHER, *amounts], ["6222****0026", *amounts], ["小计", *amounts, "", "", "", "账号：" + OTHER], ["账号：" + OTHER, *amounts],
+                 ["小计", "", "", "150.00", "30.00", OTHER], ["小计", "", "", "账号：" + OTHER, "150.00", "30.00"],
+                 ["李四", "", "", "账号：" + OTHER, "150.00", "30.00"], ["", "", "", "6222****0026", "150.00", "30.00"]):
+        for heading in ([], [SPLIT_HEAD]):
+            assert owners(head, SPLIT_HEAD, *rows, line, *heading, *split_rows("—", day=5)) == {}, line
     for word in ("总计", "累计", "分户小计", "本户合计", "李四"):
         for number, ok in ((OTHER, 0), (CARD, 6)):
             line = [word, *amounts, "", "", "账号：" + number]
             assert parsed(head, SPLIT_HEAD, *rows, line, *split_rows("—", day=5))["stats"]["ok"] == ok, line
-    # Written close together, it falls into a money column.
-    for line in (["小计", "", "", "150.00", "30.00", OTHER], ["小计", "", "", "账号：" + OTHER, "150.00", "30.00"],
-                 ["李四", "", "", "账号：" + OTHER, "150.00", "30.00"], ["", "", "", "6222****0026", "150.00", "30.00"]):
-        assert parsed(head, SPLIT_HEAD, *rows, line, *split_rows("—", day=5))["stats"]["ok"] == 0, line
     signed = ["交易时间", "本方账号", "收付标志", "交易金额", "余额", "对方账号", "对方户名"]
     flows = [["2024-01-0%d 10:00:00" % day, "", flag, "10.00", "%d.00" % balance, OTHER, "甲"]
              for day, flag, balance in ((1, "收", 110), (2, "支", 100), (3, "收", 110), (4, "支", 100))]
