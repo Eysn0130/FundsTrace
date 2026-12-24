@@ -533,6 +533,15 @@ def test_a_move_inside_one_account_counts_on_the_end_the_product_counts():
             return [{"id": 7, "payer_account": payer, "payee_account": payee}] if "effective_flows" in sql else [dict(row)]
         plain.records = tool.load_source(query, 1, "s", receipt).records
         assert codes(item, plain) == ({code} if code else set())
+        twins = tool.load_source(lambda sql, params: query(sql, params) * (1 if "effective_flows" in sql else 2), 1, "s", receipt).records
+        assert twins[0].get("counted") == twins[1].get("counted") == plain.records[0].get("counted")      # 判重的行与计入的行同一笔
+    # 付款、收款两栏的表没有标志，方向看本方写在哪一栏
+    ends = "交易时间,本方账号,付款账号,收款账号,交易金额,账户余额"
+    for cells, counted, code in (("SYN-A1,,", "in", "direction"), ("SYN-A1,,", "out", None), ("SYN-A1,SYN-A1,", None, "peer_account:side")):
+        item, plain = registered(table(PLAIN, ROW), payer_account="SYN-A1", payee_account="SYN-A1", counted=counted)
+        [item] = tables(item.member, table(ends, f"2026-01-02 10:00:00,SYN-A1,{cells}10.00,90.00"))
+        report = tool.reconcile([item], {}, plain)
+        assert (code in {*report.wrong, *report.unverified}) if code else not {"direction", "both_ends_same_account"} & {*report.wrong}, code
 
 
 def test_a_pair_in_one_table_does_not_hide_a_merge_across_files():

@@ -1546,6 +1546,8 @@ def _compare_accounts(report, region, record, out, wrong):
     same = own and record["payer_account"] and record["payer_account"] == record["payee_account"] and (_side(out) or out.minus)
     if same and not record.get("counted"):
         wrong("both_ends_same_account")     # 收付两边各算一次，方向也看不出
+    elif same and not out.direction and _side(out) and record["counted"] != _side(out):
+        wrong("direction")
     for role in ("payer", "payee") if ends else ():
         cells, stored = getattr(out, role), record[f"{role}_account"] or ""
         if not stored:
@@ -1571,6 +1573,8 @@ def _compare_accounts(report, region, record, out, wrong):
     elif _numbers(out.own):
         wrong("own_account_dropped")
     if ends:
+        if own and record["payer_account"] == record["payee_account"] and not (_side(out) or out.minus):
+            report.add("unverified", "peer_account:side")      # 两栏写的都是本方，又没有标志
         return
     side = _direction(record)
     if side is None:
@@ -2137,12 +2141,15 @@ def load_source(query, case_id, source_id, receipt):
         if isinstance(row["trade_time"], str):
             row["trade_time"] = dt.datetime.fromisoformat(row["trade_time"])
         row["source_row"] = int(row["source_row"])
-    if inside := {row["flow_id"]: row for row in records if row["payer_account"] and row["payer_account"] == row["payee_account"]}:
-        # 本账户内部的一笔：登记留着两端，产品计收付时只算一头的，按那一头核
-        for ends in query("select id, payer_account, payee_account from effective_flows where case_id=? and id in (select f.id from flows f "
-                          "where f.case_id=? and f.payer_account=f.payee_account)", [int(case_id)] * 2):
-            if ends["id"] in inside and bool(ends["payer_account"]) != bool(ends["payee_account"]):
-                inside[ends["id"]]["counted"] = "out" if ends["payer_account"] else "in"
+    inside = [row for row in records if row["payer_account"] and row["payer_account"] == row["payee_account"]]
+    if inside:
+        # 本账户内部的一笔：登记留着两端，产品计收付时只算一头的，按那一头核。同一笔可有几条登记（判重的行）
+        case = int(case_id)
+        counted = {ends["id"]: "out" if ends["payer_account"] else "in" for ends in query(
+            f"select id, payer_account, payee_account from case_effective_flows({case}) where id in (select f.id from flows f "
+            "where f.case_id=? and f.payer_account=f.payee_account)", [case]) if bool(ends["payer_account"]) != bool(ends["payee_account"])}
+        for row in inside:
+            row["counted"] = counted.get(row["flow_id"])
     summary = receipt.get("table_summary") or {}
     documents = []
     for document in summary.get("documents") or ():
