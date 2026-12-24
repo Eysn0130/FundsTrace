@@ -101,6 +101,8 @@ def _read(snap, page, limit):
                 where s.disposition in ('imported','duplicate') and {predicate}
                 order by l.flow_no,s.source_id,s.record_no"""
             params.extend(page.group)
+            if snap.unread:
+                snap.clocks([row[0] for row in snap.connection.execute(sql + " limit ? offset ?", [*params, limit + 1, page.offset]).fetchall()])
         cursor = snap.connection.execute(sql + " limit ? offset ?", [*params, limit + 1, page.offset])
         return [d[0] for d in cursor.description], cursor.fetchall()
 

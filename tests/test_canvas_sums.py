@@ -392,7 +392,7 @@ def test_every_sum_equals_the_canvas_relation_by_relation(client, make_case, see
             graph = client.get("/api/graph", params={"case_id": cid}).json()
             shown = {(edge["source"], edge["target"]): (edge["cnt"], reference.money(edge["amount_totals"])) for edge in graph["edges"] if edge["cnt"]}
             got, total = defaultdict(lambda: [0, {}]), [0, defaultdict(int)]
-            for one in canvas_sums.edges(snap, chosen):
+            for one in canvas_sums.edges(snap, *(("flow_no in (select unnest(?::bigint[]))", [chosen]) if chosen else ())):
                 cents = None if one.amount is None else int(one.amount * 100)
                 total[0] += one.count
                 total[1][one.currency] += cents
@@ -511,8 +511,53 @@ def test_odd_and_missing_currencies_and_amounts_are_the_canvass_too(client, two)
         for one in edges:
             got[one.payer, one.payee, one.currency] = None if one.amount is None else f"{one.amount:.2f}"
         assert got == want and sum(one.count for one in edges) == sum(edge["cnt"] for edge in graph["edges"])
-        labelled = canvas_sums.edges(snap, [row["id"] for row in rows], ["x"] * len(rows))
+        labelled = canvas_sums.edges(snap, label="month")
         assert {(one.payer, one.payee, one.currency, one.count, one.amount) for one in labelled} == {
             (one.payer, one.payee, one.currency, one.count, one.amount) for one in edges}
     finally:
         snap.close()
+
+
+def test_no_sum_is_taken_from_the_ends_of_an_earlier_revision(client, two):
+    track(db, two, effective(db, two))
+    before = case_database.snapshot(two)
+    assert sum(one.count for one in canvas_sums.edges(before)) == 8
+    [group] = client.get("/api/graph", params={"case_id": two}).json()["mirror_pending"]
+    assert decide(client, two, group, "same").status_code == 200
+    for read in (lambda: canvas_sums.edges(before), lambda: canvas_sums.undecided(before, [(1,), (2,)])):
+        with pytest.raises(canvas_sums.Moved):
+            read()
+    after = case_database.snapshot(two)
+    assert after is not before and before.closed and sum(one.count for one in canvas_sums.edges(after)) == 7
+
+
+@pytest.mark.parametrize("seed, proof", [(3, False), (4, True)])
+def test_a_case_kept_as_a_large_one_answers_the_same(client, make_case, monkeypatch, seed, proof):
+    """From a file, with the written clocks read only when they are asked for."""
+    _, files = generate(seed, proof=proof, size=40)
+    cid = make_case(f"Synthetic large {seed}")
+    accepted(client, cid, files, scope_bank=None)
+    given = ({}, {"payer": "本方"}, {"by": "对方"}, {"by": "月份"}, {"clock_from": "09:00", "clock_to": "18:00"}, {"order": "金额从大到小", "limit": 5})
+
+    def read(large):
+        monkeypatch.setattr(case_database, "LARGE", large)
+        case_database.release(cid)
+        said = [asker(cid)(**one) for one in given]
+        snap = case_database.snapshot(cid)
+        assert (snap.store, snap.unread) == (("file", True) if not large else ("memory", False))
+        # A statement of the model's own reads them all.
+        clocks = case_database.query(snap, "select * from source_records order by source_id, record_no").text
+        assert not snap.unread
+        tables = {table: snap.connection.execute(f"select * from {table}").fetchall() for table in (
+            *case_database.TABLES, "flow_sides", "parties", "party_numbers", "sided_rows")}
+        return said, clocks, tables
+
+    try:
+        small, large = read(200_000), read(0)
+        assert small == large
+        assert any(row[-1] for row in small[2]["source_records"])
+        folder, path = db.DATA_DIR / "case-query", case_database.snapshot(cid).path
+        case_database.release(cid)
+        assert not [one for one in folder.iterdir() if one.name.startswith(path.name) or one.suffix == ".parts"]
+    finally:
+        case_database.release(cid)
