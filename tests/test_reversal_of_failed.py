@@ -57,3 +57,12 @@ def test_one_failed_payment_answers_one_reversal(client, make_case):
     rows[3][0] = "2030-06-01 09:30:00"
     paired, _, records = _read(client, make_case, rows, HEADERS)
     assert paired == {4} and records[5]["disposition"] == "imported"
+
+
+def test_the_nearest_failure_answers_whichever_way_the_table_is_printed(client, make_case):
+    rows = _rows({}, {})
+    rows.insert(2, [*rows[1]])
+    rows[2][0] = "2030-06-01 09:00:20"
+    _, _, upwards = _read(client, make_case, rows[::-1], HEADERS)
+    [back] = [record for record in upwards.values() if record["details"].get("reversal_role") == "reversal"]
+    assert back["details"]["reversal_pair_row"] == "4"  # That of 09:00:20.

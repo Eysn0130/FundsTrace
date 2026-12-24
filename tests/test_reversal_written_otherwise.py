@@ -84,6 +84,8 @@ def _named(paid, back, number=("", ""), balance=("85.00", "105.00")):
     ("the bank's own subject", (B, "SYNTHETIC"), ("A000000000000000001", "合成待处理汇出汇款")),
     ("the bank itself", (B, "合成乙"), ("A000000000000000002", "合成银行")),
     ("the bank's own business hall", (B, "合成乙"), ("A000000000000000002", "合成银行某地分行营业部")),
+    ("the bank's short name", (B, "合成乙"), ("A000000000000000002", "中国建行")),
+    ("the bank's full name and its branch", (B, "合成乙"), ("A000000000000000002", "合成银行股份有限公司(某地分行)")),
     ("a subject at the end of the name", (B, "合成乙"), ("A000000000000000003", "合成暂收款项")),
     ("a middle part of the name", ("", "某地合成甲乙商贸有限公司"), ("", "合成甲乙商贸")),
 ])
@@ -109,6 +111,8 @@ def test_a_minus_beside_the_payments_flag_takes_a_masked_party_back(client, make
     ("the last digits of the account under another name", ("6200000000000011234", "合成乙"), ("1234", "测试丁"), ("", ""), ("85.00", "105.00")),
     ("a merchant whose name ends like a branch", ("", "合成乙"), ("", "合成证券营业部"), ("", ""), ("85.00", "105.00")),
     ("a place whose name holds a subject", ("", "合成乙"), ("", "合成过渡安置中心"), ("", ""), ("85.00", "105.00")),
+    ("a person whose name ends like a bank's", ("", "合成乙"), ("", "合建行"), ("", ""), ("85.00", "105.00")),
+    ("a company and one of another place", ("", "合成科技有限公司"), ("", "某地合成科技有限公司"), ("", ""), ("85.00", "105.00")),
     ("two banks", ("", "合成甲银行"), ("", "测试乙银行"), ("", ""), ("85.00", "105.00")),
     ("two names, one number, no balance", ("", "合成乙"), ("", "合成丁"), ("SYN-LONG-7", "SYN-LONG-7"), ("", "")),
 ])

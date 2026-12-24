@@ -939,8 +939,9 @@ def _of_failed(facts, failed, ledgers, taken):
                  and (_read(fact, ledgers.majorities) != ledgers.way(back) or fact["sign"] != back["sign"])
                  and _may_be_one(fact, back)]
         if alike:
-            used.add((back["path"], alike[-1]["row"]))
-            found[back["path"], back["row"]] = alike[-1]["row"]
+            row = max(alike, key=_order)["row"]  # The nearest before it, whichever way the table is printed.
+            used.add((back["path"], row))
+            found[back["path"], back["row"]] = row
     return found
 
 
@@ -1244,7 +1245,9 @@ def _one_party(first, second):
 # A subject of the bank's own books named where the counterparty stands, and a bank: no other person's name.
 _SUBJECT = re.compile("(?:汇出|汇入|应解|开出)汇款|待(?:处理|清算|结算|划转|核销|销账|销帐|解付|报解)"
                       "|(?:过渡|暂收|暂付|挂账|挂帐|内部)(?:款项?|资金|科目|专?[户戶]|账户|帐户)?$")
-_BANK = re.compile("(?:银行|支行|分行|分理处|储蓄所|信用社|[工农中建交招]行)(?:.*营业部)?$")
+_BANK = re.compile("(?:银行(?:股份)?(?:有限)?(?:责任)?(?:公司)?|支行|分行|分理处|储蓄所|信用社|^(?:中国)?[工农中建交招]行)(?:.*营业部)?$")
+# A name whole in itself: with a word before it, it names another (南京某某公司 is not 某某公司).
+_WHOLE = re.compile("(?:公司|厂|店|中心|商行|超市|部|院|所|社)$")
 _MASK = re.compile("[*＊×●○□?？某]+")
 
 
@@ -1258,7 +1261,8 @@ def _part_of(one, two, ends=False):
     for part, whole in ((one, two), (two, one)):
         shown = [re.escape(piece) for piece in _MASK.split(part)]
         if (_MASK.search(part) and re.fullmatch(".*".join(shown), whole)
-                or len(part) >= 4 and (whole.startswith(part) or whole.endswith(part) if ends else part in whole)):
+                or len(part) >= 4 and (whole.startswith(part) or whole.endswith(part) if ends else
+                                       part in whole and not (whole.endswith(part) and _WHOLE.search(part)))):
             return True
     return False
 
@@ -1267,7 +1271,8 @@ def _may_be_one(first, second):
     """Whether what two rows write of their counterparty may be one: a side blank, masked, cut short, or naming the
     account itself, a bank or a subject of its books. The account both write in full decides, else the name."""
     names = [_party_text(fact.get("counter_name")) for fact in (first, second)]
-    if (any(map(_SUBJECT.search, names)) or bool(_BANK.search(names[0])) != bool(_BANK.search(names[1]))
+    bare = [re.sub(r"\([^()]*\)", "", name) or name for name in names]
+    if (any(map(_SUBJECT.search, bare)) or bool(_BANK.search(bare[0])) != bool(_BANK.search(bare[1]))
             or any(fact.get("counter") and _party_text(fact["counter"]) in {_party_text(fact.get("own")), _party_text(fact.get("card"))}
                    for fact in (first, second))):
         return True
@@ -1280,7 +1285,6 @@ def _may_be_one(first, second):
     if not all(names):
         return True
     # A note in brackets one side leaves out says nothing; 某某(北京)公司 and 某某(上海)公司 are two.
-    bare = [re.sub(r"\([^()]*\)", "", name) or name for name in names]
     if (bare[0] == names[0]) != (bare[1] == names[1]):
         names = bare
     return names[0] == names[1] or _part_of(*names)
