@@ -222,17 +222,13 @@ def test_cancellation_uses_exact_microseconds_not_source_row_order(client, make_
     job = complete(client, cid, view)
     assert job["stage"] == "done", job
     page = flows(client, cid)
-    # Of one moment the strict pairing proves nothing; in a table the row that says 冲正 still takes back the
-    # payment of its number and amount (2026-12-24).
-    paired = equal and route == "table-directory"
-    assert page["total"] == (3 if route == "table-directory" and not equal else 2 if equal and not paired else 1)
-    assert page["funds"]["observation_count"] == (2 if equal and not paired else 1)
+    assert page["total"] == (3 if route == "table-directory" else 2 if equal else 1)
+    assert page["funds"]["observation_count"] == (2 if equal else 1)
     if route == "table-directory":
         ledger = [item for item in page["items"] if item["source_ledger"]]
-        assert sorted(item["amount"] for item in ledger) == ([] if equal else ["-10.00", "10.00"])
+        assert sorted(item["amount"] for item in ledger) == (["-10.00"] if equal else ["-10.00", "10.00"])
     records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
     assert sum(r["disposition"] == "cancelled" for r in records) == (0 if equal else 2)
-    assert sum(r["reason_code"] == "reversal_pair" for r in records) == (2 if paired else 0)
     package = client.get(f"/api/cases/{cid}/export")
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
     assert restored.status_code == 200, restored.text
@@ -337,3 +333,22 @@ def test_invalid_cancellation_time_cannot_exclude_accepted_money(client, make_ca
     assert page["funds"]["observation_count"] == 2
     records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
     assert not any(r["disposition"] == "cancelled" for r in records)
+
+
+@pytest.mark.parametrize("order", ["member first", "member last"])
+def test_a_table_beside_a_closed_member_in_its_file_excludes_none_of_its_accepted_money(client, make_case, order):
+    # What is decided for the ordinary table, read before or after the member, is not decided for the member.
+    from test_feedback_cancellations import round_trip
+    rows = round_trip()
+    rows[0]["交易时间"], rows[1]["交易时间"], rows[2]["交易时间"] = VALID[0], VALID[1], "2101-01-01 10:00:00.1"
+    member = table("transaction", rows).decode("utf-8-sig")
+    width = member.splitlines()[0].count(",") + 1
+    plain = "".join(",".join(cells + [""] * (width - len(cells))) + "\n" for cells in (
+        ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", "摘要"],
+        ["2030-06-01 09:00:00", "SYN-91", "SYN-92", "7.00", "出", "93.00", "CNY", "转账"]))
+    gap = "," * (width - 1) + "\n"
+    both = member + gap + plain if order == "member first" else plain + gap + member
+    cid = make_case("Synthetic member beside a table")
+    view = preview(client, cid, [("tables.csv", both.encode()), ("readme.txt", b"Synthetic attachment")], scope_bank=None)
+    assert complete(client, cid, view)["stage"] == "done"
+    assert flows(client, cid)["funds"]["observation_count"] == 3
