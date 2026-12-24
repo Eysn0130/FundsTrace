@@ -7,6 +7,7 @@ only accounts and relations whose records changed since they were last written a
 The rule is the canvas's. A payment counts once, on the record funds_projection ranks first among those
 reached, and the same decoders write the totals. Before the first frame the whole window is counted here and
 compared with its drawing. Should they ever differ, ``frame`` answers None and the frame is read as a window is.
+That check sees the window's end only, not what a moment before it states: tests/playback_frames.py compares those.
 An account's name and cards stay those of the window through the playback.
 """
 from bisect import bisect_right
@@ -54,14 +55,23 @@ def frame(body, draw, journal_figures):
     return playback.visible(body, point, journal_figures) if body.scope == "visible" else playback.whole(body, point, journal_figures)
 
 
+def forget(case_id):
+    """Keep nothing of a deleted case."""
+    with _open_lock:
+        for key in [key for key in _open if key[0] == case_id]:
+            del _open[key]
+
+
 def _playback(body, draw, *, again=False):
     from . import analysis_snapshot
-    from .services import book_scope, trace_review
+    from .services import book_scope, trace_review, tracing
     if books := book_scope.active:
         books.require_projection(body.case_id, body.canvas_id)
     key = (body.case_id, body.canvas_id, body.start, body.end, body.include_undated)
-    # Any write to the case or to the canvas's records retires what was read before it.
-    binding = analysis_snapshot.revision(body.case_id), trace_review.canvas_membership(body.case_id, body.canvas_id)
+    # Any write to the case or to the canvas's records retires what was read before it. So does a traced step
+    # decided or left undecided: it changes neither, but marks the subtotal its record stands on.
+    binding = (analysis_snapshot.revision(body.case_id), trace_review.canvas_membership(body.case_id, body.canvas_id),
+               frozenset(item["anchor_id"] for item in tracing.pending_on_canvas(body.case_id, body.canvas_id)))
     with _open_lock:
         found = _open.get(key)
         if found is not None and found.binding == binding and not again:
@@ -145,12 +155,13 @@ class _Playback:
 
     def __init__(self, body, draw, binding):
         self.body, self.binding = body, binding
+        *_, self.anchors = binding
         rows, selected, mirrors, self.summary, date_only = canvas_investigation._load(body, drawing=True)
         drawn = draw(body.case_id, body.canvas_id, body)
-        self.basis, self.policy = self.summary["time_basis"], canvas_investigation._resolution_metadata(body)
+        self.policy, self.date_only = canvas_investigation._resolution_metadata(body), date_only
         # What of the window no point holds: its clock cannot be compared with theirs. A frame, whose records are reached, has none.
         self.summary["other_clock_count"] = self._place(rows, selected, mirrors, date_only)
-        self._read(rows, date_only)
+        self._read(rows)
         self._describe(selected, drawn)
         self.views, self.journals = OrderedDict(), {}
         self.every = _View(self, self.records)
@@ -160,9 +171,9 @@ class _Playback:
 
     def _place(self, rows, selected, mirrors, date_only):
         """When each payment is first in a frame, as the window's own timeline has it."""
-        by_id, stamps, unplaced = {row["id"]: row for row in rows}, set(), 0
-        for row in selected if self.basis != "mixed" else ():
-            stamp = canvas_investigation._first_stamp(row, mirrors, by_id, date_only, self.body.end, self.basis)
+        by_id, stamps, unplaced, basis = {row["id"]: row for row in rows}, set(), 0, self.summary["time_basis"]
+        for row in selected if basis != "mixed" else ():
+            stamp = canvas_investigation._first_stamp(row, mirrors, by_id, date_only, self.body.end, basis)
             if stamp is not None:
                 stamps.add(stamp)
             else:
@@ -170,7 +181,7 @@ class _Playback:
         self.points = sorted(stamps)
         return unplaced
 
-    def _read(self, rows, date_only):
+    def _read(self, rows):
         body = self.body
         source, params = canvas_totals.records(body.case_id, body.canvas_id)
         clause, bounds, _ = transaction_time.window(body.start, body.end, "f")
@@ -180,7 +191,7 @@ class _Playback:
         possible = time_precision.day_only(body.case_id, {
             row["id"]: row["trade_time"] for row in rows
             if row.get("trade_time_utc") is None and row["trade_time"] == midnight}) if midnight is not None else set()
-        self.date_only = date_only | possible
+        self.date_only |= possible
         kind = counterparty.sql_terminal_kind("summary", "channel")
         self.records = db.q_raw(funds_projection.cte(f"""select f.*,(true{condition}) _in_window from ({source}) f
                 where (true{condition}) or f.id in (select unnest(?::bigint[]))""") + f"""
@@ -194,11 +205,12 @@ class _Playback:
             join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
             where f.case_id=? and t.canvas_id=? and not {counterparty.SQL_DRAWABLE}{condition}""",
             [body.case_id, body.canvas_id, *bounds])
-        for row in [*self.records, *self.undrawn]:
-            row["_reached"] = self._reached(row) if row.get("_in_window", True) else None
         inside = {row["id"] for row in self.records if row["_in_window"]}
         observed = [row for row in rows if row["id"] in inside]
+        # The clocks a point is compared with; it is refused where they are several.
         self.clocks = transaction_time.domains(canvas_investigation._on_one_clock(observed, observed))
+        for row in [*self.records, *self.undrawn]:
+            row["_reached"] = self._reached(row) if row.get("_in_window", True) else None
 
     def _reached(self, row):
         """When the frames first hold a record of the window: its time, or its day's end where only the day is proved.
@@ -206,7 +218,7 @@ class _Playback:
         None where no point proves it: another clock than the points', or the day the window ends inside."""
         if row["trade_time"] is None:
             return datetime.min
-        if transaction_time.basis(row) != self.basis:
+        if transaction_time.basis(row) not in self.clocks:
             return None
         if row["id"] not in self.date_only:
             return transaction_time.clock(row)
@@ -225,8 +237,6 @@ class _Playback:
         self.labels = {node["account"]: {key: value for key, value in node.items() if key not in _COUNTED}
                        for node in drawn["nodes"]}
         self.order = {(edge["source"], edge["target"]): number for number, edge in enumerate(drawn["edges"])}
-        self.anchors = {anchor for node in drawn["nodes"] for line in node.get("terminal_subtotals") or ()
-                        for anchor in line.get("trace_anchors") or ()}
         self.postings = bool(source_ledger.selected_rows(case_id, canvas_id=self.body.canvas_id))
         self.tracked = [row["flow_id"] for row in db.q_raw(
             "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, self.body.canvas_id])]
@@ -261,17 +271,15 @@ class _Playback:
         if self.clocks - {transaction_time.point_basis(body.until)}:
             raise HTTPException(422, {"code": "time_basis_incomparable",
                                       "message": "播放时刻须与窗口内记录同为UTC或同为来源壁钟；含有区与未标时区记录的范围不能播放"})
-        if self.basis not in ("unknown", transaction_time.point_basis(body.until)):
-            return datetime.min  # its records of one end only keep another clock than the point: it reaches none
         return transaction_time.utc_bound(body.until) if body.until.tzinfo is not None else body.until
 
     def whole(self, body, point, journal_figures):
         nodes, edges, total, facts = self.every.at(point)
         funds, transactions = total.funds, total.transactions
         transactions.pop("pending_pair_observation_count", None)
-        dated = any(row["trade_time"] is not None for members in facts.values() for row in members)
+        bases = transaction_time.domains(members[0] for members in facts.values())
         summary = {**self.summary, "selected_count": len(facts), "funds": funds, "transactions": transactions,
-                   "amount_totals": transactions["amount_totals"], "time_basis": self.basis if dated else "unknown",
+                   "amount_totals": transactions["amount_totals"], "time_basis": next(iter(bases), "unknown"),
                    "time_of_day_unknown": self._time_of_day_unknown(body, facts), "other_clock_count": 0}
         found = canvas_investigation.stated(body, summary, self.undrawn_at(point), self.policy)
         edges = self._journals(body, facts, edges, funds, transactions, journal_figures, found)
@@ -293,6 +301,9 @@ class _Playback:
             self.views[key] = view
             while len(self.views) > _MAX_OPEN:
                 self.views.popitem(last=False)
+        if any(bound is not None and bound.tzinfo is not None for bound in (body.start, body.end)) and not any(
+                row["trade_time_utc"] is not None for row in view.records):
+            return None  # nothing here states a zone: the canvas itself says whether the window can be read
         nodes, edges, total, facts = view.at(point)
         funds, transactions = total.funds, total.transactions
         found = {"case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": "visible", **self.policy,
@@ -359,7 +370,7 @@ class _View:
     ``accounts`` it was asked for even where the point has reached none of their records."""
 
     def __init__(self, playback, records, accounts=(), *, alone=False):
-        self.playback, self.alone = playback, alone
+        self.playback, self.records, self.alone = playback, records, alone
         self.facts, self.waiting = defaultdict(list), defaultdict(list)
         # Ranked once: whichever records a point has reached, the first of them stands for the payment.
         for row in sorted(records, key=lambda row: row["_funds_rank"]):

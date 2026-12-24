@@ -97,6 +97,42 @@ def test_a_payment_of_three_records_moves_with_the_records_a_point_has_reached(c
     assert any(edge.get("counted_elsewhere") for edge in after[-1]["edges"])
 
 
+def test_a_subtotal_keeps_the_mark_of_the_undecided_step_that_stands_on_it(client, database, make_case):
+    """Two one-sided records judged one payment, the later one its cash record: a frame between them shows the
+    earlier alone, on another line. Its undecided trace marks that line, also when it became undecided during playback."""
+    case_id = make_case("SYN playback mark")
+    nobody = {"payee_account": "", "payee_name": ""}
+    kept, other = insert(database, case_id, [{"trade_time": "2026-01-01 11:00:00", "channel": "取现", **nobody},
+                                             {"trade_time": "2026-01-01 10:00:00", **nobody}])
+    database.x("insert into same_side_folds select ?,unnest(?::bigint[]),?", [case_id, [kept, other], kept])
+
+    def lines(until):
+        moment = playback_frames.read(client, {"case_id": case_id, "include_undated": False, "until": until}).json()
+        return [(line["label"], line["cnt"], line.get("trace_anchors")) for line in moment["nodes"][0]["terminal_subtotals"]]
+    opened(client, case_id)
+    assert lines("2026-01-01 10:00:00") == [("无对手方支出", 1, None)]
+    # The case's revision and the canvas's records stay as they are.
+    database.x("""insert into trace_pending(case_id,canvas_id,anchor_id,direction,reason,candidate_ids)
+        values (?,0,?,'source','SYN','[]')""", [case_id, other])
+    assert lines("2026-01-01 10:00:00") == [("无对手方支出", 1, [str(other)])]
+    assert lines("2026-01-01 11:00:00") == [("取现", 1, None)]
+    database.x("delete from trace_pending where case_id=?", [case_id])
+    assert lines("2026-01-01 10:00:00") == [("无对手方支出", 1, None)]
+
+
+def test_a_relation_waits_for_a_comparable_clock_once_both_records_are_reached(client, database, make_case):
+    """Two records of one reference on two relations: the second changes what the first relation says of its own."""
+    case_id = make_case("SYN playback reference")
+    ids = insert(database, case_id, [{}, {"trade_time": "2026-01-01 11:00:00", "payee_account": "SYN-C"}])
+    for flow_id in ids:
+        database.x("insert into event_members values (?,?,null,'unknown','time_basis_incomparable',null)", [case_id, flow_id])
+        database.x("""insert into event_observation_cache(case_id,source_id,record_no,reference_key,flow_id,effective,payer_account,
+                payee_account,self_account,currency,amount,trade_time,source_typed,typed_accounts,evidence)
+            values (?,'SYN',?,'SYN-R',?,true,'','','','CNY',1,null,true,true,'')""", [case_id, flow_id, flow_id])
+    first, last = assert_playback(client, case_id, rng=random.Random(6))
+    assert [[edge.get("time_basis_pending") for edge in moment["edges"]] for moment in (first, last)] == [[None], [True, True]]
+
+
 def test_clocks_currencies_and_amounts_that_cannot_be_added_stay_apart(client, database, make_case):
     case_id = make_case("SYN playback clocks")
     nobody = {"payee_account": "", "payee_name": ""}
@@ -120,6 +156,12 @@ def test_clocks_currencies_and_amounts_that_cannot_be_added_stay_apart(client, d
     assert first["edges"][0]["tmin"].endswith("Z")
     # A point on the other clock is refused by both.
     assert playback_frames.read(client, {"case_id": zoned, "until": "2026-01-03 00:00:00"}).status_code == 422
+    # The record that stands for a payment states no time, its other one does: only an undated reading holds both.
+    undated = make_case("SYN playback undated")
+    kept, other = insert(database, undated, [{"trade_time": None}, {}])
+    database.x("insert into same_side_folds select ?,unnest(?::bigint[]),?", [undated, [kept, other], kept])
+    moment = playback_frames.read(client, {"case_id": undated, "until": "2026-01-01 10:00:00"}).json()
+    assert (moment["transaction_count"], moment["funds"]["observation_count"]) == (1, 2)
     mixed = make_case("SYN playback mixed clocks")
     insert(database, mixed, [{}, {"trade_time_utc": "2026-01-01 02:00:00"}])
     assert (opened(client, mixed)["summary"]["time_basis"], opened(client, mixed)["timeline"]) == ("mixed", [])
@@ -135,6 +177,25 @@ def test_source_postings_join_a_filtered_frame_as_they_join_the_filtered_canvas(
     assert playback_frames.view(client, body).json()["source_ledger"]["count"] == 2
 
 
+def test_a_filter_that_leaves_nothing_comparable_is_answered_as_the_canvas_answers_it(client, database, make_case, counted_in_memory):
+    case_id = make_case("SYN playback filter")
+    nobody = {"payer_account": "", "payee_account": "", "payer_name": "", "payee_name": ""}
+    insert(database, case_id, [{"trade_time_utc": "2026-01-01 02:00:00"}, {"payee_account": "", "payee_name": "外一"}])
+    body = {"case_id": case_id, "start": "2026-01-01T00:00:00Z", "until": "2026-01-02T00:00:00Z", "visible_edges": []}
+    leaf, = [node["account"] for node in client.get("/api/graph", params={"case_id": case_id}).json()["nodes"] if node.get("name_leaf")]
+    assert playback_frames.view(client, {**body, "visible_accounts": [leaf]}).status_code == 422
+    assert playback_frames.view(client, {**body, "visible_accounts": ["SYN-A", "SYN-B"], "visible_edges": [
+        {"source": "SYN-A", "target": "SYN-B"}]}).json()["transaction_count"] == 1
+    assert counted_in_memory[0] is None and counted_in_memory[1]
+    counted_in_memory.clear()
+    # A record without an account and without a time of day waits for its day's end, filtered or not.
+    case_id = make_case("SYN playback undrawn")
+    insert(database, case_id, [{}, {"trade_time": "2026-01-01 00:00:00", **nobody}])
+    body = {"case_id": case_id, "until": "2026-01-01 10:00:00"}
+    assert playback_frames.read(client, body).json()["undrawn"]["count"] == 0
+    assert playback_frames.view(client, {**body, "visible_accounts": ["SYN-A"], "visible_edges": []}).json()["undrawn"]["count"] == 0
+
+
 def test_a_change_to_the_case_or_the_canvas_retires_what_a_playback_has_read(client, database, make_case):
     case_id = make_case("SYN playback changes")
     ids = insert(database, case_id, [{}, {"trade_time": "2026-01-01 11:00:00"}, {"trade_time": "2026-01-01 12:00:00"}])
@@ -145,6 +206,9 @@ def test_a_change_to_the_case_or_the_canvas_retires_what_a_playback_has_read(cli
     # The other canvas and another window have their own.
     insert(database, case_id, [{"trade_time": "2026-01-01 11:30:00"}], canvas_id=7)
     assert_playback(client, case_id, start="2026-01-01 11:00:00")
+    assert any(key[0] == case_id for key in canvas_playback._open)
+    assert client.delete(f"/api/cases/{case_id}").status_code == 200
+    assert not any(key[0] == case_id for key in canvas_playback._open)
 
 
 def test_a_frame_draws_nothing_again_and_counts_only_what_its_point_changed(client, database, make_case, monkeypatch):

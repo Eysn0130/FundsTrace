@@ -351,6 +351,8 @@ def delete_case(case_id: int):
     if queue is not None:
         queue.drop_case(case_id)
     result = delete_package_case(case_id)
+    from . import canvas_playback
+    canvas_playback.forget(case_id)
     if queue is not None:
         queue.drop_case(case_id)  # anything queued while the case was being deleted
     # The desktop's knowledge base moves the case's library out at once (to the Recycle Bin via Main).
@@ -1002,7 +1004,10 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
             # A point inside a day has reached, but does not prove, its records with no proved time of day;
             # nor does any point those of the day the window ends inside.
             from . import time_precision
-            unsettled = time_precision.unsettled(case_id, view.until, windowed, params + list(time_params), end=view.end)
+            # Read from the whole canvas: a filter does not decide which records without an account are undrawn.
+            unsettled = time_precision.unsettled(
+                case_id, view.until, f"select f.* from ({canvas_source}) f where true" + (" and (" + time_clause + ")" if time_clause else ""),
+                [*canvas_params, *time_params], end=view.end)
             if unsettled:
                 clauses.append("f.id not in (select unnest(?::bigint[]))")
                 clause_params.append(unsettled)
