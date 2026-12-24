@@ -14,6 +14,7 @@ const slice = (from, to) => {
 };
 const code = slice('function directionQuestionDotHits(', 'function mergeDotHits(')
   + slice('function mergeDotHits(', 'function mirrorJudgmentBinding(')
+  + slice('const DOT_PAINT=', '/* P0-3: a small dot')
   + slice('const MIRROR_DOT_SHAPES', 'function syncGraphEdgeLabels(');
 
 function harness() {
