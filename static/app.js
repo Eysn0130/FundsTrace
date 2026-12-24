@@ -10658,8 +10658,8 @@ function bindUI() {
         ...jsonOpts({ case_id: state.caseId, flow_ids: ids, direction: dir, x, canvas_id: state.canvasId || 0 }) });
       const dirLabel = dir === 'source' ? '来源' : '去向';
       const notMain = (r.skipped_not_main || []).length;
-      const zero = (r.detail || []).filter(d => d.picked === 0 && d.is_main && !['pending', 'retained_until'].includes(d.reason)).length;
-      const kept = (r.detail || []).filter(d => d.reason === 'retained_until').length;
+      const zero = (r.detail || []).filter(d => d.picked === 0 && d.is_main && !['pending', 'retained_until', 'range'].includes(d.reason)).length;
+      const kept = (r.detail || []).filter(d => ['retained_until', 'range'].includes(d.reason)).length;
       const pendingRows = (r.detail || []).filter(d => d.reason === 'pending'), pending = pendingRows.length;
       // Where each dot is: the record's edge, or its own node's subtotal line
       // when it has no counterparty (Mid 4).
