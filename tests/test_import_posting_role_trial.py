@@ -6,6 +6,7 @@ import pytest
 from openpyxl import Workbook
 
 from app.services import desktop_model_trial, imports
+from earlier_program import earlier_program
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 
@@ -217,7 +218,9 @@ def registered_direction(*, marker="借/付", other_owner=False, sign_note=False
     return buffer.getvalue().encode()
 
 
-def registered_ready(client, case, raw=None):
+def registered_ready(client, case, monkeypatch, raw=None):
+    """Prepared as the program before F84 did: today 贷/收 and 借/付 read as 贷 and 借, and the balances read other words."""
+    earlier_program(monkeypatch)
     view = preview(client, case, registered_direction() if raw is None else raw)
     address = f"/api/v1/cases/{case}/imports/{view['import_id']}"
     scope = view["layout_review"]
@@ -226,12 +229,20 @@ def registered_ready(client, case, raw=None):
     return view, address, body
 
 
+def test_two_words_of_one_direction_are_read_and_the_balances_read_other_words(client, make_case):
+    """借贷标志 贷/收 and 借/付 say one thing each (user ruling of 2026-12-24); 借/收 does not, and the balance fell."""
+    for marker in ("借/付", "借/收", "未解释"):
+        view = preview(client, make_case(marker), registered_direction(marker=marker))
+        assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}, marker
+        assert [(row["payer_account"], row["amount"]) for row in view["preview"]] == [("", "15.27"), ("00000001234", "10.11")]
+
+
 @pytest.mark.parametrize("mode", ["rules", "single_qwen", "two_plus_one"])
 def test_registered_direction_rule_appears_on_original_before_action_and_survives_cold_read(
         client, database, make_case, monkeypatch, mode):
     no_models(client, monkeypatch, configured=mode != "rules")
     case = make_case()
-    view, address, body = registered_ready(client, case)
+    view, address, body = registered_ready(client, case, monkeypatch)
     assert view["layout_review"]["members"][0]["header_rows"] == [1]
     assert view["table_summary"]["reason_counts"] == {"invalid_direction": 2}
     notes = client.get(address + "/intake").raise_for_status().json()["source_field_notes"]
@@ -267,7 +278,7 @@ def test_registered_direction_rule_appears_on_original_before_action_and_survive
 def test_source_direction_explanation_preserves_independently_unresolved_currency(client, make_case, monkeypatch):
     no_models(client, monkeypatch, configured=True)
     case = make_case()
-    view, address, _ = registered_ready(client, case, registered_direction(currency="999"))
+    view, address, _ = registered_ready(client, case, monkeypatch, registered_direction(currency="999"))
     notes = client.get(address + "/intake").raise_for_status().json()["source_field_notes"]
     assert any(note["columns"] == [5] and note["rows"] == [2, 3] and "收付已按原件核明" in note["text"] for note in notes)
     assert any(note["columns"] == [3] and note["rows"] == [2, 3] and "币种码表" in note["text"] for note in notes)
@@ -308,7 +319,7 @@ def test_transfer_method_note_on_retained_workbook_does_not_assign_direction(cli
 @pytest.mark.parametrize("marker", ["借/收", "贷/付", "未解释", "转账"])
 def test_registered_direction_rule_withholds_an_incomplete_or_conflicting_table(client, make_case, monkeypatch, marker):
     no_models(client, monkeypatch, configured=True)
-    _, address, body = registered_ready(client, make_case(), registered_direction(marker=marker))
+    _, address, body = registered_ready(client, make_case(), monkeypatch, registered_direction(marker=marker))
     reply = client.post(address + "/layout-review/model-trial", json=body).raise_for_status().json()
     assert reply["state"] == "pending" and reply["reason"] == "source_posting_roles_unproved"
     assert reply["first_calls"] == reply["recheck_calls"] == 0
@@ -322,7 +333,7 @@ def test_registered_direction_rule_withholds_an_incomplete_or_conflicting_table(
 def test_registered_direction_review_is_invalidated_by_new_preview(client, make_case, monkeypatch):
     no_models(client, monkeypatch, configured=True)
     case, wrong_case = make_case("Synthetic direction source"), make_case("Synthetic other direction case")
-    view, address, body = registered_ready(client, case)
+    view, address, body = registered_ready(client, case, monkeypatch)
     endpoint = address + "/layout-review/model-trial"
     body["decision_mode"] = "single_qwen"
     wrong = endpoint.replace(f"/cases/{case}/", f"/cases/{wrong_case}/")
@@ -342,10 +353,10 @@ def test_registered_direction_review_is_invalidated_by_new_preview(client, make_
 def test_registered_direction_with_competing_own_account_or_changed_bytes_does_not_dispatch(client, make_case, monkeypatch):
     no_models(client, monkeypatch, configured=True)
     case = make_case()
-    _, address, body = registered_ready(client, case, registered_direction(other_owner=True))
+    _, address, body = registered_ready(client, case, monkeypatch, registered_direction(other_owner=True))
     response = client.post(address + "/layout-review/model-trial", json=body).raise_for_status().json()
     assert response["first_calls"] == 0 and "source_posting_roles" not in response["packet"]["facts"]
-    view, address, body = registered_ready(client, case)
+    view, address, body = registered_ready(client, case, monkeypatch)
     original = imports._path(view["import_id"], ".csv")
     raw = original.read_bytes()
     changed = raw.replace(b"15.27", b"15.99", 1)
@@ -363,7 +374,7 @@ def test_signed_amount_with_opposite_original_direction_has_no_source_role_recei
     if sign_basis == "signed_header":
         raw = raw.replace("交易金额".encode(), "带符号金额".encode(), 1)
     case = make_case()
-    view, address, body = registered_ready(client, case, raw)
+    view, address, body = registered_ready(client, case, monkeypatch, raw)
     assert view["table_summary"]["reason_counts"] == {"invalid_direction": 2}
     reply = client.post(address + "/layout-review/model-trial", json=body).raise_for_status().json()
     assert reply["state"] == "pending" and reply["first_calls"] == reply["recheck_calls"] == 0

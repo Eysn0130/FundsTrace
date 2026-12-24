@@ -383,7 +383,7 @@ def test_m7_p24_a_declared_row_of_a_card_ledger_follows_its_declaration(client, 
 
 # M8: 是否冲正=是 in split columns looks for its original by D6.
 
-def test_m8_p26_a_marked_split_row_pairs_with_its_original_or_waits(client, make_case):
+def test_m8_p26_a_marked_split_row_pairs_with_its_original_or_counts(client, make_case):
     case_id = make_case("M8 P26")
     headers = ["交易时间", "本方账号", "对方账号", "收入金额", "支出金额", "交易币种", "交易流水号", "是否冲正"]
     view, job = _import(client, case_id, "marked.csv", _csv(headers, [
@@ -393,8 +393,9 @@ def test_m8_p26_a_marked_split_row_pairs_with_its_original_or_waits(client, make
         ["2030-06-01 12:00:00", A, D, "40.00", "", "CNY", "SYN-N3", "是"]]))
     records = _records(client, case_id, view)
     assert {records[row]["reason_code"] for row in (2, 3)} == {"reversal_pair"}
-    assert records[5]["disposition"] == "unresolved" and "amount_sign_question" in records[5]["details"]
-    assert _money_flows(client, case_id) == [(A, C, "30.00")]
+    # Its original is unknown: it counts under its column and says so (2026-12-24).
+    assert records[5]["disposition"] == "imported" and records[5]["details"]["reversal_note"]
+    assert sorted(_money_flows(client, case_id)) == sorted([(A, C, "30.00"), (D, A, "40.00")])
 
 
 # M9: what a summary names, an action or a party, stops no row from counting by its sign (2026-12-24).
@@ -471,18 +472,20 @@ def test_m1_a_placeholder_number_is_no_evidence_for_d6(client, make_case, number
     assert _money_flows(client, case_id) == [(A, B, "20.00"), (B, A, "20.00")]
 
 
-# Review M2: a split row with only its column follows its own balances (L1C).
+# Review M2, since the user ruling of 2026-12-24: the column says the direction.
 
-def test_m2_l1c_a_split_row_without_a_flag_follows_its_same_entry_balances(client, make_case):
-    """收入 35.00 with no flag, balance 135.00 before and 100.00 after: the
-    balance fell, so the row is a 35.00 payment (step 1: the balances come
-    first); D4 item 6 holds only where column and an agreeing flag are both
-    written."""
+def test_m2_l1c_a_split_row_follows_its_column_and_asks_about_its_balances(client, make_case):
+    """收入 35.00, balance 135.00 before and 100.00 after: the balance moved by
+    the same amount the other way. The heading 收入 still says money came in;
+    the row counts so and asks a question instead of turning around."""
     case_id = make_case("M2 L1C")
     headers = ["交易时间", "本方账号", "对方账号", "收入金额", "支出金额", "交易前账面余额", "交易后账面余额", "交易币种"]
     view, job = _import(client, case_id, "l1c.csv", _csv(headers, [
         ["2030-06-01 09:00:00", A, B, "35.00", "", "135.00", "100.00", "CNY"]]))
-    assert _money_flows(client, case_id) == [(A, B, "35.00")]
+    assert _money_flows(client, case_id) == [(B, A, "35.00")]
+    [record] = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
+    assert record["reason_code"] == "transaction_valid"
+    assert json.loads(record["details"]["amount_sign_question"])["field"] == "direction"
 
 
 # Review Low 1: the 409 signature compares currencies too (GC).

@@ -210,7 +210,7 @@ def test_a_number_above_the_header_is_no_row_and_withholds_nothing(cover):
 @pytest.mark.parametrize("unread", [
     {4: ""}, {4: "--"}, {4: "79.50元人民币"}, {4: "人民币79.50元"}, {4: "", 5: ""},   # no amount that can be read
     {0: ""}, {0: "无"}, {0: "2026年7月1日星期三"},                                  # no time that can be read
-    {3: "另"},                                                                     # no direction
+    {3: "另", 5: ""},                                                              # no direction, and no balance that shows it
 ])
 def test_the_note_of_a_row_that_cannot_be_booked_changes_no_other_row(unread):
     """The third row waits for its own cell, whatever its note says; the other five are booked."""

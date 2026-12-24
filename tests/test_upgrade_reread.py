@@ -1986,15 +1986,17 @@ def _records(database, cid):
         [cid])]
 
 
-def test_generation_6_turns_two_differing_first_tier_accounts_pending(client, database, make_case, monkeypatch):
+def test_two_differing_first_tier_accounts_still_count_after_the_re_read(client, database, make_case, monkeypatch):
     text = ("交易时间,交易账号,本端账号,对方账号,交易金额,收付标志,币种\n"
             "2026-03-01 10:00:00,000101,000909,000202,100.00,收,CNY\n"
             "2026-03-01 11:00:00,000101,000101,000303,30.00,支,CNY\n")
     cid = _imported_before_identity_reading(client, database, make_case, monkeypatch, "Synthetic two own accounts", text)
     assert counted(client, cid) == (2, "130.00")
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
-    assert counted(client, cid) == (1, "30.00")
-    assert [reason for _no, _disposition, reason in _records(database, cid)] == ["conflicting_field", "transaction_valid"]
+    # Generation 6 alone turned the row with two own numbers pending; since
+    # generation 35 it counts under the first heading and is only marked.
+    assert counted(client, cid) == (2, "130.00")
+    assert [reason for _no, _disposition, reason in _records(database, cid)] == ["transaction_valid", "transaction_valid"]
     assert status(client, cid)["revert_available"] is True
 
 

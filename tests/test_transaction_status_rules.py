@@ -94,6 +94,11 @@ def test_f49_x20_only_the_captured_part_of_a_pre_authorisation_is_paid(client, m
     assert _totals(_stats(client, case_id)) == {"CNY": "61.00"}
     assert [item["reason_code"] for item in _records(client, case_id, view).values()] == [
         "limit_change", "transaction_valid", "limit_change"]
+    # Neither is dropped in silence: each keeps why it is left out and its question for 2+1.
+    for row in (2, 4):
+        record = _records(client, case_id, view)[row]
+        assert "预授权" in record["details"]["reason"] and _question(record)["field"] == "status"
+        assert {cell["raw"] for cell in _question(record)["cells"]} >= {"预授权冻结" if row == 2 else "预授权解冻", "成功"}
 
 
 def test_f49_x21_a_hold_alone_is_neither_money_nor_pending(client, make_case):
@@ -160,12 +165,11 @@ def test_an_unclear_status_is_settled_by_the_balances_around_it(client, make_cas
     assert _money_flows(client, case_id) == [(OWN, PEER, "100.00"), (OWN, PEER, "30.00"), (PEER, OWN, "500.00")]
 
 
-def test_a_recorded_failure_stands_unless_another_cell_records_a_success(client, make_case):
-    """失败, 未成功 and 拒付 are records of a failure. Beside a second status cell that says 成功, and without a balance
-    that tells, the row counts and is asked about (ruling of 2026-12-24)."""
+def test_a_recorded_failure_stands_whatever_else_the_row_says(client, make_case):
+    """失败, 未成功 and 拒付 are records of a failure, also beside a second status cell that is blank."""
     case_id = make_case("Recorded failures")
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易是否成功", "处理结果"]
-    values = [("失败", ""), ("未成功", ""), ("已拒付", ""), ("成功", "交易失败"), ("", "支付失败"), ("否", ""), ("成功", ""), ("", ""), ("01", "")]
+    values = [("失败", ""), ("未成功", ""), ("已拒付", ""), ("", "交易失败"), ("", "支付失败"), ("否", ""), ("成功", ""), ("", ""), ("01", "")]
     view, job = _import(client, case_id, "failed.csv", _csv(headers, [
         [f"2030-04-01 09:0{number}:00", OWN, PEER, f"{number + 1}.00", "出", "CNY", *value]
         for number, value in enumerate(values)]))
@@ -174,6 +178,56 @@ def test_a_recorded_failure_stands_unless_another_cell_records_a_success(client,
         *["failed_transaction"] * 3, "transaction_valid", *["failed_transaction"] * 2, *["transaction_valid"] * 3]
     assert _question(records[5])["field"] == "status"
     assert _money_flows(client, case_id) == [(OWN, PEER, "4.00"), (OWN, PEER, "7.00"), (OWN, PEER, "8.00"), (OWN, PEER, "9.00")]
+
+
+@pytest.mark.parametrize("first,second", [("成功", "交易失败"), ("失败", "已入账"), ("交易未成功", "交易成功"), ("01", "支付失败"), ("已拒付", "交易成功")])
+def test_a_success_and_a_failure_on_one_row_are_told_by_the_balances(client, make_case, first, second):
+    """The balance moved: counted. It did not: no payment. It cannot tell: counted, with a question."""
+    case_id = make_case("Two columns of the outcome")
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", "交易是否成功", "处理结果"]
+    cells = [("5.00", "500.00", "成功", ""), ("30.00", "470.00", first, second), ("7.00", "470.00", first, second),
+             ("20.00", "450.00", "成功", ""), ("11.00", "", first, second)]
+    view, job = _import(client, case_id, "outcome.csv", _csv(headers, [
+        [f"2030-04-01 09:0{number}:00", OWN, PEER, amount, "出", balance, "CNY", *said]
+        for number, (amount, balance, *said) in enumerate(cells)]))
+    records = _records(client, case_id, view)
+    assert [records[row]["reason_code"] for row in range(2, 7)] == [
+        "transaction_valid", "transaction_valid", "failed_transaction", "transaction_valid", "transaction_valid"]
+    assert [row for row in range(2, 7) if "amount_sign_question" in records[row]["details"]] == [6]
+    assert _question(records[6])["field"] == "status" and "一列写成功、一列写失败" in _question(records[6])["reason"]
+    assert _totals(_stats(client, case_id)) == {"CNY": "66.00"}
+
+
+def test_a_failure_beside_a_reason_or_a_code_is_still_a_failure():
+    for values in ([("交易状态", "失败", "state"), ("失败原因", "余额不足", "reason")], [("交易状态", "失败", "state"), ("失败原因", "0", "reason")],
+                   [("交易状态", "失败", "state"), ("过账状态", "3", "posting")], [("交易状态", "失败", "state"), ("处理结果", "处理中", "state")]):
+        assert table_status.status(values) == "not_happened", values
+
+
+@pytest.mark.parametrize("heading,value,succeeded", [
+    ("是否拒付", "否", False), ("处理状态", "已处理", False), ("处理状态", "处理完成", False), ("处理结果", "有效", False),
+    ("处理结果", "退款成功", False), ("处理结果", "受理成功", False), ("响应信息", "短信发送成功", False), ("响应信息", "上一笔交易成功", False),
+    ("到账标志", "是", True), ("入账标志", "Y", True), ("交易结果", "交易成功(00)", True), ("交易结果", "成功[0000]", True),
+    ("响应信息", "交易成功，已入账", True), ("交易结果", "0000-交易成功", True), ("处理结果", "处理成功", True), ("交易结果", "交易处理成功", True), ("交易结果", "正常", True),
+    ("交易结果", "0000交易成功", True), ("响应信息", "款项已到账", True), ("交易结果", "交易处理完成", False), ("处理结果", "退款:成功", False),
+    ("响应信息", "受理:成功", False), ("响应信息", "冲正成功，已记账", False),
+    ("响应信息", "交易成功，短信已发送", True), ("交易结果", "已受理，交易成功", True), ("响应信息", "交易成功，请勿重复提交", True),
+    ("交易结果", "交易成功，未冲正", True), ("交易结果", "成功，是否冲正：否", True), ("交易结果", "成功：否", False),
+    ("响应信息", "通讯:正常", False),
+    ("响应信息", "审核通过，已入账", True), ("交易结果", "审批通过，支付完成", True), ("交易结果", "已受理，已支付", True), ("交易结果", "未冲正，成功", True),
+    ("交易结果", "0000:正常", True), ("交易结果", "退款成功，已入账", False), ("交易结果", "已受理，处理成功", False), ("交易结果", "审核:成功", False), ("是否失败", "否", True),
+    ("是否成功", "是", True), ("交易结果", "已完成", True)])
+def test_what_beside_a_failure_says_that_the_payment_went_through(heading, value, succeeded):
+    """Without a balance: counted with a question beside a success, no payment beside anything else."""
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易状态", heading]
+    for order in (1, -1):
+        rows = [headers, *([f"2030-04-01 09:0{number}:00", OWN, PEER, f"{number + 5}.00", "出", "CNY", state, value]
+                           for number, state in enumerate(("成功", "交易失败:余额不足", "成功")))]
+        plan = table_import.parse(_csv(*(lambda head, *body: (head, body))(*(row[::order] for row in rows))), suffix=".csv",
+                                  _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
+        [record] = [record for record in plan["records"] if record["source_row"] == 3]
+        assert record["reason_code"] == ("transaction_valid" if succeeded else "failed_transaction")
+        assert ("amount_sign_question" in record["details"]) == succeeded
 
 
 # A blank cell is no record (user ruling of 2026-12-24).
@@ -248,14 +302,14 @@ def test_a_hold_word_is_settled_by_the_balances_in_whatever_column_it_stands(cli
         assert [row for row in records if "amount_sign_question" in records[row]["details"]] == [2], heading
 
 
-def test_without_balances_only_the_banks_type_of_a_row_makes_it_a_hold(client, make_case):
-    """A type cell that is nothing but 冻结 is what the bank says of the row; the same word in the
-    summary leaves the row counted with a question, and a word that denies it asks nothing."""
+def test_without_balances_a_flagged_row_counts_and_only_the_banks_type_asks(client, make_case):
+    """The flag and the sum say that money moved. A type cell that is nothing but 冻结 asks 2+1; the
+    same word in the summary, or in a longer type, says nothing of it (rulings of 2026-12-24)."""
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易类型", "摘要"]
     for number, (kind, summary, reason, asked) in enumerate((
-            ("冻结", "货款", "limit_change", False), ("转账", "冻结", "transaction_valid", True),
+            ("冻结", "货款", "transaction_valid", True), ("转账", "冻结", "transaction_valid", False),
             ("并未冻结", "货款", "transaction_valid", False), ("转账", "无冻结措施", "transaction_valid", False),
-            ("冻结手续费", "", "transaction_valid", True), ("转账", "司法扣划", "transaction_valid", False))):
+            ("冻结手续费", "", "transaction_valid", False), ("转账", "司法扣划", "transaction_valid", False))):
         case_id = make_case(f"Hold without balance {number}")
         view, job = _import(client, case_id, "hold.csv", _csv(headers, [
             ["2026-01-05 09:00:00", OWN, PEER, "5.00", "出", "CNY", kind, summary]]))

@@ -83,8 +83,7 @@ def test_complete_slash_direction_aliases_import_with_monetary_slash_unit(client
     ("currency", "currency", "交易币种", "CNY", "人民币", None),
     ("currency", "currency", "交易币种", "CNY", "USD", "invalid_currency"),
     ("status", "status", "交易状态", "success", "成功", None),
-    # No balance says which of the two holds: the row counts and is asked about (rulings of 2026-12-24).
-    ("status", "status", "交易状态", "success", "failed", None),
+    ("status", "status", "交易状态", "success", "failed", "question"),
 ])
 def test_advanced_mapping_preserves_all_currency_and_status_candidates(client, database, make_case, field, primary, other, selected, value, issue):
     cid = make_case("Synthetic mapped financial candidates")
@@ -96,16 +95,18 @@ def test_advanced_mapping_preserves_all_currency_and_status_candidates(client, d
     assert rechecked.status_code == 200, rechecked.text
     view = rechecked.json()
     assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (
-        (1, 0) if issue is None else (0, 1))
+        (1, 0) if issue in {None, "question"} else (0, 1))
     job = complete(client, cid, view)
     assert job["stage"] == "done", job
-    assert job["result"]["ok"] == (1 if issue is None else 0)
+    assert job["result"]["ok"] == (1 if issue in {None, "question"} else 0)
     rows = database.q_raw("select amount,currency from flows where case_id=?", [cid])
-    if issue is None:
+    record = client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/report").json()["items"][0]
+    # One column that says success and another a failure, with no balance to tell: counted, with a question.
+    assert ('"field":"status"' in record["details"].get("amount_sign_question", "")) == (issue == "question")
+    if issue in {None, "question"}:
         assert rows == [{"amount": Decimal("1.23"), "currency": "CNY"}]
     else:
         assert rows == []
-        record = client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/report").json()["items"][0]
         assert_unresolved(record, issue)
         assert record["flow_id"] is None
 
@@ -404,6 +405,7 @@ def test_public_automatic_financial_import_retains_gaps_reimports_and_package(cl
     assert [record["source_row"] for record in report["items"]] == source_rows
     assert [record["disposition"] for record in report["items"]] == ["imported", "imported", "unresolved", "unresolved", "unresolved"]
     for record, issue in zip(report["items"][2:], ("sign_direction_conflict", "missing_amount", "missing_time")):
+        # 收入 beside a minus: the memo's 退款 no longer names the direction, so the flag and the sign disagree.
         assert_unresolved(record, issue)
         assert (record["flow_id"] is not None) == (issue == "sign_direction_conflict")
     assert client.get(f"/api/v1/cases/{cid}/sources/{source}/file").content == content

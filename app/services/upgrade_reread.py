@@ -151,6 +151,37 @@ from .cases import ServiceError
 #  31  taken by a change that enters main before this one.
 #  32  amount-sign-reading-v6: money that came back in a row writing the payment's
 #      own flag counts as it moved, where the balances of its ledger prove it.
+#  33  posting-identity-v11: a row whose number cells cannot be compared is one more
+#      print of a registered posting when own account, written second, amount,
+#      direction and balance after it are the same and either side has one such row
+#      (31 and 32 belong to changes under way beside this one).
+#  34  amount-sign-reading-v7, posting-statement-reading-v3: a cell of a transaction
+#      gives its own row's value in its own column and states nothing of the table
+#      (currency, unit, sign, receipt, posting); only a status or outcome column
+#      withholds its row, and only by a failure it records that no other one of its row
+#      contradicts with a success (the balances settle those); a refund counts, a
+#      reversal without its original counts, a hold is told by the balances.
+#  35  table-structure-reading-v12 (F84,
+#      user ruling of 2026-12-24): a heading says what its column holds and no
+#      cell changes that. Two columns of one name, bank or posting number that
+#      differ no longer withhold the row: the closest heading is read and both
+#      cells stay. 无, NULL, N/A, - and / are blank cells in status, flag,
+#      currency and amount columns; - is a flag only where the column writes +
+#      too. A two-ended row with one side blank counts with that side blank.
+#      amount-sign-reading-v9: a written flag the balances contradict counts as
+#      written, with a question, unless they prove money held; an income or
+#      expense column says its own direction; 存款 in a direction column is money
+#      received. F85: how an account is written (blank, a name, masked, all
+#      zeros, two own or two other columns that differ) never withholds a row
+#      whose amount, direction and own account or card are read, and no cell
+#      chooses the reading of a table; registered bank layouts included. A query
+#      account or card is the own one whatever merchant or terminal number its row
+#      writes, and a payer or payee cell left blank or written otherwise beside the
+#      ledger's own heading withholds nothing.
+#      posting-identity-v12: two rows that both write a transaction number, or a
+#      balance after the posting, and write them differently are two postings.
+#      A row whose status columns write both a success and a failure is told by its balances,
+#      and counts with a question where they cannot tell.
 #  36  region readings settled at upload (decisions/import_readings.py): units, day orders and heading rows the
 #      whole table bears out; a table lacking only its time or its amount keeps its heading row, so that
 #      column can be asked of the models and chosen by the user. One whose heading row was not found is read again.
@@ -161,12 +192,6 @@ from .cases import ServiceError
 #      whose balance is proved not to move is settled without its direction or status.
 #      A broken posting's remark holds no table; (人民币) or (CNY) in a heading names a currency, no unit.
 #      A blank unit cell is yuan where its column writes nothing or yuan, and waits where it writes another unit.
-#      amount-sign-reading-v7, posting-statement-reading-v3: a cell of a transaction
-#      gives its own row's value in its own column and states nothing of the table
-#      (currency, unit, sign, receipt, posting); only a status or outcome column
-#      withholds its row, and only by a failure it records that no other one of its row
-#      contradicts with a success (the balances settle those); a refund counts, a
-#      reversal without its original counts, a hold is told by the balances.
 #      In a column that asks 是否成功 and writes 1 or 01 for a success, 2 or 02 records none
 #      (amount-sign-reading-v10): the row is not counted unless the balances show that it
 #      moved money. Where no such code stands, only a balance that repeats the one before
@@ -177,7 +202,7 @@ REREAD_GENERATION = 36
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {36: "1ab9d00d2184989aacec6f3d72e99d0f"}
+READINGS_PINNED = {36: "4105f89af540300f6f2b7b2fccc7cc3d"}
 
 
 def readings_digest():
@@ -1920,6 +1945,18 @@ def redrawing(case_id):
         _set(case_id, tracked_digest=_tracked_digest(case_id))
 
 
+@contextlib.contextmanager
+def same_write(case_id):
+    """In the caller's transaction: the revision moves inside for what is derived from the case as its last
+    write left it (which numbers are one ledger, ``account_identity``). Where that write was the re-read, the
+    case still stands as re-read and can be reverted."""
+    row = _row(case_id) or {}
+    stands = row.get("state") == "current" and row.get("write_revision") == analysis_snapshot.revision(case_id)
+    yield
+    if stands:
+        db.x("update case_rereads set write_revision=? where case_id=?", [analysis_snapshot.revision(case_id), case_id])
+
+
 def _message(summary):
     return _summary_text(summary) + ("（含恢复原件后的补读）" if summary.get("restored") else "") + "。"
 
@@ -1941,6 +1978,7 @@ def _summary_text(summary):
 
 def revert(case_id, *, expected_revision):
     """Restore the previous revision exactly, atomically, while the case has not been written since."""
+    from .. import account_identity
     from . import imports
     with db.memory_headroom("upgrade_reread_revert", relieve=True), _rolled_back_cleanly(), db.import_transaction():
         _require_case(case_id)
@@ -1985,6 +2023,9 @@ def revert(case_id, *, expected_revision):
                                 "(select unnest(?::varchar[]))", [case_id, summary.get("sessions", [])]):
             request = {**json.loads(session["request_json"]), imports.UPGRADE_REVERTED_KEY: True}
             db.x("update import_sessions set request_json=? where import_id=?", [imports._json(request), session["import_id"]])
+        # The restored tables hold what was read of the case's ledgers when the snapshot was taken, or
+        # nothing where that reading still waited: read them again under this program.
+        account_identity.read_later(case_id)
         analysis_snapshot.invalidate(case_id)
         _queue_folder(row["snapshot_dir"])
         _set(case_id, state="reverted", declined_generation=REREAD_GENERATION, snapshot_dir=None, restore_due=False,

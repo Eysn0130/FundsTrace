@@ -177,8 +177,9 @@ def test_d6_a_marked_reversal_pairs_with_its_original(client, make_case):
         ["2030-02-01 11:00:00", A, D, "5.00", "CNY", "SYN-M3", "是"]]))
     records = _records(client, case_id, view)
     assert [records[row]["reason_code"] for row in (2, 3)] == ["reversal_pair", "reversal_pair"]
-    assert records[5]["disposition"] == "unresolved" and "amount_sign_question" in records[5]["details"]
-    assert _money_flows(client, case_id) == [(A, C, "30.00")]
+    # A marked row without its original counts by its sign, and shows that its original is unknown (2026-12-24).
+    assert records[5]["disposition"] == "imported" and records[5]["details"]["reversal_note"]
+    assert sorted(_money_flows(client, case_id)) == sorted([(A, C, "30.00"), (D, A, "5.00")])
 
 
 # M4: a ready prepared before the reading is read both ways; a new preview is
