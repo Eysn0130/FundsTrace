@@ -186,3 +186,19 @@ def outside_window(case_id, low, high, *, trace=False):
                 zipfile.BadZipFile, import_originals.ET.ParseError):
             return False
     return True
+
+
+@db.read_lock()
+def originals_stand(case_id):
+    """Whether every source with waiting rows still holds the original they were read from, byte for byte."""
+    sources = db.q_raw("""select distinct r.source_id from import_records r
+        left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+        where r.case_id=? and r.disposition in ('unresolved','review') and o.active is distinct from false""", [case_id])
+    for row in sources:
+        try:
+            imports._source(imports._source_session(case_id, row["source_id"]))
+        except ServiceError as error:
+            if error.status in (404, 409):
+                return False
+            raise
+    return True

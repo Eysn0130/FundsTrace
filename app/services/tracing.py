@@ -962,7 +962,7 @@ def _differ(case_id, watched, *, but=None):
                 "zoned": row["trade_time_utc"] is not None} for row in rows]
     changed += [{"accounts": {account}, "clock": None, "own": None, "zoned": False} for account in sorted(every - {None, ""})]
     if watched["open"] != _open_records(case_id):
-        changed.append({"accounts": {row["account"] for row in _routed(case_id)}, "clock": None, "own": None, "zoned": False, "whole": True})
+        changed += _on_whole_ledgers(case_id)
     # The one thing a step reads of the ledgers of others: whether one may name whom its own row does not.
     from .decisions import trace_route
     if rows := sorted(watched["rivals"] ^ trace_route.rivalled(case_id)):
@@ -1489,14 +1489,18 @@ def _reachable(case_id, requests, changed, gone):
         if gone & set(json.loads(request["drawn_ids"])) or (request["anchor_id"], request["direction"]) in judged:
             found.append((request, anchor, account))
             continue
-        relevant = [item for item in changed if account in item["accounts"]]
+        answered = (request["canvas_id"], request["anchor_id"], request["direction"]) in routed
+        touching = [item for item in changed if account in item["accounts"]]
+        relevant = [item for item in touching if not item.get("whole")]
         if not relevant:
+            if touching and answered:
+                beyond.append((request, anchor, account))
             continue
-        # One of another ledger bears on a whole ledger alone.
-        relevant = [item for item in relevant if not item.get("whole")]
+        # A row that waits is no record of a window: a whole ledger alone is read against it.
+        place = beyond if answered and all(item.get("waiting") for item in relevant) else found
         at = transaction_time.clock(anchor)
         if at is None or any(item["clock"] is None for item in relevant):
-            found.append((request, anchor, account))
+            place.append((request, anchor, account))
             continue
         key = (account, anchor.get("currency") or "")
         if key not in ledgers:
@@ -1572,8 +1576,8 @@ def _reachable(case_id, requests, changed, gone):
             return ((low is None or item["clock"] >= ledger_navigation._shift(low, -slack))
                     and (high is None or item["clock"] < ledger_navigation._shift(high, slack)))
         if any(map(reaches, relevant)):
-            found.append((request, anchor, account))
-        elif (request["canvas_id"], request["anchor_id"], request["direction"]) in routed:
+            place.append((request, anchor, account))
+        elif answered:
             beyond.append((request, anchor, account))
     return found, beyond
 
@@ -1722,17 +1726,24 @@ def _statement_accounts(case_id, batch_id):
 
 
 def _journal_changes(case_id, batch_id):
-    """A new journal gap or changed original support can invalidate a route
-    even if the same observations and displayed endpoints survive."""
+    """The changes a batch makes beside its records: a new journal gap or changed original support can
+    invalidate a route even if the same observations and displayed endpoints survive."""
     if batch_id is None or not db.q_raw("select 1 from trace_requests where case_id=? limit 1", [case_id]):
-        return set()
-    accounts = _statement_accounts(case_id, batch_id)
-    if not db.q_raw("""select 1 from import_records r join import_source_operations o
+        return []
+    change = {"clock": None, "own": None, "zoned": False}
+    found = [{**change, "accounts": accounts}] if (accounts := _statement_accounts(case_id, batch_id)) else []
+    if db.q_raw("""select 1 from import_records r join import_source_operations o
             on r.case_id=o.case_id and r.source_id=o.source_id where r.case_id=? and o.batch_id=?
             and (r.disposition in ('unresolved','review','cancelled','duplicate') or r.reason_code='reversal_pair'
                  or r.disposition='removed' and r.reason_code='flow_deleted') limit 1""", [case_id, batch_id]):
-        return accounts
-    return accounts | {row["account"] for row in _routed(case_id)}
+        found += _on_whole_ledgers(case_id)
+    return found
+
+
+def _on_whole_ledgers(case_id):
+    """A change to what any whole ledger may hold, whosever it is: only the steps such a ledger answers read it."""
+    accounts = {row["account"] for row in _routed(case_id)}
+    return [{"accounts": accounts, "clock": None, "own": None, "zoned": False, "whole": True}] if accounts else []
 
 
 def _routed(case_id):
@@ -1776,7 +1787,7 @@ def _waiting_changed(case_id, batch_id, ties=()):
         if any(row.clock is None and row.ends & numbers for row in rows):
             every.add(account)
         for clock in {row.clock and row.clock.replace(hour=0, minute=0, second=0, microsecond=0) for row in rows}:
-            reached.append({"accounts": {account}, "clock": clock, "own": None, "zoned": False,
+            reached.append({"accounts": {account}, "clock": clock, "own": None, "zoned": False, "waiting": True,
                             "slack": ledger_navigation.WAITING_SLACK + timedelta(days=1)})
     return rederive(case_id, {account for item in reached for account in item["accounts"]}, changed=reached, limit=BATCH_STEP_LIMIT,
                     only={(step["canvas_id"], step["anchor_id"], step["direction"]) for step in steps
@@ -1787,9 +1798,7 @@ def after_import(case_id, batch_id):
     """An import changed these accounts' ledgers: the steps traced on them are decided again (M1).
 
     Returns how many automatically drawn steps it took off the canvas."""
-    changed = changed_records(case_id, "batch_id=?", [batch_id])
-    if guard := _journal_changes(case_id, batch_id):
-        changed.append({"accounts": guard, "clock": None, "own": None, "zoned": False})
+    changed = [*changed_records(case_id, "batch_id=?", [batch_id]), *_journal_changes(case_id, batch_id)]
     return (rederive(case_id, {account for item in changed for account in item["accounts"]}, changed=changed)
             + _waiting_changed(case_id, batch_id, number_ties(case_id, batch_id)))
 
@@ -1807,11 +1816,12 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None, ti
     many automatically drawn steps it took off the canvas (Mid 1 of the review
     of 88545dc)."""
     gone = set(map(int, flow_ids))
-    guard = _journal_changes(case_id, batch_id)
+    beside = _journal_changes(case_id, batch_id)
+    guard = {account for item in beside for account in item["accounts"]}
     if not gone:
-        return (rederive(case_id, guard) if guard else 0) + _waiting_changed(case_id, batch_id, ties)
-    if guard and changed is not None:
-        changed = [*changed, {"accounts": guard, "clock": None, "own": None, "zoned": False}]
+        return rederive(case_id, guard, changed=beside) + _waiting_changed(case_id, batch_id, ties)
+    if changed is not None:
+        changed = [*changed, *beside]
     affected = []
     for row in db.q("select canvas_id,anchor_id,direction,candidate_ids from trace_pending where case_id=?", [case_id]):
         if row["anchor_id"] in gone or gone & set(json.loads(row["candidate_ids"])):

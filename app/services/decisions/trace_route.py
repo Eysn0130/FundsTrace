@@ -21,7 +21,7 @@ from ... import event_resolution, ledger_sequences, source_ledger, table_financi
 from ...table_mapping import ACCOUNT_CARD_FIELDS
 from .. import import_column_decision, import_report, trace_group_evidence, trace_review, tracing
 from ..cases import ServiceError
-from . import card_queue, claims, counterparty_numbers, evidence_trace, import_queue, investigate, pair_assessed, registry
+from . import card_queue, claims, counterparty_numbers, evidence_trace, import_queue, investigate, pair_assessed, pair_books, registry
 
 
 POLICY = "trace-balance-route-v1"
@@ -421,8 +421,11 @@ def _recorded_elsewhere(case_id, ids):
     if not rivals:
         return set()
     own = {row_id: counterparty_numbers.own_numbers(case_id, SimpleNamespace(id=row_id)) for row_id in {item[-1] for item in rivals}}
+    # Only the rivals' own numbers are looked up: the names of every ledger are not needed for one step.
+    names = pair_books.holder_names(case_id, {row[close + "_account"] for row, close, *_ in rivals} - {None, ""})
+    read = SimpleNamespace(case=SimpleNamespace(names=names))
     return {row_id for named, (row, close, *_, row_id) in zip(
-                pair_assessed._naming_others(case_id, [item[:4] for item in rivals]), rivals)
+                pair_assessed._naming_others(read, [item[:4] for item in rivals]), rivals)
             if not (named and all(counterparty_numbers.excludes_own(row[key], own[row_id])
                                   for key in (close + "_account", "raw_" + close + "_account")))}
 
@@ -636,6 +639,27 @@ def _proof(case_id, window, *, share_only=False):
     return proof
 
 
+def _declared_in_order(case_id, ids):
+    """Whether no posting number the sources declare of these records, in this order, speaks against it."""
+    # The ranks of independent balance segments start again at one.
+    # Compare only declared posting numbers within their own source scope.
+    declared = event_resolution._explicit_metadata(case_id, list(ids))
+    previous = {}
+    for row_id in ids:
+        note = declared.get(str(row_id))
+        if not note or note.get("undeclared"):
+            continue
+        if note.get("conflict"):
+            return False
+        if note["posting_order"]:
+            number = int(note["posting_order"])
+            for scope in note["order_scopes"]:
+                if scope in previous and previous[scope] >= number:
+                    return False
+                previous[scope] = number
+    return True
+
+
 def _closed_blocks(case_id, rows):
     """Two printed blocks of the same ledger can meet in time, not on the page.
 
@@ -677,22 +701,8 @@ def _closed_blocks(case_id, rows):
     for pair in (ordered[:2], ordered[2:]):
         if balance_chain._closed({r["id"]: r for r in pair}, evidence) != pair:
             return False
-    # The ranks of independent balance segments start again at one.
-    # Compare only declared posting numbers within their own source scope.
-    declared = event_resolution._explicit_metadata(case_id, list(span))
-    previous = {}
-    for row in ordered:
-        note = declared.get(str(row["id"]))
-        if not note or note.get("undeclared"):
-            continue
-        if note.get("conflict"):
-            return False
-        if note["posting_order"]:
-            number = int(note["posting_order"])
-            for scope in note["order_scopes"]:
-                if scope in previous and previous[scope] >= number:
-                    return False
-                previous[scope] = number
+    if not _declared_in_order(case_id, [row["id"] for row in ordered]):
+        return False
     # All four must be present in each supporting table area. Never splice
     # partially overlapping extracts or two sub-accounts sharing an alias.
     books = {}
@@ -723,6 +733,7 @@ def _rebuilt(case_id, rows, interval):
     state a time zone nobody read. What a closed chain cannot show is money that left and came back: the waiting rows
     and the reversals that post nothing are asked for it here, the other ledgers in `_read` and
     `balance_chain.closed_by_time`, up to the record after the last of these."""
+    from . import pending_clock
     account, currency = key = rows[0]["self_account"], rows[0]["currency"]
     if (set(interval["reasons"]) - _BALANCES_ANSWER or not interval["rows"] or not interval.get("clocks_read", True)
             or any(row["trade_time"] is None for row in rows)):
@@ -748,16 +759,31 @@ def _rebuilt(case_id, rows, interval):
     if len(order) != len(ids):
         return
     clocks = {row["id"]: reach(row) for row in records}
-    span = ledger.span(min(clocks[row_id][0] for row_id in ids), max(clocks[row_id][1] for row_id in ids))
-    if span.state != ledger_sequences.CLOSED or balance_chain.off_chain(case_id, span.keys):
+    low, spent = clocks[ids[0]][0], max(clocks[row_id][1] for row_id in ids)
+    span = ledger.span(min(clocks[row_id][0] for row_id in ids), spent)
+    if span.state != ledger_sequences.CLOSED:
         return
-    low, high = clocks[ids[0]][0], max(clocks[row_id][1] for row_id in span.keys)
+    # The money may have left until the next record: what stands there counts too, one or several of one time.
+    high = min(clock for clock in clocks.values() if clock[0] > spent)[1]
+    prior = ledger.proofs[ids[0]].prior
+    keys = {prior, *span.keys, *(row_id for row_id, clock in clocks.items() if spent < clock[0] <= high)}
+    beside = [row for row in records if row["id"] in keys]
+    if len(beside) != len(keys) or any(
+            row["balance"] is None or min(row["balance"], row["balance"] - balance_chain._signed(row)) < 0 for row in beside):
+        return
+    followers = [row_id for row_id in keys - {prior, *ids} if ledger.proofs[row_id].prior == order[-1]]
+    if (principal_ledger.source_currency_gaps(case_id, account, keys) or balance_chain.off_chain(case_id, keys)
+            or not _declared_in_order(case_id, [prior, *order, *followers])):
+        return
     numbers = {balance_chain.account_key(number) for number in (
         account, *(row["raw_self_account"] for row in records), *ledger_navigation.own_numbers(case_id, account))}
-    if (any((owner is None or owner in numbers) and (unit is None or unit == currency)
-            and (first is None or first <= high and last >= low) for owner, unit, first, last in ledger_navigation._once(
-                ("reversed", case_id), lambda: balance_chain.reversed_apart(case_id)))
-            or ledger_navigation.unposted_may_cancel(case_id, account, currency, low, high)):
+    if any((owner is None or owner in numbers) and (unit is None or unit == currency)
+           and (first is None or first <= high and last >= low) for owner, unit, first, last in ledger_navigation._once(
+               ("reversed", case_id), lambda: balance_chain.reversed_apart(case_id))):
+        return
+    # What the waiting rows write stands only while the originals they were read from do.
+    if (ledger_navigation.unposted_may_cancel(case_id, account, currency, low, high)
+            or not ledger_navigation._once(("waiting originals", case_id), lambda: pending_clock.originals_stand(case_id))):
         return
     found = {row["id"]: row for row in interval["rows"]}
     order = [str(row_id) for row_id in order]

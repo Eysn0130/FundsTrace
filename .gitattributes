@@ -5,6 +5,8 @@
 *.css text eol=lf
 *.html text eol=lf
 *.toml text eol=lf
+*.rs text eol=lf
+native/Cargo.lock text eol=lf
 *.sh text eol=lf
 *.bat text eol=crlf
 *.png binary
