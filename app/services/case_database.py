@@ -836,6 +836,8 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
             yield checked
         except check.Rejected as refused:
             raise QueryError(refused.code, str(refused)) from None
+        except RecursionError:
+            raise QueryError("too_deep", check.TOO_DEEP) from None
         except duckdb.InterruptException:
             if snap.closing:
                 raise QueryError("snapshot_closed", "这份案件数据快照已关闭，请重试。") from None

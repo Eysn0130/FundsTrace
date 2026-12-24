@@ -468,6 +468,16 @@ def test_a_statement_nested_too_deep_is_refused_as_such(cases, terms):
     assert case_database.query(snap, "select count(*) from ledger_rows").rows == ((3,),)
 
 
+def test_a_selection_nested_too_deep_is_refused_as_such(cases):
+    from app.services import case_database_drill
+    snap = case_database.snapshot(cases[0])
+    deep = "select flow_no from ledger_rows where " + "not (" * 300 + "amount > 0" + ")" * 300
+    with pytest.raises(case_database.QueryError) as refused:
+        with case_database.checked_read(snap, deep) as checked, case_database_drill._chosen(snap.connection, checked):
+            pass
+    assert refused.value.code == "too_deep"
+
+
 def test_many_small_sources_and_a_large_one_are_written_in_one_order(cases, monkeypatch):
     def rows():
         snap = case_database.build(cases[0])
