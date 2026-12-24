@@ -148,8 +148,7 @@ from .cases import ServiceError
 #      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
 #  31  taken by a change that enters main before this one.
 #  32  amount-sign-reading-v6: money that came back in a row writing the payment's
-#      own flag is read by the balances: with a reversal named there, neither row
-#      counts; without one both do, the second as the money moved.
+#      own flag counts as it moved, where the balances of a whole ledger prove it.
 REREAD_GENERATION = 32
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
