@@ -89,15 +89,9 @@
       cyclic: selfLoop || visited !== ids.size, largestComponent, undirectedEdgeCount };
   }
   function candidates(input) {
-    const kind = input?.kind || 'auto';
-    if (kind !== 'auto') return [kind];
-    const shape = profile(input);
-    if (!shape.valid || shape.nodeCount < 3) return ['auto'];
-    let alternative = 'dagre';
-    if (shape.maxDegree >= Math.max(4, shape.nodeCount * 0.4) && shape.undirectedEdgeCount <= shape.nodeCount * 1.3) alternative = 'structural';
-    else if (shape.edgeCount > shape.nodeCount * 1.4 || shape.cyclic && shape.nodeCount > 12 ||
-      shape.componentCount > 2 && shape.largestComponent < shape.nodeCount / 2) alternative = 'partition';
-    return ['auto', alternative];
+    // The automatic kernel already weighs its arrangements against each other.
+    // A second engine chosen here would drop the reading direction.
+    return [input?.kind || 'auto'];
   }
   function rectangles(input, result, zoom) {
     const points = new Map(result.nodes.map(node => [node.id, node]));

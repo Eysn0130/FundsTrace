@@ -210,6 +210,53 @@ test('overlapping hits use current G6 painter order within each priority', () =>
   assert.equal(index.pick(10, 10, () => a), a);
 });
 
+test('a hovered amount owns the pointer among the amounts, a selected one over the accounts as well', () => {
+  const index = viewport.createHitIndex();
+  const root = { get: () => null, getChildren: () => order };
+  const group = () => ({ get: key => key === 'parent' ? root : true });
+  const low = group(), high = group(), account = group(), order = [low, high];
+  const item = (container, model = {source:'A'}) => ({getContainer: () => container, getModel: () => model});
+  const shape = parent => ({get: key => key === 'parent' ? parent : true, onCanvasChange(){}});
+  const under = shape(low), over = shape(high), dot = shape(high), ownDot = shape(low), body = shape(account);
+  const lowItem = item(low), highItem = item(high);
+  index.put('under', box(), under, lowItem, 1);
+  index.put('over', box(), over, highItem, 1);
+  const noNativeScan = () => assert.fail('a raised amount needs no native traversal');
+  assert.equal(index.pick(10, 10, () => over), over);
+  try {
+    // Hovered: painted last among the amounts, below every review dot and every account.
+    viewport.raiseLabel(under, 1);
+    assert.equal(index.pick(10, 10, noNativeScan), under);
+    under.isHit = () => false;
+    assert.equal(index.pick(10, 10, noNativeScan), under, 'the plate also covers the blank corners of its box');
+    index.put('dot', box(6, 6, 12, 12), dot, highItem, 3);
+    assert.equal(index.pick(10, 10, noNativeScan), dot, 'review dots are painted after every amount');
+    index.remove('dot');
+    index.put('body', box(), body, item(account, {x:0, y:0}), 2);
+    index.setNodeOrder([account]);
+    assert.equal(index.pick(10, 10, noNativeScan), body, 'hovering never changes what is in front of an account');
+    // Selected: repainted after the accounts with its own review dot.
+    viewport.raiseLabel(under, 2);
+    assert.equal(index.pick(10, 10, noNativeScan), under, 'the picture shows the amount over the account, so the amount is hit');
+    assert.equal(index.pick(60, 60, noNativeScan), under);
+    index.put('dot', box(6, 6, 12, 12), dot, highItem, 3);
+    assert.equal(index.pick(10, 10, noNativeScan), under, 'the dot of another relation lies under the plate');
+    index.remove('dot');
+    // Its own dot sits at the corner of the amount, mostly outside the plate.
+    index.put('under', box(0, 0, 50, 50), under, lowItem, 1);
+    index.put('own-dot', box(45, 0, 59, 14), ownDot, lowItem, 3);
+    assert.equal(index.pick(48, 5, noNativeScan), ownDot, 'on the plate its own dot keeps its target');
+    assert.equal(index.pick(56, 5, noNativeScan), ownDot, 'outside the plate the dot is still in front of the account');
+    ownDot.isHit = () => false;
+    assert.equal(index.pick(56, 5, noNativeScan), body, 'beside the disc the account is hit');
+    assert.equal(index.pick(48, 5, noNativeScan), under);
+    index.remove('own-dot');
+    viewport.raiseLabel(over, 1);
+    assert.equal(index.pick(10, 10, noNativeScan), under, 'the selected amount stays over a hovered one');
+  } finally { viewport.raiseLabel(under, 0); viewport.raiseLabel(over, 0); }
+  assert.equal(index.pick(10, 10, noNativeScan), body, 'once lowered, the account is in front again');
+});
+
 test('visible node groups own the hit in painter order before internal hit priority', () => {
   const index = viewport.createHitIndex();
   const lower = {get:()=>true}, upper = {get:()=>true}, relation = {get:()=>true};
@@ -572,7 +619,12 @@ test('text contrast follows the paper theme without changing glyph metrics or re
   viewport.prepareLabel(text);
   text.fill(ctx);
   assert.equal(calls[0][0],'rgba(24,24,24,.91)');
+  assert.ok(Math.abs(calls[0][1]-13*.36)<1e-9,'the edge is 36% of the glyph size on screen');
   assert.equal(calls[1],'ink');
+  // Larger glyphs stop at five screen pixels, whatever the zoom.
+  text.zoom=2;text.fill(ctx);
+  assert.equal(calls.splice(-2)[0][1],5/2);
+  text.zoom=1;
   // An export paints on white paper while the screen keeps its dark theme.
   viewport.setPrinting(true);
   try { text.fill(ctx); } finally { viewport.setPrinting(false); }
@@ -580,6 +632,77 @@ test('text contrast follows the paper theme without changing glyph metrics or re
   text.zoom=.05;text.fill(ctx);
   assert.equal(calls.length,3);assert.equal(calls[2],'ink');
   assert.deepEqual(text.attrs,{fontSize:13,stroke:null});
+});
+
+test('a hovered amount is painted last among the amounts, a selected one once more after the accounts, never on an export',()=>{
+  const log=[],ctx={save(){},restore(){},fillRect(...box){log.push(['plate',this.fillStyle,...box]);}};
+  class Label {
+    constructor(name){this.name=name;this.cfg={};this.attrs={fontSize:13,stroke:null};this.changes=0;}
+    get(k){return k==='name'?'text-shape':null;}
+    attr(name){return this.attrs[name];}
+    getTotalMatrix(){return [2];}
+    getBBox(){return {minX:10,minY:20,maxX:70,maxY:50};}
+    cacheCanvasBBox(){}
+    onCanvasChange(){this.changes++;}
+    stroke(){log.push(this.name+':edge');}
+    fill(){log.push(this.name+':ink');}
+    draw(context){this.fill(context);}
+  }
+  class Mark{
+    constructor(name,label){this.name=name;this.label=label;this.cfg={};this.changes=0;}
+    get(k){return k==='name'?this.name:null;}
+    cacheCanvasBBox(){}
+    onCanvasChange(){this.changes++;}
+    draw(){log.push(this.label);}
+  }
+  const [under,over,third]=['under','over','third'].map(name=>new Label(name));
+  for(const text of [under,over,third])viewport.prepareLabel(text);
+  const dot=new Mark('funds-mirror-dot','dot'),line=new Mark('funds-label-underline','underline');
+  const accounts={get:k=>k==='className'?'node-container':null,draw(){log.push('accounts');}};
+  const root={getChildren:()=>[layer,accounts]},edges=[];
+  // The first relation carries an underline and a review dot beside its amount.
+  const members=text=>text===under?[line,dot,text]:[text];
+  const layer={get:k=>k==='className'?'edge-container':k==='parent'?root:null,getChildren:()=>edges,
+    draw(context){for(const text of [under,over,third])for(const shape of members(text))shape.draw(context);}};
+  for(const text of [under,over,third]){
+    const group={get:k=>k==='parent'?layer:null,getChildren:()=>members(text)};
+    edges.push(group);
+    for(const shape of members(text)){const get=shape.get.bind(shape);shape.get=k=>k==='parent'?group:get(k);}
+  }
+  for(const group of edges)viewport.layerEdgeLabels({getContainer:()=>group});
+  const ordinary=['underline','under:edge','under:ink','over:edge','over:ink','third:edge','third:ink','dot'];
+  layer.draw(ctx);accounts.draw(ctx);
+  assert.deepEqual(log.splice(0),[...ordinary,'accounts'],'nothing is repainted over the accounts while no amount is raised');
+  const plate=['plate','rgba(24,24,24,1)',10,20,60,30];
+  // Hovered.
+  assert.equal(viewport.raiseLabel(under,1),true);assert.equal(viewport.raiseLabel(under,1),false);
+  assert.equal(under.changes,1,'raising repaints the glyph area once');assert.equal(dot.changes,0);
+  layer.draw(ctx);accounts.draw(ctx);
+  assert.deepEqual(log.splice(0),['over:edge','over:ink','third:edge','third:ink',plate,'under:ink','underline','dot','accounts'],
+    'the plate replaces the glyph edge, covers what lies under it, and the underline follows its amount');
+  // Selected.
+  assert.equal(viewport.raiseLabel(under,2),true);assert.equal(dot.changes,1,'the dot is repainted with it, partly outside the plate');
+  layer.draw(ctx);accounts.draw(ctx);
+  assert.deepEqual(log.splice(0),['over:edge','over:ink','third:edge','third:ink',plate,'under:ink','underline','dot',
+    'accounts',plate,'under:ink','underline','dot'],'after the accounts: plate, amount, underline, then its own review dot');
+  // A relation the layer is not painting in this frame is not painted over the accounts either.
+  edges.shift();accounts.draw(ctx);assert.deepEqual(log.splice(0),['accounts']);edges.unshift(under.get('parent'));
+  viewport.setPrinting(true);
+  try{layer.draw(ctx);accounts.draw(ctx);}finally{viewport.setPrinting(false);}
+  const printed=log.splice(0);
+  assert.equal(printed.some(entry=>Array.isArray(entry)),false,'an exported picture has no plate');
+  assert.ok(printed.includes('under:edge'),'and keeps the ordinary glyph edge');
+  assert.equal(printed.at(-1),'accounts','and nothing over its accounts');
+  assert.equal(viewport.raiseLabel(under,0),true);assert.equal(under.changes,3);assert.equal(dot.changes,2,'lowering clears the dot from the accounts');
+  layer.draw(ctx);accounts.draw(ctx);
+  assert.deepEqual(log.splice(0),[...ordinary,'accounts']);
+  assert.equal(viewport.raiseLabel(null,1),false);
+  // A graph rebuilt while an amount is raised leaves nothing behind.
+  viewport.raiseLabel(under,2);under.destroyed=true;
+  viewport.raiseLabel(over,1);viewport.raiseLabel(over,0);
+  under.destroyed=false;
+  assert.equal(viewport.raiseLabel(under,1),true,'the destroyed amount had been dropped');
+  viewport.raiseLabel(under,0);
 });
 
 test('an exported picture switches both the ink and its edge, and gives the screen theme back',()=>{
