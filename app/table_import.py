@@ -4371,13 +4371,18 @@ def _title_cells(texts, candidates):
     entry_text = {item["index"] for field, items in candidates.items() if field not in _LEDGER_FIELDS
                   for item in items if isinstance(item, dict) and item.get("index") is not None}
     own = {0} - entry_text | {item["index"] for field in _LEDGER_FIELDS for item in candidates.get(field, ())}
-    titled, before = [], ""
+    numbers = _numbers_behind_labels(texts)
+    return [text for index, text in enumerate(texts) if text and index in own and (index in numbers or not _value_cell(text))]
+
+
+def _numbers_behind_labels(texts):
+    """The places of the cells right behind one that ends in 账号 or 卡号: a short number there is an account's, no amount."""
+    places, before = set(), ""
     for index, text in enumerate(texts):
-        # A short number is the account's behind 账号 in the cell before it.
-        if text and index in own and (_ACCOUNT_WORD.search(_compact_text(before)) or not _value_cell(text)):
-            titled.append(text)
+        if text and _ACCOUNT_WORD.search(_compact_text(before)):
+            places.add(index)
         before = text or before
-    return titled
+    return places
 
 
 def _other_number(texts, digits):
@@ -4422,7 +4427,8 @@ def _segment_account(block, current, known, candidates, profile, headers, strict
     """
     lines, another, closed, digits = [], False, False, _account_digits(current)
     for number, texts in block:
-        looked, entry, total = _line_cells(texts, candidates)
+        numbers = _numbers_behind_labels(texts)
+        looked, entry, total = _line_cells(["" if index in numbers else text for index, text in enumerate(texts)], candidates)
         titled = _title_cells(texts, candidates)
         # Cells keep their places, so that a source is cited by them.
         own = [text if text in titled else "" for text in texts]
@@ -4431,7 +4437,9 @@ def _segment_account(block, current, known, candidates, profile, headers, strict
         if (stated or held) and not inside and (not titled or entry and not total):
             # An entry's own text: its payer's words, whatever they name.
             stated, held, texts = None, False, own
-        same = stated and current and table_structure_reading.same_own_number(stated["cell"]["value"], current["cell"]["value"])
+        # Said in an entry's column behind another account's line, it takes nothing back.
+        same = (stated and current and table_structure_reading.same_own_number(stated["cell"]["value"], current["cell"]["value"])
+                and (inside or not any(_account_said(lines, candidates, profile, headers))))
         if stated and not inside and not same:
             # Beside a title, in a column of the entries' text: whose it is cannot be told.
             stated, held, texts, another = None, True, own, True

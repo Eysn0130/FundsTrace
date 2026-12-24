@@ -114,6 +114,17 @@ def test_a_card_right_below_the_heading_is_the_accounts():
     assert owners(TOP, HEAD, ["卡号：" + SECOND], *ONE, *TWO) == of("1", "1")
 
 
+@pytest.mark.parametrize("label", ["账号", "卡号", "账号："])
+def test_a_short_number_behind_its_label_is_no_amount(label):
+    head = ["交易日期", "收入", "支出", "余额", "对方账号", "摘要"]
+    one = [["2026-07-01", "100.00", "", "100.00", PEER, ""], ["2026-07-02", "", "20.00", "80.00", PEER, ""]]
+    two = [["2026-07-03", "50.00", "", "50.00", PEER, ""], ["2026-07-04", "", "5.00", "45.00", PEER, ""]]
+    line = [label, "987654323"]
+    for between in ([line], [line, head]):
+        assert owners(TOP, head, *one, *between, *two) == of("1", "3")
+    assert owners(TOP, head, *one, line) == of("1")
+
+
 def test_every_carrier_reads_the_units_of_a_later_table_alike(client, make_case):
     rows = [[*TOP, *[""] * 5], [*HEAD, ""], [*ONE[0], ""], ["账号：" + SECOND, *[""] * 6], [*HEAD, "单位"],
             [*flow(3, "进", "50.00", ""), "万元"], [*flow(4, "出", "5.00", ""), "万元"]]
