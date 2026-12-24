@@ -251,7 +251,7 @@ def _other_cards(connection, where, scope):
             select case_id,card,min(entity_id) entity,min(number) number,min(bank) bank from (
                 select f.case_id,f.entity_id,f.account_number number,f.bank,unnest(json_extract_string(f.details_json,'$.reliable_cards[*]')) card
                 from resolution_entities f where f.kind='account' and f.bank<>'' and f.account_number<>''""" + where + """)
-            where """ + _whole("card") + """
+            where regexp_full_match(regexp_replace(card,'[\\s-]','','g'),'[0-9]{8,}')  -- written whole: no mask, tail or exponent
             group by case_id,card having count(distinct entity_id)=1
         ), names as (
             select distinct case_id,card,name from (
@@ -317,8 +317,6 @@ def _other_cards(connection, where, scope):
                 and (select count(*) from resolution_entities a where a.case_id=e.case_id and a.account_number=e.number and a.kind='account' and a.bank<>'')=1)
               and not exists(select 1 from _own_heard x where x.case_id=e.case_id and x.number=e.other)
               and not exists(select 1 from _own_heard x where x.case_id=e.case_id and x.number=e.other_key and x.kind='key')
-              and not exists(select 1 from effective_main_accounts a where a.case_id=e.case_id and a.account in (e.own_key,e.entity)
-                and coalesce(trim(a.name),'') not in ('',e.other_name))
               and not exists(select 1 from _own_moves m where m.case_id=e.case_id and m.flow_id=e.id)""")
         for name in ("_own_ends", "_own_heard"):
             connection.execute("drop table " + name)
