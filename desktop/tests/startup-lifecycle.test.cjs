@@ -117,7 +117,7 @@ test('while the startup layer fades, pointer, wheel and keyboard already belong 
   win.contentView = contentView;
   win.isDestroyed = () => false;
   win.getContentBounds = () => ({ width: 960, height: 640 });
-  const page = { focus() { focused += 1; }, isDestroyed: () => false, sendInputEvent(input) { sent.push(input); } };
+  const page = Object.assign(new EventEmitter(), { focus() { focused += 1; }, isDestroyed: () => false, sendInputEvent(input) { sent.push(input); } });
   const local = new EventEmitter();
   local.setPermissionRequestHandler = local.setPermissionCheckHandler = () => {};
   local.webRequest = { onBeforeRequest() {}, onBeforeSendHeaders() {} };
@@ -142,9 +142,10 @@ test('while the startup layer fades, pointer, wheel and keyboard already belong 
   });
   await startup.loaded;
   const layer = views[0].webContents;
-  const press = (y, type = 'mouseDown') => {
+  // As Electron delivers it: no modifiers, whatever is held.
+  const press = (y, type = 'mouseDown', button = 'left') => {
     const event = { prevented: false, preventDefault() { this.prevented = true; } };
-    layer.emit('before-mouse-event', event, { type, button: 'left', clickCount: 1, x: 26, y });
+    layer.emit('before-mouse-event', event, { type, button, clickCount: 1, x: 26, y });
     return event.prevented;
   };
   const wheel = detail => ipcMain.emit(CHANNEL, { sender: layer, senderFrame: layer.mainFrame }, 'wheel', detail);
@@ -168,9 +169,38 @@ test('while the startup layer fades, pointer, wheel and keyboard already belong 
   ipcMain.emit(CHANNEL, { sender: {}, senderFrame: layer.mainFrame }, 'wheel', { x: 400, y: 300, deltaX: 0, deltaY: 120 });
   assert.equal(sent.length, 3, 'only well-formed wheel reports from the layer itself are passed on');
 
+
+  sent.length = 0;
+  press(158); press(190, 'mouseMove', 'none');
+  assert.deepEqual(sent.map(input => input.modifiers), [['leftbuttondown'], ['leftbuttondown']], 'a drag keeps its button while it moves');
+  assert.equal(press(-20 + 44, 'mouseMove', 'none'), true);
+  assert.equal(press(-20 + 44, 'mouseUp'), true, 'a press that began on the page is followed to its release over the title bar');
+  assert.deepEqual([sent[3].type, sent[3].y, sent[3].modifiers], ['mouseUp', -20, []]);
+  assert.equal(press(20, 'mouseMove', 'none'), false);
+  assert.equal(press(20, 'mouseLeave', 'none'), true, 'the page learns that the pointer left it');
+  page.emit('before-input-event', {}, { type: 'keyDown', key: 'Control', control: true });
+  press(158); press(158, 'mouseUp');
+  assert.deepEqual(sent.slice(-2).map(input => input.modifiers), [['control', 'leftbuttondown'], ['control']]);
+  page.emit('before-input-event', {}, { type: 'keyUp', key: 'Control', control: false });
+  const before = sent.length;
+  assert.equal(press(158, 'mouseDown', 'back'), true);
+  assert.equal(press(158, 'mouseUp', 'back'), true);
+  assert.equal(sent.length, before, 'a side button is not turned into a click');
+  press(158, 'mouseDown', 'right');
+  assert.deepEqual(sent.at(-1).modifiers, ['rightbuttondown']);
+
   ipcMain.emit(CHANNEL, { sender: layer, senderFrame: layer.mainFrame }, 'complete');
   assert.equal(await startup.finished, true);
   assert.equal(layer.listenerCount('before-mouse-event'), 0);
+  assert.equal(page.listenerCount('before-input-event') + layer.listenerCount('before-input-event'), 0);
+  const after = sent.length;
   wheel({ x: 400, y: 300, deltaX: 0, deltaY: 120 });
-  assert.equal(sent.length, 3);
+  press(158);
+  assert.equal(sent.length, after);
+});
+
+test('Main tells the startup layer where the business view begins', () => {
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'main.cjs'), 'utf8');
+  assert.match(source, /HEIGHT: TITLEBAR_HEIGHT \} = require\('\.\/window-shell\.cjs'\)/);
+  assert.match(source, /createStartup\(primary, \{[^}]*focusContents: primaryContents, focusTop: TITLEBAR_HEIGHT,/);
 });

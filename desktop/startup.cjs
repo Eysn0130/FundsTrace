@@ -195,6 +195,8 @@ function createStartup(win, { onFailure, contentInset = 0, focusContents = win.w
     contents.removeListener('did-finish-load', sendStage);
     contents.removeListener('did-finish-load', sendAgent);
     contents.removeListener('before-mouse-event', passPointer);
+    contents.removeListener('before-input-event', noteKeys);
+    focusContents.removeListener?.('before-input-event', noteKeys);
     win.removeListener('resize', fit);
     win.removeListener('closed', onClosed);
     contentView.removeListener('bounds-changed', fit);
@@ -204,15 +206,28 @@ function createStartup(win, { onFailure, contentInset = 0, focusContents = win.w
     resolveFinished(completed);
   }
   const onClosed = () => dispose();
-  // While the layer fades, the page under it is already what the user sees and uses, and this layer only draws.
-  // The pointer reaches the top view alone, so what arrives here is handed to that page at its own coordinates
-  // (focusTop is where it begins in the window). Above it is the title bar, which stays this layer's drag region.
+  // While the layer fades, the page under it is the one in use, and this layer only draws. The pointer reaches
+  // the top view alone, so what arrives here is handed to that page at its own coordinates (focusTop is where it
+  // begins in the window). Above it is the title bar, which stays this layer's drag region.
+  // The native event carries neither the keys nor the buttons held, so both are kept here: without them a drag
+  // reads as a hover and a Ctrl-click as a plain click.
+  const BUTTONS = ['left', 'middle', 'right'], KEYS = ['shift', 'control', 'alt', 'meta'];
+  const pressed = new Set();
+  let keys = [];
+  const noteKeys = (_event, input) => { keys = KEYS.filter(key => input?.[key] === true); };
   function passPointer(event, mouse) {
     if (disposed || !finishing || focusContents.isDestroyed()) return;
+    const button = mouse.button ?? 'none';
+    // A side button would arrive below as a left click.
+    if (button !== 'none' && !BUTTONS.includes(button)) { event.preventDefault(); return; }
     const y = mouse.y + contentInset - focusTop;
-    if (y < 0) return;
+    // A press that began on the page is followed to its release wherever that is, and the page always learns
+    // that the pointer left it.
+    if (y < 0 && !pressed.size && mouse.type !== 'mouseLeave') return;
     event.preventDefault();
-    focusContents.sendInputEvent({ ...mouse, y });
+    if (mouse.type === 'mouseDown') pressed.add(button);
+    if (mouse.type === 'mouseUp') pressed.delete(button);
+    focusContents.sendInputEvent({ ...mouse, y, modifiers: [...keys, ...BUTTONS.filter(held => pressed.has(held)).map(held => `${held}buttondown`)] });
     // A press lands on this layer's surface and would take the keyboard with it.
     if (mouse.type === 'mouseDown') focusContents.focus();
   }
@@ -287,6 +302,8 @@ function createStartup(win, { onFailure, contentInset = 0, focusContents = win.w
       finishTimer = setTimer(() => { dispose(); onFailure(); }, 10_000);
       finishTimer.unref?.();
       contents.on('before-mouse-event', passPointer);
+      contents.on('before-input-event', noteKeys);
+      focusContents.on?.('before-input-event', noteKeys);
       // The keyboard goes to the page from here on, not only once the fade has ended.
       if (!win.isDestroyed() && !focusContents.isDestroyed()) focusContents.focus();
       contents.send(CHANNEL, 'ready');
