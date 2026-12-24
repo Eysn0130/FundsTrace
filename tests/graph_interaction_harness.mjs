@@ -2440,6 +2440,31 @@ function layoutFailureScene(kind='dagre',options={}) {
   return{...f,workers,tasks,kernel,geometry,calculate,begin,quiet};
 }
 
+test('the layout knows which line shape carries the amounts, and a new shape is first spaced in its own direction',async()=>{
+  const f=layoutFailureScene('auto'),run=async()=>{const from=f.tasks.length,pending=f.h.element('#btnRelayout').onclick();
+    for(let pass=0;pass<60;pass++){await new Promise(resolve=>setImmediate(resolve));
+      for(const task of f.tasks.slice(from))if(task.message.task==='layout'&&!task.done){task.done=true;task.worker.deliver(f.calculate(task.message.input),{},task);}}
+    await f.drain(pending);return f.tasks.slice(from).filter(task=>task.message.task==='layout').map(task=>task.message.input);};
+  f.state.graph.getNodes().forEach((node,at)=>{node.model.x+=at*37;});f.h.run('savePositions()');
+  assert.equal((await run())[0].straight,false);assert.equal(f.state.graphView.arranged.straight,false);
+  f.state.edgeType='line';const inputs=await run();
+  assert.equal(inputs[0].straight,true);assert.equal(inputs[0].direction,'LR');
+});
+
+test('a spacing nobody asked for that fails says nothing, and never takes back a camera the user moved meanwhile',async()=>{
+  for(const moved of [false,true]){
+    const f=layoutFailureScene('auto');let fits=0;f.env.fitGraph=()=>{fits++;};
+    f.state.graphView.cameraFit={fits:true,zoom:1,width:1100,height:700,matrix:Array.from(f.state.graph.get('group').getMatrix())};
+    const places=JSON.stringify(f.coords()),pending=f.h.run('relayout(true,false,state.layout,null,false,true)');await f.quiet();
+    assert.equal(f.tasks.length,1);assert.equal(f.h.element('#graphLayoutStatus').textContent||'','');
+    if(moved)f.state.graph.zoomTo(1.7);
+    f.env.FundsGraphLayout={...f.kernel,run:async()=>{throw new Error('synthetic retry failure')}};
+    f.tasks[0].worker.deliver(f.calculate(f.tasks[0].message.input),{quality:null});await f.drain(pending);
+    assert.equal(f.h.run('!!layoutJob'),false);assert.equal(JSON.stringify(f.coords()),places);
+    assert.equal(f.h.element('#graphLayoutStatus').textContent||'','');assert.equal(fits,moved?0:1);
+  }
+});
+
 test('repeating the layout command turns the reading direction, and undo returns both the places and the direction',async()=>{
   const f=layoutFailureScene('auto'),run=async()=>{const from=f.tasks.length,pending=f.h.element('#btnRelayout').onclick();
     for(let pass=0;pass<60;pass++){await new Promise(resolve=>setImmediate(resolve));
@@ -2454,6 +2479,31 @@ test('repeating the layout command turns the reading direction, and undo returns
   await f.drain(f.h.element('#btnUndo').onclick());assert.equal(f.state.layoutDirection,'TB');assert.deepEqual(f.coords(),down);
   const moved=f.state.graph.getNodes()[0].model;moved.x+=240;f.h.run('savePositions()');
   await run();assert.equal(f.state.layoutDirection,'TB','a hand-moved canvas keeps its direction');assert.deepEqual(f.coords(),down);
+});
+
+test('a panel beside the canvas refits an untouched picture, and leaves moved accounts and a user camera alone',()=>{
+  const f=contractScene(contractTopologies.cycle),calls=[],h=f.h,container=h.element('#graphContainer'),place={left:400,right:1500};
+  container.getBoundingClientRect=()=>({...place,top:0,bottom:700,width:place.right-place.left,height:700});
+  f.env.relayout=(...args)=>{calls.push(args);};let fits=0;f.env.fitGraph=()=>fits++;
+  const fitted=()=>{const matrix=Array.from(f.state.graph.get('group').getMatrix());
+    f.state.graphView.cameraFit={fits:true,zoom:1,width:1100,height:700,edge:1500,matrix};
+    f.state.graphView.arranged={direction:'LR',kind:f.state.layout,nodes:f.state.graph.getNodes().map(n=>({id:n.model.id,x:n.model.x,y:n.model.y}))};};
+  f.state.layoutDirection='LR';f.state.graphLoading=false;f.state.edgeBendPos={};
+  const settle=(left,right)=>{Object.assign(place,{left,right});container.clientWidth=right-left;return h.run('settleGraphWidth(state.graph,state.graphView)');};
+  fitted();assert.equal(settle(400,1500),'kept','the same canvas changes nothing');
+  assert.equal(settle(700,1500),'kept','dragging the query column on the left is not a panel');
+  assert.equal(settle(400,1020),'respaced');assert.equal(calls[0][4],false,'a panel never turns the reading direction');
+  assert.equal(settle(380,1020),'respaced','the query column may give way together with the canvas');
+  f.state.edgeBendPos={'A=>B':[{x:10,y:20}]};assert.equal(settle(400,1020),'fitted','a bend keeps the accounts it was drawn between');f.state.edgeBendPos={};
+  const layout=f.state.layout;f.state.layout=f.state.graphView.arranged.kind='force';
+  assert.equal(settle(400,1020),'fitted','springs start from where accounts are, so they are never run again unasked');
+  f.state.layout=f.state.graphView.arranged.kind=layout;
+  h.run('exportWorkspace={status:()=>({pending:true})}');assert.equal(settle(400,1020),'busy','a file being written keeps its picture');
+  h.run('exportWorkspace=null');f.state.graphView.edgeGesture={};assert.equal(settle(400,1020),'busy');f.state.graphView.edgeGesture=null;
+  const node=f.state.graph.getNodes()[0].model;node.x+=3;const places=JSON.stringify(f.coords()),runs=calls.length;
+  assert.equal(settle(400,1020),'fitted','even a small move by hand keeps its place');
+  assert.equal(JSON.stringify(f.coords()),places);assert.equal(calls.length,runs);assert.equal(fits,3);
+  f.state.graph.zoomTo(.5);assert.equal(settle(400,1020),'kept','the user owns this camera');
 });
 
 test('a center keeps a readable name on a zoomed-out canvas without touching other text, exports or neighbours',()=>{

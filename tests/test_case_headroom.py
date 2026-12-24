@@ -2,7 +2,7 @@
 import pytest
 
 from app import db, evidence_resolution, mirror_pairs
-from app.services import upgrade_reread
+from app.services import imports, upgrade_reread
 from test_cross_source_support import withdraw
 from test_mirror_pending_groups import LATER, decide, pending, setup
 
@@ -171,7 +171,7 @@ def test_a_large_withdrawal_waits_a_while_for_a_reader_and_then_goes_on(client, 
     policies.clear()
     monkeypatch.setattr(db, "_read_admission", Admission())
     assert withdraw(client, cid, sources[0]) == 200
-    assert waited == [30 if large else 0] and policies
+    assert waited == [imports.READER_WAIT_SECONDS if large else 0] and policies
     # The planner's order is left out of every import; one thread only of a large one.
     assert policies[0][1] == (set() if busy else LARGE_CASE[1])
     assert (policies[0][0] == "1") is (large and not busy)

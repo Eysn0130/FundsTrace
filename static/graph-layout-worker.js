@@ -6,7 +6,7 @@
   function load(task, prepareRoutes = false) {
     const urls = [];
     if (task === 'layout') {
-      if (!root.FundsGraphLayout) urls.push('/static/graph-layout.js?v=directed-1');
+      if (!root.FundsGraphLayout) urls.push('/static/graph-layout.js?v=clear-amounts-1');
       if (!root.FundsGraphLayoutQuality) urls.push('/static/graph-layout-quality.js?v=directed-1');
     }
     if ((task === 'routes' || prepareRoutes) && !root.FundsGraphRouting) urls.push('/static/graph-routing.js?v=even-arcs-1');

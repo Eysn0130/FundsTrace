@@ -340,16 +340,18 @@ def test_known_excluded_parameter_is_keyword_only(database, make_case):
     assert_coverage_branches(database, cid, coverage_value())
 
 
-def test_public_stats_passes_only_the_current_case_count_under_the_same_database_lock(
+def test_public_stats_passes_only_the_current_case_count_in_one_committed_snapshot(
         client, database, make_case, monkeypatch):
     paired, empty = make_case("Synthetic known excluded one"), make_case("Synthetic known excluded zero")
     shared_pair(client, paired)
     expected = {paired: coverage_value(cancelled=2, excluded=1), empty: coverage_value()}
+    for cid in (paired, empty):  # The first read of a case gives it its revision, under the writers' lock.
+        assert client.get(f"/api/v1/cases/{cid}/stats").status_code == 200
     checked = []
     original = cases.import_coverage
 
-    def locked_coverage(case_id, *, known_excluded=None):
-        assert database._lock._is_owned()
+    def snapshot_coverage(case_id, *, known_excluded=None):
+        assert database.in_read_snapshot() and not database._lock._is_owned()
         assert known_excluded == expected[case_id]["excluded_flows"]
         assert original(case_id) == expected[case_id]
         value = original(case_id, known_excluded=known_excluded)
@@ -357,7 +359,7 @@ def test_public_stats_passes_only_the_current_case_count_under_the_same_database
         checked.append((case_id, known_excluded))
         return value
 
-    monkeypatch.setattr(cases, "import_coverage", locked_coverage)
+    monkeypatch.setattr(cases, "import_coverage", snapshot_coverage)
     for cid in (paired, empty, paired):
         response = client.get(f"/api/v1/cases/{cid}/stats")
         assert response.status_code == 200, response.text
@@ -367,7 +369,7 @@ def test_public_stats_passes_only_the_current_case_count_under_the_same_database
 
 def test_public_stats_classifies_wide_journal_notes_before_coverage_windows(
         client, database, make_case, monkeypatch):
-    """The public result stays exact; WINDOW must retain classified columns only.
+    """The public result stays exact; no WINDOW ranks the records, and only an unresolved one's notes are read.
 
     Direct schema-valid journal history is intentional: this tests an existing
     stored case reader, not a new parser-admission rule. Existing tests above
@@ -444,11 +446,14 @@ def test_public_stats_classifies_wide_journal_notes_before_coverage_windows(
 
     nodes = list(_measured_operators(measured_plan(plan)))
     windows = [node for node in nodes if node.get("operator_type") == "WINDOW"]
-    assert windows, "the physical-history priority and conflict windows must actually execute"
-    assert max(node["operator_cardinality"] for node in windows) == size + 2
-    assert any("details_json" in str(node.get("extra_info", {}).get("Projections", ""))
-               for node in nodes if node.get("operator_type") == "TABLE_SCAN"), \
-        "the wide source notes must still be read to classify the conflict marker"
+    assert windows and max(node["operator_cardinality"] for node in windows) == 1, \
+        "the sources are ranked, not each of their records"
+    noted = [node["operator_cardinality"] for node in nodes if node.get("operator_type") == "TABLE_SCAN"
+             and "details_json" in str(node["extra_info"].get("Projections", "")) and "'unresolved'" in str(node["extra_info"].get("Filters", ""))]
+    assert noted == [1], "the wide source notes are read to classify the conflict marker, and no other record's"
+    assert not [node for node in nodes if node.get("operator_type") == "TABLE_SCAN" and node["operator_cardinality"] > 1
+                and "details_json" in str(node["extra_info"].get("Projections", ""))
+                and "case_id" in str(node["extra_info"].get("Filters", ""))], "the notes are not read with the records of the case"
     wide_windows = [node["extra_info"] for node in windows
                     if any(marker in json.dumps(node.get("extra_info", {})).lower()
                            for marker in ("details_json", "json_extract", "json_value"))]
@@ -521,9 +526,10 @@ def test_public_stats_does_not_hash_build_the_full_wide_journal(client, database
 
     nodes = list(_measured_operators(measured_plan(plan)))
     windows = [node for node in nodes if node.get("operator_type") == "WINDOW"]
-    assert windows and max(node["operator_cardinality"] for node in windows) == size
-    assert any(node.get("operator_type") == "TABLE_SCAN" and scans_raw_notes(node)
-               and node["operator_cardinality"] == size for node in nodes)
+    assert windows and max(node["operator_cardinality"] for node in windows) == 1
+    assert max(node["operator_cardinality"] for node in nodes if node.get("operator_type") == "TABLE_SCAN") == size
+    assert [node["operator_cardinality"] for node in nodes if node.get("operator_type") == "TABLE_SCAN"
+            and scans_raw_notes(node) and "'unresolved'" in str(node["extra_info"].get("Filters", ""))] == [0]
     wide_builds = []
     for node in nodes:
         if node.get("operator_type") != "HASH_JOIN":
@@ -540,14 +546,14 @@ def test_public_stats_does_not_hash_build_the_full_wide_journal(client, database
         + json.dumps(wide_builds, ensure_ascii=False))
 
 
-def test_public_stats_keeps_money_and_resolution_in_one_locked_read(
+def test_public_stats_keeps_money_and_resolution_in_one_committed_snapshot(
         client, database, make_case, monkeypatch):
-    """A real queued writer cannot splice its new revision into old totals."""
+    """A writer that commits in the middle of the read cannot splice its new revision into old totals."""
     import hashlib
     import json
     import threading
 
-    from app import evidence_resolution
+    from app import analysis_snapshot, evidence_resolution
 
     cid = make_case("Synthetic atomic stats and resolution")
     flow_id = database.q_raw("""insert into flows(case_id,payer_account,payee_account,amount,currency)
@@ -567,9 +573,11 @@ def test_public_stats_keeps_money_and_resolution_in_one_locked_read(
         snapshots.append(summary)
     before, after = snapshots
     database.x("insert into resolution_state(case_id,revision) values (?,?)", [cid, before["revision"]])
+    with database.transaction():
+        analysis_snapshot.invalidate(cid)
 
-    coverage_ready, writer_attempted, writer_done, stop = (threading.Event() for _ in range(4))
-    writer_errors, lock_attempts = [], []
+    coverage_ready, writer_done, stop = (threading.Event() for _ in range(3))
+    writer_errors, committed_inside = [], []
     real_coverage, real_summary = cases.import_coverage, evidence_resolution.summary
 
     def queued_writer():
@@ -577,45 +585,31 @@ def test_public_stats_keeps_money_and_resolution_in_one_locked_read(
             assert coverage_ready.wait(5), "stats never completed the coverage read"
             if stop.is_set():
                 return
-            acquired = database._lock.acquire(blocking=False)
-            if acquired:
-                database._lock.release()
-            lock_attempts.append(acquired)
-            writer_attempted.set()
-            assert not acquired, "the stats reader must still own its lock after coverage"
             with database.transaction():
                 if stop.is_set():
                     return
                 database.x("update flows set amount=2.50 where case_id=? and id=?", [cid, flow_id])
                 database.x("update resolution_state set revision=? where case_id=?", [after["revision"], cid])
-                from app import analysis_snapshot
                 analysis_snapshot.invalidate(cid)
         except BaseException as error:
             writer_errors.append(error)
         finally:
-            writer_attempted.set()
             writer_done.set()
 
-    def coverage_then_release_writer(case_id, *, known_excluded=None):
+    def coverage_then_commit(case_id, *, known_excluded=None):
         value = real_coverage(case_id, known_excluded=known_excluded)
-        assert database._lock._is_owned()
-        if not coverage_ready.is_set():
-            coverage_ready.set()
-            assert writer_attempted.wait(5), "writer never attempted the held lock"
-            assert not writer_errors, repr(writer_errors)
-            assert lock_attempts == [False]
+        assert database.in_read_snapshot()
+        coverage_ready.set()
         return value
 
-    def summary_after_a_possible_commit(case_id):
-        # Only widen an already possible lock-free scheduling gap. A correctly
-        # locked reader never waits for a writer that is blocked on this lock.
-        if not database._lock._is_owned():
-            assert writer_done.wait(5), "writer could not commit in the unlocked summary gap"
-            assert not writer_errors, repr(writer_errors)
+    def summary_after_the_commit(case_id):
+        assert writer_done.wait(5), "the writer waited for the statistics read"
+        assert not writer_errors, repr(writer_errors)
+        committed_inside.append(True)
         return real_summary(case_id)
 
-    monkeypatch.setattr(cases, "import_coverage", coverage_then_release_writer)
-    monkeypatch.setattr(evidence_resolution, "summary", summary_after_a_possible_commit)
+    monkeypatch.setattr(cases, "import_coverage", coverage_then_commit)
+    monkeypatch.setattr(evidence_resolution, "summary", summary_after_the_commit)
     writer = threading.Thread(target=queued_writer, name="synthetic-stats-writer", daemon=True)
     writer.start()
     try:
@@ -636,8 +630,24 @@ def test_public_stats_keeps_money_and_resolution_in_one_locked_read(
         assert all(len(revision) == 32 for revision in generations) and generations[0] != generations[1]
         assert all(value.pop("event_summary") is None for value in values)
         assert values == [expected("1.25", before), expected("2.50", after)]
+        assert committed_inside == [True, True]
     finally:
         stop.set()
         coverage_ready.set()
         writer.join(timeout=5)
         assert not writer.is_alive(), "synthetic writer must be joined before database fixture cleanup"
+
+
+def test_unreadable_notes_do_not_keep_a_case_from_its_coverage(client, database, make_case):
+    cid = make_case("Synthetic unreadable notes")
+    for number, kind in enumerate(("unknown", "archive_record", "table_record")):
+        source = f"synthetic-{number}"
+        database.x("""insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,row_kind)
+            values (?,?,'synthetic.csv','',1,'B','{}','','funds-trace-table-v19',?)""", [source, cid, kind])
+        database.x("""insert into import_members(case_id,source_id,member_path,role,sha256,size_bytes,encoding,row_count)
+            values (?,?,?,'table','',1,'utf-8',1)""", [cid, source, source])
+        database.x("""insert into import_records(case_id,source_id,record_no,member_path,source_row,record_key,disposition,reason_code,details_json)
+            values (?,?,1,?,1,?,'unresolved','conflicting_field',?)""", [cid, source, source, source, ("", "{", "SYN")[number]])
+    response = client.get(f"/api/v1/cases/{cid}/stats")
+    assert response.status_code == 200, response.text
+    assert "'unresolved_records': 2" in str(response.json())

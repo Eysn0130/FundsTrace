@@ -166,7 +166,7 @@ for (const count of [25, 81]) test(`${count}-node large simple SCC cycles close 
 test('multiline amounts on a closed loop clear both accounts they connect', () => {
   for (const direction of ['LR', 'TB']) for (const labelHeight of [13, 37, 52, 200]) for (const count of [4, 5, 8, 13]) {
     const ids = Array.from({ length: count }, (_, i) => `R${String(i).padStart(2, '0')}`);
-    const graph = { ...input(ids.map(id => node(id)), ids.map((id, i) => edge(id, ids[(i + 1) % count], { labelHeight, fontSize: 13 })), 'dagre'), direction };
+    const graph = { ...input(ids.map(id => node(id)), ids.map((id, i) => edge(id, ids[(i + 1) % count], { labelHeight, fontSize: 13 })), 'dagre'), direction, width: 6000, height: 6000 };
     const before = JSON.stringify(graph), result = finish(graph), p = points(result);
     assertSeparated(graph, result, 8);
     for (const e of graph.edges) {
@@ -405,8 +405,9 @@ test('long overhead amounts clear node bodies and multiline branch labels clear 
   const label = { minX: (hp.get('A').x + hp.get('B').x) / 2 - 210, maxX: (hp.get('A').x + hp.get('B').x) / 2 + 210,
     minY: hp.get('A').y - 44, maxY: hp.get('A').y - 8 };
   for (const n of horizontal.nodes) assert.equal(overlaps(label, bounds(hp.get(n.id), { width: n.size, height: n.size })), false);
-  const graph = input(['A', 'B', 'C', 'D', 'E', 'F'].map((id, i) => node(id, { height: 80 + i % 3 * 36, offsetY: 22 + i % 3 * 18 })),
-    [edge('A', 'B'), edge('B', 'C'), edge('D', 'A', { labelWidth: 320, labelHeight: 92 }), edge('A', 'E', { labelWidth: 280, labelHeight: 76 }), edge('F', 'C', { labelWidth: 360, labelHeight: 110 })]);
+  // Full names clear full amounts wherever the canvas has the room.
+  const graph = { ...input(['A', 'B', 'C', 'D', 'E', 'F'].map((id, i) => node(id, { height: 80 + i % 3 * 36, offsetY: 22 + i % 3 * 18 })),
+    [edge('A', 'B'), edge('B', 'C'), edge('D', 'A', { labelWidth: 320, labelHeight: 92 }), edge('A', 'E', { labelWidth: 280, labelHeight: 76 }), edge('F', 'C', { labelWidth: 360, labelHeight: 110 })]), width: 4000 };
   const before = JSON.stringify(graph), result = finish(graph), p = points(result);
   assertSeparated(graph, result, 12);
   for (const e of graph.edges.filter(e => e.labelHeight > 13)) {
@@ -482,6 +483,9 @@ for (const direction of ['LR', 'TB']) test(`${direction}: money that splits and 
 });
 
 test('the order relations arrive in never moves an account, also where relations pass a layer', () => {
+  // Loaded directly: the sandbox makes three hundred cases ten times slower.
+  const own = {}; new Function('globalThis', 'self', readFileSync(new URL('../static/graph-layout.js', import.meta.url), 'utf8'))(own, own);
+  const finish = graph => { const model = own.FundsGraphLayout.simulation(graph); while (model.step()) {} return model.result(); };
   let seed = 7; const random = n => (seed = (seed * 48271) % 2147483647) % n;
   for (let round = 0; round < 300; round++) {
     const n = 4 + random(9), ids = Array.from({ length: n }, (_, i) => `N${10 + i}`), keys = new Set();
@@ -507,4 +511,31 @@ test('tangled centers and long second hops stay within a bounded amount of work'
   const packed = clique(300, 2000), model = own.FundsGraphLayout.simulation(packed); while (model.step()) {}
   const crowded = model.result();
   assert.equal(crowded.nodes.length, 2000); assert.ok(crowded.nodes.every(p => Number.isFinite(p.x) && Number.isFinite(p.y)));
+});
+
+test('a narrow canvas gives up spare room before size, and accounts still never touch', () => {
+  const extent = (graph, result) => { const p = points(result), boxes = graph.nodes.map(n => bounds(p.get(n.id), n));
+    return { width: Math.max(...boxes.map(b => b.maxX)) - Math.min(...boxes.map(b => b.minX)), height: Math.max(...boxes.map(b => b.maxY)) - Math.min(...boxes.map(b => b.minY)) }; };
+  const zoom = (graph, result) => { const e = extent(graph, result); return Math.min(1.6, (graph.width - 48) / e.width, (graph.height - 48) / e.height); };
+  const long = { labelWidth: 155, labelHeight: 32 }, letters = text => [...text].map(id => node(id));
+  const links = text => text.split(' ').map(([a, b]) => edge(a, b, long));
+  const shapes = { chain: [letters('ABC'), links('AB BC')], split: [letters('ABCDEFG'), links('AB AC BD BE CF CG')], ring: [letters('ABCDEFGH'), links('AB BC CD DE EF FG GH HA')],
+    hub: [[node('HUB'), ...Array.from({ length: 19 }, (_, i) => node(`L${10 + i}`))], Array.from({ length: 19 }, (_, i) => edge('HUB', `L${10 + i}`, long))] };
+  // The zoom each shape had in the same canvas before accounts were arranged by direction.
+  const least = { chain: [.602, 1.181], split: [.513, 1.006], ring: [.351, .689], hub: [.365, .716] };
+  for (const [name, [nodes, edges]] of Object.entries(shapes)) for (const direction of ['LR', 'TB']) [344, 629].forEach((width, at) => {
+    const graph = { ...input(nodes, edges), direction, width, height: 672 }, result = finish(graph), p = points(result);
+    assertSeparated(graph, result, 4);
+    // Two in a hundred pay for four clear pixels on both sides of an amount.
+    assert.ok(zoom(graph, result) >= least[name][at] * .98, `${name} ${direction} at ${width}: ${zoom(graph, result)}`);
+    if (name === 'chain' && direction === 'LR') for (const e of edges) assert.ok(p.get(e.target).x - p.get(e.source).x >= 155 + 36 + 8, 'the whole amount stays between the bodies');
+    if (name === 'chain') { const roomy = { ...graph, width: 3000, height: 3000 }; assert.ok(extent(roomy, finish(roomy)).width >= extent(graph, result).width, 'a large canvas uses its room'); }
+  });
+});
+
+test('a deep tree is not drawn as one long column of its last generation', () => {
+  const nodes = Array.from({ length: 150 }, (_, i) => node(`T${String(i).padStart(3, '0')}`)), edges = nodes.slice(1).map((n, i) => edge(nodes[Math.floor(i / 2)].id, n.id));
+  const graph = { ...input(nodes, edges), direction: 'LR', width: 1157, height: 672 }, result = finish(graph), p = points(result), boxes = nodes.map(n => bounds(p.get(n.id), n));
+  assertSeparated(graph, result, 4);
+  assert.ok(Math.max(...boxes.map(b => b.maxY)) - Math.min(...boxes.map(b => b.minY)) < 4000);
 });
