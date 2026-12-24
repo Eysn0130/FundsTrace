@@ -1681,8 +1681,8 @@ def con():
                     with aliases as materialized (select * from card_account_aliases), keyed as (
                     select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
                       {account_keys_sql},
-                      coalesce(nullif(f.payer_bank,''),p.bank) payer_bank,
-                      coalesce(nullif(f.payee_bank,''),q.bank) payee_bank,
+                      coalesce(case when {counterparty.sql_given('f.payer_bank')} then f.payer_bank end,nullif(p.bank,''),f.payer_bank) payer_bank,
+                      coalesce(case when {counterparty.sql_given('f.payee_bank')} then f.payee_bank end,nullif(q.bank,''),f.payee_bank) payee_bank,
                       f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account,
                       c.self_card self_source_card,
                       coalesce(case when pe.card_state='confirmed' then nullif(pe.endpoint_card,'') end,

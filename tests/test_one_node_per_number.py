@@ -405,9 +405,9 @@ def test_a_record_keeps_the_bank_it_writes_and_takes_the_accounts_only_where_it_
     _register(client, cid, (A, CARD))
     accepted(client, cid, [("tx.csv", table("transaction", [transaction(**{
         "交易账号": B, "交易卡号": "", "交易时间": f"2026-01-06 1{number}:00:00", "收付标志": "出", "交易金额": "5.00", "交易余额": "5.00",
-        "交易对手账卡号": CARD, "对手户名": "甲", "对手开户银行": bank, "交易流水号": f"SYN-{number}"}) for number, bank in enumerate(("合成另一银行", ""))]))])
+        "交易对手账卡号": CARD, "对手户名": "甲", "对手开户银行": bank, "交易流水号": f"SYN-{number}"}) for number, bank in enumerate(("合成另一银行", "", "无"))]))])
     assert [row["payee_bank"] for row in database.q_raw(
-        "select payee_bank from effective_flows where case_id=? order by trade_time", [cid])] == ["合成另一银行", "Synthetic bank"]
+        "select payee_bank from effective_flows where case_id=? order by trade_time", [cid])] == ["合成另一银行", "Synthetic bank", "Synthetic bank"]
 
 
 @pytest.mark.parametrize("claims,written,missing", [
@@ -428,3 +428,22 @@ def test_a_ledger_that_writes_the_others_card_lacks_no_record_of_it(claims, writ
     # One record of its own answers one of the other book, not two.
     intervals[key, "unqualified"][timedelta()].append((at, (B, A, "500.00"), 3))
     assert balance_chain._missing_movements(key, at, at, rows, intervals, ()) is True
+
+
+@pytest.mark.parametrize("ledger,own,movement,own_names,names,missing", [
+    # The card is an account with a ledger, too: what it paid A is not what A paid it, from either ledger.
+    (A, (CARD, A), (A, CARD), ("", ""), ("", ""), True), (CARD, (A, CARD), (CARD, A), ("", ""), ("", ""), True),
+    # B's ledger names the card's other holder, A's holder or nobody.
+    (B, (B, CARD), (B, A), ("乙", "戊"), ("乙", "甲"), True), (B, (B, CARD), (B, A), ("乙", "甲"), ("乙", "甲"), False),
+    (B, (B, CARD), (B, A), ("乙", ""), ("乙", "甲"), False)])
+def test_a_record_answers_for_no_movement_the_other_way_or_of_another_holder(ledger, own, movement, own_names, names, missing):
+    from collections import defaultdict
+    from datetime import datetime, timedelta
+
+    from app import balance_chain
+    at, key = datetime(2026, 1, 6, 10), (ledger, "CNY")
+    intervals = balance_chain._Movements(lambda: defaultdict(list))
+    intervals.cards, intervals.names = {CARD: {A, OTHER}}, {1: own_names, 2: names}
+    intervals[key, "own"][timedelta()] = [(at, (*own, "500.00"), 1)]
+    intervals[key, "unqualified"][timedelta()] = [(at, (*movement, "500.00"), 2)]
+    assert balance_chain._missing_movements(key, at, at, [{"trade_time": at, "trade_time_utc": None}], intervals, ()) is missing
