@@ -132,6 +132,62 @@ def test_a_record_that_states_only_its_day_hides_no_gap(client, make_case, day, 
     assert _rules(_case(client, make_case, ours, [R])) == [mirror_mutual.RULE] * folded
 
 
+def _chain(client, make_case, count, gap, lag, whole, cut, blank=False):
+    """Transfers ``gap`` seconds apart, each booked by B ``lag`` seconds after A paid it. Cut: there are count + 1, and
+    each book lacks the one at its own end that leaves the payments beside the receipts of others. Blank: its outermost
+    row there writes no balance."""
+    from datetime import datetime, timedelta
+
+    at = lambda seconds: str(datetime(2041, 3, 15, 10) + timedelta(seconds=seconds))  # noqa: E731
+    cid = make_case("Synthetic chain of transfers")
+    later = {A: int(lag >= gap), B: int(lag < gap)}  # the book that starts after the first transfer; the other ends early
+    for own, peer, sign, late in ((A, B, -43, 0), (B, A, 43, lag)):
+        moves = [(at(gap * (n + (cut and later[own])) + late), peer, sign) for n in range(count)]
+        end = {"first": at(late + 1)} if cut and later[own] else {"last": at(gap * count + late - 1)} if cut else {}
+        rows = _ledger(own, moves, own in whole, **end)
+        if blank:
+            rows[0 if later[own] else -1][7] = ""
+        register(client, cid, book(f"{own}.csv", rows, head=HEAD))
+    return cid
+
+
+@pytest.mark.parametrize("count,gap,lag", [(4, 110, 5), (8, 110, 5), (8, 60, 5), (6, 86400, 86405), (4, 172800, 172805)])
+@pytest.mark.parametrize("whole", [(A, B), (A,), (B,)])
+def test_books_cut_at_either_end_of_a_chain_do_not_lose_a_transfer(client, make_case, count, gap, lag, whole):
+    """Each payment stands beside the receipt of another. One book is whole around the first pairs, the other around
+    the last."""
+    rules = _rules(_chain(client, make_case, count, gap, lag, whole, True))
+    assert mirror_mutual.RULE not in rules
+    # Where both books are whole around the two minutes themselves, the older rule asks no more of them.
+    assert rules == ([] if lag < gap or len(whole) < 2 else ["120s"] * count)
+
+
+@pytest.mark.parametrize("gap,lag,rule", [
+    (130, 100, mirror_mutual.RULE), (170, 60, mirror_mutual.RULE), (86400, 5, mirror_mutual.RULE),
+    (172800, 5, mirror_mutual.RULE), (110, 5, mirror_mutual.GROUP_RULE)])
+@pytest.mark.parametrize("whole", [(A,), (B,)])
+def test_a_chain_one_book_is_whole_around_folds(client, make_case, gap, lag, rule, whole):
+    """As a group where the clocks let a payment exchange its receipt (110 seconds apart)."""
+    assert _rules(_chain(client, make_case, 6, gap, lag, whole, False)) == [rule] * 6
+
+
+def _answer(client, cid, group, ids, verdict):
+    revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
+    response = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
+        "group_key": group["group_key"], "member_ids": list(map(str, ids)), "verdict": verdict,
+        "analysis_revision": revision, "scope": "pair"})
+    assert response.status_code == 200, response.text
+
+
+def test_a_pair_the_user_answered_stays_in_the_chain(client, make_case):
+    """Payments two days apart: the first pair and the last could not have each other's receipts but for the middle."""
+    cid = _chain(client, make_case, 3, 172800, 172805, (A, B), True, blank=True)
+    ids = [row["id"] for row in db.q_raw(
+        "select id from effective_flows where case_id=? and amount=43 order by trade_time", [cid])][2:4]
+    _answer(client, cid, mirror_pairs.groups_for_rows(cid, ids)[0], ids, "same")
+    assert _rules(cid) == ["decided_same"]
+
+
 @pytest.mark.parametrize("written", ["2041-03-19 13:00:00", "2041-03-19"])
 @pytest.mark.parametrize("third,folded", [(True, 0), (False, 1)])
 def test_a_third_book_is_read_as_far_as_the_record_that_carries_the_balance(client, make_case, written, third, folded):
@@ -197,17 +253,10 @@ def test_the_users_answer_stands_over_the_rule_and_back(client, make_case):
     cid = _case(client, make_case, [P], [R])
     ids = [row["id"] for row in db.q_raw("select id from effective_flows where case_id=? and amount=43 order by trade_time", [cid])]
 
-    def answer(group, verdict):
-        revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
-        response = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
-            "group_key": group["group_key"], "member_ids": list(map(str, ids)), "verdict": verdict,
-            "analysis_revision": revision, "scope": "pair"})
-        assert response.status_code == 200, response.text
-
     assert mirror_pairs.rule_pairs(cid, ids)[ids[0]]["statement"].startswith("已按双方互写规则")
-    answer(mirror_pairs.rule_groups(cid, ids)[0], "separate")
+    _answer(client, cid, mirror_pairs.rule_groups(cid, ids)[0], ids, "separate")
     assert _rules(cid) == []
-    answer(mirror_pairs.groups_for_rows(cid, ids)[0], "same")
+    _answer(client, cid, mirror_pairs.groups_for_rows(cid, ids)[0], ids, "same")
     assert _rules(cid) == ["decided_same"]
 
 

@@ -10,7 +10,8 @@ Two different transfers would look the same only if the payer's book lacked this
 book this payment's receipt. So the payer's book must be proved by its balances to lack no row up to
 ``mirror_pairs.WHOLE_REACH`` before the pair, or the payee's up to as long after it; the other may write no
 balances, but not balances that prove a gap; and no other row of the case may speak against the pair
-(``mirror_doubts``). No remark is read, and a pair a user told apart is never folded.
+(``mirror_doubts``). Of several pairs that could have each other's receipts, folded or not, it is one book that is
+whole around them all. No remark is read, and a pair a user told apart is never folded.
 
 Where the clocks let several payments exchange their receipts (v41), each is still one transfer with one of them:
 as many of each stand there, and the one book is whole around them all. They fold together under a code of their
@@ -49,7 +50,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     names = defaultdict(set)
     for row in rows:
         names[row["self_account"]].add(row["payer_name"] if _paying(row) else row["payee_name"])
-    found, seen = [], set()
+    found, around, seen = [], {}, set()
     for own in list(books.values()):
         for row in own.rows:
             key = row["payer_account"], row["payee_account"], row["amount"], row["currency"]
@@ -57,7 +58,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
                     or (row["payee_account"], row["amount"]) not in books):
                 continue
             seen.add(key)
-            found += _Relation(key, books, names, dated, reach).pairs(settled, apart, marked, references, serials)
+            found += _Relation(key, books, names, dated, reach).pairs(settled, apart, marked, references, serials, around)
     claims = {"account_claims": classes.ledger_claims[1]}
     doubted = mirror_doubts.doubted(case_id, found, classes)
     found = [group for group in found if group[0][0]["id"] not in doubted]
@@ -65,7 +66,9 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     broken = {payer["id"] for (payer, _), lacking in
               zip(pairs, mirror_pairs._broken(case_id, pairs, dated, classes.unposted, **claims)) if any(lacking)}
     found = [group for group in found if not any(payer["id"] in broken for payer, _ in group)]
-    return mirror_pairs._one_whole(case_id, found, dated, classes.unposted, **claims)
+    left = {payer["id"] for group in found for payer, _ in group}
+    beside = [pair for number, pair in around.items() if number not in left]
+    return mirror_pairs._one_whole(case_id, found, dated, classes.unposted, beside=beside, **claims)
 
 
 def _paying(row):
@@ -145,7 +148,9 @@ class _Relation:
         self.back = [row for row in near[1] if _paying(row)], [row for row in near[0] if not _paying(row)]
         self.others = [row for side, rows in enumerate(near) for row in rows if _paying(row) == (not side) and not ours(row)]
 
-    def pairs(self, settled, apart, marked, references, serials):
+    def pairs(self, settled, apart, marked, references, serials, around):
+        """The open pairs that nothing in the two books speaks against. ``around`` takes every pair they were read
+        among, by its payment."""
         if any(row["clock"] is None for rows in (*self.sides, *self.back, self.others) for row in rows):
             return []
         clocks = [[row["clock"] for row in rows] for rows in self.sides]
@@ -165,6 +170,7 @@ class _Relation:
                 continue
             known = [n for n, pair in enumerate(pairs) if settled.keys() & {row["id"] for row in pair}]
             group = [pairs[n] for n in mirror_pairs._exchangeable(pairs, self.reach, apart, known, paid.index(payment))]
+            around.update((row["id"], (row, other)) for row, other in pairs)
             if all(serials.against(*pair, "120s") is None for pair in group):
                 found.setdefault(tuple(row["id"] for pair in group for row in pair), (group, []))[1].append(payment)
         # Each payment reads the days around itself: a group stands where all of its own read the same one.

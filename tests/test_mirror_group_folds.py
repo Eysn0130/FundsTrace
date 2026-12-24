@@ -8,10 +8,13 @@ import pytest
 
 from app import analytics, db, mirror_mutual, mirror_pairs
 from app.services import case_database
-from test_mirror_mutual import A, B, C, LOST, P, R, _case, _rules
+from test_cross_source_support import register
+from test_mirror_mutual import A, B, C, LOST, P, R, _case, _ledger, _rules
+from test_mirror_second_review import HEAD, book
 from test_ledger_mirror_pairs import listing
 
 GROUP = mirror_mutual.GROUP_RULE
+LATER = [("10:00:00", B, -43), ("10:01:40", B, -43)], [("10:00:05", A, 43), ("10:01:45", A, 43)]
 TWO = [P, ("10:01:00", B, -43)], [R, ("10:01:05", A, 43)]
 
 
@@ -55,9 +58,14 @@ def test_as_many_payments_as_receipts_are_that_many_transfers(client, make_case,
     ([*TWO[0], ("10:00:30", C, -7, LOST)], TWO[1], (A,)),
     # The amount came back at once and left again, beside one of them.
     ([*TWO[0], ("10:01:10", C, 43), ("10:01:20", C, -43)], TWO[1], (A,)),
+    # Only the second of them is in doubt: C's book, below, writes a payment near it that A's lacks.
+    (*LATER, (B,)),
 ])
 def test_a_group_that_may_hide_another_transfer_waits_whole(client, make_case, ours, theirs, whole):
     cid = _case(client, make_case, ours, theirs, whole=whole)
+    if ours is LATER[0]:
+        assert _rules(cid) == [GROUP] * 2
+        register(client, cid, book("third.csv", _ledger(C, [("10:11:00", A, 43)]), head=HEAD))
     assert _rules(cid) == [] and _groups(cid) == []
 
 
