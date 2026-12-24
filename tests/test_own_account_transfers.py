@@ -821,9 +821,9 @@ def test_records_judged_one_move_of_two_ways_count_neither(client, make_case):
     assert _played(client, case_id) == {"本人账户内划转·收付未定": 1}
 
 
-def _large_library(connection, accounts, rows):
-    """Stand-ins of the tables refresh reads: one table of ``accounts`` accounts, ``rows`` records, journals of a
-    few KB. Every fourth record is a move inside its account whose journal states no way."""
+def _large_library(connection, accounts, rows, journal):
+    """Stand-ins of the tables refresh reads: one table of ``accounts`` accounts, ``rows`` records, journals of
+    ``journal`` times 32 characters. Every fourth record is a move inside its account whose journal states no way."""
     connection.execute("""create table own_transfers(case_id integer,flow_id bigint,direction varchar,own boolean);
         create table import_identity_cells(case_id integer,source_id varchar,record_no bigint,side varchar,
             account_value varchar,card_value varchar,joined_value varchar);
@@ -835,30 +835,32 @@ def _large_library(connection, accounts, rows):
         create table import_sources as select 1 case_id,'s' source_id""")
     connection.execute("create table flow_sources as select 1 case_id,'s' source_id,i source_row,i flow_id from range(?) t(i)", [rows])
     connection.execute("""create table import_records as select 1 case_id,'s' source_id,i record_no,'' member_path,'flow' disposition,
-        '{"journal":"'||(select string_agg(md5((i*200+k)::varchar),'') from range(120) p(k))||'"}' details_json from range(?) t(i)""", [rows])
+        '{"journal":"'||(select string_agg(md5((i*200+k)::varchar),'') from range(?) p(k))||'"}' details_json from range(?) t(i)""", [journal, rows])
     # Each account's own balance: +10, -10, and a move of 5 out of it that its next record's balance shows too.
     connection.execute("""create table flows as with r as (select i,i%? a,i//? turn from range(?) t(i)),
         w as (select *,'SYN'||a acct,turn%4=3 inside,case turn%4 when 0 then 10 when 1 then -10 when 2 then 10 else -5 end step from r)
         select 1 case_id,i id,acct self_account,case when inside or step<0 then acct else 'P'||i end payer_account,
             case when inside or step>0 then acct else 'P'||i end payee_account,self_account raw_self_account,payer_account raw_payer_account,
-            payee_account raw_payee_account,'N'||i payer_name,'N'||i payee_name,'' self_name,'' summary,'' channel,
+            payee_account raw_payee_account,'合成市某某贸易有限公司'||i payer_name,'合成市某某贸易有限公司'||i payee_name,'' self_name,'' summary,'' channel,
             timestamp '2026-01-01 00:00:01'+to_seconds(i) trade_time,abs(step)::decimal(18,2) amount,
             (1000+sum(step) over(partition by a order by i))::decimal(18,2) balance,'CNY' currency from w""", [accounts, accounts, rows])
     connection.execute("create view ledger_key_flows as select * from flows")
 
 
-@pytest.mark.parametrize("accounts,rows,known", [(400, 64_000, False), (1, 64_000, True)], ids=["many-accounts", "one-account"])
+@pytest.mark.parametrize("accounts,rows,journal,known", [(400, 64_000, 120, False), (1, 64_000, 120, True), (400, 256_000, 1, False)],
+                         ids=["many-accounts", "one-account", "many-names"])
 @pytest.mark.parametrize("importing", [False, True], ids=["opening", "importing"])
-def test_a_large_table_is_judged_within_a_small_budget(tmp_path, accounts, rows, known, importing):
-    """A table of hundreds of accounts once read all its rows for each, and an import held every journal."""
+def test_a_large_table_is_judged_within_a_small_budget(tmp_path, accounts, rows, journal, known, importing):
+    """A table of hundreds of accounts once read all its rows for each, an import held every journal,
+    and the names of every record were laid out three times."""
     from app import duckdb_engine, own_transfers
     with duckdb_engine.connect(str(tmp_path / "large.duckdb"), config={"temp_directory": "", "threads": 2}) as connection:
-        _large_library(connection, accounts, rows)
+        _large_library(connection, accounts, rows, journal)
         connection.execute("checkpoint")
         if importing:  # joins as written (db.import_transaction)
             connection.execute("set disabled_optimizers=?", [duckdb_engine.policy(
                 connection.execute("select current_setting('disabled_optimizers')").fetchone()[0], "join_order", "build_side_probe_side")])
-        connection.execute("set memory_limit='200MB'")
+        connection.execute("set memory_limit='190MB'")
         assert own_transfers.refresh(connection, 1 if importing else None) is True
         found = dict(connection.execute("select direction,count(*) from own_transfers group by all").fetchall())
     # Only the balances of a table that is one account's prove a way (_BY_BALANCE).
