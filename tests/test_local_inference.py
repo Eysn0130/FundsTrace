@@ -447,6 +447,32 @@ def test_a_check_without_an_answer_fails_one_question_and_changes_nothing_else(l
     assert events == ["first_answers_missing"]
 
 
+def test_a_computer_too_slow_for_the_check_is_asked_twice_and_keeps_its_suggestions(lab, monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path)
+    runtime = lab.runtime()
+    before = calibration.model_revision(runtime, REVIEW_VERSION)
+    entry = calibration.Entry("pair", "PAIR-SAME", "closed_side", "mirror-claim-v1", before, .8, None, 300, 0, "a" * 64)
+    monkeypatch.setattr(calibration, "ENTRIES", (entry,))
+    checks = []
+
+    def late(*_):
+        checks.append(1)
+        raise TimeoutError
+
+    monkeypatch.setattr(answer_check, "holds", late)
+    with pytest.raises(ProviderError, match="model deadline reached"):
+        with runtime.lease([model_runtime.FIRST[0]]):
+            pass
+    assert calibration.model_revision(runtime, REVIEW_VERSION) == before
+    for _ in range(2):      # The model answers from here on, and nothing it says is adopted.
+        with runtime.lease([model_runtime.FIRST[0]]):
+            now = calibration.model_revision(runtime, REVIEW_VERSION)
+        assert calibration.lookup(*entry[:4], now) is None
+    assert len(checks) == 2
+    events = [json.loads(line)["event"] for line in (tmp_path / "logs" / "diagnostics.jsonl").read_text().splitlines()]
+    assert events == ["first_answers_missing"] * 2
+
+
 def test_a_conversation_does_not_wait_for_the_check(lab, monkeypatch):
     """The check holds no lock of the launcher, and says nothing about a computer it did not finish on."""
     runtime = lab.runtime()

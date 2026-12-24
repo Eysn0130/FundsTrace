@@ -576,8 +576,10 @@ class ModelRuntime:
         # No model starts unless the job owns it and its crashes stay on this machine.
         self._contained = self._owner_check is not None and _owned_job() and exclude(self._server.name)
 
-        # Per first-answer model asked so far, whether it answers here as where it was measured (`_check_answers`).
+        # Per first-answer model asked so far, whether it answers here as where it was measured, and the models that
+        # once gave no answer (`_check_answers`).
         self._answers_hold = {}
+        self._answers_missed = set()
         self._device = None
         # The adapter of the Qwen start in progress (under _start_lock), or None for the CPU, and the lease it is for.
         self._starting_on = self._starting_for = None
@@ -990,7 +992,8 @@ class ModelRuntime:
         """Where a calibrated threshold could apply, the first use of a first-answer model waits until it has
         answered the built-in questions as it did where it was measured. Otherwise nothing it says is adopted here
         (`first_revision`). Without an answer in time this lease ends like any question the models did not answer in
-        time, and the next one asks again. Never holds the launcher, so a conversation does not wait for it."""
+        time, and the next one asks once more. A model that misses that too is not asked again: its answers stay
+        suggestions, as where they differ. Never holds the launcher, so a conversation does not wait for it."""
         from .decisions import calibration
 
         if role not in FIRST or self._answers_hold.get(role) is not None or not calibration.ENTRIES:
@@ -1001,15 +1004,18 @@ class ModelRuntime:
         except (OSError, HTTPException, ValueError, RecursionError):
             held = None
         if held is None:
-            # Nothing is known about this computer: its revision stays, or every queued question would be stale.
             if stopped():
                 raise ProviderError("model lease ended")
             diagnostics.record("first_answers_missing", code=role.replace("-", "_"))
-            raise ProviderError("model deadline reached")
-        with self._state:
-            self._answers_hold[role] = held
-        if not held:
+            if role not in self._answers_missed:
+                # Nothing is known about this computer yet: its revision stays, or every queued question would be
+                # stale.
+                self._answers_missed.add(role)
+                raise ProviderError("model deadline reached")
+        elif not held:
             diagnostics.record("first_answers_differ", code=role.replace("-", "_"))
+        with self._state:
+            self._answers_hold[role] = bool(held)
 
     def _wait_healthy(self, process, limit=None):
         deadline = monotonic() + LOAD_SECONDS
