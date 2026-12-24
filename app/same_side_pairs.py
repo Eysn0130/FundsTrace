@@ -44,6 +44,7 @@ apply in the order given; every one is kept.
 """
 from bisect import bisect_right
 from collections import defaultdict
+from datetime import time
 from decimal import Decimal
 import hashlib
 import heapq
@@ -54,7 +55,7 @@ from . import db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
-POLICY = "same-side-pending-v10"
+POLICY = "same-side-pending-v11"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -73,6 +74,8 @@ VERDICTS = ("same", "separate", "open")
 # blank or placeholder beside a stated number is "possible", two stated
 # numbers that differ are "distinct".
 # v10: one unused optional description cannot hide a B1 number question.
+# v11 (coordinator ruling 2026-12-24): two rows of one table alike in every fact, to the second and with one
+# balance, and two rows alike but for the own card, count and are asked ("unproved") where they state no number.
 RELATIONS = {"possible": "编号写法可能相同", "related": "关联编号对应、事实部分相符",
              "unproved": "编号相同、原件比对未能证明是同一行"}
 # F47 ruling item 4: two observations a related number links are one payment
@@ -124,8 +127,11 @@ def _optional_summary_groups(case_id, rows, special, scope):
     return extra
 
 
-def _candidates(case_id, summary_scope=None):
-    """Effective flows sharing time, amount, currency, both ends and own ledger with another one."""
+def _candidates(case_id, summary_scope=None, balanced=None):
+    """Effective flows sharing time, amount, currency, both ends and own ledger with another one.
+
+    ``balanced`` receives those that move money at a written clock and state the balance after it.
+    """
     fields = ",".join("f." + name for name in _FACT_FIELDS)
     rows = db.q_raw(f"""with dup as materialized (
             select id from flows where case_id=?
@@ -137,6 +143,9 @@ def _candidates(case_id, summary_scope=None):
         order by f.id""", [case_id, case_id, case_id])
     groups = defaultdict(list)
     for row in rows:
+        if balanced is not None and row["balance"] is not None and row["amount"] and (
+                row["trade_time_utc"] is not None or row["trade_time"].time() != time.min):
+            balanced.add(row["id"])
         # The transaction number aside: it is read with the number cells (``_rows``).
         groups[(importer._posting_key(row, default_currency="CNY")[1:], row["self_account"] or "",
                 row["self_name"] or "")].append(row["id"])
@@ -195,7 +204,8 @@ def _rows(case_id, flow_ids):
                    fs.flow_trade_no,
                    s.sha256 source_sha256,s.size_bytes source_size,s.filename,s.sheet,s.parser_version,
                    json_exists(r.details_json,'$.{table_import.VERIFIED_REFERENCE_OCCURRENCE}') verified,
-                   json_extract_string(r.details_json,'$.occurrence_scope') as scope
+                   json_extract_string(r.details_json,'$.occurrence_scope') as scope,
+                   json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.own_card') as own_card
             from import_records r
             join selected fs on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
             join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
@@ -448,7 +458,12 @@ def _row_relation(left, right):
         return None
     if relation == "possible":
         return "possible"
-    if "special" in (left["kind"], right["kind"]) and left["member_sha256"] != right["member_sha256"]:
+    if left["member_sha256"] != right["member_sha256"]:
+        return "unproved" if "special" in (left["kind"], right["kind"]) else None
+    # Two rows of one table with no number of their own: one balance after both, or two cards of one
+    # account, is more likely one posting listed again than two (v11).
+    if left["source_row"] != right["source_row"] and not import_posting_overlap.own_readings(left_numbers) and (
+            left["balanced"] and right["balanced"] or left["own_card"] and right["own_card"] and left["own_card"] != right["own_card"]):
         return "unproved"
     return None
 
@@ -474,8 +489,9 @@ def _bucket(row):
     if row["issued"] is None:
         return ("unread", row["identity"])
     return ("cells", row["region"], tuple(sorted(_vector(row).items())), row["kind"],
-            row["verified"], row["scope"], row["member_sha256"] if row["kind"] == "special" or row["unnamed"] else None,
-            row["unnamed"])
+            row["verified"], row["scope"],
+            row["member_sha256"] if row["kind"] == "special" or row["unnamed"] or row["balanced"] or row["own_card"] else None,
+            row["unnamed"], row["balanced"], row["own_card"] or "")
 
 
 def _number_key(reading):
@@ -571,11 +587,15 @@ def _groups(case_id):
     that counts the two as one payment (``rule``, applied by ``_resolve``).
     """
     summary_scope = {}
-    candidates = _candidates(case_id, summary_scope)
+    balanced = set()
+    candidates = _candidates(case_id, summary_scope, balanced)
     full, partial, link_rows = _links(case_id)
     rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
     for flow_id, found in link_rows.items():
         rows.setdefault(flow_id, found)
+    for flow_id, found in rows.items():
+        for row in found:
+            row["balanced"] = flow_id in balanced
     groups = []
     for ids in candidates:
         # Flows whose rows read alike relate alike: compare one flow per

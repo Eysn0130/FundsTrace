@@ -1466,15 +1466,8 @@ def _card_sets(present, roles, plan, records):
         blank=[entry for entry in rows if not entry[2]]
         filled=[entry for entry in rows if entry[2]]
         if not blank:
-            # Two different reported instruments do not establish either
-            # co-support or independent money. Keep both original claims.
-            if len({entry[2] for entry in filled})>1:
-                for item,n,_,original in filled:
-                    pos=item["_source_row"]
-                    deferred.add(pos)
-                    plan.setdefault("_card_conflict_notes",{})[pos]=(
-                        f"R{n}C{original[5][0]+1}的独立卡栏与同表可比原行有不同原报；"
-                        "没有空卡基础行或独立交易依据，保留原格，本行资金待核。")
+            # Two reported cards of one account: ``import_reprints.within`` tells whether the rows
+            # print one posting. Where nothing tells, both count and are asked.
             continue
         if not filled:
             continue
@@ -2317,6 +2310,20 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
     return found, content, peers
 
 
+def _count_one_of_each(incoming, history, held, copies, plan):
+    """Of rows that may be one posting, one counts (ruling of 2026-12-24): where every row of one time, amount
+    and pair of ends is held and no registered flow they could repeat is counted, the first is booked."""
+    for key, group in incoming.items():
+        positions = sorted(row["_source_row"] for row in group if row["_source_row"] not in copies)
+        if not positions or not held.issuperset(positions):
+            continue
+        first = next(row for row in group if row["_source_row"] == positions[0])
+        if any(not _states_another(first, entry[1]) for entry in history.get(key, ())):
+            continue
+        held.discard(positions[0])
+        plan.get(_REFERENCE_HOLDS, {}).pop(positions[0], None)
+
+
 def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False):
     """Rows of this upload to hold, and how the others meet registered flows.
 
@@ -2481,11 +2488,24 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         if key in incoming:
             read_only[key].append(item)
     collisions = {key for key, group in incoming.items() if len(group) > 1 or key in history or key in read_only}
-    if not collisions:
+    from . import import_reprints
+    similar = import_reprints.candidates(case, incoming, history)
+    by_position = {row["_source_row"]: row for row in rows}
+
+    def file_of(member):
+        """The physical file a member belongs to (H2): every sheet of one workbook is one file."""
+        if not container and not evidence:
+            return ""
+        return table.archive_workbook_path(member) or member
+
+    # Rows of two files may print one posting under other facts, and so may one table read twice.
+    shared = import_reprints.shared(plan, incoming, by_position, file_of) if container or evidence else []
+    if not collisions and not similar and not shared and not import_reprints.read_otherwise(case, plan, excluded):
         return set()
     members = {m["member_path"]:m["sha256"] for m in plan["members"]}
     docs = {d["member_path"]:d for d in plan["documents"]}
-    positions = (item["_source_row"] for key in collisions for group in (incoming[key], read_only[key]) for item in group)
+    positions = {item["_source_row"] for key in collisions for group in (incoming[key], read_only[key]) for item in group}
+    positions |= similar.keys() | {pos for files in shared for found in files.values() for pos in found}
     collision_records, wanted = _collision_records(plan, positions)
     unreadable_here, unreadable_old, joined_old, joined_here = set(), defaultdict(set), defaultdict(set), set()
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
@@ -2632,13 +2652,33 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             if member_row.get("role", "table") in ("table", "transaction"):
                 first_copy.setdefault(member_row["sha256"], member_row["member_path"])
 
-    by_position = {row["_source_row"]: row for row in rows}
+    # The rows that print a posting another row or a registered flow states already (v13) leave the
+    # comparison below: they follow that posting, whatever becomes of it.
+    barred = linked.keys() | {pos for pos, record in collision_records.items() if record.verified}
 
-    def file_of(member):
-        """The physical file a member belongs to (H2): every sheet of one workbook is one file."""
-        if not container and not evidence:
-            return ""
-        return table.archive_workbook_path(member) or member
+    def without(taken):
+        for key, group in list(incoming.items()):
+            if any(row["_source_row"] in taken for row in group):
+                incoming[key] = [row for row in group if row["_source_row"] not in taken]
+
+    def own_numbers(pos):
+        original = actual.get((collision_records[pos].member, collision_records[pos].number))
+        cells = _unmapped_cells(original, frozenset().union(*roles.get(
+            (collision_records[pos].member, original[0]), {}).values())) if original else None
+        return _issued_numbers(cells) if cells is not None else None
+
+    compared = {key: [row for row in group if row["_source_row"] not in barred] for key, group in incoming.items()}
+    prints = import_reprints.within(case, plan, compared, by_position, actual, collision_records, roles, file_of)
+    compared = {key: [row for row in group if row["_source_row"] not in prints] for key, group in compared.items()}
+    booked, others = import_reprints.across(case, plan, compared, by_position, similar, shared, own_numbers, file_of,
+                                            session, snapshot, excluded)
+    prints.update(others)
+    for pos, (flow, facts, note) in booked.items():
+        if import_reprints.adopt(plan, by_position, pos, facts, note):
+            plan.setdefault("_card_existing_postings", {})[pos] = flow
+        else:
+            held.add(pos)
+    without(prints.keys() | booked.keys())
 
     terminal_repeats = set()
     isolated = former_isolated = None
@@ -2695,6 +2735,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
 
     for key in collisions:
         group = incoming[key]
+        if not group:
+            continue
         contested = {}
         present = []
         for item in group:
@@ -3828,15 +3870,17 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             held.discard(pos)
             plan.setdefault("_card_existing_postings", {})[pos] = fid
             details["reason"] = (details.get("reason", "") + " " + BALANCE_COPY_NOTE).strip()
-    for pos in terminal_repeats - held:
-        held.add(pos)
-        plan.setdefault("_card_conflict_notes", {})[pos] = (
-            "本行与前行逐格相同，账簿在此中断，缺少后续余额来核实是否为重复打印，本行待核。")
+    for pos in sorted(terminal_repeats - held):
+        # Nothing after the row tells whether it moved the balance: it counts, and the pair is asked.
+        details = plan["records"][pos - 1]["details"]
+        details["reason"] = (details.get("reason", "") + " " + (
+            "本行与前行逐格相同，账簿在此中断，缺少后续余额来核实是否为重复打印，按各自原行计入并待核。")).strip()
     # Rows of one own ledger at one moment the balance proves repeats of one
     # posting follow their kept row (I7), before copies follow theirs.
     _same_ledger_repeats(plan, incoming, by_position, held, all_copies, actual, collision_records,
                          evidence=evidence, container=container, historical=historical, implicit=implicit,
                          alternatives=alternatives, file_of=file_of, order=in_stable_order)
+    _count_one_of_each(incoming, history, held, all_copies, plan)
     # The rows of a repeated member go where the first copy's rows went.
     for pos, leader in sorted(all_copies.items()):
         if leader in held:
@@ -3850,6 +3894,23 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         first = by_position[leader]
         plan.setdefault("_card_posting_keys", {})[pos] = plan.get("_card_posting_keys", {}).get(leader) or (
             first.get("_source_posting_record_key", first["_record_key"]), first.get("_occurrence_key"),
+            first.get("_occurrence_scope"), leader)
+    # So does a row that prints a posting another row states, once that row is settled.
+    for pos in sorted(prints):
+        leader, note = pos, None
+        while leader in prints:
+            leader, reason = prints[leader]
+            note = note or reason
+        if leader in held or not import_reprints.adopt(plan, by_position, pos, by_position[leader], note):
+            held.add(pos)
+            continue
+        if leader in plan.get("_former_fold_rows", ()):
+            plan["_former_fold_rows"].append(pos)
+        if (existing := plan.get("_card_existing_postings", {}).get(leader)) is not None:
+            plan["_card_existing_postings"][pos] = existing
+        first = by_position[leader]
+        plan.setdefault("_card_posting_keys", {})[pos] = plan.get("_card_posting_keys", {}).get(leader) or (
+            first.get("_source_posting_record_key", first.get("_record_key")), first.get("_occurrence_key"),
             first.get("_occurrence_scope"), leader)
     for pos in sorted(summary_questions - held - copied_rows):
         if pos in implicit or pos in linked or pos in plan.get("_card_existing_postings", {}):
