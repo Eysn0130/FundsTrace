@@ -338,3 +338,40 @@ def test_the_same_archive_again_joins_the_flows_it_joined(client, database, make
     assert again["ok"] == 0 and again["rows_dup"] + again["table_summary"]["unresolved"] == 6 + twins
     assert again["table_summary"]["unresolved"] <= twins
     assert total(database, cid) == (8, Decimal("393.00"))
+
+
+@pytest.mark.parametrize("kind", ["csv", "xlsx"])
+@pytest.mark.parametrize("first, second", [
+    ("zip", "zip"), ("zip", "directory"), ("directory", "zip"), ("zip", "alone"), ("alone", "zip")])
+def test_the_same_bytes_named_for_another_account_are_not_a_second_ledger(client, database, make_case, kind, first, second):
+    raw = encoded(kind, [row[2:] for row in lines(3, reference=False)])
+
+    def item(route, account):
+        name = f"甲_{account}.{kind}"
+        return (name, raw) if route == "alone" else (route, [(name, raw)])
+
+    cid = make_case("Synthetic file under two account names")
+    imported(client, cid, item(first, "6222020200099998888"))
+    result = imported(client, cid, item(second, "6222020200099991111"))
+    assert result["ok"] == 0 and total(database, cid) == (3, Decimal("33.00"))
+    case_packages.import_package(case_packages.export_package(cid)[0])
+
+
+@pytest.mark.parametrize("kind", ["csv", "xlsx"])
+@pytest.mark.parametrize("first, second", [
+    (("zip", "短"), ("zip", "别名")), (("directory", "a/短"), ("zip", "短")), (("zip", "短"), ("directory", "a/别名"))])
+def test_a_renamed_file_joins_the_flows_its_bytes_joined(client, database, make_case, kind, first, second):
+    longer, shorter = lines(5), [row[:] for row in lines(3, twins=1)]
+    for row in longer[1:]:
+        row[2] = row[2].replace(" ", "T") + "+08:00"
+    for row in shorter[1:]:
+        row[2] += "+08:00"
+    raw = encoded(kind, shorter)
+    cid = make_case("Synthetic renamed file beside a longer one")
+    long = imported(client, cid, ("长.csv", encoded("csv", longer)))
+    imported(client, cid, (first[0], [(f"{first[1]}.{kind}", raw)]))
+    assert total(database, cid) == (5, Decimal("60.00"))
+    again = imported(client, cid, (second[0], [(f"{second[1]}.{kind}", raw)]))
+    assert again["ok"] == 0 and total(database, cid) == (5, Decimal("60.00"))
+    withdraw(client, cid, long)
+    assert total(database, cid) == (3, Decimal("33.00"))

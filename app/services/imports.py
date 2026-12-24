@@ -987,10 +987,33 @@ def _beside_registered_copies(case_id, plan, conflicting, excluded):
     if not conflicting:
         return conflicting
     links, conflicting = evidence_resolution.registered_copies(case_id, plan, set(conflicting), excluded)
+    _join_registered_copies(plan, links)
+    return conflicting
+
+
+def _join_registered_copies(plan, links):
     if links:
         plan["_trial_occurrence_links"] = {**plan.get("_trial_occurrence_links", {}), **links}
         plan[_REGISTERED_COPIES] = sorted({*plan.get(_REGISTERED_COPIES, ()), *links})
-    return conflicting
+
+
+def _bind_same_bytes(case_id, plan, rows, stats, excluded=()):
+    """A file is known by its bytes: under another name or path each row is still the one it registered.
+
+    Evidence archives and directories compare their occurrences and scopes
+    instead (``reject_historical_overlap``, ``_bind_occurrence_history``), and
+    a single table keeps its own rules beside the same table imported alone.
+    """
+    from .import_posting_overlap import _BY_ORIGINALS
+    profile = plan["profile"]
+    archive = profile in table_archive.SUPPORTED_PROFILES
+    if not rows or profile in evidence_resolution.OCCURRENCE_PROFILES or not (
+            archive or profile in table_import.SUPPORTED_PROFILES - _BY_ORIGINALS):
+        return
+    links, conflicting = evidence_resolution.registered_copies(
+        case_id, plan, None, excluded, sources=None if archive else table_archive.SUPPORTED_PROFILES)
+    _join_registered_copies(plan, links)
+    _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
 
 
 def _bind_archive_header_history(case_id, plan, rows, stats, source, excluded=()):
@@ -1342,7 +1365,7 @@ def _bind_occurrence_history(case_id, plan, rows, stats, excluded=()):
                                   row.get("self_name") or "") not in facts:
             conflicting.add(row["_source_row"])
     conflicting = _beside_registered_copies(case_id, plan, conflicting, excluded)
-    _table_history_conflicts(plan, rows, stats, conflicting)
+    _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
 
 
 def _bind_table_history(case_id, plan, rows, stats, matched, excluded=()):
@@ -1646,6 +1669,7 @@ def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(
         # A row an earlier structure reading registered differently names
         # its own remedy (withdraw the old source), ahead of the generic hold.
         _bind_reading_history(case_id, plan, rows, stats, excluded_sources)
+        _bind_same_bytes(case_id, plan, rows, stats, excluded_sources)
         _bind_archive_header_history(case_id, plan, rows, stats, source, excluded_sources)
         _bind_stored_cancellation_history(case_id, plan, rows, stats, source, excluded_sources)
         _bind_occurrence_history(case_id, plan, rows, stats, excluded_sources)

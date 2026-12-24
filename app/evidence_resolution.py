@@ -1682,7 +1682,7 @@ def reject_historical_overlap(case_id, plan, excluded=()):
     return copied
 
 
-def registered_copies(case_id, plan, copied, excluded=()):
+def registered_copies(case_id, plan, copied=None, excluded=(), *, sources=None):
     """The flows the ``copied`` rows are already registered on, as ``(links, conflicting)``.
 
     ``links``: {record number: flow id} of each row whose very bytes and
@@ -1690,7 +1690,9 @@ def registered_copies(case_id, plan, copied, excluded=()):
     read now: with the facts of the flow, or with those the source recorded
     when it joined a flow stated otherwise (a placeholder number, ``T`` in a
     time). ``conflicting``: the other ones, registered under other facts:
-    neither a second payment nor that one.
+    neither a second payment nor that one. Without ``copied`` every row is
+    asked about, and one no such source registered is in neither.
+    ``sources``: only the sources of these profiles.
     """
     from . import importer, table_import
     from .import_staging import record_map
@@ -1705,7 +1707,8 @@ def registered_copies(case_id, plan, copied, excluded=()):
                 row.get("self_account") or "", row.get("self_name") or "")
 
     for row in plan["rows"]:
-        if (number := row["_source_row"]) in copied:
+        number = row["_source_row"]
+        if copied is None or number in copied:
             record = records[number]
             key = members[record["member_path"]], record["source_row"]
             wanted[key] = [*wanted.get(key, ()), (number, facts(row, default_currency="CNY"), table_import.flow_digest(row))]
@@ -1713,9 +1716,11 @@ def registered_copies(case_id, plan, copied, excluded=()):
     cursor = db.con().execute(f"""
         with wanted as materialized (
             select m.source_id,m.member_path,m.sha256 from import_members m
+            join import_sources s using(case_id,source_id)
             join import_source_operations op using(case_id,source_id)
             where m.case_id=$cid and op.active and m.sha256 in (select unnest($digests::varchar[]))
               and m.source_id not in (select unnest($excluded::varchar[]))
+              and ($sources::varchar[] is null or s.parser_version in (select unnest($sources::varchar[])))
         ), linked as materialized (
             select w.sha256,r.source_row,json_extract_string(r.details_json,'$.flow_sha256') observed,f.flow_id
             from import_records r join wanted w using(source_id,member_path)
@@ -1724,7 +1729,8 @@ def registered_copies(case_id, plan, copied, excluded=()):
         )
         select l.sha256,l.source_row,l.observed,l.flow_id,{",".join("v." + field for field in fields)}
         from flows v join linked l on v.id=l.flow_id where v.case_id=$cid""",
-        {"cid": case_id, "digests": sorted(set(members.values())), "excluded": sorted(excluded)})
+        {"cid": case_id, "digests": sorted(set(members.values())), "excluded": sorted(excluded),
+         "sources": None if sources is None else sorted(sources)})
     while batch := cursor.fetchmany(1024):
         for digest, position, observed, flow_id, *values in batch:
             stored = None
@@ -1733,7 +1739,7 @@ def registered_copies(case_id, plan, copied, excluded=()):
                 stored = stored or facts(dict(zip(fields, values)))
                 if own == stored or own[1:] == stored[1:] and reading == observed:
                     links[number] = min(flow_id, links.get(number, flow_id))
-    return links, set(copied) - links.keys()
+    return links, (met if copied is None else set(copied)) - links.keys()
 
 
 # Plan key: what ``repeated_members`` found when the plan was bound to its case.

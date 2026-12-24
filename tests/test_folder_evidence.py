@@ -1146,13 +1146,16 @@ def test_occurrence_history_matches_only_active_member_and_honors_replacement(
     assert rows[0]["sha256"] != rows[1]["sha256"]
     source = rows[0]["source_id"]
     plan = {"profile": next(iter(evidence_resolution.OCCURRENCE_PROFILES)),
-            "members": [{"sha256": row["sha256"]} for row in rows]}
+            "members": [{"member_path": f"{i}.csv", "sha256": row["sha256"]} for i, row in enumerate(rows)],
+            "records": [{"record_no": i, "member_path": f"{i - 1}.csv", "source_row": row["source_row"]}
+                        for i, row in enumerate(rows, 1)]}
     changed = [{**row, "_source_row": i, "_occurrence_scope": row["scope"],
                 "_occurrence_key": evidence_resolution.occurrence_key(row["sha256"], row["source_row"])}
                for i, row in enumerate(rows, 1)]
+    plan["rows"] = changed
     changed[1]["amount"] += Decimal("0.01")
     held = set()
-    monkeypatch.setattr(imports, "_table_history_conflicts", lambda plan, rows, stats, conflicts: held.update(conflicts))
+    monkeypatch.setattr(imports, "_table_history_conflicts", lambda plan, rows, stats, conflicts, **_: held.update(conflicts))
     with database.import_transaction(single_thread=True):
         imports._bind_occurrence_history(cid, plan, changed, {}, [source])
         assert not held
