@@ -56,7 +56,7 @@ _LABEL = re.compile(r"\s*[^，,。:：]{1,12}[:：][^，,。]*")
 _WHOLE = re.compile(r"(?:[^。！？!?]|[!?](?!\s|$|[\u4e00-\u9fff]))+[。！？!?]?")
 _LEAD = re.compile("(?:以下|下列|如下|均|是否)[^。；;]*[:：]")
 # "下列事项均不存在：" and "有下列情形之一的…：" turn every numbered item below them.
-_TURNS = re.compile("(?:均|不|未|无|没有|否|情形|条件|可以|有权|应|如(?!下)|若)[^。]*[:：]$")
+_TURNS = re.compile("(?:均|不|未(?!尽)|无|没有|否|情形|条件|可以|有权|应|如(?!下)|若)[^，,。]*[:：]$")
 _ITEM = re.compile(r"\s*(?:[（(]?(?:\d+|[一二三四五六七八九十]+)[.、)）]|[-*+•])")
 _DANGLES = re.compile("(?:未|没有?|不|无|并非|拒绝|不同意|被|将|把|向|对|于|的|和|与|及|[、，,])$")
 _PAGE_MARK = re.compile(r"\s*(?:[-—]+\s*\d+\s*[-—]+|第\s*\d+\s*页(?:[，,\s]*共\s*\d+\s*页)?|\d+\s*/\s*\d+)\s*")
@@ -106,23 +106,39 @@ def _heading(line):
     return _TITLE.fullmatch(line) or _HEADING.fullmatch(line) and not re.search("已|被|日|于", line)
 
 
+def _form(values):
+    """Whether a row is "栏目 | 值 | 栏目 | 值", as on an approval sheet."""
+    named = [bool(_FIELD.fullmatch(value)) for value in values]
+    return len(values) > 3 and all(name == (i % 2 == 0) for i, name in enumerate(named))
+
+
+def _asked_of(question, answer):
+    """The contracts of a question, for an answer that names none."""
+    named = [n for run in _CONTRACT.findall(_coded(question)) for n in re.findall("<([^>]+)>", run)]
+    return "" if not named or _CONTRACT.search(_coded(answer)) else "、".join(f"合同 {n}" for n in named) + " 均，"
+
+
 def _table(rows):
     """The rows below a heading, read by it. A title above it names no column, and a table may start another heading."""
     split = [(where, {k: v for k, v in _cells(line).items() if v}) for where, line in rows]
-    pairs = (all(len(cells) < 3 for _, cells in split)
+    forms = [values for _, cells in split if _form(values := list(cells.values()))]
+    pairs = (len(forms) > 1 or any(re.search(r"\d", "".join(values)) for values in forms)
+             or all(len(cells) < 3 for _, cells in split)
              and any(len(cells) == 2 and _FIELD.fullmatch(next(iter(cells.values()))) for _, cells in split[1:]))
     heading = None
     for where, cells in split:
         values = list(cells.values())
-        if pairs and len(values) == 2:
-            yield where, _row({1: values[1]}, {1: values[0]})
-            continue
         names = sum(bool(_FIELD.fullmatch(value)) for value in values)
-        if len(set(values)) < 2 and not heading:
-            # A title, or a remark across the whole table.
-            if values and not _TITLE.fullmatch(values[0]):
-                yield where, (values[0], values[0])
-        elif names > 1 and names * 2 >= len(values) or heading is None and not re.search(r"\d", "".join(values)):
+        if pairs and len(values) > 1:
+            while values:
+                name = values.pop(0)
+                if len(values) and (len(split[0][1]) < 3 and len(cells) == 2 or not _FIELD.fullmatch(values[0])):
+                    yield where, _row({1: values.pop(0)}, {1: name})
+        elif len(set(values)) < 2 and not heading:
+            # A title, or a remark across the whole table. A title still says which contract it is about.
+            if values:
+                yield where, (values[0], "" if _TITLE.fullmatch(values[0]) else values[0])
+        elif names > 1 and names * 4 >= len(values) * 3 or heading is None and not re.search(r"\d", "".join(values)):
             heading = cells
         else:
             yield where, _row(cells, heading or {})
@@ -131,7 +147,7 @@ def _table(rows):
 def _sentences(blocks):
     """(where, as written, to be read) for every whole sentence and table row."""
     lines = [(where, line) for where, text in blocks for line in text.splitlines() if not _PAGE_MARK.fullmatch(line)]
-    result, rows, table, held, listed = [], [], None, None, False
+    result, rows, table, held, listed, last = [], [], None, None, False, ""
 
     def flush():
         nonlocal held, listed, rows
@@ -151,7 +167,7 @@ def _sentences(blocks):
                     if result and re.match(r"答\s*[:：]", item) and re.match(r"问\s*[:：]", result[-1][1]):
                         # The answer decides, and is never given without its question.
                         where, asked, _ = result.pop()
-                        read = item[2:] if not _YES.match(item) else re.sub("是否|有没有|有无|吗", "", asked[2:].rstrip("？?")) + "，" + item[2:]
+                        read = _asked_of(asked, item) + item[2:] if not _YES.match(item) else re.sub("是否|有没有|有无|吗", "", asked[2:].rstrip("？?")) + "，" + item[2:]
                         item = asked + item
                     elif result and _ANSWER.match(item) and result[-1][2] in ("", result[-1][1]):
                         item = read = result.pop()[1] + item
@@ -179,15 +195,21 @@ def _sentences(blocks):
         table = None
         if held and _TURNS.search(held[1]):
             listed = listed or bool(_ITEM.match(line))
-        if listed and (_ITEM.match(line) or held[1][-1] not in "。！!；;" and held[0] == where and not _STARTS.match(line)):
+        # An item goes on below only where the line was full or stops in the middle.
+        cut = last[-1:] not in "。！!；;" and (len(last) > 19 or _DANGLES.search(last)) and held and held[0] == where
+        last = line.strip()
+        if listed and last and (_ITEM.match(line) or cut and not _STARTS.match(line)):
             held = held[0], held[1] + (" " if held[1][-1].isalnum() and _ITEM.match(line) else "") + line.strip()
             continue
         if listed or not line.strip() or _heading(line):
             flush()
+            if _heading(line):
+                result.append((where, "", line))  # Never shown, but it says which contract follows.
             if not line.strip() or _heading(line):
                 continue
         # The page broke the line, not the sentence; a paragraph of a Word file is whole.
-        if held and (held[1].rstrip()[-1] in "：:" or not (_STARTS.match(line) or _LABEL.fullmatch(held[1]))
+        if held and (held[1].rstrip()[-1] in "：:" or not (_STARTS.match(line) or _LABEL.fullmatch(held[1])
+                              or _ITEM.match(held[1]) and len(held[1]) < 20 and not _DANGLES.search(held[1]))
                      and (where == held[0] or not where.endswith("段") or _DANGLES.search(held[1]))):
             held = held[0], held[1].rstrip() + line.strip()
         else:
@@ -246,6 +268,8 @@ def _by_record(blocks):
         elif not current and notes:
             current = owners = notes
         before, pair = meant or before, together or pair
+        if not shown:
+            continue
         result.append((tuple(dict.fromkeys([*owners, *notes])) or ("",), plain, where, shown))
     return tuple(result)
 
@@ -256,7 +280,7 @@ def _clauses(plain):
 
 def _taken_back(plain):
     """{kind: the thing it is about, or ""} for what a sentence takes back or disputes."""
-    if re.search("(?:情形|条件|情况)之一|任一情形", plain) or _EMPTY.fullmatch(plain) or _NONE.search(plain) or _IF.search(plain) and (not _CAME.search(plain) or _WOULD.search(plain) and not re.search("已被|已经?[退解作撤终]", plain)):
+    if re.search("(?:情形|条件|情况)之一|任一情形|(?:下列|以下)[^，,：:]{0,8}情形[^：:]*(?:可以|有权|应)", plain) or _EMPTY.fullmatch(plain) or _NONE.search(plain) or _IF.search(plain) and (not _CAME.search(plain) or _WOULD.search(plain) and not re.search("已被|已经?[退解作撤终]", plain)):
         return {}
     kinds = {"money": ""} if _AMOUNT_BACK.search(plain) else {}
     for clause in _clauses(plain):
@@ -311,6 +335,15 @@ def left_out(text, blocks):
     return list(dict.fromkeys(left))
 
 
+def _part_unpaid(plain, stated):
+    """"尚未支付520元，已支付200元" takes nothing back from a page that states the 200元. "200元并未到账" does."""
+    parts = [(_sums(part), _KINDS["money"].search(part)) for part in re.split("[，,：:]", re.sub(r"(?<=\d),(?=\d{3})", "", plain))]
+    back = [(sums, found) for sums, found in parts if found]
+    return bool(back and not _AMOUNT_BACK.search(plain)
+                and all(sums and not sums & stated and re.match("未|没|尚", found[0]) for sums, found in back)
+                and any(sums & stated for sums, found in parts if not found))
+
+
 def _untold(plain, kinds, said):
     whole = "\n".join(said)
     if _NO_AMOUNT.search(whole) and (sums := _sums(plain)) and not sums & _sums(whole):
@@ -321,8 +354,8 @@ def _untold(plain, kinds, said):
         bare = [re.sub("合同|协议", "", re.sub(r"^.*?(?:称|主张|认为)", "", part)).strip() for part in _clauses(plain)]
         if any(len(part) > 2 and part in re.sub("合同|协议", "", whole) for part in bare):
             return True
-    if all(found.startswith(("未", "没", "尚")) for found in _KINDS["money"].findall(plain)) and _sums(plain) & _sums(whole):
-        kinds = {kind: goods for kind, goods in kinds.items() if kind != "money"}  # "尚未支付520元，已支付200元" takes no 200元 back.
+    if _part_unpaid(plain, _sums(whole)):
+        kinds = {kind: goods for kind, goods in kinds.items() if kind != "money"}
     if not _PAID.search(whole):
         kinds = {kind: goods for kind, goods in kinds.items() if kind != "money"}
     page = [_taken_back(p) for p in said]

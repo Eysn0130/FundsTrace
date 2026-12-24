@@ -247,3 +247,44 @@ def test_this_contract_is_the_one_the_sentence_is_about(more):
 @pytest.mark.parametrize("more", ["验收日期无法确认。", "现有材料不能证明乙方已交货。", "尚未收到发票。", "未能核实经办人。"])
 def test_an_open_point_elsewhere_silences_nothing(more):
     assert left_out(PAID + more, (("", f"{PAID}{more}货款于2026年5月8日被银行退回。"),))
+
+
+@pytest.mark.parametrize("tail,told", [
+    ("该笔200元款项未到账。", True), ("经银行核实，200元并未到账。", True), ("后查明200元实际未支付。", True), ("甲方尚欠200元。", True),
+    ("退款金额200元。", True), ("退款金额：200元。", True), ("尚未支付520元，已支付200元。", False),
+])
+def test_the_amount_that_was_paid_is_told_from_the_one_that_was_not(tail, told):
+    text = f"{K} 已支付200元。"
+    assert bool(left_out(text, (("", text + tail),))) == told
+
+
+@pytest.mark.parametrize("make", [workbook, word])
+@pytest.mark.parametrize("name,value", [("合同状态", "已作废"), ("处理结果", "货款被银行退回")])
+def test_a_form_with_two_fields_to_a_row_is_read_in_pairs(tmp_path, make, name, value):
+    data = make([["合同编号", "QH-HT-93", "签署情况", "已付清"], [name, value, "经办人", "李四"]])
+    doc = document(tmp_path, 1, "审批单.xlsx" if make is workbook else "审批单.docx", data)
+    text = review.project(summary([doc], PAID), tmp_path)["pages"][0]["content"]
+    assert f"> {name}：{value}\n" in text and "李四" not in text.split(NOTE)[1]
+
+
+@pytest.mark.parametrize("title", ["关于合同 {} 的说明", "一、合同 {} 的履行情况说明", "一、合同 {}", "1. 合同 {}", "# 合同 {}"])
+def test_a_heading_says_which_contract_follows(title):
+    blocks = tuple((f"第 {n} 段", text) for n, text in enumerate(
+        [title.format("QH-HT-93"), PAID, title.format("QH-HT-94"), "货款已付清。", "货款于5月8日被银行退回。"], 1))
+    assert left_out(PAID, blocks) == []
+    assert left_out("合同 QH-HT-94 货款已付清。", blocks) == [("QH-HT-94", "第 5 段", "货款于5月8日被银行退回。")]
+
+
+def test_an_answer_is_about_the_contract_of_its_question():
+    blocks = (("", f"{PAID}合同 QH-HT-94 货款已付清。\n问：{K} 的货款后来怎么样？\n答：被银行退回了。"),)
+    assert left_out(PAID, blocks) and not left_out("合同 QH-HT-94 货款已付清。", blocks)
+
+
+@pytest.mark.parametrize("tail", [
+    "有下列情形的，甲方可以解除合同：\n1. 乙方注销\n2. 货款冻结\n货款于5月8日被银行退回。",
+    "有下列情形的，甲方可以解除合同：\n1. 乙方已被注销；\n2. 货款冻结。\n\n货款于5月8日被银行退回。",
+    "因户名不符，处理情况如下：\n1. 货款于5月8日被银行退回。\n2. 如需补付，应当重新申请。",
+])
+def test_a_list_ends_where_its_items_end(tail):
+    found = left_out(PAID, (("", f"{PAID}\n{tail}"),))
+    assert len(found) == 1 and "货款于5月8日被银行退回。" in found[0][2] and "解除" not in found[0][2]
