@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from app import analysis_snapshot
+from app import account_identity, analysis_snapshot
 from app.services import accounts, cases, upgrade_reread
 from test_case_database import ROWS, _import
 
@@ -18,9 +18,13 @@ def uncached(patch):
 
 
 def recorded(headroom, reasons):
-    def borrow(reason):
-        reasons.append(reason)
-        return headroom(reason)
+    """The loans made, by reason; one refused because a page is reading is none."""
+    @contextmanager
+    def borrow(reason, **options):
+        with headroom(reason, **options) as target:
+            if target is not None:
+                reasons.append(reason)
+            yield target
     return borrow
 
 
@@ -214,3 +218,43 @@ def test_withdrawing_from_a_large_case_waits_for_a_reader_to_borrow_its_memory(c
     assert answer[0].status_code == 200, answer[0].text
     assert borrowed == (["import"] if large else [])
     assert database.q_raw("select count(*) n from effective_flows where case_id=?", [cid])[0]["n"] == 0
+
+
+@pytest.mark.parametrize("large", [True, False])
+def test_the_background_reading_of_ledgers_waits_for_a_page_without_the_writers_lock(client, database, make_case, monkeypatch, large):
+    cid = _import(client, make_case, FIRST, "syn-background")
+    assert account_identity.wait_idle(60)
+    monkeypatch.setattr(upgrade_reread, "large_write", lambda case_id, **_: large)
+    stored, waited = [], threading.Event()
+    refresh, gone = account_identity.refresh, database.readers_gone
+    monkeypatch.setattr(account_identity, "refresh", lambda *args: stored.append(args[0]) or refresh(*args))
+
+    def readers_gone(seconds):
+        free = gone(seconds)
+        if not free:
+            waited.set()
+        return free
+    monkeypatch.setattr(database, "readers_gone", readers_gone)
+    reading, read = threading.Event(), threading.Event()
+
+    def page():
+        with database.read_snapshot():
+            reading.set()
+            assert read.wait(120)
+
+    reader = threading.Thread(target=page)
+    reader.start()
+    try:
+        assert reading.wait(30)
+        with database.transaction():
+            account_identity.read_later(cid)
+        assert waited.wait(30)                                  # the reading has come to where the page is in its way
+        for _ in range(20):                                     # a user's write is never kept behind it
+            assert database._lock.acquire(timeout=5)
+            database._lock.release()
+        assert not stored
+    finally:
+        read.set()
+        reader.join(60)
+    assert account_identity.wait_idle(60)
+    assert stored == [cid] and account_identity.unread(cid) is None

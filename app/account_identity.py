@@ -1089,14 +1089,14 @@ def _query(sql, params=None):
     from . import db
     if getattr(db._transaction_state, "depth", 0):
         return db.q_raw(sql, params)
-    with db.import_transaction(single_thread=True):
+    with db.background_transaction(_step):
         return db.q_raw(sql, params)
 
 
 def _run(sql, params=None):
     """``_query`` for a statement that returns no rows."""
     from . import db
-    with nullcontext() if getattr(db._transaction_state, "depth", 0) else db.import_transaction(single_thread=True):
+    with nullcontext() if getattr(db._transaction_state, "depth", 0) else db.background_transaction(_step):
         db.x(sql, params)
 
 
@@ -2239,6 +2239,10 @@ def _reading():
     return POLICY if mode() == "on" else f"{POLICY}+{mode()}"
 
 
+# How long a background reading of a large case waits for open pages before it does without the borrowed memory.
+READER_WAIT_SECONDS = 60
+
+
 def _step():
     if _cancel.is_set() and threading.current_thread() is _worker:
         raise _Cancelled
@@ -2259,9 +2263,13 @@ def _read(case_id):
     from .services import tracing, upgrade_reread
     # Asked to stop, the worker touches the database no more: it may be closing (``stop``).
     _step()
-    # As much memory as the import that wrote the case: a large case has the local models make way.
-    budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
-        "ledger_identity", relieve=upgrade_reread.large_write(case_id))
+    # As much memory as the import that wrote the case: a large case has the local models make way. Pages
+    # still reading are waited for without the writers' lock, so that nothing the user does waits behind this.
+    large, nested = upgrade_reread.large_write(case_id), getattr(db._transaction_state, "depth", 0)
+    deadline = monotonic() + (0 if nested or not large else READER_WAIT_SECONDS)
+    while monotonic() < deadline and not db.readers_gone(1):
+        _step()
+    budget = nullcontext() if nested else db.memory_headroom("ledger_identity", relieve=large, wait=False)
     with budget:
         with db.transaction():
             _step()
@@ -2278,7 +2286,7 @@ def _read(case_id):
         # between (the analysis revision and the state the case was read from are as they were).
         compared = _compared(case_id)
         _step()
-        with db.import_transaction(single_thread=True):
+        with db.background_transaction(_step):
             _step()
             if _written(case_id) != begun:
                 # Compared across a write: the case is read again from the start.
@@ -2299,7 +2307,7 @@ def _read(case_id):
             return
         if not stood:
             _step()
-            with db.import_transaction(single_thread=True):
+            with db.background_transaction(_step):
                 _step()
                 if _taking_up(case_id):
                     _take_up(case_id)

@@ -534,6 +534,43 @@ def import_transaction(*, single_thread=False):
                     c.execute("set threads=?", [threads])
 
 
+def readers_gone(seconds):
+    """Wait, holding nothing, until no read snapshot is open; False where one still is after ``seconds``."""
+    if not _read_admission.acquire(timeout=seconds):
+        return False
+    _read_admission.release()
+    return True
+
+
+@contextmanager
+def background_transaction(step):
+    """``import_transaction(single_thread=True)`` for work no user waits for.
+
+    It takes the writers' lock only at a moment no read snapshot is open: while a page still reads, it waits
+    without the lock, so that what the user does meanwhile (a withdrawal, a mark) is not kept behind it.
+    ``step`` is called between two tries and ends the wait by raising.
+    """
+    if getattr(_transaction_state, "depth", 0):
+        with import_transaction(single_thread=True) as c:
+            yield c
+        return
+    with ExitStack() as stack:
+        while True:
+            step()
+            if not readers_gone(1):
+                continue
+            _lock.acquire()
+            if _read_admission.acquire(blocking=False):
+                break
+            _lock.release()
+        stack.callback(_lock.release)
+        try:
+            c = stack.enter_context(import_transaction(single_thread=True))
+        finally:
+            _read_admission.release()
+        yield c
+
+
 @contextmanager
 def single_thread_transaction():
     """One atomic operation whose queries run on one DuckDB thread.
