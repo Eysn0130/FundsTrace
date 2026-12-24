@@ -576,16 +576,17 @@ def _dated(case_id):
     return full, {pair for pair in partial - full if one(*pair)}, rows, {flow_id for flow_id in settled if clocks and flow_id not in clocks}
 
 
-def _moved_in_both(case_id, groups, told):
+def _moved_in_both(case_id, groups, asked):
     """Of ``groups`` (one posting's flows ``{own: flow}`` under two numbers), the places of those that are two postings
     by their balances: before it, or after it, the books of two of the numbers each hold a row of their own that it
     follows on from, straight or through others of the groups. One book listed in part under each number goes on from
-    the one to the other. ``told``: ``{flow: balance}`` of those another source writes."""
+    the one to the other. ``asked``: rows that may be one posting with a row of another number, so no number's own."""
     place = {flow_id: index for index, group in enumerate(groups) for flow_id in group.values()}
+    place.update((flow_id, -1 - turn) for turn, flow_id in enumerate(sorted(asked - place.keys())))
     books = defaultdict(lambda: defaultdict(list))
-    for row in db.q_raw(f"""
+    beside = db.q_raw(f"""
             with legs as materialized (
-              select id,self_account own,currency,trade_time_utc is not null utc,balance,
+              select id,self_account own,currency,trade_time_utc is not null utc,balance,coalesce(trim(trade_no),'') number,
                      case when payee_account=self_account then amount else -amount end moved,
                      dense_rank() over (partition by self_account,currency,trade_time_utc is not null
                                         order by coalesce(trade_time_utc,trade_time)) turn
@@ -597,10 +598,11 @@ def _moved_in_both(case_id, groups, told):
               select distinct own,currency,utc,turn+unnest([-1,0,1]) turn from legs where id in (select unnest(?::bigint[]))
             )
             select l.* from legs l join near n using(own,currency,utc,turn)""",
-                        [case_id, sorted({own for group in groups for own in group}), case_id, sorted(place)]):
-        balance = told.get(row["id"], row["balance"])
-        if balance is not None:
-            books[row["own"], row["currency"], row["utc"]][row["turn"]].append((row["id"], balance - row["moved"], balance))
+                        [case_id, sorted({own for group in groups for own in group}), case_id, sorted(place)])
+    _filled(case_id, beside)
+    for row in beside:
+        if row["balance"] is not None:
+            books[row["own"], row["currency"], row["utc"]][row["turn"]].append((row["id"], row["balance"] - row["moved"], row["balance"]))
     needed = defaultdict(set)
     for (own, *_), moments in books.items():
         after, before = defaultdict(set), defaultdict(set)
@@ -632,7 +634,8 @@ def _two_numbers(case_id):
     (``_moved_in_both``): each counts, and is asked beside one it may be. Two holders are never one. Numbers read as one
     ledger are left to ``account_identity``.
     """
-    from . import time_precision
+    from . import table_structure_reading, time_precision
+    from .services import import_reprints
     found = db.q_raw(f"""
             with legs as materialized (
               select f.id,f.self_account own,coalesce(l.ledger,f.self_account) book,trim(coalesce(f.self_name,'')) holder,f.currency,f.amount,
@@ -647,7 +650,10 @@ def _two_numbers(case_id):
               select * from legs window slot as (partition by moment,utc,amount,currency,paid)
               qualify min(book) over slot<>max(book) over slot
             ), placed as (
-              select distinct a.*,r.source_id,r.member_path from alike a join flow_sources fs on fs.case_id=? and fs.flow_id=a.id
+              select distinct a.* replace(coalesce(case when contains(r.details_json,'{import_reprints.OWN_NAME}') then
+                       trim(json_extract_string(json_extract_string(r.details_json,'$.{table_structure_reading.DETAIL_FIELD}'),
+                                                '$.duplicate_support.{import_reprints.OWN_NAME}')) end,a.holder) as holder),
+                     r.source_id,r.member_path from alike a join flow_sources fs on fs.case_id=? and fs.flow_id=a.id
               join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
               join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
               where r.disposition in ('imported','duplicate')
@@ -659,12 +665,10 @@ def _two_numbers(case_id):
     if not found:
         return set(), set(), {}
     legs = {row["id"]: row for row in found}
-    before = {flow_id: row["balance"] for flow_id, row in legs.items()}
     _filled(case_id, legs.values())
-    told = {flow_id: row["balance"] for flow_id, row in legs.items() if row["balance"] != before[flow_id]}
     rows, confirmed = _rows(case_id, sorted(legs)), _confirmed(case_id, legs)
     minutes = time_precision.whole_minutes(case_id, {flow_id: row["trade_time"] for flow_id, row in legs.items()})
-    slots = defaultdict(set)
+    slots = defaultdict(dict)
     for place in found:
         row = legs[flow_id := place["id"]]
         if flow_id in confirmed or not rows.get(flow_id) or any(not item["kind"] or item["verified"] for item in rows[flow_id]):
@@ -676,75 +680,86 @@ def _two_numbers(case_id):
         row["reading"], row["digits"] = reading, number.lstrip("0") if number.isdecimal() else reading
         row["left"] = row["balance"] or None
         row["clocked"] = (row["utc"] or row["trade_time"].time() != time.min) and flow_id not in minutes
-        slots[place["source_id"], place["member_path"], row["moment"], row["utc"], row["amount"], row["currency"], row["paid"]].add(flow_id)
+        held = slots[place["source_id"], place["member_path"], row["moment"], row["utc"], row["amount"], row["currency"], row["paid"]]
+        # The holder as this table writes it, whichever file booked the posting.
+        held[flow_id] = max(held.get(flow_id, ""), place["holder"])
     if not slots:
         return set(), set(), {}
     order = {flow_id: (_stable(rows[flow_id]), flow_id) for flow_id in set().union(*slots.values())}
-    groups, taken = [], {}
-    for flows in slots.values():
+    slots = sorted(slots.values(), key=lambda flows: sorted(map(order.get, flows)))
+    joined = _Classes()
+    for flows in slots:
         sure = defaultdict(lambda: defaultdict(list))
         for flow_id in sorted(flows, key=order.get):
             row = legs[flow_id]
-            if row["holder"] and row["clocked"] and row["reading"] and row["left"] is not None:
-                sure[row["holder"], row["reading"], row["left"]][row["book"]].append(flow_id)
+            if flows[flow_id] and row["clocked"] and row["reading"] and row["left"] is not None:
+                sure[flows[flow_id], row["reading"], row["left"]][row["book"]].append(flow_id)
         for books in sure.values():
             # A number that states the posting twice states two: each of its rows meets one of every other number.
             for turn in range(max(map(len, books.values())) if len(books) > 1 else 0):
-                alike = [found[turn] for found in books.values() if len(found) > turn]
-                at = min((taken[flow_id] for flow_id in alike if flow_id in taken), default=None)
-                if at is None:
-                    at = len(groups)
-                    groups.append({})
-                for flow_id in alike:
-                    if flow_id not in taken and legs[flow_id]["own"] not in groups[at]:
-                        groups[at][legs[flow_id]["own"]] = flow_id
-                        taken[flow_id] = at
-    twice = _moved_in_both(case_id, groups, told) if groups else set()
-    full, partial = set(), set()
-    for index, group in enumerate(groups):
-        first, *others = sorted(group.values(), key=order.get)
-        (partial if index in twice else full).update((min(first, other), max(first, other)) for other in others)
+                first, *others = [listed[turn] for listed in books.values() if len(listed) > turn]
+                for other in others:
+                    members = {*joined.members(first), *joined.members(other)}
+                    if len({legs[flow_id]["own"] for flow_id in members}) == len(members):
+                        joined.union(first, other)
+    group_of = {flow_id: set(joined.members(flow_id)) for flow_id in order}
+    partial = set()
 
-    def near(one, other):
+    def near(flows, one, other):
         """Whether two rows may be one posting all the same."""
         left, right = legs[one], legs[other]
-        if left["book"] == right["book"] or left["digits"] and right["digits"] and left["digits"] != right["digits"]:
+        if left["digits"] and right["digits"] and left["digits"] != right["digits"] or (
+                None not in (left["left"], right["left"]) and left["left"] != right["left"]):
             return False
-        number, balance = left["digits"] and left["digits"] == right["digits"], left["left"] is not None and left["left"] == right["left"]
-        if None not in (left["left"], right["left"]) and not balance or left["holder"] != right["holder"] and (
-                left["holder"] and right["holder"] or not (number and balance)):
+        # Without the holder on both, or beside another counterparty, a number or a balance has to be one.
+        if not (left["digits"] and left["digits"] == right["digits"] or left["left"] is not None and left["left"] == right["left"]) and not (
+                flows[one] and flows[one] == flows[other] and (not left["other"] or not right["other"] or left["other"] == right["other"])):
             return False
-        return bool(number or balance or not left["other"] or not right["other"] or left["other"] == right["other"]) and (
-            any(row["number"] and not row["number"].strip("0") for row in (left, right)) or not _numbers_differ(rows[one], rows[other]))
+        return (any(row["number"] and not row["number"].strip("0") for row in (left, right))
+                or not _numbers_differ(rows[one], rows[other]))
 
     anything = object()
-    for flows in slots.values():
+    for flows in slots:
         # Each payment left takes its place beside one it may be, one row of a number to each.
         payments, places, seen = [], defaultdict(list), set()
-        for flow_id in sorted(flows, key=lambda flow_id: (legs[flow_id]["reading"] is None, legs[flow_id]["left"] is None,
-                                                          not legs[flow_id]["holder"], order[flow_id])):
+        for flow_id in sorted(flows, key=lambda flow_id: (
+                legs[flow_id]["reading"] is None, legs[flow_id]["left"] is None, not flows[flow_id],
+                any(item["issued"] for item in rows[flow_id]), order[flow_id])):
             if flow_id in seen:
                 continue
-            members = set(groups[taken[flow_id]].values()) & flows if flow_id in taken else {flow_id}
+            members = group_of[flow_id] & flows.keys()
             seen |= members
             books = {legs[member]["book"] for member in members}
-            written = [legs[flow_id][name] or None for name in ("holder", "digits", "left")]
-            # What is written alike, or not at all, can meet: a batch of thousands stays a look-up each.
-            wanted = [(anything,) if value is None else (value, None) for value in written]
+            holder, digits, left, other = (value or None for value in (
+                flows[flow_id], legs[flow_id]["digits"], legs[flow_id]["left"], legs[flow_id]["other"]))
+            # Looked up by what is written alike or not at all, so that a batch of thousands stays a look-up each: by the
+            # number, by the balance, and where neither is one by the counterparty.
+            either = lambda value: (anything,) if value is None else (value, None)
+            wanted = [*(product(either(holder), [digits], either(left), [anything]) if digits else ()),
+                      *(product(either(holder), either(digits), [left], [anything]) if left is not None else ()),
+                      *(product([holder], either(digits), either(left), either(other)) if holder else ())]
             met, tries = None, 0
-            for at, other in (place for key in product(*wanted) for place in places.get(key, ())):
-                if payments[at].isdisjoint(books):
+            for at, peer in (place for key in wanted for place in places.get(key, ())):
+                if tries < GROUP_LIMIT and payments[at].isdisjoint(books):
+                    # Every row tried so far is told apart by another number the bank issued.
                     tries += 1
-                    if tries > GROUP_LIMIT or near(flow_id, other):
-                        met = at, other
+                    if near(flows, flow_id, peer):
+                        met = at, peer
                         break
             if met:
                 payments[met[0]] |= books
                 partial.add((min(flow_id, met[1]), max(flow_id, met[1])))
             else:
                 payments.append(books)
-            for key in product(*((value, anything) for value in written)):
+            for key in product(*((value, anything) for value in (holder, digits, left, other))):
                 places[key].append((met[0] if met else len(payments) - 1, flow_id))
+    groups = [{legs[flow_id]["own"]: flow_id for flow_id in members}
+              for members in sorted(joined.sets.values(), key=min) if len(members) > 1]
+    twice = _moved_in_both(case_id, groups, {flow_id for pair in partial for flow_id in pair}) if groups else set()
+    full = set()
+    for index, group in enumerate(groups):
+        first, *others = sorted(group.values(), key=order.get)
+        (partial if index in twice else full).update((min(first, other), max(first, other)) for other in others)
     return full, partial - full, rows
 
 

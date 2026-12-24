@@ -25,6 +25,8 @@ from . import import_posting_overlap as overlap
 PLAN_KEY = "_relisted_rows"
 FIELDS = (*table.STORED_FLOW_FIELDS, "self_account", "self_name")
 ALSO_STATES = "also_states"
+# The holder a duplicate writes beside its own account where the posting was booked under another writing.
+OWN_NAME = "own_name"
 # Of one written time: how many ways to count its batches are all tried, and balances it may have opened with.
 WALKS_TRIED, OPENINGS_TRIED = 64, 4
 
@@ -518,6 +520,8 @@ def adopt(plan, by_position, pos, facts, note):
         if more := {field: _plain(field, row[field]) for field in ("balance", "trade_no") if field in taken
                     and _stated(facts, field) in (None, "")}:
             basis["duplicate_support"][ALSO_STATES] = more
+        if "self_name" in taken and row.get("self_name"):
+            basis["duplicate_support"][OWN_NAME] = row["self_name"]
         text = table.table_structure_reading.detail(basis)
         if len(text.encode("utf-8")) > 1024:
             return False
