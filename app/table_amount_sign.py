@@ -867,9 +867,11 @@ class _Ledger:
         if worded and self.backed(first, second):
             return True
         if self.taken_back(first) or self.taken_back(second):
-            # A minus is also how a table writes a payment: the balance must show the money coming back.
+            # Beside a flag a minus is also how a table writes a payment: the balance must show the money coming
+            # back. A 收入 or 支出 column writes the other way in the other column, so there it is enough itself.
             return (self.follows(first, second) and not self.denied(first) and not self.denied(second)
-                    and any(self.taken_back(fact) and self.moved(fact) == {True} for fact in (first, second)))
+                    and any(self.taken_back(fact) and (fact["column"] or self.moved(fact) == {True})
+                            for fact in (first, second)))
         return not worded and self.returned(first, second)
 
     def backed(self, first, second, number=None):
