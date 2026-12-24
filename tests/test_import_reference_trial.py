@@ -9,12 +9,30 @@ from types import SimpleNamespace
 import pytest
 from openpyxl import Workbook, load_workbook
 
-from app import table_source_roles
+from app import table_source_roles, table_structure_reading
 from app.services import desktop_model_trial as model, import_reference_trial, import_verbatim_balance, imports
 from test_api_v1 import poll
 from test_automatic_table_import import preview
 from test_feedback31_reference import payload
 from test_uniform35_reference import row, workbook
+
+
+_CURRENT_READING = {"test_registered_workbook_corrects_voucher_fallback_without_new_financial_rows",
+                    "test_distinct_vouchers_stay_separate_when_verified_primary_is_blank"}
+
+
+@pytest.fixture(autouse=True)
+def before_fixed_headings(request, monkeypatch):
+    """Read originals as before the user's ruling of 2026-12-24 (F84, F85).
+
+    Rows whose voucher number differs from the transaction number are now
+    counted as read (test_uniform35_reference and test_native_typed_voucher), so
+    nothing is left for this number-column route to decide. The route still
+    serves what the earlier reading held; its safeguards are checked on that.
+    The workbook rule for a blank transaction number runs on the current reading.
+    """
+    if request.node.originalname not in _CURRENT_READING:
+        monkeypatch.setattr(table_structure_reading, "fixes_headings", lambda version: False)
 
 
 _HEADER = "交易时间,本方账号,对方账号,交易金额,收付标志,交易币种,凭证号,交易流水号,隐私表头SYN-SENSITIVE"
