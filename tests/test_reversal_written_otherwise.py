@@ -14,9 +14,11 @@ BACK_AT = ("09:00:40", B, "20.00", "进", "105.00", "")
     ("one number, no balance", [(*PAID[:4], "", *PAID[5:]), (*BACK_AT[:4], "", "SYN-LONG-7", "冲账")]),
     ("one number, the balance between", [PAID, ("09:00:20", C, "3.00", "出", "82.00", "SYN-8", "转账"),
                                          ("15:00:00", B, "20.00", "进", "102.00", "SYN-LONG-7", "冲账")]),
-    ("a reversal, the party written another way", [PAID, (*BACK_AT[:1], C, *BACK_AT[2:], "冲正")]),
-    ("a reversal just after, no balance, the party written another way", [
-        (*PAID[:4], "", *PAID[5:]), (*BACK_AT[:1], C, *BACK_AT[2:4], "", "", "冲正")]),
+    ("a reversal that names the account itself", [PAID, (*BACK_AT[:1], A, *BACK_AT[2:], "冲正")]),
+    ("a reversal just after that names the account itself, no balance", [
+        (*PAID[:4], "", *PAID[5:]), (*BACK_AT[:1], A, *BACK_AT[2:4], "", "", "冲正")]),
+    ("a 冲账 with the payment's flag and number and a minus, no balance", [
+        (*PAID[:4], "", *PAID[5:]), ("09:00:40", B, "-20.00", "出", "", "SYN-LONG-7", "冲账")]),
 ])
 def test_a_proven_original_is_taken_back(client, make_case, why, rows):
     paired, _, records = _book(client, make_case, rows, "")
@@ -30,6 +32,10 @@ def test_a_proven_original_is_taken_back(client, make_case, why, rows):
         PAID, ("09:00:20", C, "3.00", "出", "82.00", "SYN-8", "转账"), ("15:00:00", B, "20.00", "进", "102.00", "", "冲账")], False),
     ("冲账 with nothing before it", [("09:00:00", B, "20.00", "进", "125.00", "", "冲账")], False),
     ("a 冲账 that failed", [PAID, (*BACK_AT, "冲账失败")], False),
+    ("a reversal of another party", [PAID, (*BACK_AT[:1], C, *BACK_AT[2:], "冲正")], True),
+    ("a reversal that leaves the payment's balance, and the next row goes on from it", [
+        PAID, (*BACK_AT[:4], "85.00", "", "冲正"), ("09:05:00", C, "1.00", "出", "84.00", "SYN-8", "转账"),
+        ("09:06:00", C, "20.00", "进", "104.00", "SYN-10", "转账"), ("09:07:00", C, "1.00", "进", "105.00", "SYN-11", "转账")], None),
     ("冲账 of another party", [PAID, (*BACK_AT[:1], C, *BACK_AT[2:], "还款冲账")], True),
     ("冲账 weeks later with nothing between", [
         ("2030-05-10 09:00:00", B, "20.00", "出", "85.00", "", "转账"), ("2030-06-01 09:00:00", B, "20.00", "进", "105.00", "", "货款冲账")], False),
@@ -49,7 +55,7 @@ def test_a_proven_original_is_taken_back(client, make_case, why, rows):
 def test_an_unproven_one_counts(client, make_case, why, rows, marked):
     paired, _, records = _book(client, make_case, rows, "")
     if marked is None:
-        assert paired == {4, 6}, why  # The one that names no party.
+        assert paired == ({4, 6} if "names" in why else set()), why  # The one that names no party.
         return
     assert not paired, why
     record = records[len(rows) + 2]
@@ -137,13 +143,35 @@ def test_what_says_an_offset(text, said):
     assert table_amount_sign.offset(text) is said and not table_amount_sign.reversal(text)
 
 
-def test_a_row_printed_twice_is_one_original_to_a_reversal_that_names_another_party(client, make_case):
+def test_a_row_printed_twice_is_one_original_to_a_reversal_that_writes_the_party_another_way(client, make_case):
     rows = [[f"2030-06-01 {clock}", A, other, amount, flag, balance, "CNY", "", text]
             for clock, other, amount, flag, balance, text in (
                 ("08:00:00", C, "5.00", "进", "105.00", "转账"), ("09:00:00", B, "20.00", "出", "85.00", "转账"),
-                ("09:10:00", C, "20.00", "进", "105.00", "红字冲正"), ("23:00:00", C, "1.00", "出", "104.00", "转账"))]
+                ("09:10:00", A, "20.00", "进", "105.00", "红字冲正"), ("23:00:00", C, "1.00", "出", "104.00", "转账"))]
     paired, _, records = _read(client, make_case, rows * 2)
     assert {row: int(records[row]["details"]["reversal_pair_row"]) for row in paired} == {3: 4, 4: 3, 7: 8, 8: 7}
+
+
+@pytest.mark.parametrize("others", [(B, B, B), (B, B, "000999")])
+@pytest.mark.parametrize("numbers", [("SYN-LONG-1", "SYN-LONG-2", "SYN-LONG-3"), ("", "", "")])
+def test_a_page_of_one_day_without_clocks_printed_upwards(client, make_case, others, numbers):
+    # Upwards: 500.00 + 30.00 = 530.00, 冲正 back to 500.00, then 30.00 paid out: 470.00 stands.
+    rows = [["2030-06-01", A, other, "30.00", flag, balance, "CNY", number, text]
+            for other, number, flag, balance, text in zip(others, numbers, "出出进", ("470.00", "500.00", "530.00"), ("转账", "冲正", "转账"))]
+    paired, _, records = _read(client, make_case, rows)
+    assert 2 not in paired and records[2]["disposition"] == "imported"
+    assert paired == ({3, 4} if others[1] == others[2] else set())
+
+
+def test_a_day_without_clocks_is_not_turned_by_one_row_of_the_next(client, make_case):
+    # A payment of 20.00 to 85.00 stays out; the next day's first row, 84.00, says so, its last one is 106.00 by chance.
+    rows = [["2030-05-31", A, C, "5.00", "进", "105.00", "CNY", "SYN-0", "转账"],
+            ["2030-06-01", A, B, "20.00", "进", "105.00", "CNY", "", "冲正"],
+            ["2030-06-01", A, B, "20.00", "出", "85.00", "CNY", "", "转账"],
+            ["2030-06-02", A, C, "1.00", "出", "84.00", "CNY", "SYN-8", "转账"],
+            ["2030-06-02", A, C, "1.00", "进", "106.00", "CNY", "SYN-9", "转账"]]
+    paired, _, _ = _read(client, make_case, rows)
+    assert not paired
 
 
 def test_a_reversal_that_copies_the_flag_printed_above_its_payment(client, make_case):

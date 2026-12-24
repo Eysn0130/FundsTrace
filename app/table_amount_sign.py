@@ -232,7 +232,7 @@ def _says(fact):
 def kind_text(cell):
     """A cell of the bank's own kind of posting without a reversal that is one of the kinds it lists beside
     others (平台发起冲正/联机批交易): the label stands on postings of either kind."""
-    parts = cell.split("/")
+    parts = re.split("[/／、或]", cell)
     others = [part for part in parts if not reversal(part)]
     return "/".join(others) if len(parts) > 1 and others else cell
 
@@ -807,12 +807,14 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
                         or numbers and _days(original, back) > 1):
                     break
                 other_way = ledgers.way(original) != written
+                # -20.00 出 takes 20.00 出 back, where no balance says how it went.
+                taken_back = other_way or not went and original["sign"] != back["sign"]
                 if (original is back or (original["path"], original["row"]) in taken
                         # Two rows that both say so and moved one way are two reversals.
                         or not other_way and (went or _says(original))
                         # 冲账 alone is no evidence: the balance or the number is, as between rows of two days.
                         or not back.get("reversal") and not (
-                            other_way and not apart(original, back) and (tied(original, back) or ledgers.returned(original, back)))
+                            taken_back and not apart(original, back) and (tied(original, back) or ledgers.returned(original, back)))
                         or not _one_party(original, back) or ledgers.refuted(original, back) or ledgers.kept(original, back)
                         or unlikely(original, back)):
                     continue
@@ -836,9 +838,10 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         return near[0] if all(_party(other) == party for rank, other in seen if (*rank[:2], *rank[3:]) == alike) else None
 
     def written_otherwise(back, day):
-        """The one row of the day that moved the amount the other way before the reversal, whoever the two name: the
-        balance returns past it, or it stands just before and no balance is written. A 冲账 says less: the balance or
-        the number ties it to the row, and where the two plainly name two parties the row is a doubt."""
+        """The one row of the day that moved the amount the other way before the reversal and whose party, written
+        another way, may be the same: the balance returns past it, or it stands just before and no balance is written.
+        A 冲账 says less: the balance or the number ties it to the row, which is a doubt where the two plainly name
+        two parties."""
         went = ledgers.went(back) or ledgers.way(back)
         before = [] if named(back) else [
             original for original in day if (original["path"], original["row"]) not in taken and not _says(original)
@@ -850,11 +853,12 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
             before = [original for original in before if _may_be_one(original, back)] or before
         if len({_printed(original) for original in before}) != 1:
             return None
-        if not back.get("reversal"):
-            if _may_be_one(before[0], back):
-                return before[0]
-            apart_from[back["path"], back["row"]] = before[0]["row"]
+        if not _may_be_one(before[0], back):
+            if not back.get("reversal"):
+                apart_from[back["path"], back["row"]] = before[0]["row"]
             return None
+        if not back.get("reversal"):
+            return before[0]
         blank = None in (ledgers.balance(before[0]), ledgers.balance(back))
         return before[0] if ledgers.returned(before[0], back) or (
             blank and ledgers.place(back) - ledgers.place(before[-1]) == 1) else None
@@ -959,19 +963,22 @@ class _Ledgers:
         for rows in self.rows.values():
             rows.sort(key=lambda fact: fact["row"])
             falls = (sum((one["time"] > two["time"]) - (one["time"] < two["time"]) for one, two in zip(rows, rows[1:]))
-                     or self.follows(rows[::-1]) - self.follows(rows))
+                     or self.follows(rows[::-1]) - self.follows(rows)
+                     or self.follows(rows[::-1], False) - self.follows(rows, False))
             rows.sort(key=lambda fact: (self.moment(fact), -fact["row"] if falls > 0 else fact["row"]))
             self.turn(rows)
             self.line.update({(fact["path"], fact["row"]): index for index, fact in enumerate(rows)})
 
     def turn(self, rows):
-        """Rows of one moment that a page prints against its order: turned where every balance then follows, that of
-        a row of the next moment too."""
+        """Rows of one moment that a page prints against its order: turned where every balance then follows, and
+        the next moment too."""
         runs, start = [list(run) for _, run in groupby(rows, key=self.moment)], 0
         for run, later in zip(runs, runs[1:]):
             end, before = start + len(run), rows[max(start - 1, 0):start]
             if (len(run) > 1 and self.follows([*before, *run]) < len(before) + len(run) - 1 == self.follows([*before, *run[::-1]])
-                    and any(self.follows([run[0], fact]) for fact in later)):
+                    # Of a whole day without clocks, any one row may follow by chance.
+                    and (any(self.follows([run[0], *way]) == len(way) for way in (later, later[::-1]))
+                         or len(self.moment(later[0])) > 10 and any(self.follows([run[0], fact]) for fact in later))):
                 rows[start:end] = run[::-1]
             start = end
 
@@ -979,14 +986,14 @@ class _Ledgers:
         day = fact["time"][:10]
         return day if (_book(fact), day) in self.days else fact["time"]
 
-    def follows(self, rows):
-        """How many of the rows move the balance of the one before to their own, a reversal either way, as some banks
-        copy the flag of its original; one without an amount moves none."""
+    def follows(self, rows, copies=True):
+        """How many of the rows move the balance of the one before to their own, a reversal either way (``copies``),
+        as some banks copy the flag of its original; one without an amount moves none."""
         def moves(one, two):
             if None in (self.balance(one), self.balance(two), two["amount"]):
                 return False
             moved, stated = self.balance(two) - self.balance(one), self.change(two, _read(two, self.majorities))
-            return moved == stated or _says(two) and bool(moved) and moved == -stated
+            return moved == stated or copies and _says(two) and bool(moved) and moved == -stated
         return sum(moves(one, two) for one, two in zip(rows, rows[1:]))
 
     def place(self, fact):
@@ -1069,7 +1076,7 @@ class _Ledgers:
         if the original alone had moved it. Asked where the reversal repeats its original, writes no balance or
         stands in one moment with it; elsewhere its own balance tells."""
         copied, left = self.repeats(original, back), self.balance(back)
-        if not (copied or left is None or self.moment(original) == self.moment(back)):
+        if not (copied or left in (None, self.balance(original)) or self.moment(original) == self.moment(back)):
             return False
         rows = self.rows[_book(back)]
         first, last = sorted((self.place(original), self.place(back)))
@@ -1178,9 +1185,11 @@ def _party_text(value):
 
 
 def _may_be_one(first, second):
-    """Whether what two rows write of their counterparty may be one: a side blank, masked, cut short, or naming a bank
-    or a subject of its books. The account both write decides, else the name."""
-    if any(_NO_PERSON.search(_party_text(fact.get("counter_name"))) for fact in (first, second)):
+    """Whether what two rows write of their counterparty may be one: a side blank, masked, cut short, or naming the
+    account itself, a bank or a subject of its books. The account both write decides, else the name."""
+    if any(_NO_PERSON.search(_party_text(fact.get("counter_name")))
+           or fact.get("counter") and _party_text(fact["counter"]) in {_party_text(fact.get("own")), _party_text(fact.get("card"))}
+           for fact in (first, second)):
         return True
     for key in ("counter", "counter_name"):
         one, two = _party_text(first.get(key)), _party_text(second.get(key))
