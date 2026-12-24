@@ -25,7 +25,35 @@ def _raw(rows):
     return ("\r\n".join("\t".join(row) for row in rows) + "\r\n").encode()
 
 
+@pytest.mark.parametrize("short", [2, 1, 0])
+def test_a_call_under_no_heading_keeps_no_row_out(client, make_case, short):
+    rows = _rows()
+    rows[-1] = (rows[-1] + ["  SYN 文本  ", ""])[:10 - short]
+    case = make_case(f"SYN calls {short}")
+    ready = preview(client, case, _raw(rows), "SYN-text.csv")
+    assert ready["automatic"] is True and ready["table_summary"]["accepted"] == 3
+    base = f"/api/v1/cases/{case}"
+    body = {"mode": ready["mode"], "mapping": ready["mapping"], "mark_accounts": []}
+    if review := ready.get("ready_evidence") or ready.get("layout_review"):
+        body["ready_revision"] = review["revision"]
+    client.post(f"{base}/imports/{ready['import_id']}/commit", json=body).raise_for_status()
+    assert poll(client, case, ready["import_id"])["result"]["ok"] == 3
+    flows = client.get(base + "/flows").raise_for_status().json()["items"]
+    assert [flow["amount"] for flow in flows] == ["1.37"] * 3 and not any("_SYN" in json.dumps(
+        {name: value for name, value in flow.items() if name != "raw"}, ensure_ascii=False) for flow in flows)
+
+
+@pytest.mark.parametrize("column,cell", [(8, '_SYN.LABEL("a")'), (2, '"SYN'), (2, 'SYN "x"')])
+def test_a_quote_anywhere_else_still_damages_the_table(column, cell):
+    rows = _rows()
+    rows[1][column] = cell
+    with pytest.raises(table_import.TableImportError):
+        table_import.parse(_raw(rows), suffix=".csv", _structure_reading=True)
+
+
 def test_literal_tab_is_only_a_physical_source(client, database, make_case, tmp_path, monkeypatch):
+    # Before v14.
+    monkeypatch.setattr(table_import, "_quotes_in_calls_only", lambda *_: False)
     rows = _rows()
     sentinel = tmp_path / "SYN-must-not-be-created"
     monkeypatch.setattr(table_import, "_SYN", builtins, raising=False)
@@ -136,9 +164,16 @@ def test_literal_tab_does_not_rescue_unsafe_or_unproved_input(change):
         for row in rows[1:]:
             row[2] = '_SYN.CALL("SYN\ncontinued")'
     raw = _raw(rows)
-    with pytest.raises(table_import.TableImportError):
-        table_import.parse(raw, suffix=".csv", _auto_event_profile=True, _retain_physical_csv=True,
-                           _ordinary_source_posting=True, _structure_reading=True)
+    options = {"suffix": ".csv", "_auto_event_profile": True, "_retain_physical_csv": True, "_ordinary_source_posting": True}
+    if change in {"changed", "separator", "second_header", "middle_short", "full", "overlong", "too_many", "page_too_large"}:
+        # Every quote still stands in a call under no heading: from v14 on an ordinary table, not a source kept beside.
+        plan = table_import.parse(raw, **options, _structure_reading=True)
+        assert plan["rows"] and {(str(row["amount"]), row["payer_account"]) for row in plan["rows"]} == {("1.37", "SYN-A")}
+        with table_structure_reading.reading(12):
+            assert not table_import._quotes_in_calls_only(raw.decode(), table_import.VOUCHER_REFERENCE_PROFILE)
+    else:
+        with pytest.raises(table_import.TableImportError):
+            table_import.parse(raw, **options, _structure_reading=True)
     with pytest.raises(table_import.TableImportError):
         table_import.parse(raw, suffix=".csv", profile=table_import.CSV_PHYSICAL_SOURCE_PROFILE)
 

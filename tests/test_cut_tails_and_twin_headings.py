@@ -1141,3 +1141,53 @@ def test_a_blank_kept_at_the_end_hides_no_cell_missing_further_left(head, first,
     plan = table_import.parse(("\r\n".join("\t".join(row) for row in rows) + "\r\n").encode(), suffix=".tsv",
                               _auto_event_profile=True, _structure_reading=True, _amount_sign=True)
     assert _last(plan)[1] is None, cell
+
+
+NOTED = ["交易时间", "本方账号", "收付标志", "交易金额", "余额", "对方账号", "对方户名", "备注"]
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("balance", ["80.00", "500.00"])
+@pytest.mark.parametrize("missing", [None, 0, 1, 2, 3, 4])
+def test_a_row_that_lost_its_note_counts_and_a_moved_one_waits(split, balance, missing):
+    head = [name for name in NOTED if name != "收付标志"] if split else NOTED
+    if split:
+        head = [*head[:2], "收入金额", "支出金额", *head[3:]]
+    def line(day, way, money, balance):
+        sides = [money, ""] if way == "贷" else ["", money]
+        return [f"2024-01-0{day} 10:00:00", OWN, *(sides if split else [way, money]), balance, "20010000000000000026", "乙", "货款"]
+    rows = [head, line(3, "贷", "50.00", "110.00"), line(4, "借", "20.00", "90.00"), line(5, "借", "10.00", balance)[:-1]]
+    if missing is not None:
+        del rows[-1][missing]
+    plan = table_import.parse(("\r\n".join("\t".join(row) for row in rows) + "\r\n").encode(), suffix=".tsv",
+                              _auto_event_profile=True, _structure_reading=True, _amount_sign=True)
+    record, row = _last(plan)
+    if missing is None:
+        assert (str(row["amount"]), row["payer_account"]) == ("10.00", OWN)
+        assert (table_structure_reading.TAIL_QUESTION_FIELD in record["details"]) == (balance == "500.00")
+    else:
+        assert row is None
+
+
+@pytest.mark.parametrize("note", ["交易状态", "手续费", "币种"])
+def test_a_column_that_counts_is_no_note(note):
+    def line(day, money, balance, last):
+        return [f"2024-01-0{day} 10:00:00", OWN, "借", money, balance, "20010000000000000026", "乙", last]
+    word = {"交易状态": "成功", "手续费": "1.00", "币种": "美元"}[note]
+    rows = [[*NOTED[:-1], note], line(3, "50.00", "110.00", word), line(4, "20.00", "90.00", word), line(5, "10.00", "500.00", "")[:-1]]
+    plan = table_import.parse(("\r\n".join("\t".join(row) for row in rows) + "\r\n").encode(), suffix=".tsv",
+                              _auto_event_profile=True, _structure_reading=True, _amount_sign=True)
+    record, row = _last(plan)
+    assert row is None or table_structure_reading.TAIL_QUESTION_FIELD in record["details"]
+
+
+@pytest.mark.parametrize("name", ["摘要", "手续费", "交易状态"])
+def test_a_last_column_never_written_before_may_be_cut(name):
+    """The file ends inside its last cell, and no row above shows how long one is."""
+    def line(day, flag, money, balance, last=""):
+        return [f"2024-01-0{day} 10:00:00", OWN, flag, money, balance, last]
+    rows = [["交易时间", "本方账号", "收付标志", "交易金额", "余额", name, ""], line(3, "贷", "50.00", "110.00") + [""],
+            line(4, "借", "20.00", "90.00") + [""], line(5, "贷", "10.00", "100.00", "转账")]
+    plan = table_import.parse("\r\n".join("\t".join(row) for row in rows).encode(), suffix=".tsv",
+                              _auto_event_profile=True, _structure_reading=True, _amount_sign=True)
+    assert len(plan["rows"]) >= 2 and all(str(row["amount"]) in {"50.00", "20.00", "10.00"} for row in plan["rows"])

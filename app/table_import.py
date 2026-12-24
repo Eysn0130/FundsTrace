@@ -4949,22 +4949,31 @@ def _may_have_moved(row, entries, headings, last_told, flags, money, sides, *, e
 _SHIFT_REASON = "本行内容与表头错开一列（开头多一个空格子，时间和金额都落在右边一列），不能确定各格属于哪一列，未计入，待判定。"
 
 
-def _cut_blanks(row, headings, full, entries, candidates, *, ended):
+# A column of words beside a posting: losing the last of them loses nothing of what counts.
+_NOTE_HEADING = re.compile(r"备注|附言|摘要|用途|说明|留言|描述|remark|memo|note", re.I)
+
+
+def _cut_blanks(row, headings, full, entries, candidates, *, ended, note=False):
     """{column: why its cell is not taken} of a last record that lost only cells no record above writes, or None.
 
     What it lost is then its blank end, unless a cell is missing further left and a column no record above writes is
     written here: so every cell must be such as its column holds, none missing among those that every record writes
     of what counts, and an own account one written above. Where the balance does not go on, the cells from the last
     column that counts on must not fit one column further right as well. A last cell that the end of the file may
-    have cut is not taken; a time, an amount, a balance, a status or an account of the payment must be known whole."""
+    have cut is not taken; a time, an amount, a balance, a status or an account of the payment must be known whole.
+    ``note``: what it lost may also be the notes written above, the balance going on or not (ruling of 2026-12-24)."""
     width, end = len(headings), len(row) - 1
     above = [[other[column].strip() for other in entries] for column in range(width)]
     # Every column with a name is there, the last one written, and those without one hold nothing: no cell is missing,
     # whatever this row writes. A blank last cell may be one of those without a name, moved up.
     whole = bool(row[end].strip()) and all(map(str.strip, headings[:len(row)])) and not any(map(str.strip, headings[len(row):]))
     # Beside two columns of amounts a blank side may be the cell missing: _may_have_moved asks more there.
-    if not whole and (candidates.get("income_amt") or candidates.get("expense_amt")) or not row[end].strip() or any(
-            other[column].strip() for other in full for column in range(len(row), width)):
+    split = bool(candidates.get("income_amt") or candidates.get("expense_amt"))
+    lost = {column for column in range(len(row), width) if any(other[column].strip() for other in full)}
+    if note:
+        if any(_TELLS_HOW_TO_TAKE.search(headings[column]) or not _NOTE_HEADING.search(headings[column]) for column in lost):
+            return None
+    elif lost or split and not whole or not row[end].strip():
         return None
 
     def columns(*fields):
@@ -4972,13 +4981,18 @@ def _cut_blanks(row, headings, full, entries, candidates, *, ended):
     numeric = {"decimal", "digits", "number"}
     parties, selves, times = columns("counter_account", "counter_card"), columns("self_account", "self_card"), columns("trade_time", "time_part")
     sides = columns("payer_account", "payee_account")
-    amounts, balances = columns("amount", "income_amt", "expense_amt") if whole else columns("amount"), columns("balance")
+    amounts, balances = columns("amount", "income_amt", "expense_amt") if whole or note else columns("amount"), columns("balance")
     # What the account was booked with replaces the amount: only where both are the same is it known whole and in place.
     booked = {column for column, heading in enumerate(headings) if _norm(heading) in BOOKED_AMOUNT_HEADINGS}
     statuses = columns("status") | {column for column, _ in _status_columns(headings)[0]} | {
         column for column, heading in enumerate(headings) if _TELLS_HOW_TO_TAKE.search(heading)}
     counting = columns(*_ENTRY_FIELDS) | balances | booked | statuses
     kinds = [{_cell_kind(text) for text in texts} for texts in above]
+    if note and (lost & counting or split and (
+            sum(bool(row[column].strip()) for column in amounts if column <= end) != 1
+            or any(not cell.strip() and "blank" not in kinds[column] for column, cell in enumerate(row)))
+            or any(_cell_kind(row[column].strip()) not in kinds[column] for column in balances if column <= end)):
+        return None
     for column, cell in enumerate(map(str.strip, () if whole else row)):
         kind, written = _cell_kind(cell), kinds[column] - {"blank"}
         if kind == "blank":
@@ -4994,7 +5008,9 @@ def _cut_blanks(row, headings, full, entries, candidates, *, ended):
                 or column in columns("direction") and cell not in above[column] and not table_amount_sign.flag_word(_enum(cell))
                 or column in columns("currency") and cell not in above[column] and _source_currency(cell) not in _ISO_CURRENCIES):
             return None
-    if not any(column <= end and _written_amount(row[column]) for column in amounts) or not whole and any(
+    if not any(column <= end and _written_amount(row[column]) for column in amounts) or whole and any(
+            # A cell missing and another written where no heading is would leave as many cells, the balance under the amount.
+            _cell_kind(row[column].strip()) not in {"decimal", "digits"} | ({"blank"} & kinds[column]) for column in balances if column <= end) or not whole and any(
             _same_number(row[column], row[balance]) for column in amounts for balance in balances if max(column, balance) <= end):
         return None
 
@@ -5003,13 +5019,13 @@ def _cut_blanks(row, headings, full, entries, candidates, *, ended):
         for column in range(first, len(row)):
             kind, right = _cell_kind(row[column].strip()), kinds[column + 1]
             if right <= {"blank"}:
-                if not headings[column + 1].strip():
+                if not headings[column + 1].strip() and not (note and kind == "blank"):
                     return False   # A column without a name or a value holds nothing.
             elif kind not in right and not (kind in numeric and right & numeric and (kind != "decimal" or "decimal" in right)):
                 return False
         return True
     goes_on = any(_balance_joins(entries[-1], row, amounts, [balance]) for balance in balances if balance <= end)
-    if not whole and not goes_on and moves(max(column for column in counting if column <= end)) or any(
+    if not whole and (note or not goes_on) and moves(max(column for column in counting if column <= end)) or any(
             not whole and row[column].strip() not in above[column] and moves(column) for column in sides if column <= end):
         return None
     text, untaken = row[end].strip(), {}
@@ -5027,7 +5043,7 @@ def _cut_blanks(row, headings, full, entries, candidates, *, ended):
             if end in statuses else lengths == {len(text)})
         if end in counting - amounts - balances - times - booked and not known:
             return None
-        if end in parties and not known or len(text) < min(lengths) or longer and text not in above[end]:
+        if end in parties and not known or not lengths or len(text) < min(lengths) or longer and text not in above[end]:
             untaken[end] = "cut"
     # What the column to the right holds may stand in the account's place: a number as long as those written there, and
     # not as those written here. One of another length (13 digits among 17 and 19) is a number of its own.
@@ -5065,6 +5081,13 @@ def _shifted(row, candidates):
 
 
 def _cut_tail(rows, start, last, candidates, *, ended):
+    """_cut_cells, or where it cannot tell, the same of a record that lost its notes and holds every other cell in place."""
+    found = _cut_cells(rows, start, last, candidates, ended=ended)
+    return found if found[0] or not table_structure_reading.exported_codes() else _cut_cells(
+        rows, start, last, candidates, ended=ended, note=True)
+
+
+def _cut_cells(rows, start, last, candidates, *, ended, note=False):
     """(blank cells lost, {column: why its account is not taken}, doubts) of ``last``, the last transaction record (F86).
 
     0 cells when it cannot be told where they were.
@@ -5109,10 +5132,12 @@ def _cut_tail(rows, start, last, candidates, *, ended):
     if not entries:
         return 0, {}, ()
     if table_structure_reading.exported_codes() and (
-            blanks := _cut_blanks(row, rows[start], full, entries, candidates, ended=ended)) is not None:
+            blanks := _cut_blanks(row, rows[start], full, entries, candidates, ended=ended, note=note)) is not None:
         balances = [column for column in columns(("balance",)) if column < len(row)]
         joins = _balance_joins(entries[-1], row, money, balances) if balances else ""
         return width - len(row), blanks, (*(("balance",) if balances and not joins else ()), *(("cell",) if blanks else ()))
+    if note:
+        return 0, {}, ()
     above = [other[:len(row)] for other in entries]
     kinds = [[_cell_kind(cell) for cell in other] for other in above]
     row_kinds = [_cell_kind(cell) for cell in row]
@@ -5264,7 +5289,11 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
                 continue
             absent_seen = True
         try:
-            feedback_import._validate_csv_quotes(text, delimiter)
+            try:
+                feedback_import._validate_csv_quotes(text, delimiter)
+            except feedback_import.FeedbackImportError:
+                if delimiter != "\t" or not middle or not _quotes_in_calls_only(text, profile):
+                    raise
             rows = _collect_rows(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True))
         except (csv.Error, feedback_import.FeedbackImportError):
             continue
@@ -5357,6 +5386,22 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
     if cut_tail is not None:
         cut_tail.update(chosen_cut)
     return choice
+
+
+def _quotes_in_calls_only(text, profile):
+    """Whether every quote of a TAB table stands inside a complete call (_xx.yy("...")) under no heading (v14).
+
+    No quote then opens a cell or belongs to a named column: the table reads as if the calls held none."""
+    if not table_structure_reading.exported_codes():
+        return False
+    try:
+        rows = _collect_rows(csv.reader(io.StringIO(text, newline=""), delimiter="\t", quoting=csv.QUOTE_NONE))
+    except csv.Error:
+        return False
+    header, _, _ = _locate_header(rows, profile)
+    return header is not None and all(
+        number > header and (column >= len(rows[header]) or not rows[header][column].strip()) and _literal_call_text(cell)
+        for number, row in enumerate(rows) for column, cell in enumerate(row) if '"' in cell)
 
 
 def _physical_lines(text, delimiter, numbers):
