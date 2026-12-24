@@ -130,6 +130,20 @@ class CanvasTool:
     run: object
 
 
+def sides(case_id, revision, facts):
+    """Who is who in the books, before anything is asked of them. Returns the names of all other sides."""
+    snap = _snapshot(case_id)
+    if snap.revision != revision or snap.closed:
+        raise evidence.Unavailable("stale")
+    try:
+        with case_database.checked_read(snap, "select flow_no from ledger_rows"):
+            canvas_flows.who(snap.connection, facts)
+            return [row[0] for row in snap.connection.execute(
+                "select distinct trim(peer_name) from ledger_rows where nullif(trim(peer_name),'') is not null order by 1").fetchall()]
+    except case_database.SnapshotError as error:
+        raise evidence.Unavailable(error.code) from None
+
+
 def for_canvas(scope, active, facts=None, opened=lambda source: None):
     """MCP registration for the local case agent. The host owns and revokes this exact session generation.
     `facts` gathers what the program read, to hold the answer to. `opened` is told each original that was reread."""

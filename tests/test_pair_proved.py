@@ -1,0 +1,156 @@
+"""Two whole ledgers prove a pair with no model asked. Every case states what was booked, and what really happened.
+
+A pays 43 to B on 15 March. Each ledger runs from 20 February to 10 April and moves the balance row by row; a move
+marked LOST took place and is missing from the file, so the balances after it show it.
+"""
+import pytest
+
+from app.services.decisions import pair_assessed
+from test_cross_source_support import register
+from test_mirror_second_review import A, B, HEAD, book
+
+C, BANK, OTHER = "SYN-C-0003", "SYN-X-0009", "SYN-D-0004"
+NAMES = {A: "合成甲", B: "合成乙", C: "合成丙", BANK: "合成银行城东支行", OTHER: "合成丁戊"}
+LOST, ASKED = "lost", "asked"
+P, R = ("10:00:00", B, -43), ("10:00:05", A, 43)
+
+
+def _stamp(clock):
+    return clock if len(clock) > 8 else f"2041-03-15 {clock}"
+
+
+def _ledger(own, moves, last="2041-04-10 09:00:00", opening=1000):
+    balance, rows = opening, []
+    ends = [("2041-02-20 09:00:00", OTHER, -1), *([(last, OTHER, -1)] if last else [])]
+    for clock, peer, amount, *rest in sorted([*moves, *ends], key=lambda move: _stamp(move[0])):
+        balance += amount
+        if LOST not in rest:
+            given = next((item for item in rest if isinstance(item, dict)), {})
+            rows.append([_stamp(clock), own, NAMES[own], peer, given.get("name", NAMES.get(peer, "")),
+                         "贷" if amount > 0 else "借", f"{abs(amount)}.00", f"{balance}.00", "CNY", "", "转账",
+                         given.get("summary", "")])
+    return rows
+
+
+def _prove(client, make_case, ours, theirs, third=None, ends=(None, None), unread=None):
+    cid = make_case("Synthetic whole ledgers")
+    ends = [{"last": None} if end == "cut" else {} for end in ends]
+    found = []
+    for own, moves, end, asked in ((A, ours, ends[0], P), (B, theirs, ends[1], R)):
+        rows = _ledger(own, moves, **end)
+        receipt = register(client, cid, book(f"{own}.csv", rows, head=HEAD))
+        [stamp] = [_stamp(move[0]) for move in moves if ASKED in move] or [_stamp(asked[0])]
+        way = "借" if own == A else "贷"
+        [at] = [n for n, item in enumerate(rows) if (item[0], item[5], item[6]) == (stamp, way, "43.00")]
+        found.append(int(receipt["rows"][at + 2]["flow_id"]))
+    if third:
+        register(client, cid, book("third.csv", _ledger(C, third), head=HEAD))
+    if unread:
+        register(client, cid, book("unread.csv", [*_ledger(C, [])[:1], unread], head=HEAD))
+    held = pair_assessed.prove(cid, *found)
+    assert held.path in (None, pair_assessed.BOTH_PATH)
+    return held.path or held.reason
+
+
+@pytest.mark.parametrize("ours,theirs", [
+    ([P], [R]),
+    # Other business around it, and 43 paid on to somebody else.
+    ([("09:59:58", C, 12), P, ("10:00:01", C, -7)], [("10:00:04", C, -3), R, ("11:00:00", C, -43)]),
+    # A remark decides nothing.
+    ([("10:00:00", B, -43, {"summary": "退回"})], [("10:00:05", A, 43, {"summary": "代付"})]),
+    # Sent back a day later, and booked so by both.
+    ([P, ("2041-03-16 10:00:00", B, 43)], [R, ("2041-03-16 10:00:03", A, -43)]),
+    # Two rows of one second, printed in the order their balances contradict.
+    ([P, ("12:00:00", C, 5), ("12:00:00", C, -9)], [R]),
+])
+def test_two_whole_ledgers_prove_the_pair(client, make_case, ours, theirs):
+    assert _prove(client, make_case, ours, theirs) == pair_assessed.BOTH_PATH
+
+
+@pytest.mark.parametrize("ours,theirs,options,reason", [
+    # Returned and paid again, the bank's own account written for the other end: the receipt is the second payment's.
+    ([P, ("10:00:20", BANK, 43), ("10:01:10", BANK, -43)], [("10:01:12", A, 43, ASKED)], {}, "pair_rival_open"),
+    # The same with clocks five minutes apart.
+    ([P, ("10:01:00", BANK, 43), ("10:05:00", BANK, -43)], [R], {}, "pair_return_open"),
+    # The payment comes back from one account of the bank's and goes out through another.
+    ([P, ("10:00:20", "SYN-X-0010", 43, {"name": "合成钱包科技有限公司"}),
+      ("10:01:10", "SYN-X-0011", -43, {"name": "合成网络科技有限公司"})], [("10:01:12", A, 43, ASKED)], {}, "pair_rival_open"),
+    # What the payee paid through such an account comes back under the payer's name, and the receipt stands there.
+    *[([P], [(paid, "SYN-X-0010", -43, {"name": "合成钱包科技有限公司"}), R,
+             ("10:00:40", "SYN-X-0010", 43, {"name": "合成钱包科技有限公司"})], {}, reason)
+      for paid, reason in (("09:59:00", "pair_rival_open"), ("2041-03-10 10:00:00", "pair_rival_open"))],
+    # The payer's return bears a day only.
+    ([("10:00:05", B, -43, ASKED), ("2041-03-15", "SYN-X-0010", 43, {"name": "合成钱包科技有限公司"}),
+      ("10:01:10", "SYN-X-0011", -43, {"name": "合成网络科技有限公司"})], [("10:01:12", A, 43, ASKED)], {}, "pair_rival_open"),
+    # Paid through one account first, then directly; the direct one comes back next day.
+    ([("09:59:50", "SYN-X-0011", -43, {"name": "合成网络科技有限公司"}), P,
+      ("2041-03-16 10:00:00", "SYN-X-0010", 43, {"name": "合成钱包科技有限公司"})], [("10:00:03", A, 43, ASKED)], {},
+     "pair_rival_open"),
+    # The payee's own payment through one account comes back as the receipt; the true one names another.
+    *[([P], [(paid, "SYN-X-0010", -43, {"name": "合成钱包科技有限公司"}), R,
+             ("10:00:40", "SYN-X-0011", 43, {"name": "合成网络科技有限公司"})], {}, "pair_rival_open")
+      for paid in ("09:59:00", "2041-03-10 10:00:00")],
+    # A return is not answered by a payment on to a complete number that bears no name.
+    ([P, ("10:01:00", BANK, 43)], [R, ("10:02:05", C, -43, {"name": ""})], {}, "pair_return_open"),
+    # A return to the payer is not answered by what the payee pays on to somebody else, in the pair's second or not.
+    ([P, ("10:01:00", BANK, 43)], [R, ("10:01:05", C, -43)], {}, "pair_return_open"),
+    ([P, ("10:00:00", BANK, 43)], [R, ("10:00:05", C, -43)], {}, "pair_return_open"),
+    # A payment of four days before arrives now, and the receipt of this one is lost, or was never exported.
+    ([("2041-03-11 10:00:00", B, -43), P], [R, ("10:30:00", A, 43, LOST)], {}, "pair_rival_open"),
+    ([P], [R, ("10:30:00", A, 43, LOST)], {}, "pair_ledger_open"),
+    ([P], [R], {"ends": (None, "cut")}, "pair_ledger_open"),
+    # What the payee paid five days before comes back, and this payment's own receipt is lost or stands under a bank.
+    ([P], [("2041-03-10 10:00:00", A, -43), R, ("10:30:00", A, 43, LOST)], {}, "pair_return_open"),
+    ([P], [("2041-03-10 10:00:00", A, -43), R, ("10:30:00", BANK, 43)], {}, "pair_rival_open"),
+    # The same paid five days before, and booked by the payer: no answer says whose return a receipt is.
+    ([("2041-03-10 10:00:03", B, 43), P], [("2041-03-10 10:00:00", A, -43), R], {}, "pair_return_open"),
+    # A third ledger received this very payment, or made this very receipt.
+    ([P], [R], {"third": [("10:00:05", A, 43)]}, "pair_rival_open"),
+    ([P], [R], {"third": [("10:00:05", B, -43)]}, "pair_rival_open"),
+    ([P], [R], {"third": [("10:00:30", B, -43)]}, "pair_rival_open"),
+    # The payer's file ends with the payment: whether it came back is not to be seen.
+    ([P], [R], {"ends": ("cut", None)}, "pair_ledger_open"),
+    # Two lost rows that together are no 43.
+    ([("09:00:00", B, -43, LOST), ("09:10:00", C, -17, LOST), P], [R], {}, "pair_ledger_open"),
+    ([P, ("10:10:00", B, 43, LOST), ("10:20:00", C, -17, LOST)], [R], {}, "pair_ledger_open"),
+    # The other ledger tells of a return and of any other movement this one lacks, though the balances close.
+    ([P], [R, ("2041-03-22 10:00:00", A, -43)], {}, "pair_return_open"),
+    ([P], [R, ("2041-03-22 10:00:00", A, 20), ("2041-03-22 11:00:00", A, -20)], {}, "pair_ledger_open"),
+    # Further apart than two minutes.
+    ([P], [("10:30:00", A, 43, ASKED)], {}, "pair_clocks_apart"),
+    ([P], [("2041-03-16 10:00:00", A, 43, ASKED)], {}, "pair_clocks_apart"),
+])
+def test_what_two_ledgers_leave_open_is_never_proved(client, make_case, ours, theirs, options, reason):
+    assert _prove(client, make_case, ours, theirs, **options) == reason
+
+
+@pytest.mark.parametrize("name", ["内部账户", "在途资金", "网上跨行转账", "资金归集中心", "合成钱包科技有限公司", "合成城东支行"])
+def test_a_payment_returned_and_paid_again_through_any_account_leaves_the_pair_open(client, make_case, name):
+    ours = [P, ("10:00:20", BANK, 43, {"name": name}), ("10:01:10", BANK, -43, {"name": name})]
+    assert _prove(client, make_case, ours, [("10:01:12", A, 43, ASKED)]) == "pair_rival_open"
+
+
+def test_an_unread_row_of_a_third_ledger_that_writes_the_payee_by_name_leaves_the_pair_open(client, make_case):
+    line = ["2041-03-15 10:00:05", "", NAMES[C], "", NAMES[B], "借", "43.00", "900.00", "CNY", "", "转账", ""]
+    assert _prove(client, make_case, [P], [R], unread=line) == "pair_unread_open"
+
+
+def test_a_case_that_changes_meanwhile_proves_nothing(client, make_case, monkeypatch):
+    from app import mirror_pairs
+    seen = iter(range(99))
+    monkeypatch.setattr(mirror_pairs, "_model_revision", lambda case_id: next(seen))
+    assert _prove(client, make_case, [P], [R]) == "pair_unread_unchecked"
+
+
+def test_whether_a_row_names_somebody_else_does_not_depend_on_the_rows_asked_before(client, make_case):
+    """Money passes in and out through BANK in B's ledger only, so there alone its name excludes nothing."""
+    cid = make_case("Synthetic order of asking")
+    register(client, cid, book("b.csv", _ledger(B, [("10:00:00", BANK, -43)]), head=HEAD))
+
+    def asked(own):
+        item = {"self_account": own, "payee_account": BANK, "raw_payee_account": BANK, "payee_name": "合成钱包科技有限公司"}
+        return item, "payee", A, {NAMES[A]}
+
+    through = {(B, BANK)}
+    for order in ((A, B), (B, A)):
+        assert dict(zip(order, pair_assessed._naming_others(cid, [asked(own) for own in order], through))) == {A: True, B: False}

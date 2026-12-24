@@ -21,6 +21,13 @@ async function mount(overrides: Partial<Parameters<typeof mountImport>[1]> = {})
   return { options, controller, view };
 }
 function transport() {
+  // The selection is listed with the service before the first file is read; here the list is kept as the service keeps it.
+  vi.spyOn(api, 'selections').mockResolvedValue({ case_id: '1', items: [] });
+  vi.spyOn(api, 'recordSelection').mockImplementation(async (_id, body) => ({ case_id: '1', items: body.entries.map(entry => ({
+    entry_id: String(entry.position).padStart(32, '0'), group_id: body.group_id, position: entry.position, name: entry.name,
+    directory: entry.directory ?? false, state: 'missing' as const, import_ids: [], files: entry.files })) }));
+  vi.spyOn(api, 'bindSelection').mockResolvedValue({ case_id: '1', items: [] });
+  vi.spyOn(api, 'removeSelection').mockResolvedValue({ case_id: '1', items: [] });
   return { preview: vi.spyOn(api, 'preview').mockResolvedValue(preview), commit: vi.spyOn(api, 'commit').mockResolvedValue({ case_id: '1', import_id: importId, started: true }),
     job: vi.spyOn(api, 'job').mockResolvedValue(job) };
 }
