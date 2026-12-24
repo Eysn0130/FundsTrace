@@ -14,7 +14,8 @@ runtime could not serve costs no model call and is asked on its next trigger.
 A case's undecided positions reach the queue without the user opening them
 (`feed`): each domain lists its own (`register_feed`), and the worker builds
 the question of the next one only when nothing else is waiting, so a large case
-neither fills memory nor holds up a question the user asks.
+neither fills memory nor holds up a question the user asks. A background item that
+already holds the models is not cut for the user's; one still at its originals makes way.
 """
 from collections import OrderedDict, deque
 from collections.abc import Callable, Mapping
@@ -62,32 +63,65 @@ _HELD_SECONDS = 30
 
 
 class Feed(NamedTuple):
-    """How one domain's undecided positions reach the queue without a card. `pending(case_id)` lists them in
-    the order to ask, those on the open canvas first; it reads the stored state only, never an original, and
-    omits what it knows to be ended. `ask(app, case_id, position)` builds one question and submits it, or
-    records why it cannot be asked."""
-    pending: Callable[[int], "list[str]"]
+    """How one domain's undecided positions reach the queue without a card. `pending(case_id, canvas_id)` lists
+    them in the order to ask, those on the canvas last read first (None: none was read); it reads the stored
+    state only, never an original, and omits what it knows to be ended. `ask(app, case_id, position)` builds one
+    question and submits it before it returns, or records why it cannot be asked. `questions()` names the
+    question versions it asks under now, as its bindings and the calibration table do."""
+    pending: Callable[[int, "int | None"], "list[str]"]
     ask: Callable[[Any, int, str], Any]
+    questions: Callable[[], "tuple[str, ...]"]
+
+
+@dataclass(eq=False)
+class _Listing:
+    """One request to feed a case. A newer request, or the end of the case, puts another in its place: what was
+    listed or built for this one then no longer counts."""
+    domains: "list[str] | None" = None  # Those whose answers can be written back here; None until looked up.
+    positions: "deque | None" = None    # None until listed.
 
 
 _feeds: dict[str, Feed] = {}
 
 
+def _writes(entry):
+    """Whether an answer under this entry changes anything: a card or a trace step takes no suggestion."""
+    return entry.action == "write" or entry.domain == "import"
+
+
+def _calibrated(domain):
+    """Whether the table holds anything for the domain at all. Reads neither the models nor the database."""
+    from . import calibration
+    return any(entry.domain == domain and _writes(entry) for entry in calibration.ENTRIES)
+
+
 def _measured(domain, runtime):
-    """Whether any conclusion of the domain is calibrated for the models in use. Where none is, no answer could
-    be written back: its positions stay as they are shown, and no model is started for them unasked."""
+    """Whether an answer of the domain can be written back under the models and the questions in use. Where none
+    can, its positions stay as they are shown, and no model is started for them unasked. None while the runtime
+    cannot say what it runs."""
     from . import calibration
     from .review import REVIEW_VERSION
+    if not _calibrated(domain):
+        return False
     model = calibration.model_revision(runtime, REVIEW_VERSION)
-    return model is not None and any(
-        entry.domain == domain and calibration.lookup(*entry[:4], model) is not None for entry in calibration.ENTRIES)
+    if model is None:
+        return None
+    return any(_writes(entry) and not calibration.paused(entry) for question in _feeds[domain].questions()
+               for entry in calibration.unit_entries(domain, question, model))
 
 
-def register_feed(domain, pending, ask):
+def register_feed(domain, pending, ask, questions):
     """A domain's own feed, registered when its module loads. Domains are listed in `registry.DOMAINS` order."""
     if domain not in registry.DOMAINS:
         raise ValueError("unregistered decision domain")
-    _feeds[domain] = Feed(pending, ask)
+    _feeds[domain] = Feed(pending, ask, questions)
+
+
+def _load_domains():
+    """The domains register their feeds when loaded. Not loaded while no answer of theirs could be written back:
+    loading them takes a moment, and it is a canvas that is being read."""
+    if _calibrated("pair") or _calibrated("trace"):
+        from . import pair_group, trace_route  # noqa: F401
 
 
 # Every binding names these; an import also its preview revision.
@@ -246,11 +280,17 @@ class DecisionQueue:
             _queues.add(self)
         self._runtime = runtime
         self._app = app
-        # Per case, the positions still to be asked, the case fed last first; None until they are listed.
-        self._feeding: "OrderedDict[int, deque | None]" = OrderedDict()
-        # The position whose question is being built, and the cases waiting for the models to be available.
+        # Per case, the positions still to be asked, the case fed last first.
+        self._feeding: "OrderedDict[int, _Listing]" = OrderedDict()
+        # The position whose question is being built and the request it belongs to, and the cases waiting for the
+        # models to be available.
         self._asking: tuple[int, str, str] | None = None
+        self._asking_for: _Listing | None = None
         self._held: set[int] = set()
+        # The domains last found to have nothing to write back.
+        self._idle: set[str] = set()
+        # How often the models could not be started for a background item.
+        self._unstarted: dict[tuple, int] = {}
         # What each case was last opened with (`opened`).
         self._opened: dict[int, tuple] = {}
         self._items: "OrderedDict[tuple, Pending]" = OrderedDict()
@@ -277,12 +317,17 @@ class DecisionQueue:
         or cannot be asked. A reopened card can outlive the original ticket."""
         if item.domain not in registry.DOMAINS:
             raise ValueError("unregistered decision domain")
+        # What a domain's own feed builds is never the user's, whichever way it submits it.
+        feeding = self._asking_for if threading.current_thread() is self._thread else None
+        front = front and feeding is None
         with self._cond:
             if self._closed:
                 return False
-            if item.key in self._items and item.review_owner is None:
+            if (queued := self._items.get(item.key)) is not None and item.review_owner is None:
                 if front:
+                    queued.asked_by_user = True
                     self._items.move_to_end(item.key, last=False)
+                    self._wake()
                 return False
         runtime = self._runtime()
         revision = runtime_revision(runtime)
@@ -297,12 +342,19 @@ class DecisionQueue:
             return False
         binding = binding_sha256(item, evidence, revision)
         settled = registry.terminal(item.case_id, item.domain, item.position, binding)
-        if settled is not None and (settled["outcome"] in registry.SETTLED
-                                    or settled["outcome"] == "failed" and not front):
+        if settled is not None and (settled["outcome"] in registry.SETTLED or settled["outcome"] == "failed"
+                                    and settled["reason"] != "run_budget_exhausted" and not front):
             return False
         with self._cond:
             provider = None
+            if feeding is not None and self._feeding.get(int(item.case_id)) is not feeding:
+                return False  # The case changed or ended while the question was being built.
             active = self._items.get(item.key)
+            if active is not None and front and item.review_owner is not None and active.review_owner is None:
+                # The user opened what the background had only queued: the card takes its place.
+                del self._items[item.key]
+                self._follow.pop(item.key, None)
+                active = None
             if active is not None and item.review_owner is None:
                 return False
             if self._current is not None and self._current.key == item.key:
@@ -374,13 +426,13 @@ class DecisionQueue:
         """Have this case's undecided positions asked in the background, before those of a case fed earlier.
         Listed anew each time, so a repeated call only refreshes the order. Never waits and reads nothing."""
         case_id = int(case_id)
-        if not _feeds or self._runtime() is _ABSENT:
+        if not any(map(_calibrated, _feeds)) or self._runtime() is _ABSENT:
             return
         with self._cond:
             if self._closed:
                 return
             self._held.discard(case_id)
-            self._feeding[case_id] = None
+            self._feeding[case_id] = _Listing()
             self._feeding.move_to_end(case_id, last=False)
             self._wake()
 
@@ -399,6 +451,8 @@ class DecisionQueue:
             self._feeding.pop(case_id, None)
             self._held.discard(case_id)
             self._opened.pop(case_id, None)
+            for key in [key for key in self._unstarted if key[0] == case_id]:
+                del self._unstarted[key]
             if self._current is not None and self._current.key[0] == case_id:
                 provider = self._cut(self._current, "case_changed")
         self._end(provider)
@@ -435,8 +489,9 @@ class DecisionQueue:
             pending = [(item.domain, item.position) for item in items]
             if self._asking is not None and self._asking[0] == case_id:
                 pending.append(self._asking[1:])
-            pending = list(dict.fromkeys([*pending, *(self._feeding.get(case_id) or ())]))
-            listing = self._feeding.get(case_id, ()) is None
+            fed = self._feeding.get(case_id)
+            pending = list(dict.fromkeys([*pending, *(fed.positions if fed is not None and fed.positions else ())]))
+            listing = fed is not None and fed.positions is None and bool({"pair", "trace"} & {*_feeds} - self._idle)
         waiting = None
         if pending:
             wait = getattr(self._runtime(), "background_wait", None)
@@ -444,7 +499,7 @@ class DecisionQueue:
             waiting = waiting if waiting in ("conversation", "write") else None
         # Set before the read that fed the case returns, so a client that has just read the canvas looks again
         # for the positions.
-        listing = listing and bool({"pair", "trace"} & {*_feeds}) and self._runtime().status().get("state") == "ready"
+        listing = listing and self._runtime().status().get("state") == "ready"
         return {"busy": bool(pending) or listing, "listing": listing, "waiting": waiting,
                 "pending": [{"domain": domain, "position": position} for domain, position in pending]}
 
@@ -483,7 +538,7 @@ class DecisionQueue:
             while not self._items and not self._feeding and not self._closed:
                 if not self._cond.wait(_HELD_SECONDS if self._held else None):
                     # The models may have been installed since: list the waiting cases again.
-                    self._feeding.update(dict.fromkeys(self._held))
+                    self._feeding.update((case_id, _Listing()) for case_id in self._held)
                     self._held.clear()
             if self._closed:
                 return None
@@ -503,7 +558,7 @@ class DecisionQueue:
     def _feed_next(self):
         """List the first case's positions, or build the question of its next one. One step, so an item the
         user asked for in the meantime goes first."""
-        if db._busy or self._blocked():
+        if db._busy:
             return time.sleep(_YIELD_SECONDS)
         ready = self._runtime().status().get("state") == "ready"
         with self._cond:
@@ -515,27 +570,30 @@ class DecisionQueue:
                 self._feeding.clear()
                 return self._cond.notify_all()
             case_id = min(self._feeding, key=self._over_budget)
-            waiting = self._feeding[case_id]
-            if waiting is not None:
-                if not waiting:
-                    del self._feeding[case_id]
-                    return self._cond.notify_all()
-                self._asking = (case_id, *waiting.popleft())
-        if waiting is None:
+            fed, canvas_id = self._feeding[case_id], self._opened.get(case_id, (None,))[0]
+        if fed.domains is None:
+            # Looked up whatever the conversation or a write is doing: a case with nothing to ask does not read as busy.
+            return self._look_up(case_id, fed)
+        if self._blocked():
+            return time.sleep(_YIELD_SECONDS)
+        if fed.positions is None:
             listed = deque()
-            for domain in registry.DOMAINS:
-                if domain in _feeds:
-                    try:
-                        if _measured(domain, self._runtime()):
-                            listed.extend((domain, position) for position in _feeds[domain].pending(case_id))
-                    except Exception as error:
-                        _log.error("2+1 feed failed: %s", type(error).__name__)
+            for domain in fed.domains:
+                try:
+                    listed.extend((domain, position) for position in _feeds[domain].pending(case_id, canvas_id))
+                except Exception as error:
+                    _log.error("2+1 feed failed: %s", type(error).__name__)
             with self._cond:
-                # Fed again while listing: the newer request lists once more.
-                if self._feeding.get(case_id, ()) is None:
-                    self._feeding[case_id] = listed
+                fed.positions = listed  # Of no effect where the case was fed again meanwhile: that request lists anew.
             return
-        _, domain, position = self._asking
+        with self._cond:
+            if self._feeding.get(case_id) is not fed:
+                return
+            if not fed.positions:
+                del self._feeding[case_id]
+                return self._cond.notify_all()
+            _, domain, position = self._asking = (case_id, *fed.positions.popleft())
+            self._asking_for = fed
         try:
             _feeds[domain].ask(self._app, case_id, position)
         except Exception as error:
@@ -547,8 +605,41 @@ class DecisionQueue:
                 _log.error("2+1 receipt failed: %s", type(failure).__name__)
         finally:
             with self._cond:
-                self._asking = None
+                self._asking = self._asking_for = None
                 self._cond.notify_all()
+
+    def _look_up(self, case_id, fed):
+        """Which domains' answers can be written back here, before anything of the case is listed."""
+        found, idle, unknown = [], set(), False
+        for domain in registry.DOMAINS:
+            if domain in _feeds:
+                measured = False
+                try:
+                    measured = _measured(domain, self._runtime())
+                except Exception as error:
+                    _log.error("2+1 feed failed: %s", type(error).__name__)
+                unknown = unknown or measured is None
+                found.append(domain) if measured else idle.add(domain)
+        with self._cond:
+            self._idle = idle
+            if self._feeding.get(case_id) is fed:
+                fed.domains = found
+                if not found:
+                    del self._feeding[case_id]
+                    if unknown:
+                        self._held.add(case_id)  # Looked at again later.
+                self._cond.notify_all()
+
+    def _not_started(self, item):
+        """Whether an item the models could not be started for is left for later. The user's own is told of; one
+        that fails time after time is ended."""
+        with self._cond:
+            self._unstarted[item.key] = self._unstarted.get(item.key, 0) + 1
+            if item.asked_by_user or self._unstarted[item.key] > 3:
+                return False
+            if any(map(_calibrated, _feeds)):
+                self._held.add(int(item.case_id))
+            return True
 
     def _work(self):
         while (item := self._next()) is not None:
@@ -628,7 +719,8 @@ class DecisionQueue:
     def _made_way(self, item):
         """Whether the user has asked something else while a background item is still at its originals."""
         with self._cond:
-            return not item.asked_by_user and any(other.asked_by_user for other in self._items.values())
+            return not item.asked_by_user and (any(other.asked_by_user for other in self._items.values())
+                                               or any(front for _, front in self._follow.values()))
 
     def _wait_for_models(self, item):
         while (db._busy or self._blocked()) and not self._cancelled_now(item):
@@ -707,7 +799,7 @@ class DecisionQueue:
                 reason = "model_interrupted"
             elif error.args == ("model input too large",):
                 reason = OVER_BUDGET
-            if reason in _NOT_ENABLED:
+            if reason in _NOT_ENABLED or reason == "runtime_failed" and self._not_started(item):
                 return self._record(item, "not_enabled", "model_not_enabled", revision=revision)
             reason = reason if reason in _OUTCOMES else "model_error"
             if self._gave_way(runtime, item, reason):
@@ -773,8 +865,6 @@ def for_app(app):
     with _creation:
         queue = getattr(app.state, "decision_queue", None)
         if queue is None:
-            # The domains register their feeds when loaded.
-            from . import pair_group, trace_route  # noqa: F401
             queue = app.state.decision_queue = DecisionQueue(
                 lambda: getattr(app.state, "model_runtime", None) or _ABSENT, app)
         return queue
@@ -798,6 +888,7 @@ def source_changed(case_id):
 def opened(app, case_id, canvas_id, revision):
     """A canvas was read. Only lists the case for the worker; whatever goes wrong here, the canvas is shown."""
     try:
+        _load_domains()
         for_app(app).opened(case_id, canvas_id, revision)
     except Exception as error:
         _log.error("2+1 feed failed: %s", type(error).__name__)
@@ -806,6 +897,7 @@ def opened(app, case_id, canvas_id, revision):
 def traced(app, case_id):
     """Tracing was confirmed. As `opened`."""
     try:
+        _load_domains()
         for_app(app).feed(case_id)
     except Exception as error:
         _log.error("2+1 feed failed: %s", type(error).__name__)

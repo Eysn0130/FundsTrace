@@ -9,6 +9,12 @@ from app.services.desktop_model_trial import Choice
 from test_decisions_queue import Runtime, make_queue  # noqa: F401
 
 
+FACTS = Runtime().facts()
+CPU = calibration._model({**FACTS, "backend": "cpu"}, review.REVIEW_VERSION)
+ENTRY = calibration.Entry("pair", "same", "rule", "q1", calibration._model(FACTS, review.REVIEW_VERSION), 0.9, None,
+                          calibration.HOLDOUT_MINIMUM, 0, "a" * 64)
+
+
 class Pairs:
     """A synthetic domain with listed positions, whose every question is asked and left undecided."""
 
@@ -17,11 +23,10 @@ class Pairs:
         self.lists, self.built, self.answered = 0, [], []
         self.during = lambda position: None
         monkeypatch.setattr(decision_queue, "_feeds", {})
-        self.unmeasured = decision_queue._measured
-        monkeypatch.setattr(decision_queue, "_measured", lambda *_: True)
-        decision_queue.register_feed("pair", self.pending, self.ask)
+        monkeypatch.setattr(calibration, "ENTRIES", (ENTRY, ENTRY._replace(model=CPU)))
+        decision_queue.register_feed("pair", self.pending, self.ask, lambda: ("q1",))
 
-    def pending(self, case_id):
+    def pending(self, case_id, canvas_id):
         self.lists += 1
         return list(self.positions)
 
@@ -110,7 +115,7 @@ def test_a_case_past_its_share_is_still_asked_in_full_after_the_others(monkeypat
             queue._spent[case_id] = decision_queue.RUN_BUDGET_SECONDS
         ask(app, asked, position)
 
-    decision_queue.register_feed("pair", domain.pending, recorded)
+    decision_queue.register_feed("pair", domain.pending, recorded, lambda: ("q1",))
     queue.feed(case_id)
     assert queue.wait_idle(20)
     # The list is made anew by the second feed, so the first position is built again but asked only once.
@@ -139,7 +144,7 @@ def test_the_case_opened_last_goes_first(monkeypatch, make_queue, make_case):  #
             queue.feed(later)
         ask(app, case_id, position)
 
-    decision_queue.register_feed("pair", domain.pending, recorded)
+    decision_queue.register_feed("pair", domain.pending, recorded, lambda: ("q1",))
     queue.feed(earlier)
     assert queue.wait_idle(20)
     assert order == [earlier, later, later, earlier]
@@ -155,7 +160,7 @@ def test_a_question_that_cannot_be_built_leaves_its_reason(monkeypatch, make_que
             raise RuntimeError("synthetic")
         ask(app, case_id, position)
 
-    decision_queue.register_feed("pair", domain.pending, broken)
+    decision_queue.register_feed("pair", domain.pending, broken, lambda: ("q1",))
     queue.feed(case_id)
     assert queue.wait_idle(20)
     ended = {row["position"]: row["reason"] for row in registry.ended(case_id, ("pair",))}
@@ -204,19 +209,26 @@ def test_reading_the_graph_feeds_the_case_once_for_each_revision(monkeypatch, cl
 
 def test_a_domain_no_calibration_covers_starts_nothing_and_reads_as_idle(monkeypatch, make_queue, make_case):  # noqa: F811
     domain, case_id = Pairs(monkeypatch, names(2)), make_case()
-    monkeypatch.setattr(decision_queue, "_measured", domain.unmeasured)
     runtime = Runtime()
     domain.queue = queue = make_queue(runtime)
-    model = calibration.model_revision(runtime, review.REVIEW_VERSION)
-    entry = calibration.Entry("pair", "same", "rule", "q1", model, 0.9, None, calibration.HOLDOUT_MINIMUM, 0, "a" * 64)
-    # Nothing measured, another domain's, and one of other first answers.
-    for entries in ((), (entry._replace(domain="trace"),), (entry._replace(model="fa-" + "0" * 24 + ":" + model),)):
+    # Nothing measured, another domain's, one of other first answers, one of an earlier question, a suggestion only.
+    for entries in ((), (ENTRY._replace(domain="trace"),), (ENTRY._replace(model="fa-" + "0" * 24 + ":" + ENTRY.model),),
+                    (ENTRY._replace(question="q0"),), (ENTRY._replace(action="suggest"),)):
         monkeypatch.setattr(calibration, "ENTRIES", entries)
         queue.feed(case_id)
         assert queue.wait_idle(5) and queue.state(case_id)["busy"] is False
         assert (domain.lists, domain.built, runtime.leases) == (0, [], [])
-    monkeypatch.setattr(calibration, "ENTRIES", (entry,))
+    # Nor while the user's own reversal has paused it. It is looked at while the conversation holds the models.
+    monkeypatch.setattr(calibration, "ENTRIES", (ENTRY,))
+    runtime.background_blocked = lambda: True
+    with monkeypatch.context() as reversed_:
+        reversed_.setattr(calibration, "paused", lambda entry: True)
+        queue.feed(case_id)
+        assert queue.wait_idle(5) and queue.state(case_id)["busy"] is False and domain.lists == 0
     queue.feed(case_id)
+    time.sleep(0.5)
+    assert queue.state(case_id)["listing"] is True and runtime.leases == []
+    runtime.background_blocked = lambda: False
     assert queue.wait_idle(20) and domain.answered == names(2)
 
 
@@ -247,11 +259,11 @@ def test_a_case_being_listed_reads_as_busy_until_its_positions_are_known(monkeyp
     from threading import Event
     domain, case_id, listing, go = Pairs(monkeypatch, names(1)), make_case(), Event(), Event()
 
-    def pending(case):
+    def pending(case, canvas):
         listing.set()
         assert go.wait(20)
         return []
-    monkeypatch.setitem(decision_queue._feeds, "pair", decision_queue.Feed(pending, domain.ask))
+    monkeypatch.setitem(decision_queue._feeds, "pair", decision_queue.Feed(pending, domain.ask, lambda: ("q1",)))
     runtime = Runtime()
     domain.queue = queue = make_queue(runtime)
     queue.feed(case_id)
@@ -289,3 +301,96 @@ def test_the_status_reads_as_listing_from_the_moment_the_canvas_or_the_tracing_r
     assert queue.wait_idle(20)
     found = client.get(status).json()
     assert (found["busy"], found["listing"]) == (False, False)
+
+
+def test_what_changes_while_a_case_is_listed_or_asked_is_listed_again(monkeypatch, make_queue, make_case):  # noqa: F811
+    domain, case_id = Pairs(monkeypatch, names(1)), make_case()
+    domain.queue = queue = make_queue(Runtime())
+    pending, ask, changed = domain.pending, domain.ask, []
+
+    def overtaken(case, canvas):
+        found = pending(case, canvas)
+        if not changed:
+            changed.append("listed")
+            domain.positions.append("group:new")
+            queue.source_changed(case)
+        return found
+
+    def built(app, case, position):
+        if len(changed) == 1:
+            changed.append("built")
+            queue.source_changed(case)
+        ask(app, case, position)
+    decision_queue.register_feed("pair", overtaken, built, lambda: ("q1",))
+    queue.feed(case_id)
+    assert queue.wait_idle(20)
+    # The question built across the change was not asked then; it is asked once, from the later list.
+    assert domain.lists == 3 and domain.answered == ["group:0", "group:new"] and domain.built == ["group:0", "group:0", "group:new"]
+
+
+def test_a_case_deleted_while_its_question_is_built_takes_no_model(monkeypatch, make_queue, make_case):  # noqa: F811
+    domain, case_id, runtime = Pairs(monkeypatch, names(2)), make_case(), Runtime()
+    domain.queue = queue = make_queue(runtime)
+
+    def ask(app, case, position):
+        queue.drop_case(case)
+        domain.ask(app, case, position)
+    decision_queue.register_feed("pair", domain.pending, ask, lambda: ("q1",))
+    queue.feed(case_id)
+    assert queue.wait_idle(20) and runtime.leases == [] and domain.answered == [] and domain.built == ["group:0"]
+
+
+def test_models_that_do_not_start_end_no_question(monkeypatch, make_queue, make_case):  # noqa: F811
+    from app.services.model_runtime import Unavailable
+    monkeypatch.setattr(decision_queue, "_HELD_SECONDS", 60)
+    domain, case_id = Pairs(monkeypatch, names(4)), make_case()
+
+    class Failing(Runtime):
+        def lease(self, roles):
+            self.leases.append(roles)
+            if len(self.leases) == 3:
+                self.state = "unavailable"
+            raise Unavailable("runtime_failed")
+    runtime = Failing()
+    domain.queue = queue = make_queue(runtime)
+    queue.feed(case_id)
+    assert queue.wait_idle(20) and len(runtime.leases) == 3 and queue.state(case_id)["busy"] is False
+    # In the next run of the application, with models that start, every one of them is asked.
+    domain.queue = later = make_queue(Runtime())
+    later.feed(case_id)
+    assert later.wait_idle(20) and domain.answered == names(4)
+
+
+def test_the_users_click_on_a_queued_question_is_the_users(monkeypatch, make_queue, make_case):  # noqa: F811
+    domain, case_id, other = Pairs(monkeypatch, []), make_case(), make_case("Synthetic other case")
+    runtime = Runtime()
+    runtime.background_blocked = lambda: True
+    domain.queue = queue = make_queue(runtime)
+    order = []
+    domain.during = order.append
+    queue._spent[case_id] = decision_queue.RUN_BUDGET_SECONDS
+    for case, position in ((other, "group:first"), (case_id, "group:mine"), (case_id, "group:card"), (other, "group:last")):
+        queue.submit(domain.item(case, position))
+    assert queue.submit(domain.item(case_id, "group:mine"), front=True) is False
+    card = domain.item(case_id, "group:card")
+    card.review_owner = object()
+    assert queue.submit(card, front=True) is True
+    assert [item for item in queue._items.values() if item.position == "group:card"] == [card]
+    runtime.background_blocked = lambda: False
+    assert queue.wait_idle(20)
+    # The one already taken from the queue ends first; then the user's two, before the other case's.
+    assert order == ["group:first", "group:card", "group:mine", "group:last"]
+
+
+def test_a_feed_that_submits_in_front_is_still_background_work(monkeypatch, make_queue, make_case):  # noqa: F811
+    domain, case_id = Pairs(monkeypatch, names(1)), make_case()
+    domain.queue = queue = make_queue(Runtime())
+    items = []
+
+    def ask(app, case, position):
+        items.append(domain.item(case, position))
+        queue.submit(items[-1], front=True)
+    decision_queue.register_feed("pair", domain.pending, ask, lambda: ("q1",))
+    queue.feed(case_id)
+    assert queue.wait_idle(20) and domain.answered == names(1) and items[0].asked_by_user is False
+    assert queue.spent(case_id) > 0

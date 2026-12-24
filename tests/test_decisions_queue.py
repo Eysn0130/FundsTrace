@@ -188,14 +188,19 @@ def test_a_lease_the_machine_cannot_serve_is_not_enabled(make_queue, make_case, 
     assert (receipt(domain)["outcome"], receipt(domain)["reason"]) == ("not_enabled", "model_not_enabled")
 
 
-def test_a_failed_lease_is_retried_only_when_the_user_asks(make_queue, make_case):
+def test_a_failed_lease_is_asked_again_three_times_and_then_only_by_the_user(make_queue, make_case):
     class Unavailable(ProviderError):
         reason = "runtime_failed"
 
     runtime = Runtime(fail=Unavailable("x"))
     queue = make_queue(runtime)
     domain = Domain(make_case())
-    run(queue, domain.item())
+    # Models that do not start say nothing about the question. It is asked again on its next trigger,
+    for _ in range(3):
+        assert run(queue, domain.item()) == [True]
+        assert (receipt(domain)["outcome"], receipt(domain)["reason"]) == ("not_enabled", "model_not_enabled")
+    # but not time after time: then it is the user's to ask.
+    assert run(queue, domain.item()) == [True]
     assert (receipt(domain)["outcome"], receipt(domain)["reason"]) == ("failed", "runtime_failed")
     assert run(queue, domain.item()) == [False]
     runtime.fail = None
