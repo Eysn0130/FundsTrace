@@ -3,7 +3,7 @@ import datetime
 import re
 import unicodedata
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from decimal import Decimal
 
 from . import table_import as source, table_sign_declarations, unit_statement_reading, unit_suspicion
@@ -323,6 +323,23 @@ _UNIT_HEADINGS = frozenset(("单位", "單位", "计量单位", "計量單位", 
 _UNIT_HEADING = re.compile(r"(.*?[单單]位)\s*(?:[(\[【:/\-_]\s*(.*?)\s*[)\]】]?|(.*[元圆圓角分币幣]))?")
 
 
+# 百万元, 亿, 万美元, w: a scale, with a currency or without.
+_SCALE_WORD = re.compile("[wk]|wan|(?:人民[币幣]|rmb|cny)?[十百千万萬亿億仟佰拾]*(.*?)")
+
+
+_FOREIGN_WORD = re.compile("[美欧歐日韩韓港澳台加英泰][元圆圓圜幣币金镑鎊铢銖]|新(?:加坡|西[兰蘭])?[元币幣]|(?:加拿大|澳大利[亚亞]|台[湾灣])元|(?:瑞士)?法郎|[卢盧]布|越南盾")
+
+
+def _unit_like(word):
+    """Whether a word that is no unit the reader knows still says how an amount is counted, and is no name."""
+    if not re.search(r"\w", word):
+        return False  # a dash
+    match = _SCALE_WORD.fullmatch(word)
+    rest = re.sub(r"[()\[\]【】:：/\-]|人民[币幣]", "", match[1] or "")
+    return not rest or bool(re.fullmatch("[元圆圓圜块塊角分厘]", rest)) or source._names_currency(rest) or rest in MINOR_UNITS or bool(
+        _FOREIGN_WORD.fullmatch(rest))
+
+
 def _unit_heading(cell, profile):
     """(the money fields a heading gives a unit to, or () for one that names no field; the word after it, or "")
     of a unit's heading, or None."""
@@ -337,6 +354,33 @@ def _unit_heading(cell, profile):
                      or re.fullmatch("[十百千万萬亿億]+元?|.{0,4}元", word)):
         return None  # 单位(收款): whose it is, not which
     return fields, "" if source._source_currency(word) == "CNY" else source._unit_token(word)
+
+
+def _yuan_balance(candidates, rows, unit):
+    """Whether the balances run in yuan beside amounts in the unit of column ``unit``: more steps between
+    neighbouring rows of one account close so than with the balance in the row's unit as well."""
+    balance, own = candidates.get("balance", ()), [item for name in ("self_account", "self_card") for item in candidates.get(name, ())]
+    if len(balance) != 1:
+        return False
+    closing, before = Counter(), None
+    for row in rows:
+        if not row or unit >= len(row):
+            continue
+        factor = source._UNIT.get(source._unit_word(source._raw(row[unit]) or "元"))
+        written = source._money(source._value(row, balance[0]), balance[0])[0]
+        moved = [value for name in ("amount", "income_amt", "expense_amt") for item in candidates.get(name, ())
+                 if (value := source._money(source._value(row, item), item)[0])]
+        if factor is None or written is None or len(moved) != 1:
+            before = None
+            continue
+        here = tuple(source._text(source._value(row, item)) for item in own), written, factor, abs(moved[0])
+        # Oldest first a row's own amount moves its balance, newest first the row's above.
+        if before is not None and before[0] == here[0]:
+            for amount, scale in ((here[3], here[2]), (before[3], before[2])):
+                closing["yuan"] += abs(written - before[1]) == amount * scale
+                closing["unit"] += abs(written * factor - before[1] * before[2]) == amount * scale
+        before = here
+    return closing["yuan"] > closing["unit"]
 
 
 def blank_units(candidates, headers, rows, profile, seen):
@@ -377,17 +421,21 @@ def blank_units(candidates, headers, rows, profile, seen):
             if not inside:
                 continue
             for index in {index for found in (*columns.values(), general) for index in found if index < len(row)}:
-                word = source._unit_token(source._raw(row[index]) or "")
-                if word and (word in source._UNIT or word in MINOR_UNITS or dated_amount(row)
+                word = source._unit_word(source._raw(row[index]) or "")
+                if word and (word in source._UNIT or word in MINOR_UNITS or _unit_like(word) or dated_amount(row)
                              or line_kind(row, candidates, index) == "posting"):
                     spoken.setdefault(index, set()).add(word)
         seen[heading] = spoken
     spoken, found = seen[heading], dict(candidates)
     for index, (fields, unit) in general.items():
         words = spoken.get(index, set()) | ({unit} if unit else set())
-        # Under a heading that is a unit's by name, a word not read is an unread unit; under 单位 it may be a name.
-        if any(word in MINOR_UNITS or source._UNIT.get(word, 0 if fields or word == unit else 1) != 1 for word in words):
+        # Under a heading that is a unit's by name, a word not read is an unread unit; under 单位 it may be a name,
+        # unless it writes a scale or a currency.
+        if any(word in MINOR_UNITS or source._UNIT.get(word, 0 if fields or word == unit or _unit_like(word) else 1) != 1
+               for word in words):
             for field in fields or _MONEY:
+                if not fields and field == "balance" and _yuan_balance(candidates, rows, index):
+                    continue
                 if candidates.get(field) and not columns.get(field + "_unit"):
                     found[field + "_unit"] = [*found.get(field + "_unit", ()), {
                         "index": index, "factor": Decimal(1), "unit": unit or "元/默认基础单位", "basis": "unit_column_content",

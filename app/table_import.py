@@ -1377,6 +1377,21 @@ def _unit_token(value):
     return token
 
 
+_YUAN_WORD = re.compile(r"(?:人民[币幣]|rmb|cny)")
+_UNIT_VARIANTS = str.maketrans({"萬": "万", "仟": "千", "圆": "元", "圓": "元", "億": "亿", "佰": "百", "拾": "十"})
+
+
+def _unit_word(value):
+    """The unit a cell of a unit column writes: 萬元, 万圆, 人民币(万元) and 万 are 万元 (unit-statement-reading-v3).
+    What stays unread (百万元, 美元, w) is returned as written, never as yuan."""
+    token = _unit_token(value)
+    if token in _UNIT or unit_statement_reading.version() < 3:
+        return token
+    plain = _YUAN_WORD.sub("", token.translate(_UNIT_VARIANTS)).strip("()[]【】:：")
+    plain += "元" if plain in {"千", "万"} else ""
+    return plain if plain in _UNIT else token
+
+
 # The CNY written as the unit of an amount (金额（RMB）, 金额（人民币）) is the
 # yuan unit that already declares the column CNY (maintainer list F8).
 _CNY_UNIT_NAMES = {"rmb": "cny", "人民币": "人民币元"}
@@ -6128,15 +6143,25 @@ def _unit_cells(row, candidates):
             if any(_text(_value(row, money)) for money in candidates.get(field, ()))]
 
 
+def _may_name_currency(word):
+    """Whether a unit word that is not read may say another currency than yuan (美元, 万美元, usd, 韩圜)."""
+    return not re.fullmatch("[wk]|(?:人民[币幣]|rmb|cny)?[十百千万萬亿億仟佰拾]*[元圆圓块塊]?(?:人民[币幣]|rmb|cny)?", word)
+
+
 def _chain_unit(row, candidates, read_row):
-    """The movements of a row whose only want is its blank unit: one under yuan and one under each unit its column
-    writes. ``anchored`` where the balance's own heading writes yuan; else a row of the table that writes its unit
+    """The movements of a row whose only want is its unit, blank or not read (w, 万块): one under yuan and one under
+    each unit its column writes, 千元 and 万元 besides where a word is not read. A word that may name a currency
+    (美元) is proved by no balance. ``anchored`` where the balance's own heading writes yuan; else a row of the table that writes its unit
     must close with these balances first (_chain_amounts), for a chain in 万元 closes with 万元 as well."""
     cells = _unit_cells(row, candidates)
     if len({column for column, _item in cells}) != 1 or candidates.get("balance_unit") or not all("words" in item for _c, item in cells):
         return None
     column, words = cells[0][0], {"元", *(word for _column, item in cells for word in item["words"])}
-    if _text(row[column]) or any(_UNIT.get(word) is None for word in words):
+    if unread := {word for word in words if word not in _UNIT}:
+        if any(map(_may_name_currency, unread)):
+            return None
+        words = words - unread | {"千元", "万元"}
+    if _text(row[column]) and _unit_word(row[column]) not in unread:
         return None
     found, kept = {}, None
     for factor, word in sorted({_UNIT[word]: word for word in sorted(words)}.items()):
@@ -6147,7 +6172,7 @@ def _chain_unit(row, candidates, read_row):
             return None
         found[sign * reading["amount"]] = word
         kept = kept or (reading, (("cell", column, word), full))
-    return {"column": column, "original": None, "movements": tuple(found), "units": found, "result": kept[0], "reading": kept[1],
+    return {"column": column, "original": None, "movements": tuple(found), "units": found, "blank": not _text(row[column]), "result": kept[0], "reading": kept[1],
             "anchored": all(item.get("unit") == "元" for item in candidates.get("balance", ()))}
 
 
@@ -6533,7 +6558,7 @@ def _chain_amounts(plan, candidates, chain_rows, breaks=frozenset(), measured=()
                 if units := candidate.get("units"):
                     if candidate["anchored"] or candidate["headings"] in sure:
                         proved[key] = {"column": candidate["column"], "amount": units[movement], "direction": None, "original": None,
-                                       "basis": f"本行单位格空白；前后余额闭合证明本笔按「{units[movement]}」计为 {amount}，按此计入"}
+                                       "basis": f"本行单位格{'空白' if candidate['blank'] else '写法读不出'}；前后余额闭合证明本笔按「{units[movement]}」计为 {amount}，按此计入"}
                     continue
                 if candidate["column"] is None:
                     direction = "in" if movement > 0 else "out"
@@ -6609,7 +6634,7 @@ def _financial_candidates(row, candidates):
         unit_columns = candidates.get(field + "_unit", [])
         if not unit_columns:
             continue
-        tokens = [_unit_token(_value(row, item)) for item in unit_columns
+        tokens = [_unit_word(_value(row, item)) for item in unit_columns
                   if _text(_value(row, item))]
         # Whether a blank cell is known to mean yuan, or None where the column was not asked (blank_units).
         blank = next((item["blank_yuan"] for item in unit_columns if "blank_yuan" in item), None) if not tokens else None
@@ -6617,6 +6642,8 @@ def _financial_candidates(row, candidates):
         factors = {MINOR_UNITS[token][1] if token in MINOR_UNITS else _UNIT.get(token) for token in tokens}
         named_units = {MINOR_UNITS[token][0] if token in MINOR_UNITS else "CNY"
                        for token in tokens if token in MINOR_UNITS or token in {"人民币元", "cny"}}
+        # 人民币万元 names the currency as well as the unit.
+        named_units |= {"CNY" for item in unit_columns if _YUAN_WORD.search(_unit_token(_value(row, item)))}
         items = candidates.get(field, [])
         if any(item.get("unit_unread") for item in unit_columns) and any(_text(_value(row, item)) for item in items):
             issues.append("unknown_unit")
@@ -9129,7 +9156,7 @@ def _unit_speech(rows, header_rows, places, headers, first, candidates):
         if not row or number in header_rows or _text(row[0]) == headers[0] and [_text(cell) for cell in row] == headers:
             continue
         if number > first:
-            found.update(_UNIT.get(_unit_token(row[column])) for column in columns if column < len(row) and _text(row[column]))
+            found.update(_UNIT.get(_unit_word(row[column])) for column in columns if column < len(row) and _text(row[column]))
         if number > first and _record_row(row, records):
             if any(re.search("[元圆円]", _text(row[column])) for column in records if column < len(row)):
                 found.add(Decimal(1))
