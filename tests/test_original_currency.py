@@ -1,0 +1,153 @@
+"""F87: a 币种 beside 原币金额 is the currency of 原币金额, not of the row's other amount."""
+import csv
+import io
+import json
+from collections import Counter
+from decimal import Decimal
+
+import pytest
+
+from app import original_currency, table_import
+
+
+def ledger(heading="变动金额", *, currency="币种", moved="own", rows=12, balance=True, own="CNY", foreign="USD",
+           equal=True, split=False, reverse=False, extra=(), original="原币金额", signed=False):
+    """A ledger of ``own`` money: every third row in ``own``, the others converted from ``foreign``."""
+    headers = ["交易时间", "本方账号", "对方账号", *([] if signed else ["收付标志"]), original, currency,
+               *(["收入金额", "支出金额"] if split else [heading]), *(["余额"] if balance else []), *(h for h, _ in extra)]
+    body, total = [], Decimal("90000")
+    for i in range(rows):
+        amount, same = Decimal(700 + 37 * i), equal and i % 3 == 0
+        first = amount if same else Decimal(100 + 11 * i)
+        way = 1 if i % 2 else -1
+        total += way * (amount if moved == "own" else first)
+        cell = f"{way * amount if signed else amount}.00"
+        body.append(["2026-01-%02d 10:00:00" % (i + 1), "6222000000000001", f"62280000000000{i:02d}",
+                     *([] if signed else ["收" if way > 0 else "付"]), f"{first}.00", own if same else foreign,
+                     *(([cell, ""] if way > 0 else ["", cell]) if split else [cell]),
+                     *([f"{total}.00"] if balance else []), *(value for _, value in extra)])
+    return [headers, *(body[::-1] if reverse else body)]
+
+
+def read(rows, version=True):
+    text = io.StringIO()
+    csv.writer(text).writerows(rows)
+    return table_import.parse(io.BytesIO(text.getvalue().encode()), suffix=".csv", _source_name="syn.csv",
+                              _structure_reading=version, _amount_sign=True)
+
+
+def flows(plan):
+    return [(row["amount"], row["currency"]) for row in plan["rows"]]
+
+
+def questions(plan):
+    return [json.loads(record["details"]["amount_sign_question"]) for record in plan["records"]
+            if "amount_sign_question" in record["details"]]
+
+
+def column(rows, name):
+    at = rows[0].index(name)
+    return [Decimal(row[at]) for row in rows[1:]]
+
+
+HEADINGS = ("变动金额", "本次发生额", "出入账金额", "交易金额", "发生额")
+
+
+@pytest.mark.parametrize("reverse", (False, True))
+@pytest.mark.parametrize("heading", HEADINGS)
+def test_the_balance_proves_the_amount_and_the_account_currency(heading, reverse):
+    rows = ledger(heading, reverse=reverse)
+    plan = read(rows)
+    assert flows(plan) == [(value, "CNY") for value in column(rows, heading)]
+    assert not questions(plan)
+    converted = next(row for row in plan["records"] if row["details"].get("source_transaction_currency"))["details"]
+    assert converted["source_transaction_currency"] == "USD" and heading in converted["currency_basis"]
+
+
+@pytest.mark.parametrize("heading", HEADINGS)
+def test_the_balance_proves_the_original_amount(heading):
+    rows = ledger(heading, moved="original", equal=False)
+    plan = read(rows)
+    assert flows(plan) == [(value, "USD") for value in column(rows, "原币金额")]
+    assert not questions(plan)
+
+
+@pytest.mark.parametrize("heading", HEADINGS)
+def test_without_proof_the_original_amount_counts_and_only_differing_rows_are_asked(heading):
+    rows = ledger(heading, balance=False)
+    plan = read(rows)
+    assert flows(plan) == list(zip(column(rows, "原币金额"), [row[5] for row in rows[1:]]))
+    asked = questions(plan)
+    assert len(asked) == 8 and {item["field"] for item in asked} == {"currency"}
+    assert {cell["heading"] for cell in asked[0]["cells"]} >= {heading, "原币金额", "币种"}
+
+
+@pytest.mark.parametrize("balance", (False, True))
+def test_the_same_figure_in_both_columns_is_one_amount(balance):
+    rows = ledger(balance=balance)
+    for row in rows[1:]:
+        row[4] = row[6]
+    plan = read(rows)
+    assert flows(plan) == list(zip(column(rows, "变动金额"), [row[5] for row in rows[1:]]))
+    assert not questions(plan) and flows(plan) == flows(read(rows, 11))
+
+
+def test_the_account_currency_is_the_one_its_equal_rows_are_written_in():
+    rows = ledger(own="USD", foreign="EUR")
+    plan = read(rows)
+    assert flows(plan) == [(value, "USD") for value in column(rows, "变动金额")] and not questions(plan)
+
+
+def test_a_stated_account_currency_is_taken():
+    rows = ledger(own="CNY", equal=False, extra=(("账户币种", "HKD"),))
+    assert {currency for _, currency in flows(read(rows))} == {"HKD"}
+
+
+def test_a_contradicted_account_currency_leaves_the_original_amount_and_a_question():
+    # Purchases written in CNY that the account booked in another, unnamed currency.
+    rows = ledger(foreign="CNY", equal=False)
+    plan = read(rows)
+    assert flows(plan) == [(value, "CNY") for value in column(rows, "原币金额")] and len(questions(plan)) == 12
+
+
+@pytest.mark.parametrize("heading", ("人民币金额", "交易金额(人民币)", "交易金额(CNY)"))
+def test_a_heading_that_states_its_currency_is_read_in_it(heading):
+    rows = ledger(heading, balance=False)
+    plan = read(rows)
+    assert flows(plan) == [(value, "CNY") for value in column(rows, heading)] and not questions(plan)
+
+
+def test_income_and_expense_columns_follow_the_same_rule():
+    proved, open_ = ledger(split=True), ledger(split=True, balance=False)
+    assert {currency for _, currency in flows(read(proved))} == {"CNY"}
+    assert flows(read(open_)) == list(zip(column(open_, "原币金额"), [row[5] for row in open_[1:]]))
+
+
+def test_a_signed_amount_keeps_its_direction():
+    rows = ledger(signed=True, balance=False)
+    plan = read(rows)
+    assert [row["amount"] for row in plan["rows"]] == column(rows, "原币金额")
+    assert Counter(row["payer_account"] == "6222000000000001" for row in plan["rows"]) == {True: 6, False: 6}
+
+
+@pytest.mark.parametrize("rows", (
+    ledger("交易金额", currency="交易币种"),
+    ledger(original="备注金额"),
+))
+def test_a_currency_that_names_the_amount_or_has_no_original_beside_it_is_unchanged(rows):
+    assert flows(read(rows)) == flows(read(rows, 11))
+    assert {currency for _, currency in flows(read(rows))} == {"CNY", "USD"}
+
+
+def test_a_cny_row_beside_a_foreign_amount_keeps_its_own_amount():
+    rows = ledger("交易金额", original="外币金额", foreign="CNY", balance=False)
+    assert flows(read(rows)) == [(value, "CNY") for value in column(rows, "交易金额")]
+
+
+def test_an_earlier_session_reads_as_it_did():
+    assert {currency for _, currency in flows(read(ledger(), 11))} == {"CNY", "USD"}
+
+
+def test_two_columns_that_both_close_prove_nothing():
+    rows = [original_currency.Row(Decimal(5), Decimal(7), "USD", Decimal(balance), ()) for balance in (0, 5, 12, 17, 24, 29, 36)]
+    assert original_currency.meaning(rows).kind == original_currency.OPEN

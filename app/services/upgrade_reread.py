@@ -175,13 +175,17 @@ from .cases import ServiceError
 #      ledger's own heading withholds nothing.
 #      posting-identity-v12: two rows that both write a transaction number, or a
 #      balance after the posting, and write them differently are two postings.
-REREAD_GENERATION = 35
+#  47  table-structure-reading-v12 (F87): a currency column beside 原币金额 is the
+#      currency of 原币金额. Another amount of the row that differs from it is read in
+#      the account's currency where the balances move by it, and otherwise 原币金额 is
+#      taken with its currency (36 to 46 belong to changes under way beside this one).
+REREAD_GENERATION = 47
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {35: "1b50f8224481a74efdc49a0095e4bd1f"}
+READINGS_PINNED = {47: "9c7fc2fdad9ec3304b7d4e0669273ef1"}
 
 
 def readings_digest():
