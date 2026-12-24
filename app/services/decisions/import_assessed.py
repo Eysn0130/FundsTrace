@@ -101,6 +101,12 @@ _CHANNEL = re.compile(
     re.IGNORECASE)
 # What a remark adds to a channel (网银代发工资, 手机银行付货款).
 _PURPOSE_WORD = re.compile("费|款|工资|薪|购|买|租|息|税|奖金|货|报销|退|备用金|红包|还[本贷]")
+# What a teller or a system writes for a posting (现存, 转支, 电汇汇入, 销户), and a remark that names itself (用途:…).
+_POSTING_WORD = re.compile(
+    "现[存支取金]|[转轉][存支取出入账帐賬]|存[现現]|取[现現]|提[现現]|[汇匯]([入出划]|[款兑])|[来來往][账帐賬]|[开開销銷消][户戶]|定[转轉]活|活[转轉]定"
+    "|[结結][清息算]|[扣划劃][款划劃收]|[贷貸]款|消[费費]|代[发發收付扣]|手[续續][费費]|工本[费費]|(?:用途|附言|[备備]注|摘要)[:：]")
+# The first three digits of a bank's twelve-digit number in the national payment system.
+_BANK_NUMBER = re.compile(r"(?:00[1-9]|01[1]|10[2-9]|20[1-3]|30[1-9]|31[0-9]|32[0-9]|40[1-3]|50[1-9]|[5-7][0-9]{2}|78[0-9]|90[1-9])[0-9]{9}")
 # The end of an organisation's name, which can hold any word of business before it (合成消费金融有限公司).
 _ORGANISATION = re.compile(
     r"(?:公司|集团|集團|银行|銀行|支行|分行|营业部|合作社|信用社|联社|中心|商行|商店|商场|超市|酒店|饭店|餐厅|药房|医院|学校|大学|学院|幼儿园"
@@ -125,12 +131,12 @@ def _own_content(field, column, region):
                    for text in _written(region.cells.get(n, ()))}
         def told(text):
             # 手机银行 and 网上银行 are channels, 合成银行 is a party.
-            named = re.sub("(?:手机|手機|网上|網上|电话|電話|掌上|微信|企业|個人|个人)[银銀]行", "网银", text)
+            named = re.sub("(?:手机|手機|网上|網上|电话|電話|掌上|移动|移動|电子|電子|微信|企业|個人|个人)[银銀]行", "网银", text)
             if text in parties or _account_like(text) or _ORGANISATION.search(named):
                 return False
             if field == "channel":
-                return bool(_CHANNEL.search(text)) and not _PURPOSE_WORD.search(text)
-            return bool(import_proofs._purpose(text) or import_proofs._DESCRIPTION.search(text)
+                return bool(_CHANNEL.search(text) or re.search("(?:移动|移動|电子|電子)[银銀]行", text)) and not _PURPOSE_WORD.search(text)
+            return bool(import_proofs._purpose(text) or import_proofs._DESCRIPTION.search(text) or _POSTING_WORD.search(text)
                         or table_amount_sign.action(text) or table_amount_sign.refund(text) or table_amount_sign.reversal(text))
         # A channel's words turn up in a remark too (网银转账): there every cell must name one, and few differ.
         said = sum(map(told, cells))
@@ -146,6 +152,13 @@ def _own_content(field, column, region):
                     for text, day in zip(region.cells[column], stamps) if text and str(text).strip() and day is not None)
         if dated * 2 > len(cells):
             return True  # the number carries its row's own day
+        widths = {len(text) for text in cells}
+        if (len(cells) >= 3 and {"self_account", "counter_account"} <= {role for n, role in region.decided.items() if n != column}
+                and max(widths) - min(widths) <= 1 and (max(widths) <= 12 and min(widths) >= 6 or min(widths) >= 23)
+                and all(re.fullmatch("[0-9A-Za-z]+", text) and sum(map(str.isdigit, text)) * 2 > len(text) for text in cells)
+                and not any(_BANK_NUMBER.fullmatch(text) or re.fullmatch("1[3-9][0-9]{9}", text) for text in cells)):
+            # Both parties' accounts stand in columns of their own, and none of these is a bank's or a telephone's number.
+            return True
         if sum(map(_account_like, cells)) * 2 >= len(cells):
             # Digits alone may be the other party's account: only a run of numbers is told from it.
             if len(cells) < 5 or len({len(text) for text in cells}) != 1 or not all(text.isdigit() for text in cells):
@@ -156,6 +169,17 @@ def _own_content(field, column, region):
         makes = {re.sub("[0-9]", "9", text) for text in cells}
         return len(cells[0]) >= 4 and (len(makes) == 1 or min(map(len, cells)) >= 20 and len({len(text) for text in cells}) == 1)
     return True
+
+
+def _drops_a_clock(field, column, region):
+    """Whether these are bare dates while another open column writes the time of day in every row."""
+    if field != "trade_time" or "time_part" in region.decided.values():
+        return False
+    from ... import table_time_columns
+    kind = table_time_columns.written_kind
+    return kind(region.cells[column]) == "date" and any(
+        kind(cells) in ("clock", "stamp") for n, cells in region.cells.items()
+        if n != column and n not in region.decided and not table_time_columns.OTHER_TIME.search(region.headings.get(n, "")))
 
 
 def _roles(region):
@@ -276,6 +300,7 @@ def verify(region, field, column, profile):
     else:
         fits = import_queue._field_shape(field, column, region, profile) == "fits"
     if (not fits or not _carries(field, column, region, profile) or not _own_content(field, column, region)
+            or _drops_a_clock(field, column, region)
             or field == "balance" and import_queue._NOT_BOOK_BALANCE.search(region.headings.get(column, ""))
             # A posting has a time and an amount on every row; an empty one is not this column's use.
             or field in {"amount", "trade_time", "direction"} and len(_written(cells)) != len(cells)):

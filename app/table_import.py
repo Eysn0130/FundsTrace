@@ -38,7 +38,7 @@ from .table_mapping import (
 from . import balance_chain, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
 from . import table_amount_sign, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
-from . import table_structure_reading
+from . import table_structure_reading, table_time_columns
 from . import long_number_reading
 from . import unit_statement_reading
 from . import identity_complement
@@ -2309,6 +2309,8 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         _ordinary_role_columns(headers, profile, found, region_rows)
     if reading and table_structure_reading.stated_totals_and_parties():
         _late_headings(headers, profile, found)
+    if reading and region_rows is not None and table_time_columns.active() and not query_owner:
+        table_time_columns.place(headers, *region_rows, found, profile)
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
         _party_account(headers, profile, found, region_rows)
     if reading:
@@ -12067,6 +12069,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 raw_rows.clear()
             continue
         header_no, initial_tier = _initial_region(raw_rows, profile, tiers)
+        if header_no is None and initial_tier is None and structure and table_time_columns.active() and profile in READING_PROFILES:
+            header_no = table_time_columns.header(raw_rows, profile)
         upper_row, upper_labels = None, None
         if structure and initial_tier is None and suffix == ".xlsx" and not sections:
             upper_row, upper_labels = _two_row_header(raw, sheets.index(sheet) + 1, raw_rows, profile, header_no)

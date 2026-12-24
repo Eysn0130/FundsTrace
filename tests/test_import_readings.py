@@ -164,7 +164,8 @@ def test_a_late_answer_keeps_the_unit_the_rule_settled(client, make_case, models
         "import", import_assessed.CLAIM, "summary__whole_column", import_assessed.question(narrowed), model,
         0.9, None, 300, 0, "0" * 64) for narrowed in (False, True)))
     case = make_case()
-    view = preview(client, case, _csv(_rows(), **UNKNOWN, 摘要="业务事由"))
+    # The column is offered only where its cells say what the posting is for.
+    view = preview(client, case, _csv(_rows(), **UNKNOWN, 摘要="业务事由").replace("合成".encode(), "货款".encode()))
     assert import_queue.settle(client.app, 10)
     [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
     assert complete(client, case, view, ready=True)["result"]["ok"] == 24
@@ -173,7 +174,7 @@ def test_a_late_answer_keeps_the_unit_the_rule_settled(client, make_case, models
         "column_decisions": [{"receipt_id": decision["position"], "confirmed_by_user": False}]}).raise_for_status().json()
     assert late["committed"] is True and poll(client, case, late["import_id"])["result"]["ok"] == 24
     rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations&page_size=100").json()["items"]
-    assert len(rows) == 24 and {row["summary"] for row in rows} == {"合成"}
+    assert len(rows) == 24 and {row["summary"] for row in rows} == {"货款"}
     assert sorted(row["amount"] for row in rows) == sorted(f"{Decimal(row[4]):.2f}" for row in _rows(scale=1))
 
 

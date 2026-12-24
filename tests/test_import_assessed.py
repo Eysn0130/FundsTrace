@@ -132,9 +132,30 @@ def test_another_uses_content_under_a_hinting_heading_is_refused(field, heading,
     ("summary", "业务事由", ["货款", "房租", "代发工资", "合成乙还款"]), ("summary", "业务事由", ["转账", "消费", "", "合成备注"]),
     ("channel", "柜台通道信息", ["网银", "手机银行", "ATM", "柜面"]), ("channel", "柜台通道信息", ["快捷支付", "", "微信支付", "银联POS"]),
     ("trade_no", "账务流水标识", [f"2026030{n}000{n}77" for n in range(1, 5)]), ("trade_no", "账务流水标识", ["N0001", "N0002", "N0007", "N0004"]),
-    ("trade_no", "账务流水标识", [f"10000000{n:04d}" for n in range(1, 7)])])
+    ("trade_no", "账务流水标识", [f"10000000{n:04d}" for n in range(1, 7)]),
+    # Both parties' accounts stand elsewhere, so numbers of one short width are the posting's own.
+    ("trade_no", "账务流水标识", ["912233", "700180", "551209"]), ("trade_no", "账务流水标识", ["A70418", "A81233", "A60018"]),
+    ("trade_no", "账务流水标识", [f"70{n}1000000000000000000{n}8" for n in (4, 2, 9)]),
+    ("summary", "业务事由", ["现存", "转支", "电汇汇入", "销户"]), ("summary", "业务事由", ["用途:甲", "手续费", "工本费"]),
+    ("channel", "柜台通道信息", ["移动银行", "电子银行", "移动银行"])])
 def test_content_that_says_its_use_is_assessed_as_before(field, heading, cells):
     assert _use(field, cells, heading).supported
+
+
+@pytest.mark.parametrize("cells", [
+    ["13800000001", "13900000002", "13700000003"], ["102100000001", "103100000002", "104100000003"], ["A1", "B2", "C3"],
+    ["912233", "70018000", "551209"], ["ABCD12", "EFGH34", "KLMN56"]])
+def test_other_numbers_beside_both_accounts_are_no_serial(cells):
+    assert not _use("trade_no", cells, "账务流水标识").supported
+
+
+@pytest.mark.parametrize("name, cells, passes", [
+    ("业务时刻", ["10:00:00", "11:20:00", "09:05:07"], False), ("业务时点", ["2026-01-01 10:00:00", "2026-01-02 11:20:00", "2026-01-03 09:05:07"], False),
+    ("打印时间", ["10:00:00", "11:20:00", "09:05:07"], True), ("内部标识", ["甲", "乙", "丙"], True)])
+def test_a_bare_date_is_no_time_beside_a_column_of_clocks(name, cells, passes):
+    rows = [(row[0][:10], *row[1:]) for row in ROWS]
+    result = check("trade_time", 1, rows=rows, head=("业务日期", *HEAD[1:]), extra=[(name, cells)])
+    assert (result.reason != assessed.SHAPE) is passes
 
 
 @pytest.mark.parametrize("cells", [["网银代发工资", "手机银行付货款", "柜面退款", "ATM转租金"], ["转账", "消费", "货款", "房租"]])
