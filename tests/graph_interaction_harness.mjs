@@ -2457,18 +2457,28 @@ test('repeating the layout command turns the reading direction, and undo returns
 });
 
 test('a panel beside the canvas refits an untouched picture, and leaves moved accounts and a user camera alone',()=>{
-  const f=contractScene(contractTopologies.cycle),calls=[],h=f.h,container=h.element('#graphContainer');
-  f.env.relayout=(...args)=>{calls.push(['relayout',...args]);};f.env.fitGraph=()=>calls.push(['fit']);
+  const f=contractScene(contractTopologies.cycle),calls=[],h=f.h,container=h.element('#graphContainer'),place={left:400,right:1500};
+  container.getBoundingClientRect=()=>({...place,top:0,bottom:700,width:place.right-place.left,height:700});
+  f.env.relayout=(...args)=>{calls.push(args);};let fits=0;f.env.fitGraph=()=>fits++;
   const fitted=()=>{const matrix=Array.from(f.state.graph.get('group').getMatrix());
-    f.state.graphView.cameraFit={fits:true,zoom:1,width:1100,height:700,matrix};
+    f.state.graphView.cameraFit={fits:true,zoom:1,width:1100,height:700,edge:1500,matrix};
     f.state.graphView.arranged={direction:'LR',kind:f.state.layout,nodes:f.state.graph.getNodes().map(n=>({id:n.model.id,x:n.model.x,y:n.model.y}))};};
-  f.state.layoutDirection='LR';f.state.graphLoading=false;
-  const settle=width=>{calls.length=0;container.clientWidth=width;h.run('settleGraphWidth(state.graph,state.graphView)');return calls.map(call=>call[0]).join();};
-  fitted();assert.equal(settle(1100),'','the same width changes nothing');
-  assert.equal(settle(620),'relayout');assert.equal(calls[0].length,2,'a panel never turns the reading direction');
-  const node=f.state.graph.getNodes()[0].model;node.x+=90;const places=JSON.stringify(f.coords());
-  assert.equal(settle(620),'fit','a moved account keeps its place');assert.equal(JSON.stringify(f.coords()),places);
-  f.state.graph.zoomTo(.5);assert.equal(settle(620),'','the user owns this camera');
+  f.state.layoutDirection='LR';f.state.graphLoading=false;f.state.edgeBendPos={};
+  const settle=(left,right)=>{Object.assign(place,{left,right});container.clientWidth=right-left;return h.run('settleGraphWidth(state.graph,state.graphView)');};
+  fitted();assert.equal(settle(400,1500),'kept','the same canvas changes nothing');
+  assert.equal(settle(700,1500),'kept','dragging the query column on the left is not a panel');
+  assert.equal(settle(400,1020),'respaced');assert.equal(calls[0][4],false,'a panel never turns the reading direction');
+  assert.equal(settle(380,1020),'respaced','the query column may give way together with the canvas');
+  f.state.edgeBendPos={'A=>B':[{x:10,y:20}]};assert.equal(settle(400,1020),'fitted','a bend keeps the accounts it was drawn between');f.state.edgeBendPos={};
+  const layout=f.state.layout;f.state.layout=f.state.graphView.arranged.kind='force';
+  assert.equal(settle(400,1020),'fitted','springs start from where accounts are, so they are never run again unasked');
+  f.state.layout=f.state.graphView.arranged.kind=layout;
+  h.run('exportWorkspace={status:()=>({pending:true})}');assert.equal(settle(400,1020),'busy','a file being written keeps its picture');
+  h.run('exportWorkspace=null');f.state.graphView.edgeGesture={};assert.equal(settle(400,1020),'busy');f.state.graphView.edgeGesture=null;
+  const node=f.state.graph.getNodes()[0].model;node.x+=3;const places=JSON.stringify(f.coords()),runs=calls.length;
+  assert.equal(settle(400,1020),'fitted','even a small move by hand keeps its place');
+  assert.equal(JSON.stringify(f.coords()),places);assert.equal(calls.length,runs);assert.equal(fits,3);
+  f.state.graph.zoomTo(.5);assert.equal(settle(400,1020),'kept','the user owns this camera');
 });
 
 test('a center keeps a readable name on a zoomed-out canvas without touching other text, exports or neighbours',()=>{

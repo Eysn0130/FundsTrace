@@ -2618,7 +2618,13 @@ function initGraph() {
     getContentBounds: graphWorkspaceBounds,
     getVisibilityBounds: () => graphWorkspaceBounds(false),
     getViewportObstacles: graphWorkspaceObstacles,
-    onResize: ({ width, height }) => {
+    onResize: ({ width, height, dx, dy, composed }) => {
+      // Keeping the picture still while the canvas itself moves is not a user's pan.
+      const fit = state.graphView.cameraFit;
+      if ((dx || dy) && !composed && fit?.matrix?.length) {
+        const matrix = [...fit.matrix]; matrix[6] += dx; matrix[7] += dy;
+        if (graphShowsFit(graph, matrix)) fit.matrix = matrix;
+      }
       clearGraphLocateFeedback();
       clearGraphHover();
       if (layoutJob && (layoutJob.input?.width !== width || layoutJob.input?.height !== height)) layoutJob.invalidate?.();
@@ -2634,10 +2640,11 @@ function initGraph() {
       for (const behavior of graph.get('modeController')?.currentBehaves || []) behavior.keydown = false;
     }
     if (document.hidden) { clearGraphLocateFeedback(); clearGraphHover(); }
+    else scheduleGraphSettle(graph, state.graphView);
   };
   document.addEventListener('visibilitychange', hideLocateFeedback);
   state.graphDisposers.push(() => document.removeEventListener('visibilitychange', hideLocateFeedback));
-  const resize = () => {state.graphCamera?.resize();scheduleGraphSettle(graph);};
+  const resize = () => { state.graphCamera?.resize(); scheduleGraphSettle(graph, state.graphView); };
   if (typeof ResizeObserver !== 'undefined') { state.graphResizeObserver = new ResizeObserver(resize); state.graphResizeObserver.observe(c); }
   else { state.graphResizeHandler = resize; window.addEventListener('resize', resize); }
 }
@@ -5192,7 +5199,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     });
     if (overview) {
       for (const { id, x, y } of overview.nodes) Object.assign(byId.get(id), {x, y});
-      view.lastLayout = overview.layout;view.arranged={direction:state.layoutDirection,kind:state.layout,nodes:overview.nodes,layout:overview.layout};
+      view.lastLayout = overview.layout;view.arranged={direction:state.layoutDirection,kind:state.layout,nodes:overview.nodes,layout:overview.layout,width:W,height:H};
       overview = true;
     }
   }
@@ -5712,7 +5719,7 @@ function fitGraph(cap = 1.6,{rebuild=false,labelsReady=false}={}) {
     }
     state.graphCamera?.rebase();
     state.graphView.fitZoom = graph.getZoom();
-    state.graphView.cameraFit=fit?{fits:fit.fits,zoom:graph.getZoom(),width,height,matrix:Array.from(graph.get?.('group')?.getMatrix?.()||[])}:null;
+    state.graphView.cameraFit=fit?{fits:fit.fits,zoom:graph.getZoom(),width,height,edge:graphCanvasEdge(),matrix:Array.from(graph.get?.('group')?.getMatrix?.()||[])}:null;
     view.fitting=false;view.centerZoom=null;
     if(rebuild)rebuildGraphViewport();
     applyGraphViewport();
@@ -5839,7 +5846,7 @@ function cancelGraphLayout({notify=true}={}) {
 }
 // Fitting may shift or a resized window may repack an untouched arrangement
 // by a hair. Compare shapes, not absolute coordinates.
-function graphAlreadyArranged(graph,result) {
+function graphAlreadyArranged(graph,result,tolerance=null) {
   const live=new Map(graph.getNodes().map(item=>{const m=item.getModel();return[m.id,m];})),n=result.nodes.length;
   // A plain grid, or a canvas where every account is pinned, reads the same both ways.
   if(!n||live.size!==n||result.layout?.method==='neighborhood-grid'||state.presentation.pinnedAccounts?.length>=n)return false;
@@ -5847,34 +5854,50 @@ function graphAlreadyArranged(graph,result) {
   for(const p of result.nodes){const m=live.get(p.id);if(!m||!Number.isFinite(m.x)||!Number.isFinite(m.y))return false;dx+=(m.x-p.x)/n;dy+=(m.y-p.y)/n;
     minX=Math.min(minX,p.x);maxX=Math.max(maxX,p.x);minY=Math.min(minY,p.y);maxY=Math.max(maxY,p.y);}
   // A shift nobody could see at the fitted scale is not a manual change.
-  const slack=Math.min(24,Math.max(4,Math.max(maxX-minX,maxY-minY)*.005));
+  const slack=tolerance??Math.min(24,Math.max(4,Math.max(maxX-minX,maxY-minY)*.005));
   return result.nodes.every(p=>{const m=live.get(p.id);return Math.abs(m.x-p.x-dx)<=slack&&Math.abs(m.y-p.y-dy)<=slack;});
 }
-// A panel that opens or closes beside the canvas changes only its width. A
-// canvas still showing the whole picture keeps showing it, and an arrangement
-// nobody has touched is spaced again for the new width. A moved or zoomed
-// camera, and a change that shifts the canvas itself, are left as they are.
-function scheduleGraphSettle(graph) {
-  const view=state.graphView, context=caseContext();
-  clearTimeout(view.settleTimer);
+// A panel beside the canvas moves its right edge. A canvas still showing the
+// whole picture keeps showing it, and an arrangement nobody has touched is
+// spaced again for the new width. A camera the user moved is left alone, and
+// so is the canvas when only the query column on its left is dragged.
+function graphCanvasEdge() {
+  const c=$('#graphContainer'), right=c?.getBoundingClientRect?.().right;
+  return Number.isFinite(right)&&right>0?right:c?.clientWidth||0;
+}
+function graphShowsFit(graph, fitted) {
+  const matrix=graph.get?.('group')?.getMatrix?.();
+  return !!matrix&&!!fitted?.length&&fitted.every((value,at)=>Math.abs(value-matrix[at])<=1e-3);
+}
+function graphEdgeMoved(view) {
   const width=$('#graphContainer')?.clientWidth, fit=view.cameraFit;
-  if(!fit?.matrix?.length||!width||Math.abs(width-fit.width)<2)return;
-  view.settleTimer=setTimeout(()=>{if(state.graph===graph&&state.graphView===view&&isCurrentCase(context))settleGraphWidth(graph,view);},160);
+  return !!width&&!!fit&&Math.abs(width-fit.width)>=2&&Math.abs(graphCanvasEdge()-fit.edge)>=2;
+}
+function scheduleGraphSettle(graph, view, attempt = 0) {
+  const context=caseContext();
+  clearTimeout(view.settleTimer);
+  if(!graphEdgeMoved(view)||attempt>40)return;
+  view.settleTimer=setTimeout(()=>{
+    if(state.graph!==graph||state.graphView!==view||!isCurrentCase(context)||document.hidden)return;
+    // A drag, a command or an export finishes first, with the picture it began with.
+    if(settleGraphWidth(graph,view)==='busy')scheduleGraphSettle(graph,view,attempt+1);
+  },attempt?Math.min(2000,160*1.3**attempt):160);
 }
 function settleGraphWidth(graph, view) {
-  const width=$('#graphContainer')?.clientWidth, fit=view.cameraFit, history=window.FundsCanvasEditor?.history?.status?.();
-  if(graph.destroyed||!width||!fit?.matrix?.length||Math.abs(width-fit.width)<2||document.hidden||layoutJob||state.graphLoading||view.exportDepth
-    ||view.edgeGesture||state.graphSelection?.status?.().dragging||history?.busy)return;
-  const matrix=graph.get?.('group')?.getMatrix?.();
-  if(!matrix||fit.matrix.some((value,at)=>Math.abs(value-matrix[at])>1e-3))return;
-  // Undo steps hold exact coordinates, so only a canvas without any is respaced.
-  if(!history?.count&&view.arranged?.kind===state.layout&&view.arranged.direction===state.layoutDirection
-    &&graph.getNodes().length<=400&&graphAlreadyArranged(graph,view.arranged)) {void relayout(true);return;}
+  if(graph.destroyed||!graphEdgeMoved(view)||!graphShowsFit(graph,view.cameraFit.matrix))return 'kept';
+  const history=window.FundsCanvasEditor?.history?.status?.();
+  if(layoutJob||history?.busy||exportWorkspace?.status?.().pending||!graphCameraInteractionAllowed())return 'busy';
+  // Undo steps and bends hold exact coordinates: accounts stay with them.
+  if(!history?.count&&graph.getNodes().length<=400&&FundsGraphLayout.directed(state.layout)
+    &&view.arranged?.kind===state.layout&&view.arranged.direction===state.layoutDirection
+    &&!Object.values(state.edgeBendPos).some(points=>points?.length)
+    &&graphAlreadyArranged(graph,view.arranged,1e-6)) {void relayout(true,false,state.layout,null,false,true);return 'respaced';}
   const journey=window.FundsGraphMotion?.capture(graph);
   fitGraph();
   if(journey)window.FundsGraphMotion.play(graph,journey);
+  return 'fitted';
 }
-async function relayout(fit = true, reserveLabels = false, previousLayout = state.layout, inheritedCamera = null, turn = false) {
+async function relayout(fit = true, reserveLabels = false, previousLayout = state.layout, inheritedCamera = null, turn = false, quiet = false) {
   if (!state.graph) return;
   window.FundsGraphMotion?.finish(state.graph);
   let mayTurn = turn;
@@ -5893,7 +5916,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     clearTimeout(job.restartTimer);
     // Keep this job/history busy until the latest size/font state is stable.
     // A retired request may release resources, never roll back newer geometry.
-    job.restartTimer=setTimeout(()=>{if(owns())void relayout(fit,reserveLabels,previousLayout,cameraBaseline,turn);},60);
+    job.restartTimer=setTimeout(()=>{if(owns())void relayout(fit,reserveLabels,previousLayout,cameraBaseline,turn,quiet);},60);
   };
   const current = () => {
     if(!owns()){if(layoutJob===job)cancelGraphLayout();return false;}
@@ -5937,14 +5960,16 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     }) }; }
   catch(_){finish('画布测量未完成，已保留原图。可重新布局后重试。',true);return;}
 
-  if(mayTurn&&view.arranged?.kind===input.kind&&view.arranged.direction===input.direction&&graphAlreadyArranged(graph,view.arranged)) {
-    // Nothing moved since this view was arranged: read it the other way.
+  const sameCanvas=Math.abs(view.arranged?.width-input.width)<2&&Math.abs(view.arranged?.height-input.height)<2;
+  if(mayTurn&&sameCanvas&&view.arranged.kind===input.kind&&view.arranged.direction===input.direction&&graphAlreadyArranged(graph,view.arranged)) {
+    // Nothing moved since this view was arranged: read it the other way. In a
+    // canvas of another size the same direction is spaced for it first.
     mayTurn=false;input.direction=input.direction==='TB'?'LR':'TB';
   }
   job.input=input;job.chromeKey=JSON.stringify(input.chromeObstacles);job.fontStatus=document.fonts?.status;
 
   if (input.nodes.length < 2) { if (fit) fitGraph();finish();return; }
-  layoutStatus(`正在后台布局 ${fmtCount(input.nodes.length)} 个账户，可继续平移、缩放…`);
+  if(!quiet)layoutStatus(`正在后台布局 ${fmtCount(input.nodes.length)} 个账户，可继续平移、缩放…`);
   graphMetric('layout-phase',{layoutPhase:'computing'});
   // Each engine crosses the same admission boundary. Fit and incremental
   // placement never enter this pipeline, and candidates cannot write facts.
@@ -6029,7 +6054,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
         fits:ownsCamera?view.cameraFit?.fits??null:null};
       view.layoutQuality={requested:input.kind,effective:candidate.kind,assessment:candidate.quality,rendered,
         attempts:job.attempts.map(attempt=>({...attempt})),routing:job.routing?{...job.routing}:null,geometry:'measured-footprint-estimate'};
-      state.layoutDirection=input.direction;view.arranged={direction:input.direction,kind:input.kind,nodes:candidate.result.nodes,layout:candidate.result.layout};
+      state.layoutDirection=input.direction;view.arranged={direction:input.direction,kind:input.kind,nodes:candidate.result.nodes,layout:candidate.result.layout,width:input.width,height:input.height};
       // The arrangement is complete without its journey.
       try{if(journey)window.FundsGraphMotion.play(graph,journey);}catch(_){window.FundsGraphMotion.finish(graph);}
       finish();

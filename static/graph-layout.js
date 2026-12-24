@@ -868,6 +868,9 @@
     // Counted, never timed, so one case always takes the same path.
     const between = items.reduce((sum, item) => sum + item.near.size, 0) / 2, tangled = between > Math.max(130, items.length * 1.2);
     const crowded = items.length > 400 || tangled, angles = crowded ? 12 : 24;
+    // Every relation between two neighbourhoods, listed once for all searches.
+    const links = [], passing = []; let passed = 0;
+    if (items.length <= 80 && !tangled) for (const o of items) for (const b of o.near.keys()) if (b.at > o.at) { links.push([o, b]); passing.push({ a: null, b: null, minX: 0, maxX: 0, minY: 0, maxY: 0 }); }
     let sumX = 0, sumY = 0, area = 0;
     const settle = item => { grid.add(boxOf(item, item.x, item.y), item);
       const mass = item.hw * item.hh; sumX += item.x * mass; sumY += item.y * mass; area += mass; };
@@ -875,12 +878,14 @@
     const search = item => {
       const near = [...item.near].filter(([other]) => other.entry).sort((a, b) => b[1].weight - a[1].weight || compareId(a[0].key, b[0].key));
       const seeds = near.length ? near.slice(0, crowded ? 2 : 3) : [[placed.find(o => o.entry), { weight: 1, flow: 0 }]], heart = { x: sumX / area, y: sumY / area };
-      const extent = boxOf(placed.find(o => o !== item), 0, 0), passing = [];
+      const extent = boxOf(placed.find(o => o !== item), 0, 0);
       extent.minX = extent.minY = Infinity; extent.maxX = extent.maxY = -Infinity;
       for (const o of placed) if (o !== item) {
         extent.minX = Math.min(extent.minX, o.x - o.hw); extent.maxX = Math.max(extent.maxX, o.x + o.hw); extent.minY = Math.min(extent.minY, o.y - o.hh); extent.maxY = Math.max(extent.maxY, o.y + o.hh);
-        if (items.length <= 80 && !tangled) for (const b of o.near.keys()) if (b !== item && b.at > o.at && b.entry) passing.push([o, b]);
       }
+      passed = 0;
+      for (const [a, b] of links) if (a !== item && b !== item && a.entry && b.entry) { const line = passing[passed++]; line.a = a; line.b = b;
+        line.minX = Math.min(a.x, b.x); line.maxX = Math.max(a.x, b.x); line.minY = Math.min(a.y, b.y); line.maxY = Math.max(a.y, b.y); }
       const measure = (x, y, limit = Infinity) => { let score = Math.hypot(x - heart.x, y - heart.y) * .6;
         // Fill the shape of the canvas instead of reaching out of it.
         score += spread * Math.max((Math.max(extent.maxX, x + item.hw) - Math.min(extent.minX, x - item.hw)) * CW / frame.x, (Math.max(extent.maxY, y + item.hh) - Math.min(extent.minY, y - item.hh)) * CH / frame.y);
@@ -888,7 +893,8 @@
         if (score >= limit) return score;
         // Keep out from under relations that already run past.
         const own = { minX: x - item.hw * .8, maxX: x + item.hw * .8, minY: y - item.hh * .8, maxY: y + item.hh * .8 };
-        for (const [a, b] of passing) if (segmentHitsBox(a, b, own) && (score += (item.size + 1) * THROUGH) >= limit) return score;
+        for (let n = 0; n < passed; n++) { const line = passing[n];
+          if (line.minX <= own.maxX && line.maxX >= own.minX && line.minY <= own.maxY && line.maxY >= own.minY && segmentHitsBox(line.a, line.b, own) && (score += (item.size + 1) * THROUGH) >= limit) return score; }
         for (const [o, l] of near.slice(0, crowded ? 2 : 4)) {
           if (score >= limit) return score;
           const scale = item.size + o.size + 1, dx = x - o.x, dy = y - o.y, length = Math.hypot(dx, dy) || 1, flow = Math.sign(-l.flow);
@@ -937,9 +943,9 @@
     // Relations alone would string neighbouring centers out in one line. Lean
     // towards the canvas shape only as far as it visibly enlarges the picture.
     let chosen = null;
-    for (const weight of items.length < 4 ? (tight ? [1, 6] : [1]) : tangled || items.length > 150 ? [6] : items.length > 60 ? [4, 10] : [1, 3, 6, 12]) {
+    for (const weight of tight?.weight ? [tight.weight] : items.length < 4 ? [1] : tangled || items.length > 150 ? [6] : items.length > 60 ? [4, 10] : [1, 3, 6, 12]) {
       const option = yield* arrange(weight);
-      if (!chosen || option.extent * (tight ? 1 : 1.08) < chosen.extent) chosen = option;
+      if (!chosen || option.extent * (tight ? 1 : 1.08) < chosen.extent) chosen = { ...option, weight };
     }
     placed = chosen.order; items.forEach((o, at) => Object.assign(o, chosen.places[at]));
     const points = new Map(), put = (i, x, y) => { const d = graph.dim[i]; points.set(i, { x: x - d.offsetX, y: y - d.offsetY }); };
@@ -999,7 +1005,7 @@
       if (!found) { p.x = right + d.width; p.y = home.y; box = nodeBounds(p, d, 5); }
       taken.add(box); right = Math.max(right, box.maxX); if (++work % 256 === 0) yield;
     }
-    return { points, method: 'gathered-centers', details: { centerIds: centers.map(i => graph.source[i].id), sharedGroups: shared.size } };
+    return { points, method: 'gathered-centers', details: { centerIds: centers.map(i => graph.source[i].id), sharedGroups: shared.size }, effort: { between, weight: chosen.weight } };
   }
   // Every arrangement is judged by the size it reaches in the canvas it will be
   // shown in, along the direction it is read.
@@ -1019,12 +1025,14 @@
       const gather = function* () {
         const roomy = yield* gatheredPart(view, members); if (members.length > 400 || zoom(roomy) >= 1) return roomy;
         let best = roomy, most = zoom(roomy) * 1.1;
-        for (const stretched of members.length > 150 ? [true] : [true, false]) { const tight = yield* gatheredPart(view, members, { stretched }), size = zoom(tight); if (size > most) { best = tight; most = size; } }
+        // Counted, never timed: closely related centers get one more attempt, others two.
+        const { between, weight } = roomy.effort;
+        for (const stretched of members.length > 150 || between > 30 ? [true] : [true, false]) { const tight = yield* gatheredPart(view, members, { stretched, weight: between ? weight : 0 }), size = zoom(tight); if (size > most) { best = tight; most = size; } }
         return best;
       };
       if (!small && (gathered || members.length > 3000)) return turn(yield* gather());
       const layers = yield* directedPart(view, members), layerZoom = zoom(layers);
-      if (small && layerZoom < .6) { const round = yield* gather(); if (zoom(round) > layerZoom * 1.1) return turn(round); }
+      if (members.length <= 400 && layerZoom < .6) { const round = yield* gather(); if (zoom(round) > layerZoom * (small ? 1.1 : 1.5)) return turn(round); }
       return turn(layers);
     }
     return turn(yield* directedPart(view, members));

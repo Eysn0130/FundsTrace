@@ -529,3 +529,10 @@ test('a narrow canvas gives up spare room before size, and accounts still never 
     if (name === 'chain') { const roomy = { ...graph, width: 3000, height: 3000 }; assert.ok(extent(roomy, finish(roomy)).width >= extent(graph, result).width, 'a large canvas uses its room'); }
   });
 });
+
+test('a deep tree is not drawn as one long column of its last generation', () => {
+  const nodes = Array.from({ length: 150 }, (_, i) => node(`T${String(i).padStart(3, '0')}`)), edges = nodes.slice(1).map((n, i) => edge(nodes[Math.floor(i / 2)].id, n.id));
+  const graph = { ...input(nodes, edges), direction: 'LR', width: 1157, height: 672 }, result = finish(graph), p = points(result), boxes = nodes.map(n => bounds(p.get(n.id), n));
+  assertSeparated(graph, result, 4);
+  assert.ok(Math.max(...boxes.map(b => b.maxY)) - Math.min(...boxes.map(b => b.minY)) < 4000);
+});
