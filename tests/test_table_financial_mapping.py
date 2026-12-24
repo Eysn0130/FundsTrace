@@ -518,3 +518,43 @@ def test_a_balance_heading_that_writes_yuan_anchors_the_chain():
 def test_one_unit_column_for_amount_and_balance_proves_nothing():
     headers = ("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", "单位", "账户余额")
     assert booked(unit_book([("支", "3", "万元", "97"), ("支", "2", "", "95"), ("支", "1", "万元", "94")], headers)) == ["30000.00", "10000.00"]
+
+
+@pytest.mark.parametrize("heading", ["单位", "计量单位", "金额单位"])
+@pytest.mark.parametrize("cell,amount", [
+    ("萬元", "10000.00"), ("万", "10000.00"), ("万圆", "10000.00"), ("人民币万元", "10000.00"), ("人民币(万元)", "10000.00"), ("万元人民币", "10000.00"),
+    ("（万元）", "10000.00"), ("千", "1000.00"), ("仟元", "1000.00"), ("圆", "1.00"),
+    # No factor of the reader's, a currency, or a shorthand: never yuan.
+    *[(word, None) for word in ("百元", "十万元", "百万元", "亿元", "亿", "w", "W", "美元", "USD", "万美元", "韩元", "日圆", "港幣", "英镑")]])
+def test_a_written_unit_is_converted_or_waits_and_is_never_yuan(heading, cell, amount):
+    plan = parse(["date", "payer_account", "payee_account", "amount", heading], [
+        ["2026-01-01", "SYN-A", "SYN-B", "1", cell], ["2026-01-02", "SYN-A", "SYN-B", "2", "元"]])
+    assert [str(row["amount"]) for row in plan["rows"]] == [*([amount] if amount else []), "2.00"]
+    assert [record["reason_code"] for record in plan["records"] if record["disposition"] == "unresolved"] == ([] if amount else ["unknown_unit"])
+
+
+@pytest.mark.parametrize("cell", ["合成百货", "万达合成", "百度合成", "个人", "件", "分公司", "-"])
+def test_a_name_under_a_plain_unit_heading_is_no_unit(cell):
+    plan = parse(["date", "payer_account", "payee_account", "amount", "单位"], [
+        ["2026-01-01", "SYN-A", "SYN-B", "1", cell], ["2026-01-02", "SYN-A", "SYN-B", "2", cell]])
+    assert booked(plan) == ["1.00", "2.00"]
+
+
+@pytest.mark.parametrize("rows,amounts", [
+    ([("支", "3", "w", "970000"), ("支", "120", "元", "969880"), ("支", "2", "w", "949880")], ["120.00", "20000.00"]),
+    ([("支", "3", "w", "97"), ("支", "2", "w", "95")], []),
+    # What names a currency is no unit of yuan, though the figures close as one.
+    ([("支", "3", "美元", "970000"), ("支", "120", "元", "969880"), ("支", "2", "美元", "969878")], ["120.00"])])
+def test_an_unread_unit_is_the_one_its_balances_prove_or_waits(rows, amounts):
+    plan = unit_book(rows)
+    assert booked(plan) == amounts
+    assert all(record["reason_code"] == "unknown_unit" for record in plan["records"] if record["disposition"] == "unresolved")
+
+
+def test_a_plain_unit_column_leaves_a_balance_that_runs_in_yuan():
+    headers = ("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", "单位", "账户余额")
+    plan = unit_book([("支", "3", "万元", "970000"), ("支", "120", "元", "969880"), ("支", "2", "万元", "949880")], headers)
+    assert booked(plan) == ["30000.00", "120.00", "20000.00"]
+    assert [str(row["balance"]) for row in plan["rows"]] == ["970000.00", "969880.00", "949880.00"]
+    plan = unit_book([("支", "3", "万元", "97"), ("支", "2", "万元", "95")], headers)
+    assert [str(row["balance"]) for row in plan["rows"]] == ["970000.00", "950000.00"]
