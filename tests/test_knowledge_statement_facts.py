@@ -3,7 +3,7 @@ import json
 import re
 
 import pytest
-from knowledge_fixtures import SECOND, document
+from knowledge_fixtures import SECOND, document, record_only
 from test_knowledge_amount_roles import check
 from test_knowledge_citation_binding import verify
 from test_knowledge_service import Models, bind, kb
@@ -86,11 +86,17 @@ def test_arrival_polarity_and_uncertainty(tmp_path, source, claim, allowed):
     ("金额100元，已到账20元", "金额100元。该笔款项已入账", False),
     ("金额100元，已到账20元", "已入账20元", True),
     ("金额100元，已到账20元", "金额100元，已入账20元", True),
-    ("未记载金额", "没有记载金额", True), ("金额100元", "没有记载金额", False),
+    ("金额100元", "没有记载金额", False),
 ])
 def test_arrival_amount_and_nominal_amount_are_distinct(tmp_path, source, claim, allowed):
     doc = document(tmp_path, 1, "回单.txt", f"合同001{source}。".encode())
     check(tmp_path, doc, "合同001的情况？", f"合同001{claim}。", allowed)
+
+
+@pytest.mark.usefixtures("record_only")
+def test_a_missing_amount_belongs_to_its_record(tmp_path):
+    doc = document(tmp_path, 1, "回单.txt", "合同001未记载金额。".encode())
+    check(tmp_path, doc, "合同001的情况？", "合同001没有记载金额。", True)
 
 
 def test_a_result_cannot_choose_between_two_possible_antecedents(tmp_path):

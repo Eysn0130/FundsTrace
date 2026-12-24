@@ -420,6 +420,20 @@ def test_a_statement_is_said_only_as_the_original_says_it(tmp_path, originals, q
     assert held != allowed
 
 
+@pytest.mark.parametrize("originals", [
+    ["合同 QH-HT-93 未记载金额，后补记金额为100元。"],
+    ["合同 QH-HT-93 收据未记载金额。合同 QH-HT-93 价款500元。"],
+    ["合同 QH-HT-93 未记载金额。", "合同 QH-HT-93 价款为人民币 500.00 元。"],
+    ["合同 QH-HT-93 未记载金额。"],
+])
+def test_a_missing_amount_is_left_to_the_original(tmp_path, originals):
+    docs = [document(tmp_path, i, f"合同{i}.txt", text.encode()) for i, text in enumerate(originals, 1)]
+    diagnostics, answer = {}, "合同 QH-HT-93 未记载金额。"
+    shown, _, held = evidence.verified_answer(tmp_path, docs, [_reply(d, d["chunks"][0]) for d in docs], "合同 QH-HT-93 的金额是多少？",
+                                              answer, diagnostics=diagnostics)
+    assert held and shown != answer and diagnostics["guard_reason"] == "statement"
+
+
 @pytest.mark.parametrize("original,answer", [
     ("合同 QH-HT-93 已签署，但已作废。", "合同 QH-HT-93 已签署。"),
     ("合同 QH-HT-93 已签署，后双方解除。", "合同 QH-HT-93 已签署。"),
