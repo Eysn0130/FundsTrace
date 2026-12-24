@@ -2,6 +2,7 @@
 import datetime as dt
 from decimal import Decimal
 import io
+import math
 import re
 import sys
 import threading
@@ -713,6 +714,74 @@ def test_ledger_text_that_is_not_read_holds_the_original():
     page, = ledger.pages(rows)
     page.text(830, 560, "本回单 1 式 2 份，仅供核对", 8, matrix=(0, 1, -1, 0))
     assert flows(plan_of(document([page]))) == expected(items)
+
+
+def away(op, how):
+    """One printed string made invisible, set at another angle or put beside the page."""
+    if how == "invisible":
+        return op.replace(" 0 Tr ", " 3 Tr ")
+    parts = op.split()
+    at = parts.index("Tm")
+    if how == "beside":
+        parts[at - 2] = str(float(parts[at - 2]) + 900)
+    else:
+        lean, x, y = {"leaning": 0.02, "sideways": math.pi / 2}[how], float(parts[at - 2]), float(parts[at - 1])
+        cos, sin = math.cos(lean), math.sin(lean)
+        place = (x, y) if how == "leaning" else (800 - y, x)
+        parts[at - 6:at] = [f"{value:.5f}" for value in (cos, sin, -sin, cos, *place)]
+    return " ".join(parts)
+
+
+@pytest.mark.parametrize("how", ["invisible", "beside", "leaning", "sideways"])
+@pytest.mark.parametrize("valign", ["top", "middle", "bottom"])
+@pytest.mark.parametrize("columnwise", [False, True])
+def test_rows_on_several_lines_that_are_not_read_hold_the_original(how, valign, columnwise):
+    items = entries(10)
+    ledger, rows = signed_grid(items, ruled=False, valign=valign, per_page=30)
+    whole, = ledger.pages(rows)
+    kept, = ledger.pages(rows[:7])
+    count = len(kept.ops) - len(ledger.foot(1, 1))
+    tail = [away(op, how) for op in whole.ops[count:]]
+    if columnwise:
+        tail.sort(key=lambda op: float(op.split()[op.split().index("Tm") - 2]))
+    whole.ops[count:] = tail
+    assert_whole_hold(document([whole]), "没有读入")
+
+
+def test_a_watermark_with_a_date_on_every_page_is_no_row():
+    items = entries(30)
+    ledger, rows = plain_list(items, per_page=10)
+    pages = ledger.pages(rows)
+    for page in pages:
+        page.text(200, 500, "张三 8812 2024-12-31", 20, matrix=(0.8, 0.6, -0.6, 0.8))
+    assert flows(plan_of(document(pages))) == expected(items)
+
+
+@pytest.mark.parametrize("names, values", [
+    (["期初余额", "本期支出", "本期收入", "期末余额"], ["1,000.00", "", "", ""]),
+    (["支出笔数", "支出金额", "收入笔数", "收入金额"], ["", "", "", ""])])
+def test_a_box_of_sums_above_the_table_is_no_row(names, values):
+    items = entries(12)
+    out, came = [change for _t, change, _b in items if change < 0], [change for _t, change, _b in items if change > 0]
+    if names[0] == "期初余额":
+        values = ["1,000.00", money(-sum(out)), money(sum(came)), money(items[-1][2])]
+    else:
+        values = [str(len(out)), money(-sum(out)), str(len(came)), money(sum(came))]
+    ledger, rows = plain_list(items)
+    ledger.head = [*ledger.head(1, 1), [(60 + 120 * index, name) for index, name in enumerate(names)],
+                   [(60 + 120 * index, value) for index, value in enumerate(values)]]
+    assert flows(plan_of(ledger.raw(rows))) == expected(items)
+
+
+@pytest.mark.parametrize("line", [
+    [(22, "起止日期："), (90, "2024-01-01 至 2024-12-31"), (290, "余额："), (360, "1,000.00")],
+    [(22, "打印日期："), (90, "2024-12-31"), (290, "笔数："), (380, "12")],
+    [(22, "开户日期 2010-05-06"), (360, "客户号 12345678")]])
+def test_a_statement_with_its_values_apart_is_no_row(line):
+    items = entries(12)
+    ledger, rows = signed_grid(items)
+    ledger.head = [[(20, f"卡号 {CARD}"), (300, "户名：测试甲")], line]
+    assert flows(plan_of(ledger.raw(rows))) == expected(items)
 
 
 def test_rows_after_the_last_balance_are_not_proved_by_it():

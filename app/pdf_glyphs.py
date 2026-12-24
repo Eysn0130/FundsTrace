@@ -94,22 +94,26 @@ def _apply(matrix, x, y):
 
 
 def _spoken(glyphs):
-    """Characters as lines of text, apart where the page leaves a gap."""
-    lines, end = [], None
+    """Characters as the lines they stand in, whatever order the page prints them in, apart where it leaves a gap."""
+    pieces, last = {}, None
     for char, x, y, width, size, angle, *_rest in glyphs:
         turn = math.radians(angle)
-        if end is not None:
-            right, down = x - end[0], y - end[1]
-            along, across = right * math.cos(turn) + down * math.sin(turn), down * math.cos(turn) - right * math.sin(turn)
-            if angle != end[2] or abs(across) > 0.5 * size:
-                end = None
-            elif abs(along) > 0.3 * size:
-                lines[-1].append(" ")
-        if end is None:
-            lines.append([])
-        lines[-1].append(char)
-        end = x + width * math.cos(turn), y + width * math.sin(turn), angle
-    return list(filter(None, ("".join(line).strip()[:400] for line in lines)))
+        along, across = x * math.cos(turn) + y * math.sin(turn), y * math.cos(turn) - x * math.sin(turn)
+        if last is None or angle != last[0] or abs(across - last[1]) > 0.3 * size or abs(along - last[2][2]) > 0.3 * size:
+            last = angle, across, [along, [], along, size]
+            pieces.setdefault(angle, []).append((across, last[2]))
+        last[2][1].append(char)
+        last[2][2] = along + width
+    lines = []
+    for placed in pieces.values():
+        placed.sort(key=lambda piece: -piece[0])
+        rows = []
+        for across, piece in placed:
+            if not rows or rows[-1][-1][0] - across > 0.3 * piece[3]:
+                rows.append([])
+            rows[-1].append((across, piece))
+        lines += [" ".join("".join(piece[1]) for _across, piece in sorted(row, key=lambda item: item[1][0])).strip()[:400] for row in rows]
+    return list(filter(None, lines))
 
 
 class _Reader:
