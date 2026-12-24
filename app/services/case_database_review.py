@@ -42,7 +42,7 @@ def _snapshot(case_id, facts=None):
     except case_database.SnapshotError as error:
         if facts is not None and error.code == "memory":
             # A question is told so. It is no reason to break off without a word.
-            facts.unread, facts.unfinished = str(error), True
+            facts.unread = str(error)
             raise case_database.QueryError("memory", str(error)) from None
         raise evidence.Unavailable(error.code) from None
 

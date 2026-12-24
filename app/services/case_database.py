@@ -296,11 +296,13 @@ class Snapshot:
     used: float = field(default_factory=time.monotonic)
     lock: threading.Lock = field(default_factory=threading.Lock)
     closed: bool = False
+    closing: bool = False  # Whoever still reads it stops (`release`).
+    stopped: threading.Event = field(default_factory=threading.Event)  # The running read is out of time.
 
     def clocks(self, flows=None):
         """Before the clock columns of `source_records` are used, under `lock`: of a large case they are read when asked for."""
         if self.unread:
-            _clocks(self.connection, self.documents, flows)
+            _clocks(self.connection, self.documents, flows, lambda: self.closing or self.stopped.is_set())
             self.unread = flows is not None
 
     def close(self):
@@ -487,8 +489,9 @@ def _together(counts):
     return groups
 
 
-def _clocks(connection, documents, flows=None):
-    """Read the clock columns of `source_records` from the registered cells, for these flows or (None) all that are left."""
+def _clocks(connection, documents, flows=None, stop=lambda: False):
+    """Read the clock columns of `source_records` from the registered cells, for these flows or (None) all that are left.
+    `stop` is asked between rows: interrupting the connection ends a statement, not the reading of the cells."""
     import pandas as pd
     chosen, params = ("where flow_no in (select unnest(?::bigint[]))", [flows]) if flows is not None else ("", [])
     names = ["source_id", "record_no", "sheet", "src_row", "parser_version", "registered_time", "time_evidence", "time_evidence_limited", "header_scope"]
@@ -498,6 +501,8 @@ def _clocks(connection, documents, flows=None):
         if not rows:
             return
         for row in rows:
+            if stop():
+                raise duckdb.InterruptException("stopped")
             _source_record(row, documents)
         connection.register("incoming", pd.DataFrame([[row[name] if row[name] is None else str(row[name]) for name in (
             "source_id", "record_no", "header_row", "source_time", "time_precision")] for row in rows],
@@ -641,10 +646,19 @@ def snapshot(case_id, *, store=None):
             return found
     fresh = build(case_id, store=store)
     try:
-        analysis_snapshot.revision(case_id)
+        current = analysis_snapshot.revision(case_id)
     except BaseException:
         fresh.close()  # Of a case deleted meanwhile nothing is kept.
         raise
+    with _cache_lock:
+        # Another caller may have been done first, with this revision or, where the case changed meanwhile, a later one.
+        newer = next((item for one, item in _cache.items() if one[0] == case_id and item.revision == current and not item.closed
+                      and (one == key or fresh.revision != current)), None)
+        if newer is not None:
+            newer.used = time.monotonic()
+    if newer is not None:
+        fresh.close()
+        return newer
     with _cache_lock:
         # An earlier revision goes however it was kept: the case may have been a large one then.
         stale = [_cache.pop(one) for one in [*_cache] if one == key or one[0] == case_id and _cache[one].revision != fresh.revision]
@@ -653,6 +667,11 @@ def snapshot(case_id, *, store=None):
     for old in [*stale, *expired]:
         if old is not None and old is not fresh:
             old.close()
+    try:
+        analysis_snapshot.revision(case_id)
+    except BaseException:
+        release(case_id)  # Deleted while it was being put there.
+        raise
     return fresh
 
 
@@ -670,8 +689,9 @@ def release(case_id=None):
         keys = [key for key in _cache if case_id is None or key[0] == case_id]
         gone = [_cache.pop(key) for key in keys]
     for item in gone:
+        item.closing = True  # Whoever still reads it is not waited for.
         with contextlib.suppress(duckdb.Error):
-            item.connection.interrupt()  # Whoever still reads it is not waited for.
+            item.connection.interrupt()
         item.close()
 
 
@@ -787,13 +807,20 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
             checked = check.check(snap.connection, sql, TABLES, snap.reserved)
         except check.Rejected as refused:
             raise QueryError(refused.code, str(refused)) from None
-        timer = threading.Timer(timeout, snap.connection.interrupt)
+        snap.stopped = stopped = threading.Event()
+
+        def stop():
+            stopped.set()
+            snap.connection.interrupt()
+        timer = threading.Timer(timeout, stop)
         timer.start()
         try:
             if "source_records" in sql.lower():
                 snap.clocks()  # Stopped, it goes on from there the next time.
             yield checked
         except duckdb.InterruptException:
+            if snap.closing:
+                raise QueryError("snapshot_closed", "这份案件数据快照已关闭，请重试。") from None
             raise QueryError("timeout", f"查询超过 {timeout} 秒，已中止。请缩小范围。") from None
         except duckdb.OutOfMemoryException:
             raise QueryError("memory", "查询超出内存上限，已中止。请缩小范围。") from None

@@ -136,7 +136,7 @@ class Facts:
     nothing: bool = False  # A free query found no record.
     unshown: bool = False  # The last thing read were bare numbers of a free query, which are not shown.
     unread: str = ""  # Why the case could not be read for questions at all.
-    unfinished: bool = False  # The program's own sums ran out of memory or time.
+    unfinished: set = field(default_factory=set)  # What ran out of memory or time and was not asked again with success.
     empties: int = 0
     used: bool = False
     own: set = field(default_factory=set)
@@ -172,6 +172,7 @@ class Facts:
 
 
 NONE = "**没有查到"
+PAIR = "pair"  # In `Facts.unfinished`: who pays whom in the question could not be looked up.
 CURRENCIES = {"人民币": "CNY", "元": "CNY", "块": "CNY", "¥": "CNY", "￥": "CNY", "RMB": "CNY", "美元": "USD", "美金": "USD", "$": "USD",
               "US$": "USD", "港币": "HKD", "港元": "HKD", "HK$": "HKD", "欧元": "EUR", "€": "EUR", "英镑": "GBP", "£": "GBP",
               "日元": "JPY", "澳元": "AUD", "加元": "CAD", "新元": "SGD", "韩元": "KRW", "卢布": "RUB", "澳门元": "MOP"}
@@ -436,15 +437,17 @@ class Flows:
         """The text for the model. Less its last paragraph it is what the person is shown."""
         given = _arguments(target)
         self.snap, self.sums = snap, {}
+        asked = json.dumps(target, ensure_ascii=False, sort_keys=True)
         try:
             with database.checked_read(snap, "select flow_no from ledger_rows", timeout=SECONDS):
                 block, places = self._block(snap.connection, given)
         except database.QueryError as error:
             if error.code in ("memory", "timeout"):
-                self.facts.unfinished = True
+                self.facts.unfinished.add(asked)
             raise
         except canvas_sums.Moved:
             raise database.QueryError("snapshot_closed", "案件已有新的变化，请重试。") from None
+        self.facts.unfinished.discard(asked)
         # Outside the snapshot's lock: the retained original is reread and verified.
         for place in places:
             try:
@@ -463,7 +466,7 @@ class Flows:
             return again
         self.facts.blocks.append(block)
         self.facts.unshown = False
-        database.record(snap.case_id, digest_text=database.digest(json.dumps(target, ensure_ascii=False, sort_keys=True)),
+        database.record(snap.case_id, digest_text=database.digest(asked),
                         tables=("ledger_rows", "source_records", "pending_members"), rows=block.count("\n| "), outcome="ok")
         note = ("\n\n以上结果由程序原样显示给用户，你写的话不会显示。还缺什么就接着查，查够了就只写用到的结果编号来结束，"
                 f"这个结果是 [[R{len(self.facts.blocks)}]]。"

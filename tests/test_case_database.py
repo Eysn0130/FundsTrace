@@ -279,6 +279,68 @@ def test_neither_a_withdrawn_import_nor_a_restored_package_is_read_from_an_earli
     client.delete(f"/api/cases/{new}")
 
 
+def test_reading_the_clocks_ends_at_the_time_limit_and_when_the_case_is_closed(cases, monkeypatch):
+    import threading
+    import time
+    sql = "select flow_no,source_time,time_precision from source_records order by 1"
+    expected = case_database.query(case_database.snapshot(cases[0]), sql).text
+    case_database.release()
+    monkeypatch.setattr(case_database, "LARGE", 0)
+    snap, real, reading = case_database.snapshot(cases[0]), case_database._source_record, threading.Event()
+
+    def slow(row, documents):
+        reading.set()
+        time.sleep(0.4)
+        return real(row, documents)
+    with monkeypatch.context() as patch:
+        patch.setattr(case_database, "_source_record", slow)
+        with pytest.raises(case_database.QueryError) as late:
+            case_database.query(snap, sql, timeout=0.2)
+        assert late.value.code == "timeout" and snap.unread
+        reading.clear()
+        closer = threading.Thread(target=lambda: (reading.wait(20), case_database.release(cases[0])))
+        closer.start()
+        with pytest.raises(case_database.QueryError) as closed:
+            case_database.query(snap, sql)
+        closer.join(20)
+        assert closed.value.code == "snapshot_closed" and snap.closed and not snap.path.exists()
+    # Begun, stopped and begun again, it reads the same.
+    assert case_database.query(case_database.snapshot(cases[0]), sql).text == expected
+
+
+def test_a_copy_finished_late_neither_closes_a_newer_one_nor_outlives_its_case(cases, client, database, monkeypatch):
+    from app import analysis_snapshot
+    monkeypatch.setattr(case_database, "LARGE", 0)
+    case, build, newer = cases[0], case_database.build, []
+
+    def overtaken(case_id, **given):
+        old = build(case_id, **given)
+        monkeypatch.setattr(case_database, "build", build)
+        with database.transaction():
+            analysis_snapshot.invalidate(case_id)
+        newer.extend([case_database.snapshot(case_id), old])
+        return old
+    monkeypatch.setattr(case_database, "build", overtaken)
+    assert case_database.snapshot(case) is newer[0] and not newer[0].closed
+    assert newer[1].closed and not newer[1].path.exists() and newer[0].revision != newer[1].revision
+    case_database.release(case)
+
+    revision, calls = analysis_snapshot.revision, []
+
+    def deleted(case_id, *given):
+        found = revision(case_id, *given)
+        calls.append(case_id)
+        if len(calls) == 2:
+            monkeypatch.setattr(analysis_snapshot, "revision", revision)
+            assert client.delete(f"/api/cases/{case}").status_code == 200
+        return found
+    monkeypatch.setattr(analysis_snapshot, "revision", deleted)
+    with pytest.raises(Exception) as gone:
+        case_database.snapshot(case)
+    assert gone.value.status_code == 404
+    assert not [key for key in case_database._cache if key[0] == case] and not [*(database.DATA_DIR / "case-query").iterdir()]
+
+
 def test_many_small_sources_and_a_large_one_are_written_in_one_order(cases, monkeypatch):
     def rows():
         snap = case_database.build(cases[0])

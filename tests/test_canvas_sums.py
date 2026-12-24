@@ -595,3 +595,48 @@ def test_a_case_too_large_to_be_read_is_said_to_be_and_not_tried_again(two, monk
         assert review.pair(two, analysis_snapshot.revision(two), ask.facts) == ()
     assert tries == [1]
     assert canvas_answer.answer(ask.facts, "一共 136,000.00 元。").startswith("这次要查的流水太多，超出内存或时间上限，没有算出来，这里不给数。")
+
+
+@pytest.mark.parametrize("kind", ["InterruptException", "OutOfMemoryException"])
+def test_the_two_the_question_names_are_said_not_to_be_summed_when_looking_them_up_fails(two, client, desktop, monkeypatch, kind):  # noqa: F811
+    import duckdb
+    from app.services import canvas_pairs
+    grant = register(desktop, binding(client, {"case_id": two, "analysis_revision": analysis_snapshot.revision(two)}))
+
+    def asked(name, **given):
+        return send(desktop, {"method": "tools/call", "grant": grant, "params": {
+            "name": name, "arguments": given, "question": "林合成付给周测试一共多少钱？"}})["content"][0]["text"]
+
+    def short(*_):
+        raise getattr(duckdb, kind)("synthetic")
+    asked("case_db_summary", payer="林合成", payee="丁测试")
+    with monkeypatch.context() as patch:
+        patch.setattr(canvas_pairs, "plain", short)
+        shown = asked("case_db_answer", text="[[R1]]") or asked("case_db_answer", text="[[R1]]")
+    assert "36,000.00" in shown and "136,000.00" not in shown
+    assert "两方之间的合计，这次没有算出来，以上结果不能代替" in shown
+    # Looked up after all, the sum is there and nothing is said to be missing.
+    shown = asked("case_db_answer", text="[[R1]]")
+    assert "136,000.00" in shown and "没有算出来" not in shown
+
+
+def test_a_sum_that_failed_is_told_of_at_the_time_limit_and_no_more_once_it_was_read(two, client, desktop, monkeypatch):  # noqa: F811
+    import duckdb
+    from app.services import canvas_ahead
+    monkeypatch.setattr(canvas_ahead, "read", lambda *_: False)
+    grant = register(desktop, binding(client, {"case_id": two, "analysis_revision": analysis_snapshot.revision(two)}))
+
+    def asked(name, **given):
+        return send(desktop, {"method": "tools/call", "grant": grant, "params": {
+            "name": name, "arguments": given, "question": "全案一共多少钱？"}})["content"][0]["text"]
+
+    def short(*_, **__):
+        raise duckdb.InterruptException("synthetic")
+    assert asked("case_db_answer", text="", late=True) == ""
+    with monkeypatch.context() as patch:
+        patch.setattr(canvas_sums, "edges", short)
+        asked("case_db_summary")
+        assert "没有算出来，这里不给数" in asked("case_db_answer", text="一共 1.00 元。", late=True)
+    asked("case_db_summary")
+    shown = asked("case_db_answer", text="[[R1]]")
+    assert "本案全部往来" in shown and "没有算出来" not in shown
