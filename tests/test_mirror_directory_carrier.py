@@ -120,21 +120,18 @@ def test_reciprocal_books_keep_each_edge_and_its_own_physical_rows(client, make_
         assert_unresolved_funds(view["funds"], 2, [("CNY", "100.01"), ("USD", "0.07")])
 
 
-@pytest.mark.parametrize("variant", ["different_bank", "different_name", "other_account", "unknown_name",
-                                     "no_serial", "unclosed", "masked_x"])
+@pytest.mark.parametrize("variant", ["different_name", "other_account", "nobody_named", "no_serial", "unclosed", "masked_x"])
 def test_a_shared_number_or_name_alone_does_not_bridge_two_books(client, make_case, variant):
     from test_ledger_mirror_pairs import counted, track_all
 
     cid = make_case("Synthetic F78 guard " + variant)
     a, b = PAY + ",,", RECEIVE + ",,"
-    if variant == "different_bank":
-        a, b = PAY + ",SYN Bank A,", RECEIVE + ",SYN Bank B,SYN Bank X"
-    elif variant == "different_name":
+    if variant == "different_name":
         b = b.replace("甲", "丙")
     elif variant == "other_account":
         b = b.replace("SYN-A-0001", "SYN-A-0004")
-    elif variant == "unknown_name":
-        b = b.replace("甲", "不详")
+    elif variant == "nobody_named":
+        a, b = (text.replace("甲", "不详") for text in (a, b))
     elif variant == "masked_x":
         a, b = (text.replace("SYN-A-0001", "6222XXXX4444") for text in (a, b))
     elif variant == "no_serial":
@@ -150,6 +147,23 @@ def test_a_shared_number_or_name_alone_does_not_bridge_two_books(client, make_ca
     if variant in {"no_serial", "unclosed"}:
         [group] = graph["mirror_pending"]
         assert set(map(int, group["member_ids"])) == set(graph["tracked_ids"])
+
+
+@pytest.mark.parametrize("variant", ["bank_written_otherwise", "unknown_name", "no_name"])
+def test_a_missing_name_or_another_writing_of_the_bank_contradicts_nothing(client, make_case, variant):
+    """One number is one account whatever its bank is written (2026-12-03); an absent name names nobody else."""
+    from test_ledger_mirror_pairs import counted, track_all
+
+    cid = make_case("Synthetic F78 absent " + variant)
+    a, b = PAY + ",,", RECEIVE + ",,"
+    if variant == "bank_written_otherwise":
+        a, b = PAY + ",SYN Bank A,", RECEIVE + ",SYN Bank B,SYN Bank X"
+    else:
+        b = b.replace("甲", "不详" if variant == "unknown_name" else "")
+    _folder(client, cid, _settled("payer.csv", a))
+    _folder(client, cid, _settled("payee.csv", b))
+    track_all(client, cid)
+    assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.01"}], 1)
 
 
 @pytest.mark.parametrize("heading", ["对方卡号", "交易对手账卡号"])
@@ -295,7 +309,7 @@ def test_unscoped_claim_needs_a_usable_mention_even_without_a_reciprocal_pair(
     # mentions. Other cases cannot reopen this account comparison.
     other = make_case("SYN separate directory book")
     _folder(client, other, PAYEE)
-    database.x("update resolved_endpoints set card_state='unresolved' where case_id=?", [cid])
+    database.x("update resolved_endpoints set card_state='conflict' where case_id=?", [cid])
     read = database.q_raw
 
     def bounded(sql, params=None):

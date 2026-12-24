@@ -667,20 +667,25 @@ def test_a_move_inside_an_account_leaves_a_referenced_transfer_counted_once(clie
     assert _get(client, "/api/stats", case_id=case_id)["flows"] == 1 + len(inside)
 
 
+LOOSE = [(A, "甲"), (A, "定期一本通"), (A, ""), (B, ""), (B, "不详"), (B, "理财产品"), (B, "*"), (SHOP, "")]
+
+
 def _two_ledgers(seed, layout, inside):
-    """The tables of A and B over the same payments, with or without the moves inside A, balances added up by hand."""
+    """The tables of A and B over the same payments, with or without the moves inside A, balances added up by hand.
+
+    ``inside`` "loose": some lines beside them name nobody, or a product, at the other end, which may be B."""
     import random
-    pick, books = random.Random(seed), {A: [], B: []}
+    pick, aside, books = random.Random(seed), random.Random(-seed), {A: [], B: []}
     held, clock = {A: Decimal(5000), B: Decimal(5000)}, pd.Timestamp("2026-01-05 09:00:00")
     number = 0
 
-    def book(own, other, name, way, amount, at, inner=False, reference=""):
+    def book(own, other, name, way, amount, at, inner=False, reference="", serial="SYN"):
         nonlocal number
-        number += 1
+        number += serial == "SYN"
         if inner and not inside:
             return
         held[own] += amount if way == "进" else -amount
-        books[own].append((str(at), other, name, way, f"{amount:.2f}", f"{held[own]:.2f}", f"SYN{number:04d}", reference))
+        books[own].append((str(at), other, name, way, f"{amount:.2f}", f"{held[own]:.2f}", f"{serial}{number:04d}", reference))
 
     # Both books open and close with a payment of another party, so every record between has its neighbours either way.
     def bookends():
@@ -699,8 +704,11 @@ def _two_ledgers(seed, layout, inside):
             book(payer, payee, names[payee], "出", amount, clock, reference=f"R{number}")
             book(payee, payer, names[payer], "进", amount, clock + pd.Timedelta(seconds=pick.choice([0, 2, 40])), reference=f"R{number - 1}")
         elif kind < .8:
-            way = pick.choice("进出")
-            book(A, A, "甲", way, amount, clock + pd.Timedelta(seconds=pick.choice([0, 1])), inner=True)
+            way, at = pick.choice("进出"), clock + pd.Timedelta(seconds=pick.choice([0, 1]))
+            other, name = aside.choice(LOOSE) if inside == "loose" else (A, "甲")
+            book(A, other, name, way, amount + 1 if other == B else amount, at, inner=True)
+            if other == B:
+                book(B, A, "甲", {"进": "出", "出": "进"}[way], amount + 1, at, inner=True, serial="SYNB")
         else:
             book(pick.choice([A, B]), SHOP, "丁", pick.choice("进出"), amount, clock)
     bookends()
@@ -738,3 +746,12 @@ def test_moves_inside_an_account_change_no_other_fold(client, database, make_cas
     bare, counted, kept = _other_folds(client, database, make_case, seed, layout, False)
     folds, flows, rows = _other_folds(client, database, make_case, seed, layout, True)
     assert folds == bare != [] and flows - counted == len(rows - kept) > 0
+
+
+@pytest.mark.parametrize("seed", [4, 5])
+@pytest.mark.parametrize("layout", ["plain", "referenced", "fixed"])
+def test_a_line_that_names_nobody_changes_no_other_fold(client, database, make_case, seed, layout):
+    bare, _, kept = _other_folds(client, database, make_case, seed, layout, False)
+    folds, _, rows = _other_folds(client, database, make_case, seed, layout, "loose")
+    assert [fold for fold in folds if set(fold) <= kept] == bare != [] and rows > kept
+    assert all(set(fold) <= rows - kept for fold in folds if not set(fold) <= kept)
