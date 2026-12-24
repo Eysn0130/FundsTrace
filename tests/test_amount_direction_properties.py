@@ -93,8 +93,8 @@ def _oracle(layout, combo):
         return flag, "flag"
     if sign == "-" and not held and flag is None:
         # The balances of this table deny as many signs as they bear out, so
-        # none is notation: a row's own balance comes first (2026-12-24).
-        return (chain, "chain") if chain else ("out", "sign")
+        # none is notation: a row's own balance against it comes first (2026-12-24).
+        return ("in", "chain") if chain == "in" else ("out", "sign")
     if sign == "-" and not held and flag == "in" and chain == "in":
         return "question", None  # 进 with a minus that adds money: nothing but one balance says so.
     if sign == "-" and not held and flag == "out":
