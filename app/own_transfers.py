@@ -232,6 +232,19 @@ def _find(connection, case_id=None):
     return changed
 
 
+def unstated(case_id):
+    """The records found here whose way no original states: the balances tell it, or nothing does."""
+    from . import db
+    return {int(row["flow_id"]) for row in db.q_raw(f"""select m.flow_id from own_transfers m
+        join ledger_key_flows f on f.case_id=m.case_id and f.id=m.flow_id
+        where m.case_id=? and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
+          and not (f.raw_payer_account is distinct from f.raw_payee_account
+                   and coalesce(f.raw_self_account in (f.raw_payer_account,f.raw_payee_account),false))
+          and not exists (select 1 from flow_sources s join import_records r
+              on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+              where s.case_id=m.case_id and s.flow_id=m.flow_id and {_STATED} is not null)""", [case_id])}
+
+
 # The balances of the original decide where nothing states the way, and only where a run of rows proves them:
 # the account is a party of every record of its table; the table's clocks run one way, so the row before is
 # known, and each step of the run moves to a later clock (rows of one clock have no order of their own, nor has a
