@@ -91,7 +91,7 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
   // stop on a failed opening, an inactive panel or a replacement binding.
   const write = <T>(signal: AbortSignal | undefined, operation: (combined: AbortSignal) => Promise<T>) =>
     run(signal, combined => {
-      if (canWrite && !canWrite()) throw new Error('当前案件不可编辑，请等待读取完成或重新打开。');
+      if (canWrite && !canWrite()) throw Object.assign(new Error('当前案件不可编辑，请等待读取完成或重新打开。'), { code: 'case_not_editable' });
       return operation(combined);
     });
   const caseId = binding.caseId;

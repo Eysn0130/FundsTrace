@@ -64,6 +64,7 @@ export function createImportWorkflow(options) {
   const lifetime = new AbortController(), listeners = new Set();
   const receiptChecks = new WeakMap(), columnWatches = new WeakMap();
   const unconfirmed = '原任务未确认完成，后续文件未上传';
+  const STOPPED_MESSAGE = '已停止后续文件；已提交任务继续处理';
   const OWED_MESSAGE = '上次没有导完，请重新选择这个文件。';
   const PARTIAL_MESSAGE = '上次没有导完，其余批次请从导入记录继续。';
   const UNLISTED_MESSAGE = '导入清单未能更新，请重新开始导入。';
@@ -74,7 +75,7 @@ export function createImportWorkflow(options) {
   const current = (item, token) => alive() && items.includes(item) && item.request === token;
   const active = item => ['uploading', 'previewing', 'committing', 'polling'].includes(item.phase);
   function publish() {
-    snapshot = { items: items.map(({ files, clockStart, timed, autoCancelled, prepared, autoSubmit, ...item }) => ({ ...item })), selectedId, reading, running, stopped, error, dataVersion, withdrawing };
+    snapshot = { items: items.map(({ files, clockStart, timed, autoCancelled, prepared, autoSubmit, unsent, heldUnsent, ...item }) => ({ ...item })), selectedId, reading, running, stopped, error, dataVersion, withdrawing };
     for (const listener of listeners) listener();
   }
   function task(item) {
@@ -228,12 +229,14 @@ export function createImportWorkflow(options) {
         columnError: obsolete(failure) ? sourceIssueMessage(failure.code) : failure.message || '映射建议暂时无法读取，请重新打开导入记录。' });
     }
   }
-  function stop(message = '已停止后续文件；已提交任务继续处理') {
+  function stop(message = STOPPED_MESSAGE) {
     intake++;
     stopped = true;
     for (const item of items) {
       if (item.phase === 'queued') { item.files = []; item.phase = 'skipped'; item.error = message; }
       if (item.phase === 'uploading') item.autoCancelled = true;
+      // A write still waiting for the case screen was never sent: the stop holds it back.
+      if (item.unsent) item.heldUnsent = true;
       item.autoHeld = item.autoSubmit = false;
       // Files chosen later authorize only themselves, not an answer to one read before the stop.
       const watch = columnWatches.get(item);
@@ -339,37 +342,61 @@ export function createImportWorkflow(options) {
       else { update(item, { phase: 'unknown', queryingOnly: false, error: `进度暂无法确认：${failure.message}。请重新查询进度，确认前不会再次提交。` }); task(item); }
     }
   }
+  // The host reloads the case screen after every finished import and refuses writes meanwhile (case_not_editable).
+  // A write refused there was never sent. It is no result to confirm: it is made again, every moment, until the
+  // screen is back, and the files after it wait their turn. Only a stop, or this file being replaced, ends the wait.
+  async function whenEditable(item, token, write) {
+    item.heldUnsent = false;
+    try {
+      for (;;) {
+        try { item.unsent = false; return await write(); }
+        catch (failure) {
+          if (failure?.code !== 'case_not_editable') throw failure;
+          item.unsent = true;
+          if (current(item, token) && !item.heldUnsent) await new Promise(resolve => setTimeout(resolve, options.editableWaitMs ?? 1000));
+          if (!current(item, token) || item.heldUnsent) throw Object.assign(failure, { unsentStop: item.heldUnsent === true });
+        }
+      }
+    } finally { item.unsent = false; }
+  }
   // Nothing is committed from a preview the list does not point at: after a stop it would be owed again.
-  async function bound(item) {
+  async function bound(item, token) {
     const binding = item.binding;
     if (!item.entry || !binding || binding.done) return true;
-    try { await selections().bind(item.entry.entry_id, { import_ids: binding.ids, automatic: binding.automatic }, lifetime.signal); binding.done = true; return true; }
-    catch { return false; }
+    try {
+      await whenEditable(item, token, () => selections().bind(item.entry.entry_id, { import_ids: binding.ids, automatic: binding.automatic }, lifetime.signal));
+      binding.done = true; return true;
+    } catch { return false; }
   }
   async function runCommit(item, token, pollSignal) {
     if (!current(item, token)) return;
     if (item.entry && item.binding && !item.binding.done) {
-      if (!await bound(item)) { if (current(item, token)) update(item, { phase: 'ready', error: UNLISTED_MESSAGE }); return; }
+      if (!await bound(item, token)) { if (current(item, token)) update(item, { phase: 'ready', error: item.heldUnsent ? '' : UNLISTED_MESSAGE }); return; }
       if (!current(item, token)) return;
     }
     const value = item.preview;
     const fixedPdf = hasFixedPdfLayout(value);
-    update(item, { phase: 'committing', error: '', job: null }); task(item);
+    update(item, { phase: 'committing', error: '', job: null });
+    let result;
     try {
-      const result = await options.client.commit(item.importId, { mode: value.feedback ? value.mode : item.mode,
+      result = await whenEditable(item, token, () => options.client.commit(item.importId, { mode: value.feedback ? value.mode : item.mode,
         mapping: value.feedback || fixedPdf ? value.mapping : item.mapping, mark_accounts: fixedPdf ? [] : item.marked,
         self_accounts: value.feedback || fixedPdf ? [] : item.selfAccounts,
         ...(readyRevision(value) ? { ready_revision: readyRevision(value) } : {}),
-        ...(item.materialGroupId ? { material_group_id: item.materialGroupId } : {}) }, lifetime.signal);
+        ...(item.materialGroupId ? { material_group_id: item.materialGroupId } : {}) }, lifetime.signal));
       if (!current(item, token)) return;
       if (result.case_id !== options.target.caseId || result.import_id !== item.importId) throw new Error('导入确认与当前案件不一致。');
-      await poll(item, token, false, pollSignal);
     } catch (failure) {
       if (!current(item, token)) return;
-      if (obsolete(failure)) retirePreview(item, failure);
-      else update(item, { phase: 'unknown', error: failure.message });
-      task(item);
+      // Stopped before it was sent: still a preview to confirm, and no task to follow.
+      if (failure?.unsentStop) { update(item, { phase: 'ready', error: '' }); return; }
+      if (obsolete(failure)) { retirePreview(item, failure); task(item); return; }
+      update(item, { phase: 'unknown', error: failure.message }); task(item);
+      return;
     }
+    // Reported as a task once the service took it: a commit held back is no task under way.
+    task(item);
+    await poll(item, token, false, pollSignal);
   }
   async function followImport(item, token, submitting = false) {
     const controller = new AbortController();
@@ -448,8 +475,8 @@ export function createImportWorkflow(options) {
           let value;
           try {
             const progress = previewId ? [previewId] : [];
-            value = prepared ?? (item.directory ? await options.client.previewDirectory(selected, lifetime.signal, ...progress)
-              : await options.client.preview(selected[0], lifetime.signal, ...progress));
+            value = prepared ?? await whenEditable(item, token, () => item.directory ? options.client.previewDirectory(selected, lifetime.signal, ...progress)
+              : options.client.preview(selected[0], lifetime.signal, ...progress));
           } finally { unwatch(); }
           if (!current(item, token)) return;
           accept(item, value);
@@ -457,17 +484,19 @@ export function createImportWorkflow(options) {
             // Every batch made from this file answers for the same line of the list.
             const binding = { ids: [value.import_id, ...(value.next_batches ?? []).map(batch => batch.import_id)], automatic: value.automatic === true, done: false };
             for (const row of items) if (row === item || row.entry === item.entry) row.binding = binding;
-            if (!await bound(item)) { if (current(item, token)) update(item, { error: UNLISTED_MESSAGE }); continue; }
+            if (!await bound(item, token)) { if (current(item, token)) update(item, { error: item.heldUnsent ? '' : UNLISTED_MESSAGE }); continue; }
             if (!current(item, token)) return;
           }
           // Only a fresh upload can authorize automatic submission. Repreview,
           // recovery and resuming a stopped queue never replay this decision.
-          if (value.automatic === true && !value.layout_model_trial && !item.autoCancelled) {
+          if (value.automatic === true && !value.layout_model_trial && !item.autoCancelled && !item.heldUnsent) {
             if (item.columnsPending > 0) update(item, { autoHeld: true });
             else await followImport(item, token, true);
           }
         } catch (failure) {
           if (!current(item, token)) return;
+          // Stopped before its file was sent: it stays in the list like the files the stop left unread.
+          if (failure?.unsentStop) { update(item, { phase: 'skipped', error: STOPPED_MESSAGE }); continue; }
           const fileFailure = failure?.status === 400 && failure?.failureKind === 'file';
           update(item, { phase: fileFailure ? 'failed' : 'unknown', error: failure.message });
           if (!fileFailure) stop(unconfirmed);

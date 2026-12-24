@@ -233,3 +233,59 @@ test('when a later part of the list cannot be kept, the part already kept is sto
     expect(flow.snapshot().items.filter(item => item.owed)).toHaveLength(0);
   } finally { flow.dispose(); }
 });
+
+// The host reloads the case screen after every finished import and refuses writes meanwhile: nothing was sent.
+const closedScreen = () => Object.assign(new Error('当前案件不可编辑，请等待读取完成或重新打开。'), { code: 'case_not_editable' });
+const waiting = client => createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, editableWaitMs: 1 });
+
+test.each(['preview', 'bind', 'commit'])('a %s that lands on the reloading case screen is made again, and every file is imported once', async step => {
+  const { client, calls } = service();
+  let refusals = 0;
+  for (const [name, owner] of [['preview', client], ['commit', client], ['bind', client.selections]]) {
+    const real = owner[name];
+    owner[name] = async (...args) => { if (name === step && refusals-- > 0) throw closedScreen(); return real(...args); };
+  }
+  const commit = client.commit;
+  // Longer than any fixed number of tries would cover: the wait ends when the screen is back, not before.
+  client.commit = async (...args) => { const value = await commit(...args); if (value?.import_id === 'a.csv-1') refusals = 120; return value; };
+  const flow = waiting(client);
+  try {
+    await flow.start();
+    await flow.upload(() => [file('a.csv', 1), file('b.csv', 2), file('c.csv', 3)]);
+    expect(lines(flow)).toEqual([['a.csv', 'done'], ['b.csv', 'done'], ['c.csv', 'done']]);
+    expect(calls.filter(call => call[0] === 'commit').map(call => call[1])).toEqual(['a.csv-1', 'b.csv-2', 'c.csv-3']);
+    expect(await client.selections.pending()).toEqual({ case_id: '1', items: [] });
+  } finally { flow.dispose(); }
+});
+
+test.each(['preview', 'bind', 'commit'])('stopped while its %s waits for the case screen, nothing more is sent once the screen is back', async step => {
+  const { client, calls } = service();
+  let closed = false, reached;
+  const refused = new Promise(resolve => { reached = resolve; });
+  for (const [name, owner] of [['preview', client], ['commit', client], ['bind', client.selections]]) {
+    const real = owner[name];
+    owner[name] = async (...args) => { if (closed && name === step) { reached(); throw closedScreen(); } return real(...args); };
+  }
+  const commit = client.commit;
+  client.commit = async (...args) => { const value = await commit(...args); if (value?.import_id === 'a.csv-1') closed = true; return value; };
+  const tasks = new Map();
+  const flow = createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, editableWaitMs: 5,
+    onTask: task => tasks.set(task.id, task.status) });
+  try {
+    await flow.start();
+    const done = flow.upload(() => [file('a.csv', 1), file('b.csv', 2), file('c.csv', 3)]);
+    await refused;
+    await new Promise(resolve => setTimeout(resolve, 0)); // a click comes after the refusal has been taken in
+    flow.stop();
+    closed = false;
+    const sent = calls.length;
+    await done;
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(calls.slice(sent)).toEqual([]);
+    expect(calls.filter(call => call[0] === 'commit').map(call => call[1])).toEqual(['a.csv-1']);
+    expect(lines(flow).map(line => line[1])).not.toContain('unknown');
+    expect(lines(flow)[0]).toEqual(['a.csv', 'done']);
+    // What was never sent is not left as a task under way.
+    expect([...tasks]).toEqual([['import:a.csv-1', 'success']]);
+  } finally { flow.dispose(); }
+});
