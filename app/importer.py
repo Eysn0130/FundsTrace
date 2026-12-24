@@ -823,7 +823,8 @@ def _ledger_key(books, r, default_currency=""):
 # Session-level readings a committed source records with its provenance:
 # {name: the versions it may state}. A reading not named here is never stored.
 # "table_structure": table_structure_reading.POLICY (v1, v2 for F75, v3 for role headings,
-# v4 for holder names, v5 for summary descriptions, v6 for further own identity headings, v7 for suffixed split headings, v8 for an own account written as the counterparty). "cell_reading": the cell
+# v4 for holder names, v5 for summary descriptions, v6 for further own identity headings, v7 for suffixed split headings, v8 for an own account written as the counterparty,
+# v9 for an own number above the header read whole). "cell_reading": the cell
 # reading (amount, currency, time spellings, formula results and joined
 # summaries) of table_import.CELL_READING_KEY; versions 1-6 were interim
 # builds and are never committed. "posting_identity": the duplicate reading
@@ -833,7 +834,8 @@ def _ledger_key(books, r, default_currency=""):
 SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "table-structure-reading-v2",
                                             "table-structure-reading-v3", "table-structure-reading-v4",
                                             "table-structure-reading-v5", "table-structure-reading-v6",
-                                            "table-structure-reading-v7", "table-structure-reading-v8"}),
+                                            "table-structure-reading-v7", "table-structure-reading-v8",
+                                            "table-structure-reading-v9"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
@@ -844,7 +846,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",
-                                             "amount-sign-reading-v3", "amount-sign-reading-v4"}),
+                                             "amount-sign-reading-v3", "amount-sign-reading-v4",
+                                             "amount-sign-reading-v5"}),
                    # table_import.BALANCE_READING (F11, F13, D4 step 3).
                    "balance_reading": frozenset({"balance-reading-v1"}),
                    # How a registered description's “余额” sentence was read
