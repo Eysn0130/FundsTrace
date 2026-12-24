@@ -721,25 +721,28 @@ def _told(reason, numbers, others):
 def candidates(case, incoming, history):
     """``{position: {flow: facts}}``: registered flows of a row's own account, moment, amount and side that no
     balance contradicts, nor another end unless number and balance are one, for the rows beyond the registered
-    flows of their very facts."""
-    wanted = []
+    flows of their very facts. Of those a row that states number and balance is given its flows as well: another
+    number no field reads does not make it a second posting (``_by_facts``)."""
+    wanted, found = [], defaultdict(dict)
     for key, group in incoming.items():
         # As many rows as the case holds flows of their very facts are matched by those; a further one is not.
         known = Counter({entry[0]: _facts(entry[1]) for entry in history.get(key, ())}.values())
         for row in group:
             if known[facts := _facts(row)]:
                 known[facts] -= 1
+                if _sure(row) and _own_side(row):
+                    found[row["_source_row"]] = {entry[0]: {name: entry[1].get(name) for name in FIELDS}
+                                                 for entry in history[key] if _facts(entry[1]) == facts}
             elif _own_side(row):
                 wanted.append(row)
     if not wanted:
-        return {}
+        return found
     columns = [[row["_source_row"] for row in wanted], [row.get("trade_time_utc") is not None for row in wanted],
                [row.get("trade_time_utc") or row["trade_time"] for row in wanted], [row["amount"] for row in wanted],
                [row.get("currency") or "CNY" for row in wanted], [row["self_account"] for row in wanted],
                [row.get("balance") for row in wanted],
                [row.get("payee_account" if _own_side(row) == "payer" else "payer_account") or "" for row in wanted],
                [_own_side(row) == "payer" for row in wanted], [overlap.stated_trade_no(row) for row in wanted]]
-    found = defaultdict(dict)
     for row in db.q_raw(f"""
             with w as (select unnest(?::bigint[]) pos,unnest(?::boolean[]) utc,unnest(?::timestamp[]) tm,
                               unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,unnest(?::varchar[]) own,
@@ -863,6 +866,19 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
     rows, more = _registered(case, priors, excluded), also_stated(case, priors, excluded)
     stored = overlap._stored_numbers(case, [place for places in rows.values() for place in places])
     minutes = time_precision.whole_minutes(case, {flow: prior["trade_time"] for flow, prior in priors.items()})
+
+    def apart(pos, flow):
+        """Whether an unread number keeps the row off a flow of its very facts."""
+        own = numbers(pos)
+        return own is not None and all(
+            place in stored and stored[place][1] is not None and overlap._shared_relation(own, stored[place][1]) == "distinct"
+            for place in rows.get(flow, ()))
+
+    # The rows whose numbers let them be a flow of their very facts are matched by those.
+    found = {pos: flows for pos, flows in found.items()
+             if not any(same_facts(by_position[pos], prior) and not apart(pos, flow) for flow, prior in flows.items())}
+    if not found:
+        return {}
     still = still_accounts(by_position, {by_position[pos]["self_account"] for pos in found})
     texts = {flow: _written({**prior, **{
         field: min(values) for field, values in more.get(flow, {}).items() if len(values) == 1}}, still) for flow, prior in priors.items() if flow in rows}
@@ -888,8 +904,11 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
         # A row of the very facts of a flow is that posting already, and so is one told by its cells.
         claimed = {entry[0] for pos, entry in settled.items() if member(pos) == path}
         for (key, facts), flows in alike.items():
-            count = sum(_facts(row) == facts and member(row["_source_row"]) == path for row in incoming.get(key, ()))
-            claimed.update(flows[:count])
+            mine = [row["_source_row"] for row in incoming.get(key, ()) if _facts(row) == facts and member(row["_source_row"]) == path]
+            for flow in flows:
+                if (taker := next((pos for pos in mine if not apart(pos, flow)), None)) is not None:
+                    claimed.add(flow)
+                    mine.remove(taker)
         edges, reasons = {}, {}
         for pos in sorted(positions):
             mine, told = _written(by_position[pos], still), numbers(pos)
@@ -957,9 +976,14 @@ def registered(case, waiting, by_position, incoming, history, numbers, stored, p
     return found
 
 
+def _sure(row):
+    """Whether a row states a transaction number and the balance after it: with its second enough to be told by."""
+    return bool(overlap.stated_trade_no(row) and row.get("balance") is not None and Decimal(str(row["balance"])))
+
+
 def shared(plan, incoming, by_position, file_of):
     """Groups of rows of one own account, moment, amount and side that several files of the upload state
-    under other endpoints or facts: ``[{file: [position]}]``."""
+    under other endpoints, facts or numbers: ``[{file: [position]}]``."""
     loose = defaultdict(list)
     for key, group in incoming.items():
         for row in group:
@@ -967,7 +991,9 @@ def shared(plan, incoming, by_position, file_of):
                 loose[key[:4], row["self_account"], side].append(row["_source_row"])
     groups = []
     for positions in loose.values():
-        if len(positions) > 1 and len({_facts(by_position[pos]) for pos in positions}) > 1:
+        # Rows of one set of facts meet by their numbers, but where number and balance are one no other number counts.
+        if len(positions) > 1 and (len({_facts(by_position[pos]) for pos in positions}) > 1
+                                   or any(_sure(by_position[pos]) for pos in positions)):
             files = defaultdict(list)
             for pos in positions:
                 files[file_of(plan["records"][pos - 1]["member_path"])].append(pos)
@@ -1026,7 +1052,8 @@ def _between(plan, groups, settled, by_position, numbers, order, sheets=False):
             free, mine = list(kept), []
             for pos in files[path]:
                 # A row of the very facts of an earlier one is matched by those facts already.
-                same = None if sheets else next((peer for peer in free if _facts(by_position[pos]) == _facts(by_position[peer])), None)
+                same = None if sheets else next((peer for peer in free if _facts(by_position[pos]) == _facts(by_position[peer])
+                                                 and not _told_apart(numbers(pos), numbers(peer))), None)
                 if same is not None:
                     free.remove(same)
                 elif pos not in settled:

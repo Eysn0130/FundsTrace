@@ -317,3 +317,26 @@ def test_two_exports_by_day_that_each_lack_a_column_are_one_book(client, make_ca
     files = [_file("days.csv", ACCOUNT, rows, day=True), _file("other.csv", ACCOUNT, rows, day=True, **more)]
     _import(client, case, *(files[::-1] if turned else files))
     assert (counted(client, case), same_side_pairs.undecided_count(case)) == ((12, _sum(rows)), 0)
+
+
+@pytest.mark.parametrize("files,booked,asked", [
+    # Two books, one by day: the balances tell the postings, and the zeros do not keep them apart.
+    (lambda rows: [_file("d.csv", ACCOUNT, rows, serial="0001", day=True), _file("t.csv", ACCOUNT, rows, serial="1")], 6, 0),
+    # Payers and payees by day beside the same by time: nothing but the numbers would tell them, and zeros prove nothing.
+    (lambda rows: [_listed(rows, serial="0001", day=True), _listed(rows, serial="1")], 12, 6),
+], ids=["books", "tables of payers"])
+@pytest.mark.parametrize("turned", [False, True])
+def test_numbers_that_only_leading_zeros_tell_apart_are_no_conflict_and_no_proof(client, make_case, turned, files, booked, asked):
+    files = files(_book(6))
+    case = make_case()
+    _import(client, case, *(reversed(files) if turned else files))
+    assert (counted(client, case)[0], _asked(case)) == (booked, asked)
+
+
+def test_a_number_another_source_wrote_counts_whatever_the_order_and_is_gone_with_it(client, make_case):
+    """The book without numbers takes them from the one that writes them, so a table by day finds the posting."""
+    rows = _book(4)
+    files = [_file("blank.csv", ACCOUNT, rows), _file("numbered.csv", ACCOUNT, rows, serial="Z"),
+             _listed(rows, serial="Z", day=True)]
+    for order, left in _every_order(client, make_case, files, rows):
+        assert left == (4, _sum(rows)), order
