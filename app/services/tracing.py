@@ -46,7 +46,9 @@ BATCH_STEP_LIMIT = 10
 # v23: where a heading states a time zone nobody read, neither shares within one file nor an equal amount or run
 # is settled by the written clocks.
 # v24: a record whose way or amount only the balances tell proves no ledger whole.
-TRACE_POLICY = "trace-window-v24"
+# v25: an account's ledger whose outermost records of one undecided time come back to where they began, with none
+# beyond them, is not proved whole.
+TRACE_POLICY = "trace-window-v25"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
