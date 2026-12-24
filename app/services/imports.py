@@ -4831,14 +4831,20 @@ def source_metadata(case_id, source_id):
                 "active_batch_id": str(batch_id) if batch_id is not None else None, "withdrawn": original["active"] is False}
 
 
+# A page of a large case reads for seconds; one that holds its snapshot longer is not waited for.
+READER_WAIT_SECONDS = 60
+
+
 @contextlib.contextmanager
 def _withdrawal(case_id):
     """A withdrawal rebuilds the same ledgers as an import, even for a tiny batch."""
     from . import upgrade_reread
     with db._lock, ExitStack() as stack:
         # A graph reader may keep its old snapshot until the withdrawal
-        # returns. Never wait for that reader to change global settings.
-        if getattr(db._transaction_state, "depth", 0) or not db._read_admission.acquire(blocking=False):
+        # returns. Do not wait for that reader to change global settings,
+        # except where the rebuild needs the borrowed budget: a large case.
+        if getattr(db._transaction_state, "depth", 0) or not db._read_admission.acquire(
+                timeout=READER_WAIT_SECONDS if upgrade_reread.large_write(_cid(case_id)) else 0):
             stack.enter_context(db.transaction())
             yield _cid(case_id)
             return
@@ -5230,7 +5236,7 @@ def _record_items(cid, source_id, *, disposition=None, member_path=None, source_
             for r in rows]
 
 
-@analysis_snapshot.beside_writes("import_records")
+@analysis_snapshot.beside_writes("import_records", whole_case=False)
 def list_records(case_id, source_id, page=1, page_size=100, disposition=None, member_path=None, include_preview=False, source_row=None, *, pdf_page=None):
     with db.read_lock():
         cid, _ = _journal_source(case_id, source_id, include_pdf=True)
@@ -5556,7 +5562,7 @@ def list_sessions(case_id, limit=100, import_id=None):
     return _list_sessions(case_id, limit, import_id)
 
 
-@analysis_snapshot.beside_writes("import_sessions")
+@analysis_snapshot.beside_writes("import_sessions", whole_case=False)
 def _list_sessions(case_id, limit, import_id):
     from .decisions.import_queue import COMMITTED_REVISION
 

@@ -5,9 +5,17 @@ import threading
 import pytest
 
 from app import analysis_snapshot
+from app.services import upgrade_reread
 from test_case_database import ROWS, _import
 
 FIRST = ROWS + "2026-01-04 09:00:00,SYN-A,SYN-B,5.00,,补货,SYN-A\n"
+
+
+def recorded(headroom, reasons):
+    def borrow(reason):
+        reasons.append(reason)
+        return headroom(reason)
+    return borrow
 
 
 @pytest.fixture
@@ -123,3 +131,67 @@ def test_every_page_shows_an_operation_as_soon_as_it_is_answered(client, databas
     operate(lambda: judge("separate"), 3, 3, ["300.00"])
     operate(lambda: _withdraw(client, cid, second), 1, 1, ["100.00"])
     operate(lambda: _withdraw(client, cid, first), 0, 0, [])
+
+
+@pytest.mark.parametrize("large", [True, False])
+def test_a_page_of_a_large_case_leaves_the_borrowed_memory_to_the_write(shown, database, monkeypatch, large):
+    """Beside a write on borrowed memory, only reads over a whole large case still wait; the write keeps its budget."""
+    cid, reads = shown
+    monkeypatch.setattr(upgrade_reread, "large_write", lambda case_id, **_: large)
+    whole = ("stats", "flows", "registry", "suggestions", "registry profile", "profile")
+    light = ("sources", "resolution", "imports", "records", "batches")
+    before = {name: reads[name]() for name in whole + light}
+    writing, written, results = threading.Event(), threading.Event(), {}
+
+    def write():
+        with database.memory_headroom("synthetic"), database.transaction():
+            writing.set()
+            assert written.wait(120)
+
+    threads = [threading.Thread(target=write)]
+    threads += [threading.Thread(target=lambda name=name: results.update({name: reads[name]()})) for name in whole + light]
+    threads[0].start()
+    try:
+        assert writing.wait(30)
+        for reader in threads[1:]:
+            reader.start()
+        for reader, name in zip(threads[1:], whole + light):
+            reader.join(3 if large and name in whole else 60)
+        opened = set(results)
+    finally:
+        written.set()
+        for thread in threads:
+            thread.join(60)
+    assert opened == {*light, *(() if large else whole)}
+    assert results == before
+
+
+@pytest.mark.parametrize("large", [True, False])
+def test_withdrawing_from_a_large_case_waits_for_a_reader_to_borrow_its_memory(client, database, make_case, monkeypatch, large):
+    cid = _import(client, make_case, FIRST, "syn-withdrawn")
+    monkeypatch.setattr(upgrade_reread, "large_write", lambda case_id, **_: large)
+    [batch] = [row["id"] for row in database.q_raw("select id from batches where case_id=?", [cid])]
+    reading, read, borrowed = threading.Event(), threading.Event(), []
+    monkeypatch.setattr(database, "_headroom", recorded(database._headroom, borrowed))
+
+    def page():
+        with database.read_snapshot():
+            reading.set()
+            assert read.wait(120)
+
+    reader = threading.Thread(target=page)
+    reader.start()
+    answer = []
+    withdrawal = threading.Thread(target=lambda: answer.append(client.delete(f"/api/batches/{batch}", params={"case_id": cid})))
+    try:
+        assert reading.wait(30)
+        withdrawal.start()
+        withdrawal.join(3 if large else 60)
+        assert withdrawal.is_alive() is large
+    finally:
+        read.set()
+        reader.join(60)
+        withdrawal.join(60)
+    assert answer[0].status_code == 200, answer[0].text
+    assert borrowed == (["import"] if large else [])
+    assert database.q_raw("select count(*) n from effective_flows where case_id=?", [cid])[0]["n"] == 0

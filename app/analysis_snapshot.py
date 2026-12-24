@@ -44,14 +44,28 @@ def revision(case_id, expected=None):
     return current
 
 
-def beside_writes(reason):
-    """Decorates a page's read of one case (its first argument), which then never waits for a writer.
+def beside_writes(reason, *, whole_case=True):
+    """Decorates a page's read of one case (its first argument), which then does not wait for a writer.
 
     It reads the committed state in one private snapshot: what an import, a withdrawal or a rebuild
     has not committed is not there yet, what it has committed always is. It takes the writers' lock, and
-    the memory only a writer can borrow, as it always did for a case that has no revision yet and
-    when the budget beside a running write is too short.
+    the memory only a writer can borrow, as it always did
+    - for a case that has no revision yet;
+    - when the budget beside a running write is too short;
+    - for a read of a large ``whole_case`` while a write runs on borrowed memory: the engine has one budget,
+      and what this read takes the write would miss (it cannot spill, and would roll back hours of work).
+      A loan starts and ends only between snapshots (``db.memory_headroom``), so none starts during a read.
     """
+    def waits(case_id):
+        found = db.q_raw("""select c.id,not exists(select 1 from analysis_state a where a.case_id=c.id) fresh
+                            from cases c where cast(c.id as varchar)=?""", [str(case_id)])
+        if not found or found[0]["fresh"]:
+            return bool(found)
+        if not whole_case or db._active_headroom is None:
+            return False
+        from .services.upgrade_reread import large_write
+        return large_write(found[0]["id"])
+
     def decorate(read):
         @functools.wraps(read)
         def reading(case_id, *args, **options):
@@ -59,8 +73,7 @@ def beside_writes(reason):
                 return read(case_id, *args, **options)
             try:
                 with db.read_snapshot():
-                    if not db.q_raw("""select 1 from cases c where cast(c.id as varchar)=? and not exists
-                            (select 1 from analysis_state a where a.case_id=c.id)""", [str(case_id)]):
+                    if not waits(case_id):
                         return read(case_id, *args, **options)
             except db.duckdb.OutOfMemoryException:
                 pass
