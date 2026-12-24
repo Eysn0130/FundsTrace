@@ -1352,7 +1352,7 @@ class ImportIntakeFile(ContractModel):
 
 
 class ImportIntakeListed(ContractModel):
-    position: int = Field(ge=0, le=100000)
+    position: int = Field(ge=0, le=1000000)
     name: str = Field(min_length=1, max_length=4096)
     directory: bool = False
     files: list[ImportIntakeFile] = Field(min_length=1, max_length=1000)
@@ -1374,8 +1374,9 @@ class ImportIntakeEntry(ContractModel):
     position: int
     name: str
     directory: bool
-    # missing: nothing was committed from it. working: its commit is still running. settled: it answers in the import records.
-    state: Literal["missing", "working", "settled"]
+    # missing: nothing was committed from it. working: its commit is still running. partial: some batches of
+    # an archive were committed and the rest wait in the import records. settled: it answers in the import records.
+    state: Literal["missing", "working", "partial", "settled"]
     import_ids: list[str]
     files: list[ImportIntakeFile]
 

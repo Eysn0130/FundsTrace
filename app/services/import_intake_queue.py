@@ -19,7 +19,7 @@ from . import imports
 from .cases import ServiceError
 
 _ID = re.compile(r"[0-9a-f]{32}")
-MAX_ENTRIES = 1000
+MAX_ENTRIES = 1000  # in one call; a larger selection is listed in several
 MAX_FILES = 1000
 
 
@@ -129,10 +129,12 @@ def _view(cid, where, params, *, finished):
                             "on s.import_id=b.import_id and s.case_id=b.case_id where b.entry_id=? order by b.part",
                             [entry["entry_id"]])
         stages = [row["stage"] for row in sessions]
-        # Only a preview nothing was ever committed from is still owed here. A committed session is finished,
-        # being finished by the start-up redo, or failed in the import records, where it already answers for itself.
+        # A preview nothing was ever committed from is still owed. A committed session is finished, being finished
+        # by the start-up redo, or failed in the import records, where it already answers for itself. An archive
+        # read as several batches is owed until each batch was committed: the rest wait in the import records.
         state = "missing" if not stages or all(stage == "ready" for stage in stages) else \
-            "working" if any(stage in ("parsing", "importing") for stage in stages) else "settled"
+            "working" if any(stage in ("parsing", "importing") for stage in stages) else \
+            "partial" if any(stage == "ready" for stage in stages) else "settled"
         if state == "settled" and not finished:
             continue
         files = db.q_raw("select relative_name,size_bytes,modified_ms from import_intake_files where entry_id=? order by ordinal",

@@ -15,7 +15,7 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 | `GET /cases/{case_id}/flows/{flow_id}/sources` | `page=1`、`page_size=50` | `FlowSourceList`，来源摘要、源行口径及首次／重复关联 |
 | `GET /cases/{case_id}/sources/{source_id}/file` | 无 | 本案已登记的原始上传文件；附件流，`Cache-Control: no-store` |
 | `GET /cases/{case_id}/imports` | `limit=100`，1～200 | `ImportSessionList`，按创建时间、ID 倒序的最近会话与持久回执 |
-| `GET`／`POST /cases/{case_id}/imports/selections`，`POST .../selections/{entry_id}/sessions`，`DELETE .../selections/{entry_id}` | `ImportIntakeRequest`（`group_id`、按顺序的 `entries`）；`ImportIntakeBinding`（`import_ids`、`automatic`） | `ImportIntakeList`；登记一次选择的清单、绑定导入会话、移除条目；GET 只列未导完的条目（`state` 为 `missing` 或 `working`） |
+| `GET`／`POST /cases/{case_id}/imports/selections`，`POST .../selections/{entry_id}/sessions`，`DELETE .../selections/{entry_id}` | `ImportIntakeRequest`（`group_id`、按顺序的 `entries`）；`ImportIntakeBinding`（`import_ids`、`automatic`） | `ImportIntakeList`；登记一次选择的清单、绑定导入会话、移除条目；GET 只列未导完的条目（`state` 为 `missing`、`partial` 或 `working`） |
 | `POST /cases/{case_id}/imports/cleanup` | `CleanupRequest`，`dry_run=true` | `CleanupResult`；默认预览，`false` 执行本案到期文件清理 |
 | `POST /cases/{case_id}/imports/preview` | multipart `file` | `ImportPreview`，模式、列映射、统计、前 8 行及本方账号候选 |
 | `POST /cases/{case_id}/imports/{import_id}/preview` | `RepreviewRequest`，`mode/mapping` | `ImportPreview` |

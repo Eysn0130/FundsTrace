@@ -91,13 +91,12 @@ def test_a_list_and_its_sessions_stay_inside_their_case(case, make_case):
 
 
 def test_the_list_is_reachable_over_v1(case, client):
-    if True:
-        made = client.post(f"/api/v1/cases/{case}/imports/selections", json={"group_id": GROUP, "entries": _listed("a.csv", "b.csv")})
-        assert made.status_code == 200, made.text
-        entry = made.json()["items"][1]["entry_id"]
-        assert client.delete(f"/api/v1/cases/{case}/imports/selections/{entry}").status_code == 200
-        assert [item["name"] for item in client.get(f"/api/v1/cases/{case}/imports/selections").json()["items"]] == ["a.csv"]
-        assert client.post(f"/api/v1/cases/{case}/imports/selections", json={"group_id": "x", "entries": []}).status_code == 422
+    made = client.post(f"/api/v1/cases/{case}/imports/selections", json={"group_id": GROUP, "entries": _listed("a.csv", "b.csv")})
+    assert made.status_code == 200, made.text
+    entry = made.json()["items"][1]["entry_id"]
+    assert client.delete(f"/api/v1/cases/{case}/imports/selections/{entry}").status_code == 200
+    assert [item["name"] for item in client.get(f"/api/v1/cases/{case}/imports/selections").json()["items"]] == ["a.csv"]
+    assert client.post(f"/api/v1/cases/{case}/imports/selections", json={"group_id": "x", "entries": []}).status_code == 422
 
 
 def test_the_list_goes_with_its_case_and_is_not_part_of_an_upgrade_snapshot(case, make_case):
@@ -112,3 +111,28 @@ def test_the_list_goes_with_its_case_and_is_not_part_of_an_upgrade_snapshot(case
     case_packages.delete_package_case(case)
     for table in tables:
         assert not db.q_raw(f"select 1 from {table}"), table
+
+
+def test_an_archive_read_as_batches_is_owed_until_every_batch_was_committed(case):
+    listed = queue.record(case, GROUP, _listed("big.zip", "b.csv"))["items"]
+    parts = [upload(case, f"part{index}.csv", _csv(f"P{index}", "1.00")) for index in range(3)]
+    queue.bind(case, listed[0]["entry_id"], [part["import_id"] for part in parts], False)
+    imports.commit(case, parts[0]["import_id"], body(parts[0], material_group_id=GROUP))
+    poll(case, parts[0]["import_id"])
+    imports.recover_interrupted()
+    owed = queue.pending(case)["items"]
+    assert [(item["name"], item["state"]) for item in owed] == [("big.zip", "partial"), ("b.csv", "missing")]
+    assert owed[0]["import_ids"] == [part["import_id"] for part in parts]
+    for part in parts[1:]:
+        imports.commit(case, part["import_id"], body(part, material_group_id=GROUP))
+        poll(case, part["import_id"])
+    assert [item["name"] for item in queue.pending(case)["items"]] == ["b.csv"]
+
+
+def test_a_session_answers_for_one_line_only(case):
+    listed = queue.record(case, GROUP, _listed("a.csv", "b.csv"))["items"]
+    first = upload(case, "a.csv", _csv("A", "1.00"))
+    queue.bind(case, listed[0]["entry_id"], [first["import_id"]], True)
+    with pytest.raises(ServiceError) as refused:
+        queue.bind(case, listed[1]["entry_id"], [first["import_id"]], True)
+    assert refused.value.code == "import_intake_session_mismatch"

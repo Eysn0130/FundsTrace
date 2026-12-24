@@ -46,17 +46,24 @@
       if (token === intent && current(context)) { revoke(); toast('导入界面加载失败，请重新打开：' + String(failure.message).slice(0, 160), 'err'); }
     }
   }
-  // Files an earlier selection listed and a stop kept from being imported. They are never dropped quietly:
-  // the import opens on them, each as a line to choose again.
-  async function showOwed(context, token) {
+  // Files an earlier selection listed and a stop kept from being imported are never dropped quietly: once for
+  // each case this page opens, they are announced, and the import opens on them unless another import is showing.
+  const owedSeen = new Set();
+  async function owedCount(context) {
     const response = await fetch('/api/v1/cases/' + encodeURIComponent(context.caseId) + '/imports/selections');
     if (!response.ok) throw new Error('导入清单暂时无法读取');
     const value = await response.json();
-    if (token !== intent || !current(context) || value.case_id !== String(context.caseId)) return;
-    const owed = value.items.filter(entry => entry.state === 'missing').length;
-    if (!owed) return;
-    toast('上次有 ' + owed + ' 个文件没有导完，请重新选择。', 'warn');
-    await display(context);
+    if (!current(context) || value.case_id !== String(context.caseId)) return 0;
+    const owed = value.items.filter(entry => entry.state === 'missing' || entry.state === 'partial').length;
+    if (owed) toast('上次有 ' + owed + ' 项没有导完，请重新选择。', 'warn');
+    return owed;
+  }
+  async function caseEntered() {
+    const context = caseContext();
+    if (!restored || context.caseId == null || owedSeen.has(String(context.caseId))) return;
+    owedSeen.add(String(context.caseId));
+    try { if (await owedCount(context) && current(context) && !view) await display(context); }
+    catch (failure) { if (current(context)) toast(String(failure.message).slice(0, 180), 'err'); }
   }
   async function restore(requestedId) {
     if (!requestedId && restored) return;
@@ -76,6 +83,9 @@
       const value = await response.json();
       if (token !== intent || !current(context)) return;
       if (value.case_id !== String(context.caseId)) throw new Error('导入记录与当前案件不一致');
+      let owed = 0;
+      if (!requestedId && !importId) { owedSeen.add(String(context.caseId)); owed = await owedCount(context); }
+      if (token !== intent || !current(context)) return;
       const item = importId ? value.items.find(row => row.import_id === importId && row.case_id === String(context.caseId))
         : value.items.find(row => row.case_id === String(context.caseId) && (['parsing', 'importing'].includes(row.stage) || row.stage === 'error' && row.error_code === 'import_interrupted'));
       // An import the last stop interrupted is redone once at start. Its line follows its own
@@ -89,7 +99,7 @@
         if (token === intent && current(context)) await display(context, item);
       }
       else if (importId) toast('未找到当前案件的导入记录，请从导入记录中核对。', 'warn');
-      else await showOwed(context, token);
+      else if (owed) await display(context);
     } catch (failure) { if (token === intent && current(context)) toast(String(failure.message).slice(0, 180), 'err'); }
   }
   // After an upgrade the service re-reads the case's retained originals (P5). Its summary
@@ -259,7 +269,7 @@
     return display(context);
   }
   window.FundsUnifiedImport = Object.freeze({ open, restore, revoke, noticeReread, notifyChange, notifyCanvasDeleted, notifyWithdrawal, pendingWithdrawal, retryWithdrawal });
-  window.addEventListener('funds:feedback-binding', () => { if (view && !current(view.context)) revoke(); });
+  window.addEventListener('funds:feedback-binding', () => { if (view && !current(view.context)) revoke(); void caseEntered(); });
   window.addEventListener('funds:import-settled', event => { if (view && current(view.context) && String(event.detail?.caseId) === String(view.context.caseId) && event.detail.generation === view.context.generation) view.mount?.settled(event.detail.importId); });
   window.addEventListener('pagehide', revoke);
 })();

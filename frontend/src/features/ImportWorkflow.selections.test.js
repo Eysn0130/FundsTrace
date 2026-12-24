@@ -108,3 +108,88 @@ test('a line the user removes is not owed any more, and a same-named file of ano
     expect(lines(flow)).toEqual([['b.csv', 'failed'], ['b.csv', 'done']]);
   } finally { flow.dispose(); }
 });
+
+test('a file read again in the same window after it was refused or skipped stands for its own line, not a second one', async () => {
+  const { client, entries } = service();
+  const preview = client.preview;
+  let refuse = true;
+  client.preview = async chosen => { if (refuse && chosen.name === 'a.csv') throw Object.assign(new Error('合成拒读'), { status: 400, failureKind: 'file' }); return preview(chosen); };
+  const flow = open(client);
+  try {
+    await flow.start();
+    await flow.upload(() => [file('a.csv', 1), file('b.csv', 2)]);
+    expect(lines(flow)).toEqual([['a.csv', 'failed'], ['b.csv', 'done']]);
+    refuse = false;
+    await flow.append(() => [file('a.csv', 1)]);
+    expect(entries).toHaveLength(2);
+    expect((await client.selections.pending()).items).toEqual([]);
+  } finally { flow.dispose(); }
+});
+
+test('a line gives up its place only once the new files are listed', async () => {
+  const { client, calls } = service();
+  await client.selections.record({ group_id: 'g'.repeat(32), entries: [
+    { position: 0, name: 'b.csv', directory: false, files: [{ relative_name: 'b.csv', size_bytes: 2 }] }] });
+  const record = client.selections.record;
+  let fail = true;
+  client.selections.record = async body => { if (fail) throw new Error('合成清单失败'); return record(body); };
+  const flow = open(client);
+  try {
+    await flow.start();
+    await flow.append(() => [file('b.csv', 2), file('new.csv', 9)]);
+    expect(lines(flow)).toEqual([['b.csv', 'failed']]);
+    fail = false; calls.length = 0;
+    await flow.append(() => [file('b.csv', 2), file('new.csv', 9)]);
+    expect(calls.filter(call => call[0] === 'record').map(call => call[1])).toEqual([['new.csv']]);
+    expect((await client.selections.pending()).items).toEqual([]);
+  } finally { flow.dispose(); }
+});
+
+test('nothing is committed from a preview the list does not point at, and the commit binds it first', async () => {
+  const { client, calls } = service();
+  const bind = client.selections.bind;
+  let fail = true;
+  client.selections.bind = async (...args) => { if (fail) throw new Error('合成绑定失败'); return bind(...args); };
+  const flow = open(client);
+  try {
+    await flow.start();
+    await flow.upload(() => [file('a.csv', 1)]);
+    expect(lines(flow)).toEqual([['a.csv', 'ready']]);
+    expect(calls.some(call => call[0] === 'commit')).toBe(false);
+    await flow.commit(flow.snapshot().items[0].id);
+    expect(calls.some(call => call[0] === 'commit')).toBe(false);
+    fail = false;
+    await flow.commit(flow.snapshot().items[0].id);
+    expect(calls.filter(call => ['bind', 'commit'].includes(call[0])).map(call => call[0])).toEqual(['bind', 'commit']);
+    expect((await client.selections.pending()).items).toEqual([]);
+  } finally { flow.dispose(); }
+});
+
+test('every batch read from one archive is bound to its line, and removing one batch keeps the line', async () => {
+  const { client, calls, entries } = service();
+  const preview = client.preview;
+  client.preview = async chosen => { const first = await preview(chosen); const next = await preview({ name: 'part-2' });
+    return { ...first, automatic: false, next_batches: [{ ...next, automatic: false }] }; };
+  const flow = open(client);
+  try {
+    await flow.start();
+    await flow.upload(() => [file('big.zip', 1)]);
+    expect(calls.find(call => call[0] === 'bind')[2]).toHaveLength(2);
+    expect(flow.remove(flow.snapshot().items[0].id)).toBe(true);
+    expect(entries[0].removed).toBeUndefined();
+    expect(flow.remove(flow.snapshot().items[0].id)).toBe(true);
+    expect(entries[0].removed).toBe(true);
+  } finally { flow.dispose(); }
+});
+
+test('a selection of more than a thousand files is listed in parts and still imported', async () => {
+  const { client, calls } = service();
+  client.commit = async importId => { throw Object.assign(new Error('合成停止'), { importId }); };
+  const flow = open(client);
+  try {
+    await flow.start();
+    await flow.upload(() => Array.from({ length: 1001 }, (_, index) => file(`f${index}.csv`, index + 1)));
+    expect(calls.filter(call => call[0] === 'record').map(call => call[1].length)).toEqual([1000, 1]);
+    expect(flow.snapshot().items).toHaveLength(1001);
+  } finally { flow.dispose(); }
+});
