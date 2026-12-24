@@ -218,6 +218,20 @@ def test_a_line_outside_the_transactions_still_says_what_was_not_posted(line, le
     assert {number for number, (disposition, _) in outcomes(plan).items() if disposition == "accepted"} == left
 
 
+@pytest.mark.parametrize("opening", [
+    "本 月 合 计", "本 日 小 计", "期 末 余 额", "期 初 余 额", "账 户 余 额", "人民币 合计", "借方 合计", "本 月 合 计 人民币",
+    "借 方 发 生 额 合 计", "以 下 空 白", "制 表 人 张三", "共 6 笔", "温 馨 提 示"])
+def test_a_line_of_the_source_is_known_however_its_words_are_spaced(opening):
+    for spelled in (opening, opening.replace(" ", "\u3000"), opening.replace(" ", "") if "人民币" not in opening
+                    and "张三" not in opening else opening):
+        for cells in ([spelled, "", "", "", "1941.25"], ["2026-07-04", spelled, "", "", "", "9141.25"], ["", spelled]):
+            line = [*cells, *[""] * (7 - len(cells)), "本表各行均未入账"]
+            for position in (4, 7):
+                table = [head("摘要"), *rows({})]
+                table.insert(position, line)
+                assert booked(read(content(table))) == [], (line, position)
+
+
 def test_a_footnote_below_a_table_that_begins_with_its_summary_is_read():
     table = [head("摘要"), *rows({})]
     table = [[row[-1], *row[:-1]] for row in table]

@@ -53,9 +53,10 @@ _OUTCOME_HEADING = re.compile(
     r"status|result|error|response", re.I)
 # What opens a cell of a line the source itself adds to its table: a total, a
 # balance, who printed it, a footnote (合 计 人民币, 期末余额, 制表人 张三, 注：).
+# A printed table may space the characters out (期 末 余 额).
 _SOURCE_LINE = re.compile(re.sub(
-    r"(?<=[一-鿿])(?=[一-鿿])", r"\\s*",
-    r"\s*(?:(?:(?:借方|贷方|收入|支出|本页|本月|本日|当日|当页|本年|本期|全部|本表|账户|人民币|交易|累计|发生额|金额|笔数)*"
+    r"(?=[一-鿿])", r"\\s*",
+    r"(?:(?:(?:借方|贷方|收入|支出|本页|本月|本日|当日|当页|本年|本期|全部|本表|账户|人民币|交易|累计|发生额|金额|笔数)*"
     r"(?:合计|总计|小计|累计|共计|总额|总笔数)(?:发生额|金额|笔数|数)?(?:\(?大写\)?)?|交易笔数|"
     r"(?:期初|期末|上日|上期|上月|昨日|本期|当日|当前|日初|日终|账户|可用)(?:余额|结余)|承前页|过次页|"
     r"(?:制表|复核|审核|经办|打印|制单|填表|导出)(?:人员?|员|日期|时间|机构|网点|单位)?|柜员号?|"
