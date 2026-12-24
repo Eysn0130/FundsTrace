@@ -733,7 +733,8 @@ def _rebuilt(case_id, rows, interval):
                                     lambda: balance_chain._movement_index(case_id, {key}))
     kept = ledger_navigation._once("rebuilt", dict)
     timelines, reach = index[0], index[4]
-    if key not in timelines:
+    written = [row["trade_time"] for row in rows]
+    if not balance_chain.closed_by_time(case_id, [(*key, min(written), max(written))], index=index, rebuilt=kept)[0]:
         return
     ledger = balance_chain.rebuilt_ledger(case_id, key, timelines[key][1], reach, kept)
     ids = [row["id"] for row in rows]
@@ -746,12 +747,8 @@ def _rebuilt(case_id, rows, interval):
         return
     clocks = {row["id"]: reach(row) for row in timelines[key][1]}
     span = ledger.span(min(clocks[row_id][0] for row_id in ids), max(clocks[row_id][1] for row_id in ids))
-    if span.state != ledger_sequences.CLOSED or not balance_chain.closed_by_time(
-            case_id, [(*key, min(row["trade_time"] for row in rows), max(row["trade_time"] for row in rows))],
-            index=index, rebuilt=kept)[0]:
-        return
-    if ledger_navigation.unposted_may_cancel(case_id, account, currency, clocks[ids[0]][0],
-                                             max(clocks[row_id][1] for row_id in span.keys)):
+    if span.state != ledger_sequences.CLOSED or ledger_navigation.unposted_may_cancel(
+            case_id, account, currency, clocks[ids[0]][0], max(clocks[row_id][1] for row_id in span.keys)):
         return
     found = {row["id"]: row for row in interval["rows"]}
     order = [str(row_id) for row_id in order]
@@ -872,7 +869,8 @@ def _assess(case_id, rows, verdicts, peers=None):
 
 def rule_result(case_id, window):
     """A unique destination needs its ends proved, or originals which name no one there. A bound alone draws no row."""
-    return _proof(case_id, window) or _proof(case_id, window, share_only=True)
+    with ledger_navigation.one_reading():
+        return _proof(case_id, window) or _proof(case_id, window, share_only=True)
 
 
 def settled_range(receipt):
