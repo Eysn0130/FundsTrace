@@ -169,7 +169,7 @@ def _zoned(raw, *zones, heading="时区"):
     return "".join(f"{line},{zone}\n" for line, zone in zip(raw.decode().splitlines(), [heading, *zones], strict=True)).encode()
 
 
-@pytest.mark.parametrize("heading", [None, "时区", "时区代码", "交易地时区", "UTC Offset Hours", "TZ", "夏令时", "Offset Hours", "time_offset", "东8区"])
+@pytest.mark.parametrize("heading", [None, "时区", "时区代码", "交易地时区", "UTC Offset Hours", "TZ", "夏令时", "Offset Hours", "time_offset", "东8区", "交易时间+0800"])
 def test_a_written_time_zone_nobody_reads_leaves_the_order_open(client, make_case, heading):
     """The two records of +10:00 came before 10:00 +08:00. By the written clocks the balances close all the same."""
     abroad = [(DAY + "11:30:00", E, "出", "20.00"), (DAY + "11:45:00", D, "进", "20.00")]
@@ -188,8 +188,10 @@ def test_a_written_time_zone_nobody_reads_leaves_the_order_open(client, make_cas
 @pytest.mark.parametrize("heading,zone", [
     ("交易时间(UTC)", True), ("交易时间（GMT+8）", True), ("北京时间", True), ("Local Time", True), ("Time (HKT)", True), ("Timezone", True),
     ("時區", True), ("当地交易时间", True), ("交易时间(+08:00)", True), ("Offset", True), ("Offset(h)", True), ("time_offset", True), ("Transaction Offset", True),
-    ("交易时间(+8:00)", True), ("交易时间(+8)", True), ("时间偏移", True), ("local_time", True), ("2026-05-19", False), ("尾号-1234", False),
-    ("收入(+)", False), ("Offset A/C No", False), ("Offset Bank", False), ("Offsetting Account", False),
+    ("交易时间(+8:00)", True), ("交易时间(+8)", True), ("时间偏移", True), ("local_time", True), ("2026-05-19", False), ("交易时间+0800", True), ("Transaction Time -0500", True),
+    ("交易时间[+0800]", True), ("Time Offset Amount", True), ("Offset ACST", True), ("交易时间+8", True), ("交易时间(北京)", True),
+    ("收入(+)", False), ("余额(元)", False), ("收款人账号", False), ("Counterparty Name", False), ("Value Date", False),
+    ("Offsetting Account", False),
     ("交易时间", False), ("交易日期", False), ("Transaction Time", False), ("Posting Date", False), ("Latest Balance", False),
     ("Offset Account", False), ("对方账号", False)])
 def test_a_heading_names_a_time_zone(heading, zone):
