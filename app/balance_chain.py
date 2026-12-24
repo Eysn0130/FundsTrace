@@ -19,7 +19,8 @@ The chain reads deposit-type ledgers (a balance rises with a credit). A
 liability ledger (credit card, 贷记卡) runs the other way: a record the
 amount-sign reading marks ``source_book_kind=liability`` (F53) only breaks its
 stream at import and at analysis; that reading itself reads such a book's
-chain with the movement reversed.
+chain with the movement reversed, and so does the two-ledger rule where the
+whole ledger proves its balances are the debt (``owed_ledgers``).
 
 Stable API, version 2 (other rules call it; extend, do not change it):
 
@@ -768,7 +769,44 @@ def untimed_records(rows):
             yield details["row"]
 
 
-def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None, rebuilt=None):
+def owed_ledgers(case_id, *, account_claims=None, same_side=None):
+    """The (account, currency) ledgers whose balances are proved to be the debt: a source names the book a credit
+    card or other liability ledger (``source_book_kind``), and every record of the ledger, from all its sources and
+    in the order of the written times, joins the next when a payment out raises the balance and a receipt lowers it.
+    The name alone proves nothing (many such books write the balance as money held, a debt being negative), nor do
+    the balances alone: a gap, a record without a time, balance or direction, or a balance a statement says is no
+    book balance leaves the ledger out, and it is read as before."""
+    from . import db
+    named = {(row["account"], row["currency"]) for row in db.q_raw(f"""with marked as (
+            select s.flow_id from import_records r
+            join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
+            join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+            where r.case_id=? and op.active is distinct from false and contains(r.details_json,?)
+              and json_extract_string(r.details_json,?)=?)
+        select distinct self_account account,currency from {db.case_flows(case_id)}
+        where case_id=? and id in (select flow_id from marked)""",
+        [case_id, f'"{BOOK_KIND_FIELD}"', f"$.{BOOK_KIND_FIELD}", LIABILITY_BOOK, case_id]) if row["account"]}
+    if not named:
+        return frozenset()
+    timelines, _, undated, withheld, reach = _movement_index(
+        case_id, named, account_claims=account_claims, same_side=same_side)
+
+    def owed(key):
+        rows = timelines.get(key, ([], []))[1]
+        if key in undated or not 2 <= len(rows) <= REBUILT_ROWS or any(
+                row["balance"] is None or len(_moves(row)) > 1 or row["id"] in withheld for row in rows):
+            return False
+        ledger = ledger_sequences.rebuild(
+            (ledger_sequences.Row(row["id"], *reach(row), _moves(row), Decimal(row["balance"])) for row in rows),
+            liability=True)
+        return len(ledger.stretches) == 1 and all(
+            proof.stretch is not None and proof.same_as is None for proof in ledger.proofs.values())
+
+    return frozenset(key for key in named if owed(key))
+
+
+def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None, rebuilt=None,
+                   owed=frozenset()):
     """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
     currency chains by its balances, record by record, in the order of the records' own times, from the
     nearest record before ``start`` to the nearest after ``end`` (P0-M v21, ruling of 2026-12-11: W5, closed
@@ -781,7 +819,8 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     one another ledger exposes despite the balances closing. ``index``: the ``_movement_index`` of these
     ledgers, when the caller keeps it for several questions, and ``rebuilt`` a dict kept with it, for the
     ledger rebuilt last: whole, since a record that states only its day or minute may stand in a span it is
-    not written in, and once for all its spans."""
+    not written in, and once for all its spans. ``owed``: the ``owed_ledgers``, whose balances rise with a
+    payment out; every other ledger is read as money held."""
     from bisect import bisect_left, bisect_right
     by_ledger = {(account, currency) for account, currency, _, _ in spans}
     timelines, intervals, undated, withheld, reach = index or _movement_index(
@@ -793,10 +832,10 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
         if name not in rebuilt:
             ordered = timelines[key][1]
             rebuilt.clear()
-            rebuilt[name] = ledger_sequences.rebuild(
+            rebuilt[name] = ledger_sequences.rebuild((
                 ledger_sequences.Row(row["id"], *reach(row), _moves(row),
                                      None if row["balance"] is None else Decimal(row["balance"]))
-                for row in ordered) if len(ordered) <= REBUILT_ROWS else None
+                for row in ordered), liability=key in owed) if len(ordered) <= REBUILT_ROWS else None
         ledger = rebuilt[name]
         return ledger is not None and ledger.span(start, end).state == ledger_sequences.CLOSED
 
@@ -817,7 +856,8 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
         # another movement. Both remain in the balance chain.
         reserved = named_pairs[number // 2] if named_pairs else ()
         answers[number] = (not any(row["id"] in withheld for row in rows)
-                           and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS, lambda: closed(key, start, end))
+                           and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS, lambda: closed(key, start, end),
+                                               key in owed)
                            and not _missing_movements(key, start, end, rows, intervals, reserved))
     return answers
 
@@ -1023,11 +1063,11 @@ def _moves(row):
     return (-amount,) if _paying(row) else (amount,)
 
 
-def _chains_by_time(rows, reach, limit, closed):
+def _chains_by_time(rows, reach, limit, closed, owed=False):
     """Whether some order the written times allow chains ``rows``, an interval with its neighbours. ``closed()``
     answers for the interval when more than ``limit`` of them share an undecided time. Never which record
     stood before which, nor that several which cancel out are not missing: a caller concluding that asks the
-    rows the imports kept waiting too."""
+    rows the imports kept waiting too. ``owed``: the balances are a debt, which a payment out raises."""
     if any(row["balance"] is None for row in rows):
         return False
     seen = set()
@@ -1059,7 +1099,8 @@ def _chains_by_time(rows, reach, limit, closed):
                     # Place each record as early as allowed by all preceding ones.
                     earliest = max(earliest, low)
                     if earliest > high or (balance is not None
-                                           and Decimal(row["balance"]) - Decimal(balance) not in _moves(row)):
+                                           and (Decimal(balance) - Decimal(row["balance"]) if owed else
+                                                    Decimal(row["balance"]) - Decimal(balance)) not in _moves(row)):
                         break
                     balance = row["balance"]
                 else:

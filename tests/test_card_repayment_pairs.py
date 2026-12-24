@@ -1,0 +1,133 @@
+"""A savings account pays its own credit card and both statements are read: one payment, counted once.
+
+The books are made up row by row and the expected totals come from the events, never from the product. A card
+statement writes its balance as the debt (a repayment lowers it) or as money held (a debt is negative); the whole
+ledger has to prove which before its balances may speak for a pair.
+"""
+import itertools
+import random
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+import pytest
+
+from app import balance_chain, mirror_pairs
+from test_card_ledger_direction import _csv
+from test_cross_source_support import register
+
+SAVINGS, CARD, SHOP, OTHER = "1100000000000000011", "6250000000000000019", "1100000000000000035", "1100000000000000042"
+REPAID = "还款"
+_NUMBER = itertools.count(1)
+
+
+def _events(rng):
+    """(savings, card): each a list of [time, way, amount, peer, summary]. A card's fees and instalments, two
+    repayments of one amount a few minutes and several days apart, one that pays more than is owed."""
+    clock, savings, card, owed = datetime(2026, 1, 3, 9), [], [], Decimal(0)
+
+    def later(minutes=None):
+        nonlocal clock
+        clock += timedelta(minutes=minutes or rng.randrange(300, 2000), seconds=rng.randrange(60))
+        return clock
+
+    def spend(amount, words="消费", peer=SHOP):
+        nonlocal owed
+        owed += amount
+        card.append([later(), "出", amount, peer, words])
+
+    def repay(amount, minutes=None):
+        nonlocal owed
+        owed -= amount
+        when = later(minutes)
+        savings.append([when, "出", amount, CARD, "信用卡还款"])
+        card.append([when + timedelta(seconds=rng.randrange(1, 60)), "进", amount, SAVINGS, REPAID])
+
+    def money(low, high):
+        return Decimal(rng.randrange(low, high)) / 100
+
+    savings.append([later(), "进", money(5_000_000, 9_000_000), OTHER, "工资"])
+    spend(money(200_000, 300_000))
+    twice = money(1_000, 50_000)
+    steps = [lambda: repay(twice), lambda: (repay(twice), repay(twice, rng.randrange(5, 40))),
+             lambda: repay(owed + money(1_000, 9_000)),                      # more than is owed
+             lambda: spend(money(100, 5_000), "手续费", OTHER),
+             lambda: [spend(part, "分期") for part in [money(1_000, 30_000)] * 3],
+             lambda: spend(money(100, 90_000)),
+             lambda: savings.append([later(), rng.choice("进出"), money(100, 90_000), OTHER, "转账"])]
+    rng.shuffle(steps)
+    for step in steps:
+        step()
+    spend(money(100, 90_000))
+    savings.append([later(), "出", money(100, 90_000), OTHER, "转账"])
+    return savings, card
+
+
+def _table(own, events, *, owed=False, signed=False, title="", opening=0):
+    headers = ["交易时间", "本方账号", "对方账号", *([] if signed else ["收付标志"]), "交易金额", "币种", "摘要", "余额"]
+    balance, rows = Decimal(opening), []
+    for when, way, amount, peer, words in events:
+        balance += amount if (way == "进") != owed else -amount
+        # A signed card statement writes spending positive and money back negative.
+        value = -amount if signed and way == "进" else amount
+        rows.append([f"{when:%Y-%m-%d %H:%M:%S}", own, peer, *([] if signed else [way]), f"{value:.2f}", "CNY", words,
+                     f"{balance:.2f}"])
+    return _csv([title] + [""] * (len(headers) - 1), [headers, *rows]) if title else _csv(headers, rows)
+
+
+def _counted(client, make_case, savings, *cards):
+    case_id = make_case(f"还款 {next(_NUMBER)}")
+    register(client, case_id, ("savings.csv", _table(SAVINGS, savings, opening=1000)))
+    for number, table in enumerate(cards):
+        register(client, case_id, (f"card{number}.csv", table))
+    stats = client.get("/api/stats", params={"case_id": case_id}).json()
+    (total,) = stats["amount_totals"]
+    return case_id, stats["flows"], Decimal(total["amount"])
+
+
+def _expected(savings, card, folded=True):
+    rows = [*savings, *(row for row in card if not folded or row[4] != REPAID)]
+    return len(rows), sum(row[2] for row in rows)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_a_repayment_written_in_both_books_counts_once(client, make_case, seed):
+    rng = random.Random(seed)
+    savings, card = _events(rng)
+    title, signed = rng.choice(["信用卡账单（合成）", "贷记卡交易明细（合成）", "准贷记卡对账单（合成）"]), seed % 2 == 1
+    for owed in (True, False):
+        case_id, *counted = _counted(client, make_case, savings, _table(CARD, card, owed=owed, signed=signed, title=title))
+        assert tuple(counted) == _expected(savings, card), owed
+        assert balance_chain.owed_ledgers(case_id) == ({(CARD, "CNY")} if owed else set())
+
+
+@pytest.mark.parametrize("broken", ["a row is missing", "two writings", "no such name"])
+def test_a_book_that_does_not_prove_its_writing_vouches_for_nothing(client, make_case, broken):
+    """The debt reading needs the name and the whole ledger. Each repayment waits as before, counted in both books."""
+    savings, card = _events(random.Random(7))
+    title = "信用卡账单（合成）"
+    if broken == "a row is missing":
+        # The last purchase but one: far from every repayment before it, and still nothing is read as a debt.
+        lost = max(number for number, row in enumerate(card[:-1]) if row[4] == "消费" and number)
+        tables = [_table(CARD, card, owed=True, title=title).decode("utf-8-sig").splitlines(keepends=True)]
+        del tables[0][lost + 2]
+        tables, kept = ["".join(tables[0]).encode("utf-8-sig")], card[:lost] + card[lost + 1:]
+    elif broken == "two writings":
+        half, kept = len(card) - 1, card
+        debt = sum(row[2] if row[1] == "出" else -row[2] for row in card[:half])
+        tables = [_table(CARD, card[:half], owed=True, title=title),
+                  _table(CARD, card[half:], opening=-debt, title=title)]
+    else:
+        tables, kept = [_table(CARD, card, owed=True)], card
+    case_id, *counted = _counted(client, make_case, savings, *tables)
+    assert balance_chain.owed_ledgers(case_id) == frozenset()
+    assert tuple(counted) == _expected(savings, kept, folded=False)
+
+
+def test_two_repayments_of_one_second_stand_in_the_order_the_debt_states():
+    """The debt falls from 500 to 250 to 0: the row left at 250 was booked first. Money held rises instead."""
+    first, second = ({"id": number, "self_account": CARD, "currency": "CNY", "amount": Decimal(250), "balance": Decimal(left)}
+                     for number, left in ((1, 250), (2, 0)))
+    assert mirror_pairs._chain([second, first], False, {(CARD, "CNY")}) == [first, second]
+    assert mirror_pairs._chain([first, second], False) == [second, first]
+    assert mirror_pairs._chain([first, second], True) == [first, second]
+    assert mirror_pairs._chain([first, second], True, {(CARD, "CNY")}) == [second, first]
