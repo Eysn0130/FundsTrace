@@ -6545,6 +6545,8 @@ def _financial_candidates(row, candidates):
         named_units = {MINOR_UNITS[token][0] if token in MINOR_UNITS else "CNY"
                        for token in tokens if token in MINOR_UNITS or token in {"人民币元", "cny"}}
         items = candidates.get(field, [])
+        if any(item.get("unit_unread") for item in unit_columns) and any(_text(_value(row, item)) for item in items):
+            issues.append("unknown_unit")
         if (field == "amount" and not items and (tokens or blank is False) and any(candidates.get(key) for key in ("income_amt", "expense_amt"))):
             # A generic amount unit does not declare which split column it
             # describes. Income, expense and balance have their own scopes.
@@ -9335,7 +9337,8 @@ def _chosen_money_parts(heading, profile, *, currency=False):
             return _norm(parts[1]), None, token
         text, token = parts[1], _unit_token(parts[1])
     scales = _SCALED_YUAN.findall(token)
-    if token.endswith("元") and not re.search("(?:[额額款项項数數金值价價费費入出方收支付贷貸借计計币幣]|[十百千万萬亿億])元$", token):
+    if (token.endswith("元") and not re.search("(?:人民|本位?)[币幣]元$", token) and not re.search(
+            r"(?:[额額款项項数數金值价價费費入出方收支付贷貸借计計账帐賬帳生取存息资資租]|[十百千万萬亿億]|[:/_\-])元$", token)):
         return base, None, token  # 款项澳大利亚元: more likely a currency not listed than yuan
     for word in sorted(_UNIT, key=len, reverse=True):
         if token.endswith(word) and len(token) > len(word):
