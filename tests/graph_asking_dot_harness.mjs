@@ -12,7 +12,8 @@ const slice = (from, to) => {
   assert.ok(start >= 0 && end > start, `${from} not found`);
   return app.slice(start, end);
 };
-const code = slice('const DOT_PAINT=', '/* P0-3: a small dot')
+const code = slice('function traceDotEdgeHits(', 'async function openDirectionQuestion(')
+  + slice('const DOT_PAINT=', '/* P0-3: a small dot')
   + slice('const MIRROR_DOT_SHAPES', 'function syncGraphEdgeLabels(')
   + slice('const TRACE_NODE_DOT_SHAPES', '// Commands retain their opening selection');
 const YELLOW = '#ffb81c', BLUE = '#3b9eff';
@@ -30,7 +31,7 @@ function groupOf() {
     addShape(_kind, config) { const shape = shapeOf(config.name, config.attrs, children); children.push(shape); return shape; } };
 }
 function harness({ reduced = false } = {}) {
-  const timers = [], requests = [], loads = [], layers = [];
+  const timers = [], requests = [], loads = [], layers = [], order = [], signals = [];
   let paints = 0;
   const element = kind => {
     const node = { kind, children: [], style: {}, hidden: false, className: '', attributes: {},
@@ -41,12 +42,12 @@ function harness({ reduced = false } = {}) {
   };
   const container = Object.assign(element('div'), { clientWidth: 900, clientHeight: 600 });
   const graph = { destroyed: false, get: () => undefined, paint() { paints++; } };
-  const state = { caseId: 2, canvasId: 0, caseGeneration: 1, canvasGeneration: 1, graph, graphLoading: false, ctx: null,
+  const state = { caseId: 2, canvasId: 0, caseGeneration: 1, canvasGeneration: 1, graph, graphLoading: false, ctx: null, search: { page: 3 },
     lastGraph: { analysis_revision: 'r1' },
     graphView: { exportDepth: 0, mirrorDotEdges: new Map(), traceDotNodes: new Set(), cardMarkNodes: new Set(), edgeItems: new Map(), nodeItems: new Map() } };
   let answer = { analysis_revision: 'r1', busy: false, pending: [] };
   const context = vm.createContext({
-    state, layoutJob: null, console, Date, Number, Math, Object, Set, Map, Array, String, AbortController, encodeURIComponent,
+    state, layoutJob: null, console, edgeKey: edge => edge.source + '=>' + edge.target, Date, Number, Math, Object, Set, Map, Array, String, AbortController, encodeURIComponent,
     $: selector => selector === '#graphContainer' ? container : null,
     document: { createElement: kind => { const node = element(kind); if (kind === 'div') layers.push(node); return node; } },
     window: { matchMedia: () => ({ matches: reduced }) },
@@ -56,12 +57,14 @@ function harness({ reduced = false } = {}) {
     isCurrentCase: bound => bound.caseId === state.caseId && bound.generation === state.caseGeneration
       && bound.canvasId === state.canvasId && bound.canvasGeneration === state.canvasGeneration,
     api: async (url, options) => {
-      requests.push(url);
+      requests.push(url); signals.push(options?.signal);
       const reply = typeof answer === 'function' ? answer(options) : answer;
       if (reply instanceof Error) throw reply;
       return reply;
     },
-    loadGraph: async (...args) => { loads.push(args); await context.onLoad?.(); },
+    loadGraph: async (...args) => { loads.push(args); order.push('graph:' + args[2]?.tableQuery); await context.onLoad?.(); },
+    refreshStats: async () => { order.push('stats'); },
+    doSearch: async (page, options) => { order.push(`rows:${page}:${options?.refresh}`); },
     graphTextSize: text => ({ width: String(text).length * 6 + 12 }), effectiveGraphLabelStyle: () => ({ fill: '#223344' }),
     indexNodeHit: () => ({ minX: 0, maxX: 1, minY: 0, maxY: 1 }),
   });
@@ -85,7 +88,7 @@ function harness({ reduced = false } = {}) {
   // The queue reads, apart from the 220 ms settling of the rings.
   const live = () => timers.filter(timer => timer.live && timer.delay !== 220).map(timer => timer.delay);
   const poll = () => run(live()[0]);
-  return { context, state, container, graph, timers, requests, loads, layers, edge, run, live, poll,
+  return { context, state, container, graph, timers, requests, loads, layers, order, signals, edge, run, live, poll,
     paints: () => paints, reply(value) { answer = value; },
     rings: () => container.children.flatMap(layer => layer.children) };
 }
@@ -168,6 +171,8 @@ test('an answered question keeps its dot until the graph without it is drawn, wi
   await h.run(1500);
   assert.equal(h.loads.length, 1);
   assert.equal(during, [BLUE, BLUE, YELLOW].join(), 'no yellow flash before the fresh graph');
+  // The reader owns the table query: the screen is not withdrawn, the camera and filters stay.
+  assert.deepEqual(h.order, ['graph:caller', 'stats', 'rows:3:true'], 'graph, then statistics, then the rows shown');
   // This graph read published nothing new: the dot is shown as left undecided, and the graph is not read in a loop.
   assert.equal(h.fills(), [YELLOW, BLUE, YELLOW].join());
   await h.poll(); await h.poll();
@@ -179,9 +184,57 @@ test('an answered question keeps its dot until the graph without it is drawn, wi
   assert.equal(h.loads.length, 1);
   assert.equal(h.fills(), [YELLOW, BLUE, YELLOW].join(), 'the answered step keeps its dot meanwhile');
   h.state.ctx = { closed: true };
+  // Nor while a picture is exported, a selection dragged, a layout or a command runs, or a graph loads.
+  for (const [hold, release] of [
+    [() => { h.state.graphView.exportDepth = 1; }, () => { h.state.graphView.exportDepth = 0; }],
+    [() => { h.state.graphSelection = { status: () => ({ dragging: true }) }; }, () => { h.state.graphSelection = null; }],
+    [() => { h.context.window.FundsCanvasEditor = { history: { status: () => ({ busy: true }) } }; }, () => { delete h.context.window.FundsCanvasEditor; }],
+    [() => { h.state.graphLoading = true; }, () => { h.state.graphLoading = false; }]]) {
+    hold(); await h.poll(); release();
+    assert.equal(h.loads.length, 1);
+  }
   await h.poll();
   assert.equal(h.loads.length, 2);
   assert.deepEqual(h.live(), [], 'nothing is queued any more');
+});
+
+test('questions of other domains keep no read going, and the watch ends with the run budget', async () => {
+  const h = scene();
+  h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r1', busy: true, pending: [{ domain: 'import', position: 'group:g1' }] });
+  await h.run(300);
+  assert.equal(h.fills(), [YELLOW, YELLOW, YELLOW].join());
+  assert.deepEqual(h.live(), [], 'an import question changes no dot of the canvas');
+  // Four hours after its last trigger the watch stops and gives the yellow dots back.
+  const clock = h.context.Date.now; let now = clock();
+  h.context.Date = Object.assign(Object.create(Date), { now: () => now });
+  h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r1', busy: true, pending: [asking] });
+  await h.run(300);
+  assert.equal(h.pair.dot().attrs.fill, BLUE);
+  now += 4 * 60 * 60 * 1000 + 1;
+  await h.poll();
+  assert.equal(h.pair.dot().attrs.fill, YELLOW);
+  assert.deepEqual(h.live(), []);
+});
+
+test('a relation with several undecided steps is blue while any of them is asked; the canvas number is part of the position', async () => {
+  const h = harness();
+  const hits = h.context.traceDotEdgeHits([{ source: 'A', target: 'B', ids: [21, 22, 23] }, { source: 'B', target: 'C', ids: [31] },
+    { source: 'C', target: 'D', kind: 'source_ledger', ids: [22] }],
+    [{ anchor_id: '21', direction: 'target' }, { anchor_id: '22', direction: 'target' }, { anchor_id: '31', direction: 'target' }]);
+  assert.deepEqual(JSON.parse(JSON.stringify([...hits])), [['A=>B', [{ anchor: '21', kind: 'trace', anchors: ['21', '22'] }]],
+    ['B=>C', [{ anchor: '31', kind: 'trace' }]]], 'the dot still opens the first step');
+  h.state.canvasId = 7;
+  const many = h.edge('A=>B', hits.get('A=>B'), 200), one = h.edge('B=>C', hits.get('B=>C'), 400);
+  h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r1', busy: true, pending: [{ domain: 'trace', position: 'step:7:22:target' }] });
+  await h.run(300);
+  assert.equal(many.dot().attrs.fill, BLUE, 'the second step is still asked');
+  assert.equal(one.dot().attrs.fill, YELLOW);
+  h.reply({ analysis_revision: 'r1', busy: true, pending: [{ domain: 'trace', position: 'step:0:22:target' }] });
+  await h.poll();
+  assert.equal(many.dot().attrs.fill, YELLOW, 'a step of the default canvas is not this canvas');
 });
 
 test('a queue that cannot be read never leaves a dot blue', async () => {
@@ -196,6 +249,34 @@ test('a queue that cannot be read never leaves a dot blue', async () => {
   await h.poll();
   assert.equal(h.pair.dot().attrs.fill, YELLOW);
   assert.deepEqual(h.live(), []);
+  // A read that never returns is given up after 30 seconds and counts as lost.
+  h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r1', busy: true, pending: [asking] });
+  await h.run(300);
+  assert.equal(h.pair.dot().attrs.fill, BLUE);
+  h.reply(options => new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted')))));
+  for (let lost = 1; lost <= 3; lost++) {
+    const reading = h.poll();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.pair.dot().attrs.fill, BLUE);
+    await h.run(30000); await reading;
+  }
+  assert.equal(h.pair.dot().attrs.fill, YELLOW, 'three reads without a reply');
+  assert.deepEqual(h.live(), []);
+  assert.equal(h.timers.filter(timer => timer.live && timer.delay === 30000).length, 0, 'no request is left behind');
+  // A new trigger ends the read in flight instead of racing it.
+  h.context.watchGraphAsking();
+  const first = h.run(300);
+  await new Promise(resolve => setImmediate(resolve));
+  const signal = h.signals.at(-1);
+  h.context.watchGraphAsking();
+  const second = h.run(300);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(signal.aborted, true, 'the newer read replaces it');
+  const later = h.signals.at(-1);
+  h.context.stopGraphAsking(false);
+  assert.equal(later.aborted, true, 'and stopping ends that one');
+  await first; await second;
   // A refusal ends the watch at once.
   h.context.watchGraphAsking();
   h.reply({ analysis_revision: 'r1', busy: true, pending: [asking] });
@@ -291,6 +372,42 @@ test('a ring breathes around each blue dot in view, rests while the picture move
   assert.equal(still.container.children.length, 0, 'and nothing moves');
 });
 
+test('no ring outlives its dot: a relation drawn away, a stopped watch, another case or canvas', async () => {
+  const h = scene();
+  const settle = async () => { h.context.watchGraphAsking(); h.reply({ analysis_revision: 'r1', busy: true, pending: [asking, tracing] }); await h.run(300); await h.run(220); };
+  await settle();
+  assert.equal(h.rings().length, 2);
+  // The next drawing no longer holds the relation of the step.
+  h.step.dot().remove(); h.state.graphView.mirrorDotEdges.delete('B=>C'); h.state.graphView.edgeItems.delete('B=>C');
+  // The real drawing function does this first, before it takes anything away.
+  const drawing = app.indexOf('function renderGraph(');
+  assert.match(app.slice(drawing, drawing + 400), /\{\n  \/\/ [^\n]*\n  if \(graphAsking\.layer\) scheduleGraphAskingPulses\(\);\n/);
+  h.context.scheduleGraphAskingPulses();
+  assert.equal(h.container.children[0].hidden, true, 'hidden at once');
+  await h.run(220);
+  assert.equal(h.rings().length, 1);
+  // No askable dot is left: the watch stops and takes the ring with it, with no timer to wait for.
+  h.pair.dot().remove(); h.state.graphView.mirrorDotEdges.delete('A=>B'); h.state.graphView.edgeItems.delete('A=>B');
+  h.context.watchGraphAsking();
+  assert.equal(h.container.children.length, 0);
+  assert.deepEqual(h.timers.filter(timer => timer.live).map(timer => timer.delay), []);
+
+  // Another case: withdrawn before its graph arrives.
+  const next = scene();
+  next.context.watchGraphAsking(); next.reply({ analysis_revision: 'r1', busy: true, pending: [asking, tracing] });
+  await next.run(300); await next.run(220);
+  assert.equal(next.rings().length, 2);
+  const reading = next.poll();
+  await new Promise(resolve => setImmediate(resolve));
+  next.context.resetGraphAsking();
+  assert.equal(next.container.children.length, 0, 'the rings leave with the view');
+  assert.deepEqual(next.timers.filter(timer => timer.live).map(timer => timer.delay), [], 'and nothing is read for it any more');
+  await reading;
+  next.pair.sync();
+  assert.equal(next.pair.dot().attrs.fill, YELLOW, 'what the former binding was asked is forgotten');
+  assert.match(slice('function resetGraphView() {', 'clearGraphHover();'), /^function resetGraphView\(\) \{\n  resetGraphAsking\(\);/, 'the view reset withdraws it first');
+});
+
 test('rings are capped on a canvas with very many questions', async () => {
   const h = harness();
   const pending = [];
@@ -326,4 +443,15 @@ test('the subtotal dot of an account follows the questions of its traced steps',
   h.reply({ analysis_revision: 'r1', busy: false, pending: [] });
   await h.run(1500);
   assert.equal(dot().attrs.fill, YELLOW);
+});
+
+test('the watch is wired to the events that can start or end a question, and the rings to the camera', () => {
+  // Behaviour of the first two is asserted where the real callers run (workspace session and canvas editor harnesses).
+  assert.match(slice('async function loadGraph(', '/* A case whose traced steps wait'), /refreshStaleTracing\(g, context\);\n  watchGraphAsking\(context\);\n\}/);
+  const editor = readFileSync(new URL('../static/canvas-editor.js', import.meta.url), 'utf8');
+  assert.match(editor, /if \(!checks\.length\) \{[^\n]*\n[^\n]*\n      window\.watchGraphAsking\?\.\(context\);/);
+  assert.match(slice('function closeContext() {', 'function contextTimeBound('), /mirrorJudgmentClosed\(\);\n[^\n]*\n  if \(previous && !previous\.closed && state\.graph\) watchGraphAsking\(\);\n\}/);
+  assert.match(slice("graph.on('viewportchange', () => {", "graph.on('wheelzoom'"), /clearGraphHover\(\);\n    scheduleGraphAskingPulses\(\);/);
+  assert.match(slice('function initGraph() {', 'if (state.graph) {'), /clearGraphAskingPulses\(\);/);
+  assert.match(app, /for\(const type of \['pointermove','wheel'\]\)c\.addEventListener\(type,restPulses,\{capture:true,passive:true\}\);/);
 });

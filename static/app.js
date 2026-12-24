@@ -1006,6 +1006,7 @@ function newGraphView(labelMode) {
 }
 function resetGraphView() {
   window.FundsGraphMotion?.finish();
+  resetGraphAsking();
   state.graphView.syncHidden=null;
   state.graphView.gpu?.dispose();
   $('#graphContainer')?.classList?.remove('graph-node-moving');
@@ -2632,7 +2633,7 @@ function initGraph() {
   for(const type of ['pointerdown','wheel'])c.addEventListener(type,interruptCamera,{capture:true,passive:true});
   state.graphDisposers.push(()=>{for(const type of ['pointerdown','wheel'])c.removeEventListener(type,interruptCamera,true);});
   // A drag or a wheel turn can move the picture before the camera reports it.
-  const restPulses=event=>{if(graphAsking.layer&&!graphAsking.layer.hidden&&(event.type==='wheel'||event.buttons))scheduleGraphAskingPulses();};
+  const restPulses=event=>{if((graphAsking.layer||graphAsking.pulseTimer)&&(event.type==='wheel'||event.buttons))scheduleGraphAskingPulses();};
   for(const type of ['pointermove','wheel'])c.addEventListener(type,restPulses,{capture:true,passive:true});
   state.graphDisposers.push(()=>{for(const type of ['pointermove','wheel'])c.removeEventListener(type,restPulses,true);});
   const hideLocateFeedback = () => {
@@ -3512,7 +3513,7 @@ function syncGraphEdgeLabel(item,outline,anchorOverride,moving=false) {
  * dot itself stays a canvas shape with its place, target and click; only its
  * colour changes, and the breathing is a ring outside the canvas. */
 const DOT_PAINT={open:{fill:'#ffb81c',stroke:'#7a4b00'},asking:{fill:'#3b9eff',stroke:'#0b4a8f'}};
-const ASKING_PULSE_LIMIT=120, ASKING_WATCH_MS=4*60*60*1000;
+const ASKING_PULSE_LIMIT=120, ASKING_WATCH_MS=4*60*60*1000, ASKING_READ_MS=30000;
 const graphAsking={binding:'',positions:new Set(),leaving:new Set(),timer:0,attempts:0,failures:0,started:0,request:null,pulseTimer:0,layer:null};
 function graphAskingBinding() { return `${state.caseId}:${state.canvasId||0}:${state.caseGeneration}:${state.canvasGeneration}`; }
 // Only a same-pair group and a traced step are asked in the background.
@@ -3520,7 +3521,8 @@ function graphHitsAsking(hits) {
   const watch=graphAsking;
   if(!watch.positions.size&&!watch.leaving.size||watch.binding!==graphAskingBinding())return false;
   const asked=position=>watch.positions.has(position)||watch.leaving.has(position), step=`trace step:${state.canvasId||0}:`;
-  return (hits||[]).some(hit=>hit.kind==='trace'?asked(step+hit.anchor+':target')||asked(step+hit.anchor+':source')
+  return (hits||[]).some(hit=>hit.kind==='trace'
+    ?(hit.anchors||[hit.anchor]).some(anchor=>asked(step+anchor+':target')||asked(step+anchor+':source'))
     :!hit.kind&&hit.group_key!=null&&asked('pair group:'+hit.group_key));
 }
 function graphNodeAsking(model) {
@@ -3602,7 +3604,17 @@ function graphHasAskableDots() {
 function stopGraphAsking(clear) {
   const watch=graphAsking;
   clearTimeout(watch.timer);watch.timer=0;watch.request?.abort();watch.request=null;
-  if(clear&&(watch.positions.size||watch.leaving.size)) { watch.positions.clear();watch.leaving.clear();applyGraphAsking(); }
+  if(!clear)return;
+  if(watch.positions.size||watch.leaving.size) { watch.positions.clear();watch.leaving.clear();applyGraphAsking(); }
+  // No question is asked any more: no ring outlives its dot.
+  clearGraphAskingPulses();
+}
+// Another case or canvas: what the former one was asked is withdrawn at once, before its next graph.
+function resetGraphAsking() {
+  const watch=graphAsking;
+  stopGraphAsking(false);
+  watch.positions.clear();watch.leaving.clear();watch.binding='';
+  clearGraphAskingPulses();
 }
 /* Read the queue when a graph was drawn, a review card closed or a traced
  * step was sent for review, and keep reading only while the case has work
@@ -3610,7 +3622,7 @@ function stopGraphAsking(clear) {
 function watchGraphAsking(context=caseContext()) {
   const watch=graphAsking,binding=graphAskingBinding();
   if(!isCurrentCase(context))return;
-  if(watch.binding!==binding) { stopGraphAsking(false);watch.positions.clear();watch.leaving.clear();watch.binding=binding;clearGraphAskingPulses(); }
+  if(watch.binding!==binding) { resetGraphAsking();watch.binding=binding; }
   if(!graphHasAskableDots()) { stopGraphAsking(true);return; }
   watch.attempts=0;watch.failures=0;watch.started=Date.now();
   clearTimeout(watch.timer);watch.timer=setTimeout(()=>pollGraphAsking(context),300);
@@ -3628,17 +3640,23 @@ async function pollGraphAsking(context) {
     clearTimeout(watch.timer);watch.timer=setTimeout(()=>pollGraphAsking(context),wait);
   };
   let status;
+  // A read that never returns counts as a lost one.
+  const expiry=setTimeout(()=>request.abort(),ASKING_READ_MS);
   try { status=await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/decisions/status`,{signal:request.signal}); }
   catch(error) {
+    clearTimeout(expiry);
     if(watch.request!==request||!current())return;
     watch.request=null;
     // A dot is never left blue on a state that can no longer be read.
     if([401,403,404].includes(error?.status)||++watch.failures>=3)return stopGraphAsking(true);
     return again();
   }
+  clearTimeout(expiry);
   if(watch.request!==request||!current())return;
   watch.request=null;watch.failures=0;
-  const next=new Set((status.pending||[]).map(item=>`${item.domain} ${item.position}`));
+  // Import questions are queued too; they change no dot and keep no read going.
+  const asked=(status.pending||[]).filter(item=>item.domain==='pair'||item.domain==='trace');
+  const next=new Set(asked.map(item=>`${item.domain} ${item.position}`));
   const ended=[...watch.positions].filter(position=>!next.has(position));
   const drawn=state.lastGraph?.analysis_revision;
   const stale=!!status.analysis_revision&&!!drawn&&status.analysis_revision!==drawn;
@@ -3653,13 +3671,24 @@ async function pollGraphAsking(context) {
     if(busy)return again();
     // One read of the graph per answer. The fresh graph no longer holds an answered dot and starts
     // its own watch; a graph that still holds it shows it as left undecided.
-    try { await loadGraph(true,context); } catch(_) { /* The next graph load reads the queue again. */ }
+    try { await reloadGraphAfterAnswer(context); } catch(_) { /* The next graph load reads the queue again. */ }
     if(!current())return;
     watch.leaving.clear();applyGraphAsking();
-    if(!watch.timer&&status.busy)again();
+    if(!watch.timer&&asked.length)again();
     return;
   }
-  if(status.busy)again();
+  if(asked.length)again();
+}
+/* An answer written in the background replaces the facts in place: the graph,
+ * then the statistics, then the rows shown, each for the binding that asked.
+ * The reader owns the table query, so the screen is not withdrawn and the
+ * camera, selection and filters stay as the user left them. */
+async function reloadGraphAfterAnswer(context) {
+  await loadGraph(true,context,{tableQuery:'caller'});
+  if(!isCurrentCase(context))return;
+  try { await refreshStats(); } catch(_) { /* The header keeps its last numbers. */ }
+  if(!isCurrentCase(context))return;
+  try { await doSearch(state.search?.page||1,{refresh:true}); } catch(_) { /* The rows are read again with the next query. */ }
 }
 
 /* P0-3: a small dot at the amount's top-right corner marks an undecided
@@ -5160,6 +5189,8 @@ function appendGraphItems(graph, nodes, edges, currentNodes, currentEdges, chang
 }
 
 function renderGraph(rebinding = null, reconcileMembership = false, { restoringCanvas = false } = {}) {
+  // A relation or account this drawing takes away takes its ring along.
+  if (graphAsking.layer) scheduleGraphAskingPulses();
   closeEdgeTraceDialog(false);
   clearGraphLocateFeedback();
   clearGraphHover();
@@ -7383,8 +7414,9 @@ function traceDotEdgeHits(edges, pending) {
   if (!anchors.size) return hits;
   for (const edge of edges || []) {
     if (!edge || edge.kind === 'source_ledger') continue;
-    const anchor = (edge.ids || []).map(String).find(id => anchors.has(id));
-    if (anchor != null) hits.set(edgeKey(edge), [{ anchor, kind: 'trace' }]);
+    // The dot opens the first undecided step; every one of them keeps it blue while asked.
+    const found = (edge.ids || []).map(String).filter(id => anchors.has(id));
+    if (found.length) hits.set(edgeKey(edge), [{ anchor: found[0], kind: 'trace', ...(found.length > 1 ? { anchors: found } : {}) }]);
   }
   return hits;
 }
