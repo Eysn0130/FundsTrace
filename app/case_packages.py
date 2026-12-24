@@ -2638,7 +2638,7 @@ def _validate_package(content, directory):
                     from . import pdf_import, pdf_text_import, pdf_text_observations, table_import, table_archive
                     if suffix == ".dat" and parser_version in table_import.SUPPORTED_PROFILES:
                         suffix = ".txt"  # Read as text.
-                    if suffix in {".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm", ".docx"} and parser_version in table_import.SUPPORTED_PROFILES:
+                    if suffix in {".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm", ".docx", ".pdf"} and parser_version in table_import.SUPPORTED_PROFILES:
                         # Read by its leading bytes; the parser version records BIFF or XLSX.
                         suffix = ".xls" if parser_version in table_import.XLS_READER_PROFILES else ".xlsx"
                     pdf_profiles = {pdf_import.PROFILE: pdf_import, pdf_text_import.PROFILE: pdf_text_import,
