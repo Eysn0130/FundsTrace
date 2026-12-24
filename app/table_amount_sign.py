@@ -565,6 +565,7 @@ def _standing(facts, unlocated, proven):
                   for rows in groups]
         found, still, before, last_known = set(), set(), set(), None
         for rows in groups:
+            beside = {balance(fact) for fact in rows}
             for fact in rows:
                 above, last_known = last_known, last_known if balance(fact) is None else balance(fact)
                 if not fact.get("doubt") or fact["amount"] is None or (fact["path"], fact["row"]) in proven or fact.get("witness"):
@@ -575,8 +576,8 @@ def _standing(facts, unlocated, proven):
                         found.add((fact["path"], fact["row"]))
                         still.add(fact["row"])
                     continue
-                near = before | {balance(item) for item in rows if item is not fact} - {None}
-                if above is not None and (stands is None or stands == above and not near & {stands + amount, stands - amount}):
+                # No row but this one, for the amount is not zero, prints a balance its amount leads from.
+                if above is not None and (stands is None or stands == above and not {stands + amount, stands - amount} & (before | beside)):
                     still.add(fact["row"])
             before = {balance(item) for item in rows} - {None} or before
         # The rows that remain, with the place of each group and of each row found among them.
@@ -612,9 +613,10 @@ def _standing(facts, unlocated, proven):
             beside = {item["amount"] for item in rest[max(place - 1, 0):place + 1]}
             # The rows up to each balance that stood: one that may have moved leaves the others open too.
             stretches = [[]]
+            apart = len({*map(moment, rows)}) == len(rows)
             for fact in rows:
                 stretches[-1].append(fact)
-                if balance(fact) is not None and len({*map(moment, rows)}) == len(rows):
+                if balance(fact) is not None and apart:
                     stretches.append([])
             for stretch in stretches:
                 empty = [fact for fact in stretch if balance(fact) is None]
@@ -1916,8 +1918,9 @@ def decide(facts, unlocated):
     standing = _standing(facts, unlocated, proven)
     for region, members in regions.items():
         card = _card_region(members)
-        # One status code on every row tells none from another: the first asks what it means.
-        same_code = len(members) > 1 and members[0].get("state") and len({fact.get("state") for fact in members}) == 1
+        # One status code on every row tells none from another: the first that counts asks what it means.
+        same_code = (len(members) > 1 and members[0].get("state") and len({fact.get("state") for fact in members}) == 1
+                     and not any((fact["path"], fact["row"]) in standing for fact in members))
         for fact in members:
             if fact.get("doubt"):
                 # The row counts; the balances alone can settle its question.
@@ -1925,8 +1928,8 @@ def decide(facts, unlocated):
                     status_final[fact["path"], fact["row"]] = "counted"
                 elif (fact["path"], fact["row"]) in standing:
                     status_final[fact["path"], fact["row"]] = "void" if fact["doubt"] == "hold" else "pending"
-                elif same_code and fact is not members[0]:
-                    status_final[fact["path"], fact["row"]] = "counted"
+                elif same_code:
+                    status_final[fact["path"], fact["row"]] = "same", fact["state"]
         chain = {fact["row"]: chain_direction(fact, proven, liability=card) for fact in members
                  if fact["status"] != "other"}
 

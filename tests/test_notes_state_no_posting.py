@@ -377,6 +377,32 @@ def test_a_footnote_below_a_table_that_begins_with_its_summary_is_read_by_its_ow
         assert len(read(content([*table, [footnote, *[""] * 7]]))["rows"]) == left
 
 
+FOOT = ["交易时间", "本方账号", "对方账号", "对方户名", "收付标志", "交易金额", "凭证号", "交易渠道", "交易网点", "备注"]
+
+
+def footed(line):
+    """How many of three payments are booked above ``line``, the page's last."""
+    raw = io.StringIO()
+    csv.writer(raw).writerows([FOOT, *([f"2026-07-01 1{at}:00:00", OWN, PEER, "合成商行", way, amount, f"90{at}", "柜面", "合成支行", "货款"]
+                                       for at, (way, amount) in enumerate(MOVES[:3])), line])
+    plan = table_import.parse(raw.getvalue().encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
+    return plan["stats"]["ok"]
+
+
+@pytest.mark.parametrize("statement,booked", [
+    ("币种：美元", 0), ("本表币种为美元", 0), ("以上金额均为美元", 0), ("负数表示收入，正数表示支出", 0), ("本表各行均未入账", 0),
+    ("本表仅为付款申请，不作为到账依据", 0), ("上一笔交易已被拒绝", 0), ("以上第2行交易失败", 2), ("单位：万元", 0), ("本表金额以万元列示", 0)])
+def test_a_statement_alone_below_the_last_payment_holds_in_any_column_but_the_parties_own(statement, booked):
+    """The source writes it wherever its page has room, with or without a day; in the remark it may be a wrapped remark."""
+    for heading in ("对方户名", "收付标志", "凭证号", "交易渠道", "交易网点", "备注"):
+        line = [statement if name == heading else "" for name in FOOT]
+        expected = 3 if heading == "备注" else booked
+        assert (footed(line), footed(["2026-07-31", *line[1:]])) == (expected, expected), heading
+    # A name and a remark wrapped together, and a row that is a payment, state nothing.
+    assert footed(["", "", "", "有限公司", "", "", "", "", "", statement]) == 3
+    assert footed(["2026-07-01 15:00:00", OWN, PEER, "", "出", "5.00", "", "合计", statement, ""]) == 4
+
+
 def held(heading, values):
     plan = read(content([head("摘要", status=heading), *rows({}, status=values)]))
     return {number for number, (disposition, _) in outcomes(plan).items() if disposition != "accepted" and number > 1}
