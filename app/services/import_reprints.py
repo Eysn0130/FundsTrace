@@ -168,56 +168,88 @@ def _blocks(plan, groups, by_position, actual, records):
     return found
 
 
-def _copied(plan, incoming, by_position, actual, records, file_of, order, taken):
-    """``{position: position}``: rows of a table that one file states twice, the same in every cell (ruling of 2026-12-24).
-
-    The sheets of one workbook are read as two files are: rows of one own account that write the same under the same
-    headings are matched by their count, and a sheet adds what the others lack. Below another heading row of one
-    sheet, or without an own account, only a whole table says as much, and it has to list more than one row.
-    """
+def _tables_of(plan, by_position):
+    """``{(member, header row): [position]}`` of the upload's tables and ``{member: [header row]}``."""
     headed = {document["member_path"]: sorted(document.get("header_rows") or ()) for document in plan["documents"]}
     tables = defaultdict(list)
-    for group in incoming.values():
-        for row in group:
-            entry = plan["records"][row["_source_row"] - 1]
-            member = entry["member_path"]
-            tables[member, bisect_left(headed.get(member, ()), entry["source_row"])].append(row["_source_row"])
-    if len(tables) < 2:
-        return {}
-    said, whole = {}, {}
-    for (member, region), positions in tables.items():
-        for pos in positions:
-            # A row nothing in the upload is like was not read, and has no copy.
-            original = actual.get((member, records[pos].number)) if pos in records else None
-            if (cells := original_cells(original)) is not None and not records[pos].verified:
-                said[pos] = tuple(map(posting_prints.written, original[2][0])), cells[1], _facts(by_position[pos])
-        if positions and all(pos in said for pos in positions):
-            whole[member, region] = Counter(said[pos] for pos in positions)
-    found = {}
+    for pos in sorted(by_position):
+        entry = plan["records"][pos - 1]
+        headers = headed.get(entry["member_path"], ())
+        if index := bisect_left(headers, entry["source_row"]):
+            tables[entry["member_path"], headers[index - 1]].append(pos)
+    return tables, headed
 
-    def match(earlier, positions):
-        free = defaultdict(list)
-        for pos in earlier:
-            free[said[pos]].append(pos)
-        for pos in positions:
-            if pos not in taken and free[said[pos]]:
-                found[pos] = free[said[pos]].pop(0)
 
-    place = lambda table: (order.get(table[0], 0), *table)
-    firsts = defaultdict(list)
-    for table in sorted(whole, key=place):
-        lines = firsts[file_of(table[0]), frozenset(whole[table].items())]
-        if len(whole[table]) > 1 and lines:
-            match(sorted(tables[lines[0]]), sorted(tables[table]))
-        lines.append(table)
-    kept = defaultdict(list)
+def same_tables(plan, by_position, sheets_of):
+    """``{position: (position, note)}``: the rows of a table the upload holds twice, the same in every cell.
+
+    One of them counts, whatever its rows write (ruling of 2026-12-24, 14:17 and 15:49): it is told from the whole
+    table as the original writes it, before any row is compared. Two sheets, or files of one archive or folder, are
+    the same with all that stands above and below their rows. Below another heading of one sheet a table is the same
+    with its title, and has to list more than one kind of row. ``sheets_of(members)``: ``[(member, rows)]``, asked
+    only for tables whose rows were read alike.
+    """
+    tables, headed = _tables_of(plan, by_position)
+    row_of = lambda pos: plan["records"][pos - 1]["source_row"]
+    scope = lambda pos: by_position[pos].get("_occurrence_scope") or ""
+
+    def alike(groups):
+        """The groups of tables, each a list of ``(header row, positions)``, whose rows were read the same."""
+        found = defaultdict(list)
+        for name, parts in groups:
+            found[tuple((row_of(pos) - header, scope(pos), _facts(by_position[pos])) for header, positions in parts
+                        for pos in positions)].append((name, [pos for _, positions in parts for pos in positions]))
+        return [group for said, group in found.items() if len(group) > 1 and said]
+
     members = defaultdict(list)
-    for member, region in sorted(tables, key=place):
-        members[member] += [pos for pos in sorted(tables[member, region]) if pos in said and pos not in taken and by_position[pos].get("self_account")]
-    for member, positions in members.items():
-        file = file_of(member)
-        match(kept[file], [pos for pos in positions if pos not in found])
-        kept[file] += [pos for pos in positions if pos not in found]
+    for (member, header), positions in tables.items():
+        members[member].append((header, positions))
+    whole = alike(members.items())
+    parts = [[(name, positions) for name, positions in group if len({_facts(by_position[pos]) for pos in positions}) > 1]
+             for member in members if len(members[member]) > 1
+             for group in alike(((member, header), [(header, positions)]) for header, positions in members[member])]
+    wanted = {name for group in whole for name, _ in group} | {name[0] for group in parts for name, _ in group}
+    if not wanted:
+        return {}
+    said = {}
+
+    def written(rows, ordinals=()):
+        lines = [tuple("" if index in ordinals else (table._text(cell), getattr(cell, "formula", False), table._text(getattr(cell, "stored", None)))
+                       for index, cell in enumerate(line)) for line in rows]
+        # Blank lines and cells at the end say nothing.
+        lines = [line[:max((place + 1 for place, cell in enumerate(line) if cell and cell[0]), default=0)] for line in lines]
+        while lines and not lines[-1]:
+            lines.pop()
+        return lines
+
+    for member, rows in sheets_of(wanted):
+        said[member] = written(rows)
+        ends = [0]
+        for header in headed[member]:
+            ends.append(row_of(tables[member, header][-1]) if (member, header) in tables else header)
+        tail = written(rows[ends[-1]:])
+        for header, start, end in zip(headed[member], ends, ends[1:]):
+            above = written(rows[start:header])
+            # What closes the table before stands above the next one's title.
+            if start and tail and above[:len(tail)] == tail:
+                above = above[len(tail):]
+            ordinals = {index for index, cell in enumerate(rows[header - 1]) if table._norm(table._text(cell)) in overlap._ROW_ORDINAL}
+            while above and not above[0]:
+                above.pop(0)
+            said[member, header] = above, written(rows[header:end], ordinals)
+    found = {}
+    for groups, note in ((whole, "另一张表"), (parts, "前一张相同的表")):
+        for group in groups:
+            firsts = {}
+            for name, positions in group:
+                # An original that cannot be read again: every field read of so many rows, line by line, says as much.
+                if name not in said and len({_facts(by_position[pos]) for pos in positions}) < posting_prints.SECONDS_SHOWN:
+                    continue
+                kept = firsts.setdefault(repr(said.get(name)), positions)
+                for pos, first in zip(positions, kept):
+                    if pos != first and pos not in found and first not in found:
+                        found[pos] = first, (f"本行与同一次导入内{note}第{row_of(first)}行逐格相同，是同一张表再列一遍，"
+                                             "与该行是同一笔，不新增资金。")
     return found
 
 
@@ -240,14 +272,9 @@ def within(case, plan, incoming, by_position, actual, records, roles, file_of):
     if not groups:
         return {}
     number = lambda pos: records[pos].number
-    order = {entry["member_path"]: turn for turn, entry in enumerate(plan["members"])}
     links = _blocks(plan, groups, by_position, actual, records)
     notes = {pos: f"本行与同表第{number(kept)}行逐格相同，所在的整段在表内重复列出，与该行是同一笔，不新增资金。"
              for pos, kept in links.items()}
-    for pos, kept in _copied(plan, incoming, by_position, actual, records, file_of, order, links).items():
-        links[pos] = kept
-        notes[pos] = (f"本行与同一文件内{'另一张表' if records[pos].member != records[kept].member else '前一张相同的表'}第{number(kept)}行"
-                      "逐格相同，是同一张表再列一遍，与该行是同一笔，不新增资金。")
     alike, holders = {}, set()
     for group in groups:
         found = defaultdict(list)

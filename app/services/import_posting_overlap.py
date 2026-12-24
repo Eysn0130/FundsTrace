@@ -2374,6 +2374,24 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         if row.get("currency") and (row.get("payer_account") or row.get("payee_account")
                                     or row.get("payer_name") or row.get("payee_name")):
             incoming[_key(row)].append(row)
+    # A table the upload holds twice is one table: its second copy follows the first, which is compared alone.
+    def sheets_of(members):
+        try:
+            with snapshot({**session, "source_state": session.get("source_state", "retained")}, snapshot=True) as stream, \
+                    table.table_structure_reading.reading(
+                        table.table_structure_reading.structured(readings) and table.table_structure_reading.session_reading(max(
+                            table.table_structure_reading.POLICIES.index(readings[table.table_structure_reading.RECEIPT_KEY]) + 1, 2)),
+                        session.get("filename") or ""), table.historical_cell_reading(not table.cell_read(readings)):
+                return [(path, sheet["rows"]) for path, sheet in _registered_sheets(
+                    stream, session["suffix"], plan["profile"], members, decoded, readings=readings, unreadable=set()) if path in members]
+        except (ServiceError, table.TableImportError, ValueError, OSError, BadZipFile):
+            return []
+
+    readings = table.source_readings(plan)
+    bound = plan.get("_trial_occurrence_links", {}).keys()
+    twice = import_reprints.same_tables(plan, {row["_source_row"]: row for row in rows if row["_source_row"] not in bound}, sheets_of)
+    for key, group in list(incoming.items()):
+        incoming[key] = [row for row in group if row["_source_row"] not in twice]
     if not incoming:
         return set()
     args = [list(x) for x in zip(*incoming)]
@@ -2484,7 +2502,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     shared = import_reprints.shared(plan, incoming, by_position, file_of) if container or evidence else []
     restated = import_reprints.restated(plan, incoming, by_position, file_of)
     sheets = import_reprints.sheets(plan, incoming, file_of)
-    if not collisions and not similar and not shared and not restated and not sheets and not import_reprints.read_otherwise(case, plan, excluded):
+    if not twice and not collisions and not similar and not shared and not restated and not sheets and not import_reprints.read_otherwise(case, plan, excluded):
         return set()
     members = {m["member_path"]:m["sha256"] for m in plan["members"]}
     docs = {d["member_path"]:d for d in plan["documents"]}
@@ -2677,6 +2695,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
 
     compared = {key: [row for row in group if row["_source_row"] not in barred] for key, group in incoming.items()}
     prints = import_reprints.within(case, plan, compared, by_position, actual, collision_records, roles, file_of)
+    prints.update(twice)
     moved = set()
     prints.update(import_reprints.told_twice(
         plan, restated, by_position, collision_records, numbers_of, prints.keys() | barred, moved))
@@ -3881,6 +3900,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         details["reason"] = (details.get("reason", "") + " " + reason).strip()
     # What nothing tells to be a registered posting, nor to be another, counts and is asked beside it. A row of the
     # same original read another way is that row and stays out, and so does one whose registered row cannot be read.
+    answered = set()
     for pos in sorted(held & undecided):
         if (pos in hold_reasons
                 or pos in plan.get("_card_conflict_notes", {}) or pos in plan.get(_REFERENCE_HOLDS, {})):
@@ -3901,6 +3921,16 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             details = plan["records"][pos - 1]["details"]
             details["reason"] = (details.get("reason", "") + " " + (
                 "本案已登记来源有一笔各栏全部相同的流水，是同一笔的另一份导出，不新增资金。")).strip()
+            continue
+        # So is a row of another file of this upload: each stands for one row of a file.
+        peer = next((other["_source_row"] for other in incoming.get(_key(row), ())
+                     if (at := other["_source_row"]) not in held and at not in prints
+                     and file_of(collision_records[at].member) != path and (path, at) not in answered
+                     and import_reprints.same_facts(other, row) and (own is None or (theirs := numbers_of(at)) is None
+                                                                     or _shared_relation(own, theirs) == "same")), None)
+        if peer is not None:
+            answered.add((path, peer))
+            prints[pos] = peer, "同一次导入的另一份文件有一行各栏全部相同，是同一笔的另一份导出，不新增资金。"
             continue
         if not container and not evidence:
             plan.setdefault("_card_posting_keys", {})[pos] = (
