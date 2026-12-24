@@ -125,6 +125,243 @@ def test_window_token_is_required_and_a_new_page_takes_over_only_by_binding(kb):
     assert kb.post(P + "/status", json={"case": "7", "session": session, "seq": 0}).status_code == 409
 
 
+def test_a_page_that_left_gives_the_library_to_the_next_background_bind(kb):
+    background = lambda window, case, request: kb.post(P + "/bind", json={
+        "window": window, "generation": 0, "request": request, "case": case, "scope": "case", "background": True}).json()
+    first, second, third = open_page(kb), open_page(kb), open_page(kb)
+    held = background(first, "7", 1)
+    assert held["allowed"] and background(second, "8", 1) == {"allowed": False, "busy": True}
+    # Only the page that holds the library can give it back.
+    kb.post(P + "/leave", json={"window": second}).raise_for_status()
+    assert background(second, "8", 2) == {"allowed": False, "busy": True}
+    # A reload of the same case carries the binding on; another case gets its own.
+    kb.post(P + "/leave", json={"window": first}).raise_for_status()
+    assert background(second, "7", 3) == held
+    assert background(third, "8", 1) == {"allowed": False, "busy": True}
+    kb.post(P + "/leave", json={"window": second}).raise_for_status()
+    taken = background(third, "8", 2)
+    assert taken["allowed"] and taken["page_binding"] != held["page_binding"]
+    # What the old page still had under way does not take its word back.
+    status = {"case": "8", "scope": "case", "page_binding": taken["page_binding"],
+              "session": kb.service.active["session"], "seq": 0}
+    kb.post(P + "/leave", json={"window": third}).raise_for_status()
+    kb.post(P + "/status", json=status).raise_for_status()
+    assert background(second, "7", 4)["allowed"]
+
+
+SAID = "合同 QH-SY-01 价款为人民币 500.00 元。"
+
+
+def ask_of(kb, case, digit, *, connect=True):
+    """A question of the conversation of `case`: a function that sends one step of it."""
+    ticket = home_ticket(kb, digit * 36, case=case) if connect else {
+        "id": digit * 36, "case": case, "case_key": f"{case}-{kb.cases[case]}", "scope": "case", "binding": "0" * 64}
+
+    def send(op, **more):
+        return kb.post(P + "/home", headers={"x-ftkb-owner": "desktop-main"}, json={
+            **ticket, "op": op, "model": "9b", "question": "合同 QH-SY-01 价款多少？", "skipped": 0, **more}).json()
+    return send
+
+
+def stock(case):
+    from knowledge_fixtures import document
+    root, head = paths.case_root(case), "edition-000000000001"
+    folder = root / head
+    folder.mkdir()
+    doc = document(folder, 1, "SYN.txt", f"合成说明\n{SAID}".encode())
+    engine.write(folder / "view.json", {"documents": [doc], "pages": [], "graph": {"nodes": [], "edges": []}})
+    engine.write(folder / "binding.json", {"kb": "syn", "mcp": "/mcp/syn", "bearer": "syn"})
+    engine.write(root / "current.json", dict(library.state(root), head=head, sequence=1, lineage=[head]))
+
+
+def settle(kb):
+    for _ in range(400):
+        if not kb.service.task["busy"]:
+            return
+        time.sleep(0.05)
+    raise AssertionError("The question did not end")
+
+
+def page_works(kb, case, session):
+    return kb.post(P + "/status", json={"case": case, "session": session, "seq": 0}).status_code == 200
+
+
+def held(case):
+    """Whether this service still owns the case's library."""
+    try:
+        library.own(paths.case_root(case)).close()
+    except RuntimeError:
+        return True
+    return False
+
+
+def test_a_question_connects_its_own_case_and_leaves_the_other_windows_page_alone(kb, monkeypatch):
+    panel_worker(kb, monkeypatch, f"answer:{SAID}")
+    # No page has bound anything: the first question opens the case's library itself.
+    ask_of(kb, "8", "1")
+    stock("8")
+    window, page = opened(kb, "7")
+    ask = ask_of(kb, "8", "2")
+    assert page_works(kb, "7", page["session"])
+    assert ask("start") == {"busy": True}
+    # A question of another case waits its turn; the pages go on, also when one is opened again.
+    assert "另一个案件" in ask_of(kb, "7", "3")("start")["text"]
+    assert "正在处理" in ask_of(kb, "8", "4")("start")["text"]
+    page = bind(kb, window, request=2).json()
+    settle(kb)
+    answer = ask("status")
+    assert "500.00" in answer["text"] and answer["references"]
+    assert home_ticket(kb, "2" * 36, case="8")["binding"] == answer["binding"]
+    assert page_works(kb, "7", page["session"])
+    # A deleted case is let go at once.
+    assert held("8")
+    kb.cases.pop("8")
+    kb.service.case_deleted("8")
+    assert set(kb.service.held) == {"7"} == set(kb.service.desks)
+    assert "案件已变更" in ask("status")["text"] and page_works(kb, "7", page["session"])
+
+
+@pytest.mark.parametrize("move", ["through", "same case, then away", "home, then away", "reload", "delete", "general"])
+def test_nothing_a_page_does_stops_the_question_of_another_conversation(kb, monkeypatch, move):
+    release = threading.Event()
+    panel_worker(kb, monkeypatch, f"answer:{SAID}", harness=release)
+    ask_of(kb, "8", "1")
+    stock("8")
+    window, _ = opened(kb, "8" if move == "same case, then away" else "7")
+    ask = ask_of(kb, "8", "2")
+
+    def act(step):
+        if move == "delete":
+            if step:
+                kb.cases.pop("7")
+                kb.service.case_deleted("7")
+            return
+        cases = {"through": ["8", "7"], "same case, then away": ["7", "8"], "home, then away": ["", "7"],
+                 "reload": ["7", "7"], "general": ["7", "7"]}[move]
+        for n, case in enumerate(cases):
+            scope = {"scope": "general"} if move == "general" and not n else {}
+            bind(kb, window, case, request=10 + 10 * step + n, **scope)
+
+    # While the review environment is checked, while the answer is written, and before it is collected.
+    assert ask("start") == {"busy": True}
+    act(0)
+    release.set()
+    kb.service.harness_check["thread"].join(20)
+    assert ask("status") == {"busy": True} and kb.service.task["home_id"] == "2" * 36
+    act(1)
+    assert held("8")
+    settle(kb)
+    if move != "delete":
+        act(2)
+    assert "500.00" in ask("status")["text"]
+
+
+def test_an_uncollected_answer_survives_questions_of_other_cases(kb, monkeypatch):
+    panel_worker(kb, monkeypatch, f"answer:{SAID}")
+    kb.cases["9"] = "2026-01-09"
+    for case, digit in ("8", "1"), ("9", "2"):
+        ask_of(kb, case, digit)
+        stock(case)
+    first = ask_of(kb, "8", "3")
+    assert first("start") == {"busy": True}
+    settle(kb)
+    second = ask_of(kb, "9", "4")
+    # What is left of an old question neither connects a library nor disturbs one.
+    stale = {"text": service_module.STALE_QUESTION}
+    assert first("cancel", id="5" * 36) == stale
+    opened(kb, "7")
+    assert ask_of(kb, "7", "6", connect=False)("status") == stale and "7" not in kb.service.desks
+    assert second("start") == {"busy": True}
+    assert "500.00" in first("status")["text"]
+    settle(kb)
+    assert "500.00" in second("status")["text"]
+
+
+def test_a_case_created_again_with_the_same_id_gets_nothing_of_the_old_question(kb, monkeypatch):
+    panel_worker(kb, monkeypatch, f"answer:{SAID}")
+    ask_of(kb, "8", "1")
+    stock("8")
+    old = home_ticket(kb, "2" * 36, case="8")
+    assert ask_of(kb, "8", "2")("start") == {"busy": True}
+    # A worker that is only being started still shares the library's lock on macOS and Linux.
+    for _ in range(400):
+        if kb.service.task.get("process"):
+            break
+        time.sleep(0.01)
+    assert kb.service.task.get("process")
+    kb.cases["8"] = "2026-12-05T08:00:00"
+    kb.service.case_deleted("8")
+    assert not kb.service.task["busy"] and "8" not in kb.service.held
+    ask = ask_of(kb, "8", "2", connect=False)
+    assert "案件已变更" in ask("status", **old)["text"]
+    assert ask("status", binding=old["binding"]) == {"text": service_module.STALE_QUESTION}
+    assert home_ticket(kb, "2" * 36, case="8")["binding"] != old["binding"]
+    assert library.state(paths.case_root("8"))["sequence"] == 0
+    # The new case asks the same: nothing of the deleted case's originals is found.
+    fresh = ask_of(kb, "8", "2")
+    assert "还没有原文" in fresh("start")["text"] and "references" not in fresh("status")
+    # A library that could not be moved away is refused, not read.
+    kb.cases["8"] = "2026-12-06T08:00:00"
+    kb.service.desks.clear()
+    refused = kb.service.home({**old, "op": "catalog", "case_key": f"8-{kb.cases['8']}"})
+    assert "已删除的案件" in refused["text"] and "binding" not in refused
+
+
+def test_a_publication_keeps_its_library_while_pages_and_questions_come_and_go(kb, monkeypatch):
+    window, bound = opened(kb, "7")
+    ticket = plan(kb, bound).json()["ticket"]
+    fake_worker(monkeypatch, 'import json,time;print(json.dumps({"event":"loading"}),flush=True);time.sleep(60)')
+    assert kb.post(P + "/upload", json=upload_body(bound, ticket)).json() == {"started": True}
+    wait(kb, bound, lambda s: s.get("event") == "loading" and kb.service.task.get("process"))
+    settled, reconcile = [], service_module.staging_files.reconcile
+    monkeypatch.setattr(service_module.staging_files, "reconcile",
+                        lambda root, operation=None: settled.append((root.name, operation)) or reconcile(root, operation))
+    for request, case in enumerate(["8", "7", "8"], 2):
+        kb.post(P + "/bind", json={"window": window, "generation": 0, "request": request, "case": case,
+                                   "scope": "case", "background": True}).raise_for_status()
+        home_ticket(kb, "1" * 36, case="7")
+        assert held("7") and kb.service.task["busy"]
+    assert ("7", None) not in settled
+    process = kb.service.task["process"]
+    kb.cases.pop("7")
+    kb.service.case_deleted("7")
+    assert process.wait(timeout=10) is not None and "7" not in kb.service.held
+
+
+def test_a_library_that_could_not_be_settled_is_not_kept(kb, monkeypatch):
+    opened(kb, "7")
+
+    def unreadable(*_):
+        raise OSError("SYN")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service_module.staging_files, "reconcile", unreadable)
+        assert not kb.service.home({"op": "catalog", "id": "3" * 36, "case": "8", "case_key": f"8-{kb.cases['8']}",
+                                    "scope": "case"})["enabled"]
+    assert "8" not in kb.service.held and not held("8")
+    home_ticket(kb, "3" * 36, case="8")
+
+
+def test_a_question_first_still_tells_the_page_what_was_left_unfinished(kb, monkeypatch):
+    opened(kb, "8")
+    kb.service.close()
+    left = {"discarded": 1, "retained": 0}
+    monkeypatch.setattr(service_module.staging_files, "reconcile",
+                        lambda root, operation=None: left if root.name == "8" else {"discarded": 0, "retained": 0})
+    kb.service = service_module.KnowledgeService(kb.service.engine, kb.service.models, kb.service.case_lookup)
+    service = kb.service
+    ask = {"op": "catalog", "id": "7" * 36, "case": "8", "case_key": f"8-{kb.cases['8']}", "scope": "case"}
+    assert service.home(ask)["enabled"]
+    service.open_page()
+    window = next(iter(service.issued))
+    page = {"window": window, "generation": 0, "case": "8", "scope": "case"}
+    assert service.bind({**page, "request": 1})["interrupted"] == left
+    assert service.bind({**page, "request": 2})["interrupted"] is None
+    # Nothing connects again once the service is closing.
+    service.close()
+    assert "enabled" not in service.home(ask) and not service.held
+
+
 def test_cross_case_requests_are_refused(kb):
     window, first = opened(kb, "7")
     session = first["session"]
@@ -529,27 +766,24 @@ def test_a_question_that_ended_without_an_answer_tells_the_panel_why(kb):
     opened(kb, "7")
     service = kb.service
     key = "1" * 8 + "-0000-0000-0000-" + "1" * 12
-    session = service.active["session"]
-    seq = service.current(session, service.workspaces["case"])["sequence"]
     status = {**home_ticket(kb, key), "op": "status"}
     for reason, text in [("harness_exit", service_module.ASK_FAILED["harness_exit"]),
                          ("no_evidence", service_module.ASK_FAILED["no_evidence"]),
                          ("other", "本次查询未能完成，没有可核对的答复。"), (None, "本次查询未能完成，没有可核对的答复。")]:
-        service.task.clear()
-        service.task.update(home_id=key, session=session, scope="case", seq=seq, busy=False, event="failed",
-                            **({"reason": reason} if reason else {}))
+        service.desks["7"]["asked"][key] = dict(scope="case", seq=0, busy=False, event="failed",
+                                                **({"reason": reason} if reason else {}))
         assert service.home(status) == {"text": text}
     assert "模型仍在加载" in service_module.ASK_FAILED["harness_exit"]
 
 
 @pytest.mark.parametrize("failure", [OSError, ValueError, KeyError])
-def test_home_refuses_unreadable_original_and_old_answer_after_rebinding(kb, monkeypatch, failure):
-    window, first = opened(kb)
+def test_home_refuses_unreadable_original_and_the_answer_of_a_recreated_case(kb, monkeypatch, failure):
+    opened(kb)
     service = kb.service
     key = "a" * 36
     status = {**home_ticket(kb, key), "op": "status"}
-    service.task.update(home_id=key, session=first["session"], scope="case", seq=0, busy=False,
-                        answer={"ids": ["d"], "text": "SYN-RAW", "positions": {}, "blocked": False, "model": "9b"})
+    task = service.desks["7"]["asked"][key] = dict(scope="case", seq=0, busy=False, answer={
+        "ids": ["d"], "text": "SYN-RAW", "positions": {}, "blocked": False, "model": "9b"})
     headers = {"x-ftkb-owner": "desktop-main"}
 
     def poll(**patch):
@@ -563,21 +797,21 @@ def test_home_refuses_unreadable_original_and_old_answer_after_rebinding(kb, mon
         refused = {"text": "未找到可核对的原件，或文件内容已改变。"}
         assert poll() == refused
         m.setattr(library, "snapshot", lambda *_: {"documents": [{"id": "d"}]})
-        m.setattr(service, "current", lambda *_: {"head": "edition-test", "sequence": 0})
+        m.setattr(service, "_version", lambda *_: {"head": "edition-test", "sequence": 0})
         assert poll() == {"text": "查证请求已经失效。"}
         status.update(home_ticket(kb, key))
-        service.task["answer"]["head"] = "edition-test"
+        task["answer"]["head"] = "edition-test"
         m.setattr(service_module.materials, "reread", unreadable)
         assert poll() == refused
         assert poll(op="SYN-RAW") == {"text": "无效操作。"}
-    assert bind(kb, window, "8", request=2).json()["allowed"]
-    assert poll()["enabled"] is False
-    assert bind(kb, window, "7", request=3).json()["allowed"]
+    service.case_deleted("7")
+    assert poll() == {"text": "查证请求已经失效。"}
+    home_ticket(kb, key)
     assert poll() == {"text": "查证请求已经失效。"}
     assert "SYN-RAW" not in service.journal.read_text("utf8")
 
 
-def panel_worker(kb, monkeypatch, mode):
+def panel_worker(kb, monkeypatch, mode, *, harness=None):
     def spawn(payload):
         command = [sys.executable, "-c", "import sys; sys.path.insert(0, 'tests'); "
                    "from knowledge_fixtures import question_worker; question_worker(*sys.argv[1:])",
@@ -588,7 +822,8 @@ def panel_worker(kb, monkeypatch, mode):
         proc.stdin.close()
         return proc
 
-    kb.service.harness = {"node": "syn", "profile": app_paths.ROOT / "desktop/review-runtime/profile"}
+    found = {"node": "syn", "profile": app_paths.ROOT / "desktop/review-runtime/profile"}
+    kb.service.harness = (lambda: harness.wait(8) and found) if harness else found
     monkeypatch.setattr(service_module, "spawn_worker", spawn)
 
 
@@ -721,7 +956,7 @@ def test_a_question_waits_for_the_first_harness_check_without_blocking_the_page(
     finally:
         release.set()
     kb.service.harness_check["thread"].join(20)
-    if ending == "ready":
+    if ending in ("ready", "reopened"):
         assert home("status") == {"busy": True}
         assert begun[0]["harness"] == {"node": "syn"} and begun[0]["question"] == "SYN question"
     elif ending == "absent":
@@ -731,9 +966,9 @@ def test_a_question_waits_for_the_first_harness_check_without_blocking_the_page(
             home("status")
     elif ending == "cancelled":
         assert home("status") == {"text": service_module.STALE_QUESTION}
-    if ending != "ready":
+    if ending not in ("ready", "reopened"):
         assert not begun
-    assert not kb.service.waiting and checks == [1]
+    assert not kb.service.desks["7"]["waiting"] and checks == [1]
     if ending == "cancelled":
         # A later question checks again instead of taking what a withdrawn one left behind.
         ticket = home_ticket(kb, "e" * 36)
@@ -752,7 +987,7 @@ def test_a_waiting_question_is_dropped_when_it_is_refused(kb, monkeypatch):
                                 "skipped": 0}) == {"busy": True}
         kb.service.task = {"busy": True, "event": None}
         assert "正在处理" in kb.service.home({**ticket, "op": "status"})["text"]
-        assert not kb.service.waiting
+        assert not kb.service.desks["7"]["waiting"]
     finally:
         release.set()
         kb.service.task = {"busy": False, "event": None}
@@ -776,7 +1011,7 @@ def test_panel_refuses_an_unreadable_snapshot_on_the_second_check(kb, monkeypatc
     assert "SYN" not in kb.service.journal.read_text("utf8")
 
 
-def test_panel_delayed_start_cannot_claim_a_different_session_or_edition(kb, monkeypatch):
+def test_panel_delayed_start_cannot_claim_a_different_question_or_edition(kb, monkeypatch):
     from knowledge_fixtures import edition
 
     window, first = opened(kb)
@@ -796,8 +1031,9 @@ def test_panel_delayed_start_cannot_claim_a_different_session_or_edition(kb, mon
     assert bind(kb, window, "8", generation=1, request=2).json()["allowed"]
     rebound = bind(kb, window, "7", generation=2, request=3).json()
     assert first["session"] != rebound["session"]
-    assert kb.post(P + "/home", headers=headers, json=start).json() == refused
+    # The question belongs to the case and its edition, whatever the page opened meanwhile.
     fresh = home_ticket(kb, request["id"])
+    assert fresh["binding"] == before["binding"]
     for patch in ({"scope": "general"}, {"id": "2" * 36}, {"binding": None}, {"binding": "0" * 64}):
         assert kb.post(P + "/home", headers=headers, json={**start, **fresh, **patch}).json() == refused
     monkeypatch.setattr(library, "verify_candidate", lambda *args, **kw: None)
@@ -932,7 +1168,8 @@ def test_saved_document_link_needs_a_new_click_and_cannot_move_to_another_case(k
     assert kb.post(P + "/bind", json=click).status_code == 409
     click["request"] = 3
     assert kb.post(P + "/bind", json=click).status_code == 409
-    assert kb.post(P + "/home", headers=headers, json=status).json() == {"text": "查证请求已经失效。"}
+    # The answer is still this conversation's; opening its link takes the page's own binding.
+    assert kb.post(P + "/home", headers=headers, json=status).json() == answer
     follow = kb.post(P + "/bind", json={**click, "page_binding": rebound["page_binding"]}).json()
     assert follow["source"] == doc["id"] and "sourceBlock" not in follow
 

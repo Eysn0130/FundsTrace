@@ -50,13 +50,14 @@ SAME_PAIR = {
     "M3-batch": (2, "200.00", 1), "M3-batch-full": (2, "200.00", 0), "M3-batch-text": (2, "200.00", 1),
     "M3-generic": (2, "200.00", 1), "M3-cross-generic": (6, "204.00", 1), "M3-cross-channel": (6, "204.00", 1),
     "M3-cross-control": (6, "204.00", 1), "M3-cross-full": (8, "404.00", 0),
-    # M4: a summary naming another payment's serial speaks against the pair the numbers chose.
+    # M4: a summary naming another payment's serial says nothing against the pair the serial column chose (v34):
+    # M4-cross folds the pair of one serial, the 15th, though the payment's note names the receipt of the 20th.
     "M4-window": (4, "80.00", 1), "M4-window-control": (4, "80.00", 1),
-    "M4-cross": (7, "304.00", 1), "M4-cross-control": (6, "204.00", 0),
+    "M4-cross": (6, "204.00", 0), "M4-cross-control": (6, "204.00", 0),
     # M5: a number is counted on the whole relation, records other rules settled included.
     "M5-repeat": (7, "304.00", 1), "M5-full": (9, "504.00", 0), "M5-control": (7, "304.00", 1),
-    # M6: a coded summary the other ledger writes on another record points there.
-    "M6-wait": (7, "304.00", 1), "M6-control": (6, "204.00", 0),
+    # M6: nor does a coded summary the other ledger writes on another record (v34).
+    "M6-wait": (6, "204.00", 0), "M6-control": (6, "204.00", 0),
     # M7: a minute as written is the whole minute; fractions of a second count.
     "M7-minute": (3, "300.00", 1), "M7-inside": (3, "300.00", 1), "M7-outside": (3, "300.00", 1),
     "M7-120p8": (2, "200.00", 1), "M7-121": (2, "200.00", 1),
@@ -68,7 +69,9 @@ SAME_PAIR = {
     "M9-latin": (2, "200.00", 1), "M9-ascii": (2, "200.00", 1),
     # S1: a far record of the other basis widens nothing near.
     "S1-offset": (3, "300.00", 0), "S1-control": (3, "300.00", 0),
-    "edge-east-120": (3, "300.00", 1), "edge-east-121": (3, "300.00", 1), "edge-west-120": (3, "300.00", 1),
+    # The balance falls from 701 to 601 with the row that says 冲正: it takes back the receipt before it, and
+    # neither counts (maintainer, 2026-12-24).
+    "edge-east-120": (1, "100.00", 0), "edge-east-121": (1, "100.00", 0), "edge-west-120": (3, "300.00", 1),
     "edge-west-121": (3, "300.00", 1), "edge-date-reversal": (3, "300.00", 1), "edge-clock-reversal": (3, "300.00", 1),
 }
 
@@ -91,6 +94,16 @@ def test_same_pair_counts(client, make_case, case):
     assert state(client, cid) == SAME_PAIR[case]
 
 
+@pytest.mark.parametrize("case", ["edge-east-120", "edge-east-121"])
+def test_a_reversal_whose_original_is_not_in_the_table_waits_with_both(client, make_case, case):
+    """The same files, but the balance rises to 801: the row took back another payment, not the receipt."""
+    cid = make_case(f"SYN fourth orphan {case}")
+    for name, digest in DATA["cases"][case].items():
+        header, body = DATA["files"][digest]
+        register(client, cid, (name, (DATA["headers"][header] + "\n" + body.replace(",601,CNY,REV-", ",801,CNY,REV-")).encode()))
+    assert state(client, cid) == (3, "300.00", 1)
+
+
 @pytest.mark.parametrize("case,serial", [("M4-window", "SYN-P001"), ("M7-cross-ms", "SYN-LOCAL1")])
 def test_two_records_of_two_transfers_are_two_on_the_canvas(client, make_case, case, serial):
     """The reviewer's selections: the two rows are two transfers, drawn as two."""
@@ -105,8 +118,10 @@ def test_two_records_of_two_transfers_are_two_on_the_canvas(client, make_case, c
 TRACE = {
     ("T1-target-near", "SYN-ANCHOR", "target"): ("pending", None, None),
     ("T1-source-near", "SYN-ANCHOR", "source"): ("pending", None, None),
-    ("T1-target-far", "SYN-ANCHOR", "target"): ("proven", 95, None),
-    ("T1-source-far", "SYN-ANCHOR", "source"): ("proven", 95, None),
+    # The account's own ledger holds no record of the anchor, only another's does: not three minutes, nor any time
+    # between the two, tell when its money came or went (trace-window-v22).
+    ("T1-target-far", "SYN-ANCHOR", "target"): ("pending", None, None),
+    ("T1-source-far", "SYN-ANCHOR", "source"): ("pending", None, None),
     **{(case, anchor, direction): expected
        for case, expected in (("T2-minute", ("pending", None, None)), ("T2-inside", ("pending", None, None)),
                               ("T2-precise", ("proven", 100, "100.00")), ("T3-empty", ("pending", None, None)),

@@ -18,7 +18,7 @@ const MEMORY_FLOOR = 14 * GiB;
 const ERROR_CODES = Object.freeze(['NETWORK', 'CHECKSUM', 'ENOSPC', 'IO']);
 // IMPORT_PARTIAL: some chosen files were imported and others were rejected.
 const IMPORT_CODES = Object.freeze(['IMPORTED', 'IMPORT_UNKNOWN', 'IMPORT_MISMATCH', 'ENOSPC', 'IO', 'IMPORT_PARTIAL']);
-const SNAPSHOT_KEYS = Object.freeze(['phase', 'percent', 'auto', 'errorCode', 'importCode', 'ready', 'total']);
+const SNAPSHOT_KEYS = Object.freeze(['phase', 'percent', 'auto', 'errorCode', 'importCode', 'ready', 'total', 'files']);
 // Below the memory floor the whole feature is unsupported and reports only this.
 const UNSUPPORTED = Object.freeze({ phase: 'unsupported' });
 const DEFAULTS = Object.freeze({
@@ -214,6 +214,8 @@ function modelService({ enabled = true, manifest, manifestFile, directory, total
   const supported = enabled && !lowMemory;
   const files = supported ? list.files.map(entry => ({ entry, ready: false, written: 0 })) : [];
   const totalBytes = files.reduce((sum, file) => sum + file.entry.bytes, 0);
+  // The registered names and sizes, for the user to see what will be downloaded.
+  const listing = files.map(({ entry }) => ({ name: entry.name, bytes: entry.bytes }));
   const lifetime = new AbortController();
   const target = entry => path.join(directory, entry.name);
   const partPath = entry => path.join(directory, `${entry.name}.part`);
@@ -231,7 +233,7 @@ function modelService({ enabled = true, manifest, manifestFile, directory, total
   function snapshot() {
     if (enabled && lowMemory) return { ...UNSUPPORTED };
     return { phase, percent: enabled ? percent() : 0, auto: enabled && auto(),
-      errorCode, importCode, ready: files.filter(file => file.ready).length, total: files.length };
+      errorCode, importCode, ready: files.filter(file => file.ready).length, total: files.length, files: listing };
   }
   function emit() {
     clearTimeout(notifyTimer); notifyTimer = undefined;

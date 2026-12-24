@@ -25,7 +25,7 @@ def mount_entry(app):
 
 
 def attach(app, service):
-    for name, handler in (("bind", service.bind), ("status", service.status), ("cancel", service.cancel),
+    for name, handler in (("bind", service.bind), ("leave", service.leave), ("status", service.status), ("cancel", service.cancel),
                           ("source", service.source), ("reading", service.reading),
                           ("organize", service.organize), ("draft", service.save_draft), ("note", service.note),
                           ("versions", service.versions), ("export", service.export),

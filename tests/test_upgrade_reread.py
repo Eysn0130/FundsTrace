@@ -1913,7 +1913,8 @@ def test_two_rows_once_taken_for_a_reversal_by_their_number_count_again_and_are_
                                                        ("5.00", "支", "SYN-LONG-8")]))
     cid = make_case("Synthetic number without evidence")
     with monkeypatch.context() as former:
-        former.setattr(table_amount_sign._Ledger, "reverses", lambda self, first, second: True)
+        former.setattr(table_amount_sign, "_reversal_pairs", lambda facts, ledgers, taken=(), doubts=None: {
+            (fact["path"], fact["row"]): 5 - fact["row"] for fact in facts if fact["number"] == "SYN-LONG-7"})
         former.setattr(table_amount_sign, "READING", "amount-sign-reading-v4")
         load(client, cid, text)
     before = facts(database, cid)
@@ -1985,15 +1986,17 @@ def _records(database, cid):
         [cid])]
 
 
-def test_generation_6_turns_two_differing_first_tier_accounts_pending(client, database, make_case, monkeypatch):
+def test_two_differing_first_tier_accounts_still_count_after_the_re_read(client, database, make_case, monkeypatch):
     text = ("交易时间,交易账号,本端账号,对方账号,交易金额,收付标志,币种\n"
             "2026-03-01 10:00:00,000101,000909,000202,100.00,收,CNY\n"
             "2026-03-01 11:00:00,000101,000101,000303,30.00,支,CNY\n")
     cid = _imported_before_identity_reading(client, database, make_case, monkeypatch, "Synthetic two own accounts", text)
     assert counted(client, cid) == (2, "130.00")
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
-    assert counted(client, cid) == (1, "30.00")
-    assert [reason for _no, _disposition, reason in _records(database, cid)] == ["conflicting_field", "transaction_valid"]
+    # Generation 6 alone turned the row with two own numbers pending; since
+    # generation 35 it counts under the first heading and is only marked.
+    assert counted(client, cid) == (2, "130.00")
+    assert [reason for _no, _disposition, reason in _records(database, cid)] == ["transaction_valid", "transaction_valid"]
     assert status(client, cid)["revert_available"] is True
 
 
@@ -2140,6 +2143,33 @@ def test_memory_failure_keeps_the_case_and_retries_one_original_at_a_time(
     assert database.q_raw("select current_setting('threads') n") == [{"n": 3}]
     assert counted(client, cid) == (3, "150.00")
     assert revert_current(client, cid).status_code == 200
+    assert facts(database, cid) == before
+
+
+def test_a_revert_shown_before_the_ledgers_were_read_still_reverts(client, database, make_case, monkeypatch):
+    """The background reading of which numbers are one ledger moves the revision and writes nothing of the user's: a
+    revert confirmed before it is taken (2026-12-24: it was refused as changed). Any other write still refuses it."""
+    from app import account_identity, analysis_snapshot
+    monkeypatch.setattr(account_identity, "read_later", lambda *a, **kw: None)
+    cid = make_case("SYN revert beside the ledger reading")
+    load(client, cid, HEADER + ROWS)
+    before = facts(database, cid)
+    upgrade(monkeypatch)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    shown = status(client, cid)["revert_revision"]
+    for _ in range(2):
+        with database.transaction(), upgrade_reread.same_write(cid):
+            analysis_snapshot.invalidate(cid, refresh_source_index=False)
+    moved = status(client, cid)["revert_revision"]
+    assert moved and moved != shown
+    ask = lambda revision: client.post(f"/api/v1/cases/{cid}/reread/revert", json={"expected_revision": revision})
+    assert ask("0" * 32).status_code == 409
+    with database.transaction():
+        held = analysis_snapshot.revision(cid)
+        analysis_snapshot.invalidate(cid)
+    assert ask(shown).status_code == ask(moved).status_code == 409
+    database.x("update case_rereads set write_revision=? where case_id=?", [analysis_snapshot.revision(cid), cid])
+    assert held == moved and ask(shown).status_code == 200
     assert facts(database, cid) == before
 
 

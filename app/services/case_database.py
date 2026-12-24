@@ -15,99 +15,99 @@ the number of rows; the statement text stays in the isolated review record.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import decimal
 import hashlib
 import json
+import re
 import shutil
 import threading
 import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from itertools import islice
 from pathlib import Path
 
 import duckdb
 
-from .. import db, duckdb_engine, funds_projection, table_import, table_time_formats, time_precision
+from .. import counterparty, db, duckdb_engine, funds_projection, table_import, table_time_formats, time_precision
 from . import canvas_sums, case_database_check as check, case_money_guard, import_row_clock
 
 TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_members")
 
-# One record per standing flow; when several original records support it, the
-# one the review evidence tools cite (decisions/evidence_pair._SOURCE_SQL,
-# applied to the whole case): an active source operation, imported or
-# duplicate, a session with a suffix first, imported before duplicate, then
-# the lowest source and record number.
-# Every table is written in a stated order, its own key: a statement that names no order reads the
-# rows as they were written, and each snapshot of a revision must answer it alike.
-# Reuse the product's per-observation fact partition. A conflicted observation
-# stays searchable but is outside the ordinary transaction totals.
-# Read a range of flows at a time ($2 to $3): the wide rows of a large case fit no memory budget at once,
-# and none of these columns depends on which other flows are read with it.
-_LEDGER_SQL = funds_projection.cte("select * from effective_flows where case_id=$1 and id between $2 and $3") + """, chosen as (
-    select fs.flow_id,fs.source_id,fs.source_row record_no,r.member_path,r.source_row src_row
-    from flow_sources fs
-    join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
-    join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-    join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
-    left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
-    left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
-    where fs.case_id=$1 and fs.flow_id between $2 and $3 and r.disposition in ('imported','duplicate') and op.active is distinct from false
-    qualify row_number() over (partition by fs.flow_id order by
-        (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1
-)
-select c.source_id,c.record_no::varchar record_no,f.id::varchar flow_no,
-    coalesce(mt.material_name,s.filename) file,c.member_path sheet,c.src_row::varchar src_row,
-    coalesce(f.trade_time,f.trade_time_utc)::varchar "time",f.amount::varchar amount,f.balance::varchar balance,
-    f.currency,
-    case when f.own_transfer is not null then case f.own_transfer when 'out' then '出' when 'in' then '入' end
-        when f.self_account=f.payer_account then '出' when f.self_account=f.payee_account then '入' end way,
-    f.raw_self_account own_account,f.self_name own_name,f.self_source_card own_card,
-    f.raw_payer_account payer_account,f.payer_name,f.payer_bank,
-    f.raw_payee_account payee_account,f.payee_name,f.payee_bank,
-    -- An end the ledger does not book (own_transfers, a placeholder) names no counterparty.
-    case when f.self_account=f.payer_account then case when coalesce(f.payee_account,'')<>'' then f.raw_payee_account end
-        when f.self_account=f.payee_account then case when coalesce(f.payer_account,'')<>'' then f.raw_payer_account end end peer_account,
-    case when f.own_transfer is not null then '本人账户内划转' when f.self_account=f.payer_account then f.payee_name when f.self_account=f.payee_account then f.payer_name end peer_name,
-    f.summary,f.channel,f.trade_no,f.trade_time_utc::varchar utc_time,
-    case when em.status='conflict' then null when f.fact_event_id is not null then 'event:'||eg.member_no::varchar
-         else 'flow:'||coalesce(f.fact_rep_id,f.id)::varchar end fact_key,
-    case when em.status is distinct from 'conflict' then f.fact_amount::varchar end fact_amount,
-    case when em.status is distinct from 'conflict' then f.fact_currency end fact_currency,
-    em.status event_status,em.reason event_reason
-from selected_observations f
-left join event_members em on em.case_id=f.case_id and em.flow_id=f.id
--- One short, lossless group label per event. This member number sets neither order nor display preference.
-left join (select event_id,min(flow_id) member_no from event_members
-           where case_id=$1 and status='confirmed' and event_id in (
-               select event_id from event_members where case_id=$1 and flow_id between $2 and $3)
-           group by event_id) eg on eg.event_id=f.fact_event_id
-join chosen c on c.flow_id=f.id
-join import_sources s on s.case_id=f.case_id and s.source_id=c.source_id
-left join import_materials mt on mt.case_id=f.case_id and mt.source_id=c.source_id
-where f.case_id=$1 order by f.id"""
+# A case is taken over in parts, each one statement of the main database written straight to a file and put together
+# here: row by row through Python a large case takes minutes, and in one statement more memory than its budget.
+# Who stands on either side: `payer_key` and `payee_key` as the canvas draws them (counterparty.leaf_source), and
+# which of the two the ledger books. It books no counterparty for a move inside one account (`own_transfer`).
+_SIDES_SQL = """select id,payer_account payer_key,payee_account payee_key,self_account,self_account=payer pays,self_account=payee gets,
+    own_transfer,coalesce(payer,'')<>'' payer_booked,coalesce(payee,'')<>'' payee_booked from (""" + counterparty.leaf_source(
+    """select case_id,id,payer_account,payee_account,payer_account payer,payee_account payee,self_account,payer_name,payee_name,own_transfer
+    from effective_flows where case_id={case}""") + ")"
+_CARDS_SQL = "select id,self_source_card,payer_bank,payee_bank from effective_flows where case_id={case}"
+_WRITTEN_SQL = """select id,coalesce(trade_time,trade_time_utc) "time",trade_time_utc utc_time,amount,balance,currency,self_account own_account,
+    self_name own_name,payer_account,payer_name,payee_account,payee_name,summary,channel,trade_no,trade_time from flows where case_id={case}"""
+# Reuse the product's per-observation fact partition: only records in an event, a fold or a pending link come out of
+# it, every other one is a payment of its own.
+_FACTS_SQL = funds_projection.cte("select case_id,id,amount,currency,balance from flows where case_id={case}", unique=True, totals=True) + (
+    "select id,fact_event_id,fact_rep_id,fact_amount,fact_currency from selected_observations")
+_MEMBERS_SQL = "select flow_id id,event_id,status,reason from event_members where case_id={case}"
+# Every active original record of a flow. Journal ordinals and member-local physical rows are different keys.
+_LINKS_SQL = """select fs.flow_id id,r.source_id,r.record_no,r.member_path sheet,r.source_row src_row,r.disposition,
+    exists(select 1 from import_members m where m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path) registered
+    from flow_sources fs join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+    where fs.case_id={case} and r.disposition<>'removed'"""
+_RECORDS_SQL = """select source_id,record_no,member_path sheet,source_row src_row,disposition,reason_code,
+    json_extract_string(json_extract_string(details_json,'$.source_ledger_evidence'),'$.row.trade_time') registered_time,
+    json_extract_string(details_json,'$.source_time_evidence') time_evidence,
+    json_extract_string(details_json,'$.source_time_evidence_limited') time_evidence_limited,
+    json_extract_string(json_extract_string(details_json,'$.source_ledger_evidence'),'$.header_scope') header_scope
+    from import_records where case_id={case} and disposition<>'removed'"""
+_SOURCES_SQL = """select s.source_id,coalesce(mt.material_name,s.filename) file,s.parser_version,session.suffix is not null has_suffix,
+    op.active is distinct from false standing
+    from import_sources s left join import_materials mt using(case_id,source_id) left join import_source_operations op using(case_id,source_id)
+    left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id where s.case_id={case}"""
+_PARTS = {"sides": _SIDES_SQL, "cards": _CARDS_SQL, "written": _WRITTEN_SQL, "facts": _FACTS_SQL, "members": _MEMBERS_SQL,
+          "links": _LINKS_SQL, "records": _RECORDS_SQL, "sources": _SOURCES_SQL,
+          "marks": "select account,source,name from effective_main_accounts where case_id={case}"}
 
-# Journal ordinals and member-local physical rows are different keys. A
-# repeated delivery of a ledger is another support, not another observation.
-# Read a range of records at a time too, from ($2,$3) to ($4,$5).
-_RECORDS_SQL = """select r.source_id,r.record_no::varchar record_no,fs.flow_id::varchar flow_no,
-    coalesce(mt.material_name,s.filename) file,r.member_path sheet,r.source_row::varchar src_row,
-    r.disposition,r.reason_code,s.parser_version,
-    coalesce(json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.row.trade_time'),
-             f.trade_time::varchar) registered_time,
-    json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
-    json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited,
-    json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.header_scope') header_scope
-from import_records r join import_sources s using(case_id,source_id)
-left join import_materials mt using(case_id,source_id)
-left join import_source_operations op using(case_id,source_id)
-left join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
-left join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
-where r.case_id=$1 and (r.source_id,r.record_no) between ($2,$3) and ($4,$5)
-    and op.active is distinct from false and r.disposition<>'removed'
-order by r.source_id,r.record_no"""
+# One record per standing flow; when several original records support it, the one the review evidence tools cite
+# (decisions/evidence_pair._SOURCE_SQL, applied to the whole case): an active source operation, imported or duplicate,
+# a session with a suffix first, imported before duplicate, then the lowest source and record number.
+_CHOSEN_SQL = """create temp table chosen as select l.id,l.source_id,l.record_no,l.sheet,l.src_row,s.file from {links} l join {sources} s using(source_id)
+    where l.registered and s.standing and l.disposition in ('imported','duplicate')
+    qualify row_number() over (partition by l.id order by s.has_suffix desc,(l.disposition='imported') desc,l.source_id,l.record_no)=1"""
+# Every table is written in a stated order, its own key: a statement that names no order reads the rows as they were
+# written, and each snapshot of a revision must answer it alike. A conflicted observation stays searchable but is
+# outside the ordinary transaction totals. An event goes by one short, lossless label, which sets neither order nor
+# display preference: its lowest member.
+_LEDGER_SQL = """insert into ledger_rows by name select c.source_id,c.record_no,k.id flow_no,c.file,c.sheet,c.src_row,
+    w."time",w.amount,w.balance,w.currency,
+    case when k.own_transfer is not null then case k.own_transfer when 'out' then '出' when 'in' then '入' end
+        when k.pays then '出' when k.gets then '入' end way,
+    w.own_account,w.own_name,b.self_source_card own_card,w.payer_account,w.payer_name,b.payer_bank,w.payee_account,w.payee_name,b.payee_bank,
+    -- An end the ledger does not book (own_transfers, a placeholder) names no counterparty.
+    case when k.pays then case when k.payee_booked then w.payee_account end
+        when k.gets then case when k.payer_booked then w.payer_account end end peer_account,
+    case when k.own_transfer is not null then '本人账户内划转' when k.pays then w.payee_name when k.gets then w.payer_name end peer_name,
+    w.summary,w.channel,w.trade_no,w.utc_time,
+    case when m.status='conflict' then null when f.fact_event_id is not null then 'event:'||e.member_no
+         else 'flow:'||coalesce(f.fact_rep_id,k.id) end fact_key,
+    case when m.status is distinct from 'conflict' then case when f.id is null then w.amount else f.fact_amount end end fact_amount,
+    case when m.status is distinct from 'conflict' then case when f.id is null then w.currency else f.fact_currency end end fact_currency,
+    m.status event_status,m.reason event_reason
+    from {sides} k join {written} w on w.id=k.id join {cards} b on b.id=k.id join chosen c on c.id=k.id
+    left join {facts} f on f.id=k.id left join {members} m on m.id=k.id left join event_labels e on e.event_id=f.fact_event_id
+    where k.id between ? and ? and w.id between ? and ? and b.id between ? and ? order by k.id"""
+# A repeated delivery of a ledger is another support, not another observation.
+_SUPPORTS_SQL = """insert into source_records by name select r.source_id,r.record_no,l.id flow_no,s.file,r.sheet,r.src_row,r.disposition,r.reason_code
+    from {records} r join {sources} s using(source_id) left join {links} l on l.source_id=r.source_id and l.record_no=r.record_no
+    where s.standing and r.source_id in (select unnest(?::varchar[])) and r.record_no between ? and ? order by r.source_id,r.record_no"""
+# What the clock columns of `source_records` are read from, until they are (`_clocks`).
+_CLOCKS_SQL = """create table record_clocks as select r.source_id,r.record_no,l.id flow_no,r.sheet,r.src_row,s.parser_version,
+    coalesce(r.registered_time,w.trade_time::varchar) registered_time,r.time_evidence,r.time_evidence_limited,r.header_scope
+    from {records} r join {sources} s using(source_id) left join {links} l on l.source_id=r.source_id and l.record_no=r.record_no
+    left join {written} w on w.id=l.id where s.standing"""
 
 _PENDING_SQL = """select * from (
 select m.flow_id::varchar flow_no,'mirror' kind,m.group_key,m.side,
@@ -123,11 +123,6 @@ union all
 select flow_id::varchar,'event',pending_group,null,null from event_members
 where case_id=$1 and pending_group is not null and status='unknown'
 ) order by flow_no::bigint,kind,group_key,side"""
-
-# The main-account marks of the case, by the number as each own record wrote it.
-_MAIN_SQL = """select distinct f.raw_self_account account,m.source main_mark
-from effective_flows f join effective_main_accounts m on m.case_id=f.case_id and m.account=f.self_account
-where f.case_id=? and coalesce(f.raw_self_account,'')<>''"""
 
 # Established relations only (nothing pending): the two-ledger folds (mirror_pairs, a
 # rule code, or ``decided_same`` and the standing "same" decision naming the record),
@@ -238,6 +233,8 @@ TIMEOUT_SECONDS = 20
 MEMORY_FLOOR, MEMORY_CAP = 256 * 1024**2, 2 * 1024**3
 # Snapshots kept at once and how long an unused one stays.
 KEEP, IDLE_SECONDS = 2, 600
+# One in a file holds little memory and takes far longer to build again.
+FILE_IDLE_SECONDS = 4 * 3600
 
 
 class SnapshotError(Exception):
@@ -261,10 +258,27 @@ def _folder():
 
 
 def sweep_orphans():
-    """Remove every snapshot file a previous process left (one process owns the data folder)."""
+    """Remove every snapshot a previous process left, and nothing else in the folder. The caller holds the main
+    database, which one process at a time can open: no other is reading one of these. One that cannot be removed
+    now is left for the next start."""
     folder = _folder()
-    if folder.is_dir():
-        shutil.rmtree(folder, ignore_errors=True)
+    for left in list(folder.iterdir()) if folder.is_dir() else ():
+        if re.fullmatch(r"[0-9a-f]{32}\.(duckdb(\.wal|\.tmp)?|parts)", left.name):
+            _remove(left)
+
+
+def _remove(path):
+    """A file or folder of a snapshot, if it is there and the system lets go of it."""
+    if path.is_dir():
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+
+
+def _remove_store(path):
+    for left in ("", ".wal", ".tmp"):
+        _remove(path.with_name(path.name + left))
 
 
 def _memory_budget():
@@ -281,9 +295,21 @@ class Snapshot:
     reserved: frozenset
     rows: dict
     built_seconds: float
+    documents: dict = field(default_factory=dict)
+    # Whether the clock columns of `source_records` are still to be read (`clocks`).
+    unread: bool = False
+    kept: dict = field(default_factory=dict)  # What was worked out of it, for the next question.
     used: float = field(default_factory=time.monotonic)
     lock: threading.Lock = field(default_factory=threading.Lock)
     closed: bool = False
+    closing: bool = False  # Whoever still reads it stops (`release`).
+    stopped: threading.Event = field(default_factory=threading.Event)  # The running read is out of time.
+
+    def clocks(self, flows=None):
+        """Before the clock columns of `source_records` are used, under `lock`: of a large case they are read when asked for."""
+        if self.unread:
+            _clocks(self.connection, self.documents, flows, lambda: self.closing or self.stopped.is_set())
+            self.unread = flows is not None
 
     def close(self):
         with self.lock:
@@ -292,28 +318,16 @@ class Snapshot:
             self.closed = True
             self.connection.close()
             if self.path is not None:
-                for leftover in (self.path, self.path.with_name(self.path.name + ".wal")):
-                    leftover.unlink(missing_ok=True)
+                _remove_store(self.path)
 
 
 _BATCH = 8192
-# How many flows or records of the case one reading of the main database takes.
-_SEGMENT = 131_072
-
-
-def _flow_ranges(case_id):
-    """``(first, last, count)`` of each range of the case's effective flows, in the order of their ids."""
-    return [tuple(row.values()) for row in db.q_raw("""select min(id) first_id,max(id) last_id,count(*) n from (
-            select id,row_number() over (order by id) place from effective_flows where case_id=?)
-        group by (place-1)//? order by first_id""", [case_id, _SEGMENT])]
-
-
-def _record_ranges(case_id):
-    """``(source, record, source, record)``: the first and the last of each range of the case's records, in their order."""
-    return [tuple(row.values()) for row in db.q_raw("""select arg_min(source_id,place) first_source,arg_min(record_no,place) first_record,
-            arg_max(source_id,place) last_source,arg_max(record_no,place) last_record from (
-            select source_id,record_no,row_number() over (order by source_id,record_no) place from import_records where case_id=?)
-        group by (place-1)//? order by min(place)""", [case_id, _SEGMENT])]
+# What the program itself puts beside the tables for a moment (`_clocks`, the drill-down).
+REGISTERED = frozenset({"incoming", "chosen_flows"})
+# Rows put in order at once.
+STRETCH = 200_000
+# Flows from which a case is kept in a file rather than in memory, and its written clocks are read only when asked for.
+LARGE = 200_000
 
 
 def _documents(case_id):
@@ -436,25 +450,16 @@ def _source_record(row, documents):
         return  # An old or incomplete clock declaration proves no precision.
 
 
-def _copy(connection, table, sql, case_id, ranges=((),)):
-    """Stream the main database into a snapshot table, a range of the case and a bounded batch at a time.
-    Every column arrives as text (exact: no float money) and is cast by the table's declared type."""
-    for bounds in ranges:
-        with db.raw_rows(sql, [case_id, *bounds], frames=True) as frames:
-            for frame in frames:
-                _insert(connection, table, frame)
-
-
-def _copy_records(connection, case_id):
-    """``_copy`` of ``source_records``, each with the clock its own cells are registered by."""
-    import pandas as pd
-    documents = _documents(case_id)
-    for bounds in _record_ranges(case_id):
-        with db.raw_rows(_RECORDS_SQL, [case_id, *bounds]) as rows:
-            while batch := list(islice(rows, _BATCH)):
-                for row in batch:
-                    _source_record(row, documents)
-                _insert(connection, "source_records", pd.DataFrame(batch, dtype=object))
+def _take(folder, case_id):
+    """The parts of the case as files, in the caller's committed read: {name: how a statement reads it}."""
+    # The reader of the open read, else the shared connection its lock is held for (db.read_snapshot).
+    reader = getattr(db._read_state, "connection", None) or db.con()
+    parts = {}
+    for name, sql in _PARTS.items():
+        path = (folder / f"{name}.parquet").as_posix().replace("'", "''")
+        reader.execute(f"copy ({sql.replace('{case}', str(int(case_id)))}) to '{path}' (format parquet)")
+        parts[name] = f"read_parquet('{path}')"
+    return parts
 
 
 def _insert(connection, table, frame):
@@ -465,24 +470,98 @@ def _insert(connection, table, frame):
         connection.unregister("incoming")
 
 
+def _copy(connection, table, sql, params):
+    """A small reading of the main database. Every column arrives as text and is cast by the table's declared type."""
+    import pandas as pd
+    rows = db.q_raw(sql, params)
+    for start in range(0, len(rows), _BATCH):
+        _insert(connection, table, pd.DataFrame(rows[start:start + _BATCH], dtype=object))
+
+
+def _stretches(connection, sql, params=()):
+    """(first, last) of each STRETCH rows by an ascending number: put in order all at once, a large case takes too much memory."""
+    starts = [row[0] for row in connection.execute(
+        f"select n from ({sql}) qualify (row_number() over (order by n)-1)%{STRETCH}=0 order by n", params).fetchall()]
+    return [(start, after - 1) for start, after in zip(starts, [*starts[1:], (1 << 62) + 1])]
+
+
+def _together(counts):
+    """The sources in their order, as many at once as make no more than a STRETCH: a case can have a thousand small ones."""
+    groups, held = [], STRETCH
+    for source, count in counts:
+        if held + count > STRETCH:
+            groups.append([])
+            held = 0
+        groups[-1].append(source)
+        held += count
+    return groups
+
+
+def _clocks(connection, documents, flows=None, stop=lambda: False):
+    """Read the clock columns of `source_records` from the registered cells, for these flows or (None) all that are left.
+    `stop` is asked between rows: interrupting the connection ends a statement, not the reading of the cells."""
+    import pandas as pd
+    chosen, params = ("where flow_no in (select unnest(?::bigint[]))", [flows]) if flows is not None else ("", [])
+    names = ["source_id", "record_no", "sheet", "src_row", "parser_version", "registered_time", "time_evidence", "time_evidence_limited", "header_scope"]
+    while True:
+        rows = [dict(zip(names, row)) for row in connection.execute(
+            f"select {','.join(names)} from record_clocks {chosen} order by source_id,record_no limit {_BATCH}", params).fetchall()]
+        if not rows:
+            return
+        for row in rows:
+            if stop():
+                raise duckdb.InterruptException("stopped")
+            _source_record(row, documents)
+        connection.register("incoming", pd.DataFrame([[row[name] if row[name] is None else str(row[name]) for name in (
+            "source_id", "record_no", "header_row", "source_time", "time_precision")] for row in rows],
+            columns=["source_id", "record_no", "header_row", "source_time", "time_precision"], dtype=object))
+        try:
+            connection.execute("""update source_records s set header_row=i.header_row::bigint,source_time=i.source_time::timestamp,time_precision=i.time_precision
+                from incoming i where s.source_id=i.source_id and s.record_no=i.record_no::bigint""")
+            connection.execute("delete from record_clocks c using incoming i where c.source_id=i.source_id and c.record_no=i.record_no::bigint")
+        finally:
+            connection.unregister("incoming")
+
+
 def _load(connection, case_id):
-    """Fill the snapshot from one committed read of the case; returns the revision it belongs to."""
+    """Fill the snapshot from one committed read of the case; returns the revision it belongs to and the registered layouts."""
     from .. import analysis_snapshot
-    for table in _SCHEMA:
-        connection.execute(_SCHEMA[table])
-    connection.execute("create table main_marks (account varchar, main_mark varchar)")
-    with analysis_snapshot.case_read_snapshot(case_id):
-        revision = analysis_snapshot.revision(case_id)
-        flows = _flow_ranges(case_id)
-        _copy(connection, "ledger_rows", _LEDGER_SQL, case_id, [(first, last) for first, last, _ in flows])
-        _copy_records(connection, case_id)
-        _copy(connection, "pending_members", _PENDING_SQL, case_id)
+    for table in (*_SCHEMA.values(), *canvas_sums.TABLES.values()):
+        connection.execute(table)
+    folder = _folder() / f"{uuid.uuid4().hex}.parts"
+    folder.mkdir(parents=True)
+    try:
+        with analysis_snapshot.case_read_snapshot(case_id):
+            revision = analysis_snapshot.revision(case_id)
+            parts = _take(folder, case_id)
+            _copy(connection, "pending_members", _PENDING_SQL, [case_id])
+            _copy(connection, "pairs_known", _PAIRS_SQL, [case_id])
+            documents = _documents(case_id)
+
+        def run(sql, params=()):
+            for name, reading in parts.items():
+                sql = sql.replace("{" + name + "}", reading)
+            return connection.execute(sql, params)
+
+        run(_CHOSEN_SQL)
+        run("create temp table event_labels as select event_id,min(id) member_no from {members} where status='confirmed' group by event_id")
+        for bounds in _stretches(connection, f"select id n from {parts['sides']}"):
+            run(_LEDGER_SQL, [*bounds] * 3)
+        # `facts` holds the records something decides about, and no other.
+        run("insert into flow_sides select id,nullif(payer_key,''),nullif(payee_key,''),id in (select id from {facts}) from {sides} order by id")
+        for sources in _together(run("select source_id,count(*) from {records} group by 1 order by 1").fetchall()):
+            for bounds in (_stretches(connection, f"select record_no n from {parts['records']} where source_id=?", sources)
+                           if len(sources) == 1 else [(0, (1 << 62))]):
+                run(_SUPPORTS_SQL, [sources, *bounds])
+        run(_CLOCKS_SQL)
+        run("""create temp table main_marks as select distinct w.own_account account,m.source main_mark
+            from {sides} k join {written} w on w.id=k.id join {marks} m on m.account=k.self_account where coalesce(w.own_account,'')<>''""")
+        registered = {account: name.strip() for account, name in run("select account,name from {marks} where trim(coalesce(name,''))<>''").fetchall()}
         # Every standing flow must come with the original record it is cited by: a flow
         # without one would silently drop out of the inner join.
-        standing = sum(count for _, _, count in flows)
-        _copy(connection, "main_marks", _MAIN_SQL, case_id)
-        _copy(connection, "pairs_known", _PAIRS_SQL, case_id)
-        canvas_sums.load(connection, case_id, _insert)
+        standing = run("select count(*) from {sides}").fetchone()[0]
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
     copied = connection.execute("select count(*) from ledger_rows").fetchone()[0]
     if copied != standing:
         raise SnapshotError("ledger_incomplete", f"本案生效流水 {standing} 条，其中 {standing - copied} 条找不到所依的原始记录，"
@@ -499,8 +578,10 @@ def _load(connection, case_id):
           (select min(main_mark) from main_marks m where m.account=l.own_account) main_mark,
           count(*) records,min(l."time") first_time,max(l."time") last_time
         from ledger_rows l where coalesce(l.own_account,'')<>'' group by l.own_account order by l.own_account""")
-    connection.execute("drop table main_marks")
-    return revision
+    for table in ("main_marks", "chosen", "event_labels"):
+        connection.execute(f"drop table {table}")
+    canvas_sums.load(connection, _insert, registered)
+    return revision, documents
 
 
 def _bound(connection, memory):
@@ -519,6 +600,10 @@ def _lock(connection):
     connection.execute("set lock_configuration=true")
 
 
+def _large(case_id):
+    return db.q_raw("select count(*) n from flows where case_id=?", [case_id])[0]["n"] > LARGE
+
+
 def build(case_id, *, store="memory"):
     """A new locked snapshot of the case's current ledger. ``store``: memory, or file (a
     temporary database under the data folder, removed on close and at the next start)."""
@@ -529,33 +614,38 @@ def build(case_id, *, store="memory"):
     if store == "file":
         _folder().mkdir(parents=True, exist_ok=True)
         path = _folder() / f"{uuid.uuid4().hex}.duckdb"
-        connection = duckdb_engine.connect(str(path), config={"temp_directory": ""})
+        connection = duckdb_engine.connect(str(path), config={"temp_directory": str(path) + ".tmp"})
     else:
         connection = duckdb_engine.connect()
     try:
         _bound(connection, _memory_budget())
-        revision = _load(connection, case_id)
+        revision, documents = _load(connection, case_id)
+        if not (later := connection.execute("select count(*) from ledger_rows").fetchone()[0] > LARGE):
+            _clocks(connection, documents)
         if path is not None:
             connection.execute("checkpoint")
         reserved = frozenset(name.lower() for (name,) in connection.execute(
-            "select view_name from duckdb_views() union select table_name from duckdb_tables()").fetchall())
+            "select view_name from duckdb_views() union select table_name from duckdb_tables()").fetchall()) | REGISTERED
         rows = {table: connection.execute(f"select count(*) from {table}").fetchone()[0] for table in TABLES}
         _lock(connection)
-    except BaseException:
+    except BaseException as error:
         connection.close()
         if path is not None:
-            path.unlink(missing_ok=True)
+            _remove_store(path)
+        if isinstance(error, duckdb.OutOfMemoryException):
+            raise SnapshotError("memory", "本案流水太多，超出内存上限，没有读成。") from None
         raise
-    return Snapshot(case_id, revision, store, connection, path, reserved, rows, time.monotonic() - started)
+    return Snapshot(case_id, revision, store, connection, path, reserved, rows, time.monotonic() - started, documents, later)
 
 
 _cache: dict = {}
 _cache_lock = threading.Lock()
 
 
-def snapshot(case_id, *, store="memory"):
+def snapshot(case_id, *, store=None):
     """The case's snapshot at its current revision: reused within a revision, rebuilt when it changes."""
     from .. import analysis_snapshot
+    store = store or ("file" if _large(case_id) else "memory")
     current = analysis_snapshot.revision(case_id)
     key = case_id, store
     with _cache_lock:
@@ -564,19 +654,39 @@ def snapshot(case_id, *, store="memory"):
             found.used = time.monotonic()
             return found
     fresh = build(case_id, store=store)
+    try:
+        current = analysis_snapshot.revision(case_id)
+    except BaseException:
+        fresh.close()  # Of a case deleted meanwhile nothing is kept.
+        raise
     with _cache_lock:
-        stale = _cache.pop(key, None)
-        _cache[key] = fresh
-        expired = _expire_locked()
-    for old in [stale, *expired]:
+        # Another caller may have been done first, with this revision or, where the case changed meanwhile, a later one.
+        newer = next((item for one, item in _cache.items() if one[0] == case_id and item.revision == current and not item.closed
+                      and (one == key or fresh.revision != current)), None)
+        if newer is not None:
+            newer.used = time.monotonic()
+        else:
+            # An earlier revision goes however it was kept: the case may have been a large one then.
+            stale = [_cache.pop(one) for one in [*_cache] if one == key or one[0] == case_id and _cache[one].revision != fresh.revision]
+            _cache[key] = fresh
+            expired = _expire_locked()
+    if newer is not None:
+        fresh.close()
+        return newer
+    for old in [*stale, *expired]:
         if old is not None and old is not fresh:
             old.close()
+    try:
+        analysis_snapshot.revision(case_id)
+    except BaseException:
+        release(case_id)  # Deleted while it was being put there.
+        raise
     return fresh
 
 
 def _expire_locked():
     now = time.monotonic()
-    expired = [key for key, item in _cache.items() if now - item.used > IDLE_SECONDS]
+    expired = [key for key, item in _cache.items() if now - item.used > (FILE_IDLE_SECONDS if item.store == "file" else IDLE_SECONDS)]
     by_age = sorted((item.used, key) for key, item in _cache.items() if key not in expired)
     expired += [key for _, key in by_age[:max(0, len(by_age) - KEEP)]]
     return [_cache.pop(key) for key in expired]
@@ -588,6 +698,11 @@ def release(case_id=None):
         keys = [key for key in _cache if case_id is None or key[0] == case_id]
         gone = [_cache.pop(key) for key in keys]
     for item in gone:
+        item.closing = True  # Whoever still reads it is not waited for.
+        while not item.lock.acquire(timeout=0.1):
+            with contextlib.suppress(duckdb.Error):
+                item.connection.interrupt()
+        item.lock.release()
         item.close()
 
 
@@ -697,17 +812,33 @@ def _render(columns, rows, total, more, *, char_limit, cell_limit, keyed, clue):
 def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
     """One serialized read, including any trusted grouping over the checked selection."""
     with snap.lock:
-        if snap.closed:
+        if snap.closed or snap.closing:
             raise QueryError("snapshot_closed", "这份案件数据快照已关闭，请重试。")
         try:
             checked = check.check(snap.connection, sql, TABLES, snap.reserved)
         except check.Rejected as refused:
             raise QueryError(refused.code, str(refused)) from None
-        timer = threading.Timer(timeout, snap.connection.interrupt)
+        snap.stopped = stopped = threading.Event()
+        done = threading.Event()
+
+        def stop():
+            # An interruption between two statements is lost, so it is repeated until the read has ended.
+            wait = timeout
+            while not done.wait(wait):
+                stopped.set()
+                snap.connection.interrupt()
+                wait = 0.1
+        timer = threading.Thread(target=stop, daemon=True, name="case-query-limit")
         timer.start()
         try:
+            if "source_records" in sql.lower():
+                snap.clocks()  # Stopped, it goes on from there the next time.
             yield checked
+        except check.Rejected as refused:
+            raise QueryError(refused.code, str(refused)) from None
         except duckdb.InterruptException:
+            if snap.closing:
+                raise QueryError("snapshot_closed", "这份案件数据快照已关闭，请重试。") from None
             raise QueryError("timeout", f"查询超过 {timeout} 秒，已中止。请缩小范围。") from None
         except duckdb.OutOfMemoryException:
             raise QueryError("memory", "查询超出内存上限，已中止。请缩小范围。") from None
@@ -718,7 +849,8 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
             # The engine's own words (a missing column, a failed cast) let the model correct the statement.
             raise QueryError("failed", f"查询未能执行：{str(error)[:400]}") from None
         finally:
-            timer.cancel()
+            done.set()
+            timer.join()  # It must not reach the next read.
             snap.used = time.monotonic()
 
 
@@ -734,8 +866,7 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
             if refused := case_money_guard.refusal(checked.tree, currencies or (), folded):
                 raise QueryError("total", refused)
         # Fixed order: the statement's own ORDER BY, else every column left to right.
-        wrapper = "select * from json_execute_serialized_sql(?)" + ("" if checked.ordered else " order by all")
-        cursor = snap.connection.execute(wrapper, [checked.tree])
+        cursor = check.execute(snap.connection, checked, None if checked.ordered else "select * from (select 1) order by all")
         columns = [d[0] for d in cursor.description]
         kept, total = [], 0
         while total <= COUNT_LIMIT:

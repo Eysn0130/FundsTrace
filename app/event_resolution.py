@@ -173,6 +173,8 @@ def resolve(observations, *, scope_restrictions=()):
 
 
 def _observations(case_id, source_ids=None):
+    # An endpoint is resolved only where its row states the institution; the entity's own bank is blank
+    # when its rows write the institution in several ways.
     profiles = sorted(PROFILES)
     placeholders = ",".join("?" for _ in profiles)
     selected = "" if source_ids is None else " and s.source_id in (select unnest(?::varchar[]))"
@@ -190,7 +192,7 @@ def _observations(case_id, source_ids=None):
     # All other bank fields remain ordinary observations, without JSON replay.
     query = f"""select r.source_id,r.record_no,fs.flow_id, f.id is not null effective,
         f.payer_account,f.payee_account,f.self_account,f.currency,f.amount,f.trade_time,f.trade_time_utc,
-        (select count(*)=3 and bool_and(ep.state='resolved' and entity.kind in ('account','subaccount') and entity.bank<>'')
+        (select count(*)=3 and bool_and(ep.state='resolved' and entity.kind in ('account','subaccount'))
          from resolved_endpoints ep join resolution_entities entity on entity.case_id=ep.case_id and entity.entity_id=ep.entity_id
          where ep.case_id=fs.case_id and ep.flow_id=fs.flow_id) scoped_accounts,
         json_extract_string(r.details_json,'$.{DETAIL_FIELD}') evidence,
@@ -243,18 +245,22 @@ def declared_references(case_id, flow_ids):
     return found
 
 
-def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None):
+def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None, ledgers_read=False):
     """Maintain events, then same-side and two-ledger mirror folds, in the caller's transaction.
 
     Mirror pairs depend on the final event membership (confirmed and conflict
     members never fold), so they are recomputed after every return path.
+    ``ledgers_read``: the caller is ``account_identity``, deriving the case
+    again under the identities it has just read.
     """
     from . import account_identity, account_keys, mirror_pairs, same_side_pairs
     # Spellings of one account number are one account (F15) for every reader below.
     account_keys.refresh(case_id)
-    # Which keys are one ledger: stored only and read by nothing yet, so it is read after this
-    # transaction and cannot fail it.
-    account_identity.read_later(case_id)
+    # Which keys are one ledger is read from the whole case after this transaction, which it cannot
+    # fail: until then no identity stands and everything below counts each record as written. An
+    # answer about a pair changes no record, and the identities stand through it.
+    if not ledgers_read and pair_decision is None:
+        account_identity.read_later(case_id)
     result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full,
                              pair_decision=pair_decision)
     # Same-side folds read event membership and come before the two-ledger
@@ -505,7 +511,7 @@ def _cache_inputs_stable(case_id):
             or (c.payer_account,c.payee_account,c.self_account,c.currency,c.amount,c.trade_time,c.trade_time_utc)
                is distinct from (f.payer_account,f.payee_account,f.self_account,f.currency,f.amount,f.trade_time,f.trade_time_utc)
             or c.typed_accounts is distinct from (c.source_typed and
-                (select count(*)=3 and bool_and(ep.state='resolved' and entity.kind in ('account','subaccount') and entity.bank<>'')
+                (select count(*)=3 and bool_and(ep.state='resolved' and entity.kind in ('account','subaccount'))
                  from resolved_endpoints ep join resolution_entities entity on entity.case_id=ep.case_id and entity.entity_id=ep.entity_id
                  where ep.case_id=c.case_id and ep.flow_id=c.flow_id))) limit 1""", [case_id, *sorted(PROFILES)])
     return not changed

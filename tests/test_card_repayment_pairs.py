@@ -143,6 +143,20 @@ def test_money_held_that_lacks_one_record_is_not_a_debt(client, make_case, rows)
     assert balance_chain.owed_ledgers(case_id) == frozenset()
 
 
+@pytest.mark.parametrize("lowered,proved", [("还款", {(CARD, "CNY")}), ("消费", frozenset())])
+def test_a_direction_only_the_balances_tell_does_not_prove_them_a_debt(client, make_case, lowered, proved):
+    """A 消费 written negative is read by the debt it lowers: that reading cannot vouch for the debt in turn."""
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "币种", "摘要", "余额"]
+    rows = [["2026-01-05 10:00:00", CARD, SHOP, "75.00", "CNY", "消费", "75.00"],
+            ["2026-01-05 11:00:00", CARD, SHOP, "-20.00", "CNY", lowered, "55.00"],
+            ["2026-01-06 12:00:00", CARD, SHOP, "31.00", "CNY", "消费", "86.00"],
+            ["2026-01-07 12:00:00", CARD, SHOP, "8.00", "CNY", "消费", "94.00"]]
+    case_id = make_case(f"方向只凭余额 {lowered}")
+    register(client, case_id, ("card.csv", _csv(["信用卡账单（合成）"] + [""] * 6, [headers, *rows])))
+    assert client.get("/api/stats", params={"case_id": case_id}).json()["flows"] == 4
+    assert balance_chain.owed_ledgers(case_id) == proved
+
+
 @pytest.mark.parametrize("broken", ["a row is missing", "two writings", "no such name"])
 def test_a_book_that_does_not_prove_its_writing_vouches_for_nothing(client, make_case, broken):
     """The debt reading needs the name and the whole ledger. Each repayment waits as before, counted in both books."""

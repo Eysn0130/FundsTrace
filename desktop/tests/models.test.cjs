@@ -475,7 +475,7 @@ test('a verified file is not rehashed or fetched again, and a replaced file is d
   assert.deepEqual(await fsp.readFile(path.join(directory, 'alpha.gguf')), alpha.bytes);
 });
 
-test('IPC snapshots carry only fixed primitive fields without paths, URLs, hosts, hashes or messages', async t => {
+test('IPC snapshots carry only fixed fields and the manifest names and sizes, without paths, URLs, hosts, hashes or messages', async t => {
   const alpha = synthetic('alpha', 3 * CHUNK), beta = synthetic('beta', 2 * CHUNK);
   // Beta is missing from `a` and unavailable from `b`, so its download fails.
   const server = await serve(t, { 'alpha.gguf': alpha.bytes }, { b: { status: 503 } });
@@ -499,8 +499,10 @@ test('IPC snapshots carry only fixed primitive fields without paths, URLs, hosts
     assert.ok(['', ...models.IMPORT_CODES].includes(value.importCode));
     for (const key of ['percent', 'ready', 'total']) assert.equal(typeof value[key], 'number');
     assert.equal(typeof value.auto, 'boolean');
+    // The manifest's own names and sizes, nothing about this machine or the sources.
+    assert.deepEqual(value.files, value.phase === 'unavailable' ? [] : [alpha, beta].map(({ entry }) => ({ name: entry.name, bytes: entry.bytes })));
   }
-  const text = JSON.stringify(values);
+  const text = JSON.stringify(values.map(({ files, ...rest }) => rest));
   for (const secret of [root, directory, chosen, 'secret-folder', server.base, '127.0.0.1', 'http', '/', '\\', alpha.entry.sha256, 'alpha', 'Error'])
     assert.equal(text.includes(secret), false, `snapshot leaked ${secret}`);
   assert.equal(disabled.snapshot().phase, 'unavailable');

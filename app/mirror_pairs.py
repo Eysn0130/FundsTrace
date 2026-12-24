@@ -19,13 +19,10 @@ closed ledgers unless the postings have separate source proof.
    record is kept, the later one folded.
    Two records that both declare a scoped event reference of the same scope
    (issuer, channel, business scope) with different numbers are two orders
-   of one numbering authority and never pair by rule. Nor do two records
-   whose free summaries each name an order number right after an order label
-   (订单号, 支付订单, ORDER NO ...) in one shape (same non-digit prefix, same
-   length) with different values, such as PAY-0001 and PAY-0002 (v6): the
-   canvas never folds by guess, so the pair is left for judgment, where the
-   difference lowers the score but the user still decides. Unlabelled
-   numbers and a bank's own serial, voucher or teller numbers never block.
+   of one numbering authority and never pair by rule. What the summaries say
+   decides nothing here (v34): in a pending group, two different order numbers
+   (订单号, 支付订单, ORDER NO ...) of one shape only lower the score. A bank's
+   own serial, voucher or teller numbers never block.
 3. Remaining records pair on the same source date when at least one side has
    date precision only, unless that date is the first or last day of either
    ledger's coverage. The timed record is kept.
@@ -78,7 +75,10 @@ from .table_import import _ISO_CURRENCIES
 # v31: a number proves a transfer only when the receipt may follow the payment (posting_order, AHEAD).
 # v32: a 120-second pair with a lone record of its relation within LONE_REACH waits with it (lone_nearby).
 # v33: more than six records of one time chain when the ledger rebuilt from its balances closes.
-# v34 to v36 are other changes of 0.2.1.
+# v34: what the summaries say neither folds a pair nor holds one back (ruling of 2026-12-24: the parties write
+# them themselves).
+# v35: a move inside one account is one posting of its own book and takes no part in another pair (own_transfers).
+# v36: another change of 0.2.1.
 # v37: a line that states no holder, a product, a card beside the account or its bank otherwise parts no two books
 #      (mirror_relations.ledger_claims).
 # v38: an unproven reversal mark neither folds a record nor keeps one from folding (_unnamed_marks).
@@ -1538,7 +1538,7 @@ _INSTRUCTION = re.compile(r"(?:本次|本笔)?(?:付款|支付)指令(号|编号
 _INSTRUCTION_STATE = re.compile(r"(?:状态|进度|时间|结果|备注).*|(?:已|未|正在|待)?(?:受理|提交|执行|完成|处理|结算|支付|确认|成功|失败|撤销|退回|拒绝)中?")
 
 
-def _instruction_conflict(payer, payee, *, independent_of=None):
+def _instruction_conflict(payer, payee):
     """Compare like declarations, never a processing state with an instruction ID.
 
     The bank may name this transfer's other serial even when that row
@@ -1551,18 +1551,12 @@ def _instruction_conflict(payer, payee, *, independent_of=None):
             text = clause.strip()
             if match := _INSTRUCTION.fullmatch(text):
                 kind, value = match.groups()
-                # To rule out an alternative assignment, check the very
-                # clause being compared. A copied serial with a separate
-                # note (or an unseparated trailing remark) is no witness.
-                if independent_of is not None and (
-                        _fold_text(value) in independent_of or len(value.split()) != 1 or _INSTRUCTION_STATE.fullmatch(value)):
-                    continue
                 if kind:
                     # Keep the complete number as written, including case and separators.
                     numbers.add(value)
                 elif re.fullmatch(r"[\w-]+", value) and not _INSTRUCTION_STATE.fullmatch(value):
                     labels.add(value)
-            if independent_of is None and text.startswith(("本次", "本笔")):
+            if text.startswith(("本次", "本笔")):
                 match = _NAMED_SERIAL.fullmatch(_fold_text(text[2:].strip()))
                 serial = _plain_serial(other)
                 if match and match[1] == role and serial and match[2] != _fold_text(serial):
@@ -1694,41 +1688,22 @@ def posting_order(payer, payee, dated):
 
 
 def _only_matching(pairs, reach):
-    """Whether the clocks and independent instructions allow only this assignment.
+    """Whether the clocks allow only this assignment.
 
     From pair i, draw an arc to j when i's payment could match j's
     receipt. An alternative assignment exists exactly when receipts can
-    rotate around a cycle. Never use a local serial to remove an arc.
+    rotate around a cycle. Never use a local serial or a summary to remove an arc.
     """
     if len(pairs) == 1:
         return True
     if 2 * len(pairs) > GROUP_LIMIT:
         return False
-    # A posting's own serial copied into a note is not independent.
-    # Read each declaration on its own row. A proposed pair may have
-    # only one label, yet both sides of a competing edge may explicitly
-    # name different orders. Only that competing edge can be removed.
-    orders, instructions = [], set()
-    rows = [row for pair in pairs for row in pair]
-    serials = {_fold_text(row.get("trade_no")) for row in rows}
-    for row in rows:
-        text = (row.get("summary") or "").strip()
-        if (order := _ORDER_NUMBER.fullmatch(_fold_text(text))) and order[1] not in serials:
-            orders.append(row)
-        elif "指令" in text:
-            instructions.add(row["id"])
-    order_numbers = _order_numbers(orders)
     alternatives = TopologicalSorter()
     for index, (payer, _) in enumerate(pairs):
         low, high = reach[payer["id"]]
         for other, (_, payee) in enumerate(pairs):
             start, end = reach[payee["id"]]
             if other == index or low - end > TOLERANCE or start - high > TOLERANCE:
-                continue
-            if _numbers_contradict(order_numbers, payer["id"], payee["id"]):
-                continue
-            if (payer["id"] in instructions and payee["id"] in instructions
-                    and _instruction_conflict(payer, payee, independent_of=serials)):
                 continue
             alternatives.add(index, other)
     try:
@@ -2127,35 +2102,11 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                 twins[right[0]].add(left[0])
             elif left and right:
                 unclear.append({*left, *right})
-        serial_of = {row["id"]: _plain_serial(row) for row in members}
-        serials_by_side = defaultdict(list)
-        for row in members:
-            if serial_of[row["id"]]:
-                serials_by_side[row["self_account"]].append((serial_of[row["id"]], row["id"]))
 
         def contradict(payer, payee):
             """Both declare a reference of one scope and the references differ: two documents of one issuer."""
             ours, theirs = references.get(payer["id"]) or {}, references.get(payee["id"]) or {}
             return any(ours[scope] != theirs[scope] for scope in ours.keys() & theirs.keys())
-
-        cells_by_side = defaultdict(set)
-        for row in members:
-            if (cell := (row.get("summary") or "").strip()) and _coded(cell):
-                cells_by_side[row["self_account"], cell].add(row["id"])
-
-        def points_elsewhere(row, partner):
-            """A coded whole summary another record of the other ledger writes alike, while its partner writes
-            otherwise: the summary points at that other record (v21, P14, M6)."""
-            cell = (row.get("summary") or "").strip()
-            return (bool(cell) and cell != (partner.get("summary") or "").strip()
-                    and bool(cells_by_side.get((partner["self_account"], cell), set()) - {partner["id"]}))
-
-        def names_another(row, partner):
-            """The summary writes the serial of another record of the other ledger than its partner."""
-            text = row.get("summary") or ""
-            return bool(text) and any(flow_id != partner["id"] and serial in text
-                                      for account, written in serials_by_side.items() if account != row["self_account"]
-                                      for serial, flow_id in written)
 
         for left, right in parts.values():
             every = [*left, *right]
@@ -2197,17 +2148,6 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             if any(contradict(payer, payee) for payer, payee in chosen):
                 wait("number_conflict", every)
                 continue
-            if not all(_silent(payer, payee) for payer, payee in chosen):
-                wait("text_gate", every)
-                continue
-            # A summary naming another record of the other ledger speaks against the pair the numbers
-            # chose, as against any other (v21, M4).
-            if any(names_another(payer, payee) or names_another(payee, payer) for payer, payee in chosen):
-                wait("names_another", every)
-                continue
-            if any(points_elsewhere(payer, payee) or points_elsewhere(payee, payer) for payer, payee in chosen):
-                wait("text_points_elsewhere", every)
-                continue
             if not all(_may_meet(payer, payee, dated) for payer, payee in chosen):
                 wait("number_out_of_time", every)
                 continue
@@ -2239,11 +2179,8 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             elif not any(row["id"] in dated for row in rest):
                 order = lambda row: (_stamp(row), positions.get(row["id"], 0))
                 presumed = list(zip(sorted(left, key=order), sorted(right, key=order)))
-                ties = Counter((row["self_account"], order(row)) for row in rest)
                 if not all(_may_meet(payer, payee, dated) for payer, payee in presumed):
                     presumed, why = [], "order_apart"
-                elif any(ties[row["self_account"], order(row)] > 1 and _coded((row.get("summary") or "")) for row in rest):
-                    presumed, why = [], "order_tied"
             elif len(left) != 1:
                 why = "dated_several"
             elif _day(left[0]) != _day(right[0]):
@@ -2252,10 +2189,6 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                 presumed = [(left[0], right[0])]
             if presumed and any(contradict(payer, payee) for payer, payee in presumed):
                 presumed, why = [], "number_conflict"
-            if presumed and not all(_silent(payer, payee) for payer, payee in presumed):
-                presumed, why = [], "text_gate"
-            if presumed and any(names_another(payer, payee) or names_another(payee, payer) for payer, payee in presumed):
-                presumed, why = [], "names_another"
             if why:
                 wait(why, rest)
             if crossing(chosen + presumed):
@@ -2440,7 +2373,7 @@ def proof_census(case_id):
 
     Counter of window candidates by (proof kind, both ledgers
     closed around the pair by balance chains, only the order counterpart may meet), and the unproven
-    reasons. Proof kinds: serial, reference, cell (a whole coded summary), order_one, order_many, same_day."""
+    reasons. Proof kinds: serial, reference, order_one, order_many, same_day."""
     found, reasons, classes = [], [], _Classes(case_id)
     proved(case_id, classes=classes, reasons=reasons, census=found)
     if not found:
@@ -3476,40 +3409,11 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     written = Counter((row["payer_account"], row["payee_account"], row["amount"], row["currency"],
                        row["self_account"] == row["payer_account"], "serial", value)
                       for row in every if row["id"] not in unnamed and (value := _plain_serial(row)))
-    serials_of = defaultdict(set)
-    for row in every:
-        if (value := _plain_serial(row)):
-            serials_of[row["payer_account"], row["payee_account"], row["amount"], row["currency"],
-                       row["self_account"] == row["payer_account"]].add((value, row["id"]))
-
-    cells_of = defaultdict(set)
-    for row in every:
-        if (cell := (row.get("summary") or "").strip()) and _coded(cell):
-            cells_of[row["payer_account"], row["payee_account"], row["amount"], row["currency"],
-                     row["self_account"] == row["payer_account"], cell].add(row["id"])
-
-    def points_elsewhere(row, partner):
-        """A coded whole summary another record of the other ledger writes alike (v21, P14)."""
-        cell = (row.get("summary") or "").strip()
-        return (bool(cell) and cell != (partner.get("summary") or "").strip() and bool(
-            cells_of.get((row["payer_account"], row["payee_account"], row["amount"], row["currency"],
-                          row["self_account"] != row["payer_account"], cell), set()) - {partner["id"]}))
-
-    def names_another(row, partner):
-        """The summary writes the serial of another record of the other ledger on this relation (v21, M4)."""
-        text = row.get("summary") or ""
-        other = serials_of[row["payer_account"], row["payee_account"], row["amount"], row["currency"],
-                           row["self_account"] != row["payer_account"]]
-        return bool(text) and any(flow_id != partner["id"] and value in text for value, flow_id in other)
-
     def once(row, kind, value):
         return written[row["payer_account"], row["payee_account"], row["amount"], row["currency"],
                        row["self_account"] == row["payer_account"], kind, value] == 1
 
     def named(payer, payee):
-        ours, theirs = (payer.get("summary") or "").strip(), (payee.get("summary") or "").strip()
-        if not (ours == theirs or not ours or not theirs) or _instruction_conflict(payer, payee):
-            return False
         if _numbers_contradict(references, payer["id"], payee["id"]):
             return False
         if any(_named_elsewhere(row, (other,), left_out_of.get(row["id"], ()), references)
@@ -3517,9 +3421,6 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
             return False
         # A receipt booked before its payment is not proved by any number (v31).
         if posting_order(payer, payee, dated) == VIOLATES:
-            return False
-        if (names_another(payer, payee) or names_another(payee, payer)
-                or points_elsewhere(payer, payee) or points_elsewhere(payee, payer)):
             return False
         serial = _plain_serial(payer)
         return (serial is not None and serial == _plain_serial(payee) and once(payer, "serial", serial)
@@ -4290,12 +4191,22 @@ def rebuild(case_id):
     # Spellings of one number are read as one account (F15), and the card
     # aliases the user's answers state come next: they decide on which
     # relation the records of those answers now stand.
-    from . import account_keys
+    from . import account_identity, account_keys, event_resolution
     aliased = account_keys.refresh(case_id)
-    if _judged_cards(case_id):
+    # Whether an answer makes a card an account's is asked of the records as written: an alias that
+    # held only because two exports were read as one ledger would unsettle that very reading, which
+    # would then be read, taken up and unsettled again without end.
+    with account_identity.as_written(case_id):
+        judged = _judged_cards(case_id)
+    if judged:
         aliased = True
         from . import own_transfers
         own_transfers.refresh(db.con(), case_id)
+        # Identities read under the former aliases no longer fit the records: what was derived
+        # under them is derived again with each record as written, until the case is read.
+        if account_identity.readings_changed(case_id):
+            event_resolution.rebuild(case_id, force_full=True)
+            return True
     # The user's facts about pairs of records apply before the rules, for as
     # long as both records of a pair are present, whatever is imported or
     # withdrawn around them (a later import can make a rule applicable to

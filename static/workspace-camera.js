@@ -317,7 +317,7 @@
           compensation.x += dx; compensation.y += dy; expected = readMatrix();
         }
         previous = next; width = next.width; height = next.height;
-        const receipt = { width, height, dx, dy, resized, translated: !!(dx || dy), composed };
+        const receipt = { width, height, dx, dy, resized, translated: !!(dx || dy), composed, before };
         if (resized || receipt.translated || composed) options.onResize?.(receipt);
         if (journey?.finishOnResume) {
           journey.active = false; delete journey.finishOnResume;

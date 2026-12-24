@@ -125,26 +125,23 @@ def posting_tables(client, make_case, receipts_at, swapped):
 def test_swapping_two_receipt_rows_changes_neither_count_nor_pairing(client, make_case, build, receipts_at, swapped):
     cid, label = build(client, make_case, receipts_at, swapped)
     assert_open_window(client, cid, 4)
-    # P2 and Q1 state different orders. Once the ledgers are complete
-    # that one excluded edge suffices: P2 must be Q2, leaving P1 for Q1.
+    # P2 and Q1 write different orders, but in their remarks: the parties fill those in themselves, and nothing
+    # else tells the two assignments apart. The window waits, whichever way the receipts are printed.
     if build is posting_tables:
         bank_bookends(client, cid, "SYN-A", "SYN-B", "2026-01-02", (1000, 1000), (799, 1201))
     else:
         plain_bookends(client, cid, (1000, 1000), (799, 1201))
-    value = graph(client, cid)
-    assert edges(value) == [(2, "200.00")]
-    assert value["mirror_pending"] == []
-    assert pairing(client, cid, label) == TRUTH
+    value = track_all(client, cid)
+    assert (4, "400.00") in edges(value) and [len(group["member_ids"]) for group in value["mirror_pending"]] == [4]
 
 
-@pytest.mark.parametrize("first_receipt,second_payment,unique", [
-    ("订单号 PAY0001", "订单号 PAY0002", True),
-    ("本次付款指令编号：甲/一", "本次付款指令编号：乙/一", True),
-    ("订单号 PAY0001", "", False),
-    ("订单号 BANK-901", "订单号 BANK-902", False),
-    ("本次付款指令：状态已受理", "本次付款指令：状态已完成", False),
+@pytest.mark.parametrize("first_receipt,second_payment", [
+    ("订单号 PAY0001", "订单号 PAY0002"),
+    ("本次付款指令编号：甲/一", "本次付款指令编号：乙/一"),
+    ("订单号 PAY0001", ""),
+    ("本次付款指令：状态已受理", "本次付款指令：状态已完成"),
 ])
-def test_only_independent_conflicts_on_a_competing_edge_rule_out_a_swap(first_receipt, second_payment, unique):
+def test_no_remark_rules_out_a_swap(first_receipt, second_payment):
     from datetime import datetime
     from app import mirror_pairs
 
@@ -154,9 +151,9 @@ def test_only_independent_conflicts_on_a_competing_edge_rule_out_a_swap(first_re
     pairs = [(row(0, "BANK-901"), row(1, "BANK-901", first_receipt)),
              (row(2, "BANK-902", second_payment), row(3, "BANK-902"))]
     reach = {i: (datetime(2041, 3, 2, 10),) * 2 for i in range(6)}
-    assert mirror_pairs._only_matching(pairs, reach) is unique
-    # A third unlabelled receipt keeps an alternate assignment open.
-    assert not mirror_pairs._only_matching(pairs + [(row(4, ""), row(5, ""))], reach)
+    assert not mirror_pairs._only_matching(pairs, reach)
+    # Only clocks do.
+    assert mirror_pairs._only_matching(pairs, {**reach, 2: (datetime(2041, 3, 2, 11),) * 2, 3: (datetime(2041, 3, 2, 11),) * 2})
 
 
 def distinct_orders(balances):
@@ -184,8 +181,7 @@ def test_scoped_references_identify_the_pairs_despite_the_posting_order(client, 
 @pytest.mark.parametrize("swapped", [False, True], ids=["receipts-in-order", "receipts-swapped"])
 @pytest.mark.parametrize("receipts_at", ["10:00:00", "10:01:30"], ids=["same-second", "90-seconds"])
 def test_balances_that_chain_give_each_ledger_its_posting_order(client, make_case, receipts_at, swapped):
-    # v20: the four coded notes differ pair by pair, so no pairing is proven (text gate), whatever the
-    # balances say of each ledger's posting order: four records wait with a dot.
+    # A posting order alone proves no pairing: nothing closes the ledgers around the four, which wait with a dot.
     payments, receipts = distinct_orders(["900.00", "800.00", "1100.00", "1200.00"])
     cid, label = plain_ledgers(client, make_case, receipts_at, swapped, payments, receipts)
     value = track_all(client, cid)
@@ -198,8 +194,8 @@ def test_numbers_only_one_side_writes_never_tell_records_apart(client, make_case
     # number of a shape the other side never writes: like a number on one
     # side only (v6), it says nothing about which receipt books which
     # payment, so the four records fold as two interchangeable pairs (review
-    # of 143a228, item 4; 143a228 left them to the user). v20: the coded
-    # notes differ, so no pair is proven (text gate): four records wait.
+    # of 143a228, item 4; 143a228 left them to the user). v20: nothing
+    # closes the ledgers around them, so four records wait.
     payments, receipts = distinct_orders(["900.00", "500.00", "1100.00", "1600.00"])
     cid, label = plain_ledgers(client, make_case, "10:00:00", swapped, payments, receipts)
     value = track_all(client, cid)

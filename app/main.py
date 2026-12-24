@@ -34,7 +34,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
-from . import db, diagnostics, importer, sample_data, table_import
+from . import analysis_snapshot, db, diagnostics, importer, sample_data, table_import
 from . import canvas_investigation, counterparty, evidence_resolution
 from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, require_case, photo_name
 from . import license as lic
@@ -57,16 +57,20 @@ _CASES_WITHOUT_REVISION = """select c.id from cases c where not exists
 
 @asynccontextmanager
 async def application_lifespan(application):
+    from .services import tracing
+    ending = tracing.begin()  # before the interrupted imports below, which may ask for a refresh
     try:
         # Even the empty default case can be the first one opened. Initialize only
         # missing generations before recovery or refresh can take the writer lock.
         from . import analysis_snapshot
-        from .services import book_scope
+        from .services import book_scope, case_database
         for row in db.q_raw(_CASES_WITHOUT_REVISION):
             if book_scope.active is None or row["id"] == book_scope.active.case_id:
                 with db.transaction():
                     analysis_snapshot.revision(row["id"])
         import_service.recover_interrupted()
+        # What the last run left of the cases it read for questions.
+        case_database.sweep_orphans()
         from .services import import_intake_queue
         try:
             import_intake_queue.sweep(startup=True)  # kept copies of selected files that no entry still needs
@@ -86,7 +90,6 @@ async def application_lifespan(application):
     # in the background; the first screen does not wait, and opening a case does
     # it first for that case (its canvas shows 追踪结果待更新 meanwhile).
     import threading
-    from .services import tracing
 
     from . import account_identity
 
@@ -97,13 +100,17 @@ async def application_lifespan(application):
         except Exception as error:
             diagnostics.record("ledger_identity_failed", error=error)
         try:
-            tracing.refresh_all()
+            tracing.refresh_all(ending)
         except Exception as error:
             diagnostics.record("trace_refresh_failed", error=error)
     threading.Thread(target=refresh, name="trace-refresh", daemon=True).start()
     yield
+    # Before the database closes: a refresh of the tracing ends with the steps it is deciding, and its case keeps
+    # waiting for the next start. The waits below come to 11 seconds; the host gives the whole exit 12.
+    tracing.stop(3)
+    case_database.release()
     # The case being read for its ledger identities ends at its next step and stays unread.
-    account_identity.stop(10)
+    account_identity.stop(8)
 
 
 app = FastAPI(title="FundsTrace", version="1.0.0", lifespan=application_lifespan)
@@ -291,15 +298,11 @@ def _require_canvas(case_id, canvas_id):
 def _require_flows(case_id, flow_ids, *, effective=False):
     ids = list(dict.fromkeys(int(i) for i in flow_ids))
     if ids:
-        table = "effective_visible_flows" if effective else "flows"
-        # Keep the original ownership check inside the transaction. A long
-        # membership list should not create one SQL parameter/result per ID.
-        if len(ids) >= 512 and all(-(1 << 63) <= i < (1 << 63) for i in ids):
-            count = db.q_raw(f"select count(*) n from {table} where case_id=? "
-                             "and id in (select unnest(?::bigint[]))", [case_id, ids])[0]["n"]
-        else:
-            marks = ",".join("?" for _ in ids)
-            count = len(db.q_raw(f"select id from {table} where case_id=? and id in ({marks})", [case_id, *ids]))
+        table = "effective_visible_flows_among(?,?)" if effective else "flows where case_id=? and id in (select unnest(?::bigint[]))"
+        # Keep the original ownership check inside the transaction. An ID no
+        # record can have (past 64 bits) is not looked up, only missed.
+        count = db.q_raw(f"select count(*) n from {table}",
+                         [case_id, [i for i in ids if -(1 << 63) <= i < (1 << 63)]])[0]["n"]
         if count != len(ids):
             raise HTTPException(404, "流水不存在、已匹配冲正撤销或不属于当前案件" if effective
                                 else "流水不存在或不属于当前案件")
@@ -318,8 +321,8 @@ def _undrawable(case_id, ids):
     """The records with no account to draw (placeholders at both ends)."""
     if not ids:
         return set()
-    return {row["id"] for row in db.q(f"""select f.id from effective_visible_flows f where f.case_id=?
-        and f.id in (select unnest(?::bigint[])) and not {_DRAWABLE}""", [case_id, sorted({int(i) for i in ids})])}
+    return {row["id"] for row in db.q(f"""select f.id from effective_visible_flows_among(?,?) f
+        where not {_DRAWABLE}""", [case_id, sorted({int(i) for i in ids})])}
 
 
 def _undrawable_note(count):
@@ -349,11 +352,15 @@ def delete_case(case_id: int):
     queue = getattr(app.state, "decision_queue", None)
     if queue is not None:
         queue.drop_case(case_id)
+    # So does the copy on disk that a large case is read from for questions.
+    from .services import case_database
+    case_database.release(case_id)
     result = delete_package_case(case_id)
     from . import canvas_playback
     canvas_playback.forget(case_id)
     if queue is not None:
         queue.drop_case(case_id)  # anything queued while the case was being deleted
+    case_database.release(case_id)
     # The desktop's knowledge base moves the case's library out at once (to the Recycle Bin via Main).
     knowledge = getattr(app.state, "knowledge", None)
     if knowledge is not None:
@@ -375,8 +382,9 @@ def gen_sample(body: CaseIdIn):
 
 @app.get("/api/batches")
 def batches(case_id: int = 1):
-    return db.q("select id, case_id, filename, mode, rows_total, rows_imported, rows_skipped, rows_dup, imported_at "
-                "from batches where case_id = ? order by id desc", [case_id])
+    with db.read_snapshot():
+        return db.q("select id, case_id, filename, mode, rows_total, rows_imported, rows_skipped, rows_dup, imported_at "
+                    "from batches where case_id = ? order by id desc", [case_id])
 
 
 @app.delete("/api/batches/{batch_id}")
@@ -508,12 +516,8 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
     def like(v):
         return f"%{v.strip()}%"
 
-    if account_exact and account.startswith(counterparty.LEAF_PREFIX):
-        # A canvas's counterparty known by name only: the records its leaf stands for, under its own account alone.
-        conds.append(f"""id in (select f.id from ({counterparty.leaf_source("select * from effective_flows where case_id=?")}) f
-            where f.payer_account=? or f.payee_account=?)""")
-        params += [case_id, account, account]
-    elif account.strip():
+    leaf = account_exact and account.startswith(counterparty.LEAF_PREFIX)
+    if account.strip() and not leaf:
         entities = entity_condition(("payer_account", "payee_account", "self_account"), "{} ilike ?", like(account), case_id)
         conds.append("(payer_account = ? or payee_account = ? or self_account = ? or raw_self_account = ?)" if account_exact else """(payer_account ilike ? or payee_account ilike ? or self_account ilike ? or raw_self_account ilike ? or payer_display_account ilike ? or payee_display_account ilike ?
             or id in (select c.flow_id from flow_source_card_aliases c where c.case_id=? and c.own_card ilike ?)
@@ -581,20 +585,26 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             _require_canvas(case_id, canvas_id)
             canvas = {"case_id": case_id, "canvas_id": canvas_id,
                       "membership_digest": trace_review.canvas_membership(case_id, canvas_id)}
-        if time_filter_basis == "utc" and not db.q_raw(
-                "select 1 from effective_visible_flows as flows where " + " and ".join(conds) + " and trade_time_utc is not null limit 1", params):
+        from . import funds_projection, scoped_flows, source_ledger
+        if leaf:
+            # A canvas's counterparty known by name only: the records its leaf stands for, under its own account alone.
+            found = scoped_flows.found(case_id, f"""select string_agg(f.id,',') ids from ({counterparty.leaf_source("select * from {flows}")}) f
+                where f.payer_account=? or f.payee_account=?""", [account] * 2, view="effective_flows")
+            conds.append("id in (select unnest(?::bigint[]))")
+            params.append(scoped_flows.listed(part["ids"] for part in found))
+        if time_filter_basis == "utc" and not source_ledger.any_zoned(case_id, " and ".join(conds), params):
             raise HTTPException(422, {"code": "time_basis_incomparable", "message": "当前范围没有可与UTC窗口比较的显式时区记录"})
         if time_clause:
             conds.append(time_clause)
             params.extend(time_params)
         where = " and ".join(conds)
         # Keep identity filters bound to this case and committed snapshot.
-        from . import funds_projection, source_ledger
         if granularity not in {"events", "observations"}:
             raise HTTPException(422, "无效的明细粒度")
+        chosen, chosen_params, financial = source_ledger.visible_selection(case_id, where, params)
         listing = funds_projection.ledger_page(
-            source_ledger.visible_selection(where), params, size, (page - 1) * size,
-            payload=("select * from visible_flow_rows(?,?::bigint[])", [case_id]), observations=granularity == "observations", financial=source_ledger.financial_selection(case_id, where))
+            chosen, chosen_params, size, (page - 1) * size,
+            payload=("select * from visible_flow_rows(?,?::bigint[])", [case_id]), observations=granularity == "observations", financial=financial)
         # Match db.q's legacy wire conversion after the bounded raw lookup.
         rows = listing.rows
         for row in rows:
@@ -635,24 +645,24 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
 @app.post("/api/flows/by-ids")
 def selected_flow_rows(body: FlowSelectionIn):
     """Page a frozen relationship without putting its complete ID set in a URL."""
-    with db._lock:
+    with db.read_snapshot():
         _require_canvas(body.case_id, body.canvas_id)
         ids = _require_flows(body.case_id, body.flow_ids)
-        result = flows(case_id=body.case_id, ids=",".join(str(value) for value in ids),
-                       page=body.page, size=body.size, granularity="events")
-        for row in result["rows"]:
-            row["id"] = str(row["id"])
-            row["observation_ids"] = [str(value) for value in row["observation_ids"]]
-        return result
+    result = flows(case_id=body.case_id, ids=",".join(str(value) for value in ids),
+                   page=body.page, size=body.size, granularity="events")
+    for row in result["rows"]:
+        row["id"] = str(row["id"])
+        row["observation_ids"] = [str(value) for value in row["observation_ids"]]
+    return result
 
 
 @app.get("/api/accounts/{account}/profile")
 def profile(account: str, case_id: int = 1):
-    with db._lock:
-        return _profile(account, case_id)
+    return _profile(case_id, account)
 
 
-def _profile(account: str, case_id: int):
+@analysis_snapshot.beside_writes("account_profile")
+def _profile(case_id: int, account: str):
     from . import funds_projection, analysis_snapshot
     # The account's own records, one inside it that states no way (own_transfers) included.
     source = """select * from effective_flows where case_id=?
@@ -752,7 +762,7 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
     from . import analysis_snapshot
     from .services import book_scope
     stream = False
-    with analysis_snapshot.case_read_snapshot(case_id):
+    with analysis_snapshot.case_read_snapshot(case_id, book=True):
         if books := book_scope.active:
             books.require_projection(case_id, canvas_id)
         if books is None and frame and re.fullmatch(r"rows-v1(:[0-9a-f]{32})?", frame):
@@ -766,6 +776,9 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
                       and not result.get("_frame", {}).get("base"))
         else:
             result = _graph(case_id, canvas_id)
+    if books is None and decisions.runtime_present(app.state):
+        from .services.decisions import queue
+        queue.opened(app, case_id, canvas_id, (result.get("analysis_revision"), result.get("membership_digest")))
     headers = {"Cache-Control": "no-store", "Vary": "X-FundsTrace-Graph, Accept"}
     if stream:
         return StreamingResponse(graph_transfer.stream_rows(result),
@@ -780,7 +793,7 @@ def canvas_investigation_time(body: canvas_investigation.TimeInvestigationIn):
     # Reopening a saved time window is part of the workbench's first screen.
     # The binding, observed rows and resulting totals must share its snapshot.
     from . import analysis_snapshot
-    with analysis_snapshot.case_read_snapshot(body.case_id):
+    with analysis_snapshot.case_read_snapshot(body.case_id, book=True):
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
         return canvas_investigation.time_projection(
@@ -791,7 +804,7 @@ def canvas_investigation_time(body: canvas_investigation.TimeInvestigationIn):
 def canvas_investigation_playback(body: canvas_investigation.TimeInvestigationIn):
     """Read a window once for its playback: its points in time, and what it states as a whole."""
     from . import analysis_snapshot, canvas_playback
-    with analysis_snapshot.case_read_snapshot(body.case_id):
+    with analysis_snapshot.case_read_snapshot(body.case_id, book=True):
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
         return canvas_playback.start(body, partial(_graph, figures_only=True))
@@ -832,7 +845,7 @@ def _funds_directional(incoming, outgoing):
 def graph_view(body: canvas_investigation.TimeInvestigationIn) -> dict:
     """Read the active business view; viewport culling is never a scope input."""
     from . import analysis_snapshot
-    with analysis_snapshot.case_read_snapshot(body.case_id):
+    with analysis_snapshot.case_read_snapshot(body.case_id, book=True):
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
         return _graph(body.case_id, body.canvas_id, body)
@@ -928,11 +941,11 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
 
     ``figures_only`` leaves out what a time window and its frames do not redraw: source postings, which
     they show none of, and the pending marks, which stay the whole canvas's."""
-    from . import canvas_totals, funds_projection, event_resolution, analysis_snapshot
+    from . import canvas_totals, case_book, funds_projection, event_resolution, analysis_snapshot
     # A counterparty known by name only ends at a grey leaf under its own
     # account (F37): the leaf key stands for the empty side in the drawing and
     # in a view's relation filter, never in the facts.
-    canvas_source, canvas_params = canvas_totals.records(case_id, canvas_id)
+    canvas_source, canvas_params = case_book.selected(*canvas_totals.records(case_id, canvas_id))
     source, params = f"select f.* from ({canvas_source}) f where true", list(canvas_params)
     windowed_sql, windowed_params = "", []
     if view is not None:
@@ -1126,8 +1139,14 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     # Why records written to a masked, scientific-notation or differently spelled number are read on a node (F15/F12).
     from . import account_keys
     readings = account_keys.node_readings(case_id, sorted({node["account"] for node in nodes}))
+    # Which numbers two exports prove one ledger, and what may still be counted twice (account_identity).
+    from . import account_identity
+    ledgers = account_identity.node_marks(case_id, {node["account"] for node in nodes})
     for node in nodes:
-        node["identity_basis"] = readings.get(node["account"], [])
+        marks = ledgers.get(node["account"], {})
+        node["identity_basis"] = (readings.get(node["account"], []) + marks.get("basis", []))[:20]
+        node["possible_repeats"] = {"accounts": marks.get("accounts", [])[:20], "legs": marks.get("legs", 0)}
+    ledgers_unread = account_identity.unread(case_id)
     event_resolution.decorate_edges(case_id, edges)
     current_resolution = evidence_resolution.summary(case_id)
     from . import source_ledger
@@ -1137,7 +1156,9 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
             "case_event_summary": event_resolution.summary(case_id),
             "resolution_revision": (current_resolution or {}).get("revision"), "resolution": current_resolution,
             "statistics_policy": funds_projection.SELECTION_POLICY, "transaction_count": sources[(3, None, None)]["cnt"], "nodes": nodes, "edges": edges,
-            "tracked_ids": tracked, "main_accounts": mains, "focus_nodes": focus}
+            "tracked_ids": tracked, "main_accounts": mains, "focus_nodes": focus,
+            # Why exports of one ledger are not joined in this case ("memory", "failed"), else None.
+            "ledgers_unread": ledgers_unread}
     observations = set(tracked) if delta else {int(flow_id) for edge in edges for flow_id in edge["ids"]}
     ledger, note = _journal_figures(case_id, observations, edges, result["funds"], sources[(3, None, None)], whole=delta is None)
     if ledger:
@@ -1168,6 +1189,29 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
                                            for row in undrawn]}
     return result
 
+
+
+@app.get("/api/graph/possible-repeats")
+def graph_possible_repeats(case_id: int, account: str, other: Optional[str] = None,
+                           offset: Annotated[int, Query(ge=0)] = 0,
+                           limit: Annotated[int, Query(ge=1, le=500)] = 200) -> dict:
+    """The records behind a node's possible repeats (``possible_repeats``), read only."""
+    from . import account_identity, analysis_snapshot
+    with analysis_snapshot.case_read_snapshot(case_id):
+        require_case(case_id)
+        return {"analysis_revision": analysis_snapshot.revision(case_id),
+                **account_identity.repeats(case_id, account, other, offset=offset, limit=limit)}
+
+
+@app.get("/api/graph/ledgers-unread")
+def graph_ledgers_unread(case_id: int) -> dict:
+    """The case's ``ledgers_unread`` and analysis revision alone, for a canvas to poll while its
+    ledgers are being checked: it fetches the graph again once either changes."""
+    from . import account_identity, analysis_snapshot
+    with analysis_snapshot.case_read_snapshot(case_id):
+        require_case(case_id)
+        return {"ledgers_unread": account_identity.unread(case_id),
+                "analysis_revision": analysis_snapshot.revision(case_id)}
 
 
 class FocusIn(BaseModel):
@@ -1516,8 +1560,8 @@ def track_bulk(body: BulkTrackIn):
         if body.direction not in ("source", "target"):
             raise HTTPException(400, "direction 应为 source 或 target")
         x = max(1, min(50, body.x))
-        id_str = ",".join(str(int(i)) for i in body.flow_ids)
-        anchors = db.q(f"select *,cast(trade_time as varchar) _precise_time from effective_flows where case_id = ? and id in ({id_str})", [body.case_id])
+        anchors = db.q("select *,cast(trade_time as varchar) _precise_time from effective_flows_among(?,?)",
+                       [body.case_id, sorted({int(i) for i in body.flow_ids})])
         for row in anchors:
             precise = row.pop("_precise_time")
             row["trade_time"] = row.get("trade_time_original") or precise
@@ -1605,13 +1649,14 @@ def track_bulk(body: BulkTrackIn):
                 # undecided step (F31), the ledger cannot say (ordering.reasons)
                 # or no record on that side.
                 detail[-1]["reason"] = ("not_main" if navigation["status"] == "not_main" else
+                                        "range" if decision is not None and tracing.range_settled(decision) else
                                         "pending" if decision is not None and decision["status"] == "pending" else
                                         "retained_until" if decision is not None and decision["rule"] == ledger_navigation.RETAINED else
                                         "undetermined" if navigation["reasons"] else "no_candidates")
                 if detail[-1]["reason"] == "pending":
                     # Where the dot is: the anchor's edge, or its own subtotal
                     # line when it has no counterparty (Mid 4).
-                    on = _terminal_dots("select * from effective_flows where case_id=?", [body.case_id], [f["id"]])
+                    on = _terminal_dots("select * from effective_flows_among(?,?)", [body.case_id, [int(f["id"])]], [f["id"]])
                     detail[-1]["dot"] = {"on": "subtotal", **on[str(f["id"])]} if on else {"on": "edge"}
             if acct in mains and destination is None:
                 # The conditional principal reads the candidates the ledger
@@ -1624,16 +1669,15 @@ def track_bulk(body: BulkTrackIn):
         if pick_ids:
             from .services import tracing
             back = tracing.restored(body.case_id, body.canvas_id, pick_ids)
-            ids2 = ",".join(str(i) for i in pick_ids)
             db.x(f"insert or ignore into tracked_flows(case_id, flow_id, canvas_id) "
-                 f"select ?, f.id, ? from effective_flows f where f.case_id = ? and f.id in ({ids2}) and {_DRAWABLE}",
-                 [body.case_id, body.canvas_id, body.case_id])
+                 f"select ?, f.id, ? from effective_flows_among(?,?) f where {_DRAWABLE}",
+                 [body.case_id, body.canvas_id, body.case_id, sorted({int(i) for i in pick_ids})])
             tracing.reconsider(body.case_id, body.canvas_id, pick_ids, skip=list(steps),
                                back=back, direction=body.direction)
             if destination:
                 # The original states it: the step decided again by the rule alone does not take it off.
-                db.x("insert or ignore into tracked_flows(case_id, flow_id, canvas_id) select ?, f.id, ? from effective_flows f "
-                     f"where f.case_id = ? and f.id = ? and {_DRAWABLE}",
+                db.x("insert or ignore into tracked_flows(case_id, flow_id, canvas_id) "
+                     f"select ?, f.id, ? from effective_flows_among(?,[?::bigint]) f where {_DRAWABLE}",
                      [body.case_id, body.canvas_id, body.case_id, int(destination["debit"]["id"])])
         tracked_ids = [row["flow_id"] for row in db.q(
             "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id",
@@ -1681,6 +1725,8 @@ def track_review(body: TrackReviewIn):
         for item in body.trace_reviews:
             if check := trace_route.schedule(app, body.case_id, body.canvas_id, item.anchor_id, expected=item.ticket):
                 checks.append(check)
+        from .services.decisions import queue
+        queue.traced(app, body.case_id)
     return {"ok": True, "checks": checks}
 
 
@@ -1873,6 +1919,9 @@ def _context(flow_id, x, side, case_id, *, for_review=False):
         raise HTTPException(422, "该侧账号缺失，无法定位账户流水；原交易仍保留在明细中")
     from . import ledger_navigation
     own = ledger_navigation.own_anchor(case_id, acct, f)
+    if own is None and for_review:
+        # The step is read from the own ledger's record of this payment; so are the records shown around it.
+        own = ledger_navigation.own_anchor(case_id, acct, ledger_navigation.own_record(case_id, acct, f)[0])
     window = ledger_navigation.context_window(case_id, acct, (own or f) if for_review else f, x, own_entry=own)
     rows = window["rows"]
     source_ledger.decorate(case_id, rows)
@@ -2129,8 +2178,9 @@ def account_id_set(body: AccountIdIn):
 
 @app.get("/api/account-ids/list")
 def account_ids_list(case_id: int = 1):
-    return db.q("select account, id_no, updated_at from account_ids where case_id = ? order by updated_at desc",
-                [case_id])
+    with db.read_snapshot():
+        return db.q("select account, id_no, updated_at from account_ids where case_id = ? order by updated_at desc",
+                    [case_id])
 
 
 @app.get("/api/account-ids/template")
@@ -3206,14 +3256,26 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 pending[column] = pending[column].map(timestamp_text)
         pending.pipe(w.add, "待调取账号")
         # 账户卡号：画布标签用最近交易的卡号，其余卡号只在悬停和节点详情里看得到；这里逐账户列出，不改口径。
+        # 认定合并的其他号码：同一本账另一份导出所写的号码（account_identity），只在认定已生效、不在核对中时列出。
+        from . import account_identity
+        joined = {}
+        if account_identity.unread(case_id) is None:
+            for row in db.q_raw("""select i.ledger,i.member,
+                    (select min(f.raw_self_account) from ledger_key_flows f where f.case_id=i.case_id
+                       and f.self_account=i.member and coalesce(f.raw_self_account,'')<>'') written
+                    from standing_ledger_identities i where i.case_id=? and i.member<>i.ledger""", [case_id]):
+                joined.setdefault(row["ledger"], set()).add(row["written"] or row["member"])
         cards = []
         for item in sorted(registry.values(), key=lambda item: str(item.get("account_number") or item.get("account"))):
             listed = [str(card) for card in item.get("cards") or [] if card]
-            if not listed:
+            others = joined.get(item.get("account"), set())
+            if not listed and not others:
                 continue
             shown = str(item.get("display_account") or item.get("account_number") or item.get("account") or "")
             cards.append({"账号": item.get("account_number") or item.get("account"), "户名": "、".join(item.get("names") or []),
-                          "显示卡号": shown, "其余卡号": "\n".join(sorted({card for card in listed if card != shown}))})
+                          "显示卡号": shown if listed else "",
+                          "其余卡号": "\n".join(sorted({card for card in listed if card != shown})),
+                          "认定合并的其他号码": "\n".join(sorted(others))})
         if cards:
             pd.DataFrame(cards).pipe(w.add, "账户卡号")
         if snapshot:

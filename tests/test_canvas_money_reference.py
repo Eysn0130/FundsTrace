@@ -451,9 +451,9 @@ def test_a_payment_marked_as_a_doubtful_reversal_counts_as_its_two_books_prove(
     assert graph["transaction_count"] == counted[0]
     ends = reference.names(graph)
     relations = {(row["payer_end"], row["payee_end"]) for row in rows if row["cents"] == 2000}
-    # Each book names the other without its bank, so the two ends are drawn apart: the money stands on one line only.
+    # A number written whole is one end in both books: what is counted stands on the one line between them.
     lines = [edge for edge in graph["edges"] if (ends[edge["source"]], ends[edge["target"]]) in relations]
-    assert sorted((edge["cnt"], edge["total"]) for edge in lines) == [(waiting, f"{20 * waiting}.00"), (1, "20.00")]
+    assert sorted((edge["cnt"], edge["total"]) for edge in lines) == [(1 + waiting, f"{20 * (1 + waiting)}.00")]
     frame = assert_windows(client, case_id, rows)
     assert_windows(client, case_id, rows, start="2041-03-02 07:00:00", end="2041-03-02 09:00:00")
     assert_windows(client, case_id, rows, until=frame["timeline"][-1]["time"], include_undated=False)
@@ -573,8 +573,11 @@ def test_a_leaf_opened_on_the_canvas_states_what_the_canvas_draws(client, databa
     assert [(item["acct"], item["in_cnt"], item["out_cnt"]) for item in panel["top_counterparties"]] == [("SYN-A", 2, 1)]
 
 
-def test_a_leafs_listing_holds_its_own_records_and_nobody_elses(client, database, make_case):
-    """Opened from its panel, the listing is the leaf's records: not a like-named party's, not another own account's."""
+@pytest.mark.parametrize("part", (600_000, 2))
+def test_a_leafs_listing_holds_its_own_records_and_nobody_elses(client, database, make_case, monkeypatch, part):
+    """Opened from its panel, the listing is the leaf's records: not a like-named party's, not another own account's.
+    A large case is searched for them part by part."""
+    monkeypatch.setattr("app.scoped_flows.LARGEST_PART", part)
     case_id = make_case("SYN leaf listing")
     ids = insert(database, case_id, [{"payee_account": "", "payee_name": "外一"},
                                      {"payer_account": "", "payer_name": " 外一", "payee_account": "SYN-A"},

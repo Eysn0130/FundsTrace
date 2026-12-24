@@ -119,8 +119,7 @@ def test_different_local_serials_and_no_closing_records_leave_both_observations(
                                                    **({"摘要": payer} if summaries else {})})),
                   ordinary(transaction("SYN-B", **{"交易流水号": "SYN-BANK-B-7788", "交易时间": "2026-01-01 10:00:01",
                                                    **({"摘要": payee} if summaries else {})})))
-    # v20 text gate: two summaries that both carry code characters and differ are no proof of one transfer,
-    # so each record counts and waits with a dot (measured on real cases: no fold held back by the gate).
+    # Whatever the summaries write, no ledger closes around the two: each record counts and waits with a dot.
     assert_counted(edge, 2, "200.00")
 
 

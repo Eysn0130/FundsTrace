@@ -134,7 +134,8 @@ def _observation(record, source, *, fractional_feedback=False):
                    "direction_basis") in _CHAIN_BASES else
                "accepted" if record["disposition"] == "accepted" and amount is not None and amount > 0 else
                "other" if record["disposition"] == "accepted" else
-               "valid_zero" if record["disposition"] == "non_monetary" and record["reason_code"] == "zero_amount" else
+               "valid_zero" if record["disposition"] == "non_monetary" and record["reason_code"] == "zero_amount"
+               and not record["details"].get("zero_basis") else
                "negative_only" if record["disposition"] == "unresolved" and record["details"].get("validation_issues") == "negative_amount" else "other")
     if record["reason_code"] == "repeated_header":
         movement = "header"
@@ -442,10 +443,6 @@ def _facts_hold(record, key):
 
 
 _KEPT_FAILURES = frozenset(("cancellation_unlocated_record", "cancellation_missing_scope"))
-# No original found: no evidence against a pair (review F69, 乙).
-_NO_ORIGINAL = frozenset(("cancellation_missing_reference", "cancellation_reference_not_unique"))
-# The other validation issues of a row refused before its original was read.
-_UNSIGNED_ISSUES = frozenset(("negative_amount", "missing_direction"))
 
 
 def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, csv_format=None):
@@ -455,9 +452,9 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
     record: True applies the pairing to the part (an archive member keeps its
     cancellation evidence); False evaluates it on a copy and states its pairs
     as D6 pairs, so a standalone table reads the same money (format, not
-    carrier, decides). A pair it refused is counted by the directions the
-    reading proves; rows it could not place (_KEPT_FAILURES) keep that
-    finding. Either way both rows of the pair D6 would form are marked.
+    carrier, decides). A reversal it left without its original takes the one
+    the reading found; rows it could not place (_KEPT_FAILURES) keep that
+    finding.
     reparse(overrides) re-reads the member with those decisions.
     """
     from .table_amount_sign import FALLBACK
@@ -479,77 +476,55 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
         original, cancellation = rows[pair["original_record_no"]], rows[pair["cancellation_record_no"]]
         paired[original], paired[cancellation] = cancellation, original
         roles[original], roles[cancellation] = "reversed", "reversal"
-    path = next((key[0] for key in (*fallback["extra"], *fallback["candidates"], *fallback["base"]["direction"])),
+    path = next((key[0] for key in (*fallback["extra"], *fallback["rescue"], *fallback["base"]["direction"])),
                 next((record_["member_path"] for record_ in observed["records"]), ""))
     def failure(row):
         found = by_row.get(row)
         issues = [issue for issue in (found["details"].get("validation_issues", "") if found else "").split(",")
                   if issue.startswith("cancellation_")]
         return issues[0] if issues else None
-    # Review (F69, 乙): a pairing that found no original (no number, or one
-    # not shared by exactly two rows) proves nothing against a pair; the
-    # one reversal recognition's other steps may pair the row then.
-    # A row the pairing refused only as an unsigned negative (no direction
-    # written: cancellation_validation_failed beside negative_amount and
-    # missing_direction alone) was refused before any original was read:
-    # no evidence against a pair either (review of da73867, high B).
-    def unread(row):
+
+    def kept_failure(row):
         found = by_row.get(row)
-        issues = [issue for issue in (found["details"].get("validation_issues", "") if found else "").split(",")
-                  if issue]
-        reasons = [issue for issue in issues if issue.startswith("cancellation_")]
-        if not reasons or reasons[0] in _NO_ORIGINAL:
-            return True
-        return (reasons[0] == "cancellation_validation_failed"
-                and set(issues) - set(reasons) <= _UNSIGNED_ISSUES)
-    rescued = {}
-    for key, partner in fallback.get("rescue", {}).items():
-        reasons = {failure(key[1]), failure(partner)} - {None}
-        if (key[1] not in paired and partner not in paired and reasons and unread(key[1]) and unread(partner)
-                and key[1] not in rescued and partner not in rescued):
-            rescued[key[1]], rescued[partner] = partner, key[1]
-    rescue_roles = {}
-    for row, partner in rescued.items():
-        rescue_roles[row] = "reversal" if failure(row) else "reversed" if failure(partner) else None
-    extra, suspects = {}, {}
+        return found is None or bool(_KEPT_FAILURES & set(found["details"].get("validation_issues", "").split(",")))
+    # A row that says it is a reversal is one (2026-12-24): what the strict pairing could not prove, the one
+    # reversal recognition pairs as in any table.
+    rescued, rescue_roles = {}, {}
+    for key, (partner, role) in fallback["rescue"].items():
+        if key[1] not in paired and partner not in paired:
+            rescued[key[1]], rescue_roles[key[1]] = partner, role
+    extra = {}
     for key, outcome in fallback["extra"].items():
-        issues = set(by_row[key[1]]["details"].get("validation_issues", "").split(",")) if key[1] in by_row else set()
-        if key[1] not in paired and key[1] not in rescued and not issues & _KEPT_FAILURES:
+        if key[1] not in paired and key[1] not in rescued and not (key[1] in by_row and kept_failure(key[1])):
             extra[key] = outcome
-    for key, partner in fallback["candidates"].items():
-        found = by_row.get(key[1])
-        if found is None or key[1] in paired or key[1] in rescued or partner in rescued:
-            continue
-        issues = [issue for issue in found["details"].get("validation_issues", "").split(",")
-                  if issue.startswith("cancellation_")]
-        if issues:
-            # Refused for any reason, the pair D6 would form is marked on both
-            # rows; a row the pairing could not place keeps that finding.
-            why = REASONS.get(issues[0], issues[0])
-            suspects[key], suspects[key[0], partner] = (partner, why), (key[1], why)
     pairs = {} if record else {(path, row): ("pair", partner) for row, partner in paired.items()}
     pairs.update({(path, row): ("pair", partner) for row, partner in rescued.items()})
     taken = {**paired, **rescued}
     # F69: the strict pairing's rows carry the one reversal marking too. A
     # row it left unpaired keeps the reading's mark for it (an unmatched
-    # reversal and the row beside it); a refused pair marks its partner as
-    # possibly reversed.
-    held = {key: mark for key, mark in fallback.get("marks", {}).items()
-            if key[1] not in taken and (mark.get("suspect") or (None,))[0] not in taken}
+    # reversal and the row beside it); a reversal keeps its own where the
+    # row beside it went to another.
+    held = {}
+    for key, mark in fallback.get("marks", {}).items():
+        if key[1] in taken:
+            continue
+        if (mark.get("suspect") or (None,))[0] in taken:
+            if mark["role"] != "reversal":
+                continue
+            mark = {**mark, "suspect": (None, "原交易未定")}
+        held[key] = mark
     marks = {**fallback["base"].get("marks", {}), **held}
-    for key, (partner, _why) in suspects.items():
-        marks[key] = {"role": "reversal" if key in fallback["candidates"] else "possibly_reversed"}
     if not record:
         marks.update({(path, row): {"role": role} for row, role in roles.items()})
-    marks.update({(path, row): {"role": role} for row, role in rescue_roles.items() if role})
+    marks.update({(path, row): {"role": role} for row, role in rescue_roles.items()})
     # Every row the pairing refused and nothing else decided keeps the
     # pairing's own finding, as the same row of an archive does.
     kept = {} if record else {row: reason for row in by_row if (reason := failure(row)) and row not in rescued}
-    if not extra and not suspects and not pairs and not held:
+    if not extra and not pairs and not held:
         _keep_failures(part, kept)
         return part
     new = reparse({"direction": {**fallback["base"]["direction"], **extra, **pairs},
-                   "status": fallback["base"]["status"], "suspect": suspects, "marks": marks})
+                   "status": fallback["base"]["status"], "marks": marks})
     new.pop(FALLBACK, None)
     if record:
         apply(new, payload, allow_feedback28=allow_feedback28, csv_format=csv_format)
