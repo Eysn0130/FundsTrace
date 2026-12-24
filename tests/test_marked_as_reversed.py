@@ -140,3 +140,33 @@ def test_a_marked_zero_asks_nothing():
 def test_two_marked_rows_far_apart_are_no_pair():
     rows = [_row(1, B, "30.00", "进", "", "已冲正"), _row(20, B, "30.00", "出", "", "已冲正")]
     assert [read[1:] for read in _read(rows)] == [("in", True), ("out", True)]
+
+
+@pytest.mark.parametrize("why,rows,ways", [
+    ("another marked row moved, and the money came back", [
+        _row(1, C, "7.00", "出", "93.00"), _row(2, B, "30.00", "出", "93.00", "已冲正"), _row(3, B, "30.00", "出", "63.00", "已冲正"),
+        _row(4, B, "30.00", "进", "", text="冲正"), _row(5, C, "5.00", "出", "88.00")], ["out", None, None, None, "out"]),
+    ("the same, with no balance after it", [
+        _row(1, C, "7.00", "出", "93.00"), _row(2, B, "30.00", "出", "93.00", "已冲正"), _row(3, B, "30.00", "出", "63.00", "已冲正"),
+        _row(4, B, "30.00", "进", "", text="冲正")], ["out", None, None, None]),
+    ("the money came back: of the payment that moved", [
+        _row(1, C, "7.00", "出", "93.00"), _row(2, B, "30.00", "出", "63.00"), _row(3, B, "30.00", "出", "63.00", "已冲正"),
+        _row(4, B, "30.00", "进", "", text="冲正"), _row(5, C, "5.00", "出", "88.00")], ["out", None, None, None, "out"]),
+    ("no money came back: of the row that did not", [
+        _row(1, C, "7.00", "出", "93.00"), _row(2, B, "30.00", "出", "63.00"), _row(3, B, "30.00", "出", "63.00", "已冲正"),
+        _row(4, B, "30.00", "进", "", text="冲正"), _row(5, C, "5.00", "出", "58.00")], ["out", "out", None, None, "out"]),
+])
+def test_the_balances_around_a_reversal_tell_which_row_it_takes_back(client, make_case, why, rows, ways):
+    read = _read(rows)
+    assert [way for _, way, _ in read] == ways and not any(dot for *_, dot in read), why
+    head, cid = [*HEADERS, "冲正标志"], make_case(f"未动账 {why}")
+    _import(client, cid, "a.csv", _csv(head, rows[:3]))
+    _import(client, cid, "b.csv", _csv(head, rows[3:] + [_row(9, C, "8.00", "出")]))
+    assert sorted(flow[2] for flow in _money_flows(client, cid)) == sorted(["8.00", *(row[3] for row, way in zip(rows, ways) if way)]), why
+    assert source_ledger.question_counts(int(cid))["possible_reversal"] == 0, why
+
+
+def test_two_marked_rows_that_did_not_move_one_after_the_other():
+    rows = [_row(1, C, "3.00", "出", "97.00"), _row(1, C, "2.00", "出", "95.00"), _row(2, C, "1.00", "出", "94.00"),
+            _row(2, B, "30.00", "出", "94.00", "已冲正"), _row(2, B, "20.00", "出", "94.00", "已冲正"), _row(3, C, "5.00", "出", "89.00")]
+    assert [read[1:] for read in _read(rows)][3:] == [(None, False), (None, False), ("out", False)]

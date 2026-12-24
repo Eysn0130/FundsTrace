@@ -11,7 +11,7 @@ from fastapi import UploadFile
 import openpyxl
 import pytest
 
-from app import diagnostics
+from app import diagnostics, xlsx_cells
 from app.services import imports
 from test_import_tasks import body, poll, upload
 
@@ -94,7 +94,7 @@ def test_an_unexplained_xlsx_read_failure_keeps_its_hidden_cause(database, make_
         raise RuntimeError(SECRET)
 
     # The reader wraps any workbook failure as an unreadable file (from None).
-    monkeypatch.setattr(openpyxl, "load_workbook", broken)
+    monkeypatch.setattr(xlsx_cells, "load", broken)
     with pytest.raises(imports.ServiceError) as failure:
         asyncio.run(imports.upload(str(cid), UploadFile(filename="synthetic.xlsx", file=io.BytesIO(raw.getvalue()))))
     assert (failure.value.code, failure.value.failure_kind) == ("invalid_table_file", "unknown")
