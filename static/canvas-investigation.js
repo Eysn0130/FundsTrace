@@ -197,11 +197,10 @@
     const key = windowKey(w), source = state.lastGraph, context = caseContext();
     if (cache.has(key)) return cache.get(key);
     if (inflight.has(key)) return inflight.get(key);
-    const promise = read('/api/canvas/investigation/time', requestBody(w)).then(result => {
+    // A frame is counted from the window its playback has read; a window is read from the case.
+    const promise = read(`/api/canvas/investigation/${w.until ? 'frame' : 'time'}`, requestBody(w)).then(result => {
       if (!live(context, source)) throw new Error('画布已更新，请重新打开研判');
       checkProjection(result, context, source);
-      const originals = new Map(source.nodes.map(node => [String(node.account), node]));
-      result.nodes = result.nodes.map(node => ({ ...originals.get(String(node.account)), ...node }));
       cache.set(key, result); errors.delete(key);
       // Bounded projections; the full tracked graph remains the single fact source.
       while (cache.size > 12) cache.delete(cache.keys().next().value);
@@ -210,17 +209,31 @@
       .finally(() => { if (live(context, source)) inflight.delete(key); });
     inflight.set(key, promise); return promise;
   }
+  /** Read a window once for its playback: its points in time, and the clock they share. */
+  async function openPlayback(w) {
+    ensureSource();
+    const source = state.lastGraph, context = caseContext();
+    try {
+      const result = await read('/api/canvas/investigation/playback', requestBody(w));
+      if (!live(context, source)) throw new Error('画布已更新，请重新打开研判');
+      checkBasis(result, context, source);
+      errors.delete(windowKey(w));
+      return result;
+    } catch (error) { projectionFailure(error, windowKey(w), context, source); throw error; }
+  }
   function displayGraph(full) {
     ensureSource();
-    if (state.graphLoading) return { ...full, nodes: [], edges: [], funds: null, ledger_summary: null };
+    const unread = { ...full, nodes: [], edges: [], funds: null, ledger_summary: null, undrawn: null };
+    if (state.graphLoading) return unread;
     const savedKey = windowKey(state.presentation.timeWindow);
     if (lastWindow && savedKey !== lastWindow && preview) resetPreview();
     lastWindow = savedKey;
     const value = effectiveWindow();
     if (!hasWindow(value)) return full;
     const key = windowKey(value), found = cache.get(key);
+    // Every figure of a window is the projection's own: a node field it leaves out has none in this window.
     if (found) return { ...full, nodes: withCurrentMetadata(found.nodes), edges: found.edges, funds: found.funds || found.summary?.funds,
-      ledger_summary: found.ledger_summary, analysis_revision: found.analysis_revision || full.analysis_revision };
+      ledger_summary: found.ledger_summary, undrawn: found.undrawn, analysis_revision: found.analysis_revision || full.analysis_revision };
     if (!inflight.has(key) && !errors.has(key)) {
       const context = caseContext(), source = full;
       const promise = loadProjection(value).then(() => {
@@ -234,7 +247,7 @@
       void promise.catch(() => sync());
     }
     // Never draw old/full-period totals under a narrower time label.
-    return { ...full, nodes: [], edges: [], funds: null, ledger_summary: null };
+    return unread;
   }
   function withCurrentMetadata(nodes) {
     const originals = new Map(state.lastGraph.nodes.map(node => [String(node.account), node]));
@@ -263,10 +276,10 @@
     if (found) {
       const byAccount = new Map(found.nodes.map(node => [String(node.account), node]));
       return { ...graph, funds: found.funds, ledger_summary: found.ledger_summary, analysis_revision: found.analysis_revision,
-        nodes: withCurrentMetadata(graph.nodes.map(node => ({ ...node, ...byAccount.get(String(node.account)) }))), edges: found.edges };
+        nodes: withCurrentMetadata(graph.nodes.map(node => byAccount.get(String(node.account)) || node)), edges: found.edges };
     }
     if (!inflight.has(key) && !errors.has(key)) {
-      const promise = read('/api/graph/view', body).then(result => {
+      const promise = read(body.until ? '/api/canvas/investigation/frame' : '/api/graph/view', body).then(result => {
         if (!live(context, source)) return;
         checkProjection(result, context, source, true);
         cache.set(key, result); errors.delete(key);
@@ -429,7 +442,7 @@
     const transactions = result.summary?.transactions;
     const facts = transactions && transactions.cnt !== null ? `${transactions.cnt} 笔 · ${totalLabel(transactions.amount_totals || [])}` : funds && root.FundsFacts ? `${root.FundsFacts.count(funds)} · ${root.FundsFacts.totals(funds)}`
       : `${result.summary?.selected_count ?? result.flows?.length ?? 0} 笔${totals.length ? ` · ${totalLabel(totals)}` : ''}`;
-    return `${result.nodes.length} 个账户 · ${result.edges.length} 条有向关系 · ${facts} ${transactions?.pending_observation_count ? ` · ${transactions.pending_observation_count} 条来源观察的同笔关系待核对` : ''} · 无时间 ${result.summary?.missing_time_count ?? 0} 条记录${result.summary?.time_incomparable_count ? ` · ${result.summary.time_incomparable_count} 条未标时区记录未参与UTC比较` : ''}`;
+    return `${result.nodes.length} 个账户 · ${result.edges.length} 条有向关系 · ${facts} ${transactions?.pending_observation_count ? ` · ${transactions.pending_observation_count} 条来源观察的同笔关系待核对` : ''} · 无时间 ${result.summary?.missing_time_count ?? 0} 条记录${result.summary?.time_incomparable_count ? ` · ${result.summary.time_incomparable_count} 条未标时区记录未参与UTC比较` : ''}${result.summary?.other_clock_count ? ` · ${result.summary.other_clock_count} 笔时间依据不同，未参与播放` : ''}`;
   }
   function insideBounds(w) {
     const bounds = [startsInsideDay(w?.start) ? `起点 ${w.start}` : '', endsInsideDay(w?.end) ? `终点 ${w.end}` : ''].filter(Boolean);
@@ -459,9 +472,9 @@
     });
     on('investigationStartPlayback', async (_, t) => {
       const w = { ...readWindow(), includeUndated: false };
-      const result = await loadProjection(w); if (!currentDialog(t)) return;
+      const result = await openPlayback(w); if (!currentDialog(t)) return;
       if (result.summary?.time_basis === 'mixed') throw new Error('含未标时区的记录，绝对先后未知，无法共同播放；可用来源壁钟窗口核对');
-      const times = [...new Set((result.timeline || []).map(item => item.time).filter(Boolean))].sort();
+      const times = (result.timeline || []).map(item => item.time);
       if (!times.length) throw new Error('此范围没有可播放的带时间流水');
       closeDialog(); playback = { times, index: -1, context, source, base: w, playing: false };
       await showFrame(0); updateTransport();
@@ -629,7 +642,8 @@
     el('investigationPlay').addEventListener('click', () => { if (!playback) return; if (playback.playing || playback.loading) pause(); else { playback.playing = true; void advance(); } updateTransport(); });
     el('investigationPrevious').addEventListener('click', () => { pause(); void showFrame(playback.index - 1); });
     el('investigationNext').addEventListener('click', () => { pause(); void showFrame(playback.index + 1); });
-    el('investigationSeek').addEventListener('change', () => { pause(); void showFrame(Number(el('investigationSeek').value)); });
+    // Pausing writes the current frame back into the slider: read where it was dragged to first.
+    el('investigationSeek').addEventListener('change', event => { const index = Number(event.target.value); pause(); void showFrame(index); });
     el('investigationStop').addEventListener('click', () => {
       pause();
       if (!ready() || state.graphSelection?.status?.().dragging) return toast('画布正在处理，请完成后再结束预览', 'err');

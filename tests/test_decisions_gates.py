@@ -118,7 +118,7 @@ def test_card_investigation_requires_current_original_read_and_own_threshold(
         reads.clear()
     result = ask()
     assert (result.review_gate.passed, result.review_gate.reason) == (reason is None, reason)
-    assert (result.payload and result.payload.entry) == (entry if reason is None else None)
+    assert (result.payload and result.payload.entry) == (calibration.lookup(*entry[:5]) if reason is None else None)
     assert result.review == blind
     # Even a refuted proposal remains distinct from the blind answer in memory.
     assert result.investigation == Choice(final, confidence)

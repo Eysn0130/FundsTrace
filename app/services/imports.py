@@ -27,10 +27,11 @@ from urllib.parse import urlencode
 
 import anyio
 
-from app import db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
+from app import analysis_snapshot, db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import table_amount_sign
 from app import table_structure_reading
+from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
 from app import unit_statement_reading
 from app import identity_complement as identity_reading
@@ -52,6 +53,8 @@ AMOUNT_SIGN_READING = True
 _REFRESHED_MONEY_READY = "_refreshed_money_ready"
 _MONEY_MAPPING_FIELDS = {"amount", "income_amt", "expense_amt"}
 _BANK_NAME_SOURCE_ONLY_POLICY = "reported-counter-bank-name-source-only-v1"
+# This preview met the heading and gave it no use; the rows it accepted do not rest on it.
+_BANK_NAME_UNASSIGNED_POLICY = "reported-counter-bank-name-unassigned-v1"
 _PRE_FINANCIAL_TABLE_PROFILES = {importer.PARSER_VERSION, table_import.IDENTITY_PROFILE, table_import.ROLE_PROFILE}
 _TRIAL_LAYOUT_DECISION = "_trial_layout_decision_v1"
 _INTAKE_POLICY = "intake-v1"
@@ -113,7 +116,7 @@ _PDF_TEXT_READERS = {
 _PDF_PROFILES = (pdf_import.PROFILE, *_PDF_TEXT_READERS)
 _extensions = {".csv", ".txt", ".tsv", ".xlsx", ".xls", ".zip", ".rar", ".7z"}
 # Spreadsheet names whose reader is chosen by the leading bytes (table_xls.detected_suffix).
-_workbook_names = {".xlsm", ".et", ".html", ".htm", ".docx", ".dat"}
+_workbook_names = {".xlsm", ".et", ".html", ".htm", ".docx", ".dat", ".pdf"}
 _max_upload = 300 * 1024 * 1024
 _preview_lock = threading.Lock()
 # First previews waiting for the one admitted slot, in arrival order.
@@ -129,13 +132,14 @@ _active_stages = ("parsing", "importing")
 _messages = {"parsing": "解析文件…", "importing": "写入流水…", "done": "导入完成",
              "error": "导入失败，请检查文件与列映射后重试", "ready": "等待确认导入"}
 _errors = {"import_interrupted": "上次导入被中断，未完成的数据已回滚，请确认后重试",
-           "preview_history_changed": "本案其他来源已变化，可入账的原行与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
+           "preview_history_changed": "本案其他来源或自动映射的依据已变化，与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
            "amount_sign_repreview": "金额正负号的收付读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "balance_reading_repreview": "余额的读法已更新（读不懂的余额不再扣住本行、写明的方向不因本行余额对不上而推翻、余额链可认定未写的方向或超过两位小数的金额），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
+           pdf_tables.REPREVIEW: pdf_tables.REPREVIEW_MESSAGE,
            long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
            unit_statement_reading.REPREVIEW: unit_statement_reading.REPREVIEW_MESSAGE,
            identity_reading.REPREVIEW: identity_reading.REPREVIEW_MESSAGE,
@@ -830,7 +834,7 @@ def _bind_feedback_plan(case_id, parsed, excluded=()):
             currency = row["currency"]
             totals[currency] = totals.get(currency, Decimal("0.00")) + row["amount"]
             by_direction = directions.setdefault(currency, {"in": Decimal("0.00"), "out": Decimal("0.00")})
-            direction = "out" if records[row["_source_row"]]["details"]["source_direction"] == "出" else "in"
+            direction = feedback_import.flow_direction(records[row["_source_row"]]["details"])
             by_direction[direction] += row["amount"]
     updated = plan["stats"]
     updated.update(ok=len(rows), reason_counts=reasons,
@@ -1754,6 +1758,8 @@ def _table_summary(plan, filename=None):
             "accepted": len(plan["rows"]),
             "cancelled": stats.get("cancelled", 0), "excluded_flows": 0, "effective_added": None,
             **{key: stats[key] for key in ("unresolved", "non_monetary", "non_transaction", "auxiliary", "reason_counts", "currency_totals")},
+            # Absent where nothing was counted, and from a preview kept before it was stated.
+            **({"currency_direction_totals": stats["currency_direction_totals"]} if stats.get("currency_direction_totals") else {}),
             "members": plan["members"], "documents": plan["documents"],
             # Absent when there is none, as in the v1 receipt, so the stored
             # legacy receipt and its v1 reading stay the same document.
@@ -2348,13 +2354,20 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     is_pdf = suffix == ".pdf" and intake_trial and surface == "v1"
     pdf_member_observations = intake_trial and suffix in {".zip", ".rar", ".7z"}
     if suffix not in _extensions | _workbook_names and not is_pdf:
-        raise ServiceError(400, "unsupported_file_type", "请上传 CSV、TXT、TSV、DAT、Excel、WPS 表格、网页或 Word 表格、ZIP、RAR 或 7z 文件")
+        raise ServiceError(400, "unsupported_file_type", "请上传 CSV、TXT、TSV、DAT、Excel、WPS 表格、网页或 Word 表格、文字型 PDF、ZIP、RAR 或 7z 文件")
     # A workbook is read by its leading bytes: HTML or XML saved as .xls, a
     # renamed XLSX, macro-enabled .xlsm (macros are never run) and WPS .et.
     # The display name keeps the real extension.
     from app import table_xls
-    reading = None if suffix in {".zip", ".rar", ".7z", ".pdf"} else table_xls.reading_kind(source, suffix)
-    suffix = table_xls.detected_suffix(source.read(4096), suffix)
+    head = source.read(4096)
+    if not is_pdf and suffix in {".pdf", ".xls"} and pdf_tables.is_pdf(head):
+        # A text PDF alone is read as its tables, in the .xls reading family like a page or a document.
+        reading, suffix = pdf_tables.READING, ".xls"
+    elif suffix == ".pdf" and not is_pdf:
+        raise ServiceError(400, "table_invalid", "这不是 PDF 文件，未导入")
+    else:
+        reading = None if suffix in {".zip", ".rar", ".7z", ".pdf"} else table_xls.reading_kind(source, suffix)
+        suffix = table_xls.detected_suffix(head, suffix)
     source.seek(0)
     if is_pdf and cid is None:
         raise ServiceError(422, "pdf_case_required", "请先选择案件，再上传 PDF")
@@ -2417,22 +2430,25 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             if suffix in {".zip", ".rar", ".7z"} and table_profile in table_archive.SUPPORTED_PROFILES and not books:
                 member_isolation = table_archive.MEMBER_ISOLATION_POLICY
             try:
-                parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
-                                source_name=filename,
-                                feedback_profile=feedback_import.SIGNED_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
-                                _auto_event_profile=table_profile in table_import.CLOSED_BANK_SUCCESSORS,
-                                intake_policy=_INTAKE_POLICY if intake_trial else None,
-                                pdf_member_observations=pdf_member_observations, narrative_decisions=intake_trial,
-                                trial_members=trial_members, transaction_status_policy=status_policy,
-                                member_isolation=member_isolation, upload_notes=(batch or {}).get("currency_notes"),
-                                defer_unreadable=batch is not None,
-                                recognize_material_feedback=surface == "v1", reported_bank_name_roles=True,
-                                retain_physical_csv=surface == "v1" and not intake_trial,
-                                direction_alternatives=surface == "v1" and not intake_trial,
-                                reported_direction_codes=surface == "v1" and not intake_trial,
-                                transaction_text_columns=(surface == "v1" and not intake_trial and financial_scope is None
-                                                          and suffix in {".csv", ".tsv", ".txt", ".xls", ".xlsx"}))
+                with pdf_glyphs.cancellable(cancelled):
+                    parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
+                                    source_name=filename,
+                                    feedback_profile=feedback_import.SIGNED_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
+                                    _auto_event_profile=table_profile in table_import.CLOSED_BANK_SUCCESSORS,
+                                    intake_policy=_INTAKE_POLICY if intake_trial else None,
+                                    pdf_member_observations=pdf_member_observations, narrative_decisions=intake_trial,
+                                    trial_members=trial_members, transaction_status_policy=status_policy,
+                                    member_isolation=member_isolation, upload_notes=(batch or {}).get("currency_notes"),
+                                    defer_unreadable=batch is not None,
+                                    recognize_material_feedback=surface == "v1", reported_bank_name_roles=True,
+                                    retain_physical_csv=surface == "v1" and not intake_trial,
+                                    direction_alternatives=surface == "v1" and not intake_trial,
+                                    reported_direction_codes=surface == "v1" and not intake_trial,
+                                    transaction_text_columns=(surface == "v1" and not intake_trial and financial_scope is None
+                                                              and suffix in {".csv", ".tsv", ".txt", ".xls", ".xlsx"}))
             except ServiceError as error:
+                if cancelled.is_set():
+                    raise _PreviewCancelled() from None
                 # An isolated upload over a package limit continues as batches
                 # of whole members; a batch reports its limit to its caller.
                 if (batch is None and surface == "v1" and member_isolation and financial_scope is None
@@ -2629,7 +2645,7 @@ def _preview_needs_confirmation(result, request, *, reference_basis=None, refere
                   or _stored_direction_alternatives(request)
                   or bool(request.get(table_import.SOURCE_POSTING_HOLDS_KEY)))
     if (summary.get("unresolved") and not summary.get("accepted")
-            and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict"}.intersection(
+            and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict", pdf_ledger.REASON}.intersection(
                 summary.get("reason_counts", {}))):
         deliberate = True
     return deliberate or reference_basis is not None or bool(
@@ -2870,7 +2886,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 raise ServiceError(409, "preview_changed", "请按当前来源预览修改原列用途")
             request[source_column_use.CHOICES] = [item.model_dump() for item in column_edits]
         column_choice = getattr(body, "column_decisions", None)
-        released_summary = False
+        released = False
         if column_edits is not None or not same_mapping:
             # The user decides this mapping now; a frozen model choice no longer applies.
             if column_choice is not None:
@@ -2878,7 +2894,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             import_column_decision.supersede(request)
         elif (surface == "v1" and column_choice is None and not financial_scope
               and "reference_policy" not in getattr(body, "model_fields_set", vars(body))):
-            released_summary = import_column_decision.release_unqualified_summary(request)
+            released = import_column_decision.release_unqualified(request)
         if column_choice is not None:
             if ("reference_policy" in body.model_fields_set
                     and body.reference_policy != request.get("reference_policy")
@@ -3176,7 +3192,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             from .import_posting_overlap import HOLD
             if (renewed or (session["revoked_revision"] and request.get(REREAD_REPLACES_KEY))
                     or request.get(_REPLACEMENT_BINDING, {}).get("revoked")
-                    or released_summary or posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
+                    or released or posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
                     or request.get(table_import.SOURCE_POSTING_HOLDS_KEY) or import_column_decision.frozen(request)):
                 result["automatic"] = False
             if request.get(_TRIAL_LAYOUT_DECISION, {}).get("origin") == "model_assisted":
@@ -3576,7 +3592,8 @@ def _parse_committed(session, request):
                                  name != identity_reading.RECEIPT_KEY
                                  or profile in table_import.REPORTED_ENDPOINT_PROFILES) and (
                                  name != table_structure_reading.RECEIPT_KEY
-                                 or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES))]
+                                 or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES,
+                                                *table_import.REPORTED_ENDPOINT_PROFILES))]
                     if not concerned:
                         raise
                     _close_staging(former(**_readings_off(concerned, request)))
@@ -3633,6 +3650,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
         if financial_scope:
             posting_owner.require_current(session,financial_scope,request.get("ready_revision"),ready=False)
         layout = request.get(_CONFIRMED_LAYOUT)
+        if str(request.get(_READING, "")).startswith("pdf-") and request[_READING] != pdf_tables.READING:
+            raise ServiceError(409, pdf_tables.REPREVIEW, pdf_tables.REPREVIEW_MESSAGE)
         profile = _table_profile(session)
         is_pdf_review = profile == pdf_import.PROFILE
         is_pdf_text = profile == pdf_text_import.PROFILE
@@ -3681,21 +3700,30 @@ def _run(import_id, prepared=None, *, defer_events=False):
         # No other write may run between the data commit and the completion
         # report: another import reading this session as still active would
         # persist a schedule-dependent review decision.
-        completing.enter_context(db._lock)
         # A re-read already owns its transaction and memory budget. Ordinary
-        # imports need the same bounded headroom until the receipt commits.
+        # imports need the same bounded headroom until the receipt commits, and
+        # borrow it before the writers' lock (db._loans), through the completion report.
         from . import upgrade_reread
         budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
             "import", relieve=upgrade_reread.large_write(session["case_id"], incoming=processed_total))
+        limit = completing.enter_context(budget)
+        completing.enter_context(db._lock)
+        # A new reading of a registered original rewrites the canvases that show its rows; no other import uses one.
+        canvases = (nullcontext() if getattr(db._transaction_state, "depth", 0) or request.get(REREAD_REPLACES_KEY)
+                    or request.get(UPGRADE_REREAD_KEY) else db.canvases_beside())
         # The final ledger rebuild reads the entire case, not just the
         # new batch. Use the same worker budget as an upgrade re-read.
-        with (budget as limit,
-              db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
-                  session["case_id"], limit, incoming=processed_total)) as con):
+        from . import tracing
+        # A replaced registration leaves the case waiting (upgrade_reread.hold_replacement).
+        watched = None if defer_events or request.get(REREAD_REPLACES_KEY) else completing.enter_context(
+            tracing.importing(session["case_id"]))
+        mains, newly_main = None, set()
+        with db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
+                session["case_id"], limit, incoming=processed_total)) as con, canvases:
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
                 return
-            import_column_decision.check_summary_overlap(session["case_id"], request, rows)
+            import_column_decision.check_qualified(request)
             if replaced := request.get(REREAD_REPLACES_KEY):
                 # The user confirmed a new reading of this original: its registration goes with this
                 # write, and canvas references and verdicts follow its rows (review H-2).
@@ -3896,10 +3924,16 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 receipt["table_summary"].update(
                     excluded_flows=total - counts["n"] - source_ledger.nonpositive_count(session["case_id"]),
                     effective_added=counts["added"])
+                from . import export_limits
+                if cut := export_limits.suspects(session["case_id"], import_id, receipt["table_summary"]["documents"]):
+                    receipt["table_summary"]["export_limit_suspects"] = cut
+                if limits := export_limits.query_limits(session["case_id"], import_id):
+                    receipt["table_summary"]["query_limits"] = limits
             if carrying:
                 upgrade_reread.follow_replacement(session["case_id"])
                 carrying = False
             if not is_pdf and not request.get(UPGRADE_REREAD_KEY):
+                mains = tracing.main_accounts(session["case_id"])
                 _mark_mains(session["case_id"], receipt, request)
             if provenance["parser_version"] in evidence_resolution.PROFILES:
                 # Provenance/write fidelity and the durable receipt summary are
@@ -3923,6 +3957,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     # A former import whose link this import moved changed too.
                     event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
                         {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
+            if mains is not None:
+                newly_main = tracing.main_accounts(session["case_id"]) - mains
             from . import materials
             if previous_reading := request.get(UPGRADE_REREAD_KEY) or request.get(REREAD_REPLACES_KEY):
                 # The new reading of a registered original keeps its batch and number;
@@ -3959,6 +3995,10 @@ def _run(import_id, prepared=None, *, defer_events=False):
         if not getattr(db._transaction_state, "depth", 0):
             with _unreported_lock:
                 _unreported[import_id] = threading.current_thread()
+            # Which numbers are one ledger is read from the whole case, in a transaction of its own
+            # that cannot undo the import, before the tracing below and the completion report.
+            from .. import account_identity
+            account_identity.read_now(session["case_id"])
         # The serial re-read path admits no main accounts or trace state.
         if not defer_events:
             # Destinations between main accounts the rule proves are drawn without a
@@ -3968,14 +4008,17 @@ def _run(import_id, prepared=None, *, defer_events=False):
             # owed and completed by the refresh in chunks; its receipt says so, and
             # how many automatically drawn steps this batch took off the canvas.
             try:
-                from . import tracing
+                # Said to wait before its own steps are decided: all of the case is decided again after this.
+                waits = watched is None or tracing.marked_stale(session["case_id"])
                 with db.transaction():
                     # Steps traced on the ledgers this batch changed are decided again (M1), then its new steps are registered.
                     phase("更新追踪")
                     withdrawn = tracing.after_import(session["case_id"], int(receipt["batch_id"]))
+                    withdrawn += tracing.mains_marked(session["case_id"], newly_main)
                     traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]),
-                                                   [item["account"] for item in receipt.get("main_detected", [])],
+                                                   [*(item["account"] for item in receipt.get("main_detected", [])), *newly_main],
                                                    owe=True, import_id=import_id)
+                    withdrawn += tracing.follow_rest(session["case_id"], watched, int(receipt["batch_id"]))
                     if traced["skipped"] is not None:
                         receipt["trace_skipped"] = {"steps": traced["skipped"], "limit": tracing.BATCH_STEP_LIMIT}
                     if withdrawn:
@@ -3983,8 +4026,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     if traced["skipped"] is not None or withdrawn:
                         db.x("update import_sessions set result_json=? where import_id=? and owner_token=?",
                              [_json(receipt), import_id, OWNER_TOKEN])
-                if traced["skipped"] is not None:
-                    # The owed steps are drawn in the background right away, chunk by chunk.
+                if traced["skipped"] is not None or waits:
+                    # The owed steps are drawn in the background right away, chunk by chunk; so is a case
+                    # that waited before this batch.
                     tracing.refresh_later(session["case_id"])
             except Exception as error:
                 # During a re-read, tracing joins the still-open case transaction.
@@ -3992,12 +4036,13 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 if (getattr(db._transaction_state, "depth", 0)
                         and getattr(db._transaction_state, "rollback_only", False)):
                     raise
+                tracing.unwatch()
                 diagnostics.record("import_trace_failed", error=error, import_id=import_id)
                 # The import stands; its tracing waits for the next start or opening of the case.
                 try:
                     with db.transaction():
                         tracing.mark_stale(session["case_id"], int(receipt["batch_id"]), import_id,
-                                           [item["account"] for item in receipt.get("main_detected", [])])
+                                           [*(item["account"] for item in receipt.get("main_detected", [])), *newly_main])
                 except Exception as marking:
                     if (getattr(db._transaction_state, "depth", 0)
                             and getattr(db._transaction_state, "rollback_only", False)):
@@ -4131,7 +4176,7 @@ def _previous_money_equivalent(session, stored, columns, profile, manifest):
 
 def _stored_bank_name_policy(request):
     return request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) in (
-        table_import.COUNTER_BANK_NAME_POLICY, _BANK_NAME_SOURCE_ONLY_POLICY)
+        table_import.COUNTER_BANK_NAME_POLICY, _BANK_NAME_SOURCE_ONLY_POLICY, _BANK_NAME_UNASSIGNED_POLICY)
 
 
 def _bank_name_mapping_present(plan):
@@ -4140,18 +4185,18 @@ def _bank_name_mapping_present(plan):
 
 def _remember_bank_name_policy(request, plan):
     key = table_import.COUNTER_BANK_NAME_POLICY_KEY
-    if request.get(key) == _BANK_NAME_SOURCE_ONLY_POLICY:
+    if request.get(key) in (_BANK_NAME_SOURCE_ONLY_POLICY, _BANK_NAME_UNASSIGNED_POLICY):
         request.pop(key)
     profile = plan["profile"]
     if profile not in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES:
         return
     if _bank_name_mapping_present(plan):
         request[key] = table_import.COUNTER_BANK_NAME_POLICY
-    elif (key not in request and not plan["rows"]
-          and table_import.stored_counter_bank_name_columns(plan["columns"], profile)):
+    elif key not in request and table_import.stored_counter_bank_name_columns(plan["columns"], profile):
         # A current preview can check a bank-name heading without selecting
-        # a role for it. Replay that decision for a source-only receipt.
-        request[key] = _BANK_NAME_SOURCE_ONLY_POLICY
+        # a role for it. The import replays that decision; without it, it would
+        # take this preview for one made before the heading was checked at all.
+        request[key] = _BANK_NAME_UNASSIGNED_POLICY if plan["rows"] else _BANK_NAME_SOURCE_ONLY_POLICY
 
 
 def _ordinary_direction_alternatives(session, request, profile):
@@ -4838,21 +4883,34 @@ def source_metadata(case_id, source_id):
                 "active_batch_id": str(batch_id) if batch_id is not None else None, "withdrawn": original["active"] is False}
 
 
+# A page of a large case reads for seconds; one that holds its snapshot longer is not waited for.
+READER_WAIT_SECONDS = 60
+
+
 @contextlib.contextmanager
 def _withdrawal(case_id):
     """A withdrawal rebuilds the same ledgers as an import, even for a tiny batch."""
     from . import upgrade_reread
-    with db._lock, ExitStack() as stack:
-        # A graph reader may keep its old snapshot until the withdrawal
-        # returns. Never wait for that reader to change global settings.
-        if getattr(db._transaction_state, "depth", 0) or not db._read_admission.acquire(blocking=False):
+    with ExitStack() as stack:
+        if getattr(db._transaction_state, "depth", 0):
             stack.enter_context(db.transaction())
             yield _cid(case_id)
             return
+        cid = _cid(case_id)
+        # A graph reader may keep its old snapshot until the withdrawal
+        # returns. Do not wait for that reader to change global settings,
+        # except where the rebuild needs the borrowed budget: a large case.
+        # The loan (taken before the writers' lock, db._loans) is then None.
+        large = upgrade_reread.large_write(cid)
+        limit = stack.enter_context(db.memory_headroom("import", relieve=large, wait=READER_WAIT_SECONDS if large else False))
+        stack.enter_context(db._lock)
+        if limit is None or not db._read_admission.acquire(timeout=READER_WAIT_SECONDS if large else 0):
+            stack.enter_context(db.transaction())
+            yield cid
+            return
         try:
-            cid = _cid(case_id)
-            limit = stack.enter_context(db.memory_headroom("import", relieve=upgrade_reread.large_write(cid)))
             stack.enter_context(db.import_transaction(single_thread=upgrade_reread.serial_write(cid, limit)))
+            stack.enter_context(db.canvases_beside())
         finally:
             db._read_admission.release()
         yield cid
@@ -4952,6 +5010,8 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     if not db.q("select id from batches where id=? and case_id=?", [batch_id, case_id]):
         raise ServiceError(404, "batch_not_found", "批次不存在")
     if not defer_projection:
+        from . import tracing
+        watched = tracing.watch(case_id)
         changed_sources = [row["source_id"] for row in db.q_raw("""
             select s.source_id from flow_sources s join flows f on f.id=s.flow_id and f.case_id=s.case_id
               where s.case_id=? and f.batch_id=?
@@ -4978,7 +5038,6 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     # infer another operation from filenames or resurrect removed facts.
     if not defer_projection:
         removed = [row["id"] for row in db.q("select id from flows where batch_id=? and case_id=?", [batch_id, case_id])]
-        from . import tracing
         changed, ties = tracing.changed_records(case_id, "batch_id=?", [batch_id]), tracing.number_ties(case_id, batch_id)
         touched = {account for item in changed for account in item["accounts"]}
         db.x("delete from tracked_flows where case_id=? and flow_id in "
@@ -5008,8 +5067,8 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     analysis_snapshot.invalidate(case_id)
     # The dots and receipts that name a withdrawn record go with it; the
     # anchors they left are decided again on the remaining ledger (F31, F32).
-    from . import tracing
-    return tracing.forget_flows(case_id, removed, touched, changed, batch_id, ties)
+    return (tracing.forget_flows(case_id, removed, touched, changed, batch_id, ties)
+            + tracing.follow_rest(case_id, watched))
 
 
 def get_source_file(case_id, source_id):
@@ -5237,8 +5296,9 @@ def _record_items(cid, source_id, *, disposition=None, member_path=None, source_
             for r in rows]
 
 
+@analysis_snapshot.beside_writes("import_records")
 def list_records(case_id, source_id, page=1, page_size=100, disposition=None, member_path=None, include_preview=False, source_row=None, *, pdf_page=None):
-    with db._lock:
+    with db.read_lock():
         cid, _ = _journal_source(case_id, source_id, include_pdf=True)
         condition, params = (" and disposition=?", [disposition]) if disposition is not None else ("", [])
         if member_path is not None:
@@ -5558,9 +5618,14 @@ def _source_references(source_id):
 
 
 def list_sessions(case_id, limit=100, import_id=None):
+    _report_committed(wait=False)
+    return _list_sessions(case_id, limit, import_id)
+
+
+@analysis_snapshot.beside_writes("import_sessions", whole_case=False)
+def _list_sessions(case_id, limit, import_id):
     from .decisions.import_queue import COMMITTED_REVISION
 
-    _report_committed(wait=False)
     cid = _cid(case_id)
     limit = max(1, min(int(limit), 200))
     if import_id is None:

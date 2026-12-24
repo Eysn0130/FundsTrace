@@ -74,7 +74,7 @@ def test_a_case_read_under_v16_is_read_again(client, database, make_case):
     mirror_pairs.ensure()
     count, totals, _, dots = _state(client, cid)
     assert (count, totals, dots) == (4, [("CNY", "212.00")], 1) and analysis_snapshot.revision(cid) != before
-    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v32"
+    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v38"
 
 
 def test_a_pair_inside_both_coverages_folds(client, make_case):
@@ -365,7 +365,7 @@ def test_two_readings_that_changed_a_former_session_are_named_together(client, d
     assert "表格结构读法" in job["error"] and long_number_reading.LABEL in job["error"], job
 
 
-# Ruling of 2026-12-04 on reversals: a reversal never folds with the other ledger by rule ----------
+# Ruling of 2026-12-04 on reversals: a reversal never folds with the other ledger by time alone ----------
 
 REV_HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号,交易类型,摘要\n"
 

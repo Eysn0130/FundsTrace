@@ -14,6 +14,13 @@ from app.money import money_decimal
 from test_funds_projection import flow, event
 
 
+def frozen_financial_source(source):
+    """The same selection over the financial book, in which no counterparty is only the source ledger's."""
+    return source.replace("from effective_visible_flows as flows", """from (select f.*,
+        ''::varchar source_counter_account,''::varchar source_counter_name,''::varchar source_counter_bank,''::varchar source_counter_id
+        from effective_flows f) as flows""")
+
+
 def frozen_legacy_flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
           min_amount: Optional[str] = None, max_amount: Optional[str] = None,
           tfrom: str = "", tto: str = "", ids: str = "", case_id: int = 1,
@@ -135,7 +142,7 @@ def frozen_legacy_flows(account: str = "", name: str = "", counter: str = "", kw
         rows = db.q(prefix + f"select * from {relation} order by {transaction_time.sql_order()} limit ? offset ?",
                     params + [size, off])
         from app import source_ledger
-        funds = funds_projection.summary(source_ledger.financial_source(source), params)
+        funds = funds_projection.summary(frozen_financial_source(source), params)
         resolution = evidence_resolution.summary(case_id)
         from app import analysis_snapshot, event_resolution
         revision = analysis_snapshot.revision(case_id)
@@ -247,11 +254,11 @@ def test_payload_lookup_is_after_narrow_page_keys(client, database, make_case, m
     response = client.get('/api/flows', params={'case_id': cid, 'granularity': granularity, 'size': 2})
     assert response.status_code == 200, response.text
     narrow = [(sql, params) for sql, params in queries if '_funds_page_keys as materialized' in sql]
-    payload = [(sql, params) for sql, params in queries if sql.startswith('select s.* from (select * from effective_visible_flows')]
+    payload = [(sql, params) for sql, params in queries if sql.startswith('select * from visible_flow_rows(')]
     assert len(narrow) == len(payload) == 1
     assert narrow[0][1] == [cid, 2, 0]
-    assert payload[0][1] == [cid, *[value for row in response.json()['rows'] for value in (cid, row['id'])]]
-    assert payload[0][0].count('(s.case_id=? and s.id=?)') == 2
+    assert payload[0][1] == [cid, [row['id'] for row in response.json()['rows']]]
+    assert not any('effective_visible_flows' in sql for sql, _ in queries)
 
 
 @pytest.mark.parametrize('private', [False, True], ids=['shared-lock', 'private-snapshot'])
@@ -265,7 +272,7 @@ def test_page_totals_wire_funds_and_revision_hold_one_view(client, database, mak
         monkeypatch.setattr(analysis_snapshot, 'case_read_snapshot', locked)
     params = {'case_id': cid, 'size': 50, 'granularity': 'events'}
     expected = frozen_response(client, monkeypatch, params).json()
-    original = funds_projection.page_with_summary
+    original = funds_projection.ledger_page
     started, finished, dispatched, futures = threading.Event(), threading.Event(), False, []
 
     def write():
@@ -289,7 +296,7 @@ def test_page_totals_wire_funds_and_revision_hold_one_view(client, database, mak
                 else:
                     assert not finished.wait(0.05)
             return value
-        monkeypatch.setattr(funds_projection, 'page_with_summary', page)
+        monkeypatch.setattr(funds_projection, 'ledger_page', page)
         actual = client.get('/api/flows', params=params)
         assert actual.status_code == 200, actual.text
         for future in futures:

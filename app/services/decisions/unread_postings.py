@@ -3,8 +3,8 @@
 A ledger that chains by its balances shows that what is missing from it nets to nothing, not that nothing is
 missing: a payment and its return, both unread, leave no trace. And a row that was not entered can be the very
 counterpart sought. So such a row stays possible, with two exceptions only: the import read its time and that
-lies outside the window, or its amount is positively read and is another in every unit. Whose account it
-belongs to, where it stands and what it was taken for exclude nothing.
+lies outside the window, or its amount is positively read and is another in every unit. Where it stands and what
+it was taken for exclude nothing. Whose account it writes is handed on: the caller knows whose ledgers it asks of.
 
 A line whose cells answer to no column (a note above the headings or below the table, a row never split or split
 too often, a file without headings) has no amount that could be said to be read. One that writes a date, a clock
@@ -21,6 +21,7 @@ from collections import OrderedDict, defaultdict
 from contextlib import closing
 import csv
 from decimal import ROUND_HALF_UP, Decimal
+from functools import lru_cache
 import json
 import re
 from time import monotonic
@@ -28,7 +29,7 @@ from typing import NamedTuple
 import unicodedata
 import zipfile
 
-from ... import db, import_originals, mirror_pairs, table_import, table_structure_reading, table_time_formats
+from ... import db, identity_complement, import_originals, mirror_pairs, table_import, table_structure_reading, table_time_formats
 from .. import imports, trace_review
 from ..cases import ServiceError
 
@@ -90,6 +91,9 @@ class Reading(NamedTuple):
     # Whether a unit is written with the row or its headings, or is unknown.
     scaled: bool = False
     dates: tuple = ()
+    # The numbers of the account it is booked to, as its own columns write them, and all it writes.
+    own: tuple = ()
+    line: str = ""
 
 
 def _plain(text):
@@ -118,10 +122,20 @@ def _numbers(texts):
     return frozenset(value for number in numbers if number.adjusted() < 24 for value in (number, number.quantize(_CENT)))
 
 
+@lru_cache(maxsize=512)
+def _mapped(names, profile, reading, complement):
+    """What a row of headings maps to: worked out once, for every row beneath it. Not to be changed."""
+    return table_import._candidates(names, profile)
+
+
+def _columns(names, profile):
+    return _mapped(tuple(names), profile, table_structure_reading.active(), identity_complement.version())
+
+
 def _another_kind(heading, profile):
     """Whether these headings, all written, are of a list of another kind: no time, amount or balance of a posting."""
     names = [_plain(heading.get(n, ("", ""))[1]) for n in range(1, max(heading, default=0) + 1)]
-    columns = table_import._candidates(names, profile)
+    columns = _columns(names, profile)
     return (len(names) > 1 and all(names) and any(map(_OTHER_KIND.search, names))
             and not any(_MOVED.search(_FROZEN.sub("", name)) for name in names) and not any(
         columns.get(role) for role in ("trade_time", "amount", "income_amt", "expense_amt", "balance")))
@@ -138,6 +152,17 @@ def _line(texts, reading):
     left = _STAMPED.sub(" ; ", rest)
     whole = stamps and all(stamps) and not (_LOOSE_DATE.search(left) or _CLOCK.search(left))
     return reading._replace(legible=False, dates=tuple(stamp.date() for stamp in stamps) if whole else ())
+
+
+def _own(cells, heading, profile, issues):
+    """The numbers written under the columns of the row's own account. None of a row whose cells may stand under
+    other headings."""
+    names = [_plain(heading.get(n, ("", ""))[1]) for n in range(1, max(heading, default=0) + 1)]
+    if not all(names) or max(cells, default=0) > len(names) or "column_count_mismatch" in issues:
+        return ()
+    columns = _columns(names, profile)
+    return tuple(text for role in ("self_account", "self_card") for item in columns.get(role, ())
+                 if (text := _plain(cells.get(item["index"] + 1, ("", ""))[1])))
 
 
 def _read(cells, heading, profile, issues, *, note=False, listed=False):
@@ -163,7 +188,7 @@ def _read(cells, heading, profile, issues, *, note=False, listed=False):
         return _line(written, searched) if texts[0] and (_WORDS.search(texts[0]) or "," in texts[0]) else unread
     if "column_count_mismatch" in issues:
         return _line(written, searched) if width > len(names) else unread
-    columns = table_import._candidates(names, profile)
+    columns = _columns(names, profile)
     mapped = [item for role in ("amount", "income_amt", "expense_amt") for item in columns.get(role, ())]
     if not mapped or any(item["index"] >= width for item in mapped):
         return unread
@@ -283,7 +308,10 @@ def _reread(case_id, source_id, member, rows):
                     heading = heads.get(headers[place - 1], {}) if place else {}
                     reading = _read(cells, heading, member["parser_version"], issues, note=note,
                                     listed=member["role"] == "auxiliary")
-                    result.append(reading._replace(dates=_days(cells, written) or reading.dates))
+                    result.append(reading._replace(
+                        dates=_days(cells, written) or reading.dates,
+                        own=_own(cells, heading, member["parser_version"], issues),
+                        line=" ; ".join(filter(None, (_plain(text) for _, text in cells.values())))))
                     # A unit declared on any line of the file bears on every figure searched in it.
                     declared |= "auxiliary_table" not in issues and reading.scaled
     except ServiceError as error:
@@ -298,17 +326,22 @@ def _reread(case_id, source_id, member, rows):
     return [reading._replace(scaled=True) for reading in result] if declared else result
 
 
-def open_rows(case_id, amount, low, high):
-    """How many unread rows could be a posting of `amount` dated in [low, high]. Raises Unread.
+def readings(case_id):
+    """The `Reading` of every unread row of the case. Raises Unread.
 
     A first call for a case reads the originals: make it outside db._lock."""
     members = _members(case_id)
     if not members:
-        return 0
+        return []
     [size] = db.q_raw("""select coalesce(sum(m.size_bytes),0) n from import_members m
         join (select unnest(?::varchar[]) s,unnest(?::varchar[]) p) w on m.source_id=w.s and m.member_path=w.p
         where m.case_id=?""", [[source for source, _ in members], [path for _, path in members], case_id])
     if len(members) > MAX_MEMBERS or size["n"] > MAX_BYTES or sum(map(len, members.values())) > MAX_ROWS:
         raise Unread
-    return sum(_possible(reading, amount, low, high)
-               for member, rows in members.items() for reading in _member(case_id, *member, rows))
+    return [reading for member, rows in members.items() for reading in _member(case_id, *member, rows)]
+
+
+def open_rows(read, amount, low, high):
+    """Of these `readings`, those that could be a posting of `amount` dated in [low, high], as (own numbers, all it
+    writes)."""
+    return [(reading.own, reading.line) for reading in read if _possible(reading, amount, low, high)]

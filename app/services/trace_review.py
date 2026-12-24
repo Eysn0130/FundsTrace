@@ -13,7 +13,7 @@ import zipfile
 
 from fastapi import HTTPException
 
-from .. import account_keys, analysis_snapshot, bank_posting_pairs, db, event_resolution, feedback_import, funds_projection
+from .. import account_keys, analysis_snapshot, bank_posting_pairs, canvas_totals, counterparty, db, event_resolution, feedback_import, funds_projection
 from .. import import_originals, ledger_navigation, principal_evidence, source_ledger, source_transaction_status
 from .. import table_import, time_precision, transaction_time
 from ..table_mapping import ACCOUNT_CARD_FIELDS, identity_field
@@ -549,16 +549,18 @@ def _line_evidence(case_id, rows):
 
 
 def _line_totals(forward, reverse):
-    if any(funds["status"] != "exact" or len(funds["totals"]) > 1 for funds in (forward, reverse)):
-        return None
-    totals = [item for funds in (forward, reverse) for item in funds["totals"]]
-    currencies = {item["currency"] for item in totals}
-    if len(currencies) != 1 or None in currencies or any(item["amount"] is None for item in totals):
-        return None
-    front = Decimal(forward["totals"][0]["amount"]) if forward["totals"] else Decimal(0)
-    back = Decimal(reverse["totals"][0]["amount"]) if reverse["totals"] else Decimal(0)
-    return {"currency": currencies.pop(), "total": f"{front + back:.2f}", "net": f"{abs(front - back):.2f}",
-            "direction": "forward" if front > back else "reverse" if front < back else "balanced"}
+    """Both lines together, one currency at a time and as the lines count them; an unread amount leaves both sums unknown."""
+    front, back = ({item["currency"]: item["amount"] for item in booked["amount_totals"]} for booked in (forward, reverse))
+    totals = []
+    for currency in sorted(front.keys() | back.keys()):
+        sent, returned = front.get(currency, "0.00"), back.get(currency, "0.00")
+        if sent is None or returned is None:
+            totals.append({"currency": currency, "total": None, "net": None, "direction": None})
+            continue
+        sent, returned = Decimal(sent), Decimal(returned)
+        totals.append({"currency": currency, "total": f"{sent + returned:.2f}", "net": f"{abs(sent - returned):.2f}",
+                       "direction": "forward" if sent > returned else "reverse" if sent < returned else "balanced"})
+    return totals
 
 
 def _lines(case_id, forward, reverse):
@@ -567,7 +569,7 @@ def _lines(case_id, forward, reverse):
     return {"forward": out, "reverse": incoming,
             "booked": {"forward": out_booked, "reverse": in_booked},
             "annotations": {"forward": out_details, "reverse": in_details},
-            "totals": _line_totals(out, incoming)}
+            "totals": _line_totals(out_booked, in_booked)}
 
 
 def _evidence_locations(case_id, evidence):
@@ -745,7 +747,8 @@ def _reported_debit(case_id, own, locator, physical, candidates, postings, rows,
     debit = by_position[target]
     if (debit["self_account"] != debit["payer_account"]
             or (debit["raw_payee_account"] != peer["value"].strip() if source_navigation
-                else debit["self_account"] != debit["payee_account"])):
+                # The cell bears the own number (read above): one posting of the account, its other end blank (own_transfers).
+                else debit["payee_account"] not in (None, "", debit["self_account"]))):
         return None
     for number, row in by_position.items():
         if row["id"] not in rows:
@@ -1379,14 +1382,34 @@ def read(case_id, canvas_id, anchor_id, count, first, context_reader, *, overvie
 
 
 def _edge_members(case_id, canvas_id, left, right, ids):
-    rows = db.q("""select f.* from effective_visible_flows f join tracked_flows t
+    # The relation is the drawn one: a counterparty known by name only ends it at that name's leaf (F37).
+    rows = db.q(f"""select f.* from effective_visible_flows f join tracked_flows t
         on t.case_id=f.case_id and t.flow_id=f.id
-        where f.case_id=? and t.canvas_id=? and f.payer_account=? and f.payee_account=?
-        and f.id in (select unnest(?::bigint[])) order by f.id""", [case_id, canvas_id, left, right, ids])
+        join ({counterparty.leaf_source("select * from effective_visible_flows where case_id=?")}) drawn on drawn.id=f.id
+        where f.case_id=? and t.canvas_id=? and drawn.payer_account=? and drawn.payee_account=?
+        and f.id in (select unnest(?::bigint[])) order by f.id""", [case_id, case_id, canvas_id, left, right, ids])
     if len(rows) != len(set(ids)):
         raise HTTPException(409, "所选关系已变更，请刷新图谱后重新打开核对")
     source_ledger.decorate(case_id, rows)
     return rows
+
+
+def _counted_elsewhere(case_id, canvas_id, rows, ids):
+    """``ids``, once each is shown to state a payment that a record of another relation on this canvas states too.
+
+    Which of the two relations counts it depends on what is drawn (a window or filter can hide one), so
+    the canvas says that; a claim its records do not bear out is refused."""
+    if not ids:
+        return frozenset()
+    drawn, params = canvas_totals.records(case_id, canvas_id)
+    stated = db.q_raw(f"""with payments as ({canvas_totals.PAYMENTS}), drawn as (
+            select f.id,f.payer_account,f.payee_account,p.payment from ({drawn}) f join payments p on p.flow_id=f.id)
+        select distinct a.id from drawn a join drawn b on b.payment=a.payment
+            and (b.payer_account is distinct from a.payer_account or b.payee_account is distinct from a.payee_account)
+        where a.id in (select unnest(?::bigint[]))""", [case_id, case_id, *params, ids])
+    if not set(ids) <= rows.keys() & {row["id"] for row in stated}:
+        raise HTTPException(409, "所选关系已变更，请刷新图谱后重新打开核对")
+    return frozenset(ids)
 
 
 def _mirror_groups(case_id, rows, anchor_id=None):
@@ -1487,6 +1510,7 @@ def edge(body, context_reader, *, product=False):
     reverse = _edge_members(case_id, canvas_id, right, left, body.reverse_ids) if body.reverse_ids else []
     rows = {row["id"]: row for row in (*forward, *reverse)}
     edge_ids = tuple(rows)
+    elsewhere = _counted_elsewhere(case_id, canvas_id, rows, body.elsewhere_ids)
     related = db.q("""select * from effective_visible_flows where case_id=?
         and (payer_account in (?,?) or payee_account in (?,?) or self_account in (?,?))
         and id not in (select unnest(?::bigint[]))
@@ -1503,8 +1527,10 @@ def edge(body, context_reader, *, product=False):
     same_side_groups = same_side_pairs.groups_for_rows(case_id, [int(key) for key in rows])
     _decorate_rows(case_id, rows, roles)
     _edge_pair_badges(case_id, rows)
-    front_money = [row for row in forward if not row.get("source_ledger")]
-    back_money = [row for row in reverse if not row.get("source_ledger")]
+    # As the relations are drawn: a payment another relation counts is listed here, never counted again.
+    counted = [row for row in forward if row["id"] not in elsewhere]
+    front_money = [row for row in counted if not row.get("source_ledger")]
+    back_money = [row for row in reverse if not row.get("source_ledger") and row["id"] not in elsewhere]
     directional_funds = _lines(case_id, front_money, back_money)
 
     reference = None
@@ -1512,9 +1538,9 @@ def edge(body, context_reader, *, product=False):
     primary = directional_funds["forward"]
     count = primary["count"]
     if not limited and primary["status"] == "exact" and primary["count"] == {"lower": 1, "upper": 1}:
-        seed = forward[0]
+        seed = counted[0]
         pair = event_resolution.review_pair(case_id, seed)
-        if pair["status"] == "confirmed" and set(map(str, body.forward_ids)) <= set(pair["candidate_ids"]):
+        if pair["status"] == "confirmed" and {str(row["id"]) for row in counted} <= set(pair["candidate_ids"]):
             reference = {key: seed.get(key) for key in ("trade_time", "amount", "currency")}
             from_case = context_reader(seed["id"], 50, "payer", case_id, for_review=True)
             eligible = set(map(str, rows))
@@ -1522,9 +1548,9 @@ def edge(body, context_reader, *, product=False):
                              overview_reference=True, product=product)
             suggestions = {key: [item for item in items if set(item["ids"]) <= eligible] for key, items in proposals.items()}
     elif (not limited and primary["status"] == "exact" and count["lower"] == count["upper"]
-          and 1 < count["lower"] <= 50 and len(forward) <= 100):
-        suggestions = {"sources": _aggregate_edge_clues(case_id, left, forward, count["lower"], "source", rows, product=product),
-                       "targets": _aggregate_edge_clues(case_id, right, forward, count["lower"], "target", rows, product=product)}
+          and 1 < count["lower"] <= 50 and len(counted) <= 100):
+        suggestions = {"sources": _aggregate_edge_clues(case_id, left, counted, count["lower"], "source", rows, product=product),
+                       "targets": _aggregate_edge_clues(case_id, right, counted, count["lower"], "target", rows, product=product)}
 
     cards = _cards(rows, left, right)
     token = _issue(case_id, canvas_id, 0, revision, rows, front_money, back_money, membership=membership,

@@ -63,7 +63,7 @@ function install(){
   // Called in the Agent frame's capture phase: the link is claimed (preventDefault) before anything loads.
   window.FundsKnowledgeLocate=(caseId,event)=>{
     const target=sourceLink(event,window.location.origin)
-    if(!target||nav.page!=='home')return
+    if(!target)return
     const context=caseContext(),node=/** @type {Element} */(event.target)
     const doc=node.ownerDocument
     if(String(context.caseId)!==caseId)return

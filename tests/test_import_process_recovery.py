@@ -17,8 +17,8 @@ from app.api.models import CommitRequest
 from app.services import imports
 db._start_ckpt=lambda:None
 if os.environ['LEGACY_SCHEMA']=='1':
-    import duckdb
-    with duckdb.connect(str(db.DB_PATH)) as old:
+    from app import duckdb_engine
+    with duckdb_engine.connect(str(db.DB_PATH)) as old:
         old.execute('create table account_photos(case_id integer,account varchar,fname varchar,updated_at timestamp default current_timestamp,primary key(case_id,account))')
         old.execute('create table focus_nodes(case_id integer,account varchar,primary key(case_id,account))')
         old.execute("insert into focus_nodes values (0,'SYNTHETIC-LEGACY')")

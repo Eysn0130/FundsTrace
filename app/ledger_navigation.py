@@ -1,16 +1,18 @@
 """Bounded chronological exploration using source evidence, never import IDs."""
 from bisect import bisect_left, bisect_right
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from itertools import groupby
 import operator
 from typing import NamedTuple
 
-from . import account_keys, db, event_resolution, principal_ledger, time_precision, transaction_time
+from . import account_keys, db, event_resolution, principal_ledger, scoped_flows, time_precision, transaction_time
 import json
 import re
 import threading
+
+import duckdb
 
 MAX_NEIGHBORS = 4096
 
@@ -87,7 +89,7 @@ def _open_cut(case_id, anchor, source, params, selected):
         return False
     start = datetime.combine(transaction_time.parsed(last["trade_time"]).date(), time.min)
     rows = _query("select f.id, f.trade_time_utc, cast(trade_time as varchar) _precise_time " + source +
-                  " and trade_time>=cast(? as timestamp) and trade_time<cast(? as timestamp) limit ?",
+                  " and trade_time>=cast(? as timestamp) and trade_time<cast(? as timestamp) order by trade_time,id limit ?",
                   [*params, start, start + timedelta(days=1), MAX_NEIGHBORS + 1])
     chosen = {str(row["id"]) for row in selected} | {str(anchor["id"])}
     if all(str(row["id"]) in chosen for row in rows):
@@ -108,17 +110,18 @@ def context_window(case_id, account, anchor, count, *, own_entry):
     if mixed is not None:
         return mixed
     at = transaction_time.text(transaction_time.clock(anchor))
-    totals = _query("""select count(*) total,
+    table = _flows(case_id, account, "effective_visible_flows")
+    totals = _query(f"""select count(*) total,
         count(*) filter(where trade_time < cast(? as timestamp)) earlier,
         count(*) filter(where trade_time is null) undated
-        from effective_visible_flows where case_id=? and (payer_account=? or payee_account=?)""",
-        [at, case_id, account, account])[0]
+        from {table} where case_id=? and (payer_account=? or payee_account=? or own_transfer='unknown' and self_account=?)""",
+        [at, case_id, account, account, account])[0]
     output = {"rows": [anchor], "total": totals["total"], "pos": None,
               "ordering": {"status": "unknown", "reasons": ["anchor_time_unknown"]}}
     if not at:
         return output
-    source = "from effective_visible_flows f where case_id=? and (payer_account=? or payee_account=?)"
-    params = [case_id, account, account]
+    source = f"from {table} f where case_id=? and (payer_account=? or payee_account=? or own_transfer='unknown' and self_account=?)"
+    params = [case_id, account, account, account]
     # A day whose records the clocks cannot order against the anchor is read whole, apart from the ranks.
     day = _anchor_day(case_id, {**anchor, "trade_time": at}, source, params)
     if day == LIMITED:
@@ -196,7 +199,7 @@ def context_window(case_id, account, anchor, count, *, own_entry):
 
 def own_anchor(case_id, account, anchor):
     """Only confirmed event membership can bridge an opposite observation."""
-    rows = _query("""select f.* from effective_visible_flows f where f.case_id=? and f.self_account=?
+    rows = _query(f"""select f.* from {_flows(case_id, account, "effective_visible_flows")} f where f.case_id=? and f.self_account=?
         and (f.id=? or f.id in (
           select m.flow_id from event_members m join event_members a
             on a.case_id=m.case_id and a.event_id=m.event_id
@@ -226,7 +229,7 @@ def neighbors(case_id, account, anchor, direction, count, *, own_entry=...):
     # terminal of the own account, never skipped (F37); the own side must be named.
     # A two-ended table (payer and payee on every row, no own side) is read by
     # endpoint: payer = account is its outflow, payee = account its inflow (F28).
-    source = f"""from effective_flows f where case_id=? and (self_account=? or coalesce(self_account,'')='')
+    source = f"""from {_flows(case_id, account)} f where case_id=? and (self_account=? or coalesce(self_account,'')='')
           and {endpoint}=? and currency=? and payer_account is distinct from payee_account"""
     params = [case_id, account, account, currency]
     # On the anchor's day a record with no proved time of day, or any record for such an anchor,
@@ -342,16 +345,19 @@ _reading = threading.local()
 def one_reading():
     """Steps decided within it read once what does not depend on the step: an account's own ledger and numbers,
     the other ledgers' records of it, the waiting rows. The connection lock is held throughout and the
-    decisions write to no table these come from, so none of it can go out of date before it is let go."""
+    decisions write to no table these come from, so none of it can go out of date before it is let go. Nor do
+    they roll a transaction of their own back and go on: the copies made in it (``_flows``) would be gone."""
     with db.read_lock():
         if getattr(_reading, "kept", None) is not None:
             yield
             return
-        _reading.kept = {}
+        _reading.kept, _reading.tables, _reading.made = {}, {}, 0
         try:
             yield
         finally:
             _reading.kept = None
+            for name in _reading.tables.values():
+                _drop(name)
 
 
 def _once(key, read):
@@ -361,6 +367,69 @@ def _once(key, read):
     if key not in kept:
         kept[key] = read()
     return kept[key]
+
+
+# A round over many accounts keeps the copies of the last few; one step reads at most two accounts, in two views.
+_TABLES_KEPT = 8
+# What one copied record may take in memory, its names, banks and summary included. Ordinary ones take about 630 bytes.
+_COPY_BYTES = 1024
+
+
+def _copy_room():
+    """How many more records may be copied: the engine holds temporary tables in memory, a dropped one until its
+    transaction ends, so what they hold now is measured and all of them together may take an eighth of its limit."""
+    con = db.con()
+    held = con.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory() where tag='IN_MEMORY_TABLE'").fetchone()[0]
+    return max(0, int((db.memory_bytes(db._limit_text(con)) // 8 - held) // _COPY_BYTES))
+
+
+def _drop(name):
+    # One made in a transaction that failed has gone with it.
+    with suppress(duckdb.Error):
+        db.con().execute(f"drop table if exists {name}")
+
+
+def _flows(case_id, account, view="effective_flows", ids=()):
+    """What to read the account's records of ``view`` from: every record it is an end or the own side of,
+    computed from those records alone (scoped_flows), and within ``one_reading`` kept in a temporary table.
+
+    The same questions are put to either. An account with more records than there is room for is not kept.
+    ``ids``: records the question needs whatever their accounts are; those the account's do not hold are added."""
+    if not account:
+        return view
+    ids = sorted(set(map(int, ids)))
+    if getattr(_reading, "kept", None) is None or db.in_read_snapshot() or not (table := _kept_copy(case_id, account, view)):
+        return scoped_flows.of(case_id, [account], view, ids)
+    if ids:
+        held = {row["id"] for row in db.q_raw(f"select id from {table} where id in (select unnest(?::bigint[]))", [ids])}
+        if missing := [item for item in ids if item not in held]:
+            return f"(select * from {table} union all select * from {scoped_flows.among(case_id, missing, view)})"
+    return table
+
+
+def _kept_copy(case_id, account, view):
+    """The temporary table of the account's records of ``view``, or None when there is no room for it."""
+    if view == "effective_visible_flows" and not _kept_copy(case_id, account, "effective_flows"):
+        # The effective records are asked for the most, and what is visible is no less.
+        return None
+    key = view, case_id, account
+
+    def copy():
+        if len(_reading.tables) >= _TABLES_KEPT:
+            oldest = next(iter(_reading.tables))
+            _drop(_reading.tables.pop(oldest))
+            del _reading.kept[oldest]
+        # Counted before it is copied: in a transaction, a copy made too large would keep its memory. The
+        # records that may be the account's are no fewer than those that are.
+        if not (room := _copy_room()) or db.q_raw(
+                "select count(*) n from account_flow_ids(?,?)", [case_id, [account]])[0]["n"] > room:
+            return None
+        _reading.made += 1
+        name = f"temp.trace_read_{_reading.made}"
+        db.con().execute(f"create or replace temp table {name} as select * from {scoped_flows.of(case_id, [account], view)}")
+        _reading.tables[key] = name
+        return name
+    return _once(key, copy)
 
 
 def _proven(case_id, account, anchor, direction):
@@ -561,7 +630,7 @@ def _other_basis_between(case_id, account, zoned, low, high):
     if high is not None:
         clauses.append(f"{transaction_time.sql_clock()} <= cast(? as timestamp)")
         params.append(transaction_time.text(high + after))
-    return bool(db.q_raw(f"""select 1 from effective_flows where case_id=? and (self_account=? or coalesce(self_account,'')='')
+    return bool(db.q_raw(f"""select 1 from {_flows(case_id, account)} where case_id=? and (self_account=? or coalesce(self_account,'')='')
         and (payer_account=? or payee_account=?) and payer_account is distinct from payee_account
         and trade_time is not null and trade_time_utc is {'null' if zoned else 'not null'}
         {''.join(' and ' + clause for clause in clauses)} limit 1""", params))
@@ -572,7 +641,8 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
     with none of the account's own records, that may stand between ``low`` and ``high`` (the anchor's clocks;
     None: no bound, the own ledger gives none there). Each record is read at what it states: its second
     (two ledgers' clocks may differ by _SKEW), its whole day when it states only its date, any zone when its
-    clock basis is not the anchor's, anywhere when it states no time. With ``amount``, only that amount."""
+    clock basis is not the anchor's, anywhere when it states no time. With ``amount``, only that amount.
+    A move inside the account whose way nothing states counts as one: it may have taken money out or put it back."""
     zoned = anchor.get("trade_time_utc") is not None
     if others is None:
         rows = _other_ledger_rows(case_id, account, anchor, low, high, shown, amount)
@@ -582,10 +652,22 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
         late = "9999-12-31" if high is None else _shift(high, timedelta(days=2)).date().isoformat()
         rows = [row for row in others if row["id"] not in shown and (row["stamp"] is None or early <= row["stamp"][:10] <= late) and
                 (amount is None or row["amount"] is not None and Decimal(row["amount"]) == Decimal(str(amount)))]
+    rows = [*rows, *(row for row in _unsettled_moves(case_id, account, anchor.get("currency") or "")
+                     if amount is None or row["amount"] is not None and Decimal(row["amount"]) == Decimal(str(amount)))]
     if any(row["stamp"] is None for row in rows) or _untimed(case_id, account, anchor.get("currency") or "", amount):
         return True
     return any((high is None or first <= high) and (low is None or last >= low)
                for _, first, last in _opposing_spans(case_id, rows, zoned))
+
+
+def _unsettled_moves(case_id, account, currency):
+    """The moves inside the account that state no way (own_transfers): neither end names the account."""
+    def read():
+        if not db.q_raw("select 1 from own_transfers where case_id=? and direction='unknown' limit 1", [case_id]):
+            return []
+        return db.q_raw(f"""select f.id,f.trade_time_utc,cast({transaction_time.sql_clock("f")} as varchar) stamp,f.amount,f.currency
+            from {_flows(case_id, account)} f where f.case_id=? and f.self_account=? and f.own_transfer='unknown'""", [case_id, account])
+    return [row for row in _once(("unsettled", case_id, account), read) if (row["currency"] or "") == currency]
 
 
 def _opposing_spans(case_id, rows, zoned):
@@ -612,7 +694,8 @@ def group_competition(case_id, account, observations):
     dated, minutes = _dated(case_id, observations), _minutes(case_id, observations)
     spans = {str(row["id"]): _clock_span(row, dated, minutes) for row in observations}
     low, high = min(x for x, _ in spans.values()), max(y for _, y in spans.values())
-    rows = _other_ledger_rows(case_id, account, anchor, low, high, [], None)
+    rows = [*_other_ledger_rows(case_id, account, anchor, low, high, [], None),
+            *_unsettled_moves(case_id, account, anchor.get("currency") or "")]
     unknown = any(row["stamp"] is None for row in rows) or _untimed(case_id, account, anchor["currency"])
     timed = [row for row in rows if row["stamp"] is not None]
     return spans, list(_opposing_spans(case_id, timed, anchor.get("trade_time_utc") is not None)), unknown
@@ -633,7 +716,7 @@ def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount, *, ba
     # endpoint names this account. Keep it regardless of time and currency.
     return db.q_raw(f"""with related as materialized (
             select id,self_account,payer_account,payee_account,currency,amount,trade_time,trade_time_utc
-            from effective_flows where case_id=? and (self_account=? or payer_account=? or payee_account=?
+            from {_flows(case_id, account, ids=shown)} where case_id=? and (self_account=? or payer_account=? or payee_account=?
                 or id in (select unnest(?::bigint[])))),
         own as (select id from related where self_account=?{"" if bare else " or coalesce(self_account,'')=''"}
             or id in (select unnest(?::bigint[]))),
@@ -710,7 +793,8 @@ def _retained_until(ledger, anchor_span):
     index = _once(("movements", case_id, account, ledger.currency),
                   lambda: balance_chain._movement_index(case_id, {(account, ledger.currency)}))
     # Either order will do; the times are the quicker one to read.
-    if not (balance_chain.closed_by_time(case_id, [(account, ledger.currency, *span)], index=index)[0]
+    rebuilt = _once("rebuilt", dict)
+    if not (balance_chain.closed_by_time(case_id, [(account, ledger.currency, *span)], index=index, rebuilt=rebuilt)[0]
             or balance_chain.closed_rows(case_id, account, ledger.currency, *span)):
         return None
     return debit["trade_time_original"] or transaction_time.text(debit["trade_time"])
@@ -720,7 +804,7 @@ def _own_ledger(case_id, account, currency):
     """The account's own timed records in this currency, in the order of their clocks: (clocks, records)."""
     clock = transaction_time.sql_clock()
     rows = db.q_raw(f"""select id,payer_account,payee_account,balance,trade_time,trade_time_utc,trade_time_original,{clock} _clock
-        from effective_flows where case_id=? and self_account=? and currency=? and {clock} is not null order by _clock,id""",
+        from {_flows(case_id, account)} where case_id=? and self_account=? and currency=? and {clock} is not null order by _clock,id""",
                     [case_id, account, currency])
     return [row["_clock"] for row in rows], rows
 
@@ -787,10 +871,9 @@ def known_numbers(case_id, accounts):
     card other accounts claim as well. Nobody knows whose that card is, so it is not nobody's concern."""
     accounts = sorted(accounts)
     known = {account: {account_keys.spelling_key(account) or account} for account in accounts}
-    for row in db.q_raw("""with wanted as (select unnest(?::varchar[]) account),
+    for row in db.q_raw(f"""with wanted as (select unnest(?::varchar[]) account),
             flows as materialized (select id,self_account,raw_self_account,payer_account,raw_payer_account,payee_account,raw_payee_account
-                from effective_flows where case_id=? and (self_account in (select * from wanted)
-                    or payer_account in (select * from wanted) or payee_account in (select * from wanted)))
+                from {scoped_flows.of(case_id, accounts)})
         select account,raw_account raw from effective_account_subjects where case_id=? and account in (select * from wanted)
         union select self_account,raw_self_account from flows where self_account in (select * from wanted)
         union select payer_account,raw_payer_account from flows where payer_account in (select * from wanted)
@@ -801,7 +884,7 @@ def known_numbers(case_id, accounts):
             where case_id=? and entity_id in (select * from wanted)
         union select f.self_account,c.own_card from flow_source_cards c join flows f on f.id=c.flow_id
             where c.case_id=? and c.own_account=f.raw_self_account and f.self_account in (select * from wanted)""",
-                        [accounts, *[case_id] * 5]):
+                        [accounts, *[case_id] * 4]):
         if row["raw"]:
             known[row["account"]].add(account_keys.spelling_key(row["raw"]) or row["raw"])
     return known
@@ -1146,7 +1229,7 @@ class _StepLedger:
             return
         rows = db.q(f"""select f.*,cast({transaction_time.sql_clock("f")} as varchar) _clock,
                 ({_NOT_THE_ANCHOR}) _candidate
-            from effective_flows f where case_id=? and (payer_account=? or payee_account=?)
+            from {_flows(case_id, account)} f where case_id=? and (payer_account=? or payee_account=?)
                 and payer_account is distinct from payee_account limit ?""",
             [anchor["id"], case_id, anchor["id"], case_id, anchor["id"], case_id, account, account, PROOF_WINDOW + 1])
         if len(rows) > PROOF_WINDOW:
@@ -1212,7 +1295,7 @@ def _ledger_records(case_id, account, anchor, kind, comparison, at, *, until=Non
         clauses.append(f"trade_time {'<=' if comparison.startswith('>') else '>='} cast(? as timestamp)")
         params.append(transaction_time.text(until))
     rows = _query(f"""select {'f.*' if full else 'f.id,f.amount,f.currency,f.trade_time_utc'},cast(trade_time as varchar) _clock
-        from effective_flows f where case_id=? and (self_account=?{bare}) and {endpoint}
+        from {_flows(case_id, account)} f where case_id=? and (self_account=?{bare}) and {endpoint}
           and {"currency is distinct from ?" if other_currency else "currency=?"}
           and payer_account is distinct from payee_account and trade_time is not null
           {''.join(' and ' + clause for clause in clauses)} and {_NOT_THE_ANCHOR}
@@ -1234,13 +1317,15 @@ def _display(row):
 
 
 def _mixed_context(case_id, account, anchor, count):
-    kinds = db.q_raw("""select count(*) total,bool_or(trade_time_utc is not null) zoned,
-        bool_or(trade_time_utc is null and trade_time is not null) bare from effective_visible_flows
-        where case_id=? and (payer_account=? or payee_account=?)""", [case_id, account, account])[0]
+    table = _flows(case_id, account, "effective_visible_flows")
+    kinds = db.q_raw(f"""select count(*) total,bool_or(trade_time_utc is not null) zoned,
+        bool_or(trade_time_utc is null and trade_time is not null) bare from {table}
+        where case_id=? and (payer_account=? or payee_account=? or own_transfer='unknown' and self_account=?)""", [case_id, account, account, account])[0]
     if not (kinds["zoned"] and kinds["bare"]):
         return None
-    rows = db.q("""select * from effective_visible_flows where case_id=? and (payer_account=? or payee_account=?)
-        order by id limit ?""", [case_id, account, account, 2 * count + 1])
+    rows = db.q(f"""select * from {table} where case_id=?
+        and (payer_account=? or payee_account=? or own_transfer='unknown' and self_account=?)
+        order by id limit ?""", [case_id, account, account, account, 2 * count + 1])
     for row in rows:
         row["context_relation"] = "anchor" if row["id"] == anchor["id"] else "unordered"
     if not any(row["id"] == anchor["id"] for row in rows):
@@ -1316,8 +1401,7 @@ def _proof(case_id, account, anchor, decision, direction):
         own_id = int(bridge["id"])
     ids = [own_id, *chosen]
     effective = {int(row["id"]): row for row in db.q_raw(
-        """select id,trade_time,amount,self_account,payer_account,payee_account from effective_flows
-           where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, ids])}
+        """select id,trade_time,amount,self_account,payer_account,payee_account from effective_flows_among(?,?)""", [case_id, ids])}
     own = effective.get(own_id)
     if not own or own.get("self_account") != account or own.get("payer_account" if before else "payee_account") != account:
         return unverified()

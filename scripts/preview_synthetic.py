@@ -16,7 +16,7 @@ import tempfile
 from urllib.parse import unquote, urlsplit
 
 
-GRAPH_ASSET_FILES = ("index.html", "app.js", "graph-view.js", "graph-layout.js", "graph-layout-worker.js", "graph-layout-quality.js", "graph-routing.js", "graph-route-quality.js", "graph-gpu.js", "graph-viewport.js", "graph-selection.js", "graph-benchmark.js",
+GRAPH_ASSET_FILES = ("index.html", "app.js", "graph-view.js", "graph-layout.js", "graph-layout-worker.js", "graph-layout-quality.js", "graph-layout-motion.js", "graph-routing.js", "graph-route-quality.js", "graph-gpu.js", "graph-viewport.js", "graph-selection.js", "graph-benchmark.js",
                      "graph-relations.js", "graph-presentation.js", "graph-label-geometry.js", "ribbon-commands.js", "canvas-investigation.js", "ribbon.js", "workspace-shell.js",
                      "style.css", "vendor/g6.min.js", "money.js", "logo.png", "favicon.ico", "favicon-32.png")
 
@@ -80,14 +80,33 @@ def configure_preview_assets(app, directory):
         app.add_api_route("/", graph_index, methods=["GET"], include_in_schema=False)
 
 
+def graph_fixture_links(nodes, shape):
+    """Pairs of payer and payee positions; the first accounts are the centers."""
+    if shape == "hub":
+        return [(0, index + 1) for index in range(nodes - 1)]
+    links = [(index, index + 1) for index in range(nodes - 1)]
+    if shape == "ring":
+        links.append((nodes - 1, 0))
+    elif shape == "flow":
+        links = [((index - 1) // 2, index) for index in range(1, nodes)]
+        links += [(index, index + 3) for index in range(2, nodes - 3, 4)]
+    elif shape in ("two-centers", "centers"):
+        centers = 2 if shape == "two-centers" else max(3, min(120, nodes // 45))
+        links = [(index // 2, index + 1) for index in range(centers - 1)]
+        for index in range(centers, nodes):
+            center = (index * index + index // 7) % centers if shape == "centers" else index % 2
+            links.append((center, index) if index % 5 else (index, center))
+            if index % 9 == 0:
+                links.append((index, (center + 1) % centers))
+    return links
+
+
 def graph_fixture_rows(nodes, shape="chain", seed=2026, isolated=False):
     """Deterministic exact-money fixtures; never derive rows from a runtime DB."""
     amounts = (["8888888888888888.88", "0.02", "0.30", "0.40"] if isolated else
                ["9999999999999999.99", "0.01", "0.10", "0.20"])
     rows = []
-    for index in range(nodes - 1):
-        source = 0 if shape == "hub" else index
-        target = index + 1
+    for index, (source, target) in enumerate(graph_fixture_links(nodes, shape)):
         rows.append(dict(
             trade_no=f"SYN-GRAPH-{seed}-{index:05d}",
             trade_time=f"2026-01-{index % 28 + 1:02d} 10:{index % 60:02d}:00",
@@ -200,9 +219,9 @@ def source_fingerprint(root, graph_assets=None):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0, help="Loopback port; 0 chooses a free port")
-    parser.add_argument("--graph-nodes", type=int, default=0, help="Seed two tracked synthetic graphs (2–5000 nodes)")
+    parser.add_argument("--graph-nodes", type=int, default=0, help="Seed two tracked synthetic graphs (2–10000 nodes)")
     parser.add_argument("--search-accounts", type=int, default=0, help="Seed 0–100000 untracked synthetic candidate accounts")
-    parser.add_argument("--graph-shape", choices=("chain", "hub"), default="chain")
+    parser.add_argument("--graph-shape", choices=("chain", "hub", "ring", "flow", "two-centers", "centers"), default="chain")
     parser.add_argument("--graph-seed", type=int, default=2026, help="Deterministic public fixture seed")
     parser.add_argument("--settings-socket", help=argparse.SUPPRESS)
     parser.add_argument("--agent-settings-origin", help="Origin of the local DSH Web management host paired with this preview")
@@ -230,8 +249,8 @@ def parse_args(argv=None):
         parser.error("port must be between 0 and 65535")
     if not 0 <= args.search_accounts <= 100000:
         parser.error("search-accounts must be between 0 and 100000")
-    if args.graph_nodes and not 2 <= args.graph_nodes <= 5000:
-        parser.error("graph-nodes must be between 2 and 5000")
+    if args.graph_nodes and not 2 <= args.graph_nodes <= 10000:
+        parser.error("graph-nodes must be between 2 and 10000")
     if not 0 <= args.graph_seed <= 2**31 - 1:
         parser.error("graph-seed must be between 0 and 2147483647")
     if args.graph_assets is not None:
@@ -247,9 +266,15 @@ def main():
     root = Path(__file__).resolve().parents[1]
     if args.agent_workbench:
         transcript = root / "docs/prototypes/agent-workbench/dsh"
-        if not all((transcript / name).is_file() for name in ("app.js", "app.css", "command-menu.js", "command-menu.css")):
+        if not all((transcript / name).is_file() for name in ("command-menu.js", "command-menu.css")):
             raise SystemExit("Build the Agent preview first: npm --prefix scripts/agent_preview/native-ui ci "
                                "&& npm --prefix scripts/agent_preview/native-ui run build")
+        # The build makes the command menu only. The seeded transcript view (dsh/app.js, dsh/app.css) is no longer
+        # built from the pinned Harness: without files left by an older build, this preview has nothing to show.
+        if not all((transcript / name).is_file() for name in ("app.js", "app.css")):
+            raise SystemExit("The Agent panel preview is not available from this checkout: its transcript view "
+                               "(docs/prototypes/agent-workbench/dsh/app.js, app.css) is no longer built. "
+                               "See the panel in the desktop workbench: npm --prefix desktop run agent-workbench")
 
     if not (root / "frontend/dist/index.html").is_file():
         raise SystemExit("Build frontend first: cd frontend && npm ci && npm run build")
@@ -332,10 +357,7 @@ def main():
                     app.state.bot_sdk_port = bot_port
                     uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False)).run(sockets=[listener])
         finally:
-            with db._lock:
-                if db._con is not None:
-                    db._con.close()
-                    db._con = None
+            db.close()
 
 
 if __name__ == "__main__":

@@ -4,10 +4,12 @@ from io import BytesIO
 from openpyxl import Workbook
 import pytest
 
-from knowledge_fixtures import document, page
+from knowledge_fixtures import document, page, record_only
 from test_knowledge_projection import _reply
 
 from app.services.knowledge import evidence, review
+
+pytestmark = pytest.mark.usefixtures("record_only")
 
 
 def check(folder, doc, question, claim, allow):

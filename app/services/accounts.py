@@ -1,34 +1,30 @@
 """Read-only account registries; account identity never implies a person merge."""
 
 from collections import defaultdict
-from contextlib import nullcontext
 import unicodedata
 
-from app import db, transaction_time, evidence_resolution
+from app import analysis_snapshot, db, transaction_time, evidence_resolution
 from .cases import ServiceError, require_case
 
 
+# The case's records are projected once, and of what they name each account keeps its distinct names: a row per
+# record, held beside the projection, is more than the interactive budget has for a large case.
 _FLOW_ACCOUNTS = """
-with case_flows as materialized (
-    select case_id,id,payer_account,payer_name,payee_account,payee_name,self_account,self_name,source_counter_id,source_counter_name
-    from effective_visible_flows where case_id=?
+with flow_names as materialized (
+    select distinct party.account, party.name from (
+        select unnest([{account: trim(f.payer_account), name: trim(coalesce(f.payer_name, ''))},
+                       {account: trim(f.payee_account), name: trim(coalesce(f.payee_name, ''))},
+                       {account: case when (l.flow_id is not null or f.own_transfer='unknown') and f.self_account<>'' then trim(f.self_account) end,
+                        name: trim(coalesce(nullif(f.self_name,''), case when f.own_transfer='unknown' then f.payer_name end, ''))},
+                       {account: nullif(f.source_counter_id, ''), name: f.source_counter_name}]) as party
+        from effective_visible_flows f left join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
+        where f.case_id=?)
+    where party.account is not null
 ), own_card_names as (
+    -- effective_visible_flows leaves out no record of source_visible_flows, which names no account.
     select c.account, list(distinct c.own_card) as cards
-    from effective_visible_flows f
-    join flow_source_card_aliases c on c.case_id=f.case_id and c.flow_id=f.id
-    where f.case_id=? group by c.account
-), flow_names as (
-    select trim(payer_account) as account, trim(coalesce(payer_name, '')) as name
-    from case_flows where payer_account is not null
-    union all
-    select trim(payee_account), trim(coalesce(payee_name, ''))
-    from case_flows where payee_account is not null
-    union all
-    select trim(f.self_account), trim(coalesce(f.self_name, ''))
-    from case_flows f join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
-    where coalesce(f.self_account,'')<>''
-    union all
-    select source_counter_id,source_counter_name from case_flows where source_counter_id<>''
+    from flow_source_card_aliases c semi join source_visible_flows f on f.case_id=c.case_id and f.id=c.flow_id
+    where c.case_id=? group by c.account
 ), flow_accounts as (
     select account, max(name) as name from flow_names where account<>'' group by account
 )
@@ -59,46 +55,58 @@ def _item(row):
 
 
 SORTS = ("account", "count", "in_amount", "out_amount")
-# The last ranking read, so that turning its pages does not sum the case again.
+# The last case summed, so that turning pages, taking another column or another currency does not sum it again.
 _RANKING = None
 
 
 def _ranking(cid, sort, currency):
-    global _RANKING
-    from app import analysis_snapshot
-    key = str(db.DB_PATH), cid, analysis_snapshot.revision(cid), sort, currency
-    held = _RANKING
-    if held is None or held[0] != key:
-        held = _RANKING = key, _read_ranking(cid, sort, currency)
-    return held[1]
-
-
-def _read_ranking(cid, sort, currency):
     """Each account's sort key over the whole case; an account without one is absent.
 
     One currency at a time: amounts of two currencies are never compared.
     """
-    from app import funds_projection
+    global _RANKING
     from .cases import UNMARKED_CURRENCY
-    source = funds_projection.cte(funds_projection.own_account_source(), scope="_own_account")
+    key = str(db.DB_PATH), cid, analysis_snapshot.revision(cid)
+    held = _RANKING
+    if held is None or held[0] != key:
+        held = _RANKING = key, _read_rankings(cid)
+    counts, amounts = held[1]
     if sort == "count":
-        # An account without a transaction has a known count: none.
-        return defaultdict(int, {row["account"]: row["value"] for row in db.q_raw(
-            source + "select _own_account account,count(*) value from ordinary_facts group by _own_account", [cid])})
+        return counts
     if not currency:
-        currencies = [row["currency"] for row in db.q_raw(
-            "select distinct coalesce(currency,'') currency from effective_flows where case_id=? limit 2", [cid])]
-        if len(currencies) > 1:
+        if len(amounts) > 1:
             raise ServiceError(422, "currency_required", "本案有多个币种，按金额排序须指定币种")
-        if not currencies:
+        if not amounts:
             return {}
-        currency = currencies[0]
+        currency = next(iter(amounts))
     elif currency == UNMARKED_CURRENCY:
         currency = ""
-    side = "_own_payee" if sort == "in_amount" else "_own_payer"
-    return {row["account"]: row["value"] for row in db.q_raw(source + f"""
-        select _own_account account,sum(amount) value from ordinary_facts
-        where {side} and coalesce(currency,'')=? group by _own_account having count(amount)=count(*)""", [cid, currency])}
+    return amounts.get(currency, ({}, {}))[0 if sort == "in_amount" else 1]
+
+
+def _read_rankings(cid):
+    """One pass over the case for every column the list can be sorted by: each account's number of transactions,
+    and per currency what came in and what went out. An account some amount of which is unknown on a side has no
+    sum there. The currencies are those of the case's effective transactions, whether or not any is counted."""
+    from app import funds_projection
+    source = funds_projection.cte(funds_projection.own_account_source(), scope="_own_account")
+    # An account without a transaction has a known count: none.
+    counts, amounts = defaultdict(int), {row["currency"]: ({}, {}) for row in db.q_raw(
+        "select distinct coalesce(currency,'') currency from effective_flows where case_id=?", [cid])}
+    for row in db.q_raw(source + """
+        select _own_account account,coalesce(currency,'') currency,count(*) n,
+               sum(amount) filter (where _own_payee) paid_in,count(*) filter (where _own_payee) in_rows,
+               count(amount) filter (where _own_payee) in_known,
+               sum(amount) filter (where _own_payer) paid_out,count(*) filter (where _own_payer) out_rows,
+               count(amount) filter (where _own_payer) out_known
+        from ordinary_facts group by _own_account,coalesce(currency,'')""", [cid]):
+        counts[row["account"]] += row["n"]
+        incoming, outgoing = amounts.setdefault(row["currency"], ({}, {}))
+        if row["in_rows"] and row["in_known"] == row["in_rows"]:
+            incoming[row["account"]] = row["paid_in"]
+        if row["out_rows"] and row["out_known"] == row["out_rows"]:
+            outgoing[row["account"]] = row["paid_out"]
+    return counts, amounts
 
 
 def _ranked(accounts, ranking, descending):
@@ -128,11 +136,11 @@ def _with_activity(cid, rows):
     return items
 
 
+@analysis_snapshot.beside_writes("account_activity")
 def list_registry(case_id, source="flows", q="", page=1, page_size=30, account_exact=False,
                   sort="account", order=None, currency=None, with_activity=False):
     """``with_activity`` adds each listed account's transactions; a large case reads them slower than the list."""
-    # Summing an account or ranking a whole large case needs more than the resting budget (see cases.stats).
-    with (db.memory_headroom("account_activity") if with_activity or sort != "account" else nullcontext()), db._lock:
+    with db.read_lock():
         cid = require_case(str(case_id))
         if source not in {"flows", "identity"}:
             raise ServiceError(422, "invalid_account_source", "账户来源无效")
@@ -197,8 +205,9 @@ def _ranked_page(cid, source, accounts, sort, descending, currency, page, page_s
             "page_size": page_size, "items": _with_activity(cid, rows) if with_activity else [_item(row) for row in rows]}
 
 
+@analysis_snapshot.beside_writes("account_profile")
 def account_profile(case_id, account):
-    with db._lock:
+    with db.read_lock():
         cid = require_case(str(case_id))
         account = account.strip()
         # Metadata-only accounts are known without fabricating a transaction or node.
@@ -218,9 +227,10 @@ def account_profile(case_id, account):
             **{key: 0.5 if metadata[key] is None else metadata[key]
                for key in ("crop_cx", "crop_cy", "crop_r")},
         }
-        from app import funds_projection, analysis_snapshot
-        source = "select * from effective_flows where case_id=? and (trim(payer_account)=? or trim(payee_account)=?)"
-        selection = [cid, account, account]
+        from app import funds_projection
+        source = """select * from effective_flows where case_id=?
+            and (trim(payer_account)=? or trim(payee_account)=? or own_transfer='unknown' and trim(self_account)=?)"""
+        selection = [cid, account, account, account]
         rollups = funds_projection.profile_summaries(source, selection, account)
         funds = rollups[(15, None)]
         sources = funds_projection.profile_summaries(source, selection, account, selected=True)

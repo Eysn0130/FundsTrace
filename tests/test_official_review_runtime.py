@@ -28,6 +28,7 @@ from app.services.official_review_gateway import OfficialReviewProvider
 from app.services.decisions import review
 from test_decisions_import_queue import models as import_models  # noqa: F401
 import test_official_review_mcp as gate
+from test_trace_counterparty import role_question  # noqa: F401
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -310,7 +311,8 @@ def test_real_harness_decides_directly(subset):
 
 
 @installed
-def test_real_host_checks_one_original_role_without_changing_the_closed_shares(subset, client, make_case, import_models):
+def test_real_host_checks_one_original_role_without_changing_the_closed_shares(
+        subset, client, make_case, import_models, role_question):  # noqa: F811
     """Ordinary bulk trace, real MCP and DuckDB, scripted local endpoints, synthetic source only."""
     from app.services.decisions import procedures, queue
     from test_official_review_tools import calls

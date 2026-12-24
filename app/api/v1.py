@@ -1,5 +1,6 @@
 """Stable v1 routes; the legacy /api endpoints remain independently mounted."""
 import logging
+from types import SimpleNamespace
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, Path, Query, Request, Response, UploadFile
@@ -12,12 +13,13 @@ from urllib.parse import quote
 from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException
 
-from app.services import assistance, cases, imports, import_ready_evidence, import_report, upgrade_reread
+from app.services import assistance, cases, imports, import_intake_queue, import_ready_evidence, import_report, upgrade_reread
 from app import diagnostics, evidence_resolution, table_import
 from .models import SubaccountColumnAction, ReportedResidenceAction, OpeningReplyAction
 from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest,
                      CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
+from .models import ImportIntakeBinding, ImportIntakeForget, ImportIntakeList, ImportIntakeRequest, ImportIntakeStored
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
 from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage, RereadApplyRequest, RereadRevertRequest, RereadStatus
 from .models import SameSideDecisionRequest, SameSideDecisionResult, SameSidePairPage
@@ -58,6 +60,13 @@ def install_error_handlers(app):
         return await fallback(request, error)
 
 
+def _failure_kind(error):
+    """file: the reader refused the file itself. One rule for the response header and for the selection list."""
+    return getattr(error, "failure_kind", "file" if error.code in {
+        "unsupported_file_type", "file_too_large", "directory_file_count", "unsafe_directory_path",
+        "duplicate_directory_path"} else "unknown")
+
+
 class ContractRoute(APIRoute):
     def get_route_handler(self):
         handler = super().get_route_handler()
@@ -67,9 +76,7 @@ class ContractRoute(APIRoute):
                 return await handler(request)
             except cases.ServiceError as error:
                 response = error_response(error.status, error.code, error.message)
-                response.headers["X-FundsTrace-Import-Failure-Kind"] = getattr(error, "failure_kind",
-                    "file" if error.code in {"unsupported_file_type", "file_too_large", "directory_file_count",
-                                             "unsafe_directory_path", "duplicate_directory_path"} else "unknown")
+                response.headers["X-FundsTrace-Import-Failure-Kind"] = _failure_kind(error)
                 return response
             except RequestValidationError:
                 return error_response(422, "invalid_request", "请求参数无效，请检查案件、页码和必填字段")
@@ -92,6 +99,7 @@ ERROR_RESPONSES = {status: {"model": ApiError, "description": description} for s
 router = APIRouter(prefix="/api/v1", tags=["v1"], route_class=ContractRoute, responses=ERROR_RESPONSES)
 CaseId = Annotated[str, Path(pattern=r"^[1-9][0-9]{0,18}$")]
 ImportId = Annotated[str, Path(pattern=r"^[0-9a-f]{12,32}$")]
+IntakeEntryId = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
 
 
 @router.get("/cases", response_model=CaseList, response_model_exclude_unset=True, operation_id="v1_list_cases")
@@ -322,6 +330,85 @@ def report(case_id: CaseId, source_id: ImportId):
                              headers={"Cache-Control": "no-store", "Content-Disposition": f"attachment; filename*=utf-8''{quote(filename, safe='')}"})
 
 
+@router.get("/cases/{case_id}/imports/selections", response_model=ImportIntakeList, operation_id="v1_import_selection_pending")
+def intake_pending(case_id: CaseId):
+    return import_intake_queue.pending(case_id)
+
+
+@router.post("/cases/{case_id}/imports/selections", response_model=ImportIntakeList, operation_id="v1_import_selection_record")
+def intake_record(case_id: CaseId, body: ImportIntakeRequest):
+    return import_intake_queue.record(case_id, body.group_id, [entry.model_dump() for entry in body.entries])
+
+
+@router.post("/cases/{case_id}/imports/selections/{entry_id}/sessions", response_model=ImportIntakeList,
+             operation_id="v1_import_selection_bind")
+def intake_bind(case_id: CaseId, entry_id: IntakeEntryId, body: ImportIntakeBinding):
+    return import_intake_queue.bind(case_id, entry_id, body.import_ids, body.automatic, read_directly=True)
+
+
+@router.put("/cases/{case_id}/imports/selections/{entry_id}/files/{ordinal}", response_model=ImportIntakeStored,
+            operation_id="v1_import_selection_store", openapi_extra={"requestBody": {"required": True, "content": {
+                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}})
+async def intake_store(case_id: CaseId, entry_id: IntakeEntryId, request: Request, ordinal: int = Path(ge=0, le=999)):
+    return await import_intake_queue.store(case_id, entry_id, ordinal, request.stream())
+
+
+@router.post("/cases/{case_id}/imports/selections/{entry_id}/preview", response_model=ImportPreview,
+             operation_id="v1_import_selection_preview")
+async def intake_preview(case_id: CaseId, entry_id: IntakeEntryId, request: Request):
+    """Preview an entry from its kept copy, exactly as the same files uploaded now would be."""
+    entry, kept = await run_in_threadpool(import_intake_queue.claim, case_id, entry_id)
+    opened = []
+    try:
+        try:
+            for name, path in kept:
+                opened.append(SimpleNamespace(filename=name, file=open(path, "rb")))
+            value = await (directory_upload(case_id, request, opened) if entry["directory"] else upload(case_id, request, opened[0]))
+        finally:
+            for file in opened:
+                file.file.close()
+    except cases.ServiceError as failure:
+        # Not a statement: the copy is given up. Busy: it is asked for again in a moment.
+        if failure.status == 400:
+            await run_in_threadpool(import_intake_queue.refused, case_id, entry_id, _failure_kind(failure) == "file")
+        else:
+            await run_in_threadpool(import_intake_queue.unclaim, case_id, entry_id)
+        raise
+    except OSError:
+        await run_in_threadpool(import_intake_queue.refused, case_id, entry_id)
+        raise cases.ServiceError(409, "import_intake_not_staged", "这个文件需要重新选择") from None
+    except Exception:
+        # A copy the reading fails on is not tried by itself a second time.
+        await run_in_threadpool(import_intake_queue.refused, case_id, entry_id)
+        raise
+    except BaseException:
+        import_intake_queue.unclaim(case_id, entry_id)  # the page went away; the copy stays for the next opening
+        raise
+    made = [value["import_id"], *(batch["import_id"] for batch in value.get("next_batches") or [])]
+    try:
+        await run_in_threadpool(import_intake_queue.bind, case_id, entry_id, made, value.get("automatic") is True)
+    except BaseException:
+        # Removed or committed meanwhile: a preview the list does not point at is not left to be confirmed.
+        await run_in_threadpool(imports._discard_ready, made)
+        raise
+    finally:
+        await run_in_threadpool(import_intake_queue.unclaim, case_id, entry_id)
+    return value
+
+
+@router.post("/cases/{case_id}/imports/selections/forget", response_model=ImportIntakeList,
+             operation_id="v1_import_selection_forget")
+def intake_forget(case_id: CaseId, body: ImportIntakeForget):
+    """Nothing given up is gone on with by itself: the copies go, the lines stay."""
+    return import_intake_queue.forget(case_id, body.entry_ids, body.stopped, body.unreadable)
+
+
+@router.delete("/cases/{case_id}/imports/selections/{entry_id}", response_model=ImportIntakeList,
+               operation_id="v1_import_selection_remove")
+def intake_remove(case_id: CaseId, entry_id: IntakeEntryId):
+    return import_intake_queue.remove(case_id, entry_id)
+
+
 @router.post("/cases/{case_id}/imports/cleanup", response_model=CleanupResult, operation_id="v1_cleanup_uploads")
 def cleanup(case_id: CaseId, body: CleanupRequest):
     return imports.cleanup_uploads(case_id=case_id, dry_run=body.dry_run)
@@ -361,12 +448,13 @@ async def directory_upload(case_id: CaseId, request: Request, files: list[Upload
     if getattr(request.app.state, "desktop_model_trial", None) is not None:
         return _mark_trial_preview(await imports.upload_directory(case_id, files, intake_trial=True, receive=request.receive,
                                                                   preview_id=preview_id), request)
-    return _ask_columns(request, await imports.upload_directory(case_id, files, receive=request.receive, preview_id=preview_id))
+    value = await _rules_first(await imports.upload_directory(case_id, files, receive=request.receive, preview_id=preview_id))
+    return _ask_columns(request, value)
 
 
 async def _rules_first(value):
-    """Rules before any question: the import's balance-chain rule decides the columns it proves."""
-    if not value.get("ready_evidence"):
+    """Rules before any question: the heading row, the units and day orders, and the columns the original proves."""
+    if not value.get("table_summary"):
         return value
     from app.services.decisions import import_queue
 
@@ -958,9 +1046,14 @@ def trial_receipt(case_id: CaseId, receipt_id: Annotated[str, Path(pattern=r"^[0
 
 @router.post("/cases/{case_id}/imports/{import_id}/commit", response_model=CommitStarted, operation_id="v1_commit_import")
 def commit(case_id: CaseId, import_id: ImportId, body: CommitRequest, request: Request):
-    if getattr(request.app.state, "desktop_model_trial", None) is not None:
-        return imports.commit(case_id, import_id, body, trial_roles=True)
-    return imports.commit(case_id, import_id, body)
+    started = imports.commit(case_id, import_id, body, trial_roles=True) \
+        if getattr(request.app.state, "desktop_model_trial", None) is not None else imports.commit(case_id, import_id, body)
+    try:
+        # The import holds its own original from here on: the copy kept for going on after a stop is not needed.
+        import_intake_queue.release(case_id)
+    except Exception:
+        pass
+    return started
 
 
 @router.get("/cases/{case_id}/imports/{import_id}", response_model=ImportJob, operation_id="v1_import_progress")

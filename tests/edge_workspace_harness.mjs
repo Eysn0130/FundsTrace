@@ -471,6 +471,24 @@ for (const pure of [true, false]) test(`source observations keep ${pure ? 'pure 
   }
 });
 
+test('reviewing a relation says which of its records the drawn canvas counts elsewhere', async () => {
+  const h = harness(), model = edge();
+  const back = { source: model.target, target: model.source, ids: [21, 22], elsewhere_ids: [22] };
+  h.state.lastGraph = { nodes: [], edges: [], analysis_revision: 'SYN-REVISION', membership_digest: 'SYN-MEMBERS' };
+  h.run('openContext = async (_id, edge) => { globalThis.reviewed = edge; }');
+  await opened(h, model);
+  const review = async drawn => {
+    h.state.graphView.index = { edgeByKey: new Map(drawn.map(item => [h.run(`edgeKey(${JSON.stringify({ source: item.source, target: item.target })})`), item])) };
+    await h.element('edgeReview').click();
+    return JSON.parse(h.run('JSON.stringify(reviewed)'));
+  };
+  const both = await review([{ ...model.data, ids: model.ids, elsewhere_ids: [18] }, back]);
+  assert.deepEqual([both.forward_ids, both.reverse_ids, both.elsewhere_ids], [['17', '18'], ['21', '22'], ['18', '22']]);
+  // A view without the other relation draws this one's records as its own.
+  const alone = await review([{ ...model.data, ids: model.ids }]);
+  assert.deepEqual([alone.forward_ids, alone.reverse_ids, alone.elsewhere_ids], [['17', '18'], [], []]);
+});
+
 test('rows state their own reported name when the relation carries conflicting names', async () => {
   const h = harness(), model = edge('SYN-NAMES');
   Object.assign(model.data, { target_name: '多个来源户名', target_names: ['SYN-Anne', '<i>SYN-Zhou</i>'], source_names: ['合成付款方'] });

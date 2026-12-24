@@ -228,11 +228,18 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
     digest = sha256(_json([text, question, options]).encode()).hexdigest()
     version = question_version(policy, *versions)
     runtime = model_runtime.current(app)
-    unit = (domain, version, calibration.model_revision(runtime, review.REVIEW_VERSION))
-    binding = {"source_revision": source, "analysis_revision": revision, "policy": policy,
-               "packet_version": version, "question_version": version, "threshold": calibration.binding(*unit),
-               "review": review.binding(runtime, measured=calibration.reviews_measured(*unit))}
     summary = {"domain": domain, "position": position}
+
+    def rebind():
+        nonlocal unit, binding
+        now = model_runtime.current(app)
+        unit = (domain, version, calibration.model_revision(now, review.REVIEW_VERSION))
+        binding = {"source_revision": source, "analysis_revision": revision, "policy": policy,
+                   "packet_version": version, "question_version": version, "threshold": calibration.binding(*unit),
+                   "review": review.binding(now, measured=calibration.reviews_measured(*unit))}
+
+    unit = binding = None
+    rebind()
 
     def current():
         if validate is not None:
@@ -296,7 +303,7 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
             raise
 
     item = queue.Pending(case_id, domain, position, evidence, answer, adopt, review_owner=review_owner,
-                         authorize=authorize)
+                         authorize=authorize, rebind=rebind)
     service = queue.for_app(app)
     bound = queue.binding_sha256(item, queue.Evidence(binding, digest), queue.runtime_revision(runtime))
     status = registry.terminal(case_id, domain, position, bound)

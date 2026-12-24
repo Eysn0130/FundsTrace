@@ -2,6 +2,12 @@
 
 Only synthetic records. Scale and scope counterexamples check independently
 computed amounts, with the historical reading as a compatibility control.
+
+The user's ruling of 2026-12-24 (unit-statement-reading-v3): the amount is the
+unit. What a transaction writes in its remark, summary, name or an unmapped
+column states none, so every row counts as written; above the table and in its
+closing lines the same words hold it as before. A session saved under the
+former reading (2) still reads its remarks as these cases first expected.
 """
 import csv
 import io
@@ -17,6 +23,10 @@ from test_feedback_import_api import complete
 
 HEADER = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "交易币种", "摘要", "备注",
           "附加字段"]
+
+
+# Where the words stand in a transaction's own row.
+REMARKS = {"note", "summary", "extra", "note_pair", "blank_column", "blank_pair"}
 
 
 def material(text, where="note", second="", first_amount="2", size=2, xlsx=False, other="3"):
@@ -88,12 +98,21 @@ def booked(raw, suffix, reading=None):
     return {row["trade_time"].date().isoformat(): row["amount"] for row in plan["rows"]}
 
 
-def check(text, factor, expected, where="note", second="", first_amount="2", size=2, xlsx=False):
-    """No booked row at a wrong magnitude; ``expected`` held, raw (every row as written) or scaled."""
-    raw, suffix, _ = material(text, where, second, first_amount, size, xlsx)
-    result = booked(raw, suffix)
-    displayed = [Decimal(first_amount)] + [Decimal(3)] * (size - 1)
+def as_written(first_amount="2", size=2):
+    """Every row at the amount in its own cell."""
     days = [(datetime(2026, 7, 1) + timedelta(days=i)).date().isoformat() for i in range(size)]
+    return dict(zip(days, [Decimal(first_amount)] + [Decimal(3)] * (size - 1)))
+
+
+def check(text, factor, expected, where="note", second="", first_amount="2", size=2, xlsx=False):
+    """No booked row at a wrong magnitude; ``expected`` held, raw (every row as written) or scaled.
+
+    In a transaction's own row that is what the former reading expects; now the row counts as written."""
+    raw, suffix, _ = material(text, where, second, first_amount, size, xlsx)
+    if where in REMARKS:
+        assert booked(raw, suffix) == as_written(first_amount, size), (text, where)
+    result = booked(raw, suffix, reading=2 if where in REMARKS else None)
+    days, displayed = zip(*as_written(first_amount, size).items())
     gold = {day: value * Decimal(factor) for day, value in zip(days, displayed)}
     for day, amount in result.items():
         assert amount == gold[day], (text, where, day, amount, gold[day])
@@ -188,8 +207,11 @@ NOTES = [
 
 
 def same_as_main(text, where="note", second="", first="2", size=2, xlsx=False):
+    """In a transaction's own row the former reading reads as main; now the row counts as written."""
     raw, suffix, _ = material(text, where, second, first, size, xlsx)
-    assert booked(raw, suffix) == booked(raw, suffix, reading=False), (text, where)
+    if where in REMARKS:
+        assert booked(raw, suffix) == as_written(first, size), (text, where)
+    assert booked(raw, suffix, reading=2 if where in REMARKS else None) == booked(raw, suffix, reading=False), (text, where)
 
 
 @pytest.mark.parametrize("key,text,factor,expected,where", VARIANTS, ids=[v[0] for v in VARIANTS])
@@ -339,7 +361,7 @@ def test_review_of_8b303ad_reads_as_main(text, place):
 
 @pytest.mark.parametrize("text", B1_8B + B2_8B + RELEASED)
 def test_a_mapped_column_reads_as_main(text):
-    """对方户名 is a mapped column: nothing is released there."""
+    """对方户名 is a mapped column: the former reading releases nothing there, and now a name states no unit."""
     raw, suffix, _ = material(text, "note")
     raw = raw.replace(",合成乙,".encode(), f",{text},".encode(), 1).replace(f",{text},CNY".encode(), ",CNY".encode(), 0)
     rows = list(csv.reader(io.StringIO(raw.decode())))
@@ -347,13 +369,15 @@ def test_a_mapped_column_reads_as_main(text):
     stream = io.StringIO(newline="")
     csv.writer(stream, lineterminator="\n").writerows(rows)
     raw = stream.getvalue().encode()
-    assert booked(raw, ".csv") == booked(raw, ".csv", reading=False)
+    assert booked(raw, ".csv") == as_written()
+    assert booked(raw, ".csv", reading=2) == booked(raw, ".csv", reading=False)
 
 
 def test_a_negative_amount_remark_reads_as_main():
-    """金额以负数表示支出: the former cue holds it; R1 does not release it (same reason code as main)."""
+    """金额以负数表示支出: the former cue holds it; R1 does not release it (same reason code as main). Now it is a remark."""
     raw, suffix, _ = material("金额以负数表示支出", "note")
-    current = table_import.parse(raw, suffix=suffix)
+    assert booked(raw, suffix) == as_written()
+    current = table_import.parse(raw, suffix=suffix, _unit_statement=2)
     former = table_import.parse(raw, suffix=suffix, _unit_statement=False)
     assert [r["reason_code"] for r in current["records"]] == [r["reason_code"] for r in former["records"]]
 
@@ -373,9 +397,9 @@ def test_an_unverified_heading_unit_holds_its_column(heading):
     assert table_import.parse(raw, suffix=".csv")["rows"] == []
 
 
-# Through v1: a released narrative books every row; a statement stays held as on main.
+# Through v1: a remark books every row, whatever it says of units.
 @pytest.mark.parametrize("text,expected", [("可用余额以银行系统记录为准", ["2.00", "3.00"]), ("余额不足，以实际扣款为准", ["2.00", "3.00"]),
-                                           ("金额×10000.00", []), ("本笔手续费5元", [])])
+                                           ("金额×10000.00", ["2.00", "3.00"]), ("本笔手续费5元", ["2.00", "3.00"])])
 def test_through_v1(client, make_case, text, expected):
     raw, suffix, _ = material(text, "note")
     assert len(booked(raw, suffix, reading=False)) == 0

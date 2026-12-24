@@ -2,7 +2,8 @@
 
 An installed backend carries no application sources and no desktop/package.json,
 so the build writes ``MANIFEST`` beside it (scripts/build_desktop_backend.py):
-the application version and a digest of the application sources. A source run
+the application version and a digest of the application sources, those of the
+Rust module (native/) included. A source run
 computes the same two values from its tree. When neither can be read, the
 identity is unknown and never matches another start, so a request frozen by
 another program is always previewed again rather than run as it was frozen.
@@ -17,13 +18,29 @@ MANIFEST = "code-identity.json"
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _digest(root, paths):
+    sources = hashlib.sha256()
+    for path in paths:
+        sources.update(path.relative_to(root).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
+    return sources.hexdigest()
+
+
+def _native_paths(root):
+    crate = root / "native"
+    return [crate / "Cargo.lock", crate / "Cargo.toml", crate / "build.rs", crate / "rust-toolchain.toml",
+            *sorted((crate / "src").rglob("*.rs"))]
+
+
+def native_sources(root=ROOT):
+    """The digest of what app/_native is built from; the built module carries it as SOURCES."""
+    return _digest(root, _native_paths(root))
+
+
 def build_manifest(root=ROOT):
     """What the build bundles, computed from a source tree."""
     version = json.loads((root / "desktop" / "package.json").read_text(encoding="utf-8"))["version"]
-    sources = hashlib.sha256()
-    for path in sorted((root / "app").rglob("*.py")):
-        sources.update(path.relative_to(root).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
-    return {"version": str(version), "sources": sources.hexdigest()}
+    return {"version": str(version),
+            "sources": _digest(root, [*sorted((root / "app").rglob("*.py")), *_native_paths(root)])}
 
 
 def _valid(value):

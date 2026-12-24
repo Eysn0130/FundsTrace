@@ -1,7 +1,9 @@
 """Synthetic knowledge-base sources and editions; never user files."""
 from hashlib import sha256
 
-from app.services.knowledge import engine, materials
+import pytest
+
+from app.services.knowledge import engine, evidence, materials
 
 FIRST = ("退款办理指引.md", """# 青禾退款办理指引
 
@@ -105,12 +107,24 @@ def question_worker(mode, data_dir):
                     f'<chunk chunk_id="{chunk["id"]}" chunk_index="0"><content>{chunk["content"]}</content></chunk>')]
             if mode == "worksheet":
                 return SimpleNamespace(returncode=0, stdout="AA-100 金额100元。".encode())
-            if mode.startswith("answer:"):
-                return SimpleNamespace(returncode=0, stdout=mode.removeprefix("answer:").encode())
+            if mode.startswith(("answer:", "record:")):
+                return SimpleNamespace(returncode=0, stdout=mode.split(":", 1)[1].encode())
             return SimpleNamespace(returncode=0, stdout=b"" if mode == "empty" else b"SYN answer")
 
         agent.subprocess = SimpleNamespace(run=respond)
         return provider
 
+    if mode.startswith("record:"):  # as record_only does, in the worker's own process
+        evidence._statement_risk = lambda answer, pairs, question: None
     worker._relay = synthetic
     worker.main()
+
+
+@pytest.fixture
+def record_only(monkeypatch):
+    """Which record a claim belongs to, apart from whether an answer may use the model's own words for it.
+
+    That second check only holds more answers and has its own cases in test_knowledge_statements.
+    "Allowed" under this fixture says that the record is right, not that a user sees the answer.
+    """
+    monkeypatch.setattr(evidence, "_statement_risk", lambda answer, pairs, question: None)

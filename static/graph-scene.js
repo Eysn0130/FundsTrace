@@ -100,7 +100,7 @@
     ctx.font=g.font; ctx.fillStyle=s.fill;
     ctx.textAlign='center';ctx.textBaseline=m.source?'middle':'top';
     if (halo) {
-      ctx.lineJoin='round';ctx.lineWidth=Math.min(2.6,size*.18)/zoom;
+      ctx.lineJoin='round';ctx.lineWidth=Math.min(5,size*.36)/zoom;
       ctx.strokeStyle=root.FundsGraphViewport.labelEdge();
     }
     const lines=m.label.split('\n'), start=y-(m.source?(lines.length-1)*step/2:0);

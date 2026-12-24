@@ -168,8 +168,11 @@ describe('application appearance preferences', () => {
     expect(screen.getByRole('button', { name: '检查更新' }).disabled).toBe(true);
 
     listener(timeout);
-    expect(screen.getByText('更新未完成，可重试检查。')).toBeTruthy();
+    expect(screen.getByText('没有检查到更新结果，请重试。')).toBeTruthy();
     expect(screen.getByRole('button', { name: '检查更新' }).disabled).toBe(false);
+    // A download that fails had found its version: that is not a check without a result.
+    listener({ ...timeout, version: '0.1.10' });
+    expect(screen.getByText('更新未完成，请重试。')).toBeTruthy();
     // The controller's deadline settles the first bridge call before a retry starts.
     finishFirstCheck(timeout); await firstCheck;
     fireEvent.click(screen.getByRole('button', { name: '检查更新' }));

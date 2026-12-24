@@ -14,6 +14,7 @@ import subprocess
 
 import pytest
 
+import playback_frames
 from test_cross_source_support import register
 from test_export_integrity import imported
 from test_ledger_mirror_pairs import ledger, listing
@@ -41,7 +42,7 @@ def scene(client, make_case, rows=ROWS):
 
 
 def projection(client, cid, **window):
-    response = client.post("/api/canvas/investigation/time", json={"case_id": cid, **window})
+    response = playback_frames.read(client, {"case_id": cid, **window})
     assert response.status_code == 200, response.text
     return response.json()
 

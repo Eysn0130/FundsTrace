@@ -1,6 +1,6 @@
 """An inflow followed by another inflow before any payment: the closed ledger says until when it was all still there.
 The next debit is only named as the time limit, never as where the money went."""
-from app import db
+from app import db, ledger_navigation
 from app.services import tracing
 from test_proven_destinations import A, B, C, D, E, NAMES, graph, imported, rows_by, statement, trace
 from test_trace_refresh import refreshed, restored_from, settled
@@ -156,9 +156,67 @@ def test_a_transfer_to_the_accounts_own_card_is_still_a_debit(client, make_case,
     anchor = _start(client, cid, sorted(rows))
     trace(client, cid, anchor)
     imported(client, cid, _carded(statement(A, ("2025-01-02 09:00:00", E, "出", "9.00"))), "card.csv")
-    assert db.q_raw("select count(*) n from effective_flows where case_id=? and payer_account=payee_account", [cid]) == [{"n": 1}]
+    # The card is the account's own by now: the ledger booked the move out of it once (own_transfers).
+    assert db.q_raw("""select payer_account,payee_account,own_transfer from effective_flows
+        where case_id=? and own_transfer is not null""", [cid]) == [{"payer_account": A, "payee_account": "", "own_transfer": "out"}]
     trace(client, cid, anchor)
-    assert _step(client, cid, anchor)["rule"] == "window_empty"
+    step = _step(client, cid, anchor)
+    if after:  # 199.00, 249.00, then 59.00: all of it was there until the move.
+        assert step == {**_UNTIL, "until": "2026-05-19 10:30:00"}
+    else:  # 190.00 left out of 199.00, as in any debit of another amount: how much of the 100.00 went is not told.
+        assert step["rule"] == "no_exact_amount"
+        assert graph(client, cid)["trace_pending"] == [{"anchor_id": anchor, "direction": "target", "reason": "no_exact_amount"}]
+
+
+def _no_way(clock, amount="7.00"):
+    """A second table of the account, with no flag and no balance: whether the move took money out is not told."""
+    return ("交易时间,付款账号,付款户名,收款账号,收款户名,交易金额,币种\n"
+            f"{clock},{A},{NAMES[A]},{A},{NAMES[A]},{amount},CNY\n").encode()
+
+
+@pytest.mark.parametrize("clock,refused", [("2026-05-19 10:30:00", True), ("2026-05-19 09:00", True), ("2026-05-19", True),
+                                           ("2026-05-18", False), ("2026-05-19 12:30:00", False)])
+def test_a_move_inside_the_account_that_states_no_way_refuses(client, make_case, clock, refused):
+    cid = make_case("SYN own move, no way")
+    anchor = _start(client, cid)
+    imported(client, cid, _no_way(clock), "ends.csv")
+    assert db.q_raw("select own_transfer from effective_flows where case_id=? and own_transfer is not null", [cid]) == [{"own_transfer": "unknown"}]
+    trace(client, cid, anchor)
+    if refused:
+        assert _step(client, cid, anchor)["rule"] == "window_empty"
+        assert graph(client, cid)["trace_pending"] == [{"anchor_id": anchor, "direction": "target", "reason": "window_empty"}]
+    else:
+        assert _step(client, cid, anchor) == _UNTIL
+
+
+@pytest.mark.parametrize("clock,proven", [("2026-05-19 09:30:00", False), ("2026-05-19", False), ("2026-05-17 09:30:00", True)])
+def test_a_move_that_states_no_way_may_be_where_the_money_went(client, make_case, clock, proven):
+    """100.00 came in and 100.00 was paid to D; a move of 100.00 inside the account may have taken it before."""
+    cid = make_case("SYN own move, no way, equal amount")
+    anchor = _start(client, cid, [_ROWS[0], _ROWS[1], ("10:00:00", D, "出", "100.00", "99.00"), ("12:00:00", E, "出", "1.00", "98.00")])
+    imported(client, cid, _no_way(clock, "100.00"), "ends.csv")
+    trace(client, cid, anchor)
+    step = _step(client, cid, anchor)
+    assert (step["status"], step["rule"]) == (("proven", "exact_amount") if proven else ("pending", "order_unknown"))
+
+
+@pytest.mark.parametrize("amount,drawn", [("100.00", True), ("7.00", False)])
+def test_a_move_that_states_no_way_reaches_the_steps_already_decided(client, make_case, amount, drawn):
+    """Traced first, imported after: the canvas follows without another trace, and again when it is withdrawn."""
+    cid = make_case("SYN own move, no way, later")
+    paid = [_ROWS[0], _ROWS[1], ("10:00:00", D, "出", "100.00", "99.00"), ("12:00:00", E, "出", "1.00", "98.00")]
+    anchor = _start(client, cid, paid if drawn else _ROWS)
+    trace(client, cid, anchor)
+
+    def shown():
+        canvas = graph(client, cid)
+        return len(canvas["tracked_ids"]), [item["reason"] for item in canvas["trace_pending"]]
+    settled = (2, []) if drawn else (1, [])
+    assert shown() == settled
+    batch = imported(client, cid, _no_way("2026-05-19 09:30:00", amount), "ends.csv")
+    assert shown() == (1, ["order_unknown" if drawn else "window_empty"])
+    client.delete(f"/api/batches/{batch['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert shown() == settled
 
 
 @pytest.mark.parametrize("card_first", [True, False])
@@ -174,15 +232,17 @@ def test_a_transfer_to_the_own_card_at_the_time_of_the_next_debit_does_not_depen
 
 
 @pytest.mark.parametrize("raw", [A, " ".join(A[i:i + 4] for i in range(0, len(A), 4))], ids=["plain", "spaced"])
-@pytest.mark.parametrize("receipt", [False, True])
-def test_a_payment_in_a_table_with_no_own_column_refuses_however_the_own_file_spells_the_number(client, make_case, raw, receipt):
+@pytest.mark.parametrize("shown,receipt", [(("10:30:00", C, "80.00"), False), (("10:30:00", C, "80.00"), True),
+                                           (("11:00:00", D, "120.00"), False)], ids=["other", "receipt", "next_debit"])
+def test_a_payment_in_a_table_with_no_own_column_refuses_however_the_own_file_spells_the_number(client, make_case, raw, shown, receipt):
     cid = make_case("SYN no own column")
     imported(client, cid, _book(*_ROWS).replace(A.encode(), raw.encode()), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": raw}).raise_for_status()
     [row] = db.q_raw("select id from effective_flows where case_id=? and payer_account=? and amount=100", [cid, B])
     trace(client, cid, row["id"])
     assert _step(client, cid, row["id"]) == _UNTIL
-    imported(client, cid, f"交易时间,付款账号,收款账号,交易金额\n2026-05-19 10:30:00,{A},{C},80.00\n".encode(), "two.csv")
+    clock, payee, amount = shown
+    imported(client, cid, f"交易时间,付款账号,收款账号,交易金额\n2026-05-19 {clock},{A},{payee},{amount}\n".encode(), "two.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     if receipt:
         # The payee's own statement shows the same payment; the two become one event.
@@ -444,3 +504,100 @@ def test_narrow_re_decision_of_kept_balances_equals_the_full_one(client, databas
             settled(client, cid)
         assert state(client, database, cases[True]) == state(client, database, cases[False]) == base
     assert True in seen
+
+
+def test_steps_decided_together_answer_as_each_does_from_the_views(client, make_case, monkeypatch):
+    """One round copies an account's records once, keeps the copies of the last few and leaves none behind."""
+    cid = make_case("SYN one reading")
+    _start(client, cid)
+    for index, own in enumerate((B, C, D)):
+        imported(client, cid, statement(own, ("2026-05-19 09:00:00", A, "出" if own != D else "进", "100.00"),
+                                        ("2026-05-19 11:00:00", E, "进", "30.00"), ("2026-05-19 11:30:00", A, "出", "30.00")), f"{index}.csv")
+    # A table with no own column, whose records are nobody's own ledger.
+    imported(client, cid, f"交易时间,付款账号,收款账号,交易金额\n2026-05-19 11:10:00,{E},{C},5.00\n".encode(), "two.csv")
+    anchors = db.q("select * from effective_flows where case_id=? and trade_time is not null order by payee_account,id", [cid])
+    steps = [(row[side], row, direction) for row in [*anchors, *anchors[:3]]
+             for side, direction in (("payee_account", "target"), ("payer_account", "source"))]
+    assert len({account for account, _, _ in steps}) > 2
+
+    def answers():
+        return [(ledger_navigation.proven(cid, account, dict(row), direction),
+                 ledger_navigation.neighbors(cid, account, dict(row), direction, 3)) for account, row, direction in steps]
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger_navigation, "_flows", lambda case_id, account, view="effective_flows", ids=(): view)
+        expected = answers()
+    assert len({decision["rule"] for decision, _ in expected}) > 1
+    monkeypatch.setattr(ledger_navigation, "_TABLES_KEPT", 2)
+    held = "select table_name from duckdb_tables() where temporary and table_name like 'trace_read_%'"
+    with ledger_navigation.one_reading():
+        assert answers() == expected
+        assert len(db.q_raw(held)) == 2
+    assert not db.q_raw(held)
+    # The same inside a transaction, where a dropped copy keeps its memory.
+    with db.transaction(), ledger_navigation.one_reading():
+        assert answers() == expected
+    assert not db.q_raw(held)
+    # An account with more records than there is room for is read from the view, and one that fits is still copied.
+    sizes = sorted(row["n"] for row in db.q_raw("""select count(*) n from (select id,unnest(list_distinct([payer_account,payee_account])) a
+        from effective_flows where case_id=?) where a<>'' group by a""", [cid]))
+    assert sizes[0] < sizes[-1]
+    for room, copied in ((0, False), (sizes[0], True)):
+        with monkeypatch.context() as patch:
+            patch.setattr(ledger_navigation, "_copy_room", lambda: room)
+            made, drop = [], ledger_navigation._drop
+            patch.setattr(ledger_navigation, "_drop", lambda name: (made.append(db.q_raw(f"select count(*) n from {name}")[0]["n"]), drop(name)))
+            with db.transaction(), ledger_navigation.one_reading():
+                assert answers() == expected
+                assert bool(db.q_raw(held)) is copied
+            # None is made too large and dropped again: in a transaction it would keep its memory.
+            assert bool(made) is copied and all(size <= room for size in made)
+        assert not db.q_raw(held)
+
+
+def test_the_room_for_copies_is_what_the_engine_still_holds_free(client, make_case, monkeypatch):
+    """Measured, not counted: a copy dropped inside a transaction gives its memory back only at the end."""
+    monkeypatch.setattr(ledger_navigation, "_COPY_BYTES", 1)
+    make_case("SYN room")
+    with db.read_lock(), db.transaction():
+        before = ledger_navigation._copy_room()
+        assert 0 < before <= db.memory_bytes(db._limit_text(db.con())) // 8
+        db.con().execute("create temp table syn_room as select range id, repeat('x', 200) || range text from range(20000)")
+        assert before - ledger_navigation._copy_room() > 20000 * 200
+        db.con().execute("drop table temp.syn_room")
+        assert before - ledger_navigation._copy_room() > 20000 * 200
+
+
+@pytest.mark.parametrize("count", [6, 8, 40])
+@pytest.mark.parametrize("missing", [False, True])
+def test_many_credits_of_one_second_are_read_by_their_balances(client, make_case, count, missing):
+    """100.00 in at 09:00, then ``count`` credits of one second listed backwards, then a debit at 11:00."""
+    balance, ties = 199, []
+    for amount in range(1, count + 1):
+        balance += amount
+        ties.append(("10:00:00", C, "进", f"{amount}.00", f"{balance}.00"))
+    if missing:
+        ties.pop(2)
+    cid = make_case("SYN many of one second")
+    anchor = _start(client, cid, [("08:00:00", E, "出", "1.00", "99.00"), ("09:00:00", B, "进", "100.00", "199.00"),
+                                  *ties[::-1], ("11:00:00", D, "出", "120.00", f"{balance - 120}.00"),
+                                  ("12:00:00", E, "出", "1.00", f"{balance - 121}.00")])
+    trace(client, cid, anchor)
+    assert _step(client, cid, anchor)["rule"] == ("window_empty" if missing else "retained_until")
+
+
+@pytest.mark.parametrize("rows,clock", [
+    ([("00:00:10", E, "出", "1.00", "99.00"), ("00:00:30", B, "进", "100.00", "199.00"), ("10:00:00", D, "出", "100.00", "99.00")],
+     "2026-05-18 23:59:30"),
+    ([("23:57:00", B, "进", "100.00", "199.00"), ("23:59:00", D, "出", "100.00", "99.00"), ("23:59:30", C, "进", "1.00", "100.00")],
+     "2026-05-20 00:00:30")], ids=["day_before", "day_after"])
+def test_a_move_that_states_no_way_across_midnight_reaches_the_step(client, make_case, rows, clock):
+    cid = make_case("SYN own move, no way, midnight")
+    anchor = _start(client, cid, rows)
+    trace(client, cid, anchor)
+    assert len(graph(client, cid)["tracked_ids"]) == 2
+    batch = imported(client, cid, _no_way(clock, "100.00"), "ends.csv")
+    canvas = graph(client, cid)
+    assert canvas["tracked_ids"] == [int(anchor)] and [item["reason"] for item in canvas["trace_pending"]] == ["order_unknown"]
+    client.delete(f"/api/batches/{batch['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
+    canvas = graph(client, cid)
+    assert len(canvas["tracked_ids"]) == 2 and canvas["trace_pending"] == []

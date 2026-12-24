@@ -494,3 +494,27 @@ test('startup preload forwards the Agent part only as known steps and reasons, f
   notify({}, { agent: { key: 'agent-session', at: 0.99 } });
   assert.equal(seen.length, 2, 'nothing after readiness');
 });
+
+test('startup preload reports the wheel only between readiness and completion, as plain numbers and flags', () => {
+  const listeners = new Map(), sends = [];
+  let api, onWheel;
+  vm.runInNewContext(fs.readFileSync(path.join(startupDirectory, 'preload.cjs'), 'utf8'), {
+    addEventListener(type, listener) { assert.equal(type, 'wheel'); onWheel = listener; },
+    require: () => ({
+      contextBridge: { exposeInMainWorld(_name, value) { api = value; } },
+      ipcRenderer: { on(channel, listener) { listeners.set(channel, listener); }, send(...args) { sends.push(args); } },
+    }),
+  });
+  const turn = { deltaMode: 0, clientX: 400, clientY: 300, deltaX: 0, deltaY: 120, shiftKey: false, ctrlKey: true, altKey: false, metaKey: false,
+    target: 'never forwarded' };
+  onWheel(turn);
+  assert.deepEqual(sends, [], 'before readiness the layer is all there is to see');
+  listeners.get('funds-trace:startup')({}, 'ready');
+  onWheel(turn);
+  onWheel({ ...turn, deltaMode: 1 });
+  assert.deepEqual(JSON.parse(JSON.stringify(sends)), [['funds-trace:startup', 'wheel',
+    { x: 400, y: 300, deltaX: 0, deltaY: 120, shift: false, control: true, alt: false, meta: false }]]);
+  api.complete();
+  onWheel(turn);
+  assert.equal(sends.length, 2);
+});

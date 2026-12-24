@@ -21,8 +21,50 @@ FIRST = _row("08:00:00", "5.00", "进", party=C, number="SYN-LONG-1")
 
 
 @pytest.mark.parametrize("status", ["已受理", "处理中"])
+def test_a_reversal_of_the_number_of_a_row_whose_status_is_open_takes_back_that_row(client, make_case, status):
+    """Such a row counts and is asked about, so its own number pairs it as any other."""
+    rows = [FIRST, _row("09:00:00", "20.00", number="SYN-LONG-7", status=status), _row("09:01:00", "20.00", number="SYN-LONG-8"),
+            _row("09:02:00", "20.00", "进", number="SYN-LONG-7", text="冲正")]
+    paired, flows, _ = _read(client, make_case, rows, HEADERS)
+    assert paired == {3, 5} and flows.count((A, B, "20.00")) == 1 and (B, A, "20.00") not in flows
+
+
+CODED = [*HEADERS[:-1], "是否成功"]
+
+
+@pytest.mark.parametrize("headers,done,not_done", [(HEADERS, "成功", "失败"), (CODED, "1", "2"), (CODED, "是", "否")])
+@pytest.mark.parametrize("why,failed,paid,back,paired,backs", [
+    ("the failed one is nearer", "09:01:00", "09:00:00", ("09:02:00", "", ""), set(), True),
+    ("the three stand in one moment", "09:00:00", "09:00:00", ("09:00:00", "", ""), set(), True),
+    ("the failed one stands in the moment of the reversal", "09:02:00", "09:00:00", ("09:02:00", "", ""), set(), True),
+    ("the failed one comes after the reversal", "09:03:00", "09:00:00", ("09:02:00", "", ""), {"paid", "back"}, False),
+    ("the payment is nearer", "09:00:00", "09:01:00", ("09:02:00", "", ""), {"paid", "back"}, False),
+    ("the reversal bears the number of the payment", "09:01:00", "09:00:00", ("09:02:00", "SYN-LONG-8", ""), {"paid", "back"}, False),
+    ("the balance returns past the payment", "09:01:00", "09:00:00", ("09:02:00", "", "105.00"), {"paid", "back"}, False),
+])
+@pytest.mark.parametrize("printed", ["forwards", "backwards"])
+def test_a_reversal_that_may_be_of_a_failed_row_takes_back_no_payment(
+        client, make_case, headers, done, not_done, why, failed, paid, back, paired, backs, printed):
+    """Written 失败 or by its code, the same: only what came before is taken back, and where the order leaves open
+    which row that was, the reversal counts and is marked (2026-12-24)."""
+    clock, number, balance = back
+    left = "85.00" if balance else ""
+    rows = {"first": _row("08:00:00", "5.00", "进", "105.00" if balance else "", "SYN-LONG-1", party=C, status=done),
+            "paid": _row(paid, "20.00", "出", left, "SYN-LONG-8" if number else "", status=done),
+            "failed": _row(failed, "20.00", "出", left, "SYN-LONG-7" if number else "", status=not_done),
+            "back": _row(clock, "20.00", "进", balance, number, "冲正", done),
+            "last": _row("23:00:00", "1.00", "出", "104.00" if balance else "", "SYN-LONG-9", party=C, status=done)}
+    order = sorted(rows, key=lambda name: rows[name][0])
+    order = order if printed == "forwards" else order[::-1]
+    line = {name: at for at, name in enumerate(order, 2)}
+    found, flows, records = _read(client, make_case, [rows[name] for name in order], headers)
+    assert found == {line[name] for name in paired}, why
+    assert flows.count((A, B, "20.00")) == flows.count((B, A, "20.00")) == (1 if backs else 0), why
+    assert not backs or _open(records[line["back"]]), why
+
+
+@pytest.mark.parametrize("status", ["已受理", "处理中"])
 @pytest.mark.parametrize("why,waits,paid,back", [
-    ("the reversal bears the number of the one that waits", "SYN-LONG-7", "SYN-LONG-8", "SYN-LONG-7"),
     ("no number tells them apart", "", "", ""),
     ("the reversal has a number of its own", "SYN-LONG-7", "SYN-LONG-8", "SYN-LONG-9"),
 ])
@@ -120,17 +162,17 @@ def test_a_reversal_of_the_number_of_another_row_takes_back_no_other(client, mak
 
 
 @pytest.mark.parametrize("why,later,taken", [
-    ("that number waits today", _row("08:30:00", "20.00", number="3", status="处理中"), False),
-    ("that number failed today", _row("08:30:00", "20.00", number="3", status="失败"), False),
-    ("that number waits today, of another amount", _row("08:30:00", "21.00", number="3", status="处理中"), False),
-    ("another number waits today", _row("08:30:00", "20.00", number="2", status="处理中"), True),
+    ("that number waits today", _row("08:30:00", "20.00", number="3", status="处理中"), {4, 5}),
+    ("that number failed today", _row("08:30:00", "20.00", number="3", status="失败"), set()),
+    ("that number waits today, of another amount", _row("08:30:00", "21.00", number="3", status="处理中"), set()),
+    ("another number waits today", _row("08:30:00", "20.00", number="2", status="处理中"), {3, 5}),
 ])
 @pytest.mark.parametrize("named", ["3", "0003"])
 def test_a_short_number_named_is_of_its_own_day(client, make_case, why, later, taken, named):
     rows = [_row("08:00:00", "5.00", "进", party=C, number="1", day="2030-05-30"), _row("09:00:00", "20.00", number="3", day="2030-05-31"),
             later, _row("09:02:00", "20.00", "进", number="9", text=f"冲正 原交易流水号：{named}")]
     paired, _, records = _read(client, make_case, rows, HEADERS)
-    assert paired == ({3, 5} if taken else set()), why
+    assert paired == taken, why
     assert taken or records[3]["disposition"] == "imported" and _open(records[5]), why
 
 
@@ -169,7 +211,7 @@ def test_a_table_of_both_ends_reads_a_row_that_waits_the_same(client, make_case,
             ["2030-06-01 09:01:00", A, B, "20.00", "CNY", paid, "转账", "成功"],
             ["2030-06-01 09:02:00", B, A, "20.00", "CNY", back, "冲正", "成功"]]
     found, _, records = _read(client, make_case, rows, ENDED)
-    assert found == paired and records[2]["disposition"] == "unresolved", why
+    assert found == paired and records[2]["disposition"] == "imported", why
     assert paired or records[3]["disposition"] == "imported" and _open(records[4]), why
 
 
@@ -185,7 +227,7 @@ def test_a_row_that_waits_and_leaves_one_end_blank_may_be_the_original(client, m
             ["2030-06-01 09:01:00", A, B, "20.00", "CNY", "", "转账", "成功"],
             ["2030-06-01 09:02:00", *back, "CNY", "", "冲正", "成功"]]
     found, _, records = _read(client, make_case, rows, ENDED)
-    assert found == paired and records[2]["disposition"] == "unresolved", why
+    assert found == paired and records[2]["disposition"] == "imported", why
     assert paired or records[3]["disposition"] == "imported", why
 
 
@@ -220,9 +262,9 @@ def test_a_minus_of_an_amount_paid_before_is_asked_about_where_most_payments_hav
 
 
 def test_a_minus_that_does_not_count_is_not_marked(client, make_case):
-    rows = [FIRST, _row("09:00:00", "3.00", party=C), _row("10:00:00", "-30.00", status="处理中")]
+    rows = [FIRST, _row("09:00:00", "3.00", party=C), _row("10:00:00", "-30.00", status="失败")]
     _, _, records = _read(client, make_case, rows, HEADERS)
-    assert records[4]["disposition"] == "unresolved" and "possible_reversal_pair" not in records[4]["details"]
+    assert records[4]["disposition"] == "non_transaction" and "possible_reversal_pair" not in records[4]["details"]
 
 
 @pytest.mark.parametrize("columns", ["plain", "strict"])

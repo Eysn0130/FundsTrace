@@ -907,7 +907,7 @@ def test_canvas_edge_opens_unanchored_and_uses_only_selected_direction_members(c
     funds = result["review"]["directional_funds"]
     assert funds["forward"]["totals"][0]["amount"] == "8000.00"
     assert funds["reverse"]["totals"][0]["amount"] == "2100.00"
-    assert funds["totals"] == {"currency": "CNY", "total": "10100.00", "net": "5900.00", "direction": "forward"}
+    assert funds["totals"] == [{"currency": "CNY", "total": "10100.00", "net": "5900.00", "direction": "forward"}]
     assert funds["annotations"]["forward"]["times"][0].startswith("2026-01-02")
     assert all(row.get("context_relation") != "anchor" and not row["review_roles"] for row in result["rows"])
     assert not any(row["trade_no"] == "SYN-OUTSIDE" for row in result["rows"])

@@ -3,6 +3,7 @@ import type { FlowSourceList } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1, FundsHostActionsV1 } from '../panel/host';
 import { displayOperationalTime, formatMoney } from '../lib/format';
 import { linkAbortSignal } from '../panel/cancellation';
+import { originalPlace } from './ImportDetails';
 import { SourceFieldEvidence } from './SourceFieldEvidence';
 
 export function FlowSources({ caseId, flowId, client, scopeSignal, actions }: { caseId: string; flowId: string; client: FundsCaseClientV1; scopeSignal: AbortSignal; actions?: FundsHostActionsV1 }) {
@@ -55,7 +56,8 @@ export function FlowSources({ caseId, flowId, client, scopeSignal, actions }: { 
       {source.observation_flow_id && <p>来源记录 #{source.observation_flow_id} · 本方 {source.observation_account || '未提供'} · 金额 {source.observation_amount == null ? '未知' : formatMoney(source.observation_amount)} {source.observation_currency || '币种待定'} · 原余额 {source.observation_balance == null ? '未提供' : formatMoney(source.observation_balance)}</p>}
       <p>{source.row_kind === 'table_record'
         ? source.record_details?.sheet
-          ? `工作表「${source.record_details.sheet}」 · 第 ${source.member_row} 行`
+          ? source.record_details.document_page ? originalPlace({ source_row: source.member_row, details: source.record_details })
+            : `工作表「${source.record_details.sheet}」 · 第 ${source.member_row} 行`
           : `来源成员「${source.member_path}」 · CSV 第 ${source.member_row} 条逻辑记录（含表头和空记录）`
         : source.row_kind === 'archive_record' ? `包成员「${source.member_path}」 · CSV 第 ${source.member_row} 条逻辑记录` : source.row_kind === 'worksheet_row' ? `工作表「${source.sheet}」 · 第 ${source.source_row} 行` : source.row_kind === 'csv_record' ? `CSV 第 ${source.source_row} 条逻辑记录（含表头和空记录）` : `来源位置 ${source.source_row}（行号口径未标定）`}</p>
       <p className="muted">{displayOperationalTime(source.imported_at)} · {source.size_bytes.toLocaleString('zh-CN')} 字节 · 解析器 {source.parser_version}</p>

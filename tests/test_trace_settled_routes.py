@@ -1,0 +1,389 @@
+"""Destinations the balance settles by itself: a debit that spends the account to zero, and one whose
+original names no payee. Every expected share is worked by hand from the synthetic ledger."""
+import json
+
+import pytest
+
+from app import db
+from app.services.decisions import queue, registry
+from test_product_card_queue import local  # noqa: F401
+from test_proven_destinations import A, B, C, D, E, graph, imported, rows_by, statement, trace
+from test_trace_proof_grades import ledger
+from test_trace_review import review
+from test_trace_route import _own_only_book, _register_payee, _reopen, model_path  # noqa: F401
+
+OUT = ("2026-05-01 10:00:00", "2026-05-01 11:00:00")
+
+
+@pytest.fixture(autouse=True)
+def as_shipped(monkeypatch, model_path):  # noqa: F811
+    from app.services.decisions import trace_route
+    monkeypatch.setattr(trace_route, "MODEL_PATH", False)
+
+
+def _case(client, make_case, raw, name="book.csv"):
+    cid = make_case("SYN settled route")
+    job = imported(client, cid, raw, name)
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    return cid, rows_by(client, cid), job["result"]
+
+
+def _step(client, cid, anchor):
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    return step
+
+
+def _withdraw(client, cid, result):
+    client.delete(f"/api/v1/cases/{cid}/sources/{result['source_id']}/operation",
+                  params={"expected_batch_id": result["batch_id"]}).raise_for_status()
+
+
+def _drawn(client, cid):
+    return set(graph(client, cid)["tracked_ids"])
+
+
+def _attempt(client, cid, anchor):
+    assert queue.for_app(client.app).wait_idle(15)
+    return db.q_raw("select outcome,reason,counts_json from model_attempts where case_id=? and domain='trace' and position=?",
+                    [cid, registry.trace_position(0, anchor, "target")])
+
+
+# ---------------- one debit spends the earlier balance and this credit ----------------
+
+def _gathered(paid, *, opening=2900):
+    """30.00 before the credit of 100.00 (2900 cents and the 1.00 every book opens with)."""
+    outs = [(clock, C, "出", amount) for clock, amount in zip(OUT, paid)]
+    return ledger(opening, ("2026-05-01 09:00:00", B, "进", "100.00"), *outs)
+
+
+def test_a_debit_that_empties_the_account_carries_the_whole_credit(client, make_case):
+    cid, ids, job = _case(client, make_case, _gathered(["130.00"]))
+    anchor, out = ids[B, A, "100.00"], ids[A, C, "130.00"]
+    detail = trace(client, cid, anchor)
+    assert detail["decision"] == {"status": "proven", "rule": "verified_balance_route"} and detail["picked_ids"] == [out]
+    for cold in (False, True):
+        if cold:
+            _reopen()
+        step = _step(client, cid, anchor)
+        proof = step["proof"]
+        assert (step["status"], step["route_result"], proof["grade"], proof["score"], proof["basis"]) == (
+            "proven", "destination", "balance_proven", 100, "balance_cleared")
+        # The debit is 130.00, of which exactly 100.00 is this credit's.
+        assert (proof["lower"], proof["upper"], proof["certain"], proof["total"]) == ("100.00", "100.00", "100.00", "130.00")
+        assert proof["sentence"] == "原有 30.00 加本笔 100.00，由这笔支出全部付出，余额归零。"
+        value = graph(client, cid)
+        assert not value["trace_pending"] and set(value["tracked_ids"]) == {int(anchor), int(out)}
+        assert [edge["total"] for edge in value["edges"] if (edge["source"], edge["target"]) == (A, C)] == ["130.00"]
+    _withdraw(client, cid, job)
+    assert not graph(client, cid)["tracked_ids"]
+
+
+@pytest.mark.parametrize("paid,lower,upper", [
+    (["129.99"], "99.99", "100.00"),  # one cent stays
+    (["100.01"], "70.01", "100.00"),
+    (["50.00", "80.00"], "100.00", "100.00"),  # empty again, but neither debit has a single share
+])
+def test_anything_short_of_one_emptying_debit_stays_a_range(client, make_case, paid, lower, upper):
+    cid, ids, _ = _case(client, make_case, _gathered(paid))
+    anchor = ids[B, A, "100.00"]
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    step = _step(client, cid, anchor)
+    assert step["status"] == "pending" and step["conditional_range"] and "route_result" not in step
+    assert (step["proof"]["lower"], step["proof"]["upper"]) == (lower, upper)
+    assert step["proof"]["grade"] == "balance_partial" and step["proof"]["basis"] == "balance_range"
+    assert _drawn(client, cid) == {int(anchor)} and graph(client, cid)["trace_pending"]
+
+
+def test_another_book_of_the_account_retracts_the_emptying_debit(client, make_case):
+    cid, ids, _ = _case(client, make_case, _gathered(["130.00"]))
+    anchor, out = ids[B, A, "100.00"], ids[A, C, "130.00"]
+    assert trace(client, cid, anchor)["picked_ids"] == [out]
+    other = imported(client, cid, statement(D, ("2026-05-01 09:30:00", A, "进", "1.00")), "other.csv")["result"]
+    assert _drawn(client, cid) == {int(anchor)} and _step(client, cid, anchor)["status"] == "pending"
+    _withdraw(client, cid, other)
+    assert _drawn(client, cid) == {int(anchor), int(out)} and _step(client, cid, anchor)["status"] == "proven"
+
+
+# ---------------- the original names no payee ----------------
+
+def _unnamed(value="", *, name="", extra=None, memo="转账", missing=C, opening=-100):
+    """100.03 in, then 20.01 to nobody named (or what ``value`` and ``name`` write) and 30.02 to D."""
+    raw = ledger(opening, ("2026-05-01 09:00:00", B, "进", "100.03"), (OUT[0], C, "出", "20.01"), (OUT[1], D, "出", "30.02"))
+    lines = [line.split(",") for line in raw.decode().splitlines()]
+    for number, line in enumerate(lines):
+        hit = number and line[3] == missing
+        if hit:
+            line[3], line[4], line[-1] = value, name, memo
+        if extra:
+            line.append(extra[0] if not number else extra[1] if hit else "")
+    return "".join(",".join(line) + "\n" for line in lines).encode()
+
+
+def _ends(ids, anchor):
+    """The two debits, whatever the first one writes as its payee."""
+    found = [next(key for (_, _, amount), key in ids.items() if amount == paid) for paid in ("20.01", "30.02")]
+    return found, {int(anchor), *map(int, found)}
+
+
+@pytest.mark.parametrize("value,memo", [("", "转账"), ("-", "转账"), ("无", "转账"), ("/", "转账"), ("", "转账给 " + C)])
+def test_a_blank_payee_with_a_proved_share_is_drawn_without_a_name(client, make_case, local, value, memo):
+    cid, ids, job = _case(client, make_case, _unnamed(value, memo=memo))
+    runtime = local()
+    anchor = ids[B, A, "100.03"]
+    out, drawn = _ends(ids, anchor)
+    detail = trace(client, cid, anchor, x=1)
+    assert detail["decision"] == {"status": "proven", "rule": "verified_balance_route"} and detail["picked_ids"] == out
+    for cold in (False, True):
+        if cold:
+            _reopen()
+        step = _step(client, cid, anchor)
+        assert (step["status"], step["route_actor"], step["proof"]["score"]) == ("proven", "rule", 100)
+        assert step["proof"]["lower"] == step["proof"]["upper"] == "50.03"
+        assert step["proof"]["sentence"].endswith("原件未写对方账号。")
+        assert _drawn(client, cid) == drawn and not graph(client, cid)["trace_pending"]
+    # Neither the memo nor the route gives the payee an identity.
+    assert not db.q_raw("select 1 from effective_flows where case_id=? and payee_account=?", [cid, C])
+    assert not runtime.seen and _attempt(client, cid, anchor) == []
+    _withdraw(client, cid, job)
+    assert not graph(client, cid)["tracked_ids"]
+
+
+@pytest.mark.parametrize("which", ["payer", "emptied", "no_columns"])
+def test_other_rows_and_books_which_name_no_one(client, make_case, which):
+    raw = (_unnamed(missing=B) if which == "payer" else _own_only_book() if which == "no_columns"
+           else _gathered(["130.00"]).replace(b"," + C.encode() + b",", b",,"))
+    cid, ids, _ = _case(client, make_case, raw)
+    amount = "100.00" if which == "emptied" else "100.03"
+    anchor = next(key for (_, _, paid), key in ids.items() if paid == amount)
+    detail = trace(client, cid, anchor)
+    assert detail["decision"] == {"status": "proven", "rule": "verified_balance_route"}
+    assert len(detail["picked_ids"]) == (1 if which == "emptied" else 2)
+    proof = _step(client, cid, anchor)["proof"]
+    assert proof["sentence"].endswith("原件未写对方账号。") and len(proof["sentence"]) <= 60
+    assert proof["score"] == 100 and (proof["lower"] == proof["upper"] == ("100.00" if which == "emptied" else "50.03"))
+    assert not graph(client, cid)["trace_pending"]
+
+
+@pytest.mark.parametrize("written,reason", [
+    ({}, "peer_unverified"),  # a registered payee which its blank cell does not write
+    ({"name": C}, "peer_unverified"),
+    ({"name": "丙(6222*0003)"}, "peer_unverified"),
+    ({"extra": ("对方开户行", "工行 " + C)}, "peer_unverified"),
+    ({"extra": ("交易对象", "丙")}, "peer_in_unread_column"),
+    ({"extra": ("他行账号", "6222****0003")}, "peer_in_unread_column"),
+    ({"extra": ("对方标识", C)}, "peer_in_unread_column"),
+    ({"extra": ("对方户名/备注", "丙" + C)}, "peer_in_unread_column"),
+])
+def test_a_party_written_anywhere_else_stays_open(client, make_case, local, written, reason):
+    cid, ids, _ = _case(client, make_case, _unnamed(**written))
+    runtime = local()
+    anchor = ids[B, A, "100.03"]
+    if not written:
+        _register_payee(cid, ids[A, "", "20.01"], C)
+    assert trace(client, cid, anchor, x=1)["picked_ids"] == []
+    step = _step(client, cid, anchor)
+    assert step["status"] == "pending" and step["conditional_range"]
+    assert step["proof"]["lower"] == step["proof"]["upper"] == "50.03" and step["proof"]["score"] == 0
+    assert _drawn(client, cid) == {int(anchor)} and graph(client, cid)["trace_pending"]
+    # The dot keeps its reason, and nothing was asked.
+    assert not runtime.seen
+    [attempt] = _attempt(client, cid, anchor)
+    assert (attempt["outcome"], attempt["reason"]) == ("undecided", reason)
+    assert json.loads(attempt["counts_json"]) == {"no_model_path": 1}
+    assert registry.reason_class(reason) == "improvable"
+
+
+@pytest.mark.parametrize("written", [
+    {"name": "丙"},  # a name alone leaves the account unwritten
+    {"extra": ("柜员终端流水", "202605010000123456")},
+    {"extra": ("支付方式", "转账")},
+    {"extra": ("收款备注", "转账给 " + C)},
+    {"extra": ("账号标识", A)},
+    {"extra": ("证件号码(查询条件)", "110101199001010011")},
+], ids=["name", "serial", "method", "memo", "own", "asked"])
+def test_other_columns_that_name_no_account_leave_it_unnamed(client, make_case, written):
+    cid, ids, _ = _case(client, make_case, _unnamed(**written))
+    anchor = ids[B, A, "100.03"]
+    assert len(trace(client, cid, anchor)["picked_ids"]) == 2
+
+
+def _reads(value, *, fields=(), heading=""):
+    from app.services.decisions import trace_route
+    cell = {"present": True, "kind": "text", "value": value, "fields": list(fields)}
+    return trace_route._open_peer({}, [{"value": heading}], [cell], lambda: {A}, incoming=False)
+
+
+@pytest.mark.parametrize("written", [
+    C, "6222 0000 3000 0003", "6222,0000,3000,0003", "6222****0003", "6222*0003", "6222...0003", "6222…0003", "6222⋯0003",
+    "6222##0003", "6222——0003", "6222●●0003", "6222-****-0003", "6222(***)0003", "*" + C, "6222xxxx0003", "6222…", "6222*",
+    "…0003", "*0003", "尾号0003", "尾数0003", "末四位0003", "(0003)尾号", "NO" + C, "NRA" + C, C + ".00", "6.222E+15"])
+def test_a_number_written_in_a_column_of_the_party_is_the_party(written):
+    """Whole, masked, or its last digits only; the import read the column as a name, a bank or nothing."""
+    assert _reads("丙" + written, fields=["counter_name"]) == "peer_unverified"
+    assert _reads("工行" + written, fields=["counter_bank"]) == "peer_unverified"
+    for heading in ("对方标识", "账号标识", "账号", "往来户", "交易对手信息"):
+        assert _reads(written, heading=heading) == "peer_in_unread_column", heading
+
+
+@pytest.mark.parametrize("heading", ["证件号码(查询条件)", "对方账号（查询条件）", "查询对象名称", "本方账户标识", "Account Balance", "账户余额 Account Balance", "己方账号", "账户有效期", "Pay Order No", "transfer_order_no", "借方（单位：元）", "收付标志",
+    "待核列", "", "交易类型", "渠道标识", "证件号码", "客户信息", "交易地点"])
+def test_a_heading_that_names_no_party_means_none_whatever_the_cells_look_like(heading):
+    for value in (C, "转账至" + C, "110101199001010011", "6222****0003"):
+        assert _reads(value, heading=heading) is None and _reads(value, fields=["channel"], heading=heading) is None
+
+
+@pytest.mark.parametrize("heading", [
+    "对方户名/备注", "对方户名 备注", "对方户名-备注", "对方户名\n备注", "对方户名_备注", "对方户名+备注", "备注【对方账号】", "备注[对方账号]",
+    "摘要及对方账号", "用途:收款人", "对方账户标识", "对方户名备注", "对方账号备注", "对方姓名备注", "对方信息备注", "收款人全称备注",
+    "大额对方账号", "交易流水对方户名", "汇款凭证收款人", "收款卡流水", "对方账号\\摘要"])
+def test_each_part_of_a_joint_heading_is_read(heading):
+    assert _reads("丙" + C, heading=heading) == "peer_in_unread_column"
+
+
+def test_every_heading_the_import_knows_the_other_end_by_is_read_in_a_second_column_too():
+    from app import table_import
+    from app.services.decisions import counterparty_numbers, trace_route
+    for field in counterparty_numbers.OTHER_END:
+        for heading in table_import._ALIASES.get(field, ()):
+            assert trace_route._party_digits(heading) == 0, heading
+
+
+@pytest.mark.parametrize("heading", [
+    "Beneficiary Account", "Counterparty Card", "Payee Full Name", "Counterparty Name / Remark", "收（付）款人名称", "對方賬號", "對方帳號",
+    "对 方 账 号", "收 款 人 名 称", "对方\n账号", "入账方名称", "收票人", "转账对象", "汇入行", "贷方账号", "交易对象",
+    "受款人戶名", "轉出戶名", "借方单位名称", "贷方开户行", "借方客户名称", "相对户名", "来款单位", "对应户名", "来往户名", "转账户名", "对 方 户 名/备 注", "对 方 账 号/日 期",
+    "Payor Name", "Receiver Name", "Opponent Name", "Other Party Name", "Transferee Name", "Creditor Name"])
+def test_the_party_is_known_by_name_however_the_heading_spells_it(heading):
+    assert _reads("丙", heading=heading) == "peer_in_unread_column"
+
+
+@pytest.mark.parametrize("heading", ["账（卡）号", "账卡号", "Account Number", "转账卡号", "付款渠道", "付款结果", "Merchant City", "转入转出", "收款/付款方式"])
+def test_a_heading_of_an_account_or_a_kind_takes_a_number(heading):
+    assert _reads(C, heading=heading) == "peer_in_unread_column" and _reads("转账", heading=heading) is None
+
+
+def test_a_free_text_column_asks_for_the_party_only_by_its_heading():
+    assert _reads(C, fields=["remarks"], heading="备注【对方账号】") == "peer_in_unread_column"
+    assert _reads("付丙 " + C, fields=["remarks"], heading="备注") is None
+
+
+@pytest.mark.parametrize("value,where", [
+    ("丙", {"fields": ["counter_name"]}), ("甲" + A, {"fields": ["counter_name"]}),
+    ("中国工商银行北京分行", {"fields": ["counter_bank"]}), ("102100099996", {"fields": ["counter_bank"]}),
+    ("转账 " + C, {"fields": ["summary"]}), ("付丙 " + C, {"heading": "收款备注"}), ("付丙 " + C, {"heading": "摘要/用途"}),
+    ("个人", {"heading": "对方类型"}), ("转账", {"heading": "付款方式"}), ("贷", {"heading": "交易方向"}),
+    ("转账", {"heading": "收款/付款方式"}), ("转出", {"heading": "转入/转出标志"}), ("20.01", {"heading": "收款/付款金额"}),
+    ("2026-05-01 10:00:00", {"heading": "收款时间"}), ("2026-05-01 10:00:00", {"heading": "入账日"}), ("20260501", {"heading": "起息日"}),
+    ("12,345,678.90", {"heading": "税费"}), ("10.0.10.12", {"heading": "登录地"}), ("00-1B-44-11-3A-07", {"heading": "网卡"}),
+    ("202605010000123456", {"heading": "凭证号"}), ("8800123456", {"heading": "客户号"}), ("0001", {"heading": "子账户序号"}),
+    ("202605010000123456", {"heading": "参考号"}), ("202605010000123456", {"heading": "商户订单号"}),
+    ("202605010000123456", {"heading": "汇款流水号"}), ("20260501 10:00:00", {"heading": "交易时点"}),
+    ("2026-05-01", {"heading": "付款日"}), ("1000000000", {"heading": "可用额度"}), ("20.01", {"heading": "转出额"}),
+    ("网银", {"heading": "交易渠道", "fields": ["channel"]}), ("转账0102", {"heading": "交易类型", "fields": ["channel"]}),
+    ("1001", {"heading": "账户类型"}), ("TX1002", {"heading": "交易代码"}), ("102100099996", {"heading": "开户行号"}),
+    (A, {"heading": "收款账号"}), (A, {"heading": "待核列"}), ("无", {"heading": "对方账号"})])
+def test_what_names_no_account_is_no_party(value, where):
+    assert _reads(value, **where) is None
+
+
+@pytest.mark.parametrize("day,payer,name,open_", [
+    ("2026-05-03", "", "", True), ("2026-04-29", "", "", True), ("2026-05-05", "", "", False),
+    # Another number is somebody else's only beside another holder: it may be A's own card.
+    ("2026-05-03", C, "丙", False), ("2026-05-03", C, "甲", True), ("2026-05-03", C, "", True)])
+def test_a_same_amount_receipt_elsewhere_may_be_the_other_side(client, make_case, local, day, payer, name, open_):
+    cid, ids, _ = _case(client, make_case, _unnamed())
+    anchor = ids[B, A, "100.03"]
+    _, drawn = _ends(ids, anchor)
+    trace(client, cid, anchor)
+    assert _drawn(client, cid) == drawn
+    local()
+    raw = statement(E, (day + " 10:00:00", "PAYER", "进", "20.01"), (day + " 11:00:00", B, "进", "7.00"))
+    other = imported(client, cid, raw.replace(b",PAYER,,", f",{payer},{name},".encode()), "other.csv")["result"]
+    # The canvas and the card answer alike as soon as the ledger comes, and again once it goes.
+    step = _step(client, cid, anchor)
+    assert step["status"] == ("pending" if open_ else "proven")
+    assert _drawn(client, cid) == ({int(anchor)} if open_ else drawn) and bool(graph(client, cid)["trace_pending"]) == open_
+    if open_:
+        assert "另一账本" in step["proof"]["sentence"]
+        assert trace(client, cid, anchor)["picked_ids"] == []
+        assert [row["reason"] for row in _attempt(client, cid, anchor)] == ["peer_record_elsewhere"]
+    _withdraw(client, cid, other)
+    assert _drawn(client, cid) == drawn and _step(client, cid, anchor)["status"] == "proven"
+
+
+@pytest.mark.parametrize("name,holder,before,after", [("丙", "甲", "proven", "pending"), ("", "丙", "pending", "proven")])
+@pytest.mark.parametrize("card", [None, "6222000055550003"], ids=["account", "card"])
+def test_the_holder_told_by_the_numbers_own_ledger_decides_the_step_again(client, make_case, card, name, holder, before, after):
+    cid, ids, _ = _case(client, make_case, _unnamed())
+    anchor = ids[B, A, "100.03"]
+    _, drawn = _ends(ids, anchor)
+    trace(client, cid, anchor)
+    canvas = {"proven": drawn, "pending": {int(anchor)}}
+    raw = statement(E, ("2026-05-03 10:00:00", "PAYER", "进", "20.01"), ("2026-05-03 11:00:00", B, "进", "7.00"))
+    imported(client, cid, raw.replace(b",PAYER,,", f",{card or C},{name},".encode()), "other.csv")
+    assert _step(client, cid, anchor)["status"] == before and _drawn(client, cid) == canvas[before]
+    # Neither its amounts nor its days are near the step's.
+    raw = statement(C, ("2026-01-05 10:00:00", B, "进", "55.00"), ("2026-01-06 11:00:00", B, "进", "56.00"))
+    lines = raw.decode().replace("丙", holder).splitlines()
+    raw = "\n".join([lines[0] + ",本方卡号", *(f"{line},{card or ''}" for line in lines[1:])]) + "\n"
+    last = imported(client, cid, raw.encode(), "holder.csv")["result"]
+    assert _step(client, cid, anchor)["status"] == after and _drawn(client, cid) == canvas[after]
+    _withdraw(client, cid, last)
+    assert _step(client, cid, anchor)["status"] == before and _drawn(client, cid) == canvas[before]
+
+
+def test_the_holder_told_by_a_move_inside_the_number_decides_the_step_again(client, make_case):
+    """The row says who holds C and no more: neither end nor way of it is another account's."""
+    cid, ids, _ = _case(client, make_case, _unnamed())
+    anchor = ids[B, A, "100.03"]
+    _, drawn = _ends(ids, anchor)
+    trace(client, cid, anchor)
+    raw = statement(E, ("2026-05-03 10:00:00", "PAYER", "进", "20.01"), ("2026-05-03 11:00:00", B, "进", "7.00"))
+    imported(client, cid, raw.replace(b",PAYER,,", f",{C},丙,".encode()), "other.csv")
+    assert _step(client, cid, anchor)["status"] == "proven" and _drawn(client, cid) == drawn
+    last = imported(client, cid, ("交易时间,付款账号,付款户名,收款账号,收款户名,交易金额,币种\n"
+                                  f"2026-01-05 10:00:00,{C},甲,{C},甲,55.00,CNY\n").encode(), "holder.csv")["result"]
+    assert _step(client, cid, anchor)["status"] == "pending" and _drawn(client, cid) == {int(anchor)}
+    _withdraw(client, cid, last)
+    assert _step(client, cid, anchor)["status"] == "proven" and _drawn(client, cid) == drawn
+
+
+def test_a_copy_that_writes_the_party_opens_the_step(client, make_case):
+    cid, ids, _ = _case(client, make_case, _unnamed())
+    anchor = ids[B, A, "100.03"]
+    _, drawn = _ends(ids, anchor)
+    trace(client, cid, anchor)
+    copy = imported(client, cid, _unnamed(extra=("交易对象", "丙")), "copy.csv")["result"]
+    assert _step(client, cid, anchor)["status"] == "pending" and _drawn(client, cid) == {int(anchor)}
+    _withdraw(client, cid, copy)
+    assert _step(client, cid, anchor)["status"] == "proven" and _drawn(client, cid) == drawn
+
+
+def test_an_unrelated_ledger_decides_no_unnamed_step_again(client, make_case, monkeypatch):
+    from app.services import tracing
+    cid, ids, _ = _case(client, make_case, _unnamed())
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    decided, decide = [], tracing.decide
+    monkeypatch.setattr(tracing, "decide", lambda *a, **k: decided.append(a) or decide(*a, **k))
+    imported(client, cid, statement(E, ("2026-05-01 10:00:00", D, "进", "9.00")), "other.csv")
+    assert not decided and _step(client, cid, anchor)["status"] == "proven"
+
+
+def test_a_receipt_paired_with_another_payment_is_not_the_other_side(client, make_case):
+    raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"), (OUT[0], C, "出", "20.01"), (OUT[1], D, "出", "30.02"),
+                 ("2026-05-02 09:00:00", B, "进", "5.00"), ("2026-05-02 10:00:00", E, "出", "20.01"))
+    cid, ids, _ = _case(client, make_case, raw.replace(b"," + C.encode() + b",", b",,"))
+    imported(client, cid, statement(E, ("2026-05-02 10:00:01", A, "进", "20.01")), "other.csv")
+    anchor, out = ids[B, A, "100.03"], [ids[A, "", "20.01"], ids[A, D, "30.02"]]
+    # Until the two books' records are read as one payment, the receipt could belong to the unnamed debit.
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    pair = [row["id"] for row in db.q_raw(
+        "select id from effective_flows where case_id=? and payer_account=? and payee_account=?", [cid, A, E])]
+    client.post("/api/track", json={"case_id": cid, "flow_ids": pair}).raise_for_status()
+    value = graph(client, cid)
+    [group] = value["mirror_pending"]
+    client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
+        "group_key": group["group_key"], "member_ids": group["member_ids"], "verdict": "same",
+        "analysis_revision": value["analysis_revision"]}).raise_for_status()
+    assert trace(client, cid, anchor)["picked_ids"] == out

@@ -10,12 +10,12 @@ import threading
 import duckdb
 import pytest
 
-from app import analysis_snapshot
+from app import analysis_snapshot, duckdb_engine
 
 
 def simulated_policy(database, monkeypatch):
     connection = database.con()
-    state = {"policy": "", "sets": [], "ready": threading.Event(),
+    state = {"policy": duckdb_engine.policy(""), "sets": [], "ready": threading.Event(),
              "set": threading.Event(), "restore": threading.Event(), "committed": threading.Event()}
 
     class Result:
@@ -104,7 +104,8 @@ def test_import_set_waits_for_entire_private_reader_lifetime(database, monkeypat
             release.set()
         assert reader.result(4) == [{"n": 7}]
         writer.result(4)
-    assert state["sets"] == ["join_order,build_side_probe_side", ""]
+    resting = duckdb_engine.policy("")
+    assert state["sets"] == [duckdb_engine.policy(resting, "join_order", "build_side_probe_side"), resting]
 
 
 def test_writer_body_allows_committed_progress_reader_but_restore_waits(database, monkeypatch):
@@ -142,7 +143,7 @@ def test_writer_body_allows_committed_progress_reader_but_restore_waits(database
             finish_read.set()
         writer.result(4)
         assert reader.result(4) == [{"id": 1}]
-    assert state["policy"] == ""
+    assert state["policy"] == duckdb_engine.policy("")
     assert database.q_raw("select id from synthetic_optimizer_fence order by id") == [{"id": 1}, {"id": 2}]
 
 
@@ -239,6 +240,9 @@ def test_snapshot_binding_change_while_waiting_for_admission_fails_without_retry
         def __exit__(self, *args):
             return admission.__exit__(*args)
 
+        def _is_owned(self):
+            return admission._is_owned()
+
     def no_retry(*args, **kwargs):
         raise AssertionError("binding change must not initialize or open another reader")
 
@@ -258,9 +262,10 @@ def test_nested_import_preserves_outer_policy_and_failure_releases_fence(databas
     with pytest.raises(ValueError, match="synthetic rollback"):
         with database.import_transaction():
             with database.import_transaction():
-                assert state["sets"] == ["join_order,build_side_probe_side"]
+                assert state["sets"] == [duckdb_engine.policy(duckdb_engine.policy(""), "join_order", "build_side_probe_side")]
                 raise ValueError("synthetic rollback")
-    assert state["sets"] == ["join_order,build_side_probe_side", ""]
+    resting = duckdb_engine.policy("")
+    assert state["sets"] == [duckdb_engine.policy(resting, "join_order", "build_side_probe_side"), resting]
 
     def read():
         with database.read_snapshot() as active:

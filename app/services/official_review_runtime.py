@@ -39,7 +39,7 @@ PROFILE = "fundstrace-review"
 RECEIPTS = {
     "darwin-arm64": ("0ace20e18ba75ec1e8e652dd0d73353f04aba4a541b6d41eac82d0c2bd78cc63",
                      "ba7073582822078d8c90bca3facacc46690bc5366fab4b815aeef9148cd6e854"),
-    "win32-x64": ("2d4cbc329caf10f6850271ba73f1e93b1a7e2e6af42bcba08d1df8a116957330",
+    "win32-x64": ("e09caae970d12c337f10757421b8cb4b8946652867b05b1fd4bcacae9b4d0b9e",
                   "86fc4785327db5f5c7558dc6156c543b433c313e813a222e088086222ab4afa6"),
 }
 PROFILE_FILES = {

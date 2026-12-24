@@ -49,3 +49,6 @@ test-results/
 /output/
 /.claude/settings.local.json
 /CLAUDE.local.md
+
+# The Rust module scripts/build_native.py builds from native/.
+/app/_native.*

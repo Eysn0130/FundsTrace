@@ -66,6 +66,7 @@ def sql_given(expression, *, name=False):
 # endpoint it names (a placeholder names none), or a source posting of a named
 # own account. Placeholders at both ends leave nothing to draw (B1).
 SQL_DRAWABLE = """(coalesce(f.payer_account,'')<>'' or coalesce(f.payee_account,'')<>''
+    or coalesce(f.own_transfer,'')='unknown'
     or exists(select 1 from source_ledger_index l where l.case_id=f.case_id and l.flow_id=f.id
               and coalesce(f.self_account,'')<>''))"""
 
@@ -80,6 +81,16 @@ def leaf_name(name):
     return name.strip(" ")
 
 
+def leaf_source(source):
+    """The graph's rows with a name-only counterparty keyed by its leaf (own account + name). A move inside one
+    account (own_transfers) has no counterparty, whatever name its cell bears."""
+    def side(blank, own, name):
+        return (f"case when coalesce(f.{blank},'')='' and coalesce(f.{own},'')<>'' and f.own_transfer is null and {sql_given('f.' + name, name=True)}"
+                f" then {sql_leaf_key('f.' + own, 'f.' + name)} else f.{blank} end as {blank}")
+    return (f"select f.* replace({side('payer_account', 'payee_account', 'payer_name')},"
+            f"{side('payee_account', 'payer_account', 'payee_name')}) from ({source}) f")
+
+
 def leaf_key(own_account, name):
     """The graph key of a counterparty known by name only, under one own account."""
     return LEAF_PREFIX + hashlib.sha256(f"{own_account}\x1f{leaf_name(name)}".encode()).hexdigest()[:32]
@@ -89,18 +100,57 @@ def sql_leaf_key(own_expression, name_expression):
     return f"('{LEAF_PREFIX}'||substr(sha256({own_expression}||chr(31)||trim({name_expression})),1,32))"
 
 
-# A record with no counterparty is grouped by what its own summary says. The
-# group only labels an exact subtotal on the own node; money stays per record.
+# A record with no counterparty is grouped by the kind the bank itself gave the
+# posting: its transaction type or channel column. A summary or remark is often
+# typed by the payer (a transfer noted 取现金 is no withdrawal), so it groups
+# nothing on its own; it only settles what a cash machine, which also makes
+# transfers, was used for. Everything else is a record without a counterparty.
+# The group only labels an exact subtotal on the own node; money stays per record.
 TERMINAL_KINDS = (
-    ("cash", ("取现", "取款", "存现", "现金", "ATM", "atm")),
+    # A charge for a withdrawal is a charge, so charges are read first.
     ("fee", ("手续费", "服务费", "年费", "工本费", "管理费", "短信费", "费用", "扣费")),
     ("interest", ("利息", "结息")),
+    ("cash", ("取现", "取款", "存现", "现金")),
 )
+# Subtotal lines on an own node, in display order (F37).
+TERMINAL_LABELS = {("cash", "out"): "取现", ("cash", "in"): "存现", ("fee", "out"): "费用", ("fee", "in"): "费用退回",
+                   ("interest", "in"): "利息", ("interest", "out"): "利息支出",
+                   ("own", "out"): "本人账户内划转·转出", ("own", "in"): "本人账户内划转·转入",
+                   ("own", "unknown"): "本人账户内划转·收付未定",
+                   ("other", "out"): "无对手方支出", ("other", "in"): "无对手方收入"}
+_CASH_MACHINE = "(?i:ATM|CDM|CRS)|自助(?:设备|终端|柜员|银行|取|存)|自动柜员"
+_CASH_WORDS = "取现|取款|存现|存款|现金"
+# Money moved between accounts, products named after cash, and a posting that says it is not cash.
+_NOT_CASH = "转账|转帐|轉賬|汇款|划转|还款|[非无]现金|现金(?:管理|分期|宝|红包|返|理财|增|添|贷)"
+# What a machine charged or an account earned is not the cash it paid out.
+_NOT_TAKEN = "费|費|息"
+_NOT_FEE = "报销"
 
 
 def sql_terminal_kind(summary_expression, channel_expression):
-    text = f"(coalesce({summary_expression},'')||' '||coalesce({channel_expression},''))"
+    summary, channel = f"coalesce({summary_expression},'')", f"coalesce({channel_expression},'')"
     cases = " ".join(
-        "when " + " or ".join(f"contains({text},'{word}')" for word in words) + f" then '{kind}'"
+        "when (" + " or ".join(f"contains({channel},'{word}')" for word in words) + ")"
+        + {"cash": f" and not regexp_matches({channel},'{_NOT_CASH}')",
+           "fee": f" and not regexp_matches({channel},'{_NOT_FEE}')"}.get(kind, "") + f" then '{kind}'"
         for kind, words in TERMINAL_KINDS)
-    return f"case {cases} else 'other' end"
+    said, never = f"{summary}||' '||{channel}", f"{_NOT_CASH}|{_NOT_TAKEN}"
+    # Where the machine's own column says cash, no remark changes it; else the summary must say it.
+    machine = f"when regexp_matches({channel},'{_CASH_MACHINE}') and " + " or ".join((
+        f"(regexp_matches({channel},'{_CASH_WORDS}') and not regexp_matches({channel},'{never}')",
+        f"regexp_matches({summary},'{_CASH_WORDS}') and not regexp_matches({said},'{never}'))")) + " then 'cash'"
+    return f"case {cases} {machine} else 'other' end"
+
+
+def terminal_records(source):
+    """Records with no counterparty at all, with their own account and subtotal line.
+
+    A move inside one account (own_transfers) is one, whatever name its
+    counterparty cell bears; one that states no way stands on a line of its own."""
+    absent = "case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end"
+    kind = sql_terminal_kind('f.summary', 'f.channel')
+    return f"""select f.*,coalesce(nullif(f.payer_account,''),nullif(f.payee_account,''),f.self_account) _terminal_own,
+            case when f.own_transfer='unknown' then 'unknown' when coalesce(f.payer_account,'')<>'' then 'out' else 'in' end _terminal_direction,
+            case when f.own_transfer='unknown' or f.own_transfer is not null and {kind}='other' then 'own' else {kind} end _terminal_kind
+        from ({source}) f where f.own_transfer='unknown' or (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='')
+          and (f.own_transfer is not null or not {sql_given(absent, name=True)})"""

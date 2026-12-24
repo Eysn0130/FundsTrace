@@ -81,6 +81,15 @@ def test_knowledge_workers_start_without_a_bootstrap(monkeypatch):
     assert ran == ["worker", "intake"]
 
 
+def test_the_pdf_reader_starts_without_a_bootstrap(monkeypatch):
+    from app import pdf_glyphs
+    ran = []
+    monkeypatch.setattr(pdf_glyphs, "main", lambda: ran.append("pdf"))
+    assert desktop_backend.knowledge_child([pdf_glyphs.ARGUMENT]) is True
+    assert desktop_backend.knowledge_child([pdf_glyphs.ARGUMENT, "x"]) is False
+    assert ran == ["pdf"]
+
+
 def test_bootstrap_never_enables_synthetic_in_frozen_distribution(tmp_path, monkeypatch):
     data = {"protocol": 1, "token": TOKEN, "dataDir": str(tmp_path), "synthetic": True}
     monkeypatch.setattr(sys, "frozen", True, raising=False)

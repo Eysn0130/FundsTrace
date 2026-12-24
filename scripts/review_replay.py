@@ -186,10 +186,11 @@ def replay_one(backend, question, *, timeout, poll=5.0, clock=time.monotonic, sl
 
 def attempts(db_path, positions):
     """The latest recorded attempt per (case, domain, position) asked, codes and counts only."""
-    import duckdb
+    sys.path.insert(0, str(ROOT))
+    from app import duckdb_engine
 
     found = {}
-    connection = duckdb.connect(str(db_path), read_only=True)
+    connection = duckdb_engine.connect(str(db_path), read_only=True)
     try:
         for case, domain, position in positions:
             rows = connection.execute(
@@ -207,9 +208,10 @@ def attempts(db_path, positions):
 
 def peers(db_path, anchors):
     """The flow each anchor is paired with (mirror_pairs), or None."""
-    import duckdb
+    sys.path.insert(0, str(ROOT))
+    from app import duckdb_engine
 
-    connection = duckdb.connect(str(db_path), read_only=True)
+    connection = duckdb_engine.connect(str(db_path), read_only=True)
     try:
         return {(case, anchor): (rows[0][0] if (rows := connection.execute(
             "select peer_id from mirror_pairs where case_id=? and flow_id=?", [case, anchor]).fetchall()) else None)

@@ -1,7 +1,7 @@
 """Totals the canvas Agent may not state: synthetic statements against the checked syntax tree."""
-import duckdb
 import pytest
 
+from app import duckdb_engine
 from app.services import case_database, case_database_review, case_money_guard as guard
 from test_case_database_drill import _canvas, books  # noqa: F401
 
@@ -129,7 +129,7 @@ RUNS = [
 
 
 def tree(sql):
-    with duckdb.connect() as con:
+    with duckdb_engine.connect() as con:
         return con.execute("select json_serialize_sql(?)", [sql]).fetchone()[0]
 
 

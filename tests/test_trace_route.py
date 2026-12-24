@@ -1001,7 +1001,7 @@ def test_withdrawn_cancellation_history_cannot_keep_a_live_balance_route_blocked
     assert not restored["trace_pending"]
 
 
-def test_forced_book_share_does_not_identify_a_missing_payee(client, make_case, local):
+def test_forced_book_share_needs_no_payee_where_the_original_names_none(client, make_case, local):
     runtime = local()
     cid = make_case("SYN forced allocation without a peer")
     raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
@@ -1009,20 +1009,22 @@ def test_forced_book_share_does_not_identify_a_missing_payee(client, make_case, 
                  ("2026-05-01 11:00:00", D, "出", "30.02"))
     imported(client, cid, raw.replace(b"," + C.encode() + b",", b",,"), "book.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
-    anchor = rows_by(client, cid)[B, A, "100.03"]
-    assert trace(client, cid, anchor)["picked_ids"] == []
+    ids = rows_by(client, cid)
+    anchor, out = ids[B, A, "100.03"], [ids[A, "", "20.01"], ids[A, D, "30.02"]]
+    assert trace(client, cid, anchor)["picked_ids"] == out
     [step] = review(client, cid, anchor)["review"]["trace_steps"]
-    assert step["status"] == "pending" and "route_result" not in step
-    assert step["conditional_range"]
+    assert step["status"] == "proven" and step["route_result"] == "destination"
     proof = step["proof"]
     assert proof["lower"] == proof["upper"] == "50.03"
-    assert proof["grade"] == "balance_range" and proof["score"] < 100 and "对方" in proof["sentence"]
+    assert proof["grade"] == "balance_proven" and "原件未写对方账号" in proof["sentence"]
     assert [(r["lower"], r["upper"], r["source_row"]) for r in proof["allocations"]] == [
         ("20.01", "20.01", 4), ("30.02", "30.02", 5)]
-    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert set(graph(client, cid)["tracked_ids"]) == set(map(int, [anchor, *out]))
     assert queue.for_app(client.app).wait_idle(15)
     assert not runtime.seen
-    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+    # The route proves the money, never who the unnamed payee is.
+    assert db.q_raw("""select json_extract_string(receipt_json,'$.business_status') status from trace_verifications
+        where case_id=? and flow_id=?""", [cid, int(out[0])]) == [{"status": "pending"}]
 
 
 @pytest.mark.parametrize("first_peer,later_header", [(B, False), (C, False), (C, True)])
@@ -1331,29 +1333,33 @@ def _own_only_book(*, mixed=False):
 
 
 @pytest.mark.parametrize("mixed", [False, True])
-def test_ledger_without_any_counterparty_column_only_bounds_shares(client, make_case, local, mixed):
+def test_ledger_without_any_counterparty_column_is_settled_by_its_balance(client, make_case, local, mixed):
     cid = make_case("SYN own ledger without a peer column")
     job = imported(client, cid, _own_only_book(mixed=mixed), "own.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     ids = rows_by(client, cid)
     anchor = ids["", A, "100.03"]
     runtime = local()
-    assert trace(client, cid, anchor, x=1)["picked_ids"] == []
+    out = [ids[A, "", "20.01"], ids[A, "", "30.02"]]
+    # Without an earlier balance both debits are this credit's; with one only bounds are known.
+    assert trace(client, cid, anchor, x=1)["picked_ids"] == ([] if mixed else out)
     for cold in (False, True):
         if cold:
             _reopen()
         card = review(client, cid, anchor)["review"]
         [step] = card["trace_steps"]
-        assert step["status"] == "pending" and "route_result" not in step
-        assert step.get("conditional_range") and step["row_ids"] == [ids[A, "", "20.01"], ids[A, "", "30.02"]]
+        assert step["status"] == ("pending" if mixed else "proven") and ("route_result" in step) == (not mixed)
+        assert bool(step.get("conditional_range")) == mixed and step["row_ids"] == out
         proof = step["proof"]
-        assert proof["score"] < 100 and proof["currency"] == "CNY"
+        assert (proof["score"] < 100) == mixed and proof["currency"] == "CNY"
         assert (proof["lower"], proof["upper"]) == ("40.03" if mixed else "50.03", "50.03")
         assert [(r["source_row"], r["lower"], r["upper"]) for r in proof["allocations"]] == [
             (4, "10.01" if mixed else "20.01", "20.01"), (5, "20.02" if mixed else "30.02", "30.02")]
-        assert "model_check" not in card and graph(client, cid)["tracked_ids"] == [int(anchor)]
+        assert "model_check" not in card
+        assert set(graph(client, cid)["tracked_ids"]) == set(map(int, [anchor] if mixed else [anchor, *out]))
         assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
-        assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+        assert not db.q_raw("""select 1 from trace_verifications where case_id=?
+            and json_extract_string(receipt_json,'$.business_status')<>'pending'""", [cid])
     source = job["result"]["source_id"]
     client.delete(f"/api/v1/cases/{cid}/sources/{source}/operation",
                   params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
@@ -1418,7 +1424,7 @@ def askable_pair(monkeypatch):
     from app.services.decisions import claims, pair_assessed
 
     fact = claims.Fact("pair_posting_cells", (("SYN", 2),), {"records": 2}, "a" * 64)
-    held = claims.Verified("supported", pair_assessed.CLAIM, pair_assessed.NEAR_PATH, facts=(fact,),
+    held = claims.Verified("supported", pair_assessed.CLAIM, pair_assessed.PAYER_PATH, facts=(fact,),
                            exclusions=(claims.Exclusion("two:separate", fact),), scope_digest="a" * 64)
     monkeypatch.setattr(pair_assessed, "verify", lambda *args: held)
 

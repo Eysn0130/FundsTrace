@@ -5,7 +5,7 @@ import pytest
 
 from app import analysis_snapshot
 from app.services import canvas_answer, canvas_dates, canvas_flows, case_database, case_database_review as review
-from test_canvas_questions import OWN, PEERS, ROWS, total
+from test_canvas_questions import NOTE_ROWS, OWN, PEERS, ROWS, total
 from test_event_import import csv_rows
 from test_folder_evidence import accepted
 
@@ -31,7 +31,7 @@ def ask(client, make_case):
 
     class Asked:
         def __init__(self):
-            self.facts = canvas_flows.Facts()
+            self.facts, self.case = canvas_flows.Facts(), cid
             scope = {"case_id": cid, "canvas_id": 0, "session_id": "synthetic", "generation": 1,
                      "analysis_revision": analysis_snapshot.revision(cid)}
             self.tools = {t.name.removeprefix("case_db_").removeprefix("case_"): t for t in review.for_canvas(scope, lambda: True, self.facts, opened.append)}
@@ -284,8 +284,8 @@ def test_returned_pairs_are_found_whichever_way_was_asked(ask):
 def test_few_records_are_listed_and_the_other_way_is_named(ask):
     text = ask()(payer="合成戊咨询")
     assert "服务费" in text and "反过来看，合成甲 付给 合成戊咨询 CNY 36,650.25（2 笔）。" in text
-    assert "反过来看，按同样条件没有查到流水。" in ask()(payee="合成丙物流")
-    assert "反过来看，按同样条件没有查到流水。" in ask()(party="合成丙物流") and "没有查到" not in ask()(party="合成丁")
+    assert "没有查到 合成丙物流 付给 本方 的流水。" in ask()(payee="合成丙物流")
+    assert "没有查到 合成丙物流 付给 本方 的流水。" in ask()(party="合成丙物流") and "没有查到" not in ask()(party="合成丁")
 
 
 @pytest.mark.parametrize("words", ["周二", "星期三", "上个月", "最近", "2026年2月30日", "2026年13月", "合成丁", "", "5"])
@@ -483,7 +483,7 @@ def test_a_loan_is_never_told_as_unpaid_for_the_word_it_came_back_under(ask):
                   {"payer": "合成甲", "payee": "合成丁", "by": canvas_flows.RETURNED}, {"payer": "合成甲", "payee": "合成丁"}):
         text = ask()(summary="借款", **given)
         assert "2026-03-19" in text and "没有" not in text, given
-    assert "反过来看（同样只算 时间：2026-01-01 至 2026-01-31；不限摘要），按同样条件没有查到流水" in ask()(payee="合成丁", summary="借款", when="2026年1月")
+    assert "没有查到 合成丁 付给 本方 的流水（同样只算 时间：2026-01-01 至 2026-01-31；不限摘要）。" in ask()(payee="合成丁", summary="借款", when="2026年1月")
 
 
 @pytest.mark.parametrize("question", ["他一共借出去多少钱，还有谁？", "他还借出去多少钱？", "他还借钱给别人吗？"])
@@ -540,3 +540,75 @@ def test_the_other_way_says_which_conditions_it_was_held_to(ask):
 def test_a_party_whose_name_is_part_of_the_own_name_is_still_the_party():
     own, parties = ["合成区丁某小吃店"], ["丁某"]
     assert not canvas_flows._ours("丁某", own, parties) and canvas_flows._ours("小吃店", own, parties)
+
+
+def test_a_named_party_is_told_both_ways_when_grouped_by_party_too(ask):
+    text = ask()(money="本方付出，别人收了本方的钱", payee="合成丙物流", by="对方")
+    assert "没有查到 合成丙物流 付给 本方 的流水。" in text and "钱最多的：合成乙" not in text
+
+
+@pytest.mark.parametrize("given", [{"payee": "合成丙物流"}, {"party": "合成丙物流"}, {"payee": "合成丙物流", "by": "对方"}])
+def test_asked_for_the_way_there_is_none_of_that_is_said_first(ask, given):
+    asked = ask()
+    asked.facts.question = "合成丙物流有没有给他打过钱？"
+    text = [asked(money="本方付出，别人收了本方的钱", **given) for _ in range(2)][-1]
+    assert text.index("没有查到 合成丙物流 付给 本方 的流水。下面是反方向的") < text.index("4,731.25")
+    asked = ask()
+    asked.facts.question = "他给合成丙物流打过钱吗？"
+    assert "下面是反方向的" not in asked(money="本方付出，别人收了本方的钱", **given)
+
+
+def test_asked_who_every_party_has_its_own_sum(ask):
+    asked = ask()
+    asked.facts.question = "他的钱都付给了谁？"
+    text = asked(money="本方付出，别人收了本方的钱", order="金额从大到小", limit=20)
+    assert "个对方" not in text and "| 合成甲 | 合成丙物流 | CNY | 3 | 4,731.25 |" in text and "付出共 9 笔，合计 CNY 66,048.17（8 笔）" in text
+    asked.facts.question = "最大的一笔支出付给了谁？"
+    assert "4 个对方" in asked(money="本方付出，别人收了本方的钱", order="金额从大到小", limit=1)
+
+
+def test_what_is_written_beside_a_payment_changes_nothing_of_it(client, make_case):
+    cid, facts = book(client, make_case, NOTE_ROWS), canvas_flows.Facts()
+    scope = {"case_id": cid, "canvas_id": 0, "session_id": "synthetic", "generation": 1, "analysis_revision": analysis_snapshot.revision(cid)}
+    run = next(t for t in review.for_canvas(scope, lambda: True, facts, lambda one: None) if t.name == "case_db_summary").run
+    try:
+        facts.question = "备注写着3万元的那笔货款，实际付了多少？"
+        run({"summary": "货款 3 万元"})
+        said = canvas_answer.answer(facts, "[[R1]]")
+        assert "| 合成甲 | 合成丙物流 | CNY | 3,000.00 | 货款3万元 |" in said and "30,000" not in said and "只作线索" in said
+        facts = canvas_flows.Facts(question="")
+        run = next(t for t in review.for_canvas(scope, lambda: True, facts, lambda one: None) if t.name == "case_db_summary").run
+        assert "| 合成甲 | 合成丁 | CNY | 6,000.00 | 收到合成丁还款 |" in run({"money": "本方付出，别人收了本方的钱"})[0]
+        said = canvas_answer.answer(facts, "[[R1]]")
+        assert "9,450.00" in said and "只作线索" not in said
+    finally:
+        case_database.release(cid)
+
+
+def test_not_in_the_summaries_is_not_said_of_the_remarks(ask):
+    asked = ask()
+    assert "单独的备注列未检索" in asked(summary="设备尾款") and "单独的备注列未检索" in asked.answer("[[R1]]")
+    asked(payee="合成丙物流", summary="运费")  # Beside a result only what was looked for is told.
+    assert asked.answer("[[R2]]").count("单独的备注列未检索") == 1
+    asked = ask()
+    assert "备注列" not in asked(payee="合成己")
+    asked = ask()  # The other way round there is one, and its summary is shown.
+    asked(payer="合成丙物流", payee="合成甲", summary="运费")
+    assert "只作线索" in asked.answer("[[R1]]")
+
+
+def test_asked_who_of_a_few_payments_each_is_still_listed(ask):
+    asked = ask()
+    asked.facts.question = "三月的钱都给了谁？"
+    text = asked(payer="本方", when="三月")
+    assert "个对方" not in text and "原件位置" in text and "SYN" in text
+    asked = ask()
+    asked.facts.question = "这个账户转出给谁了，又收进来多少？"
+    assert "87,000.00" in asked(payer="本方")
+
+
+@pytest.mark.parametrize("given", [{"summary": "款"}, {"summary": "款", "by": "对方"}, {"summary": "运 费", "by": "月份"}, {"summary": "运\u3000费"}])
+def test_a_sum_by_the_summary_is_told_for_what_it_is(ask, given):
+    asked = ask()
+    assert "没有查到" not in asked(**given)
+    assert "只作线索" in asked.answer("[[R1]]") and "没有写这些字的流水不在内" in asked.answer("[[R1]]")

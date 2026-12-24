@@ -377,7 +377,9 @@ test('compact curves follow every direction without overshooting along their cho
     const control = compact(source, target), dx = target.x - source.x, dy = target.y - source.y;
     const span = Math.hypot(dx, dy), middle = { x: (source.x + target.x) / 2, y: (source.y + target.y) / 2 };
     near(((control.x - source.x) * dx + (control.y - source.y) * dy) / (span * span), .5);
-    assert.ok(Math.hypot(control.x - middle.x, control.y - middle.y) <= 28 + 1e-9);
+    // Every automatic curve has the same shape: the bend is 16% of its span.
+    near(Math.hypot(control.x - middle.x, control.y - middle.y) / span, geometry.ARC_BEND);
+    assert.equal(geometry.ARC_BEND, .16);
     let previous = -1;
     for (let step = 0; step <= 100; step++) {
       const value = quadratic(source, control, target, step / 100);
@@ -608,6 +610,71 @@ test('above mode uses actual text bounds plus half line width and gap; no extra 
   assert.equal(f.key.attr('opacity'), 0.85);
   assert.deepEqual(f.key.attr('endArrow'), f.style.endArrow);
   assert.equal(f.outline.getClip(), null);
+});
+
+test('side mode puts the text beside the line at any angle, clear of the stroke by the gap', () => {
+  for (const side of [{ x: 0, y: -1 }, { x: 1, y: 0 }, { x: -1, y: 0 }, { x: .6, y: .8 }, { x: -3, y: 4 }]) {
+    const f = fixture(), result = geometry.placeEdge(f.item, { style: f.style, outline: f.outline, side, gap: 4 });
+    assert.equal(result.mode, 'side');
+    const length = Math.hypot(side.x, side.y), unit = { x: side.x / length, y: side.y / length }, box = result.bbox;
+    // The corner of the box nearest the line lies exactly gap plus half a stroke away from the anchor's tangent.
+    const nearest = Math.min(...[[box.minX, box.minY], [box.minX, box.maxY], [box.maxX, box.minY], [box.maxX, box.maxY]]
+      .map(([x, y]) => (x - result.anchor.x) * unit.x + (y - result.anchor.y) * unit.y));
+    near(nearest, f.style.lineWidth / 2 + 4);
+    // Along the line the text stays centred on the anchor.
+    near(((box.minX + box.maxX) / 2 - result.anchor.x) * -unit.y + ((box.minY + box.maxY) / 2 - result.anchor.y) * unit.x, 0);
+    assert.equal(visible(f), undefined, 'the line is not cut');
+    assert.deepEqual(plain(f.key.attr('path')), [['M', 10, 20], ['Q', 280, 15, 200, 240]]);
+  }
+  const f = fixture(), above = geometry.placeEdge(f.item, { style: f.style, outline: f.outline, above: true, side: { x: 1, y: 0 }, gap: 4 });
+  assert.equal(above.mode, 'above', 'above keeps its own meaning when both are given');
+  const again = fixture(), first = geometry.placeEdge(again.item, { style: again.style, outline: again.outline, side: { x: 1, y: 0 } });
+  const other = geometry.placeEdge(again.item, { style: again.style, outline: again.outline, side: { x: -1, y: 0 } });
+  assert.ok(other.bbox.maxX < first.bbox.minX, 'a changed side is not answered from the remembered placement');
+});
+
+test('a straight two-way pair runs as two parallel lanes that still meet the round account outline', () => {
+  assert.equal(geometry.LANE_GAP, 7);
+  const node = (x, y) => ({ getModel: () => ({ x, y }) });
+  const plainLine = { startPoint: { x: 20, y: 0 }, endPoint: { x: 280, y: 0 } };
+  assert.equal(geometry.lanePoints(plainLine), plainLine, 'a line without a lane is returned untouched');
+  const bent = { ...plainLine, lane: 1, controlPoints: [{ x: 100, y: 50 }] };
+  assert.equal(geometry.lanePoints(bent), bent, 'a line with a corner has no lane');
+  // Accounts of radius 20 at (0,0) and (300,0): the ends arrive on their outlines.
+  const forward = geometry.lanePoints({ ...plainLine, lane: 1, sourceNode: node(0, 0), targetNode: node(300, 0) });
+  const reverse = geometry.lanePoints({ startPoint: { x: 280, y: 0 }, endPoint: { x: 20, y: 0 }, lane: 1, sourceNode: node(300, 0), targetNode: node(0, 0) });
+  near(forward.startPoint.y, 7); near(forward.endPoint.y, 7); near(reverse.startPoint.y, -7); near(reverse.endPoint.y, -7);
+  for (const [p, c] of [[forward.startPoint, 0], [forward.endPoint, 300], [reverse.startPoint, 300], [reverse.endPoint, 0]])
+    near(Math.hypot(p.x - c, p.y), 20);
+  assert.deepEqual(geometry.laneNormal(forward.startPoint, forward.endPoint, 1), { x: -0, y: 1 });
+  near(geometry.laneNormal(reverse.startPoint, reverse.endPoint, 1).y, -1);
+  // A small account narrows the pair so that both lanes still reach it.
+  const small = geometry.lanePoints({ startPoint: { x: 5, y: 0 }, endPoint: { x: 280, y: 0 }, lane: 1, sourceNode: node(0, 0), targetNode: node(300, 0) });
+  near(small.startPoint.y, 3); near(small.endPoint.y, 3); near(Math.hypot(small.startPoint.x, small.startPoint.y), 5);
+  // Without the accounts (the plain fallback) both ends shift by the full gap.
+  const bare = geometry.lanePoints({ ...plainLine, lane: 1 });
+  assert.deepEqual(plain([bare.startPoint, bare.endPoint]), [{ x: 20, y: 7 }, { x: 280, y: 7 }]);
+  assert.equal(geometry.laneNormal({ x: 1, y: 1 }, { x: 1, y: 1 }, 1), null);
+  assert.equal(geometry.laneNormal(plainLine.startPoint, plainLine.endPoint, 0), null);
+});
+
+test('the straight shape of the engine is extended once, through its documented hook', () => {
+  const calls = [], engine = { registerEdge: (...args) => calls.push(args) };
+  assert.equal(geometry.installStraightLanes(engine), true);
+  assert.equal(geometry.installStraightLanes(engine), false);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'line'); assert.equal(calls[0][2], 'line');
+  assert.equal(calls[0][1].getPathPoints, geometry.lanePoints);
+  assert.equal(geometry.installStraightLanes({}), false);
+});
+
+test('the default curve is one rule wherever it is drawn', () => {
+  const read = name => readFileSync(new URL('../static/' + name, import.meta.url), 'utf8');
+  assert.match(read('graph-gpu.js'), /sign\(endpoint\.z\) \* span\*\.16;/, 'the GPU arcs use the same bend');
+  assert.doesNotMatch(read('graph-gpu.js'), /28\.\*zoom/);
+  assert.match(read('graph-routing.js'), /const compact=span\*\.16;/, 'the planner starts from the same default curve');
+  assert.doesNotMatch(read('graph-routing.js'), /add\(0\);/, 'the planner has no flat candidate');
+  assert.match(read('graph-layout.js'), /BEND = \.16;/, 'the small-canvas layout looks for amounts on the same curve');
 });
 
 test('hidden, empty and missing labels restore a continuous relationship', () => {

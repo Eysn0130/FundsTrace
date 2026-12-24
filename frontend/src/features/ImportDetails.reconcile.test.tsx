@@ -32,20 +32,25 @@ it('names the duplicates among the counted rows once the import is committed', (
 });
 
 it('gives income, expense and undirected amounts by currency exactly as the receipt writes them', () => {
-  const totals = { CNY: { in: '90071992547409931234.50', out: '0.10', undirected: '5.00' }, USD: { in: '0.00', out: null }, '': { in: '0.2', out: '0.1', undirected: null } };
+  const totals = { CNY: { in: '90071992547409931234.50', out: '0.10', undirected: '5.00' }, USD: { in: null, out: null, undirected: '12.50' }, EUR: { in: '0.00', out: '7.00' }, '': { in: '0.2', out: '0.1', undirected: null } };
   const { container, rerender } = render(<div className="funds-trace"><ReconcileFigures
     summary={{ ...base, currency_direction_totals: totals } as unknown as TableSummaryData} /></div>);
   const row = (label: string) => [...container.querySelectorAll('.ft-reconcile > div')].find(item => item.querySelector('dt')!.textContent === label) as HTMLElement;
   const shown = (label: string) => [...row(label).querySelectorAll('dd > span')].map(item => item.textContent);
-  expect(shown('收入合计')).toEqual(['90,071,992,547,409,931,234.50 CNY', '0.00 USD', '0.20 未标注币种']);
-  // A side the receipt could not determine keeps its currency and shows —, never zero.
-  expect(shown('支出合计')).toEqual(['0.10 CNY', '— USD', '0.10 未标注币种']);
+  // A currency whose rows name no side (USD) is under 未分方向 alone: neither a zero nor a dash beside the sides.
+  expect(shown('收入合计')).toEqual(['90,071,992,547,409,931,234.50 CNY', '0.00 EUR', '0.20 未标注币种']);
+  expect(shown('支出合计')).toEqual(['0.10 CNY', '7.00 EUR', '0.10 未标注币种']);
   // Only the currencies that have such an amount; the three are never added up here.
-  expect(shown('未分方向')).toEqual(['5.00 CNY']);
+  expect(shown('未分方向')).toEqual(['5.00 CNY', '12.50 USD']);
+  expect(within(container).queryByText(/— USD|0\.00 USD/)).toBeNull();
   expect(within(container).queryByText(/0\.30|5\.10|净/)).toBeNull();
   expect(container.querySelector('.ft-reconcile-row > span')!.textContent).toBe('导入时');
   rerender(<div className="funds-trace"><ReconcileFigures summary={{ ...base, currency_direction_totals: { CNY: { in: '1.00', out: '2.00' } } } as unknown as TableSummaryData} /></div>);
   expect(figures(container)).not.toHaveProperty('未分方向');
+  // Nothing of the file names a side: the two sides are not shown at all.
+  rerender(<div className="funds-trace"><ReconcileFigures summary={{ ...base, currency_direction_totals: { CNY: { in: null, out: null, undirected: '12.50' } } } as unknown as TableSummaryData} /></div>);
+  expect(shown('未分方向')).toEqual(['12.50 CNY']);
+  for (const label of ['收入合计', '支出合计']) expect(figures(container)).not.toHaveProperty(label);
   rerender(<div className="funds-trace"><ReconcileFigures summary={base} /></div>);
   for (const label of ['收入合计', '支出合计', '未分方向']) expect(figures(container)).not.toHaveProperty(label);
   for (const broken of [null, 'x', { CNY: null }, {}]) {
@@ -54,7 +59,7 @@ it('gives income, expense and undirected amounts by currency exactly as the rece
   }
   // A value of the wrong kind is not read as an amount.
   rerender(<div className="funds-trace"><ReconcileFigures summary={{ ...base, currency_direction_totals: { CNY: { in: 5, out: '1.00', undirected: 2 } } } as unknown as TableSummaryData} /></div>);
-  expect(shown('收入合计')).toEqual(['— CNY']); expect(figures(container)).not.toHaveProperty('未分方向');
+  expect(shown('收入合计')).toEqual(['— CNY']); expect(shown('未分方向')).toEqual(['— CNY']);
   expect(screen.queryByText('金额格式错误')).toBeNull();
 });
 

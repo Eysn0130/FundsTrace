@@ -42,7 +42,7 @@ test('time playback over public responses', async () => {
   if (!await settle()) return;
   await playing; await flush();
   if (scenario.scope_accounts) {
-    // A narrower view of the frame, as a neighborhood draws it: its cards come from /api/graph/view.
+    // A narrower view of the frame, as a neighborhood draws it: its cards come from the frame read again for that part.
     const keep = new Set(scenario.scope_accounts), projected = h.currentVisible();
     h.api.scopeGraph({ nodes: projected.nodes.filter(node => keep.has(node.account)),
       edges: projected.edges.filter(edge => keep.has(edge.source) && keep.has(edge.target)) }, projected);

@@ -21,7 +21,7 @@
     "nodeSha256": "a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01"
   },
   "win32-x64": {
-    "manifestSha256": "2d4cbc329caf10f6850271ba73f1e93b1a7e2e6af42bcba08d1df8a116957330",
+    "manifestSha256": "e09caae970d12c337f10757421b8cb4b8946652867b05b1fd4bcacae9b4d0b9e",
     "installedPackages": 652,
     "retainedPackages": 652,
     "files": 42303,

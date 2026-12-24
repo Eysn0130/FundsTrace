@@ -37,14 +37,6 @@ export function hasFixedPdfLayout(preview) {
   return profile === 'pdf-review-v1' || profile === 'pdf-text-ledger-v1' || profile === 'pdf-text-observation-v1';
 }
 
-// A summary may be staged for automatic repreview. The server reopens
-// the bound source and verifies the decision before it changes the mapping.
-function verifiedSummary(row) {
-  return row?.field === 'summary' && row.basis === 'model_header_choice' && row.admission === 'auto'
-    && row.gate?.material_version === 'import-column-use-v13' && row.agreement?.admitted === true
-    && row.gate.threshold_basis === 'summary_column_holdout' && /^[0-9a-f]{64}$/.test(row.gate.measurement_sha256)
-    && row.proof?.kind === 'summary_column_agreement' && row.proof.version === 'summary-column-v3';
-}
 // A column the server checked whole and holds adoptable without the user. The
 // server proves it again before anything is read with it.
 function assessedColumn(row) {
@@ -53,17 +45,23 @@ function assessedColumn(row) {
     && row.proof?.kind === 'assessed_column' && row.proof.level === 'assessed'
     && /^[0-9a-f]{64}$/.test(row.proof.calibration_sha256);
 }
+// Mapping evidence of a column the preview reads by a model's adopted answer.
+export const adoptedColumn = row => row.basis === 'model_agreed' || row.basis === 'model_verified';
 // Undo belongs to an existing frozen receipt, independent of today's admission gate.
 export function canWithdrawColumn(row) {
   return row?.status === 'frozen' && (row.proof?.kind === 'three_vote_agreement'
-    || row.proof?.kind === 'assessed_column'
-    || row.field === 'summary' && row.proof?.kind === 'summary_column_agreement');
+    || row.proof?.kind === 'assessed_column');
 }
 
 export function createImportWorkflow(options) {
   const lifetime = new AbortController(), listeners = new Set();
   const receiptChecks = new WeakMap(), columnWatches = new WeakMap();
   const unconfirmed = '原任务未确认完成，后续文件未上传';
+  const STOPPED_MESSAGE = '已停止后续文件；已提交任务继续处理';
+  const OWED_MESSAGE = '上次没有导完，请重新选择这个文件。';
+  const UNREADABLE_MESSAGE = '这个文件上次未能读取，请重新选择。';
+  const PARTIAL_MESSAGE = '上次没有导完，其余批次请从导入记录继续。';
+  const UNLISTED_MESSAGE = '导入清单未能更新，请重新开始导入。';
   let items = [], serial = 0, selectedId = null, reading = false, running = false, stopped = false, error = '', started = false;
   let intake = 0, dataVersion = 0, withdrawing = false;
   let snapshot;
@@ -71,7 +69,7 @@ export function createImportWorkflow(options) {
   const current = (item, token) => alive() && items.includes(item) && item.request === token;
   const active = item => ['uploading', 'previewing', 'committing', 'polling'].includes(item.phase);
   function publish() {
-    snapshot = { items: items.map(({ files, clockStart, timed, autoCancelled, prepared, autoSubmit, ...item }) => ({ ...item })), selectedId, reading, running, stopped, error, dataVersion, withdrawing };
+    snapshot = { items: items.map(({ files, clockStart, timed, autoCancelled, prepared, autoSubmit, copy, unsent, ...item }) => ({ ...item })), selectedId, reading, running, stopped, error, dataVersion, withdrawing };
     for (const listener of listeners) listener();
   }
   function task(item) {
@@ -108,14 +106,14 @@ export function createImportWorkflow(options) {
     // further batch is already a ready import and needs no second upload.
     if (value.next_batches?.length) {
       // Each batch is already a ready import: one not committed stays in the import records.
-      const batches = value.next_batches.map(batch => Object.assign(makeItem(batch.filename), { prepared: batch, batch: batch.batch, materialGroupId: item.materialGroupId }));
+      const batches = value.next_batches.map(batch => Object.assign(makeItem(batch.filename), { prepared: batch, batch: batch.batch, materialGroupId: item.materialGroupId, entry: item.entry }));
       items.splice(items.indexOf(item) + 1, 0, ...batches);
     }
     columnWatches.delete(item);
     update(item, { retiredRevision: undefined, dirty: false, phase: 'ready', error: '', referenceReview: undefined, ...clearedColumns });
-    // The public mapping evidence does not contain a receipt ID. A previously
-    // agreed column can still be withdrawn when there are no new questions.
-    if (value.column_questions || value.column_review_positions || value.table_summary?.mapping_evidence?.some(row => row.basis === 'model_agreed')) {
+    // The public mapping evidence does not contain a receipt ID. A column
+    // already adopted can still be withdrawn when there are no new questions.
+    if (value.column_questions || value.column_review_positions || value.table_summary?.mapping_evidence?.some(adoptedColumn)) {
       void watchColumns(item);
     }
   }
@@ -177,20 +175,7 @@ export function createImportWorkflow(options) {
         const waitingForPlan = response.planned === false && performance.now() < deadline + COLUMN_WAIT_MS;
         const pending = unplanned + (questions.length
           ? questions.filter(cell => cell.state === 'deciding').length : response.pending ?? 0);
-        const [row] = decisions;
-        if (suggested && item.autoHeld && item.phase === 'ready' && !retry && !expired && !stopped &&
-            !item.batch && !item.directory && !item.resume && !item.replacement && !item.checkedColumns?.length &&
-            response.planned && planned.size === item.preview.column_questions && decisions.length === 1 &&
-            verifiedSummary(row) && questions.some(cell => cell.position === row.position &&
-              cell.column === row.column && cell.member_path === row.scope.member_path && cell.header_row === row.scope.header_row) &&
-            questions.every(cell => cell.position === row.position || cell.reason === 'field_rule_only')) {
-          // The attempt can be committed just before the queue releases its
-          // slot. A pending reply neither authorizes a write nor cancels it.
-          watch.awaitingSummary = true;
-          if (!pending && response.pending === 0 && questions.some(cell =>
-            cell.position === row.position && cell.state === 'decided')) watch.summary = row.position;
-          else if (!pending) item.autoHeld = false;
-        } else if (suggested && !retry && !stopped && !item.batch && !item.directory && !item.replacement &&
+        if (suggested && !retry && !stopped && !item.batch && !item.directory && !item.replacement &&
             !item.checkedColumns?.length && !watch.revoked &&
             decisions.every(row => assessedColumn(row) || row.status === 'frozen' && row.basis === 'rule_balance_chain')) {
           // Every answer so far can stand without the user. The rule result goes
@@ -200,13 +185,13 @@ export function createImportWorkflow(options) {
           if (!pending && response.planned) {
             watch.assessed = decisions.filter(row => row.status === 'suggested').map(row => row.position);
           }
-        } else if (suggested || watch.awaitingSummary) item.autoHeld = false;
+        } else if (suggested) item.autoHeld = false;
         else if (item.autoHeld && (!pending || expired)) { item.autoHeld = false; item.autoSubmit = true; }
         const checkedColumns = item.checkedColumns?.filter(id => decisions.some(row => row.position === id && row.status === 'suggested'));
         const unpublished = response.planned === false && !waitingForPlan;
         update(item, { checkedColumns, columnQuestions: questions, columnDecisions: decisions,
           columnsPending: unpublished ? 0 : pending, columnError: unpublished ? '字段进度尚未返回，请稍后从导入记录查看。' : '' });
-        if (item.autoSubmit || watch.summary || watch.assessed) void drain();
+        if (item.autoSubmit || watch.assessed) void drain();
         if (unpublished || !pending && !waitingForPlan) return;
       }
     } catch (failure) {
@@ -225,7 +210,7 @@ export function createImportWorkflow(options) {
         columnError: obsolete(failure) ? sourceIssueMessage(failure.code) : failure.message || '映射建议暂时无法读取，请重新打开导入记录。' });
     }
   }
-  function stop(message = '已停止后续文件；已提交任务继续处理') {
+  function stop(message = STOPPED_MESSAGE) {
     intake++;
     stopped = true;
     for (const item of items) {
@@ -336,22 +321,60 @@ export function createImportWorkflow(options) {
       else { update(item, { phase: 'unknown', queryingOnly: false, error: `进度暂无法确认：${failure.message}。请重新查询进度，确认前不会再次提交。` }); task(item); }
     }
   }
+  // The host reloads the case screen after every finished import and refuses writes meanwhile (case_not_editable).
+  // A write refused there was never sent. It is no result to confirm: it is made again, every moment, until the
+  // screen is back, and the files after it wait their turn. Only a stop, or this file being replaced, ends the wait.
+  async function whenEditable(item, token, write) {
+    // While it waits the item is marked unsent: a stop then holds it back whatever step it had reached.
+    const halted = failure => item.stoppedByUser ? Object.assign(failure, { unsentStop: true }) : failure;
+    try {
+      for (;;) {
+        try { item.unsent = false; return await write(); }
+        catch (failure) {
+          if (failure?.code !== 'case_not_editable') throw failure;
+          if (!current(item, token) || item.stoppedByUser) throw halted(failure);
+          item.unsent = true;
+          await new Promise(resolve => setTimeout(resolve, options.editableWaitMs ?? options.intakeWaitMs ?? 1000));
+          if (!current(item, token) || item.stoppedByUser) throw halted(failure);
+        }
+      }
+    } finally { item.unsent = false; }
+  }
+  // Nothing is committed from a preview the list does not point at: after a stop it would be owed again.
+  async function bound(item, token) {
+    const binding = item.binding;
+    if (!item.entry || !binding || binding.done) return true;
+    try {
+      await whenEditable(item, token, () => selections().bind(item.entry.entry_id, { import_ids: binding.ids, automatic: binding.automatic }, lifetime.signal));
+      binding.done = true; return true;
+    } catch { return false; }
+  }
   async function runCommit(item, token, pollSignal) {
     if (!current(item, token)) return;
+    if (item.entry && item.binding && !item.binding.done) {
+      // Locked from here: the wait for the list may be long, and the mapping must not change under it.
+      update(item, { phase: 'committing', error: '', job: null });
+      if (!await bound(item, token)) { if (current(item, token)) update(item, { phase: 'ready', error: item.stoppedByUser ? '' : UNLISTED_MESSAGE }); return; }
+      if (!current(item, token)) return;
+    }
     const value = item.preview;
     const fixedPdf = hasFixedPdfLayout(value);
-    update(item, { phase: 'committing', error: '', job: null }); task(item);
+    update(item, { phase: 'committing', error: '', job: null });
     try {
-      const result = await options.client.commit(item.importId, { mode: value.feedback ? value.mode : item.mode,
+      const result = await whenEditable(item, token, () => options.client.commit(item.importId, { mode: value.feedback ? value.mode : item.mode,
         mapping: value.feedback || fixedPdf ? value.mapping : item.mapping, mark_accounts: fixedPdf ? [] : item.marked,
         self_accounts: value.feedback || fixedPdf ? [] : item.selfAccounts,
         ...(readyRevision(value) ? { ready_revision: readyRevision(value) } : {}),
-        ...(item.materialGroupId ? { material_group_id: item.materialGroupId } : {}) }, lifetime.signal);
+        ...(item.materialGroupId ? { material_group_id: item.materialGroupId } : {}) }, lifetime.signal));
       if (!current(item, token)) return;
       if (result.case_id !== options.target.caseId || result.import_id !== item.importId) throw new Error('导入确认与当前案件不一致。');
+      // Reported as a task only once it was sent: a commit held back by a stop is no task to follow.
+      task(item);
       await poll(item, token, false, pollSignal);
     } catch (failure) {
       if (!current(item, token)) return;
+      // Stopped before it was sent: still a preview to confirm, with nothing to look up.
+      if (failure?.unsentStop) { update(item, { phase: 'ready', error: '' }); return; }
       if (obsolete(failure)) retirePreview(item, failure);
       else update(item, { phase: 'unknown', error: failure.message });
       task(item);
@@ -378,7 +401,8 @@ export function createImportWorkflow(options) {
       if (settledToken !== undefined && current(item, settledToken)) {
         await poll(item, settledToken, queryingOnly, lifetime.signal);
       }
-      if (submitting && alive() && item.phase !== 'done') stop(unconfirmed);
+      // A submission the user stopped before it was sent is back to a preview: theirs is the only stop.
+      if (submitting && alive() && item.phase !== 'done' && !(item.phase === 'ready' && item.stoppedByUser)) stop(unconfirmed);
     } finally {
       lifetime.signal.removeEventListener('abort', cancelRead);
       receiptChecks.delete(item);
@@ -393,8 +417,7 @@ export function createImportWorkflow(options) {
         && !item.job.withdrawn && item.job.source_available === true && !item.loadingMembers && options.client.previewLateColumns) return watch;
   }
   async function drain() {
-    const awaitingSubmit = item => item.phase === 'ready' && !item.dirty &&
-      (item.autoSubmit || (item.autoHeld && columnWatches.get(item)?.summary));
+    const awaitingSubmit = item => item.phase === 'ready' && !item.dirty && item.autoSubmit;
     if (!alive() || running || withdrawing || stopped || items.some(item => active(item) || item.phase === 'unknown')
       || !items.some(item => item.phase === 'queued' || awaitingSubmit(item) || assessedReady(item))) return;
     running = true;
@@ -413,14 +436,6 @@ export function createImportWorkflow(options) {
           }
           continue;
         }
-        const summary = item.autoHeld && columnWatches.get(item)?.summary;
-        if (summary) {
-          // Never turn a mapping decision into consent to commit or to
-          // replace a batch. A fresh revision goes back to the ready screen.
-          item.autoHeld = false;
-          await refreshPreview(item, [{ receipt_id: summary, confirmed_by_user: false }]);
-          continue;
-        }
         if (item.autoSubmit) {
           item.autoSubmit = false;
           await followImport(item, ++item.request, true);
@@ -434,25 +449,212 @@ export function createImportWorkflow(options) {
           let value;
           try {
             const progress = previewId ? [previewId] : [];
-            value = prepared ?? (item.directory ? await options.client.previewDirectory(selected, lifetime.signal, ...progress)
-              : await options.client.preview(selected[0], lifetime.signal, ...progress));
+            const kept = !prepared && item.entry && (item.kept || await item.copy);
+            if (!current(item, token)) return;
+            if (kept) {
+              try { value = await previewKept(item, token, previewId); item.binding = { done: true }; }
+              catch (failure) {
+                if (!current(item, token)) return;
+                // Without a file of its own in this window, or stopped by the user, it is not read another way.
+                if (!selected.length || item.stoppedByUser) { awaitChoice(item, item.stoppedByUser ? '已停止；请重新选择这个文件。' : failure?.status === 400 ? failure.message : OWED_MESSAGE); continue; }
+                if (!['import_intake_not_staged', 'import_intake_held'].includes(failure?.code)) throw failure;
+              }
+            }
+            value ??= prepared ?? await whenEditable(item, token, () => item.directory ? options.client.previewDirectory(selected, lifetime.signal, ...progress)
+              : options.client.preview(selected[0], lifetime.signal, ...progress));
           } finally { unwatch(); }
           if (!current(item, token)) return;
           accept(item, value);
+          if (item.entry && !prepared && item.binding?.done) {
+            // Previewed from its kept copy: the service bound it there.
+            for (const row of items) if (row.entry === item.entry) row.binding = item.binding;
+          } else if (item.entry && !prepared) {
+            // Every batch made from this file answers for the same line of the list.
+            const binding = { ids: [value.import_id, ...(value.next_batches ?? []).map(batch => batch.import_id)], automatic: value.automatic === true, done: false };
+            for (const row of items) if (row === item || row.entry === item.entry) row.binding = binding;
+            if (!await bound(item, token)) { if (current(item, token)) update(item, { error: item.stoppedByUser ? '' : UNLISTED_MESSAGE }); continue; }
+            if (!current(item, token)) return;
+          }
           // Only a fresh upload can authorize automatic submission. Repreview,
           // recovery and resuming a stopped queue never replay this decision.
-          if (value.automatic === true && !value.layout_model_trial && !item.autoCancelled) {
+          // A stop that came while its listing was still on the way holds it too: what was not committed waits for the user.
+          if (value.automatic === true && !value.layout_model_trial && !item.autoCancelled && !item.stoppedByUser) {
             if (item.columnsPending > 0) update(item, { autoHeld: true });
             else await followImport(item, token, true);
           }
         } catch (failure) {
           if (!current(item, token)) return;
+          if (failure?.unsentStop) {
+            // Stopped before its file was sent: it is chosen again, like any file the stop left unread.
+            if (item.entry) awaitChoice(item, '已停止；请重新选择这个文件。');
+            else update(item, { phase: 'skipped', error: STOPPED_MESSAGE });
+            continue;
+          }
           const fileFailure = failure?.status === 400 && failure?.failureKind === 'file';
           update(item, { phase: fileFailure ? 'failed' : 'unknown', error: failure.message });
+          // Read and refused as no statement: it stays listed to be chosen again, but is not an import left unfinished.
+          if (fileFailure && item.entry && !item.importId) void selections()?.forget?.([item.entry.entry_id], false, true).catch(() => {});
           if (!fileFailure) stop(unconfirmed);
         }
       }
     } finally { if (alive()) { running = false; publish(); } }
+  }
+  // A selection is listed with the service before its first file is read, so a stop cannot lose the files
+  // that were still waiting. What an earlier selection still owes comes back as lines to choose again.
+  const selections = () => (options.surface || 'v1') === 'v1' ? options.client.selections : undefined;
+  const listedFiles = files => files.map(file => ({ relative_name: file.webkitRelativePath || file.name, size_bytes: file.size,
+    ...(Number.isFinite(file.lastModified) && file.lastModified >= 0 ? { modified_ms: Math.trunc(file.lastModified) } : {}) }));
+  const byName = files => [...files].sort((left, right) => left.relative_name < right.relative_name ? -1 : left.relative_name > right.relative_name ? 1 : 0);
+  const sameFiles = (entry, files, exact = false) => { const kept = byName(entry.files), chosen = byName(files);
+    return kept.length === chosen.length && kept.every((file, index) => file.relative_name === chosen[index].relative_name
+      && file.size_bytes === chosen[index].size_bytes && (!exact || file.modified_ms === chosen[index].modified_ms)); };
+  // A line whose file can be chosen again in place of it: one an earlier stop left owed, or one this window
+  // listed and never got as far as a preview.
+  const awaitsFile = row => row.entry && !row.importId && !row.prepared && !row.batch && (row.owed ? row.entry.state === 'missing' : ['failed', 'skipped'].includes(row.phase));
+  let owedLoaded = Promise.resolve();
+  // One window is at the selections of a case at a time: it holds this from its first selection, or from going
+  // on, until it closes. A second window opened on the same case only lists what is unfinished. Where the
+  // browser has no such lock, only what a process that ended left behind is gone on with.
+  let turn;
+  function goingOn() {
+    const locks = options.locks ?? globalThis.navigator?.locks;
+    if (!locks?.request) return Promise.resolve(null);
+    return turn ??= new Promise(resolve => {
+      locks.request(`funds-import-go-on:${options.target.caseId}`, { ifAvailable: true }, lock => {
+        resolve(!!lock);
+        if (lifetime.signal.aborted) return undefined;
+        return lock && new Promise(release => lifetime.signal.addEventListener('abort', release, { once: true }));
+      }).catch(() => resolve(false));
+    });
+  }
+  function loadOwed() {
+    const client = selections();
+    if (!client) return owedLoaded;
+    return owedLoaded = (async () => {
+      try {
+        const owed = await client.pending(lifetime.signal);
+        if (!alive() || owed.case_id !== options.target.caseId) return;
+        // An entry whose bytes were kept goes on by itself, in its place, when a process that ended left it. Behind
+        // one that must be chosen again every later file of the case waits to be chosen too: what a later file
+        // books depends on the earlier ones.
+        const unfinished = owed.items.filter(entry => ['missing', 'partial'].includes(entry.state) && !items.some(item => item.entry?.entry_id === entry.entry_id));
+        const mine = !!client.preview && !!client.forget && unfinished.some(entry => entry.staged) ? await goingOn() : false;
+        if (!alive()) return;
+        let held = false;
+        const lines = unfinished.map(entry => {
+          const goesOn = (mine ?? entry.interrupted) && entry.state === 'missing' && entry.staged && !held;
+          if (!goesOn && !(entry.state === 'missing' && entry.import_ids.length)) held = true;
+          return Object.assign(makeItem(entry.name), goesOn ? { kept: true } : { phase: 'failed', owed: true,
+            error: entry.state === 'partial' ? PARTIAL_MESSAGE : entry.unreadable ? UNREADABLE_MESSAGE : OWED_MESSAGE }, { entry, directory: entry.directory,
+            materialGroupId: entry.group_id, sizeBytes: entry.files.reduce((total, file) => total + file.size_bytes, 0) });
+        });
+        if (!lines.length) return;
+        items = [...lines, ...items];
+        if (selectedId === null) selectedId = lines[0].id;
+        publish();
+      } catch (failure) { if (alive()) { error = failure.message; publish(); } }
+    })();
+  }
+  async function listSelection(accepted, materialGroupId) {
+    const client = selections();
+    await owedLoaded;
+    if (client.store) await goingOn();
+    // A file chosen again takes the place, batch and order its first selection gave it.
+    const again = [], fresh = [], taken = new Set();
+    for (const item of accepted) {
+      const files = listedFiles(item.files);
+      const fits = exact => items.find(row => awaitsFile(row) && !taken.has(row) && row.directory === item.directory && sameFiles(row.entry, files, exact));
+      const line = fits(true) ?? fits(false);
+      if (line) { taken.add(line); again.push({ item, line }); } else fresh.push(item);
+    }
+    // A file chosen again is the file as it is now: whatever copy was kept of its line is given up before any of
+    // the new bytes are sent, so that after another stop nothing older is gone on with.
+    if (client.forget && again.length) {
+      const ids = again.map(({ line }) => line.entry.entry_id);
+      for (let start = 0; start < ids.length; start += 1000) await client.forget(ids.slice(start, start + 1000), false);
+    }
+    const listed = [];
+    for (let start = 0; start < fresh.length; start += 1000) {
+      const part = fresh.slice(start, start + 1000);
+      let kept, entries;
+      try {
+        kept = await client.record({ group_id: materialGroupId, entries: part.map((item, index) => ({ position: start + index,
+          name: item.filename, directory: item.directory, files: listedFiles(item.files) })) }, lifetime.signal);
+        entries = part.map((_, index) => kept.items.find(entry => entry.position === start + index));
+        if (kept.case_id !== options.target.caseId || entries.some(entry => !entry)) throw new Error('导入清单未能保存，请重新选择文件。');
+      } catch (failure) {
+        // What the service did keep (an earlier part, or this one with its answer lost) comes back as lines, so that
+        // choosing the files again stands for them rather than beside them.
+        await loadOwed();
+        throw failure;
+      }
+      listed.push(...entries);
+    }
+    // Only now, with the new files listed, do the lines being replaced give up their place.
+    fresh.forEach((item, index) => { item.entry = listed[index]; });
+    again.sort((left, right) => items.indexOf(left.line) - items.indexOf(right.line));
+    for (const { item, line } of again) {
+      Object.assign(item, { entry: line.entry, materialGroupId: line.entry.group_id });
+      if (line.owed) items.splice(items.indexOf(line), 1); else line.entry = undefined;
+    }
+    return [...again.map(({ item }) => item), ...fresh];
+  }
+  // The bytes follow the list, one file after another and without holding up the first import: an entry whose copy
+  // is kept can go on by itself after a stop. Where a copy cannot be kept the file is read directly, as before.
+  function keepCopies(chosen) {
+    const client = selections();
+    if (!client?.store || !client.preview || !client.forget) return;
+    let previous = Promise.resolve();
+    for (const item of chosen) {
+      const files = item.files, entry = item.entry;
+      item.copy = previous = previous.then(async () => {
+        if (!alive() || !items.includes(item)) return false;
+        try {
+          for (const file of files) {
+            const ordinal = entry.files.findIndex(listed => listed.relative_name === (file.webkitRelativePath || file.name));
+            if (ordinal < 0) return false;
+            if (item.phase === 'skipped' || item.stoppedByUser) return false;
+            await client.store(entry.entry_id, ordinal, file, lifetime.signal);
+          }
+          if (item.phase === 'skipped' || item.stoppedByUser) return false;
+          return true;
+        } catch { return false; }
+      });
+    }
+  }
+  // Files the user stopped are not gone on with by themselves after a restart: their copies are given up, and
+  // the lines stay to be chosen again.
+  function forgetStopped() {
+    const client = selections();
+    if (!client?.forget) return;
+    const ids = [...new Set(items.filter(item => item.entry && (item.phase === 'skipped' || item.stoppedByUser)).map(item => item.entry.entry_id))];
+    for (let start = 0; start < ids.length; start += 1000) {
+      const part = ids.slice(start, start + 1000);
+      // Not answered, it is asked once more: what the user stopped must not go on by itself.
+      void client.forget(part, true).catch(() => client.forget(part, true)).catch(() => {});
+    }
+  }
+  // A file that cannot go on from its copy and has no file in this window waits to be chosen again, and so does
+  // every kept file behind it: none is imported past it.
+  function awaitChoice(item, message = OWED_MESSAGE) {
+    for (const row of items.slice(items.indexOf(item))) {
+      if (row !== item && !(row.kept && row.phase === 'queued')) continue;
+      row.kept = false;
+      Object.assign(row, { phase: 'failed', owed: true, error: row === item ? message : OWED_MESSAGE });
+    }
+    publish();
+  }
+  async function previewKept(item, token, previewId) {
+    // The service takes the files of one case in the order they were chosen: while an earlier one is still being
+    // committed (the redo after a stop included) this one waits its turn.
+    for (;;) {
+      try { return await selections().preview(item.entry.entry_id, lifetime.signal, ...(previewId ? [previewId] : [])); }
+      catch (failure) {
+        if (!['import_intake_wait', 'preview_busy', 'case_not_editable'].includes(failure?.code) || !current(item, token) || item.stoppedByUser) throw failure;
+        await new Promise(resolve => setTimeout(resolve, options.intakeWaitMs ?? 1000));
+        if (!current(item, token) || item.stoppedByUser) throw failure;
+      }
+    }
   }
   async function receive(read, directory, append) {
     if (!alive() || reading || withdrawing || (!append && (running || items.some(item => active(item) || item.phase === 'unknown' && item.importId)))) return;
@@ -475,8 +677,13 @@ export function createImportWorkflow(options) {
         : files.map(file => makeItem(file.name, [file]));
       const materialGroupId = crypto.randomUUID().replaceAll('-', '');
       for (const item of accepted) item.materialGroupId = materialGroupId;
-      items = append ? [...items, ...accepted] : accepted;
-      if (!append || selectedId === null) selectedId = accepted[0].id;
+      // Without a list to keep (a host that leaves it out) the first file is read in this same turn, as before.
+      const ordered = selections() ? await listSelection(accepted, materialGroupId) : accepted;
+      if (!alive() || token !== intake) return;
+      // Lines still owed stay in the list until their file is chosen again or they are removed.
+      items = append ? [...items, ...ordered] : [...items.filter(item => item.owed || item.kept), ...ordered];
+      if (!append || selectedId === null || !items.some(item => item.id === selectedId)) selectedId = ordered[0].id;
+      keepCopies(ordered);
       // A fresh selection authorizes those files only. Previously skipped files stay skipped.
       stopped = false;
     } catch (failure) { if (alive() && token === intake) error = failure.message; }
@@ -617,7 +824,7 @@ export function createImportWorkflow(options) {
     if (started || !alive()) return;
     started = true;
     const source = options.resume;
-    if (!source) return;
+    if (!source) { await loadOwed(); await drain(); return; }
     if (source.case_id !== options.target.caseId || source.surface !== (options.surface || 'v1')) { error = '导入记录与当前案件工作区不一致。'; publish(); return; }
     const item = makeItem(source.filename); item.resume = source; item.importId = source.import_id;
     const saved = source.request || source;
@@ -716,7 +923,10 @@ export function createImportWorkflow(options) {
   return {
     snapshot: () => snapshot,
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
-    start, stop, query, reviewReference, withdraw, dispose, confirmColumns,
+    // What was not committed when the user stopped waits for the user from then on, in this window and the next.
+    stop: message => { for (const item of items) if (item.unsent || item.entry && ['queued', 'uploading', 'previewing', 'ready'].includes(item.phase)) item.stoppedByUser = true;
+      message === undefined ? stop() : stop(message); forgetStopped(); },
+    start, query, reviewReference, withdraw, dispose, confirmColumns,
     reviewMapping: id => prepareReplacement(id, { manual_review: true }),
     repreview: id => repreview(id),
     checkColumns(id, checked) {
@@ -744,6 +954,8 @@ export function createImportWorkflow(options) {
     remove(id) {
       const item = items.find(row => row.id === id);
       if (!alive() || withdrawing || !item || item.queryingOnly || !(['queued', 'ready', 'failed', 'skipped'].includes(item.phase) || item.phase === 'done' && item.job?.withdrawn)) return false;
+      // Taken out by the user: no longer owed. A failed call leaves the line to come back, never the reverse.
+      if (item.entry && item.phase !== 'done' && !items.some(row => row !== item && row.entry === item.entry && row.phase !== 'done')) void selections()?.remove(item.entry.entry_id, lifetime.signal).catch(() => {});
       removeItem(item);
       return true;
     },
@@ -778,7 +990,8 @@ export function createImportWorkflow(options) {
       if (!item || !alive() || running || withdrawing || item.phase !== 'ready' || item.dirty || item.checkedColumns?.length || !item.preview
         || !item.preview.feedback && !item.preview.table_summary && item.preview.stats.ok === 0
         || items.some(row => active(row) || row.phase === 'unknown')) return;
-      item.autoHeld = item.autoSubmit = false;
+      // Asked for by the user now: an earlier stop no longer holds it back.
+      item.autoHeld = item.autoSubmit = item.stoppedByUser = false;
       await followImport(item, ++item.request, true);
       await drain();
     },

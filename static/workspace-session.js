@@ -90,6 +90,7 @@
       state.positions = Object.fromEntries(Object.entries(draft.positions).filter(([id]) => nodes.has(id)));
       for (const key of ['edgeLabelPos','edgeBendPos','edgeSnapshotLabels','edgeTypes']) state[key] = draft[key];
       for (const key of ['layout','edgeType','showIds','showPhotos']) state[key] = draft[key];
+      state.layoutDirection = draft.layoutDirection === 'TB' ? 'TB' : 'LR';
       state.edgeLabels = new Set(draft.edgeLabels);
       const view = state.graphView, saved = draft.graphView, presentation = newGraphPresentation(draft.presentation);
       const sameResolution = Object.prototype.hasOwnProperty.call(draft, 'resolutionRevision')

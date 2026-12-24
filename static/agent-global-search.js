@@ -113,7 +113,9 @@ export function openGlobalSearch({caseList,chatRows=()=>[],openTarget,restore}){
         return [{...row,snippet:snippet||[row.detail,allowed.get(row.caseId)].filter(Boolean).join(' · ')}];
       });
     }else rows=rows.filter(row=>row.type==='chat');
-    const durable=historyRows.filter(r=>allowed.has(r.caseId));
+    // The panel's own row opens a conversation to go on with it, so the history does not list its title again.
+    const open=new Set(rows.filter(r=>r.type==='chat'&&r.harnessId).map(r=>r.caseId+'/'+r.harnessId));
+    const durable=historyRows.filter(r=>allowed.has(r.caseId)&&(r.seq!=null||!open.has(r.caseId+'/'+r.sessionId)));
     const backed=new Set(durable.map(r=>r.caseId+'/'+r.sessionId));
     rows=rows.filter(r=>r.type!=='chat'||!backed.has(r.caseId+'/ft-view-'+r.sessionId));
     rows.push(...durable);

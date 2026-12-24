@@ -25,6 +25,8 @@
   }
   function currency(value, code = 'CNY') {
     const normalized = code == null ? '' : String(code);
+    // An amount no record states is unknown, not zero and not absent.
+    if (value == null || value === '') return `${normalized || '未标注币种'} 金额待定`;
     const prefix = normalized === 'CNY' ? '¥' : normalized ? normalized + ' ' : '未标注币种 ';
     return `${prefix}${format(value)}`;
   }

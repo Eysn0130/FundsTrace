@@ -243,7 +243,10 @@
     const tx=dx/span,ty=dy/span,nx=-ty,ny=tx,mx=source.x+dx/2,my=source.y+dy/2;
     const amplitude=Math.min(240,Math.max(42,span*.24,(Number(edge.labelHeight)||18)*2));
     const result=[],add=(normal,tangent=0)=>result.push({x:mx+nx*normal+tx*tangent,y:my+ny*normal+ty*tangent});
-    add(0);const compact=Math.min(28,span*.08);
+    // Every candidate is a visible curve. The first pair is the default arc of
+    // FundsGraphLabelGeometry.compactControlPoint: a flat candidate would turn
+    // some curves of a canvas into straight lines beside the others.
+    const compact=span*.16;
     for(const side of [1,-1])add(side*compact);
     for(const side of [1,-1]){add(side*amplitude);add(side*amplitude*1.8);add(side*amplitude,span*.22);add(side*amplitude,-span*.22);}
     // At a crossing, a wider bend alone can separate the two amounts but

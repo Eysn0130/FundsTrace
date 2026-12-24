@@ -447,6 +447,15 @@
 .funds-trace .ft-report-section { margin-top:18px; scroll-margin-top:12px; min-width:0; }
 .funds-trace .ft-report-section > h4 { display:flex; align-items:baseline; gap:12px; border-bottom:1px solid var(--ft-line); padding-bottom:2px; margin-bottom:4px; font-size:16px; font-weight:600; line-height:23px; }
 .funds-trace .ft-report-section > h4 > .ft-report-meta { font-size:12px; font-weight:400; line-height:18px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.funds-trace .ft-reconcile-row { display:flex; align-items:baseline; gap:16px; margin:10px 0; }
+.funds-trace .ft-reconcile-row > span { flex:none; color:var(--ft-muted); font-size:12px; line-height:18px; }
+.funds-trace .ft-reconcile { display:flex; flex-wrap:wrap; gap:8px 24px; min-width:0; margin:0; }
+.funds-trace .ft-reconcile > div { min-width:0; }
+.funds-trace .ft-reconcile dt { color:var(--ft-muted); font-size:12px; line-height:18px; }
+.funds-trace .ft-reconcile dd { margin:0; font-size:16px; font-weight:600; line-height:24px; font-variant-numeric:tabular-nums; }
+.funds-trace .ft-reconcile dd > span { display:block; color:inherit; font-size:13px; line-height:20px; white-space:nowrap; }
+.funds-trace .ft-reconcile dd > small { margin-left:4px; color:var(--ft-muted); font-size:12px; font-weight:400; }
+.funds-trace .ft-member-failure-detail { display:block; color:var(--ft-muted); font-size:12px; line-height:18px; overflow-wrap:anywhere; }
 .funds-trace .ft-material-hash { display:flex; align-items:center; gap:8px; min-width:0; }
 .funds-trace .ft-material-hash .ft-report-hash { flex:1; min-width:0; text-align:left; }
 .funds-trace .ft-material-verify { display:grid; place-items:center; flex:none; width:24px; height:24px; border:0; border-radius:4px; padding:2px; background:transparent; color:var(--ft-muted); cursor:pointer; }

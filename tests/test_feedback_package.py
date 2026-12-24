@@ -7,11 +7,10 @@ import json
 import uuid
 import zipfile
 
-import duckdb
 from fastapi import HTTPException
 import pytest
 
-from app import case_packages, feedback_import, importer
+from app import case_packages, duckdb_engine, feedback_import, importer
 
 
 def _identity_digest(name, bank):
@@ -95,7 +94,7 @@ def _mutate(members, table, sql, tmp_path):
     path = tmp_path / f"input-{uuid.uuid4().hex}.parquet"
     target = tmp_path / f"output-{uuid.uuid4().hex}.parquet"
     path.write_bytes(members[f"{table}.parquet"])
-    with duckdb.connect(config={"threads": 1}) as connection:
+    with duckdb_engine.connect(config={"threads": 1}) as connection:
         connection.execute("create table entries as select * from read_parquet(?)", [str(path)])
         connection.execute(sql)
         connection.table("entries").write_parquet(str(target))

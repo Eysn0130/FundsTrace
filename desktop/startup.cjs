@@ -141,7 +141,7 @@ function agentStartup({ send, setTimer = setTimeout, clearTimer = clearTimeout }
 }
 
 // A separate local-only renderer never receives the backend origin, token or case data.
-function createStartup(win, { onFailure, contentInset = 0, focusContents = win.webContents, appearance: initialAppearance = appearance.DEFAULT }, { WebContentsView, session, ipcMain, setTimer = setTimeout, clearTimer = clearTimeout } = require('electron')) {
+function createStartup(win, { onFailure, contentInset = 0, focusContents = win.webContents, focusTop = 0, appearance: initialAppearance = appearance.DEFAULT }, { WebContentsView, session, ipcMain, setTimer = setTimeout, clearTimer = clearTimeout } = require('electron')) {
   let snapshot = appearance.resolveAppearance(initialAppearance);
   // Keep the EventEmitter reference before the native window can be destroyed.
   const contentView = win.contentView;
@@ -194,6 +194,9 @@ function createStartup(win, { onFailure, contentInset = 0, focusContents = win.w
     contents.removeListener('did-finish-load', sendAppearance);
     contents.removeListener('did-finish-load', sendStage);
     contents.removeListener('did-finish-load', sendAgent);
+    contents.removeListener('before-mouse-event', passPointer);
+    contents.removeListener('before-input-event', noteKeys);
+    focusContents.removeListener?.('before-input-event', noteKeys);
     win.removeListener('resize', fit);
     win.removeListener('closed', onClosed);
     contentView.removeListener('bounds-changed', fit);
@@ -203,10 +206,45 @@ function createStartup(win, { onFailure, contentInset = 0, focusContents = win.w
     resolveFinished(completed);
   }
   const onClosed = () => dispose();
-  function onComplete(event, action) {
-    if (disposed || !finishing || action !== 'complete' || event.sender !== contents
+  // While the layer fades, the page under it is the one in use, and this layer only draws. The pointer reaches
+  // the top view alone, so what arrives here is handed to that page at its own coordinates (focusTop is where it
+  // begins in the window). Above it is the title bar, which stays this layer's drag region.
+  // The native event carries neither the keys nor the buttons held, so both are kept here: without them a drag
+  // reads as a hover and a Ctrl-click as a plain click.
+  const BUTTONS = ['left', 'middle', 'right'], KEYS = ['shift', 'control', 'alt', 'meta'];
+  const pressed = new Set();
+  let keys = [];
+  const noteKeys = (_event, input) => { keys = KEYS.filter(key => input?.[key] === true); };
+  function passPointer(event, mouse) {
+    if (disposed || !finishing || focusContents.isDestroyed()) return;
+    const button = mouse.button ?? 'none';
+    // A side button would arrive below as a left click.
+    if (button !== 'none' && !BUTTONS.includes(button)) { event.preventDefault(); return; }
+    const y = mouse.y + contentInset - focusTop;
+    // A press that began on the page is followed to its release wherever that is, and the page always learns
+    // that the pointer left it.
+    if (y < 0 && !pressed.size && mouse.type !== 'mouseLeave') return;
+    event.preventDefault();
+    if (mouse.type === 'mouseDown') pressed.add(button);
+    if (mouse.type === 'mouseUp') pressed.delete(button);
+    focusContents.sendInputEvent({ ...mouse, y, modifiers: [...keys, ...BUTTONS.filter(held => pressed.has(held)).map(held => `${held}buttondown`)] });
+    // A press lands on this layer's surface and would take the keyboard with it.
+    if (mouse.type === 'mouseDown') focusContents.focus();
+  }
+  // The wheel does not pass through before-mouse-event, so the layer's own page reports it.
+  function passWheel(wheel) {
+    const values = [wheel?.x, wheel?.y, wheel?.deltaX, wheel?.deltaY];
+    if (!values.every(Number.isFinite) || focusContents.isDestroyed()) return;
+    const y = Math.round(wheel.y) + contentInset - focusTop;
+    if (y < 0) return;
+    focusContents.sendInputEvent({ type: 'mouseWheel', x: Math.round(wheel.x), y, deltaX: -wheel.deltaX, deltaY: -wheel.deltaY,
+      canScroll: true, modifiers: ['shift', 'control', 'alt', 'meta'].filter(key => wheel[key] === true) });
+  }
+  function onComplete(event, action, detail) {
+    if (disposed || !finishing || !['complete', 'wheel'].includes(action) || event.sender !== contents
         || event.senderFrame !== contents.mainFrame || event.senderFrame?.url !== startupUrl
         || contents.getURL() !== startupUrl) return;
+    if (action === 'wheel') { passWheel(detail); return; }
     dispose(true);
     if (!win.isDestroyed() && !focusContents.isDestroyed()) focusContents.focus();
   }
@@ -263,6 +301,11 @@ function createStartup(win, { onFailure, contentInset = 0, focusContents = win.w
       finishing = true;
       finishTimer = setTimer(() => { dispose(); onFailure(); }, 10_000);
       finishTimer.unref?.();
+      contents.on('before-mouse-event', passPointer);
+      contents.on('before-input-event', noteKeys);
+      focusContents.on?.('before-input-event', noteKeys);
+      // The keyboard goes to the page from here on, not only once the fade has ended.
+      if (!win.isDestroyed() && !focusContents.isDestroyed()) focusContents.focus();
       contents.send(CHANNEL, 'ready');
     },
   };

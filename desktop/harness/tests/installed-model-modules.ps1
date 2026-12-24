@@ -17,7 +17,7 @@ $servers = @(Get-Process -Name 'funds-trace-llama-server' -ErrorAction SilentlyC
 # Only the installed CPU launcher format is valid. Anchor the full argument
 # list so an extra --alias or --model cannot override the observed pair.
 $launch = '^(?:"[^"]+"|[^\s"]+) --model ("[^"]+"|[^\s"]+) --alias ([a-z0-9-]+)' +
-    ' --port [1-9]\d{0,4} --threads ([1-468]) --host 127\.0\.0\.1 --offline --no-webui --no-slots' +
+    ' --port [1-9]\d{0,4} --threads(?: ([1-4])|-batch ([1-68]) --threads 4) --host 127\.0\.0\.1 --offline --no-webui --no-slots' +
     ' --parallel 1 --no-cache-prompt --cache-ram 0 --ctx-checkpoints 32 --fit off' +
     ' --ctx-size (8192|32768) --gpu-layers 0 --device none --log-disable' +
     '( --batch-size 8192 --ubatch-size 8192)?$'
@@ -31,8 +31,9 @@ $observed = foreach ($server in $servers) {
     $role = $Matches[2]
     $reviewer = $role -ceq 'qwen35-9b'
     $window = if ($reviewer) { '32768' } else { '8192' }
-    if (-not $reviewer -and [int]$Matches[3] -gt 4) { throw 'Unexpected first-model workers' }
-    if ($Matches[4] -cne $window -or [bool]$Matches[5] -eq $reviewer) { throw 'Unexpected model context or batch arguments' }
+    # The shared reviewer reads with a count of its own and writes with four on every computer.
+    if ([bool]$Matches[4] -ne $reviewer) { throw 'Unexpected model workers' }
+    if ($Matches[5] -cne $window -or [bool]$Matches[6] -eq $reviewer) { throw 'Unexpected model context or batch arguments' }
     $modules = @($server.Modules)
     $required = @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll','libomp.dll','llama.dll')
     foreach ($name in $required) {

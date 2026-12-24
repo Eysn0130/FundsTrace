@@ -8,6 +8,7 @@ from .amount_binding import claims
 from .evidence import (CODE, FILE, Records, SourceNames, asserts_paid, check_citations, citation_risk, record_risk,
                        statements, unsupported_result)
 from .materials import reread
+from .reversals import left_out
 from .wiki_links import rewrite
 
 # A narrow review signal for observed errors, not a classifier for legal or financial facts.
@@ -256,6 +257,22 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         # A "本次登记" reference may not bridge physical blocks or originals.
         return "\n\n".join(b["text"] for name, blocks in items for b in blocks)
 
+    def also(text, shown, keys):
+        """What the same originals say against `text`, cited part or not, unless `shown` has it already."""
+        found = []
+        for key in keys:
+            blocks = tuple((row["where"], row["text"]) for row in by_id[key]["locations"])
+            for record, where, sentence in left_out(text, blocks):
+                if sentence.rstrip("。；;") not in shown:
+                    source = "　".join(filter(None, (record, by_id[key]["name"], where)))
+                    # The words of the original, never its markup: no live link, address, heading or list.
+                    found.append(re.sub(r"([\\`*_\[\]<>#|~!=]|(?<=\])\(|(?<=:)/)", r"\\\1", f"{sentence}\n\n{source}"))
+        if not found:
+            return ""
+        more = f"\n\n另有 {len(found) - 5} 处，请打开原件查看。" if found[5:] else ""
+        return "\n\n## 同一份原件另有说明\n\n" + "\n\n".join(
+            "> " + item.replace("\n\n", "\n>\n> ") for item in found[:5]) + more
+
     @cache
     def records(key):
         doc, spans, _ = docs[key]
@@ -460,6 +477,9 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         p = {**p, "source_refs": list(where), "anchors": where, "slices":slices}
         ocr = any(by_id[key].get("scans") for key in where)
         reason = ("scan" if ocr else "title" if p.get("masked") else page_risk(plain, origin, proof))
+        if reason and not ocr:
+            # The excerpt alone would mislead just the same.
+            excerpt += also(p["title"] + "\n" + plain, excerpt, where)
         if reason:
             links = [f"[[{key}|{by_slug[key]['title']}]]" for key in dict.fromkeys(p.get("out_links") or [])
                      if key in by_slug]
@@ -479,6 +499,12 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                 p["editable"] = True
         if workspace and p["id"] in edits:
             apply_revision(p, edits[p["id"]], proof, origin, excerpt_only=bool(reason))
+        if not reason:
+            # The name of another page is no statement of this one.
+            text = rewrite(p["content"], lambda m: "" if re.search(r"\.\w|摘要", m[1]) else m[1].split("|")[-1], allow_helper=allow_helper)
+            if told := also(p["title"] + "\n" + text, text, where):
+                # A page that says "已付清" of money its original calls returned. The user edits `body` alone.
+                p.update(body=p["content"], content=p["content"] + told, summary="")
         pages.append(p)
     graph = view.get("graph", {"nodes": [], "edges": []})
     if neutral:

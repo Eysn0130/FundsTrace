@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import duckdb
 
-from app import db, transaction_time
+from app import analysis_snapshot, db, transaction_time
 from app.import_coverage import import_coverage
 from app.money import money_decimal
 
@@ -63,22 +63,24 @@ def undecided_groups(case_id):
     return [{"currency": currency, "count": count} for currency, count in sorted(counts.items())]
 
 
+@analysis_snapshot.beside_writes("case_counts")
 def _case_counts(cid):
-    from app import analysis_snapshot, funds_projection
-    with db.memory_headroom("case_counts"), db._lock:
+    from app import funds_projection
+    with db.read_lock():
         if not raw_query("select 1 from cases where id=?", [cid]):
             return None  # Deleted since the list was read.
         key, revision = (str(db.DB_PATH), cid), analysis_snapshot.revision(cid)
         held = _COUNTS.get(key)
         if held is None or held[0] != revision:
-            fields = funds_projection.summary("select * from effective_flows where case_id=?", [cid], selected=True)
+            _, fields, _ = funds_projection.summaries("select * from effective_flows where case_id=?", [cid], unique=True)
             held = _COUNTS[key] = revision, {"flow_count": fields["cnt"], "account_count": account_count(cid),
                                              "undecided_groups": undecided_groups(cid)}
         return held[1]
 
 
 def list_cases(with_counts=False):
-    items = [case_json(row) for row in raw_query("select id,name,created_at from cases order by id")]
+    with db.read_snapshot():
+        items = [case_json(row) for row in raw_query("select id,name,created_at from cases order by id")]
     if with_counts:
         # One case at a time, so that other requests are served in between.
         counted = [(item, _case_counts(int(item["id"]))) for item in items]
@@ -106,14 +108,14 @@ def account_count(case_id):
     with db.read_lock():
         accounts = {row["account"] for row in raw_query(funds_projection.cte(
             """select case_id,id,amount,currency,balance,payer_account,payee_account
-               from (select * from effective_flows where case_id=?) _funds_input""") + """
+               from (select * from effective_flows where case_id=?) _funds_input""", unique=True) + """
             select distinct account from (select unnest([payer_account,payee_account]) account from ordinary_facts)
             where coalesce(account,'')<>''""", [case_id])}
         accounts.update(row["account"] for row in raw_query("""
             select distinct account from (
                 select unnest([case when l.flow_id is not null then f.payer_account end,
                                case when l.flow_id is not null then f.payee_account end,
-                               case when l.flow_id is not null then f.self_account end,
+                               case when l.flow_id is not null or f.own_transfer='unknown' then f.self_account end,
                                f.source_counter_id]) account
                 from effective_visible_flows f left join source_ledger_index l
                   on l.case_id=f.case_id and l.flow_id=f.id where f.case_id=?)
@@ -121,16 +123,15 @@ def account_count(case_id):
         return len(accounts)
 
 
+@analysis_snapshot.beside_writes("case_stats")
 def stats(case_id):
-    from app import analysis_snapshot, evidence_resolution, event_resolution, funds_projection
-    # A large case's projections need more than the resting budget, which may
-    # not spill: borrow write headroom as a long write does (never the models').
-    with db.memory_headroom("case_stats"), db._lock:
+    from app import evidence_resolution, event_resolution, funds_projection
+    with db.read_lock():
         cid = require_case(case_id)
         source = "select * from effective_flows where case_id=?"
-        funds, fields, currency_counts = funds_projection.summaries(source, [cid])
+        funds, fields, currency_counts = funds_projection.summaries(source, [cid], unique=True)
         bounds = raw_query(funds_projection.cte("""select case_id,id,amount,currency,balance,trade_time,trade_time_utc
-            from (select * from effective_flows where case_id=?) _funds_input""")
+            from (select * from effective_flows where case_id=?) _funds_input""", unique=True)
             + f"select {transaction_time.sql_bounds()} from ordinary_facts", [cid])[0]
         rows = raw_query("""select (select count(*) from batches where case_id=?) batches,
             (select count(*) from flows where case_id=?) raw_flows""", [cid, cid])
@@ -171,6 +172,19 @@ FLOW_ORDERS = {
 }
 
 
+def entity_condition(columns, comparison, value, case_id):
+    """(SQL, parameters) of a flow one of whose account ``columns`` is an entity whose number or a card meets
+    ``comparison`` (a predicate on ``{}``) with ``value``.
+
+    The entities are found once and the flows then looked up among them. Asked flow by flow, a large
+    case compares every distinct pair of accounts with every one of its entities."""
+    found = f"""(select entity_id from resolution_entities where case_id=? and {comparison.format("account_number")}
+        union all select e.entity_id from resolution_entities e,unnest(json_extract_string(e.details_json,'$.cards[*]')) card(value)
+        where e.case_id=? and {comparison.format("card.value")})"""
+    return ("(" + " or ".join(f"{column} in {found}" for column in columns) + ")",
+            [case_id, value, case_id, value] * len(columns))
+
+
 def _flow_filters(time_from, time_to, min_amount, max_amount, currency):
     """The legacy listing's time window and exact amount bounds, plus one currency."""
     conditions, params = [], []
@@ -197,56 +211,45 @@ def _flow_filters(time_from, time_to, min_amount, max_amount, currency):
     return conditions, params, bool(clause) and basis == "utc"
 
 
+@analysis_snapshot.beside_writes("case_flows")
 def flows(case_id, account, kw, page, page_size, granularity="events", *, time_from="", time_to="",
           min_amount=None, max_amount=None, currency=None, sort="time_desc"):
-    with db._lock:
+    with db.read_lock():
         cid = require_case(case_id)
         conditions, params = ["case_id=?"], [cid]
         if account.strip():
-            conditions.append("""(payer_account ilike ? or payee_account ilike ? or payer_display_account ilike ? or payee_display_account ilike ? or source_counter_account ilike ? or source_counter_id ilike ?
+            entities, entity_params = entity_condition(("payer_account", "payee_account", "self_account"),
+                                                       "{} ilike ?", f"%{account.strip()}%", cid)
+            conditions.append(f"""(payer_account ilike ? or payee_account ilike ? or payer_display_account ilike ? or payee_display_account ilike ? or source_counter_account ilike ? or source_counter_id ilike ?
                 or self_account ilike ? or raw_self_account ilike ?
-                or exists (select 1 from flow_source_card_aliases c where c.case_id=effective_visible_flows.case_id
-                    and c.flow_id=effective_visible_flows.id and c.own_card ilike ?)
-                or exists (select 1 from resolution_entities e,
-                    unnest(json_extract_string(e.details_json,'$.cards[*]')) card(value)
-                    where e.case_id=effective_visible_flows.case_id
-                      and e.entity_id in (effective_visible_flows.payer_account,effective_visible_flows.payee_account,effective_visible_flows.self_account)
-                      and card.value ilike ?)
-                or exists (select 1 from resolution_entities e where e.case_id=effective_visible_flows.case_id
-                    and e.entity_id in (effective_visible_flows.payer_account,effective_visible_flows.payee_account,effective_visible_flows.self_account)
-                    and e.account_number ilike ?))""")
-            params += [f"%{account.strip()}%"] * 11
+                or id in (select c.flow_id from flow_source_card_aliases c where c.case_id=? and c.own_card ilike ?)
+                or {entities})""")
+            params += [f"%{account.strip()}%"] * 8 + [cid, f"%{account.strip()}%"] + entity_params
         if kw.strip():
             conditions.append("(summary ilike ? or trade_no ilike ?)")
             params += [f"%{kw.strip()}%"] * 2
         filters, bindings, zoned = _flow_filters(time_from, time_to, min_amount, max_amount, currency)
-        if zoned and not raw_query("select 1 from effective_visible_flows where " + " and ".join(conditions)
-                                   + " and trade_time_utc is not null limit 1", params):
+        from app import funds_projection, source_ledger
+        if zoned and not source_ledger.any_zoned(cid, " and ".join(conditions), params):
             raise ServiceError(422, "time_basis_incomparable", "当前范围没有可与UTC窗口比较的显式时区记录")
         conditions += filters
         params += bindings
         where = " and ".join(conditions)
-        from app import funds_projection
-        source = f"select * from effective_visible_flows where {where}"
-        if sort.startswith("amount") and not currency and len(raw_query(
-                f"select distinct coalesce(currency,'') currency from effective_visible_flows where {where} limit 2", params)) > 1:
-            raise ServiceError(422, "currency_required", "所选范围有多个币种，按金额排序须指定币种")
         # effective_visible_flows preserves one row per case/id: its source is flows
         # with existence filters and endpoint/entity joins on unique keys.
-        rows, funds = funds_projection.page_with_summary(source, params, page_size, (page - 1) * page_size,
-                                                        observations=granularity == "observations", unique_source=True,
-                                                        order=FLOW_ORDERS[sort])
-        # The same locked selection already counts observations and one row per
-        # confirmed event or unresolved observation, including on an empty page.
-        total = (funds["observation_count"] if granularity == "observations"
-                 else funds["count"]["upper"] + funds.get("folded_observation_count", 0))
-        from app import event_resolution, analysis_snapshot
+        chosen, chosen_params, financial = source_ledger.visible_selection(cid, where, params)
+        listing = funds_projection.ledger_page(
+            chosen, chosen_params, page_size, (page - 1) * page_size,
+            payload=("select * from visible_flow_rows(?,?::bigint[])", [cid]), observations=granularity == "observations", order=FLOW_ORDERS[sort],
+            financial=financial)
+        if sort.startswith("amount") and not currency and listing.currencies > 1:
+            raise ServiceError(422, "currency_required", "所选范围有多个币种，按金额排序须指定币种")
+        rows, funds, selected = listing.rows, listing.funds, listing.selected
+        from app import event_resolution
         events = {item["flow_id"]: item for item in event_resolution.members(cid, [str(row["id"]) for row in rows])}
         revision = analysis_snapshot.revision(cid)
-        from app import source_ledger
-        funds, selected, _ = funds_projection.summaries(source_ledger.financial_source(source), params)
         source_ledger.decorate(cid, rows)
-    return {"case_id": case_id, "total": total, "page": page, "page_size": page_size, "funds": funds, "analysis_revision": revision,
+    return {"case_id": case_id, "total": listing.total, "page": page, "page_size": page_size, "funds": funds, "analysis_revision": revision,
             "cnt": selected["cnt"], "amount_totals": selected["amount_totals"],
             "items": [{**preview_flow(row), "id": str(row["id"]), "case_id": str(row["case_id"]),
                        "analysis_revision": revision, "observation_count": row.get("observation_count", 1),
@@ -265,11 +268,12 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
                            "payer_card_state", "payee_card_state", "self_card_state")}} for row in rows]}
 
 
+@analysis_snapshot.beside_writes("flow_sources")
 def flow_sources(case_id, flow_id, page=1, page_size=50):
     from app import bank_posting_pairs
     from .imports import source_is_available
 
-    with db._lock:
+    with db.read_lock():
         cid = require_case(case_id)
         if len(flow_id) > 19 or int(flow_id) > 9_223_372_036_854_775_807 or not raw_query(
                 "select id from flows where case_id=? and id=?", [cid, int(flow_id)]):

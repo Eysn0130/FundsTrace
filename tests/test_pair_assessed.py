@@ -1,11 +1,12 @@
 """One payment and one receipt, one closed ledger: from the question to the receipt, readback and withdrawal."""
+from decimal import Decimal
 import io
 import json
 
 import pytest
 
-from app import db
-from app.services.decisions import calibration, card_queue, pair_assessed, pair_group, queue, registry
+from app import db, mirror_pairs
+from app.services.decisions import calibration, card_queue, evidence_pair, pair_assessed, pair_books, pair_group, queue, registry
 from test_cross_source_support import cold_reopen, register, withdraw
 from test_mirror_pending_groups import decide, name_pairs
 from test_mirror_second_review import A, B, HEAD, Z, book, row, state
@@ -22,9 +23,9 @@ def model_path(monkeypatch):
 
 
 def _books(client, make_case, paid=(), received=(), after=(), summary=("", ""), kind=("转账", "转账"),
-           clocks=("10:00:00", "10:00:05"), wide=False, balance=543, extra=None, gap=None, above="", currency=True,
+           clocks=("10:00:00", "10:00:05"), wide=True, balance=543, extra=None, gap=None, above="", currency=True,
            name="Synthetic one closed ledger"):
-    """The payer's ledger closes around its 43, or over the whole reach if wide; the payee's stays open.
+    """The payer's ledger closes around its 43, or over the whole reach if wide; the payee's closes only up to it.
 
     wide="payee": the payee's closes over the whole reach, and the payer's ends at the payment."""
     cid = make_case(name)
@@ -35,6 +36,11 @@ def _books(client, make_case, paid=(), received=(), after=(), summary=("", ""), 
         left.pop()
         received = [row("2041-02-20 09:00:00", B, Z, "借", 1, 500), *received]
         after = [*after, row("2041-03-20 11:00:00", B, Z, "借", 1, 542)]
+    else:
+        # Whole from days before the receipt on, and nothing after it.
+        first = received[0] if received else row(clocks[1], B, A, "贷", 43, balance)
+        opening = Decimal(str(first[7])) - (1 if first[5] == "贷" else -1) * Decimal(str(first[6])) if first[7] else 500
+        received = [row("2041-02-20 09:00:00", B, Z, "借", 1, opening), *received]
     right = [*received, row(clocks[1], B, A, "贷", 43, balance, "SN-R009", summary[1], kind[1]), *after]
     head = [*HEAD, extra[0]] if extra else HEAD
     right = [[*item, extra[1]] for item in right] if extra else right
@@ -71,7 +77,7 @@ def _other(stamp, own, way, balance, serial, number="", name="", amount="43.00")
     return [stamp, own, "合成甲" if own == A else "合成乙", number, name, way, amount, str(balance), "CNY", serial, "转账", ""]
 
 
-def _runtime(local, monkeypatch, path=pair_assessed.NEAR_PATH, choice="R2"):
+def _runtime(local, monkeypatch, path=pair_assessed.PAYER_PATH, choice="R2"):
     runtime = local()
     entry = calibrate(monkeypatch, runtime, "pair", pair_assessed.CLAIM, path, _question())
     runtime.response = choice
@@ -111,7 +117,7 @@ def test_an_assessed_pair_is_written_read_back_cold_and_overturned(client, datab
 
 def test_without_a_calibrated_unit_nothing_is_written(client, make_case, local, monkeypatch):
     cid, anchor, _ = _books(client, make_case)
-    _runtime(local, monkeypatch, path=pair_assessed.PAYER_PATH)
+    _runtime(local, monkeypatch, path=pair_assessed.PAYEE_PATH)
     review(client, cid, anchor)
     assert _settled(client, cid, "pair")["reason"] == "first_vote_unmeasured" and not _decisions(cid)
 
@@ -121,7 +127,9 @@ def test_without_a_calibrated_unit_nothing_is_written(client, make_case, local, 
     ({"summary": ("退回", "")}, "pair_text_objects"),
     ({"summary": ("第 1 期 AB01", "第 2 期 AB02")}, "pair_text_objects"),
     *[({"summary": ("", word)}, "pair_text_objects") for word in (
-        "冲帐", "抹帐", "退票", "红冲", "原路返还", "撤回", "REFUND", "Reversal")],
+        "冲帐", "退票", "红冲", "原路返还", "撤回", "REFUND", "Reversal")],
+    # 抹帐 states a reversal in every spelling (ruling of 2026-12-24, PR 469): a reversal is no plain pair to begin with.
+    ({"summary": ("", "抹帐")}, "pair_shape_unsupported"),
     *[({"kind": ("转账", word)}, "pair_text_objects") for word in ("代付", "退款", "委托代付")],
     ({"clocks": ("10:01:00", "10:00:05")}, "pair_order_unproved"),
     # The other ledger's balances miss the very amount once more.
@@ -131,9 +139,10 @@ def test_without_a_calibrated_unit_nothing_is_written(client, make_case, local, 
     ({"received": [row("09:30:00", B, Z, "借", 1, 457), row("10:00:05", B, "SYN-C-0003", "借", 43, 457, "SN-R007")],
       "balance": 500}, "pair_ledger_short"),
     ({"extra": ("交易名称", "退款")}, "pair_text_objects"),
-    # More than two minutes apart: perhaps one late transfer, which the ledgers do not prove.
-    ({"clocks": ("10:00:00", "10:30:00")}, "pair_clocks_apart"),
-    ({"wide": True, "clocks": ("10:00:00", "2041-03-04 10:00:00")}, "pair_clocks_apart"),
+    # More than two minutes apart: one late transfer only where the payer's ledger is whole for three days before.
+    ({"wide": False, "clocks": ("10:00:00", "10:30:00")}, "pair_clocks_apart"),
+    ({"wide": "payee", "clocks": ("10:00:00", "10:30:00")}, "pair_clocks_apart"),
+    ({"wide": True, "clocks": ("10:00:00", "2041-03-05 10:00:01")}, "pair_clocks_apart"),
     # Rows never entered: the counterpart itself, and a payment with its return that balances hide.
     ({"after": [_unread(row("10:00:02", B, A, "贷", 43, 586, "SN-R010"))]}, "pair_unread_open"),
     ({"wide": True, "paid": [_unread(row("09:59:50", A, B, "借", 43, 957, "SN-P001")),
@@ -188,7 +197,7 @@ def test_what_the_originals_leave_open_asks_no_model_and_keeps_its_own_reason(
 
 
 @pytest.mark.parametrize("wide,path", [
-    (True, pair_assessed.PAYER_PATH), ("payee", pair_assessed.PAYEE_PATH), (False, pair_assessed.NEAR_PATH)])
+    (True, pair_assessed.PAYER_PATH), ("payee", pair_assessed.PAYEE_PATH)])
 def test_each_path_writes_under_its_own_unit(client, make_case, local, monkeypatch, wide, path):
     cid, anchor, _ = _books(client, make_case, wide=wide)
     _runtime(local, monkeypatch, path=path)
@@ -197,8 +206,17 @@ def test_each_path_writes_under_its_own_unit(client, make_case, local, monkeypat
     assert json.loads(_decisions(cid)[0]["basis_json"])["model_proof"]["path"] == path
 
 
+def test_a_ledger_closed_around_the_two_rows_only_leaves_them_open(client, make_case, local, monkeypatch):
+    """Cut short, it may lack the earlier payment this receipt is really of."""
+    cid, anchor, _ = _books(client, make_case, wide=False)
+    runtime, _ = _runtime(local, monkeypatch)
+    review(client, cid, anchor)
+    assert _settled(client, cid, "pair")["reason"] == "pair_ledger_open" and not runtime.seen and not _decisions(cid)
+
+
 @pytest.mark.parametrize("change", [
     {"received": [row("08:00:00", B, C, "贷", 43, 500, "SN-R001")]},
+    {"received": [row("08:00:00", B, C, "借", 43, 500, "SN-R001")]},
     {"received": [_other("2041-02-26 23:59:59", B, "贷", 500, "SN-R001")]},
     {"after": [_unread(row("10:00:02", B, A, "贷", 44, 587, "SN-R010"))]},
     {"after": [_unread(row("2041-03-20 10:00:02", B, A, "贷", 43, 586, "SN-R010"))]},
@@ -215,7 +233,7 @@ def test_what_its_own_original_sets_aside_is_no_rival(client, make_case, local, 
     # One payment and two receipts, or two payments and one receipt: the single row of a closed ledger
     # answers to either row of the other.
     {"received": [row("2041-03-01 10:00:05", B, A, "贷", 43, 500, "SN-R001")]},
-    {"after": [row("2041-03-04 10:00:05", B, A, "贷", 43, 586, "SN-R010")]},
+    {"after": [row("2041-03-04 10:00:05", B, A, "贷", 43, 585, "SN-R010")]},
     {"paid": [row("2041-03-01 10:00:00", A, B, "借", 43, 1000, "SN-P001")]},
 ])
 def test_one_row_that_two_of_the_other_ledger_point_to_is_neithers(client, make_case, local, monkeypatch, change, wide):
@@ -227,16 +245,17 @@ def test_one_row_that_two_of_the_other_ledger_point_to_is_neithers(client, make_
 
 
 @pytest.mark.parametrize("wide,back", [
-    (False, row("10:30:00", B, A, "借", 43, 500, "SN-R011")), (True, row("2041-03-02 10:30:00", B, A, "借", 43, 500, "SN-R011")),
-    (True, row("2041-03-12 10:30:00", B, A, "借", 43, 500, "SN-R011")),
+    # Another movement of the payee's is missing after the receipt, or the rule would take both ledgers for closed.
+    (False, row("10:30:00", B, A, "借", 43, 499, "SN-R011")), (True, row("2041-03-02 10:30:00", B, A, "借", 43, 499, "SN-R011")),
+    (True, row("2041-03-12 10:30:00", B, A, "借", 43, 499, "SN-R011")),
     # Its other end blank, or booked at or just after the row that closes the balances.
-    (True, _other("2041-03-12 10:30:00", B, "借", 500, "SN-R011")), (True, row("2041-03-20 11:00:00", B, A, "借", 43, 500, "SN-R011")),
-    (True, row("2041-03-20 11:00:20", B, A, "借", 43, 500, "SN-R011"))])
+    (True, _other("2041-03-12 10:30:00", B, "借", 499, "SN-R011")), (True, row("2041-03-20 11:00:00", B, A, "借", 43, 499, "SN-R011")),
+    (True, row("2041-03-20 11:00:20", B, A, "借", 43, 499, "SN-R011"))])
 def test_a_return_the_other_ledger_writes_opens_the_ledger_that_lacks_it(client, make_case, local, monkeypatch, wide, back):
     """A payment and its return both missing leave the balances closed. The next row that proves them closed can
     stand long after the pair: whatever the other ledger books up to it must be there."""
     cid, anchor, _ = _books(client, make_case, wide=wide, after=[back])
-    _runtime(local, monkeypatch, path=pair_assessed.PAYER_PATH if wide else pair_assessed.NEAR_PATH)
+    _runtime(local, monkeypatch, path=pair_assessed.PAYER_PATH)
     review(client, cid, anchor)
     near = back[0] < "2041-03-06"
     assert _settled(client, cid, "pair")["reason"] == ("pair_return_open" if near else "pair_ledger_open")
@@ -245,17 +264,19 @@ def test_a_return_the_other_ledger_writes_opens_the_ledger_that_lacks_it(client,
 
 @pytest.mark.parametrize("stamp,currency,booked,outcome", [
     ("10:30:00", "CNY", False, "pair_return_open"), ("10:30:00", "", False, "pair_return_open"),
-    ("11:00:00", "CNY", False, "pair_return_open"), ("11:00:20", "CNY", False, "pair_return_open"),
+    # At or just after the row that proves the balances closed.
+    ("2041-03-20 11:00:00", "CNY", False, "pair_ledger_open"), ("2041-03-20 11:00:20", "CNY", False, "pair_ledger_open"),
     ("10:30:00", "CNY", True, None)])
 def test_what_a_third_ledger_pays_in_must_be_in_the_payer_s_own(
         client, make_case, local, monkeypatch, stamp, currency, booked, outcome):
     """The payer's ledger lacks a payment and what a third account sent it: its balances still close."""
     cid = make_case("Synthetic third ledger")
-    left = [row("09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
+    left = [row("2041-02-20 09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
             *([row("10:30:00", A, C, "贷", 43, 1000, "SN-P009")] if booked else []),
-            row("11:00:00", A, Z, "贷", 1, 1001 if booked else 958)]
+            row("2041-03-20 11:00:00", A, Z, "贷", 1, 1001 if booked else 958)]
     ours = register(client, cid, book("debit.csv", left))
-    register(client, cid, book("credit.csv", [row("10:00:05", B, A, "贷", 43, 543, "SN-R009")]))
+    register(client, cid, book("credit.csv", [row("2041-02-20 09:00:00", B, Z, "借", 1, 500),
+                                              row("10:00:05", B, A, "贷", 43, 543, "SN-R009")]))
     sent = row(stamp, C, A, "借", 43, 100, "SN-C001")
     sent[HEAD.index("币种")] = currency
     register(client, cid, book("third.csv", [sent]))
@@ -275,12 +296,13 @@ def test_what_a_third_ledger_pays_in_must_be_in_the_payer_s_own(
 def test_what_the_payee_pays_on_to_somebody_else_is_no_return(client, make_case, local, monkeypatch, onward, reason):
     """The payer's ledger does not write its own holder: the payee's names it beside its number."""
     cid = make_case("Synthetic paid on")
-    left = [row("09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
-            row("11:00:00", A, Z, "贷", 1, 958)]
+    left = [row("2041-02-20 09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
+            row("2041-03-20 11:00:00", A, Z, "贷", 1, 958)]
     for item in left:
         item[2] = ""
     ours = register(client, cid, book("debit.csv", left))
-    register(client, cid, book("credit.csv", [row("10:00:05", B, A, "贷", 43, 543, "SN-R009"), onward]))
+    register(client, cid, book("credit.csv", [row("2041-02-20 09:00:00", B, Z, "借", 1, 500),
+                                              row("10:00:05", B, A, "贷", 43, 543, "SN-R009"), onward]))
     _runtime(local, monkeypatch)
     review(client, cid, int(ours["rows"][3]["flow_id"]))
     assert _settled(client, cid, "pair")["reason"] == reason and bool(_decisions(cid)) is (reason is None)
@@ -326,9 +348,31 @@ def test_two_transfers_each_sent_back_within_ten_days_are_no_pair(client, make_c
     assert _settled(client, cid, "pair")["reason"] == "pair_return_open" and not _decisions(cid)
 
 
+@pytest.mark.parametrize("holder,own,peer,note,reason", [
+    ("合成丙", C, Z, "", None),
+    # The same holder's other number, no holder told, or one of the pair's numbers written anywhere.
+    ("合成甲", C, Z, "", "pair_unread_open"), ("", C, Z, "", "pair_unread_open"), ("合成丙", C, B, "", "pair_unread_open"),
+    ("合成丙", C, Z, f"转自{A}", "pair_unread_open"),
+    # A number without a ledger in the case, or none.
+    ("合成丙", "SYN-D-0004", Z, "", "pair_unread_open"), ("合成丙", "", Z, "", "pair_unread_open"),
+])
+def test_an_unread_row_of_somebody_elses_ledger_is_no_rival(client, make_case, local, monkeypatch, holder, own, peer, note, reason):
+    cid, anchor, _ = _books(client, make_case)
+    booked, lost = row("2041-03-02 08:00:00", C, Z, "借", 7, 100), row("10:00:02", C, Z, "借", 43, 57)
+    booked[2] = lost[2] = holder
+    # A currency the import cannot read keeps the row out.
+    lost[1], lost[3], lost[8], lost[-1] = own, peer, "未知币", note
+    register(client, cid, book("third.csv", [booked, lost]))
+    _runtime(local, monkeypatch)
+    review(client, cid, anchor)
+    assert _settled(client, cid, "pair")["reason"] == reason and bool(_decisions(cid)) is (reason is None)
+
+
 @pytest.mark.parametrize("theirs,received,reason", [
     # Each ledger pays and is paid back. Neither row says so, and all four lie within two minutes.
     ("10:00:40", "10:01:30", "pair_return_open"),
+    # In one second with the receipt it may stand on either side.
+    ("10:00:40", "10:00:40", "pair_return_open"),
     # A second transfer, back, after the first: the same order in both ledgers.
     ("10:01:12", "10:00:05", None),
 ])
@@ -354,6 +398,79 @@ def test_a_receipt_that_may_be_its_own_payment_sent_back_is_left_open(client, ma
     _runtime(local, monkeypatch)
     review(client, cid, anchor)
     assert _settled(client, cid, "pair")["reason"] == "pair_return_open" and not _decisions(cid)
+
+
+@pytest.mark.parametrize("received", [
+    [],                                                                  # Nothing before the receipt.
+    [row("2041-03-01 09:00:00", B, Z, "借", 1, 500)],                     # Not as far back as a counterpart can be.
+    [row("2041-02-20 09:00:00", B, Z, "借", 1, 700), row("09:00:00", B, Z, "借", 1, 500)],  # Something is missing.
+])
+def test_a_payee_whose_days_before_the_receipt_are_not_whole_is_left_open(client, make_case, local, monkeypatch, received):
+    """What it does not show may be its own payment of the amount, which this receipt sends back."""
+    cid = make_case("Synthetic payee cut short")
+    ours = register(client, cid, book("debit.csv", [
+        row("09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"), row("11:00:00", A, Z, "贷", 1, 958)]))
+    register(client, cid, book("credit.csv", [*received, row("10:00:05", B, A, "贷", 43, 543, "SN-R009")]))
+    _runtime(local, monkeypatch)
+    review(client, cid, int(ours["rows"][3]["flow_id"]))
+    assert _settled(client, cid, "pair")["reason"] == "pair_payee_open" and not _decisions(cid)
+
+
+def _against(client, cid, paid, received):
+    """The payer's rows from 20 February to 20 March, and the payee's from the same day on: [(stamp, way, amount)]."""
+    receipts = []
+    for own, peer, opening, items in ((A, B, 1000, paid), (B, A, 500, received)):
+        rows, balance = [row("2041-02-20 09:00:00", own, Z, "借", 1, opening)], opening
+        for stamp, way, *shown in items:
+            if way == "其他":
+                balance -= 1
+                rows.append(row(stamp, own, Z, "借", 1, balance))
+                continue
+            balance += 43 if way == "贷" else -43
+            rows.append(row(stamp, own, peer, way, 43, balance) if shown != [None] else None)
+        rows.append(row("2041-03-20 09:00:00", own, Z, "借", 1, balance - 1))
+        receipts.append(register(client, cid, book(f"{own}.csv", list(filter(None, rows)))))
+    return receipts
+
+
+@pytest.mark.parametrize("paid,received,found", [
+    # Two days late, and the only payment for it.
+    ([("10:00:00", "借")], [("2041-03-04 09:00:00", "贷")], pair_assessed.LATE_PATH),
+    # The payment asked about, and a later one the receipt stands before.
+    ([("10:00:00", "借"), ("10:04:00", "借")], [("10:00:30", "贷")], pair_assessed.PAYER_PATH),
+    # The payee misses one after the receipt: the later payment's.
+    ([("10:00:00", "借"), ("10:04:00", "借")], [("10:00:30", "贷"), ("10:04:10", "贷", None)],
+     pair_assessed.PAYER_PATH),
+    # It misses one, and the payer books no later payment: the receipt may be an older payment's, and this one's lost.
+    ([("10:00:00", "借")], [("10:00:30", "贷"), ("10:04:10", "贷", None)], "pair_ledger_short"),
+    # One later payment, and two receipts missing at two places.
+    ([("10:00:00", "借"), ("10:04:00", "借")],
+     [("10:00:30", "贷"), ("10:04:10", "贷", None), ("12:00:00", "其他"), ("13:00:00", "贷", None)], "pair_ledger_short"),
+    # Its clock may run minutes behind: the first payment's receipt stands before this one, or is missing there.
+    ([("10:00:00", "借"), ("10:04:00", "借")], [("09:56:30", "贷"), ("10:00:30", "贷")], "pair_rival_open"),
+    ([("10:00:00", "借"), ("10:04:00", "借")], [("09:56:30", "贷", None), ("10:00:30", "贷")], "pair_rival_open"),
+    # An earlier payment, or one within two minutes after the receipt, may be its own; so may a missing one.
+    ([("2041-03-01 10:00:00", "借"), ("10:00:00", "借")], [("10:30:00", "贷")], "pair_rival_open"),
+    ([("10:00:00", "借"), ("10:02:00", "借")], [("10:00:30", "贷")], "pair_rival_open"),
+    ([("2041-03-01 10:00:00", "借", None), ("10:00:00", "借")], [("10:30:00", "贷")], "pair_clocks_apart"),
+    # The payment came back, and nothing in the payee's ledger sent it: the receipt is another one's.
+    ([("10:00:00", "借"), ("10:20:00", "贷")], [("10:30:00", "贷")], "pair_return_open"),
+])
+def test_a_payer_whole_and_a_payee_whole_up_to_the_receipt_prove_the_only_payment(
+        client, make_case, paid, received, found):
+    cid = make_case("Synthetic backwards")
+    def full(items):
+        return [(stamp if len(stamp) > 8 else f"2041-03-02 {stamp}", *rest) for stamp, *rest in items]
+    paid, received = full(paid), full(received)
+    ours, theirs = _against(client, cid, paid, received)
+    asked = 2 + [item[0] for item in paid if len(item) == 2].index("2041-03-02 10:00:00") + 1
+    anchor = int(ours["rows"][asked]["flow_id"])
+    mine = [item[0] for item in received if len(item) == 2]
+    peer = int(theirs["rows"][3 + mine.index("2041-03-02 10:00:30" if "2041-03-02 10:00:30" in mine else mine[-1])]["flow_id"])
+    group = mirror_pairs._GroupPairs(cid, {anchor: "payer", peer: "payee"})
+    records = evidence_pair.load(cid, [str(anchor), str(peer)], neighbours=False).records
+    held = pair_assessed.verify(cid, group, (anchor, peer), records, evidence_pair.originals(cid, records))
+    assert found == (held.path or held.reason)
 
 
 def test_a_table_without_a_currency_is_held_in_yuan(client, make_case, local, monkeypatch):
@@ -387,7 +504,8 @@ def test_competition_lists_every_posting_an_independent_search_finds(client, mak
     cid, anchor, peer = _books(client, make_case, received=extra)
     rows = {r["id"]: r for r in db.q_raw("select * from effective_flows where case_id=?", [cid])}
     pair = rows[anchor], rows[peer]
-    found = {rival.flow_id: rival.why for rival in pair_assessed.competition(cid, pair)}
+    books = pair_books.Books(pair_books.Case(cid, [(anchor, peer)]), [(anchor, peer)])
+    found = {rival.flow_id: rival.why for rival in pair_assessed.competition(books, pair)}
     expected = {key: "names_another" if C in (r["payer_account"], r["payee_account"]) else None
                 for key, r in rows.items() if key not in (anchor, peer) and r["amount"] == 43
                 and any(r["self_account"] == own["self_account"]
@@ -422,8 +540,6 @@ def test_the_background_writes_what_the_card_would(client, make_case, local, mon
 @pytest.mark.parametrize("last", ["same", "separate"])
 def test_a_model_never_takes_a_record_the_user_paired(client, make_case, local, monkeypatch, last):
     """The user's own "same" outlives the withdrawal of its other record; only the user takes it back."""
-    from app import mirror_pairs
-
     cid, anchor, peer = _books(client, make_case)
     other = register(client, cid, book("other.csv", [row("2041-03-09 10:00:20", B, A, "贷", 43, 700, "SN-R050")]))
     far = int(other["rows"][2]["flow_id"])
@@ -440,19 +556,17 @@ def test_a_model_never_takes_a_record_the_user_paired(client, make_case, local, 
 
 
 def test_overturning_the_same_rows_imported_again_still_pauses_the_unit(client, make_case, local, monkeypatch):
-    from app import mirror_pairs
-
     cid = make_case("Synthetic imported again")
-    ours = register(client, cid, book("debit.csv", [row("09:00:00", A, Z, "借", 1, 1000),
-        row("10:00:00", A, B, "借", 43, 957, "SN-P008"), row("11:00:00", A, Z, "贷", 1, 958)]))
-    receipt = [row("10:00:05", B, A, "贷", 43, 543, "SN-R009")]
+    ours = register(client, cid, book("debit.csv", [row("2041-02-20 09:00:00", A, Z, "借", 1, 1000),
+        row("10:00:00", A, B, "借", 43, 957, "SN-P008"), row("2041-03-20 11:00:00", A, Z, "贷", 1, 958)]))
+    receipt = [row("2041-02-20 09:00:00", B, Z, "借", 1, 500), row("10:00:05", B, A, "贷", 43, 543, "SN-R009")]
     theirs, anchor = register(client, cid, book("credit.csv", receipt)), int(ours["rows"][3]["flow_id"])
     _, entry = _runtime(local, monkeypatch)
     review(client, cid, anchor)
     assert _settled(client, cid, "pair")["outcome"] == "adopted"
     monkeypatch.delattr(client.app.state, "model_runtime")
     assert withdraw(client, cid, theirs) == 200
-    again = int(register(client, cid, book("credit-again.csv", receipt))["rows"][2]["flow_id"])
+    again = int(register(client, cid, book("credit-again.csv", receipt))["rows"][3]["flow_id"])
     [group] = [g for g in mirror_pairs.groups_for_rows(cid, [anchor]) if str(again) in g["member_ids"]]
     assert group["verdict"] is None and not calibration.paused(entry)
     assert decide(client, cid, group, "separate").status_code == 200

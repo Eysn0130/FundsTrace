@@ -3,7 +3,7 @@ import json
 import re
 
 import pytest
-from knowledge_fixtures import document, page
+from knowledge_fixtures import document, page, record_only
 from test_knowledge_projection import HEAD, _reply, assets, workspace
 from test_knowledge_service import bind, kb, opened
 
@@ -44,6 +44,7 @@ def test_each_citation_has_its_own_scope(tmp_path, template, swap):
     assert [r["ordinal"] for r in links] == ([] if swap else [0, 1])
 
 
+@pytest.mark.usefixtures("record_only")
 @pytest.mark.parametrize("left,right", [
     ("AA-100", "BB-200"), ("001", "002"), ("HT202601", "HT202602"),
     ("A-100", "B-200"), ("甲字第11号", "乙字第12号"), ("A", "B"),
@@ -63,6 +64,7 @@ def test_non_monetary_claim_has_a_record_and_predicate(tmp_path, left, right, fa
     check(tmp_path, [both], f"合同 {right} 的情况？", unrelated, accepted=True)
 
 
+@pytest.mark.usefixtures("record_only")
 def test_non_monetary_claim_cannot_borrow_from_another_file_or_chunk(tmp_path):
     docs = [document(tmp_path, 1, "甲.txt", "合同001已批准。".encode()),
             document(tmp_path, 2, "乙.txt", "合同002已到账。".encode())]
@@ -165,6 +167,7 @@ def test_unsupported_chunk_and_missing_subject_stay_unconfirmed(tmp_path):
     check(tmp_path, [doc], "合同001金额？", "合同001金额100元。", accepted=False)
 
 
+@pytest.mark.usefixtures("record_only")
 @pytest.mark.parametrize("source,claim,allowed", [
     ("合同001在甲地签署。订单001在乙地签署。", "合同001在甲地签署。", True),
     ("合同001在甲地签署。订单001在乙地签署。", "合同001在乙地签署。", False),
@@ -196,4 +199,4 @@ def test_page_summary_and_slug_share_the_original_reference_scope(tmp_path):
 def test_question_and_claim_cannot_select_different_contracts(tmp_path):
     doc = document(tmp_path, 1, "清单.txt", "合同001有效。合同002到期。".encode())
     check(tmp_path, [doc], "合同001状态？", "合同002到期。", accepted=False, published=True)
-    check(tmp_path, [doc], "合同001状态？", "合同001有效。", accepted=True)
+    check(tmp_path, [doc], "合同001状态？", "合同001有效。", accepted=False, published=True)  # Not an amount: the original is listed.

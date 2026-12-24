@@ -1,3 +1,4 @@
+process.env.TZ = 'Asia/Shanghai';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -11,7 +12,7 @@ const slice = (from, to) => {
   assert.ok(start >= 0 && end > start, `${from} not found`);
   return app.slice(start, end);
 };
-const code = slice('function sameSideDotEdgeHits(', 'function mirrorJudgmentBinding(')
+const code = slice('function fmtLocalStamp(', 'function toast(') + slice('function sameSideDotEdgeHits(', 'function mirrorJudgmentBinding(')
   + slice('const SAME_SIDE_RELATIONS', 'async function submitSameSideDecision(')
   + slice('function countedElsewhereText(', 'function openEdgeMenu(');
 
@@ -156,7 +157,8 @@ test('a pair judged through other answers or a group answer offers no withdrawal
   assert.deepEqual(answers(pairs[1]), ['same']);
   const whole = [...html.matchAll(/data-same-side-group-verdict="(\w+)"/g)].map(match => match[1]);
   assert.deepEqual(whole, ['open'], 'no open pair left: only the group answer can be withdrawn');
-  assert.match(html, /整组认定（第 4 项，2026-12-03 10:00 UTC）/);
+  // Kept in UTC by the service, shown in this computer's time zone (the harness runs in Asia/Shanghai).
+  assert.match(html, /整组认定（第 4 项，2026-12-03 18:00）/);
   assert.match(html, /均已认定/);
   assert.doesNotMatch(html, /无法证明|暂.*分别计/);
 });

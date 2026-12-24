@@ -6,11 +6,21 @@ entry is unmeasured: its conclusions stay suggestions at their original
 control. An entry is added only after a held-out run on real originals with
 independent truth ended without a wrong adoption, in a commit of its own.
 
+One entry holds on every computer. It names what decides an answer (weights,
+llama.cpp release, start parameters, question), not what only decides its
+speed. What is left between two computers is rounding. For a first answer its
+bound (`DRIFT`) is added to the threshold. A review is text, to which nothing
+can be added: it is measured under two roundings (`ReviewRun`). The two first
+answers and the review are told apart: another review configuration, a display
+adapter for one, closes the review's conclusions and leaves agreeing first
+answers.
+
 The table holds thresholds, counts and the digest of the sealed question set:
 never a threshold without the measurement behind it.
 """
 from hashlib import sha256
 import json
+import math
 import re
 from typing import NamedTuple
 
@@ -21,12 +31,32 @@ from . import registry
 ACTIONS = ("write", "suggest")
 # The least sealed questions a unit needs before anything it concludes is written back.
 HOLDOUT_MINIMUM = 300
+# The least of them the review itself concluded, in each of its runs.
+REVIEW_MINIMUM = 59
+# No agreement below this goes to the program's check (`card_queue._THRESHOLD`, `import_columns.THRESHOLD`), so a
+# held-out run cannot vouch for a lower first threshold.
+ROUTING = .75
+# The most a first answer's confidence may differ between two computers, in log-odds. Three times the largest
+# difference measured where either side reached ROUTING: .442, d1-2b on a Mac and on Windows, 104 such answers of 240
+# (docs/desktop-delivery.md). An entry records the value it was made with and stays valid under a smaller one.
+DRIFT = 1.35
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _CLAIM = re.compile(r"[A-Z][A-Z0-9-]{0,31}")
-_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:=-]{0,127}")
+_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:=-]{0,191}")
+# `model_revision`: the first answers' own part, then the whole configuration with the reviewer.
+_MODEL = re.compile(r"(fa-[0-9a-f]{24}):(rt-[0-9a-f]{24}:.+)")
 # A question version joins its parts with "|" (`card_queue.question_version`).
 _QUESTION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:=|-]{0,255}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+class ReviewRun(NamedTuple):
+    """One run of the review over the sealed questions that reach it, with the first answers it was shown."""
+    # "shipped": as the product starts the three models. "perturbed": each of them rounding differently
+    # (docs/decision-acceptance.md says how), as on another computer.
+    rounding: str
+    adopted: int
+    errors: int
 
 
 class Entry(NamedTuple):
@@ -38,7 +68,7 @@ class Entry(NamedTuple):
     question: str
     # The model configuration: reviewer, thinking, temperature, cache, window and runtime parameters.
     model: str
-    # Each first answer's least confidence, where the two agree.
+    # Each first answer's least confidence, where the two agree, in the held-out run (`lookup` adds the drift).
     first_threshold: float
     # The reviewer's least confidence; None while review conclusions of this unit are unmeasured.
     review_threshold: float | None
@@ -48,6 +78,9 @@ class Entry(NamedTuple):
     # SHA-256 of the sealed held-out set (question and truth digests).
     set_sha256: str
     action: str = "write"
+    # The allowance the held-out run was made for: which questions reach a review depends on it.
+    drift: float = 0.0
+    review_runs: tuple[ReviewRun, ...] = ()
 
 
 def _checked(entry):
@@ -72,37 +105,96 @@ def _checked(entry):
     return entry
 
 
-# Empty until a unit's held-out run is reviewed. One commit per entry.
-ENTRIES: tuple[Entry, ...] = ()
+def _table(*entries):
+    """The entries as the product may ship them: measured for every computer, not only well formed."""
+    for entry in entries:
+        _checked(entry)
+        if not _MODEL.fullmatch(entry.model):
+            raise ValueError("an entry names the first answers and the whole configuration apart")
+        if entry.first_threshold < ROUTING:
+            raise ValueError("no first answer below the routing threshold was measured")
+        if type(entry.drift) not in (int, float) or not entry.drift >= DRIFT:
+            raise ValueError("an entry is measured with at least the present allowance for another computer")
+        if entry.review_threshold is not None and not (
+                [run.rounding for run in entry.review_runs] == ["shipped", "perturbed"]
+                and all(type(run.adopted) is int and run.adopted >= REVIEW_MINIMUM
+                        and type(run.errors) is int and run.errors == 0 for run in entry.review_runs)):
+            raise ValueError("a review threshold needs two clean runs of the review that round differently")
+    _index(entries)
+    return entries
+
+
+def _first_part(model):
+    found = _MODEL.fullmatch(model)
+    return found[1] if found else model
+
+
+def _reviewed(entry, model):
+    return entry.review_threshold is not None and model == entry.model
+
+
+def carried(threshold):
+    """A first threshold as it holds on any computer: an answer that reaches it here reached `threshold`
+    where the held-out run was made."""
+    odds = threshold * math.exp(DRIFT)
+    return odds / (odds + 1 - threshold)
+
+
+def _here(entry, model):
+    """The entry as it applies to this configuration."""
+    return entry._replace(first_threshold=carried(entry.first_threshold),
+                          review_threshold=entry.review_threshold if _reviewed(entry, model) else None)
 
 
 def _index(entries):
     found = {}
     for entry in entries:
-        key = _checked(entry)[:5]
+        key = (*_checked(entry)[:4], _first_part(entry.model))
         if key in found:
             raise ValueError("one calibration entry per unit")
         found[key] = entry
     return found
 
 
+# Empty until a unit's held-out run is reviewed. One commit per entry.
+ENTRIES: tuple[Entry, ...] = _table()
+
+
 def lookup(domain, claim, path, question, model, *, entries=None):
-    """The entry of exactly this unit, or None: nothing measured under another
-    question or model configuration carries over."""
-    return _index(ENTRIES if entries is None else entries).get((domain, claim, path, question, model))
+    """The entry of exactly this unit as it applies here, or None: nothing measured under another question,
+    or with other first answers, carries over. Under another review configuration its review threshold is None."""
+    entry = _index(ENTRIES if entries is None else entries).get((domain, claim, path, question, _first_part(model)))
+    return None if entry is None else _here(entry, model)
+
+
+def _model(facts, reviewer):
+    from .queue import facts_revision, first_revision
+
+    revision, first = facts_revision(facts), first_revision(facts)
+    if revision is None:
+        return None
+    model = ":".join(part for part in (first, revision, reviewer) if part is not None)
+    return model if _VERSION.fullmatch(model) else None
 
 
 def model_revision(runtime, reviewer):
-    """The model configuration of a unit: the runtime revision (weights, backend, build, threads and the
-    start parameters' digest) and the review version (which also names the reasoning allowances).
-    None while the runtime cannot name its revision: then no unit can be found."""
-    from .queue import runtime_revision
-
-    revision = runtime_revision(runtime)
-    if revision is None:
+    """The model configuration of a unit: the first answers' own revision, the runtime revision (weights,
+    backend, build and the start parameters' digest) and the review version (which also names the reasoning
+    allowances). None while the runtime cannot name its revision: then no unit can be found."""
+    try:
+        facts = runtime.facts()
+    except Exception:
         return None
-    model = f"{revision}:{reviewer}"
-    return model if _VERSION.fullmatch(model) else None
+    return _model(facts, reviewer)
+
+
+def cpu_reviews_only(cpu, adapter):
+    """Whether a review conclusion is measured for the facts `cpu` and not for `adapter`, the same computer
+    with its display adapter: its reviews then stay on the CPU."""
+    from .review import REVIEW_VERSION
+
+    models = _model(cpu, REVIEW_VERSION), _model(adapter, REVIEW_VERSION)
+    return any(_reviewed(entry, models[0]) and not _reviewed(entry, models[1]) for entry in ENTRIES)
 
 
 def checked_unit(domain, check, question, model, *, entries=None):
@@ -117,15 +209,20 @@ def checked_unit(domain, check, question, model, *, entries=None):
 
 def unit_entries(domain, question, model, *, entries=None):
     """Every entry under this domain, question version and model configuration, in a stable order."""
+    if model is None:
+        return []
     found = _index(ENTRIES if entries is None else entries)
-    return sorted((entry for key, entry in found.items() if key[0] == domain and key[3:] == (question, model)),
-                  key=lambda entry: entry[:5])
+    return sorted((_here(entry, model) for key, entry in found.items()
+                   if key[0] == domain and key[3:] == (question, _first_part(model))), key=lambda entry: entry[:5])
 
 
 def unit_code(entry):
-    """The digest that names one entry outside this table: its unit and the run behind it. A new
-    calibration of the same unit is another code, so what was paused under the old one starts afresh."""
-    return sha256(json.dumps(list(entry), separators=(",", ":")).encode()).hexdigest()
+    """The digest that names one entry outside this table: its unit, the first answers and the sealed set. A new
+    calibration of the same unit opens a set of its own and with it another code, so what was paused under
+    the old one starts afresh. Thresholds, counts and the review configuration are no part of it: moving one
+    of them over the same set never resumes a paused unit."""
+    code = [entry.domain, entry.claim, entry.path, entry.question, _first_part(entry.model), entry.set_sha256]
+    return sha256(json.dumps(code, separators=(",", ":")).encode()).hexdigest()
 
 
 def pause(code):
