@@ -851,27 +851,12 @@ def _decorate_name_leaves(nodes, source, params):
                         name_leaf={"own_account": leaf["own_account"]})
 
 
-def _terminal_records(source):
-    """Records with no counterparty at all, with their own account and subtotal line.
-
-    A move inside one account (own_transfers) is one, whatever name its
-    counterparty cell bears; one that states no way stands on a line of its own."""
-    from . import counterparty
-    absent = "case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end"
-    kind = counterparty.sql_terminal_kind('f.summary', 'f.channel')
-    return f"""select f.*,coalesce(nullif(f.payer_account,''),nullif(f.payee_account,''),f.self_account) _terminal_own,
-            case when f.own_transfer='unknown' then 'unknown' when coalesce(f.payer_account,'')<>'' then 'out' else 'in' end _terminal_direction,
-            case when f.own_transfer='unknown' or f.own_transfer is not null and {kind}='other' then 'own' else {kind} end _terminal_kind
-        from ({source}) f where f.own_transfer='unknown' or (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='')
-          and (f.own_transfer is not null or not {counterparty.sql_given(absent, name=True)})"""
-
-
 def _terminal_dots(source, params, anchor_ids):
     """Where an undecided anchor with no counterparty carries its dot: it has
     no edge, so the dot sits on its own node's subtotal line (Mid 4)."""
     if not anchor_ids:
         return {}
-    rows = db.q(f"""select id,_terminal_own,_terminal_direction,_terminal_kind from ({_terminal_records(source)}) t
+    rows = db.q(f"""select id,_terminal_own,_terminal_direction,_terminal_kind from ({counterparty.terminal_records(source)}) t
         where id in (select unnest(?::bigint[]))""", [*params, sorted({int(item) for item in anchor_ids})])
     return {str(row["id"]): {"account": row["_terminal_own"],
                              "label": counterparty.TERMINAL_LABELS[(row["_terminal_kind"], row["_terminal_direction"])]}
@@ -881,7 +866,7 @@ def _terminal_dots(source, params, anchor_ids):
 def _decorate_terminals(nodes, source, params, dots=None):
     """Records with no counterparty at all: exact subtotals on their own node, no node of their own."""
     from . import funds_projection
-    terminals = _terminal_records(source)
+    terminals = counterparty.terminal_records(source)
     keys = ("_terminal_own", "_terminal_direction", "_terminal_kind")
     groups = defaultdict(list)
     for row in db.q_raw(funds_projection.source_summary_query(terminals, keys, canonical=True), params):
