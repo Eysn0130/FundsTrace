@@ -12,6 +12,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHarnessPolicy, verifyHarnessPolicy, localProvider } from '../policy/policy.mjs';
 import { verifyStage, verifyNode } from '../runtime/verify.cjs';
 import { caseHomeName, loadRegistry, purgePlan, saveRegistry } from './registry.mjs';
+import { carryBack, collectSpeech, keepGood, markSynced, readKept, restoreGood, seedSpeech, speechAssets } from './profile-sync.mjs';
+import { disabledRows } from '../policy/policy.mjs';
 
 const run = promisify(execFile);
 const adapterRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -100,7 +102,7 @@ async function compositionKey({manifestSha256,policyDigest,node,args,role,home,e
 }
 
 export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,localModel,settingsProfile,settingsRoot,verify='quick',
-  caseRoot,dataDir,trash}) {
+  caseRoot,dataDir,trash,settingsQuiet=work=>work(),speechRoot=settingsRoot && path.join(settingsRoot,'speech-to-text')}) {
   runtimeDir=await realpath(runtimeDir);
   const node=await verifyNode(nodePath);
   // Every start checks the inventory, presence and native files (about 2 s); the full read is for packaging.
@@ -155,6 +157,31 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   };
   // Homes of deleted cases (or replaced case incarnations) are removed once nothing runs in them.
   const homes=new Map();
+  // What the panel's plugin page changed inside a case goes back to the settings (profile-sync.mjs): only bundles of
+  // this reviewed runtime, never a row FundsTrace keeps off, and only a user layer upstream can still read.
+  const shipped=name=>/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(name)
+    && lstat(path.join(runtimeDir,'node_modules',...name.split('/'),'package.json')).then(info=>info.isFile(),()=>false);
+  const readable=async patch=>{
+    const fromRuntime=createRequire(path.join(runtimeDir,'package.json'));
+    const {parseEntryYaml}=await import(pathToFileURL(fromRuntime.resolve('@deepseek-ai/cordis-plugin-include')).href);
+    try { return Array.isArray(parseEntryYaml(patch)); } catch { return false; }
+  };
+  const speech=speechRoot ? await speechAssets(runtimeDir).catch(()=>[]) : [];
+  // One at a time: two cases never write the settings, or the shared speech files, together.
+  let syncTurn=Promise.resolve();
+  const inTurn=work=>{const next=syncTurn.then(work);syncTurn=next.catch(()=>{});return next;};
+  const quietly=(what,work)=>work().catch(error=>{console.warn('[agent-workbench] '+what+' skipped:',String(error?.message).slice(0,200));return false;});
+  const carry=(home,settings)=>inTurn(()=>quietly('settings write-back',async()=>{
+    // Which of the bundles named on either side ship in the runtime, asked before the merge.
+    const named=async file=>readFile(path.join(home,file),'utf8').then(JSON.parse).catch(()=>null);
+    const [manifest,record]=[await named(path.join('dsh','profiles','web','package.json')),await named('profile-synced.json')];
+    const bundles=new Map();
+    for (const name of [...(manifest?.dsh?.profile?.bundles ?? []),...(Array.isArray(record?.bundles) ? record.bundles : [])]) {
+      if (typeof name==='string') bundles.set(name,await shipped(name));
+    }
+    return carryBack({home,settings,keptOff:disabledRows,valid:readable,quiet:settingsQuiet,shipped:name=>bundles.get(name)===true});
+  }));
+  const keepSpeech=home=>speech.length ? inTurn(()=>quietly('speech files',()=>collectSpeech({home,shared:speechRoot,assets:speech}))) : false;
   // Registry changes run one at a time.
   const registryFile=caseRoot && path.join(caseRoot,'registry.json');
   let registryTurn=Promise.resolve();
@@ -180,7 +207,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   // onPhase (optional) hears each start phase as it ends (the startup page's real Host steps).
   // kb (optional, case Hosts): the 知识库查证 provider and preset from desktop/harness/knowledge/home-bridge.mjs.
   // They are offered in the menus only; the default model and preset stay the user's.
-  const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case',onPhase,kb,canvasBridge})=>{
+  const startOnce=async ({caseId,caseKey=caseId,identity,signal,role='case',onPhase,kb,canvasBridge})=>{
     // 浏览器 and 终端 call no model: the tools Host gets no model route (nor its key).
     const local=role==='tools' ? null : await modelRoute();
     const waiting=role==='case' && !fixture && !local && typeof localModel==='function';
@@ -214,7 +241,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const record=homes.get(home) ?? {caseKey,running:0,keep:role==='settings'};
     homes.set(home,record); record.caseKey??=caseKey;
     if (record.reserved) record.reserved--; else record.running++;
-    let released=false, copiedKeys=false;
+    let released=false, copiedKeys=false, settingsUsed, startedWith;
+    record.role??=role;
     const release=()=>{ if(!released){released=true;record.running--;} };
     // Any refusal before the Host is running releases the case home too (so a later purge can still remove it).
     try {
@@ -244,6 +272,10 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     if (role!=='settings' && settingsProfile) {
       const source=await settingsProfile();
       if (!source) throw Error('Settings unavailable');
+      settingsUsed=source;
+      // First, what any case opened in this run (this one included) changed in its own copy goes into the settings,
+      // and the speech files any of them finished downloading are kept for all.
+      for (const [other,known] of homes) if (known.role==='case') { await carry(other,source); await keepSpeech(other); }
       const sourceDsh=path.dirname(path.dirname(source)), sourceHome=path.dirname(sourceDsh);
       const target=path.join(home,'dsh','profiles','web'), incoming=target+'.incoming';
       await mkdir(path.dirname(target),{mode:0o700,recursive:true});
@@ -251,6 +283,11 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       await cp(source,incoming,{recursive:true,verbatimSymlinks:true});
       await rm(target,{recursive:true,force:true});
       await rename(incoming,target);
+      startedWith=await readKept(target);
+      if (role==='case') {
+        await markSynced(home);
+        if (speech.length) await inTurn(()=>quietly('speech files',()=>seedSpeech({home,shared:speechRoot,assets:speech})));
+      }
       const absent=error=>{ if(error?.code!=='ENOENT') throw error; };
       // 浏览器 and 终端 call no model: the tools Host gets the settings, not the keys or the agents.
       for (const name of role==='tools' ? [] : ['.credentials.yaml','.env']) {
@@ -294,11 +331,26 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       phase=mark('compositionReused',phase);
     } else {
     await rm(checked,{force:true});
+    // The composition is the runtime's own bundles and nothing else: a package installed into the profile, or a
+    // bundle that is not in the reviewed runtime, is refused before upstream is asked to load (or fetch) it.
+    const profileDir=path.join(home,'dsh','profiles','web');
+    const profileManifest=await readFile(path.join(profileDir,'package.json'),'utf8').then(JSON.parse,error=>{ if(error?.code==='ENOENT') return null; throw error; });
+    if (profileManifest) {
+      if (Object.keys(profileManifest.dependencies ?? {}).length || await lstat(path.join(profileDir,'node_modules')).then(()=>true,()=>false)) throw Error('Unrecognized Harness web bundle composition');
+      for (const name of profileManifest.dsh?.profile?.bundles ?? []) if (typeof name!=='string' || !await shipped(name)) throw Error('Unrecognized Harness web bundle composition');
+    }
     const base=await run(command,[...args,'--dump-default-config'],options);
     phase=mark('defaultDump',phase);
     const localProfile=role==='case' && (waiting || local?.model==='qwen35-9b')
       ? (await run(command,[...args,'--dump-config'],options)).stdout : undefined;
-    const yaml=await createHarnessPolicy({runtimeDir,dump:base.stdout,localProfile});
+    // The same release on an untouched profile, asked for only when the user's own bundles changed the default dump.
+    const pristine=async()=>{
+      const fresh=path.join(home,'composition-pristine');
+      await rm(fresh,{recursive:true,force:true});
+      try { return (await run(command,[cliPath,'--profile','web','--dump-default-config'],{...options,env:{...env,DSH_HOME:fresh}})).stdout; }
+      finally { await rm(fresh,{recursive:true,force:true}); }
+    };
+    const yaml=await createHarnessPolicy({runtimeDir,dump:base.stdout,localProfile,pristine});
     const insert=entries.map(e=>'    - id: '+e.id+'\n      name: '+JSON.stringify(e.name)+(e.config?'\n      config: '+JSON.stringify(e.config):'')).join('\n');
     // Respect saved defaults (including quoted IDs). A CLI override would also block future user changes.
     const defaultModel=local && !await useLocalDefault() ? '' : overlay;
@@ -330,6 +382,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       try{await exited;}finally{clearTimeout(timeout);}
       // A case or tools home keeps no copy of the model keys once its Host is gone (each start copies them again).
       if (role!=='settings') await dropKeys(home);
+      // What the panel changed in this case, and the speech files it downloaded, outlive its Host.
+      if (role==='case' && settingsUsed) { await carry(home,settingsUsed); await keepSpeech(home); }
     };
     try {
       const deadline=AbortSignal.any([signal,AbortSignal.timeout(START_TIMEOUT_MS)]);
@@ -348,6 +402,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       if(role==='case' && kb && !first[0].readback?.modelProviders?.includes('fundstrace-knowledge')) console.error('[agent-workbench] knowledge provider unavailable in this case Host');
       if (local?.model==='qwen35-9b') canvas?.enable(local.entry.config.baseURL);
       mark('hostReady',phase);
+      // These settings start a Host: they are what a later, failing change goes back to.
+      if (role==='case' && settingsUsed && startedWith) await inTurn(()=>quietly('settings record',()=>keepGood(settingsUsed,startedWith)));
       // sinceLaunch: from Main's own start to this Host being ready (start-up evidence; numbers only).
       console.log('[agent-workbench] '+role+' Host started', JSON.stringify({...timings,localModel:local?1:0,sinceLaunch:Math.round(process.uptime()*1000)}));
       // Only Main can ask the backend for its current relay. A late offer goes
@@ -368,6 +424,18 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       // copying the case credentials but before spawning a child.
       try { if (copiedKeys) await dropKeys(home); } finally { release(); }
       throw error;
+    }
+  };
+  // A case that cannot start on the present settings is tried once more on the last settings a case started with:
+  // one switch must never keep every Agent from starting.
+  const startHost=async request=>{
+    try { return await startOnce(request); }
+    catch (error) {
+      if (request.role==='settings' || request.role==='tools' || request.signal?.aborted || !settingsProfile) throw error;
+      const settings=await settingsProfile().catch(()=>null);
+      if (!settings || !await inTurn(()=>quietly('settings restore',()=>restoreGood(settings,settingsQuiet)))) throw error;
+      console.warn('[agent-workbench] settings went back to the last ones a case started with:',String(error?.message).slice(0,200));
+      return startOnce(request);
     }
   };
   // cases: the full list from GET /api/cases (null when it could not be read).

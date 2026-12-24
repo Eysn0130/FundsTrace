@@ -667,6 +667,7 @@ else {
           const hostsReady = runtimes.ready('harness').then(({runtimeDir, verified}) => prepareHosts({runtimeDir,
             verify: verified === 'quick' || verified === 'full' ? 'manifest' : 'quick',
             settingsProfile:() => workbenchSettingsService?.profile(), settingsRoot,
+            settingsQuiet:work => workbenchSettingsService ? workbenchSettingsService.exclusive(work) : work(),
             nodePath:paths.executable, temporaryRoot,
             // The installed app keeps each case's conversations and files (registry.mjs); deleted cases' go to the
             // Recycle Bin. Development runs keep them in the run's temporary folder.

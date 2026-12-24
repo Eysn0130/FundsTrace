@@ -1,0 +1,159 @@
+// The panel's plugin page inside a case (synthetic data only): what it switches on or off is kept in the settings,
+// so it holds after a restart and in every other case; a case with voice input on still starts; a composition changed by anything
+// else is refused as before; settings no case can start on go back to the last ones one started
+// with; the local speech model is kept once for all cases.
+// Run: FT_HARNESS_STAGE=<stage> FT_HARNESS_NODE=<node 24.22.3> node desktop/harness/tests/plugin-switches.mjs
+import assert from 'node:assert/strict';
+import {mkdir, mkdtemp, readFile, realpath, rm, stat, truncate, writeFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {prepareHosts, homeFor} from '../workbench/host.mjs';
+import {workbenchSettings, SETTINGS_IDENTITY} from '../workbench/settings.mjs';
+import {caseHomeName} from '../workbench/registry.mjs';
+import {mergeBundles, mergePatch, speechAssets} from '../workbench/profile-sync.mjs';
+
+// The merge itself: rows by id, the settings' own later changes kept, kept-off rows never carried.
+{
+  const base = '# layer\n- id: a\n  config:\n    x: 1\n- id: b\n  disabled: true\n';
+  const settings = '# layer\n- id: a\n  config:\n    x: 2\n- id: b\n  disabled: true\n- id: s\n  disabled: true\n';
+  assert.equal(mergePatch(base, base, settings), null);
+  assert.equal(mergePatch(base, base + '- id: c\n  disabled: true\n', settings),
+    settings + '- id: c\n  disabled: true\n', 'a row added in the case is added; the settings keep their own');
+  assert.equal(mergePatch(base, '# layer\n- id: a\n  config:\n    x: 1\n', settings),
+    '# layer\n- id: a\n  config:\n    x: 2\n- id: s\n  disabled: true\n', 'a row removed in the case is removed');
+  assert.equal(mergePatch(base, base.replace('x: 1', 'x: 9'), settings), settings.replace('x: 2', 'x: 9'), 'the case changed it last');
+  assert.equal(mergePatch(base, base + '- id: ui-trajectory\n  disabled: false\n', settings, ['ui-trajectory']), null);
+  assert.equal(mergePatch('# c\n[]\n', '# c\n- id: c\n  disabled: true\n', '# c\n[]\n'), '# c\n- id: c\n  disabled: true\n');
+  assert.equal(mergePatch('- id: c\n  disabled: true\n', '[]\n', '- id: c\n  disabled: true\n'), '[]\n');
+  const manifest = bundles => JSON.stringify({name: 'p', dsh: {profile: {bundles}}}, undefined, 2) + '\n';
+  const shipped = name => name !== 'elsewhere';
+  assert.equal(mergeBundles(['a'], manifest(['a']), manifest(['a', 's']), shipped), null);
+  assert.equal(mergeBundles(['a'], manifest(['a', 'v', 'elsewhere']), manifest(['a', 's']), shipped), manifest(['a', 's', 'v']));
+  assert.equal(mergeBundles(['a', 'v'], manifest(['a']), manifest(['a', 'v', 's']), shipped), manifest(['a', 's']));
+}
+
+const VOICE = '@deepseek-ai/dsh-experimental-voice-input-bundle';
+const root = await realpath(await mkdtemp(path.join(tmpdir(), 'fundstrace-switches-')));
+const exists = file => stat(file).then(() => true, () => false);
+let settings;
+try {
+  const settingsRoot = path.join(root, 'settings'), caseRoot = path.join(root, 'cases'), dataDir = path.join(root, 'data');
+  await Promise.all([settingsRoot, dataDir].map(dir => mkdir(dir, {recursive: true})));
+  const settingsHome = homeFor(settingsRoot, SETTINGS_IDENTITY), profile = path.join(settingsHome, 'dsh', 'profiles', 'web');
+  const startHost = await prepareHosts({runtimeDir: process.env.FT_HARNESS_STAGE, nodePath: process.env.FT_HARNESS_NODE,
+    settingsRoot, settingsProfile: () => settings.profile(), settingsQuiet: work => settings.exclusive(work), caseRoot, dataDir, trash: async () => {}});
+  settings = workbenchSettings({startHost, settingsHome, idleMs: 600000});
+  await settings.request('read', undefined, () => true);
+  const keyOf = id => id + '-2026-12-01 08:00:00';
+  const homeOf = id => path.join(caseRoot, caseHomeName(keyOf(id)));
+  const start = id => startHost({caseId: id, caseKey: keyOf(id), identity: keyOf(id), signal: new AbortController().signal});
+  const patchOf = folder => readFile(path.join(folder, 'cordis.patch.yml'), 'utf8');
+  const bundlesOf = async folder => JSON.parse(await readFile(path.join(folder, 'package.json'), 'utf8')).dsh.profile.bundles;
+  const caseProfile = id => path.join(homeOf(id), 'dsh', 'profiles', 'web');
+  // As upstream's plugin manager writes them: a bundle into the profile's bundle list, a plugin's switch as a row.
+  const switchBundle = async (folder, name) => {
+    const file = path.join(folder, 'package.json'), manifest = JSON.parse(await readFile(file, 'utf8'));
+    manifest.dsh.profile.bundles.push(name);
+    await writeFile(file, JSON.stringify(manifest, undefined, 2) + '\n');
+  };
+  const switchOff = async (folder, id) => writeFile(path.join(folder, 'cordis.patch.yml'), await patchOf(folder) + '- id: ' + id + '\n  disabled: true\n');
+
+  // Case 1 is open; the user turns voice input on and a plugin off in its panel, and a kept-off row on.
+  let one = await start('1');
+  await switchBundle(caseProfile('1'), VOICE);
+  await switchOff(caseProfile('1'), 'session-title-llm');
+  await writeFile(path.join(caseProfile('1'), 'cordis.patch.yml'), await patchOf(caseProfile('1')) + '- id: ui-trajectory\n  disabled: false\n');
+  // The speech model finished downloading in case 1 (stand-ins of the pinned sizes: the real digest is what counts).
+  const assets = await speechAssets(process.env.FT_HARNESS_STAGE);
+  assert.equal(assets.length, 4, 'the runtime pins the speech files');
+  const vad = assets.find(asset => asset.folder === 'silero'), tokens = assets.find(asset => asset.name === 'tokens.txt');
+  const speechIn = (folder, asset) => path.join(folder, 'sensevoice', 'models', asset.folder, asset.name);
+  const ownSpeech = (id, asset) => speechIn(path.join(homeOf(id), 'dsh', 'speech-to-text'), asset);
+  for (const asset of [vad, tokens]) {
+    await mkdir(path.dirname(ownSpeech('1', asset)), {recursive: true});
+    await writeFile(ownSpeech('1', asset), ''); await truncate(ownSpeech('1', asset), asset.bytes);
+  }
+  // A settings page is open meanwhile and changes something of its own.
+  const before = await settings.request('read', undefined, () => true);
+  assert.ok(before?.fields?.permission);
+
+  // Another case is opened while case 1 still runs: it starts with what case 1 switched.
+  let two = await start('2');
+  assert.ok((await bundlesOf(profile)).includes(VOICE), 'voice input is in the settings');
+  assert.match(await patchOf(profile), /- id: session-title-llm\n {2}disabled: true\n/);
+  assert.doesNotMatch(await patchOf(profile), /ui-trajectory/, 'a row FundsTrace keeps off is not carried');
+  assert.ok((await bundlesOf(caseProfile('2'))).includes(VOICE), 'case 2 starts with voice input on');
+  assert.match(await patchOf(caseProfile('2')), /session-title-llm/);
+  assert.equal(two.readback.observedServices.productTelemetry, false);
+  // Stand-ins of the right size but not the pinned content are not kept for others.
+  const shared = path.join(settingsRoot, 'speech-to-text');
+  assert.equal(await exists(speechIn(shared, vad)), false, 'only files with the pinned digest are shared');
+  assert.equal(await exists(ownSpeech('2', vad)), false);
+  // The settings page still answers (its Host was restarted around the write), with the default permission kept.
+  assert.equal((await settings.request('read', undefined, () => true)).fields.permission.value, before.fields.permission.value);
+
+  // After a restart of everything the switches hold, and the kept-off row case 1 wrote is gone.
+  await one.stop(); await two.stop();
+  one = await start('1');
+  assert.ok((await bundlesOf(caseProfile('1'))).includes(VOICE));
+  assert.match(await patchOf(caseProfile('1')), /session-title-llm/);
+  assert.doesNotMatch(await patchOf(caseProfile('1')), /ui-trajectory/);
+  // Switched back off in case 1 and stopped: off in the settings without another case being opened.
+  const manifestFile = path.join(caseProfile('1'), 'package.json'), manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
+  manifest.dsh.profile.bundles = manifest.dsh.profile.bundles.filter(name => name !== VOICE);
+  await writeFile(manifestFile, JSON.stringify(manifest, undefined, 2) + '\n');
+  await one.stop();
+  assert.equal((await bundlesOf(profile)).includes(VOICE), false, 'stopping a case carries its switches');
+  assert.match(await patchOf(profile), /session-title-llm/);
+
+  // A bundle that is not part of the runtime never reaches the settings.
+  one = await start('1');
+  await switchBundle(caseProfile('1'), 'synthetic-bundle-from-elsewhere');
+  await one.stop();
+  assert.equal((await bundlesOf(profile)).includes('synthetic-bundle-from-elsewhere'), false);
+  // Settings that no case can start on (here: a user layer nobody can read) go back to the last ones a case started
+  // with, and the case starts.
+  const good = await patchOf(profile), goodManifest = await readFile(path.join(profile, 'package.json'), 'utf8');
+  await writeFile(path.join(profile, 'cordis.patch.yml'), good + '- id: [unreadable\n');
+  two = await start('2');
+  assert.equal(await patchOf(profile), good, 'the settings went back');
+  await two.stop();
+  // With nothing to go back to, the refusal stands.
+  await rm(profile + '.good', {recursive: true});
+  await writeFile(path.join(profile, 'cordis.patch.yml'), good + '- id: [unreadable\n');
+  await assert.rejects(start('2'));
+  await writeFile(path.join(profile, 'cordis.patch.yml'), good);
+  // A composition changed by anything but the runtime's own bundles is refused before upstream is asked to load it:
+  // a bundle from elsewhere, or a package of the profile's own beside voice input.
+  await switchBundle(profile, 'synthetic-bundle-from-elsewhere');
+  await assert.rejects(start('2'), /Unrecognized Harness web bundle composition/);
+  const own = JSON.parse(goodManifest);
+  own.dsh.profile.bundles.push(VOICE); own.dependencies = {'synthetic-package': '1.0.0'};
+  await writeFile(path.join(profile, 'package.json'), JSON.stringify(own, undefined, 2) + '\n');
+  await assert.rejects(start('2'), /Unrecognized Harness web bundle composition/);
+  await writeFile(path.join(profile, 'package.json'), goodManifest);
+
+  // The speech model, once in the shared folder (downloaded by a case, or put there by hand on an offline computer),
+  // is in every case that starts, as the same file where the disk allows.
+  const content = Buffer.alloc(vad.bytes, 7);
+  await mkdir(path.dirname(speechIn(shared, vad)), {recursive: true});
+  await writeFile(speechIn(shared, vad), content);
+  two = await start('2');
+  assert.ok((await readFile(ownSpeech('2', vad))).equals(content));
+  if (process.platform !== 'win32') assert.equal((await stat(ownSpeech('2', vad))).ino, (await stat(speechIn(shared, vad))).ino, 'one file, two names');
+  await two.stop();
+  // A case's own file of the right size is left as it is (upstream checks and replaces its own).
+  one = await start('1');
+  assert.equal((await readFile(ownSpeech('1', vad))).equals(content), false);
+  await one.stop();
+  // A file a case downloaded is kept for all once its digest is the pinned one.
+  const fake = {...tokens, sha256: createHash('sha256').update(Buffer.alloc(tokens.bytes)).digest('hex')};
+  const {collectSpeech} = await import('../workbench/profile-sync.mjs');
+  await collectSpeech({home: homeOf('1'), shared, assets: [fake]});
+  assert.equal((await stat(speechIn(shared, tokens))).size, tokens.bytes);
+  console.log('plugin switches: kept in the settings, voice input starts, unknown bundles refused, speech model shared');
+} finally {
+  await settings?.dispose().catch(() => {});
+  await rm(root, {recursive: true, force: true});
+}

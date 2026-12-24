@@ -31,10 +31,14 @@ async function codec(runtimeDir) {
 }
 
 /** Build FundsTrace's overlay (applied after upstream's bundles and the user's own layer) from --dump-default-config. */
-export async function createHarnessPolicy({runtimeDir, dump, localProfile}) {
+export async function createHarnessPolicy({runtimeDir, dump, localProfile, pristine}) {
   const {parseEntryYaml, stringifyEntryYaml} = await codec(runtimeDir);
   const rows = parseEntryYaml(dump);
-  if (fingerprint(rows) !== defaultFingerprint) throw Error('Unrecognized Harness web bundle composition');
+  // A bundle the user switched on in the plugin manager (voice input, a market package) is part of their default
+  // dump. The release is then recognised on a profile nobody has changed (pristine: its --dump-default-config),
+  // and the overlay is built for the composition the user actually runs; verifyHarnessPolicy checks the result.
+  if (fingerprint(rows) !== defaultFingerprint
+    && (typeof pristine !== 'function' || fingerprint(parseEntryYaml(await pristine())) !== defaultFingerprint)) throw Error('Unrecognized Harness web bundle composition');
   const byId = new Map(rows.map(row => [row.id, row]));
   const row = id => { const found = byId.get(id); if (!found) throw Error('Missing Harness capability ' + id); return found; };
   const patches = [
