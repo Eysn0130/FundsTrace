@@ -589,18 +589,19 @@ def _read(case_id, anchor_id, revision):
     # books. A competing posting even after the last listed debit could be
     # another destination in this window. Never silently omit such a book.
     account = anchor["self_account"]
-    start = transaction_time.clock(anchor)
-    # The credit that ends the window follows its last debit: one of the inflow's own time may have come first.
-    dated, minutes = ledger_navigation._dated(case_id, rows), ledger_navigation._minutes(case_id, rows)
-    last = max(ledger_navigation._clock_span(row, dated, minutes)[1] for row in rows)
-    boundary = ledger_navigation._ledger_records(case_id, account, anchor, "in", ">=", last, limit=1)
-    end = None
-    if boundary:
-        end = ledger_navigation._clock_span(boundary[0], ledger_navigation._dated(case_id, boundary),
-                                             ledger_navigation._minutes(case_id, boundary))[1]
+    start, end = transaction_time.clock(anchor), _next_credit(case_id, account, rows)
     if ledger_navigation._other_ledgers_between(case_id, account, anchor, start, end, [anchor_id, *ids]):
         return
     return _originals(case_id, revision, rows)
+
+
+def _next_credit(case_id, account, rows):
+    """The last moment of the credit that ends the window of ``rows`` (the inflow, then its debits), or None. It
+    follows the last debit: one of the inflow's own time may have come first."""
+    def ends(rows):
+        dated, minutes = ledger_navigation._dated(case_id, rows), ledger_navigation._minutes(case_id, rows)
+        return max((ledger_navigation._clock_span(row, dated, minutes)[1] for row in rows), default=None)
+    return ends(ledger_navigation._ledger_records(case_id, account, rows[0], "in", ">=", ends(rows), limit=1))
 
 
 def _outside_window(case_id, account, rows):
@@ -619,12 +620,9 @@ def _outside_window(case_id, account, rows):
     [prior] = db.q_raw("""select max(trade_time) stamp from effective_flows
         where case_id=? and self_account=? and currency=? and trade_time < ?""",
         [case_id, account, anchor["currency"], anchor["trade_time"]])
-    boundary = ledger_navigation._ledger_records(case_id, account, anchor, "in", ">=",
-                                                  transaction_time.clock(anchor), limit=1)
+    boundary = _next_credit(case_id, account, rows)
     if prior["stamp"] and boundary:
-        low = prior["stamp"].date()
-        high = ledger_navigation._clock_span(boundary[0], ledger_navigation._dated(case_id, boundary),
-                                               ledger_navigation._minutes(case_id, boundary))[1].date()
+        low, high = prior["stamp"].date(), boundary.date()
     from datetime import timedelta
     from ... import mirror_pairs
     from . import pending_clock

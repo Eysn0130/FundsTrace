@@ -15,7 +15,7 @@ put back by an automatic step. Callers own the case transaction.
 """
 import contextlib
 import json
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 
 from app import counterparty, db, ledger_navigation
 
@@ -614,8 +614,17 @@ def _draw_auto(case_id, canvas_id, anchor, decision, removed):
     return found
 
 
+def _may_stand(clock):
+    """The first and last moment a record stored at ``clock`` may have come, whatever its source states of it: its
+    minute, or its day when no time of day is stored."""
+    if clock.time() == time.min:
+        return clock, datetime.combine(clock.date(), time.max)
+    return clock.replace(second=0, microsecond=0), clock.replace(second=59, microsecond=999_999)
+
+
 def _last_inflows(case_id, payments):
-    """For each payment, its payer's own-ledger inflows of the latest time before (or at) it, by ID."""
+    """For each payment, its payer's own-ledger inflows that may be the last before it, by ID: back to the latest
+    that certainly came before it, and those of that one's own time."""
     from bisect import bisect_right
     from collections import defaultdict
     from app import transaction_time
@@ -632,11 +641,18 @@ def _last_inflows(case_id, payments):
         clocks = [transaction_time.clock(row) for row in inflows]
         for payment in rows:
             at = transaction_time.clock(payment)
-            position = bisect_right(clocks, at) if at is not None else 0
-            if position:
-                latest = clocks[position - 1]
-                found.update((int(row["id"]), row) for row, clock in zip(inflows, clocks)
-                             if clock == latest and int(row["id"]) != int(payment["id"]))
+            if at is None:
+                continue
+            paid, latest = _may_stand(at), None
+            for position in reversed(range(bisect_right(clocks, paid[1]))):
+                if latest and clocks[position] < latest:
+                    break
+                if int(inflows[position]["id"]) == int(payment["id"]):
+                    continue
+                found[int(inflows[position]["id"])] = inflows[position]
+                first, last = _may_stand(clocks[position])
+                if latest is None and last < paid[0]:
+                    latest = first
     return found
 
 
@@ -647,8 +663,9 @@ def _possible_steps(case_id, credits, mains):
     within the destination rule's own window: before its next inflow of that
     currency arrives. One whose window holds no such payment is not
     registered; a withdrawal that empties the inflows between registers it
-    then (``forget_flows``). Records of one time are not ordered here: an outflow at
-    the inflow's time counts, an inflow at it does not close the search."""
+    then (``forget_flows``). Records of one time are not ordered here, for the ledger's balances may place them
+    (``ledger_navigation._proven``): an outflow at the inflow's time or at the next one's counts, an inflow at
+    its time does not close the search."""
     from bisect import bisect_left
     from collections import defaultdict
     from app import transaction_time
@@ -669,16 +686,20 @@ def _possible_steps(case_id, credits, mains):
             at = transaction_time.clock(credit)
             if at is None:
                 continue
+            first, last = _may_stand(at)
+            closes = None
             # Only records of the credit's currency bear on its step (L1).
-            for index in range(bisect_left(clocks, at), len(events)):
+            for index in range(bisect_left(clocks, first), len(events)):
                 clock, outflow, flow_id, currency = events[index]
+                if closes and clock > closes:
+                    break
                 if flow_id == key or currency != credit.get("currency"):
                     continue
                 if outflow:
                     found.add(key)
                     break
-                if clock > at:
-                    break
+                if closes is None and clock > last:
+                    closes = _may_stand(clock)[1]
     return found
 
 
@@ -1450,7 +1471,6 @@ def _reachable(case_id, requests, changed, gone):
     in whole days. Only a changed record of the account inside that, a drawn
     or judged record that is gone, or a record with no time, can change it."""
     from bisect import bisect_left, bisect_right
-    from datetime import datetime, time
     from app import transaction_time
     judged = {(row["anchor_id"], row["direction"]) for row in db.q(
         "select anchor_id,direction from trace_judgments where case_id=? and chosen_id in (select unnest(?::bigint[]))",
@@ -1519,6 +1539,12 @@ def _reachable(case_id, requests, changed, gone):
             if index >= 0 and items[index][0].date() == at.date() and (anchor_dated or items[index][1]):
                 index = bisect_left(clocks, start(at)) - 1
             return items[index][0] if index >= 0 else None
+
+        def shares(items, clocks, clock, dated):
+            """Whether a record of ``items`` may stand at the time of the one stored at ``clock``."""
+            first, last = (start(clock), end(clock)) if dated else _may_stand(clock)
+            return any(day_only or first <= stamp <= last
+                       for stamp, day_only, _ in items[bisect_left(clocks, start(clock)):bisect_left(clocks, end(clock))])
         nxt, prv = certain_next(ins, in_clocks), certain_previous(outs, out_clocks)
         if request["direction"] == "target":
             low = start(prv) if prv else None
@@ -1529,16 +1555,20 @@ def _reachable(case_id, requests, changed, gone):
                 first = bisect_right(out_clocks, at)
                 if bisect_right(out_clocks, high) - first == 0:
                     high = end(out_clocks[first]) if first < len(out_clocks) else None
-                if anchor.get("balance") is not None:
-                    # What is kept until that debit, and which debits of the next credit's time left before it, rest
-                    # on the balances up to the record after.
-                    last = max(nxt, out_clocks[first]) if first < len(out_clocks) else nxt
+                if anchor.get("balance") is not None and first < len(out_clocks) and out_clocks[first] > nxt:
+                    # What is kept until that debit rests on the balances up to the record after it.
                     after = [clocks[index] for clocks in (in_clocks, out_clocks)
-                             if (index := bisect_right(clocks, last)) < len(clocks)]
-                    high = None if high is None or not after else max(high, end(min(after)))
+                             if (index := bisect_right(clocks, out_clocks[first])) < len(clocks)]
+                    high = end(min(after)) if after else None
             else:
                 index = bisect_left(out_clocks, at) + reading - 1
                 high = end(out_clocks[index]) if index < len(out_clocks) else None
+            # Credits of the inflow's own time, and debits of the next one's, are placed by the balances of the whole
+            # ledger (ledger_navigation._closed_book): any record of it may place them otherwise.
+            if anchor.get("balance") is not None and (
+                    shares(ins, in_clocks, at, anchor_dated)
+                    or nxt is not None and shares(outs, out_clocks, nxt, nxt.time() == time.min)):
+                low = high = None
         else:
             high = end(nxt) if nxt else None
             if prv is not None:
@@ -1721,9 +1751,10 @@ def _waiting_changed(case_id, batch_id, ties=()):
     how many automatic steps it took off.
 
     Its own waiting rows reach the destination steps, any of which may rest on balances they could hide
-    from, and one with no time every step of an account it writes. An account whose numbers the batch ties together (``number_ties``) may have gained or lost
-    one: there the waiting rows of every batch reach every step. Past the import's limit the whole case
-    waits for the background refresh, so that no import holds the writers' lock for every step."""
+    from, and one with no time every step of an account it writes. An account whose numbers the batch
+    ties together (``number_ties``) may have gained or lost one: there the waiting rows of every batch
+    reach every step. Past the import's limit the whole case waits for the background refresh, so that
+    no import holds the writers' lock for every step."""
     if batch_id is None or not (steps := db.q("""select t.canvas_id,t.anchor_id,t.direction,
                 case when t.direction='target' then f.payee_account else f.payer_account end account,
                 t.direction='target' kept

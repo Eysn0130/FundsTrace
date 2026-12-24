@@ -621,3 +621,145 @@ def test_another_ledger_is_read_up_to_the_credit_after_the_payments(client, make
     assert bounds() is None
     client.delete(f"/api/batches/{other['batch_id']}", params={"case_id": cid}).raise_for_status()
     assert bounds() == ("0.00", "50.00")
+
+
+@pytest.mark.parametrize("far,hidden", [("2026-05-20 09:30:00", True), ("2026-05-27 09:30:00", True), ("2026-06-08 09:30:00", False)])
+def test_waiting_rows_are_read_up_to_the_records_that_pin_the_order(client, make_case, far, hidden):
+    """D left before C came in, unless 100.00 and 50.00 nobody posted moved among them and 50.00 left before the next record."""
+    cid = make_case("SYN waiting beyond the second")
+    imported(client, cid, _dated_book(
+        ("2026-05-19 08:00:00", E, "出", "1.00", "99.00"), ("2026-05-19 09:00:00", B, "进", "100.00", "199.00"),
+        ("2026-05-19 10:00:00", D, "出", "100.00", "99.00"), ("2026-05-19 10:00:00", C, "进", "50.00", "149.00"),
+        ("2026-05-29 12:00:00", E, "出", "1.00", "148.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    found = rows_by(client, cid)
+    anchor, paid = int(found[B, A, "100.00"]), int(found[A, D, "100.00"])
+    trace(client, cid, anchor)
+    assert set(graph(client, cid)["tracked_ids"]) == {anchor, paid}
+    imported(client, cid, _waiting(("2026-05-19 09:30:00", "100.00", "CNY"), ("2026-05-19 10:00:00", "50.00", "CNY"), (far, "50.00", "CNY")), "w.csv")
+    settled(client, cid)
+    state = graph(client, cid)
+    assert set(state["tracked_ids"]) == ({anchor} if hidden else {anchor, paid})
+    assert [dot["reason"] for dot in state["trace_pending"]] == (["order_unknown"] if hidden else [])
+
+
+@pytest.mark.parametrize("waiting,inside", [("2026-05-25 09:30:00", True), ("2026-08-01 09:30:00", False)])
+def test_a_waiting_row_before_the_credit_after_the_payments_is_inside_the_window(client, make_case, monkeypatch, model_path, waiting, inside):  # noqa: F811
+    from app.services.decisions import trace_route
+    monkeypatch.setattr(trace_route, "MODEL_PATH", False)
+    cid = make_case("SYN waiting inside the window")
+    imported(client, cid, _dated_book(
+        ("2026-05-18 08:00:00", E, "进", "10.00", "10.00"), ("2026-05-19 09:00:00", C, "进", "50.00", "60.00"),
+        ("2026-05-19 09:00:00", B, "进", "100.00", "160.00"), ("2026-05-19 10:00:00", C, "出", "20.00", "140.00"),
+        ("2026-05-27 11:00:00", D, "出", "30.00", "110.00"), ("2026-06-05 12:00:00", E, "进", "5.00", "115.00"),
+        (waiting, E, "?", "40.00", "")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    anchor = rows_by(client, cid)[B, A, "100.00"]
+    trace(client, cid, anchor)
+    assert ("proof" in _step(client, cid, anchor)) == (not inside)
+    assert [dot["reason"] for dot in graph(client, cid)["trace_pending"]] == (["no_exact_amount"] if inside else [])
+
+
+# Books printed partly to the minute, and the file whose coming and going decides the step of B's 100.00 otherwise.
+_MIXED = {
+    "a credit of the inflow's minute came first": ([
+        [("2026-05-18 08:00", E, "出", "1.00", "99.00"), ("2026-05-19 10:00", B, "进", "100.00", "249.00"),
+         ("2026-05-20 10:00", E, "出", "7.00", "242.00"), ("2026-05-21 10:00", D, "出", "100.00", "142.00")],
+        [("2026-05-19 10:00:30", C, "进", "50.00", "149.00")]], [("2026-05-26 10:00", E, "出", "100.00", "42.00")]),
+    "the record after the next credit's minute": ([
+        [("2026-05-18 08:00:01", E, "出", "1.00", "99.00"), ("2026-05-19 10:00:01", B, "进", "100.00", "199.00"),
+         ("2026-05-19 12:00:01", E, "出", "7.00", "192.00"), ("2026-05-20 10:00:20", D, "出", "100.00", "92.00")],
+        [("2026-05-20 10:00", C, "进", "50.00", "142.00")]], [("2026-05-28 10:00:01", E, "出", "1.00", "141.00")]),
+    "the record before the inflow's minute": ([
+        [("2026-05-19 10:00:10", E, "出", "7.00", "142.00"), ("2026-05-19 10:00:30", B, "进", "100.00", "242.00"),
+         ("2026-05-19 11:00:01", D, "出", "100.00", "142.00"), ("2026-05-19 12:00:01", E, "出", "1.00", "141.00")],
+        [("2026-05-19 10:00", C, "进", "50.00", "149.00")]], [("2026-05-17 09:00:01", E, "出", "1.00", "99.00")]),
+}
+
+
+@pytest.mark.parametrize("files,change", _MIXED.values(), ids=_MIXED)
+def test_narrow_re_decision_reaches_all_that_places_records_of_one_minute(client, database, make_case, files, change):
+    from test_rederive_equivalence import narrow, state
+    seen = {}
+    for on in (False, True):
+        cid, states = make_case(f"SYN one minute {on}"), []
+        with narrow(on):
+            for number, rows in enumerate(files):
+                imported(client, cid, _dated_book(*rows), f"{number}.csv")
+            client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+            trace(client, cid, rows_by(client, cid)[B, A, "100.00"])
+            for _ in range(2):
+                states.append(state(client, database, cid))
+                batch = imported(client, cid, _dated_book(*change), "change.csv")["result"]["batch_id"]
+                settled(client, cid)
+                states.append(state(client, database, cid))
+                client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
+                settled(client, cid)
+        assert states[0] == states[2] and states[1] == states[3] and states[0] != states[1]
+        seen[on] = states
+    assert seen[True] == seen[False]
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_narrow_re_decision_equals_the_full_one_where_balances_place_the_records(client, database, make_case, seed):
+    """Random books with balances, crowded into a few minutes, one file to the minute and one to the second."""
+    import random
+    from test_rederive_equivalence import narrow, state
+    rng, balance, rows = random.Random(seed), 500, []
+    for day in range(1, 5):
+        for minute in sorted(rng.choices(range(4), k=6)):
+            side, amount = rng.choice(["进", "进", "出"]), rng.choice([100, 50, 30, 20])
+            balance += amount if side == "进" else -amount
+            rows.append((f"2026-07-{day:02d} 10:{minute:02d}:{rng.randrange(60):02d}", rng.choice([B, C] if side == "进" else [D, E]),
+                         side, f"{amount}.00", f"{balance}.00"))
+    parts = [[], [], []]
+    for row in rows:
+        part = rng.randrange(3)
+        parts[part].append(row if part else (row[0][:16], *row[1:]))
+    contents = [_dated_book(*rng.sample(part, len(part))) for part in parts if part]
+    seen = {}
+    for on in (False, True):
+        cid, seen[on] = make_case(f"SYN placed {seed} {on}"), []
+        with narrow(on):
+            batches = [imported(client, cid, raw, f"{number}.csv")["result"]["batch_id"] for number, raw in enumerate(contents)]
+            client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+            ids = [row["id"] for row in database.q_raw("select id from flows where case_id=? and payee_account=? order by trade_time,id", [cid, A])]
+            client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": ids, "direction": "target", "x": 3}).raise_for_status()
+            seen[on].append(state(client, database, cid))
+            for number, raw in enumerate(contents):
+                client.delete(f"/api/batches/{batches[number]}", params={"case_id": cid}).raise_for_status()
+                settled(client, cid)
+                seen[on].append(state(client, database, cid))
+                imported(client, cid, raw, f"{number}.csv")
+                settled(client, cid)
+                seen[on].append(state(client, database, cid))
+    assert seen[True] == seen[False]
+
+
+@pytest.mark.parametrize("tie", ["next", "own"])
+@pytest.mark.parametrize("listed_first", ["payment", "credit"])
+@pytest.mark.parametrize("marked", ["before", "after"])
+def test_the_automatic_step_does_not_depend_on_which_record_of_one_second_a_file_lists_first(client, make_case, tie, listed_first, marked):
+    cid = make_case("SYN automatic one second")
+
+    def mark():
+        for account in (A, D):
+            client.post("/api/main-accounts", json={"case_id": cid, "account": account}).raise_for_status()
+        settled(client, cid)
+    if marked == "before":
+        imported(client, cid, _dated_book(("2026-01-02 08:00:00", E, "进", "100.00", "100.00")), "0.csv")
+        imported(client, cid, statement(D, ("2026-01-02 08:00:00", E, "进", "7.00")), "d.csv")
+        mark()
+    if tie == "next":
+        pair = [("2026-05-19 10:00:00", D, "出", "100.00", "99.00"), ("2026-05-19 10:00:00", C, "进", "50.00", "149.00")]
+        rows = [("2026-05-19 09:00:00", B, "进", "100.00", "199.00"), *(pair if listed_first == "payment" else pair[::-1])]
+    else:
+        pair = [("2026-05-19 09:00:00", B, "进", "100.00", "249.00"), ("2026-05-19 09:00:00", C, "进", "50.00", "149.00")]
+        rows = [*(pair if listed_first == "payment" else pair[::-1]), ("2026-05-19 10:00:00", D, "出", "100.00", "149.00")]
+    imported(client, cid, _dated_book(("2026-05-19 08:00:00", E, "出", "1.00", "99.00"), *rows,
+                                      ("2026-05-19 12:00:00", E, "出", "1.00", "148.00")), "a.csv")
+    if marked == "after":
+        mark()
+    settled(client, cid)
+    found = rows_by(client, cid)
+    assert set(graph(client, cid)["tracked_ids"]) == {int(found[B, A, "100.00"]), int(found[A, D, "100.00"])}

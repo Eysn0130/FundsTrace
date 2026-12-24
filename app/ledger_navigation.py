@@ -321,8 +321,9 @@ def proven(case_id, account, anchor, direction):
     kind that could equally have funded (spent) the step has the same amount
     (``reverse_ambiguous``). When records of one time whose order the
     sources do not state could make or break a run in some order (a run
-    through part of them), or the clocks do not place a window boundary, the
-    step is ``order_unknown``: import IDs never settle a tie. A run that takes
+    through part of them), or neither the clocks nor, for a destination, the
+    balances of the closed own ledger (``_closed_book``) place a window boundary,
+    the step is ``order_unknown``: import IDs never settle a tie. A run that takes
     all of such records holds in every order. Several equal amounts
     (``several_exact_amounts``), a record of the anchor's kind arriving before
     any candidate (``window_empty``), a window past its bound
@@ -803,15 +804,34 @@ def _retained_among_credits(ledger, anchor_span, day, day_end):
 
 def _closed_book(ledger, low, high, records):
     """The account's own ledger rebuilt from its balances (``ledger_sequences.Ledger``), to ask in which order the
-    ``records`` standing between two clocks came; None unless it is closed there and holds them all."""
+    ``records`` standing between two clocks came; None unless it is closed there and holds them all.
+
+    What pins that order is the balance the nearest record standing alone at its time leaves before them, and the one
+    the nearest such record after them begins with: the ledger must close, and no waiting row hide money, from the one
+    to the other."""
     from . import balance_chain
     case_id, key = ledger.case_id, (ledger.account, ledger.currency)
     if ledger.anchor.get("self_account") != ledger.account:
         return None
     clocks, own = _once(("own", case_id, *key), lambda: _own_ledger(case_id, *key))
-    rows = own[bisect_left(clocks, low):bisect_right(clocks, high)]
-    if not {int(row["id"]) for row in records} <= {row["id"] for row in rows}:
+    first, last = bisect_left(clocks, low), bisect_right(clocks, high)
+    if not {int(row["id"]) for row in records} <= {row["id"] for row in own[first:last]}:
         return None
+
+    def alone(place, step):
+        """The nearest place from here on whose record shares its minute with no other, or None."""
+        minutes = {}
+        while 0 <= place < len(own):
+            for near in (place - 1, place, place + 1):
+                if 0 <= near < len(own):
+                    minutes[near] = clocks[near].replace(second=0, microsecond=0)
+            if minutes[place] not in (minutes.get(place - 1), minutes.get(place + 1)):
+                return place
+            place += step
+    first, last = alone(first - 1, -1), alone(last, 1)
+    if first is None or last is None:
+        return None
+    rows, low, high = own[first + 1:last], clocks[first], clocks[last]
     # As in _retained_until: written times and instants agree only within one offset.
     if len({row["trade_time"] - row["trade_time_utc"] if row["trade_time_utc"] is not None else None for row in rows}) != 1:
         return None
