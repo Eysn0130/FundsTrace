@@ -7895,7 +7895,7 @@ _ORIGINAL_SOURCES = {original_currency.NAMED: "列名写明", original_currency.
                      original_currency.EQUAL: "取两个金额相等各行的币种",
                      original_currency.DEFAULT: "原表没有写明账户币种，按人民币计"}
 _FLOAT_TAIL = Decimal("0.000001")
-_OWN_NUMBER_NOTE = re.compile(r"(?<![对付收][方款])(?:账号|帐号|卡号|账户|帐户)(?:号码|号)?(?:[(（][^()（）0-9额]{0,6}[)）])?[\s:：)）]{0,4}([0-9*][0-9* -]{6,}[0-9])")
+_OWN_NUMBER_NOTE = re.compile(r"(?<![对付收][方款])(?:账号|帐号|卡号|账户|帐户)(?![^0-9*]{0,14}(?:额|日期|时间|打印|期间))[^0-9*]{0,14}([0-9*][0-9* -]{6,}[0-9])")
 
 
 class _OriginalPair:
@@ -7907,8 +7907,9 @@ class _OriginalPair:
         self.accounts, self.cards = candidates.get("self_account", ()), candidates.get("self_card", ())
         self.meanings, self.starts, self.books, self.aliases, self.yen = {}, [], [], {}, False
         self.times = [item for item in candidates.get("trade_time", ()) if item.get("index") is not None]
-        self.ends = () if self.accounts or self.cards else [
-            items for field in ("payer_account", "payee_account") if (items := candidates.get(field))]
+        ends = [candidates.get(field, ()) for field in ("payer_account", "payee_account")]
+        self.ends = ends if all(ends) and not self.accounts and not self.cards else ()
+        self.written = False
 
     @staticmethod
     def figure(row, item, *, rounded=False):
@@ -7954,43 +7955,41 @@ class _OriginalPair:
         if self.accounts or self.cards:
             return self.aliases.get("", "")
         at = bisect_left(self.starts, number + 1) - 1
+        book = self.books[at] if at >= 0 else ""
         # A posting between two other accounts is not of the one stated above it.
-        named = self.named_ends(row)
-        return self.books[at] if at >= 0 and (not named or self.books[at] in named) else ""
-
-    def named_ends(self, row):
-        return {re.sub("[ -]", "", value) for items in self.ends for item in items if (value := _text(_value(row, item)))}
+        named = {re.sub("[ -]", "", value) for items in self.ends for item in items
+                 if (value := _text(_value(row, item))) and not _identity_placeholder(value)}
+        return book if not named or book in named else ""
 
     def facts(self, row, number, account):
+        own, balance = self.own(row, number), (None, None)
+        # A table of payers and payees says whose balance it prints only by the account stated above it.
+        if self.balance and (own or not self.ends):
+            balance = _money(_value(row, self.balance), self.balance)
+        balance = None if balance[1] else balance[0]
+        if not self.dated(row):
+            # A posting that left its date out, or a total: it hands its balance on and says nothing else.
+            return original_currency.Row(None, None, "", balance, own)
         moved = self.moved(row)
         amount = abs(moved[0][1]) if moved else None
         original, unread = self.figure(row, self.original, rounded=True) if self.reported(row) else (amount, False)
-        balance = _money(_value(row, self.balance), self.balance) if self.balance else (None, None)
         stated = _source_currency(_text(row[account])) if account is not None and account < len(row) else ""
         return original_currency.Row(
             amount, None if original is None else abs(original), self.currency_of(row),
-            None if balance[1] else balance[0], self.own(row, number),
+            balance, own,
             stated if stated in _ISO_CURRENCIES else "",
             "".join(_text(_value(row, item)) for item in self.cards), unread)
 
     def dated(self, row):
         return any(_time(value := _value(row, item)) is not None
-                   or table_time_formats.day_month_parts(_text(value)) for item in self.times)
+                   or table_time_formats.day_month_parts(_text(value))
+                   or table_time_formats.source_time_value(_text(value))["basis"] == "explicit_offset"
+                   for item in self.times)
 
     def posts(self, row):
         """Whether a row is a posting: it has a time, or an amount with its balance where the date is left out."""
         return self.dated(row) or bool(self.moved(row)) and (
             self.balance is None or _money(_value(row, self.balance), self.balance)[0] is not None)
-
-    def one_book(self, postings):
-        """Whether a table of payers and payees says whose balance it prints: the number stated above it,
-        or the one account that every posting names."""
-        if len(self.ends) < 2 or self.books:
-            return True
-        shared = None
-        for _, cells in postings:
-            shared = self.named_ends(cells) if shared is None else shared & self.named_ends(cells)
-        return len(shared or ()) == 1
 
     def read(self, above, row, below, number, declared, candidates):
         """Read what each own account's amounts are, from the rows under this header, each time it is printed.
@@ -8001,28 +8000,25 @@ class _OriginalPair:
 
         def stated(at, cells):
             # The own account a line outside the postings names holds for those below it.
-            if (note := _OWN_NUMBER_NOTE.search("".join(map(_text, cells)))) and (
-                    not self.books or self.books[-1] != re.sub("[ -]", "", note[1])):
+            note = _OWN_NUMBER_NOTE.search("".join(map(_text, cells)))
+            if note and (not self.books or self.books[-1] != re.sub("[ -]", "", note[1])):
                 self.starts.append(at)
                 self.books.append(re.sub("[ -]", "", note[1]))
+            return bool(note)
         for at, cells in enumerate(above, 1):
-            if cells and not self.posts(cells):
+            if cells and not self.dated(cells):
                 stated(at, cells)
         postings, under = [], True
         for at, cells in enumerate(chain((row,), below), number):
             if not cells:
                 continue
-            if self.posts(cells):
+            if self.dated(cells) or not stated(at, cells) and self.posts(cells):
                 if under and not _total_candidate(cells, candidates):
                     postings.append((at, cells))
                 continue
             texts = [_text(value) for value in cells]
             if sum(bool(text) and _norm(text) in _HEADING_WORDS for text in texts) >= 3:
                 under = texts == self.headers
-            else:
-                stated(at, cells)
-        if not self.one_book(postings):
-            self.balance = None
         # A row naming its card alone, or no own number at all, is of the one account that has it.
         numbers = {}
         for _, cells in postings:
@@ -8033,10 +8029,11 @@ class _OriginalPair:
         self.aliases = {name: next(iter(found)) for name, found in numbers.items() if len(found) == 1}
         facts = [self.facts(cells, at, account) for at, cells in postings]
         self.yen = declared == "JPY" or any(
-            fact.stated == "JPY" or fact.currency == "JPY" and fact.amount == fact.original for fact in facts)
+            fact.stated == "JPY" or fact.currency == "JPY" and fact.amount and fact.amount == fact.original for fact in facts)
         # A 原币金额 column nobody filled in says nothing: the currency is the other amount's.
-        written = any(fact.unread or _text(_value(cells, self.original)) for fact, (_, cells) in zip(facts, postings))
-        self.meanings = original_currency.meanings(facts, named=self.named, declared=declared) if written else {}
+        self.written = any(fact.unread or _text(_value(cells, self.original))
+                           for fact, (_, cells) in zip(facts, postings) if self.dated(cells))
+        self.meanings = original_currency.meanings(facts, named=self.named, declared=declared) if self.written else {}
 
 
 _HEADING_WORDS = frozenset().union(*_ALIASES.values(), *_FINANCIAL_ALIASES.values())
@@ -8087,8 +8084,9 @@ def _original_reading(pair, row, number, candidates, foreign_note, yen_note):
     beside the table names a foreign currency, so CNY is not taken for want of another;
     ``yen_note``: the yen, whose sign is ¥ too."""
     moved = pair.moved(row)
-    meaning = pair.meanings.get(pair.own(row, number))
-    if meaning is None or not moved or not pair.reported(row):
+    # A row whose date the reading above did not know is proved by nothing: it is not read as if there were no pair.
+    meaning = pair.meanings.get(pair.own(row, number), original_currency.Meaning(original_currency.OPEN))
+    if not pair.written or not moved or not pair.reported(row):
         return None
     (original, unread), written = pair.figure(row, pair.original), pair.currency_of(row)
     near = pair.figure(row, pair.original, rounded=True)[0]
@@ -8101,7 +8099,7 @@ def _original_reading(pair, row, number, candidates, foreign_note, yen_note):
     marked = any(_written_cny(_value(row, item)) for item, _ in moved)
     signed = not marked and any(_text(_value(row, item)).strip("+-").startswith(("¥", "￥")) for item, _ in moved)
     booked, source = (meaning.currency, meaning.source) if meaning.kind == original_currency.ACCOUNT else (None, "")
-    signed = signed and not pair.yen and not yen_note and (booked in (None, "CNY") or source == original_currency.DEFAULT)
+    signed = signed and meaning.kind != original_currency.ORIGINAL and not pair.yen and not yen_note and (booked in (None, "CNY") or source == original_currency.DEFAULT)
     if marked or signed:
         booked, source, marked = "CNY", original_currency.NAMED, True
     if booked and source == original_currency.DEFAULT and near is None and written not in ("", "CNY", *meaning.converted):

@@ -416,14 +416,14 @@ def two_ended(rows, own=OWN):
     return [["交易时间", "付款账号", "收款账号", *rows[0][4:]], *body]
 
 
-@pytest.mark.parametrize("title", (None, f"账号：{OWN}", f"户名：甲 账号：{OWN}", f"账户号码（人民币）：{OWN}"))
-def test_a_table_of_payers_and_payees_is_proved_for_the_one_account_it_is_of(title):
+@pytest.mark.parametrize("title", (f"账号：{OWN}", f"户名：甲 账号：{OWN}", f"账户号码（人民币）：{OWN}"))
+def test_a_table_of_payers_and_payees_is_proved_for_the_account_stated_above_it(title):
     rows = two_ended(ledger("交易金额"))
-    plan = read([[title, *[""] * 6], *rows] if title else rows)
+    plan = read([[title, *[""] * 6], *rows])
     assert flows(plan) == [(value, "CNY") for value in column(rows, "交易金额")] and not questions(plan)
 
 
-@pytest.mark.parametrize("title", (None, f"账号：{OWN}"))
+@pytest.mark.parametrize("title", (None, f"账号：{OWN}", "账号：6222000000000009", "账号：6222****0001"))
 def test_payers_and_payees_of_two_accounts_never_speak_for_each_other(title):
     first, second = two_ended(ledger("交易金额")), two_ended(ledger("交易金额", rows=6, equal=False), OTHER)
     for row in second[1:]:
@@ -431,7 +431,7 @@ def test_payers_and_payees_of_two_accounts_never_speak_for_each_other(title):
     rows = [*first, *second[1:]]
     plan = read([[title, *[""] * 6], *rows] if title else rows)
     assert flows(plan)[-6:] == [(value, "USD") for value in column(second, "原币金额")]
-    assert len(questions(plan)) == (6 if title else 14)
+    assert len(questions(plan)) == (6 if title == f"账号：{OWN}" else 14)
 
 
 @pytest.mark.parametrize("note", ("账户余额：123456789.00", "账户明细打印日期：20260101"))
@@ -449,3 +449,47 @@ def test_a_yuan_sign_beside_a_yen_purchase_is_cny():
         row[6] = "¥" + row[6]
     plan = read(rows)
     assert flows(plan) == [(Decimal(row[6][1:]), "CNY") for row in rows[1:]]
+
+
+@pytest.mark.parametrize("word", ("合计", "本页小计", "承前页"))
+@pytest.mark.parametrize("at", (0, 2))
+def test_an_undated_total_only_hands_its_balance_on(word, at):
+    rows = ledger(rows=28, equal=False)
+    total = [""] * 8
+    total[at], total[4], total[6], total[7] = word, "6000.00", "30000.00", rows[-1][7]
+    plan = read([*rows, total])
+    assert flows(plan) == [(value, "CNY") for value in column(rows, "变动金额")] and not questions(plan)
+
+
+@pytest.mark.parametrize("title", ("账户：乙 {}", "账号：人民币 {}", "账号为{}", "账号【{}】", "账号：NRA{}", "账号：{}|9000.00"))
+def test_every_way_to_state_the_next_account_parts_the_book(title):
+    first, second = ledger(), ledger(rows=6, equal=False)
+    for row in second[1:]:
+        row[-1] = ""
+    name, _, amount = title.format(OTHER).partition("|")
+    head = [name, "", "", "", "", amount, "90000.00" if amount else ""]
+    rows = [[f"账号：{OWN}", *[""] * 6], *([row[0], *row[2:]] for row in first), head,
+            *([row[0], *row[2:]] for row in second[1:])]
+    plan = read(rows)
+    assert flows(plan)[-6:] == [(value, "USD") for value in column(second, "原币金额")]
+
+
+@pytest.mark.parametrize("zone", ("+08:00", "Z", "+0800"))
+def test_a_time_with_its_zone_does_not_switch_the_rule_off(zone):
+    proved, blank = ledger(), ledger()
+    for rows in (proved, blank):
+        for row in rows[1:]:
+            row[0] = row[0].replace(" ", "T") + zone
+    for row in blank[1:]:
+        row[-1] = ""
+    assert flows(read(proved)) == [(value, "CNY") for value in column(proved, "变动金额")]
+    plan = read(blank)
+    assert flows(plan) == list(zip(column(blank, "原币金额"), [row[5] for row in blank[1:]]))
+    assert len(questions(plan)) == 8
+
+
+def test_a_yuan_sign_does_not_outweigh_the_balance():
+    rows = ledger(foreign="JPY", moved="original", equal=False)
+    for row in rows[1:]:
+        row[6] = "¥" + row[6]
+    assert flows(read(rows)) == [(value, "JPY") for value in column(rows, "原币金额")]
