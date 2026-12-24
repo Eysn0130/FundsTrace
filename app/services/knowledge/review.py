@@ -257,22 +257,21 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         # A "本次登记" reference may not bridge physical blocks or originals.
         return "\n\n".join(b["text"] for name, blocks in items for b in blocks)
 
-    @cache
-    def whole(key):
-        return "\n".join(row["text"] for row in by_id[key]["locations"])
-
     def also(text, shown, keys):
         """What the same originals say against `text`, cited part or not, unless `shown` has it already."""
         found = []
         for key in keys:
-            for sentence in left_out(text, whole(key)):
-                if sentence not in shown:
-                    where = next((row["where"] for row in by_id[key]["locations"] if sentence in row["text"]), "")
-                    found.append(f"> {sentence}\n>\n> {by_id[key]['name']}　{where}".rstrip())
+            blocks = tuple((row["where"], row["text"]) for row in by_id[key]["locations"])
+            for record, where, sentence in left_out(text, blocks):
+                if sentence.rstrip("。；;") not in shown:
+                    source = "　".join(filter(None, (record, by_id[key]["name"], where)))
+                    # The words of the original, never its markup: no live link, address, heading or list.
+                    found.append(re.sub(r"([\\`*_\[\]<>#|~!=]|(?<=\])\(|(?<=:)/)", r"\\\1", f"{sentence}\n\n{source}"))
         if not found:
             return ""
         more = f"\n\n另有 {len(found) - 5} 处，请打开原件查看。" if found[5:] else ""
-        return "\n\n## 同一份原件另有说明\n\n" + "\n\n".join(found[:5]) + more
+        return "\n\n## 同一份原件另有说明\n\n" + "\n\n".join(
+            "> " + item.replace("\n\n", "\n>\n> ") for item in found[:5]) + more
 
     @cache
     def records(key):
@@ -501,7 +500,8 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         if workspace and p["id"] in edits:
             apply_revision(p, edits[p["id"]], proof, origin, excerpt_only=bool(reason))
         if not reason:
-            text = rewrite(p["content"], lambda m: m[1].split("|")[-1], allow_helper=allow_helper)
+            # The name of another page is no statement of this one.
+            text = rewrite(p["content"], lambda m: "" if re.search(r"\.\w|摘要", m[1]) else m[1].split("|")[-1], allow_helper=allow_helper)
             if told := also(p["title"] + "\n" + text, text, where):
                 # A page that says "已付清" of money its original calls returned. The user edits `body` alone.
                 p.update(body=p["content"], content=p["content"] + told, summary="")
