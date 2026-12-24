@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 import playback_frames
+from test_canvas_playback import counted_in_memory  # noqa: F401
 from test_card_ledger_direction import _csv, _import
 from test_feedback_parser import archive, table, transaction
 
@@ -404,7 +405,7 @@ def test_cells_an_upgrade_writes_in_place_are_read_at_once(client, database, mak
     assert _sums(client, case_id) == (4, "1050.00", "320.00", {SHOP: ("1000.00", "20.00")})
 
 
-def test_the_canvas_its_window_and_the_relation_sums_state_what_the_account_page_states(client, make_case):
+def test_the_canvas_its_window_and_the_relation_sums_state_what_the_account_page_states(client, make_case, counted_in_memory):
     """The own holder's name beside the own number makes no leaf anywhere; a move with no way stands on the account."""
     from app import canvas_totals
     case_id = make_case("SYN inside, every canvas figure")
@@ -437,6 +438,7 @@ def test_the_canvas_its_window_and_the_relation_sums_state_what_the_account_page
         for point in shown["timeline"]:
             read = playback_frames.view if scope else playback_frames.read
             assert read(client, {**window, **scope, "until": point["time"]}).status_code == 200
+            assert counted_in_memory[-1] is not None
     last = client.post("/api/canvas/investigation/frame", json={**window, "until": shown["timeline"][-1]["time"]}).json()
     assert next(item for item in last["nodes"] if item["account"] == A)["terminal_subtotals"] == drawn["terminal_subtotals"]
 

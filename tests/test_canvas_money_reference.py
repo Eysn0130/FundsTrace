@@ -62,6 +62,8 @@ def generate(seed, *, proof, size):
             record(*own, when, peer, way, amount, currency, note, f"R{index:04}" if proof else "")
             record(*peer, later, own, "贷" if way == "借" else "借", amount, currency, note, f"R{index:04}" if proof else "")
         else:
+            # The holder's name is always there: a blank one still parts the proved pairs of its account
+            # (mirror_relations.ledger_claims), which is for the identification to settle. Let it be blank once it is.
             other = {"one": peer, "outside": outside, "nobody": rng.choice([("", ""), ("--", "")]), "name": ("", outside[1]),
                      "inside": own}[kind]
             record(*own, when, other, way, amount, currency, note)
