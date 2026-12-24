@@ -1401,12 +1401,26 @@ def _bind_stored_cancellation_history(case_id, plan, rows, stats, source, exclud
             values = expected.get(cancelled, set())
             values.add(None)
             expected[cancelled] = values
-    if not expected:
+    # A pair the amount-sign reading keeps out of the totals is as much a stored fact as a strict one: another
+    # reading of the same file never adds one of its rows.
+    kept_out = {(digest, row) for digest, row in db.con().execute(f"""
+        select m.sha256,r.source_row from import_records r
+        join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        where r.case_id=? and r.reason_code='reversal_pair' and m.sha256 in (select unnest(?::varchar[]))
+          and {table_cancellation_links.active_support_sql('p')}
+          {"and r.source_id not in (select unnest(?::varchar[]))" if excluded else ""}""",
+        [case_id, sorted({member["sha256"] for member in members.values()}),
+         *([sorted(excluded)] if excluded else [])]).fetchall()}
+    if not expected and not kept_out:
         return
     conflicting = store.mapping() if store is not None else set()
     for row in rows:
         record = plan["records"][row["_source_row"] - 1]
         member = members[record["member_path"]]
+        if (member["sha256"], record["source_row"]) in kept_out:
+            conflicting.add(record["record_no"])
+            continue
         key = (None if ordinary else record["member_path"], member["sha256"], record["source_row"])
         proofs = expected.get(key)
         if not proofs:
@@ -5021,7 +5035,7 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     if not defer_projection:
         removed = [row["id"] for row in db.q("select id from flows where batch_id=? and case_id=?", [batch_id, case_id])]
         from . import tracing
-        changed = tracing.changed_records(case_id, "batch_id=?", [batch_id])
+        changed, ties = tracing.changed_records(case_id, "batch_id=?", [batch_id]), tracing.number_ties(case_id, batch_id)
         touched = {account for item in changed for account in item["accounts"]}
         db.x("delete from tracked_flows where case_id=? and flow_id in "
              "(select id from flows where batch_id=? and case_id=?)", [case_id, batch_id, case_id])
@@ -5051,7 +5065,7 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     # The dots and receipts that name a withdrawn record go with it; the
     # anchors they left are decided again on the remaining ledger (F31, F32).
     from . import tracing
-    return tracing.forget_flows(case_id, removed, touched, changed, batch_id)
+    return tracing.forget_flows(case_id, removed, touched, changed, batch_id, ties)
 
 
 def get_source_file(case_id, source_id):

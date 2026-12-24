@@ -496,4 +496,17 @@ describe('file funds report', () => {
     fireEvent.click(screen.getByRole('checkbox',{name:'选择账户SYN-A1'}));fireEvent.click(screen.getByRole('button',{name:'收起合成同名公司账户'}));expect((screen.getByRole('checkbox',{name:'选择本页合成同名公司账户'}) as HTMLInputElement).indeterminate).toBe(true);fireEvent.click(screen.getByRole('button',{name:'应用'}));expect(change).toHaveBeenCalledWith({timelineScope:'except',timelineAccounts:['SYN-A2'],timelineSearch:''});
   });
 
+  it('shows the receipt figures it is given with the material, and nothing in their place otherwise', async () => {
+    const data = report();
+    const { unmount } = render(<ImportFundsReport {...props(client(data))} figures={<dl className="ft-reconcile"><div><dt>原件行数</dt><dd>2</dd></div></dl>} />);
+    await screen.findByRole('region', { name: '检材资料，可上下左右滚动' });
+    const section = document.querySelector('.ft-reconcile')!.closest('section')!;
+    expect(section.querySelector('h4')!.textContent).toContain('资料与核验');
+    expect(section.querySelector('h4')!.compareDocumentPosition(document.querySelector('.ft-reconcile')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    unmount();
+    render(<ImportFundsReport {...props(client(data))} />);
+    await screen.findByRole('region', { name: '检材资料，可上下左右滚动' });
+    expect(document.querySelector('.ft-reconcile')).toBeNull();
+  });
+
 });

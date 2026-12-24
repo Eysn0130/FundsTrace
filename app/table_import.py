@@ -7296,7 +7296,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "positive_candidate": bool(sign and sign["positive_candidate"]),
         "contradiction": bool(sign and sign["contradiction"]), "refund": table_amount_sign.refund(text),
         # F69: the one reversal recognition and the original its text names.
-        "reversal": bool(mark) or table_amount_sign.reversal(text),
+        "reversal": bool(mark) or table_amount_sign.reversal(text), "marked": bool(mark),
         "strong_reversal": bool(mark) or table_amount_sign.strong_reversal(text),
         "original_number": table_amount_sign.original_number(text),
         "before_balance": format(before, ".2f") if before is not None else None,
@@ -7314,7 +7314,8 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
         "coded": coded, "sign": "-" if negative else "+" if amount else "0",
         "amount": format(amount.copy_abs(), ".2f") if amount is not None else None,
-        "own": fields.get("self_account") or "", "card": _field(row, candidates, "self_card", []),
+        "own": fields.get("self_account") or "", "card": (card_number := _field(row, candidates, "self_card", [])),
+        "sub": table_amount_sign.subaccount(card_number),
         "counter": fields.get("counter_account") or "", "counter_name": _text(fields.get("counter_name")).strip(),
         "currency": currency or "", "number": fields.get("trade_no") or "",
         "time": stamp.isoformat(sep=" ") if stamp else None, "utc": bool(zoned and zoned.get("trade_time_utc")),

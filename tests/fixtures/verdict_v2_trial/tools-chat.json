@@ -71,7 +71,10 @@
                     "serial_differs",
                     "already_two",
                     "other_ledger",
-                    "window_outside_scan"
+                    "window_outside_scan",
+                    "reference_shared",
+                    "no_other_side",
+                    "values_unfit"
                   ]
                 },
                 "refs": {

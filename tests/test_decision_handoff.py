@@ -212,7 +212,7 @@ def test_checked_pair_has_no_investigation_fallback_or_second_use(make_case, sto
     two = _raw("d3-nano", "status", .8)
     if stop == "budget":
         # Valid, bounded HTTP body, too big to fit the investigation. No truncation or summary retry.
-        two = two.replace('"usage":', '"usage":' + " " * 32_000)
+        two = two.replace('"usage":', '"usage":' + " " * 64_000)
     case, allowed = make_case(), True
 
     def live():
