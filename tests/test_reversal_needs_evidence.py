@@ -75,11 +75,12 @@ PAID = ("09:00:00", B, "20.00", "出", "85.00", "SYN-LONG-7", "转账")
         ("2030-05-31 09:00:00", B, "20.00", "出", "", "", "转账"), ("2030-05-31 09:20:00", C, "20.00", "出", "", "SYN-8", "转账"),
         ("07:00:00", B, "20.00", "进", "", "", "冲正")], "104.00"),
     ("a bank that writes 0 on every row", [
+        ("08:30:00", C, "4.00", "出", "0.00", "SYN-7", "转账"),
         ("09:00:00", B, "20.00", "出", "0.00", "", "转账"), ("09:10:00", C, "3.00", "出", "0.00", "SYN-8", "转账"),
         ("09:40:00", "", "20.00", "出", "0.00", "", "冲正")], "0.00"),
     ("a balance the rows between leave as it was", [
         PAID, ("09:10:00", C, "3.00", "出", "85.00", "SYN-8", "转账"), ("09:20:00", C, "4.00", "出", "81.00", "SYN-9", "转账"),
-        ("09:40:00", B, "20.00", "进", "81.00", "", "冲正")], "80.00"),
+        ("09:30:00", C, "6.00", "出", "81.00", "SYN-10", "转账"), ("09:40:00", B, "20.00", "进", "81.00", "", "冲正")], "80.00"),
     ("the time of day on the reversal alone, which the page puts first", [
         ("15:00:00", B, "20.00", "进", "105.00", "", "交易撤销"), ("2030-06-01", B, "20.00", "出", "85.00", "", "转账")], "104.00"),
     ("the party left blank", [PAID, ("09:00:40", "", "20.00", "进", "105.00", "", "冲正")], "104.00"),
@@ -130,6 +131,35 @@ def test_a_row_that_says_so_takes_back_the_row_before_it(client, make_case, why,
     ("what it took back is not in the table", [
         ("09:00:00", B, "20.00", "进", "125.00", "SYN-LONG-7", "转账"), ("11:00:00", C, "50.00", "出", "75.00", "SYN-8", "转账"),
         ("11:00:40", B, "20.00", "出", "75.00", "", "冲正")], "74.00"),
+    *((f"what it took back is not in the table, beside {what}", [
+        ("09:00:00", B, "20.00", "进", "125.00", "SYN-LONG-7", "转账"), ("11:00:00", C, "50.00", "出", "75.00", "SYN-8", "转账"), row,
+        ("11:00:40", B, "20.00", "出", "75.00", "", "冲正")], "74.00") for what, row in {
+            "an inquiry": ("11:00:20", C, "0.00", "出", "75.00", "", "查询"),
+            "another such reversal": ("11:00:20", C, "7.00", "出", "75.00", "", "撤销"),
+            "a payment printed twice": ("11:00:00", C, "50.00", "出", "75.00", "SYN-9", "转账")}.items()),
+    ("a balance one row alone between leaves as it was", [
+        PAID, ("09:10:00", C, "3.00", "出", "85.00", "SYN-8", "转账"), ("09:20:00", C, "4.00", "出", "81.00", "SYN-9", "转账"),
+        ("09:40:00", B, "20.00", "进", "81.00", "", "冲正")], "80.00"),
+    # 105.00 -> 85.00 -> 105.00 is the refund; the payment the reversal took back is left out.
+    ("what it took back is not in the table, after a refund written as it is", [
+        PAID, ("09:00:10", B, "-20.00", "出", "105.00", "", "退款"), ("09:10:00", C, "3.00", "出", "102.00", "SYN-8", "转账"),
+        ("09:11:00", C, "3.00", "进", "105.00", "SYN-10", "转账"), ("09:40:00", B, "-20.00", "出", "105.00", "", "冲正")], "104.00"),
+    ("rows held and set free between, what it took back is not in the table", [
+        ("09:00:00", B, "20.00", "进", "125.00", "SYN-LONG-7", "转账"), ("11:00:00", C, "50.00", "出", "75.00", "SYN-8", "转账"),
+        ("11:00:10", C, "30.00", "出", "75.00", "", "冻结"), ("11:00:20", C, "30.00", "进", "75.00", "", "解冻"),
+        ("11:00:40", B, "20.00", "出", "75.00", "", "冲正")], "74.00"),
+    # The row after goes on from the balance the reversal repeats: 85.00 -> 84.00.
+    ("the original's flag and balance copied, and nothing came back", [PAID, ("09:00:40", B, "20.00", "出", "85.00", "", "冲正")], "84.00"),
+    ("the original's flag and balance copied past a row between, and nothing came back", [
+        PAID, ("09:00:10", C, "7.00", "出", "85.00", "SYN-8", "冲销"), ("09:00:40", B, "20.00", "出", "85.00", "", "冲正")], "84.00"),
+    ("the flag and balance of a receipt rows before, and nothing came back", [
+        ("09:00:00", B, "20.00", "进", "125.00", "", "转账"), ("09:00:10", C, "5.00", "进", "130.00", "", "转账"),
+        ("09:00:20", C, "5.00", "出", "125.00", "", "转账"), ("09:00:40", B, "20.00", "进", "125.00", "", "冲正")], "124.00"),
+    ("the time of day on the reversal alone, whose balance follows the row above it", [
+        ("15:00:00", B, "20.00", "进", "125.00", "", "冲正"), ("2030-06-01", B, "20.00", "出", "105.00", "", "转账")], "104.00"),
+    ("days after payments of that amount to two parties, one of them its own", [
+        ("2030-05-28 09:00:00", B, "20.00", "出", "", "", "转账"), ("2030-05-28 10:00:00", C, "20.00", "出", "", "", "转账"),
+        ("09:00:40", B, "20.00", "进", "", "", "冲正")], "104.00"),
     ("another amount", [PAID, ("09:00:40", B, "19.00", "进", "104.00", "", "冲正")], "103.00"),
 ])
 def test_a_reversal_without_an_original_counts_and_is_marked(client, make_case, why, rows, after):
@@ -146,6 +176,16 @@ def test_a_reversal_without_an_original_counts_and_is_marked(client, make_case, 
                                        ("10:00:40", B, "20.00", "进", "85.00", "SYN-LONG-7", "冲正")], 3),
     ("the number its text names before its own", [PAID, ("10:00:00", B, "20.00", "出", "65.00", "SYN-LONG-8", "转账"),
                                                   ("10:00:40", B, "20.00", "进", "85.00", "SYN-LONG-8", "冲正 原交易流水号：SYN-LONG-7")], 3),
+    ("the original's flag and balance copied past a row between", [
+        PAID, ("09:00:10", C, "7.00", "出", "85.00", "SYN-8", "冲销"), ("09:00:40", B, "20.00", "出", "85.00", "", "冲销")], 3),
+    ("the nearest of two to its party days ago", [
+        ("2030-05-27 09:00:00", B, "20.00", "出", "", "", "转账"), ("2030-05-28 10:00:00", B, "20.00", "出", "", "", "转账"),
+        ("09:00:40", B, "20.00", "进", "", "", "冲正")], 4),
+    ("the same day before that number of its party months ago", [
+        ("2030-01-15 09:00:00", B, "20.00", "出", "", "SYN-LONG-7", "转账"), ("09:00:00", B, "20.00", "出", "", "SYN-LONG-8", "转账"),
+        ("09:00:40", B, "20.00", "进", "", "SYN-LONG-7", "冲正")], 4),
+    ("the number its text says it is, with a colon", [PAID, ("10:00:00", B, "20.00", "出", "65.00", "SYN-LONG-8", "转账"),
+                                                      ("10:00:40", B, "20.00", "进", "85.00", "SYN-LONG-9", "冲正原交易，原流水号为：SYN-LONG-7")], 3),
     ("the number its text says it is", [PAID, ("10:00:00", B, "20.00", "出", "65.00", "SYN-LONG-8", "转账"),
                                         ("10:00:40", B, "20.00", "进", "85.00", "SYN-LONG-9", "冲正原交易,原流水号为SYN-LONG-7")], 3),
     ("the same day before a number given out again", [
@@ -318,6 +358,19 @@ def test_what_says_a_row_is_a_reversal(text, said):
     assert table_amount_sign.reversal(text) is said
 
 
+def test_a_reversal_word_in_a_place_or_a_name_says_nothing(client, make_case):
+    headers = ["交易时间", "本方账号", "对方账号", "对方户名", "交易金额", "收付标志", "余额", "交易币种", "交易流水号", "摘要",
+               "商户名称", "交易网点名称", "交易发生地"]
+    word = "合成撤销冲正"
+    rows = [["2030-06-01 09:00:00", A, B, "合成甲", "20.00", "出", "85.00", "CNY", "SYN-LONG-7", "转账", "", "", ""],
+            *([f"2030-06-01 09:0{at}:00", A, B, word if at == 1 else "合成甲", "20.00", way, balance, "CNY", "SYN-LONG-7", "转账",
+               *(word if at == place else "" for place in (2, 3, 4))]
+              for at, way, balance in ((1, "进", "105.00"), (2, "出", "85.00"), (3, "进", "105.00"), (4, "出", "85.00")))]
+    paired, flows, records = _read(client, make_case, rows, headers)
+    assert not paired and len(flows) == 5
+    assert not any("reversal_role" in record["details"] for record in records.values())
+
+
 @pytest.mark.parametrize("cards,paired", [(("_1", "_2"), False), (("_1", "_1"), True), (("_1", ""), True), (("", ""), True)])
 def test_a_reversal_stays_in_its_subaccount(client, make_case, cards, paired):
     """Each subaccount keeps a balance of its own; a row that names none may stand in any."""
@@ -360,3 +413,27 @@ def test_a_row_of_one_moment_without_an_amount_stops_no_other(client, make_case,
         [day, A, B, "500.00", "进", "500.00", "CNY", "", "转账"], [day, A, B, cell, "出", "400.00", "CNY", "", "转账"],
         [day, A, B, "30.00", "出", "370.00", "CNY", "", "转账"]])
     assert not paired and sorted(amount for *_, amount in flows) == ["30.00", "500.00"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_reversal_of_one_moment_pairs_in_a_feedback_table_of_a_folder(client, make_case, reverse):
+    # The strict pairing of these columns proves nothing of one moment; the row that says so is paired as anywhere.
+    from test_feedback_cancellations import round_trip
+    from test_feedback_time_precision import complete, flows, upload
+    rows = round_trip()
+    for row, value in zip(rows, [".099999", ".1", ".100000"]):
+        row["交易时间"] = "2026-01-01 10:00:00" + value
+    case_id = make_case("One moment")
+    view, _ = upload(client, case_id, "table-directory", rows[::-1] if reverse else rows)
+    assert complete(client, case_id, view)["stage"] == "done"
+    records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
+    assert sum(record["reason_code"] == "reversal_pair" for record in records) == 2
+    assert [item["amount"] for item in flows(client, case_id)["items"]] == ["1.00"]
+
+
+def test_a_file_without_a_table_of_transactions_is_read(client, make_case):
+    from test_automatic_table_import import preview
+    case_id = make_case("No transactions")
+    freeze = "银行名称,账号,冻结措施类型,冻结金额,冻结机关,冻结开始日期,冻结截止日期,措施序号,备注\n合成银行,SYN-0001,合成措施,9999.99,合成机关,2025-02-01,2025-03-01,SYN-FR-01,冲正\n"
+    summary = preview(client, case_id, freeze.encode(), "freeze.csv")["table_summary"]
+    assert (summary["accepted"], summary["unresolved"], summary["auxiliary"]) == (0, 0, 1)
