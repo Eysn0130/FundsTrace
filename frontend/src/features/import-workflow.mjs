@@ -486,7 +486,7 @@ export function createImportWorkflow(options) {
       && file.size_bytes === chosen[index].size_bytes && (!exact || file.modified_ms === chosen[index].modified_ms)); };
   // A line whose file can be chosen again in place of it: one an earlier stop left owed, or one this window
   // listed and never got as far as a preview.
-  const awaitsFile = row => row.entry && !row.importId && (row.owed ? row.entry.state === 'missing' : ['failed', 'skipped'].includes(row.phase));
+  const awaitsFile = row => row.entry && !row.importId && !row.prepared && !row.batch && (row.owed ? row.entry.state === 'missing' : ['failed', 'skipped'].includes(row.phase));
   let owedLoaded = Promise.resolve();
   function loadOwed() {
     const client = selections();
@@ -520,10 +520,18 @@ export function createImportWorkflow(options) {
     const listed = [];
     for (let start = 0; start < fresh.length; start += 1000) {
       const part = fresh.slice(start, start + 1000);
-      const kept = await client.record({ group_id: materialGroupId, entries: part.map((item, index) => ({ position: start + index,
-        name: item.filename, directory: item.directory, files: listedFiles(item.files) })) }, lifetime.signal);
-      const entries = part.map((_, index) => kept.items.find(entry => entry.position === start + index));
-      if (kept.case_id !== options.target.caseId || entries.some(entry => !entry)) throw new Error('导入清单未能保存，请重新选择文件。');
+      let kept, entries;
+      try {
+        kept = await client.record({ group_id: materialGroupId, entries: part.map((item, index) => ({ position: start + index,
+          name: item.filename, directory: item.directory, files: listedFiles(item.files) })) }, lifetime.signal);
+        entries = part.map((_, index) => kept.items.find(entry => entry.position === start + index));
+        if (kept.case_id !== options.target.caseId || entries.some(entry => !entry)) throw new Error('导入清单未能保存，请重新选择文件。');
+      } catch (failure) {
+        // What the service did keep (an earlier part, or this one with its answer lost) comes back as lines, so that
+        // choosing the files again stands for them rather than beside them.
+        await loadOwed();
+        throw failure;
+      }
       listed.push(...entries);
     }
     // Only now, with the new files listed, do the lines being replaced give up their place.
@@ -830,7 +838,7 @@ export function createImportWorkflow(options) {
       const item = items.find(row => row.id === id);
       if (!alive() || withdrawing || !item || item.queryingOnly || !(['queued', 'ready', 'failed', 'skipped'].includes(item.phase) || item.phase === 'done' && item.job?.withdrawn)) return false;
       // Taken out by the user: no longer owed. A failed call leaves the line to come back, never the reverse.
-      if (item.entry && item.phase !== 'done' && !items.some(row => row !== item && row.entry === item.entry)) void selections()?.remove(item.entry.entry_id, lifetime.signal).catch(() => {});
+      if (item.entry && item.phase !== 'done' && !items.some(row => row !== item && row.entry === item.entry && row.phase !== 'done')) void selections()?.remove(item.entry.entry_id, lifetime.signal).catch(() => {});
       removeItem(item);
       return true;
     },

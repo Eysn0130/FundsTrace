@@ -193,3 +193,43 @@ test('a selection of more than a thousand files is listed in parts and still imp
     expect(flow.snapshot().items).toHaveLength(1001);
   } finally { flow.dispose(); }
 });
+
+test('a batch left unread does not stand for its archive chosen again, and removing the batches left takes the line off the list', async () => {
+  const { client, calls, entries } = service();
+  const preview = client.preview;
+  client.preview = async chosen => { const first = await preview(chosen); if (chosen.name !== 'big.zip') return first;
+    const next = await preview({ name: 'part-2' }); return { ...first, next_batches: [{ ...next, automatic: false }] }; };
+  const flow = open(client);
+  try {
+    await flow.start();
+    await flow.upload(() => [file('big.zip', 1)]);
+    expect(lines(flow).map(line => line[1])).toEqual(['done', 'ready']);
+    flow.stop();
+    calls.length = 0;
+    await flow.append(() => [file('big.zip', 1)]);
+    expect(calls[0]).toEqual(['record', ['big.zip']]);
+    expect(entries).toHaveLength(2);
+    expect(flow.remove(flow.snapshot().items[1].id)).toBe(true);
+    expect(entries[0].removed).toBe(true);
+  } finally { flow.dispose(); }
+});
+
+test('when a later part of the list cannot be kept, the part already kept is stood for by the files chosen again', async () => {
+  const { client, calls, entries } = service();
+  const record = client.selections.record;
+  let fail = true;
+  client.selections.record = async body => { if (fail && body.entries[0].position >= 1000) throw new Error('合成清单失败'); return record(body); };
+  client.commit = async () => { throw new Error('合成停止'); };
+  const chosen = () => Array.from({ length: 1001 }, (_, index) => file(`f${index}.csv`, index + 1));
+  const flow = open(client);
+  try {
+    await flow.start();
+    await flow.upload(chosen);
+    expect(flow.snapshot().items.filter(item => item.owed)).toHaveLength(1000);
+    fail = false; calls.length = 0;
+    await flow.append(chosen);
+    expect(calls.filter(call => call[0] === 'record').map(call => call[1])).toEqual([['f1000.csv']]);
+    expect(entries).toHaveLength(1001);
+    expect(flow.snapshot().items.filter(item => item.owed)).toHaveLength(0);
+  } finally { flow.dispose(); }
+});

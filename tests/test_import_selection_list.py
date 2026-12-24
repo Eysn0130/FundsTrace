@@ -120,6 +120,10 @@ def test_an_archive_read_as_batches_is_owed_until_every_batch_was_committed(case
     imports.commit(case, parts[0]["import_id"], body(parts[0], material_group_id=GROUP))
     poll(case, parts[0]["import_id"])
     imports.recover_interrupted()
+    # While the start-up redo still has the first batch, the others are owed all the same.
+    db.x("update import_sessions set stage='parsing' where import_id=?", [parts[0]["import_id"]])
+    assert [(item["name"], item["state"]) for item in queue.pending(case)["items"]] == [("big.zip", "partial"), ("b.csv", "missing")]
+    db.x("update import_sessions set stage='done' where import_id=?", [parts[0]["import_id"]])
     owed = queue.pending(case)["items"]
     assert [(item["name"], item["state"]) for item in owed] == [("big.zip", "partial"), ("b.csv", "missing")]
     assert owed[0]["import_ids"] == [part["import_id"] for part in parts]

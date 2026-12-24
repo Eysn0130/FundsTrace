@@ -58,7 +58,8 @@ def record(case_id, group_id, entries):
                 db.x("insert into import_intake_files(entry_id,case_id,ordinal,relative_name,size_bytes,modified_ms) "
                      "values (?,?,?,?,?,?)",
                      [entry_id, cid, ordinal, file["relative_name"], int(file["size_bytes"]), file.get("modified_ms")])
-        return _view(cid, "group_id=?", [group_id], finished=True)
+        positions = [entry["position"] for entry in entries]
+        return _view(cid, f"group_id=? and position in ({','.join('?' * len(positions))})", [group_id, *positions], finished=True)
 
 
 def _entry(cid, entry_id):
@@ -121,7 +122,13 @@ def pending(case_id):
 
 
 def _view(cid, where, params, *, finished):
-    entries = db.q_raw(f"select * from import_intake_entries where case_id=? and state<>'removed' and {where} "
+    # Lines every session of which was committed are left out in the query itself: a case keeps them for good.
+    owed = "" if finished else (" and (not exists (select 1 from import_intake_sessions b where b.entry_id=e.entry_id) or exists ("
+                                "select 1 from import_intake_sessions b join import_sessions s on s.import_id=b.import_id "
+                                "and s.case_id=b.case_id where b.entry_id=e.entry_id and s.stage in ('ready','parsing','importing'))"
+                                " or not exists (select 1 from import_intake_sessions b join import_sessions s on "
+                                "s.import_id=b.import_id and s.case_id=b.case_id where b.entry_id=e.entry_id))")
+    entries = db.q_raw(f"select * from import_intake_entries e where case_id=? and state<>'removed' and {where}{owed} "
                        "order by created_at,group_id,position", [cid, *params])
     items = []
     for entry in entries:
@@ -133,8 +140,8 @@ def _view(cid, where, params, *, finished):
         # by the start-up redo, or failed in the import records, where it already answers for itself. An archive
         # read as several batches is owed until each batch was committed: the rest wait in the import records.
         state = "missing" if not stages or all(stage == "ready" for stage in stages) else \
-            "working" if any(stage in ("parsing", "importing") for stage in stages) else \
-            "partial" if any(stage == "ready" for stage in stages) else "settled"
+            "partial" if any(stage == "ready" for stage in stages) else \
+            "working" if any(stage in ("parsing", "importing") for stage in stages) else "settled"
         if state == "settled" and not finished:
             continue
         files = db.q_raw("select relative_name,size_bytes,modified_ms from import_intake_files where entry_id=? order by ordinal",
