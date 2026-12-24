@@ -1349,7 +1349,8 @@ def verify():
     source = Path(os.environ["FUND_DATA_DIR"])
     fixture = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     check("no-license", not (source / "license.dat").exists())
-    connection = duckdb.connect(str(source / "fund.duckdb"), read_only=True)
+    connection = duckdb.connect(str(source / "fund.duckdb"), read_only=True,
+                                config={"disabled_optimizers": "statistics_propagation"})
     try:
         cases = connection.execute("select id,name from cases").fetchall()
         empty = int(fixture["emptyCaseId"])

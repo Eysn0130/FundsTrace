@@ -7,8 +7,9 @@ import shutil
 import subprocess
 import sys
 
-import duckdb
 import pytest
+
+from app import duckdb_engine
 
 
 def _probe(root, step, change=None):
@@ -23,7 +24,7 @@ def _probe(root, step, change=None):
 
 
 def _amounts(root):
-    with duckdb.connect(str(Path(root) / "data" / "fund.duckdb"), read_only=True) as db:
+    with duckdb_engine.connect(str(Path(root) / "data" / "fund.duckdb"), read_only=True) as db:
         rows = db.execute("""select s.sha256,r.member_path,r.source_row,f.amount,f.currency,f.balance
             from flow_sources x join flows f on f.case_id=x.case_id and f.id=x.flow_id
             join import_sources s on s.case_id=x.case_id and s.source_id=x.source_id
