@@ -387,10 +387,11 @@ class DecisionQueue:
             return reason == "run_budget_exhausted" or (
                 reason == "runtime_failed" and self._unstarted.get(item.key, 0) <= _STARTS)
 
-    def opened(self, case_id, canvas_id, revision):
-        """This canvas of the case was read. The first read of an analysis revision feeds the case; a repeated
-        one only puts what is left of it first."""
-        case_id, seen = int(case_id), (int(canvas_id), revision)
+    def opened(self, case_id, canvas_id, state):
+        """This canvas of the case was read. `state` is its analysis revision and which records are on it: tracing
+        puts more there without a new revision. The first read of a state feeds the case, also while an earlier
+        one is still being listed; a repeated one only puts what is left of it first."""
+        case_id, seen = int(case_id), (int(canvas_id), state)
         with self._cond:
             if self._opened.get(case_id) == seen:
                 if case_id in self._feeding:
@@ -894,11 +895,11 @@ def source_changed(case_id):
         queue.source_changed(case_id)
 
 
-def opened(app, case_id, canvas_id, revision):
+def opened(app, case_id, canvas_id, state):
     """A canvas was read. Only lists the case for the worker; whatever goes wrong here, the canvas is shown."""
     try:
         _load_domains()
-        for_app(app).opened(case_id, canvas_id, revision)
+        for_app(app).opened(case_id, canvas_id, state)
     except Exception as error:
         _log.error("2+1 feed failed: %s", type(error).__name__)
 

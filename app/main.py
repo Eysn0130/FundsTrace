@@ -789,7 +789,7 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
             result = _graph(case_id, canvas_id)
     if books is None and decisions.runtime_present(app.state):
         from .services.decisions import queue
-        queue.opened(app, case_id, canvas_id, result.get("analysis_revision"))
+        queue.opened(app, case_id, canvas_id, (result.get("analysis_revision"), result.get("membership_digest")))
     headers = {"Cache-Control": "no-store", "Vary": "X-FundsTrace-Graph, Accept"}
     if stream:
         return StreamingResponse(graph_transfer.stream_rows(result),

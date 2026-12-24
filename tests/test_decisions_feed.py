@@ -1,6 +1,8 @@
 """Undecided positions reach the 2+1 queue without a card. Synthetic only, no model process."""
 import time
 
+import pytest
+
 from app import db
 from app.services.decisions import calibration, gates, queue as decision_queue, registry, review
 from app.services.decisions.queue import Decision, Evidence, Pending
@@ -432,3 +434,65 @@ def test_models_that_cannot_say_what_they_run_are_looked_at_again(monkeypatch, m
     while not domain.answered:
         assert time.monotonic() < deadline
         time.sleep(0.01)
+
+
+@pytest.mark.parametrize("frame", [None, "rows-v1"])
+@pytest.mark.parametrize("direction", ["source", "target"])
+def test_whatever_is_traced_feeds_the_case_when_the_canvas_is_read_again(
+        monkeypatch, client, make_case, make_queue, direction, frame):  # noqa: F811
+    from test_proven_destinations import A, B, C, imported
+    from test_trace_proof_grades import ledger
+    case_id = make_case("Synthetic traced case")
+    imported(client, case_id, ledger(500, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                                     ("2026-05-01 10:00:00", C, "出", "20.01"), balances=True), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": case_id, "account": A}).raise_for_status()
+    domain, runtime = Pairs(monkeypatch, names(1)), Runtime()
+    domain.queue = queue = make_queue(runtime)
+    monkeypatch.setattr(client.app.state, "model_runtime", runtime, raising=False)
+    monkeypatch.setattr(client.app.state, "decision_queue", queue, raising=False)
+    token = [None]
+
+    def read():
+        headers = {"X-FundsTrace-Graph": frame + (":" + token[0] if token[0] else "")} if frame else {}
+        found = client.get("/api/graph", params={"case_id": case_id}, headers=headers)
+        assert found.status_code == 200
+        token[0] = found.json().get("_frame", {}).get("token")
+        return found.json()
+    revision = read()["analysis_revision"]
+    assert queue.wait_idle(20) and domain.lists == 1
+    into, out = (db.q_raw("select id from flows where case_id=? and amount::varchar like ?", [case_id, amount + "%"])[0]["id"]
+                 for amount in ("100.03", "20.01"))
+
+    def traced(record):
+        client.post("/api/track/bulk", json={"case_id": case_id, "canvas_id": 0, "flow_ids": [record],
+                                             "direction": direction, "x": 1}).raise_for_status()
+    # Nothing calls the review route for a source, nor where there is no ticket.
+    record = out if direction == "source" else into
+    traced(record)
+    assert read()["analysis_revision"] == revision
+    assert queue.wait_idle(20) and domain.lists == 2
+    read()
+    assert queue.wait_idle(20) and domain.lists == 2
+    # Undone while it is still being listed: that is listed once more, and reads as listing from the start.
+    with monkeypatch.context() as held:
+        held.setattr(db, "_busy", True)
+        client.request("DELETE", "/api/track", json={"case_id": case_id, "canvas_id": 0, "flow_ids": [record]}).raise_for_status()
+        read()
+        assert queue.state(case_id)["listing"] is True
+    assert queue.wait_idle(20) and domain.lists == 3
+
+
+def test_a_canvas_that_changes_while_it_is_listed_is_listed_again(monkeypatch, make_queue, make_case):  # noqa: F811
+    domain, case_id = Pairs(monkeypatch, names(1)), make_case()
+    domain.queue = queue = make_queue(Runtime())
+    pending = domain.pending
+
+    def overtaken(case, canvas):
+        found = pending(case, canvas)
+        if domain.lists == 1:
+            domain.positions.append("group:traced")
+            queue.opened(case, 0, ("revision", "after"))
+        return found
+    decision_queue.register_feed("pair", overtaken, domain.ask, lambda: ("q1",))
+    queue.opened(case_id, 0, ("revision", "before"))
+    assert queue.wait_idle(20) and domain.lists == 2 and domain.answered == ["group:0", "group:traced"]
