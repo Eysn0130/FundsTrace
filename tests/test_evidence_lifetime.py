@@ -5,6 +5,7 @@ import io
 import json
 import time
 import weakref
+import zipfile
 
 import pytest
 
@@ -79,6 +80,38 @@ def test_parsed_cells_are_released_before_interpreting_the_next_record(monkeypat
         plan = table_import.parse(source(round_trip())[0], suffix=".csv", profile=table_import.EVIDENCE_PROFILE)
         assert calls == 3 and len(plan["rows"]) == 2
         assert all(reference() is None for reference in references)
+
+
+def test_the_row_kept_for_the_balance_holds_no_other_source_cell(monkeypatch):
+    # An archive member is read by the balance of the row above (F82): only its known columns may outlive it.
+    read, interpret = table_import._csv, table_import._interpret_candidates
+    references, alive = [], []
+
+    def observe_read(*args, **kwargs):
+        sheets = read(*args, **kwargs)
+        for sheet in sheets:
+            unused = sheet["rows"][0].index("合成备用列")
+            for row in sheet["rows"][1:]:
+                row[unused] = SourcePath(row[unused])
+                references.append(weakref.ref(row[unused]))
+        return sheets
+
+    def observe_interpret(*args, **kwargs):
+        alive.append(sum(reference() is not None for reference in references))
+        return interpret(*args, **kwargs)
+
+    rows = [["交易卡号", "交易时间", "收付标志", "交易金额", "交易余额", "对手账号", "合成备用列"],
+            *[["SYN-A", f"2026-01-0{n} 10:00:00", "进", "1.00", f"{n}.00", "SYN-B", f"synthetic {n}"] for n in range(1, 6)]]
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        archive.writestr("合成明细.csv", "\n".join(map(",".join, rows)))
+    monkeypatch.setattr(table_import, "_csv", observe_read)
+    monkeypatch.setattr(table_import, "_interpret_candidates", observe_interpret)
+    with without_cycle_collection():
+        plan = table_archive.parse(io.BytesIO(packed.getvalue()), profile=table_archive.PROFILE, structure_reading=True)
+    assert len(plan["rows"]) == 5
+    # Each row finds itself and the rows not read yet.
+    assert alive == [5, 4, 3, 2, 1]
 
 
 def test_cancellation_check_releases_consumed_source_cells(monkeypatch):

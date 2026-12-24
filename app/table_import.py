@@ -3163,6 +3163,7 @@ def _entry_cells(row, candidates):
     """A transaction row kept for the rows below it: its cells in the region's known columns only.
 
     A whole kept row would hold every other source cell of it in memory too.
+    Read it with the same candidates: whoever changes them drops the kept row first.
     """
     known = {place for items in candidates.values() for item in items
              for place in (item.get("index"), *(item.get("owner_name_anchor_indices") or ()))}
