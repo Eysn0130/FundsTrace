@@ -227,7 +227,6 @@ def test_a_form_is_read_row_by_row(tmp_path, make):
     ("有下列情形之一的，本合同终止：\n1. 乙方已被注销；\n2. 货款被冻结；\n3. 乙方提供虚假材料。", None),
     ("经向银行、乙方核实，以下情况均不属实，具体为：\n1. 货款已退回；\n2. 合同已解除。",
      "经向银行、乙方核实，以下情况均不属实，具体为：1. 货款已退回；2. 合同已解除。"),
-    ("附件清单\n1. 合同 QH-HT-90\n货款于5月8日被银行退回。", "货款于5月8日被银行退回。"),
     ("有下列情形之一的，甲方可以解除合同：\n1. 乙方已被注销；\n2. 乙方失联；\n3. 货款被冻结。", None),
     ("问：货款是否已退回？\n答：没有退回。", None),
     ("问：货款后来怎么样？\n答：被银行退回了。", "问：货款后来怎么样？答：被银行退回了。"),
@@ -294,3 +293,10 @@ def test_an_answer_is_about_the_contract_of_its_question(asked):
 def test_a_list_ends_where_its_items_end(tail):
     found = left_out(PAID, (("", f"{PAID}\n{tail}"),))
     assert len(found) == 1 and "货款于5月8日被银行退回。" in found[0][2] and "解除" not in found[0][2]
+
+
+def test_a_section_on_the_sources_leaves_the_next_headings_alone():
+    blocks = tuple((f"第 {n} 段", text) for n, text in enumerate(
+        ["一、核查依据", "根据银行回单核对。", "二、合同 QH-HT-93", PAID, "三、合同 QH-HT-94", "货款已付清。", "货款于5月8日被银行退回。"], 1))
+    assert left_out(PAID, blocks) == []
+    assert left_out("合同 QH-HT-94 货款已付清。", blocks) == [("QH-HT-94", "第 7 段", "货款于5月8日被银行退回。")]

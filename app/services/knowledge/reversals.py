@@ -57,7 +57,7 @@ _WHOLE = re.compile(r"(?:[^。！？!?]|[!?](?!\s|$|[\u4e00-\u9fff]))+[。！？
 _LEAD = re.compile("(?:以下|下列|如下|均|是否)[^。；;]*[:：]")
 # "下列事项均不存在：" and "有下列情形之一的…：" turn every numbered item below them.
 _TURNS = re.compile("(?:均|不|未(?!尽)|无|没有|否|情形|条件|可以|有权|应|如(?!下)|若)[^，,。]*[:：]$|"
-                    "(?:下列|以下)[^。:：]*(?:之一|均|都|未|不)[^。]*[:：]$|(?:如|若|发生|出现|有|未|没有|并无)[^，,。]{0,8}(?:下列|以下)[^。]*[:：]$")
+                    "(?:下列|以下)[^。:：]*(?:之一|均|都|未|不)[^。]*[:：]$|(?:如|若|发生|出现|未|没有|并无)[^，,。]{0,8}(?:下列|以下)[^。]*[:：]$")
 _ITEM = re.compile(r"\s*(?:[（(]?(?:\d+|[一二三四五六七八九十]+)[.、)）]|[-*+•])")
 _DANGLES = re.compile("(?:未|没有?|不|无|并非|拒绝|不同意|被|将|把|向|对|于|的|和|与|及|[、，,])$")
 _PAGE_MARK = re.compile(r"\s*(?:[-—]+\s*\d+\s*[-—]+|第\s*\d+\s*页(?:[，,\s]*共\s*\d+\s*页)?|\d+\s*/\s*\d+)\s*")
@@ -149,7 +149,7 @@ def _table(rows):
 def _sentences(blocks):
     """(where, as written, to be read) for every whole sentence and table row."""
     lines = [(where, line) for where, text in blocks for line in text.splitlines() if not _PAGE_MARK.fullmatch(line)]
-    result, rows, table, held, listed, last, listing = [], [], None, None, False, "", False
+    result, rows, table, held, listed, last = [], [], None, None, False, ""
 
     def flush():
         nonlocal held, listed, rows
@@ -206,9 +206,7 @@ def _sentences(blocks):
         if listed or not line.strip() or _heading(line):
             flush()
             if _heading(line):
-                listing = bool(re.search("附件|依据|参考", line)) or listing and bool(_ITEM.match(line))
-                if not listing:
-                    result.append((where, "", line))  # Never shown, but it says which contract follows. One in a list of papers does not.
+                result.append((where, "", line))  # Never shown, but it says which contract follows.
             if not line.strip() or _heading(line):
                 continue
         # The page broke the line, not the sentence; a paragraph of a Word file is whole.
