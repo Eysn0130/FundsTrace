@@ -752,3 +752,48 @@ def test_a_scale_of_pieces_is_not_yuan_beside_goods(word):
 @pytest.mark.parametrize("word", ["块", "万"])
 def test_a_measure_in_the_column_says_it_counts_goods(word, other):
     assert booked(unit_book([("支", "3", word, ""), ("支", "2", other, "")], PLAIN)) == ["3.00", "2.00"]
+
+
+HEADED = ("交易时间", "本方账号", "对方账号", "收付方向", "交易金额(万元)", "编号", "账户余额")
+
+
+@pytest.mark.parametrize("headers,word", [(None, "万元"), (HEADED, "")])
+@pytest.mark.parametrize("figures,expected", [
+    (("97", "95", "99"), ["970000.00", "950000.00", "990000.00"]),
+    (("970000", "950000", "990000"), ["970000.00", "950000.00", "990000.00"]),
+    # Nothing closes, or there is one row: the cell stays in the source, no balance is made of it.
+    (("97", "80", "20"), [None] * 3), (("97",), [None])])
+def test_a_balance_beside_amounts_in_another_unit_is_what_its_steps_prove(headers, word, figures, expected):
+    rows = [(*row, word, figure) for row, figure in zip([("支", "3"), ("支", "2"), ("收", "4")], figures)]
+    plan = unit_book(rows, headers) if headers else unit_book(rows)
+    assert booked(plan) == ["30000.00", "20000.00", "40000.00"][:len(rows)] and balances(plan) == expected
+
+
+@pytest.mark.parametrize("heading,cell", [("账户余额(元)", "970000"), ("账户余额(万元)", "97")])
+def test_a_balance_that_names_its_unit_needs_no_proof(heading, cell):
+    for headers, word in (((*HEADED[:4], "交易金额", "金额单位", heading), "万元"), ((*HEADED[:6], heading), "")):
+        assert balances(unit_book([("支", "3", word, cell)], headers)) == ["970000.00"]
+
+
+def test_rows_in_yuan_keep_their_balance_beside_an_open_one():
+    plan = unit_book([("支", "3", "元", "97"), ("支", "2", "万元", "80"), ("支", "4", "元", "50")])
+    assert booked(plan) == ["3.00", "20000.00", "4.00"] and balances(plan) == ["97.00", None, "50.00"]
+
+
+@pytest.mark.parametrize("mark", ["¥{}", "￥{}", "CNY{}", "CNY {}", "{}RMB"])
+def test_a_balance_in_yuan_says_what_a_marked_amount_beside_another_unit_is(mark):
+    headers = (*HEADED[:4], "交易金额", "金额单位", "账户余额(元)")
+    rows = [("支", mark.format(30000), "万元", "970000"), ("支", mark.format(20000), "万元", "950000"), ("支", "3", "万元", "920000")]
+    plan = unit_book(rows, headers)
+    assert booked(plan) == ["30000.00", "20000.00", "30000.00"]
+    assert balances(plan) == ["970000.00", "950000.00", "920000.00"]
+    assert ["balance_chain_basis" in record["details"] for record in plan["records"] if record["disposition"] == "accepted"] == [True, True, False]
+
+
+@pytest.mark.parametrize("heading,figures", [
+    # The unit cell stands: the balances move by 万元, tell nothing, or do not say what they are in themselves.
+    ("账户余额(元)", ("970000", "950000")), ("账户余额(元)", ("970000", "1")), ("账户余额", ("97", "95")), ("账户余额(元)", ("", ""))])
+def test_a_marked_amount_keeps_the_unit_written_beside_it(heading, figures):
+    headers = (*HEADED[:4], "交易金额", "金额单位", heading)
+    plan = unit_book([("支", mark, "万元", figure) for mark, figure in zip(("¥3", "¥2"), figures)], headers)
+    assert booked(plan) == ["30000.00", "20000.00"]

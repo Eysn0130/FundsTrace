@@ -369,16 +369,28 @@ def _unit_heading(cell, profile):
     return fields, "" if source._source_currency(word) == "CNY" else source._unit_word(word)
 
 
+def _own_unit(item):
+    """Whether the heading of this money column writes a unit other than yuan."""
+    return item.get("unit") in source._UNIT and item.get("factor") not in (None, 1)
+
+
 def _balance_scale(candidates, rows, units):
     """"yuan" or "unit" where the balances run in yuan, or in the unit of their row, beside amounts measured by the
-    unit columns ``units`` ({money field: column}); None where no step tells, or steps tell both.
+    unit columns ``units`` ({money field: column}) or by their own headings; None where no step tells, or steps tell both.
 
     A step is two rows of one account next to each other. A row whose unit is blank or not read still lets the
-    other's amount close the balances in yuan."""
+    other's amount close the balances in yuan. So does a second amount without a unit column that writes the first
+    one's yuan: beside 123 分 and an income of 1.23, the columns without a unit are in yuan."""
     def exact(row, item):
         """The cell's number: beside amounts in 万元 it may have more than two decimals."""
         value = source._money(source._value(row, item), {**item, "factor": item["factor"] * 10000} if item["factor"] else item)[0]
         return None if value is None else value / 10000
+    def factor_of(row, field):
+        place = units.get(field)
+        if place is None:
+            return next((item["factor"] for item in candidates.get(field, ()) if _own_unit(item)), None)
+        word = source._unit_word(source._raw(row[place]) or "") if place < len(row) else ""
+        return source._UNIT.get(word if word in source._UNIT else source._short_unit(word))
     [balance] = candidates["balance"]
     own = [item for name in ("self_account", "self_card") for item in candidates.get(name, ())]
     closing, before = {"yuan": 0, "unit": 0}, {}
@@ -386,11 +398,14 @@ def _balance_scale(candidates, rows, units):
         written = exact(row, balance)
         moved = [(abs(value), field, item) for field in _MOVEMENT for item in candidates.get(field, ())
                  if (value := exact(row, item))]
+        told = [value * (factor_of(row, field) or 1) for value, field, _item in moved if (factor_of(row, field) or 1) != 1]
+        if written is not None and any(value in told for value, field, item in moved
+                                       if field not in units and item.get("unit") == "元/默认基础单位"):
+            closing["yuan"] += 1
         if written is None or len(moved) != 1:
             continue
         [(amount, field, item)] = moved
-        place = units.get(field)
-        factor = source._UNIT.get(source._unit_word(source._raw(row[place]) or "")) if place is not None and place < len(row) else None
+        factor = factor_of(row, field)
         moves = None if factor is None else amount * (factor if item.get("unit") == "元/默认基础单位" else 1)
         account = tuple(source._text(source._value(row, item)) for item in own)
         last, last_factor, last_moves = before.get(account, (None, None, None))
@@ -406,6 +421,42 @@ def _balance_scale(candidates, rows, units):
             closing["yuan" if yuan else "unit"] += 1
     told = [scale for scale, steps in closing.items() if steps]
     return told[0] if len(told) == 1 else None
+
+
+# ¥30000, CNY 30000, 30000RMB: the mark names the currency; whether the figure is in yuan its row's unit cell says.
+MARKED = re.compile(r"(?:[¥￥]|cny|rmb)\s*[-+]?[0-9.,]+|[-+]?[0-9.,]+\s*(?:cny|rmb)", re.I)
+
+
+def _marked_in_yuan(candidates, rows, units):
+    """Whether amounts written ¥30000 beside 万元 are yuan: balances whose own heading writes 元 move by the figure
+    itself in at least one step, and by the figure in its unit in none."""
+    if [item.get("unit") for item in candidates.get("balance", ())] != ["元"]:
+        return False
+    [balance] = candidates["balance"]
+    own = [item for name in ("self_account", "self_card") for item in candidates.get(name, ())]
+    plain, before = 0, {}
+    for row in rows:
+        written = source._money(source._value(row, balance), balance)[0]
+        moved = [(abs(value), field, item) for field in _MOVEMENT for item in candidates.get(field, ())
+                 if (value := source._money(source._value(row, item), item)[0])]
+        if written is None or len(moved) != 1:
+            continue
+        [(amount, field, item)] = moved
+        place = units.get(field)
+        factor = source._UNIT.get(source._unit_word(source._raw(row[place]) or "")) if place is not None and place < len(row) else None
+        marked = factor not in (None, 1) and MARKED.fullmatch(source._text(source._value(row, item)).strip()) is not None
+        account = tuple(source._text(source._value(row, item)) for item in own)
+        last = before.get(account)
+        before[account] = written, amount, factor, marked
+        if last is None:
+            continue
+        moves = {abs(written - last[0])}
+        for value, scale, sign in ((amount, factor, marked), last[1:]):
+            if sign:
+                if value * scale in moves:
+                    return False
+                plain += value in moves
+    return plain > 0
 
 
 def _measures_money(posted, spoken, headers, candidates):
@@ -433,8 +484,8 @@ def blank_units(candidates, headers, rows, profile, seen):
     are ten thousand times apart. So where the column, its heading or a line of the table writes any other unit, the
     blank ones wait. Where it writes yuan alone they are yuan, and a column blank throughout, under a heading that
     names no unit, is no unit column at all. A column headed 单位 or 计量单位 is the unit column of every amount
-    without one of its own where it measures money (``_measures_money``). It does not say whether the balance is in it
-    too: one whose heading writes no unit is read in the scale its own steps show; where they show none it is left empty (``scale_open``:
+    without one of its own where it measures money (``_measures_money``). No unit column of an amount, 金额单位
+    included, says whether the balance is in it too: one whose heading writes no unit is read in the scale its own steps show; where they show none it is left empty (``scale_open``:
     the unit column) in every row that does not write yuan. The pages of ``rows`` that print these ``headers`` again are read as one table, once for all in ``seen``."""
     if unit_statement_reading.version() < 3:
         return candidates
@@ -442,7 +493,8 @@ def blank_units(candidates, headers, rows, profile, seen):
                for field, items in candidates.items() if field.endswith("_unit") and field[:-5] in _MONEY}
     given = {item.get("index") for items in candidates.values() for item in items}
     general = {index: named for index, cell in enumerate(headers) if index not in given and (named := _unit_heading(cell, profile))}
-    if not any(columns.values()) and not general:
+    own_unit = [item for field in _MOVEMENT for item in candidates.get(field, ()) if _own_unit(item) and not columns.get(field + "_unit")]
+    if not any(columns.values()) and not general and not (own_unit and candidates.get("balance")):
         return candidates
     heading = tuple(source._text(cell) for cell in headers)
 
@@ -481,7 +533,7 @@ def blank_units(candidates, headers, rows, profile, seen):
                     continue
                 spoken.setdefault(index, set()).add((word, raw))
         seen[heading] = {"spoken": spoken, "posted": posted}
-    read, found, plain = seen[heading], dict(candidates), set()
+    read, found = seen[heading], dict(candidates)
     spoken = {index: {word for word, _raw in words} for index, words in read["spoken"].items()}
     for index, (fields, unit) in general.items():
         words = spoken.get(index, set()) | ({unit} if unit else set())
@@ -491,8 +543,6 @@ def blank_units(candidates, headers, rows, profile, seen):
             for field in fields or _MOVEMENT:
                 # 金额单位 beside split amounts does not say which of them it measures: they wait (_financial_candidates).
                 if (candidates.get(field) or field == "amount" and fields) and not columns.get(field + "_unit"):
-                    if not fields:
-                        plain.add(field)
                     found[field + "_unit"] = [*found.get(field + "_unit", ()), {
                         "index": index, "factor": Decimal(1), "unit": unit or "元/默认基础单位", "basis": "unit_column_content",
                         # 金额单位(美元), 金额单位(百万元): no word in a cell makes that yuan.
@@ -508,19 +558,30 @@ def blank_units(candidates, headers, rows, profile, seen):
             found[field] = [{**item, "blank_yuan": yuan, "words": tuple(sorted(words))} for item in found[field]]
         else:
             del found[field]
-    measured = {field: found[field + "_unit"] for field in plain
+    single = {field: found[field + "_unit"][0]["index"] for field in _MOVEMENT if len(found.get(field + "_unit", ())) == 1}
+    if single:
+        if "marked" not in read:
+            read["marked"] = _marked_in_yuan(candidates, below(), single)
+        if read["marked"]:
+            for field in single:
+                found[field + "_unit"] = [{**item, "marked_yuan": True} for item in found[field + "_unit"]]
+    measured = {field: found[field + "_unit"] for field in _MOVEMENT
                 if any(item.get("blank_yuan") is False for item in found.get(field + "_unit", ()))}
     open_scale = [item for name in ("balance", "balance_before") if not found.get(name + "_unit")
                   for item in found.get(name, ()) if item.get("unit") == "元/默认基础单位"]
-    if measured and open_scale:
+    if (measured or own_unit) and open_scale:
         if "balance" not in read:
             read["balance"] = (_balance_scale(candidates, below(), {field: items[0]["index"] for field, items in measured.items()})
-                               if len(found.get("balance", ())) == 1 and all(len(items) == 1 for items in measured.values()) else None)
+                               if len(found.get("balance", ())) == 1 and all(len(items) == 1 for items in measured.values())
+                               and not (measured and own_unit) and len({item["factor"] for item in own_unit}) < 2 else None)
         if read["balance"] != "yuan":
             for name in ("balance", "balance_before"):
                 if not found.get(name) or found.get(name + "_unit"):
                     continue
-                if read["balance"] == "unit" and len({items[0]["index"] for items in measured.values()}) == 1:
+                if read["balance"] == "unit" and own_unit:
+                    # 交易金额(万元) beside 账户余额, and the balances run in 万元.
+                    found[name] = [{**item, "unit": own_unit[0]["unit"], "factor": own_unit[0]["factor"]} for item in found[name]]
+                elif read["balance"] == "unit" and len({items[0]["index"] for items in measured.values()}) == 1:
                     found[name + "_unit"] = next(iter(measured.values()))
                 else:
                     places = tuple(sorted({item["index"] for items in measured.values() for item in items}))
