@@ -620,3 +620,20 @@ def test_a_reversal_of_money_owed_keeps_its_flag_where_a_day_holds_several_rows(
         assert [(row[0], row[-1]) for row in found] == [("out", None), ("out", "direction")]
     else:
         assert [row[0] for row in found] == ["out" if owed > 0 else "in" for _, owed in cells]
+
+
+@pytest.mark.parametrize("cells", [
+    [("05", 1000), ("05", 1000), ("05", 1000), ("05", 1000), ("05", 500), ("05", -200, "冲正"), ("05", 200), ("05", 500)],
+    [("02", 100), ("02", 100), ("02", 100), ("03", -1000, "冲正"), ("04", -1000), ("05", 100)],
+    [("02", 300), ("02", 300), ("02", -300, "冲正"), ("03", -300), ("03", 500), ("03", 500)]])
+def test_equal_amounts_of_one_day_do_not_hide_whose_balance_it_is(cells):
+    """A day's first row may seem to follow its last where the amounts are equal; the rows in their order do not."""
+    head = ["交易日期", "本方卡号", "对方账号", "交易类型", "收付标志", "交易金额", "余额", "摘要"]
+    rows, balance = [], 12000
+    for day, owed, *word in cells:
+        balance += owed
+        rows.append([f"2024-01-{day}", CARD, "SYN-PEER", "消费" if owed > 0 or word else "还款", "出" if owed > 0 else "进",
+                     f"{abs(owed)}.00", f"{balance}.00", *(word or [""])])
+    found = read(head, rows)
+    assert [row[0] for row in found] == ["out" if owed > 0 else "in" for _, owed, *_ in cells]
+    assert "direction" in {row[-1] for row in found}

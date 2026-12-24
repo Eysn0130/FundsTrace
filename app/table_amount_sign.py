@@ -1814,7 +1814,7 @@ def _flags_opposed(books, proven):
         agree = {fact["row"] for fact in ledger if _plain_flag(fact) and not fact.get("reversal") and not fact["refund"]
                  and moved.get(fact["row"]) == {fact["flag"]}}
         reads = (True if verdict in {"owing", "unshown"} else _opposed(against, agree) if verdict in {"question", "rows"} else None)
-        if reads is None and not agree and verdict in {"stand", "rows"}:
+        if reads is None and verdict in {"stand", "rows"}:
             said = {fact["row"]: way == fact["flag"] for fact in ledger
                     if _plain_flag(fact) and not fact.get("reversal") and not fact["refund"]
                     and (way := chain_direction(fact, proven)[0])}
@@ -2025,9 +2025,11 @@ def decide(facts, unlocated):
         regions[fact["path"], fact["header"]].append(fact)
     flagged, opposed = flag_outcomes(books, proven, paired), _flags_opposed(books, proven)
     standing = _standing(facts, unlocated, proven)
-    # The ledgers in which another written flag can be held against the balances.
-    witnessed = {_ledger(fact) for fact in facts if _plain_flag(fact) and not fact.get("reversal")
-                 and not fact["refund"] and chain_direction(fact, proven)[0]}
+    # The ledgers whose other written flags bear the balances out, more of them than deny them.
+    borne = Counter()
+    for fact in facts:
+        if _plain_flag(fact) and not fact.get("reversal") and not fact["refund"] and (way := chain_direction(fact, proven)[0]):
+            borne[_ledger(fact)] += 1 if way == fact["flag"] else -1
     for region, members in regions.items():
         card = _card_region(members)
         # One status code on every row tells none from another: the first that counts asks what it means.
@@ -2230,9 +2232,9 @@ def decide(facts, unlocated):
             if fact.get("reversal") and fact["flag"]:
                 # A reversal without its original moves as the balances say, else by its flag, which a minus turns.
                 # Balances the other flags deny, too few to say whose they are, prove nothing against this one, and
-                # a balance no other flag bears out turns it only with a question.
+                # a balance the other flags do not bear out turns it only with a question.
                 stated = _read(fact, majorities)
-                if doubt or direction and direction != stated and _ledger(fact) not in witnessed:
+                if doubt or direction and direction != stated and borne[_ledger(fact)] <= 0:
                     doubt = REVERSAL_REASON
                 outcomes[key] = ("direction", direction, basis, False, doubt) if direction and turn is not False else (
                     "direction", stated, "explicit_direction", False, doubt)
