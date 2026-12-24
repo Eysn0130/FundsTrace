@@ -684,17 +684,20 @@ class ModelRuntime:
     def facts(self):
         """Read-only facts for the review receipt. `build` is the pinned release
         whether or not a model has started, so a new release invalidates old receipts.
-        The backend is the one a review uses here (`_review_device`)."""
+        The backend is the one a review uses here (`_review_device`). Where the built-in check of the first
+        answers found a difference, `unchecked` holds the facts without it: it can move a review to the adapter."""
         self._select_device()
-        return self._facts(self._review_device())
+        facts = self._facts(self._review_device())
+        return ({**facts, "unchecked": self._facts(self._review_device(False), False)}
+                if "answers_differ" in facts else facts)
 
-    def _review_device(self):
+    def _review_device(self, checked=True):
         """The display adapter a review runs on, or None for the CPU. The conversation always has the adapter;
         a review leaves it as soon as a measurement holds on the CPU and not on the adapter's backend."""
         from .decisions import calibration
 
         device = self._device
-        if device is not None and calibration.cpu_reviews_only(self._facts(None), self._facts(device)):
+        if device is not None and calibration.cpu_reviews_only(self._facts(None, checked), self._facts(device, checked)):
             return None
         return device
 
@@ -703,10 +706,10 @@ class ModelRuntime:
         switches = self._device is not None and self._review_device() is None
         return SWITCH_GRACE_SECONDS - CHAT_GRACE_SECONDS if switches else 0
 
-    def _facts(self, device):
+    def _facts(self, device, checked=True):
         with self._state:
             builds = {role: process.build for role, process in self._processes.items() if process.build}
-            differ = sorted(role for role, held in self._answers_hold.items() if not held)
+            differ = sorted(role for role, held in self._answers_hold.items() if checked and not held)
         # Part of every calibration: the backend and its split, as with the CPU variants. The adapter itself is
         # only recorded, or no measurement would hold on another user's machine.
         profile = {"backend": "vulkan" if device else "cpu",
