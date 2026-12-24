@@ -70,7 +70,14 @@ def test_a_pair_that_becomes_part_of_a_group_is_decided_again(client, make_case)
     cid, paid, got = _case(client, make_case, ("10:00:11", "10:00:31", "10:00:51"))
     _fold(cid, paid, got, "120s")
     trace(client, cid, str(paid[2]["id"]))
-    drawn = set(graph(client, cid)["tracked_ids"])
+    anchor = str(paid[2]["id"])
+
+    def dot():
+        [found] = graph(client, cid)["trace_pending"]
+        assert (found["anchor_id"], found["direction"]) == (anchor, "target")
+        return found["reason"]
+    # Read from the receipt it is folded with, beside two others of its amount.
+    assert dot() == "reverse_ambiguous"
     with db.transaction():
         watched = tracing.watch(cid)
         try:
@@ -78,6 +85,4 @@ def test_a_pair_that_becomes_part_of_a_group_is_decided_again(client, make_case)
             tracing.follow_rest(cid, watched)
         finally:
             tracing.unwatch()
-    anchor = int(paid[2]["id"])
-    assert len(drawn) == 2 and set(graph(client, cid)["tracked_ids"]) == {anchor}
-    assert graph(client, cid)["trace_pending"] == [{"anchor_id": str(anchor), "direction": "target", "reason": "order_unknown"}]
+    assert dot() == "order_unknown"
