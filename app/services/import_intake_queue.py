@@ -39,6 +39,7 @@ FREE_RESERVE = 1024 ** 3
 _listed_here = set()  # entries this process listed: another window's running selection, not one a stop left behind
 _incoming = {}  # copies being written by this process: temporary path -> size
 _guard = threading.Lock()
+_admitted = {}  # (entry, ordinal) -> the temporary file of the bytes asked in last; a copy given up has none
 
 
 def _root(create=False):
@@ -60,6 +61,10 @@ def _kept(entry_id, ordinal=None):
 def _drop(entry_id):
     """Give up an entry's kept copy; the rows say so before the files go."""
     db.x("update import_intake_files set stored=false where entry_id=?", [entry_id])
+    with _guard:
+        # Bytes still on their way for it are not kept when they arrive.
+        for key in [key for key in _admitted if key[0] == entry_id]:
+            del _admitted[key]
     shutil.rmtree(_kept(entry_id), ignore_errors=True)
 
 
@@ -285,15 +290,22 @@ def _admit(case_id, entry_id, ordinal):
         except OSError:
             pass
         held = db.q_raw("select coalesce(sum(size_bytes),0) n from import_intake_files where stored")[0]["n"]
-        root = _root(create=True)
         partial = None
+        try:
+            root = _root(create=True)
+            free = shutil.disk_usage(root).free
+        except OSError:
+            root, free = None, 0
         with _guard:
             # Refused only once the older copy is gone for good, outside this transaction.
             room = size <= imports._max_upload and held + sum(_incoming.values()) + size <= STAGED_LIMIT \
-                and shutil.disk_usage(root).free >= 3 * size + FREE_RESERVE
+                and free >= 3 * size + FREE_RESERVE
             if room:
                 partial = root / f"incoming-{uuid.uuid4().hex}"
                 _incoming[str(partial)] = size
+                _admitted[(entry_id, int(ordinal))] = str(partial)
+            else:
+                _admitted.pop((entry_id, int(ordinal)), None)
     if not room:
         raise _unavailable()
     return cid, size, partial
@@ -311,7 +323,12 @@ def _settle(cid, entry_id, ordinal, size, partial, file, written, digest):
         # nor a second copy of the same file can come between the two.
         with db.transaction():
             entry, _mine = _waiting(cid, entry_id)
-            if entry["state"] != "listed":
+            with _guard:
+                latest = _admitted.get((entry_id, int(ordinal))) == str(partial)
+                if latest:
+                    del _admitted[(entry_id, int(ordinal))]
+            # Given up, or other bytes were asked in for it since: these are no longer the file chosen.
+            if entry["state"] != "listed" or not latest:
                 raise _unavailable()
             target = _kept(entry_id, ordinal)
             target.parent.mkdir(exist_ok=True)
@@ -399,11 +416,13 @@ def claim(case_id, entry_id):
                 # as the user's own order.
                 raise ServiceError(409, "import_intake_held", "排在前面的文件还没有导入")
         files = db.q_raw("select ordinal,relative_name,sha256 from import_intake_files where entry_id=? order by ordinal", [entry_id])
+        try:
+            (_kept(entry_id) / "claimed").touch()  # under the same lock as the look above: one reader at a time
+        except OSError:
+            raise ServiceError(409, "import_intake_not_staged", "这个文件需要重新选择") from None
     kept = [(file["relative_name"], _kept(entry_id, file["ordinal"])) for file in files]
     try:
         intact = all(_digest(path) == file["sha256"] for (_name, path), file in zip(kept, files))
-        if intact:
-            (_kept(entry_id) / "claimed").touch()
     except OSError:
         intact = False
     if not intact:

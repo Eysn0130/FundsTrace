@@ -384,20 +384,55 @@ def test_a_file_chosen_again_with_other_bytes_of_the_same_size_is_imported_as_ch
     assert {row["amount"].rstrip("0").rstrip(".") for row in _flows(case)} == {"9"}
 
 
-def test_two_copies_of_one_file_arriving_together_leave_one_whole_copy(case):
+def test_of_two_copies_of_one_file_arriving_together_the_one_asked_in_last_is_kept_whole(case):
     data = _csv("A", "1.00") * 4000
     other = bytes(reversed(data))
     listed = queue.record(case, GROUP, _sized(("a.csv", data)))["items"]
 
     async def both():
-        await asyncio.gather(queue.store(case, listed[0]["entry_id"], 0, _blocks(data, 4096)),
-                             queue.store(case, listed[0]["entry_id"], 0, _blocks(other, 4096)))
-    asyncio.run(both())
+        return await asyncio.gather(queue.store(case, listed[0]["entry_id"], 0, _blocks(data, 4096)),
+                                    queue.store(case, listed[0]["entry_id"], 0, _blocks(other, 4096)), return_exceptions=True)
+    outcomes = asyncio.run(both())
+    refused = [outcome for outcome in outcomes if isinstance(outcome, ServiceError)]
+    assert len(refused) == 1 and refused[0].code == "import_staging_unavailable"
     kept = (queue._root() / listed[0]["entry_id"] / "0").read_bytes()
-    assert kept in (data, other)
+    assert kept == (other if outcomes[0] is refused[0] else data)
     [row] = db.q_raw("select sha256,stored from import_intake_files where entry_id=?", [listed[0]["entry_id"]])
     assert row["stored"] and row["sha256"] == hashlib.sha256(kept).hexdigest()
     assert [item.name for item in queue._root().iterdir()] == [listed[0]["entry_id"]], "no temporary file is left"
+
+
+def _slow(data, gate):
+    async def blocks():
+        yield data[:5]
+        await gate.wait()
+        yield data[5:]
+    return blocks()
+
+
+@pytest.mark.parametrize("meanwhile", ["given up", "chosen again"])
+def test_bytes_still_on_their_way_do_not_come_back_once_their_file_was_given_up_or_chosen_again(client, case, meanwhile):
+    first, last = _csv("A", "1.00"), _csv("A", "9.00")
+    listed = queue.record(case, GROUP, _sized(("a.csv", first)))["items"]
+    entry = listed[0]["entry_id"]
+
+    async def run():
+        gate = asyncio.Event()
+        older = asyncio.create_task(queue.store(case, entry, 0, _slow(first, gate)))
+        await asyncio.sleep(0.05)
+        if meanwhile == "given up":
+            queue.forget(case, [entry], False)
+        else:
+            await queue.store(case, entry, 0, _blocks(last))
+        gate.set()
+        return (await asyncio.gather(older, return_exceptions=True))[0]
+    late = asyncio.run(run())
+    assert isinstance(late, ServiceError) and late.code == "import_staging_unavailable"
+    if meanwhile == "given up":
+        assert not queue.pending(case)["items"][0]["staged"] and not any(queue._root().iterdir())
+    else:
+        _over_v1(client, case, listed[0])
+        assert {row["amount"].rstrip("0").rstrip(".") for row in _flows(case)} == {"9"}
 
 
 def test_a_copy_that_is_not_the_bytes_recorded_is_not_previewed_from(client, case):

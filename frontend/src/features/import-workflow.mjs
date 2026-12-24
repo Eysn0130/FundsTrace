@@ -557,6 +557,12 @@ export function createImportWorkflow(options) {
       const line = fits(true) ?? fits(false);
       if (line) { taken.add(line); again.push({ item, line }); } else fresh.push(item);
     }
+    // A file chosen again is the file as it is now: whatever copy was kept of its line is given up before any of
+    // the new bytes are sent, so that after another stop nothing older is gone on with.
+    if (client.forget && again.length) {
+      const ids = again.map(({ line }) => line.entry.entry_id);
+      for (let start = 0; start < ids.length; start += 1000) await client.forget(ids.slice(start, start + 1000), false);
+    }
     const listed = [];
     for (let start = 0; start < fresh.length; start += 1000) {
       const part = fresh.slice(start, start + 1000);
@@ -573,12 +579,6 @@ export function createImportWorkflow(options) {
         throw failure;
       }
       listed.push(...entries);
-    }
-    // A file chosen again is the file as it is now: whatever copy was kept of its line is given up before any of
-    // the new bytes are sent, so that after another stop nothing older is gone on with.
-    if (client.forget && again.length) {
-      const ids = again.map(({ line }) => line.entry.entry_id);
-      for (let start = 0; start < ids.length; start += 1000) await client.forget(ids.slice(start, start + 1000), false);
     }
     // Only now, with the new files listed, do the lines being replaced give up their place.
     fresh.forEach((item, index) => { item.entry = listed[index]; });
