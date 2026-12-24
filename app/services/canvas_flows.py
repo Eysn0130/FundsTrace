@@ -465,9 +465,11 @@ class Flows:
     def _block(self, db, given):
         facts = self.facts
         scope(db, facts)
-        self.answers = self.paired = self.unsure = False
+        self.answers = self.paired = self.unsure = self.named_alone = False
         given = _settled(self._asked(db, given), facts.own, facts.parties)
         self._checked(db, given)
+        if self.named_alone:
+            facts.objected.add("alone")  # Asked back, the same is read again of the next try.
         if given.get("by") == RETURNED:
             # A pair has one record each way: the own side on one side only would leave half of every pair.
             given = {k: v for k, v in given.items() if k not in ("payer", "payee") or v not in OWN_WORDS}
@@ -558,9 +560,8 @@ class Flows:
 
     def _both(self, given):
         """Who paid whom is settled, or no word of 付 or 收 tells it: the question's own two, or two of the case's own people."""
-        said = [name for name in self.facts.own if name and name in self.facts.question]
-        return self.paired or len([name for name in said if not any(name != one and name in one for one in said)]) > 1 or all(given.get(name, OWN) not in OWN_WORDS and _ours(given[name], self.facts.own, self.facts.parties)
-                                  for name in ("payer", "payee"))
+        return self.paired or canvas_pairs.apart(self.facts.question, self.facts.own) or all(
+            given.get(name, OWN) not in OWN_WORDS and _ours(given[name], self.facts.own, self.facts.parties) for name in ("payer", "payee"))
 
     def _back(self, db, given, told=True):
         """The other direction under the same conditions: one side of a dealing is easily taken for the whole of it."""
@@ -946,7 +947,7 @@ class Flows:
             other = db.execute(_BASE + f""", mine as (select payer_party party from base where {mine[0][0]} union select payee_party from base where {mine[1][0]}),
                 numbers as (select distinct number from party_numbers join mine using(party) where regexp_full_match(number,'{canvas_sums.FULL}')),
                 others as (select distinct party from party_numbers join numbers using(number) where party not in (select party from mine where party is not null))
-                select count(*) from base where {rest} and not ({where}) and ({" or ".join(f"{end} in (select party from others)" for end in ends)})""",
+                select count(*) from base where {rest} and not coalesce(({where}),false) and ({" or ".join(f"{end} in (select party from others)" for end in ends)})""",
                                [*mine[0][1], *mine[1][1], *values, *params]).fetchone()[0]
             if other:
                 notes.append(f"另有 {other} 条流水写的是{_text(person)}的账号，户名却不同，没有计入。")
@@ -965,13 +966,19 @@ class Flows:
         held = frozenset(given) - {"payer", "payee", "party", "money", "by", "order", "limit"}
         # Asked of a day or an amount too, the sum without it is no answer to put first, nor one to stay there.
         wanted = not held and not facts.first if facts.plain else bool(held) and held > facts.held
-        if facts.pair and (wanted or not facts.first) and all(any(value in one or one in value for one in facts.pair) for value in people.values()):
+        def one_of(value, names):
+            return any(value in one or one in value for one in names)
+        payer, payee = facts.pair or ("", "")
+        # Of a question that asks for more, 钱后来转给了谁, the model may have gone on to the next step: only the two
+        # themselves, whichever way round, are put right, or one of them where the question has that one.
+        fits = {"payer": (payer,), "payee": (payee,), "party": facts.pair} if len(people) == 1 and not facts.plain else dict.fromkeys(("payer", "payee", "party"), facts.pair)
+        if facts.pair and (wanted or not facts.first) and all(one_of(value, fits[name]) for name, value in people.items()):
             given = {key: value for key, value in given.items() if key not in ("party", "money")}
             given["payer"], given["payee"] = facts.pair
             if given.get("by") in ("对方", "本方账户"):
                 del given["by"]
         elif facts.alone and not people and "alone" not in facts.objected:
-            facts.objected.add("alone")
+            self.named_alone = True
             side = MONEY.get(given.pop("money", None)) or next((name for name in ("payer", "payee") if name in given), "party")
             given = {**{key: value for key, value in given.items() if key not in ("payer", "payee", "party")}, side: facts.alone}
         self.paired = bool(facts.pair) and (given.get("payer"), given.get("payee")) == facts.pair

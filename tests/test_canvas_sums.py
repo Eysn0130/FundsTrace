@@ -141,7 +141,15 @@ def test_of_three_people_the_model_says_which(two):
     ("林合成付给周测试以外的人多少？", {"payer": "林合成", "by": "对方"}, "林合成 付出共 5 笔"),
     ("除了周测试，本方一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"), ("不算周测试，一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"),
     ("周测试以外的本方账户付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"), ("本案一共付出多少，周测试占多少？", {"payer": "本方"}, "本方 付出共 7 笔"),
-    ("周测试的妻子一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"), ("周测试的账户一共付出多少？", {"payer": "本方"}, "周测试 付出共 2 笔")])
+    ("周测试的妻子一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"), ("周测试妻子一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"),
+    ("周测试公司一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"),
+    # Asked of the money's next step, or of a firm the books do not have: the model's own reading stands.
+    ("林合成转给周测试的钱后来转给了谁？", {"payer": "周测试", "by": "对方"}, "周测试 付出共 2 笔"),
+    ("林合成付给周测试后，他又付给了谁多少？", {"payer": "周测试", "by": "对方"}, "周测试 付出共 2 笔"),
+    ("林合成付给周测试的钱最后去了哪里？", {"payer": "周测试", "by": "对方"}, "周测试 付出共 2 笔"),
+    ("林合成付给周测试的货款用在哪了？", {"payer": "周测试"}, "周测试 付出共 2 笔"),
+    ("林合成转给周测试多少，还剩多少没还？", {"payer": "周测试", "payee": "林合成"}, "周测试 付给 林合成 共 1 笔"),
+    ("周测试的账户一共付出多少？", {"payer": "本方"}, "周测试 付出共 2 笔")])
 def test_what_is_not_said_outright_changes_nothing_the_model_filled_in(two, question, given, said):
     ask = asker(two, question)
     try:
@@ -206,6 +214,71 @@ def test_a_short_number_without_a_name_is_not_the_one_another_book_names(client,
         case_database.release(cid)
 
 
+def test_what_an_account_written_with_another_name_holds_is_told_of_either_side(client, make_case):
+    """Asked by `party`, and in books without a card column, which leave the condition itself unknown."""
+    who, starred = ("6200000000000777", "钱乙"), ("6200000000000777", "钱*")
+    cid = load(client, make_case, [
+        (LIN, "2026-03-04 09:00:00", LIN, starred, "10.00", "CNY"), (LIN, "2026-03-05 09:00:00", starred, LIN, "11.00", "CNY"),
+        (ZHOU, "2026-03-06 09:00:00", ZHOU, who, "20.00", "CNY")])
+    try:
+        for given in {"party": "钱乙"}, {"party": "钱乙", "by": "对方"}:
+            assert "另有 2 条流水写的是钱乙的账号，户名却不同，没有计入。" in asker(cid)(**given)
+    finally:
+        case_database.release(cid)
+
+
+def test_two_own_people_side_by_side_still_have_a_way(two):
+    """甲和乙一共付出: filled in the other way round it is asked back once. Between the two there is no way to tell."""
+    paid, got = list(canvas_flows.MONEY)[:2]
+    for question in ("林合成和周测试一共付出多少钱？", "林合成、周测试一共付出去多少？"):
+        assert "核对条件" in _said(asker(two, question), money=got)
+    for question in ("林合成和周测试之间付了多少钱？", "林合成付给周测试多少？", "林合成可能付给周测试多少？"):
+        assert "核对条件" not in _said(asker(two, question), money=got)
+
+
+def test_the_one_named_is_put_in_again_after_the_program_asked_back(two):
+    ask = asker(two, "一共付给周测试多少钱？")
+    paid, got = list(canvas_flows.MONEY)[:2]
+    if "核对条件" in _said(ask, money=paid):
+        assert first(ask(money=got)).startswith("周测试 收进共 3 笔，合计 CNY 136,000.00")
+    else:
+        pytest.fail("not asked back")
+
+
+def _said(ask, **given):
+    try:
+        return ask(**given)
+    except Exception as error:
+        return str(error)
+
+
+@pytest.fixture
+def four(client, make_case):
+    """Everyone's own ledger is in the case, as on the machine the installed program was tried on: each payment is written twice."""
+    CHEN = "6200000000000106", "戊样例"
+    rows = [("2026-03-02 10:00:00", LIN, ZHOU, "120000.00"), ("2026-03-03 11:00:00", LIN, BING, "30000.50"), ("2026-03-04 16:00:00", LIN, CHEN, "6000.00"),
+            ("2026-03-05 15:00:00", LIN, BING, "19999.50"), ("2026-03-02 14:00:00", ZHOU, BING, "70000.00"), ("2026-03-08 09:00:00", LIN, ZHOU, "8000.00")]
+    cid = load(client, make_case, [(own, when, payer, payee, amount, "CNY") for when, payer, payee, amount in rows for own in (payer, payee)])
+    yield cid
+    case_database.release(cid)
+
+
+def test_no_payment_stands_in_two_rows_under_two_names(four):
+    """What went out, asked of one: the installed program put 林合成付给 3 个对方 over 林合成付给本方 3 个账户, the same payments."""
+    question = "从林合成账户转出的钱，最大的一笔是哪天、给了谁、多少？"
+    whole = [(row["cnt"], Decimal(row["total"])) for row in canvas_totals.all_relation_totals(four)]
+    # Of the six payments five are 林合成's: 70,000.00 went from 周测试 to 丙测试商行.
+    paid = sum(count for count, _ in whole) - sum(count for count, total in whole if total % 70000 == 0), sum(total for _, total in whole if total % 70000)
+    for given in {"payer": "林合成", "order": "金额从大到小", "limit": 1}, {"payer": "林合成", "by": "对方"}, {"payer": "林合成", "by": "本方账户"}:
+        ask = asker(four, question)
+        text = _said(ask, **given)
+        text = ask(**given) if "核对条件" in text else text
+        shown = lines(text)
+        assert (sum(row[3] for row in shown), sum(row[4] for row in shown)) == paid and f"林合成 付出共 {paid[0]} 笔" in first(text), text
+        assert len({row[:3] for row in shown}) == len(shown)
+    assert "| 2026-03-02 10:00:00 | 林合成 | 周测试 | CNY | 120,000.00 |" in asker(four, question)(payer="林合成", order="金额从大到小", limit=1)
+
+
 def test_the_currencies_no_undecided_group_is_in_are_said_to_stay(client, make_case):
     cid = load(client, make_case, [*ROWS, (LIN, "2026-03-20 09:00:00", LIN, ZHOU, "9.00", "HKD")])
     try:
@@ -243,7 +316,8 @@ def test_that_there_is_none_of_what_was_asked_is_said_first(two):
     ("林合成付给周测试的公司多少？", None), ("林合成的老婆付给周测试多少？", None), ("林合成通过丁测试付给周测试多少？", None), ("林合成通过王某付给周测试多少？", None),
     ("王某和林合成付给周测试多少？", None), ("林合成付给周测试一万以下的有多少？", (LIN, ZHOU)), ("林合成没付给周测试钱吗？", None), ("林合成给周测试买了多少？", None),
     ("请问2026年3月5日林合成的账户转给周测试几笔？", (LIN, ZHOU)), ("林合成3月以后付给周测试的货款有多少", (LIN, ZHOU)), ("林合成给了周测试多少钱", (LIN, ZHOU)), ("林合成替周测试付给丁测试多少", None), ("林合成不是付给周测试", None),
-    ("一共付了多少", None), ("", None)])
+    ("林合成转给周测试的钱后来转给了谁？", None), ("林合成付给周测试有限公司多少？", None), ("林合成转给周测试多少，还剩多少没还？", None),
+    ("林合成付给周测试的最后一笔是哪天？", (LIN, ZHOU)), ("一共付了多少", None), ("", None)])
 def test_who_paid_whom_is_read_only_where_it_is_said_outright(two, question, pair):
     from app.services import canvas_pairs
     snap = case_database.snapshot(two)

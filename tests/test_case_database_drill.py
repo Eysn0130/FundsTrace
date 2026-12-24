@@ -266,7 +266,8 @@ def test_confirmed_transfer_both_ledgers_and_a_selection_of_one(client, make_cas
     track(db, cid, effective(db, cid))
     edges = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
     drawn = sum(edge["cnt"] for edge in edges), sum(Decimal(one["amount"]) for edge in edges for one in edge["amount_totals"])
-    assert drawn == (4, Decimal("308.00"))
+    # Written in the files: twice 100.00, the 101.00 that contradicts them, and the 7.00 beside.
+    assert drawn == (4, 2 * Decimal("100.00") + Decimal("101.00") + Decimal("7.00"))
     assert "共 4 笔，合计 CNY 308.00。" in text and "其中 3 条流水的事件判定有冲突，按原流水各自计入，与画布相同，可能重复。" in text
     case_database.release(cid)
 
