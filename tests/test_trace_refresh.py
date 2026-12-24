@@ -5,6 +5,8 @@ the case; a case decided by another rule version is marked too. The canvas
 reports it, and the next start or opening of the case decides it again and
 clears the mark. A restored case is current: a restore is no re-decision.
 """
+import pytest
+
 from app.services import tracing
 from test_proven_destinations import A, B, C, D, E, graph, imported, rows_by, statement, trace
 
@@ -576,3 +578,29 @@ def test_an_asked_for_refresh_waits_for_one_under_way_only_so_long(client, make_
     finally:
         lock.release()
     assert client.post("/api/track/refresh", json={"case_id": cid}).json()["trace_stale"] is False
+
+
+@pytest.mark.parametrize("limit", [10, 0])
+@pytest.mark.parametrize("removed", [False, True])
+def test_an_account_an_import_marks_main_again_gets_its_chain_back(client, database, make_case, monkeypatch, limit, removed):
+    """Unmarked, C loses the chain; a later ledger of C that touches none of its records marks it again,
+    and the canvas is what it would be had C been marked by hand, less what the user removed."""
+    from test_proven_destinations import C
+    chain = {(A, B, "100.00"), (B, C, "100.00")}
+    cid = make_case("SYN marked again by an import")
+    seed_c(client, cid)
+    chain_import(client, cid)
+    assert chain_rows(client, database, cid) == chain
+    if removed:
+        [payment] = database.q_raw("select id from flows where case_id=? and payer_account=? and payee_account=?", [cid, B, C])
+        assert client.request("DELETE", "/api/track", json={"case_id": cid, "flow_ids": [payment["id"]]}).status_code == 200
+        chain = chain_rows(client, database, cid)
+        assert (B, C, "100.00") not in chain
+    assert client.request("DELETE", "/api/main-accounts", json={"case_id": cid, "account": C}).status_code == 200
+    assert (B, C, "100.00") not in chain_rows(client, database, cid)
+    monkeypatch.setattr(tracing, "BATCH_STEP_LIMIT", limit)
+    imported(client, cid, statement(C, ("2026-07-01 08:00:00", E, "进", "2.00")), "c1.csv", mark_own=True)
+    if not limit:
+        refreshed(client, cid)
+        settled(client, cid)
+    assert chain_rows(client, database, cid) == chain

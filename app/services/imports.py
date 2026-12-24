@@ -3698,6 +3698,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
         # A replaced registration leaves the case waiting (upgrade_reread.hold_replacement).
         watched = None if defer_events or request.get(REREAD_REPLACES_KEY) else completing.enter_context(
             tracing.importing(session["case_id"]))
+        newly_main = set()
         with (budget as limit,
               db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
                   session["case_id"], limit, incoming=processed_total)) as con, canvases):
@@ -3914,7 +3915,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 upgrade_reread.follow_replacement(session["case_id"])
                 carrying = False
             if not is_pdf and not request.get(UPGRADE_REREAD_KEY):
+                mains = tracing.main_accounts(session["case_id"])
                 _mark_mains(session["case_id"], receipt, request)
+                newly_main = tracing.main_accounts(session["case_id"]) - mains
             if provenance["parser_version"] in evidence_resolution.PROFILES:
                 # Provenance/write fidelity and the durable receipt summary are
                 # now fixed. Release parser staging before replaying the journal.
@@ -3991,6 +3994,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]),
                                                    [item["account"] for item in receipt.get("main_detected", [])],
                                                    owe=True, import_id=import_id)
+                    withdrawn += tracing.mains_marked(session["case_id"], newly_main)
                     withdrawn += tracing.follow_rest(session["case_id"], watched, int(receipt["batch_id"]))
                     if traced["skipped"] is not None:
                         receipt["trace_skipped"] = {"steps": traced["skipped"], "limit": tracing.BATCH_STEP_LIMIT}
