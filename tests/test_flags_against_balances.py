@@ -905,3 +905,39 @@ def test_a_constant_flag_in_a_debt_is_never_quietly_read_as_a_deposit(client, ma
         # The last row closes the page: read upwards it proves nothing, and only a turned row is asked there.
         wrong = {place for place, (way, _, _) in enumerate(moves) if 0 < place < len(moves) - (read == "flag") and OTHER[way] != flag}
         assert wrong <= {row - first for row in asked}
+
+
+@pytest.mark.parametrize("flag", ["进", "出"])
+@pytest.mark.parametrize("note", ["信用卡自动还款：已开通", "关联信用卡：无", "客服：信用卡请拨打热线", "自动还款：未开通"])
+def test_a_note_about_a_card_titles_no_debt(client, make_case, flag, note):
+    """A deposit whose page mentions a card is no card's bill: the flags stand, and each row against them is asked."""
+    rows = [[*row[:4], flag, *row[5:]] for row in _book(A, ONE_FLAG, start="5000.00")]
+    case_id, records = _read(client, make_case, rows, body=_csv(["活期账户交易明细"], [[note], HEADERS, *rows]))
+    ways = {payer == A for payer, _, _ in _money_flows(client, case_id)}
+    asked = {row - 4 for row in _asked(records)}
+    wrong = {place for place, (way, _, _) in enumerate(ONE_FLAG) if 0 < place < len(ONE_FLAG) - 1 and FLAG[way] != flag}
+    assert _undecided(records) == [] and wrong <= asked and ways
+
+
+@pytest.mark.parametrize("flag,moves,minus", [
+    # A month of purchases with one repayment, written 进 throughout, or repayments with one purchase, all 出.
+    ("进", (300, 57, -200, 41, 60, 11, 25, 130, 19), False), ("出", (-300, -57, 200, -41, -60, -11, -25, -130, -19), False),
+    # The money back is written with a minus.
+    ("进", (300, 57, -200, 41, 60, -15, 11, 25, -9, 130, 19), True), ("出", (300, 57, -200, 41, 60, -15, 11, 25, -9, 130, 19), True)])
+def test_a_card_titled_bill_with_one_flag_reads_its_balance_as_owed(client, make_case, flag, moves, minus):
+    balance, rows, true = Decimal(5000), [], []
+    for number, move in enumerate(moves):
+        balance += move
+        rows.append([f"2030-01-{number + 1:02d} 09:00:00", A, B, f"{move if minus else abs(move)}.00", flag, f"{balance:.2f}", "CNY", ""])
+        true.append(("out" if move > 0 else "in", f"{abs(move)}.00", ""))
+    # The first row has no balance before it.
+    true[0] = ("in" if flag == "进" else "out", *true[0][1:])
+    case_id, records = _read(client, make_case, rows, body=_csv(["信用卡账单明细"], [HEADERS, *rows]))
+    assert _undecided(records) == [] and _money_flows(client, case_id) == _flows(A, true)
+    assert _asked(records) or flag == "出" and minus
+
+
+def test_purchases_alone_flagged_in_on_a_card_are_asked_about(client, make_case):
+    rows = [[*row[:4], "进", *row[5:]] for row in _book(A, [("out", f"{n}.00", "") for n in (30, 57, 41, 60, 11)], start="5000.00", owed=True)]
+    case_id, records = _read(client, make_case, rows, body=_csv(["信用卡账单明细"], [HEADERS, *rows]))
+    assert _undecided(records) == [] and len(_money_flows(client, case_id)) == len(rows) and _asked(records)

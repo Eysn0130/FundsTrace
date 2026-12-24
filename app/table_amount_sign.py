@@ -124,9 +124,9 @@ _CONSTANT = "本账户每一行都写同一个收付标志，而余额有增有�
 CONSTANT_REASONS = {
     "constant": _CONSTANT + "也看不出余额是存款还是欠款，已按存款账的余额变动计入；若是信用卡等欠款账，收付相反，请核对",
     "constant_held": _CONSTANT + "已按存款余额的变动计入；请核对是否只导出了一侧",
-    "constant_owed": _CONSTANT + "已按欠款余额的变动计入（余额增加算付出）；请核对"}
+    "constant_owed": _CONSTANT + "本表标题写明是信用卡账，已按欠款余额的变动计入（余额增加算付出）；请核对"}
 CONSTANT = frozenset(CONSTANT_REASONS)
-CONSTANT_KEPT_REASON = "本账户写了收付标志的各行都写同一个，而余额有增有减；可能只导出了一侧，也可能标志没有区分收付，已按标志计入，请核对"
+CONSTANT_KEPT_REASON = "本账户写了收付标志的各行都写同一个，与余额变动不符；可能只导出了一侧，也可能标志没有区分收付，已按标志计入，请核对"
 CONSTANT_ROW_REASON = "本账户每一行都写同一个收付标志，而余额有增有减，标志看不出收付；本行余额核不出，已按标志计入"
 OPPOSED_REASON = "本账户写明收付的各行都与余额变动相反，看不出是存款账还是欠款账；本行没有写明收付，已按余额变动计入"
 OPPOSED_COLUMN_REASON = "本账户写明收付的各行都与余额变动相反，只有本行相同，已按列名和正负号计入"
@@ -1648,6 +1648,12 @@ def _balance_meaning(ledger, moved):
     return shown or (heading if heading == "owed" else None), bool(shown)
 
 
+def _titled_debt(ledger, meaning):
+    """Whether the table itself is titled a credit card's bill (names_card) and nothing shows money held. A card that
+    a note beside a deposit names (信用卡自动还款), and 消费 or 还款 in a summary, title nothing."""
+    return meaning == "owed" and any(fact.get("card_named") for fact in ledger)
+
+
 def _stands_before(ledger):
     """How many rows' balances stand where the row's own flag starts from: the next row's balance is this
     one moved by it. A column that prints the balance before each posting reads so, its flags right."""
@@ -1689,7 +1695,8 @@ def flagged_books(facts):
       balances at least move each way by the row's own amount: a flag that
       never changes tells no direction. The balances decide the rows they
       prove; the others count as written with a question. "constant_owed":
-      its title or heading names a debt, whose balance rises with money out.
+      its own title is a credit card's (_titled_debt), whose balance rises
+      with money out; one row the other way is enough there.
       "constant_held": interest proves money held. Either asks once. Where
       nothing tells which, the rows read as money held and each one turned
       asks: were it a debt, every one of them would be the other way round.
@@ -1766,18 +1773,16 @@ def flagged_books(facts):
             verdict = "mostly" if turnable else "question"
         if doubtful and verdict == "stand":
             verdict = "question"
-        # A debt has to be named by the title or the heading: 消费 and 还款 in a summary are only words, which leave
-        # the flags as written and every row against them asked.
-        named = any(fact.get("balance_kind") == "owed" or fact.get("card_ledger") for fact in ledger)
-        if (verdict in {"rows", "question"} and not doubtful and solvent and (meaning in {None, "held"} or meaning == "owed" and named)
-                and len({fact["flag"] for fact in ledger if fact["flag"]}) == 1):
-            contrary, agreeing = against, same
-            if meaning == "owed":
-                # The balance of a debt rises with money out: what moves with the flag is what stands against it.
+        if not doubtful and solvent and len({fact["flag"] for fact in ledger if fact["flag"]}) == 1:
+            contrary, agreeing, ready = against, same >= 3, verdict in {"rows", "question"} and meaning in {None, "held"}
+            if _titled_debt(ledger, meaning):
+                # The balance of a debt rises with money out: what moves with the flag is what stands against it. The
+                # title has told what the balance is, so one row that moves the other way shows the flag idle.
                 printed = _movements(ledger, clocks=False)
                 contrary = {fact["row"] for fact in proved if moved[fact["row"]] == {fact["flag"]} == printed.get(fact["row"])}
-                agreeing = len(proved) - same
-            if (agreeing >= 3 and len(contrary) * 2 > unclosed
+                agreeing = any(moved.get(fact["row"]) == {_turned(fact["flag"])} for fact in ledger if fact["flag"])
+                ready = verdict in {"rows", "question", "stand"}
+            if (ready and agreeing and len(contrary) * 2 > unclosed
                     and len({fact["amount"] for fact in proved if fact["row"] in contrary}
                             - {fact["amount"] for fact in proved if fact["row"] not in contrary}) >= 3):
                 verdict, against = {"held": "constant_held", "owed": "constant_owed"}.get(meaning, "constant"), contrary
@@ -1877,8 +1882,10 @@ def flag_outcomes(books, proven, paired):
         constant, turned = verdict in CONSTANT, 0
         # One flag on every row and too few amounts to say why the balances fall: as written, and asked about once.
         # Rows whose order is open are no proof (against), but three of them are enough to ask.
+        debt = (verdict not in CONSTANT and any(fact.get("card_named") for fact in ledger)
+                and _titled_debt(ledger, _balance_meaning(ledger, moved)[0]))
         contra = {fact["row"] for fact in ledger if _plain_flag(fact) and not fact.get("reversal") and not fact["refund"]
-                  and moved.get(fact["row"]) == {_turned(fact["flag"])}}
+                  and moved.get(fact["row"]) == {fact["flag"] if debt else _turned(fact["flag"])}}
         kept = ((verdict in {"rows", "stand"} or verdict == "question" and not against) and len(contra) >= 3
                 and len({fact["flag"] for fact in ledger if fact["flag"]}) == 1)
         for fact in ledger:
@@ -1914,6 +1921,8 @@ def flag_outcomes(books, proven, paired):
             elif fact.get("flagged_negative"):
                 # A minus stands for money out unless the chain too proves money in.
                 direction = next(iter(allowed)) if len(allowed) == 1 else None
+                if verdict == "constant_owed" and chain:
+                    chain = _turned(chain)  # The chain reads every balance as money held.
                 worded, trusted = fact.get("reversal") or fact["refund"], agreed[True] and not agreed[False]
                 if direction == "in" and chain != "in" and not (worded and trusted):
                     direction = None
