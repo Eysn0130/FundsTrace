@@ -110,3 +110,46 @@ def test_a_remark_in_one_sheet_holds_no_other(note, place):
         assert len(amounts(raw, ".xlsx")) < 4
     except table_import.TableImportError as refused:
         assert "声明跨表" in str(refused) or "指向另一表" in str(refused)
+
+
+# Review of 672b5bb1: a row is read from the shape of its cells, not from the words in them.
+WITH_BALANCE = "交易时间,本方账号,对方账号,对方户名,收付标志,交易金额,交易余额,交易币种,交易流水号,摘要,备注"
+
+
+def ledger(*rows):
+    plain = [f"2026-07-0{day} 10:00:00,SYN-BOOK,SYN-PEER,合成乙,出,{amount},,CNY,SYN-N{day},," for day, amount in
+             ((1, "30.00"), (2, "50.00"), (3, "10.00"))]
+    return "\n".join((WITH_BALANCE, *plain, *rows, "")).encode()
+
+
+@pytest.mark.parametrize("summary,note", [
+    ("取现", "经办：甲，金额单位：万元"), ("取现", "审核：本表金额以万元列示"), ("取现", "合计3万元，金额单位：万元"), ("合计12月工资", "本表金额以万元列示"),
+    ("经办:甲", "本表金额以万元列示"), ("打印费", "本表金额单位为万元"), ("手续费", "单位：万元")])
+@pytest.mark.parametrize("time", ["2026-07-04 10:00:00", "07/04/2026 10:00:00", ""])
+def test_a_posting_without_a_counterparty_is_a_posting_whatever_its_words(summary, note, time):
+    assert amounts(ledger(f"{time},SYN-BOOK,,,出,20.00,70.00,CNY,,{summary},{note}"))[:3] == ["30.00", "50.00", "10.00"]
+
+
+@pytest.mark.parametrize("summary", ["收款合计", "付款合计", "累计", "小计"])
+@pytest.mark.parametrize("note", TABLE_NOTES)
+def test_a_total_that_may_be_a_payment_never_scales_the_table(summary, note):
+    read = amounts(ledger(f"2026-07-04 10:00:00,SYN-BOOK,,,出,20.00,70.00,CNY,,{summary},{note}"))
+    assert set(read) <= {"30.00", "50.00", "10.00", "20.00"}
+
+
+@pytest.mark.parametrize("line", [
+    "导出时间,2026-08-01 12:00:00,,,,,,,,", "查询日期,2026-08-01,,,,,,,,", "户名,甲,,,,,,,,", "账号,6217000000000001001,,,,,,,,", "币种,人民币,,,,,,,,",
+    "说明,合成文字,,,,,,,,", "填表人,甲,,,,,,,,", "制表人,甲,制表日期,2026-08-01,,,,,,", "第1页,共1页,,,,,,,,", "期末余额,6217000000000001001,,,,,70.00,,,",
+    "合计,,4,,,90.00,,,,", "合计,,4笔,,,90.00,,,,", "合计,,共4笔,,,90.00,,,,", "合计,,/,,,90.00,,,--,", ",,收入合计,,,90.00,,,,", ",,,本月合计,,90.00,,,,",
+    "收入总额,,,,收,90.00,,,,", "总收入,,,,收,90.00,,,,", "2026-08-01,,合计,,,90.00,,,,"])
+@pytest.mark.parametrize("note", ["金额单位：万元", "本表金额以万元列示"])
+def test_a_label_beside_its_content_and_a_total_state_the_unit(line, note):
+    assert not {"30.00", "50.00", "10.00"} & set(amounts(ledger(f"{line},{note}")))
+
+
+@pytest.mark.parametrize("time", ["2026-07-04 10:00:00", "07/04/2026 10:00:00"])
+def test_a_posting_without_a_flag_column_scales_no_other(time):
+    header, row = "交易时间,本方账号,对方账号,收入金额,支出金额,备注", "{time},SYN-BOOK,,,20.00,{note}"
+    plain = [row.format(time=f"2026-07-0{day} 10:00:00", note="").replace("20.00", amount) for day, amount in ((1, "30.00"), (2, "50.00"))]
+    raw = "\n".join((header, *plain, row.format(time=time, note="本表金额以万元列示"), "")).encode()
+    assert amounts(raw)[:2] == amounts("\n".join((header, *plain, "")).encode())
