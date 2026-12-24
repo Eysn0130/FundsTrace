@@ -340,7 +340,7 @@ def test_public_bank31_variants_preserve_facts_sources_graph_and_export(client, 
         workbook = load_workbook(io.BytesIO(exported.content), read_only=True)
         try:
             values = {str(value) for row in workbook.worksheets[0].iter_rows(values_only=True) for value in row if value is not None}
-            assert {"00000001", "00000002", "P001", "SYN original summary"} <= values
+            assert {"00000001", "00000002", "P001", summary} <= values
         finally:
             workbook.close()
     else:

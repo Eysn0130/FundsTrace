@@ -168,12 +168,15 @@ ROLES = frozenset(("reversal", "reversed", "possibly_reversed"))
 UNMATCHED_NOTE = "冲正行，原交易未定"
 # The currency of a row that is asked about and has no flow to state it.
 CURRENCY_FIELD = "canonical_currency"
+# A counted row whose columns write different numbers for the other party: the question, its cells and the dot.
+PARTY_FIELD = "party_account_question"
+PARTY_REASON = "对方的几列写了不同的号码，不能认定哪一个是该方自己的"
 # Detail keys the reading gate compares (what a preview shows as dots,
 # pairs and questions); explanatory text is not compared.
 DETAILS_FIELDS = frozenset(("source_signed_amount", QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD,
-                            SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD, CURRENCY_FIELD))
-COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD))
+                            SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD, CURRENCY_FIELD, PARTY_FIELD))
+COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD, PARTY_FIELD))
 FACT = "_amount_sign_fact"
 FALLBACK = "_amount_sign_fallback"
 AFFECTED = "_amount_sign_affected"
@@ -805,7 +808,7 @@ def question(candidates, cells, reason, field="direction"):
 
     field "direction" chooses the own account's in/out; "orientation" chooses
     whether a two-ended row moved as listed (payer to payee) or reversed;
-    "currency" whether the money is CNY."""
+    "currency" whether the money is CNY; "party" which column's number is the other party's own."""
     return json.dumps({"policy": QUESTION_POLICY, "field": field, "candidates": sorted(candidates),
                        "cells": cells, "reason": reason,
                        "rules": ["column", "flag_and_sign", "balance_chain"]},
@@ -820,6 +823,9 @@ def valid_question(value):
     choices = {"direction": {"in", "out"}, "orientation": {"as_listed", "reversed"},
                "status": {"counted", "not_counted"}, "currency": {"cny", "other"}}.get(
         item.get("field") if isinstance(item, dict) else None)
+    if (isinstance(item, dict) and item.get("field") == "party" and isinstance(item.get("cells"), list)
+            and all(isinstance(cell, dict) for cell in item["cells"])):
+        choices = {f"column_{cell.get('column')}" for cell in item["cells"]}
     return (isinstance(item, dict) and item.get("policy") == QUESTION_POLICY and choices is not None
             and isinstance(item.get("candidates"), list) and set(item["candidates"]) <= choices
             and len(item["candidates"]) >= 1 and isinstance(item.get("cells"), list))

@@ -1294,19 +1294,20 @@ def direction_question_count(case_id, canvas_id=None, flow_ids=None):
 
 
 def reversal_suspects(case_id, flow_ids):
-    """Money observations whose row the strict reversal pairing refused to
-    pair (review H1): counted by their proven directions, marked for review."""
+    """Counted money observations marked for review: rows the strict reversal pairing refused to pair
+    (review H1), and rows whose columns write different numbers for the other party."""
     ids = sorted({int(value) for value in flow_ids})
     if not ids:
         return set()
-    from .table_amount_sign import SUSPECT_FIELD
+    from .table_amount_sign import PARTY_FIELD, SUSPECT_FIELD
     from .table_cancellation_links import active_support_sql
     return {str(row["flow_id"]) for row in db.q_raw(f"""
         select distinct fs.flow_id from flow_sources fs
         join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
         join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
-          and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')}""", [case_id, ids])}
+          and (contains(r.details_json,'"{SUSPECT_FIELD}"') or contains(r.details_json,'"{PARTY_FIELD}"'))
+          and {active_support_sql('p')}""", [case_id, ids])}
 
 
 def attach_reversal_suspects(case_id, result):
@@ -1406,18 +1407,25 @@ def own_transfer_note(case_id, flow_id):
 
 
 def reversal_suspect_note(case_id, flow_id):
-    """The note a possible reversal pair's dot opens: the row and why."""
-    from .table_amount_sign import SUSPECT_FIELD, SUSPECT_REASON_FIELD
+    """The note the dot of a counted row opens: the row and why."""
+    from .table_amount_sign import PARTY_FIELD, SUSPECT_FIELD, SUSPECT_REASON_FIELD, valid_question
     from .table_cancellation_links import active_support_sql
     rows = db.q_raw(f"""
         select r.source_row,r.details_json from flow_sources fs
         join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
         join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-        where fs.case_id=? and fs.flow_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')}
+        where fs.case_id=? and fs.flow_id=? and {active_support_sql('p')}
+          and (contains(r.details_json,'"{SUSPECT_FIELD}"') or contains(r.details_json,'"{PARTY_FIELD}"'))
         order by r.source_id,r.record_no limit 1""", [case_id, int(flow_id)])
     if not rows:
         return None
     details = json.loads(rows[0]["details_json"])
+    if SUSPECT_FIELD not in details:
+        if not valid_question(details.get(PARTY_FIELD)):
+            return None
+        question = json.loads(details[PARTY_FIELD])
+        cells = "、".join(f"第 {cell['column']} 列{cell['heading']}「{cell['raw']}」" for cell in question["cells"])
+        return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。本行金额和方向照常计入，对方号码待判定。"
     reason = details.get(SUSPECT_REASON_FIELD, "")
     # An unmatched reversal has no partner row: only this row is stated.
     rows_counted = "两条都" if details.get(SUSPECT_FIELD) else "本行"

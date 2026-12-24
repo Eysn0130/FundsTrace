@@ -23,7 +23,9 @@ def sample(balance_heading):
 
 
 @pytest.mark.parametrize(("heading", "expected_factor", "expected_balance"),
-                         [("联机余额", "1", "40.00"), ("交易余额(分)", "0.01", "0.40")])
+                         [  # Amounts in 分 beside a balance of no written unit that no step proves: the balance stays empty,
+                            # and the confirmation says so too (rulings of 2026-12-24).
+                             ("联机余额", "", None), ("交易余额(分)", "0.01", "0.40")])
 def test_balance_role_binds_original_column_and_preserves_formal_confirmation(
         client, database, make_case, monkeypatch, heading, expected_factor, expected_balance):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
@@ -66,7 +68,7 @@ def test_balance_role_binds_original_column_and_preserves_formal_confirmation(
     assert restored["mapping"]["balance"] == heading
     flows = client.get(base + "/flows?granularity=observations").raise_for_status().json()["items"]
     assert {flow["trade_no"]: (flow["amount"], flow["balance"]) for flow in flows} == {
-        "POS-1": ("0.32", expected_balance), "POS-2": ("0.22", None), "POS-3": ("0.17", "0.00")}
+        "POS-1": ("0.32", expected_balance), "POS-2": ("0.22", None), "POS-3": ("0.17", expected_balance and "0.00")}
     rows = client.get(job + "/review", params={"member_path": "table.csv", "view": "all"}).raise_for_status().json()["items"]
     assert [[cell["value"] for cell in row["original"]] for row in rows] == originals
     src = f"{base}/sources/{before['import_id']}"

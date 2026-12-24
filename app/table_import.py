@@ -6234,12 +6234,12 @@ _CLOSEST_WORDS = {"no": ("交易流水", "流水"), "name": ("户名", "名称")
 
 def _closest_heading(name, candidates):
     """The columns of a descriptive field, the most specific heading first (对方户名 before 名称), else as printed."""
-    words = _CLOSEST_WORDS[name.rsplit("_", 1)[1]]
+    return sorted(candidates, key=lambda item: _heading_rank(name, item))
 
-    def rank(item):
-        heading = item.get("source_name") or ""
-        return next((n for n, word in enumerate(words) if word in heading), len(words)), not _SIDE_HEADING.search(heading)
-    return sorted(candidates, key=rank)
+
+def _heading_rank(name, item):
+    heading, words = item.get("source_name") or "", _CLOSEST_WORDS[name.rsplit("_", 1)[1]]
+    return next((n for n, word in enumerate(words) if word in heading), len(words)), not _SIDE_HEADING.search(heading)
 
 
 def _descriptive(name):
@@ -6251,13 +6251,21 @@ def _writes_number(text):
     return bool(re.search(r"[\d@]", text))
 
 
-def _closest_value(name, values):
-    """The first value written under the closest heading; of numbers, one written out in full before a masked one."""
+def _closest_value(name, values, ranks=()):
+    """The first value written under the closest heading; of numbers, one written out in full before a masked one.
+
+    ``ranks``: how close each value's heading is. Where equally close headings write different numbers, the
+    number most columns write is taken, the first printed of as many."""
     if name in ACCOUNT_CARD_FIELDS:
         stated = [value for value in values if not _identity_placeholder(value)]
         full = [value for value in stated if _literal_identity(value)]
         # A name written under a number's heading is none, where another column writes one.
-        values = [value for value in full if _writes_number(value)] or full or stated or values
+        kept = [value for value in full if _writes_number(value)] or full or stated or values
+        if len(ranks) == len(values) and len(kept) > 2:
+            placed = [(rank, value) for rank, value in zip(ranks, values) if value in kept]
+            closest = [value for rank, value in placed if rank == placed[0][0]]
+            return max(closest, key=lambda value: sum(_same_identity(value, other) for other in kept))
+        values = kept
     return next((value for value in values if not _no_entry(value)), values[0] if values else "")
 
 
@@ -6282,7 +6290,7 @@ def _sign_words(row, candidates):
 
 
 def _field(row, candidates, name, issues, *, normalize=None):
-    values = []
+    values, ranks = [], []
     descriptive = _descriptive(name) and len(candidates.get(name, ())) > 1
     # F85: a number cell no account can be read from states none; the row counts.
     fixed = table_structure_reading.fixed_headings()
@@ -6324,9 +6332,11 @@ def _field(row, candidates, name, issues, *, normalize=None):
                 if other and not (_same_identity(text, other) if name in ACCOUNT_CARD_FIELDS else text == other):
                     issues.append("conflicting_field")
         values.append(text)
+        if text and descriptive:
+            ranks.append(_heading_rank(name, candidate))
     nonempty = [value for value in values if value]
     if descriptive:
-        return _closest_value(name, nonempty)
+        return _closest_value(name, nonempty, ranks)
     compare = [normalize(value) if normalize else value for value in nonempty]
     if len(set(compare)) > 1:
         issues.append("conflicting_field")
@@ -6444,8 +6454,10 @@ def _party_marks(candidates, field, own, party):
             if value and written and not _same_identity(value, written)]
 
 
-def _rival_marks(row, candidates, taken):
+def _rival_marks(row, candidates, taken, asked):
     """The columns of one party that write another number of the kind the row counts under.
+
+    ``asked`` collects the cells of a party other than the own account, for the question on whose number it is.
 
     Own columns read by tier are marked there (_ranked_identity); a repeated own heading is not read by tier."""
     marks = []
@@ -6456,6 +6468,11 @@ def _rival_marks(row, candidates, taken):
                 if (text and not _identity_placeholder(text) and _literal_identity(text) and not _same_identity(value, text)
                         and (_writes_number(text) or not _writes_number(value))):
                     marks.append(_identity_cite(item, kind="differs"))
+                    if field != "self_account":
+                        asked.extend(cell for other in items if "index" in other
+                                     and (cell := {"role": "party", "column": other["index"] + 1,
+                                                   "heading": (other.get("source_name") or "")[:40],
+                                                   "raw": _text(_value(row, other))[:80]})["raw"] and cell not in asked)
     return marks
 
 
@@ -8267,10 +8284,14 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 notes["source_account_column"] = cited["self_account"]["heading"]
             elif not account_value and "self_card" in cited and fields["self_account"] == card_value:
                 notes["source_account_column"] = cited["self_card"]["heading"]
+    asked = []
     marks = [*identity_trace.get("conflicts", ()), *(
-        _rival_marks(row, candidates, identities) if source_roles and table_structure_reading.fixed_headings() else ())][:8]
+        _rival_marks(row, candidates, identities, asked) if source_roles and table_structure_reading.fixed_headings() else ())][:8]
     if marks:
         notes[identity_complement.CONFLICT_FIELD] = identity_complement.dumps(marks)
+    if asked := asked[:8]:
+        notes[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
+            {f"column_{cell['column']}" for cell in asked}, asked, table_amount_sign.PARTY_REASON, field="party")
     if fields["self_account"] and "source_account_column" not in notes:
         owner_accounts = [item for item in candidates.get("self_account", ())
                           if item.get("contract_owner") and item.get("identity_kind") == "account"
@@ -10454,13 +10475,18 @@ def _mapping_basis(item):
     return item.get("reference_role", item.get("source_text_role", item.get("basis", "exact_header_alias")))
 
 
+# What the mapping says of a balance column its rows leave empty: no scale is stated where none was proved.
+OPEN_BALANCE_UNIT = "单位未证明，余额留空"
+
+
 def _region_evidence(headers, candidates, labels, path, header_row):
     if _ranked(candidates) and identity_complement.version() >= 2:
         accounts, cards = _identity_columns(candidates, "self_account")
         candidates = {**candidates, "self_account": accounts, "self_card": cards}
     return [{"field": "voucher_reference" if item.get("reference_role") == "independent_voucher_reference" else item.get("source_text_role", field),
              "column": labels[item["index"]], "column_index": item["index"] + 1,
-             "unit": item["unit"], "unit_factor": str(item["factor"]) if item["factor"] is not None else "",
+             "unit": OPEN_BALANCE_UNIT if "scale_open" in item else item["unit"],
+             "unit_factor": str(item["factor"]) if item["factor"] is not None and "scale_open" not in item else "",
              "candidate_count": (sum(other.get("reference_role") == item["reference_role"] for other in items) if "reference_role" in item else
                                  sum(other.get("source_text_role") == item["source_text_role"] for other in items) if "source_text_role" in item else len(items)),
              "basis": item.get("mapping_evidence_basis") or _mapping_basis(item), "member_path": path,
@@ -12469,8 +12495,16 @@ def _with_identity_cells(row, candidates, outcome):
             or disposition in {"non_transaction", "non_monetary"}):
         return outcome
     sides = {}
+    result_row = result or {}
+    own_key = result_row.get("self_account") or ""
     for side in ("self", "counter"):
+        key = own_key if side == "self" else (
+            result_row.get("counter_account") or (result_row.get("payee_account") if own_key and result_row.get(
+                "payer_account") == own_key else result_row.get("payer_account")) or "")
         accounts, cards = _identity_columns(candidates, side + "_account")
+        if side == "counter" and key:
+            # The cell the row counts under stands first where several columns write the party's account.
+            accounts.sort(key=lambda item: _text(_value(row, item)) != key)
         joined = [item for item in (*accounts, *cards) if item.get("own_mixed") or item.get("mixed_identifier")]
         accounts = [item for item in accounts if item not in joined]
         cards = [item for item in cards if item not in joined]
@@ -12491,11 +12525,6 @@ def _with_identity_cells(row, candidates, outcome):
             next((item for item in joined if item.get("index") is not None), None)) if item is not None}
         entry["others"] = [cell(item, kind="card" if item in cards else "joined" if item in joined else "account")
                            for item in placed if id(item) not in first]
-        result_row = result or {}
-        own_key = result_row.get("self_account") or ""
-        key = own_key if side == "self" else (
-            result_row.get("counter_account") or (result_row.get("payee_account") if own_key and result_row.get(
-                "payer_account") == own_key else result_row.get("payer_account")) or "")
         entry["key_from"] = (None if not key else
                              "account" if entry["account"] and entry["account"]["value"] == key else
                              "card" if entry["card"] and entry["card"]["value"] == key else
