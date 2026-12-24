@@ -355,7 +355,8 @@ def _canvas_keys(case_id, numbers, flows=()):
 
 def open_ends(case_id, account=None):
     """The suspected cuts of the case's sources in force that nothing else in the case goes on from.
-    With ``account``, as the canvas shows it, only those of the sources that write its own ledger.
+    With ``account``, as the canvas shows it, only those of the sources that write its own ledger; an entry of
+    another account they list is then not looked for in the rest of the case.
 
     Each is a receipt entry with its ``source_id``, ``last_account`` (the own
     account of the last row, as the file writes it) and ``missing``: "after" or
@@ -406,16 +407,25 @@ def said(entry):
     return f"银行反馈：{entry['reason']}{answered}，本人流水不全"
 
 
-def ledger_open(case_id, account, missing):
-    """Whether rows of this account's own ledger may be missing "after" its last ones, or "before" its first: a
+def ledger_open(case_id, account, side, at):
+    """Whether rows of this account's own ledger may be missing "after" the time ``at``, or "before" it: a
     suspected cut nothing goes on from, where the balances meet too, or a query the bank says went past its limit.
+    What a list may lack before its last row can lie after ``at``, between two originals of one ledger.
 
     A member cut as a whole does not say whose rows are gone, so it leaves every ledger it lists open; a limit
-    stated for no account is of the source."""
-    cuts = [entry for entry in open_ends(case_id, account) if entry["missing"] in (missing, "either")]
+    stated for no account, or for a card alone that the case knows no account of, is of the source."""
+    def reaches(entry):
+        if entry["missing"] in (side, "either") or not entry["last_time"] or at is None:
+            return True
+        # By whole days: a row may state no more than its date.
+        end, day = entry["last_time"][:10], str(at)[:10]
+        return end >= day if side == "after" else end <= day
+
+    cuts = [entry for entry in open_ends(case_id, account) if reaches(entry)]
     limits = stated(case_id)
+    cards = _canvas_keys(case_id, sorted({entry["self_card"] for entry in limits if entry["self_card"] and not entry["self_account"]}))
     places = [(entry["source_id"], entry["member_path"]) for entry in cuts if entry["scope"] == "member"]
-    places += [(entry["source_id"], None) for entry in limits if not entry["self_account"] and not entry["self_card"]]
+    places += [(entry["source_id"], None) for entry in limits if not entry["self_account"] and not cards.get(entry["self_card"])]
     if places and db.q_raw("""select 1 from flow_sources s
             join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
             join ledger_key_flows f on f.case_id=s.case_id and f.id=s.flow_id

@@ -1,4 +1,7 @@
 """A step with no record past the anchor says how far the account's own ledger goes. Synthetic rows."""
+import io
+import zipfile
+
 import pytest
 
 from app.services import export_limits
@@ -110,11 +113,11 @@ def test_a_member_cut_as_a_whole_leaves_every_ledger_it_lists_open(client, make_
     imported(client, cid, statement(E, ("2026-05-04 09:00:00", B, "进", "100.00")), "e.csv")
     entries = [entry for entry in export_limits.open_ends(cid, A) if entry["scope"] == "member"]
     assert len(entries) == 1
-    assert export_limits.ledger_open(cid, A, "after") and export_limits.ledger_open(cid, C, "after")
-    assert not export_limits.ledger_open(cid, E, "after")
+    assert all(export_limits.ledger_open(cid, own, "after", "2026-05-04 09:06:00") for own in (A, C))
+    assert not export_limits.ledger_open(cid, E, "after", "2026-05-04 09:06:00")
 
 
-@pytest.mark.parametrize("card,account,state", [("", "SYN-A1", "cut"), ("SYN-CARD", "", "cut"), ("", "", "cut"), ("", "SYN-Z9", "seen")])
+@pytest.mark.parametrize("card,account,state", [("", "SYN-A1", "cut"), ("SYN-CARD", "", "cut"), ("", "", "cut"), ("", "SYN-Z9", "seen"), ("SYN-CARD9", "", "cut")])
 def test_a_query_the_bank_says_went_past_its_limit_leaves_it_undecided(client, make_case, card, account, state):
     cid = make_case("SYN stated")
     paid = ("SYN-CARD", "SYN-A1", "2026-01-01 10:00:00", "10.00", "90.00", "进", "SYN-B2", "合成", "CNY", "SYN1", "成功")
@@ -122,3 +125,104 @@ def test_a_query_the_bank_says_went_past_its_limit_leaves_it_undecided(client, m
     assert result["table_summary"]["query_limits"]
     [key] = rows_by(client, cid)
     assert _end(client, cid, key, account=key[1])["state"] == state
+
+
+def _balanced(*rows):
+    """Rows of A's ledger, each with the balance after it."""
+    lines = statement(A, *[row[:4] for row in rows]).decode().splitlines()
+    return "".join(f"{line},{balance}\n" for line, balance in zip(lines, ["余额", *[row[4] for row in rows]])).encode()
+
+
+def _with(*parts):
+    """One table of several ledgers' rows."""
+    return ("\n".join([HEADER, *(line for part in parts for line in part.decode().splitlines()[1:])]) + "\n").encode()
+
+
+@pytest.mark.parametrize("own,theirs,direction", [
+    ("2026-05-04 09:00:00", "2026-05-04 10:00:00+08:00", "target"),  # 02:00 by one clock, and any hour of that day by a bare one
+    ("2026-05-04", "2026-05-04 10:00:00", "source"), ("2026-05-04", "2026-05-04 10:00:00", "target"),
+    ("2026-05-04 09:01:00", "2026-05-04 09:00:00", "target")])
+@pytest.mark.parametrize("posted", [True, False])
+def test_a_time_is_read_no_closer_than_it_is_written(client, make_case, own, theirs, direction, posted):
+    """A payment another ledger lists, and a row of this one still waiting, that may stand past the anchor."""
+    cid, paid = make_case("SYN precision"), "进" if direction == "target" else "出"
+    anchor = statement(A, (own, B, paid, "100.00"))
+    if posted:
+        imported(client, cid, anchor, "a.csv")
+        imported(client, cid, statement(C, (theirs, A, paid, "90.00")), "c.csv")
+    else:
+        _load(client, cid, _with(anchor, statement(A, (theirs, C, "出" if paid == "进" else "进", "9x.00"))))
+    assert _end(client, cid, IN if direction == "target" else OUT, direction)["state"] == ("elsewhere" if posted else "held")
+
+
+@pytest.mark.parametrize("where", ["another ledger", "waiting", "same day"])
+def test_another_currency_known_anywhere_limits_what_is_said(client, make_case, where):
+    cid = make_case("SYN another currency")
+    if where == "waiting":
+        lines = _balanced((*PAID, "100.00"), ("2026-05-05 10:00:00", C, "?", "90.00", "")).decode().splitlines()
+        _load(client, cid, "\n".join([*lines[:2], lines[2].replace(",CNY,", ",USD,"), ""]).encode())
+    else:
+        dollars = ("2026-05-04", C, "出", "90.00", "USD") if where == "same day" else ("2026-05-05 10:00:00", A, "进", "90.00", "USD")
+        imported(client, cid, mixed_statement(A, PAID, *([dollars] if where == "same day" else [])), "a.csv")
+        if where == "another ledger":
+            imported(client, cid, mixed_statement(C, dollars), "c.csv")
+    assert _end(client, cid, IN) == {"state": "seen", "at": "2026-05-04 09:00:00", "mixed": True}
+
+
+@pytest.mark.parametrize("balances,state", [
+    (("150.00",), "seen"), (("60.00",), "cut"), (("50.00",), "cut"), (("",), "seen"), (("150.00", "200.00"), "seen"), (("150.00", "110.00"), "cut")])
+@pytest.mark.parametrize("apart", [False, True])
+def test_balances_that_part_show_a_payment_the_ledger_lacks(client, make_case, balances, state, apart):
+    """50.00 comes in each time; what the balance lacks went out unlisted, in one original or between two."""
+    cid = make_case("SYN balances")
+    rows = [(f"2026-05-{day:02d} 09:00:00", E, "进", "50.00", balance) for day, balance in enumerate(balances, 6)]
+    for name, part in {"a.csv": [(*PAID, "100.00")], "a2.csv": rows}.items() if apart else [("a.csv", [(*PAID, "100.00"), *rows])]:
+        imported(client, cid, _balanced(*part), name)
+    assert _end(client, cid, IN)["state"] == state
+
+
+def test_the_balance_of_what_is_owed_runs_the_other_way(client, make_case):
+    cid = make_case("SYN owed")
+    imported(client, cid, _balanced(("2026-05-01 09:00:00", E, "出", "300.00", "300.00"), (*PAID, "200.00"),
+                                    ("2026-05-06 09:00:00", E, "进", "50.00", "150.00")), "a.csv")
+    assert _end(client, cid, IN)["state"] == "seen"
+
+
+@pytest.mark.parametrize("cells", [("2026-05-05 10:00:00", A, "进", "9x.00"), ("", A, "进", "90.00"), ("2026-05-05 10:00:00", A, "?", "90.00")])
+def test_a_waiting_row_of_another_ledger_that_names_the_account_counts(client, make_case, cells):
+    cid = make_case("SYN waiting elsewhere")
+    imported(client, cid, statement(A, PAID), "a.csv")
+    _load(client, cid, statement(C, cells, ("2026-05-01 10:00:00", D, "进", "1.00")), "c.csv")
+    assert _end(client, cid, IN)["state"] == "held"
+
+
+@pytest.mark.parametrize("together", [True, False])
+def test_a_table_nobody_could_read_counts_where_its_original_lists_the_account(client, make_case, together):
+    cid, archive = make_case("SYN unread table"), io.BytesIO()
+    unread = statement(A, ("2026-06-05 10:00:00", C, "出", "90.00")).decode().replace("交易时间", "办理时点").replace("交易金额", "本次数额")
+    with zipfile.ZipFile(archive, "w") as target:
+        target.writestr("一.csv", statement(A if together else E, PAID))
+        target.writestr("二.csv", unread)
+    if not together:
+        imported(client, cid, statement(A, PAID), "a.csv")
+    _load(client, cid, archive.getvalue(), "a.zip")
+    assert _end(client, cid, IN)["state"] == ("held" if together else "seen")
+
+
+@pytest.mark.parametrize("direction,backwards,state", [("target", True, "cut"), ("source", False, "cut"), ("target", False, "cut")])
+def test_a_gap_between_two_originals_of_the_ledger_leaves_it_undecided(client, make_case, small, direction, backwards, state):
+    """January and May of one ledger, the longer list stopped at a limit: what it lacks lies between the two."""
+    cid, target = make_case("SYN gap"), direction == "target"
+    month = "05" if target and backwards else "01"
+    days = range(20, 0, -1) if backwards else range(1, 21)
+    imported(client, cid, statement(A, *((f"2026-{month}-{day:02d} 09:00:00", D, "进" if target else "出", f"{day}.00") for day in days)), "long.csv")
+    at = "2026-01-04" if target and backwards else "2026-05-04"
+    imported(client, cid, statement(A, (f"{at} 09:00:00", B, "进" if target else "出", "100.00")), "short.csv")
+    assert _end(client, cid, IN if target else OUT, direction)["state"] == state
+
+
+def test_a_gap_on_the_far_side_of_the_anchor_does_not_matter(client, make_case, small):
+    cid = make_case("SYN gap before")
+    imported(client, cid, statement(A, *((f"2026-01-{day:02d} 09:00:00", D, "进", f"{day}.00") for day in range(20, 0, -1))), "jan.csv")
+    imported(client, cid, statement(A, PAID), "may.csv")
+    assert _end(client, cid, IN) == {"state": "seen", "at": "2026-05-04 09:00:00"}

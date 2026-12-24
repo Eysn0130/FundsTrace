@@ -8001,7 +8001,7 @@ function ledgerEndText({ state, at, mixed }, role) {
   if (state === 'unlisted') return `账本未列本笔，${side}无法判定。`;
   if (state === 'elsewhere') return `对方账本另记有本方${source ? '转入' : '转出'}，${side}无法判定。`;
   if (state === 'held') return `账本另有待核流水，${side}无法判定。`;
-  if (state !== 'seen') return `账本${source ? '首笔之前' : '末笔之后'}的流水可能不全，${side}无法判定。`;
+  if (state !== 'seen' || !at) return `账本流水可能不全，${side}无法判定。`;
   return source ? `自账本${kind}首笔 ${esc(at)} 起，未见更早的${kind}转入。` : `截至账本${kind}末笔 ${esc(at)}，未见${kind}转出。`;
 }
 

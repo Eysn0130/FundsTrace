@@ -1265,8 +1265,8 @@ test('a step with nothing after it says how far the ledger goes, and concludes n
     ['target', { state: 'unlisted' }, '账本未列本笔，去向无法判定。'],
     ['source', { state: 'elsewhere' }, '对方账本另记有本方转入，来源无法判定。'],
     ['target', { state: 'held' }, '账本另有待核流水，去向无法判定。'],
-    ['target', { state: 'cut' }, '账本末笔之后的流水可能不全，去向无法判定。'],
-    ['source', { state: 'cut' }, '账本首笔之前的流水可能不全，来源无法判定。'],
+    ['target', { state: 'cut' }, '账本流水可能不全，去向无法判定。'],
+    ['source', { state: 'cut' }, '账本流水可能不全，来源无法判定。'],
   ]) {
     const h = harness(), data = result();
     data.suggestions.targets = [];
