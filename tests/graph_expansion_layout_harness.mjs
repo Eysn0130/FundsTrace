@@ -501,6 +501,10 @@ test('tangled centers and long second hops stay within a bounded amount of work'
   const small = clique(40, 200), { count, result } = steps(small);
   assertSeparated(small, result); assert.ok(count < 1500, `${count} steps`);
   // Every side of every center is taken here, so no ring has a free arc.
-  const packed = clique(300, 2000), crowded = finish(packed);
+  // A Worker reads Math directly. The sandbox used above looks it up on every
+  // call, which alone makes this case ten times slower than the product.
+  const own = {}; new Function('globalThis', 'self', readFileSync(new URL('../static/graph-layout.js', import.meta.url), 'utf8'))(own, own);
+  const packed = clique(300, 2000), model = own.FundsGraphLayout.simulation(packed); while (model.step()) {}
+  const crowded = model.result();
   assert.equal(crowded.nodes.length, 2000); assert.ok(crowded.nodes.every(p => Number.isFinite(p.x) && Number.isFinite(p.y)));
 });
