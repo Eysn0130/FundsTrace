@@ -559,6 +559,44 @@ def test_two_blanks_are_no_one_number(client, make_case):
         case_database.release(cid)
 
 
+def test_the_own_name_without_an_account_is_told_of_and_not_counted(client, make_case):
+    from test_card_ledger_direction import _csv, _import
+    cid = load(client, make_case, [(LIN, "2026-03-04 09:00:00", LIN, ("6200000000000777", "孙丙"), "5.00", "CNY")])
+    _import(client, cid, "ends.csv", _csv(["交易时间", "付款账号", "付款人名称", "收款账号", "收款人名称", "交易金额", "币种"], [
+        ["2026-02-05 10:00:00", "", "林合成", "", "孙丙", "100.00", "CNY"], ["2026-02-06 10:00:00", "", "钱乙", "", "孙丙", "30.00", "CNY"]]))
+    try:
+        ask = asker(cid)
+        told = "另有 1 笔只写了户名、没有账号，户名与本方相同，分不清是不是本方账户，合计 CNY 100.00，没有计入。"
+        for given in ({"payer": "本方", "payee": "孙丙"}, {"payer": "本方"}):
+            text = ask(**given)
+            assert "共 1 笔，合计 CNY 5.00" in first(text) and told in text, text
+        assert "没有计入" not in ask(payee="本方", payer="钱乙")
+        text = first(ask())
+        assert "两边都不是本方 1 笔" in text and "只写户名、与本方同名而分不清是不是本方 1 笔" in text, text
+        # Asked for by name, it is that name's, and the names are said to be all there is.
+        text = ask(payer="林合成", payee="孙丙")
+        assert "共 2 笔，合计 CNY 105.00" in first(text) and "有只写户名、没有账号的流水，按户名合在一起，不一定是同一人。" in text, text
+    finally:
+        case_database.release(cid)
+
+
+@pytest.mark.parametrize("number", ["8888", "6222****0777", "6222000000000011"])
+@pytest.mark.parametrize("second,found", [("钱乙", True), ("孙丙", False)])
+def test_one_account_of_two_files_pays_and_is_paid_back(client, make_case, number, second, found):
+    """Each file has a key of its own for a number that is short or starred."""
+    if number == "6222000000000011" and not found:
+        return  # A whole number is one account under whatever name.
+    cid, other = make_case(f"Synthetic back {uuid4().hex[:8]}"), ("6200000000000777", "周测试")
+    lines = [{"交易流水号": f"BACK{turn}", "交易时间": f"2026-02-0{turn} 09:00:00", "本方账号": number, "本方户名": name, "付款账号": payer[0], "付款人名称": payer[1],
+              "收款账号": payee[0], "收款人名称": payee[1], "交易金额": "500.00", "交易币种": "CNY", "摘要": "往来款"}
+             for turn, name, payer, payee in ((1, "钱乙", (number, "钱乙"), other), (2, second, other, (number, second)))]
+    accepted(client, cid, [(f"{turn}.csv", csv_rows([line])) for turn, line in enumerate(lines)], scope_bank=None)
+    try:
+        assert ("同一本方账户付出又收进相同金额的，有 1 对。" in asker(cid)(by="同额往返")) is found
+    finally:
+        case_database.release(cid)
+
+
 def test_what_goes_out_of_one_account_and_into_another_did_not_come_back(client, make_case):
     """Neither row writes an own account: the two are not one account's for that."""
     cid = ends_only(client, make_case, [

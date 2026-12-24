@@ -123,7 +123,8 @@ def _alike(rows):
     return inside, payers, payees
 
 
-KINDS = {"出": "付出", "入": "收入", "内": "本方账户之间互转", "外": "两边都不是本方", None: "没有写明两方"}
+KINDS = {"出": "付出", "入": "收入", "内": "本方账户之间互转", "外": "两边都不是本方",
+         "名": "只写户名、与本方同名而分不清是不是本方", None: "没有写明两方"}
 
 
 @dataclass
@@ -420,6 +421,11 @@ def _where(given):
         if name in given and not (same and name in ("at_least", "at_most")):
             add(f"amount{sign}?", [given[name]], f"金额{words.split('，')[0]} {given[name]:,f}")
     return " and ".join(parts) or "true", params, "；".join(said)
+
+
+def _nameless(one):
+    """Neither end of a relation has an account (canvas_sums.NAMELESS)."""
+    return all((key or counterparty.LEAF_PREFIX).startswith(counterparty.LEAF_PREFIX) for key in (one.payer, one.payee)) and bool(one.payer or one.payee)
 
 
 class Flows:
@@ -753,6 +759,16 @@ class Flows:
             count = db.execute(_BASE + f"select count(*) from base where kind is null and {sql}", values).fetchone()[0]
             if count:
                 notes.append(f"另有 {count} 条流水没有写明付款方和收款方，没有计入。")
+            if mine := [name for name in ("payer", "payee") if given.get(name) in OWN_WORDS]:
+                # The own side is asked for, and a name without an account does not say that it is one.
+                sql, values, _ = _where({key: value for key, value in given.items() if key not in mine})
+                sql += " and kind='名' and " + " and ".join(f"{name}_written in (select name from party_names where own and name<>'')" for name in mine)
+                sums = {}
+                for one, _, _ in self._edges(db, sql, values):
+                    sums.setdefault(one.currency, Sum(None, None, one.currency)).add(NOBODY, NOBODY, one.count, one.amount)
+                if sums:
+                    notes.append(f"另有 {sum(one.count for one in sums.values())} 笔只写了户名、没有账号，户名与本方相同，分不清是不是本方账户，合计 "
+                                 + "、".join(f"{_text(currency or '未写')} {_money(one.amount)}" for currency, one in sorted(sums.items())) + "，没有计入。")
         if {"when", "clock_from", "clock_to"} & given.keys():
             rest = {key: value for key, value in given.items() if not key.startswith(("when", "clock"))}
             sql, values, _ = _where(rest)
@@ -811,12 +827,14 @@ class Flows:
             f"{_text(currency or '未写')} {_money(amount)}" for currency, (_, amount) in here.items()) if {"payer", "payee"} & given.keys() else "") + "。"
 
     def _grouped(self, db, by, where, params):
-        rows = {}
+        rows, mine = {}, {row[0] for row in db.execute("select distinct name from party_names where own and name<>''").fetchall()}
         for one, payer, payee in self._edges(db, where, params, {"月份": "month", "摘要": "summary"}.get(by)):
             kind = "内" if payer.own and payee.own else "出" if payer.own else "入" if payee.own else "外" if one.payer or one.payee else None
+            if kind == "外" and _nameless(one) and {payer.label, payee.label} & mine:
+                kind = "名"
             own, peer = (payer, payee) if kind != "入" else (payee, payer)
             # Between two own accounts, or two others, there is no one side to sum on: each relation stands by itself.
-            sides = (payer.party, payee.party) if kind in ("内", "外") else (
+            sides = (payer.party, payee.party) if kind in ("内", "外", "名") else (
                 own.party if by == "本方账户" else None, peer.party if by == "对方" else None)
             key = kind, one.label, one.currency, *sides
             if key not in rows:
@@ -1003,13 +1021,20 @@ class Flows:
         people = [value for name in ("payer", "payee", "party") if (value := given.get(name, OWN)) not in OWN_WORDS]
         if not people and by != "对方":
             return []
-        notes, leaves = [], {}
+        notes, leaves, bare, ends = [], {}, {}, {}
         for one, payer, payee in self._edges(db, where, params):
             for key, party in ((one.payer, payer), (one.payee, payee)):
+                if key:
+                    ends.setdefault(party.label, set()).add(key)
+                    if _nameless(one):
+                        bare[party.label] = bare.get(party.label, 0) + one.count
                 if key and key.startswith(counterparty.LEAF_PREFIX):
                     leaves.setdefault(party.label, set()).add(key)
         if alike := sorted(name for name, keys in leaves.items() if len(keys) > 1):
             notes.append(f"{'、'.join(map(_text, alike[:3]))}{f'等 {len(alike)} 个对方' if len(alike) > 3 else ''}没有账号，按户名合在一起，不一定是同一人。")
+        # In a table of names alone everyone called the same goes by one key.
+        if alike := sorted(name for name, count in bare.items() if name not in alike and (count > 1 or len(ends[name]) > 1)):
+            notes.append(f"{'、'.join(map(_text, alike[:3]))}{f'等 {len(alike)} 个名字' if len(alike) > 3 else ''}有只写户名、没有账号的流水，按户名合在一起，不一定是同一人。")
         bare = db.execute(_BASE + "select count(*) from base where (" + " or ".join(f"""(not {side}_own or way='{other}') and (nullif(trim({side}_name),'') is null
                     or ({side}_key,{side}_written) in (select key,written from party_names where whole and name=''))
                 and {side}_key in (select key from party_names n join parties p using(key) where n.known and n.name not in ('',coalesce(p.account,'')))"""
@@ -1093,15 +1118,19 @@ class Flows:
 
     def _returned(self, db, where, params, word=None, timed=False):
         other = "另一笔不限摘要" + ("，但也在同一时间内" if timed else "")
-        rows = db.execute(_BASE + f""", chosen as (select * from base where {where})
+        # One account: one the canvas takes for one, or one number under one name, which each file may have a key of its own for.
+        paired = f"""select a.flow_no paid,b.flow_no got from chosen a join chosen b on {{}} and a.currency=b.currency and a.amount=b.amount
+                and a.way='出' and b.way='入' and (a.fact_key is distinct from b.fact_key or a.fact_key is null)
+                and ({_WRITTEN.format("a.summary")} or {_WRITTEN.format("b.summary")})"""
+        rows = db.execute(_BASE + f""", chosen as (select * from base where {where}), pairs as (
+                {paired.format("a.payer_party=b.payee_party")} union
+                {paired.format("nullif(trim(a.own_account),'')=trim(b.own_account) and coalesce(trim(a.own_name),'')=coalesce(trim(b.own_name),'')")})
             select a.flow_no,a."time",a.payer_label,a.payee_label,a.currency,a.amount,
                 b.flow_no,b."time",b.payer_label,b.payee_label,
                 a.fact_key is null or b.fact_key is null or a.pending and b.pending doubtful, count(*) over ()
-            from chosen a join chosen b on a.payer_key=b.payee_key and a.currency=b.currency and a.amount=b.amount
-                and a.way='出' and b.way='入' and (a.fact_key is distinct from b.fact_key or a.fact_key is null)
-                and ({_WRITTEN.format("a.summary")} or {_WRITTEN.format("b.summary")})
+            from pairs join chosen a on a.flow_no=paid join chosen b on b.flow_no=got
             order by (a.peer_label=b.peer_label) desc, a.amount desc, a."time", b."time", a.flow_no, b.flow_no limit ?""",
-                          [*params, word or "", word or "", LIST_ROWS]).fetchall()
+                          [*params, *[word or ""] * 4, LIST_ROWS]).fetchall()
         if not rows:
             self.facts.empties += 1
             return "没有同一本方账户一出一入、币种和金额都相同的两笔。" + (f"（其中一笔摘要含“{_text(word)}”，{other}）" if word else "")

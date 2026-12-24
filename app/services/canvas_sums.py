@@ -37,6 +37,10 @@ _OWN = {side: f"(not starts_with(s.{side}_key,'{counterparty.LEAF_PREFIX}') and 
         for side, way in (("payer", "出"), ("payee", "入"))}
 _WRITTEN = {side: f"trim(coalesce(case when {own} then nullif(trim(l.own_name),'') end,l.{side}_name,''))" for side, own in _OWN.items()}
 
+# No end has an account: whoever is written may or may not be the holder of one that is called the same.
+NAMELESS = "coalesce(payer_key,payee_key) is not null and " + " and ".join(
+    f"coalesce(starts_with({side}_key,'{counterparty.LEAF_PREFIX}'),true)" for side in ("payer", "payee"))
+
 # Both sides of each record as the canvas draws them, whichever account's ledger it was written in. Who a side is
 # goes by the case's own reading of the accounts (TABLES), what it is called by the record itself. Written out once:
 # every question reads it several times over.
@@ -57,6 +61,8 @@ ROWS = f"""create table sided_rows as with named as (
         left join parties a on a.key=s.payer_key left join parties b on b.key=s.payee_key)
     select n.*, strftime(n."time",'%Y-%m') "month",
     case when payer_own and payee_own then '内' when payer_own then '出' when payee_own then '入'
+        when {NAMELESS} and (payer_written in (select name from party_names where own and name<>'')
+            or payee_written in (select name from party_names where own and name<>'')) then '名'
         when payer_key is not null or payee_key is not null then '外' end kind,
     case when payer_key is not null or payee_key is not null then one_payer end payer_label,
     case when payer_key is not null or payee_key is not null then one_payee end payee_label,
