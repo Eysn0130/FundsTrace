@@ -489,6 +489,35 @@ def test_a_computer_that_fails_the_check_still_answers_every_waiting_question(
     assert events == (["first_answers_differ"] if differs else ["first_answers_missing"] * 2)
 
 
+@pytest.mark.parametrize("lost", [False, True])
+def test_a_failed_check_that_moves_reviews_to_the_adapter_is_no_change_of_the_models(
+        measured_on_the_processor, monkeypatch, tmp_path, make_queue, make_case, lost):
+    """Without its measurement on the processor a review runs on the adapter: the waiting questions are asked
+    there. An adapter lost meanwhile is another configuration, and they are stale."""
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path)
+    runtime, _, entry, models = measured_on_the_processor
+    if lost:
+        monkeypatch.setattr(calibration, "ENTRIES", (entry._replace(model=models[1]),))
+
+    def holds(*_):
+        if lost:
+            runtime._device = None
+        return False
+
+    monkeypatch.setattr(answer_check, "holds", holds)
+    assert runtime.facts()["backend"] == ("vulkan" if lost else "cpu")
+    case = make_case()
+    questions = [Domain(case, position=f"m1:h2:c{n}") for n in range(3)]
+    items = [question.item() for question in questions]
+    for question, item in zip(questions, items):
+        item.rebind = lambda question=question: setattr(
+            question, "revision", calibration.model_revision(runtime, REVIEW_VERSION))
+    run(make_queue(runtime), *items)
+    assert runtime.facts()["backend"] == ("cpu" if lost else "vulkan")
+    assert [(receipt(question)["outcome"], len(question.asked)) for question in questions] == [
+        ("stale", 0) if lost else ("adopted", 1)] * 3
+
+
 @pytest.mark.parametrize("write", [False, True])
 def test_a_dropped_question_ends_the_check_at_once(lab, monkeypatch, make_queue, make_case, write):
     """Another case opened, or this case's sources changed, while the model is still reading a built-in question."""

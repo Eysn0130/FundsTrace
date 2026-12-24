@@ -103,13 +103,15 @@ class Pending:
     suggestion_only: bool = False
     # Checked in the final transaction before calling adopt. A reason withholds permission.
     authorize: Callable[[Decision], "str | None"] | None = None
-    # Names the question again under the models' configuration as it is now: the built-in check of the first
-    # answers settles only once they are loaded, after questions were queued. Without this such a question is stale.
+    # Names the question again under the models as they are now, when it is submitted and once the built-in check
+    # of the first answers ended: that settles only when they are loaded, after questions were queued. Any other
+    # change of the models makes a waiting question stale.
     rebind: Callable[[], None] | None = None
     # Set by the queue.
     snapshot: Evidence | None = field(default=None, init=False)
     binding_sha256: str | None = field(default=None, init=False)
     runtime_revision: str | None = field(default=None, init=False)
+    unchecked_revision: str | None = field(default=None, init=False)
     # Both first answers of this ticket's question, kept in memory only so that an attempt cut off
     # after them (by the conversation, a large write or a source change) is asked again from the
     # review on. Never part of a receipt; gone with the ticket.
@@ -164,12 +166,20 @@ def first_revision(facts):
     return _revision("fa-", stable)
 
 
+def runtime_revisions(runtime):
+    """(`facts_revision` of this runtime, the same before the built-in check of the first answers found
+    anything) of one reading, or None twice."""
+    try:
+        facts = runtime.facts()
+        before = facts.get("unchecked") or {key: value for key, value in facts.items() if key != "answers_differ"}
+        return facts_revision(facts), facts_revision(before)
+    except Exception:
+        return None, None
+
+
 def runtime_revision(runtime):
     """`facts_revision` of this runtime, or None."""
-    try:
-        return facts_revision(runtime.facts())
-    except Exception:
-        return None
+    return runtime_revisions(runtime)[0]
 
 
 def binding_sha256(item, evidence, revision):
@@ -242,7 +252,7 @@ class DecisionQueue:
                     self._items.move_to_end(item.key, last=False)
                 return False
         runtime = self._runtime()
-        revision = runtime_revision(runtime)
+        revision, unchecked = runtime_revisions(runtime)
         if item.rebind is not None and item.runtime_revision != revision:
             item.rebind()
         raw = item.evidence()
@@ -279,13 +289,15 @@ class DecisionQueue:
                 if any(other is not None and binding == other.binding_sha256
                        and item.review_owner is other.review_owner for other in (active, waiting)):
                     return False
-                item.snapshot, item.binding_sha256, item.runtime_revision = evidence, binding, revision
+                item.snapshot, item.binding_sha256 = evidence, binding
+                item.runtime_revision, item.unchecked_revision = revision, unchecked
                 self._follow[item.key] = (item, front)
                 if active is self._current and binding != active.binding_sha256:
                     # A newer question for this position: the running answer would be stale. Cut it now.
                     provider = self._cut(active, "evidence_changed")
             else:
-                item.snapshot, item.binding_sha256, item.runtime_revision = evidence, binding, revision
+                item.snapshot, item.binding_sha256 = evidence, binding
+                item.runtime_revision, item.unchecked_revision = revision, unchecked
                 self._enqueue(item, front)
         self._end(provider)
         return True
@@ -474,7 +486,7 @@ class DecisionQueue:
         return True
 
     def _rebound(self, item, revision):
-        """Whether `item`, bound under another configuration of the models, is still to be asked under this one."""
+        """Whether `item`, bound before the built-in check ended, is still to be asked under what it found."""
         item.rebind()
         raw = item.evidence()
         evidence = _checked_evidence(item, raw)
@@ -498,11 +510,12 @@ class DecisionQueue:
         if (cut := self._cut_reason(item)) is not None:
             return self._ended_by(item, cut)
         runtime = self._runtime()
-        revision = runtime_revision(runtime)
+        revision, unchecked = runtime_revisions(runtime)
         status = runtime.status()
         if status.get("state") != "ready":
             return self._record(item, "not_enabled", "model_not_enabled", revision=revision)
-        if revision != item.runtime_revision and item.rebind is not None and not self._rebound(item, revision):
+        if (revision != item.runtime_revision and item.rebind is not None
+                and unchecked == item.unchecked_revision and not self._rebound(item, revision)):
             return
         # A question that changed while queued does not take the models.
         if binding_sha256(item, item.snapshot, revision) != item.binding_sha256 or item.evidence() != item.snapshot:

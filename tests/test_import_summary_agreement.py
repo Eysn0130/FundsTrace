@@ -9,7 +9,7 @@ import pytest
 
 from app import db
 from app.services import import_column_decision, imports
-from app.services.decisions import calibration, import_agreement, import_assessed, import_queue, review
+from app.services.decisions import calibration, import_agreement, import_assessed, import_queue, registry, review
 from app.services.desktop_model_trial import ProviderError
 from test_automatic_table_import import preview
 from test_decisions_import_queue import models, staged  # noqa: F401
@@ -431,3 +431,26 @@ def test_questions_queued_before_the_built_in_check_failed_are_still_suggested(
         assert _submit(client, case, view, offer).status_code == 422
         assert _submit(client, case, view, offer, confirmed_by_user=True).status_code == 200
     assert len(leases) == ended + len(views)
+
+
+def test_a_question_waiting_when_the_models_changed_is_asked_when_the_user_opens_it_again(
+        client, make_case, models, measured, monkeypatch):
+    runtime, held = client.app.state.model_runtime, [True]
+    facts = runtime.facts
+    monkeypatch.setattr(runtime, "background_blocked", lambda: held[0], raising=False)
+    case = make_case()
+    view = preview(client, case, _ledger())
+    for thread in list(import_queue._scheduled):
+        thread.join(10)
+    monkeypatch.setattr(runtime, "facts", lambda: {**facts(), "backend": "synthetic-2"})
+    held[0] = False
+    assert import_queue.settle(client.app, 10)
+    _, revision, items = import_queue._plans[view["import_id"]]
+    [(cell, item)] = [(cell, item) for cell, item in items.items() if item.snapshot is not None]
+
+    def outcome():
+        return registry.terminal(case, "import", item.position, item.binding_sha256)["outcome"]
+
+    assert outcome() == "stale"
+    assert import_queue.ask(client.app, case, view["import_id"], revision, *cell[:3])
+    assert import_queue.settle(client.app, 10) and outcome() == "suggested"
