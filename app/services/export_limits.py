@@ -125,7 +125,7 @@ def _listing(case_id, source_id, member, accounts):
                    arg_min_null(stamp, source_row) as first_time, arg_max_null(stamp, source_row) as last_time,
                    arg_max_null(flow_id, source_row) as last_flow, arg_max_null(account, source_row) as last_account,
                    count(*) filter (where stamp > previous) as later, count(*) filter (where stamp < previous) as earlier,
-                   quantile_disc(abs(epoch(stamp) - epoch(previous)), 0.95) as step
+                   quantile_disc(abs(epoch(stamp) - epoch(previous)), 0.95) filter (where stamp <> previous) as step
             from steps {group}""", [*bound, *values])
 
     [whole] = read("null", "", "order by source_row", "", [])
@@ -213,7 +213,7 @@ def query_limits(case_id, source_id):
     return [{key: value for key, value in entry.items() if key != "source_id"} for entry in stated(case_id, [source_id])]
 
 
-_SPELLED = "regexp_replace({}, '[\\s''\\-]', '', 'g')"
+_SPELLED = "regexp_replace({}, '[\\s\\p{{Z}}''\\-]', '', 'g')"
 _MOVED = """case when f.self_account=f.payee_account and f.self_account is distinct from f.payer_account then f.amount
                  when f.self_account=f.payer_account and f.self_account is distinct from f.payee_account then -f.amount end"""
 

@@ -213,7 +213,7 @@ def test_a_limit_the_bank_states_is_kept_apart_and_asks_for_the_account_again(cl
 @pytest.mark.parametrize("reason", [
     "成功", "无交易记录", "查询未超限", "未发现超限", "查询超限：否", "是否超限：否", "查询范围内没有超过一笔", "账号位数超出范围",
     "单日累计超限", "查询成功，单笔金额超过5万元", "查询成功 交易超限", "查询结果：非柜面交易超限", "账户查询冻结次数超限",
-    "日交易笔数超限", "查询成功，记录：转账笔数超过限制", "明细查询成功：日累计限额超过上限"])
+    "日交易笔数超限", "查询成功，记录：转账笔数超过限制", "取现笔数超限", "明细查询成功：日累计限额超过上限"])
 def test_any_other_feedback_states_no_limit(client, make_case, reason):
     case = make_case()
     view = preview(client, case, _answered(reason).encode(), filename="反馈.csv")
@@ -239,6 +239,7 @@ SPAN = "成功,查询超限，只查询20230101至20231231的数据"
     (SPAN.replace("20230101", "20231301"), None, ("", "")),
     ("返回结果超过2000条", None, ("", "")),
     ("查询交易笔数超限", None, ("", "")),
+    ("返回笔数超限", None, ("", "")),
     ("返回结果超过上限" + "9" * 100 + "条", "返回结果超过上限" + "9" * 72, ("", "")),
     ("说明" * 60 + "，" + SPAN, "查询超限，只查询20230101至20231231的数据", ("2023-01-01", "2023-12-31")),
 ])
@@ -268,7 +269,8 @@ def test_a_limit_stated_of_a_card_or_of_an_account_without_a_ledger_reaches_the_
     assert pending["SYN-A1"].startswith("银行反馈：查询时间范围超限") and pending["SYN-B2"].startswith("银行反馈：查询条数超过上限")
 
 
-@pytest.mark.parametrize("ledger, stated", [("6222000000000009", "6222 0000 0000 0009"), ("6222 0000 0000 0009", "6222000000000009")])
+@pytest.mark.parametrize("ledger, stated", [("6222000000000009", "6222 0000 0000 0009"), ("6222 0000 0000 0009", "6222000000000009"),
+                                            ("6222000000000009", "6222\u30000000\u00a00000 0009")])
 def test_a_limit_reaches_the_ledger_kept_by_card_alone(client, make_case, ledger, stated):
     case = make_case("合成账本只用卡号")
     rows = [(ledger, "", *_PAID[2:]), (stated, "SYN-A9", *[""] * 8, "查询时间范围超限")]
@@ -286,6 +288,16 @@ def test_a_limit_of_another_member_names_the_original_the_canvas_uses(client, ma
         bundle.writestr("乙.csv", _feedback(("", "", *[""] * 8, "查询时间范围超限")))
     complete(client, case, preview(client, case, buffer.getvalue(), filename="合成.zip"), ready=True)
     assert "（原件未写明账号）" in _pending(client, case)
+
+
+def test_days_with_many_postings_go_on_the_next_day(client, make_case):
+    """The step is one between different times: rows written with a day alone mostly share it."""
+    case = make_case("合成只写日期")
+    rows = _no_balance(_flat(60, (700, -200)))
+    _book(client, case, *rows[:40])
+    _book(client, case, *rows[40:59], name="后一段.csv")
+    [found] = export_limits.open_ends(case)
+    assert found["meets"]
 
 
 def test_one_long_pause_does_not_widen_the_usual_step(client, make_case):
