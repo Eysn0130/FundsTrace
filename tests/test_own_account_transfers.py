@@ -89,12 +89,13 @@ def test_a_withdrawn_card_statement_takes_the_reading_back(client, database, mak
 def test_a_two_ended_record_takes_its_way_from_the_balance(client, make_case, newest_first):
     """No flag and no own account: the balance beside it says 300 left and 50 came back."""
     case_id = make_case("SYN inside, two-ended")
-    rows = [["2026-01-05 10:00:00", SHOP, A, "1000.00", "1000.00", "CNY", "转账"],
+    rows = [["2026-01-04 10:00:00", SHOP, A, "5.00", "5.00", "CNY", "转账"],
+            ["2026-01-05 10:00:00", SHOP, A, "995.00", "1000.00", "CNY", "转账"],
             ["2026-01-06 10:00:00", A, A, "300.00", "700.00", "CNY", "活期转定期"],
             ["2026-01-06 11:00:00", A, A, "300.00", "400.00", "CNY", "活期转定期"],
             ["2026-01-08 10:00:00", A, A, "50.00", "450.00", "CNY", "定期转活期"]]
     _import(client, case_id, "two.csv", _csv(TWO_ENDED, rows[::-1] if newest_first else rows))
-    assert _sums(client, case_id) == (4, "1050.00", "600.00", {SHOP: ("1000.00", "0.00")})
+    assert _sums(client, case_id) == (5, "1050.00", "600.00", {SHOP: ("1000.00", "0.00")})
     assert _get(client, f"/api/v1/cases/{case_id}/stats")["amount_totals"] == [{"currency": "CNY", "amount": "1650.00"}]
 
 
@@ -127,8 +128,8 @@ def test_two_numbers_later_read_as_one_account(client, database, make_case):
     case_id = make_case("SYN inside, merged later")
     _import(client, case_id, "two.csv", _csv(TWO_ENDED, [
         ["2026-01-05 10:00:00", SHOP, A, "1000.00", "1000.00", "CNY", "转账"],
-        ["2026-01-06 10:00:00", A, CARD, "300.00", "700.00", "CNY", "活期转定期"],
-        ["2026-01-07 10:00:00", A, SHOP, "20.00", "680.00", "CNY", "消费"]]))
+        ["2026-01-06 10:00:00", A, SHOP, "20.00", "980.00", "CNY", "消费"],
+        ["2026-01-07 10:00:00", A, CARD, "300.00", "680.00", "CNY", "活期转定期"]]))
     assert _sums(client, case_id)[:3] == (3, "1000.00", "320.00")
     _card_stated(client, case_id)
     assert _sums(client, case_id) == (4, "1000.01", "320.00", {SHOP: ("1000.01", "20.00")})
@@ -220,6 +221,17 @@ R300, R400 = "300.00", "400.00"
     # Newest day first, each day oldest first: three equal moves out read as three in.
     [["2026-01-06", A, A, R300, "100.00"], ["2026-01-06", A, A, R300, R400], ["2026-01-06", A, A, R300, "700.00"],
      ["2026-01-07", A, SHOP, "20.00", "80.00"]],
+    # One day written against the order of the table.
+    [["2026-01-05", SHOP, A, "700.00", "700.00"], ["2026-01-06", A, A, R300, R400], ["2026-01-06", A, A, R300, "700.00"],
+     ["2026-01-06", SHOP, A, R300, "1000.00"], ["2026-01-07", A, SHOP, "20.00", "380.00"]],
+    # Two rows of one day after a proven run: 600.00 came first, so 300.00 left, though it reads as if it came.
+    [["2026-01-04", SHOP, A, "400.00", "400.00"], ["2026-01-05", SHOP, A, "600.00", "1000.00"],
+     ["2026-01-06", A, A, R300, "1300.00"], ["2026-01-06", SHOP, A, "600.00", "1600.00"]],
+    # The payer's balances: the fitting payment comes after, never before.
+    [["2026-01-05", B, A, "600.00", "0.00"], ["2026-01-06", A, A, R300, "300.00"], ["2026-01-07", A, SHOP, "100.00", "200.00"]],
+    # A debt: the known payments raise the balance.
+    [["2026-01-01", A, SHOP, "50.00", "50.00"], ["2026-01-02", A, SHOP, "100.00", "150.00"], ["2026-01-03", A, A, R300, "450.00"],
+     ["2026-01-04", A, A, R300, "750.00"], ["2026-01-05", A, SHOP, "100.00", "850.00"]],
 ])
 def test_a_balance_that_proves_nothing_decides_nothing(client, database, make_case, rows, newest_first):
     case_id = make_case("SYN inside, unproved balance")
@@ -277,8 +289,8 @@ def test_an_answer_that_makes_a_card_the_accounts_is_read_at_once(client, databa
     [group] = _get(client, "/api/graph", case_id=case_id)["mirror_pending"]
     _import(client, case_id, "two.csv", _csv(TWO_ENDED, [
         ["2027-01-05 10:00:00", SHOP, alias.LI, "900.00", "900.00", "CNY", "转账"],
-        ["2027-01-06 10:00:00", alias.LI, alias.CARD, "300.00", "600.00", "CNY", "活期转定期"],
-        ["2027-01-07 10:00:00", alias.LI, SHOP, "20.00", "580.00", "CNY", "消费"]]))
+        ["2027-01-06 10:00:00", alias.LI, SHOP, "20.00", "880.00", "CNY", "消费"],
+        ["2027-01-07 10:00:00", alias.LI, alias.CARD, "300.00", "580.00", "CNY", "活期转定期"]]))
     ways = lambda: database.q("select direction from own_transfers where case_id=?", [case_id])
     assert ways() == []
     response = alias._answer(client, case_id, "same", group)
@@ -291,8 +303,8 @@ def test_the_report_of_a_file_names_no_blank_account(client, database, make_case
     case_id = make_case("SYN inside, file report")
     view = preview(client, case_id, _csv(TWO_ENDED, [
         ["2026-01-05 10:00:00", SHOP, A, "1000.00", "1000.00", "CNY", "转账"],
-        ["2026-01-06 10:00:00", A, A, "300.00", "700.00", "CNY", "活期转定期"],
-        ["2026-01-07 10:00:00", A, SHOP, "20.00", "680.00", "CNY", "消费"]]), "two.csv")
+        ["2026-01-06 10:00:00", A, SHOP, "20.00", "980.00", "CNY", "消费"],
+        ["2026-01-07 10:00:00", A, A, "300.00", "680.00", "CNY", "活期转定期"]]), "two.csv")
     assert complete(client, case_id, view)["stage"] == "done"
     response = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/report", params={
         "member_path": database.q("select member_path from import_members where case_id=?", [case_id])[0]["member_path"]})
@@ -311,4 +323,61 @@ def test_a_card_two_accounts_share_is_still_no_counterparty_of_its_own_row(clien
     monkeypatch.setattr(table_structure_reading, "own_counterparty", lambda: False)
     _import(client, case_id, "book.zip", _fixed(CARD))
     assert database.q("select count(*) n from flows where case_id=? and payee_account=?", [case_id, CARD])[0]["n"] == 1
+    assert _sums(client, case_id) == (4, "1050.00", "320.00", {SHOP: ("1000.00", "20.00")})
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+def test_a_row_that_is_not_counted_breaks_the_balance_run(client, database, make_case, newest_first):
+    """600.00 left on the unread row and 300.00 came back: read across it, 300.00 would seem to leave."""
+    case_id = make_case("SYN inside, unread row")
+    rows = [["2026-01-01 10:00:00", SHOP, A, "500.00", "500.00", "CNY", "转账"],
+            ["2026-01-02 10:00:00", SHOP, A, "500.00", "1000.00", "CNY", "转账"],
+            ["2026-01-03 10:00:00", A, SHOP, "六百", "400.00", "CNY", "转账"],
+            ["2026-01-04 10:00:00", A, A, "300.00", "700.00", "CNY", "定期转活期"],
+            ["2026-01-05 10:00:00", A, SHOP, "20.00", "680.00", "CNY", "消费"]]
+    _import(client, case_id, "two.csv", _csv(TWO_ENDED, rows[::-1] if newest_first else rows))
+    assert database.q("select direction from own_transfers where case_id=?", [case_id]) == [{"direction": "unknown"}]
+
+
+@pytest.mark.parametrize("stated_twice", [False, True])
+def test_a_withdrawal_that_moves_the_card_moves_the_reading(client, database, make_case, stated_twice):
+    """The card's owner follows from the sources that stand: b2 binds CARD to B too, or alone binds it to A."""
+    case_id = make_case("SYN inside, withdrawn binding")
+    head = ["交易时间", "本方账号", "本方卡号", "对方账号", "收付标志", "交易金额", "余额", "币种", "交易流水号"]
+    owner = A if stated_twice else B
+    row = ["2026-02-01 10:00:00", owner, CARD, SHOP, "进", "77.00", "77.00", "CNY", "SYN-77"]
+    _import(client, case_id, "a.csv", _csv(FLAGGED, BOOK))
+    if not stated_twice:
+        _card_stated(client, case_id)
+    without = [index for index, name in enumerate(head) if name != "本方卡号"]
+    _import(client, case_id, "b1.csv", _csv([head[index] for index in without], [[row[index] for index in without]]))
+    _import(client, case_id, "b2.csv", _csv(head, [row]))
+    batch = str(database.q("""select o.batch_id from import_source_operations o join import_sources s using(case_id,source_id)
+        where case_id=? and s.filename='b2.csv'""", [case_id])[0]["batch_id"])
+    response = client.delete(f"/api/batches/{batch}", params={"case_id": case_id})
+    assert response.status_code == 200, response.text
+    kept = _sums(client, case_id)
+    assert (CARD in kept[3], A in kept[3]) == (stated_twice, False)
+    if not stated_twice:
+        assert kept == (5, "1050.01", "320.00", {SHOP: ("1000.01", "20.00")})
+    from app import own_transfers
+    assert own_transfers.refresh(database.con(), case_id) is False
+
+
+def test_cells_an_upgrade_writes_in_place_are_read_at_once(client, database, make_case, monkeypatch, tmp_path):
+    from app import table_structure_reading
+    from app.services import upgrade_reread
+    case_id = make_case("SYN inside, cells later")
+    monkeypatch.setattr(table_structure_reading, "own_counterparty", lambda: False)
+    _import(client, case_id, "book.zip", _fixed(CARD))
+    cells = tmp_path / "cells.parquet"
+    columns = ",".join(upgrade_reread._IDENTITY_COLUMNS)
+    database.con().execute(f"copy (select source_id,{columns} from import_identity_cells where case_id={int(case_id)}) to '{cells}' (format parquet)")
+    database.x("delete from import_identity_cells where case_id=?", [case_id])
+    database.x("delete from flow_source_cards where case_id=?", [case_id])
+    from app import own_transfers
+    own_transfers.refresh(database.con(), case_id)
+    assert CARD in _sums(client, case_id)[3]
+    with database.transaction():
+        upgrade_reread._mark_read(int(case_id), [], (), cells)
     assert _sums(client, case_id) == (4, "1050.00", "320.00", {SHOP: ("1000.00", "20.00")})

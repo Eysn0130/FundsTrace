@@ -12,8 +12,9 @@ cash, a fee or interest, is counted the same but keeps that reading.
 
 ``own_transfers`` holds the finding per record, read from the original and the
 account keys (``ledger_key_flows``). Whatever changes a key or a source calls
-``refresh``: account_keys.refresh, the user's card aliases (mirror_pairs) and
-the opening of the library.
+``refresh``: account_keys.refresh, the user's card aliases (mirror_pairs), the
+source index (analysis_snapshot.invalidate), the identity cells an upgrade
+writes in place (upgrade_reread) and the opening of the library.
 """
 from . import counterparty
 
@@ -26,9 +27,11 @@ _INSIDE_TYPES = "定期|活期|理财|通知存款|大额存单|结构性存款|
 
 
 def refresh(connection, case_id=None):
-    """Find the records of all cases, or of one; ``ledger_key_flows`` stands."""
+    """Find the records of all cases, or of one; ``ledger_key_flows`` stands. True when they changed."""
     where, scope = (" and f.case_id=?", [case_id]) if case_id is not None else ("", [])
-    connection.execute("delete from own_transfers" + (" where case_id=?" if scope else ""), scope)
+    of_case = " where case_id=?" if scope else ""
+    connection.execute("create or replace temp table _own_before as select * from own_transfers" + of_case, scope)
+    connection.execute("delete from own_transfers" + of_case, scope)
     # Two numbers of one account at the ends: the end that is the own number says the way.
     connection.execute("""create or replace temp table _own_moves as
         select f.case_id,f.id flow_id,f.payer_account account,case
@@ -85,46 +88,55 @@ def refresh(connection, case_id=None):
                     from moves m join holders h on h.case_id=m.case_id and h.account=m.account group by m.case_id,m.flow_id
                 ) h on h.case_id=m.case_id and h.flow_id=m.flow_id
             ) select case_id,flow_id,direction,coalesce(own,false) from named where own or two_ended""", scope * 2)
-    connection.execute("drop table _own_ways")
-    connection.execute("drop table _own_moves")
+    changed = connection.execute(f"""select 1 from (from _own_before except from own_transfers{of_case})
+        union all select 1 from (from own_transfers{of_case} except from _own_before) limit 1""", scope * 2).fetchone() is not None
+    for name in ("_own_before", "_own_ways", "_own_moves"):
+        connection.execute("drop table " + name)
+    return changed
 
 
-# The balances of the original decide where nothing states the way, and only in a run they prove. The account
-# is a party of every row of its table, so the balance column is its own. The table's clocks run one way, so
-# the row before is known. The balance moves by the record's amount from that row, and the run it stands in
-# also holds a payment of the account that moves it the right way (read backwards, that one would not fit);
-# between two clocks that differ, any other fitting row beside it does.
+# The balances of the original decide where nothing states the way, and only where a run of rows proves them:
+# the account is a party of every record of its table; the table's clocks run one way, so the row before is
+# known, and each step of the run moves to a later clock (rows of one clock have no order of their own, nor has a
+# bare date within its day), the record being alone at its own; the run
+# holds a payment of the account before the record that moves the balance the right way, so the balance it starts
+# from is the account's; no known payment of the table moves it the other way (a debt). A row of the original
+# that is not counted breaks the run where it stands.
 _BY_BALANCE = """
     with book as (
-        select a.*,s.source_row,f.id flow_id,f.trade_time,f.amount,f.balance,f.currency,f.payer_account payer,f.payee_account payee,
-            lag(f.trade_time) over (partition by a.case_id,a.source_id,a.member_path,a.account order by s.source_row) above
+        select a.*,r.record_no,f.id flow_id,f.trade_time,f.amount,f.balance,f.currency,f.payer_account payer,f.payee_account payee,
+            lag(f.trade_time ignore nulls) over (partition by a.case_id,a.source_id,a.member_path,a.account order by r.record_no) above
         from (select distinct case_id,source_id,member_path,account from _own_ways where direction is null and not owed) a
         join import_records r on r.case_id=a.case_id and r.source_id=a.source_id and r.member_path=a.member_path
-        join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
-        join ledger_key_flows f on f.case_id=s.case_id and f.id=s.flow_id
+        left join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+        left join ledger_key_flows f on f.case_id=s.case_id and f.id=s.flow_id
     ), shape as (
         select case_id,source_id,member_path,account,case when bool_or(trade_time<above) then -1 else 1 end way
         from book group by all
-        having bool_and(coalesce(payer=account,false) or coalesce(payee=account,false))
+        having bool_and(coalesce(payer=account,false) or coalesce(payee=account,false)) filter(where flow_id is not null)
            and coalesce(bool_or(trade_time>above),false)<>coalesce(bool_or(trade_time<above),false)
     ), moved as (
-        select b.*,b.source_row*s.way seq,b.payer=b.payee inside,
-            lag(b.trade_time) over before earlier,
-            case when lag(b.currency) over before=b.currency then b.balance-lag(b.balance) over before end delta
-        from book b join shape s using(case_id,source_id,member_path,account)
-        window before as (partition by b.case_id,b.source_id,b.member_path,b.account order by b.source_row*s.way)
+        select b.*,b.record_no*s.way seq,b.payer=b.payee inside,
+            lead(b.record_no) over before is null or coalesce(lead(b.clock_from) over before>b.clock_to,false) alone,
+            case when lag(b.currency) over before=b.currency and lag(b.clock_to) over before<b.clock_from and b.amount>0
+                then b.balance-lag(b.balance) over before end delta,
+            case when b.payee=b.account then b.amount else -b.amount end stated
+        from (select *,trade_time clock_from,
+                case when trade_time=date_trunc('day',trade_time) then trade_time+interval 1 day-interval 1 microsecond else trade_time end clock_to
+              from book) b join shape s using(case_id,source_id,member_path,account)
+        window before as (partition by b.case_id,b.source_id,b.member_path,b.account order by b.record_no*s.way)
     ), fitted as (
-        select *,coalesce(amount>0 and case when inside then abs(delta)=amount when payee=account then delta=amount else delta=-amount end,false) fits
+        select *,coalesce(case when inside then abs(delta)=amount else delta=stated end,false) fits,
+            bool_or(not inside and delta=-stated) over (partition by case_id,source_id,member_path,account) reversed
         from moved
     ), runs as (
-        select *,sum(case when fits then 0 else 1 end) over (partition by case_id,source_id,member_path,account order by seq) run,
-            coalesce(lag(fits) over beside,false) or coalesce(lead(fits) over beside,false) beside_fits
-        from fitted window beside as (partition by case_id,source_id,member_path,account order by seq)
+        select *,sum(case when fits then 0 else 1 end) over (partition by case_id,source_id,member_path,account order by seq) run
+        from fitted
     ), proven as (
-        select *,bool_or(fits and not inside) over (partition by case_id,source_id,member_path,account,run) paid from runs
+        select *,bool_or(fits and not inside) over (partition by case_id,source_id,member_path,account,run order by seq) paid from runs
     )
     select case_id,flow_id,source_id,member_path,account,case when delta>0 then 'in' else 'out' end,false
-    from proven where inside and fits and (paid or beside_fits and earlier<trade_time)"""
+    from proven where inside and alone and fits and paid and not coalesce(reversed,false)"""
 
 
 def sql_projection(inner):
