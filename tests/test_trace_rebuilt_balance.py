@@ -189,9 +189,10 @@ def test_a_written_time_zone_nobody_reads_leaves_the_order_open(client, make_cas
     ("交易时间(UTC)", True), ("交易时间（GMT+8）", True), ("北京时间", True), ("Local Time", True), ("Time (HKT)", True), ("Timezone", True),
     ("時區", True), ("当地交易时间", True), ("交易时间(+08:00)", True), ("Offset", True), ("Offset(h)", True), ("time_offset", True), ("Transaction Offset", True),
     ("交易时间(+8:00)", True), ("交易时间(+8)", True), ("时间偏移", True), ("local_time", True), ("2026-05-19", False), ("交易时间+0800", True), ("Transaction Time -0500", True),
+    ("时 区", True), ("时\u3000区", True), ("时\n区", True), ("时_区", True), ("交易时-区", True), ("U T C", True),
     ("交易时间[+0800]", True), ("Time Offset Amount", True), ("Offset ACST", True), ("交易时间+8", True), ("交易时间(北京)", True),
     ("收入(+)", False), ("余额(元)", False), ("收款人账号", False), ("Counterparty Name", False), ("Value Date", False),
-    ("Offsetting Account", False),
+    ("Offsetting Account", False), ("Payout Currency", False), ("out_count", False), ("Outcome", False), ("UTCOffset", True),
     ("交易时间", False), ("交易日期", False), ("Transaction Time", False), ("Posting Date", False), ("Latest Balance", False),
     ("Offset Account", False), ("对方账号", False)])
 def test_a_heading_names_a_time_zone(heading, zone):
@@ -199,7 +200,7 @@ def test_a_heading_names_a_time_zone(heading, zone):
     assert names_a_zone(heading) is zone
 
 
-@pytest.mark.parametrize("heading", [None, "时区", "Offset Hours", "交易时间+0800", "夏令时"])
+@pytest.mark.parametrize("heading", [None, "时区", "时 区", "Offset Hours", "交易时间+0800", "夏令时"])
 def test_one_file_that_states_a_time_zone_does_not_order_its_records(client, make_case, heading):
     """All of the account in one file, printed in the order of its written clocks: the zones say another order."""
     [raw] = _files("9.00", _ROWS)

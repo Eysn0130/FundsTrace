@@ -39,7 +39,7 @@ BATCH_STEP_LIMIT = 10
 # v17: only a column whose heading names the other party or an account may write the party.
 # v18: mixed money whose shares the ledger bounds answers with the range, without a dot.
 # v19: where the source's own order does not carry the balances, the whole ledger rebuilt from them does.
-# v22: one file that states a time zone under any heading does not order its records by their clocks either.
+# v22: shares within one file are not worked out by its clocks either when any heading states a time zone.
 TRACE_POLICY = "trace-window-v22"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
