@@ -961,13 +961,66 @@ test('paths without geometry or text are left alone', () => {
   assert.equal(geometry.chooseEdgeAnchors({ nodes: [account(0, 0)], edges }).size, 0);
 });
 
-test('a thousand relations around one account settle within a few milliseconds each pass', () => {
+test('a thousand relations around one account settle within the counted budget', () => {
   const nodes = [account(0, 0)], edges = [];
   for (let i = 0; i < 1000; i++) {
     const angle = i / 1000 * Math.PI * 2, x = Math.cos(angle) * 900, y = Math.sin(angle) * 900;
     nodes.push(account(x, y)); edges.push(straight('hub=>' + i, 0, 0, x, y));
   }
-  const started = performance.now(), result = geometry.chooseEdgeAnchors({ nodes, edges }), elapsed = performance.now() - started;
+  const report = {}, started = performance.now(), result = geometry.chooseEdgeAnchors({ nodes, edges, report }), elapsed = performance.now() - started;
   assert.ok(result.size > 0);
+  assert.ok(report.work <= 250000 * 1.5, 'the budget stops the search within one more label: ' + report.work);
   assert.ok(elapsed < 1500, 'bounded work for the largest graph the workbench settles: ' + elapsed.toFixed(1) + 'ms');
+  assert.deepEqual([...geometry.chooseEdgeAnchors({ nodes, edges })], [...result], 'a spent budget is spent the same way every time');
+});
+
+// Deterministic pseudo-random scene: accounts on a jittered grid, relations between near neighbours.
+function busyScene(count, relations, seed = 20261224) {
+  let state = seed;
+  const random = () => (state = (state * 1664525 + 1013904223) >>> 0) / 4294967296;
+  const side = Math.ceil(Math.sqrt(count)), nodes = [], points = [], edges = [], seen = new Set();
+  for (let i = 0; i < count; i++) {
+    const x = (i % side) * 300 + random() * 60, y = Math.floor(i / side) * 220 + random() * 50;
+    points.push([x, y]); nodes.push(account(x, y));
+  }
+  while (edges.length < relations) {
+    const a = Math.floor(random() * count), b = Math.min(count - 1, Math.max(0, a + Math.round((random() - .5) * side * 4)));
+    if (a === b || seen.has(a + '>' + b)) continue;
+    seen.add(a + '>' + b); edges.push(straight(a + '=>' + b, points[a][0], points[a][1], points[b][0], points[b][1]));
+  }
+  return { nodes, edges };
+}
+function covered(scene, result) {
+  const boxes = scene.edges.map(edge => labelBox(edge, result.get(edge.id) ?? .5));
+  let body = 0, name = 0, amounts = 0;
+  boxes.forEach((box, i) => {
+    if (scene.nodes.some(node => covers(box, node.body))) body++;
+    if (scene.nodes.some(node => covers(box, node.label))) name++;
+    for (let j = i + 1; j < boxes.length; j++) if (covers(box, boxes[j])) amounts++;
+  });
+  return { body, name, amounts };
+}
+
+test('five hundred accounts and a thousand relations: no amount is left under an account or a name', () => {
+  const scene = busyScene(500, 1000), middle = covered(scene, new Map());
+  assert.ok(middle.body > 200 && middle.name > 50 && middle.amounts > 300, JSON.stringify(middle));
+  const report = {}, settled = geometry.chooseEdgeAnchors({ ...scene, report }), after = covered(scene, settled);
+  assert.equal(after.body, 0); assert.equal(after.name, 0);
+  assert.ok(after.amounts <= 4, JSON.stringify(after));
+  assert.ok(report.work < 250000 / 4, 'a clear stretch ends the search for that amount: ' + report.work);
+  const shuffled = { nodes: [...scene.nodes].reverse(), edges: [...scene.edges].reverse() };
+  assert.deepEqual([...geometry.chooseEdgeAnchors(shuffled)].sort(), [...settled].sort(), 'whatever order the scene arrives in');
+});
+
+test('a second look that runs out of budget keeps the place the first look found', () => {
+  // The whole path lies under accounts except one stretch that only crosses a name.
+  const nodes = [{ body: { minX: -50, minY: -30, maxX: 780, maxY: 30 } },
+    { body: { minX: 1020, minY: -30, maxX: 1250, maxY: 30 }, label: { minX: 780, minY: -30, maxX: 1020, maxY: 30 } }];
+  const edges = [straight('A=>B', 0, 0, 1200, 0)], report = {};
+  const settled = geometry.chooseEdgeAnchors({ nodes, edges, workLimit: 1e9, report });
+  const place = settled.get('A=>B');
+  assert.ok(place > .66 && place < .7, 'the nearest place clear of both accounts lies between two of the usual stops: ' + place);
+  // The first look fits in the budget; the second, which looks again because a name is still crossed, does not.
+  for (const share of [.6, .8]) assert.deepEqual([...geometry.chooseEdgeAnchors({ nodes, edges, workLimit: Math.ceil(report.work * share) })],
+    [...settled], `budget share ${share}`);
 });

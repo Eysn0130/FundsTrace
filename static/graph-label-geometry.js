@@ -703,6 +703,16 @@
     return { x: points[low - 1].x + (points[low].x - points[low - 1].x) * u,
       y: points[low - 1].y + (points[low].y - points[low - 1].y) * u };
   }
+  const fineStops = new Map();
+  function fineRatios(stops) {
+    let ratios = fineStops.get(stops);
+    if (!ratios) {
+      ratios = Array.from({ length: stops + 1 }, (_, stop) => .08 + .84 * stop / stops)
+        .sort((a, b) => Math.abs(a - .5) - Math.abs(b - .5) || a - b);
+      fineStops.set(stops, ratios);
+    }
+    return ratios;
+  }
   function chooseEdgeAnchors(scene) {
     const result = new Map(), nodes = scene?.nodes || [], edges = scene?.edges || [];
     const margin = finite(scene?.margin) ? Math.max(0, scene.margin) : 2;
@@ -785,23 +795,33 @@
     const total = entry => entry.label.lengths[entry.label.lengths.length - 1];
     const order = (a, b) => total(a) - total(b) || (String(a.label.edge.id) < String(b.label.edge.id) ? -1 : String(a.label.edge.id) > String(b.label.edge.id) ? 1 : 0);
     pending.sort(order);
-    // A second look lets a label that had to share use a stretch a later one left clear.
+    // A second look lets a label that had to share use a stretch a later one
+    // left clear. It starts from the place the first look found and leaves it
+    // only for a better one.
     for (let pass = 0; pass < 2; pass++) for (const entry of pending) {
       if (pass && !entry.cost) continue;
       if (entry.placed) entry.placed.weight = 0;
-      let best = .5, bestBox = entry.box, bestCost = cost(entry.label, entry.box);
+      let best = entry.ratio ?? .5, bestBox = entry.placed ? entry.placed.box : entry.box;
+      let bestCost = cost(entry.label, bestBox) + Math.abs(best - .5) * .5;
       const consider = ratio => {
+        if (ratio === best) return;
         const box = boxAt(entry.label, ratio), value = cost(entry.label, box) + Math.abs(ratio - .5) * .5;
         if (value < bestCost - 1e-9) { best = ratio; bestBox = box; bestCost = value; }
       };
-      // A knot of hundreds of amounts has no clear stretch to find. Past the
-      // budget the remaining amounts keep the place they have.
-      for (const ratio of anchorRatios) if (ratio !== .5 && bestCost !== 0 && work < workLimit) consider(ratio);
-      // A long path through a busy stretch: look for a gap between the usual stops.
-      if (bestCost >= 1) {
-        const stops = Math.min(48, Math.floor(total(entry) / 12));
-        for (let stop = 0; stop <= stops && stops > 18 && work < workLimit / 2; stop++) consider(.08 + .84 * stop / stops);
+      // Stops run outward from the middle, so the first clear one is the
+      // nearest. A knot of hundreds of amounts has no clear stretch to find:
+      // past the budget the remaining amounts keep the place they have.
+      for (const ratio of anchorRatios) {
+        if (bestCost < 1 || work >= workLimit) break;
+        consider(ratio);
       }
+      // A long path through a busy stretch: look for a gap between the usual stops.
+      const stops = Math.min(48, Math.floor(total(entry) / 12));
+      if (stops > 18) for (const ratio of fineRatios(stops)) {
+        if (bestCost < 1 || work >= workLimit / 2) break;
+        consider(ratio);
+      }
+      entry.ratio = best;
       entry.placed = put(bestBox, 4, entry.label);
       entry.cost = bestCost >= 1;
       if (best !== .5) result.set(entry.label.edge.id, best); else result.delete(entry.label.edge.id);
