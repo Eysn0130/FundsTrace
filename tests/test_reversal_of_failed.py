@@ -116,3 +116,27 @@ def test_where_the_balances_do_not_show_that_nothing_moved_the_reversal_counts(
 def test_the_record_says_that_the_original_failed(client, make_case):
     _, _, records = _read(client, make_case, _rows({}, {}), HEADERS)
     assert "没有办成" in records[4]["details"]["reason"] and "没有办成" in records[4]["details"]["reversal_note"]
+
+
+@pytest.mark.parametrize("why,failed,numbers", [
+    ("two payments that failed, each reversed", ["SYN-LONG-6", "SYN-LONG-7"], ["SYN-LONG-7", "SYN-LONG-6"]),
+    ("one that failed, reversed twice", ["SYN-LONG-7"], ["SYN-LONG-7", "SYN-LONG-7"])])
+def test_no_reversal_of_a_failed_payment_takes_back_the_one_that_went_through(client, make_case, why, failed, numbers):
+    first, paid, back, last = _rows({"balance": ""}, {"balance": ""})
+    first[5] = last[5] = ""
+    rows = [first, *([*paid[:7], number, *paid[8:]] for number in failed), [*SECOND],
+            *([f"2030-06-01 09:3{at}:00", *back[1:7], number, *back[8:]] for at, number in enumerate(numbers)), last]
+    _, flows, records = _read(client, make_case, rows, HEADERS)
+    assert (A, B, "20.00") in flows and "reversal_role" not in records[3 + len(failed)]["details"], why
+
+
+def test_in_the_columns_the_strict_pairing_reads_the_second_try_counts_too(client, make_case):
+    from test_table_cancellations import COLUMNS, transaction
+    rows = [transaction(**{"交易时间": f"2030-06-01 09:0{at}:00", "交易金额": amount, "交易余额": "", "交易流水号": number,
+                           "摘要说明": text, "交易是否成功": status})
+            for at, (amount, number, text, status) in enumerate([
+                ("1.00", "SYN-LONG-1", "转账", "成功"), ("20.00", "SYN-LONG-7", "转账", "失败"), ("20.00", "SYN-LONG-8", "转账", "成功"),
+                ("-20.00", "SYN-LONG-7", "冲正", "成功")])]
+    _, _, records = _read(client, make_case, [[row[column] for column in COLUMNS] for row in rows], list(COLUMNS))
+    assert records[3]["reason_code"] == "failed_transaction"
+    assert records[4]["disposition"] == "imported" and "reversal_role" not in records[4]["details"]

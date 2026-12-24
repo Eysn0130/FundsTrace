@@ -7017,6 +7017,12 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                                           text=sign_text, coded=coded_amount, mark=reading.get("mark", False))
         if sign is not None and flag_code is not None:
             sign["code"] = flag_code
+        if (sign is not None and sign["held"] and not reading.get("mark") and table_amount_sign.refund(sign_text)
+                and not table_amount_sign.reversal(sign_text)):
+            # What the row says without the word, which decides no direction in a summary or a remark.
+            bare = table_amount_sign.classify(negative=amount < 0, flag=direction, signed=signed, sign_direction=sign_direction,
+                                              off=reading["off"], text="", coded=coded_amount)
+            sign["unworded"] = bool(bare and bare["status"] == table_amount_sign.DECIDED)
     elif reading is not None and split_direction and (income is not None or expense is not None):
         sign_text = _sign_words(row, candidates)
         sign = table_amount_sign.classify_columns(flag=direction, column="income" if income not in (None, 0) else "expense",
@@ -7696,6 +7702,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "held": bool(sign and sign["held"]), "sign_read": bool(sign and sign["sign_read"]),
         "positive_candidate": bool(sign and sign["positive_candidate"]),
         "contradiction": bool(sign and sign["contradiction"]), "refund": table_amount_sign.refund(text),
+        "unworded": bool(sign and sign.get("unworded")),
         "kind_refund": table_amount_sign.refund(table_amount_sign.kind_text(book.get("type") or "")),
         # F69: the one reversal recognition and the original its text names.
         "reversal": bool(mark) or table_amount_sign.reversal(text), "offset": table_amount_sign.offset(text), "marked": bool(mark),

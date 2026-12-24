@@ -1,4 +1,5 @@
-"""退款 in a summary or a remark decides no direction (maintainer, 2026-12-24): the balance does, else the flag."""
+"""退款 in a summary or a remark decides no direction (ruling of 2026-12-24, after the maintainer's that they never
+change an amount): the balance does, else the flag."""
 import pytest
 
 from test_amount_direction_rules import A, B, C
@@ -50,6 +51,15 @@ def test_a_minus_beside_out_is_a_payment_whichever_way_the_table_writes_the_othe
     assert records[5]["disposition"] == "imported" and (A, B, "7.00") in flows, why
 
 
+@pytest.mark.parametrize("word", ["转账", "退款"])
+def test_a_minus_no_balance_reaches_follows_those_of_its_ledger_the_balances_prove(client, make_case, word):
+    """Two other 出 with a minus were money back by their balances, and none was paid out: the word is not asked."""
+    rows = _table(*OPEN, (B, "-7.00", "出", "82.00", "", "退款"), (C, "3.00", "出", "79.00", "", "转账"), (B, "-8.00", "出", "87.00", "", "退款"),
+                  (C, "1.00", "出", "86.00", "", "转账"), (B, "-9.00", "出", "", "", word))
+    _, flows, records = _read(client, make_case, rows, HEADERS)
+    assert (B, A, "9.00") in flows and records[9]["details"]["direction_basis"] == "source_flagged_negative_balance_chain"
+
+
 def test_the_balance_reads_a_refund_as_received(client, make_case):
     _, flows, _ = _read(client, make_case, _table(*OPEN, (B, "-7.00", "出", "82.00", "", "退款"), (C, "1.00", "出", "81.00", "", "转账")), HEADERS)
     assert (B, A, "7.00") in flows
@@ -58,4 +68,28 @@ def test_the_balance_reads_a_refund_as_received(client, make_case):
 def test_in_the_banks_own_kind_of_posting_the_word_stands(client, make_case):
     rows = [[*row[:5], "", *row[6:]] for row in _table(*OPEN, (B, "-7.00", "出", "", "退款", ""))]
     _, _, records = _read(client, make_case, rows, HEADERS)
+    assert records[5]["reason_code"] == "negative_amount"
+
+
+@pytest.mark.parametrize("why,rows", [
+    ("one day without clocks", [("2030-06-01", "56.00", "出", "944.00", "转账"), ("2030-06-01", "-5.00", "出", "949.00", "退款"),
+                                ("2030-06-01", "22.00", "出", "", "转账"), ("2030-06-02", "60.00", "出", "", "转账"), ("2030-06-02", "43.00", "出", "824.00", "转账")]),
+    ("the next balance says so", [("2030-06-01 09:00:00", "20.00", "进", "5020.00", "转账"), ("2030-06-01 10:00:00", "44.00", "出", "4976.00", "转账"),
+                                  ("2030-06-01 11:00:00", "-8.00", "出", "", "退款"), ("2030-06-01 12:00:00", "55.00", "进", "5039.00", "转账")]),
+    ("its own balance says so past one left blank", [
+        ("2030-06-01 09:00:00", "20.00", "进", "5020.00", "转账"), ("2030-06-01 10:00:00", "44.00", "出", "", "转账"),
+        ("2030-06-01 11:00:00", "-8.00", "出", "4984.00", "退款"), ("2030-06-01 12:00:00", "55.00", "进", "5039.00", "转账")]),
+])
+def test_a_refund_the_balances_about_it_say_came_in_is_not_paid_out(client, make_case, why, rows):
+    table = [[clock, A, B, amount, flag, balance, "CNY", f"SYN-LONG-{at}", "", text] for at, (clock, amount, flag, balance, text) in enumerate(rows)]
+    _, flows, _ = _read(client, make_case, table, HEADERS)
+    refund = next(row[1].lstrip("-") for row in rows if row[-1] == "退款")
+    assert (A, B, refund) not in flows, why
+
+
+@pytest.mark.parametrize("word", ["转账", "退款"])
+def test_a_table_that_writes_its_signs_for_the_other_side_leaves_both_alike(client, make_case, word):
+    headers = [*HEADERS, "备注"]
+    rows = [[*row[:5], "", *row[6:], "正负号按对方视角" if at == 0 else ""] for at, row in enumerate(_table(*OPEN, (B, "-7.00", "出", "", "", word)))]
+    _, _, records = _read(client, make_case, rows, headers)
     assert records[5]["reason_code"] == "negative_amount"

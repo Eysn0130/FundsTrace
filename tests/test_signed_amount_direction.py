@@ -363,7 +363,7 @@ def test_d6_a_reversal_pair_counts_neither_row_and_a_refund_is_read_by_its_flag(
     """D6 (2026-12-04): an original and its reversal of one own ledger, one
     issued number and absolute amount, opposite signs, are one reversal pair:
     both rows stay retrievable and neither counts. 退款 in a summary decides no
-    direction (maintainer, 2026-12-24): without a balance the row is read by
+    direction (ruling of 2026-12-24): without a balance the row is read by
     its flag, as the same row without the word is."""
     case_id = make_case("Synthetic reversal pair")
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "摘要", "交易流水号"]
