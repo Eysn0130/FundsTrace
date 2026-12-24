@@ -1570,8 +1570,14 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
         dormant = _resolve(case_id, *_groups(case_id))[3].get(decision_id)
         if dormant is not None:
             raise ServiceError(409, "same_side_conflict", f"这项认定现在不能生效：{DORMANT[dormant[0]]}")
-        rebuild(case_id)
-        mirror_pairs.rebuild(case_id)
+        from . import case_reversals
+        if case_reversals.concerned(case_id):
+            # Which records are one payment decides which original a reversal of another file takes back.
+            from . import event_resolution
+            event_resolution.rebuild(case_id)
+        else:
+            rebuild(case_id)
+            mirror_pairs.rebuild(case_id)
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         revision = analysis_snapshot.revision(case_id)
     return {"decision_id": decision_id, "group_key": group_key, "verdict": verdict, "analysis_revision": revision}

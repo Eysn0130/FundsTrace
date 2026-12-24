@@ -249,17 +249,23 @@ def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=No
     Mirror pairs depend on the final event membership (confirmed and conflict
     members never fold), so they are recomputed after every return path.
     """
-    from . import account_identity, account_keys, mirror_pairs, same_side_pairs
+    from . import account_identity, account_keys, case_reversals, mirror_pairs, same_side_pairs
+    # A reversal and its original in two files are read again on the rows the case now holds.
+    cleared = case_reversals.clear(case_id)
     # Spellings of one account number are one account (F15) for every reader below.
     account_keys.refresh(case_id)
     # Which keys are one ledger: stored only and read by nothing yet, so it is read after this
     # transaction and cannot fail it.
     account_identity.read_later(case_id)
-    result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full,
+    result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full or cleared,
                              pair_decision=pair_decision)
     # Same-side folds read event membership and come before the two-ledger
     # rule, which pairs one record of each same-side payment.
     same_side_pairs.rebuild(case_id)
+    # One posting printed in two exports is one before a reversal looks for it; what it takes back then leaves both books.
+    if case_reversals.rebuild(case_id):
+        result = _rebuild_events(case_id, force_full=True, pair_decision=pair_decision)
+        same_side_pairs.rebuild(case_id)
     mirror_pairs.rebuild(case_id)
     return result
 

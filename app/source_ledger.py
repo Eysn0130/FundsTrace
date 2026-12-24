@@ -844,13 +844,13 @@ def information(case_id, ids):
           and r.disposition='unresolved' and (not contains(r.details_json,'\"{FIELD}\"')
             or json_extract_string(json_extract_string(r.details_json,'$.{FIELD}'),'$.policy') in ('{UNORIENTED_POLICY}','{SOURCE_OBSERVATION_POLICY}'))""",
         [case_id, [item[0] for item in members], [item[1] for item in members]])}
-    result = {}
+    result, reversed_here = {}, _reversed_ids(case_id, visible)
     for record in records:
         fid = str(record["flow_id"])
         if fid not in wanted or fid not in visible or fid in result:
             continue
         e = record["evidence"]
-        cancelled = _current_pair(case_id, record, records)
+        cancelled = fid in reversed_here or _current_pair(case_id, record, records)
         effect = "paired_cancellation" if cancelled else "no_movement" if money_decimal(e["signed_amount"]) == 0 else "unknown"
         result[fid] = {"policy": e["policy"], "signed_amount": e["signed_amount"],
             "source_direction": e["source_direction"], "direction": e["direction"],
@@ -878,6 +878,12 @@ def _effective_ids(case_id, ids):
     ids = sorted(set(ids))
     return {row["id"] for row in db.q_raw("""select id from source_effective_flows
         where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, ids])} if ids else set()
+
+
+def _reversed_ids(case_id, ids):
+    """Which of these flows a reversal of another file takes back, or is one (case_reversals.py)."""
+    return {str(row["flow_id"]) for row in db.q_raw("""select flow_id from case_reversals
+        where case_id=? and paired and flow_id in (select unnest(?::bigint[]))""", [case_id, sorted(map(int, ids))])} if ids else set()
 
 
 def _current_pair(case_id, record, records):
@@ -943,7 +949,9 @@ def selected_rows(case_id, *, canvas_id=None, account=None):
     selection = "select l.flow_id from source_ledger_index l where l.case_id=?"
     selected_params = [case_id]
     if canvas_id is not None:
-        selection += " and exists(select 1 from tracked_flows t where t.case_id=l.case_id and t.canvas_id=? and t.flow_id=l.flow_id)"
+        # A pair of two files is not drawn, as one of a single file is not.
+        selection += (" and exists(select 1 from tracked_flows t where t.case_id=l.case_id and t.canvas_id=? and t.flow_id=l.flow_id)"
+                      " and not exists(select 1 from case_reversals x where x.case_id=l.case_id and x.flow_id=l.flow_id and x.paired)")
         selected_params.append(canvas_id)
     ids = [row["flow_id"] for row in db.q_raw(selection, selected_params)]
     if not ids:
@@ -993,8 +1001,9 @@ def _summary_counts(case_id, ids):
     named = {flow_id: _pair_original(record, original_records[original]) if original is not None else None
              for flow_id, (_, _, original, record) in first.items()}
     counted = _effective_ids(case_id, [item["flow_id"] for item in named.values() if item is not None])
+    across = _reversed_ids(case_id, first)
     for flow_id, (_, zero, _, _) in first.items():
-        paired = named[flow_id] is not None and named[flow_id]["flow_id"] not in counted
+        paired = str(flow_id) in across or named[flow_id] is not None and named[flow_id]["flow_id"] not in counted
         result["paired_count" if paired else "zero_count" if zero else "unknown_effect_count"] += 1
     result["count"] = len(first)
     return result, set(first)
@@ -1107,6 +1116,7 @@ def open_count(case_id, canvas_id, view):
     candidates = db.q_raw("""select f.* from source_ledger_index l
         join effective_visible_flows f on f.case_id=l.case_id and f.id=l.flow_id
         where l.case_id=? and exists(select 1 from tracked_flows t where t.case_id=l.case_id and t.canvas_id=? and t.flow_id=l.flow_id)
+            and not exists(select 1 from case_reversals x where x.case_id=l.case_id and x.flow_id=l.flow_id and x.paired)
             and f.trade_time_utc is null and (""" + " or ".join(conditions) + ")",
         [case_id, canvas_id, *values])
     dated = time_precision.day_only(case_id, {row["id"]: row["trade_time"] for row in candidates})
@@ -1114,6 +1124,11 @@ def open_count(case_id, canvas_id, view):
     entries = information(case_id, [row["id"] for row in rows]) if rows else {}
     rows = [{**row, "source_ledger": entries[str(row["id"])]} for row in rows if str(row["id"]) in entries]
     return sum(map(_shown(view), rows))
+
+
+# No question is left on a record ``r`` that pairs with one of another file (case_reversals.py).
+_UNPAIRED = """not exists(select 1 from case_reversals x
+    where x.paired and x.case_id=r.case_id and x.source_id=r.source_id and x.record_no=r.record_no)"""
 
 
 def direction_questions(case_id, flow_ids):
@@ -1130,7 +1145,7 @@ def direction_questions(case_id, flow_ids):
         join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
           and r.disposition='unresolved' and contains(r.details_json,'"{QUESTION}"')
-          and {active_support_sql('p')}""", [case_id, ids])}
+          and {active_support_sql('p')} and {_UNPAIRED}""", [case_id, ids])}
 
 
 def direction_question_count(case_id, canvas_id=None, flow_ids=None):
@@ -1158,7 +1173,9 @@ def reversal_suspects(case_id, flow_ids):
         join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
         join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
-          and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')}""", [case_id, ids])}
+          and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')}
+        union select flow_id from case_reversals where case_id=? and not paired and flow_id in (select unnest(?::bigint[]))""",
+        [case_id, ids, case_id, ids])}
 
 
 def attach_reversal_suspects(case_id, result):
@@ -1183,14 +1200,14 @@ def question_counts(case_id):
                    count(*) n
             from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
             where r.case_id=? and r.disposition='unresolved' and contains(r.details_json,'"{QUESTION}"')
-              and {active_support_sql('p')} group by 1""", [case_id]):
+              and {active_support_sql('p')} and {_UNPAIRED} group by 1""", [case_id]):
         if row["field"] in counts:
             counts[row["field"]] += row["n"]
     from .table_amount_sign import SUSPECT_FIELD
     counts["possible_reversal"] = db.q_raw(f"""
         select count(*) n from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-        where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')}""",
-        [case_id])[0]["n"]
+        where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')} and {_UNPAIRED}""",
+        [case_id])[0]["n"] + db.q_raw("select count(distinct flow_id) n from case_reversals where case_id=? and not paired", [case_id])[0]["n"]
     return counts
 
 
@@ -1220,6 +1237,9 @@ def direction_question_note(case_id, flow_id):
     """The explanation the yellow dot opens: the original row, its cells and why."""
     from .table_amount_sign import QUESTION, valid_question
     from .table_cancellation_links import active_support_sql
+    from . import case_reversals
+    if across := case_reversals.note(case_id, flow_id):
+        return across
     rows = db.q_raw(f"""
         select r.source_row,r.member_path,r.details_json from flow_sources fs
         join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row

@@ -124,13 +124,18 @@ SUSPECT_REASON_FIELD = "possible_reversal_reason"
 ROLE_FIELD = "reversal_role"
 ROLE_NOTE_FIELD = "reversal_note"
 PAIR_ROW_FIELD = "reversal_pair_row"
+# The posting of a row that is one half of a pair, or a reversal left alone in
+# its file, as the case-wide pairing reads it (case_reversals.py): the first
+# has no flow, the second may have none.
+POSTING_FIELD = "reversal_posting"
 ROLES = frozenset(("reversal", "reversed", "possibly_reversed"))
 UNMATCHED_NOTE = "冲正行，原交易未定"
 # Detail keys the reading gate compares (what a preview shows as dots,
 # pairs and questions); explanatory text is not compared.
 DETAILS_FIELDS = frozenset(("source_signed_amount", QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD,
-                            SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD))
+                            SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD,
+                            POSTING_FIELD))
 COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD))
 FACT = "_amount_sign_fact"
 FALLBACK = "_amount_sign_fallback"
@@ -1095,8 +1100,18 @@ def _roles(facts, paired):
     for key, partner in paired.items():
         fact, other = by_key[key], by_key[key[0], partner]
         later = (bool(fact.get("reversal")), _order(fact)) > (bool(other.get("reversal")), _order(other))
-        marks[key] = {"role": "reversal" if later else "reversed"}
+        marks[key] = {"role": "reversal" if later else "reversed", "posting": _posting(fact)}
     return marks
+
+
+def _posting(fact):
+    """A row as the case-wide pairing meets it in another file (case_reversals.py)."""
+    return json.dumps({**{key: fact[key] for key in ("own", "currency", "amount", "sign", "flag", "column", "time", "midnight",
+                                                     "balance", "number", "counter")},
+                       "held": bool(fact["held"]), "chain_balance": bool(fact.get("chain_balance", True)),
+                       "sub": fact.get("sub") or "", "original_number": fact.get("original_number") or "",
+                       "reason": fact["reason"], "counter_name": fact["counter_name"][:120]},
+                      ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 def _unmatched_marks(facts, paired, outcomes, included):
@@ -1124,7 +1139,8 @@ def _unmatched_marks(facts, paired, outcomes, included):
             # Counted or waiting, an unmatched reversal is dotted and counted
             # in exports (review of be8b34c), with its neighbour when unique.
             mark = {"role": "reversal", "note": UNMATCHED_NOTE,
-                    "suspect": (beside[0]["row"], why) if len(beside) == 1 else (None, "原交易未定")}
+                    "suspect": (beside[0]["row"], why) if len(beside) == 1 else (None, "原交易未定"),
+                    "posting": _posting(fact)}
             marks[key] = mark
             for item in beside:
                 marks.setdefault((item["path"], item["row"]), {
