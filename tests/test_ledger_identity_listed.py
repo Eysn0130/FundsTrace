@@ -213,3 +213,56 @@ def test_a_listing_that_names_the_counterparty_otherwise_adds_no_row(client, mak
     rows = _busy(60)
     books = [(own, _change(_rows(rows), range(0, 60, 7), **(change if turn else {}))) for turn, own in enumerate(NUMBERS[:numbers])]
     _once(client, make_case(), books, rows)
+
+
+@pytest.mark.parametrize("change", [{"交易流水号": ""}, {"余额": ""}, {"本方户名": ""}], ids=["no number", "no balance", "no holder"])
+def test_a_third_number_that_lacks_a_fact_is_asked_beside_the_posting_of_the_first_two(client, make_case, change):
+    rows, case = _busy(20), make_case()
+    one = _rows(rows)[7:8]
+    register(client, case, _table("three.csv", [(ACCOUNT, _rows(rows)), (THIRD, one), (OTHER_CARD, _change(one, [0], **change))]))
+    _check(client, case, 21, 22, _total(rows + rows[7:8]))
+    assert undecided_count(case) == 1
+
+
+@pytest.mark.parametrize("number", ["000123456", "0"], ids=["leading zeros", "zero"])
+@pytest.mark.parametrize("other", [{}, {"对方账号": ""}, {"对方账号": "SYN-OTHER-PARTY"}], ids=str)
+def test_a_number_that_neither_proves_nor_contradicts_is_asked(client, make_case, number, other):
+    rows, case = _busy(20), make_case()
+    book = _change(_rows(rows), [7], 交易流水号="123456")
+    register(client, case, _table("few.csv", [(ACCOUNT, book), (THIRD, _change(book[7:8], [0], 交易流水号=number, **other))]))
+    _check(client, case, 21, 21, _total(rows + rows[7:8]))
+    assert undecided_count(case) == 1
+
+
+@pytest.mark.parametrize("parts", [
+    lambda rows: (rows[:7], rows[6:12]),
+    lambda rows: ([row for at, row in enumerate(rows) if at % 2 == 0 or at in (5, 9)], [row for at, row in enumerate(rows) if at % 2 or at == 4]),
+], ids=["one goes on from the other", "in turn"])
+def test_one_book_in_parts_under_two_numbers_counts_the_rows_both_list_once(client, make_case, parts):
+    rows, case = _busy(12), make_case()
+    books = parts(_rows(rows))
+    register(client, case, _table("parts.csv", list(zip(NUMBERS, books))))
+    _check(client, case, 12, sum(map(len, books)), _total(rows))
+    assert not undecided_count(case)
+
+
+@pytest.mark.parametrize("numbers_first", [True, False])
+def test_a_number_another_file_writes_tells_the_rows_whatever_the_order(client, make_case, numbers_first):
+    rows, cells = _busy(14), _rows(_busy(14))
+    files = [_table("both.csv", [(ACCOUNT, cells), (THIRD, [cells[2], cells[6], cells[10]])]),
+             _table("blank.csv", [(ACCOUNT, _change(cells, range(14), 交易流水号=""))])]
+    case = make_case()
+    batches = [register(client, case, file)["batch_id"] for file in (files if numbers_first else files[::-1])]
+    _check(client, case, 14, 17, _total(rows))
+    assert not undecided_count(case)
+    assert client.delete(f"/api/batches/{batches[1 - numbers_first]}", params={"case_id": case}).status_code == 200
+    _check(client, case, 14, 17, _total(rows))
+    assert not undecided_count(case)
+
+
+def test_a_batch_of_one_second_to_many_numbers_of_one_holder_is_asked_once(client, make_case):
+    paid = (START, COUNTERS[0], "贷", Decimal(500), Decimal(0), "SYN-BATCH")
+    case = make_case()
+    register(client, case, _table("batch.csv", [(f"62300000{at:08d}", _change(_rows([paid]), [0], 余额="")) for at in range(120)]))
+    _check(client, case, 120, 120, "60000.00")
+    assert undecided_count(case) == 1
