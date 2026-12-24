@@ -451,9 +451,9 @@ def test_a_payment_marked_as_a_doubtful_reversal_counts_as_its_two_books_prove(
     assert graph["transaction_count"] == counted[0]
     ends = reference.names(graph)
     relations = {(row["payer_end"], row["payee_end"]) for row in rows if row["cents"] == 2000}
-    # Each book names the other without its bank, so the two ends are drawn apart: the money stands on one line only.
+    # A number written whole is one end in both books: what is counted stands on the one line between them.
     lines = [edge for edge in graph["edges"] if (ends[edge["source"]], ends[edge["target"]]) in relations]
-    assert sorted((edge["cnt"], edge["total"]) for edge in lines) == [(waiting, f"{20 * waiting}.00"), (1, "20.00")]
+    assert sorted((edge["cnt"], edge["total"]) for edge in lines) == [(1 + waiting, f"{20 * (1 + waiting)}.00")]
     frame = assert_windows(client, case_id, rows)
     assert_windows(client, case_id, rows, start="2041-03-02 07:00:00", end="2041-03-02 09:00:00")
     assert_windows(client, case_id, rows, until=frame["timeline"][-1]["time"], include_undated=False)
