@@ -7,7 +7,7 @@ const { pathToFileURL } = require('node:url');
 const fs = require('node:fs/promises');
 const { mkdtempSync, mkdirSync } = require('node:fs');
 const { randomUUID } = require('node:crypto');
-const { launchConfig, HEADER, pageAllowed, popupKind, downloadAllowed, sameOrigin, windowBounds, classifyRequest, foreignFrame, KNOWLEDGE_ENTRY } = require('./host-policy.cjs');
+const { launchConfig, HEADER, pageAllowed, popupKind, downloadAllowed, sameOrigin, windowBounds, classifyRequest, permissionAllowed, foreignFrame, KNOWLEDGE_ENTRY } = require('./host-policy.cjs');
 const { startBackend } = require('./backend.cjs');
 const { CHANNEL, preferenceStore, preferenceRequest, readWindowState } = require('./preferences.cjs');
 // 0.2.1 starts a new case library: earlier versions' folder (data) is never read, migrated or changed,
@@ -243,8 +243,16 @@ else {
       nativeTheme?.on('updated', applyAppearance);
       app.once('will-quit', () => nativeTheme?.removeListener('updated', applyAppearance));
       const localSession = session.fromPartition(`funds-trace-${randomUUID()}`, { cache: false });
-      localSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
-      localSession.setPermissionCheckHandler(() => false);
+      // Only the app's own document may use the microphone, for voice input; see host-policy.
+      const permitted = (contents, permission, details) => {
+        try { return !!contents && !contents.isDestroyed() && permissionAllowed({ ...details, permission, origin, owned: owned.has(contents.id) }); }
+        catch { return false; }
+      };
+      localSession.setPermissionRequestHandler((contents, permission, callback, details) => callback(permitted(contents, permission,
+        { requestingUrl: details?.requestingUrl, securityOrigin: details?.securityOrigin, mediaTypes: details?.mediaTypes ?? [] })));
+      localSession.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => permitted(contents, permission,
+        { requestingOrigin, requestingUrl: details?.requestingUrl, securityOrigin: details?.securityOrigin,
+          embeddingOrigin: details?.embeddingOrigin, mediaType: details?.mediaType ?? null }));
       // FundsTrace's credentials and headers reach only FundsTrace's own service, and a web page (the built-in browser
       // tab is an iframe in this same session) never reaches the app through its origin: requests are judged by the
       // origin that started them, and an outside redirect back to the app is refused by request id. Everything else

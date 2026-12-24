@@ -20,7 +20,7 @@ import zipfile
 import zlib
 
 from app.feedback_cancellations import CancellationIndex, Observation, PAIR_FIELDS, POLICY, cancellation_text
-from . import money, source_transaction_status, table_amount_sign, table_status, table_time_formats
+from . import feedback_limits, money, source_transaction_status, table_amount_sign, table_status, table_time_formats
 
 
 # Rule changes must not give unchanged physical occurrences new identities.
@@ -137,7 +137,7 @@ DETAILS_FIELDS = frozenset({
     "source_account_column", "source_columns", "account_card_relation", "review_reasons",
     "own_identity_record", "own_identity_sha256",
     "financial_effect", "validation_issues", "canonical_amount", "resolved_direction",
-    source_transaction_status.DETAIL_FIELD,
+    source_transaction_status.DETAIL_FIELD, feedback_limits.DETAIL_FIELD,
     *CURRENCY_DETAILS_FIELDS,
     *PAIR_FIELDS,
 })
@@ -522,6 +522,8 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None, sta
     if feedback_only and (profile != IDENTITY_PROFILE or not own_account):
         if profile != IDENTITY_PROFILE:
             details["financial_effect"] = "not_a_flow"
+            if limit := feedback_limits.detail([source.get("查询反馈结果原因", "")], account, card):
+                details[feedback_limits.DETAIL_FIELD] = limit
         return None, "non_transaction", "feedback_only", details, None
     if transaction_status_policy:
         details[source_transaction_status.DETAIL_FIELD] = transaction_status_policy
