@@ -62,9 +62,9 @@ select c.source_id,c.record_no::varchar record_no,f.id::varchar flow_no,
     f.raw_self_account own_account,f.self_name own_name,f.self_source_card own_card,
     f.raw_payer_account payer_account,f.payer_name,f.payer_bank,
     f.raw_payee_account payee_account,f.payee_name,f.payee_bank,
-    -- A move inside one account (own_transfers) has no counterparty.
-    case when f.own_transfer is not null then null when f.self_account=f.payer_account then f.raw_payee_account
-        when f.self_account=f.payee_account then f.raw_payer_account end peer_account,
+    -- An end the ledger does not book (own_transfers, a placeholder) names no counterparty.
+    case when f.self_account=f.payer_account then case when coalesce(f.payee_account,'')<>'' then f.raw_payee_account end
+        when f.self_account=f.payee_account then case when coalesce(f.payer_account,'')<>'' then f.raw_payer_account end end peer_account,
     case when f.own_transfer is not null then '本人账户内划转' when f.self_account=f.payer_account then f.payee_name when f.self_account=f.payee_account then f.payer_name end peer_name,
     f.summary,f.channel,f.trade_no,f.trade_time_utc::varchar utc_time,
     case when em.status='conflict' then null when f.fact_event_id is not null then 'event:'||eg.member_no::varchar

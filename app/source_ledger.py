@@ -198,7 +198,8 @@ def install_source_views(connection):
         case_id bigint not null,flow_id bigint not null,primary key(case_id,flow_id))""")
     # Which way the own ledger booked a move inside one account (own_transfers.py).
     connection.execute("""create table if not exists own_transfers (
-        case_id bigint not null,flow_id bigint not null,direction varchar,primary key(case_id,flow_id))""")
+        case_id bigint not null,flow_id bigint not null,direction varchar not null,
+        own boolean not null,primary key(case_id,flow_id))""")
     for column in ("counter_account", "counter_name", "counter_bank"):
         connection.execute(f"alter table source_ledger_index add column if not exists {column} varchar")
     # Financial deduplication can link opposing own ledgers to one flow. Keep
@@ -1100,7 +1101,7 @@ def own_transfer_note(case_id, flow_id):
     if not rows:
         return None
     row = f"原第 {rows[0]['source_row']} 行：" if rows[0]["source_row"] is not None else ""
-    return f"{row}付款方与收款方是同一账户，原件没有收付标志，余额也定不出方向。本行是本人账户内划转，未计入收支，待判定。"
+    return f"{row}付款方与收款方是同一账户，原件的收付标志和余额定不出方向。本行是本人账户内划转，未计入收支，待判定。"
 
 
 def reversal_suspect_note(case_id, flow_id):

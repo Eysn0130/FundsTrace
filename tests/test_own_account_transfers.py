@@ -111,7 +111,12 @@ def test_a_two_ended_record_with_no_way_stated_is_neither_income_nor_expense(cli
     assert lines == {"本人账户内划转·收付未定": (1, "300.00", [str(flow["id"])])}
     assert (node["in_totals"][0]["amount"], node["out_totals"]) == ("1000.00", [])
     from app import source_ledger
-    assert "同一账户" in source_ledger.direction_question_note(case_id, int(flow["id"]))
+    # The dot opens the account's records around it, and the record says why.
+    opened = _get(client, f"/api/context/{flow['id']}", case_id=case_id, review=True)
+    assert (opened["account"], opened["total"], len(opened["rows"])) == (A, 2, 2)
+    record = client.get(f"/api/context/{flow['id']}/record/{flow['id']}", params={"case_id": case_id},
+                        headers={"X-FundsTrace-Review": opened["review"]["token"]})
+    assert record.status_code == 200 and "付款方与收款方是同一账户" in record.json()["message"], record.text
     assert "1 条本人账户内划转" in source_ledger.direction_question_export_note(0, source_ledger.question_counts(case_id))
     found = _get(client, f"/api/v1/cases/{case_id}/flows", granularity="observations", account=A)["items"]
     assert len(found) == 2
@@ -122,10 +127,11 @@ def test_two_numbers_later_read_as_one_account(client, database, make_case):
     case_id = make_case("SYN inside, merged later")
     _import(client, case_id, "two.csv", _csv(TWO_ENDED, [
         ["2026-01-05 10:00:00", SHOP, A, "1000.00", "1000.00", "CNY", "转账"],
-        ["2026-01-06 10:00:00", A, CARD, "300.00", "700.00", "CNY", "活期转定期"]]))
-    assert _sums(client, case_id)[:3] == (2, "1000.00", "300.00")
+        ["2026-01-06 10:00:00", A, CARD, "300.00", "700.00", "CNY", "活期转定期"],
+        ["2026-01-07 10:00:00", A, SHOP, "20.00", "680.00", "CNY", "消费"]]))
+    assert _sums(client, case_id)[:3] == (3, "1000.00", "320.00")
     _card_stated(client, case_id)
-    assert _sums(client, case_id) == (3, "1000.01", "300.00", {SHOP: ("1000.01", "0.00")})
+    assert _sums(client, case_id) == (4, "1000.01", "320.00", {SHOP: ("1000.01", "20.00")})
     assert database.q("select direction from own_transfers where case_id=?", [case_id]) == [{"direction": "out"}]
 
 
@@ -195,3 +201,114 @@ def test_the_page_the_export_and_the_agent_state_the_same_sums(client, make_case
         case_database.release(case_id)
     assert "1050.01" in str(text) and "320.00" in str(text), text
     assert "本人账户内划转" in str(peers) and CARD not in str(peers) and A not in str(peers)
+
+
+R300, R400 = "300.00", "400.00"
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+@pytest.mark.parametrize("rows", [
+    # One second, two equal moves: read upwards the first would be income.
+    [["2026-01-06 10:00:00", A, A, R300, "700.00"], ["2026-01-06 10:00:00", A, A, R300, R400]],
+    # Dates alone, then a payment.
+    [["2026-01-06", A, A, R300, "700.00"], ["2026-01-06", A, SHOP, R300, R400]],
+    # The row before is another account's.
+    [["2026-01-05 10:00:00", SHOP, B, "9.00", "9.00"], ["2026-01-06 10:00:00", A, A, R300, "700.00"],
+     ["2026-01-06 10:00:00", A, A, R300, R400]],
+    # A balance of the payer's, 0.00, that 300.00 would seem to raise.
+    [["2026-01-05 10:00:00", B, A, "600.00", "0.00"], ["2026-01-06 10:00:00", A, A, R300, "300.00"]],
+    # Newest day first, each day oldest first: three equal moves out read as three in.
+    [["2026-01-06", A, A, R300, "100.00"], ["2026-01-06", A, A, R300, R400], ["2026-01-06", A, A, R300, "700.00"],
+     ["2026-01-07", A, SHOP, "20.00", "80.00"]],
+])
+def test_a_balance_that_proves_nothing_decides_nothing(client, database, make_case, rows, newest_first):
+    case_id = make_case("SYN inside, unproved balance")
+    rows = [[*row, "CNY", "活期转定期"] for row in rows]
+    _import(client, case_id, "two.csv", _csv(TWO_ENDED, rows[::-1] if newest_first else rows))
+    ways = {row["direction"] for row in database.q("select direction from own_transfers where case_id=?", [case_id])}
+    assert ways and "in" not in ways
+
+
+def test_an_unsettled_move_alone_on_the_canvas_keeps_its_account(client, make_case):
+    case_id = make_case("SYN inside, alone")
+    _import(client, case_id, "two.csv", _csv([name for name in TWO_ENDED if name != "余额"], [
+        ["2026-01-05 10:00:00", SHOP, A, "1000.00", "CNY", "转账"],
+        ["2026-01-06 10:00:00", A, A, "300.00", "CNY", "活期转定期"]]))
+    flows = {row["amount"]: int(row["id"]) for row in _get(client, f"/api/v1/cases/{case_id}/flows", granularity="observations")["items"]}
+    label = "本人账户内划转·收付未定"
+    line = lambda graph: [(node["account"], [item["label"] for item in node.get("terminal_subtotals", ())]) for node in graph["nodes"]]
+    assert client.post("/api/track", json={"case_id": case_id, "canvas_id": 0, "flow_ids": [flows["300.00"]]}).status_code == 200
+    assert line(_get(client, "/api/graph", case_id=case_id, canvas_id=0)) == [(A, [label])]
+    assert client.post("/api/track", json={"case_id": case_id, "canvas_id": 0, "flow_ids": [flows["1000.00"]]}).status_code == 200
+    seen = client.post("/api/graph/view", json={"case_id": case_id, "scope": "visible", "visible_accounts": [A, SHOP],
+                                                "visible_edges": [{"source": SHOP, "target": A}]})
+    assert seen.status_code == 200, seen.text
+    assert sorted(line(seen.json())) == [(A, [label]), (SHOP, [])]
+
+
+def test_another_partys_name_beside_the_own_number_stays(client, make_case):
+    """Banks also write the own number for purchases, cash and interest: those keep the reading they had."""
+    from app.services import case_database
+    case_id = make_case("SYN inside, a name beside")
+    _import(client, case_id, "book.csv", _csv(
+        ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "余额", "币种", "交易类型"], [
+            ["2026-01-05 10:00:00", A, "张三", SHOP, "某公司", "进", "1000.00", "1000.00", "CNY", "转账"],
+            ["2026-01-06 10:00:00", A, "张三", A, "李四商贸", "出", "300.00", "700.00", "CNY", "消费"],
+            ["2026-01-07 10:00:00", A, "张三", A, "", "出", "100.00", "600.00", "CNY", "ATM取现"],
+            ["2026-01-08 10:00:00", A, "张三", A, "张三", "出", "50.00", "550.00", "CNY", "活期转定期"]]))
+    assert _sums(client, case_id) == (4, "1000.00", "450.00", {SHOP: ("1000.00", "0.00")})
+    edges, lines, _ = _drawn(client, case_id)
+    assert sorted(edges.values()) == ["1000.00", "300.00"]
+    assert lines == {"取现": (1, "100.00", None), "本人账户内划转·转出": (1, "50.00", None)}
+    snap = case_database.snapshot(case_id)
+    try:
+        rows = case_database.query(snap, "select amount,peer_name from ledger_rows where way='出' order by amount").rows
+    finally:
+        case_database.release(case_id)
+    assert [(str(amount), name) for amount, name in rows] == [("50.00", "本人账户内划转"), ("100.00", ""), ("300.00", "李四商贸")]
+
+
+def test_an_answer_that_makes_a_card_the_accounts_is_read_at_once(client, database, make_case):
+    import test_card_account_alias as alias
+    case_id = make_case("SYN inside, alias by answer")
+    alias.register(client, case_id, alias.PAYER)
+    alias.register(client, case_id, alias._payee(card=False))
+    alias.track_all(client, case_id)
+    [group] = _get(client, "/api/graph", case_id=case_id)["mirror_pending"]
+    _import(client, case_id, "two.csv", _csv(TWO_ENDED, [
+        ["2027-01-05 10:00:00", SHOP, alias.LI, "900.00", "900.00", "CNY", "转账"],
+        ["2027-01-06 10:00:00", alias.LI, alias.CARD, "300.00", "600.00", "CNY", "活期转定期"],
+        ["2027-01-07 10:00:00", alias.LI, SHOP, "20.00", "580.00", "CNY", "消费"]]))
+    ways = lambda: database.q("select direction from own_transfers where case_id=?", [case_id])
+    assert ways() == []
+    response = alias._answer(client, case_id, "same", group)
+    assert response.status_code == 200, response.text
+    assert ways() == [{"direction": "out"}]
+
+
+def test_the_report_of_a_file_names_no_blank_account(client, database, make_case):
+    from test_counterparty_terminals import complete, preview
+    case_id = make_case("SYN inside, file report")
+    view = preview(client, case_id, _csv(TWO_ENDED, [
+        ["2026-01-05 10:00:00", SHOP, A, "1000.00", "1000.00", "CNY", "转账"],
+        ["2026-01-06 10:00:00", A, A, "300.00", "700.00", "CNY", "活期转定期"],
+        ["2026-01-07 10:00:00", A, SHOP, "20.00", "680.00", "CNY", "消费"]]), "two.csv")
+    assert complete(client, case_id, view)["stage"] == "done"
+    response = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/report", params={
+        "member_path": database.q("select member_path from import_members where case_id=?", [case_id])[0]["member_path"]})
+    assert response.status_code == 200, response.text
+    accounts = {row["account"]: (row["in_amount"], row["out_amount"]) for row in response.json()["accounts"]["items"]}
+    assert accounts == {A: ("1000.00", "320.00"), SHOP: ("20.00", "1000.00")}
+
+
+def test_a_card_two_accounts_share_is_still_no_counterparty_of_its_own_row(client, database, make_case, monkeypatch):
+    """The row itself writes CARD as A's card and as the counterparty; another row binds it to B, so no alias stands."""
+    from app import table_structure_reading
+    case_id = make_case("SYN inside, shared card")
+    _import(client, case_id, "b.csv", _csv(
+        ["交易时间", "本方账号", "本方卡号", "对方账号", "收付标志", "交易金额", "余额", "币种"],
+        [["2025-12-01 10:00:00", B, CARD, SHOP, "进", "1.00", "1.00", "CNY"]]))
+    monkeypatch.setattr(table_structure_reading, "own_counterparty", lambda: False)
+    _import(client, case_id, "book.zip", _fixed(CARD))
+    assert database.q("select count(*) n from flows where case_id=? and payee_account=?", [case_id, CARD])[0]["n"] == 1
+    assert _sums(client, case_id) == (4, "1050.00", "320.00", {SHOP: ("1000.00", "20.00")})

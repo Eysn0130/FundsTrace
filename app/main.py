@@ -923,7 +923,8 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None):
             if any(edge.source not in accounts or edge.target not in accounts for edge in view.visible_edges):
                 raise HTTPException(422, "可见关系的两端须包含在可见账号集合中")
             source += """ and (((coalesce(f.payer_account,'')='' or coalesce(f.payee_account,'')='')
-                and coalesce(nullif(f.payer_account,''),nullif(f.payee_account,'')) in (select unnest(?::varchar[])))
+                and coalesce(nullif(f.payer_account,''),nullif(f.payee_account,''),
+                    case when f.own_transfer='unknown' then f.self_account end) in (select unnest(?::varchar[])))
                 or exists (select 1 from (select unnest(?::varchar[]) as src,unnest(?::varchar[]) as dst) v
                 where v.src=f.payer_account and v.dst=f.payee_account))"""
             params += [view.visible_accounts, [edge.source for edge in view.visible_edges], [edge.target for edge in view.visible_edges]]
@@ -995,7 +996,9 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None):
                 where m.case_id=? and m.name<>'' and m.name=n.name and m.account<>n.account) then 1 else 0 end) is_same_name,
             max(ai.id_no) id_no,max(ap.updated_at) photo_at
         from (select payer_account account,payer_name as name from selected_observations
-              union all select payee_account,payee_name from selected_observations) n
+              union all select payee_account,payee_name from selected_observations
+              union all select self_account,coalesce(nullif(self_name,''),payer_name) from selected_observations
+                where own_transfer='unknown') n
         left join effective_account_ids ai on ai.case_id=? and ai.account=n.account
         left join effective_account_photos ap on ap.case_id=? and ap.account=n.account
         where coalesce(n.account,'')<>'' {node_scope}
@@ -1014,7 +1017,8 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None):
                 select f.* from effective_flows f join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
                 where f.case_id=? and t.canvas_id=?), subjects as (
                 select payer_account account,payer_name as name from canvas
-                union all select payee_account,payee_name from canvas)
+                union all select payee_account,payee_name from canvas
+                union all select self_account,coalesce(nullif(self_name,''),payer_name) from canvas where own_transfer='unknown')
                 select account,max(name) as name from subjects where account in (select unnest(?::varchar[]))
                 group by account""", [case_id, canvas_id, missing]))
     # sql_bounds already returns the original clock domain and formatted text.
@@ -1831,6 +1835,8 @@ def _context(flow_id, x, side, case_id, *, for_review=False):
     else:
         side = "payee"
         acct = f["payee_account"]
+    if f.get("own_transfer") == "unknown":
+        side, acct = "payer", f["self_account"]  # Neither end is booked: the account itself is both.
     if not acct:
         raise HTTPException(422, "该侧账号缺失，无法定位账户流水；原交易仍保留在明细中")
     from . import ledger_navigation
@@ -1839,7 +1845,7 @@ def _context(flow_id, x, side, case_id, *, for_review=False):
     rows = window["rows"]
     source_ledger.decorate(case_id, rows)
     for row in rows:
-        row["dir"] = "out" if row["payer_account"] == acct else "in"
+        row["dir"] = "unknown" if row.get("own_transfer") == "unknown" else "out" if row["payer_account"] == acct else "in"
         row["book"] = "self" if row["self_account"] == acct else "counter" if row["self_account"] else ""
         if for_review and (not own or row["book"] != "self") and row.get("context_relation") in {"before", "after"}:
             row["context_relation"] = "unordered"
@@ -3079,8 +3085,9 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                     source_balance_change="本方客观余额差", source_balance_basis="余额差依据")
     if any(row.get("own_transfer") for row in rows):
         # One posting of one account (own_transfers): the side its ledger did not book stays blank.
-        ways = {"out": "转出", "in": "转入", "unknown": "收付未定，未计入收支"}
-        rows = [{**row, "own_transfer": ways.get(row.get("own_transfer"), "")} for row in rows]
+        ways = {"out": "转出", "in": "转入"}
+        rows = [{**row, "own_transfer": f"账户 {row['raw_self_account'] or row['raw_payer_account']} 收付未定，未计入收支"
+                 if row.get("own_transfer") == "unknown" else ways.get(row.get("own_transfer"), "")} for row in rows]
         cols["own_transfer"] = "本人账户内划转"
     if snapshot:
         cols.update(event_id="已关联事件ID", event_state="事件证据状态", observation_count="所选原分录数")

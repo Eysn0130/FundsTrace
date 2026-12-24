@@ -24,7 +24,7 @@ with case_flows as materialized (
     select trim(payee_account), trim(coalesce(payee_name, ''))
     from case_flows where payee_account is not null
     union all
-    select trim(f.self_account), trim(coalesce(f.self_name, ''))
+    select trim(f.self_account), trim(coalesce(nullif(f.self_name,''), case when f.own_transfer='unknown' then f.payer_name end, ''))
     from case_flows f left join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
     where coalesce(f.self_account,'')<>'' and (l.flow_id is not null or f.own_transfer='unknown')
     union all

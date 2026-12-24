@@ -1413,7 +1413,7 @@ def con():
                       se.endpoint_account self_source_account,
                       pe.card_state payer_card_state,qe.card_state payee_card_state,se.card_state self_card_state,
                       case when pe.entity_id is not null or qe.entity_id is not null then 'typed-account-evidence-v1' else null end resolution_policy,
-                      ot.direction _moved
+                      ot.direction _moved,ot.own _own
                     from source_effective_flows f
                     left join own_transfers ot on ot.case_id=f.case_id and ot.flow_id=f.id
                     left join flow_source_card_projection c on c.case_id=f.case_id and c.flow_id=f.id

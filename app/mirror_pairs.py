@@ -4220,7 +4220,10 @@ def rebuild(case_id):
     # relation the records of those answers now stand.
     from . import account_keys
     aliased = account_keys.refresh(case_id)
-    aliased = _judged_cards(case_id) or aliased
+    if _judged_cards(case_id):
+        aliased = True
+        from . import own_transfers
+        own_transfers.refresh(db.con(), case_id)
     # The user's facts about pairs of records apply before the rules, for as
     # long as both records of a pair are present, whatever is imported or
     # withdrawn around them (a later import can make a rule applicable to
