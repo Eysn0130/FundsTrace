@@ -108,9 +108,16 @@ _FOREIGN_MONEY = re.compile(r"(?:美元|港币|港元|欧元|日元|英镑|澳�
 # A line of its own that says whose, or which money, the rows below it are, with a label known here or not.
 _NEW_OWNER = re.compile(rf"^\W*(?:[一二三四五六七八九十\d]{{1,2}}[、.．]\s*)?(?:.{{0,4}}(?:[账帐]\s*号|卡\s*号|户\s*名|储\s*种|币\s*种|货\s*币|介质)"
                         rf"|.{{0,4}}[账帐]\s*户\s*(?:名称|序号|明细)?\s*(?:[:：]|[\w*]*\d)|(?i:account|a/c|card|curr)|.{{0,20}}?{_FOREIGN_MONEY.pattern}|\d[\d* -]{{10,30}}$)")
-_OWNER_WORDS = re.compile(r"定期|活期|储蓄|理财|存款|子户|尾号|姓名|合约")
-# What a page may say anew without naming another ledger.
-_NO_OWNER = re.compile(r"日期|时间|期间|区间|起止|年\s*\d{1,2}\s*月|^\W*\d{4}[-/.年]?\d{0,2}月?\W*$|笔数|条数|机构|网点|柜员|[分支]行|单位\s*[:：]\s*元|(?:流水|明细|清单|对账单|回单)(?:表|单|查询)?\W*$|合计|小计|总计|累计|余额|承前|过次|转下|接上|续")
+# What a page may say anew without naming another ledger: hints, then days, numbers behind their own label and titles.
+_HINT = re.compile(r"\W*(?:温馨提示|重要提示|提示|说明|声明|注|备注|客服|投诉|咨询|谨防|防范|警惕|请|如有|如对|本对账单|本明细|本回单|以下空白|下无正文|https?|www)")
+_NO_OWNER = re.compile(
+    r"(?:19|20)\d{2}\s*[-/.年]\s*\d{1,2}(?:\s*[-/.月]\s*\d{1,2}(?!\d))?\s*[日月]?|(?<!\d)(?:19|20)\d{6}(?!\d)|(?:19|20)\d{2}\s*年度?|\d{1,2}:\d{2}(?::\d{2})?"
+    r"|(?<!\d)\d{1,2}\s*月(?:份|\s*\d{1,2}\s*日)?|第?\s*[一二三四1-4]\s*季度|第\s*\d+\s*[张页次]|共\s*\d+\s*[张页笔条次]"
+    r"|(?:校验码|验证码|防伪码|流水号|回单编号|回单号|申请号|受理号|业务编号|编号|凭证号|柜员号?|操作员|经办人?|复核人?|授权人?|打印人|网点号?|机构号?|电话|热线|传真|网址|打印次数|笔数|条数|页数)\s*[:：]?\s*[\w*./-]+"
+    r"|(?:打印|受理|交易)?(?:网点|机构)\s*[:：]\s*\S+"
+    r"|[\u3400-\u9fff]{2,10}?(?:银行|信用社|信用联社|农商行)(?:股份有限公司|有限责任公司)?(?:[\u3400-\u9fff]{2,8}[分支]行)*"
+    r"|(?:个人|客户|电子|历史|银行|账户|账号|交易|资金|往来|收支|查询|打印)*(?:流水|明细|清单|对账单|账单|回单)(?:查询)?(?:表|单)?"
+    r"|单位\s*[:：]?\s*(?:人民币)?\s*元|人民币|起止|起始|开始|结束|截止|查询|交易|打印|盖章|印章|日期|时间|期间|区间|范围|年度|月份|仅供参考|[合小总累]计|承前页|过次页|转下页|接上页|续[上表页]?|[至到页共第张次笔条止]")
 _FOOTER = re.compile(r"打印|温馨提示|客服|说明|声明|注[:：]|备注[:：]|盖章|印章|经办|柜员|操作员|复核|验证码|仅供参考|以下空白|下无正文|http|www\.", re.I)
 _FOREIGN = re.compile(r"[A-Za-z()/.,&'\s-]+")
 _CJK = re.compile(r"[\u3400-\u9fff]")
@@ -491,8 +498,7 @@ class _Table:
         are known to name none; any other only when it says so.
         """
         if _page_line(line.text) or re.search(r"对方|对手", line.text) or not _NEW_OWNER.match(line.text) and (
-                not alone or not re.search(r"\w", line.text) or not _OWNER_WORDS.search(line.text) and (
-                    _NO_OWNER.search(line.text) or _FOOTER.search(line.text))):
+                not alone or _HINT.match(line.text) or not re.search(r"\w", _NO_OWNER.sub(" ", line.text))):
             return
         said = re.sub(r"[\s:：]", "", line.text)
         if said not in self.said:
@@ -672,7 +678,7 @@ def _row_part(line, header):
 def _stands_alone(line, header):
     """Whether a line among the rows begins with words where only a day, an amount or nothing is written: no cell going on."""
     word = line.words[0]
-    if not re.search(r"[A-Za-z$\u3400-\u9fff]", word.text) or any(_MONEY.fullmatch(word.text) for word in line.words):
+    if not re.search(r"[A-Za-z$\u3400-\u9fff]|^0\d{2,3}$", word.text) or any(_MONEY.fullmatch(word.text) for word in line.words):
         return False
     touched = [field(name) if name else None for name, span in zip(header.names, header.spans) if _overlaps(word, span)]
     return not touched or all(name in ("trade_time", "amount", "income_amt", "expense_amt", "balance") for name in touched)

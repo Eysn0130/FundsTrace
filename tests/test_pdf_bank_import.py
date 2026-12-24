@@ -394,7 +394,8 @@ BREAKING = [5000, -3000, 1000, -2000, 7700, -900, 4400, -1250, 3300, -777]
 
 
 @pytest.mark.parametrize("line", ["卡号：6222020200033334444", "账号 6222020200033334444", "美元账户", "储种：定期", "Account No. 6222020200033334444",
-                                  "定期存款", "子户 002", "尾号 4444", "姓名：测试乙", "明细账户二"])
+                                  "定期存款", "子户 002", "尾号 4444", "姓名：测试乙", "明细账户二",
+                                  "副卡明细", "结算户 起止日期：2024-02-01 至 2024-02-28", "开户网点：测试支行 账户 002", "期初余额：5,550.00"])
 @pytest.mark.parametrize("blank", [0, 1])
 def test_a_break_where_the_page_names_another_ledger_holds_the_original(line, blank):
     first, second = chained(BREAKING), chained(BREAKING, start=555_000, first=dt.datetime(2024, 2, 2, 9, 0, 5))
@@ -466,6 +467,41 @@ def test_a_red_amount_under_a_flag_never_counts_the_way_of_the_black_ones():
         row[1] = money(-change if index == 7 else abs(change))
     assert flows(plan_of(ledger.raw(rows))) == expected(items)
     assert flows(plan_of(ledger.raw(rows[:6] + rows[7:]))) == expected([item for index, item in enumerate(items) if index not in (6, 7)])
+
+
+@pytest.mark.parametrize("line", ["2024-02-02 至 2024-02-28", "2 月份", "打印时间：2024-03-01 10:00:00", "校验码：A8842", "温馨提示：请妥善保管账户信息",
+                                  "测试银行股份有限公司", "测试银行个人账户交易明细", "流水号：202403010001"])
+def test_a_line_new_on_a_page_that_names_no_ledger_leaves_the_rows_counted(line):
+    items = chained(BREAKING * 2)
+    pages = []
+    for number, part in enumerate((items[:10], items[11:])):
+        ledger, rows = signed_book(part, per_page=99)
+        if number:
+            ledger.head = [[(20, line)]]
+        pages += ledger.pages(rows)
+    assert len(flows(plan_of(document(pages)))) == 19
+
+
+@pytest.mark.parametrize("changes, gone, wrong", [
+    ([-4000, -1000, 4000, -2000, -3500, -2600, -4100], {2}, {3}),
+    ([-4000, -1000, 4000, -2000, -3500, 5200, -2600, -4100, -700], {2, 5}, {3, 6}),
+])
+@pytest.mark.parametrize("newest", [False, True])
+def test_a_minus_never_counts_as_received_beside_minuses_paid(changes, gone, wrong, newest):
+    items = chained(changes)
+    left = [item for index, item in enumerate(items) if index not in gone]
+    ledger, rows = signed_book(left[::-1] if newest else left)
+    plan = plan_of(ledger.raw(rows))
+    assert not {flow[0] for flow in flows(plan)} & {items[index][0] for index in wrong}
+    assert set(flows(plan)) <= set(expected(items)) and len(flows(plan)) >= len(left) - len(wrong) - 1
+
+
+def test_plain_amounts_beside_few_minuses_never_count_as_paid():
+    items = chained([5000, 3000, -1000, 1500, -1800, 900, 2100, 4300, -6600, 3300, 1200, 800, 2500, 700])
+    ledger, rows = signed_book([item for index, item in enumerate(items) if index not in (4, 8)])
+    for row in rows:
+        row[1] = row[1].lstrip("+")
+    assert set(flows(plan_of(ledger.raw(rows)))) <= set(expected(items))
 
 
 def test_a_written_plus_never_counts_as_paid():

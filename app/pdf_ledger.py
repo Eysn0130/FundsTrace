@@ -308,7 +308,7 @@ def _hold_alone(order, first):
 
 def _of_ledger(name, heading, rows, column):
     """Whether a column may tell one ledger from another: not a day, a place or the payment's own facts."""
-    if name in _OWN_COLUMNS or re.search(r"日期?$|时间|月份|年[月度份]|网点|机构|柜员|地区|地点|渠道|终端|交易行", heading or ""):
+    if name in _OWN_COLUMNS or re.search(r"日期?$|时间|月份|年[月度份]|网点|机构|柜员|地区|地点|渠道|终端|交易行|(?:交易|业务)(?:类型|种类|方式|名称|代?码)", heading or ""):
         return False
     texts = [text for row in rows if (text := row.cells[column])]
     return not texts or not all(re.fullmatch(r"(?:19|20)\d{2}[-/.年]?(?:0?[1-9]|1[0-2])(?:[-/.月]?\d{0,2}日?)?(?:\s.*)?", text) for text in texts)
@@ -518,6 +518,29 @@ def _carried(table, rows, columns, breaks):
             raise _Mismatch(f"第 {note['page']} 页的「{note['text'][:40]}」与上一笔余额不相等")
 
 
+def _bare_signs(sides, plus, breaks):
+    """The rows of one amount column without a flag whose sign and balance disagree.
+
+    ``sides`` gives, for amounts without and with a minus, the rows the balances read as paid and as received.
+    """
+    (paid, received), (minus_paid, minus_received) = sides[False], sides[True]
+    if plus:
+        # + and - say the side. Only a ledger that writes both the other way throughout may mean it so.
+        return [] if paid and minus_received and not (received or minus_paid or breaks) else paid + minus_received
+    if minus_received and 0 < len(minus_paid) <= len(minus_received):
+        return minus_received + minus_paid + paid
+    if minus_paid:
+        # A minus goes out, so a plain amount comes in, unless this column writes most payments plainly.
+        if len(paid) <= max(len(received), len(minus_paid)) or breaks and not received:
+            return minus_received + paid
+        return minus_received + (received if len(received) == 1 or 5 * len(received) <= len(paid) else [])
+    if minus_received:
+        few, many = sorted((paid, received), key=len)
+        odd = few if len(few) < len(many) and (len(few) == 1 or 5 * len(few) <= len(many)) else []
+        return odd + (minus_received if len(minus_received) <= len(received) or breaks and len(minus_received) == 1 else [])
+    return []
+
+
 def _signs(rows, columns, breaks):
     """Hold a row whose written sign or flag means one side elsewhere and the other by its balance.
 
@@ -534,34 +557,14 @@ def _signs(rows, columns, breaks):
         return
     amounts = columns["amount"] if not columns["income_amt"] + columns["expense_amt"] else ()
     plus = any(re.search(r"^[¥￥]?[+＋]|[+＋]$", re.sub(r"\s", "", row.cells[column] or "")) for row in rows for column in amounts)
-    negative = {kind: groups for kind, groups in sides.items() if kind[1]}
-    minus = sum(len(group) for groups in negative.values() for group in groups)
-    for kind, groups in sides.items():
-        few, many = sorted(groups, key=len)
-        if breaks and amounts and kind[1] and not any(kind[2]) and len(groups[1]) == 1 and not few:
-            # Rows are missing and one row alone says that a minus comes in.
-            against += many
-            continue
-        if breaks and not kind[1] and minus and all(not groups[1] for groups in negative.values()) and not (len(kind) > 2 and any(kind[2])):
-            # Rows are missing, and the negative amounts of this column go out: a plain one cannot.
-            few, many = groups
-            if few and not many:
-                against += few
-                continue
-        flagged = len(kind) > 2 and any(kind[2])
-        # A plain amount among negative ones comes in; among none it tells no side.
-        firm = flagged or plus or not kind[1] and minus >= max(2, len(few) + 1) and all(len(groups[1]) == 0 for groups in negative.values())
-        if few and (firm or len(sides) > 1 and (len(few) == 1 or 5 * len(few) <= len(many))):
+    bare = {kind for kind in sides if amounts and not any(kind[2])}
+    against += _bare_signs({negative: tuple([row for kind in bare if kind[1] == negative for row in sides[kind][side]]
+                                            for side in (False, True)) for negative in (False, True)}, plus, breaks)
+    for kind in sides.keys() - bare:
+        few, many = sorted(sides[kind], key=len)
+        if few and (len(kind) > 2 or len(sides) > 1 and (len(few) == 1 or 5 * len(few) <= len(many))):
             if len(few) == len(many):
                 raise _Mismatch(f"{few[0].place}写的正负或借贷与余额变化相反，可能有流水没有读到")
-            against += few
-    if plus and amounts and not any(any(kind[2]) for kind in sides if len(kind) > 2):
-        # + and - cannot mean one side.
-        said = {negative: [row for kind, groups in sides.items() if kind[1] == negative for row in max(groups, key=len)] for negative in (True, False)}
-        if said[True] and said[False] and (said[True][0].signed > 0) == (said[False][0].signed > 0):
-            few, many = sorted(said.values(), key=len)
-            if len(few) == len(many):
-                raise _Mismatch(f"{few[0].place}写的正负与余额变化相反，可能有流水没有读到")
             against += few
     # A positive and a negative amount under one flag, or in one column of a side, cannot go one way.
     flags = defaultdict(lambda: ([], []))
@@ -647,7 +650,9 @@ def _check(table, rows):
             order = next(iter(chained.values()))
             if order[0] is rows[0]:
                 _carried(table, rows, columns, breaks)
-    if any(each.low < switch <= each.high for each in breaks for switch in table["switches"]):
+    # A balance to start from, once more among the rows, starts a ledger as well.
+    switches = [*table["switches"], *(note["after"] for note in table["notes"] if note["kind"] == "opening" and note["after"])]
+    if any(each.low < switch <= each.high for each in breaks for switch in switches):
         raise _Mismatch(f"{breaks[0].text}，该处可能换了账户或币种")
     if breaks:
         _spelling(rows, columns)
