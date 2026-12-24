@@ -152,8 +152,25 @@ def test_new_support_does_not_authorize_tampered_ledger_or_flow(client, make_cas
     ]:
         members = _members(exported)
         _mutate(members, table, sql, tmp_path)
-        rejected = client.post("/api/cases/import", files={"file": ("changed.fundcase", _archive(members))})
+        rejected = client.post("/api/cases/import", files={"file": ("changed.fundcase", _changed(members))})
         assert rejected.status_code == 400, table
+        # With the whole-content digest worked out again, what each row says of its flow still refuses. Only
+        # the parties are the flow's own: its observation naming others is noted, the flow stays.
+        again = client.post("/api/cases/import", files={"file": ("changed.fundcase", _archive(members))})
+        if "payee_name" not in sql:
+            assert again.status_code == 400, table
+            continue
+        assert again.status_code == 200 and again.json()["party_notes"] == 1, again.text
+        assert _facts(client, again.json()["case_id"]) == _facts(client, cid)
+
+
+def _changed(members):
+    """The members packed as they are, their whole-content digest still the export's."""
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return stream.getvalue()
 
 
 def _legacy_journal(client, database, make_case, second, raw, carrier="csv", *, relabelled=False):

@@ -87,7 +87,8 @@ def _archive(members):
     with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, data in members.items():
             archive.writestr(name, data)
-    return stream.getvalue()
+    from package_formats import resealed
+    return resealed(stream.getvalue())
 
 
 def _mutate(members, table, sql, tmp_path):

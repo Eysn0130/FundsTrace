@@ -10,6 +10,7 @@ import zipfile
 
 import pytest
 
+from package_formats import resealed
 from test_import_report import payload,row
 
 
@@ -236,7 +237,7 @@ def test_invalid_package_material_metadata_rejected_atomically(client,database,m
                     else:group['files'].append(group['files'][0].copy())
                     value=json.dumps(meta).encode()
                 target.writestr(info,value)
-        response=client.post('/api/cases/import',files={'file':('synthetic-invalid.fundcase',output.getvalue())})
+        response=client.post('/api/cases/import',files={'file':('synthetic-invalid.fundcase',resealed(output.getvalue()))})
         assert response.status_code==400,response.text
         assert database.q_raw('select count(*) n from cases')[0]['n']==before
 
@@ -257,7 +258,7 @@ def test_package_remote_dates_and_extreme_ordinals_do_not_control_local_registry
                 group['files'][0]['file_no']=2**63-1
                 data=json.dumps(meta).encode()
             target.writestr(info,data)
-    restored=client.post('/api/cases/import',files={'file':('synthetic-remote.fundcase',output.getvalue())})
+    restored=client.post('/api/cases/import',files={'file':('synthetic-remote.fundcase',resealed(output.getvalue()))})
     assert restored.status_code==200,restored.text
     restored_cid=restored.json()['case_id']
     source=database.q_raw('select source_id from import_sources where case_id=?',[restored_cid])[0]['source_id']

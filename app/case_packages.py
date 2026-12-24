@@ -17,7 +17,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, duckdb_engine, balance_chain, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
+from . import db, diagnostics, duckdb_engine, balance_chain, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -125,6 +125,8 @@ MAX_PACKAGE_BYTES = 512 * 1024 * 1024
 MAX_PACKAGE_EXPANDED_BYTES = 2 * 1024 * 1024 * 1024
 MAX_PACKAGE_MEMBER_BYTES = 512 * 1024 * 1024
 MAX_PACKAGE_META_BYTES = 1024 * 1024
+CONTENT_DIGEST = "content_sha256"
+_PARTIES = tuple(f"{side}_{field}" for side in ("payer", "payee") for field in ("name", "account", "bank"))
 MAX_PACKAGE_MEMBERS = 10_000
 MAX_PACKAGE_ROWS = 10_000_000
 # Rows per Parquet group, written and checked: a default group of wide
@@ -284,21 +286,22 @@ def export_package(case_id):
             material_metadata=materials.package_metadata(case_id)
             if material_metadata is not None:
                 metadata['materials']=material_metadata
-            encoded_meta=json.dumps(metadata,ensure_ascii=False,separators=(',',':')).encode('utf-8')
+            digests = {}
+            # The digest has one length whatever the members hold: the budget counts it before it is known.
+            encoded_meta = _encoded_meta({**metadata, CONTENT_DIGEST: _content_digest(metadata, digests)})
             if len(encoded_meta)>MAX_PACKAGE_META_BYTES:
                 raise HTTPException(409,'检材登记元数据超出案件包处理范围，无法生成完整案件包')
             expanded_bytes = len(encoded_meta)
-            archive.writestr("meta.json",encoded_meta)
 
             def write_member(path, name):
                 nonlocal expanded_bytes
                 size = path.stat().st_size
                 _require_export_budget(size <= MAX_PACKAGE_MEMBER_BYTES, "ZIP 成员大小超出处理范围")
                 expanded_bytes += size
-                _require_export_budget(len(archive.infolist()) < MAX_PACKAGE_MEMBERS, "ZIP 成员数量超出处理范围")
+                _require_export_budget(len(archive.infolist()) < MAX_PACKAGE_MEMBERS - 1, "ZIP 成员数量超出处理范围")
                 _require_export_budget(expanded_bytes <= MAX_PACKAGE_EXPANDED_BYTES, "ZIP 展开大小超出处理范围")
                 with path.open("rb") as source, archive.open(name, "w") as target:
-                    shutil.copyfileobj(source, target, 1024 * 1024)
+                    digests[name] = _copied(source, target)
                 _require_export_budget(buf.tell() <= MAX_PACKAGE_BYTES, "压缩文件不能超过 512MiB")
 
             has_journals = any(con.execute(f"select 1 from {table} where case_id=? limit 1", [case_id]).fetchone()
@@ -385,9 +388,33 @@ def export_package(case_id):
                 if name not in written:
                     write_member(path, f"photos/{name}")
                     written.add(name)
+            archive.writestr("meta.json", _encoded_meta({**metadata, CONTENT_DIGEST: _content_digest(metadata, digests)}))
         # The central directory and end record also count toward the input limit.
         _require_export_budget(buf.tell() <= MAX_PACKAGE_BYTES, "压缩文件不能超过 512MiB")
         return buf.getvalue(), case_name
+
+
+def _encoded_meta(metadata):
+    return json.dumps(metadata, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _copied(source, target):
+    """Copy a member; its SHA-256."""
+    digest = hashlib.sha256()
+    while chunk := source.read(1024 * 1024):
+        digest.update(chunk)
+        target.write(chunk)
+    return digest.hexdigest()
+
+
+def _content_digest(meta, digests):
+    """One digest of all a package holds: what meta.json says beside it, and each member by name.
+
+    It proves a restore reads what the export wrote, so the restore need not derive the rows from their
+    original cells again. Earlier versions ignore it; a package without one is theirs."""
+    stated = {key: value for key, value in meta.items() if key != CONTENT_DIGEST}
+    return hashlib.sha256(json.dumps([stated, sorted(digests.items())], ensure_ascii=False, sort_keys=True,
+                                     separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def _invalid(message):
@@ -1151,8 +1178,13 @@ def _ordered_records(check, query):
                             [source_id, low] + ([high] if high is not None else [])).fetchall()
 
 
-def _table_journals(check, paths):
-    """Validate automatic-table journals independently of bank-feedback rules."""
+def _table_journals(check, paths, unlike):
+    """Validate automatic-table journals independently of bank-feedback rules.
+
+    A record's flow is the one its flow_sha256 names. Its parties are not derived from the declared cells
+    again: an import may leave a side blank, fill it from another column or a line above the header, or read
+    one of two numbers. A record whose declaration names other parties goes to ``unlike`` as
+    (source, member, row) and refuses nothing."""
     tables = check.execute("select source_id,parser_version,imported_at,sha256 from import_sources where row_kind='table_record'").fetchall()
     if not tables:
         return
@@ -1841,15 +1873,20 @@ def _table_journals(check, paths):
                     _invalid("来源记账范围与来源表头不一致")
                 # As below, only a duplicate link may name its flow under the
                 # other date/clock separator.
+                kept = dict(zip(flow_fields, facts))
+                stated = ledger_entry["row"]
+                if flow_id is not None and any((stated[field] or "") != (kept[field] or "") for field in _PARTIES):
+                    unlike.append((source_id, path, source_row))
+                    stated = {**stated, **{field: kept[field] for field in _PARTIES}}
                 if flow_id is not None and (ledger_entry["kind"] == "context"
                         or not (import_validation.duplicate_digest_matches(
-                                    table_import.flow_digest(ledger_entry["row"]), dict(zip(flow_fields, facts)),
-                                    (ledger_entry["row"].get("trade_no") or "",),
+                                    table_import.flow_digest(stated), kept,
+                                    (stated.get("trade_no") or "",),
                                     respelled=source_profiles[source_id] in respelled_duplicate_profiles)
                                 if disposition == "duplicate"
-                                else table_import.flow_digest(ledger_entry["row"])
-                                == table_import.flow_digest(dict(zip(flow_fields, facts))))
-                        or any(ledger_entry["row"][field] != dict(zip(flow_fields, facts)).get(field, "")
+                                else table_import.flow_digest(stated)
+                                == table_import.flow_digest(kept))
+                        or any(stated[field] != kept.get(field, "")
                                for field in ("self_account", "self_name"))):
                     _invalid("来源记账与保留原始分录不一致")
             literal = ledger_entry.get("direction_literal") if ledger_entry is not None else None
@@ -1956,18 +1993,15 @@ def _table_journals(check, paths):
                     for side, item in evidence.get("endpoints", {}).items():
                         if side == "counter":
                             if (source_profiles[source_id] not in table_import.SOURCE_OBSERVATION_PROFILES
-                                    or source_ledger.FIELD not in details or ledger_entry["direction"] != "unknown"
-                                    or any(item[key] != ledger_entry.get("counterparty", {}).get(key, "") for key in ("account", "name", "bank"))
-                                    or item["card"]):
+                                    or source_ledger.FIELD not in details or ledger_entry["direction"] != "unknown"):
                                 _invalid("中性对方声明与来源观察不一致")
-                            continue
-                        # The declaration keeps the cell as written; the import names no counterparty for the own number (F80).
-                        own_number = (not original.get(side + "_account") and side in {"payer", "payee"} - {evidence["own_side"]}
-                                      and details.get("counterparty_basis") == table_import.OWN_ACCOUNT_COUNTERPARTY_BASIS
-                                      and table_import._same_account(item["account"] or item["card"], (
-                                          original["self_account"], *(evidence["endpoints"]["self"][key] for key in ("account", "card")))))
-                        if (item["account"] or item["card"]) != (original.get(side + "_account") or "") and not own_number:
-                            _invalid("身份声明与保留流水端点不一致")
+                            named = ledger_entry.get("counterparty", {})
+                            same = not item["card"] and all(item[key] == named.get(key, "") for key in ("account", "name", "bank"))
+                        else:
+                            same = (item["account"] or item["card"]) == (original.get(side + "_account") or "")
+                        if not same:
+                            unlike.append((source_id, path, source_row))
+                            break
             # Auxiliary members can carry no money contract. Validate any
             # contract they do carry; table members keep the full requirement.
             if (contract_rule and role != "attachment"
@@ -2325,7 +2359,7 @@ def _validation_memory():
     return max(step, min(2 * 1024**3, spare // step * step))
 
 
-def _validate_package(content, directory):
+def _validate_package(content, directory, unlike=None):
     """Validate and canonicalize every input before opening the database transaction."""
     source = io.BytesIO(content) if isinstance(content, (bytes, bytearray, memoryview)) else content
     source.seek(0, os.SEEK_END)
@@ -2355,6 +2389,7 @@ def _validate_package(content, directory):
                 _invalid("缺少 meta.json / flows.parquet")
             with archive.open("meta.json") as member:
                 meta = json.loads(member.read(MAX_PACKAGE_META_BYTES + 1).decode("utf-8"))
+            exported = dict(meta) if isinstance(meta, dict) else {}
             if isinstance(meta, dict) and type(meta.get("format")) is int and meta["format"] > LATEST_FORMAT:
                 _invalid("案件包版本较新，请升级程序后再导入")
             if not isinstance(meta, dict) or type(meta.get("format")) is not int or meta["format"] not in range(1, LATEST_FORMAT + 1):
@@ -2392,14 +2427,14 @@ def _validate_package(content, directory):
                 _invalid("来源文件策略无效")
             if not isinstance(meta.get("name"), str) or not meta["name"].strip():
                 _invalid("案件名无效")
-            paths, photos = {}, {}
+            paths, photos, digests = {}, {}, {}
             for name in names:
                 if not (name.endswith(".parquet") or name.startswith("photos/")):
                     continue
                 path = directory / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(name) as member, path.open("xb") as target:
-                    shutil.copyfileobj(member, target, 1024 * 1024)
+                    digests[name] = _copied(member, target)
                 if name.endswith(".parquet"):
                     paths[name[:-8]] = path
                 else:
@@ -2776,7 +2811,7 @@ def _validate_package(content, directory):
                     if table in paths and check.execute(f"select 1 from {table} j left join import_sources s on s.source_id=j.source_id where s.source_id is null or s.row_kind not in ('archive_record','table_record','pdf_record','pdf_text_record','pdf_observation_record') limit 1").fetchone():
                         _invalid("记录日志引用了不存在或不支持的来源")
                 _feedback_journals(check, paths)
-                _table_journals(check, paths)
+                _table_journals(check, paths, [] if unlike is None else unlike)
                 _pdf_journals(check, paths)
                 _pdf_text_journals(check, paths)
             from .services import materials
@@ -2814,6 +2849,9 @@ def _validate_package(content, directory):
         _invalid("校验内存不足，未写入案件")
     except (duckdb.Error, ValueError, TypeError, OverflowError) as exc:
         _invalid(f"Parquet 数据损坏、字段无效或超出处理预算（{type(exc).__name__}）")
+    # Last, so that what is wrong with the content is named where a rule above can name it.
+    if CONTENT_DIGEST in exported and exported[CONTENT_DIGEST] != _content_digest(exported, digests):
+        _invalid("内容与导出时不一致，文件可能损坏、缺少内容或被改过")
     return meta["name"].strip(), paths, photos, material_groups
 
 
@@ -2824,7 +2862,8 @@ def import_package(content, progress=None):
     progress = progress or (lambda name, result=None: None)
     with tempfile.TemporaryDirectory(prefix="fundcase-import-") as tmp:
         progress("validating")
-        name, paths, photos, material_groups = _validate_package(content, Path(tmp))
+        unlike = []
+        name, paths, photos, material_groups = _validate_package(content, Path(tmp), unlike)
         progress("writing")
         photo_root = db.DATA_DIR / "photos"
         photo_root.mkdir(parents=True, exist_ok=True)
@@ -3025,13 +3064,16 @@ def import_package(content, progress=None):
                     raise HTTPException(507, "恢复案件时内存不足，未写入案件。请关闭占用内存的其他应用"
                                              "（包括正在进行的智能判断或对话）后重试。") from error
                 raise
+            if unlike:
+                rows = sorted({row for _source, _member, row in unlike})[:20]
+                result["party_notes"] = len(set(unlike))
+                diagnostics.record("package_parties_noted", rows=f"{len(set(unlike))}:{','.join(map(str, rows))}")
             # Committed, its photos published: told before the validation files
             # (gigabytes for a large case) are removed. A failure to tell it
             # changes neither the case nor its photos.
             try:
                 progress("done", result)
             except Exception as error:  # noqa: BLE001 - the restore stands
-                from . import diagnostics
                 diagnostics.record("case_package_progress_failed", error=error, code="case_package_import")
             return result
 

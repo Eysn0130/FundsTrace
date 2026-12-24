@@ -118,7 +118,8 @@ def rewrite(content, change):
             data = change(item.filename, source.read(item.filename))
             if data is not None:
                 archive.writestr(item.filename, data)
-    return target.getvalue()
+    from package_formats import resealed
+    return resealed(target.getvalue())
 
 
 def receipts(content):
