@@ -65,7 +65,7 @@ def generate(seed, *, proof, size):
         else:
             # A line that states no holder, or his product in his name's place, parts no payment the two ledgers prove.
             unsaid = rng.choice(["", "定期一本通"])
-            other = {"one": (peer[0], rng.choice([peer[1], unsaid])), "outside": outside, "nobody": rng.choice([("", ""), ("--", "")]), "name": ("", outside[1]),
+            other = {"one": (peer[0], rng.choice([peer[1], unsaid, f"理财产品（{peer[1]}）"])), "outside": outside, "nobody": rng.choice([("", ""), ("--", "")]), "name": ("", outside[1]),
                      "inside": (own[0], rng.choice([own[1], unsaid, "理财产品（李四）"]))}[kind]
             record(*own, when, other, way, amount, currency, note)
     return rng, [(f"{account}.csv", ("\n".join([head, *(",".join(line) for line in sorted(lines))]) + "\n").encode())
