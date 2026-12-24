@@ -13,7 +13,7 @@
 // links are not possible), so nothing is downloaded twice and files put there by hand work without a network.
 import {createHash} from 'node:crypto';
 import {createReadStream} from 'node:fs';
-import {copyFile, link, mkdir, readFile, rename, rm, stat, writeFile} from 'node:fs/promises';
+import {copyFile, link, lstat, mkdir, readFile, rename, rm, stat, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 
 const SYNCED = 'profile-synced.json';
@@ -119,8 +119,9 @@ export async function carryBack({home, settings, shipped, keptOff, valid, quiet 
     const nextPatch = mergePatch(record.patch, patch, settingsPatch ?? '', keptOff);
     // Settings with packages of their own take no bundle: a Host would refuse the two together (host.mjs).
     const packages = Object.keys(JSON.parse(settingsManifest).dependencies ?? {}).length > 0
-      || await stat(path.join(settings, 'node_modules')).then(() => true, () => false);
+      || await lstat(path.join(settings, 'node_modules')).then(() => true, () => false);
     const nextManifest = packages ? null : mergeBundles(record.bundles, manifest, settingsManifest, shipped);
+    if (packages && JSON.stringify(bundles) !== JSON.stringify(record.bundles)) console.warn('[agent-workbench] bundle switches not taken: the settings have packages of their own');
     if (nextPatch !== null && !await valid(nextPatch)) console.warn('[agent-workbench] plugin switches not taken: the settings layer would not be readable');
     else if (nextPatch !== null) { await replace(patchFile, nextPatch); wrote = true; }
     if (nextManifest !== null) { await replace(manifestFile, nextManifest); wrote = true; }

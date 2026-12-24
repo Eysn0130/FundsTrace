@@ -196,6 +196,7 @@ try {
   for (const modules of [path.join(root, 'node_modules'), path.join(homeOf('2'), 'dsh', 'node_modules')]) await rm(modules, {recursive: true});
   // A package of the profile's own could stand in for a plugin of the runtime: with any bundle beyond upstream's two
   // the case is refused and nothing of it runs, also with last good settings at hand.
+  await writeFile(path.join(profile, 'package.json'), goodManifest);
   one = await start('1');
   assert.ok(await exists(profile + '.good'));
   await install(path.join(profile, 'node_modules'), review, '[]\n');
