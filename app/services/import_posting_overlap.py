@@ -145,7 +145,7 @@ def source_merged_columns(case, source):
     return _Lazy(read)
 
 
-def _decode_table(raw, suffix, profile, readings):
+def _decode_table(raw, suffix, profile, readings, *, pdf=False):
     """The sheets of one original, decoded by the readings its import recorded (``readings``: name -> version)."""
     decode, decoded_as = table.table_structure_reading.decoded_by(readings)
     # A table selected into a dedicated family is decoded as its import decoded it (F74).
@@ -161,7 +161,7 @@ def _decode_table(raw, suffix, profile, readings):
                 sheet = table._physical_csv_sheet(raw, declared_codes=True)
                 return [sheet] if sheet else []
             return table._csv(raw, suffix, profile)
-        return table._excel(raw, suffix, mark_errors=True)
+        return table._excel(raw, suffix, mark_errors=True, pdf=pdf)
 
 
 def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, readings, unreadable):
@@ -180,9 +180,9 @@ def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, reading
 
     def sheets_of(leaf, read, kind):
         if decoded is None:
-            return _decode_table(read(), kind, profile, readings)
+            return _decode_table(read(), kind, profile, readings, pdf=leaf is None)
         if (leaf, kind, profile, recorded) not in decoded:
-            decoded[leaf, kind, profile, recorded] = _decode_table(read(), kind, profile, readings)
+            decoded[leaf, kind, profile, recorded] = _decode_table(read(), kind, profile, readings, pdf=leaf is None)
         return decoded[leaf, kind, profile, recorded]
 
     if suffix != _ZIP:

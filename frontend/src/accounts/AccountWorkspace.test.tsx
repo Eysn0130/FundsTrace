@@ -298,7 +298,7 @@ describe('AccountWorkspace', () => {
     fireEvent.change(screen.getByLabelText('身份证号'), { target: { value: '00000020000202000X' } });
     rerender(<AccountWorkspace {...h.props} context={{ ...context, generation: 3 }} />); await ready();
     visible = false; rerender(<AccountWorkspace {...h.props} context={{ ...context, generation: 3 }} revision={1} />);
-    await screen.findByRole('heading', { name: '暂无流水账户' });
+    await screen.findByRole('heading', { name: '暂无账户' });
     expect(screen.queryByLabelText('身份证号')).toBeNull();
     expect((screen.getByRole('button', { name: '主账号管理' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '放弃本案未提交修改' }));
