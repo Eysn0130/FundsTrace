@@ -7,8 +7,9 @@ import pytest
 from app import db
 from app.services.decisions import queue, registry
 from test_product_card_queue import local  # noqa: F401
-from test_proven_destinations import A, B, C, D, E, NAMES, graph, imported, rows_by, statement, trace
+from test_proven_destinations import A, B, C, D, E, NAMES, graph, imported, judge, rows_by, statement, trace
 from test_trace_proof_grades import ledger
+from test_trace_refresh import restored_from
 from test_trace_review import review
 from test_trace_route import _own_only_book, _register_payee, _reopen, model_path  # noqa: F401
 
@@ -479,3 +480,61 @@ def test_a_debit_taken_off_the_canvas_does_not_bear_on_the_bounds(client, make_c
     detail = trace(client, cid, anchor)
     assert (detail["reason"], detail["picked_ids"], "dot" in detail) == ("range", [], False)
     assert not graph(client, cid)["trace_pending"] and _drawn(client, cid) == {int(anchor)}
+
+
+def _kept(client, cid, anchor):
+    """What the canvas keeps of the step: its dot, and what stands beside the anchor."""
+    return [dot["reason"] for dot in graph(client, cid)["trace_pending"]], _drawn(client, cid) - {int(anchor)}
+
+
+@pytest.mark.parametrize("opening,change,back", [
+    (900, "other", "mark"), (-100, "other", "mark"), (900, "own", "mark"), (-100, "other", "import"), (900, "refreshed", "mark")])
+def test_an_account_main_again_catches_up_with_what_came_meanwhile(client, make_case, opening, change, back):
+    from app.services import tracing
+    cid, ids, _ = _case(client, make_case, _unnamed(opening=opening))
+    anchor = ids[B, A, "100.03"]
+    if change == "refreshed":
+        _unnamed_like_receipt(client, cid)
+    trace(client, cid, anchor)
+    assert _kept(client, cid, anchor)[0] == (["no_exact_amount"] if change == "refreshed" else [])
+    client.request("DELETE", "/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    if change == "other":
+        _unnamed_like_receipt(client, cid)
+    elif change == "own":
+        imported(client, cid, statement(A, ("2026-05-01 10:30:00", E, "出", "2.00")), "more.csv")
+    else:
+        tracing.mark_stale(cid)
+        assert tracing.refresh(cid)
+    if back == "mark":
+        client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    else:
+        imported(client, cid, statement(A, ("2026-09-01 10:30:00", E, "进", "2.00")), "later.csv", mark_own=True)
+    found = _kept(client, cid, anchor)
+    assert found == (["no_exact_amount"], set()) and not graph(client, cid)["trace_stale"]
+    tracing.mark_stale(cid)
+    assert tracing.refresh(cid) and _kept(client, cid, anchor) == found
+
+
+def test_the_user_may_still_answer_a_bounded_step(client, make_case):
+    cid, ids, _ = _case(client, make_case, _unnamed(opening=900))
+    anchor, paid = ids[B, A, "100.03"], ids[A, D, "30.02"]
+    trace(client, cid, anchor)
+    judge(client, cid, anchor, paid)
+    assert _step(client, cid, anchor)["status"] == "judged" and _kept(client, cid, anchor) == ([], {int(paid)})
+    _unnamed_like_receipt(client, cid)
+    assert _step(client, cid, anchor)["status"] == "judged" and _kept(client, cid, anchor) == ([], {int(paid)})
+
+
+def test_a_package_brings_the_question_of_a_bounded_step(client, make_case):
+    """It holds no originals to read the bounds from again."""
+    from app.services import tracing
+    cid, ids, _ = _case(client, make_case, _unnamed(opening=900))
+    trace(client, cid, ids[B, A, "100.03"])
+    assert not graph(client, cid)["trace_pending"]
+    other = restored_from(client, cid)
+    anchor = rows_by(client, other)[B, A, "100.03"]
+    for again in (False, True):
+        if again:
+            tracing.mark_stale(other)
+            assert tracing.refresh(other)
+        assert _kept(client, other, anchor) == (["no_exact_amount"], set())
