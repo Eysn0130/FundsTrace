@@ -4179,10 +4179,10 @@ def _cut_tail(rows, start, last, candidates, *, ended):
                    for other in entries for column in range(balance + 1, width) if column not in placed):
                 return 0, {}
     # An outgoing amount and the balance left change places without a trace: a column
-    # right of the balance that repeats either in every row above must repeat it here.
+    # right of the balance that repeats either in a row above must repeat one here.
     for column in range(max(balances) + 1, width) if shown else ():
-        copied = [sources for sources in (money, balances) if column not in placed and all(
-            any(_same_number(other[column], other[source]) for source in sources) for other in entries)]
+        copied = [sources for sources in (money, balances) if column not in placed and any(
+            _same_number(other[column], other[source]) for other in entries for source in sources)]
         if copied and not (column < len(row) and any(_same_number(row[column], row[source]) for sources in copied for source in sources)):
             return 0, {}
     for column, kind in enumerate(row_kinds):
