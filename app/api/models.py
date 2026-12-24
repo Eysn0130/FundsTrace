@@ -415,12 +415,17 @@ class ExportLimitSuspect(ContractModel):
 
 
 class QueryLimit(ContractModel):
-    """An account whose query the bank itself says went past its limit, so its ledger here is incomplete."""
+    """A query the bank itself says went past its limit, so the ledger here is incomplete.
+
+    Of the account, or, where the row names none, of the file. answered_from and answered_to are the days it did
+    answer for, where it says so."""
     member_path: str
     source_row: int
     self_account: str | None
     self_card: str | None
     reason: str
+    answered_from: str | None
+    answered_to: str | None
 
 
 class TableSummary(ContractModel):

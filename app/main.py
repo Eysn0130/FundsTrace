@@ -3214,7 +3214,7 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
     """, [case_id, canvas_id, case_id, case_id, case_id])
     # An account whose own ledger stops at an export's limit is to be asked for again.
     from .services import export_limits
-    incomplete = export_limits.incomplete_ledgers(case_id)
+    incomplete, files = export_limits.incomplete_ledgers(case_id)
     pending = [n for n in nodes if n["account"] not in ledgers or n["account"] in incomplete]
     pending.sort(key=lambda x: (x["currency"], -((x["out_amt"] or 0) + (x["in_amt"] or 0)), x["account"]))
     # Accounts the canvas locates only through source-ledger rows (the graph
@@ -3232,7 +3232,17 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
                 role = {"source_counter": "来源对手", "payer": "来源标注付款方", "payee": "来源标注收款方", "self": "本方"}[side]
                 book = row.get("raw_self_account") or row.get("self_account") or "未标明本方账号"
                 item["records"].append(f"本方账号 {book} 的账簿记为{role}，{source_ledger.label(info)} {row['currency'] or '未标注币种'}")
-    if not pending and not located:
+    # A limit the bank states of a file without naming the account counts where the canvas holds postings of that file.
+    shown = {(row["source_id"], row["member_path"]): row["filename"] for row in db.q_raw("""
+        select distinct s.source_id, r.member_path, i.filename from tracked_flows tf
+        join flow_sources s on s.case_id=tf.case_id and s.flow_id=tf.flow_id
+        join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+        join import_sources i on i.case_id=s.case_id and i.source_id=s.source_id
+        where tf.case_id=? and tf.canvas_id=? and s.source_id in (select unnest(?::varchar[]))
+    """, [case_id, canvas_id, sorted({entry["source_id"] for entry in files})])} if files else {}
+    files = {(entry["source_id"], entry["member_path"], export_limits.said(entry)): entry for entry in files
+             if (entry["source_id"], entry["member_path"]) in shown}
+    if not pending and not located and not files:
         return pd.DataFrame([{"序号": 1, "户名": "（无待调取账号：图谱中的对手账户均已导入流水）"}])
     out, noted = [], set()
     for i, n in enumerate(pending, 1):
@@ -3273,6 +3283,11 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
             "备注": f"仅见来源记账，资金效果待核（{shown}）；原值与方向依来源标注，未计入有效交易合计。"
                     + (f"来源户名不一致（{'、'.join(names)}）。" if len(names) > 1 else ""),
         })
+    for (source_id, member, said), _entry in sorted(files.items()):
+        name = shown[source_id, member] + ("" if member == "table.csv" else f"／{member}")
+        out.append({"序号": len(out) + 1, "户名": "", "账号": "（原件未写明账号）", "币种": "",
+                    "转出笔数": "0", "转出金额": None, "转入笔数": "0", "转入金额": None, "交易总额": None,
+                    "首次交易": None, "末次交易": None, "备注": f"{said}（原件 {name}）"})
     return pd.DataFrame(out)
 
 

@@ -6,7 +6,7 @@ import zipfile
 import openpyxl
 import pytest
 
-from app import db
+from app import feedback_limits
 from app.services import export_limits
 from test_automatic_table_import import preview
 from test_folder_evidence import complete
@@ -47,7 +47,7 @@ def test_a_full_account_is_named_and_nothing_else_changes(client, make_case):
                      "last_time": "2026-01-05 08:00:00", "listed": "forward"}
     assert result["ok"] == 20 and result["table_summary"]["unresolved"] == 0
     [open_end] = export_limits.open_ends(case)
-    assert open_end == {**found, "source_id": result["source_id"], "missing": "after", "balance_meets": False,
+    assert open_end == {**found, "source_id": result["source_id"], "missing": "after", "meets": False,
                         "last_account": "SYN-A1"}
 
 
@@ -65,7 +65,7 @@ def test_a_list_from_late_to_early_misses_what_came_before(client, make_case):
     assert (found["listed"], found["missing"], found["last_time"]) == ("reverse", "before", "2026-01-04 12:00:00")
     _book(client, case, *reversed(_ledger(15)), name="更早.csv")
     [found] = export_limits.open_ends(case)
-    assert found["balance_meets"]
+    assert found["meets"]
     _book(client, case, *reversed(_ledger(16)), name="更早重叠一行.csv")
     assert export_limits.open_ends(case) == []
 
@@ -78,9 +78,7 @@ def test_only_the_rest_of_the_same_ledger_closes_it(client, make_case):
     assert len(export_limits.open_ends(case)) == 1
     rest = _book(client, case, *_ledger(7, start=18), name="续表.csv")  # it overlaps the last two rows
     assert export_limits.open_ends(case) == []
-    withdrawn = client.delete(f"/api/v1/cases/{case}/sources/{rest['source_id']}")
-    if withdrawn.status_code >= 400:
-        db.x("update import_source_operations set active=false where source_id=?", [rest["source_id"]])
+    assert client.delete(f"/api/batches/{rest['batch_id']}", params={"case_id": case}).status_code == 200
     assert len(export_limits.open_ends(case)) == 1
 
 
@@ -135,7 +133,7 @@ def test_missing_rows_that_net_to_zero_stay_missing(client, make_case):
     # Three rows (+5000, -3000, -2000) are left out before these.
     _book(client, case, *_flat(6, (40, 30), start=40, balance=last), name="后一段.csv")
     [found] = export_limits.open_ends(case)
-    assert (found["missing"], found["balance_meets"]) == ("after", True)
+    assert (found["missing"], found["meets"]) == ("after", True)
 
 
 def test_an_account_split_elsewhere_is_another_one(client, make_case):
@@ -144,7 +142,7 @@ def test_an_account_split_elsewhere_is_another_one(client, make_case):
     _book(client, case, *whole[:20])
     _book(client, case, *[row.replace("62220001-12", "6222000-112") for row in whole[19:]], name="另一账号.csv")
     [found] = export_limits.open_ends(case)
-    assert not found["balance_meets"]
+    assert not found["meets"]
 
 
 def _archive(**members):
@@ -162,7 +160,7 @@ def test_the_receipt_leaves_out_what_the_same_package_goes_on_with(client, make_
     assert "export_limit_suspects" not in receipt["table_summary"]
     # Two balances that meet are no proof that nothing nets to zero between them: the reader of the case is told.
     [found] = export_limits.open_ends(case)
-    assert found["balance_meets"] and export_limits.incomplete_ledgers(case) == {}
+    assert found["meets"] and export_limits.incomplete_ledgers(case) == ({}, [])
 
 
 FEEDBACK = "交易卡号 交易账号 交易时间 交易金额 交易余额 收付标志 交易对手账卡号 对手户名 交易币种 交易流水号 查询反馈结果原因".split()
@@ -197,7 +195,8 @@ def test_a_limit_the_bank_states_is_kept_apart_and_asks_for_the_account_again(cl
     result = complete(client, case, view, ready=True)["result"]
     assert result["ok"] == 1 and "export_limit_suspects" not in result["table_summary"]
     assert result["table_summary"]["query_limits"] == [{"member_path": "table.csv", "source_row": 3 if last else 2,
-                                                        "self_account": "SYN-A1", "self_card": None, "reason": "查询时间范围超限"}]
+                                                        "self_account": "SYN-A1", "self_card": None, "reason": "查询时间范围超限",
+                                                        "answered_from": None, "answered_to": None}]
     pending = _pending(client, case)
     assert set(pending) == {"SYN-A1", "SYN-B2"}
     assert pending["SYN-A1"].startswith("银行反馈：查询时间范围超限，本人流水不全")
@@ -209,7 +208,9 @@ def test_a_limit_the_bank_states_is_kept_apart_and_asks_for_the_account_again(cl
     assert (stated["self_account"], stated["reason"]) == ("SYN-A1", "查询时间范围超限")
 
 
-@pytest.mark.parametrize("reason", ["成功", "无交易记录", "查询未超限", "查询范围内没有超过一笔"])
+@pytest.mark.parametrize("reason", [
+    "成功", "无交易记录", "查询未超限", "未发现超限", "查询超限：否", "是否超限：否", "查询范围内没有超过一笔", "账号位数超出范围",
+    "单日累计超限", "查询成功，单笔金额超过5万元"])
 def test_any_other_feedback_states_no_limit(client, make_case, reason):
     case = make_case()
     view = preview(client, case, _answered(reason).encode(), filename="反馈.csv")
@@ -223,3 +224,79 @@ def test_a_suspected_cut_puts_the_account_on_the_pending_list(client, make_case)
     assert _pending(client, case)["SYN-A1"].startswith("本人流水疑似截断：一份原件恰为 20 行，2026-01-05 08:00:00 之后可能有缺")
     _book(client, case, *_ledger(7, start=18), name="续表.csv")
     assert set(_pending(client, case)) == {"SYN-B2"}
+
+
+SPAN = "成功,查询超限，只查询20230101至20231231的数据"
+
+
+@pytest.mark.parametrize("reason, words, days", [
+    ("部分账户查询交易明细的时间范围超限", "部分账户查询交易明细的时间范围超限", ("", "")),
+    ("查询无明细记录,查询超限，只查询2023年1月1日至2023年12月31日的数据", None, ("2023-01-01", "2023-12-31")),
+    (SPAN, SPAN, ("2023-01-01", "2023-12-31")),
+    (SPAN.replace("20230101", "20231301"), None, ("", "")),
+    ("返回结果超过2000条", None, ("", "")),
+    ("说明" * 60 + "，" + SPAN, "查询超限，只查询20230101至20231231的数据", ("2023-01-01", "2023-12-31")),
+])
+def test_what_is_kept_of_a_stated_limit_reads_back(reason, words, days):
+    found = feedback_limits.read(feedback_limits.detail(["", reason], "SYN-A1", ""))
+    assert (found["reason"], (found["from"], found["to"])) == (words or reason, days)
+
+
+def test_a_limit_stated_of_a_file_names_the_file(client, make_case):
+    case = make_case("合成未写账号")
+    row = ",".join(["", "", *[""] * 8, f'"{SPAN}"'])
+    view = preview(client, case, (_feedback(_PAID) + "\n" + row).encode(), filename="反馈.csv")
+    [limit] = complete(client, case, view, ready=True)["result"]["table_summary"]["query_limits"]
+    assert (limit["self_account"], limit["self_card"], limit["answered_from"], limit["answered_to"]) == (
+        None, None, "2023-01-01", "2023-12-31")
+    pending = _pending(client, case)
+    assert set(pending) == {"SYN-B2", "（原件未写明账号）"}
+    assert pending["（原件未写明账号）"] == f"银行反馈：{SPAN}，本人流水不全（原件 反馈.csv）"
+
+
+def test_a_limit_stated_of_a_card_or_of_an_account_without_a_ledger_reaches_the_list(client, make_case):
+    case = make_case("合成只写卡号")
+    rows = [_PAID, ("SYN-CARD", "", *[""] * 8, "查询时间范围超限"), ("", "SYN-B2", *[""] * 8, "查询条数超过上限")]
+    complete(client, case, preview(client, case, _feedback(*rows).encode(), filename="反馈.csv"), ready=True)
+    pending = _pending(client, case)
+    assert set(pending) == {"SYN-A1", "SYN-B2"}
+    assert pending["SYN-A1"].startswith("银行反馈：查询时间范围超限") and pending["SYN-B2"].startswith("银行反馈：查询条数超过上限")
+
+
+def _no_balance(rows):
+    return [",".join([*row.split(",")[:5], "", "合成"]) for row in rows]
+
+
+def test_without_balances_the_same_package_goes_on_by_time(client, make_case):
+    case = make_case("合成无余额")
+    view = preview(client, case, _archive(first=_no_balance(_ledger(20)), second=_no_balance(_ledger(5, start=20))), filename="合成.zip")
+    assert "export_limit_suspects" not in complete(client, case, view, ready=True)["result"]["table_summary"]
+    # Another original that begins later shows no more than that; one that lists the last row and goes on does.
+    case = make_case("合成无余额两份")
+    _book(client, case, *_no_balance(_ledger(20)))
+    _book(client, case, *_no_balance(_ledger(5, start=20)), name="后一段.csv")
+    assert [found["meets"] for found in export_limits.open_ends(case)] == [False]
+    _book(client, case, *_no_balance(_ledger(7, start=18)), name="续表.csv")
+    assert export_limits.open_ends(case) == []
+
+
+def test_a_full_member_leaves_the_list_once_its_last_account_goes_on(client, make_case):
+    case = make_case("合成整份")
+    _book(client, case, *_ledger(13), *_ledger(17, account="SYN-C3"))
+    assert "疑似截断" in _pending(client, case)["SYN-C3"]
+    _book(client, case, *_ledger(5, account="SYN-C3", start=16), name="续表.csv")
+    assert set(_pending(client, case)) == {"SYN-B2"}
+
+
+def test_a_held_last_row_still_names_the_account(client, make_case):
+    case = make_case("合成末行待核")
+    rows = _ledger(20)
+    rows[-1] = rows[-1].replace("支出", "").replace("收入", "").rsplit(",", 2)[0] + ",,合成"
+    assert _book(client, case, *rows)["ok"] == 19
+    assert "疑似截断" in _pending(client, case)["SYN-A1"]
+
+
+def test_a_list_that_is_no_ledger_says_nothing(client, make_case):
+    case = make_case("合成名单")
+    view = preview(client, case, ("编号,说明\n" + "\n".join(f"{n},合成{n}" for n in range(20))).encode(), filename="名单.csv")
+    assert "export_limit_suspects" not in (complete(client, case, view, ready=True)["result"].get("table_summary") or {})
