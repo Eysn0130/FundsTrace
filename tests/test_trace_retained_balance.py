@@ -5,7 +5,7 @@ from app.services import tracing
 from test_proven_destinations import A, B, C, D, E, NAMES, graph, imported, rows_by, statement, trace
 from test_trace_refresh import refreshed, restored_from, settled
 from test_trace_review import review
-from test_trace_route import _reopen
+from test_trace_route import _reopen, model_path  # noqa: F401
 
 import pytest
 
@@ -600,3 +600,24 @@ def test_what_places_records_of_one_second_is_followed(client, make_case, ties):
     for batch, expected in ((waiting, drawn), (later, first)):
         client.delete(f"/api/batches/{batch['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
         assert shown() == expected
+
+
+def test_another_ledger_is_read_up_to_the_credit_after_the_payments(client, make_case, monkeypatch, model_path):  # noqa: F811
+    """A credit of the inflow's own second that came first ends no window: a rival after the payments still counts."""
+    from app.services.decisions import trace_route
+    monkeypatch.setattr(trace_route, "MODEL_PATH", False)
+    cid = make_case("SYN rival after the payments")
+    anchor = _start(client, cid, [("08:00:00", E, "进", "10.00", "10.00"), ("09:00:00", C, "进", "50.00", "60.00"),
+                                  ("09:00:00", B, "进", "100.00", "160.00"), ("10:00:00", C, "出", "20.00", "140.00"),
+                                  ("11:00:00", D, "出", "30.00", "110.00"), ("12:00:00", E, "进", "5.00", "115.00")])
+    trace(client, cid, anchor)
+
+    def bounds():
+        step = _step(client, cid, anchor)
+        assert bool(graph(client, cid)["trace_pending"]) == ("proof" not in step)
+        return (step["proof"]["lower"], step["proof"]["upper"]) if "proof" in step else None
+    assert bounds() == ("0.00", "50.00")
+    other = imported(client, cid, statement(E, ("2026-05-19 11:30:00", A, "进", "2.00")), "other.csv")["result"]
+    assert bounds() is None
+    client.delete(f"/api/batches/{other['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert bounds() == ("0.00", "50.00")

@@ -590,7 +590,10 @@ def _read(case_id, anchor_id, revision):
     # another destination in this window. Never silently omit such a book.
     account = anchor["self_account"]
     start = transaction_time.clock(anchor)
-    boundary = ledger_navigation._ledger_records(case_id, account, anchor, "in", ">=", start, limit=1)
+    # The credit that ends the window follows its last debit: one of the inflow's own time may have come first.
+    dated, minutes = ledger_navigation._dated(case_id, rows), ledger_navigation._minutes(case_id, rows)
+    last = max(ledger_navigation._clock_span(row, dated, minutes)[1] for row in rows)
+    boundary = ledger_navigation._ledger_records(case_id, account, anchor, "in", ">=", last, limit=1)
     end = None
     if boundary:
         end = ledger_navigation._clock_span(boundary[0], ledger_navigation._dated(case_id, boundary),
