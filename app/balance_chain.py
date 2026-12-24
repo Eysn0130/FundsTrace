@@ -847,7 +847,7 @@ def owed_ledgers(case_id, *, account_claims=None, same_side=None):
     - that could be money held too, whole or with one record missing;
     - with a gap, or with two records alike in time, amount, direction and balance;
     - with a record without a time, balance or direction, or a balance a statement says is no book balance;
-    - with a direction or amount that only its balances tell (``read_from_balances``)."""
+    - where the records whose way is written, not told by those balances (``_written_ways``), do not show it alone."""
     from . import db
     named = {(row["account"], row["currency"]) for row in db.q_raw(f"""with marked as (
             select s.flow_id from import_records r
@@ -872,23 +872,39 @@ def owed_ledgers(case_id, *, account_claims=None, same_side=None):
         if len({(row.start, row.end, row.moves, row.balance) for row in posted}) < len(posted):
             return False  # one record printed twice, or two: the balances cannot say
 
-        def loose(sign):
-            """How many records start, in whatever order, from a balance no other left: one, the first, if all join."""
-            started = Counter(row.balance - sign * row.moves[0] for row in posted)
+        def loose(sign, rows=posted):
+            """How many of ``rows`` start, in whatever order, from a balance no record left: one, the first, if all join."""
+            started = Counter(row.balance - sign * row.moves[0] for row in rows)
             return (started - Counter(row.balance for row in posted)).total()
         # Money held that lacks one record has two. Where it may join so, even in an order the clocks rule out, the
         # writing is not told: a few round amounts with one of them missing can join as a debt by chance.
         if loose(1) <= 2 or loose(-1) > 1:
             return False
+        # A way read from these balances agrees with whatever they were taken for: the others alone must deny money held.
+        written = _written_ways(case_id, [row.key for row in posted])
+        if loose(1, [row for row in posted if row.key in written]) <= 2:
+            return False
         ledger = ledger_sequences.rebuild(posted, liability=True)
         return len(ledger.stretches) == 1 and all(
             proof.stretch is not None and proof.same_as is None for proof in ledger.proofs.values())
 
-    proved = {key for key in named if owed(key)}
-    if proved:
-        told = read_from_balances(case_id, [row["id"] for key in proved for row in timelines[key][1]])
-        proved = {key for key in proved if told.isdisjoint(row["id"] for row in timelines[key][1])}
-    return frozenset(proved)
+    return frozenset(key for key in named if owed(key))
+
+
+# The ways of a row (direction_basis) its balances tell beside those of read_from_balances: a balance before and after
+# it, codes given a meaning by the balances of the file, a flag turned by those of its ledger.
+_TOLD_BY_BALANCES = ("same_entry_book_balances", "source_code_balance_chain", "source_flag_reversed_by_balances")
+
+
+def _written_ways(case_id, flow_ids):
+    """Of these records, those whose way no balance tells."""
+    from . import db
+    found = db.q_raw("""select distinct s.flow_id from flow_sources s
+        join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+        where s.case_id=? and s.flow_id in (select unnest(?::bigint[]))
+          and json_extract_string(r.details_json,'$.direction_basis') in (select unnest(?::varchar[]))""",
+        [case_id, flow_ids, list(_TOLD_BY_BALANCES)])
+    return set(flow_ids) - read_from_balances(case_id, flow_ids) - {row["flow_id"] for row in found}
 
 
 def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None, rebuilt=None,

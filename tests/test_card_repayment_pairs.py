@@ -143,18 +143,36 @@ def test_money_held_that_lacks_one_record_is_not_a_debt(client, make_case, rows)
     assert balance_chain.owed_ledgers(case_id) == frozenset()
 
 
-@pytest.mark.parametrize("lowered,proved", [("还款", {(CARD, "CNY")}), ("消费", frozenset())])
-def test_a_direction_only_the_balances_tell_does_not_prove_them_a_debt(client, make_case, lowered, proved):
-    """A 消费 written negative is read by the debt it lowers: that reading cannot vouch for the debt in turn."""
+@pytest.mark.parametrize("lowered,more,proved", [("还款", 0, True), ("消费", 0, False), ("消费", 1, True)])
+def test_a_direction_the_balances_tell_does_not_prove_them_a_debt(client, make_case, lowered, more, proved):
+    """A 消费 written negative is read by the debt it lowers and cannot vouch for it in turn. Three others can."""
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "币种", "摘要", "余额"]
     rows = [["2026-01-05 10:00:00", CARD, SHOP, "75.00", "CNY", "消费", "75.00"],
             ["2026-01-05 11:00:00", CARD, SHOP, "-20.00", "CNY", lowered, "55.00"],
             ["2026-01-06 12:00:00", CARD, SHOP, "31.00", "CNY", "消费", "86.00"],
-            ["2026-01-07 12:00:00", CARD, SHOP, "8.00", "CNY", "消费", "94.00"]]
-    case_id = make_case(f"方向只凭余额 {lowered}")
+            ["2026-01-07 12:00:00", CARD, SHOP, "8.00", "CNY", "消费", "94.00"]][:3 + more]
+    case_id = make_case(f"方向只凭余额 {lowered} {more}")
     register(client, case_id, ("card.csv", _csv(["信用卡账单（合成）"] + [""] * 6, [headers, *rows])))
-    assert client.get("/api/stats", params={"case_id": case_id}).json()["flows"] == 4
-    assert balance_chain.owed_ledgers(case_id) == proved
+    assert client.get("/api/stats", params={"case_id": case_id}).json()["flows"] == len(rows)
+    assert balance_chain.owed_ledgers(case_id) == ({(CARD, "CNY")} if proved else set())
+
+
+def test_ways_read_from_the_balances_beside_a_row_prove_no_debt(client, make_case):
+    """Money held, no way written: each row's two balances say it. Read as a debt they turn a payment of the card to
+    the savings account into a receipt, which must not meet the real repayment of the same amount."""
+    day = datetime(2026, 1, 10, 10)
+    savings = [[day - timedelta(days=5), "进", Decimal(6000), OTHER, "工资"], [day, "出", Decimal(500), CARD, "转账"],
+               [day + timedelta(days=5), "出", Decimal(12), OTHER, "转账"]]
+    held, balance, rows = [(day - timedelta(days=2), -700, SHOP), (day - timedelta(days=1), -90, OTHER),
+                           (day + timedelta(minutes=1), -500, SAVINGS), (day + timedelta(days=6), -33, SHOP)], -100, []
+    for when, moved, peer in held:
+        rows.append([f"{when:%Y-%m-%d %H:%M:%S}", CARD, peer, f"{abs(moved)}.00", "CNY", "转账", f"{balance}.00",
+                     f"{balance + moved}.00"])
+        balance += moved
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "币种", "摘要", "交易前账面余额", "交易后账面余额"]
+    case_id, count, total = _counted(client, make_case, savings, _csv(["信用卡账单（合成）"] + [""] * 7, [headers, *rows]))
+    assert balance_chain.owed_ledgers(case_id) == frozenset()
+    assert (count, total) == (7, Decimal(6000 + 500 + 12 + 700 + 90 + 500 + 33))
 
 
 @pytest.mark.parametrize("broken", ["a row is missing", "two writings", "no such name"])
