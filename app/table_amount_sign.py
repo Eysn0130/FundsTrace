@@ -2030,6 +2030,7 @@ def decide(facts, unlocated):
     for fact in facts:
         if _plain_flag(fact) and not fact.get("reversal") and not fact["refund"] and (way := chain_direction(fact, proven)[0]):
             borne[_ledger(fact)] += 1 if way == fact["flag"] else -1
+    timed = {(fact["path"], fact["row"]): moved.get(fact["row"]) for ledger, moved, *_ in books for fact in ledger}
     for region, members in regions.items():
         card = _card_region(members)
         # One status code on every row tells none from another: the first that counts asks what it means.
@@ -2232,9 +2233,10 @@ def decide(facts, unlocated):
             if fact.get("reversal") and fact["flag"]:
                 # A reversal without its original moves as the balances say, else by its flag, which a minus turns.
                 # Balances the other flags deny, too few to say whose they are, prove nothing against this one, and
-                # a balance the other flags do not bear out turns it only with a question.
+                # a balance the other flags do not bear out, or the moments leave open, turns it only with a question.
                 stated = _read(fact, majorities)
-                if doubt or direction and direction != stated and borne[_ledger(fact)] <= 0:
+                if doubt or direction and direction != stated and (
+                        borne[_ledger(fact)] <= 0 or timed.get(key) != {direction}):
                     doubt = REVERSAL_REASON
                 outcomes[key] = ("direction", direction, basis, False, doubt) if direction and turn is not False else (
                     "direction", stated, "explicit_direction", False, doubt)

@@ -637,3 +637,16 @@ def test_equal_amounts_of_one_day_do_not_hide_whose_balance_it_is(cells):
     found = read(head, rows)
     assert [row[0] for row in found] == ["out" if owed > 0 else "in" for _, owed, *_ in cells]
     assert "direction" in {row[-1] for row in found}
+
+
+def test_a_reversal_printed_out_of_its_order_is_never_turned_without_a_question():
+    """A day printed by amount: beside an equal payment the reversal closes the other way, and the day says neither."""
+    head = ["交易日期", "本方卡号", "对方账号", "交易类型", "收付标志", "交易金额", "余额", "摘要"]
+    posted = [("01", "出", "500", "11500", ""), ("02", "出", "50", "11450", ""), ("02", "出", "100", "11350", ""),
+              ("02", "进", "50", "11400", "冲正"), ("02", "出", "88", "11312", ""), ("03", "出", "20", "11292", "")]
+    def found(order):
+        rows = [posted[place] for place in order]
+        return [(row[0], row[-1]) for row in read(head, [[f"2024-01-{day}", CARD, f"SYN-{balance}", "消费", flag, amount, balance, word]
+                                                         for day, flag, amount, balance, word in rows])]
+    assert found([0, 1, 3, 4, 2, 5])[2][1] == "direction"
+    assert found(range(6)) == [("in" if row[1] == "进" else "out", None) for row in posted]
