@@ -1474,7 +1474,7 @@ def flag_outcomes(books, proven, paired):
     """
     outcomes = {}
     for ledger, moved, verdict, against in books:
-        proofs, signs, proved = defaultdict(Counter), Counter(), {}
+        proofs, signs, proved, contrary = defaultdict(Counter), Counter(), {}, set()
         agreed = Counter(chain_direction(fact, proven)[0] == fact["flag"] for fact in ledger if _plain_flag(fact)
                          and not fact.get("reversal") and not fact["refund"] and chain_direction(fact, proven)[0])
         for fact in ledger:
@@ -1506,9 +1506,11 @@ def flag_outcomes(books, proven, paired):
                     # One date or second leaves the order open. The written order settles a worded row where it
                     # reads every plain row as its flag does: in a debt it would read them all the other way.
                     direction = chain
-                if (worded and verdict in {"stand", "rows"} and agreed[False] and not agreed[True]
+                if (verdict in {"stand", "rows"} and agreed[False] >= (1 if fact.get("reversal") else 2) and not agreed[True]
                         and not fact.get("witness")):
-                    direction = None  # The plain rows all move the other way: this may be a debt.
+                    # The plain rows all move the other way: this may be a debt, whose minus is money back.
+                    direction = None
+                    contrary.add(key)
                 if verdict == "owing" and direction:
                     direction = _turned(direction)
                 elif verdict == "unshown":
@@ -1545,7 +1547,7 @@ def flag_outcomes(books, proven, paired):
                 direction = proved[key], WITNESS_BASIS if fact.get("witness") else RUNNING_BASIS
             elif len(peers) == 1 and (set(peers) == {"out"} or fact["held"] or peers["in"] >= 2):
                 direction = next(iter(peers)), PEER_BASIS
-            elif (not peers and not fact["held"] and fact["status"] == DECIDED
+            elif (not peers and not fact["held"] and fact["status"] == DECIDED and key not in contrary
                   and (notation or stated_out and fact["flag"] == "out"
                        and not proofs["out", True]["in"] and not (balanced and fact["amount"] in paid))):
                 # No balance reads the minus: it agrees with 出 (2026-12-04), unless a like row was money

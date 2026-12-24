@@ -137,6 +137,21 @@ def test_no_free_text_of_a_transaction_changes_a_row_in_any_layout(shape):
                 assert booked(read(content(shaped(shape, heading, noted)))) == BOOKED, (heading, note, len(noted))
 
 
+@pytest.mark.parametrize("words", ["负数表示支出", "金额以负数表示支出", "负数表示收入", "正数表示支出", "收付标志相反", "本表金额负数表示收入，绝对值为万元"])
+def test_a_sign_explained_in_one_row_reads_the_table_as_if_unwritten(words):
+    """Found again in the review of the funds batch (2026-12-24): one remark 负数表示支出 left the whole table out.
+    With a flag, with a flag and no balance, and with nothing but the sign."""
+    for heading in ("备注", "摘要", "用途", "附言", "对方户名"):
+        table = [head(heading), *rows({})]
+        signed = [table[0], *([*row[:4], ("-" if row[3] == "出" else "") + row[4], *row[5:]] for row in table[1:])]
+        for lines, dropped in ((table, ()), (table, (5,)), (signed, (3,)), (signed, (3, 5))):
+            shown = [[cell for i, cell in enumerate(row) if i not in dropped] for row in lines]
+            assert booked(read(content(shown))) == BOOKED, heading
+            for written in ({3}, set(range(1, len(shown)))):
+                said = [[*row[:-1], words] if number in written else row for number, row in enumerate(shown)]
+                assert booked(read(content(said))) == BOOKED, (heading, dropped, written)
+
+
 def test_a_note_in_every_row_changes_no_row():
     for note in NOTES:
         for status in (None, ["成功"] * 6):
