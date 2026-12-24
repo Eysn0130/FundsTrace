@@ -189,3 +189,30 @@ def test_the_review_shows_the_records_around_the_own_ledgers_one(client, make_ca
         shown.append([(item["account"], item["ids"]) for item in targets])
     assert shown[0] == shown[1]
     assert [account for account, _ in shown[0]] == [C]
+
+
+def test_a_payment_told_only_within_its_group_offers_nothing_from_the_other_ledger(client, make_case):
+    from test_trace_review import review
+    cid, [theirs], [ours] = _case(client, make_case, *LATE)
+    db.x("delete from mirror_pairs where case_id=?", [cid])
+    _fold(cid, [theirs], [ours], "mutual_group")
+    trace(client, cid, str(theirs["id"]))
+    assert review(client, cid, str(theirs["id"]), x=5)["suggestions"]["targets"] == []
+
+
+def test_a_choice_offered_around_the_own_record_is_accepted(client, make_case):
+    """The dot opened on the other ledger's record is settled by what its card lists."""
+    from test_trace_review import review
+    rows = [LATE[0], LATE[2], ("2026-05-19 10:40:00", C, "出", "60.00", "40.00"), ("2026-05-19 10:50:00", E, "出", "60.00", "-20.00")]
+    cid, [theirs], [ours] = _case(client, make_case, *rows)
+    db.x("delete from mirror_pairs where case_id=?", [cid])
+    _fold(cid, [theirs], [ours], "three_day")
+    db.x("update flows set balance=null where case_id=?", [cid])
+    trace(client, cid, str(theirs["id"]))
+    card = review(client, cid, str(theirs["id"]), x=5)
+    offered, shown = card["suggestions"]["targets"][0]["ids"], graph(client, cid)
+    assert shown["trace_pending"]
+    answer = client.put("/api/track/state", json={"case_id": cid, "canvas_id": 0, "expected_ids": shown["tracked_ids"],
+        "desired_ids": sorted({*shown["tracked_ids"], *map(int, offered)}), "review_token": card["review"]["token"]})
+    assert answer.status_code == 200, answer.text
+    assert graph(client, cid)["trace_pending"] == []
