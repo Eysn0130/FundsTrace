@@ -1961,7 +1961,12 @@ def _table_journals(check, paths):
                                     or item["card"]):
                                 _invalid("中性对方声明与来源观察不一致")
                             continue
-                        if (item["account"] or item["card"]) != (original.get(side + "_account") or ""):
+                        # The declaration keeps the cell as written; the import names no counterparty for the own number (F80).
+                        own_number = (not original.get(side + "_account") and side in {"payer", "payee"} - {evidence["own_side"]}
+                                      and details.get("counterparty_basis") == table_import.OWN_ACCOUNT_COUNTERPARTY_BASIS
+                                      and table_import._same_account(item["account"] or item["card"], (
+                                          original["self_account"], *(evidence["endpoints"]["self"][key] for key in ("account", "card")))))
+                        if (item["account"] or item["card"]) != (original.get(side + "_account") or "") and not own_number:
                             _invalid("身份声明与保留流水端点不一致")
             # Auxiliary members can carry no money contract. Validate any
             # contract they do carry; table members keep the full requirement.
