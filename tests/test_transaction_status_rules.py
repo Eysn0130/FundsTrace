@@ -1,10 +1,12 @@
 """D1 with F4 and F49 (2026-12-04): whether a row moved money.
 
-A stated status or business action is read directly: success-like states and
-a blank status count; 交易关闭, 已撤销, 未支付 and their kind did not happen
-(not counted, not pending); a receipt's 受理成功 is an instruction
-observation; holds (冻结, 解冻) change a limit, not the balance. What states
-nothing certain goes to the balance chain, then 2+1, then the yellow dot.
+A stated status or business action is read directly: success-like states
+count; 交易关闭, 已撤销, 未支付 and their kind did not happen (not counted,
+not pending); a receipt's 受理成功 is an instruction observation; holds (冻结,
+解冻) change a limit, not the balance. A blank status is no record and says
+nothing (user ruling of 2026-12-24): the row counts. So does a row whose
+status cannot be read, with a question for 2+1, unless the balances show that
+it moved nothing.
 All values are synthetic and worked by hand.
 """
 import json
@@ -122,19 +124,53 @@ def test_f49_a_hold_whose_balance_fell_by_its_amount_is_counted(client, make_cas
     assert _money_flows(client, case_id) == [(OWN, PEER, "100.00"), (PEER, OWN, "500.00")]
 
 
-def test_d1_an_unclear_status_without_a_balance_goes_to_the_decision_channel(client, make_case):
+def _question(record):
+    return json.loads(record["details"]["amount_sign_question"])
+
+
+def test_d1_an_unclear_status_without_a_balance_counts_with_a_question(client, make_case):
     case_id = make_case("D1 unclear")
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易状态"]
     view, job = _import(client, case_id, "pending.csv", _csv(headers, [
-        ["2030-04-01 09:00:00", OWN, PEER, "1.00", "出", "CNY", "处理中"]]))
-    record = _records(client, case_id, view)[2]
-    assert (record["disposition"], record["reason_code"]) == ("unresolved", "unknown_status")
-    question = json.loads(record["details"]["amount_sign_question"])
-    assert (question["field"], question["candidates"]) == ("status", ["counted", "not_counted"])
-    assert _money_flows(client, case_id) == []
+        ["2030-04-01 09:00:00", OWN, PEER, "1.00", "出", "CNY", "处理中"],
+        ["2030-04-01 09:01:00", OWN, PEER, "2.00", "出", "CNY", "S07"]]))
+    records = _records(client, case_id, view)
+    for row in (2, 3):
+        assert records[row]["reason_code"] == "transaction_valid"
+        assert (_question(records[row])["field"], _question(records[row])["candidates"]) == ("status", ["counted", "not_counted"])
+    assert _money_flows(client, case_id) == [(OWN, PEER, "1.00"), (OWN, PEER, "2.00")]
 
 
-# One blank rule for every status-type column (ruling of 2026-12-04).
+def test_an_unclear_status_is_settled_by_the_balances_around_it(client, make_case):
+    """Row 3 moved the balance by its amount; row 4 left it at 400.00, and row 5 goes on from there."""
+    case_id = make_case("D1 unclear with balances")
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", "交易状态"]
+    view, job = _import(client, case_id, "standing.csv", _csv(headers, [
+        ["2026-01-05 09:00:00", OWN, PEER, "500.00", "进", "500.00", "CNY", "成功"],
+        ["2026-01-05 10:00:00", OWN, PEER, "100.00", "出", "400.00", "CNY", "S07"],
+        ["2026-01-05 11:00:00", OWN, PEER, "50.00", "出", "400.00", "CNY", "S07"],
+        ["2026-01-05 12:00:00", OWN, PEER, "30.00", "出", "370.00", "CNY", "成功"]]))
+    records = _records(client, case_id, view)
+    assert [records[row]["reason_code"] for row in (2, 3, 4, 5)] == [
+        "transaction_valid", "transaction_valid", "unknown_status", "transaction_valid"]
+    assert "amount_sign_question" not in records[3]["details"] and _question(records[4])["field"] == "status"
+    assert _money_flows(client, case_id) == [(OWN, PEER, "100.00"), (OWN, PEER, "30.00"), (PEER, OWN, "500.00")]
+
+
+def test_a_recorded_failure_stands_whatever_else_the_row_says(client, make_case):
+    """失败, 未成功 and 拒付 are records of a failure, also beside a second status cell that says 成功."""
+    case_id = make_case("Recorded failures")
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易是否成功", "处理结果"]
+    values = [("失败", ""), ("未成功", ""), ("已拒付", ""), ("成功", "交易失败"), ("", "支付失败"), ("否", ""), ("成功", ""), ("", ""), ("01", "")]
+    view, job = _import(client, case_id, "failed.csv", _csv(headers, [
+        [f"2030-04-01 09:0{number}:00", OWN, PEER, f"{number + 1}.00", "出", "CNY", *value]
+        for number, value in enumerate(values)]))
+    records = _records(client, case_id, view)
+    assert [records[row]["reason_code"] for row in range(2, 11)] == ["failed_transaction"] * 6 + ["transaction_valid"] * 3
+    assert _money_flows(client, case_id) == [(OWN, PEER, "7.00"), (OWN, PEER, "8.00"), (OWN, PEER, "9.00")]
+
+
+# A blank cell is no record (user ruling of 2026-12-24).
 
 def test_a_status_column_blank_throughout_is_not_provided(client, make_case):
     """No row states a status, so the column is not provided and every row
@@ -148,22 +184,17 @@ def test_a_status_column_blank_throughout_is_not_provided(client, make_case):
     assert _totals(_stats(client, case_id)) == {"CNY": "3.00"}
 
 
-def test_a_blank_cell_in_a_status_column_with_values_counts_only_on_a_complete_row(client, make_case):
-    """Row 3 has every field the table has; row 4 lacks its serial number, so
-    its blank status waits in the decision channel with its cells and reason."""
+def test_a_blank_cell_in_a_status_column_with_values_counts(client, make_case):
+    """Also on a row that lacks its serial number and its balance."""
     case_id = make_case("Blank status cell")
-    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易流水号", "交易状态"]
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", "交易流水号", "交易状态"]
     view, job = _import(client, case_id, "cells.csv", _csv(headers, [
-        ["2030-04-01 09:00:00", OWN, PEER, "1.00", "出", "CNY", "SYN-C1", "成功"],
-        ["2030-04-01 09:01:00", OWN, PEER, "2.00", "出", "CNY", "SYN-C2", ""],
-        ["2030-04-01 09:02:00", OWN, PEER, "4.00", "出", "CNY", "", ""]]))
-    assert job["result"]["ok"] == 2
-    assert _totals(_stats(client, case_id)) == {"CNY": "3.00"}
-    held = _records(client, case_id, view)[4]
-    assert (held["disposition"], held["reason_code"]) == ("unresolved", "unknown_status")
-    assert held["details"]["reason"].startswith("交易状态格为空")
-    question = json.loads(held["details"]["amount_sign_question"])
-    assert question["field"] == "status" and question["reason"].startswith("交易状态格为空")
+        ["2030-04-01 09:00:00", OWN, PEER, "1.00", "出", "9.00", "CNY", "SYN-C1", "成功"],
+        ["2030-04-01 09:01:00", OWN, PEER, "2.00", "出", "7.00", "CNY", "SYN-C2", ""],
+        ["2030-04-01 09:02:00", OWN, PEER, "4.00", "出", "", "CNY", "", ""]]))
+    assert job["result"]["ok"] == 3
+    assert _totals(_stats(client, case_id)) == {"CNY": "7.00"}
+    assert all("amount_sign_question" not in record["details"] for record in _records(client, case_id, view).values())
 
 
 def test_f49_a_freeze_deduction_is_a_payment_and_a_plain_freeze_is_not(client, make_case):
@@ -183,23 +214,51 @@ def test_f49_a_freeze_deduction_is_a_payment_and_a_plain_freeze_is_not(client, m
                                              (PEER, OWN, "500.00")]
 
 
-def test_f49_an_unclear_status_in_a_two_ended_table_is_registered_not_dropped(client, make_case):
+def test_f49_an_unclear_status_in_a_two_ended_table_counts_with_a_question(client, make_case):
     case_id = make_case("F49 two-ended unclear")
     headers = ["交易时间", "付款人账号", "收款人账号", "交易金额", "交易币种", "交易流水号", "交易状态"]
     view, job = _import(client, case_id, "two-ended.csv", _csv(headers, [
         ["2026-01-05 10:00:00", "SYN-SRC", "000123", "30.00", "CNY", "SYN-PEND", "处理中"],
         ["2026-01-05 10:01:00", "SYN-SRC", "000123", "12.00", "CNY", "SYN-DONE", "成功"]]))
-    held = _records(client, case_id, view)[2]
-    assert (held["disposition"], held["reason_code"]) == ("unresolved", "unknown_status")
-    question = json.loads(held["details"]["amount_sign_question"])
-    assert question["field"] == "status"
-    assert {cell["role"] for cell in question["cells"]} >= {"status", "amount", "payer", "payee"}
-    assert _money_flows(client, case_id) == [("SYN-SRC", "000123", "12.00")]
+    record = _records(client, case_id, view)[2]
+    assert record["reason_code"] == "transaction_valid" and _question(record)["field"] == "status"
+    assert {cell["role"] for cell in _question(record)["cells"]} >= {"status", "amount"}
+    assert _money_flows(client, case_id) == [("SYN-SRC", "000123", "12.00"), ("SYN-SRC", "000123", "30.00")]
+
+
+def test_a_hold_word_is_settled_by_the_balances_in_whatever_column_it_stands(client, make_case):
+    """Row 3 moved the balance, row 4 did not; the word is the same. Row 2 has no row before it: it counts with a question."""
+    for heading in ("交易类型", "摘要", "交易渠道"):
+        case_id = make_case(f"Hold word {heading}")
+        headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", heading]
+        view, job = _import(client, case_id, "hold.csv", _csv(headers, [
+            ["2026-01-05 09:00:00", OWN, PEER, "500.00", "进", "500.00", "CNY", "冻结"],
+            ["2026-01-05 10:00:00", OWN, PEER, "100.00", "出", "400.00", "CNY", "冻结"],
+            ["2026-01-05 11:00:00", OWN, PEER, "50.00", "出", "400.00", "CNY", "冻结"],
+            ["2026-01-05 12:00:00", OWN, PEER, "30.00", "出", "370.00", "CNY", "冻结"]]))
+        records = _records(client, case_id, view)
+        assert [records[row]["reason_code"] for row in (2, 3, 4, 5)] == [
+            "transaction_valid", "transaction_valid", "limit_change", "transaction_valid"], heading
+        assert [row for row in records if "amount_sign_question" in records[row]["details"]] == [2], heading
+
+
+def test_without_balances_only_the_banks_type_of_a_row_makes_it_a_hold(client, make_case):
+    """A type cell that is nothing but 冻结 is what the bank says of the row; the same word in the
+    summary, or a sentence that denies it, leaves the row counted with a question."""
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易类型", "摘要"]
+    for number, (kind, summary, reason, asked) in enumerate((
+            ("冻结", "货款", "limit_change", False), ("转账", "冻结", "transaction_valid", True),
+            ("并未冻结", "货款", "transaction_valid", True), ("转账", "无冻结措施", "transaction_valid", True),
+            ("冻结手续费", "", "transaction_valid", True), ("转账", "司法扣划", "transaction_valid", False))):
+        case_id = make_case(f"Hold without balance {number}")
+        view, job = _import(client, case_id, "hold.csv", _csv(headers, [
+            ["2026-01-05 09:00:00", OWN, PEER, "5.00", "出", "CNY", kind, summary]]))
+        record = _records(client, case_id, view)[2]
+        assert (record["reason_code"], "amount_sign_question" in record["details"]) == (reason, asked), (kind, summary)
 
 
 def test_legacy_feedback_v9_reads_statuses_as_tables_do():
-    """失败 did not happen; 77 is unclear; 01 counts; a blank cell on a complete
-    row counts and on a row without its serial number waits."""
+    """失败 did not happen; a code without a codebook, a blank cell and a row without its serial number all count."""
     from app import feedback_import
     from test_feedback_import_api import archive, transaction
     plan = feedback_import.parse(io.BytesIO(archive([
@@ -208,8 +267,4 @@ def test_legacy_feedback_v9_reads_statuses_as_tables_do():
         transaction(**{"交易流水号": "SYN-V3", "交易是否成功": "01"}),
         transaction(**{"交易流水号": "SYN-V4", "交易是否成功": ""}),
         transaction(**{"交易流水号": "", "交易是否成功": ""})], account=False)), profile=feedback_import.PROFILE)
-    assert [record["reason_code"] for record in plan["records"]] == [
-        "failed_transaction", "unknown_status", "transaction_valid", "transaction_valid", "unknown_status"]
-    blank = feedback_import.parse(io.BytesIO(archive([
-        transaction(**{"交易流水号": "", "交易是否成功": ""})], account=False)), profile=feedback_import.PROFILE)
-    assert [record["reason_code"] for record in blank["records"]] == ["transaction_valid"]
+    assert [record["reason_code"] for record in plan["records"]] == ["failed_transaction", *["transaction_valid"] * 4]

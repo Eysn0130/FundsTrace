@@ -146,13 +146,18 @@ from .cases import ServiceError
 #      Newest first, a total is told from a payment by the balances also where
 #      every flag of its ledger stands against them; one above every posting is held.
 #      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
-REREAD_GENERATION = 30
+#  34  amount-sign-reading-v7, posting-statement-reading-v3: a cell of a transaction
+#      gives its own row's value in its own column and states nothing of the table
+#      (currency, unit, sign, receipt, posting); only a status or outcome column
+#      withholds its row, and only by a failure it records; a refund counts, a
+#      reversal without its original counts, a hold is told by the balances.
+REREAD_GENERATION = 34
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {30: "d6379b8dfc5063fc52f49dc2e8b708a4"}
+READINGS_PINNED = {34: "0efb08f02f886b73328f699eb4bf0f35"}
 
 
 def readings_digest():

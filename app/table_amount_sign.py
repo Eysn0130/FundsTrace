@@ -59,17 +59,19 @@ SESSION_KEY = "_amount_sign_interpretation"
 # usage (flag_outcomes), never by the flag alone; and an own ledger whose
 # written flags all stand against its balances is read by the balances
 # (flagged_books). Version 5: rows that share a number are a reversal only
-# where wording, a minus or their balances say so (_pairs).
-VERSION = 5
+# where wording, a minus or their balances say so (_pairs). 7: no wording of a
+# transaction withholds it or turns its sign, a blank status is no record, and
+# a hold is told by the balances (6 is the reading of card books, #480).
+VERSION = 7
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v5"
+READING = "amount-sign-reading-v7"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
 # 32-column table, a standalone one included (v2 on, F65/F69).
 STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3", "amount-sign-reading-v4",
-                             "amount-sign-reading-v5"))
+                             "amount-sign-reading-v5", "amount-sign-reading-v7"))
 
 
 def session_read(request):
@@ -459,16 +461,20 @@ def perspective_note(texts):
 
 
 def _standing(facts, unlocated):
-    """The rows in doubt whose balance stood still: it equals the balance of the row right before, and the row
-    right after moves on from it by its own amount. The three clocks differ, so their order is certain and none
-    is a reprint of another."""
+    """The rows in doubt whose balance stood still: it equals the balance of the row right before, and the
+    balances link on, the next row's from it by its own amount or, for the last row, the one before's from its
+    own. The clocks differ, so the order is certain and none is a reprint of another."""
+    def linked(one, two):
+        return (one["time"] != two["time"] and all(item.get("balance") is not None and item.get("chain_balance") for item in (one, two))
+                and two["amount"] is not None and abs(Decimal(two["balance"]) - Decimal(one["balance"])) == Decimal(two["amount"]) != 0)
     found = set()
     for members in _scopes([fact for fact in facts if (fact["path"], fact["header"]) not in unlocated]):
-        for before, fact, after in zip(members, members[1:], members[2:]):
-            if (fact.get("doubt") and fact["amount"] is not None and len({before["time"], fact["time"], after["time"]}) == 3
-                    and all(item.get("balance") is not None and item.get("chain_balance") for item in (before, fact, after))
-                    and Decimal(before["balance"]) == Decimal(fact["balance"]) and after["amount"] is not None
-                    and abs(Decimal(after["balance"]) - Decimal(fact["balance"])) == Decimal(after["amount"]) != 0):
+        for at, fact in enumerate(members):
+            before = members[at - 1] if at else None
+            if (fact.get("doubt") and before and fact["amount"] is not None and before["time"] != fact["time"]
+                    and all(item.get("balance") is not None and item.get("chain_balance") for item in (before, fact))
+                    and Decimal(before["balance"]) == Decimal(fact["balance"])
+                    and (linked(fact, members[at + 1]) if at + 1 < len(members) else at > 1 and linked(members[at - 2], before))):
                 found.add((fact["path"], fact["row"]))
     return found
 
@@ -658,8 +664,8 @@ def _chain_movements(facts, unlocated, breaks, ranks=None):
                 if (earlier["amount"] == fact["amount"] and not earlier.get("reversal")
                         and earlier["status"] != DECIDED):
                     continue  # A possible original: never read against.
-                if earlier["status"] == "other" or earlier.get("status_unknown"):
-                    continue  # Frozen, authorised only or not read: no balance to read from.
+                if earlier["status"] == "other":
+                    continue  # Not read: no balance to read from.
                 if (fact["path"], fact["row"]) not in breaks and not earlier.get("reversal") \
                         and (earlier["path"], earlier["row"]) not in breaks:
                     continue  # An ordinary link: the chain itself read it.
@@ -1586,11 +1592,12 @@ def flag_outcomes(books, proven, paired):
                 direction = proved[key], WITNESS_BASIS if fact.get("witness") else RUNNING_BASIS
             elif len(peers) == 1 and (set(peers) == {"out"} or fact["held"] or peers["in"] >= 2):
                 direction = next(iter(peers)), PEER_BASIS
-            elif (not peers and not fact["held"] and fact["status"] == DECIDED
+            elif (not peers and (not fact["held"] and fact["status"] == DECIDED or fact.get("unworded"))
                   and (notation or stated_out and fact["flag"] == "out"
                        and not proofs["out", True]["in"] and not (balanced and fact["amount"] in paid))):
                 # No balance reads the minus: it agrees with 出 (2026-12-04), unless a like row was money
                 # back, or the ledger writes balances and paid the same amount, which this row may take back.
+                # A reversal's name whose original is not in the table changes none of that.
                 direction = "out", "explicit_direction"
             else:
                 direction = None
@@ -1684,22 +1691,12 @@ def decide(facts, unlocated):
     for region, members in regions.items():
         card = _card_region(members)
         for fact in members:
-            # A registered archive's strict pairing contract requires an
-            # explicit success code; the chain does not admit its rows.
-            if fact.get("doubt") and not fact.get("status_unknown"):
+            if fact.get("doubt"):
                 # The row counts; the balances alone can settle its question.
                 if chain_direction(fact, proven, liability=card)[0]:
                     status_final[fact["path"], fact["row"]] = "counted"
                 elif (fact["path"], fact["row"]) in standing:
                     status_final[fact["path"], fact["row"]] = "void" if fact["doubt"] == "hold" else "pending"
-            elif fact.get("status_unknown") and not fact.get("strict"):
-                # D1/F49: a balance chain that proves the balance moved by the
-                # amount counts the row; an unproved hold is a limit change.
-                moved, _ = chain_direction(fact, proven, liability=card)
-                if moved:
-                    status_final[fact["path"], fact["row"]] = "counted"
-                elif fact.get("hold"):
-                    status_final[fact["path"], fact["row"]] = "void"
         chain = {fact["row"]: chain_direction(fact, proven, liability=card) for fact in members
                  if fact["status"] != "other"}
 

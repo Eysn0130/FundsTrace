@@ -9,7 +9,8 @@ themselves (摘要, 备注, 户名, 开户行). So
 - what holds for the table (unit, currency, sign, kind of material, whether its
   rows were posted) is read above the heading, in it, in a line of the source's
   own among the rows (合计, 制表人, 注：) and in the sheet's name;
-- a row that cannot be told from a transaction is taken for one.
+- a row that cannot be told from a transaction is taken for one;
+- a blank cell is no record: nothing else is inferred from it.
 
 Every reader that looks through a whole sheet for such statements asks here.
 """
@@ -25,8 +26,9 @@ PAYMENT, SOURCE, UNCLEAR = "payment", "source", "unclear"
 
 EFFECT_STATEMENT = "交易效力说明"
 ADDITIONAL_NOTES = frozenset(("附注", "资金说明", "金额说明", EFFECT_STATEMENT))
-# The columns of a transaction kept for what holds for its table: a sign, a unit, a leg.
-_CONTRACT_HEADINGS = frozenset(("金额符号约定", "金额说明", "腿说明", "单位说明", "计量说明", "币额说明", "币种说明"))
+# The columns of a transaction kept for what holds for its table: a sign, a unit, a leg, what the paper proves.
+_CONTRACT_HEADINGS = frozenset(("金额符号约定", "金额说明", "腿说明", "单位说明", "计量说明", "币额说明", "币种说明",
+                                "重要提示", "特别提示", "温馨提示", "回执说明"))
 # Headings read in this order (Section). A column the
 # transaction's parties write in states nothing about its posting, whatever
 # else the heading names (备注标识, 失败原因/备注).
@@ -121,6 +123,15 @@ class Section:
         return column >= len(self.names) or (
             (column in typed or not column) and column in self.others and not _NAME_HEADING.search(self.names[column]))
 
+    def states(self, column, kind, typed):
+        """``speaks``, or the column is kept for what holds for the table (金额符号约定)."""
+        return column < len(self.names) and self.names[column] in _CONTRACT_HEADINGS or self.speaks(column, kind, typed)
+
+    def stated(self, row, shown, typed):
+        """The row with None for each cell in which a transaction speaks of itself alone."""
+        kind = self.kind(row, shown, typed)
+        return [cell if self.states(column, kind, typed) else None for column, cell in enumerate(row)]
+
     def _source_line(self, row, shown, typed):
         """Whether a row that was not booked is a line of the source's own (a total, a footer), read whole.
 
@@ -167,7 +178,9 @@ def payment_words(rows, first, candidates, profile=None):
     """A test (row, column), counted from one, for the cells in which a transaction speaks of itself alone.
 
     ``first`` is the index of the sheet's first heading, None where it has
-    none. The later headings are looked for only once a cell asks.
+    none. The later headings are looked for only once a cell asks, which must
+    be before any row is released. A reader that goes row by row asks the
+    section it is in instead (Section.stated).
     """
     regions, judged, last = [], {}, None
 
@@ -195,9 +208,9 @@ def payment_words(rows, first, candidates, profile=None):
         if first is None or index <= first:
             return False
         at, _, section = region(index)
-        if index == at or column < len(section.names) and section.names[column] in _CONTRACT_HEADINGS:
+        if index == at:
             return False
         if index not in judged:
             judged[index] = judge(index)
-        return not section.speaks(column, *judged[index])
+        return not section.states(column, *judged[index])
     return said

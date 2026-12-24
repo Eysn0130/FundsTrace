@@ -4308,6 +4308,8 @@ QUERY_ONLY_ACCOUNT_ROLE = "仅供查询的原报账号"
 QUERY_ONLY_IDENTIFIER_ROLE = "仅供查询的原报标识"
 _DIRECT_POSTING_FIELDS = frozenset({"trade_time", "amount", "currency", "status", *_DIRECT_ENDPOINTS})
 _DIRECT_NOTES = frozenset({"备注", "说明", "附注", "金额说明", "交易效力说明", "资金说明", "单位说明", "计量说明"})
+# A note naming one of these limits an amount, an account or a time; any other text sets nothing.
+_DIRECT_LIMIT_WORDS = ("账号", "帐号", "卡号", "币种", "货币", "单位", "计量", "时钟", "交易时间")
 _DIRECT_SOURCE_METADATA = _DIRECT_NOTES | {
     "付款方银行卡号", "收款方银行卡号", "付款银行卡号", "收款银行卡号",
     "交易记录id", "报告机构", "交易发生地", "非柜台交易方式", "非柜台交易方式的设备代码",
@@ -4317,7 +4319,7 @@ _DIRECT_SOURCE_METADATA = _DIRECT_NOTES | {
 
 
 def _direct_original_scope(sheet, profile):
-    from . import source_posting_scope, table_movement_units
+    from . import sheet_statements, source_posting_scope, table_movement_units
 
     rows = sheet["rows"]
     headers = rows[0]
@@ -4351,7 +4353,9 @@ def _direct_original_scope(sheet, profile):
 
     # Use the same statement parser that will constrain the actual job. The
     # original physical rows are all inspected, including short records. An
-    # unplaced unit, endpoint or clock instruction cannot qualify this area.
+    # unplaced unit, endpoint or clock instruction cannot qualify this area;
+    # what a transaction's own cells say is none.
+    said = sheet_statements.payment_words(rows, 0, raw_roles, profile)
     posting = source_posting_scope.PostingEvidence(notes=True)
     for n, row in enumerate(rows[1:], 2):
         posting.observe(sheet["path"], 1, headers, row, n)
@@ -4364,7 +4368,7 @@ def _direct_original_scope(sheet, profile):
         short = len(row) != len(headers)
         for c, raw in enumerate(row, 1):
             cell = _text(raw)
-            if not cell:
+            if not cell or said(n, c):
                 continue
             if endpoint_columns:
                 text = _enum(cell)
@@ -4388,12 +4392,12 @@ def _direct_original_scope(sheet, profile):
                 # subject can still refer to a previous complete record.
                 if short and all(scope == "row" and target == n for scope, target in applicable):
                     return None
-                if any(word in cell for word in ("账号", "帐号", "卡号", "币种", "货币", "时钟", "交易时间")):
+                if any(word in cell for word in _DIRECT_LIMIT_WORDS):
                     return None
                 continue
             if (cell.startswith(("本表", "全表", "整表", "本行", "本笔", "本文件", "字段说明"))
                     or any(label in _norm(cell) for label in claimed_headers)
-                    or names[c - 1] in _DIRECT_NOTES):
+                    or names[c - 1] in _DIRECT_NOTES and any(word in cell for word in _DIRECT_LIMIT_WORDS)):
                 return None
     return endpoint_holds, endpoint_notes
 
@@ -4600,8 +4604,13 @@ def _tail_boundary_kind(value):
     return "ip"
 
 
-def _tail_ordinary_profile(sheet):
-    """Admit only intact records unless the absent fields are proved optional."""
+def _tail_ordinary_profile(sheet, *, adopts_last=True):
+    """Admit only intact records unless the absent fields are proved optional.
+
+    ``adopts_last``: the short record itself is to be read. A reader that
+    leaves it unread needs no proof of where its cells belong, so what its
+    last cell holds decides nothing about the complete rows above it.
+    """
     headers = sheet["rows"][0]
     present = sheet["present_tail_width"]
     suffix = [_norm(label) for label in headers[present:] if _norm(label)]
@@ -4618,7 +4627,7 @@ def _tail_ordinary_profile(sheet):
     # a network address shifted into a column of numeric account identifiers.
     final = rows[-1][present - 1].strip()
     earlier = {_tail_boundary_kind(value) for row in rows[:-1] if (value := row[present - 1].strip())}
-    if not final or not earlier or len(earlier) == 1 and _tail_boundary_kind(final) not in earlier:
+    if adopts_last and (not final or not earlier or len(earlier) == 1 and _tail_boundary_kind(final) not in earlier):
         return None
     if suffix and all(map(_tail_observation_metadata, suffix)):
         return CSV_TAIL_METADATA_PROFILE
@@ -4631,12 +4640,10 @@ def _short_tab_prefix(raw):
     Recheck the same original on replay. The historical optional-metadata
     reader establishes geometry only: never adopt or pad the last record.
     """
-    from . import retained_directions, table_movement_units
-
     with table_structure_reading.reading(False):
         sheet = _csv_tail_sheet(raw)
         if (not sheet or sheet["delimiter"] != "\t"
-                or _tail_ordinary_profile(sheet) != CSV_TAIL_METADATA_PROFILE):
+                or _tail_ordinary_profile(sheet, adopts_last=False) != CSV_TAIL_METADATA_PROFILE):
             return None
         header, *rows = sheet["rows"]
         width = sheet["present_tail_width"]
@@ -4665,12 +4672,9 @@ def _short_tab_prefix(raw):
                 "客户号", "身份证号", "对方行号", "日志号"}
     if any(name not in metadata for i, name in enumerate(names[:width]) if i not in used):
         return None
+    # Every row read below is a transaction by its own cells, so none of them
+    # states a unit, a sign or a receipt for the table (sheet_statements).
     for row in rows:
-        if table_status.receipt_material(row) or any(
-                table_movement_units._statement(cell) is not None or table_movement_units._note_unit_cue(cell)
-                or table_sign_declarations.looks_like(cell) or retained_directions._scope_readings(cell)
-                or _ENDPOINT_QUERY_USE.search(_enum(cell)) for cell in row if cell.strip()):
-            return None
         cells = {key: _text(_value(row, items[0])) for key, items in fields.items()}
         # _money also accepts decorated amounts. This narrow reader
         # requires a plain decimal and takes currency only from its column.
@@ -6745,7 +6749,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     status_candidates = candidates.get("status", [])
     # D1/F4/F49 (2026-12-04): what a status or a business action states is
     # read directly; an unclear one goes to the balance chain, then 2+1.
-    status_override, doubt, limited = None, None, False
+    status_override, doubt = None, None
     if amount_sign is not None:
         status_override = amount_sign.get("status_override")
         if status_override == "void":
@@ -6765,18 +6769,12 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         action_text = "；".join(_text(_value(row, item)) for field in ("summary", "channel")
                                 for item in candidates.get(field, ()) if _text(_value(row, item)))
         action_reading = table_status.action(action_text)
-        # Only the bank's own type column names a hold (user ruling of
-        # 2026-12-24). A word anywhere else, or a status that cannot be read,
-        # leaves a doubt: the row counts, unless the balances around it show
-        # that it moved nothing (table_amount_sign.decide); where they cannot
-        # tell, it counts with a question for 2+1.
-        limited = action_reading == "hold" and any(
-            map(table_status.limit_label, ((amount_sign.get("book") or {}).get("type") or "").split()))
-        if status_override == "counted":
-            limited = False
-        else:
-            doubt = ("status" if status_reading == "unknown" else
-                     "hold" if action_reading in {"hold", "unclear"} and not limited else None)
+        # A word for a hold, or a status that cannot be read, leaves a doubt
+        # (user ruling of 2026-12-24): the row counts, unless the balances
+        # around it show that it moved nothing (table_amount_sign.decide);
+        # where they cannot tell, it counts with a question for 2+1.
+        if status_override != "counted":
+            doubt = "status" if status_reading == "unknown" else "hold" if action_reading in {"hold", "unclear"} else None
         if (action_reading in {"hold", "unclear"} or status_reading is not None
                 and any(_enum(cell[1]) not in _FORMER_STATUS_VALUES for cell in cells)):
             _sign_used(amount_sign, "status")
@@ -6790,9 +6788,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         if status_reading == "instruction":
             return None, "non_transaction", table_status.INSTRUCTION, {
                 "financial_effect": "not_a_flow", "reason": table_status.INSTRUCTION_REASON}
-        if limited and not (mode == "B" and amount_sign.get("balances")):
-            # A hold changes a limit; without an own balance to prove otherwise
-            # it is not a payment.
+        if action_reading in {"hold", "unclear"} and not (mode == "B" and amount_sign.get("balances")) and any(
+                map(table_status.limit_label, ((amount_sign.get("book") or {}).get("type") or "").split())):
+            # The bank's own type of the row is a hold, and the table has no
+            # balance that could show a payment.
             return None, "non_transaction", table_status.LIMIT_CHANGE, {
                 "financial_effect": "not_a_flow", "reason": table_status.LIMIT_REASON}
         if status_reading is not None and cells or status_candidates:
@@ -6843,7 +6842,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             issues.append("unknown_status")
         else:
             notes["reported_status"] = "source_reported_success"
-    if limited or status_override == "pending":
+    if status_override == "pending":
         issues.append("unknown_status")
     if financial:
         time_candidates = candidates
@@ -7468,8 +7467,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                           times=times, zoned=zoned_fields, balance=balance, before=before, text=sign_text,
                           negative=sign_negative, coded=coded_amount, card=reading.get("card", False), book=reading.get("book") or {},
                           mark=reading.get("mark", False),
-                          status_question="hold" if limited else "status" if status_override == "pending" else None,
-                          doubt=doubt, status_columns=reading.get("status_columns", ()))
+                          doubt=doubt, standing=status_override == "pending", status_columns=reading.get("status_columns", ()))
     if issues:
         return None, "unresolved", issues[0], {**notes, "validation_issues": ",".join(issues), "financial_effect": "undetermined"}
     if amount == 0:
@@ -7640,8 +7638,8 @@ _SIGN_QUESTION_ISSUES = frozenset((table_amount_sign.CONFLICT, "conflicting_dire
 
 
 def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, currency, times, zoned, balance,
-                      before, text, negative, coded, card=False, book, mark=False, status_question=None, status_columns=(),
-                      declared=False, doubt=None):
+                      before, text, negative, coded, card=False, book, mark=False, status_columns=(),
+                      declared=False, doubt=None, standing=False):
     """Record the facts pass two needs and, for an undecided row, its 2+1 question."""
     stamp = times[0] if times else None
     status = sign["status"] if sign is not None else "other"
@@ -7686,15 +7684,11 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
                for item in candidates.get(field, ()) if "index" in item and _text(_value(row, item))]
         if raw:
             notes["source_signed_amount"] = raw[0]
-    if status_question:
-        notes[table_amount_sign.FACT]["status_unknown"] = True
-        notes[table_amount_sign.FACT]["hold"] = status_question == "hold"
-    if (status_question and issues and not set(issues) - _SIGN_QUESTION_ISSUES
+    if (standing and not set(issues) - _SIGN_QUESTION_ISSUES
             and (sign is None or sign["status"] == table_amount_sign.DECIDED)):
-        reason = table_status.HOLD_REASON if status_question == "hold" else table_status.STANDING_REASON
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
-            {"counted", "not_counted"}, _question_cells(row, candidates, status_columns), reason, field="status")
-        notes["reason"] = reason + "。" + table_amount_sign.STATUS_NOTE
+            {"counted", "not_counted"}, _question_cells(row, candidates, status_columns), table_status.STANDING_REASON, field="status")
+        notes["reason"] = table_status.STANDING_REASON + "。" + table_amount_sign.STATUS_NOTE
         return
     if sign is None or sign["status"] == table_amount_sign.DECIDED or not issues or set(issues) - _SIGN_QUESTION_ISSUES:
         return
@@ -10112,6 +10106,8 @@ def _endpoint_note_bindings(text, origin, short, columns, last, region_rows, *, 
 
 def _bank39_endpoint_restrictions(rows, header, candidates):
     """Bind documentary limits to the same original endpoints admitted by this ledger layout."""
+    from .sheet_statements import payment_words
+
     fields = ("self_account", "counter_account", "direction")
     if any(len(candidates.get(field, ())) != 1 for field in fields):
         raise TableImportError("工作簿原报收付职责不能唯一核证")
@@ -10129,11 +10125,12 @@ def _bank39_endpoint_restrictions(rows, header, candidates):
         return {label: column for field, column in (("payer_account", payer), ("payee_account", payee))
                 for label in _DIRECT_ENDPOINTS[field]}
 
+    said = payment_words(rows, 0, candidates)
     holds, notes = {}, {}
     for number, row in enumerate(rows[1:], 2):
         for column, cell in enumerate(row, 1):
             raw = _raw(cell)
-            if not isinstance(raw, str) or not _ENDPOINT_QUERY_USE.search(_enum(raw)):
+            if not isinstance(raw, str) or not _ENDPOINT_QUERY_USE.search(_enum(raw)) or said(number, column):
                 continue
             text = _enum(raw)
             formula = isinstance(cell, _WorkbookValue) and (cell.formula or cell.invalid_type)
@@ -11557,6 +11554,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # certified physical layout supplies only its explicitly reviewed roles.
     currency_deselected = mapping is not None and "currency" not in mapping and confirmed_layout is None
     workbook_money_issues = table_movement_units.unbound_workbook_units(sheets, profile)
+    from .sheet_statements import Section
     from .source_posting_scope import PostingEvidence
     posting_evidence = PostingEvidence(posting_selection) if ordinary_source_posting else None
     text_columns = None
@@ -11590,13 +11588,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                  and all(sheet.get("encoding") in {"xlsx", "xls"} for sheet in sheets) else None)
     for sheet in sheets:
         raw_rows = sheet["rows"]
-        spoken = _payment_words(raw_rows, profile)
         sign_off = sign_receipt = False
         if sign_reading:
+            spoken = _payment_words(raw_rows, profile)
+
             def of_the_sheet(tells):
                 return any(tells((_text(cell),)) and not spoken(number, column) for number, row in enumerate(raw_rows, 1)
                            for column, cell in enumerate(row or (), 1) if isinstance(_raw(cell), str))
             sign_off, sign_receipt = of_the_sheet(table_amount_sign.perspective_note), of_the_sheet(table_status.receipt_material)
+        layout = None
         kept_notes = note_rows.setdefault(sheet["path"], {})
         sheet_transactions = note_transactions.setdefault(sheet["path"], set())
         forced = (withhold_sheets or {}).get(sheet["path"])
@@ -12582,19 +12582,23 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 _ask_columns(asked_columns, document, reason, row_candidates if interpreted else {})
             record = {"record_no": number, "member_path": sheet["path"], "source_row": index, "record_key": key, "disposition": disposition, "reason_code": reason,
                       "details": details_pool.pack(details) if details_pool is not None else details}
+            section, stated = document["header_rows"][-1] if document["header_rows"] else None, row or ()
+            evidence = (frozenset(), {}) if disposition == "accepted" else _row_evidence(row or (), candidates, reason)
+            if section is not None and section != index:
+                # A transaction's own words set nothing for the table (sheet_statements).
+                if layout is None or layout[0] != section:
+                    layout = section, Section(headers)
+                stated = () if disposition == "accepted" else layout[1].stated(stated, *evidence)
             if posting_evidence is not None:
-                section = document["header_rows"][-1] if document["header_rows"] else None
                 bound_scale = (tuple(col for pos, col in covered_units if pos == index)
                                if profile in CSV_DIRECT_ORIGINAL_PROFILES | BANK_FEEDBACK39_WORKBOOK_PROFILES
                                and len(row) == len(headers) else ())
                 posting_evidence.observe(sheet["path"], section, headers, row, index, is_header=index == section,
                                         bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())),
-                                        booked=(booked := disposition == "accepted"),
-                                        **({} if booked else {"evidence": _row_evidence(row, candidates, reason)}))
+                                        booked=disposition == "accepted", evidence=evidence)
             plan["records"].append(record)
             if sign_reading and (not interpreted or sum(map(_cell_present, row or ())) <= 2):
-                sign_notes = [*sign_notes, *(_text(cell) for column, cell in enumerate(row or (), 1)
-                                             if _cell_present(cell) and not spoken(index, column))]
+                sign_notes = [*sign_notes, *(_text(cell) for cell in stated if cell is not None and _cell_present(cell))]
             if (structure and (own_account or statement_own) and region_header is not None and record["disposition"] != "accepted"
                     and index != document["header_rows"][-1]):
                 # Kept to prove a reprinted header continues the statement (F75).
@@ -12668,10 +12672,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # An account row (开户日期, 余额 elsewhere) is not.
                 sheet_transactions.add(index)
             elif _note_row(row) is not None or index - 1 in kept_notes:
-                # What the parties write of a payment names no currency of the table.
-                stated = [None if spoken(index, column) else cell for column, cell in enumerate(row or (), 1)]
                 if index - 1 in kept_notes or _note_row(stated) is not None:
-                    kept_notes[index] = stated
+                    kept_notes[index] = list(stated)
             member_count += 1
         if len(document["header_rows"]) > 1:
             for pending in document.get(table_structure_reading.PENDING_FIELD, ()):

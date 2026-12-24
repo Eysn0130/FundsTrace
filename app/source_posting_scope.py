@@ -12,8 +12,9 @@ from . import table_import as table
 # The reading of posting statements, pinned with the reread generation
 # (services.upgrade_reread.readings_digest). 2: the parties write a
 # transaction's summary and remark, so neither states whether it, another row
-# or the table was posted (user ruling of 2026-12-24).
-READING = "posting-statement-reading-v2"
+# or the table was posted (user ruling of 2026-12-24). 3: nor does any other
+# column but those in which the source reports the outcome.
+READING = "posting-statement-reading-v3"
 
 _SUBJECT = re.compile(
     r"(?P<scope>本表区|当前表区|本表|全表|整表|本笔|本行|该笔|此笔|本次|当前|"

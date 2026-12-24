@@ -19,15 +19,14 @@ balance chain, then the decision channel (2+1), then the yellow dot.
 - 是/否 and Y/N read by their heading: 是否成功 headings only.
 - Accepted-only values (受理成功, 已受理, 已提交) in receipt material
   (回执, 不作为…到账依据) are instruction observations: not counted, no dot.
-- Holds (冻结, 止付, 圈存, 解冻 and their pre-authorisation forms) change a
-  limit, not the balance. Where the bank's own type column names one
-  (limit_label): not counted, not on the graph, not pending, unless the
-  balance chain proves the balance moved by the amount. 预授权完成,
+- Holds (冻结, 止付, 圈存, 解冻 and their pre-authorisation forms, 预授权
+  alone) are settled by the balances, in whatever column the word stands: a
+  balance that moved by the row's amount makes it a payment, one that stood
+  still a limit change (not counted, not on the graph, not pending). Where the
+  balances cannot tell, the row counts with a question for 2+1. Only in a
+  table without balances does the bank's own type column settle it: a cell
+  that is nothing but such a type (limit_label) is no payment. 预授权完成,
   解冻转支付, 扣款, 扣划 (冻结扣划), 划转 and 消费 are payments.
-- The same words in any other column (摘要, 备注, 交易渠道), in a sentence
-  (并未冻结) or as 预授权 alone (user ruling of 2026-12-24) decide nothing: the
-  row counts, unless the balances of the rows right before and after it show
-  that it moved nothing; where they cannot tell it counts with a question.
 """
 import re
 
@@ -54,7 +53,6 @@ LIMIT_REASON = "额度变动（冻结、解冻、止付等），余额未变，�
 INSTRUCTION_REASON = "受理回执，只是指令受理，不作为已过账资金；保留为指令观察"
 NOTED_REASON = "原文写有冻结、圈存、预授权等字样，余额未能核对本行是否动账，已照常计入"
 UNKNOWN_REASON = "交易状态的写法不能认定成功或失败，已照常计入"
-HOLD_REASON = "交易类型写明冻结、止付等，余额未能核对本行是否动账"
 STANDING_REASON = "交易状态的写法不能认定成功或失败，前后余额显示本行没有动账"
 
 
@@ -98,7 +96,7 @@ def status(values, *, receipt=False):
 
 def limit_label(text):
     """Whether a cell of the bank's own type column names a hold (司法冻结), not a sentence about one or a charge for it."""
-    return action(text) == "hold" and bool(re.fullmatch("[一-鿿]{2,12}", text)) and not re.search("[未无不非没]|费$", text)
+    return action(text) in {"hold", "unclear"} and bool(re.fullmatch("[一-鿿]{2,12}", text)) and not re.search("[未无不非没]|费$", text)
 
 
 def action(text):
