@@ -150,6 +150,47 @@ def test_an_own_number_left_out_at_import_reads_the_same_way(client, make_case):
     assert lines == {"本人账户内划转·转出": (1, "300.00", None), "本人账户内划转·转入": (1, "50.00", None)}
 
 
+SPELLED = ["交易时间", "本方账号", "本方卡号", "对方账号", "对方卡号", "收付标志", "交易金额", "余额", "币种"]
+
+
+@pytest.mark.parametrize("nothing", ["", "-", "无", "****", "6217****9999"], ids=["blank", "dash", "word", "stars", "masked"])
+@pytest.mark.parametrize("own_card,account,card", [
+    (None, None, "6222000055550005"), (CARD, None, "6222000055550005"), (None, "6222000055550005", None), (None, None, None), (CARD, None, None)],
+    ids=["other card alone", "own card stated", "other account alone", "nobody", "nobody, own card stated"])
+def test_two_cells_that_name_nothing_are_not_one_number(client, database, make_case, nothing, own_card, account, card):
+    """The payment keeps the party its row names, by either number, whichever cells beside it name nothing."""
+    from test_mirror_pending_groups import export_import
+    case_id, own = make_case("SYN blank beside blank"), "6222000033330003"
+    cells = [own, *(nothing if value is None else value for value in (own_card, account, card))]
+    _import(client, case_id, "book.csv", _csv(SPELLED, [
+        ["2026-01-05 10:00:00", *cells, "出", "300.00", "700.00", "CNY"],
+        ["2026-01-06 10:00:00", own, CARD, "6222000044440004", "", "进", "20.00", "720.00", "CNY"]]))
+    assert _found(database, case_id) == []
+    count, income, expense, parties = sums = _sums(client, case_id, own)
+    # A number masked in part names a party of its own (F85: 单独成点), and the card beside it does not stand in for it.
+    party = account or (next(number for number in parties if number.startswith(nothing + "·")) if nothing.endswith("9999") else card)
+    paid = {party: ("0.00", "300.00")} if party else {}
+    assert (count, income, expense) == (2, "20.00", "300.00")
+    assert {number: money for number, money in parties.items() if number} == {**paid, "6222000044440004": ("20.00", "0.00")}
+    _, restored = export_import(client, case_id)
+    assert (_found(database, restored), _sums(client, restored, own)) == ([], sums)
+
+
+def test_an_own_number_spelled_otherwise_is_no_counterparty_before_and_after_a_restore(client, database, make_case):
+    """The import leaves the number out however it is spelled; each record stays one posting of the account."""
+    from test_mirror_pending_groups import export_import
+    case_id, own = make_case("SYN own number spelled otherwise"), "6222000033330003"
+    _import(client, case_id, "book.csv", _csv(SPELLED, [
+        ["2026-01-05 10:00:00", own, CARD, "6222 0000 3333 0003", "", "出", "300.00", "700.00", "CNY"],
+        ["2026-01-06 10:00:00", own, CARD, "'" + own, "", "进", "50.00", "750.00", "CNY"],
+        ["2026-01-07 10:00:00", own, CARD, "6222000044440004", "", "出", "20.00", "730.00", "CNY"]]))
+    found = _found(database, case_id)
+    assert found == [("out", True), ("in", True)]
+    assert _sums(client, case_id, own) == (3, "50.00", "320.00", {"6222000044440004": ("0.00", "20.00")})
+    _, restored = export_import(client, case_id)
+    assert (_found(database, restored), _sums(client, restored, own)) == (found, _sums(client, case_id, own))
+
+
 def _fixed(counter, card=CARD):
     """The closed 28-column bank table (原件收 1,050、付 320) in its archive."""
     return archive([("syn/transactions.csv", table("transaction", [transaction(**{
