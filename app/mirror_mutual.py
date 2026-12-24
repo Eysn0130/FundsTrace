@@ -10,8 +10,8 @@ Two different transfers would look the same only if the payer's book lacked this
 book this payment's receipt. So the payer's book must be proved by its balances to lack no row up to
 ``mirror_pairs.WHOLE_REACH`` before the pair, or the payee's up to as long after it; the other may write no
 balances, but not balances that prove a gap; and no other row of the case may speak against the pair
-(``mirror_doubts``). No remark is read, and a
-pair a user told apart is never folded.
+(``mirror_doubts``). Of several pairs that could have each other's receipts, folded or not, it is one book that is
+whole around them all. No remark is read, and a pair a user told apart is never folded.
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     names = defaultdict(set)
     for row in rows:
         names[row["self_account"]].add(row["payer_name"] if _paying(row) else row["payee_name"])
-    found, seen = [], set()
+    found, around, seen = [], {}, set()
     for own in list(books.values()):
         for row in own.rows:
             key = row["payer_account"], row["payee_account"], row["amount"], row["currency"]
@@ -53,12 +53,14 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
                     or (row["payee_account"], row["amount"]) not in books):
                 continue
             seen.add(key)
-            found += _Relation(key, books, names, dated, reach).pairs(settled, apart, marked, references, serials)
+            found += _Relation(key, books, names, dated, reach).pairs(settled, apart, marked, references, serials, around)
     claims = {"account_claims": classes.ledger_claims[1]}
     doubted = mirror_doubts.doubted(case_id, found, classes)
     found = [pair for pair in found if pair[0]["id"] not in doubted]
     found = [pair for pair, lacking in zip(found, mirror_pairs._broken(case_id, found, dated, classes.unposted, **claims)) if not any(lacking)]
-    return mirror_pairs._one_whole(case_id, found, dated, classes.unposted, **claims)
+    left = {payer["id"] for payer, _ in found}
+    beside = [pair for number, pair in around.items() if number not in left]
+    return mirror_pairs._one_whole(case_id, found, dated, classes.unposted, beside=beside, **claims)
 
 
 def _paying(row):
@@ -138,7 +140,9 @@ class _Relation:
         self.back = [row for row in near[1] if _paying(row)], [row for row in near[0] if not _paying(row)]
         self.others = [row for side, rows in enumerate(near) for row in rows if _paying(row) == (not side) and not ours(row)]
 
-    def pairs(self, settled, apart, marked, references, serials):
+    def pairs(self, settled, apart, marked, references, serials, around):
+        """The open pairs that nothing in the two books speaks against. ``around`` takes every pair they were read
+        among, by its payment."""
         if any(row["clock"] is None for rows in (*self.sides, *self.back, self.others) for row in rows):
             return []
         clocks = [[row["clock"] for row in rows] for rows in self.sides]
@@ -160,6 +164,7 @@ class _Relation:
             [receipt] = [other for row, other in pairs if row["id"] == payment["id"]]
             if receipt["id"] not in settled and serials.against(payment, receipt, "120s") is None:
                 found.append((payment, receipt))
+                around.update((row["id"], (row, other)) for row, other in pairs)
         return found
 
     def _meet(self, row, other):

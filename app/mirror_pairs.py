@@ -2942,13 +2942,45 @@ def _swap_windows(case_id, pairs, dated, account_claims):
         account_claims=account_claims, same_side=same_side_representatives(case_id))
 
 
-def _one_whole(case_id, pairs, dated, unposted, *, account_claims=None):
+def _stretches(pairs, dated):
+    """For each pair, the number of the stretch it stands in: the pairs of one relation and amount any payment of
+    which could be the one another's receipt was booked for, one transfer being booked at most WHOLE_REACH apart."""
+    root, relations = list(range(len(pairs))), defaultdict(list)
+
+    def find(number):
+        while root[number] != number:
+            root[number] = number = root[root[number]]
+        return number
+
+    for number, (payer, _) in enumerate(pairs):
+        relations[payer["payer_account"], payer["payee_account"], payer["amount"], payer["currency"]].append(number)
+    for numbers in relations.values():
+        receipts = sorted((*_reach(pairs[number][1], dated), number) for number in numbers)
+        starts = [low for low, _, _ in receipts]
+        for number in numbers:
+            low, high = _reach(pairs[number][0], dated)
+            for _, latest, other in receipts[bisect_left(starts, _clamped(low, -TOLERANCE - DAY)):
+                                             bisect_right(starts, _clamped(high, WHOLE_REACH))]:
+                if latest >= _clamped(low, -TOLERANCE):
+                    root[find(number)] = find(other)
+    return [find(number) for number in range(len(pairs))]
+
+
+def _one_whole(case_id, pairs, dated, unposted, *, beside=(), account_claims=None):
     """The pairs one of whose ledgers is proved by its balances to lack no row that would make them two transfers.
     What a third ledger shows it lacks counts as far as the records its balances were carried from. A record the
-    balances themselves gave its direction proves nothing (balance_chain.read_from_balances)."""
+    balances themselves gave its direction proves nothing (balance_chain.read_from_balances).
+
+    The one ledger is whole around every pair of a stretch, those not to be folded here (``beside``) among them: where the
+    payer's book starts after the first of several transfers and the payee's ends before the last, each payment
+    stands beside the receipt of another, the one book is whole around the first pairs and the other around the last."""
     from . import balance_chain
     if not pairs:
         return []
+    asked_for, pairs = len(pairs), [*pairs, *beside]
+    stretches = _stretches(pairs, dated)
+    held = set(stretches[:asked_for])
+    pairs, stretches = zip(*((pair, stretch) for pair, stretch in zip(pairs, stretches) if stretch in held))
     windows, (*index, withheld, reach) = _swap_windows(case_id, pairs, dated, account_claims)
     index = *index, withheld | balance_chain.read_from_balances(case_id), reach
     spans, whole = defaultdict(list), set()
@@ -2956,12 +2988,12 @@ def _one_whole(case_id, pairs, dated, unposted, *, account_claims=None):
         spans[scope].append(period)
     overlaps = _movement_counts(spans)
     for side in (0, 1):
-        asked = [(number, windows[2 * number + side]) for number in range(len(pairs)) if number not in whole]
+        asked = [(stretch, windows[2 * number + side]) for number, stretch in enumerate(stretches) if stretch not in whole]
         closed = balance_chain.closed_by_time(case_id, [(row["self_account"], row["currency"], *span) for _, (row, span) in asked],
                                               index=index, wide=True)
         closed = _all_read(case_id, [window for _, window in asked], closed, overlaps)
-        whole.update(number for (number, _), held in zip(asked, closed) if held)
-    return [pair for number, pair in enumerate(pairs) if number in whole]
+        whole.update({stretch for stretch, _ in asked} - {stretch for (stretch, _), held in zip(asked, closed) if not held})
+    return [pair for pair, stretch in zip(pairs[:asked_for], stretches) if stretch in whole]
 
 
 def _broken(case_id, pairs, dated, unposted, *, account_claims=None):
