@@ -1084,7 +1084,7 @@ def test_a_receipt_written_with_a_minus_among_such_payments_is_still_told_by_the
         ("2026-05-19 11:00:00", D, "出", "-70.00", "0.00"), ("2026-05-19 12:00:00", E, "进", "5.00", "5.00")), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     found = rows_by(client, cid)
-    assert ledger_navigation._told(cid) == {int(found[A, C, "30.00"])}
+    assert ledger_navigation._told(cid, A) == {int(found[A, C, "30.00"])}
     trace(client, cid, int(found[B, A, "100.00"]))
     clues = [item["evidence"] for item in review(client, cid, found[B, A, "100.00"], x=5)["suggestions"]["targets"] if item["account"] == D]
     assert clues and all(clue["conditional_group_share"] is None and "全部来自" not in clue["judgment"] for clue in clues)

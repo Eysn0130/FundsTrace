@@ -170,7 +170,7 @@ def prepare(case_id, account, observations, *, strict_source_clock=False):
     result.update(principal_ledger.read(case_id, account, currency, start, end))
     result["metadata"] = event_resolution.ledger_metadata(case_id, [int(row["id"]) for row in result["rows"]])
     result["spans"] = _clock_spans(case_id, result["rows"])
-    result["told"] = {str(key) for key in ledger_navigation._told(case_id)}
+    result["told"] = {str(key) for key in ledger_navigation._told(case_id, account)}
     if (strict_source_clock and kinds == {"unqualified"} and result["rows"]
             and not _shared_wall_clock_source(case_id, account, currency)):
         result["status"] = "unknown"

@@ -770,21 +770,21 @@ def _keeps_ledger(case_id, account):
         for flows in ("flows", _flows(case_id, account))))
 
 
-def told_by_balances(case_id, rows):
+def told_by_balances(case_id, account, rows):
     """Whether the balances of the ledger gave any of the ``rows`` its direction or amount: they then prove no ledger
     whole, since a row it lacks may have turned that record's way (``balance_chain.read_from_balances``)."""
-    told = _told(case_id)
+    told = _told(case_id, account)
     return bool(told) and any(int(row["id"]) in told for row in rows)
 
 
-def _told(case_id):
+def _told(case_id, account):
     """``balance_chain.read_from_balances`` but for the payments whose own flag says out, in a ledger that writes every
     payment with a minus and no receipt with one: there the original states the way, and the balances only agree."""
     from . import balance_chain
     minus = "starts_with(coalesce(json_extract_string(r.details_json,'$.source_signed_amount'),''),'-')"
 
     def read():
-        told = balance_chain.read_from_balances(case_id)
+        told = balance_chain.read_from_balances(case_id, account)
         flagged = db.q_raw(f"""select s.flow_id id,r.source_id,r.member_path from flow_sources s join import_records r
                 on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
             where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and {minus}
@@ -802,7 +802,7 @@ def _told(case_id):
                            [case_id, sorted({row["source_id"] for row in flagged})])
         same = lambda rows: {(row["id"], row["source_id"], row["member_path"]) for row in rows}  # noqa: E731
         return told - {key for key, *_ in same(flagged) & same(written)}
-    return _once(("told", case_id), read)
+    return _once(("told", case_id, account), read)
 
 
 def _movements(case_id, key):
@@ -811,7 +811,7 @@ def _movements(case_id, key):
 
     def read():
         *index, withheld, reach = balance_chain._movement_index(case_id, {key})
-        return *index, withheld | _told(case_id), reach
+        return *index, withheld | _told(case_id, key[0]), reach
     return _once(("movements", case_id, *key), read)
 
 
@@ -865,7 +865,7 @@ def _retained_until(ledger, anchor_span):
     # Either order will do; the times are the quicker one to read.
     rebuilt = _once("rebuilt", dict)
     if not (balance_chain.closed_by_time(case_id, [(account, ledger.currency, *span)], index=index, rebuilt=rebuilt)[0]
-            or (rows := balance_chain.closed_rows(case_id, account, ledger.currency, *span)) and not told_by_balances(case_id, rows)):
+            or (rows := balance_chain.closed_rows(case_id, account, ledger.currency, *span)) and not told_by_balances(case_id, account, rows)):
         return None
     return debit["trade_time_original"] or transaction_time.text(debit["trade_time"])
 
@@ -1615,7 +1615,7 @@ def _proof(case_id, account, anchor, decision, direction):
             {"id": key, "trade_time": value, "trade_time_utc": None} for key, value in clocks.items()]):
         return unverified()
     rows = balance_chain.closed_rows(case_id, account, currency, min(clocks.values()), max(clocks.values()), after=False)
-    if rows is None or told_by_balances(case_id, rows):
+    if rows is None or told_by_balances(case_id, account, rows):
         return unverified()
     try:
         signed = [principal_ledger.units(row["amount"]) * (1 if row["payee_account"] == account else -1) for row in rows]
