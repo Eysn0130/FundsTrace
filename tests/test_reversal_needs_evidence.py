@@ -71,12 +71,17 @@ PAID = ("09:00:00", B, "20.00", "出", "85.00", "SYN-LONG-7", "转账")
     ("days after, with rows between, the one payment there is", [
         ("2030-05-28 09:00:00", B, "20.00", "出", "", "", "转账"), ("09:00:00", C, "3.00", "出", "", "SYN-8", "转账"),
         ("09:00:40", B, "20.00", "进", "", "", "冲正")], "104.00"),
+    ("the next day, one of several of that amount, to the party it names", [
+        ("2030-05-31 09:00:00", B, "20.00", "出", "", "", "转账"), ("2030-05-31 09:20:00", C, "20.00", "出", "", "SYN-8", "转账"),
+        ("07:00:00", B, "20.00", "进", "", "", "冲正")], "104.00"),
     ("a bank that writes 0 on every row", [
         ("09:00:00", B, "20.00", "出", "0.00", "", "转账"), ("09:10:00", C, "3.00", "出", "0.00", "SYN-8", "转账"),
         ("09:40:00", "", "20.00", "出", "0.00", "", "冲正")], "0.00"),
     ("a balance the rows between leave as it was", [
         PAID, ("09:10:00", C, "3.00", "出", "85.00", "SYN-8", "转账"), ("09:20:00", C, "4.00", "出", "81.00", "SYN-9", "转账"),
         ("09:40:00", B, "20.00", "进", "81.00", "", "冲正")], "80.00"),
+    ("the time of day on the reversal alone, which the page puts first", [
+        ("15:00:00", B, "20.00", "进", "105.00", "", "交易撤销"), ("2030-06-01", B, "20.00", "出", "85.00", "", "转账")], "104.00"),
     ("the party left blank", [PAID, ("09:00:40", "", "20.00", "进", "105.00", "", "冲正")], "104.00"),
     ("money received, taken back", [("09:00:00", B, "20.00", "进", "125.00", "SYN-LONG-7", "转账"),
                                     ("09:00:40", B, "20.00", "出", "105.00", "SYN-LONG-7", "冲正")], "104.00"),
@@ -109,6 +114,18 @@ def test_a_row_that_says_so_takes_back_the_row_before_it(client, make_case, why,
     ("days after the one payment there is, to a party it does not name", [
         ("2030-05-28 09:00:00", B, "20.00", "出", "", "", "转账"), ("09:00:00", C, "3.00", "出", "", "SYN-8", "转账"),
         ("09:00:40", "", "20.00", "进", "", "", "冲正")], "104.00"),
+    # Two equal amounts side by side always bring the balance back.
+    ("days after the row above it, to a party it does not name", [
+        ("2030-04-01 09:00:00", C, "5.00", "进", "100.00", "", "转账"), ("2030-04-20 09:00:00", B, "20.00", "出", "80.00", "", "转账"),
+        ("2030-05-28 09:00:00", "", "20.00", "进", "100.00", "", "冲正")], "104.00"),
+    ("the next day, no party named", [
+        ("2030-05-31 09:00:00", B, "20.00", "出", "", "", "转账"), ("2030-05-31 09:20:00", C, "3.00", "出", "", "SYN-8", "转账"),
+        ("07:00:00", "", "20.00", "进", "", "", "冲正")], "104.00"),
+    ("a number given out again months later", [
+        ("2030-01-15 09:00:00", B, "20.00", "出", "", "SYN-LONG-7", "转账"), ("2030-01-16 09:00:00", C, "3.00", "出", "", "SYN-8", "转账"),
+        ("07:00:00", "", "20.00", "进", "", "SYN-LONG-7", "冲正")], "104.00"),
+    ("one number and the balance moved on the same way", [
+        ("09:00:00", B, "20.00", "进", "125.00", "SYN-LONG-7", "转账"), ("09:00:40", B, "20.00", "进", "145.00", "SYN-LONG-7", "冲正")], "144.00"),
     # 50.00 -> 70.00 took back a payment of 20.00 the export leaves out; the receipt of that amount stays.
     ("what it took back is not in the table", [
         ("09:00:00", B, "20.00", "进", "125.00", "SYN-LONG-7", "转账"), ("11:00:00", C, "50.00", "出", "75.00", "SYN-8", "转账"),
@@ -129,6 +146,11 @@ def test_a_reversal_without_an_original_counts_and_is_marked(client, make_case, 
                                        ("10:00:40", B, "20.00", "进", "85.00", "SYN-LONG-7", "冲正")], 3),
     ("the number its text names before its own", [PAID, ("10:00:00", B, "20.00", "出", "65.00", "SYN-LONG-8", "转账"),
                                                   ("10:00:40", B, "20.00", "进", "85.00", "SYN-LONG-8", "冲正 原交易流水号：SYN-LONG-7")], 3),
+    ("the number its text says it is", [PAID, ("10:00:00", B, "20.00", "出", "65.00", "SYN-LONG-8", "转账"),
+                                        ("10:00:40", B, "20.00", "进", "85.00", "SYN-LONG-9", "冲正原交易,原流水号为SYN-LONG-7")], 3),
+    ("the same day before a number given out again", [
+        ("2030-01-15 09:00:00", "", "20.00", "出", "", "SYN-LONG-7", "转账"), ("09:00:00", B, "20.00", "出", "", "SYN-LONG-8", "转账"),
+        ("09:00:40", "", "20.00", "进", "", "SYN-LONG-7", "冲正")], 4),
     ("written the other way before one written alike", [
         (*PAID[:4], "", "", "转账"), ("10:00:00", B, "20.00", "进", "", "", "转账"), ("10:00:40", B, "20.00", "进", "", "", "冲正")], 3),
     ("the one the balance returns past", [
@@ -170,6 +192,12 @@ def test_a_reversal_without_an_original_moves_as_its_balance_or_its_flag_says(cl
     """By its balance; without one a minus takes back what its flag names, and a plain amount moves as flagged."""
     paired, flows, _ = _book(client, make_case, [("09:00:00", B, amount, flag, balance, "", "冲正")], "")
     assert not paired and flows == [moved]
+
+
+def test_two_rows_that_both_say_so_and_moved_one_way_are_two_reversals(client, make_case):
+    paired, _, records = _book(client, make_case, [
+        ("09:00:00", B, "20.00", "进", "", "SYN-LONG-7", "转账撤销"), ("15:00:00", B, "20.00", "进", "", "SYN-LONG-7", "转账撤销")], "")
+    assert not paired and {records[row]["details"]["reversal_role"] for row in (3, 4)} == {"reversal"}
 
 
 def test_a_payment_after_the_reversal_is_never_its_original(client, make_case):
@@ -280,7 +308,7 @@ def test_a_column_that_marks_reversals_says_so_too(client, make_case):
 
 @pytest.mark.parametrize("text,said", [
     ("冲正", True), ("沖正", True), ("冲正0001/转账", True), ("转账/冲正", True), ("网银转账冲正/货款", True), ("自动冲正服务", True),
-    ("汇款业务撤销", True), ("POS撤销", True), ("已撤销", True), ("冲销 网银转账", True), ("统一冲抹账", True), ("退款；冲正", True),
+    ("汇款业务撤销", True), ("POS撤销", True), ("已撤销", True), ("冲销 网银转账", True), ("统一冲抹账", True), ("抹帐", True), ("抹帳", True), ("退款；冲正", True),
     ("冲正失败后重新冲正", True), ("无 冲正", True),
     ("未冲正", False), ("无冲正", False), ("冲正失败", False), ("冲正未成功", False), ("冲正处理中", False), ("不可撤销", False), ("撤销协议", False),
     ("协议已撤销", False), ("撤销授信额度", False), ("额度撤销", False), ("撤销预约", False), ("预授权撤销", False), ("消费撤销/退货", False),
