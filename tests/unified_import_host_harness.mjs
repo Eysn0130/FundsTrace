@@ -244,3 +244,22 @@ test('a case entered later in the same window is checked once, and a case left m
   h.switchCase({ caseId: 2, generation: 4 }); await turns();
   assert.equal(h.warnings.length, 1);
 });
+for (const second of ['answers', 'fails']) {
+  test(`two readings of one case begun together show its files once, when the later one ${second}`, async () => {
+    const waiting = [];
+    const h = harness(undefined, undefined, { fetch: path => path.endsWith('/imports/selections')
+      ? new Promise(resolve => waiting.push(resolve)) : { ok: true, json: async () => ({ case_id: path.split('/')[4], items: [] }) } });
+    const owed = { ok: true, json: async () => ({ case_id: '2', items: [entry('b.csv')] }) };
+    await h.api.restore(); await turns();
+    waiting.shift()({ ok: true, json: async () => ({ case_id: '1', items: [] }) }); await turns();
+    h.switchCase({ caseId: 2, generation: 2 }); h.listeners.get('funds:feedback-binding')(); await turns();
+    assert.equal(waiting.length, 2);
+    waiting.shift()(owed); await turns();
+    waiting.shift()(second === 'answers' ? owed : { ok: false }); await turns();
+    assert.deepEqual(h.warnings, ['上次有 1 项没有导完，请重新选择。']);
+    assert.equal(h.mounted.length, 1);
+    h.mounted[0].options.close(); await turns();
+    assert.equal(h.mounted.length, 1);
+    assert.equal(h.warnings.length, 1);
+  });
+}

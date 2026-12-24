@@ -60,6 +60,8 @@
       if (!response.ok) throw new Error('导入清单暂时无法读取');
       const value = await response.json();
       if (!current(context) || value.case_id !== key) return;
+      // A second reading for the same case, begun before the first one answered, adds nothing to it.
+      if (owedShown.has(key) && !owedWaiting.has(key)) return;
       const owed = value.items.filter(entry => entry.state === 'missing' || entry.state === 'partial').length;
       if (owed && view) { owedWaiting.add(key); return; }
       owedShown.add(key); owedWaiting.delete(key);
@@ -67,6 +69,7 @@
       toast('上次有 ' + owed + ' 项没有导完，请重新选择。', 'warn');
       await display(context);
     } catch (failure) {
+      if (owedShown.has(key) && !owedWaiting.has(key)) return;
       owedWaiting.add(key);
       if (current(context)) toast(String(failure.message).slice(0, 180), 'err');
     }
