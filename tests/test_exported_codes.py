@@ -432,7 +432,8 @@ def test_every_yuan_amount_heading_proves_or_denies_the_code(heading):
     plan = _codes(("001", "100.00", "710.00"), ("001", "20.00", "20.00"), beside=heading)
     assert _money(plan) == [("CNY", "20.00", "out")]
     # 人民币金额 is a heading of the amount itself: two amounts that differ leave the row out, and asked about.
-    assert _held(plan) == [(2, "invalid_currency")] and "currency_question" in plan["records"][1]["details"] if heading == "人民币金额" else _open(plan) == [2]
+    assert _held(plan) == [(2, "invalid_currency")] and any(
+        "currency_question" in record["details"] for record in plan["records"] if record["source_row"] == 2) if heading == "人民币金额" else _open(plan) == [2]
 
 
 def test_a_pair_of_letters_is_booked(client, make_case):
