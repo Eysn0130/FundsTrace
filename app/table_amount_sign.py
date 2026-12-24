@@ -448,7 +448,10 @@ def flag_word(value):
     found = _FLAG_NOTE.match(re.sub(r"\s+", "", value or ""))
     if found and plain(found["main"]) and plain(found["main"]) == plain(found["note"]):
         return plain(found["main"])
-    return None
+    # 贷/收, 借/付: two words of one meaning, under a heading that asks for it.
+    from .table_structure_reading import fixed_headings
+    parts = {plain(part) for part in (value or "").split("/")} if "/" in (value or "") and fixed_headings() else ()
+    return next(iter(parts)) if len(parts) == 1 else None
 
 
 def perspective_note(texts):
@@ -1170,19 +1173,21 @@ def _code_meanings(facts, unlocated, proven):
 
     A code means a direction when every row carrying it whose balance chain
     decides reads that direction, at least one does, and no two codes read
-    the same direction."""
+    the same direction. A word no reader knows gets no such meaning: only the
+    balances of its own row read it."""
     regions = defaultdict(list)
     for fact in facts:
         regions[fact["path"], fact["header"]].append(fact)
     votes = defaultdict(set)
     for region, members in regions.items():
-        if region in unlocated or not any(fact.get("code") is not None for fact in members):
+        coded = [fact for fact in members if (fact.get("code") or "").isdigit()]
+        if region in unlocated or not coded:
             continue
-        for fact in members:
-            if fact.get("code") is not None:
-                direction, _ = chain_direction(fact, proven)
-                if direction:
-                    votes[fact["code"]].add(direction)
+        card = _card_region(members)
+        for fact in coded:
+            direction, _ = chain_direction(fact, proven, liability=card)
+            if direction:
+                votes[fact["code"]].add(direction)
     meanings = {code: next(iter(found)) for code, found in votes.items() if len(found) == 1}
     if len(set(meanings.values())) != len(meanings):
         return {}
@@ -1742,7 +1747,7 @@ def decide(facts, unlocated):
                 # inferred meaning against it is a conflict (chain, then 2+1).
                 meaning = codes.get(code)
                 if fact["status"] != DECIDED:
-                    outcomes[key] = (("direction", meaning, CODE_BASIS) if meaning else
+                    outcomes[key] = (("direction", meaning, CODE_BASIS) if meaning else ("direction", direction, basis) if direction else
                                      ("question", "negative_amount" if fact["sign"] == "-" else "missing_direction"))
                     continue
                 if meaning and meaning != fact["direction"]:

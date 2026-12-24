@@ -65,20 +65,36 @@ def test_ordinary_preview_only_recognizes_explicit_roles(client, make_case):
             assert label not in view["mapping"].values(), label
 
 
-def test_bad_or_empty_values_and_competing_columns_do_not_acquire_a_role(client, make_case):
-    cid = make_case("Synthetic disputed columns")
-    for index, heading, bad in [(3, "资金收付标志", "1"), (3, "交易方向(D:借|C:贷)", "C:借"),
-                                (1, "本人账号", "****8888"), (1, "本人卡号", "00000000"),
+def test_one_odd_cell_never_takes_its_role_from_a_heading(client, make_case):
+    """The heading says what its column holds (user ruling of 2026-12-24): a cell nobody can read
+    is that row's alone, and every other row keeps its direction, its owner and its counterparty."""
+    cid = make_case("Synthetic odd cells")
+    for index, heading, bad in [(3, "资金收付标志", "1"), (3, "资金收付标志", "冲"), (3, "交易方向(D:借|C:贷)", "C:借"),
+                                (1, "本人账号", "****8888"), (1, "本人账号", "合成文字"), (1, "本人卡号", "00000000"),
                                 (2, "对方交易账号", "合成乙"), (6, "对方账号姓名", "009123450002 合成乙")]:
-        header, body = HEAD.copy(), ROW.copy()
+        header, body, good = HEAD.copy(), ROW.copy(), ROW.copy()
         header[index], body[index] = heading, bad
-        assert heading not in preview(client, cid, lines(header, ROW, body))["mapping"].values()
-        body[index] = ""
-        assert heading not in preview(client, cid, lines(header, body))["mapping"].values()
+        good[index] = "D" if "D" in heading else ROW[index]
+        view = preview(client, cid, lines(header, good, body, good))
+        assert heading in view["mapping"].values(), heading
+        read = view["preview"][0]
+        assert (read["payer_account"], read["payee_account"], read["amount"]) == (ROW[1], ROW[2], "10.01"), (heading, bad)
+        # A direction or an owner that cannot be read leaves its own row open; another number is still counted.
+        assert view["stats"]["ok"] == (2 if index == 3 or bad == "00000000" else 3), (heading, bad)
+        assert {row["source_row"] for row in view["stats"]["bad_examples"]} <= {3}
+
+
+def test_two_columns_of_one_role_fill_each_other_and_only_a_direction_can_conflict(client, make_case):
+    cid = make_case("Synthetic columns of one role")
     header = [*HEAD[:6], "对手名", "对方客户名"]
-    view = preview(client, cid, lines(header, [*ROW, "合成丙"]))
-    assert "counter_name" not in view["mapping"]
-    assert not view["preview"][0].get("payee_name")
+    view = preview(client, cid, lines(header, [*ROW, "合成丙"], [*ROW, ""]))
+    assert [row["payee_name"] for row in view["preview"]] == ["合成丙", "合成乙"]
+    header = ["交易时间", "本人账号", "开户账号", "对方账号", "交易金额", "进出标识", "增减标志"]
+    rows = [[ROW[0], "", ROW[1], ROW[2], "5.00", "借", ""], [ROW[0], ROW[1], "", ROW[2], "6.00", "", "贷"],
+            [ROW[0], ROW[1], ROW[1], ROW[2], "7.00", "借", "贷"]]
+    view = preview(client, cid, lines(header, *rows))
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2, "conflicting_direction": 1}
+    assert [(row["payer_account"], row["payee_account"]) for row in view["preview"]] == [(ROW[1], ROW[2]), (ROW[2], ROW[1])]
 
 
 def test_two_account_and_card_pairs_retain_physical_rows(client, make_case):
@@ -217,7 +233,8 @@ def test_literal_markers_must_agree_with_their_declared_codes(client, make_case,
     assert client.get(base + f"/sources/{view['import_id']}/file").content == raw
     for bad in ("D:贷", "C:借"):
         invalid = preview(client, cid, lines(header, [*ROW[:3], bad, *ROW[4:]]))
-        assert "direction" not in invalid["mapping"] and invalid["stats"]["ok"] == 0
+        assert invalid["mapping"]["direction"] == heading
+        assert invalid["table_summary"]["reason_counts"] == {"invalid_direction": 1}
 
 
 @pytest.mark.parametrize("other", ["本人账号", "本方账号", "本人账号/卡号"])
@@ -382,15 +399,17 @@ def test_split_positions_keep_v2_replay_and_explicit_direction_selection(client,
     assert _commit(client, cid, edited)["result"]["ok"] == 0
 
 
-def test_unassigned_markers_neither_supply_a_missing_direction_nor_hide_a_contradiction(client, make_case):
-    cid = make_case("SYN no independent direction")
+def test_a_marker_beside_a_blank_one_gives_the_direction_and_two_that_differ_wait(client, make_case):
+    """A blank cell is no record (user ruling of 2026-12-24): the other marker's word stands."""
+    cid = make_case("SYN two direction labels")
     header = ["交易时间", "本方账号", "对方账号", "交易金额", "进出标识", "资金收付标志"]
     raw = lines(header, [*ROW[:3], "10.01", "借", "贷"],
                 ["2041-01-01 09:02:30", *ROW[1:3], "20.02", "贷", ""])
     view = preview(client, cid, raw)
-    assert "direction" not in view["mapping"]
-    assert view["table_summary"]["reason_counts"] == {"conflicting_direction": 1, "missing_direction": 1}
-    assert _commit(client, cid, view)["result"]["ok"] == 0
+    assert view["table_summary"]["reason_counts"] == {"conflicting_direction": 1, "transaction_valid": 1}
+    assert _commit(client, cid, view)["result"]["ok"] == 1
+    [flow] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert (flow["amount"], flow["payee_account"]) == ("20.02", ROW[1])
 
 
 def test_direction_check_uses_the_final_reading_of_a_negative_expense_column(client, make_case):

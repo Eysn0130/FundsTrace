@@ -2104,7 +2104,12 @@ def _ordinary_value(field, heading, cell):
 
 
 def _ordinary_role_columns(headers, profile, found, region_rows):
-    """Validate exact v3 headings against this region, never rows of the next table."""
+    """Bind the exact v3 headings of this region, never rows of the next table.
+
+    The heading alone gives the role (user ruling of 2026-12-24): what a cell
+    writes under it is read, or left open, for its own row. Earlier versions
+    dropped the column of the whole table for one cell they did not know."""
+    fixed = table_structure_reading.fixed_headings()
     amounts = found.get("income_amt") or found.get("expense_amt") or found.get("amount")
     if not found.get("trade_time") or not amounts or any(
             found.get(field) for field in ("payer_account", "payee_account", "payer_name", "payee_name")):
@@ -2119,7 +2124,7 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
     # the amount-sign reading. Keep them with the original monetary column.
     markers = pending.get("direction", ())
     if markers and (found.get("direction") or found.get("income_amt") or found.get("expense_amt")
-                    or len(markers) > 1):
+                    or len(markers) > 1 and not fixed):
         amounts[0]["ordinary_direction_checks"] = tuple((index, names[index]) for index in markers)
         pending.pop("direction")
     if not found.get("amount"):
@@ -2137,7 +2142,7 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
             if field.endswith("_account") and names[item["index"]] in _CARD_HEADERS:
                 continue
             item["ordinary_checks"] = tuple((index, names[index]) for index in columns if index != item["index"])
-    choices = {columns[0]: field for field, columns in pending.items() if len(columns) == 1}
+    choices = {index: field for field, columns in pending.items() if fixed or len(columns) == 1 for index in columns}
     if not choices:
         return
     # A new own identifier cannot turn a source-only table with competing
@@ -2166,23 +2171,24 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
             value = _text(row[index])
             if not value:
                 continue
-            if _ordinary_value(field, names[index], value) is not None:
+            if fixed or _ordinary_value(field, names[index], value) is not None:
                 seen.add(index)
             else:
                 del choices[index]
         if not choices:
             return
-    usable = {field: index for index, field in choices.items() if index in seen}
-    roles = set(found) | set(usable)
+    usable = [(field, index) for index, field in choices.items() if index in seen]
+    roles = set(found) | {field for field, _ in usable}
     if not (roles & {"self_account", "self_card"} and roles & {"direction", "income_amt", "expense_amt"}):
         return
-    for field, index in usable.items():
+    for field, index in usable:
         if field.startswith("self_") and not names[index].startswith("本人") and not roles.intersection(
                 {"counter_account", "counter_card", "counter_name"}):
             continue
-        found[field] = [{"index": index, "factor": Decimal(1), "unit": "元/默认基础单位",
-                         "signed": False, "unit_currency": "", "basis": table_structure_reading.SYNONYM_BASIS,
-                         "ordinary_role": True, "declared_dc": names[index] in _DECLARED_DC}]
+        found.setdefault(field, []).append({
+            "index": index, "factor": Decimal(1), "unit": "元/默认基础单位",
+            "signed": False, "unit_currency": "", "basis": table_structure_reading.SYNONYM_BASIS,
+            "ordinary_role": True, "declared_dc": names[index] in _DECLARED_DC})
 
 
 def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
@@ -7070,7 +7076,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     elif income is not None or expense is not None:
         split_amount = Decimal("0.00")
     direction_values = []
-    unproved_payment_marker = False
+    unproved_payment_marker = unread_flag = False
     flag_code = None
     for candidate in candidates.get("direction", []):
         raw = _value(row, candidate)
@@ -7085,7 +7091,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         value = _enum(raw)
         if _no_entry(value) and not (value == "-" and amount_sign is not None and amount_sign.get("plus_written")):
             continue
-        if candidate.get("literal_payment_direction") and value not in _PAYMENT_DIRECTION_VALUES:
+        if (candidate.get("literal_payment_direction") and value not in _PAYMENT_DIRECTION_VALUES
+                and not (amount_sign is not None and value.isdigit())):
             unproved_payment_marker |= bool(value)
             continue
         if declared_direction := candidate.get("rechecked_direction"):
@@ -7099,10 +7106,12 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             # +/-, 借（支出）, 收　入) read like the established words.
             direction_values.append(word)
             _sign_used(amount_sign, "flag_word")
-        elif amount_sign is not None and value.isdigit():
+        elif amount_sign is not None and value and (value.isdigit() or table_structure_reading.fixed_headings()):
             # A numeric code means what the whole file proves by its balance
-            # chain (decided in pass two); the row is not read meanwhile.
+            # chain (decided in pass two); a word this reader does not know
+            # leaves its own row to the balances. Neither is read meanwhile.
             flag_code = value
+            unread_flag |= not value.isdigit()
             _sign_used(amount_sign, "flag_code")
         elif value:
             issues.append("invalid_direction")
@@ -7205,7 +7214,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if amount is None:
         issues.append("missing_amount")
     if mode == "B" and not direction and amount != 0 and not source_contract:
-        issues.append("invalid_direction" if unproved_payment_marker else "missing_direction")
+        issues.append("invalid_direction" if unproved_payment_marker or unread_flag else "missing_direction")
     if mode is None:
         issues.append("unknown_table")
     fields, identities = {}, {}
@@ -7363,7 +7372,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         if sign is not None and witness:
             sign["witness"] = witness
         if mode == "B" and not direction and amount != 0:
-            issues.append("invalid_direction" if unproved_payment_marker else "missing_direction")
+            issues.append("invalid_direction" if unproved_payment_marker or unread_flag else "missing_direction")
     # Compare only after the normal split/sign/chain reading has resolved
     # direction. In particular a negative split amount can be mere notation.
     if direction and other_directions and any(value != direction for value in other_directions):
@@ -7794,7 +7803,8 @@ def _reversal_mark_columns(headers, _cache={}):
 
 
 _SIGN_QUESTION_ISSUES = frozenset((table_amount_sign.CONFLICT, "conflicting_direction", "negative_amount",
-                                   "missing_direction", "balance_direction_conflict", "unknown_status"))
+                                   "missing_direction", "invalid_direction", "balance_direction_conflict",
+                                   "unknown_status"))
 
 
 def _typed_hold(row, candidates, reading):
