@@ -192,24 +192,21 @@ def _record_row(row, columns):
     return False
 
 
-_LABEL = re.compile(r"[一-鿿]{2,12}\s*[:：]")
 _COUNTED = re.compile(r"[0-9]{1,4}|(?:共|共计|总计|合计|第)?[0-9]{1,6}[笔条页张次户个份](?:/?共[0-9]{1,6}[笔条页张次户个份])?")
-_FLAG_CODE = re.compile(r"[0-9A-Za-z+-]{1,2}")
 _NO_NUMBER = re.compile(r"null|none|nan|nil|n/?a|#n/a|[*]+", re.I)
-_CLOCK_WORDS = re.compile(r"[年月日号时点分秒]|[上下中]午|凌晨|早上|晚上|(?:星期|周)[一二三四五六日天]")
-_ENDS = tuple((f"{side}_account", f"{side}_card") for side in ("counter", "payer", "payee"))
+_DAY = re.compile(r"[0-9]{1,4}([-/.])[0-9]{1,2}\1[0-9]{1,4}(?:[ t].*)?")
+_ENDS = tuple(f"{side}_{what}" for side in ("counter", "payer", "payee") for what in ("account", "card"))
 
 
 def entry_row(row, candidates, column=None):
-    """Whether a row below a heading is a transaction (True), a total or note of the table (False), or not provably
-    either (None); read from the shape of its cells, without the one at ``column`` (from 0) (v3).
+    """What a row below a heading is, read without the cell at ``column`` (from 0): a transaction (True), a line
+    that writes nothing else (False), or neither provably (None) (v3).
 
     What a transaction says of units outside its own amount, currency and unit columns is a remark and sets
-    nothing; what a total or a closing note says is the table's own. A transaction names its side (a known word,
-    income or expense apart, or an account at both ends) and two of a time, an amount and accounts in figures, or
-    has three of these and its number without a side, or a time and an amount with a clock, decimals, a currency or
-    a balance. A label beside its content (查询日期, a date; 账号, a number) names no side; NULL is no number. A cell that is nothing but a total makes the row a total unless a counterparty's or the row's
-    own number is written; with a time and an amount it may still be a payment."""
+    nothing. A line of its own speaks for the table. Whatever lies between, a total, a footer of labels or a
+    broken posting, is never settled by its look: its words scale nothing, and hold the table for a question.
+    A transaction has a time and an amount that are read, or one of them beside a known side and a number of an
+    account or of its own; a cell that is nothing but a total leaves it open."""
     reading = source.table_structure_reading
 
     def cells(*fields):
@@ -219,10 +216,6 @@ def entry_row(row, candidates, column=None):
     def text(cell):
         return unicodedata.normalize("NFKC", source._text(cell)).strip()
 
-    def figure(cell):
-        return isinstance(cell, source._WorkbookValue) and bool(cell.formula) or (
-            not _LABEL.match(text(cell)) and bool(re.search("[0-9]", text(cell))))
-
     def number(cell):
         value = text(cell).replace(" ", "")
         return bool(re.search("[0-9A-Za-z]", value)) and not (
@@ -231,33 +224,32 @@ def entry_row(row, candidates, column=None):
 
     def flag(cell):
         value = source._enum(source._raw(cell))
-        return bool(value) and (value in source._IN or value in source._OUT
-                                or bool(source.table_amount_sign.flag_word(value)) or bool(_FLAG_CODE.fullmatch(value)))
+        return bool(value) and (value in source._IN or value in source._OUT or bool(source.table_amount_sign.flag_word(value)))
 
-    def named(*fields):
-        return any(map(number, cells(*fields)))
+    def money(cell):
+        return bool(text(cell)) and source._money_cell(cell)
 
-    times, amounts = cells("trade_time"), cells(*_MOVEMENT)
-    timed = any(figure(cell) and not re.search("[一-鿿]", _CLOCK_WORDS.sub("", text(cell))) for cell in times)
-    valued = any(map(figure, amounts))
-    ends = [named(*end) for end in _ENDS]
-    own, serial = named("self_account", "self_card"), named("trade_no")
-    if not serial and not any(ends) and any(
-            reading.total_cell(text(cell)) or reading.running_total_cell(text(cell))
-            for index, cell in enumerate(row) if index != column and text(cell)):
-        return None if timed and valued else False
-    side = (any(map(flag, cells("direction"))) or any(map(figure, cells("income_amt", "expense_amt")))
-            or own and any(ends) or ends[1] and ends[2])
-    found = timed + valued + own + sum(ends)
-    if side and found >= 2 or found + serial >= 3:
-        return True
-    if timed and valued and (
-            any(re.search("[0-9][:时点][0-9]", text(cell)) for cell in times) or any(re.search("[.][0-9]", text(cell)) for cell in amounts)
-            or any(map(figure, cells("balance"))) or any(map(text, cells("currency")))
-            or not any(candidates.get(field) for field in ("direction", "self_account", "self_card", "trade_no",
-                                                           *(name for end in _ENDS for name in end)))):
-        return True
-    return None if side or found + serial >= 2 else False
+    others = [cell for index, cell in enumerate(row) if index != column and text(cell)]
+    if not others:
+        return False
+    if any(reading.total_cell(text(cell)) or reading.running_total_cell(text(cell)) for cell in others):
+        return None
+    timed = any(source._time(cell) is not None or _DAY.fullmatch(text(cell).casefold()) for cell in cells("trade_time"))
+    amounts = cells(*_MOVEMENT)
+    valued = any(map(money, amounts))
+    named = any(map(number, cells("self_account", "self_card", "trade_no", *_ENDS)))
+    side = any(map(flag, cells("direction"))) or any(map(money, cells("income_amt", "expense_amt")))
+    if timed and valued:
+        # A date beside a bare count (2026-08-01, 4) shows nothing more.
+        return True if (named or side or any(map(money, cells("balance")))
+                        or any(re.search("[.][0-9]", text(cell)) for cell in amounts)) else None
+    return True if (timed or valued) and side and named else None
+
+
+def stated_amounts(candidates):
+    """Whether every income, expense or amount column has its unit written, by its heading or its own unit column."""
+    columns = [(field, item) for field in _MOVEMENT for item in candidates.get(field, ())]
+    return bool(columns) and all(item.get("unit") != "元/默认基础单位" or candidates.get(field + "_unit") for field, item in columns)
 
 
 def unit_places(candidates, headings):
@@ -504,7 +496,8 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             scalar_columns[pos] = unit_columns(candidates)
             record_scopes[pos] = record_columns(candidates)
             mapped[pos] = mapped_columns(candidates)
-            maps[pos] = candidates
+            # The same heading printed again keeps the columns named for the first.
+            maps[pos] = initial if [*map(source._text, row)] == [*map(source._text, rows[first])] else candidates
     preamble_cells = sum(bool(source._text(cell)) for row in rows[:first] for cell in row or ())
     by_region = defaultdict(list)
     release = unit_statement_reading.active()
@@ -532,12 +525,11 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             continue
         if (unit_statement_reading.version() >= 3 and pos > region and col - 1 not in unit_places(maps[region], rows[region - 1])
                 and entry_row(rows[pos - 1], maps[region], col - 1) is None):
-            # A total or a payment, the row does not say which: its words scale nothing, and hold
-            # the table only where neither its headings nor a unit column state the unit.
-            if any(field.endswith("_unit") and items or field in _MOVEMENT and any(
-                    item.get("unit") != "元/默认基础单位" for item in items) for field, items in maps[region].items()):
+            # Neither a posting nor a line of its own: its words scale nothing, and hold the table for
+            # a question unless every amount column has its unit written; 本笔 and 本行 hold their own row.
+            if stated_amounts(maps[region]):
                 continue
-            scope, subject = "", ""
+            scope, subject = scope if scope in {"本行", "本笔"} else "", ""
         # R1 (unit_statement_reading; advisor's ruling on 8b303ad): in a valid
         # record row, an unmapped or summary cell whose cue the former reading
         # no longer finds once its closed narrative phrases are removed states
