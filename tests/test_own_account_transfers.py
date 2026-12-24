@@ -749,6 +749,17 @@ def test_moves_inside_an_account_change_no_other_fold(client, database, make_cas
     assert folds == bare != [] and flows - counted == len(rows - kept) > 0
 
 
+def _played(client, case_id):
+    """Every moment of the canvas played back states what it states read on its own; the last one's lines of A."""
+    window = {"case_id": case_id, "include_undated": False}
+    points = playback_frames.read(client, window).json()["timeline"]
+    for point in points:
+        assert playback_frames.read(client, {**window, "until": point["time"]}).status_code == 200
+    frame = client.post("/api/canvas/investigation/frame", json={**window, "until": points[-1]["time"]}).json()
+    node = next(node for node in frame["nodes"] if node["account"] == A)
+    return {line["label"]: line["cnt"] for line in node.get("terminal_subtotals", ())}
+
+
 def _judge(client, case_id, verdict="same"):
     graph = _get(client, "/api/graph", case_id=case_id)
     [group] = graph["same_side_pending"]
@@ -785,9 +796,11 @@ def test_records_judged_one_move_count_the_way_one_of_them_proves(client, databa
     # Not judged yet: two records, the one with no way beside the other.
     assert _sums(client, case_id)[:3] == (4, "1000.00", "300.00")
     assert {label: line[0] for label, line in _drawn(client, case_id)[1].items()} == {"本人账户内划转·转出": 1, "本人账户内划转·收付未定": 1}
+    assert _played(client, case_id) == {"本人账户内划转·转出": 1, "本人账户内划转·收付未定": 1}
     group = _judge(client, case_id)
     assert _sums(client, case_id)[:3] == (3, "1000.00", "300.00")
     assert {label: line[:2] for label, line in _drawn(client, case_id)[1].items()} == {"本人账户内划转·转出": (1, "300.00")}
+    assert _played(client, case_id) == {"本人账户内划转·转出": 1}
     # Withdrawn with the file that proves the way, the record left has none again.
     source = database.q("select batch_id from flows where case_id=? group by batch_id having count(*)=3", [case_id])[0]["batch_id"]
     client.delete(f"/api/batches/{source}", params={"case_id": case_id}).raise_for_status()
@@ -805,3 +818,4 @@ def test_records_judged_one_move_of_two_ways_count_neither(client, make_case):
     _judge(client, case_id)
     assert _sums(client, case_id)[:3] == (5, "1400.00", "0.00")
     assert {label: line[:2] for label, line in _drawn(client, case_id)[1].items()} == {"本人账户内划转·收付未定": (1, "300.00")}
+    assert _played(client, case_id) == {"本人账户内划转·收付未定": 1}
