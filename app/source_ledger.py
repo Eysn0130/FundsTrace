@@ -254,18 +254,8 @@ def install_source_views(connection):
     # on an own account states the alias too (mirror_card_aliases, F34 ruling
     # of 2026-12-04); with the answer withdrawn or replaced, it is gone.
     # Both numbers are read by their spelling key (F15, account_keys).
-    connection.execute("""create or replace view card_account_bindings as
-        select distinct c.case_id,coalesce(k.account,c.own_card) card,coalesce(a.account,c.own_account) account
-        from (select * from flow_source_cards where (case_id,flow_id) not in (select case_id,flow_id from resolved_endpoints)) c
-        join flows f on f.case_id=c.case_id and f.id=c.flow_id and f.self_account=c.own_account
-        left join account_spellings k on k.case_id=c.case_id and k.raw=c.own_card
-        left join account_spellings a on a.case_id=c.case_id and a.raw=c.own_account
-        where coalesce(k.account,c.own_card)<>coalesce(a.account,c.own_account)""")
-    connection.execute("""create or replace view card_account_aliases as
-        select case_id,card,min(account) account from (
-            select case_id,card,account from card_account_bindings
-            union all select case_id,card,account from mirror_card_aliases)
-        group by case_id,card having count(distinct account)=1""")
+    connection.execute("create or replace view card_account_bindings as" + card_bindings_sql())
+    connection.execute("create or replace view card_account_aliases as" + card_aliases_sql())
     # A card stated beside two or more accounts names none of them (above); it
     # waits for review rather than silently staying its own node (I1). Read only.
     connection.execute("""create or replace view card_account_conflicts as
@@ -279,7 +269,27 @@ def install_source_views(connection):
     # (flow_source_card_aliases) is the only card stated for the role. Counted
     # in one aggregate: a large case states a card per record, and ranking them
     # through the alias view for every page took most of its budget.
-    connection.execute(f"create or replace view flow_source_card_projection as {_CARD_PROJECTION}")
+    connection.execute("create or replace view flow_source_card_projection as" + card_projection_sql())
+
+
+# The texts of the views over cards and visible records. Each takes the relations it reads by name, so that one
+# text serves both the view over every record and scoped_flows, which gives it the few records asked for.
+def card_bindings_sql(flows="flows", cards="flow_source_cards", endpoints="resolved_endpoints"):
+    return f"""
+        select distinct c.case_id,coalesce(k.account,c.own_card) card,coalesce(a.account,c.own_account) account
+        from (select * from {cards} where (case_id,flow_id) not in (select case_id,flow_id from {endpoints})) c
+        join {flows} f on f.case_id=c.case_id and f.id=c.flow_id and f.self_account=c.own_account
+        left join account_spellings k on k.case_id=c.case_id and k.raw=c.own_card
+        left join account_spellings a on a.case_id=c.case_id and a.raw=c.own_account
+        where coalesce(k.account,c.own_card)<>coalesce(a.account,c.own_account)"""
+
+
+def card_aliases_sql(bindings="card_account_bindings", decided="mirror_card_aliases"):
+    return f"""
+        select case_id,card,min(account) account from (
+            select case_id,card,account from {bindings}
+            union all select case_id,card,account from {decided})
+        group by case_id,card having count(distinct account)=1"""
 
 
 def _stated_card(role):
@@ -289,7 +299,8 @@ def _stated_card(role):
                 then min(c.own_card) {of} end"""
 
 
-_CARD_PROJECTION = f"""
+def card_projection_sql(flows="flows", cards="flow_source_cards", endpoints="resolved_endpoints"):
+    return f"""
         select case_id,flow_id,payer_card,payee_card,
             -- The own account's card, unless two of its roles state different ones (null is no statement).
             case when least(own_payer,own_payee,stated_self)=greatest(own_payer,own_payee,stated_self)
@@ -299,8 +310,8 @@ _CARD_PROJECTION = f"""
                 {_stated_card("self")} stated_self,
                 bool_or(c.role='payer' and c.own_account=f.self_account) payer_owns,
                 bool_or(c.role='payee' and c.own_account=f.self_account) payee_owns
-            from flows f join flow_source_cards c on f.case_id=c.case_id and f.id=c.flow_id
-            left join resolved_endpoints e on e.case_id=c.case_id and e.flow_id=c.flow_id and e.role=c.role
+            from {flows} f join {cards} c on f.case_id=c.case_id and f.id=c.flow_id
+            left join {endpoints} e on e.case_id=c.case_id and e.flow_id=c.flow_id and e.role=c.role
             where c.own_card<>c.own_account and c.own_account=case c.role
                 when 'payer' then f.payer_account when 'payee' then f.payee_account when 'self' then f.self_account end
             group by c.case_id,c.flow_id))
@@ -474,31 +485,26 @@ def install_visible_view(connection, projection_sql):
     # case and ID instead of materializing every wide row in both books.
     # The ledger index is unique on (case_id, flow_id), so an observation
     # present in both sets still appears exactly once.
-    # The own card is the one the projection reads anyway (self_source_card);
+    connection.execute("create or replace view source_visible_flows as" + source_visible_sql())
+    connection.execute("create or replace view effective_visible_flows as " + with_counter_sql(
+        projection_sql.replace("from source_effective_flows f", "from source_visible_flows f")))
+
+
+def source_visible_sql(flows="flows", ledger="source_ledger_index", effective="source_effective_flows"):
+    # The own card is the one the projection reads anyway (self_source_card, with_counter_sql);
     # joined here too, every reader of either view would derive it twice.
-    records = """select f.*,coalesce(l.counter_account,'') source_counter_account,
+    return f"""
+        select f.*,coalesce(l.counter_account,'') source_counter_account,
             coalesce(l.counter_name,'') source_counter_name,coalesce(l.counter_bank,'') source_counter_bank,
             ''::varchar source_own_card
-        from flows f left join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
+        from {flows} f left join {ledger} l on l.case_id=f.case_id and l.flow_id=f.id
         where l.flow_id is not null or exists (
-            select 1 from source_effective_flows a where a.case_id=f.case_id and a.id=f.id)"""
-    connection.execute("create or replace view source_visible_flows as " + records)
-    visible = ("select f.* replace (coalesce(f.self_source_card,'') as source_own_card),coalesce(e.entity_id,'') source_counter_id from (" +
-        projection_sql.replace("from source_effective_flows f", "from source_visible_flows f") +
-        ") f left join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='counter'")
-    connection.execute("create or replace view effective_visible_flows as " + visible)
-    # The rows of one page: the same view, whose per-record readers start from those records alone. Joined
-    # to the view instead, a page reads the card and the visibility of every record of the case.
-    chosen = "where case_id=cid and {} in (select unnest(ids))"
-    records = (records.replace("from flows f", f"from (select * from flows {chosen.format('id')}) f")
-               .replace("from source_effective_flows a", "from case_source_effective_flows(cid) a"))
-    cards = _CARD_PROJECTION.replace("join flow_source_cards c on",
-                                     f"join (select * from flow_source_cards {chosen.format('flow_id')}) c on")
-    rows = (visible.replace("from source_visible_flows f", f"from ({records}) f")
-            .replace("left join flow_source_card_projection c on", f"left join ({cards}) c on"))
-    if rows.count("unnest(ids)") != 2 or rows.count("cid") != 3:
-        raise RuntimeError("visible_flow_rows: the visible projection no longer has the readers this macro scopes")
-    connection.execute("create or replace macro visible_flow_rows(cid,ids) as table " + rows)
+            select 1 from {effective} a where a.case_id=f.case_id and a.id=f.id)"""
+
+
+def with_counter_sql(projection_sql, endpoints="resolved_endpoints"):
+    return ("select f.* replace (coalesce(f.self_source_card,'') as source_own_card),coalesce(e.entity_id,'') source_counter_id from (" +
+            projection_sql + f") f left join {endpoints} e on e.case_id=f.case_id and e.flow_id=f.id and e.role='counter'")
 
 
 def _commit_records(case_id, source_id, batch_id, records):

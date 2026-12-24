@@ -291,15 +291,11 @@ def _require_canvas(case_id, canvas_id):
 def _require_flows(case_id, flow_ids, *, effective=False):
     ids = list(dict.fromkeys(int(i) for i in flow_ids))
     if ids:
-        table = "effective_visible_flows" if effective else "flows"
-        # Keep the original ownership check inside the transaction. A long
-        # membership list should not create one SQL parameter/result per ID.
-        if len(ids) >= 512 and all(-(1 << 63) <= i < (1 << 63) for i in ids):
-            count = db.q_raw(f"select count(*) n from {table} where case_id=? "
-                             "and id in (select unnest(?::bigint[]))", [case_id, ids])[0]["n"]
-        else:
-            marks = ",".join("?" for _ in ids)
-            count = len(db.q_raw(f"select id from {table} where case_id=? and id in ({marks})", [case_id, *ids]))
+        table = "effective_visible_flows_among(?,?)" if effective else "flows where case_id=? and id in (select unnest(?::bigint[]))"
+        # Keep the original ownership check inside the transaction. An ID no
+        # record can have (past 64 bits) is not looked up, only missed.
+        count = db.q_raw(f"select count(*) n from {table}",
+                         [case_id, [i for i in ids if -(1 << 63) <= i < (1 << 63)]])[0]["n"]
         if count != len(ids):
             raise HTTPException(404, "流水不存在、已匹配冲正撤销或不属于当前案件" if effective
                                 else "流水不存在或不属于当前案件")
@@ -318,8 +314,8 @@ def _undrawable(case_id, ids):
     """The records with no account to draw (placeholders at both ends)."""
     if not ids:
         return set()
-    return {row["id"] for row in db.q(f"""select f.id from effective_visible_flows f where f.case_id=?
-        and f.id in (select unnest(?::bigint[])) and not {_DRAWABLE}""", [case_id, sorted({int(i) for i in ids})])}
+    return {row["id"] for row in db.q(f"""select f.id from effective_visible_flows_among(?,?) f
+        where not {_DRAWABLE}""", [case_id, sorted({int(i) for i in ids})])}
 
 
 def _undrawable_note(count):
@@ -1496,8 +1492,8 @@ def track_bulk(body: BulkTrackIn):
         if body.direction not in ("source", "target"):
             raise HTTPException(400, "direction 应为 source 或 target")
         x = max(1, min(50, body.x))
-        id_str = ",".join(str(int(i)) for i in body.flow_ids)
-        anchors = db.q(f"select *,cast(trade_time as varchar) _precise_time from effective_flows where case_id = ? and id in ({id_str})", [body.case_id])
+        anchors = db.q("select *,cast(trade_time as varchar) _precise_time from effective_flows_among(?,?)",
+                       [body.case_id, sorted({int(i) for i in body.flow_ids})])
         for row in anchors:
             precise = row.pop("_precise_time")
             row["trade_time"] = row.get("trade_time_original") or precise
@@ -1591,7 +1587,7 @@ def track_bulk(body: BulkTrackIn):
                 if detail[-1]["reason"] == "pending":
                     # Where the dot is: the anchor's edge, or its own subtotal
                     # line when it has no counterparty (Mid 4).
-                    on = _terminal_dots("select * from effective_flows where case_id=?", [body.case_id], [f["id"]])
+                    on = _terminal_dots("select * from effective_flows_among(?,?)", [body.case_id, [int(f["id"])]], [f["id"]])
                     detail[-1]["dot"] = {"on": "subtotal", **on[str(f["id"])]} if on else {"on": "edge"}
             if acct in mains and destination is None:
                 # The conditional principal reads the candidates the ledger
@@ -1604,16 +1600,15 @@ def track_bulk(body: BulkTrackIn):
         if pick_ids:
             from .services import tracing
             back = tracing.restored(body.case_id, body.canvas_id, pick_ids)
-            ids2 = ",".join(str(i) for i in pick_ids)
             db.x(f"insert or ignore into tracked_flows(case_id, flow_id, canvas_id) "
-                 f"select ?, f.id, ? from effective_flows f where f.case_id = ? and f.id in ({ids2}) and {_DRAWABLE}",
-                 [body.case_id, body.canvas_id, body.case_id])
+                 f"select ?, f.id, ? from effective_flows_among(?,?) f where {_DRAWABLE}",
+                 [body.case_id, body.canvas_id, body.case_id, sorted({int(i) for i in pick_ids})])
             tracing.reconsider(body.case_id, body.canvas_id, pick_ids, skip=list(steps),
                                back=back, direction=body.direction)
             if destination:
                 # The original states it: the step decided again by the rule alone does not take it off.
-                db.x("insert or ignore into tracked_flows(case_id, flow_id, canvas_id) select ?, f.id, ? from effective_flows f "
-                     f"where f.case_id = ? and f.id = ? and {_DRAWABLE}",
+                db.x("insert or ignore into tracked_flows(case_id, flow_id, canvas_id) "
+                     f"select ?, f.id, ? from effective_flows_among(?,[?::bigint]) f where {_DRAWABLE}",
                      [body.case_id, body.canvas_id, body.case_id, int(destination["debit"]["id"])])
         tracked_ids = [row["flow_id"] for row in db.q(
             "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id",
