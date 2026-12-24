@@ -744,6 +744,8 @@ def closed_span(case_id, account, currency, start, end):
 
 # The most records of one undecided time a chain by time weighs in every order.
 TIE_ORDERS = 6
+# The most records of a ledger rebuilt from its balances to answer for more than that: a larger one is not closed there.
+REBUILT_ROWS = 200_000
 
 
 # Also used by the trace window. A journal row with no usable time
@@ -766,7 +768,7 @@ def untimed_records(rows):
             yield details["row"]
 
 
-def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None):
+def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None, rebuilt=None):
     """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
     currency chains by its balances, record by record, in the order of the records' own times, from the
     nearest record before ``start`` to the nearest after ``end`` (P0-M v21, ruling of 2026-12-11: W5, closed
@@ -777,18 +779,35 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     left to the same-side rule), more than TIE_ORDERS records of one undecided time that the ledger rebuilt
     from its balances (``ledger_sequences``) does not answer closed, or a gap, including
     one another ledger exposes despite the balances closing. ``index``: the ``_movement_index`` of these
-    ledgers, when the caller keeps it for several questions."""
+    ledgers, when the caller keeps it for several questions, and ``rebuilt`` a dict kept with it, for the
+    ledger rebuilt last: whole, since a record that states only its day or minute may stand in a span it is
+    not written in, and once for all its spans."""
     from bisect import bisect_left, bisect_right
     by_ledger = {(account, currency) for account, currency, _, _ in spans}
     timelines, intervals, undated, withheld, reach = index or _movement_index(
         case_id, by_ledger, account_claims=account_claims, same_side=same_side)
-    answers = []
-    for number, (account, currency, start, end) in enumerate(spans):
+    rebuilt = {} if rebuilt is None else rebuilt
+
+    def closed(key, start, end):
+        name = case_id, *key
+        if name not in rebuilt:
+            ordered = timelines[key][1]
+            rebuilt.clear()
+            rebuilt[name] = ledger_sequences.rebuild(
+                ledger_sequences.Row(row["id"], *reach(row), (_signed(row),),
+                                     None if row["balance"] is None else Decimal(row["balance"]))
+                for row in ordered) if len(ordered) <= REBUILT_ROWS else None
+        ledger = rebuilt[name]
+        return ledger is not None and ledger.span(start, end).state == ledger_sequences.CLOSED
+
+    answers = [False] * len(spans)
+    # One ledger after another: only one is kept rebuilt.
+    for number in sorted(range(len(spans)), key=lambda number: spans[number][:2]):
+        account, currency, start, end = spans[number]
         key = account, currency
         clocks, ordered = timelines.get(key, ([], []))
         first, last = bisect_left(clocks, start), bisect_right(clocks, end)
         if key in undated or first == 0 or last == len(clocks):
-            answers.append(False)
             continue
         before = bisect_left(clocks, clocks[first - 1])
         beyond = bisect_right(clocks, clocks[last])
@@ -797,9 +816,9 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
         # number. Reserve both slots for this span only: neither can cover
         # another movement. Both remain in the balance chain.
         reserved = named_pairs[number // 2] if named_pairs else ()
-        answers.append(not any(row["id"] in withheld for row in rows)
-                       and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS, start, end)
-                       and not _missing_movements(key, start, end, rows, intervals, reserved))
+        answers[number] = (not any(row["id"] in withheld for row in rows)
+                           and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS, lambda: closed(key, start, end))
+                           and not _missing_movements(key, start, end, rows, intervals, reserved))
     return answers
 
 
@@ -973,16 +992,24 @@ def _missing_movements(key, start, end, rows, intervals, reserved):
     return False
 
 
-def _chains_by_time(rows, reach, limit, start, end):
-    """Whether some order the written times allow chains ``rows`` (the interval ``start`` to ``end`` with its
-    neighbours). It says no single movement is missing, never which record stood before which, nor that
-    several which cancel out are not: a caller concluding that asks the rows the imports kept waiting too."""
+def _paying(row):
+    return row["self_account"] == row["payer_account"]
+
+
+def _signed(row):
+    return -Decimal(row["amount"]) if _paying(row) else Decimal(row["amount"])
+
+
+def _chains_by_time(rows, reach, limit, closed):
+    """Whether some order the written times allow chains ``rows``, an interval with its neighbours. ``closed()``
+    answers for the interval when more than ``limit`` of them share an undecided time. Never which record
+    stood before which, nor that several which cancel out are not missing: a caller concluding that asks the
+    rows the imports kept waiting too."""
     if any(row["balance"] is None for row in rows):
         return False
-    paying = lambda row: row["self_account"] == row["payer_account"]  # noqa: E731
     seen = set()
     for row in rows:
-        key = (row["trade_time"], row["amount"], paying(row), row["balance"])
+        key = (row["trade_time"], row["amount"], _paying(row), row["balance"])
         if key in seen:
             return False
         seen.add(key)
@@ -996,12 +1023,8 @@ def _chains_by_time(rows, reach, limit, start, end):
         else:
             groups.append([(row, low, high)])
             latest = high
-    signed = lambda row: -Decimal(row["amount"]) if paying(row) else Decimal(row["amount"])  # noqa: E731
     if any(len(group) > limit for group in groups):
-        # Too many to try one by one: the ledger rebuilt from its balances answers for all of them at once.
-        return ledger_sequences.rebuild(
-            ledger_sequences.Row(row["id"], low, high, (signed(row),), Decimal(row["balance"]))
-            for row, (low, high) in zip(rows, reach)).span(start, end).state == ledger_sequences.CLOSED
+        return closed()
     # The balances the chain may stand at after each group (None: before the first record).
     states = {None}
     for group in groups:
@@ -1013,7 +1036,7 @@ def _chains_by_time(rows, reach, limit, start, end):
                     # Place each record as early as allowed by all preceding ones.
                     earliest = max(earliest, low)
                     if earliest > high or (balance is not None
-                                           and Decimal(row["balance"]) - Decimal(balance) != signed(row)):
+                                           and Decimal(row["balance"]) - Decimal(balance) != _signed(row)):
                         break
                     balance = row["balance"]
                 else:

@@ -444,3 +444,21 @@ def test_narrow_re_decision_of_kept_balances_equals_the_full_one(client, databas
             settled(client, cid)
         assert state(client, database, cases[True]) == state(client, database, cases[False]) == base
     assert True in seen
+
+
+@pytest.mark.parametrize("count", [6, 8, 40])
+@pytest.mark.parametrize("missing", [False, True])
+def test_many_credits_of_one_second_are_read_by_their_balances(client, make_case, count, missing):
+    """100.00 in at 09:00, then ``count`` credits of one second listed backwards, then a debit at 11:00."""
+    balance, ties = 199, []
+    for amount in range(1, count + 1):
+        balance += amount
+        ties.append(("10:00:00", C, "进", f"{amount}.00", f"{balance}.00"))
+    if missing:
+        ties.pop(2)
+    cid = make_case("SYN many of one second")
+    anchor = _start(client, cid, [("08:00:00", E, "出", "1.00", "99.00"), ("09:00:00", B, "进", "100.00", "199.00"),
+                                  *ties[::-1], ("11:00:00", D, "出", "120.00", f"{balance - 120}.00"),
+                                  ("12:00:00", E, "出", "1.00", f"{balance - 121}.00")])
+    trace(client, cid, anchor)
+    assert _step(client, cid, anchor)["rule"] == ("window_empty" if missing else "retained_until")
