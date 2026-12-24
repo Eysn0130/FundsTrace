@@ -35,7 +35,8 @@ BATCH_STEP_LIMIT = 10
 # v14: more than six records of one time chain when the ledger rebuilt from its balances closes.
 # v16: a single debit that spends the account to zero carries the whole credit,
 # and a debit whose original names no one is drawn once its share is proved.
-TRACE_POLICY = "trace-window-v16"
+# v17: only a column whose heading names the other party or an account may write the party.
+TRACE_POLICY = "trace-window-v17"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 

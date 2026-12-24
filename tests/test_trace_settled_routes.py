@@ -173,8 +173,6 @@ def test_other_rows_and_books_which_name_no_one(client, make_case, which):
     ({"extra": ("他行账号", "6222****0003")}, "peer_in_unread_column"),
     ({"extra": ("对方标识", C)}, "peer_in_unread_column"),
     ({"extra": ("对方户名/备注", "丙" + C)}, "peer_in_unread_column"),
-    ({"extra": ("待核列", C)}, "peer_in_unread_column"),
-    ({"extra": ("交易渠道", "网银6222****0003")}, "peer_in_unread_column"),
 ])
 def test_a_party_written_anywhere_else_stays_open(client, make_case, local, written, reason):
     cid, ids, _ = _case(client, make_case, _unnamed(**written))
@@ -200,8 +198,9 @@ def test_a_party_written_anywhere_else_stays_open(client, make_case, local, writ
     {"extra": ("柜员终端流水", "202605010000123456")},
     {"extra": ("支付方式", "转账")},
     {"extra": ("收款备注", "转账给 " + C)},
-    {"extra": ("待核列", A)},
-], ids=["name", "serial", "method", "memo", "own"])
+    {"extra": ("收款账号", A)},
+    {"extra": ("证件号码(查询条件)", "110101199001010011")},
+], ids=["name", "serial", "method", "memo", "own", "asked"])
 def test_other_columns_that_name_no_account_leave_it_unnamed(client, make_case, written):
     cid, ids, _ = _case(client, make_case, _unnamed(**written))
     anchor = ids[B, A, "100.03"]
@@ -218,20 +217,24 @@ def _reads(value, *, fields=(), heading=""):
     C, "6222 0000 3000 0003", "6222,0000,3000,0003", "6222****0003", "6222*0003", "6222...0003", "6222…0003", "6222⋯0003",
     "6222##0003", "6222——0003", "6222●●0003", "6222-****-0003", "6222(***)0003", "*" + C, "6222xxxx0003", "6222…", "6222*",
     "…0003", "*0003", "尾号0003", "尾数0003", "末四位0003", "(0003)尾号", "NO" + C, "NRA" + C, C + ".00", "6.222E+15"])
-def test_a_number_written_in_any_column_is_the_party(written):
+def test_a_number_written_in_a_column_of_the_party_is_the_party(written):
     """Whole, masked, or its last digits only; the import read the column as a name, a bank or nothing."""
     assert _reads("丙" + written, fields=["counter_name"]) == "peer_unverified"
     assert _reads("工行" + written, fields=["counter_bank"]) == "peer_unverified"
-    for heading in ("对方标识", "账号标识", "账号", "往来户", "待核列", "交易类型", "", "标识号", "渠道标识", "客户信息"):
+    for heading in ("对方标识", "账号标识", "账号", "往来户", "交易对手信息"):
         assert _reads(written, heading=heading) == "peer_in_unread_column", heading
-    # The import reads these two as the channel, which the bank fills in, not the parties.
-    for heading in ("交易类型", "交易渠道"):
-        assert _reads("网银 " + written, fields=["channel"], heading=heading) == "peer_in_unread_column"
+
+
+@pytest.mark.parametrize("heading", ["证件号码(查询条件)", "对方账号（查询条件）", "待核列", "", "交易类型", "渠道标识", "证件号码", "客户信息", "交易地点"])
+def test_a_heading_that_names_no_party_means_none_whatever_the_cells_look_like(heading):
+    for value in (C, "转账至" + C, "110101199001010011", "6222****0003"):
+        assert _reads(value, heading=heading) is None and _reads(value, fields=["channel"], heading=heading) is None
 
 
 @pytest.mark.parametrize("heading", [
     "对方户名/备注", "对方户名 备注", "对方户名-备注", "对方户名\n备注", "对方户名_备注", "对方户名+备注", "备注【对方账号】", "备注[对方账号]",
-    "摘要及对方账号", "用途:收款人", "对方账户标识", "对方户名备注", "对方账号备注", "对方姓名备注", "对方信息备注", "对方账号\\摘要"])
+    "摘要及对方账号", "用途:收款人", "对方账户标识", "对方户名备注", "对方账号备注", "对方姓名备注", "对方信息备注", "收款人全称备注",
+    "大额对方账号", "交易流水对方户名", "汇款凭证收款人", "收款卡流水", "对方账号\\摘要"])
 def test_each_part_of_a_joint_heading_is_read(heading):
     assert _reads("丙" + C, heading=heading) == "peer_in_unread_column"
 
