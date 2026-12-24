@@ -253,11 +253,14 @@ def main():
     parser.add_argument("--device", help="a display adapter's name, for example Vulkan0")
     parser.add_argument("--layers", type=int, default=24)
     parser.add_argument("--minutes", type=float, default=0, help="start no further run after this long")
+    parser.add_argument("--backwards", action="store_true", help="offer every question's options in the reverse order")
     parser.add_argument("--against", action="append", default=[], help="another machine's report")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     questions = json.loads(Path(args.questions).read_text("utf-8"))[args.skip:]
     questions = questions[:args.first] if args.first else questions
+    for asked in (question for item in questions for question in item["packet"]["questions"].values()) if args.backwards else ():
+        asked["criteria"] = dict(reversed(asked["criteria"].items()))
     began = time.monotonic()
     report = {"role": args.role, "machine": platform.platform(), "processor": platform.processor() or platform.machine(), "runs": {}}
     base = None

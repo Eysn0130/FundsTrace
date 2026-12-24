@@ -110,10 +110,18 @@ def test_the_models_part_counts_agreement_and_the_measured_lead():
     first = {"a": vote("currency"), "b": vote("currency"), "c": vote("NONE"), "d": vote("summary", .6)}
     review = {key: {"verdict": {"choice": choice}, "lead": lead} for key, choice, lead in (
         ("a", "currency", 3.0), ("b", "currency", 1.2), ("c", "NONE", 5.0), ("d", "summary", 4.0))}
-    counted = census.judged(questions, [first, first, review], {"a": "currency", "b": "summary", "c": "currency", "d": "summary"})
-    assert counted["answered"] == counted["three_agree"] == 4
+    truth = {"a": {"truth": "currency", "proved": ["currency"]}, "b": "summary", "c": "currency", "d": {"truth": "summary", "proved": ["summary"]}}
+    counted = census.judged(questions, [first, first, review], truth)
+    assert counted["answered"] == 4
     assert (counted["three_agree_sure"], counted["three_agree_sure:right"], counted["three_agree_sure:wrong"]) == (2, 1, 1)
     assert counted["three_agree_sure:none"] == 1 and counted["review_sure"] == 3
+    # d 的两首把握不足，听复核；b 的两首过线，不复核，答错但核证不认，写不回去。
+    assert (counted["settled"], counted["settled:right"], counted["settled:wrong"], counted["settled:written_right"]) == (4, 2, 2, 2)
+    assert "settled:written_wrong" not in counted
+    # 选项倒过来再问一遍：换了选项的不算；两序都领先 1.0 就算，不必单序 2.0。
+    turned = review | {"b": {"verdict": {"choice": "currency"}, "lead": 1.1}, "d": {"verdict": {"choice": "channel"}, "lead": 4.0}}
+    counted = census.judged(questions, [first, first, review, turned], truth)
+    assert (counted["review_sure"], counted["settled"]) == (3, 3)
 
 
 def _step(token, logprob, *others):

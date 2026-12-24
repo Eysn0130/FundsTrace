@@ -23,10 +23,12 @@
 剩余题可直接交给三个模型作答（同一台电脑）：
 
     python scripts/model_portability_probe.py --server ... --role d1-2b --model ... --questions 剩余题.json --run 4 --out a.json
-    （--role d3-nano、--role qwen35-9b 各一遍）
-    python scripts/rule_path_census.py models 剩余题.json a.json b.json c.json [--truth 真值.json]
+    （--role d3-nano、--role qwen35-9b 各一遍；复核模型另加 --backwards 再跑一遍，选项倒序）
+    python scripts/rule_path_census.py models 剩余题.json a.json b.json c.json [--backwards d.json] [--truth 真值.json]
 
-``models`` 报告三个模型意见一致、首判把握不低于 0.75、复核在选项处领先不低于 2.0 的有几题，给了真值再报对几题。
+``models`` 分四档报题数，给了真值再报对几题、错几题：``firsts_sure`` 两份首判同选且把握都不低于 0.75；``review_sure``
+复核正反两种次序同选、领先都不低于 1.0（没有倒序那份时，单序领先不低于 2.0）；``three_agree_sure`` 两者都成立且同选；
+``settled`` 是成品的办法，首判过线的不复核，其余听复核。
 真值为 {题号: 标准字段 | "NEW" | "NONE"}，或 {题号: {"truth": 同前, "proved": [核证通过的字段]}}；后一种另报模型选定且核证通过、
 也就是真正能写回的有几题。
 """
@@ -63,7 +65,7 @@ UNFAMILIAR = {
 }
 FAMILY_REGIONS = FAMILY_COUNTED = 5
 NEEDED = 300
-THRESHOLD, LEAD = .75, 2.0
+THRESHOLD, LEAD, BOTH_ORDERS = .75, 2.0, 1.0
 
 
 _CLOCK = re.compile(r"\d{1,2}[:：]\d{2}(?:[:：]\d{2}(?:\.\d+)?)?|\d{6}")
@@ -360,32 +362,37 @@ def count(args, parser):
 
 
 def judged(questions, answers, truth=None):
-    """三个模型对剩余题能多办几题。answers 依次为两份首判和一份复核的首轮作答。"""
-    first, second, review = answers
+    """三个模型对这些题能办几题。answers 依次为两份首判、一份复核的首轮作答，可再加一份选项倒序的复核。"""
+    first, second, review, *turned = answers
     found = Counter()
     for item in questions:
         key = item["id"]
-        votes = [first.get(key), second.get(key)]
-        verdict = review.get(key) or {}
-        choice, lead = (verdict.get("verdict") or {}).get("choice"), verdict.get("lead")
-        if None in votes or choice is None or lead is None:
+        votes, verdicts = [first.get(key), second.get(key)], [side.get(key) or {} for side in (review, *turned)]
+        if None in votes or any((one.get("verdict") or {}).get("choice") is None or one.get("lead") is None for one in verdicts):
             found["unanswered"] += 1
             continue
         found["answered"] += 1
         told = (truth or {}).get(key)
         told = told if told is None or isinstance(told, dict) else {"truth": told}
-        right = None if told is None else choice == told["truth"] or {choice, told["truth"]} <= {"NONE", "NEW"}
-        agreed = all(vote["choice"] == choice for vote in votes)
-        levels = {"review_sure": lead >= LEAD, "three_agree": agreed,
-                  "three_agree_sure": agreed and lead >= LEAD and all(vote["confidence"] >= THRESHOLD for vote in votes)}
-        for name, holds in levels.items():
-            if holds:
-                found[name] += 1
-                found[f"{name}:none"] += choice == "NONE"
-                if right is not None:
-                    found[f"{name}:right" if right else f"{name}:wrong"] += 1
-                if told and choice in told.get("proved", ()):
-                    found[f"{name}:written_right" if right else f"{name}:written_wrong"] += 1
+        choice = verdicts[0]["verdict"]["choice"]
+        firsts = votes[0]["choice"] == votes[1]["choice"] and all(vote["confidence"] >= THRESHOLD for vote in votes)
+        sure = (all(one["verdict"]["choice"] == choice for one in verdicts)
+                and min(one["lead"] for one in verdicts) >= (BOTH_ORDERS if turned else LEAD))
+        levels = {"firsts_sure": firsts and votes[0]["choice"], "review_sure": sure and choice,
+                  "three_agree_sure": firsts and sure and votes[0]["choice"] == choice and choice,
+                  # 成品的办法：两首一致且有把握的不复核，其余听复核。
+                  "settled": votes[0]["choice"] if firsts else sure and choice}
+        for name, chosen in levels.items():
+            if not chosen:
+                continue
+            found[name] += 1
+            found[f"{name}:none"] += chosen == "NONE"
+            if told is None:
+                continue
+            right = "right" if chosen == told["truth"] or {chosen, told["truth"]} <= {"NONE", "NEW"} else "wrong"
+            found[f"{name}:{right}"] += 1
+            if chosen in told.get("proved", ()):
+                found[f"{name}:written_{right}"] += 1
     return dict(found)
 
 
@@ -395,7 +402,8 @@ def models(args, _parser):
 
     questions = json.loads(args.questions.read_text(encoding="utf-8"))
     truth = json.loads(args.truth.read_text(encoding="utf-8")) if args.truth else None
-    print(json.dumps(judged(questions, [first_run(path) for path in args.reports], truth), indent=1))
+    reports = [*args.reports, *([args.backwards] if args.backwards else [])]
+    print(json.dumps(judged(questions, [first_run(path) for path in reports], truth), indent=1))
     return 0
 
 
@@ -411,6 +419,7 @@ def main(argv=None):
     asking = commands.add_parser("models")
     asking.add_argument("questions", type=Path)
     asking.add_argument("reports", type=Path, nargs=3)
+    asking.add_argument("--backwards", type=Path, help="复核模型在选项倒序下的作答")
     asking.add_argument("--truth", type=Path)
     args = parser.parse_args(argv)
     return {"count": count, "models": models}[args.command](args, parser)
