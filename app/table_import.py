@@ -4948,12 +4948,11 @@ _SHIFT_REASON = "本行内容与表头错开一列（开头多一个空格子，
 def _cut_blanks(row, headings, full, entries, candidates, *, ended):
     """{column: why its cell is not taken} of a last record that lost only cells no record above writes, or None.
 
-    Its last cell stands in a column written above, and no column beyond is: so what it lost is its blank end, for
-    with a cell missing further left the last one would stand a column short of that. That alone does not tell where
-    something new is written at the end, so every cell must also be such as its column holds: none in a column no
-    record writes, none missing among those that every record writes of what counts, an own account written above.
-    A last cell shorter than those above it, where the file breaks off, may not be whole and is not taken; a time,
-    an amount or a balance must be known whole."""
+    What it lost is then its blank end, unless a cell is missing further left and a column no record above writes is
+    written here: so every cell must be such as its column holds, none missing among those that every record writes
+    of what counts, and an own account one written above. Where the balance does not go on, the cells from the last
+    column that counts on must not fit one column further right as well. A last cell that the end of the file may
+    have cut is not taken; a time, an amount, a balance, a status or an account of the payment must be known whole."""
     width, end = len(headings), len(row) - 1
     above = [[other[column].strip() for other in entries] for column in range(width)]
     # Beside two columns of amounts a blank side may be the cell missing: _may_have_moved asks more there.
@@ -4965,40 +4964,65 @@ def _cut_blanks(row, headings, full, entries, candidates, *, ended):
         return {item["index"] for field in fields for item in candidates.get(field, ()) if "index" in item}
     numeric = {"decimal", "digits", "number"}
     parties, selves, times = columns("counter_account", "counter_card"), columns("self_account", "self_card"), columns("trade_time", "time_part")
+    sides = columns("payer_account", "payee_account")
     amounts, balances = columns("amount"), columns("balance")
     # What the account was booked with replaces the amount: only where both are the same is it known whole and in place.
     booked = {column for column, heading in enumerate(headings) if _norm(heading) in BOOKED_AMOUNT_HEADINGS}
-    statuses = columns("status") | {column for column, _ in _status_columns(headings)[0]}
-    whole = {len(text) for text in above[end]}
+    statuses = columns("status") | {column for column, _ in _status_columns(headings)[0]} | {
+        column for column, heading in enumerate(headings) if _TELLS_HOW_TO_TAKE.search(heading)}
+    counting = columns(*_ENTRY_FIELDS) | balances | booked | statuses
+    kinds = [{_cell_kind(text) for text in texts} for texts in above]
     for column, cell in enumerate(map(str.strip, row)):
-        kind, written = _cell_kind(cell), {_cell_kind(text) for text in above[column]}
+        kind, written = _cell_kind(cell), kinds[column] - {"blank"}
         if kind == "blank":
-            if column in balances and written != {"blank"} or "blank" not in written and (
-                    column in columns(*_ENTRY_FIELDS) | statuses | booked or _TELLS_HOW_TO_TAKE.search(headings[column])):
+            if column in balances and written or column in counting and "blank" not in kinds[column] or (
+                    column in columns("currency") and any(_source_currency(text) != "CNY" for text in above[column] if text)):
                 return None
             continue
-        written.discard("blank")
         if not written or written <= numeric and kind not in numeric or kind == "decimal" and kind not in written:
             return None
         if (column in times and kind not in written or column in amounts and kind not in written or column in balances and kind not in numeric
                 or column in booked and not any(_same_number(cell, row[place]) for place in amounts - {column} if place <= end)
-                or column in selves and cell not in above[column] and not (column == end and len(cell) in whole)
+                or column in selves and cell not in above[column] and not (column == end and len(cell) in map(len, above[end]))
                 or column in columns("direction") and cell not in above[column] and not table_amount_sign.flag_word(_enum(cell))
                 or column in columns("currency") and cell not in above[column] and _source_currency(cell) not in _ISO_CURRENCIES):
             return None
     if not any(column <= end and _written_amount(row[column]) for column in amounts) or any(
             _same_number(row[column], row[balance]) for column in amounts for balance in balances if max(column, balance) <= end):
         return None
-    text = row[end].strip()
+
+    def moves(first):
+        """Whether the cells from this column on fit one column further right too."""
+        for column in range(first, len(row)):
+            kind, right = _cell_kind(row[column].strip()), kinds[column + 1]
+            if right <= {"blank"}:
+                if not headings[column + 1].strip():
+                    return False   # A column without a name or a value holds nothing.
+            elif kind not in right and not (kind in numeric and right & numeric and (kind != "decimal" or "decimal" in right)):
+                return False
+        return True
+    goes_on = any(_balance_joins(entries[-1], row, amounts, [balance]) for balance in balances if balance <= end)
+    if not goes_on and moves(max(column for column in counting if column <= end)) or any(
+            row[column].strip() not in above[column] and moves(column) for column in sides if column <= end):
+        return None
+    text, untaken = row[end].strip(), {}
+    lengths = {len(value) for value in above[end]} - {0}
+    longer = any(value != text and value.startswith(text) for value in above[end])
     if not ended:
-        if end in amounts | balances | times:
-            return {} if _whole_last_cell(row, end, [other[:len(row)] for other in entries], candidates, joined="") else None
-        if len(text) < min(whole - {0}) or end in parties and any(other != text and other.startswith(text) for other in above[end]):
-            return {end: "cut"}
+        if end in amounts | balances | times and not _whole_last_cell(row, end, [other[:len(row)] for other in entries], candidates, joined=""):
+            return None
+        known = text in above[end] and not longer or lengths == {len(text)}
+        if end in counting - amounts - balances - times - booked and not known:
+            return None
+        if end in parties and not known or len(text) < min(lengths) or longer and text not in above[end]:
+            untaken[end] = "cut"
     # A number of a column further right may stand in the account's place, unless it is as long as those written there.
-    if end in parties and len(text) not in whole and any(_NUMBER_HEADING.search(heading) for heading in headings[len(row):]):
-        return {end: "moved"}
-    return {}
+    for column in parties:
+        if (column <= end and column not in untaken and (cell := row[column].strip()) and cell not in above[column]
+                and (any(_NUMBER_HEADING.search(heading) for heading in headings[len(row):]) and len(cell) not in lengths
+                     if column == end else moves(column))):
+            untaken[column] = "moved"
+    return untaken
 
 
 def _shifted(row, candidates):
@@ -5010,10 +5034,15 @@ def _shifted(row, candidates):
     days = [item for item in candidates.get("trade_time", ()) if "index" in item]
     amounts = [item for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ()) if "index" in item]
     numbers = {"decimal", "digits"}
+
+    def told(step):
+        """Whether a flag or an own account is read there."""
+        return any(table_amount_sign.flag_word(_enum(cell(item, step))) for item in candidates.get("direction", ()) if "index" in item) or any(
+            _cell_kind(cell(item, step)) == "number" for field in ("self_account", "self_card") for item in candidates.get(field, ()) if "index" in item)
     return bool(table_structure_reading.exported_codes() and row and not _text(row[0]) and days and amounts
                 and _time(cell(days[0], 0)) is None and _time(cell(days[0], 1)) is not None
                 and not any(_cell_kind(cell(item, 0)) in numbers for item in amounts)
-                and any(_cell_kind(cell(item, 1)) in numbers for item in amounts))
+                and any(_cell_kind(cell(item, 1)) in numbers for item in amounts) and told(1) and not told(0))
 
 
 def _cut_tail(rows, start, last, candidates, *, ended):
@@ -5164,8 +5193,9 @@ def _cut_tail(rows, start, last, candidates, *, ended):
                if column in statuses or _TELLS_HOW_TO_TAKE.search(rows[start][column])):
             doubts.append("status")
     column, untaken = len(row) - 1, {}
-    if not ended and column in placed and not _whole_last_cell(row, column, above, candidates, joined=joined[-1] if joined else None):
-        if column in entry or column in balances:
+    telling = bool(_TELLS_HOW_TO_TAKE.search(rows[start][column]))
+    if not ended and (column in placed or telling) and not _whole_last_cell(row, column, above, candidates, joined=joined[-1] if joined else None):
+        if column in entry or column in balances or telling:
             return 0, {}, ()
         untaken[column] = "cut"
     # A serial or telephone number of a column further right may have moved into the account's place.
@@ -8832,7 +8862,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             direction_values.append("in")
         elif value in _OUT:
             direction_values.append("out")
-        elif value and amount_sign is not None and amount_sign.get("report_codes"):
+        elif (value and amount_sign is not None and amount_sign.get("report_codes")
+              and table_amount_sign.letter_code(value) in table_amount_sign.REPORT_CODES):
             direction_values.append(table_amount_sign.REPORT_CODES[table_amount_sign.letter_code(value)])
             _sign_used(amount_sign, "flag_word")
         elif (value and amount_sign is not None and table_structure_reading.exported_codes()

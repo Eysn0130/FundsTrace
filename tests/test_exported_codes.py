@@ -513,9 +513,11 @@ def test_the_original_amount_beside_the_name_of_its_currency():
 REPORT = ["交易日期", "账号", "户名", "资金收付标志", "交易金额", "交易金额折人民币", "交易金额折美元", "币种", "交易对手账号", "涉外收支交易分类与代码"]
 
 
-def _report(*codes, head=REPORT, note=None):
+def _report(*codes, head=REPORT, note=None, undated=None):
     rows = [["20240105", OWN, "甲", code, f"{place}0.00", f"{place}0.00", "1.40", "CNY", OTHER, "", ""][:len(head)]
             for place, code in enumerate(codes, 1)]
+    if undated:
+        rows.append(["", OWN, "甲", undated, "1.00", "1.00", "0.10", "CNY", OTHER, ""])
     plan = _read(head, *rows, *([[note, *[""] * (len(head) - 1)]] if note else []))
     return [("in" if row["payee_account"] == OWN else "out", str(row["amount"])) for row in plan["rows"]]
 
@@ -525,6 +527,14 @@ def test_a_transaction_report_writes_01_received_and_02_paid():
     assert _report("02", "01", "01") == [("out", "10.00"), ("in", "20.00"), ("in", "30.00")]
     assert _report("01") == [("in", "10.00")]
     assert _report("02", "01", note="资金收付标志：01-收，02-付") == [("out", "10.00"), ("in", "20.00")]
+    assert _report("02", "01", note="01、02分别表示收、付") == _report("02", "01", note="01-资金收入，02-资金付出") == [("out", "10.00"), ("in", "20.00")]
+    assert _report("02", "01", undated="03") == [("out", "10.00"), ("in", "20.00")]
+
+
+@pytest.mark.parametrize("note", ["01付 02收", "资金收付标志：01-资金付出，02-资金收入", "1-付 2-收", "01=转出，02=转入", "01-汇出 02-汇入",
+                                  "01、02分别表示付、收", "付-01 收-02"])
+def test_a_source_that_says_otherwise_of_the_codes_is_not_read_so(note):
+    assert _report("02", "01", note=note) == []
 
 
 @pytest.mark.parametrize("codes, options", [

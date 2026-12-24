@@ -959,3 +959,57 @@ def test_rows_that_stand_a_column_right_of_their_headings_are_held_and_told_so()
     held_rows = [record for record in plan["records"] if record["disposition"] == "unresolved"]
     assert plan["rows"] == [] and [record["source_row"] for record in held_rows] == [2, 3, 4]
     assert all("与表头错开一列" in record["details"]["reason"] and json.loads(record["details"]["cut_tail_question"])["shift"] == 1 for record in held_rows)
+
+
+NEVER = ["", ""]   # columns no row above writes
+NEW_AT_THE_END = {   # a cell is missing further left and the last one stands in a column no row above writes
+    "a fee missing, no balance": (
+        ["交易时间", "本方账号", "对方账号", "收付标志", "手续费", "交易金额", "汇率", "积分", "备注"],
+        [["2024-01-03 10:00:00", OWN, PARTY, "出", "1.00", "10.00", "1.00", *NEVER], ["2024-01-04 10:00:00", OWN, PARTY, "出", "1.00", "20.00", "1.00", *NEVER]],
+        ["2024-01-05 10:00:00", OWN, PARTY, "出", "5.00", "1.00", "3.00"]),
+    "a fee missing between payer and payee": (
+        ["交易时间", "付款账号", "收款账号", "手续费", "交易金额", "汇率", "积分", "备注"],
+        [["2024-01-03 10:00:00", OWN, PARTY, "1.00", "10.00", "1.00", *NEVER], ["2024-01-04 10:00:00", OWN, PARTY, "1.00", "20.00", "1.00", *NEVER]],
+        ["2024-01-05 10:00:00", OWN, PARTY, "5.00", "1.00", "3.00"]),
+    "the amount missing and a frozen amount written": (
+        [*WHOLE, "可用余额", "冻结金额", "备注"], _with(OLDEST_FIRST, ["1000.00", *NEVER], ["950.00", *NEVER]), ["2024-01-05", OWN, "借", "900.00", "900.00", "3.00"])}
+
+
+@pytest.mark.parametrize("end", ["", "\n"])
+@pytest.mark.parametrize("case", NEW_AT_THE_END)
+def test_a_column_first_written_at_the_end_proves_no_blank_end(case, end):
+    record, _row = _last_record(*NEW_AT_THE_END[case], end)
+    assert (record["disposition"], record["reason_code"]) == ("unresolved", "row_width")
+
+
+@pytest.mark.parametrize("end", ["", "\n"])
+def test_a_serial_number_moved_into_the_counterparty_is_given_to_nobody(end):
+    rows = _with(OLDEST_FIRST, [PARTY, "555000111", "10011", *NEVER], [PARTY, "555000112", "10012", *NEVER])
+    record, booked_row = _last_record([*WHOLE, "对方账号", "流水号", "柜员号", "终端号", "备注"], rows, [*OLDEST_LAST, "555000113", "10013", "70001"], end)
+    assert (str(booked_row["amount"]), booked_row["payee_account"]) == ("50.00", "")
+    assert "可能是右边移来的" in json.dumps(record["details"], ensure_ascii=False)
+
+
+@pytest.mark.parametrize("above, last, taken", [
+    (("123456789", PARTY), OTHER_PARTY[:12], False), (("123456789", PARTY), OTHER_PARTY[:17], False), (("6222000000000019", PARTY), OTHER_PARTY[:16], False),
+    ((PARTY, PARTY), OTHER_PARTY, True), (("123456789", PARTY), PARTY, True)])
+def test_an_account_the_end_of_the_file_may_have_cut_is_given_to_nobody(above, last, taken):
+    rows = _with(OLDEST_FIRST, [above[0], *NEVER], [above[1], *NEVER])
+    record, booked_row = _last_record([*WHOLE, "对方账号", "备注", ""], rows, [*OLDEST_LAST, last], "")
+    assert (str(booked_row["amount"]), booked_row["payee_account"]) == ("50.00", last if taken else "")
+    assert ("cut_tail_question" in record["details"]) is not taken
+
+
+@pytest.mark.parametrize("heading, above, last", [
+    ("交易状态", ("成功", "成功"), "失"), ("交易是否成功", ("交易成功", "交易成功"), "交易失"), ("交易状态", ("成功退回", "成功"), "成功"), ("冲正标志", ("正常", "正常"), "已")])
+def test_a_state_the_end_of_the_file_may_have_cut_holds_the_row(heading, above, last):
+    rows = _with(OLDEST_FIRST, [above[0], *NEVER], [above[1], *NEVER])
+    record, _row = _last_record([*WHOLE, heading, "备注", ""], rows, [*OLDEST_LAST[:4], "950.00", last], "")
+    assert (record["disposition"], record["reason_code"]) == ("unresolved", "row_width")
+
+
+def test_a_day_left_out_beside_the_posting_day_is_no_moved_row():
+    plan = table_import.parse(tsv(["交易日期", "记账日期", "本方账号", "借贷标志", "交易金额", "余额"], ["2024-01-03", "2024-01-03", OWN, "贷", "10.00", "10.00"],
+                                  ["", "2024-01-04", OWN, "", "", "10.00"]), suffix=".tsv", _structure_reading=True, _amount_sign=True,
+                              _auto_event_profile=True, _retain_physical_csv=True, _ordinary_source_posting=True)
+    assert "错开一列" not in json.dumps(plan["records"][-1]["details"], ensure_ascii=False)

@@ -515,10 +515,11 @@ def paired_letters(values):
 REPORT_CODES = {"01": "in", "02": "out"}
 REPORT_FLAG = "资金收付标志"
 REPORT_FIELDS = frozenset({"交易金额折人民币", "交易金额折美元", "涉外收支交易分类与代码"})
-_MEANS = r"[^\w]*(?:表示|代表|为|是)?[^\w]*"
-_CODES_RIGHT = re.compile(rf"(?<!\d)01{_MEANS}(?:收入?|进|贷)方?款?|(?<!\d)02{_MEANS}(?:付|支出?|出|借)方?款?")
-_CODES_TURNED = re.compile(rf"(?<!\d)01{_MEANS}[付支出借]|(?<!\d)02{_MEANS}[收入进贷]"
-                           rf"|(?:付|支出?|出|借)方?款?{_MEANS}01(?!\d)|(?:收入?|进|贷)方?款?{_MEANS}02(?!\d)")
+_MEANS = r"[^\w]*(?:分别)?(?:表示|代表|为|是)?[^\w]*(?:资金|款项)?"
+_RECEIVED, _PAID = r"(?:收(?:入|到|款|方)?|[转汇存流]入|[进入到]账|贷方?|进)", r"(?:付(?:出|款|方)?|支(?:出|付)?|[转汇流]出|出账|借方?|出)"
+_CODES_RIGHT = re.compile(rf"(?<!\d)0?1[、,/和]0?2{_MEANS}{_RECEIVED}[、,/和]{_PAID}|(?<!\d)0?1{_MEANS}{_RECEIVED}|(?<!\d)0?2{_MEANS}{_PAID}")
+_CODE_NAMED = re.compile(r"(?<!\d)0[12](?!\d)|(?<![\d.,])[12](?![\d.,页行笔条张份年月日])")
+_SIDE_NAMED = re.compile("[收付支入出进借贷]")
 
 
 def report_codes(values):
@@ -528,8 +529,10 @@ def report_codes(values):
 
 
 def turns_report_codes(text):
-    """Whether a note gives 01 or 02 the other side."""
-    return bool(_CODES_TURNED.search(_CODES_RIGHT.sub(" ", unicodedata.normalize("NFKC", text))))
+    """Whether a note names 01 or 02 beside a side and does not, throughout, say 01 received and 02 paid."""
+    text = _NO_SIDE.sub(" ", unicodedata.normalize("NFKC", text))
+    rest = _CODES_RIGHT.sub(" ", text)
+    return bool(_CODE_NAMED.search(text) and _SIDE_NAMED.search(text) and (_CODE_NAMED.search(rest) or _SIDE_NAMED.search(rest)))
 
 
 def letter_code(value):
