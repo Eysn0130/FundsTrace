@@ -580,6 +580,15 @@ def test_an_asked_for_refresh_waits_for_one_under_way_only_so_long(client, make_
 
 # The program ends while a refresh is under way --------------------------------
 
+def settled():
+    """What the imports asked for in the background is over."""
+    import threading
+    for thread in threading.enumerate():
+        if thread.name.startswith("trace-refresh"):
+            thread.join(60)
+            assert not thread.is_alive()
+
+
 def test_a_refresh_ends_between_two_chunks_when_the_program_does(client, database, make_case, monkeypatch):
     """Nothing is read or written after ``stop``, though it gave up waiting; the next start ends as a complete pass."""
     import threading
@@ -588,9 +597,7 @@ def test_a_refresh_ends_between_two_chunks_when_the_program_does(client, databas
     refreshed(client, whole)
     expected = canvas(client, database, whole)
     cid, other = (two_waiting_cases(client, database, make_case, name) for name in ("SYN ended under way", "SYN not begun"))
-    # What the imports asked for in the background is over before the refresh is held.
-    assert tracing.stop(60) is True
-    tracing.begin()
+    settled()
     monkeypatch.setattr(tracing, "REFRESH_CHUNK", 1)
     deciding, go_on, working, calls = threading.Event(), threading.Event(), tracing.rederive, []
 
@@ -620,6 +627,8 @@ def test_a_refresh_ends_between_two_chunks_when_the_program_does(client, databas
 def test_a_refresh_asked_for_before_the_program_ends_does_not_begin_after_it(client, database, make_case, monkeypatch):
     import threading
     cid = two_waiting_cases(client, database, make_case, "SYN asked for, not begun")
+    settled()
+    database.x("update trace_status set policy='trace-window-v1' where case_id=?", [cid])
     begun, reads = [], []
     end = tracing.begin()
 
@@ -645,10 +654,11 @@ def test_a_refresh_asked_for_before_the_program_ends_does_not_begin_after_it(cli
 
 
 def test_a_refresh_waiting_for_another_writer_opens_nothing_once_the_program_ends(client, database, make_case, monkeypatch):
+    import contextlib
     import threading
+    from app.services import upgrade_reread
     cid = two_waiting_cases(client, database, make_case, "SYN waits to write")
-    assert tracing.stop(60) is True
-    tracing.begin()
+    settled()
     waiting, opened, redrawing = threading.Event(), [], tracing._redrawing
 
     def seen(*args):
@@ -657,10 +667,11 @@ def test_a_refresh_waiting_for_another_writer_opens_nothing_once_the_program_end
     under_way = threading.Thread(target=tracing.refresh, args=(cid,))
     with monkeypatch.context() as held:
         held.setattr(tracing, "_redrawing", seen)
+        # Entered inside the transaction.
+        held.setattr(upgrade_reread, "redrawing", lambda case_id: contextlib.nullcontext(opened.append(case_id)))
         with database._lock:
             under_way.start()
             assert waiting.wait(60) and tracing.stop(.2) is False
-            held.setattr(database, "transaction", lambda: opened.append(1))
         under_way.join(60)
     assert not under_way.is_alive() and opened == [] and tracing.stop(0) is True
 
