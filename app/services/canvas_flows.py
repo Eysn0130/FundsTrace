@@ -347,16 +347,18 @@ base as (
 """
 
 
+# Whether a name as written is the one asked for: all of it where the case has it, else a part.
+_LIKE = ("case when exists(select 1 from party_names where lower(name)=lower(?)) then lower(trim(coalesce({0},'')))=lower(?) "
+         "else contains(lower(coalesce({0},'')),lower(?)) end")
+
+
 def _named(side, value):
     """A person or account on one side: the whole name where the case has it, else part of one, or the whole number.
-    What one record leaves out, another of the same account may say."""
+    What one record leaves out or writes otherwise, another of the same account may say (canvas_sums.TABLES)."""
     own_way = {"payer": "出", "payee": "入"}[side]
-    def like(written):
-        return (f"case when exists(select 1 from parties where lower(name)=lower(?)) then lower(trim(coalesce({written},'')))=lower(?) "
-                f"else contains(lower(coalesce({written},'')),lower(?)) end")
-    return (f"({like(side + '_name')} or (way='{own_way}' and ({like('own_name')} or own_card=?))"
+    return (f"({_LIKE.format(side + '_name')} or (way='{own_way}' and ({_LIKE.format('own_name')} or own_card=?))"
             f" or {side}_party in (select party from party_numbers where number=?)"
-            f" or {side}_party in (select party from parties where {like('name')}))", [value] * 11)
+            f" or {side}_key in (select key from party_names where {_LIKE.format('name')}))", [value] * 11)
 
 
 def _where(given):
@@ -925,7 +927,7 @@ class Flows:
                             + ("\n\n" if said else "") + "；".join(said) + ("。" if said else ""), table])
 
     def _merged(self, db, given, by, where, params):
-        """Where a person of the answer is put together from, or kept apart by, no more than how an account is written."""
+        """Where a person of the answer is put together from no more than how an account is written."""
         people = [value for name in ("payer", "payee", "party") if (value := given.get(name, OWN)) not in OWN_WORDS]
         if not people and by != "对方":
             return []
@@ -937,23 +939,21 @@ class Flows:
         if alike := sorted(name for name, keys in leaves.items() if len(keys) > 1):
             notes.append(f"{'、'.join(map(_text, alike[:3]))}{f'等 {len(alike)} 个对方' if len(alike) > 3 else ''}没有账号，按户名合在一起，不一定是同一人。")
         bare = db.execute(_BASE + f"""select count(*) from base b where {where} and exists(select 1 from unnest([
-                struct_pack(party:=b.payer_party,name:=b.payer_name,own:=b.payer_own),struct_pack(party:=b.payee_party,name:=b.payee_name,own:=b.payee_own)]) t(side)
+                struct_pack(key:=b.payer_key,name:=b.payer_name,own:=b.payer_own),struct_pack(key:=b.payee_key,name:=b.payee_name,own:=b.payee_own)]) t(side)
             where not side.own and nullif(trim(side.name),'') is null
-                and exists(select 1 from parties p where p.party=side.party and p.name is not null and p.label<>coalesce(p.account,'')))""", params).fetchone()[0]
+                and exists(select 1 from party_names n join parties p using(key) where n.key=side.key and n.name<>coalesce(p.account,'')))""", params).fetchone()[0]
         if bare:
             notes.append(f"其中 {bare} 条流水没有写对方户名，按账号相同归入。")
         for person in people:
-            side = next(name for name in ("payer", "payee", "party") if given.get(name) == person)
-            rest, values, _ = _where({key: value for key, value in given.items() if key != side})
-            mine = [_named(one, person) for one in ("payer", "payee")]
-            ends = [f"{one}_party" for one in ("payer", "payee") if side in (one, "party")]
-            other = db.execute(_BASE + f""", mine as (select payer_party party from base where {mine[0][0]} union select payee_party from base where {mine[1][0]}),
-                numbers as (select distinct number from party_numbers join mine using(party) where regexp_full_match(number,'{canvas_sums.FULL}')),
-                others as (select distinct party from party_numbers join numbers using(number) where party not in (select party from mine where party is not null))
-                select count(*) from base where {rest} and not coalesce(({where}),false) and ({" or ".join(f"{end} in (select party from others)" for end in ends)})""",
-                               [*mine[0][1], *mine[1][1], *values, *params]).fetchone()[0]
-            if other:
-                notes.append(f"另有 {other} 条流水写的是{_text(person)}的账号，户名却不同，没有计入。")
+            ends = [side for side in ("payer", "payee") if given.get(side) == person or given.get("party") == person]
+            written = " union all ".join(f"""select flow_no,coalesce(case when way='{"出" if side == "payer" else "入"}' then nullif(trim(own_name),'') end,
+                trim({side}_name)) called from base where {where} and {side}_key in (select key from party_names where {_LIKE.format("name")})""" for side in ends)
+            found = db.execute(_BASE + f"""select called,count(distinct flow_no) n from ({written}) where not ({_LIKE.format("called")})
+                and called in (select name from party_names) group by 1 order by n desc,1""",
+                               [*[*params, person, person, person] * len(ends), person, person, person]).fetchall()
+            if found:
+                notes.append(f"{_text(person)}的流水中，户名写作{'、'.join(f'“{_text(name)}”的有 {count} 条' for name, count in found[:3])}"
+                             f"{f'，另有 {len(found) - 3} 种写法' if len(found) > 3 else ''}，账号相同，已一并计入。")
         return notes
 
     def _asked(self, db, given):

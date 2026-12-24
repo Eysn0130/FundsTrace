@@ -4,12 +4,12 @@ The snapshot only says which records those are and who stands on either side. Ho
 counted, which relation it is counted on and how many groups are undecided is asked of the functions the canvas
 draws from, in a read of the case at the snapshot's own revision.
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
 import re
 
-from .. import canvas_totals, counterparty, db, funds_projection
+from .. import account_keys, canvas_totals, counterparty, db, funds_projection
 
 FULL = "[0-9]{10,}"  # A whole number, as account_keys reads one. 8888 may be anyone's.
 _SOURCE = "select f.* from effective_flows f where f.case_id=?"
@@ -18,7 +18,10 @@ TABLES = {
     "flow_sides": "create table flow_sides (flow_no bigint not null primary key, payer_key varchar, payee_key varchar)",
     # An end as a person knows it: `party` holds together the ends that are one account written alike.
     "parties": """create table parties (key varchar not null primary key, party varchar not null, label varchar not null,
-        name varchar, account varchar, own boolean not null)""",
+        account varchar, own boolean not null)""",
+    # The names an end is known by, whatever a single record writes: every one written with a whole number, which is
+    # one account; of a short or masked one, and of a name without a number, the only one there is.
+    "party_names": "create table party_names (key varchar not null, name varchar not null)",
     "party_numbers": "create table party_numbers (party varchar not null, number varchar not null)",
 }
 
@@ -57,14 +60,32 @@ def load(connection, case_id, insert):
             trim(coalesce(case when f.self_account=f.{side}_account then nullif(trim(f.self_name),'') end,f.{side}_name,'')) name,
             coalesce(f.self_account=f.{side}_account,false) own from drawn f where coalesce(f.{side}_account,'')<>''"""
                               for side in ("payer", "payee"))
-    seen = [(row["key"], row["number"], row["name"] if counterparty.given(row["name"], name=True) else "", row["own"])
-            for row in db.q_raw(f"with drawn as ({drawn}) select distinct * from ({sides}) order by all", [case_id])]
-    parties, numbers = _parties(seen)
-    fill("parties", ["key", "party", "label", "name", "account", "own"], parties)
+    rows = db.q_raw(f"with drawn as ({drawn}) select *,count(*) n from ({sides}) group by all order by all", [case_id])
+    seen = [(row["key"], row["number"], row["name"] if counterparty.given(row["name"], name=True) else "", row["own"], row["n"])
+            for row in rows]
+    registered = {row["account"]: row["name"].strip() for row in db.q_raw(
+        "select account,name from effective_main_accounts where case_id=? and trim(coalesce(name,''))<>''", [case_id])}
+    parties, names, numbers = _parties(seen, registered)
+    fill("parties", ["key", "party", "label", "account", "own"], parties)
+    fill("party_names", ["key", "name"], names)
     fill("party_numbers", ["party", "number"], numbers)
 
 
-def _parties(seen):
+def _whole(key):
+    """Whether a key of the case is a whole number: one account, whoever its records name."""
+    return bool(re.fullmatch(FULL, account_keys.spelling_key(key) or ""))
+
+
+def _called(names, registered):
+    """What one account is called: the name written out rather than starred; of several, or none, the one it is
+    registered under, else the one most records write."""
+    out = [name for name in names if not re.search("[*＊]", name)]
+    if len(out) != 1 and registered and not re.search("[*＊]", registered):
+        return registered
+    return min(out or names, key=lambda name: (-names[name], name))
+
+
+def _parties(seen, registered):
     """Ends that are one party: one account as the case resolved it, and one number written with one name, or with
     one name and none where the number is a whole one.
 
@@ -84,7 +105,7 @@ def _parties(seen):
             parent[high] = low
 
     written = defaultdict(lambda: defaultdict(set))
-    for key, number, name, _ in seen:
+    for key, number, name, *_ in seen:
         if key.startswith(counterparty.LEAF_PREFIX):
             # Known by name alone, under whichever own account.
             join((key, f"{counterparty.LEAF_PREFIX}\x1f{name}"))
@@ -99,24 +120,35 @@ def _parties(seen):
             for name, keys in names.items():
                 if name:
                     join(keys)
-    groups = defaultdict(lambda: {"names": set(), "own_names": set(), "numbers": set(), "own_numbers": set(), "keys": set(), "own": False})
-    for key, number, name, own in seen:
+    groups = defaultdict(lambda: {"names": Counter(), "own_names": Counter(), "numbers": set(), "own_numbers": set(), "keys": set(), "own": False})
+    alone = defaultdict(set)
+    for key, number, name, own, count in seen:
         group = groups[top(key)]
+        alone[key].add(name)
         group["keys"].add(key)
         group["own"] |= own
-        for kind, value in (("names", name), ("numbers", "" if key.startswith(counterparty.LEAF_PREFIX) else number)):
-            if value:
-                group[kind].add(value)
-                if own:
-                    group["own_" + kind].add(value)
-    parties, numbers = [], []
+        if name:
+            group["names"][name] += count
+            if own:
+                group["own_names"][name] += count
+        if number and not key.startswith(counterparty.LEAF_PREFIX):
+            group["numbers"].add(number)
+            if own:
+                group["own_numbers"].add(number)
+    parties, known, numbers = [], [], []
     for party, group in groups.items():
         names, accounts = group["own_names"] or group["names"], group["own_numbers"] or group["numbers"]
         account = min(accounts, default=None)
-        label = "、".join(sorted(names)[:2]) if group["own"] and names else min(names, default=account or "未写对方")
-        parties += [(key, party, label, next(iter(names)) if len(names) == 1 else None, account, group["own"]) for key in sorted(group["keys"])]
+        whole = sorted(filter(_whole, group["keys"]))
+        if whole and names:
+            label = _called(names, next((registered[key] for key in whole if key in registered), None))
+        else:
+            label = "、".join(sorted(names)[:2]) if group["own"] and names else min(names, default=account or "未写对方")
+        for key in sorted(group["keys"]):
+            parties.append((key, party, label, account, group["own"]))
+            known += [(key, name) for name in sorted({*((label, *alone[key]) if key in whole and names else ()), *(names if len(names) == 1 else ())} - {""})]
         numbers += [(party, number) for number in sorted(group["numbers"])]
-    return parties, numbers
+    return parties, known, numbers
 
 
 class Moved(Exception):
