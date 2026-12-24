@@ -2618,13 +2618,10 @@ function initGraph() {
     getContentBounds: graphWorkspaceBounds,
     getVisibilityBounds: () => graphWorkspaceBounds(false),
     getViewportObstacles: graphWorkspaceObstacles,
-    onResize: ({ width, height, dx, dy, composed }) => {
+    onResize: ({ width, height, before }) => {
       // Keeping the picture still while the canvas itself moves is not a user's pan.
       const fit = state.graphView.cameraFit;
-      if ((dx || dy) && !composed && fit?.matrix?.length) {
-        const matrix = [...fit.matrix]; matrix[6] += dx; matrix[7] += dy;
-        if (graphShowsFit(graph, matrix)) fit.matrix = matrix;
-      }
+      if (before && sameGraphMatrix(fit?.matrix, before)) fit.matrix = Array.from(graph.get('group').getMatrix());
       clearGraphLocateFeedback();
       clearGraphHover();
       if (layoutJob && (layoutJob.input?.width !== width || layoutJob.input?.height !== height)) layoutJob.invalidate?.();
@@ -5865,9 +5862,8 @@ function graphCanvasEdge() {
   const c=$('#graphContainer'), right=c?.getBoundingClientRect?.().right;
   return Number.isFinite(right)&&right>0?right:c?.clientWidth||0;
 }
-function graphShowsFit(graph, fitted) {
-  const matrix=graph.get?.('group')?.getMatrix?.();
-  return !!matrix&&!!fitted?.length&&fitted.every((value,at)=>Math.abs(value-matrix[at])<=1e-3);
+function sameGraphMatrix(a, b) {
+  return !!a?.length&&!!b&&a.every((value,at)=>Math.abs(value-b[at])<=1e-3);
 }
 function graphEdgeMoved(view) {
   const width=$('#graphContainer')?.clientWidth, fit=view.cameraFit;
@@ -5884,7 +5880,7 @@ function scheduleGraphSettle(graph, view, attempt = 0) {
   },attempt?Math.min(2000,160*1.3**attempt):160);
 }
 function settleGraphWidth(graph, view) {
-  if(graph.destroyed||!graphEdgeMoved(view)||!graphShowsFit(graph,view.cameraFit.matrix))return 'kept';
+  if(graph.destroyed||!graphEdgeMoved(view)||!sameGraphMatrix(view.cameraFit.matrix,graph.get?.('group')?.getMatrix?.()))return 'kept';
   const history=window.FundsCanvasEditor?.history?.status?.();
   if(layoutJob||history?.busy||exportWorkspace?.status?.().pending||!graphCameraInteractionAllowed())return 'busy';
   // Undo steps and bends hold exact coordinates: accounts stay with them.
@@ -5988,7 +5984,8 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     if(layoutJob!==job)return;
     layoutJob=null;
     if(failed){state.layout=previousLayout;window.FundsCanvasEditor?.syncControls?.();}
-    layoutStatus(message);
+    // Nobody asked for this run: without a result the canvas is only fitted.
+    layoutStatus(quiet&&failed?'':message);if(quiet&&failed)fitGraph();
     graphMetric('layout',{outcome:failed?'retained':'committed',attempts:job.attempts.length});
     if (pendingGraphContext?.ready && isCurrentCase(context)) void applyPendingFocusEdge();
   }

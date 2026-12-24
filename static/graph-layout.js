@@ -1032,7 +1032,9 @@
       };
       if (!small && (gathered || members.length > 3000)) return turn(yield* gather());
       const layers = yield* directedPart(view, members), layerZoom = zoom(layers);
-      if (members.length <= 400 && layerZoom < .6) { const round = yield* gather(); if (zoom(round) > layerZoom * (small ? 1.1 : 1.5)) return turn(round); }
+      // Past sixty accounts only a sparse case, such as a deep tree, gains by it.
+      const sparse = () => members.length <= 400 && members.reduce((sum, i) => sum + graph.adj[i].length, 0) / 2 <= members.length * 1.1;
+      if (layerZoom < .6 && (small || sparse())) { const round = yield* gather(); if (zoom(round) > layerZoom * (small ? 1.1 : 1.5)) return turn(round); }
       return turn(layers);
     }
     return turn(yield* directedPart(view, members));
