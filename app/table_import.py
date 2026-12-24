@@ -5826,25 +5826,28 @@ def _no_entry(text):
     return word in _NO_ENTRY or bool(re.fullmatch(r"[-\u2010-\u2015\u2212_/\\.·\s]+", word))
 
 
-def _flags_name_foreign(rows, header_no, candidates, headers):
-    """Whether a flag of one region (贷-USD) writes a currency that is not yuan.
+def _flags_name_foreign(rows, index, candidates, profile, headers_at=()):
+    """Whether a flag of the region under the header of row ``index`` writes a currency that is not yuan.
 
-    Read from its header to the next one: a page that prints the same header again is the same region."""
-    if not table_structure_reading.fixed_headings():
+    Read to the next header, told as the reader tells one (``headers_at``: the rows the user or the source names as
+    headers); a page that prints the same header again is the same region."""
+    if not index or not table_structure_reading.fixed_headings():
         return False
     columns = {item["index"] for item in candidates.get("direction", ()) if item.get("index") is not None}
-    printed, known = [_text(cell) for cell in headers], None
-    for number in range(header_no, len(rows)):
+
+    def printed(row):
+        return [_norm(_text(cell)) for cell in row or ()]
+    for number in range(index, len(rows)):
         cells = rows[number] or ()
         for column in columns:
             text = _enum(cells[column]) if column < len(cells) else ""
             if not text or len(text) > 40:
                 continue
             stated = table_amount_sign.compound_flag(text)
-            if stated and stated["sided"] and set(stated["currencies"]) - {"CNY"}:
-                known = known or frozenset(name for names in _ALIASES.values() for name in names)
-                return not any(sum(_norm(_text(cell)) in known for cell in row or ()) >= 3
-                               and [_text(cell) for cell in row] != printed for row in rows[header_no:number])
+            if stated and set(stated["currencies"]) - {"CNY"} and (stated["sided"] or None not in stated["currencies"]):
+                return not any((place + 1 in headers_at or row and _later_header(row, candidates, profile))
+                               and printed(row) != printed(rows[index - 1])
+                               for place, row in enumerate(rows[index:number + 1], index))
     return False
 
 
@@ -12708,7 +12711,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # What the source writes on units is looked for in every row, also those the reading lets go of.
         cn_cells, cny_codes = _cn_cells(raw_rows, header_no, candidates), _coded_cny(raw_rows, header_no, candidates)
         foreign_flags = bool(sign_reading and header_no is not None) and _flags_name_foreign(
-            raw_rows, header_no + 1, candidates, headers)
+            raw_rows, header_no + 1, candidates, profile, {*sections, *stated_headers})
         unit_speech, unit_rows = {}, list(raw_rows) if _units_stated(sheet["path"]) else ()
         movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
             raw_rows, header_no, candidates, profile, {*sections, *stated_headers} if stated_headers else sections,
@@ -12871,6 +12874,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     voucher_reference=voucher_reference, profile=profile, tiered_proof=tier_boundary,
                     manual_mapping_evidence=manual_mapping_evidence, currency_deselected=currency_deselected,
                     reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
+                # A page may print the same two rows again: a foreign flag of the one before goes on, and only asks.
+                foreign_flags = foreign_flags or bool(sign_reading) and _flags_name_foreign(
+                    raw_rows, pending_leaf, candidates, profile, {*sections, *stated_headers})
                 source_contract = table_contracts.compile_contract(candidates)
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
                 fixed_layout = _registered_feedback_layout(headers, profile)
@@ -12984,8 +12990,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     model_columns=_model_region(sheet["path"], index),
                     region_rows=(raw_rows, index) if structure else None)
                 candidates = _stated_units(candidates, sheet["path"], index, headers, raw_rows, profile, unit_words)
-                foreign_flags = foreign_flags and [_text(cell) for cell in former] == [_text(cell) for cell in headers] or bool(
-                    sign_reading) and _flags_name_foreign(raw_rows, index, candidates, headers)
+                if list(map(_norm, map(_text, former))) != list(map(_norm, map(_text, headers))):
+                    foreign_flags = bool(sign_reading) and _flags_name_foreign(
+                        raw_rows, index, candidates, profile, {*sections, *stated_headers})
                 if [_text(cell) for cell in former] != [_text(cell) for cell in headers]:
                     merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix)
                 source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None

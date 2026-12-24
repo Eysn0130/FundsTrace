@@ -140,6 +140,34 @@ def test_the_same_header_printed_again_is_the_same_table():
     assert _two_tables(("借", "贷"), NO_CURRENCY) == [("3.00", "USD"), ("4.00", "USD")]
 
 
+@pytest.mark.parametrize("line", [["本页小计", "收入", "5.00", "支出", "10.00", "余额", "0.00"], ["账号", A, "户名", "测试甲", "币种", "", ""],
+                                  ["户名", "账号", "开户行", "币种", "", "", ""]])
+def test_a_line_that_is_no_header_ends_no_table(line):
+    """10.00 and 5.00 write no currency; 3.00, below a line of heading words, is in dollars."""
+    rows = [[*_row(1, "10.00", "借")[:6], ""], [*_row(1, "5.00", "贷")[:6], ""], line, [*_row(2, "3.00", "借-美元")[:6], ""],
+            [*_row(2, "2.00", "借")[:6], ""]]
+    plan = table_import.parse(_csv(NO_CURRENCY, rows), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    assert [(str(row["amount"]), row["currency"]) for row in plan["rows"]] == [("3.00", "USD")]
+
+
+@pytest.mark.parametrize("flag", ["冲正-美元", "待定-美元", "转账-USD", "美元", "USD-1"])
+def test_a_flag_of_a_currency_alone_makes_the_table_foreign_too(flag):
+    plan = _parse([_row(1, "10.00", "借"), _row(2, "7.00", flag), _row(3, "3.00", "贷")])
+    assert "CNY" not in [row["currency"] for row in plan["rows"]]
+
+
+def test_a_header_printed_again_with_other_spaces_is_the_same():
+    again = [name.replace("本方", "本方 ") for name in NO_CURRENCY]
+    plan = table_import.parse(_csv(NO_CURRENCY, [[*_row(1, "10.00", "借")[:6], ""], again, [*_row(2, "3.00", "借-美元")[:6], ""]]),
+                              suffix=".csv", _amount_sign=True, _structure_reading=True)
+    assert [row["currency"] for row in plan["rows"]] == ["USD"]
+
+
+def test_words_beside_an_unread_currency_leave_the_way_open():
+    assert table_amount_sign.compound_flag("借-韩元")["direction"] == table_amount_sign.compound_flag("借-us$")["direction"] == "out"
+    assert not any(table_amount_sign.compound_flag(flag)["direction"] for flag in ("借-韩元失败", "借-韩元未付", "借-韩元退票"))
+
+
 def test_an_unread_foreign_currency_is_the_only_question():
     record = _parse([_row(1, "10.00", "借-韩元")])["records"][-1]
     assert record["reason_code"] == "invalid_currency" and table_amount_sign.QUESTION in record["details"]

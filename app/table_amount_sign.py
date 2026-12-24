@@ -558,6 +558,7 @@ _FLAG_BESIDE = frozenset(("转账", "轉賬", "转帐", "汇款", "现金", "現
                           "本行", "他行", "跨行", "同城", "异地", "网银", "柜面", "柜台"))
 _FLAG_ORDINARY = frozenset(("正常", "普通", "入账成功"))
 _FLAG_MARKED = re.compile(f"((?:已经?被?|被)?{_MARKED}(?:交易)?)")
+_FLAG_FOREIGN = re.compile(r"[^\W\d_]{0,3}(?:[元圆币镑盾铢$€£₩]|卢布|卢比)")
 _FLAG_PARTS = re.compile(r"[-\u2010-\u2015\u2212~_:：.．·、,，;；|/\\()（）<>《》\[\]【】+\s]+")
 
 
@@ -591,7 +592,7 @@ def compound_flag(value):
             coded = True
         elif _format_text_names_other_currency(part):
             currencies.add(None)
-            known &= len(part) <= 4  # 韩元, US$: no more than the currency.
+            known &= bool(_FLAG_FOREIGN.fullmatch(part))  # No more than the currency: 韩元, US$; not 韩元未付.
         elif part not in _FLAG_BESIDE:
             known = False  # Neither a word above nor a bank's own code.
     # Beside a word of reversal a code may be its answer: 冲正:N, 冲正0.
