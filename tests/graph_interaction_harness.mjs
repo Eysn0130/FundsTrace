@@ -607,26 +607,29 @@ test('row feedback temporarily replaces an overlapping selection contour',async(
   assert.equal(f.state.graphSelection.status().haloCount,1,'expiry restores the sole selection contour');
 });
 
-test('the amount of the hovered or selected relation is raised, one at a time, and never during an export',()=>{
+test('a hovered amount is raised among the amounts, a selected one over the accounts, never during an export',()=>{
   const f=graphLocatorScene(),before=f.snapshot(),[a,b]=f.graph.getEdges();
   const text=item=>item.getContainer().get('children').find(shape=>shape.get('name')==='text-shape');
-  const up=new Set(),previous=f.env.window.FundsGraphViewport,version=f.env.G6.version;
+  const up=new Map(),previous=f.env.window.FundsGraphViewport,version=f.env.G6.version;
+  const levels=()=>[a,b].map(item=>up.get(text(item))||0).join();
   f.env.G6.version='4.8.19';
-  f.env.window.FundsGraphViewport={...previous,raiseLabel(shape,on){if(on)up.add(shape);else up.delete(shape);}};
+  f.env.window.FundsGraphViewport={...previous,raiseLabel(shape,level){if(level)up.set(shape,level);else up.delete(shape);}};
   try{
-    f.graph.emit('mousemove',{item:a});assert.deepEqual([...up],[text(a)]);
-    f.graph.emit('mousemove',{item:b});assert.deepEqual([...up],[text(b)],'the amount left behind returns to its place in the order');
-    f.graph.emit('mousemove',{});assert.equal(up.size,0);
+    f.graph.emit('mousemove',{item:a});assert.equal(levels(),'1,0');
+    f.graph.emit('mousemove',{item:b});assert.equal(levels(),'0,1','the amount left behind returns to its place in the order');
+    f.graph.emit('mousemove',{});assert.equal(levels(),'0,0');
     f.state.graphView.selectedEdge=f.h.run('edgeKey')(a.getModel());
     f.h.run('applyGraphEdgeDetail')([f.state.graphView.selectedEdge]);
-    assert.deepEqual([...up],[text(a)],'a selected relation keeps its amount readable without the pointer');
-    f.graph.emit('mousemove',{item:b});assert.deepEqual([...up],[text(a),text(b)]);
+    assert.equal(levels(),'2,0','only a selection puts an amount in front of the accounts');
+    f.graph.emit('mousemove',{item:b});assert.equal(levels(),'2,1');
+    f.graph.emit('mousemove',{item:a});assert.equal(levels(),'2,0','hovering the selected relation does not lower its amount');
+    f.graph.emit('mousemove',{item:b});
     f.state.graphView.exportDepth=1;
     f.h.run('applyGraphEdgeDetail')([f.state.graphView.selectedEdge,f.state.graphView.hoveredEdge]);
-    assert.equal(up.size,0,'a picture is exported without raised amounts');
+    assert.equal(levels(),'0,0','a picture is exported without raised amounts');
     f.state.graphView.exportDepth=0;f.state.graphView.selectedEdge=null;
     f.graph.emit('mousemove',{});
-    assert.equal(up.size,0);
+    assert.equal(levels(),'0,0');
     assert.equal(f.snapshot(),before,'raising an amount changes no fact, position or saved choice');
     assert.equal(f.historyCommands,0);
   }finally{f.env.G6.version=version;f.env.window.FundsGraphViewport=previous;}

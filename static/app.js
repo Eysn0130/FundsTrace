@@ -1107,12 +1107,14 @@ function denseEdgeStyle(muted) {
   // An opaque low-contrast stroke avoids alpha accumulation at dense crossings.
   return {stroke:muted?'#3f4854':'#7f8b99',lineWidth:muted?0.75:1.4,strokeOpacity:1,endArrow:muted?false:graphArrow()};
 }
-// The hovered or selected relation's amount is drawn over the other amounts.
+// The hovered relation's amount is drawn over the other amounts. The selected
+// relation's amount is drawn over the accounts as well: hovering leaves what
+// is in front of an account as it is, a selection may change it.
 function raiseGraphEdgeLabel(item, key) {
   const view=state.graphView, raise=window.FundsGraphViewport?.raiseLabel;
   if (!raise || typeof G6==='undefined' || G6.version!=='4.8.19') return;
   const text=(item.getContainer?.()?.get?.('children')||[]).find(shape=>shape.get('name')==='text-shape');
-  if (text) raise(text, !view.exportDepth && (key===view.selectedEdge || key===view.hoveredEdge));
+  if (text) raise(text, view.exportDepth ? 0 : key===view.selectedEdge ? 2 : key===view.hoveredEdge ? 1 : 0);
 }
 function graphInteractionEdgeStyle(model, muted) {
   const style = graphRelationStyle(model, muted), view = state.graphView, key = edgeKey(model);
