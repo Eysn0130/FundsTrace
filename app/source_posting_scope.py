@@ -54,18 +54,38 @@ _OUTCOME_HEADING = re.compile(
 # What opens a cell of a line the source itself adds to its table: a total, a
 # balance, who printed it, a footnote (合 计 人民币, 期末余额, 制表人 张三, 注：).
 # A printed table may space the characters out (期 末 余 额). It must end there,
-# since the cell may name a party (合计科技公司); the times and accounts of a
-# line need no such care (table_import._transaction_row).
+# since the cell may name a party (合计科技公司).
 _SOURCE_LINE = re.compile(re.sub(
     r"(?=[一-鿿])", r"\\s*",
     r"(?:[0-9]+[年月日])*(?:"
     r"(?:借方|贷方|收入|支出|本页|本月|本日|当日|当页|本年|本期|全部|本表|账户|人民币|交易|金额|笔数|余额)*"
     r"(?:合计|总计|小计|累计|共计|发生额|总额|总金额|总收入|总支出|总笔数|交易笔数)"
     r"(?:人民币|借方|贷方|收入|支出|合计|发生额|金额|笔数|数|元|\(?大写\)?)*|"
-    r"(?:期初|期末|上日|上期|上月|昨日|本期|当日|当前|日初|日终|账户|可用)+(?:余额|结余)|承前页|过次页|"
-    r"(?:制表|复核|审核|经办|打印|制单|填表|导出)(?:人员?|员|日期|时间|机构|网点|单位)?|柜员号?|"
+    r"(?:期初|期末|上日|上期|上月|昨日|本期|当日|当前|日初|日终)+(?:账户|可用)?(?:余额|结余)|承前页|过次页|"
+    r"(?:制表|复核|审核|经办|打印|制单|填表|导出)(?:人员?|员|日期|时间|(?:机构|网点|单位)(?=\s*:))?|柜员号?|"
     r"(?:特别|重要|温馨)?(?:说明|提示)|备注|附注|注释|注)(?=$|[\s:(\[【,.、;/]|[0-9])|"
-    r"共\s*[0-9]+(?:笔|条|行|页|项)|以下(?:空白|无|为空)"))
+    r"共\s*[0-9]+(?:笔|条|行|页|项)(?:交易|流水|记录|明细|数据)?(?!\s*[\u4e00-\u9fff])|以下(?:空白|无|为空)"))
+# In a cell that holds a number, a time or an account but no name, a total is
+# told by the word it ends with, whatever period or side it names before it
+# (7月份合计, 转入合计, 一季度发生额共6笔); 余额宝 and 总金库 end otherwise.
+_TOTAL_WORDS = re.compile(
+    r"(?:合计|总计|小计|累计|共计|总额|总数|发生额|笔数|总(?:金额|借方|贷方|收入|支出)|(?:借方|贷方|收入|支出|转入|转出)金额)"
+    r"(?:借方|贷方|收入|支出|发生额|金额|笔数|数|元|大写|共)*$|"
+    r"(?:[期年月日季][初末终]|[上前本当昨今][日月年期页季天]|当前|账面)(?:账户|账面)?(?:余额|结余|结存|结转)$|"
+    r"[承转过接][前上次下]页$|^[本当全][日月年页期季]计$")
+# These tell a line that shows no more of a transaction than a time and a sum.
+# Those ending in a balance also stand for the account a payment was made from
+# (支付宝余额), so such a line must hold its sum.
+_LINE_WORDS = re.compile(
+    r"^(?:制表|复核|审核|经办|打印|制单|填表|导出|操作)(?:人|员|日期|时间|柜员|(?:机构|网点|单位):|(?![一-鿿]))|^柜员|"
+    r"^(?:特别|重要|温馨)?(?:说明|提示|备注|附注|注释|注)(?![一-鿿])|^第[0-9]+页|"
+    r"^以下(?:空白|无|为空)")
+_SUM_WORDS = re.compile(r"(?:余额|结余|结存|金额|汇总|记录数)$")
+_HAN = re.compile(r"[一-鿿]+")
+_CURRENCY_WORDS = re.compile(r"人民币|RMB|CNY|元(?![一-鿿])", re.I)
+_SERIAL_HEADING = re.compile(r"(?:序|编|行|项|笔)[号次数]|no\.?|#", re.I)
+# What stands in place of a time, or writes one, without saying anything else (无, 不详, 2026年7月1日星期三).
+_NO_TIME_WORDS = re.compile(r"[年月日号时分秒点整上中下午晚凌晨早星期周礼拜一二三四五六天]|无|不详|未知|未提供|暂缺|缺失|空白?")
 _NAME_HEADING = re.compile(r"户名|名称|姓名|name", re.I)
 # Any other description is free text (交易说明, 业务描述, 交易内容).
 _DESCRIPTION_HEADING = re.compile(r"说明|描述|内容|description|detail", re.I)
@@ -216,6 +236,11 @@ def _own_outcome(value):
             events[0].start() == 0 and all(event["scope"] in _CURRENT for event in events))
 
 
+def _prose(text):
+    """How many Chinese characters of a cell say something else than a time or its absence."""
+    return sum(map(len, _HAN.findall(_NO_TIME_WORDS.sub("", text))))
+
+
 def _claims(value, row, *, statement_field=True, mention=True, failure_word=True, identifiers=True):
     text = unicodedata.normalize("NFKC", value).replace("\r\n", "\n")
     inherited = None
@@ -357,29 +382,50 @@ class PostingEvidence:
         return frozenset(outcomes), frozenset(others)
 
     @staticmethod
-    def _source_line(row, names, spoken, transaction):
-        """Whether a row that was not booked is a line of the source's own, read whole.
+    def _source_line(row, names, others, shown, typed):
+        """Whether a row that was not booked is a line of the source's own (a total, a footer), read whole.
 
-        ``spoken``: the columns its parties do not write in. Text in the
-        parties' columns alone goes on from the row above, unless it opens like
-        a footnote itself (注：); a footnote usually starts in the first column.
+        ``shown``: what of a transaction its cells show; ``typed``: its columns
+        of a time, an account, a currency or a sum, whose cells hold no name
+        (table_import._row_evidence). ``others``: the columns its parties do
+        not write in. Where nothing settles it the row is no such line: what its
+        note says then changes nothing.
         """
-        def opens(columns):
-            return any(isinstance(raw := table._raw(row[i]), str) and _SOURCE_LINE.match(
-                unicodedata.normalize("NFKC", raw)) for i in columns)
-        filled = [i for i, cell in enumerate(row) if table._text(cell)]
-        if filled and filled[0] and all(i < len(names) and i not in spoken for i in filled):
-            return opens(filled)
-        if transaction is not False:
-            # A row otherwise written as a transaction may pay 共5笔代发 (its party's name).
-            return opens(i for i in filled if i == 0 or i in spoken
-                         and not (transaction and _NAME_HEADING.search(names[i])))
-        return True
+        if "total" in shown:
+            return True
+        if {"time", "account", "direction"} <= shown or {"time", "accounts"} <= shown:
+            return False
+        said = {i: unicodedata.normalize("NFKC", raw).strip() for i, cell in enumerate(row)
+                if isinstance(raw := table._raw(cell), str) and raw.strip()}
+        count = len(shown & {"time", "account", "accounts", "direction", "sum"})
+        for i, text in said.items():
+            words = _CURRENCY_WORDS.sub("", re.sub(r"\s+", "", text))
+            total = any(map(_TOTAL_WORDS.search, _HAN.findall(words)))
+            opens = _SOURCE_LINE.match(text)
+            party = i < len(names) and i not in others
+            name = i < len(names) and _NAME_HEADING.search(names[i])
+            if (i in typed or not i) and not party and not name:
+                if total or (opens or _LINE_WORDS.search(words) or "sum" in shown and _SUM_WORDS.search(words)) and (
+                        typed.get(i) == "time" or count < 3 and "account" not in shown):
+                    return True
+            elif opens and (count < 2 and (not party or not i) or total and not party and not shown & {"account", "direction"}):
+                return True
+        first = min(said, default=None)
+        if first and all(i < len(names) and i not in others for i in said):
+            # Text in the parties' columns alone goes on from the row above,
+            # unless it opens like a footnote itself (注：).
+            return any(map(_SOURCE_LINE.match, said.values()))
+        if first == 0 and "footer" in shown and _prose(said[0]):
+            return not (names and _NAME_HEADING.search(names[0]))
+        # A number or a time gives way to words only in such a line (盖章, 以下无正文).
+        return count < 2 and "account" not in shown and any(
+            _prose(text) > 1 for i, text in said.items()
+            if typed.get(i) == "time" or not i and names and _SERIAL_HEADING.fullmatch(names[0]))
 
     def observe(self, path, header_row, headings, row, number, *, is_header=False, bound_columns=(),
-                booked=False, transaction=None):
-        """``booked``: the row was accepted as a transaction. ``transaction``, for the others: whether its cells
-        show a transaction (True), a total or footer of the source's own (False), or neither (None)."""
+                booked=False, evidence=(frozenset(), {})):
+        """``booked``: the row was accepted as a transaction. ``evidence``, for the others: what of a transaction
+        their cells show, and their typed columns (table_import._row_evidence)."""
         key = (path, header_row)
         fields = self.sections.get(key)
         if fields is None:
@@ -398,8 +444,8 @@ class PostingEvidence:
         # other row the parties' columns are not read, also where the row
         # cannot be booked or only continues a note wrapped from the row above.
         entry = (not self.notes and header_row is not None and not is_header
-                 and (booked or not self._source_line(row, names, others, transaction)))
-        shown = entry and (booked or transaction is True)
+                 and (booked or not self._source_line(row, names, others, *evidence)))
+        shown = entry and (booked or len(evidence[0] - {"footer"}) > 1)
         for i,cell in enumerate(row):
             if entry and i not in outcomes and i not in others:
                 continue

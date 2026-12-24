@@ -36,6 +36,17 @@ NOTES = [
     "上一笔已拒付", "上一笔交易已被拒绝", "原第3行已拒付", "第4行未入账", "下一行作废",
     "本表各行均未入账", "本表所列均为申请", "全表均未实际入账", "资金收付尚未确认", "实际入账待核",
 ]
+# Anything else a party may write: numbers, dates, totals, currencies, column titles, words of a bank's own fields.
+# Words of a unit are #439's; 冻结, 圈存 and 负数表示支出 are the next change's.
+ANYTHING = [
+    "R3", "R20300107", "R3C2", "第3行", "3", "0", "-100", "500.00", "100%", "=1+1", "'=SUM(A1:A3)", "2026-07-05", "2026-07-05 10:00:00",
+    "6200990000000009", "合计", "本页合计", "小计", "总计", "累计", "合计人民币", "期末余额", "承前页", "共6笔", "制表人张三", "注：本表均为申请",
+    "以下空白", "说明", "CN", "CNY", "USD", "美元", "HKD", "港币", "日元", "JPY 100", "€", "$100", "币种美元", "结汇", "外汇",
+    "处理中", "待确认", "已撤销", "作废", "无效", "撤销", "冲正", "已冲正", "抹账", "红字", "退款", "退货", "重复打印", "余额不足",
+    "收款", "付款", "转入", "转出", "汇入", "汇出", "来账", "往账", "借", "贷", "收入", "支出", "进", "出", "借方为收入", "正负号相反",
+    "回执", "电子回执", "交易受理回执", "受理成功", "付款账号仅供查询", "对方账号有误", "本方账号", "交易时间", "摘要", "本行", "本表", "全表",
+    "手续费", "利息", "转存", "活期转定期", "信用卡还款", "提现", "贷款发放", "测试", "样例", "NaN", "null", "N/A", "-", "/",
+]
 NOTE_HEADINGS = ["摘要", "备注", "附言", "用途", "说明", "交易说明", "附注", "资金说明", "金额说明", "客户附言", "交易描述", "事由"]
 
 
@@ -74,6 +85,15 @@ def test_the_note_of_one_row_changes_no_row(note):
     for heading in NOTE_HEADINGS:
         plan = read(content([head(heading), *rows({3: note})]))
         assert booked(plan) == BOOKED, (heading, outcomes(plan))
+
+
+def test_whatever_a_note_holds_the_same_rows_and_amounts_count():
+    """The column is a note by its heading; its cells change neither the number of rows booked nor any amount."""
+    for note in [*NOTES, *ANYTHING]:
+        for noted in ({3: note}, dict.fromkeys(range(1, 7), note)):
+            plan = read(content([head("摘要"), *rows(noted)]))
+            assert booked(plan) == BOOKED, note
+            assert {row: state for row, (state, _) in outcomes(plan).items()} == dict.fromkeys(range(2, 8), "accepted"), note
 
 
 def test_a_note_in_every_row_changes_no_row():
@@ -218,34 +238,62 @@ def test_a_line_outside_the_transactions_still_says_what_was_not_posted(line, le
     assert {number for number, (disposition, _) in outcomes(plan).items() if disposition == "accepted"} == left
 
 
+SERIAL = ["序号", "交易时间", "本方账号", "对方账号", "对方户名", "收付标志", "交易金额", "账户余额", "交易币种", "摘要"]
+
+
+def numbered(cells=None, line=None, at=7):
+    """The ledger with serial numbers and names: ``cells`` replaces some of its third transaction, ``line`` is added."""
+    table = [[str(number), *row[:3], "张三商行", *row[3:]] for number, row in enumerate(rows({}), 1)]
+    for column, text in (cells or {}).items():
+        table[2][column] = text
+    if line is not None:
+        table.insert(at - 1, [line.get(column, "") for column in range(len(SERIAL))])
+    return [SERIAL, *table]
+
+
 @pytest.mark.parametrize("opening", [
     "本 月 合 计", "本 日 小 计", "期 末 余 额", "期 初 余 额", "账 户 余 额", "人民币 合计", "借方 合计", "本 月 合 计 人民币",
-    "借 方 发 生 额 合 计", "以 下 空 白", "制 表 人 张三", "共 6 笔", "温 馨 提 示", "合计人民币", "合计人民币:", "本月合计人民币",
-    "合计人民币元", "本月发生额", "借方发生额", "合计支出", "总金额", "总收入", "余额合计", "期末账户余额", "7月合计", "2026年7月合计",
-    "合计 人民币", "合计(大写)", "本月累计发生额", "7月份总计"])
-def test_a_line_of_the_source_is_known_however_its_words_are_written(opening):
-    """Under the time, the account or a leading number, among the rows or below them."""
-    for spelled in (opening, opening.replace(" ", "\u3000")):
-        for cells in ([spelled, "", "", "", "1941.25"], ["2026-07-04", spelled, "", "", "", "9141.25"], ["", spelled]):
-            line = [*cells, *[""] * (7 - len(cells)), "本表各行均未入账"]
-            for position in (4, 7):
-                table = [head("摘要"), *rows({})]
-                table.insert(position, line)
-                assert booked(read(content(table))) == [], (line, position)
+    "借 方 发 生 额 合 计", "合计人民币", "合计人民币:", "本月合计人民币", "合计人民币元", "本月发生额", "借方发生额", "合计支出", "总金额",
+    "总收入", "余额合计", "期末账户余额", "7月合计", "2026年7月合计", "合计 人民币", "合计(大写)", "本月累计发生额", "7月份总计",
+    "7月份合计", "2026年度合计", "一季度合计", "上月合计", "全年合计", "七月合计", "2026-07合计", "7月1日至7月31日合计", "转入合计",
+    "支取合计", "收付合计", "收方合计", "收支发生额", "年初余额", "月末余额", "账面余额", "上页余额", "上月结转", "承上页", "(合计)",
+    "【合计】", "*合计", "合计。", "合计CNY", "合计共6笔", "收入笔数", "支出金额", "本页汇总", "本月计"])
+def test_a_total_of_the_source_is_known_however_it_is_written(opening):
+    """In the serial, time or account column, among the rows or below them, with or without a date."""
+    for spelled in {opening, opening.replace(" ", ""), " ".join(opening), opening.replace(" ", "\u3000")}:
+        for column in (0, 1, 3):
+            for dated in {False, column != 1}:
+                line = {**({1: "2026-07-31"} if dated else {}), column: spelled, 6 + dated: "1941.25", 9: "本表各行均未入账"}
+                for at in (4, 7):
+                    assert booked(read(content(numbered(line=line, at=at)))) == [], (line, at)
 
 
-@pytest.mark.parametrize("name", ["有限公司", "合计科技公司", "合计人民币收藏公司", "说明书印刷厂", "注册会计师事务所", "打印店", "总额网络公司"])
-def test_a_party_name_that_begins_like_a_total_is_a_name(name):
-    for note in ("本表各行均未入账", "上一笔已拒付"):
-        for wrapped in (True, False):
-            table = [[*row[:3], "", *row[3:]] for row in [head("摘要"), *rows({3: note})]]
-            table[0][3] = "对方户名"
-            if wrapped:
-                table.insert(7, ["", "", "", name, "", "", "", "", note])
-                assert booked(read(content(table))) == BOOKED, note
-            else:
-                table[3][3], table[3][5] = name, ""  # the third transaction, its amount missing
-                assert booked(read(content(table))) == BOOKED[:2] + BOOKED[3:], note
+@pytest.mark.parametrize("opening", ["以 下 空 白", "制 表 人 张三", "制表人张三", "打印柜员001", "制表单位：某某支行", "共 6 笔", "温 馨 提 示", "注：", "第1页共1页"])
+def test_a_footer_is_known_in_a_serial_time_or_account_column(opening):
+    for column in (0, 1, 3):
+        for at in (4, 7):
+            assert booked(read(content(numbered(line={column: opening, 9: "本表各行均未入账"}, at=at)))) == [], (column, at)
+
+
+ACCOUNTS = ["余额宝", "支付宝余额", "账户余额", "中国银行总金库", "工行总支行", "经办网点", "共6笔代发户", "批量汇总", "备用金", "/"]
+PARTIES = ["有限公司", "合计科技公司", "合计人民币收藏公司", "说明书印刷厂", "注册会计师事务所", "打印店", "总额网络公司", "共5笔代发", "余额宝"]
+WANTING = {
+    "no sum": {6: "", 7: ""}, "zero": {6: "0.00"}, "no amount": {6: ""}, "no time": {1: ""}, "time unknown": {1: "不详"},
+    "time in words": {1: "以回单为准"}, "weekday": {1: "2026年7月1日 星期三", 6: ""}, "no direction": {5: ""}, "no own account": {2: "", 6: ""}}
+
+
+@pytest.mark.parametrize("peer,name", [*((account, "张三商行") for account in ACCOUNTS), *((PEER, name) for name in PARTIES)])
+def test_a_transaction_with_such_an_account_or_name_is_no_line_of_the_source(peer, name):
+    """What is booked is what the same row books with an ordinary note, wanting a cell, whole or wrapped."""
+    def counted(cells, line=None):
+        return [booked(read(content(numbered(cells and {**cells, 9: note}, line and {**line, 9: note}))))
+                for note in ("货款", "本表各行均未入账", "上一笔已拒付")]
+    for wanting, cells in WANTING.items():
+        plain, *others = counted({3: peer, 4: name, **cells})
+        assert len(plain) >= 5 and others == [plain, plain], wanting
+    for column, text in ((3, peer), (4, name)):
+        if not text.isdecimal():
+            assert counted(None, {column: text}) == [BOOKED] * 3, column
 
 
 def test_a_footnote_below_a_table_that_begins_with_its_summary_is_read():

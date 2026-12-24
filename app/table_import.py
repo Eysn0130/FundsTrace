@@ -2787,46 +2787,35 @@ _TOTAL_REASONS = frozenset((table_structure_reading.TOTAL_REASON, table_structur
 
 
 _HAN = re.compile(r"[一-鿿]")
-# Words of a total, a balance or a footnote. No time, account or currency holds them.
-_OWN_LINE_WORDS = re.compile(r"合计|总计|小计|共计|累计|总[额金收支笔]|发生额|余额|结余|承前|过次|以下空白|"
-                             r"制表|制单|填表|复核|审核|经办|打印|导出|柜员|说明|提示|备注|附注|注释|^注|共[0-9]+[笔条行页项]")
-# What stands in a time cell without telling a time (无, 不详, 2026年7月1日星期三).
-_NO_TIME_WORDS = re.compile(r"[年月日号时分秒点整上中下午晚凌晨早星期周礼拜一二三四五六天]|无|不详|未知|未提供|暂缺|缺失|空白?")
+_WRITTEN_DATE = re.compile(r"[12][0-9]{3}\D?[01]?[0-9]\D?[0-3]?[0-9]")
+_ACCOUNT_FIELDS = ("self_account", "self_card", "counter_account", "counter_card", "payer_account", "payee_account")
+_SUM_FIELDS = ("amount", "income_amt", "expense_amt", "balance")
 
 
-def _transaction_row(row, candidates, reason):
-    """Whether a row not booked is a transaction all the same: True, False (the source's own total or footer),
-    or None where it does not show.
+def _row_evidence(row, candidates, reason):
+    """What a row not booked shows of a transaction, and its typed columns by what they hold.
 
-    A total or footer says so in the time or account it leaves unused
-    (本月合计, 制表人 张三). A transaction lacks one of its cells or writes it
-    unreadably, so two of the others show it: its time, an account, its
-    direction, a sum or balance. 共6笔 under the amount is none of these.
-    A line read as a footer opens with words of its own; without them it may
-    be the last transaction's name, clock or note wrapped onto another line.
+    A transaction lacks one of its cells or writes it unreadably; the others
+    still show it: "time", "account" ("accounts" for two), "direction", "sum".
+    共6笔 under the amount is none of these. "total" and "footer" say how the
+    parser read the row; a last transaction's wrapped name, clock or note is
+    read as a footer too. source_posting_scope.PostingEvidence._source_line judges.
     """
     def cells(*fields):
-        return [cell for field in fields for item in candidates.get(field, ()) if item.get("index") is not None
-                and _text(cell := _value(row, item))]
-
-    def prose(cell):
-        return len(_HAN.findall(_NO_TIME_WORDS.sub("", _text(cell))))
-    if reason in (table_structure_reading.TOTAL_REASON, table_structure_reading.SUMMARY_ROW_REASON) or any(
-            _OWN_LINE_WORDS.search(re.sub(r"\s+", "", _enum(cell))) for cell in cells(
-                "trade_time", "self_account", "self_card", "counter_account", "counter_card", "payer_account",
-                "payee_account", "currency")):
-        return False
-    if reason == table_structure_reading.FOOTER_REASON:
-        return False if row and prose(row[0]) else None
-    shown = (any(_time(cell) is not None for cell in cells("trade_time")),
-             any(not _HAN.search(_text(cell)) for cell in cells(
-                 "self_account", "self_card", "counter_account", "counter_card", "payer_account", "payee_account")),
-             any(_enum(cell) in _IN | _OUT for cell in cells("direction")),
-             any(re.search(r"[0-9]", text := _text(cell)) and not _HAN.search(text) for cell in cells(
-                 "amount", "income_amt", "expense_amt", "balance")))
-    if sum(shown) >= 2:
-        return True
-    return False if any(prose(cell) >= 2 for cell in cells("trade_time")) else None
+        return {item["index"]: text for field in fields for item in candidates.get(field, ())
+                if item.get("index") is not None and (text := _text(_value(row, item)))}
+    typed = {item["index"]: kind for kind, fields in (
+        ("sum", _SUM_FIELDS), ("currency", ("currency",)), ("account", _ACCOUNT_FIELDS), ("time", ("trade_time", "time_part")))
+             for field in fields for item in candidates.get(field, ()) if item.get("index") is not None}
+    accounts = {text for text in cells(*_ACCOUNT_FIELDS).values() if re.search(r"[0-9]", text) and not _HAN.search(text)}
+    shown = {name for name, told in (
+        ("total", reason in (table_structure_reading.TOTAL_REASON, table_structure_reading.SUMMARY_ROW_REASON)),
+        ("footer", reason == table_structure_reading.FOOTER_REASON),
+        ("time", any(_time(text) is not None or _WRITTEN_DATE.search(text) for text in cells("trade_time").values())),
+        ("account", accounts), ("accounts", len(accounts) > 1),
+        ("direction", any(_enum(text) in _IN | _OUT for text in cells("direction").values())),
+        ("sum", any(re.search(r"[0-9]", text) and not _HAN.search(text) for text in cells(*_SUM_FIELDS).values()))) if told}
+    return frozenset(shown), typed
 
 
 def _total_word_cell(row, candidates, says=table_structure_reading.total_cell):
@@ -12208,7 +12197,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 posting_evidence.observe(sheet["path"], section, headers, row, index, is_header=index == section,
                                         bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())),
                                         booked=(booked := disposition == "accepted"),
-                                        transaction=True if booked else _transaction_row(row, candidates, reason))
+                                        **({} if booked else {"evidence": _row_evidence(row, candidates, reason)}))
             plan["records"].append(record)
             if sign_reading and (not interpreted or sum(map(_cell_present, row or ())) <= 2):
                 sign_notes = [*sign_notes, *(_text(cell) for cell in row or () if _cell_present(cell))]
