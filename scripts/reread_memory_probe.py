@@ -215,6 +215,10 @@ def main():
                                                    params={"expected_batch_id": str(receipt)}).status_code)
     duck["run"] = False
     monitor.join()
+    # A step may leave the case's tracing to be redrawn in the background: exiting under it aborts the process.
+    for thread in threading.enumerate():
+        if thread.name.startswith("trace-refresh"):
+            thread.join()
     if os.environ.get("RR_DIGEST", "1") == "1":
         Path(os.environ.get("RR_DIGEST_FILE", str(ROOT / f"digest-{step}.json"))).write_text(json.dumps(digest(), indent=1, sort_keys=True))
 

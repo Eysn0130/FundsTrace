@@ -86,6 +86,7 @@
       autoRoutes: map(source.autoRoutes, autoRoute),
     };
     if (['auto', 'force', 'structural', 'dagre', 'partition'].includes(source.layout)) result.layout = source.layout;
+    if (['LR', 'TB'].includes(source.layoutDirection)) result.layoutDirection = source.layoutDirection;
     if (['quadratic', 'line', 'polyline'].includes(source.edgeType)) result.edgeType = source.edgeType;
     if (Array.isArray(source.edgeLabels)) result.edgeLabels = [...new Set(source.edgeLabels.filter(value => ['money', 'time', 'summary', 'currency'].includes(value)))];
     for (const key of ['showIds', 'showPhotos']) if (typeof source[key] === 'boolean') result[key] = source[key];

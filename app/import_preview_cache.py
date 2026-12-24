@@ -62,8 +62,18 @@ def stamp(parsed):
     encoded = import_staging._encode_value(metadata)
     if len(encoded) > 16 * 1024 * 1024:
         return None
-    digest = hashlib.sha256(encoded)
     path = store._con.execute("pragma database_list").fetchone()[2]
+    content, same_file = _read_scratch(path)
+    # exFAT, FAT32 and network volumes round a fresh file's times when it reaches the disk
+    # and may number the same file anew: there the bytes themselves say whether it changed.
+    if not same_file and _read_scratch(path)[0] != content:
+        raise ValueError("preview scratch changed while reading")
+    return hashlib.sha256(encoded + content).digest()
+
+
+def _read_scratch(path):
+    """(digest of the scratch file, whether its number, size and time stayed the same while it was read)."""
+    digest, size = hashlib.sha256(), 0
     descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     with os.fdopen(descriptor, "rb") as stream:
         before = os.fstat(stream.fileno())
@@ -71,12 +81,13 @@ def stamp(parsed):
             raise ValueError("invalid preview scratch file")
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
+            size += len(block)
         after = os.fstat(stream.fileno())
         current = os.stat(path, follow_symlinks=False)
-        if ((before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)
-                or (before.st_dev, before.st_ino) != (current.st_dev, current.st_ino)):
-            raise ValueError("preview scratch changed while reading")
-    return digest.digest()
+    if size != before.st_size or size != after.st_size or size != current.st_size or not stat.S_ISREG(current.st_mode):
+        raise ValueError("preview scratch changed while reading")
+    return digest.digest(), (before.st_mtime_ns == after.st_mtime_ns
+                             and (before.st_dev, before.st_ino) == (current.st_dev, current.st_ino))
 
 
 def key(session, profile, overrides):

@@ -428,7 +428,40 @@ def test_small_visible_selection_does_not_materialize_the_full_wide_book():
             (1, 1, 'SYN-both', '', ''), (1, 2, 'SYN-ledger', '', ''), (2, 3, 'SYN-other', '', '')""")
         conn.execute("create table flow_source_card_projection(case_id integer, flow_id bigint, self_card varchar)")
         conn.execute("create table resolved_endpoints(case_id integer, flow_id bigint, role varchar, entity_id varchar)")
-        source_ledger.install_visible_view(conn, "select f.* from source_effective_flows f")
+        source_ledger.install_visible_view(conn, """select f.*,c.self_card self_source_card from source_effective_flows f
+            left join flow_source_card_projection c on c.case_id=f.case_id and c.flow_id=f.id""")
         rows = conn.execute("""select id, source_counter_account, length(payload) from effective_visible_flows
             where case_id = 1 and id in (select unnest(?::bigint[])) order by id""", [[1, 2, 3, 4]]).fetchall()
         assert rows == [(1, "SYN-both", 1028), (2, "SYN-ledger", 1028), (4, "", 1028)]
+
+
+def test_only_the_records_a_read_names_are_looked_up(database, make_case):
+    """A few rows of a large case are explained without a walk through every record it was imported from."""
+    import random
+
+    draw = random.Random(3)
+    cid, foreign = make_case('SYN named records'), make_case('SYN foreign records')
+    records = []
+    for case, source, members, count in ((cid, 'SYN-B', 2, 9000), (cid, 'SYN-A', 2, 50), (cid, 'SYN-C', 1, 5), (foreign, 'SYN-D', 1, 50)):
+        database.x("""insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,row_kind,parser_version,mapping_json,sheet)
+            values (?,?,'SYN.csv','',1,'append','table_record','SYN','{}','')""", [source, case])
+        database.x("""insert into import_records(case_id,source_id,record_no,member_path,source_row,record_key,disposition,reason_code,details_json)
+            select ?,?,n*7-20,'SYN-'||n%?,n,'','imported','','{}' from range(?) r(n)""", [case, source, members, count])
+        database.x("""insert into flow_sources(case_id,source_id,source_row,flow_id,disposition)
+            select case_id,source_id,record_no,abs(record_no)%977,'imported' from import_records where source_id=? and source_row%3>0""", [source])
+        flows = {row['source_row']: row['flow_id'] for row in database.q_raw('select source_row,flow_id from flow_sources where source_id=?', [source])}
+        records += [(case, source, row['record_no'], row['member_path'], flows.get(row['record_no'])) for row in database.q_raw(
+            'select record_no,member_path from import_records where source_id=?', [source])]
+    paths = [('SYN-A', 'SYN-1'), ('SYN-B', 'SYN-1'), ('SYN-C', 'SYN-0'), ('SYN-D', 'SYN-0'), ('SYN-NONE', 'SYN-0')]
+    sizes = []
+    for turn in range(12):
+        ids = set(draw.sample(range(990), draw.choice((0, 1, 40))))
+        members = set(draw.sample(paths, draw.choice((0, 0, 1, 2)))) | set(paths[:2] if turn == 0 else ())
+        originals = {(source, number) for _, source, number, _, _ in draw.sample(records, draw.choice((0, 3)))} | {('SYN-A', 10**12)}
+        expected = sorted((source, number) for case, source, number, member, flow_id in records if case == cid
+                          and (flow_id in ids or (source, member) in members or (source, number) in originals))
+        pages = list(source_ledger._named_pages(database.con(), cid, ids, members, originals))
+        assert [(source, number) for source, numbers in pages for number in numbers] == expected
+        assert all(0 < len(numbers) <= 4096 for _, numbers in pages)
+        sizes.append(len(expected))
+    assert max(sizes) > 4500 and len(set(sizes)) > 4, sizes

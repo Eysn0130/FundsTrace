@@ -5,7 +5,9 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import stat
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -414,3 +416,83 @@ db._con.close();db._con=None
     assert second.returncode == 0, second.stderr
     assert 'synthetic restart verified' in second.stdout
     assert {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (data/'uploads').glob('*') if p.is_file()} == original_hashes
+
+
+class Volume:
+    """What os.stat and os.fstat tell of a scratch file on a volume that rounds times or renumbers files."""
+
+    def __init__(self, monkeypatch, *, seconds=0, renumbers=False):
+        self.calls, self.on_call = 0, None
+        real_stat, real_fstat = os.stat, os.fstat
+
+        def told(value):
+            fields = {name: getattr(value, name) for name in ("st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns")}
+            self.calls += 1
+            if seconds and self.calls % 3 != 1:
+                fields["st_mtime_ns"] -= fields["st_mtime_ns"] % (seconds * 10 ** 9) + 1
+            if renumbers:
+                fields["st_ino"] += self.calls
+            if self.on_call:
+                self.on_call(self.calls)
+            return SimpleNamespace(**fields)
+
+        def scratch(path):
+            return "funds-trace-plan-" in str(path)
+
+        def fstat(number):
+            value = real_fstat(number)
+            return told(value) if stat.S_ISREG(value.st_mode) else value
+        monkeypatch.setattr(cache.os, "fstat", fstat)
+        monkeypatch.setattr(cache.os, "stat", lambda path, **options: (
+            told(real_stat(path, **options)) if scratch(path) else real_stat(path, **options)))
+
+
+def scratch_of(parsed):
+    return Path(parsed[0].attrs["table_plan"]["_plan_store"]._con.execute("pragma database_list").fetchone()[2])
+
+
+@pytest.mark.parametrize("volume", [{"seconds": 2}, {"renumbers": True}, {"seconds": 2, "renumbers": True}])
+def test_a_volume_with_coarse_times_or_unstable_numbers_keeps_the_preview(client, make_case, monkeypatch, volume):
+    cid = make_case("Synthetic preview on another volume")
+    with monkeypatch.context() as other:
+        seen = Volume(other, **volume)
+        v = standalone_preview(client, cid, standalone_content("csv"), "synthetic.csv")
+        assert seen.calls and cache._slot is not None
+        other.setattr(imports, "_parse", no_parse)
+        job = complete(client, cid, v)
+    assert job["stage"] == "done" and job["result"]["ok"] == 2
+
+
+@pytest.mark.parametrize("volume", [{}, {"seconds": 2, "renumbers": True}])
+def test_a_scratch_file_that_did_change_is_still_refused(client, database, make_case, monkeypatch, volume):
+    cid = make_case("Synthetic changed scratch")
+    v = standalone_preview(client, cid, standalone_content("csv"), "synthetic.csv")
+    parsed = cache._slot[1]
+    path = scratch_of(parsed)
+    original = path.read_bytes()
+
+    def flip(call):
+        # The same length, between the two readings of one check.
+        if call == 3:
+            path.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+    with monkeypatch.context() as other:
+        seen = Volume(other, **(volume or {"renumbers": True}))
+        seen.on_call = flip
+        with pytest.raises(ValueError, match="changed while reading"):
+            cache.stamp(parsed)
+        path.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+        before = snapshot(database, cid)
+        failed = complete(client, cid, v)
+    assert failed["stage"] == "error" and failed["error_code"] == "import_integrity_failed"
+    assert snapshot(database, cid) == before
+
+
+def test_a_scratch_file_cut_while_it_is_read_is_refused(client, make_case, monkeypatch):
+    cid = make_case("Synthetic cut scratch")
+    standalone_preview(client, cid, standalone_content("csv"), "synthetic.csv")
+    parsed = cache._slot[1]
+    path = scratch_of(parsed)
+    seen = Volume(monkeypatch)
+    seen.on_call = lambda call: call == 1 and os.truncate(path, path.stat().st_size - 4096)
+    with pytest.raises(ValueError, match="changed while reading"):
+        cache.stamp(parsed)

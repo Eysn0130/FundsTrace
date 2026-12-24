@@ -1,6 +1,7 @@
 """Ordinary two-ledger review cards, with synthetic originals and a local stand-in."""
 from datetime import date
 import json
+import time
 
 import pytest
 
@@ -91,6 +92,29 @@ def _runtime(local, monkeypatch, choice="R2", reviewed=None):
 def _refresh(client, cid, anchor, opened):
     return client.get(f"/api/context/{anchor}", params={"case_id": cid, "review": True},
                       headers={"X-FundsTrace-Review": opened["review"]["token"]})
+
+
+def test_a_models_answer_has_the_steps_it_reaches_decided_again_at_once(client, database, make_case, local, monkeypatch):
+    """The queue enters ``tracing.following`` before its transaction: the case never waits for the background."""
+    from app.services import tracing
+    cid, anchor, _, _ = _books(client, make_case)
+    [row] = database.q_raw("select payer_account,payee_account from flows where id=?", [anchor])
+    for account in row.values():
+        client.post("/api/main-accounts", json={"case_id": cid, "account": account}).raise_for_status()
+    client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [anchor], "direction": "target", "x": 5}).raise_for_status()
+    before = client.get("/api/graph", params={"case_id": cid}).json()
+    assert before["trace_stale"] is False
+    asked, differ, seen = [], tracing._differ, []
+    monkeypatch.setattr(tracing, "refresh_later", asked.append)
+    monkeypatch.setattr(tracing, "_differ", lambda *args, **kwargs: seen.append(differ(*args, **kwargs)) or seen[-1])
+    _runtime(local, monkeypatch)
+    review(client, cid, anchor)
+    assert _settled(client, cid, "pair")["outcome"] == "adopted"
+    deadline = time.monotonic() + 60
+    # The receipt commits with the answer; the steps follow it.
+    while ((after := client.get("/api/graph", params={"case_id": cid}).json())["trace_stale"] or not seen) and time.monotonic() < deadline:
+        time.sleep(.05)
+    assert (asked, after["trace_stale"], after["analysis_revision"] != before["analysis_revision"]) == ([], False, True)
 
 
 def test_ordinary_card_cites_two_original_rows_and_user_can_override(client, database, make_case, local, monkeypatch):

@@ -924,7 +924,7 @@ def _provenance_metadata(provenance, filename, mode, rows, *, _row_refs=None):
     suffix = (Path(filename).suffix.lower() or ".csv") if isinstance(filename, str) else ""
     if table_source and suffix == ".dat":
         suffix = ".txt"  # DAT is read as text when its encoding and delimiter are certain.
-    if table_source and suffix in {".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm", ".docx"}:
+    if table_source and suffix in {".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm", ".docx", ".pdf"}:
         # A workbook is read by its leading bytes and keeps its real name; the
         # parser version records the reading (BIFF or XLSX) that name stands for.
         suffix = ".xls" if source["parser_version"] in table_import.XLS_READER_PROFILES else ".xlsx"
