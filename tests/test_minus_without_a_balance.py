@@ -167,6 +167,22 @@ def test_a_row_of_a_reversal_is_not_taken_back(why, like):
     assert _back(rows, len(rows))[0][1] is False, why
 
 
+@pytest.mark.parametrize("refund", [_row(5, B, "20.00", "进", text="退款"), _row(5, B, "-20.00", "出", text="退款")])
+def test_a_payment_a_refund_gave_back_is_not_taken_back_again(refund):
+    paid, minus = _row(4, B, "20.00", "出"), _row(6, B, "-20.00", "出")
+    assert _back([*PLAIN, _row(3, C, "5.00", "出"), paid, refund, minus], 6) == [(None, False)]
+    # Another payment like it is still there to be taken back.
+    read = _read([*PLAIN, _row(3, B, "20.00", "出"), paid, refund, minus])
+    assert read[6][1] == "in" and read[6][2]["possible_reversal_pair"] == "4"
+
+
+def test_two_prints_of_a_minus_share_what_the_balances_show_of_one():
+    # Beside the first print the balances fall by the amount; the second ends the table.
+    rows = [_row(1, C, "1.00", "出", "120.00"), _row(2, B, "20.00", "出", "100.00", "SYN-1"), _row(3, B, "-20.00", "出", number="SYN-2"),
+            _row(4, C, "1.00", "出", "79.00", "SYN-3"), _row(5, C, "2.00", "进", "81.00", "SYN-4")]
+    assert _back([*rows, *rows[1:3]], 3, 7) == [("out", False)] * 2
+
+
 @pytest.mark.parametrize("why,first,ways", [
     ("one without a time", _row("", C, "50.00", "进"), [None] * 3),
     ("a later one does", _row(20, C, "50.00", "进"), ["in"] * 3),

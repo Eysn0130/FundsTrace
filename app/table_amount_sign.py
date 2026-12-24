@@ -1504,18 +1504,36 @@ def _likes(ledger, spent):
     return likes
 
 
-def _takes_back(fact, likes, signs):
-    """The row a minus takes back where no balance says how the money moved: the last one up to it of its flag and
-    amount and of the same party, one that names it first, in a table that writes most rows of that flag without a
-    minus. It is taken out of ``likes``: nothing else takes it back."""
-    rows = likes.get((fact["flag"], fact["amount"]), ())
-    if signs[fact["flag"], "+"] > signs[fact["flag"], "-"]:
-        end = bisect_right(rows, fact["time"], key=lambda other: other["time"])
-        for alike in (_same_party, _one_party):
-            for index in range(end - 1, -1, -1):
-                if alike(rows[index], fact):
-                    return rows.pop(index)
+def _last_like(fact, rows):
+    """Take out of ``rows`` the last one up to ``fact`` and of its party, one that names it first."""
+    end = bisect_right(rows, fact["time"], key=lambda other: other["time"])
+    for alike in (_same_party, _one_party):
+        for index in range(end - 1, -1, -1):
+            if alike(rows[index], fact):
+                return rows.pop(index)
     return None
+
+
+def _takes_back(fact, likes, signs):
+    """The row a minus takes back where no balance says how the money moved: the last like it of its flag and
+    amount, in a table that writes most rows of that flag without a minus. Nothing else takes it back."""
+    if signs[fact["flag"], "+"] <= signs[fact["flag"], "-"]:
+        return None
+    return _last_like(fact, likes.get((fact["flag"], fact["amount"]), ()))
+
+
+def _refunded(ledger, likes):
+    """The rows of ``likes`` that a row saying it is a refund gives back, each taken out of them: a minus beside
+    the row's own flag, or money the other way."""
+    given = defaultdict(list)
+    for fact in sorted((fact for fact in ledger if fact["flag"] and fact["time"] and (fact["held"] or fact["refund"])),
+                       key=lambda fact: (fact["time"], fact["row"])):
+        flag = fact["flag"] if fact["sign"] == "-" else _turned(fact["flag"])
+        if (back := _last_like(fact, likes.get((flag, fact["amount"]), ()))) is not None:
+            given[flag, fact["amount"]].append(back)
+    for rows in given.values():
+        rows.sort(key=lambda fact: (fact["time"], fact["row"]))
+    return given
 
 
 def flag_outcomes(books, proven, paired, taken, spent=(), folded=()):
@@ -1602,6 +1620,7 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=()):
                           if not fact["held"] and (fact["path"], fact["row"]) not in paired)
         until = None if balanced or not stated_out else _spelled(firsts, printed)
         likes, turns = _likes(firsts, spent), {flag: _turns(firsts, flag) for flag in ("in", "out")}
+        refunded = _refunded(firsts, likes)
         for fact in ledger:
             key = fact["path"], fact["row"]
             if key not in proved or copies.get(key) in proved:
@@ -1632,6 +1651,8 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=()):
                 direction = None
                 if not turns[fact["flag"]] and not back.get("status_unknown"):
                     direction, taken[key] = (_turned(fact["flag"]), "explicit_direction"), back["row"]
+            elif bare and _takes_back(fact, refunded, printed) is not None:
+                direction = None  # A refund that says so gave that row back: this may be it once more, or a payment.
             elif (not peers and not fact["held"] and fact["status"] == DECIDED
                   and (notation or stated_out and fact["flag"] == "out"
                        and not proofs["out", True]["in"] and not (balanced and fact["amount"] in paid))):
@@ -1870,7 +1891,8 @@ def decide(facts, unlocated):
         for fact in ledger if len(balances) > 1 else ():
             key = fact["path"], fact["row"]
             if key in taken and min(balances) <= fact["time"] <= max(balances):
-                (final if key in final else fallback)[key] = ("question", "negative_amount")
+                (final if key in final else fallback)[key] = (
+                    "question", CONFLICT if fact["flag"] == "in" else "negative_amount")
                 del taken[key]
 
     def changed(outcomes):
