@@ -34,7 +34,7 @@
         canWrite,
         caseId: String(context.caseId), name, generation: context.generation, signal: controller.signal, resume,
         acquire: async (id, surface) => {
-          if (!canWrite()) throw new Error('当前案件不可编辑，请重新打开');
+          if (!canWrite()) throw Object.assign(new Error('当前案件不可编辑，请重新打开'), { code: 'case_not_editable' });
           return window.FundsImportWorkflow.acquireExternal(context, id, surface);
         },
         release: (id, jobId, rejected) => window.FundsImportWorkflow.releaseExternal(context, id, jobId, rejected),
