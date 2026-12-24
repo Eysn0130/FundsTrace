@@ -32,7 +32,9 @@
 | 追踪核对的两条方向线 | `contextFundsMarkup` | `/api/context/edge` 的 `directional_funds.booked` | `trace_review._lines`，与连线标签相等 |
 | 追踪核对的总额、净值 | `renderContextLines` | `directional_funds.totals` | 两条方向线按币种相加、相减 |
 | 账户资料的收支 | 节点侧栏 | `/api/accounts/{账户}/profile` | 整个案件的合计，画布只放一部分流水时会大于节点 |
+| 路径各跳的金额、笔数 | 图内找路径 | `/api/canvas/investigation/paths` 的 `steps[].amount`、`count` | 按币种分开，计这条关系上有记录的各笔。一笔计入另一连线时，这里仍写出它的金额，所以各跳不能相加 |
 | 工作簿“资金统计”“追踪流水”“待调取账号” | 导出 | `_tracked_workbook`、`_pending_accounts` | 与整张画布相等 |
+| 导出网页、图片、PDF 上的连线和节点文字 | `collectGraphSnapshot` | 同画布 | 取画布上写出的字，不重算。计入另一连线的，网页上悬停时说明计在哪条 |
 
 时间窗口的起止都包含在内。结束时间只写日期时，算到当天最后一刻。流水查询、筛选图、时间窗口和路径查找取法相同。
 
@@ -49,6 +51,7 @@
 - 打开时先把整个窗口在内存里计一遍，与窗口图逐项比较。不一致就不用内存结果，各帧改为逐帧查库，并记入日志。这项自检只比整个窗口，中途各时刻由下面的用例守护。
 - 每一帧都核对案件修订、画布成员和未决的追踪步骤。导入、撤回、认定、上图、移出或作出追踪决定之后，已读出的内容作废，重新读取。
 - 播放期间账户的户名和卡号沿用窗口的，不随帧改变。
+- 窗口内的流水有的带时区、有的不带时不能播放，按帧取数一律拒绝。`/api/graph/view` 只看筛选后剩下的流水，剩下的同为一种时仍会作答。
 
 ## 供其他模块调用的合计
 
@@ -66,13 +69,17 @@
 | `currency` | 只计一个币种，空串为未标注币种 |
 | `flow_ids` | 只计给定的流水，供先按金额、摘要等条件筛选再合计 |
 
+`undecided_groups` 是两条记录都计在这一行上的待认定组数。两条记录分在两条关系上时，单问哪一条都是 0，把两边的账户一起给 `relation_totals` 才会计入。
+
+账户须是画布节点的键（`nodes[].account`），不是原件上的卡号。这两个函数不核对案件和画布是否存在，由调用方先核对，否则得到的是空结果。
+
 同一笔的两条记录都在所选范围内时计一次，只有一条在内时也计一次。窗口带时区而所选流水都没有时区时，抛出 `ValueError("time_basis_incomparable")`。
 
 顶部的“账面往来”是另一项统计，按原件账面核对口径计，见[金额契约](money-contract.md)，不与连线合计相比。
 
 ## 守护用例
 
-`tests/canvas_money_reference.py` 从逐行流水独立计算画布应显示的数，不调用产品的汇总代码。`tests/test_canvas_money_reference.py` 用它逐项核对上表和公用合计。
+`tests/canvas_money_reference.py` 从逐行流水独立计算画布应显示的数，不调用产品的汇总代码。`tests/test_canvas_money_reference.py` 用它逐项核对上表和公用合计，包括画布和导出网页上写出的字。
 
 `tests/playback_frames.py` 把播放帧与同一时刻逐条查库的结果逐项比较，`tests/test_canvas_playback.py` 和 `tests/test_time_playback_*.py` 用它守住播放。
 

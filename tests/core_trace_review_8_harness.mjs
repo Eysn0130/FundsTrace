@@ -42,6 +42,8 @@ const factsOf = edges => Array.from(edges, edge => ({ source: edge.source, targe
   .sort((a, b) => a.total.localeCompare(b.total));
 const sortFacts = facts => [...facts].sort((a, b) => a.total.localeCompare(b.total));
 
+const own = value => JSON.parse(JSON.stringify(value));   // copy VM-realm values into this realm
+
 function scene(graph) {
   const h = harness('app.js'), env = h.run('globalThis'), state = h.run('state');
   const makeItem = model => ({ model, states: new Set(), getModel() { return this.model; },
@@ -118,8 +120,21 @@ test('core trace review 8: current-view snapshot and HTML export request keep ea
   assert.deepEqual(factsOf(posted[0].edges), expected, 'HTML export request');
 });
 
+test('an exported page says where a relation counts records of another relation\'s payment', async () => {
+  const graph = own(synthetic), [paid, other] = graph.edges;
+  graph.nodes.find(node => node.account === 'SYN-C').name = '合成丙';
+  Object.assign(other, { cnt: 0, total: '0.00', currencies: [], amount_totals: [], counted_elsewhere: 1,
+    counted_on: [{ source: paid.source, target: paid.target }] });
+  const { h } = scene(graph);
+  const said = async options => own(await h.run(`window.__collectSnapshot(${JSON.stringify(options)})`)).edges
+    .map(edge => [edge.label, edge.data.counted_on_text]);
+  assert.deepEqual(await said({}), [['¥12.00\n1笔', undefined],
+    ['已计入另一连线', '本连线有 1 条记录计入另一连线「SYN-A=>SYN-B → 合成丙 SYN-C，原始账号」，此处不重复计。']]);
+  // A saved canvas is drawn again from the case: it keeps no such sentence.
+  assert.deepEqual((await said({ scope: 'all', embedPhotos: false })).map(([, text]) => text), [undefined, undefined]);
+});
+
 // ---- the key itself, and canvases saved before it -------------------------------------------
-const own = value => JSON.parse(JSON.stringify(value));   // copy VM-realm values into this realm
 
 test('the edge key is an endpoint pair that reads back one way and keeps ordinary keys', () => {
   const { h } = scene(synthetic);
