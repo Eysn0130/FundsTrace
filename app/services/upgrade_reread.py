@@ -165,7 +165,8 @@ from .cases import ServiceError
 #      reversal without its original counts, a hold is told by the balances.
 #  49  amount-sign-reading-v10 (37 to 48 belong to changes under way beside this one): in a
 #      column that asks 是否成功 and writes 1 or 01 for a success, 2 or 02 records none;
-#      the row is not counted unless the balances show that it moved money.
+#      the row is not counted unless the balances show that it moved money. Where no such
+#      code stands, only a balance that repeats the one before it leaves the row out.
 REREAD_GENERATION = 49
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
