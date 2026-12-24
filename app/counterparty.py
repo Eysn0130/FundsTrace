@@ -66,6 +66,7 @@ def sql_given(expression, *, name=False):
 # endpoint it names (a placeholder names none), or a source posting of a named
 # own account. Placeholders at both ends leave nothing to draw (B1).
 SQL_DRAWABLE = """(coalesce(f.payer_account,'')<>'' or coalesce(f.payee_account,'')<>''
+    or coalesce(f.own_transfer,'')='unknown'
     or exists(select 1 from source_ledger_index l where l.case_id=f.case_id and l.flow_id=f.id
               and coalesce(f.self_account,'')<>''))"""
 
