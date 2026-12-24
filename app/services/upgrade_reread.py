@@ -196,7 +196,12 @@ from .cases import ServiceError
 #      (amount-sign-reading-v10): the row is not counted unless the balances show that it
 #      moved money. Where no such code stands, only a balance that repeats the one before
 #      it leaves the row out.
-#  42  taken by a change that enters main beside this one.
+#  42  amount-sign-reading-v11: a row that writes no direction, among rows of one
+#      moment printed the other way round, moves as the balances of its whole
+#      ledger prove; a written zero without a direction is a zero, not a question;
+#      money that came back right beside a reversal of the same amount is read too.
+#      A minus no balance reads is a card's repayment where the table prints them
+#      so, or money back from a like row before it; it is no refused reversal.
 #  43  a reversal left alone in its file, and both rows of a pair, keep their posting
 #      (reversal_posting), which the case-wide pairing reads (case_reversals).
 REREAD_GENERATION = 43
@@ -205,7 +210,7 @@ REREAD_GENERATION = 43
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {43: "52d6688254e099755d51744afe6cc42a"}
+READINGS_PINNED = {43: "ac37313ce4dff43753a4cbcc834e4dad"}
 
 
 def readings_digest():

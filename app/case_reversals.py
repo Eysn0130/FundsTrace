@@ -194,7 +194,7 @@ def _position(row):
 
 
 def _fact(**known):
-    return {"path": "", "header": 0, "status": sign.DECIDED, "reason": None, "refund": False, "status_unknown": False,
+    return {"path": "", "header": 0, "status": sign.DECIDED, "reason": None, "refund": False, "doubt": None,
             "held": False, "column": None, "witness": None, "original_number": "", "owed": False, "kept": None, **known}
 
 

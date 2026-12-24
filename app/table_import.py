@@ -7629,7 +7629,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     reversal_role = reading.get("role") if reading is not None else None
     if reversal_role:
         # F69: the one reversal recognition, written where the direction is.
-        notes[table_amount_sign.ROLE_FIELD] = reversal_role["role"]
+        if reversal_role["role"]:
+            notes[table_amount_sign.ROLE_FIELD] = reversal_role["role"]
         if reversal_role.get("note"):
             notes[table_amount_sign.ROLE_NOTE_FIELD] = reversal_role["note"]
         if reversal_role.get("posting"):
@@ -8098,8 +8099,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # direction, and it and the row beside it say so.
         partner, why = reversal_role["suspect"]
         notes[table_amount_sign.SUSPECT_FIELD] = "" if partner is None else str(partner)
-        notes[table_amount_sign.SUSPECT_REASON_FIELD] = (f"可能为冲正对（与第 {partner} 行），未能证明：{why}"
-                                                         if partner is not None else f"可能为冲正，未能证明：{why}")
+        notes[table_amount_sign.SUSPECT_REASON_FIELD] = (
+            why + (f"，按退回第 {partner} 行计入" if partner is not None else "，按退回计入") if reversal_role["role"] is None else
+            f"可能为冲正对（与第 {partner} 行），未能证明：{why}" if partner is not None else f"可能为冲正，未能证明：{why}")
     if reading is not None and reading.get("card"):
         # F53: a liability book; a deposit-type balance chain must not read it.
         notes[table_amount_sign.BOOK_KIND_FIELD] = table_amount_sign.LIABILITY_BOOK
@@ -8121,6 +8123,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"cny", "other"}, _question_cells(row, candidates, currency=True), CURRENCY_REASON, field="currency")
         notes["reason"] = CURRENCY_REASON + "。" + table_amount_sign.CURRENCY_NOTE
+    if reading is not None and amount == 0 and issues == ["missing_direction"]:
+        # A zero the original writes moved nothing either way: its missing direction, stated above for the
+        # observation of the source ledger, is no question (amount-sign-reading-v11). A blank or a dash is
+        # no zero (_money).
+        issues = []
     if issues:
         return None, "unresolved", issues[0], {**notes, "validation_issues": ",".join(issues), "financial_effect": "undetermined"}
     if amount == 0:
@@ -13627,6 +13634,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             fallback, held_marks, rescue, postings = (
                 {key: value for key, value in (overrides.pop(name, None) or {}).items() if key[0] not in adapted}
                 if overrides else None for name in ("fallback", "held_marks", "rescue", "postings"))
+            for name in ("direction", "marks") if overrides and adapted else ():
+                # Nor does such a member state a reason its adapter did not follow.
+                overrides[name] = {key: value for key, value in overrides[name].items() if key[0] not in adapted}
             if not overrides and any(fact.get("strict") for fact in sign_facts):
                 # A strict-pairing format always meets its pairing, whatever
                 # the reading changed (review: NOFALL).

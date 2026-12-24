@@ -325,8 +325,9 @@ def _source_records(payload, csv_format, *, release_consumed):
         raise table_import.TableImportError("CSV引号或记录结构损坏，文件未接纳") from None
 
 
-def apply(plan, payload, *, allow_feedback28=False, csv_format=None):
-    """Apply only after the existing reference-aware parser validated the CSV."""
+def apply(plan, payload, *, allow_feedback28=False, csv_format=None, reading=False):
+    """Apply only after the existing reference-aware parser validated the CSV. ``reading``: the amount-sign reading
+    has read it too. A negative row that names no reversal is none (2026-12-24): it keeps that reading's finding."""
     plan.update(cancelled_rows=[], cancellations=[])
     csv_format = csv_format if _validated_format(csv_format) else None
     def exact(cells):
@@ -387,7 +388,8 @@ def apply(plan, payload, *, allow_feedback28=False, csv_format=None):
         failure, original, witness = (_pair_failure(observation, references, prior, unlocated, proved)
                                        if eligible else ("cancellation_structure", None, None))
         if failure:
-            _refuse(observation["record"], failure)
+            if not (reading and observation["action"] == "none" and failure not in _KEPT_FAILURES):
+                _refuse(observation["record"], failure)
             continue
         pair = {"original_record_no": original["number"], "cancellation_record_no": observation["number"], "witness_record_no": witness["number"]}
         plan["cancellations"].append(pair)
@@ -460,7 +462,7 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
     from .table_amount_sign import FALLBACK
     fallback = part.pop(FALLBACK, None)
     if record:
-        apply(part, payload, allow_feedback28=allow_feedback28, csv_format=csv_format)
+        apply(part, payload, allow_feedback28=allow_feedback28, csv_format=csv_format, reading=bool(fallback))
     if not fallback:
         return part
     postings = {row: posting for (_, row), posting in fallback.get("postings", {}).items()}
@@ -469,7 +471,7 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
     observed = part
     if not record:
         observed = {**part, "records": copy.deepcopy(part["records"]), "rows": list(part["rows"])}
-        apply(observed, payload, allow_feedback28=allow_feedback28, csv_format=csv_format)
+        apply(observed, payload, allow_feedback28=allow_feedback28, csv_format=csv_format, reading=True)
     rows = {record_["record_no"]: record_["source_row"] for record_ in observed["records"]}
     by_row = {record_["source_row"]: record_ for record_ in observed["records"]}
     paired, roles = {}, {}
@@ -505,16 +507,22 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
     # row it left unpaired keeps the reading's mark for it (an unmatched
     # reversal and the row beside it); a reversal keeps its own where the
     # row beside it went to another.
-    held = {}
+    held, spent = {}, set()
     for key, mark in fallback.get("marks", {}).items():
         if key[1] in taken:
             continue
         if (mark.get("suspect") or (None,))[0] in taken:
-            if mark["role"] != "reversal":
+            if mark["role"] is None:
+                spent.add(key)
+            if mark["role"] in {"possibly_reversed", None}:
                 continue
             mark = {**mark, "suspect": (None, "原交易未定")}
         held[key] = mark
     marks = {**fallback["base"].get("marks", {}), **held}
+    spent |= {key for key, mark in marks.items() if mark["role"] is None and mark["suspect"][0] in taken}
+    # A minus without a word for it does not take back what a reversal did (2026-12-24): nothing tells how it moved.
+    extra.update({key: ("question", "negative_amount") for key in spent})
+    marks = {key: mark for key, mark in marks.items() if key not in spent}
     if not record:
         marks.update({(path, row): {"role": role, "posting": postings.get(row)} for row, role in roles.items()})
     marks.update({(path, row): {"role": role, "posting": postings.get(row)} for row, role in rescue_roles.items()})
@@ -528,7 +536,7 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
                    "status": fallback["base"]["status"], "marks": marks})
     new.pop(FALLBACK, None)
     if record:
-        apply(new, payload, allow_feedback28=allow_feedback28, csv_format=csv_format)
+        apply(new, payload, allow_feedback28=allow_feedback28, csv_format=csv_format, reading=True)
         _mark_pairs(new, postings)
     _keep_failures(new, kept)
     return new

@@ -137,6 +137,24 @@ def test_registered_native31_blank_currency_is_cny_and_a_zero_row_keeps_it_blank
 
 
 @pytest.mark.parametrize("kind", ["csv", "zip"])
+def test_a_zero_without_a_direction_is_kept_as_a_zero_and_asks_nothing(client, make_case, kind):
+    """What moved nothing has no direction to find. An amount that is not written is no zero."""
+    cid = make_case("SYN zero without a direction")
+    rows = [transaction(**{"交易流水号": "SYN-MOVED", "交易金额": "10.00"}),
+            *(transaction(**{"交易流水号": f"SYN-ZERO-{n}", "交易金额": amount, "收付标志": ""}) for n, amount in enumerate(("0", "0.00"))),
+            *(transaction(**{"交易流水号": f"SYN-NONE-{n}", "交易时间": f"2026-01-02 10:0{n}:00", "交易金额": amount, "收付标志": ""}) for n, amount in enumerate(("", "-")))]
+    raw, name = upload_bytes(rows, kind)
+    _, job = add_source(client, cid, raw, name)
+    base = f"/api/v1/cases/{cid}"
+    items = client.get(base + f"/sources/{job['result']['source_id']}/report").json()["items"]
+    assert [(item["disposition"], item["reason_code"]) for item in items] == [
+        ("imported", "transaction_valid"), *[("non_monetary", "zero_amount")] * 2, *[("unresolved", "missing_amount")] * 2]
+    flows = client.get(base + "/flows", params={"granularity": "observations"}).json()["items"]
+    zeros = [item for item in flows if item["trade_no"].startswith("SYN-ZERO")]
+    assert [(item["amount"], item["source_ledger"]["direction"]) for item in zeros] == [("0.00", "unknown")] * 2
+
+
+@pytest.mark.parametrize("kind", ["csv", "zip"])
 def test_native28_zero_identifier_and_currency_are_literal_source_fields(client, make_case, kind):
     cid = make_case("SYN zero reference and separate currencies")
     rows = [transaction(**{"交易流水号": "0", "凭证号": "SYN-INDEPENDENT", "交易金额": "10.00", "交易币种": "CNY", "交易是否成功": "99"}),
