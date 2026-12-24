@@ -26,15 +26,16 @@ def _plain_accounts(case_id):
 
 
 # What a bank prints for its own product where a holder's name goes, and the words such a line adds to it.
+# Every word is one that no person's name is made of; a numeral counts only before its unit (``三个月``), so
+# what is left of a name beside them (``天一存款``, ``王五东城支行``) is a name.
 _PRODUCT = "通知存款|结构性存款|大额存单|一本通|零存整取|整存整取|整存零取|存本取息|定期|活期|存款|存单|存折|理财|子账[户号]|储蓄"
 _WORDS = ("账[户号]|产品|个人|人民币|美元|本金|利息|本息|智能|协定|约定|自动|到期|[存转][入出]|支取|购买|申购|赎回|转存|开户|销户"
-          "|(?:非)?保本|稳健|基本户|半年")
-_BESIDE = rf"{_WORDS}|[0-9一二三四五六七八九十个年月日天期号]|[-_/·,，:：]"
+          "|(?:非)?保本|稳健(?:款|型)?|基本户|半年|[一二三四五六七八九十两]{1,4}(?:年|个?月|天|日|期|号)")
+_BESIDE = (rf"{_WORDS}|第(?=[0-9一二三四五六七八九十])|[0-9]|(?<=[0-9])(?:年|个?月|天|日|期|号)"
+           r"|天天|日日|月月|季季|年年|[-_/·,，:：]")
 _PRODUCT_LINE = re.compile(rf"(?:{_BESIDE})*(?:{_PRODUCT})(?:{_PRODUCT}|{_BESIDE})*")
-# What the brackets behind a product's name add to it: a number, a term, words of the product, its kind or
-# branch. A note of single such letters alone (``天一``) may be a person's name.
-_PRODUCT_NOTE = re.compile(rf"(?=.*(?:[0-9]|{_WORDS}|{_PRODUCT}))(?:{_PRODUCT}|{_BESIDE})+"
-                           r"|[一二三四五六七八九十两]+(?:年|个?月|天|日)期?|.+(?:款|型|支行|分行|银行)")
+# What the brackets behind a product's name add to it, whole: a number, a term, words of the product, its kind.
+_PRODUCT_NOTE = re.compile(rf"(?=.*(?:[0-9]|{_WORDS}|{_PRODUCT}))(?:{_PRODUCT}|{_BESIDE})+|[0-9a-z]{{1,3}}(?:款|型)")
 # The holder himself, or no holder, in words.
 _NOBODY = re.compile(r"本人(?:账[户号])?|自己|现金")
 
