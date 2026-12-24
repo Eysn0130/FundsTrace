@@ -176,6 +176,38 @@ def test_two_cells_that_name_nothing_are_not_one_number(client, database, make_c
     assert (_found(database, restored), _sums(client, restored, own)) == ([], sums)
 
 
+@pytest.mark.parametrize("nothing", ["", "-"], ids=["blank", "dash"])
+def test_a_row_of_a_card_alone_keeps_the_party_it_names_by_a_card_alone(client, database, make_case, nothing):
+    from test_mirror_pending_groups import export_import
+    case_id, other = make_case("SYN two cards, no account"), "6222000055550005"
+    _import(client, case_id, "book.csv", _csv(SPELLED, [
+        ["2026-01-05 10:00:00", nothing, CARD, nothing, other, "出", "300.00", "700.00", "CNY"],
+        ["2026-01-06 10:00:00", nothing, CARD, nothing, CARD, "进", "50.00", "750.00", "CNY"]]))
+    for read in (case_id, export_import(client, case_id)[1]):
+        assert _found(database, read) == [("in", True)]
+        assert _sums(client, read, CARD) == (2, "50.00", "300.00", {other: ("0.00", "300.00")})
+
+
+@pytest.mark.parametrize("card", [CARD + "_1", CARD + "/001"])
+@pytest.mark.parametrize("fixed", [False, True], ids=["csv", "bank table"])
+def test_an_own_card_with_a_suffix_that_two_accounts_share_is_no_counterparty(client, database, make_case, card, fixed):
+    from test_mirror_pending_groups import export_import
+    case_id = make_case("SYN shared card with a suffix")
+    rows = [("2026-01-05 10:00:00", A, SHOP, "进", "1000.00", "1000.00"), ("2026-01-06 10:00:00", A, card, "出", "300.00", "700.00"),
+            ("2026-01-07 10:00:00", B, SHOP, "进", "5.00", "5.00")]
+    if fixed:
+        content = archive([("syn/transactions.csv", table("transaction", [transaction(**{
+            "交易账号": own, "交易卡号": card, "交易时间": at, "收付标志": way, "交易金额": amount, "交易余额": balance,
+            "交易对手账卡号": counter, "交易流水号": f"SYN-{number}", "交易类型": "活期转定期" if counter == card else "转账"})
+            for number, (at, own, counter, way, amount, balance) in enumerate(rows)]))]).getvalue()
+    else:
+        content = _csv(SPELLED, [[at, own, card, counter, "", way, amount, balance, "CNY"] for at, own, counter, way, amount, balance in rows])
+    _import(client, case_id, "book.zip" if fixed else "book.csv", content)
+    for read in (case_id, export_import(client, case_id)[1]):
+        assert [way for way, _ in _found(database, read)] == ["out"]
+        assert _sums(client, read) == (2, "1000.00", "300.00", {SHOP: ("1000.00", "0.00")})
+
+
 def test_an_own_number_spelled_otherwise_is_no_counterparty_before_and_after_a_restore(client, database, make_case):
     """The import leaves the number out however it is spelled; each record stays one posting of the account."""
     from test_mirror_pending_groups import export_import
