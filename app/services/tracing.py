@@ -1078,8 +1078,10 @@ _STANDING = """select f.id,f.self_account,f.payer_account,f.payee_account,f.trad
 def _kept_ledgers(case_id, accounts):
     """Those with records of their own ledger. Records with no own column are the ledger of the others only
     (``ledger_navigation._keeps_ledger``): with its first own record, or without its last, an account's changes whole."""
-    return {row["self_account"] for row in db.q_raw(f"""select distinct self_account from {db.case_flows(case_id)} f
-        where case_id=? and self_account in (select unnest(?::varchar[]))""", [case_id, accounts])}
+    return {row["self_account"] for row in db.q_raw(f"""select self_account from flows
+            where case_id=? and self_account in (select unnest(?::varchar[]))
+        union select self_account from {db.case_flows(case_id)} f where self_account in (select unnest(?::varchar[]))""",
+        [case_id, accounts, accounts])}
 
 
 def _open_records(case_id):

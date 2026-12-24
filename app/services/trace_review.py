@@ -2166,10 +2166,11 @@ def auto_verify(case_id, flow_ids, anchors=None):
         [case_id, sorted({*ids, *map(int, anchors.values())})])}
     # A step is read from the own ledger's record of its anchor, which writes the account as the destination does.
     read_from = {key: int(anchor) for key, anchor in anchors.items()}
-    for key, anchor in read_from.items():
-        account = (rows.get(key) or {}).get("self_account")
-        if account and anchor in rows:
-            read_from[key] = int(ledger_navigation.own_record(case_id, account, rows[anchor])[0]["id"])
+    steps = {key: (anchor, rows[key]["self_account"]) for key, anchor in read_from.items()
+             if anchor in rows and key in rows and rows[key]["self_account"]}
+    with ledger_navigation.one_reading():
+        own = {step: int(ledger_navigation.own_record(case_id, step[1], rows[step[0]])[0]["id"]) for step in set(steps.values())}
+    read_from.update((key, own[step]) for key, step in steps.items())
     if unread := sorted(set(read_from.values()) - rows.keys()):
         rows.update((row["id"], row) for row in db.q(
             "select * from effective_visible_flows where case_id=? and id in (select unnest(?::bigint[]))", [case_id, unread]))

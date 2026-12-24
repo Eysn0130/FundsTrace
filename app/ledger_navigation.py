@@ -746,9 +746,11 @@ def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount, *, ba
 
 
 def _keeps_ledger(case_id, account):
-    """Whether the case holds records of the account's own ledger (its own column names it, however it is written)."""
-    return _once(("keeps", case_id, account), lambda: bool(db.q_raw(
-        f"select 1 from {_flows(case_id, account)} where case_id=? and self_account=? limit 1", [case_id, account])))
+    """Whether the case holds records of the account's own ledger (its own column names it, however it is written), one
+    whose records all came to nothing included."""
+    return _once(("keeps", case_id, account), lambda: any(db.q_raw(
+        f"select 1 from {flows} where case_id=? and self_account=? limit 1", [case_id, account])
+        for flows in ("flows", _flows(case_id, account))))
 
 
 def _retained_until(ledger, anchor_span):
