@@ -4140,6 +4140,10 @@ def _cut_tail(rows, start, last, candidates, *, ended):
                                         or kind != "blank" and _FEE_OR_MONEY.search(rows[start][column].strip()))
                for column, kind in enumerate(row_kinds) if column not in placed):
             return 0
+        # Nor does a column of words hold a number: an amount moved there from the right.
+        if any(kind in {"decimal", "digits"} and (written := {other[column] for other in kinds} - {"blank"}) and not written & numeric
+               for column, kind in enumerate(row_kinds) if column not in placed):
+            return 0
         sides = columns(("income_amt", "expense_amt"))
         if (sides and row_kinds[max(sides)] == "blank"
                 and not any(column > max(sides) and row_kinds[column] != "blank" for column in balances)

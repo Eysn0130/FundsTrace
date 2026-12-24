@@ -227,6 +227,10 @@ MOVED = {
         f"{OWN}|2024-01-05|出|45|10086|854|854|费用"], f"{OWN}|2024-01-04|出|10087|899|899"),
     "split amounts and a fee before two balances": ("本方账号|交易日期|支出|收入|手续费|账户余额|可用余额|摘要", [
         f"{OWN}|2024-01-05|45.00|0.00|0.50|854.50|854.50|费用"], f"{OWN}|2024-01-04|0.00|0.50|899.50|899.50"),
+    "a note before the amount and a first balance": ("交易日期|本方账号|收付标志|摘要|交易金额|账户余额|手续费", [
+        f"2024-01-03|{OWN}|出|转存|80.71||", f"2024-01-04|{OWN}|出|消费|12.00||"], f"2024-01-05|{OWN}|出|237.35|4681.94"),
+    "a note before the amount and a first fee": ("交易日期|本方账号|收付标志|摘要|交易金额|手续费|备注", [
+        f"2024-01-03|{OWN}|出|转存|80.71||", f"2024-01-04|{OWN}|出|消费|12.00||"], f"2024-01-05|{OWN}|出|237.35|0.50"),
     "own account right of the balance": ("交易日期|收付标志|交易金额|账户余额|本方账号|对方账号|对方户名|摘要", [
         f"2024-01-03|进|1200.00|1200.00|{OWN}|{PARTY}|合成甲|转存", f"2024-01-04|出|300.50|899.50|{OWN}|{PARTY}|合成甲|消费"],
         f"2024-01-05|出|45.00|854.50|{PARTY}|合成乙|费用"),
@@ -252,6 +256,12 @@ def test_cells_moved_by_a_missing_one_are_never_booked(client, make_case, case):
     head, rows, last = MOVED[case]
     summary, *_ = read(client, make_case, "\n".join([head, *rows, last, ""]).replace("|", "\t").encode())
     assert summary["accepted"] == len(rows) and held(summary) == {(len(rows) + 2, "row_width")}
+
+
+def test_a_first_fee_beside_a_whole_row_is_counted(client, make_case):
+    head = ["交易日期", "本方账号", "收付标志", "摘要", "交易金额", "手续费", "备注"]
+    rows = [["2024-01-03", OWN, "出", "转存", "80.71", "", ""], ["2024-01-04", OWN, "出", "消费", "237.35", "0.50"]]
+    assert read(client, make_case, tsv(head, *rows))[0]["accepted"] == 2
 
 
 def test_a_fee_is_not_booked_as_the_amount_that_is_missing(client, make_case):
