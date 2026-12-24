@@ -77,10 +77,11 @@ from .table_import import _ISO_CURRENCIES
 # v33: more than six records of one time chain when the ledger rebuilt from its balances closes.
 # v34: what the summaries say neither folds a pair nor holds one back (ruling of 2026-12-24: the parties write
 # them themselves).
-# v35: two books that name each other fold their only payment and receipt when one of them is whole (mirror_mutual);
+# v35: the transfers between one holder's own accounts (own_transfers, PR 508).
+# v36: two books that name each other fold their only payment and receipt when one of them is whole (mirror_mutual);
 # a 120-second pair waits where both books lack a row there (_broken), where other rows of the amount do not add up
 # (mirror_doubts), or where a lone payment and a lone receipt that far could be the two records' own (_swaps).
-POLICY = "ledger-mirror-pairs-v35"
+POLICY = "ledger-mirror-pairs-v36"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -2287,7 +2288,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
 
 
 LONE_REACH = timedelta(minutes=10)
-# How far apart two ledgers may book one transfer: as far as the three-day rule reads (RULE_DAYS), on the clock (v35).
+# How far apart two ledgers may book one transfer: as far as the three-day rule reads (RULE_DAYS), on the clock (v36).
 WHOLE_REACH = timedelta(days=3)
 
 
@@ -2298,7 +2299,7 @@ def _lone_nearby(by_key, key, pairs, dated, reversals, wait, folded, independent
     relation (same ends, amount and currency, on either own ledger, folded by no rule, no reversal mark) is
     booked within LONE_REACH of either record (a date-only record: its day; another time basis: always):
     that record may be either one's counterpart. So it does when a lone payment and a lone receipt within
-    WHOLE_REACH could be this receipt's and this payment's own (v35). The pair waits; the lone records are
+    WHOLE_REACH could be this receipt's and this payment's own (v36). The pair waits; the lone records are
     left to the later rules, and those no rule folds wait in the pair's group. A pair let go leaves two lone records, so this runs until nothing changes. A pair a declared reference, a card
     proof or a verified bank posting witnesses (``independent``) stands. ``folded``: the records this step
     folds by the same-day rule, which are no lone records either (advisor review of c85ce5b9)."""
@@ -2927,7 +2928,7 @@ def _all_read(case_id, windows, closed, overlaps=None):
 
 def _swap_windows(case_id, pairs, dated, account_claims):
     """(windows, index): where a row must be missing from each pair's payer ledger and from its payee ledger for the
-    two records to be of two different transfers (v35).
+    two records to be of two different transfers (v36).
 
     The payer's ledger would lack this receipt's own payment, booked no later than the receipt; the payee's this
     payment's own receipt, booked no earlier than the payment. One transfer is booked at most WHOLE_REACH apart."""
