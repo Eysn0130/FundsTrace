@@ -46,3 +46,67 @@ def test_cover_line_naming_the_base_unit_keeps_the_amounts(cover):
     raw = "\n".join((cover, HEADER, *(row.format(note="") for row in ROWS), "")).encode()
     plan = table_import.parse(raw, suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE)
     assert [str(row["amount"]) for row in plan["rows"]] == ["1.03", "2.05"]
+
+
+# Review of 71980ceb: which rows are transactions, and what the table says of itself.
+TABLE_NOTES = ["本表金额单位为万元", "金额单位：万元", "本表金额以万元列示"]
+
+
+def table(*rows):
+    """Three plain postings and the given rows below them."""
+    plain = [f"2026-07-0{day} 10:00:00,SYN-BOOK,SYN-PEER,出,{amount},CNY," for day, amount in ((1, "30.00"), (2, "50.00"), (3, "10.00"))]
+    return "\n".join((HEADER, *plain, *rows, "")).encode()
+
+
+def amounts(raw, suffix=".csv"):
+    return [str(row["amount"]) for row in table_import.parse(
+        raw, suffix=suffix, profile=table_import.VOUCHER_REFERENCE_PROFILE)["rows"]]
+
+
+@pytest.mark.parametrize("note", TABLE_NOTES)
+@pytest.mark.parametrize("time", ["", "07/02/2026 10:02:00", "2026-07-04 10:00:00", "未知"])
+@pytest.mark.parametrize("money", ["", "CNY20.00", "RMB 20", "20.00-", "未知"])
+def test_a_badly_written_posting_scales_no_other(note, time, money):
+    assert amounts(table(f"{time},SYN-BOOK,SYN-PEER,出,{money},CNY,{note}"))[:3] == ["30.00", "50.00", "10.00"]
+
+
+@pytest.mark.parametrize("line", [
+    "合计,,,,110.00,,金额单位：万元", ",合计,,,110.00,,金额单位：万元", "2026-08-01,打印日期,,,,,单位：万元", "2026-08-01,,制表：甲,,,,金额单位：万元",
+    "2026-08-01,制表：甲,,,,,金额单位：万元", "共计笔数,,,,4,,单位：万元", ",共计笔数,,,4,,单位：万元",
+    "2026-08-01 12:00:00,打印时间,,,,,本表金额以万元列示", "2026-08-01,本页合计,,出,90.00,CNY,单位：万元", "注,,,,,,单位：万元"])
+def test_a_total_or_closing_line_still_states_the_unit(line):
+    assert not {"30.00", "50.00", "10.00"} & set(amounts(table(line)))
+
+
+def workbook(*sheets):
+    import io
+    from openpyxl import Workbook
+
+    book = Workbook()
+    book.remove(book.active)
+    for name, rows in sheets:
+        sheet = book.create_sheet(name)
+        for row in rows:
+            sheet.append(row)
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("note", ["本文件金额单位为万元", "本工作簿金额单位为万元", "货款，本文件单位：万元", "另表金额以分计", "第二页金额以万元列示"])
+@pytest.mark.parametrize("place", ["remark", "closing line", "cover"])
+def test_a_remark_in_one_sheet_holds_no_other(note, place):
+    first = [HEADER.split(","), *(line.format(note=note if place == "remark" else "").split(",") for line in ROWS)]
+    if place == "closing line":
+        first.append(["合计", "", "", "", "", "", note])
+    if place == "cover":
+        first.insert(0, [note])
+    second = [HEADER.split(","), *(line.format(note="").split(",") for line in ROWS)]
+    raw = workbook(("第一页", first), ("第二页", second))
+    if place == "remark":
+        assert amounts(raw, ".xlsx") == ["1.03", "2.05"] * 2
+        return
+    try:
+        assert len(amounts(raw, ".xlsx")) < 4
+    except table_import.TableImportError as refused:
+        assert "声明跨表" in str(refused) or "指向另一表" in str(refused)
