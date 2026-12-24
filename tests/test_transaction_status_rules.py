@@ -560,3 +560,27 @@ def test_each_column_of_one_code_asks_and_a_withheld_row_passes_its_question_on(
     assert marks(head("交易状态"), [*rows(1, "9"), head("交易状态"), *rows(2, "9")]) == "?AA-AAA"  # The next page.
     assert marks(head("交易状态"), [*rows(1, "9"), head("交易状态"), *rows(2, "8")]) == "?AA-?AA"
     assert marks(head("交易状态"), [*rows(1, "9"), ["以上第2行交易失败", *[""] * 5]]) == "-??-"
+
+
+def _reversed(client, make_case, name, rows):
+    headers = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "余额", "交易币种", "交易状态", "摘要"]
+    case_id = make_case(name)
+    _import(client, case_id, "book.csv", _csv(headers, [
+        [f"2030-04-01 {clock}:00", OWN, PEER, flag, amount, balance, "CNY", state, words] for clock, flag, amount, balance, state, words in rows]))
+    return sorted(amount for *_, amount in _money_flows(client, case_id))
+
+
+def test_rows_under_way_are_no_witness_that_a_book_stands_still(client, make_case):
+    """The balance fell by the payment and nothing gave it back. Two rows 处理中 that moved nothing do not make the book
+    one whose balance never moves: the payment and the reversal both count."""
+    booked = _reversed(client, make_case, "under way", [
+        ("09:00", "进", "1000.00", "1000.00", "成功", ""), ("10:00", "出", "100.00", "900.00", "成功", ""), ("10:10", "出", "50.00", "900.00", "处理中", ""),
+        ("10:20", "出", "60.00", "900.00", "处理中", ""), ("10:30", "进", "100.00", "900.00", "成功", "冲正"), ("11:00", "出", "10.00", "890.00", "成功", "")])
+    assert booked.count("100.00") == 2
+
+
+def test_one_code_on_every_row_leaves_a_standing_book_its_pairs(client, make_case):
+    booked = _reversed(client, make_case, "zero book", [
+        ("09:00", "进", "1000.00", "0.00", "00", ""), ("10:00", "出", "100.00", "0.00", "00", ""), ("10:10", "出", "50.00", "0.00", "00", ""),
+        ("10:20", "出", "60.00", "0.00", "00", ""), ("10:30", "进", "100.00", "0.00", "00", "冲正"), ("11:00", "出", "10.00", "0.00", "00", "")])
+    assert booked == ["10.00", "1000.00", "50.00", "60.00"]  # A balance of 0 on every row shows of none that it did not move.

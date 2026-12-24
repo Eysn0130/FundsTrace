@@ -48,6 +48,7 @@ import hashlib
 from itertools import groupby, islice
 import json
 import re
+import unicodedata
 
 from .table_structure_reading import split_own_number
 
@@ -400,11 +401,17 @@ def card_ledger(cells):
             and any(name in text for text in texts for name in CARD_POSTING_DATE))
 
 
+_CARD_TITLE = re.compile(
+    r"(?:\d{4}年(?:\d{1,2}月)?|[^，,。；;：:]{0,12}(?:银行|信用社|农商行))?(?:个人|客户|持卡人|本人)?(?:信用卡|贷记卡)"
+    r"(?:账户|帐户|人民币|个人|电子|本期|当期|历史|月度|消费|交易){0,3}(?:对账单|对帐单|账单|帐单|明细表?|流水|清单|记录){1,2}")
+_BRACKETED = re.compile(r"[（(\[【〔][^（）()\[\]【】〔〕]*[)）\]】〕]")
+
+
 def names_card(cells):
-    """Whether the cells name the table itself a credit card's bill, not a card its account pays."""
-    return balance_kind(cells) == "owed" and any(
-        re.search("(?:信用|贷记)卡(?!还款|自动还款)|账单日|到期还款日|本期应还|最低还款", _PAID_BY.sub("", _stated(text)))
-        for text in cells if isinstance(text, str) and text)
+    """Whether a whole cell above the header titles the table itself as a credit card's bill (信用卡账单, 合成银行信用卡交易明细).
+    A card that the account pays, a card centre that opened it, a loan and a column about a card title nothing."""
+    return balance_kind(cells) == "owed" and any(_CARD_TITLE.fullmatch("".join(_BRACKETED.sub("", unicodedata.normalize("NFKC", text)).split()))
+                                                 for text in cells if isinstance(text, str) and text)
 
 
 # F6: flag writings whose meaning is unique.
@@ -652,6 +659,9 @@ def _standing(facts, unlocated, proven):
     for members in _scopes([fact for fact in facts if (fact["path"], fact["header"]) not in unlocated]):
         if not any(fact.get("doubt") for fact in members):
             continue
+        states = {fact.get("state") for fact in members}
+        if len(members) > 2 and len(states) == 1 and None not in states and len({fact.get("balance") for fact in members}) == 1:
+            continue  # One code and one balance (0) on every row: a bank that prints neither tells no row from another.
         days = {fact["time"][:10] for fact in members if fact.get("midnight")}
         page = sorted(members, key=lambda fact: fact["row"])
         falls = sum((one["time"] > two["time"]) - (one["time"] < two["time"]) for one, two in zip(page, page[1:]))
@@ -1106,7 +1116,7 @@ class _Ledgers:
 
     def __init__(self, facts, majorities, owing=frozenset()):
         self.majorities, self.owing = majorities, owing
-        self.rows, self.read = defaultdict(list), {}
+        self.rows, self.read, self.codes = defaultdict(list), {}, {}
         for fact in facts:
             if fact["time"]:
                 self.rows[_book(fact)].append(fact)
@@ -1195,12 +1205,17 @@ class _Ledgers:
                          for places in (range(first, min(first + 8, last)), range(max(first, last - 8), last)))
         return not (after and before and after[0] != before[-1])
 
-    @staticmethod
-    def ordinary(fact):
-        """Whether a row is a payment or a receipt that went through and takes nothing back. A status that cannot be
-        read counts its row (00 on every row), and so does it here."""
+    def ordinary(self, fact):
+        """Whether a row is a payment or a receipt that went through and takes nothing back. A code
+        nobody explains, the same on every row of the book (00), tells none from another; 处理中 on this one does."""
         return (fact["sign"] in {"+", "-"} and not fact.get("reversal") and fact["status"] != "other"
-                and fact.get("doubt") in {None, "status"})
+                and (not fact.get("doubt") or fact["doubt"] == "status" and self.one_code(_book(fact))))
+
+    def one_code(self, book):
+        if book not in self.codes:
+            codes = {fact.get("state") for fact in self.rows[book]}
+            self.codes[book] = len(codes) == 1 and None not in codes
+        return self.codes[book]
 
     def repeats(self, original, back):
         """Whether the reversal is written with the flag and balance of a payment or receipt that is no refund."""
@@ -2075,7 +2090,7 @@ def _card_settled(members):
     worded = Counter(fact["action"] == ("out" if fact["sign"] == "+" else "in") for fact in members
                      if fact.get("action") and fact["sign"] in {"+", "-"})
     return (all(fact.get("card_named") for fact in members) and any(fact["sign"] == "-" for fact in members)
-            and worded[False] * 10 <= worded.total())
+            and worded[True] and worded[False] * 10 <= worded.total())
 
 
 def _card_outcome(fact, chain, settled=False):

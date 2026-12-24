@@ -1642,7 +1642,8 @@ def con():
                     left join resolution_entities s on s.case_id=f.case_id and s.entity_id=se.entity_id
                     {key_joins}), stated as (
                     select k.* replace(coalesce(lf.payer,k.payer_account) as payer_account,
-                      coalesce(lf.payee,k.payee_account) as payee_account)
+                      coalesce(lf.payee,k.payee_account) as payee_account),
+                      lf.payer is not null restated_
                     from keyed k left join standing_ledger_leg_folds lf on lf.case_id=k.case_id and lf.flow_id=k.id
                       and lf.held is null and lf.payer is not null), joined as (
                     -- Whether the two ends are one ledger is settled once, and only where a ledger joins
@@ -1658,7 +1659,9 @@ def con():
                     left join standing_ledger_identities lp on lp.case_id=k.case_id and lp.member=k.payer_account
                     left join standing_ledger_identities lq on lq.case_id=k.case_id and lq.member=k.payee_account
                     left join standing_ledger_identities ls on ls.case_id=k.case_id and ls.member=k.self_account)
-                    select j.* exclude(ledger_payer_,ledger_payee_,ledger_self_,one_ledger_,payee_is_self_) replace(
+                    select j.* exclude(ledger_payer_,ledger_payee_,ledger_self_,one_ledger_,payee_is_self_,restated_) replace(
+                      -- A leg whose other print names another party is no move inside the account (own_transfers).
+                      case when restated_ and ledger_payer_ is distinct from ledger_payee_ then null else _moved end as _moved,
                       case when one_ledger_ and payee_is_self_ then '' else ledger_payer_ end as payer_account,
                       case when one_ledger_ and not payee_is_self_ then '' else ledger_payee_ end as payee_account,
                       ledger_self_ as self_account)

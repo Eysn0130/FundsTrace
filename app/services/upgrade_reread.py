@@ -185,9 +185,9 @@ from .cases import ServiceError
 #  36  region readings settled at upload (decisions/import_readings.py): units, day orders and heading rows the
 #      whole table bears out; a table lacking only its time or its amount keeps its heading row, so that
 #      column can be asked of the models and chosen by the user. One whose heading row was not found is read again.
-#      table-structure-reading-v11 (F84): freeze, feedback and rights material whose lines have another number
+#      table-structure-reading-v11: freeze, feedback and rights material whose lines have another number
 #      of cells than their header is auxiliary, up to the first line that may be another table's.
-#      F85: the other party's account under a heading of no known meaning (往来单位代码) is told by the heading
+#      The other party's account under a heading of no known meaning (往来单位代码) is told by the heading
 #      and the values together; one query-account column with no other account is the own one. A row of amount 0
 #      whose balance is proved not to move is settled without its direction or status.
 #      A broken posting's remark holds no table; (人民币) or (CNY) in a heading names a currency, no unit.

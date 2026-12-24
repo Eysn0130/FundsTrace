@@ -220,7 +220,8 @@ def both(one, two, balances=("400", "370"), head=BOTH):
 
 
 @pytest.mark.parametrize("one,two", [("成功", "失败"), ("失败", "成功"), ("交易失败", "已到账"), ("success", "failed"), ("交易成功", "已撤销"),
-                                     ("付款失败:余额不足", "交易成功"), ("支付完成", "未支付")])
+                                     ("付款失败:余额不足", "交易成功"), ("支付完成", "未支付"),
+                                     ("失败", "正常"), ("失败", "已完成"), ("失败", "处理成功")])
 def test_a_success_beside_a_failure_is_settled_by_the_balances(one, two):
     """One status column records a success, the other a failure (ruling of 2026-12-24): what the balances show moved
     counts, what they show stood still does not, and where they show neither the row counts."""
@@ -229,8 +230,8 @@ def test_a_success_beside_a_failure_is_settled_by_the_balances(one, two):
     assert both(one, two, ("", "")) == both(one, two, ("777", "55")) == "AAA"
 
 
-@pytest.mark.parametrize("one,two", [("失败", ""), ("失败", "失败"), ("失败", "-"), ("失败", "正常"), ("失败", "已处理"), ("失败", "已完成"),
-                                     ("失败", "受理成功"), ("失败", "处理中"), ("失败", "请求成功"), ("失败", "处理成功"), ("失败", "77"), ("失败", "未拒付")])
+@pytest.mark.parametrize("one,two", [("失败", ""), ("失败", "失败"), ("失败", "-"), ("失败", "已处理"),
+                                     ("失败", "受理成功"), ("失败", "处理中"), ("失败", "请求成功"), ("失败", "77"), ("失败", "未拒付")])
 def test_a_failure_that_no_success_contradicts_stands(one, two):
     assert both(one, two, ("500", "470")) == both(two, one, ("500", "470")) == both(one, two, ("", "")) == "AfA"
 

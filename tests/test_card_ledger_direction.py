@@ -9,6 +9,8 @@ A table that states 入账金额 and 入账币种 beside its transaction amount 
 the booked amount and currency once; the transaction amount stays evidence.
 All values are synthetic and worked by hand.
 """
+import pytest
+
 from test_signed_amount_direction import _csv, _import, _money_flows, _records, _stats, _totals
 
 CARD, SHOP, DEBIT = "0000CARD1", "0000SHOP1", "0000DEBIT1"
@@ -118,16 +120,42 @@ def test_a_card_that_spends_with_either_sign_waits(client, make_case):
 
 
 def test_a_titled_card_bill_reads_a_row_without_wording_by_its_sign(client, make_case):
-    """A bill named so needs no word on each row where it writes both signs; one with no minus, or a debit account
-    that only pays a card, still asks."""
+    """A bill titled so needs no word on every row where it writes both signs and one row bears them out. Without
+    such a row, or a minus, it asks, as does an account that only pays a card."""
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "币种", "摘要"]
-    rows = [["2026-01-05 10:00:00", CARD, SHOP, "75.00", "CNY", "合成超市"], ["2026-01-06 09:00:00", CARD, DEBIT, "-500.00", "CNY", "合成"]]
-    for index, (title, kept, booked) in enumerate((
-            ("信用卡账单（合成）", rows, [(CARD, SHOP, "75.00"), (DEBIT, CARD, "500.00")]),
-            ("信用卡账单（合成）", rows[:1], []), ("还款明细（合成）", rows, []))):
+    rows = [["2026-01-05 10:00:00", CARD, SHOP, "75.00", "CNY", "合成超市"], ["2026-01-06 09:00:00", CARD, DEBIT, "-500.00", "CNY", "合成"],
+            ["2026-01-07 09:00:00", CARD, SHOP, "8.00", "CNY", "消费"]]
+    booked = [(CARD, SHOP, "8.00"), (CARD, SHOP, "75.00"), (DEBIT, CARD, "500.00")]
+    for index, (title, kept, expected) in enumerate((
+            ("信用卡账单（合成）", rows, booked), ("合成银行信用卡交易明细", rows, booked), ("信用卡账单（合成）", rows[:2], []),
+            ("信用卡账单（合成）", rows[:1], []), ("信用卡还款明细（合成）", rows, [(CARD, SHOP, "8.00")]))):
         case_id = make_case(f"titled bill {index}")
         _import(client, case_id, "bill.csv", _csv([title, "", "", "", "", ""], [headers, *kept]))
-        assert _money_flows(client, case_id) == booked
+        assert sorted(_money_flows(client, case_id)) == sorted(expected), title
+
+
+WAGES = [["2026-01-05 10:00:00", DEBIT, SHOP, "3000.00", "CNY", "工资"], ["2026-01-06 09:00:00", DEBIT, SHOP, "-500.00", "CNY", "转账"],
+         ["2026-01-07 09:00:00", DEBIT, SHOP, "-20.00", "CNY", "超市"]]
+
+
+@pytest.mark.parametrize("titles,extra", [
+    (["贷款账户交易明细（合成）"], "本期应还"), ([], "对方信用卡号"), ([], "是否信用卡交易"),
+    (["开户机构：合成银行信用卡中心代发专户"], None), (["账户明细（合成）", "信用卡关联账户"], None)])
+def test_a_word_of_a_card_that_titles_no_bill_turns_no_sign(client, make_case, titles, extra):
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "币种", "摘要", *([extra] if extra else [])]
+    case_id = make_case("no bill")
+    _import(client, case_id, "table.csv", _csv([*(titles or [""]), *[""] * 6][:len(headers)], [
+        headers, *([*row, "否" if extra == "是否信用卡交易" else ""][:len(headers)] for row in WAGES)]))
+    assert not {(DEBIT, SHOP, "3000.00"), (SHOP, DEBIT, "500.00"), (SHOP, DEBIT, "20.00")} & set(_money_flows(client, case_id))
+
+
+def test_a_bill_titles_its_own_part_of_a_sheet(client, make_case):
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "币种", "摘要"]
+    bill = [["2026-01-05 10:00:00", CARD, SHOP, "75.00", "CNY", "消费"], ["2026-01-06 09:00:00", CARD, SHOP, "-15.00", "CNY", "合成"]]
+    pad = [""] * 5
+    case_id = make_case("two parts")
+    _import(client, case_id, "parts.csv", _csv(["信用卡账单（合成）", *pad], [headers, *bill, ["储蓄卡交易明细（合成）", *pad], headers, *WAGES]))
+    assert not {(DEBIT, SHOP, "3000.00"), (SHOP, DEBIT, "500.00"), (SHOP, DEBIT, "20.00")} & set(_money_flows(client, case_id))
 
 
 def _way(client, make_case, name, headers, rows, title=None):
@@ -144,7 +172,6 @@ def test_a_bill_worded_in_its_description_alone_is_never_turned_round(client, ma
     flows, records = _way(client, make_case, "r1", headers, [
         ["合成客户", CARD, day, day, words, "人民币元", amount, "合成商户", ""]
         for day, words, amount in (("20260105", "消费", "75.00"), ("20260106", "消费", "30.00"), ("20260108", "退货", "-15.00"))])
-    print("R1", sorted(flows), [(i["disposition"], i["reason_code"], "amount_sign_question" in i["details"]) for i in records.values()])
     assert flows == []
 
 
@@ -176,6 +203,14 @@ def test_the_balance_of_a_contract_account_says_what_the_signs_mean(client, make
         ["SYN-1", DEBIT, "合成客户", "20260107", "100000", "-80.00", "300.00", SHOP, "合成丙"]])
     assert sorted(flows) == [(False, "120.00"), (False, "80.00"), (True, "500.00")]
     assert not any("amount_sign_question" in item["details"] for item in records.values())
+
+
+def test_a_contract_balance_beside_the_accounts_own_gives_way(client, make_case):
+    headers = ["卡号", "客户名称", "交易日期", "交易时间", "交易金额", "账户余额", "合约账户余额", "对手账号"]
+    flows, _ = _way(client, make_case, "two balances", headers, [
+        [DEBIT, "合成客户", "20260105", "100000", "500.00", "500.00", "9500.00", SHOP], [DEBIT, "合成客户", "20260106", "100000", "-120.00", "380.00", "9380.00", SHOP],
+        [DEBIT, "合成客户", "20260107", "100000", "-80.00", "300.00", "9300.00", SHOP]])
+    assert sorted(flows) == [(False, "120.00"), (False, "80.00"), (True, "500.00")]
 
 
 def test_a_reversal_without_its_original_in_a_bill_counts_by_its_sign(client, make_case):

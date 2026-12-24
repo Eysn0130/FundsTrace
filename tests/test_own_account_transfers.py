@@ -819,3 +819,21 @@ def test_records_judged_one_move_of_two_ways_count_neither(client, make_case):
     assert _sums(client, case_id)[:3] == (5, "1400.00", "0.00")
     assert {label: line[:2] for label, line in _drawn(client, case_id)[1].items()} == {"本人账户内划转·收付未定": (1, "300.00")}
     assert _played(client, case_id) == {"本人账户内划转·收付未定": 1}
+
+
+def test_a_leg_whose_other_print_names_the_other_party_keeps_that_party(client, make_case):
+    """Two exports of one ledger state one payment: one writes the own number as the counterparty, the other the party.
+    The posting is a payment to that party, no move inside the account."""
+    from datetime import timedelta
+    from decimal import Decimal
+    from app import db
+    from test_cross_source_support import register
+    from test_ledger_identity import ACCOUNT, CARD, _book, _busy
+    case_id = make_case("one leg, two counterparties")
+    rows = _busy()
+    party, (stamp, _, _, _, balance, _) = rows[0][1], rows[-1]
+    for name, heading, own, counter, serial in (("acc.csv", "本方账号", ACCOUNT, ACCOUNT, "SYN-L-OWN"), ("card.csv", "本方卡号", CARD, party, "")):
+        register(client, case_id, _book(name, heading, own, [*rows, (
+            stamp + timedelta(hours=1), counter, "借", Decimal("12.34"), balance - Decimal("12.34"), serial)]))
+    ends = db.q_raw("select distinct payer_account payer,payee_account payee,own_transfer from effective_flows where case_id=? and amount=12.34", [case_id])
+    assert ends == [{"payer": ACCOUNT, "payee": party, "own_transfer": None}]

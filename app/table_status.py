@@ -139,9 +139,6 @@ _NOT_FAILED = re.compile("(?:没有|并未|未|无|没|非|不)(?:被|曾|有|�
 _CANCEL_FAILED = re.compile("(?:撤销|撤消|冲正|冲销|抹账|取消)(?:交易|操作)?(?:失败|未成功|不成功)")
 ACCEPTED_ONLY = frozenset(("受理成功", "银行受理成功", "已受理", "已提交"))
 YES = frozenset(("是", "y", "yes"))
-# Of what _DONE reads, a success or a posting of the transaction: 正常, 已完成 and 已处理 beside a failure say no more than
-# that it was dealt with, 受理成功 and 请求成功 that it was asked for.
-_SUCCEEDED = re.compile(f"成功|succ|(?:已经|已){_DEED}|{_DEED}(?:已经|已)?完[成毕]")
 NO = frozenset(("否", "n", "no"))
 # Status headings beyond the established ones (交易是否成功, 交易状态, status).
 STATUS_HEADINGS = frozenset(("受理结果", "处理结果", "处理状态", "交易结果", "当前状态", "是否失败", "是否拒付", "交易是否失败"))

@@ -2491,7 +2491,7 @@ def _party_account(headers, profile, found, region_rows):
 
 _MONEY_WORD = re.compile(r"金额|数额|发生额|本金|价款|款额|总额|总价|总计|合计|实付|应付|实收|应收")
 _LATE_TAKEN = {"trade_time": ("trade_time",), "amount": ("amount", "income_amt", "expense_amt"),
-               "counter_name": ("counter_name", "payer_name", "payee_name")}
+               "counter_name": ("counter_name", "payer_name", "payee_name"), "balance": ("balance",)}
 
 
 def _late_headings(headers, profile, found):
@@ -2507,7 +2507,8 @@ def _late_headings(headers, profile, found):
         if index not in placed and (field := _LATE_FIELDS.get(base)):
             late.setdefault(field, []).append((index, base, factor, unit))
     for field, columns in late.items():
-        if len(columns) != 1 or any(found.get(name) for name in _LATE_TAKEN[field]):
+        if (len(columns) != 1 or any(found.get(name) for name in _LATE_TAKEN[field])
+                or field == "balance" and not table_structure_reading.fixed_headings()):
             continue
         [(index, base, factor, unit)] = columns
         if base == "实付金额" and any(place != index and _MONEY_WORD.search(_text(header))
@@ -13036,7 +13037,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     sign_book = {"header": document["header_rows"][-1:], "columns": region_header, "names": str(region_header),
                                  "table": sign_book["table"] if same else index,
                                  "kind": kind or (sign_book["kind"] if same else None),
-                                 "card": table_amount_sign.names_card(sign_cells) or same and sign_book["card"]}
+                                 "card": table_amount_sign.names_card(sign_notes) or same and sign_book["card"]}
                     sign_titles |= named
                 sign_notes = []
                 sign_status = (amount_sign_overrides or {}).get("status", {}).get((sheet["path"], index))
