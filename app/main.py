@@ -34,7 +34,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
-from . import analysis_snapshot, db, diagnostics, importer, sample_data, table_import
+from . import analysis_snapshot, db, diagnostics, foreground, importer, sample_data, table_import
 from . import canvas_investigation, counterparty, evidence_resolution
 from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, require_case, photo_name
 from . import license as lic
@@ -3483,7 +3483,9 @@ async def static_no_cache(request, call_next):
     避免浏览器长时间缓存旧 JS 导致新功能『看不见』。"""
     # An import redone at start begins after the workbench's first screen (F45).
     import_service.note_request(request.url.path)
-    resp = await call_next(request)
+    # Background work lets the user's requests go first (foreground).
+    with foreground.request(request.method, request.url.path):
+        resp = await call_next(request)
     import_service.note_response(request.url.path)
     if request.url.path.startswith("/static/"):
         resp.headers["Cache-Control"] = "no-cache"
