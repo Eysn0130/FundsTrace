@@ -222,13 +222,17 @@ def test_cancellation_uses_exact_microseconds_not_source_row_order(client, make_
     job = complete(client, cid, view)
     assert job["stage"] == "done", job
     page = flows(client, cid)
-    assert page["total"] == (3 if route == "table-directory" else 2 if equal else 1)
-    assert page["funds"]["observation_count"] == (2 if equal else 1)
+    # Of one moment the strict pairing proves nothing; in a table the row that says 冲正 still takes back the
+    # payment of its number and amount (2026-12-24).
+    paired = equal and route == "table-directory"
+    assert page["total"] == (3 if route == "table-directory" and not equal else 2 if equal and not paired else 1)
+    assert page["funds"]["observation_count"] == (2 if equal and not paired else 1)
     if route == "table-directory":
         ledger = [item for item in page["items"] if item["source_ledger"]]
-        assert sorted(item["amount"] for item in ledger) == (["-10.00"] if equal else ["-10.00", "10.00"])
+        assert sorted(item["amount"] for item in ledger) == ([] if equal else ["-10.00", "10.00"])
     records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
     assert sum(r["disposition"] == "cancelled" for r in records) == (0 if equal else 2)
+    assert sum(r["reason_code"] == "reversal_pair" for r in records) == (2 if paired else 0)
     package = client.get(f"/api/cases/{cid}/export")
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
     assert restored.status_code == 200, restored.text

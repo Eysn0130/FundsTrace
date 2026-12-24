@@ -68,7 +68,9 @@ SAME_PAIR = {
     "M9-latin": (2, "200.00", 1), "M9-ascii": (2, "200.00", 1),
     # S1: a far record of the other basis widens nothing near.
     "S1-offset": (3, "300.00", 0), "S1-control": (3, "300.00", 0),
-    "edge-east-120": (3, "300.00", 1), "edge-east-121": (3, "300.00", 1), "edge-west-120": (3, "300.00", 1),
+    # The balance falls from 701 to 601 with the row that says 冲正: it takes back the receipt before it, and
+    # neither counts (maintainer, 2026-12-24).
+    "edge-east-120": (1, "100.00", 0), "edge-east-121": (1, "100.00", 0), "edge-west-120": (3, "300.00", 1),
     "edge-west-121": (3, "300.00", 1), "edge-date-reversal": (3, "300.00", 1), "edge-clock-reversal": (3, "300.00", 1),
 }
 
@@ -89,6 +91,16 @@ def test_same_pair_counts(client, make_case, case):
         assert all(item["mirror_peer_id"] is None for item in original)
         cid = load(client, make_case, case, scoped=True)
     assert state(client, cid) == SAME_PAIR[case]
+
+
+@pytest.mark.parametrize("case", ["edge-east-120", "edge-east-121"])
+def test_a_reversal_whose_original_is_not_in_the_table_waits_with_both(client, make_case, case):
+    """The same files, but the balance rises to 801: the row took back another payment, not the receipt."""
+    cid = make_case(f"SYN fourth orphan {case}")
+    for name, digest in DATA["cases"][case].items():
+        header, body = DATA["files"][digest]
+        register(client, cid, (name, (DATA["headers"][header] + "\n" + body.replace(",601,CNY,REV-", ",801,CNY,REV-")).encode()))
+    assert state(client, cid) == (3, "300.00", 1)
 
 
 @pytest.mark.parametrize("case,serial", [("M4-window", "SYN-P001"), ("M7-cross-ms", "SYN-LOCAL1")])
