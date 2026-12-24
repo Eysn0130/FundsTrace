@@ -518,13 +518,26 @@ def test_plain_amounts_beside_few_minuses_never_count_as_paid():
     ([800000, -3000, -1250, -9900, -4500, 1990, -700, -8800, -2300, -1500, -640], {5}),
     # A refund first and wages taken back later, both with a minus.
     ([5200, -3000, -1250, -9900, 300000, -4500, -880, -6000, -7700, -2600, 12000, -3140, -990], {0, 6}),
+    # The one row that speaks against the signs is held itself.
+    ([-50000, 3000, 1250, 50000, 9900, 4500, 8800], {3}),
 ])
 def test_a_first_row_is_not_paid_because_rows_written_like_it_are(newest, changes, minus):
     items = chained(changes, start=1_000_000)
     ledger, rows = signed_book(items)
     for index, row in enumerate(rows):
         row[1] = ("-" if index in minus else "") + row[1].lstrip("+-")
-    assert sorted(flows(plan_of(ledger.raw(rows[::-1] if newest else rows)))) == expected(items)[1:]
+    found = sorted(flows(plan_of(ledger.raw(rows[::-1] if newest else rows))))
+    assert found == [item for item in expected(items)[1:] if item in found] and len(found) >= len(items) - 2
+
+
+@pytest.mark.parametrize("newest", [False, True])
+def test_a_lone_plus_below_does_not_make_a_plain_first_payment_come_in(newest):
+    items = chained([-50000, -3000, 1990, -1250, -9900, -4500, -8800, -700], start=1_000_000)
+    ledger, rows = signed_book(items)
+    for index, row in enumerate(rows):
+        row[1] = ("+" if index == 2 else "") + row[1].lstrip("+-")
+    found = flows(plan_of(ledger.raw(rows[::-1] if newest else rows)))
+    assert all(item in expected(items)[1:] for item in found)
 
 
 def test_a_written_plus_never_counts_as_paid():

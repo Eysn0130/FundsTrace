@@ -669,8 +669,12 @@ def _check(table, rows):
     # The first row of a chain has no balance above it. It stands when its amount
     # is written exactly like rows the chain proved. Where a column without
     # flags has a plain amount paid or a minus received, its signs tell no side, and nothing speaks for this one's.
+    # A row held for that says the same, unless every amount is written with + or - and so states its side.
     kinds = {row.kind: row.signed > 0 for row in rows if row.proved and row.signed}
-    turned = any(row.proved and row.signed and len(row.kind) > 2 and not any(row.kind[2]) and (row.signed > 0) == row.kind[1] for row in rows)
+    stated = all(re.search(r"^[¥￥]?[+＋\-－−]|[+＋\-－−]$", re.sub(r"\s", "", row.cells[column] or "+"))
+                 for row in rows if row.flow is not None for column in columns["amount"])
+    turned = any(row.signed and (row.proved or row.held and not stated) and len(row.kind) > 2 and not any(row.kind[2])
+                 and (row.turned or (row.signed > 0) == row.kind[1]) for row in rows)
     for key, order in chained.items():
         if order is None or sum(row.proved for row in order) < 2:
             continue
