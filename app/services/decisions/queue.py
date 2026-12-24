@@ -60,6 +60,8 @@ _YIELDED = frozenset({"model_error", "model_timeout", "model_interrupted", "revi
 
 # How often a feed looks again whether the models have become available.
 _HELD_SECONDS = 30
+# How often one item is left for later because the models did not start, in one run of the application.
+_STARTS = 3
 
 
 class Feed(NamedTuple):
@@ -343,7 +345,7 @@ class DecisionQueue:
         binding = binding_sha256(item, evidence, revision)
         settled = registry.terminal(item.case_id, item.domain, item.position, binding)
         if settled is not None and (settled["outcome"] in registry.SETTLED or settled["outcome"] == "failed"
-                                    and settled["reason"] != "run_budget_exhausted" and not front):
+                                    and not front and not self._left_over(item, settled["reason"])):
             return False
         with self._cond:
             provider = None
@@ -378,6 +380,12 @@ class DecisionQueue:
                 self._enqueue(item, front)
         self._end(provider)
         return True
+
+    def _left_over(self, item, reason):
+        """Whether a failed receipt says nothing about the question itself, so that the background asks it again."""
+        with self._cond:
+            return reason == "run_budget_exhausted" or (
+                reason == "runtime_failed" and self._unstarted.get(item.key, 0) <= _STARTS)
 
     def opened(self, case_id, canvas_id, revision):
         """This canvas of the case was read. The first read of an analysis revision feeds the case; a repeated
@@ -426,7 +434,7 @@ class DecisionQueue:
         """Have this case's undecided positions asked in the background, before those of a case fed earlier.
         Listed anew each time, so a repeated call only refreshes the order. Never waits and reads nothing."""
         case_id = int(case_id)
-        if not any(map(_calibrated, _feeds)) or self._runtime() is _ABSENT:
+        if not any(map(_calibrated, tuple(_feeds))) or self._runtime() is _ABSENT:
             return
         with self._cond:
             if self._closed:
@@ -558,8 +566,6 @@ class DecisionQueue:
     def _feed_next(self):
         """List the first case's positions, or build the question of its next one. One step, so an item the
         user asked for in the meantime goes first."""
-        if db._busy:
-            return time.sleep(_YIELD_SECONDS)
         ready = self._runtime().status().get("state") == "ready"
         with self._cond:
             if self._closed or not self._feeding:
@@ -574,7 +580,7 @@ class DecisionQueue:
         if fed.domains is None:
             # Looked up whatever the conversation or a write is doing: a case with nothing to ask does not read as busy.
             return self._look_up(case_id, fed)
-        if self._blocked():
+        if db._busy or self._blocked():
             return time.sleep(_YIELD_SECONDS)
         if fed.positions is None:
             listed = deque()
@@ -619,7 +625,10 @@ class DecisionQueue:
                 except Exception as error:
                     _log.error("2+1 feed failed: %s", type(error).__name__)
                 unknown = unknown or measured is None
-                found.append(domain) if measured else idle.add(domain)
+                if measured:
+                    found.append(domain)
+                elif measured is not None:
+                    idle.add(domain)
         with self._cond:
             self._idle = idle
             if self._feeding.get(case_id) is fed:
@@ -635,9 +644,9 @@ class DecisionQueue:
         that fails time after time is ended."""
         with self._cond:
             self._unstarted[item.key] = self._unstarted.get(item.key, 0) + 1
-            if item.asked_by_user or self._unstarted[item.key] > 3:
+            if item.asked_by_user or self._unstarted[item.key] > _STARTS:
                 return False
-            if any(map(_calibrated, _feeds)):
+            if any(map(_calibrated, tuple(_feeds))):
                 self._held.add(int(item.case_id))
             return True
 

@@ -394,3 +394,41 @@ def test_a_feed_that_submits_in_front_is_still_background_work(monkeypatch, make
     queue.feed(case_id)
     assert queue.wait_idle(20) and domain.answered == names(1) and items[0].asked_by_user is False
     assert queue.spent(case_id) > 0
+
+
+def test_a_question_the_user_asked_of_models_that_did_not_start_is_asked_again_later(monkeypatch, make_queue, make_case):  # noqa: F811
+    from app.services.model_runtime import Unavailable
+    domain, case_id = Pairs(monkeypatch, names(2)), make_case()
+    domain.queue = queue = make_queue(Runtime(fail=Unavailable("runtime_failed")))
+    queue.submit(domain.item(case_id, "group:0"), front=True)
+    assert queue.wait_idle(20)
+    assert [(row["position"], row["reason"]) for row in registry.ended(case_id, ("pair",))] == [("group:0", "runtime_failed")]
+    domain.queue = later = make_queue(Runtime())
+    later.feed(case_id)
+    assert later.wait_idle(20) and domain.answered == names(2)
+
+
+def test_a_large_import_does_not_keep_an_uncalibrated_case_reading_as_busy(monkeypatch, make_queue, make_case):  # noqa: F811
+    domain, case_id = Pairs(monkeypatch, names(1)), make_case()
+    monkeypatch.setattr(calibration, "ENTRIES", (ENTRY._replace(question="q0"),))
+    domain.queue = queue = make_queue(Runtime())
+    with monkeypatch.context() as importing:
+        importing.setattr(db, "_busy", True)
+        queue.feed(case_id)
+        assert queue.wait_idle(5) and queue.state(case_id)["busy"] is False
+
+
+def test_models_that_cannot_say_what_they_run_are_looked_at_again(monkeypatch, make_queue, make_case):  # noqa: F811
+    monkeypatch.setattr(decision_queue, "_HELD_SECONDS", 0.05)
+    domain, case_id, runtime = Pairs(monkeypatch, names(1)), make_case(), Runtime()
+    known = runtime.facts
+    runtime.facts = lambda: {}
+    domain.queue = queue = make_queue(runtime)
+    queue.feed(case_id)
+    time.sleep(0.3)
+    assert domain.lists == 0 and not queue._idle
+    runtime.facts = known
+    deadline = time.monotonic() + 20
+    while not domain.answered:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
