@@ -210,6 +210,9 @@ function graphInteractions({ selection = false, observeResize = false, observeFo
       const edge=item.model,a=graph.findById(edge.source)?.model,b=graph.findById(edge.target)?.model;
       if(!a||!b)return [];
       const controls=edge.controlPoints||[];
+      // The engine asks the straight shape for its two ends; do the same here.
+      const lane=edge.type==='line'&&edge.lane?env.FundsGraphLabelGeometry.lanePoints({...edge,startPoint:{x:a.x,y:a.y},endPoint:{x:b.x,y:b.y}}):null;
+      if(lane)return [['M',lane.startPoint.x,lane.startPoint.y],['L',lane.endPoint.x,lane.endPoint.y]];
       return edge.type==='quadratic'&&controls.length===1
         ?[['M',a.x,a.y],['Q',controls[0].x,controls[0].y,b.x,b.y]]
         :[['M',a.x,a.y],...controls.map(p=>['L',p.x,p.y]),['L',b.x,b.y]];
@@ -569,10 +572,11 @@ test('the active amount routes native overlap clicks and label drags to its own 
   assert.equal(canvas.getShape(point.x,point.y),native,'non-event geometry reads retain the original pick');
   const picked=canvas.getShape(point.x,point.y,{type:'mousedown'});
   assert.equal(picked,text);
-  graph.emit('edge:mousedown',{item:picked.owner.item,target:picked});
+  graph.emit('edge:mousedown',{item:picked.owner.item,target:picked,clientX:point.x,clientY:point.y});
   f.event('mousemove',{clientX:point.x+20,clientY:point.y+10,buttons:1});
   f.event('mouseup');
   assert.ok(Number.isFinite(f.state.edgeLabelPos[key]));
+  assert.notEqual(f.state.edgeLabelPos[key],.5,'the amount follows the pointer away from the middle');
   assert.equal(f.state.edgeLabelPos[otherKey],undefined);
   assert.equal(f.state.edgeBendPos[otherKey],undefined);
   const current=f.state.graphView.edgeLabelGeometry.get(key).displayedBounds;
@@ -601,6 +605,34 @@ test('row feedback temporarily replaces an overlapping selection contour',async(
   assert.ok(f.layer());assert.equal(f.state.graphSelection.status().haloCount,0);
   f.h.timers.filter(timer=>timer.delay===650).at(-1).callback();
   assert.equal(f.state.graphSelection.status().haloCount,1,'expiry restores the sole selection contour');
+});
+
+test('a hovered amount is raised among the amounts, a selected one over the accounts, never during an export',()=>{
+  const f=graphLocatorScene(),before=f.snapshot(),[a,b]=f.graph.getEdges();
+  const text=item=>item.getContainer().get('children').find(shape=>shape.get('name')==='text-shape');
+  const up=new Map(),previous=f.env.window.FundsGraphViewport,version=f.env.G6.version;
+  const levels=()=>[a,b].map(item=>up.get(text(item))||0).join();
+  f.env.G6.version='4.8.19';
+  f.env.window.FundsGraphViewport={...previous,raiseLabel(shape,level){if(level)up.set(shape,level);else up.delete(shape);}};
+  try{
+    f.graph.emit('mousemove',{item:a});assert.equal(levels(),'1,0');
+    f.graph.emit('mousemove',{item:b});assert.equal(levels(),'0,1','the amount left behind returns to its place in the order');
+    f.graph.emit('mousemove',{});assert.equal(levels(),'0,0');
+    f.state.graphView.selectedEdge=f.h.run('edgeKey')(a.getModel());
+    f.h.run('applyGraphEdgeDetail')([f.state.graphView.selectedEdge]);
+    assert.equal(levels(),'2,0','only a selection puts an amount in front of the accounts');
+    f.graph.emit('mousemove',{item:b});assert.equal(levels(),'2,1');
+    f.graph.emit('mousemove',{item:a});assert.equal(levels(),'2,0','hovering the selected relation does not lower its amount');
+    f.graph.emit('mousemove',{item:b});
+    f.state.graphView.exportDepth=1;
+    f.h.run('applyGraphEdgeDetail')([f.state.graphView.selectedEdge,f.state.graphView.hoveredEdge]);
+    assert.equal(levels(),'0,0','a picture is exported without raised amounts');
+    f.state.graphView.exportDepth=0;f.state.graphView.selectedEdge=null;
+    f.graph.emit('mousemove',{});
+    assert.equal(levels(),'0,0');
+    assert.equal(f.snapshot(),before,'raising an amount changes no fact, position or saved choice');
+    assert.equal(f.historyCommands,0);
+  }finally{f.env.G6.version=version;f.env.window.FundsGraphViewport=previous;}
 });
 
 test('hover is revoked on viewport changes, rebuild and export without clearing selection',()=>{
@@ -1545,7 +1577,12 @@ test('graph interaction: selected-edge line type edits preserve other types and 
   assert.deepEqual(Array.from(f.state.graph.getEdges(), edge => edge.model.type), ['quadratic', 'polyline']);
   f.h.run('closeDrawer()');
   await f.h.element('#edgeTypeSel').onchange({ target: { value: 'line' } });
-  assert.equal(history.status().count, 1, 'an unselected control cannot issue a formatting command');
+  assert.equal(history.status().count, 2, 'with no relation selected the control sets the line of the whole canvas as one step');
+  assert.equal(history.status().undoLabel, '修改全部关系线型');
+  assert.equal(f.state.edgeType, 'line');
+  assert.deepEqual(copy(f.state.edgeTypes), { 'SYN-A=>SYN-B': 'quadratic', 'SYN-B=>SYN-C': 'polyline' },
+    'lines chosen one by one keep their own choice');
+  await f.h.element('#btnUndo').onclick();
   assert.equal(f.state.edgeType, 'polyline');
   assert.deepEqual(copy(f.state.edgeTypes), { 'SYN-A=>SYN-B': 'quadratic', 'SYN-B=>SYN-C': 'polyline' });
 });
@@ -1669,14 +1706,14 @@ test('clean graph interaction: automatic branches use short chord-centered arcs 
   const f=cleanLabelScene();f.render();
   const upper=f.edge('U=>A'),lower=f.edge('A=>D');
   assert.equal(upper.model.curvePolicy,'compact-arc');assert.equal(lower.model.curvePolicy,'compact-arc');
-  assert.deepEqual(plainGraph(upper.model.controlPoints),[{x:185.6,y:150}]);
-  assert.deepEqual(plainGraph(lower.model.controlPoints),[{x:183.2,y:345}]);
+  assert.deepEqual(plainGraph(upper.model.controlPoints),[{x:171.2,y:150}]);
+  assert.deepEqual(plainGraph(lower.model.controlPoints),[{x:166.4,y:345}]);
   assert.equal(upper.model.source,'U');assert.equal(upper.model.target,'A');
   assert.equal(lower.model.source,'A');assert.equal(lower.model.target,'D');
   f.state.graph.updateItem(f.state.graph.findById('A'),{x:230,y:260});
   f.state.graph.emit('node:drag',{item:f.state.graph.findById('A')});
-  assert.deepEqual(plainGraph(f.edge('U=>A').model.controlPoints),[{x:199,y:162.4}]);
-  assert.deepEqual(plainGraph(f.edge('A=>D').model.controlPoints),[{x:199.8,y:352.6}]);
+  assert.deepEqual(plainGraph(f.edge('U=>A').model.controlPoints),[{x:183,y:164.8}]);
+  assert.deepEqual(plainGraph(f.edge('A=>D').model.controlPoints),[{x:184.6,y:350.2}]);
   assert.equal(JSON.stringify(f.state.lastGraph),f.facts);
 });
 
@@ -1690,10 +1727,10 @@ function assertCompactRoute(f,item){
   const projection=((p.x-a.x)*dx+(p.y-a.y)*dy)/(span*span);
   const bend=((p.x-(a.x+b.x)/2)*-dy+(p.y-(a.y+b.y)/2)*dx)/span;
   assert.ok(Math.abs(projection-.5)<1e-10,'the control point is halfway along the chord, so the path cannot overshoot an endpoint');
-  assert.ok(bend>0&&bend<=28+1e-8&&bend<=span*.08+1e-8,'the perpendicular bend is bounded and follows transfer direction');
+  assert.ok(Math.abs(bend-span*.16)<=1e-8*Math.max(1,span),'every automatic curve bends by the same share of its span and follows transfer direction');
   const rendered=f.env.FundsGraphRouteQuality.sample(item.getKeyShape().attr('path'),{steps:24});
   assert.ok(rendered.valid&&!rendered.truncated);
-  assert.ok(rendered.length<=span*1.005,'an unobstructed automatic curve has no detour or hook');
+  assert.ok(rendered.length<=span*1.018,'an unobstructed automatic curve has no detour or hook');
 }
 
 test('clean graph interaction: automatic arcs remain continuous across the former 50-pixel branch threshold',()=>{
@@ -1710,14 +1747,167 @@ test('clean graph interaction: automatic arcs remain continuous across the forme
   assert.equal(JSON.stringify(f.state.lastGraph),f.facts);
 });
 
+test('line shape: a straight canvas keeps every line straight and draws a two-way pair side by side',async()=>{
+  const f=cleanLabelScene();
+  f.state.lastGraph.edges.push({source:'A',target:'U',cnt:1,ids:[5],amount_totals:[{currency:'USD',amount:'3500.00'}]});
+  f.state.lastGraph.tracked_ids.push(5);const facts=JSON.stringify(f.state.lastGraph);f.render();
+  const control=f.h.element('#edgeTypeSel');
+  f.h.run('syncEdgeTypeControl()');
+  assert.equal(control.disabled,false);assert.equal(control.value,'quadratic');assert.equal(control.title,'全部关系线型');
+  await control.onchange({target:{value:'line'}});
+  assert.equal(f.state.edgeType,'line');assert.deepEqual(plainGraph(f.state.edgeTypes),{},'the canvas line is not written onto each relation');
+  assert.equal(f.h.run("preferenceStorage.getItem('fund_edge_type')"),'line','new canvases on this device start with the same line');
+  for(const item of f.state.graph.getEdges()){
+    assert.equal(item.model.type,'line');assert.equal(item.model.curvePolicy,null);
+    assert.deepEqual(Array.from(item.getKeyShape().attr('path'),part=>part[0]).join(''),'ML','a straight line has no bend');
+  }
+  const forward=f.edge('U=>A'),reverse=f.edge('A=>U');
+  assert.equal(forward.model.lane,1);assert.equal(reverse.model.lane,1);
+  for(const key of ['A=>B','A=>D','B=>C'])assert.equal(f.edge(key).model.lane,0,'a single direction stays on the line between the two accounts');
+  // U is straight above A. Each direction keeps to the right of its own travel.
+  const down=forward.getKeyShape().attr('path'),up=reverse.getKeyShape().attr('path');
+  assert.deepEqual([down[0][1],down[1][1],up[0][1],up[1][1]].join(),[193,193,207,207].join(),'two parallel straight lines, seven to each side');
+  assert.ok(down[0][2]<down[1][2]&&up[0][2]>up[1][2],'each keeps its own direction');
+  const left=f.text(forward).getBBox(),right=f.text(reverse).getBBox();
+  assert.equal(forward.model.labelPlacement,'side');assert.equal(reverse.model.labelPlacement,'side');
+  assert.ok(left.maxX<=193-4&&left.maxX>=193-9,'the amount sits just outside its own line: '+left.maxX);
+  assert.ok(right.minX>=207+4&&right.minX<=207+9,'the other amount sits outside the other line: '+right.minX);
+  for(const box of [left,right])assert.ok(Math.abs((box.minY+box.maxY)/2-150)<1e-6,'both amounts are level with the middle of the pair');
+  assert.deepEqual(plainGraph(f.state.edgeLabelPos),{},'nothing was placed by hand');
+  // Automatic route choice only chooses between curves.
+  f.h.run('improveGraphRoutes()');
+  assert.equal(f.state.graphView.routeQuality.reason,'line-shape');
+  assert.ok(f.state.graph.getEdges().every(item=>item.model.type==='line'));
+  const snapshot=await f.h.run('window.__collectSnapshot({scope:"all",embedPhotos:false})');
+  assert.equal(snapshot.display.edgeType,'line');
+  assert.ok(snapshot.edges.every(edge=>edge.type==='line'&&edge.routeManual===false&&edge.labelManual===false&&edge.labelRatio===null));
+  assert.deepEqual(Array.from(snapshot.edges,edge=>`${edge.source}${edge.target}:${edge.lane}:${edge.labelPlacement}`).sort().join(),
+    'AB:0:inline,AD:0:inline,AU:1:side,BC:0:inline,UA:1:side');
+  // Reopened on a device whose own default is a curve, the canvas keeps its line.
+  f.state.edgeType='quadratic';f.env.straightSnapshot=snapshot;f.h.run('applyCanvasSnapshot(straightSnapshot)');
+  assert.equal(f.state.edgeType,'line');assert.deepEqual(plainGraph(f.state.edgeTypes),{});
+  assert.ok(f.state.graph.getEdges().every(item=>item.model.type==='line'));
+  assert.equal(f.edge('U=>A').model.lane,1);assert.equal(f.edge('A=>U').model.lane,1);
+  await f.h.element('#edgeTypeSel').onchange({target:{value:'quadratic'}});
+  for(const item of f.state.graph.getEdges()){
+    assert.equal(item.model.lane,0);assert.equal(item.model.curvePolicy,'compact-arc');assertCompactRoute(f,item);
+    assert.equal(item.model.labelPlacement==='side',false);
+  }
+  assert.equal(JSON.stringify(f.state.lastGraph),facts);
+});
+
+test('line shape: a corner dragged into or out of one of a two-way pair moves both lines at once',async()=>{
+  const f=cleanLabelScene(),graph=f.state.graph;
+  f.state.lastGraph.edges.push({source:'A',target:'U',cnt:1,ids:[5],amount_totals:[{currency:'USD',amount:'3500.00'}]});
+  f.state.lastGraph.tracked_ids.push(5);const facts=JSON.stringify(f.state.lastGraph);
+  f.state.edgeType='line';f.render();
+  const xs=key=>Array.from(f.edge(key).getKeyShape().attr('path'),part=>part[1]).join();
+  const lanes=()=>[f.edge('U=>A').model.lane||0,f.edge('A=>U').model.lane||0].join();
+  assert.equal(lanes(),'1,1');assert.equal(xs('U=>A'),'193,193');assert.equal(xs('A=>U'),'207,207');
+  const press=()=>graph.emit('edge:mousedown',{item:f.edge('U=>A'),clientX:193,clientY:150,button:0,preventDefault(){}});
+  // Cancelled: both lines are side by side again.
+  press();f.event('mousemove',{clientX:260,clientY:150,buttons:1});
+  assert.equal(f.edge('U=>A').model.type,'polyline');
+  assert.equal(lanes(),'0,0','while one of the pair has a corner the other runs on the direct line');
+  assert.equal(xs('A=>U'),'200,200');
+  f.event('pointercancel',{pointerType:'mouse',isPrimary:true});
+  assert.equal(f.state.edgeBendPos['U=>A'],undefined);assert.equal(f.edge('U=>A').model.type,'line');
+  assert.equal(lanes(),'1,1');assert.equal(xs('U=>A'),'193,193');assert.equal(xs('A=>U'),'207,207');
+  // Committed, then the corner is removed with a double click.
+  press();f.event('mousemove',{clientX:260,clientY:150,buttons:1});f.event('mouseup');
+  assert.deepEqual(plainGraph(f.state.edgeBendPos['U=>A']),[{x:260,y:150}]);
+  assert.equal(lanes(),'0,0');assert.equal(xs('A=>U'),'200,200');
+  assert.equal(f.edge('A=>U').model.labelPlacement==='side',false,'alone on the direct line, its amount is on the line again');
+  f.render();assert.equal(lanes(),'0,0','a full redraw agrees with what the gesture left');
+  graph.emit('edge:dblclick',{item:f.edge('U=>A'),clientX:260,clientY:150,button:0});
+  assert.equal(f.state.edgeBendPos['U=>A'],undefined);
+  assert.equal(f.edge('U=>A').model.type,'line');assert.equal(lanes(),'1,1');
+  assert.equal(xs('U=>A'),'193,193');assert.equal(xs('A=>U'),'207,207','the two lines never end up on top of each other');
+  assert.equal(f.edge('U=>A').model.labelPlacement,'side');assert.equal(f.edge('A=>U').model.labelPlacement,'side');
+  // A geometry refresh alone, as after a node move, also brings the lane up to date.
+  f.state.edgeBendPos['A=>U']=[{x:140,y:150}];f.h.run('refreshGraphRoutesAndLabels()');
+  assert.equal(lanes(),'0,0');assert.equal(xs('U=>A'),'200,200');
+  delete f.state.edgeBendPos['A=>U'];f.h.run('refreshGraphRoutesAndLabels()');
+  assert.equal(lanes(),'1,1');assert.equal(xs('U=>A'),'193,193');assert.equal(xs('A=>U'),'207,207');
+  assert.equal(JSON.stringify(f.state.lastGraph),facts);
+});
+
+test('line shape: a relation added the other way moves the one already drawn into its own lane',()=>{
+  const f=cleanLabelScene(),graph=f.state.graph;
+  f.state.edgeType='line';f.render();
+  assert.equal(f.edge('U=>A').model.lane||0,0);
+  // The live graph takes additions without being rebuilt.
+  let appended=0;
+  graph.addItems=function(additions){
+    appended+=additions.length;
+    this.changeData({nodes:[...this.nodes.map(item=>item.model),...additions.filter(a=>a.type==='node').map(a=>a.model)],
+      edges:[...this.edges.map(item=>item.model),...additions.filter(a=>a.type==='edge').map(a=>a.model)]});
+  };
+  const kept=f.edge('U=>A');
+  f.state.lastGraph.edges.push({source:'A',target:'U',cnt:1,ids:[5],amount_totals:[{currency:'USD',amount:'3500.00'}]});
+  f.state.lastGraph.tracked_ids.push(5);f.state.justAdded=new Set([5]);f.render();
+  assert.equal(appended,1,'the reverse relation was appended to the live graph');
+  assert.equal(f.edge('U=>A'),kept);
+  assert.equal(f.edge('U=>A').model.lane,1);assert.equal(f.edge('A=>U').model.lane,1);
+  const xs=key=>Array.from(f.edge(key).getKeyShape().attr('path'),part=>part[1]).join();
+  assert.equal(xs('U=>A'),'193,193');assert.equal(xs('A=>U'),'207,207');
+});
+
+test('line shape: a right-angled canvas line with no corner yet is the straight line it looks like',async()=>{
+  const f=cleanLabelScene();
+  f.state.lastGraph.edges.push({source:'A',target:'U',cnt:1,ids:[5],amount_totals:[{currency:'USD',amount:'3500.00'}]});
+  f.state.lastGraph.tracked_ids.push(5);
+  f.state.edgeTypes={'B=>C':'polyline'};f.state.edgeBendPos={'A=>D':[{x:260,y:345}]};f.render();
+  await f.h.element('#edgeTypeSel').onchange({target:{value:'polyline'}});
+  assert.equal(f.state.edgeType,'polyline');
+  assert.equal(f.edge('A=>B').model.type,'line');
+  assert.equal(f.edge('U=>A').model.lane,1);assert.equal(f.edge('A=>U').model.lane,1);
+  assert.equal(f.edge('A=>D').model.type,'polyline','a line with a corner is drawn with it');
+  assert.deepEqual(plainGraph(f.edge('A=>D').model.controlPoints),[{x:260,y:345}]);
+  assert.equal(f.edge('B=>C').model.type,'polyline','a relation set by hand keeps the type that was chosen for it');
+  assert.deepEqual(plainGraph(f.state.edgeTypes),{'B=>C':'polyline'});
+  // One direction bent by hand: the other is alone on the direct line again.
+  f.state.edgeBendPos['A=>U']=[{x:260,y:150}];f.render();
+  assert.equal(f.edge('A=>U').model.type,'polyline');assert.equal(f.edge('A=>U').model.lane,0);
+  assert.equal(f.edge('U=>A').model.lane,0);
+  assert.deepEqual(Array.from(f.edge('U=>A').getKeyShape().attr('path'),part=>part[1]).join(),'200,200');
+});
+
+test('line shape: an older canvas follows the canvas line for routes this program chose and keeps hand-set ones',async()=>{
+  const f=cleanLabelScene();f.state.edgeTypes={'B=>C':'quadratic'};f.render();
+  const snapshot=plainGraph(await f.h.run('window.__collectSnapshot({scope:"all",embedPhotos:false})'));
+  const saved=key=>snapshot.edges.find(edge=>`${edge.source}=>${edge.target}`===key);
+  // Before routes recorded who chose them: a planner curve, a default curve and a hand-set curve.
+  for(const edge of snapshot.edges)delete edge.routeManual;
+  Object.assign(saved('A=>B'),{type:'quadratic',curvePolicy:'obstacle-aware',controlPoints:[{x:350,y:120}]});
+  Object.assign(saved('B=>C'),{type:'quadratic',curvePolicy:null,controlPoints:[{x:600,y:260}]});
+  snapshot.display.edgeType='line';
+  f.env.olderSnapshot=snapshot;f.h.run('applyCanvasSnapshot(olderSnapshot)');
+  assert.equal(f.state.edgeType,'line');
+  assert.deepEqual(plainGraph(f.state.edgeTypes),{'B=>C':'quadratic'},'only the hand-set relation keeps a type of its own');
+  assert.deepEqual(plainGraph(f.state.edgeBendPos),{'B=>C':[{x:600,y:260}]});
+  for(const key of ['A=>B','U=>A','A=>D']){assert.equal(f.edge(key).model.type,'line',key);assert.deepEqual(plainGraph(f.edge(key).model.controlPoints),[]);}
+  assert.equal(f.edge('B=>C').model.type,'quadratic');
+  assert.equal(JSON.stringify(f.state.lastGraph),f.facts);
+});
+
+test('line shape: on a curved canvas the planner never installs a route onto a straight relation',()=>{
+  const f=cleanLabelScene();f.state.edgeTypes={'A=>B':'line'};f.render();
+  const before=plainGraph(f.edge('A=>B').model.controlPoints);
+  f.env.staleProposal={routes:[{id:'A=>B',source:'A',target:'B',type:'quadratic',controlPoints:[{x:350,y:120}],curvePolicy:'obstacle-aware'}],stats:{synthetic:true}};
+  f.h.run('improveGraphRoutes({proposal:staleProposal})');
+  assert.equal(f.edge('A=>B').model.type,'line');assert.deepEqual(plainGraph(f.edge('A=>B').model.controlPoints),before);
+  assert.equal(f.state.graphView.autoRoutes['A=>B'],undefined);
+});
+
 test('clean graph interaction: opposing automatic transfers retain separate short arcs and their actual direction',()=>{
   const f=cleanLabelScene();
   f.state.lastGraph.edges.push({source:'A',target:'U',cnt:1,ids:[5],amount_totals:[{currency:'USD',amount:'3500.00'}]});
   f.state.lastGraph.tracked_ids.push(5);const facts=JSON.stringify(f.state.lastGraph);f.render();
   const forward=f.edge('U=>A'),reverse=f.edge('A=>U');
   for(const item of [forward,reverse]){assert.equal(item.model.curvePolicy,'compact-arc');assertCompactRoute(f,item);}
-  assert.deepEqual(plainGraph(forward.model.controlPoints),[{x:185.6,y:150}]);
-  assert.deepEqual(plainGraph(reverse.model.controlPoints),[{x:214.4,y:150}]);
+  assert.deepEqual(plainGraph(forward.model.controlPoints),[{x:171.2,y:150}]);
+  assert.deepEqual(plainGraph(reverse.model.controlPoints),[{x:228.8,y:150}]);
   assert.equal(forward.model.target,'A');assert.equal(reverse.model.target,'U');
   assert.ok(forward.getKeyShape().getPoint(.5).x<200&&reverse.getKeyShape().getPoint(.5).x>200,
     'reverse transfers do not collapse into one ambiguous path');
@@ -1807,7 +1997,7 @@ test('clean graph interaction: automatic route snapshots reopen as dynamic geome
   const old=plainGraph(f.edge('A=>D').model.controlPoints);
   f.state.graph.updateItem(f.state.graph.findById('A'),{x:230,y:260});f.h.run('refreshGraphRoutesAndLabels()');
   assert.notDeepEqual(plainGraph(f.edge('A=>D').model.controlPoints),old);
-  assert.deepEqual(plainGraph(f.edge('A=>D').model.controlPoints),[{x:199.8,y:352.6}]);
+  assert.deepEqual(plainGraph(f.edge('A=>D').model.controlPoints),[{x:184.6,y:350.2}]);
   assert.deepEqual(plainGraph(f.edge('U=>A').model.controlPoints),[{x:140,y:150}]);
   assert.equal(JSON.stringify(f.state.lastGraph),f.facts);
 });
@@ -1829,7 +2019,7 @@ for(const manual of [false,undefined,true])test(`clean graph interaction: legacy
     assert.deepEqual(plainGraph(item.model.controlPoints),[{x:347,y:282}],'node motion cannot reinterpret or replace a manual bend');
   }else{
     assert.equal(item.model.curvePolicy,'compact-arc');assertCompactRoute(f,item);
-    assert.deepEqual(plainGraph(item.model.controlPoints),[{x:183.2,y:345}],'legacy detours migrate to current short automatic geometry');
+    assert.deepEqual(plainGraph(item.model.controlPoints),[{x:166.4,y:345}],'legacy detours migrate to current short automatic geometry');
     assert.equal(Object.hasOwn(f.state.edgeTypes,'A=>D'),false);assert.equal(Object.hasOwn(f.state.edgeBendPos,'A=>D'),false);
     assert.equal(f.state.graphView.autoRoutes['A=>D'].curvePolicy,'compact-arc','the persisted automatic recipe is migrated too');
   }
@@ -1880,7 +2070,7 @@ test('clean graph interaction: complex automatic snapshots reopen unfrozen and r
   f.h.run('refreshGraphRoutesAndLabels()');
   assert.equal(f.h.run('graphHasSimpleGeometry()'),true);
   assert.equal(f.edge('A=>D').model.curvePolicy,'compact-arc');
-  assert.deepEqual(plainGraph(f.edge('A=>D').model.controlPoints),[{x:183.2,y:345}]);
+  assert.deepEqual(plainGraph(f.edge('A=>D').model.controlPoints),[{x:166.4,y:345}]);
   assert.equal(f.edge('A=>B').model.type,'line');assert.equal(f.edge('A=>B').model.curvePolicy,null);
   assert.deepEqual(plainGraph(f.edge('U=>A').model.controlPoints),[{x:140,y:150}]);
   assert.equal(f.edge('U=>A').model.curvePolicy,null);
@@ -2042,6 +2232,62 @@ for(const kind of ['auto','dagre','partition','structural','force'])for(const [n
     assert.equal(JSON.stringify(f.state.lastGraph),completeFacts);assert.equal(f.layoutRequests,arrangedRequests,'reopen retains coordinates instead of recomputing them');
   });
 }
+
+for(const type of ['quadratic','line'])test(`graph gesture history: holding Alt and dragging a ${type} relation slides its amount along the line`,async()=>{
+  const f=contractScene(contractTopologies.cycle),graph=f.state.graph,key='A=>B';
+  if(type==='line'){f.state.edgeTypes[key]='line';f.h.run('renderGraph()');}
+  const edge=graph.getEdges().find(item=>`${item.model.source}=>${item.model.target}`===key),shape=edge.getKeyShape();
+  const screen=ratio=>{const p=shape.getPoint(ratio);return graph.getCanvasByPoint(p.x,p.y);};
+  const line={get:name=>name==='name'?'edge-shape':undefined},coordinates=f.coords();
+  const drag=(from,to,alt)=>{
+    graph.emit('edge:mousedown',{item:edge,target:line,clientX:from.x,clientY:from.y,button:0,altKey:alt,preventDefault(){}});
+    f.event('mousemove',{clientX:(from.x+to.x)/2,clientY:(from.y+to.y)/2,buttons:1,altKey:alt});
+    f.event('mousemove',{clientX:to.x,clientY:to.y,buttons:1,altKey:alt});f.event('mouseup',{clientX:to.x,clientY:to.y});
+  };
+  drag(screen(.3),screen(.8),true);await Promise.resolve();
+  const ratio=f.state.edgeLabelPos[key];
+  assert.ok(ratio>.75&&ratio<.85,`the amount follows the pointer along its own line: ${ratio}`);
+  assert.deepEqual(plainGraph(f.state.edgeBendPos),{},'Alt never inserts a corner');
+  assert.equal(edge.model.type,type);assert.deepEqual(f.coords(),coordinates);
+  const anchor=f.state.graphView.edgeLabelGeometry.get(key).anchor,expected=shape.getPoint(.8);
+  assert.ok(Math.hypot(anchor.x-expected.x,anchor.y-expected.y)<1.5,'the amount is drawn on the line where it was dropped');
+  assert.equal(f.history.status().count,1,'one drag is one step');
+  const saved=await f.h.run('window.__collectSnapshot({scope:"all",embedPhotos:false})');
+  const record=saved.edges.find(item=>item.source==='A'&&item.target==='B');
+  assert.equal(record.labelRatio,ratio);assert.equal(record.labelManual,true);
+  await f.drain(f.h.element('#btnUndo').onclick());
+  assert.deepEqual(plainGraph(f.state.edgeLabelPos),{});
+  await f.drain(f.h.element('#btnRedo').onclick());
+  assert.equal(f.state.edgeLabelPos[key],ratio);
+  // The position is a share of the line: moving an account keeps it.
+  // Undo and redo may rebuild the canvas: work on the current one from here.
+  const now=f.state.graph;f.attachCamera(now);
+  const live=now.getEdges().find(item=>`${item.model.source}=>${item.model.target}`===key),a=now.findById('A');
+  now.updateItem(a,{x:a.model.x-40,y:a.model.y+25});f.h.run('refreshGraphRoutesAndLabels()');
+  assert.equal(f.state.edgeLabelPos[key],ratio);
+  const moved=f.state.graphView.edgeLabelGeometry.get(key).anchor,again=live.getKeyShape().getPoint(.8);
+  assert.ok(Math.hypot(moved.x-again.x,moved.y-again.y)<2.5,'the amount moved with its line');
+  // Dropped within a few pixels of the middle it is no longer a hand-placed amount.
+  const at=ratio=>{const p=live.getKeyShape().getPoint(ratio);return now.getCanvasByPoint(p.x,p.y);},middle=at(.5);
+  now.emit('edge:mousedown',{item:live,target:line,clientX:at(.7).x,clientY:at(.7).y,button:0,altKey:true,preventDefault(){}});
+  f.event('mousemove',{clientX:at(.6).x,clientY:at(.6).y,buttons:1,altKey:true});
+  f.event('mousemove',{clientX:middle.x+2,clientY:middle.y+2,buttons:1,altKey:true});f.event('mouseup',{clientX:middle.x+2,clientY:middle.y+2});
+  await Promise.resolve();
+  assert.deepEqual(plainGraph(f.state.edgeLabelPos),{});
+  const centred=(await f.h.run('window.__collectSnapshot({scope:"all",embedPhotos:false})')).edges.find(item=>item.source==='A'&&item.target==='B');
+  assert.equal(centred.labelRatio,null);assert.equal(centred.labelManual,false);
+  const rest=f.state.graphView.edgeLabelGeometry.get(key).anchor,half=live.getKeyShape().getPoint(.5);
+  assert.ok(Math.hypot(rest.x-half.x,rest.y-half.y)<1e-6,'it rests on the middle of its line');
+});
+
+test('graph gesture history: without Alt, pressing a curved line never moves its amount',async()=>{
+  const f=contractScene(contractTopologies.cycle),graph=f.state.graph,edge=graph.getEdges()[0],shape=edge.getKeyShape();
+  const screen=ratio=>{const p=shape.getPoint(ratio);return graph.getCanvasByPoint(p.x,p.y);},from=screen(.3),to=screen(.8);
+  graph.emit('edge:mousedown',{item:edge,target:{get:name=>name==='name'?'edge-shape':undefined},clientX:from.x,clientY:from.y,button:0,preventDefault(){}});
+  f.event('mousemove',{clientX:to.x,clientY:to.y,buttons:1});f.event('mouseup',{clientX:to.x,clientY:to.y});await Promise.resolve();
+  assert.deepEqual(plainGraph(f.state.edgeLabelPos),{});assert.deepEqual(plainGraph(f.state.edgeBendPos),{});
+  assert.equal(f.history.status().count,0);
+});
 
 for(const kind of ['bend','label'])for(const terminal of ['released-button','blur']){
   test(`graph gesture history: ${kind}/${terminal} commits once, unlocks commands and restores through undo/redo`,async()=>{
@@ -2826,7 +3072,7 @@ for(const hasCache of [true,false])test(`graph route layout: a simple endpoint-l
   assert.equal(input.simple,true);assert.equal(edge.manual,false);
   assert.equal(edge.sampledPoints,undefined,'an uncached old automatic path cannot override the fresh compact baseline');
   if(!hasCache)assert.ok(input.edges.find(edge=>edge.id==='A=>C').sampledPoints?.length,'unchanged manual geometry still uses its exact sampled path');
-  assert.deepEqual(edge.controlPoints,[{x:428,y:300}],
+  assert.deepEqual(edge.controlPoints,[{x:464,y:300}],
     'fresh layout planning uses the same compact default arc at the proposed coordinates rather than old obstacle controls or a straight chord');
   assert.ok(proposals[0].stats.baseline.nodeLabelHits>0,'the prepared compact arc detects the real endpoint text obstruction');
   assert.ok(proposals[0].routes.some(route=>route.id==='A=>B'),'the bounded planner proposes a clearer approach to that endpoint');
@@ -2847,7 +3093,7 @@ test('graph route layout: clear compact defaults prepare no alternative candidat
   f.env.routeLayoutCandidate={result:{nodes:Object.entries(f.state.positions).map(([id,p])=>({id,...p}))},quality:{fit:{zoom:.8}}};
   const input=f.h.run('graphLayoutRouteInput({nodes:[]},routeLayoutCandidate,false)');
   assert.ok(input);assert.equal(input.simple,true);assert.equal(input.maxChecks,120000);assert.equal(input.maxEdges,320);
-  assert.deepEqual(plainGraph(input.edges[0].controlPoints),[{x:400,y:328}]);
+  assert.deepEqual(plainGraph(input.edges[0].controlPoints),[{x:400,y:396}]);
   assert.equal(input.edges[0].sampledPoints,undefined,'fresh automatic planning does not redundantly sample old geometry');
   const proposal=f.env.FundsGraphRouting.plan(input);
   assert.equal(proposal.stats.baseline.complete,true);assert.equal(proposal.stats.candidates,0,'clear short arcs require no alternative-curve search');
@@ -2976,7 +3222,9 @@ test('graph route contract: public relayout improves actual obstructed curves wi
   assert.equal(f.plans,1,'one node layout invokes one bounded route planner');
   assert.equal(quality.accepted,true,`the actual sampled G6 route must improve before committing: ${JSON.stringify(quality)}`);
   assert.ok(quality.before.coverage.complete&&quality.after.coverage.complete);
-  assert.ok(quality.before.counts.edgeNode>quality.after.counts.edgeNode,'the accepted curve avoids the account that blocked its original path');
+  const blocked=counts=>counts.edgeNode+counts.edgeNodeLabel;
+  assert.ok(blocked(quality.before.counts)>blocked(quality.after.counts)&&quality.after.counts.edgeNode===0,
+    'the accepted curve avoids the account whose name blocked its original path');
   assert.equal(f.edge('A=>B').model.curvePolicy,'obstacle-aware');
   assert.equal(f.edge('A=>B').model.controlPoints.length,1);
   assert.deepEqual(f.coords(),coordinates,'routing never moves the accounts');assert.deepEqual(f.camera,camera,'relayout(false) cannot zoom to conceal a route');
@@ -3030,7 +3278,9 @@ test('graph route contract: drag, fit, undo and redo retain the accepted automat
 
 function savedCrossingScene() {
   const f=contractScene({ids:'ABCD',pairs:['AD','AB','DC','CB','BC','AC','DB']});
-  f.state.positions={A:{x:291,y:55},B:{x:473,y:245},C:{x:270,y:428},D:{x:102,y:248}};
+  // Placed so that the two crossing default arcs carry their amounts at the
+  // same spot, and the reverse pair's amounts touch.
+  f.state.positions={A:{x:291,y:55},B:{x:436,y:209},C:{x:270,y:428},D:{x:65,y:212}};
   for(const node of f.state.lastGraph.nodes)node.name='合成 '+node.account;
   for(const edge of f.state.lastGraph.edges)
     edge.total=edge.amount_totals[0].amount=edge.source==='D'&&edge.target==='B'?'100.00':'1.00';
@@ -3486,9 +3736,10 @@ for(const kind of ['quadratic','cubic','loop'])test(`manual ${kind} label stays 
   f.applyLabels();check();assert.equal(f.state.edgeLabelPos[key],.507);
   for(const zoom of [.1,4,.5]){graph.zoom=zoom;graph.emit('viewportchange',{action:'zoom'});f.applyLabels();check();assert.equal(f.state.edgeLabelPos[key],.507);}
   const pointer=labelCurvePoint(curve,.519),text=item.getContainer().children.find(s=>s.name==='text-shape');
-  graph.emit('edge:mousedown',{item,target:text,preventDefault(){}});
+  const held=f.state.graphView.edgeLabelGeometry.get(key).anchor;
+  graph.emit('edge:mousedown',{item,target:text,clientX:held.x*graph.zoom,clientY:held.y*graph.zoom,preventDefault(){}});
   f.event('mousemove',{clientX:pointer.x*graph.zoom,clientY:pointer.y*graph.zoom,buttons:1});f.event('mouseup');check();
-  const ratio=f.state.edgeLabelPos[key];assert.ok(ratio>0&&ratio<1);assert.notEqual(ratio,.519,'stored position remains an arc-length ratio, not a curve parameter');
+  const ratio=f.state.edgeLabelPos[key];assert.ok(ratio>0&&ratio<1);assert.notEqual(ratio,.519,'stored position remains an arc-length ratio, not a curve parameter');assert.notEqual(ratio,.5,'the press point is a real one, so the amount follows the pointer');
   f.state.graphView.labelMode='auto';f.applyLabels();check();
   f.state.graphView.labelMode='all';f.applyLabels();check();assert.equal(f.state.edgeLabelPos[key],ratio);
   if(kind==='quadratic'){
@@ -3738,11 +3989,11 @@ test('pulling a label from the side follows pointer displacement instead of rece
   const start=g.getCanvasByPoint(q.x,q.y);
   g.emit('edge:mousedown',{item:f.edge,target:{get:k=>k==='name'?'text-shape':undefined},
     clientX:start.x+36,clientY:start.y,button:0,preventDefault(){}});
-  f.event('mousemove',{clientX:start.x+42,clientY:start.y,buttons:1});
+  f.event('mousemove',{clientX:start.x+48,clientY:start.y,buttons:1});
   const end=f.state.graphView.edgeLabelGeometry.get(f.key).anchor;
   const pt=g.getCanvasByPoint(end.x,end.y);
-  assert.ok(Math.hypot(pt.x-start.x,pt.y-start.y)<=7);
-  assert.ok(Math.hypot(pt.x-start.x,pt.y-start.y)>0);
+  assert.ok(Math.hypot(pt.x-start.x,pt.y-start.y)<=13);
+  assert.ok(Math.hypot(pt.x-start.x,pt.y-start.y)>6,'beyond the catch of the middle the amount follows the pull');
   f.event('pointercancel',{pointerType:'mouse',isPrimary:true});
 });
 
@@ -3878,7 +4129,7 @@ test('full snapshot rebuilds hidden routes once using the actual exported endpoi
     assert.equal(hidden.edges.length,3);
     const ordinary=hidden.edges.find(edge=>edge.source==='A'&&edge.target==='B');
     assert.equal(ordinary.curvePolicy,'compact-arc');
-    assert.deepEqual(plainGraph(ordinary.controlPoints),[{x:300,y:328}]);
+    assert.deepEqual(plainGraph(ordinary.controlPoints),[{x:300,y:364}]);
     const manual=hidden.edges.find(edge=>edge.source==='C'&&edge.target==='A');
     assert.deepEqual(plainGraph(manual.controlPoints),[{x:200,y:430}]);
     assert.ok(hidden.edges.every(edge=>edge.label && edge.labelVisible));
@@ -3897,10 +4148,10 @@ test('dense automatic arcs follow live endpoints without making a redundant rout
       return result.controlPoints;
     };
   `);
-  assert.deepEqual(plainGraph(h.run('denseRoute()')),[{x:300,y:328}]);
+  assert.deepEqual(plainGraph(h.run('denseRoute()')),[{x:300,y:364}]);
   assert.deepEqual(plainGraph(f.state.graphView.autoRoutes),{});
   f.state.positions.B.x=300;
-  assert.deepEqual(plainGraph(h.run('denseRoute()')),[{x:200,y:316}]);
+  assert.deepEqual(plainGraph(h.run('denseRoute()')),[{x:200,y:332}]);
   f.state.graphView.autoRoutes['A=>B']={source:{x:100,y:300},target:{x:300,y:300},controlPoints:[{x:200,y:333}],curvePolicy:'obstacle-aware'};
   assert.deepEqual(plainGraph(h.run('denseRoute()')),[{x:200,y:333}]);
   assert.equal(f.state.graphView.autoRoutes['A=>B'].curvePolicy,'obstacle-aware');

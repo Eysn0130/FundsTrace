@@ -1117,6 +1117,15 @@ function denseEdgeStyle(muted) {
   // An opaque low-contrast stroke avoids alpha accumulation at dense crossings.
   return {stroke:muted?'#3f4854':'#7f8b99',lineWidth:muted?0.75:1.4,strokeOpacity:1,endArrow:muted?false:graphArrow()};
 }
+// The hovered relation's amount is drawn over the other amounts. The selected
+// relation's amount is drawn over the accounts as well: hovering leaves what
+// is in front of an account as it is, a selection may change it.
+function raiseGraphEdgeLabel(item, key) {
+  const view=state.graphView, raise=window.FundsGraphViewport?.raiseLabel;
+  if (!raise || typeof G6==='undefined' || G6.version!=='4.8.19') return;
+  const text=(item.getContainer?.()?.get?.('children')||[]).find(shape=>shape.get('name')==='text-shape');
+  if (text) raise(text, view.exportDepth ? 0 : key===view.selectedEdge ? 2 : key===view.hoveredEdge ? 1 : 0);
+}
 function graphInteractionEdgeStyle(model, muted) {
   const style = graphRelationStyle(model, muted), view = state.graphView, key = edgeKey(model);
   const selected = key === view.selectedEdge, hovered = key === view.hoveredEdge;
@@ -1177,6 +1186,7 @@ function applyGraphEdgeDetail(repaintKeys = [], windowItems = state.graphView.cl
       if (item.passive) window.FundsGraphScene.promote(item);
       model.style = graphRelationStyle(model, muted);
       FundsGraphLabelGeometry.paintEdge(item, graphInteractionEdgeStyle(model, muted), true);
+      raiseGraphEdgeLabel(item, key);
       if (!muted && typeof G6!=='undefined' && G6.version==='4.8.19') window.FundsGraphViewport?.layerEdgeLabels?.(item);
       if(muted)view.mutedEdges.add(key);else view.mutedEdges.delete(key);
     }
@@ -2434,6 +2444,7 @@ function initGraph() {
       for (const [name, callback] of Object.entries(this.events || {})) owner.on(name, callback);
     },
   } : {};
+  if (typeof FundsGraphLabelGeometry !== 'undefined') FundsGraphLabelGeometry.installStraightLanes?.(G6);
   const graph = new G6.Graph({
     container: c,
     width: c.clientWidth || 900,
@@ -2886,7 +2897,7 @@ function initEdgeBendDrag(graph) {
 
   graph.on('edge:mousedown', e => {
     if (!e.item || !['polyline', 'line'].includes(e.item.getModel().type || graphEdgeType(e.item.getModel()))) return;
-    if (isLabelShape(e.target)) return;            // 标签拖拽交给标签逻辑
+    if (isLabelShape(e.target) || graphEdgeAltPressed(e)) return;            // 标签拖拽交给标签逻辑（按住 Alt 时整条线都是标签的把手）
     if (MIRROR_DOT_SHAPES.includes(e.target?.get?.('name'))) return;  // 同笔黄点只弹层，不插折点
     if (e.item && e.item.getModel().type === 'loop') return;
     const binding = { context: caseContext(), view: state.graphView, revision: state.graphView.revision,
@@ -2941,6 +2952,7 @@ function initEdgeBendDrag(graph) {
       const upd = { controlPoints: state.edgeBendPos[bend.key], curvePolicy:null };
       upd.type = graphEdgeType(bend.edge.getModel());
       try { graph.updateItem(bend.edge, upd); } catch (err) { /* 忽略 */ }
+      syncGraphEdgeLanes(bend.edge);
       syncGraphEdgeLabel(bend.edge); refreshSelectedEdgeAppearance();
     } catch (err) { /* 忽略 */ }
   };
@@ -2952,6 +2964,7 @@ function initEdgeBendDrag(graph) {
       if(active.original.points)state.edgeBendPos[active.key]=active.original.points;
       else delete state.edgeBendPos[active.key];
       graph.updateItem(active.edge,{type:active.original.type,controlPoints:active.original.controlPoints,curvePolicy:active.original.curvePolicy});
+      syncGraphEdgeLanes(active.edge);
       syncGraphEdgeLabel(active.edge);refreshSelectedEdgeAppearance();
     }
     finishGraphEdgeGesture(active, cancelled);
@@ -2973,6 +2986,7 @@ function initEdgeBendDrag(graph) {
     if (remaining.length) state.edgeBendPos[key] = remaining;
     else delete state.edgeBendPos[key];
     graph.updateItem(e.item, { controlPoints:remaining, type:graphEdgeType(e.item.getModel()) });
+    syncGraphEdgeLanes(e.item);
     syncGraphEdgeLabel(e.item);
     refreshSelectedEdgeAppearance();
     finishGraphEdgeGesture({ edge:e.item, key }, false, true);
@@ -3013,19 +3027,55 @@ function graphHasSimpleGeometry(positions) {
     return {id:n.account,x:p?.x,y:p?.y};
   }),edges:full.edges});
 }
+// The other direction between the same two accounts, in the complete tracked
+// graph, so that a display filter cannot move a line sideways.
+function graphReverseEdge(edge) {
+  const full=state.lastGraph,view=state.graphView,edges=full?.edges||[];
+  if(view.reverseEdges?.graph!==full||view.reverseEdges.edges!==edges||view.reverseEdges.count!==edges.length) {
+    const map=new Map();
+    for(const e of edges)if(e.source!==e.target&&!map.has(e.source+'\u0001'+e.target))map.set(e.source+'\u0001'+e.target,e);
+    view.reverseEdges={graph:full,edges,count:edges.length,map};
+  }
+  return view.reverseEdges.map.get(edge.target+'\u0001'+edge.source);
+}
+// Every route names its lane, so an update also clears one that no longer applies.
 function graphEdgeRoute(edge,positions) {
   const key=edgeKey(edge),type=graphEdgeType(edge),points=state.edgeBendPos[key];
   const manual=Object.prototype.hasOwnProperty.call(state.edgeTypes,key)||points?.length;
   const source=positions?.get(edge.source),target=positions?.get(edge.target);
   const cached=state.graphView.autoRoutes?.[key];
   const followed=()=>({type,controlPoints:FundsGraphRouting.rebase(cached.controlPoints,cached.source,cached.target,source,target),
-    curvePolicy:cached.curvePolicy||'obstacle-aware'});
+    curvePolicy:cached.curvePolicy||'obstacle-aware',lane:0});
   if(!manual&&type==='quadratic'&&cached&&!['screen-right','compact-arc'].includes(cached.curvePolicy)&&source&&target&&typeof FundsGraphRouting!=='undefined')return followed();
   if(!manual&&type==='quadratic'&&source&&target) {
     const control=FundsGraphLabelGeometry.compactControlPoint(source,target);
-    if(control)return {type:'quadratic',controlPoints:[control],curvePolicy:'compact-arc'};
+    if(control)return {type:'quadratic',controlPoints:[control],curvePolicy:'compact-arc',lane:0};
   }
-  return {type,controlPoints:points||[],curvePolicy:null};
+  // Two straight lines, one each way, run side by side instead of on top of
+  // each other. Neither is bent: a straight line stays straight.
+  if(graphEdgeIsStraight(edge)) {
+    const back=graphReverseEdge(edge);
+    return {type:'line',controlPoints:[],curvePolicy:null,lane:back&&graphEdgeIsStraight(back)?1:0};
+  }
+  return {type,controlPoints:points||[],curvePolicy:null,lane:0};
+}
+// A right-angled line of the canvas default has no corner until the user
+// drags one in, and is drawn as the straight line it is.
+function graphEdgeIsStraight(edge) {
+  const key=edgeKey(edge),type=graphEdgeType(edge);
+  return !state.edgeBendPos[key]?.length
+    &&(type==='line'||type==='polyline'&&!Object.prototype.hasOwnProperty.call(state.edgeTypes,key));
+}
+// Running side by side is a property of the pair. When one of the two gains
+// or loses a corner, both take the lane a full redraw would give them.
+function syncGraphEdgeLanes(item) {
+  const graph=state.graph,back=graphReverseEdge(item.getModel());
+  for(const member of [item,back&&state.graphView.edgeItems.get(edgeKey(back))]) {
+    if(!member||member.destroyed)continue;
+    const model=member.getModel(),route=graphEdgeRoute(model);
+    if((model.lane||0)===route.lane&&model.type===route.type)continue;
+    graph.updateItem(member,{type:route.type,lane:route.lane});syncGraphEdgeLabel(member);
+  }
 }
 
 // Routing reads complete tracked geometry. Display filters never become a new
@@ -3144,6 +3194,9 @@ function improveGraphRoutes({fit=false,eligibleKeys,proposal:preparedProposal}={
   const graph=state.graph,view=state.graphView;
   const work=preparedProposal?null:{planningMs:0};
   if(work)(view.routeWork||(view.routeWork=Object.create(null)))[state.layout]=work;
+  // The planner only chooses between curves. A canvas drawn with straight or
+  // right-angled lines keeps that shape; nothing here may bend it.
+  if(state.edgeType!=='quadratic'){view.routeQuality={accepted:false,reason:'line-shape',evaluated:false};return;}
   if(state.lastGraph.edges.length>1500||state.lastGraph.nodes.length>3000) {
     view.routeQuality={accepted:false,reason:'obstacle-budget',evaluated:false,coverage:{complete:false},totalEdges:state.lastGraph.edges.length};return;
   }
@@ -3177,7 +3230,7 @@ function improveGraphRoutes({fit=false,eligibleKeys,proposal:preparedProposal}={
   const install=route=>{
     const item=view.edgeItems.get(route.id)||graph.getEdges().find(e=>edgeKey(e.getModel())===route.id);if(!item)return null;
     const m=item.getModel(),source=positions.get(m.source),target=positions.get(m.target);
-    if(Object.prototype.hasOwnProperty.call(state.edgeTypes,route.id)||state.edgeBendPos[route.id]?.length||!source||!target)return null;
+    if(Object.prototype.hasOwnProperty.call(state.edgeTypes,route.id)||state.edgeBendPos[route.id]?.length||!source||!target||graphEdgeType(m)!=='quadratic')return null;
     if(!oldRoutes.has(item))oldRoutes.set(item,{type:m.type,controlPoints:clone(m.controlPoints||[]),curvePolicy:m.curvePolicy||null});
     view.autoRoutes[route.id]={source:{x:source.x,y:source.y},target:{x:target.x,y:target.y},controlPoints:clone(route.controlPoints)};
     graph.updateItem(item,{type:'quadratic',controlPoints:route.controlPoints,curvePolicy:'obstacle-aware'});syncGraphEdgeLabel(item);return item;
@@ -3311,7 +3364,7 @@ function refreshGraphRoutesAndLabels(items=state.graph?.getEdges?.()||[],{labels
         }
       }
       item.refresh('move');
-    } else if (model.type !== route.type || model.curvePolicy !== route.curvePolicy
+    } else if (model.type !== route.type || model.curvePolicy !== route.curvePolicy || (model.lane||0) !== route.lane
       || JSON.stringify(model.controlPoints || []) !== JSON.stringify(route.controlPoints)) {
       if (item.passive && route.curvePolicy==='compact-arc' && route.type===model.type) {
         Object.assign(model,route);
@@ -3411,20 +3464,25 @@ function syncGraphEdgeLabel(item,outline,anchorOverride,moving=false) {
   const style = graphInteractionEdgeStyle(model, view.mutedEdges.has(key));
   const children = item.getContainer?.()?.get?.('children') || [];
   const a = !Number.isFinite(ratio) && view.routeSimple && shape?.getPoint?.(.48), b = a && shape.getPoint(.52);
-  const above = !!(a && b && Math.abs(b.y - a.y) <= Math.abs(b.x - a.x) * .12);
+  // One of two parallel straight lines carries its amount on its own outer
+  // side, level with the chosen point of the line, so the pair never share a spot.
+  const lane = model.type === 'line' && model.lane && !model.controlPoints?.length && shape?.getPoint;
+  const side = lane ? FundsGraphLabelGeometry.laneNormal?.(shape.getPoint(0), shape.getPoint(1), model.lane) : null;
+  const above = !side && !!(a && b && Math.abs(b.y - a.y) <= Math.abs(b.x - a.x) * .12);
   const text = model.label && children.find(s => s.get('name') === 'text-shape');
   if (text) {
     FundsGraphLabelGeometry.useTextLineHit?.(text, graphLabelContext());
     if (typeof G6!=='undefined' && G6.version==='4.8.19') window.FundsGraphViewport?.prepareLabel?.(text);
   }
+  raiseGraphEdgeLabel(item, key);
   outline ||= children.find(s => s.get('name') === 'funds-edge-selection-outline');
   const large=view.index?.edgeKeys?.size>=8000;
   const singlePath=large && typeof G6!=='undefined' && G6.version==='4.8.19'
     && model.curvePolicy==='compact-arc' && model.type==='quadratic' && !above && !view.exportDepth;
-  const result = FundsGraphLabelGeometry.placeEdge(item, {anchor,above,gap:4,style,outline,moving,
+  const result = FundsGraphLabelGeometry.placeEdge(item, {anchor,above,side,gap:4,style,outline,moving,
     singlePath,skipSnapshot:large,visible:model.label!==undefined});
   if (outline && children[0] !== outline) outline.toBack?.();
-  model.labelPlacement = result.mode === 'above' ? 'above' : 'inline';
+  model.labelPlacement = result.mode === 'above' || result.mode === 'side' ? result.mode : 'inline';
   const bounds = result.bbox;
   if (text && anchor) view.edgeLabelGeometry.set(key, {text, anchor:result.anchor || anchor, bounds, displayedBounds:bounds});
   else view.edgeLabelGeometry.delete(key);
@@ -3477,11 +3535,14 @@ function syncMirrorDot(item,key,model,placed) {
 function syncGraphEdgeLabels() {
   for(const item of state.graph?.getEdges?.()||[])syncGraphEdgeLabel(item);
 }
+// With a relation selected the control names that relation's line and changes
+// only it. With none selected it names the line of the whole canvas.
 function syncEdgeTypeControl() {
   const control=$('#edgeTypeSel');if(!control)return;
   const edge=state.graphView.selectedEdge, model=_selItem?.getModel?.();
-  control.disabled=!edge || model?.source===model?.target || state.graphLoading || !!window.FundsCanvasEditor?.history.status().busy || !!layoutJob;
-  control.title=edge?'仅修改所选关系线型':'请先选择一条关系';
+  control.disabled=!!edge && model?.source===model?.target || state.graphLoading || !!window.FundsCanvasEditor?.history?.status?.().busy || !!layoutJob;
+  const label=edge?'所选关系线型':'全部关系线型';
+  control.title=label;control.setAttribute?.('aria-label',label);
   control.value=edge?(state.edgeTypes[edge]||state.edgeType):state.edgeType;
 }
 
@@ -3584,6 +3645,10 @@ function nearestRatio(P, px, py) {
   return best;
 }
 
+function graphEdgeAltPressed(event) {
+  const source=event?.originalEvent||event?.event||event;
+  return !!source?.altKey;
+}
 function isLabelShape(target) {
   if (!target || !target.get) return false;
   return target.get('name') === 'text-shape' || target.get('name') === 'text-bg-shape'
@@ -3628,13 +3693,19 @@ function initEdgeLabelDrag(graph) {
   let drag = null;  // { edge, P }
 
   graph.on('edge:mousedown', e => {
-    if (!isLabelShape(e.target)) return;
+    // Pressing the amount itself slides it along its line. With Alt held
+    // (Option on a Mac) the whole relation is the handle: the amount follows
+    // the pointer along the line from wherever the line was pressed.
+    const onLabel = isLabelShape(e.target), alt = graphEdgeAltPressed(e);
+    if (!onLabel && !alt) return;
+    if (!e.item || MIRROR_DOT_SHAPES.includes(e.target?.get?.('name'))) return;
+    const key=edgeKey(e.item.getModel());
+    const anchor=state.graphView.edgeLabelGeometry?.get(key)?.anchor;
+    if (!onLabel && (!anchor || e.item.getModel().label === undefined)) return;
     const P = edgePts(e.item);
     if (!P) return;
     if(!startGraphEdgeGesture(e,graph,finish))return;
-    const key=edgeKey(e.item.getModel());
-    const anchor=state.graphView.edgeLabelGeometry?.get(key)?.anchor;
-    const press=anchor && graph.getPointByClient(e.clientX,e.clientY);
+    const press=onLabel && anchor && Number.isFinite(e.clientX) && Number.isFinite(e.clientY) && graph.getPointByClient(e.clientX,e.clientY);
     drag = { edge: e.item, P, key, offsetX:press?anchor.x-press.x:0, offsetY:press?anchor.y-press.y:0, startX: e.clientX, startY: e.clientY, ratio:state.edgeLabelPos[key],snapshot:state.edgeSnapshotLabels[key],
       context: caseContext(), view: state.graphView, revision: state.graphView.revision };
     e.preventDefault && e.preventDefault();
@@ -3647,7 +3718,12 @@ function initEdgeLabelDrag(graph) {
     if (!edgeDragStarted(drag, e)) return;
     try {
       const p = graph.getPointByClient(e.clientX, e.clientY);
-      const r = nearestRatio(drag.P, p.x+drag.offsetX, p.y+drag.offsetY);
+      let r = nearestRatio(drag.P, p.x+drag.offsetX, p.y+drag.offsetY);
+      // Within a few screen pixels of the middle the amount settles on the
+      // middle itself, which is also how a moved amount is put back.
+      const middle = ptAtRatio(drag.P, .5), at = ptAtRatio(drag.P, r);
+      drag.centred = Math.hypot(at.x-middle.x, at.y-middle.y) * (graph.getZoom?.() || 1) <= 6;
+      if (drag.centred) r = .5;
       state.edgeLabelPos[edgeKey(drag.edge.getModel())] = r;
       placeEdgeLabel(drag.edge, ptAtRatio(drag.P, r));
     } catch (_) { /* binding may have been revoked */ }
@@ -3659,6 +3735,10 @@ function initEdgeLabelDrag(graph) {
     if(cancelled && active.moved) {
       if(active.ratio===undefined)delete state.edgeLabelPos[active.key];else state.edgeLabelPos[active.key]=active.ratio;
       if(active.snapshot===undefined)delete state.edgeSnapshotLabels[active.key];else state.edgeSnapshotLabels[active.key]=active.snapshot;
+      syncGraphEdgeLabel(active.edge);
+    } else if(!cancelled && active.moved && active.centred) {
+      // Back on the middle: the amount is no longer a hand-placed one.
+      delete state.edgeLabelPos[active.key];delete state.edgeSnapshotLabels[active.key];
       syncGraphEdgeLabel(active.edge);
     }
     finishGraphEdgeGesture(active, cancelled);
@@ -3764,7 +3844,9 @@ function applyCanvasSnapshot(snap) {
     const k = edgeKey(e);
     if (Number.isFinite(e.lx) && Number.isFinite(e.ly)) state.edgeSnapshotLabels[k] = { lx:e.lx, ly:e.ly, bw:e.bw, bh:e.bh, manual:e.labelManual!==false };
     if(Number.isFinite(e.labelRatio)&&e.labelRatio>=0&&e.labelRatio<=1)state.edgeLabelPos[k]=e.labelRatio;
-    const automatic=e.routeManual===false||e.routeManual!==true&&['screen-right','compact-arc'].includes(e.curvePolicy);
+    // The three policies are routes this program chose. An older canvas that
+    // does not say who chose a route still follows the canvas line for them.
+    const automatic=e.routeManual===false||e.routeManual!==true&&['screen-right','compact-arc','obstacle-aware'].includes(e.curvePolicy);
     if(automatic&&['screen-right','compact-arc','obstacle-aware'].includes(e.curvePolicy)&&e.type==='quadratic'&&Array.isArray(e.controlPoints)
       &&e.controlPoints.length===1&&e.controlPoints.every(p=>Number.isFinite(p?.x)&&Number.isFinite(p?.y))) {
       const source=state.positions[e.source],target=state.positions[e.target];
@@ -4891,6 +4973,7 @@ function appendGraphItems(graph, nodes, edges, currentNodes, currentEdges, chang
     if (!item) { changed?.edge.add(edgeKey(model)); additions.push({ type: 'edge', model }); continue; }
     const current = item.getModel();
     if (current.type !== model.type || current.curvePolicy !== model.curvePolicy || current.label !== model.label
+      || (current.lane || 0) !== (model.lane || 0)
       || JSON.stringify(current.controlPoints || []) !== JSON.stringify(model.controlPoints)
       || !matchesGraphStyle(current.style, model.style) || !matchesGraphStyle(current.labelCfg?.style, model.labelCfg.style)) {
       changed?.edge.add(edgeKey(model));
@@ -10403,11 +10486,19 @@ function bindUI() {
   syncEdgeTypeControl();
   $('#edgeTypeSel').onchange = e => {
     const value=e.target.value,key=state.graphView.selectedEdge;
-    if(!key || !['line','polyline','quadratic'].includes(value) || _selItem?.getModel?.().source===_selItem?.getModel?.().target)return;
-    const work=()=>{
+    if(!['line','polyline','quadratic'].includes(value) || state.graphLoading || layoutJob)return syncEdgeTypeControl();
+    if(key && _selItem?.getModel?.().source===_selItem?.getModel?.().target)return;
+    // No relation selected: the whole canvas takes this line, and so does
+    // everything added, expanded, reopened or exported later. Lines the user
+    // set one by one keep their own choice.
+    const work=key?()=>{
       captureEdgeLabelRatios();savePositions();state.edgeTypes[key]=value;state.forceFit=false;renderGraph();
+    }:()=>{
+      if(state.edgeType===value)return;
+      captureEdgeLabelRatios();savePositions();state.edgeType=value;state.forceFit=false;renderGraph();
+      try{preferenceStorage.setItem('fund_edge_type',value);}catch(_){/* The canvas keeps the choice; only this device's default is not stored. */}
     };
-    if(window.FundsCanvasEditor?.command)return window.FundsCanvasEditor.command('修改所选关系线型',work);
+    if(window.FundsCanvasEditor?.command)return window.FundsCanvasEditor.command(key?'修改所选关系线型':'修改全部关系线型',work);
     return work();
   };
   $('#btnRelayout').onclick = () => relayout(true,false,state.layout,null,FundsGraphLayout.directed(state.layout));
@@ -10623,7 +10714,7 @@ function bindUI() {
       const label=scope==='all'?edgeLabel(source):m.fundsLabel ?? m.label ?? edgeLabel(m.data || source);
       return {
         source: m.source, target: m.target, type: m.type || state.edgeType,
-        curvePolicy:m.curvePolicy||null,labelPlacement:m.labelPlacement||'inline',
+        curvePolicy:m.curvePolicy||null,lane:m.type==='line'&&m.lane?1:0,labelPlacement:m.labelPlacement||'inline',
         routeManual:Object.prototype.hasOwnProperty.call(state.edgeTypes,edgeKey(m))||!!state.edgeBendPos[edgeKey(m)]?.length,
         routeAutoEligible:scope==='all'||(!view.visibleIds&&!graphViewIsFiltered())||graphHasSimpleGeometry(),
         style: graphRelationStyle(source, false, 'dark', snapshotWidths), labelStyle: effectiveGraphLabelStyle('edge',edgeKey(source),'dark'),
