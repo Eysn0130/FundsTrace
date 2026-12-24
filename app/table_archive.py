@@ -16,7 +16,7 @@ import struct
 import zipfile
 import zlib
 
-from . import feedback_import, table_import, table_cancellations, import_attachments, import_progress, pdf_text_observations, rar_archive, table_xls
+from . import direction_totals, feedback_import, table_import, table_cancellations, import_attachments, import_progress, pdf_text_observations, rar_archive, table_xls
 
 
 IDENTITY_PROFILE = "funds-trace-table-archive-v1"
@@ -2809,6 +2809,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
             return plan
         counts = {key: 0 for key in ("accepted", "unresolved", "non_monetary", "non_transaction", "auxiliary")}
         reasons, totals, examples = {}, {}, []
+        directions = direction_totals.DirectionTotals()
         for record in plan["records"]:
             counts[record["disposition"]] += 1
             reasons[record["reason_code"]] = reasons.get(record["reason_code"], 0) + 1
@@ -2818,10 +2819,12 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
             context.prec = 40
             for row in plan["rows"]:
                 totals[row["currency"]] = totals.get(row["currency"], Decimal(0)) + row["amount"]
+                directions.add(row)
         plan["stats"] = {"total": len(plan["records"]), "ok": len(plan["rows"]),
                          "skipped": len(plan["records"]) - len(plan["rows"]), "bad_examples": examples,
                          **counts, "reason_counts": reasons,
-                         "currency_totals": {currency: format(amount, ".2f") for currency, amount in sorted(totals.items())}}
+                         "currency_totals": {currency: format(amount, ".2f") for currency, amount in sorted(totals.items())},
+                         "currency_direction_totals": directions.result()}
         return plan
     except BaseException:
         if details_pool is not None:
