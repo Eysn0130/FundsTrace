@@ -63,7 +63,8 @@
       // A second reading for the same case, begun before the first one answered, adds nothing to it.
       if (owedShown.has(key) && !owedWaiting.has(key)) return;
       const unfinished = value.items.filter(entry => entry.state === 'missing' || entry.state === 'partial');
-      const owed = unfinished.length;
+      // A file that was read and is no statement stays in the list, but opening the case does not bring the import up for it.
+      const owed = unfinished.filter(entry => !entry.unreadable).length;
       if (owed && view) { owedWaiting.add(key); return; }
       owedShown.add(key); owedWaiting.delete(key);
       if (!owed) return;
@@ -75,7 +76,7 @@
       const chosenAgain = unfinished.filter(entry => {
         if (entry.state === 'missing' && entry.staged && (locks || entry.interrupted) && !held) return false;
         if (!(entry.state === 'missing' && entry.import_ids.length)) held = true;
-        return true;
+        return !entry.unreadable;
       }).length;
       if (chosenAgain) toast('上次有 ' + chosenAgain + ' 项没有导完，请重新选择。', 'warn');
       else {
