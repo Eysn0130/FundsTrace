@@ -117,9 +117,11 @@ def account_count(case_id):
                                case when l.flow_id is not null then f.payee_account end,
                                case when l.flow_id is not null or f.own_transfer='unknown' then f.self_account end,
                                f.source_counter_id]) account
-                from effective_visible_flows f left join source_ledger_index l
-                  on l.case_id=f.case_id and l.flow_id=f.id where f.case_id=?)
-            where coalesce(account,'')<>''""", [case_id]))
+                from effective_visible_flows f left join (
+                    select flow_id from source_ledger_index where case_id=?
+                    union select flow_id from case_reversals where case_id=? and paired) l
+                  on l.flow_id=f.id where f.case_id=?)
+            where coalesce(account,'')<>''""", [case_id] * 3))
         return len(accounts)
 
 

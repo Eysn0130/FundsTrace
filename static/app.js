@@ -924,7 +924,8 @@ async function trackFlows(ids) {
   state.forceFit = false;  // 追加保持相机；首批无坐标图谱由初布局适配。
   // Records with no account at either end are counted, not drawn (L6).
   const undrawable = Number(result?.undrawable?.count || 0);
-  toast(`已上图 ${ids.length - undrawable} 条记录${state.canvasName ? `（画布「${state.canvasName}」）` : ''}${undrawable ? `；${undrawable} 条两端都没有可显示的账号，未上图` : ''}`, undrawable ? 'warn' : 'ok');
+  const offset = Number(result?.offset?.count || 0);  // Taken back by a reversal of another file: counts nowhere.
+  toast(`已上图 ${ids.length - undrawable - offset} 条记录${state.canvasName ? `（画布「${state.canvasName}」）` : ''}${undrawable ? `；${undrawable} 条两端都没有可显示的账号，未上图` : ''}`, undrawable ? 'warn' : 'ok');
   await loadGraph();
 }
 

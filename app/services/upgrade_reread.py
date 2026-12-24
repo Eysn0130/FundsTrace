@@ -210,13 +210,21 @@ from .cases import ServiceError
 #      or sheet name is every row's own.
 #      An own account in a cell merged down is every row's of the merge. F89: of statements one below the other
 #      each takes the account its own first lines state. F90: a total that names a kind (转账合计) is one by the balance and the sum.
-REREAD_GENERATION = 48
+#  49  amount-sign-reading-v13: a row that writes no direction, among rows of one
+#      moment printed the other way round, moves as the balances of its whole
+#      ledger prove; a written zero without a direction is a zero, not a question;
+#      money that came back right beside a reversal of the same amount is read too.
+#      A minus no balance reads is a card's repayment where the table prints them
+#      so, or money back from a like row before it; it is no refused reversal.
+#  50  a reversal or a 冲账 left alone in its file, both rows of a pair, and a row recorded as not
+#      successful keep their posting (reversal_posting), which the case-wide pairing reads (case_reversals).
+REREAD_GENERATION = 50
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {48: "ee3fb1bfb7292bc363eb7f7b5f04972e"}
+READINGS_PINNED = {50: "12b4d81e88ddc6180da12c155ee3156c"}
 
 
 def readings_digest():
@@ -1462,6 +1470,7 @@ def reread_case(case_id):
         # Parallel Parquet writers each retain input buffers. At 480k
         # journal rows they exhausted 2 GiB even with 2048-row groups.
         # Budget 5 KiB per record for parallel work, or serialize the write.
+        from .. import case_reversals, event_resolution
         with (db.memory_headroom("upgrade_reread", relieve=True) as limit, _rolled_back_cleanly(),
               db.import_transaction(single_thread=(serial := low_memory or serial_write(case_id, limit)))):
             old_ids = [old["import_id"] for old, *_ in prepared]
@@ -1499,6 +1508,9 @@ def reread_case(case_id):
                         held.append(_review_item(old, "reread_held_at_write", len(found)))
                 if held:
                     raise _NeedsReview(held)
+                if defer_events and case_reversals.concerned(case_id):
+                    # What a reversal of another file takes back is part of what the re-read changed.
+                    event_resolution.rebuild(case_id, force_full=True)
                 _follow(case_id)
                 summary = _diff()
                 if not _changed(summary):
@@ -1516,7 +1528,6 @@ def reread_case(case_id):
             if defer_events:
                 # Still in the same write transaction. All changed sources,
                 # including corrected links, must participate before publish.
-                from .. import event_resolution
                 event_resolution.rebuild(case_id, force_full=True)
             summary.update(verdicts_to_confirm=lost, skipped_sources=skipped, generation=REREAD_GENERATION,
                            sessions=new_ids, completed_at_utc=_now().isoformat(timespec="seconds") + "Z")
