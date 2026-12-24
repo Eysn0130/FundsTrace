@@ -721,13 +721,15 @@ PAYERS = """SYN6581A服务单 100 08 4.03 zz USD USD20481 USD1000 美元 12500W 
 其他交易为1000 每笔交易为10000元 报表中心3万元 各行业协会会费3万元 其他为万佳货款 全部按百货合同付 金额省略""".split()
 ROW = """单位：万元 金额单位：万元 货款，金额单位：万元 金额以万元列示 按分计 以分计 万元 按佰计 thousand 以K计 10K 余额×100 交易金额(千元)
 本笔金额以万元计 本行金额以万元列示 后三位省略 金额缩小100倍 缩小1000倍 除以100 金额为美元 币种：美元 以美元计 (万元) 计量单位万元 金额换算为分 单位USD
-合成货款按万元计""".split()
+合成货款按万元计 比例1:100 按美元计价 精确到万元 金额精确到万""".split()
 TABLE = """本表以分计 本表金额以万元列示 SYN6584D货款，本表以分计 合成订单本表以分计 全表按分计 整表缩小1000倍 此表单位万元 所有金额以万元列示 所有交易金额均已缩小100倍
 以下金额以分计 以下按佰计 全部金额单位：万元 各笔金额以千元计 金额均为万元 交易金额均为美元 数据统一百元 每笔数字扩大百倍 其余交易金额按万元计 金额单位：万元（下同）
 本页金额以万元计 各行均以万元计 本表币种：港币 本表万 本表K 本表USD
 单位均为万元 全部单位万元 整份单位万元 本工作表单位万元 每页单位万元 全部为美元 所有币种为美元 全部缩小100倍 全部除以100 所有金额省略后三位 所有金额省三个零
 本表已省略000 本表数字以K计 其余行按分计 后同，单位万元 单位：万元(下同)。 金额单位均为万元 统一以万元计 上述金额以万元计 下列金额以分计 对账单金额单位万元
-本账单金额以分计 逐笔金额以分计 各项金额以分计 全部扩大100倍 自本笔起按万元计""".split()
+本账单金额以分计 逐笔金额以分计 各项金额以分计 全部扩大100倍 自本笔起按万元计
+本工作簿单位万元 本sheet单位万元 本文档单位万元 本报告单位万元 全文单位万元 通篇以分计 整体以万元计 全页以分计 全单以分计 附表金额以万元计 表格金额以万元计
+每一笔金额以分计 前述金额以万元计 金额皆以万元计 所有交易美元计价""".split()
 
 
 @pytest.mark.parametrize("tail", PAYERS)
@@ -744,6 +746,17 @@ def test_v3_a_declaration_naming_no_range_holds_its_own_row(tail):
 @pytest.mark.parametrize("tail", TABLE)
 def test_v3_a_declaration_for_the_table_holds_the_table(tail):
     assert held(bank_table([*DESCRIPTIONS, NOTICE + tail]))[0] == 0
+
+
+def test_v3_a_booked_table_can_be_found_by_what_was_let_go(client, database, make_case):
+    """Every booked row keeps its remark whole and its source the reading: one query finds all it let go."""
+    cid = make_case("Synthetic remarks let go")
+    job = complete(client, cid, preview(client, cid, bank_table([NOTICE + "漏万", "", NOTICE + "合成货款3万元"])))
+    assert job["result"]["ok"] == 130
+    found = database.q("select r.source_row from import_records r join import_sources s using (case_id, source_id) "
+                       "where s.readings_json like '%unit-statement-reading-v3%' "
+                       "and r.details_json like '%余额请以账户余额为主/%' order by 1")
+    assert [row["source_row"] for row in found] == [2, 4]
 
 
 @pytest.mark.parametrize("statement", DECLARATIONS)
