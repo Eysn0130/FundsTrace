@@ -83,17 +83,30 @@ def test_a_note_in_every_row_changes_no_row():
             assert booked(read(content(table))) == BOOKED, (note, status)
 
 
-def test_a_workbook_and_a_wrapped_note_read_alike():
-    """A summary wrapped onto a line of its own stands alone under its heading."""
-    for note in NOTES:
-        table = [head("摘要"), *rows({3: note})]
-        table.insert(5, [""] * (len(table[0]) - 1) + [note])
-        assert booked(read(content(table))) == BOOKED, note
+def workbook(table):
     book = Workbook()
-    for row in [head("摘要"), *rows({2: NOTES[0], 3: "本表各行均未入账", 5: "上一笔已拒付"})]:
+    for row in table:
         book.active.append(row)
     book.save(stream := io.BytesIO())
-    assert booked(read(stream.getvalue(), ".xlsx")) == BOOKED
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("after", [3, 6])
+def test_a_note_wrapped_onto_a_line_of_its_own_changes_no_row(after):
+    """It stands alone under its heading, among the rows or below the last one, with or without a total line."""
+    closing = ["合计", "", "", "", "1941.25", "", "", ""]
+    for note in NOTES:
+        wrapped = [""] * 7 + [note]
+        table = [head("摘要"), *rows({after: note})]
+        table.insert(after + 1, wrapped)
+        for lines in (table, [*table, closing]):
+            assert booked(read(content(lines))) == BOOKED, note
+    assert booked(read(workbook(table), ".xlsx")) == BOOKED
+
+
+def test_a_workbook_reads_alike():
+    table = [head("摘要"), *rows({2: NOTES[0], 3: "本表各行均未入账", 5: "上一笔已拒付"})]
+    assert booked(read(workbook(table), ".xlsx")) == BOOKED
 
 
 @pytest.mark.parametrize("cover", [
@@ -175,13 +188,25 @@ def test_the_note_of_such_a_row_changes_no_other_row_in_any_layout(layout):
     (f"打印日期2026-07-02,{OWN},,,6,,,本表各行均未入账", set()),
     (",共6笔,,,1941.25,,,本表各行均未入账", set()),
     (",制表人,,,共6笔,,,本表各行均未入账", set()),
+    ("2026-07-02,合 计,,,1941.25,9141.25,,本表各行均未入账", set()),
+    ("2026-07-02,借方发生额合计,,,1400.00,,,本表各行均未入账", set()),
+    ("温馨提示,,,,,,,本表各行均未入账", set()),
     ("注,,,,,,,第3行已拒付", {2, 4, 5, 6, 7}),
+    # Alone under the summary heading, yet opening as a footnote does.
+    (",,,,,,,注：本表各行均未入账", set()),
 ])
 def test_a_line_outside_the_transactions_still_says_what_was_not_posted(line, left):
     """The counterexample kept: the source's own statement beside its table."""
     cells = line.split(",")
     plan = read(content([head("摘要"), *rows({}), [*cells, *[""] * (8 - len(cells))]]))
     assert {number for number, (disposition, _) in outcomes(plan).items() if disposition == "accepted"} == left
+
+
+def test_a_footnote_below_a_table_that_begins_with_its_summary_is_read():
+    table = [head("摘要"), *rows({})]
+    table = [[row[-1], *row[:-1]] for row in table]
+    for footnote, left in (("本表各行均未入账", 0), ("以上为全部明细", 6)):
+        assert len(read(content([*table, [footnote, *[""] * 7]]))["rows"]) == left
 
 
 def held(heading, values):
@@ -205,7 +230,7 @@ def test_an_unrecognised_column_holds_its_row_only_where_the_whole_cell_says_so(
         assert held("核算栏", ["", "", value, "", "", ""]) == rows_held, value
 
 
-@pytest.mark.parametrize("heading", ["备注标识", "附言是否加急", "用途标识", "业务摘要", "交易内容", "业务描述", "客户留言"])
+@pytest.mark.parametrize("heading", ["备注标识", "附言是否加急", "用途标识", "业务摘要", "交易内容", "业务描述", "客户留言", "付款原因", "附加信息"])
 def test_a_heading_that_names_a_note_is_a_note(heading):
     for note in NOTES:
         assert held(heading, ["", "", note, "", "", ""]) == set(), note
