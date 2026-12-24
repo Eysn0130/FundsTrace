@@ -960,33 +960,74 @@ def open_count(case_id, canvas_id, view):
     return sum(map(_shown(view), rows))
 
 
-def direction_questions(case_id, flow_ids):
-    """Observations whose direction no rule decided and the decision channel
-    (2+1) has not admitted: the rows the canvas marks with the yellow dot."""
-    ids = sorted({int(value) for value in flow_ids})
-    if not ids:
-        return set()
+def open_questions(case_id, flow_ids=None):
+    """The rows whose registered question nothing has answered yet, whatever was done with them meanwhile.
+
+    One list for every reader: the yellow dots, the case's groups to decide and
+    the exports' notes. A row waits ("pending"), counts with its question
+    ("counted") or was left out with it ("left_out"). A counted row's question is
+    closed once it no longer changes a total: the row counts nowhere, or the
+    counterparty's own ledger states the same payment (a two-ledger pair, a
+    confirmed event). The records of one payment share their ``fact``: one
+    question, however many copies state it. ``flow_ids``: only these records.
+    """
     from .table_amount_sign import QUESTION
     from .table_cancellation_links import active_support_sql
-    return {str(row["flow_id"]) for row in db.q_raw(f"""
-        select distinct fs.flow_id from flow_sources fs
-        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-        join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-        where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
-          and r.disposition='unresolved' and contains(r.details_json,'"{QUESTION}"')
-          and {active_support_sql('p')}""", [case_id, ids])}
-
-
-def direction_question_count(case_id, canvas_id=None, flow_ids=None):
-    """Rows with an undecided direction an export shows: among its records, on its canvas, or case-wide."""
+    chosen, scope = [], ""
     if flow_ids is not None:
-        ids = flow_ids
-    elif canvas_id is not None:
-        ids = [row["flow_id"] for row in db.q_raw(
-            "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])]
-    else:
-        ids = [row["flow_id"] for row in db.q_raw("select flow_id from flow_sources where case_id=?", [case_id])]
-    return len(direction_questions(case_id, ids))
+        ids = sorted({int(value) for value in flow_ids})
+        if not ids:
+            return []
+        chosen, scope = [case_id, ids], """and (source_id,record_no) in (select (source_id,source_row) from flow_sources
+                where case_id=? and flow_id in (select unnest(?::bigint[])))"""
+    # The journal is read once, here; everything after starts from the few rows found.
+    rows = db.q_raw(f"""with asked as materialized (
+            select source_id,record_no,member_path,source_row,disposition,
+                json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field') field,
+                json_extract_string(details_json,'$.canonical_currency') currency
+            from import_records where case_id=? and contains(details_json,'"{QUESTION}"')
+                and disposition in ('unresolved','imported','duplicate','non_transaction') {scope}
+        ), standing as materialized (
+            select a.*,m.sha256,l.flow_id from asked a
+            join import_sources p on p.case_id=? and p.source_id=a.source_id
+            left join import_members m on m.case_id=p.case_id and m.source_id=a.source_id and m.member_path=a.member_path
+            left join flow_sources l on l.case_id=p.case_id and l.source_id=a.source_id and l.source_row=a.record_no
+            where {active_support_sql('p')}
+        ), counted as materialized (
+            select id from case_source_effective_flows(?)
+            where id in (select flow_id from standing where disposition in ('imported','duplicate'))
+        )
+        select s.source_id,s.record_no,s.member_path,s.source_row,s.sha256,s.field,s.flow_id,
+            coalesce(d.kept_id,s.flow_id) fact_id,coalesce(nullif(f.currency,''),s.currency,'') currency,
+            case s.disposition when 'unresolved' then 'pending' when 'non_transaction' then 'left_out' else 'counted' end state
+        from standing s left join flows f on f.case_id=? and f.id=s.flow_id
+        left join same_side_folds d on d.case_id=? and d.flow_id=s.flow_id
+        left join mirror_pairs p on p.case_id=? and p.flow_id=coalesce(d.kept_id,s.flow_id)
+        left join event_members e on e.case_id=? and e.flow_id=s.flow_id and e.status='confirmed'
+        where s.disposition not in ('imported','duplicate')
+            or s.flow_id in (select id from counted) and p.flow_id is null and e.flow_id is null
+        order by s.source_id,s.record_no,s.flow_id""", [case_id, *chosen, *[case_id] * 6])
+    return [{**{key: row[key] for key in ("source_id", "record_no", "currency", "state")}, "field": row["field"] or "",
+             "flow_id": None if row["flow_id"] is None else str(row["flow_id"]),
+             "fact": (row["sha256"], row["member_path"], row["source_row"]) if row["fact_id"] is None else row["fact_id"]}
+            for row in rows]
+
+
+def question_counts(questions, key="currency"):
+    """How many questions, each payment's once, by ``key`` (a currency is "" where none is stated)."""
+    counts = {}
+    for item in {item["fact"]: item for item in reversed(questions)}.values():
+        counts[item[key]] = counts.get(item[key], 0) + 1
+    return counts
+
+
+def attach_questions(result, asked):
+    """Mark every relation holding a row whose question is open, one of ``asked`` (yellow dot)."""
+    for edge in result["edges"]:
+        ids = [str(flow_id) for flow_id in edge["ids"] if str(flow_id) in asked]
+        if ids:
+            edge["direction_question"] = {"count": len(ids), "ids": ids}
+    return result
 
 
 def reversal_suspects(case_id, flow_ids):
@@ -1016,71 +1057,73 @@ def attach_reversal_suspects(case_id, result):
     return result
 
 
-def question_counts(case_id):
-    """Case-wide pending questions of active sources by kind (L2): an own
-    direction, a two-ended orientation, or whether a row moved money."""
-    from .table_amount_sign import QUESTION
-    from .table_cancellation_links import active_support_sql
-    counts = {"direction": 0, "orientation": 0, "status": 0, "possible_reversal": 0}
-    for row in db.q_raw(f"""
-            select json_extract_string(json_extract_string(r.details_json,'$.{QUESTION}'),'$.field') field,
-                   count(*) n
-            from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-            where r.case_id=? and r.disposition='unresolved' and contains(r.details_json,'"{QUESTION}"')
-              and {active_support_sql('p')} group by 1""", [case_id]):
-        if row["field"] in counts:
-            counts[row["field"]] += row["n"]
+def _reversal_suspect_count(case_id):
+    """The case's rows of active sources that may be a reversal and are not proved one."""
     from .table_amount_sign import SUSPECT_FIELD
-    counts["possible_reversal"] = db.q_raw(f"""
+    from .table_cancellation_links import active_support_sql
+    return db.q_raw(f"""
         select count(*) n from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')}""",
         [case_id])[0]["n"]
-    return counts
 
 
-def direction_question_export_note(count, counts=None):
-    """count: rows of this export whose own direction waits; counts: the
-    case's two-ended and status questions, stated apart."""
-    parts = [f"{count} 条记录收付方向未能认定"] if count else []
-    counts = counts or {}
-    if counts.get("orientation"):
-        parts.append(f"本案 {counts['orientation']} 条两端式记录付收方向未能认定")
-    if counts.get("status"):
-        parts.append(f"本案 {counts['status']} 条记录是否动账未能认定")
-    note = ("另有 " + "，".join(parts) + "，均待判定，未计入资金统计") if parts else ""
-    if counts.get("possible_reversal"):
-        suspect = (f"本案 {counts['possible_reversal']} 条记录可能为冲正（含未配对的冲正行）、未能证明，"
-                   "已按证明的方向计入或待判定")
-        note = f"{note}；{suspect}" if note else suspect
-    return note
+_QUESTION_SUBJECTS = {"direction": "收付方向", "orientation": "付收方向", "status": "是否动账", "currency": "币种"}
+
+
+def _subject(field):
+    return _QUESTION_SUBJECTS.get(field, "原行内容")
+
+
+def question_export_note(case_id, canvas_id=None, flow_ids=None):
+    """What an export says of the open questions among the records it shows (all of the
+    case's without a canvas or IDs), and of the case's rows that are no record at all."""
+    if flow_ids is not None:
+        shown = {str(value) for value in flow_ids}
+    elif canvas_id is not None:
+        shown = {str(row["flow_id"]) for row in db.q_raw(
+            "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
+    else:
+        shown = None
+    questions = open_questions(case_id)
+    here = [item for item in questions if item["flow_id"] is not None and (shown is None or item["flow_id"] in shown)]
+
+    def counted(rows):
+        return sorted(question_counts(rows, "field").items())
+
+    apart = [f"{count} 条记录{_subject(field)}未能认定"
+             for field, count in counted([item for item in here if item["state"] != "counted"])]
+    apart += [f"本案 {count} 条{'两端式记录' if field == 'orientation' else '原行'}{_subject(field)}未能认定"
+              for field, count in counted([item for item in questions if item["flow_id"] is None])]
+    notes = ["另有 " + "，".join(apart) + "，均待判定，未计入资金统计"] if apart else []
+    notes += [f"{count} 条记录{_subject(field)}待判定，已照常计入"
+              for field, count in counted([item for item in here if item["state"] == "counted"])]
+    if suspects := _reversal_suspect_count(case_id):
+        notes.append(f"本案 {suspects} 条记录可能为冲正（含未配对的冲正行）、未能证明，已按证明的方向计入或待判定")
+    return "；".join(notes)
 
 
 _QUESTION_ROLES = {"status": "状态格", "amount": "金额格", "income": "收入格", "expense": "支出格", "flag": "标志格",
-                   "payer": "付款方格", "payee": "收款方格",
+                   "payer": "付款方格", "payee": "收款方格", "currency": "币种格",
                    "balance_before": "交易前余额格", "balance": "余额格", "summary": "摘要格", "channel": "交易类型格"}
 
 
 def direction_question_note(case_id, flow_id):
     """The explanation the yellow dot opens: the original row, its cells and why."""
     from .table_amount_sign import QUESTION, valid_question
-    from .table_cancellation_links import active_support_sql
-    rows = db.q_raw(f"""
-        select r.source_row,r.member_path,r.details_json from flow_sources fs
-        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-        join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-        where fs.case_id=? and fs.flow_id=? and r.disposition='unresolved'
-          and contains(r.details_json,'"{QUESTION}"') and {active_support_sql('p')}
-        order by r.source_id,r.record_no limit 1""", [case_id, int(flow_id)])
-    if not rows:
+    asked = open_questions(case_id, [flow_id])
+    if not asked:
         return reversal_suspect_note(case_id, flow_id)
-    details = json.loads(rows[0]["details_json"])
-    if not valid_question(details.get(QUESTION)):
+    [row] = db.q_raw("select source_row,details_json from import_records where case_id=? and source_id=? and record_no=?",
+                     [case_id, asked[0]["source_id"], asked[0]["record_no"]])
+    encoded = json.loads(row["details_json"]).get(QUESTION)
+    if not valid_question(encoded):
         return None
-    question = json.loads(details[QUESTION])
+    question = json.loads(encoded)
     cells = "、".join(f"{_QUESTION_ROLES.get(cell['role'], '原格')}第 {cell['column']} 列「{cell['raw'] or '空'}」"
                      for cell in question["cells"] if cell["role"] != "summary" or cell["raw"])
-    subject = "是否动账" if question.get("field") == "status" else "收付方向"
-    return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。规则未能认定{subject}，待判定；本行未计入资金统计。"
+    counted = "本行已照常计入资金统计" if asked[0]["state"] == "counted" else "本行未计入资金统计"
+    return (f"原第 {row['source_row']} 行：{cells}。{question['reason']}。"
+            f"规则未能认定{_subject(question.get('field'))}，待判定；{counted}。")
 
 
 def reversal_suspect_note(case_id, flow_id):
@@ -1151,14 +1194,9 @@ def attach_graph(case_id, canvas_id, result, view=None):
         edge["source_ledger"]["records"].append({"id": str(row["id"]), "amount": format(money_decimal(row["amount"]), ".2f"),
             "currency": row["currency"] or "", "summary": row["summary"] or "", **row["source_ledger"]})
         edge["ids"] = list(dict.fromkeys([*edge["ids"], int(row["id"])]))
-    questions = direction_questions(case_id, [row["id"] for row in rows])
     for edge in result["edges"]:
         if "source_ledger" in edge:
             records = edge["source_ledger"]["records"]
-            pending = [item["id"] for item in records if item["id"] in questions]
-            if pending and edge.get("kind") == "source_ledger":
-                # The yellow dot of a row the rules and 2+1 left undecided.
-                edge["direction_question"] = {"count": len(pending), "ids": pending}
             edge["source_ledger_label"] = "来源记账 " + "；".join(label(item) for item in records[:3])
             if len(records) > 3:
                 edge["source_ledger_label"] += f" 等{len(records)}条"
