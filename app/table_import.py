@@ -7153,7 +7153,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # around it show that it moved nothing (table_amount_sign.decide);
         # where they cannot tell, it counts with a question for 2+1.
         if status_override != "counted":
-            doubt = "status" if status_reading == "unknown" else "contradicted" if status_reading == "contradicted" else "hold" if action_reading in {"hold", "unclear"} else None
+            doubt = "status" if status_reading == "unknown" or success == "no" else "contradicted" if status_reading == "contradicted" else "hold" if action_reading in {"hold", "unclear"} else None
             if doubt == "status" and action_reading not in {"hold", "unclear"} and all(
                     not cell[1] or table_status.code(*cell[:2]) for cell in cells):
                 state = "|".join("=".join(map(_norm, cell[:2])) for cell in cells if cell[1])
