@@ -420,21 +420,26 @@ def test_a_mark_on_a_card_never_reaches_the_account_of_the_same_number(client, d
 
 @pytest.mark.parametrize("registered", [False, True])
 @pytest.mark.parametrize("bank", ["Synthetic bank", "Synthetic bank branch", ""])
-def test_only_the_account_register_makes_another_number_the_own_account(client, make_case, registered, bank):
-    """A second card opposite its own account: a ledger row that writes both numbers side by side does not join them."""
+def test_only_the_account_register_makes_another_number_the_own_account(client, database, make_case, registered, bank):
+    """A second card opposite its own account: a ledger row that writes both numbers side by side does not join them.
+
+    Joined, the record is a move inside the account: counted once, and no node or loop of its own.
+    """
     from test_folder_evidence import accepted, account, table, transaction
 
     cid, card = make_case(f"SYN own card opposite {registered} {bank}"), "6222000000000099"
     rows = [transaction(**{"交易卡号": card, "交易账号": OWN, "交易对手账卡号": LEFT, "交易流水号": "SYN-T1"}),
-            transaction(**{"交易卡号": "", "交易账号": OWN, "交易对手账卡号": card, "对手开户银行": bank, "交易流水号": "SYN-T2"})]
+            transaction(**{"交易卡号": "", "交易账号": OWN, "交易对手账卡号": card, "对手开户银行": bank, "对手户名": "", "交易流水号": "SYN-T2"})]
     files = [("tx.csv", table("transaction", rows))]
     if registered:
         files.append(("accounts.csv", table("account", [account(number=OWN, card=card)])))
     accepted(client, cid, files)
     nodes, _, totals, edges = _facts(client, cid)
-    opposite = OWN if registered else card
-    assert sorted(edge[:3] for edge in edges) == sorted([(OWN, LEFT, 1), (OWN, opposite, 1)])
-    assert nodes == sorted({OWN, LEFT, opposite})
+    others = [LEFT] if registered else [LEFT, card]
+    assert sorted(edges) == sorted((OWN, other, 1, "10.25") for other in others)
+    assert nodes == sorted([OWN, *others])
+    assert database.q_raw("select raw_payee_account from effective_flows where case_id=? and own_transfer='out'", [cid]) == (
+        [{"raw_payee_account": card}] if registered else [])
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert stats["flows"] == 2 and totals == [{"currency": "CNY", "amount": "20.50"}]
 
