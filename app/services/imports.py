@@ -3689,6 +3689,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
         from . import upgrade_reread
         budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
             "import", relieve=upgrade_reread.large_write(session["case_id"], incoming=processed_total))
+        # A new reading of a registered original rewrites the canvases that show its rows; no other import uses one.
+        canvases = (nullcontext() if getattr(db._transaction_state, "depth", 0) or request.get(REREAD_REPLACES_KEY)
+                    or request.get(UPGRADE_REREAD_KEY) else db.canvases_beside())
         # The final ledger rebuild reads the entire case, not just the
         # new batch. Use the same worker budget as an upgrade re-read.
         from . import tracing
@@ -3697,7 +3700,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             tracing.importing(session["case_id"]))
         with (budget as limit,
               db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
-                  session["case_id"], limit, incoming=processed_total)) as con):
+                  session["case_id"], limit, incoming=processed_total)) as con, canvases):
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
                 return
@@ -4874,6 +4877,7 @@ def _withdrawal(case_id):
             cid = _cid(case_id)
             limit = stack.enter_context(db.memory_headroom("import", relieve=upgrade_reread.large_write(cid)))
             stack.enter_context(db.import_transaction(single_thread=upgrade_reread.serial_write(cid, limit)))
+            stack.enter_context(db.canvases_beside())
         finally:
             db._read_admission.release()
         yield cid
