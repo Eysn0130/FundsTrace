@@ -308,7 +308,8 @@ def test_a_failure_in_any_column_that_names_the_outcome_is_one(heading):
     # A failure and a movement after it: neither left out as failed nor counted unmarked.
     for value in ("付款失败，款项退回", "交易失败，次日已入账", "付款失败，款项已到账户", "失败重发成功"):
         assert _read(heading, value) == ASKED, value
-    assert _read(heading, "上一笔已拒付") in {ASKED, WAITS}
+    for value in ("上一笔已拒付", "上次付款失败，本次正常"):
+        assert _read(heading, value) in {ASKED, WAITS}, value
 
 
 def test_yes_and_no_answer_the_heading():
@@ -346,12 +347,12 @@ def _status(heading, value):
 FAILURES = ("失败", "交易失败", "付款失败", "本次交易失败", "转账未成功", "E01:交易失败")
 JOINTS = ("", "，", ",", "：", "-", "（", " ", "。", "；", "！", "/")
 REASONS = """余额不足 账户余额不足 户名不符 户名与账号不符 收款人户名不符 对方账户已销户 收款账户不存在 无此账户 没有该账户 没有足够余额 空号 网络超时 系统异常 密码错误 账户已冻结
-超过单笔支付限额 超出当日累计转账限额 付款金额超限 该卡不允许支付 不支持此类交易 未开通此功能 未入账 未扣款 尚未到账 无法入账 收款账户不能入账 重复入账 重复提交 用户取消 用户退出 请重新提交 请联系客服
+超过单笔支付限额 超出当日累计转账限额 付款金额超限 该卡不允许支付 不支持此类交易 未开通此功能 未入账 未扣款 尚未到账 无法入账 收款账户不能入账 重复入账 重复提交 用户取消 用户退出 对方拒收 请重新支付 请重新提交 请联系客服
 请改用网银 请稍后再试 待核实 E05 0015 返回码51 原因上送不成功 账户只收不付 银行拒绝 被拒 涉嫌可疑交易 未实名认证 对方行无应答 未知原因 转入账号有误 入账账户不存在 系统异常，未扣款""".split()
 MOVEMENTS = """款项退回 款项已退回 已退款 冲正 已冲正 款项已返还 原路返回 资金返还 已重付 已重汇 次日入账 次日已付 已付 已汇出 挂账 已转入待处理户 资金已划回 款项转回 回款 另行支付 已扣手续费
 退汇成功 冲回成功 短信发送成功 核实后付款 柜面现金支付 对方收到款 卡被扣款 实际扣款 款项转入行内过渡户 未退款 尚未退回 款项未退 无法退回 未冲正 请退回 请联系客服款项已退回 请联系客服退款 人工放行 已抹账
 改用柜面办理 更正后汇出 网络超时，对方收到款 户名不符，核实后付款 系统异常，实际扣款 账户异常，资金划回 余额不足，次日又付 户名不符，转入过渡科目 已补付 重新入账 款已回原账户
-款项在途 户名不符资金暂挂 资金滞留过渡户""".split()
+款项在途 款项已到达对方账户 已人工调账 户名不符资金暂挂 资金滞留过渡户""".split()
 
 
 @pytest.mark.parametrize("heading", ["返回信息", "处理说明", "失败原因", "交易状态", "处理进度"])
@@ -413,13 +414,13 @@ def test_a_heading_is_read_whole():
     # A bracket that leaves open whether the heading tells of the transaction: what is no success is asked about.
     for heading in ("是否到账(实时)", "是否入账(当日)", "是否记账(手工)", "是否成功(回单)"):
         assert [_read(heading, value, beside=("是",)) for value in ("否", "2", "是", "")] == [ASKED, ASKED, COUNTED, COUNTED], heading
-    for heading in ("状态(凭证)", "订单状态(物流)", "处理结果(投诉)", "交易状态(核心)", "状态(冲正成功/冲正失败)", "处理结果(退款成功/退款失败)"):
+    for heading in ("状态(凭证)", "订单状态(物流)", "处理结果(投诉)", "交易状态(核心)", "状态(冲正成功/冲正失败)", "状态(账户正常/账户关闭)", "状态(正常/冻结/销户)", "处理结果(退款成功/退款失败)"):
         assert [_read(heading, value) for value in ("已作废", "失败", "处理中", "成功")] == [ASKED] * 3 + [COUNTED], heading
     assert _read("是否到账(微信提醒)", "否", beside=("否",)) == COUNTED
     # The values it may hold, their codes and remarks on its form leave the heading as it is.
     for heading in ("交易状态(中文)", "状态(成功/失败/处理中)", "交易状态(S-成功;F-失败)", "交易状态【必填】", "交易状态(成功/失败/已撤销)", "交易状态(0成功1失败2冲正)",
                     "状态(成功/失败/冲正/退款)", "处理结果(成功/失败/待审核)", "交易状态(0表示成功，1表示失败)", "交易状态(1-成功)",
-                    "交易状态(1-成功;2-失败;3-可疑)", "交易状态(成功/失败/已退汇)", "交易状态(见附注)", "状态(有效/无效)", "交易状态<成功/失败>"):
+                    "交易状态(1-成功;2-失败;3-可疑)", "交易状态(成功/失败/已退汇)", "交易状态(见附注)", "状态(有效/无效)", "交易状态<成功/失败>", "交易状态(成功/失败/冻结)"):
         assert [_read(heading, value) for value in ("失败", "已撤销", "处理中", "F")] == [FAILED, FAILED, ASKED, ASKED], heading
     for heading in ("状态(账户)", "返回码(短信)", "交易状态(冲正)"):
         assert _read(heading, "失败") == COUNTED, heading

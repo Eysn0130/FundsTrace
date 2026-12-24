@@ -349,8 +349,10 @@ class PostingEvidence:
             # names a bank, this row or this table withholds nothing.
             # 未失败 and 撤销失败 in an outcome cell record no failure of the transaction.
             own = entry and i in section.outcomes
-            if own and section.names[i] != sheet_statements.EFFECT_STATEMENT and table_status.moved_after_failure(raw):
-                # 付款失败，款项退回: the row counts and is asked about (table_status.status).
+            if (own and line == sheet_statements.PAYMENT and table_status.moved_after_failure(raw)
+                    and section.names[i] not in {sheet_statements.EFFECT_STATEMENT, *table._ALIASES["feedback_reason"]}):
+                # A payment that says 付款失败，款项退回 counts and is asked about (table_status.status). The same words in
+                # a line of the source's own hold what they name.
                 continue
             said = table_status.without_denials(raw) if own else raw
             for scope,target,kind in _claims(said,number,statement_field=nominated or header_row is None,
