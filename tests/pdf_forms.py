@@ -21,6 +21,8 @@ class Page:
             x -= width(value, size)
         elif align == "center":
             x -= width(value, size) / 2
+        if len(value) == 1 and ord(value) > 0x7F:
+            value += " "  # Without a Chinese font PDFium drops a string of one character; the blank keeps it.
         a, b, c, d = matrix
         self.ops.append(f"BT /{font} {size} Tf {mode} Tr {a} {b} {c} {d} {x:.3f} {self.size[1] - y:.3f} Tm "
                         f"<{value.encode('utf-16-be').hex()}> Tj ET")

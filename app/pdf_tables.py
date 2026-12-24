@@ -746,6 +746,8 @@ class _Document:
         self.unmapped += page["unmapped"]
         self.hidden += page["hidden"]
         lines = _lines(page)
+        if page["unseen"]:
+            self.hold(f"第 {number} 页有 {page['unseen']} 处文字缺少中文字体，读不出来")
         if page["stray"]:
             self.hold(f"第 {number} 页有流水样的文字横置、隐藏或落在页面之外，没有读入")
         rows = sum(len(table.segments) for table in self.tables)

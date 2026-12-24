@@ -2,12 +2,14 @@
 import datetime as dt
 from decimal import Decimal
 import io
+import re
+import sys
 import threading
 import time
 
 import pytest
 
-from app import pdf_glyphs, pdf_tables, table_import
+from app import paths, pdf_glyphs, pdf_tables, table_import
 from app.services import imports
 from pdf_forms import Page, document, width
 from pdf_ledgers import Ledger, money
@@ -232,7 +234,7 @@ def test_radical_characters_read_as_the_characters_they_look_like():
     assert flows(plan_of(ledger.raw(rows))) == expected(items)
 
 
-def test_a_heading_on_two_lines_and_characters_placed_one_by_one():
+def test_a_heading_on_two_lines_and_figures_placed_one_by_one():
     items = entries(12)
     ledger, rows = plain_list(items)
     ledger.titles = ["交易\n日期", "交易\n时间", "交易\n摘要", "交易\n金额", "本次\n余额", "对方\n户名", "对方\n账号", "日志号", "交易\n附言"]
@@ -243,10 +245,10 @@ def test_a_heading_on_two_lines_and_characters_placed_one_by_one():
             head, _, text = op.partition(" Tm <")
             parts, text = head.split(), bytes.fromhex(text.removesuffix("> Tj ET")).decode("utf-16-be")
             x, size = float(parts[-2]), float(parts[2])
-            for char in text:
-                if char != " ":
-                    page.text(x, page.size[1] - float(parts[-1]), char, size)
-                x += width(char, size)
+            for part in re.findall(r"[^\x00-\x7f]+|.", text):
+                if part != " ":
+                    page.text(x, page.size[1] - float(parts[-1]), part, size)
+                x += width(part, size)
     assert flows(plan_of(document(pages))) == expected(items)
 
 
@@ -522,7 +524,7 @@ def test_ledger_text_that_is_not_read_holds_the_original():
     assert_whole_hold(document([page]), "没有读入")
     # A margin note or a watermark that states no row does not.
     page, = ledger.pages(rows)
-    page.text(830, 560, "本回单仅供客户核对账务使用", 8, matrix=(0, 1, -1, 0))
+    page.text(830, 560, "本回单 1 式 2 份，仅供核对", 8, matrix=(0, 1, -1, 0))
     assert flows(plan_of(document([page]))) == expected(items)
 
 
@@ -541,6 +543,33 @@ def test_fewer_pages_than_the_original_names_hold_it(foot):
     pages = ledger.pages(rows)
     assert flows(plan_of(document(pages))) == expected(entries(30))
     assert_whole_hold(document(pages[:2]), "写明共 3 页")
+
+
+WITHOUT_FONTS = """
+import ctypes, sys
+sys.path.insert(0, sys.argv.pop(1))
+import pypdfium2, pypdfium2.raw as api
+api.FPDF_DestroyLibrary()
+nowhere = ctypes.create_string_buffer(sys.argv.pop(1).encode())
+paths = (ctypes.POINTER(ctypes.c_char) * 2)(ctypes.cast(nowhere, ctypes.POINTER(ctypes.c_char)), None)
+api.FPDF_InitLibraryWithConfig(api.FPDF_LIBRARY_CONFIG(version=2, m_pUserFontPaths=paths, m_pIsolate=None, m_v8EmbedderSlot=0))
+from app import pdf_glyphs
+pdf_glyphs.main()
+"""
+
+
+def test_the_fonts_of_the_machine_do_not_change_the_reading(monkeypatch, tmp_path):
+    items = entries(12)
+    ledger, rows = plain_list(items)
+    raw = ledger.raw(rows)
+    here = list(pdf_glyphs.pages(raw))
+    monkeypatch.setattr(pdf_glyphs, "_command", lambda: [sys.executable, "-I", "-c", WITHOUT_FONTS, str(paths.ROOT), str(tmp_path)])
+    assert list(pdf_glyphs.pages(raw)) == here
+    # A lone Chinese character is lost there: the reading must say so.
+    page, = ledger.pages(rows)
+    alone = Page().text(700, 500, "贷").ops[0].replace("0020>", ">")
+    page.ops.append(alone)
+    assert_whole_hold(document([page]), "缺少中文字体")
 
 
 def test_a_cancelled_reading_stops_at_once():

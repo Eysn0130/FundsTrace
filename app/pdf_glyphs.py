@@ -20,6 +20,8 @@ standard input and is never written to disk. ``pages`` yields one dictionary a p
     Characters without a readable code (also ``\\ufffd`` in the runs), characters
     drawn invisibly, characters at another angle than the page's text (a watermark),
     and form fields or notes that hold a value outside the page's own text.
+``unseen``
+    Strings the machine cannot place because it has no font for their characters.
 ``stray``
     Whether characters left out of the runs (invisible, off the page, or set at a
     right angle to the text) state both a date and an amount, as a ledger row does.
@@ -97,7 +99,7 @@ class _Reader:
         import ctypes
         import pypdfium2 as pdfium
         import pypdfium2.raw as api
-        self.c, self.api = ctypes, api
+        self.c, self.api, self.fontless = ctypes, api, {}
         try:
             self.document = pdfium.PdfDocument(raw)
         except pdfium.PdfiumError:
@@ -115,7 +117,7 @@ class _Reader:
             left, bottom, right, top = page.get_cropbox()
             text = page.get_textpage()
             try:
-                glyphs, unmapped, hidden, lost = self._glyphs(text, (left, bottom, right, top))
+                glyphs, unmapped, hidden, lost, seen = self._glyphs(text, (left, bottom, right, top))
             finally:
                 text.close()
             # Text direction decides how the page is read, whatever its /Rotate says.
@@ -127,12 +129,12 @@ class _Reader:
             place = self._placer(turn, left, bottom, right, top)
             quarter = turn % 180 != 0
             width, height = (top - bottom, right - left) if quarter else (right - left, top - bottom)
-            rules, picture, shapes = self._drawings(page, place, width * height)
+            rules, picture, shapes, unseen = self._drawings(page, place, width * height, seen)
             kept = [glyph for glyph in glyphs if glyph[5] == turn]
             aside = "".join(glyph[0] for glyph in glyphs if glyph[5] != turn and glyph[5] % 90 == 0)
             return {"number": index + 1, "width": round(width, 2), "height": round(height, 2),
                     "runs": self._runs(kept, place), "rules": rules, "picture": round(picture, 3), "shapes": shapes,
-                    "unmapped": unmapped, "hidden": hidden,
+                    "unmapped": unmapped, "hidden": hidden, "unseen": unseen,
                     "turned": sum(count for angle, count in votes.items() if angle != turn),
                     "stray": any(_DATED.search(text) and _PRICED.search(text) for text in (aside, lost)),
                     "fields": self._fields(page)}
@@ -154,6 +156,8 @@ class _Reader:
         x, y, loose, matrix = c.c_double(), c.c_double(), api.FS_RECTF(), api.FS_MATRIX()
         px, py, ploose, pmatrix = c.byref(x), c.byref(y), c.byref(loose), c.byref(matrix)
         red, green, blue, alpha = (c.c_uint() for _ in range(4))
+        wide, advances = c.c_float(), {}
+        pwide = c.byref(wide)
         glyphs, unmapped, hidden, lost = [], 0, 0, []
         left, bottom, right, top = box
         for index in range(count):
@@ -170,8 +174,8 @@ class _Reader:
                 faint = 0
                 if item and api.FPDFPageObj_GetFillColor(item, red, green, blue, alpha):
                     faint = int(alpha.value < 40 or min(red.value, green.value, blue.value) >= 245)
-                known = objects[key] = (len(objects), mode in (3, 7), faint)
-            number, invisible, faint = known
+                known = objects[key] = (len(objects), mode in (3, 7), faint, api.FPDFTextObj_GetFont(item) if item else None)
+            number, invisible, faint, font = known
             if not api.FPDFText_GetCharOrigin(handle, index, px, py) or not api.FPDFText_GetLooseCharBox(
                     handle, index, ploose):
                 unmapped += 1
@@ -182,7 +186,8 @@ class _Reader:
                 lost.append(" " if blank else chr(code))
                 continue
             api.FPDFText_GetMatrix(handle, index, pmatrix)
-            size = api.FPDFText_GetFontSize(handle, index) * math.hypot(matrix.c, matrix.d)
+            em = api.FPDFText_GetFontSize(handle, index)
+            size, stretch = em * math.hypot(matrix.c, matrix.d), em * math.hypot(matrix.a, matrix.b)
             angle = round(math.degrees(math.atan2(matrix.b, matrix.a))) % 360
             for upright in (0, 90, 180, 270, 360):
                 if abs(angle - upright) <= 1:
@@ -195,38 +200,66 @@ class _Reader:
             if unreadable and not blank:
                 unmapped += 1
             char = " " if blank else "\ufffd" if unreadable else chr(code)
-            glyphs.append((char, x.value, y.value, (loose.left, loose.bottom, loose.right, loose.top), size, angle,
-                           number, faint))
-        return glyphs, unmapped, hidden, "".join(lost)
+            # The advance the document states. A character's box would come from whatever font this machine
+            # puts in place of one that is not embedded, and the same original would read differently elsewhere.
+            face = (c.cast(font, c.c_void_p).value if font else 0), code
+            if face not in advances:
+                stated = font and api.FPDFFont_GetGlyphWidth(font, code, 1000.0, pwide)
+                advances[face] = wide.value / 1000 if stated and wide.value > 0 else None
+            advance = advances[face]
+            width = (advance * stretch if advance is not None
+                     else loose.right - loose.left if angle % 180 == 0 else loose.top - loose.bottom)
+            glyphs.append((char, x.value, y.value, width, size, angle, number, faint))
+        return glyphs, unmapped, hidden, "".join(lost), objects
 
     @staticmethod
     def _runs(glyphs, place):
         placed = []
-        for char, x, y, (left, bottom, right, top), size, _angle, number, faint in glyphs:
-            _x, base = place(x, y)
-            corners = place(left, bottom)[0], place(right, top)[0]
-            placed.append((char, min(corners), max(corners), base, size, number, faint))
+        for char, x, y, width, size, _angle, number, faint in glyphs:
+            left, base = place(x, y)
+            placed.append((char, left, left + width, base, size, number, faint))
         runs, current, last = [], None, None
         for char, left, right, base, size, number, faint in placed:
             if (current is None or number != current[3] or faint != current[4] or abs(base - current[1]) > 0.05
                     or abs(size - current[2]) > 0.05 or left < last - 0.5 * size):
                 current = [[], round(base, 2), round(size, 2), number, faint, [], []]
                 runs.append(current)
+            elif left < current[6][-1] and left - current[5][-1] > 0.4 * (current[6][-1] - current[5][-1]):
+                current[6][-1] = round(left, 2)  # One string set tight: each character ends where the next begins.
             current[0].append(char)
             current[5].append(round(left, 2))
             current[6].append(round(right, 2))
             last = right
         return [["".join(run[0]), *run[1:]] for run in runs if "".join(run[0]).strip()]
 
-    def _drawings(self, page, place, area):
+    def _fontless(self, item):
+        """Whether a string is set in Chinese type that neither the document nor this machine provides.
+
+        PDFium leaves such a string out of the text when it is a single character.
+        """
         api, c = self.api, self.c
-        rules, picture, shapes = [], 0.0, 0
+        font = api.FPDFTextObj_GetFont(item)
+        if not font:
+            return False
+        key = c.cast(font, c.c_void_p).value
+        if key not in self.fontless:
+            width, probe = c.c_float(), ord("日")
+            chinese = api.FPDFFont_GetGlyphWidth(font, probe, 1000.0, c.byref(width)) and width.value >= 900
+            drawn = api.FPDFFont_GetGlyphPath(font, probe, 1000.0) if chinese and api.FPDFFont_GetIsEmbedded(font) == 0 else True
+            self.fontless[key] = not drawn or drawn is not True and api.FPDFGlyphPath_CountGlyphSegments(drawn) <= 0
+        return self.fontless[key]
+
+    def _drawings(self, page, place, area, seen):
+        api, c = self.api, self.c
+        rules, picture, shapes, unseen = [], 0.0, 0, 0
         identity = (1, 0, 0, 1, 0, 0)
         stack = [(api.FPDFPage_GetObject(page, index), identity, 0) for index in range(api.FPDFPage_CountObjects(page))]
         own = api.FS_MATRIX()
         while stack:
             item, outer, depth = stack.pop()
             kind = api.FPDFPageObj_GetType(item)
+            if kind == api.FPDF_PAGEOBJ_TEXT:
+                unseen += c.cast(item, c.c_void_p).value not in seen and self._fontless(item)
             if kind not in (api.FPDF_PAGEOBJ_PATH, api.FPDF_PAGEOBJ_IMAGE, api.FPDF_PAGEOBJ_FORM):
                 continue
             if not api.FPDFPageObj_GetMatrix(item, c.byref(own)):
@@ -247,7 +280,7 @@ class _Reader:
                 shapes += len(rules) == before
                 if len(rules) > MAX_PAGE_RULES:
                     raise PdfReadError("large")
-        return rules, picture, shapes
+        return rules, picture, shapes, unseen
 
     def _path(self, item, matrix, place, rules):
         api, c = self.api, self.c
