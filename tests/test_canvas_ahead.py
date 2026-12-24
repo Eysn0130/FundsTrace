@@ -1,7 +1,7 @@
 """What the program reads by itself when a question names one of the case's documents. Synthetic."""
 import pytest
 
-from app.services import canvas_ahead, canvas_answer, case_database_review as review
+from app.services import canvas_ahead, canvas_answer, canvas_library as library_of, case_database_review as review
 from app.services.knowledge import library, lookup
 from tests.test_canvas_flows import ask  # noqa: F401  the synthetic books
 from tests.test_canvas_library import ASKED, HEAD, PRICE, filed  # noqa: F401
@@ -59,7 +59,7 @@ def test_every_number_that_is_missing_is_named(ask, filed):  # noqa: F811
     "2026年3月退款有几笔？", "合成甲收到的退款有哪些？", "知识库里有什么资料？", "合同里写的价款是多少？", "付给合成丁的秘书工资多少？", "转账记录有哪些？",
     "他一共转出去多少钱？", "流水号 SYN-0009 付了多少？", "第 123 号流水是什么？", "302 号房的租金付了吗？", "你好", "谢谢",
     "本案2026年3月一共收了多少？", "本案8000元是谁付的？", "涉案 800 万元去哪了？", "备案2026年的钱有多少？", "编号 12345 的那笔钱是谁付的？",
-    "付给合成乙商贸的运输合同款有多少？", "合成丁的运输合同签了多少钱？", "6210000000000012 这个账户收了多少？"])
+    "付给合成乙商贸的运输合同款有多少？", "合成丁的运输合同签了多少钱？", "付给乙商贸的运输合同款有多少？", "付给乙商贸的合同款有多少？", "付给某某建材的运输合同款有多少？", "6210000000000012 这个账户收了多少？"])
 def test_where_no_one_document_is_meant_nothing_is_said_and_the_model_goes_on(ask, filed, question):  # noqa: F811
     filed(FORM, MEETING, TALK, [HEAD.replace("甲方", "运输合同\n甲方"), PRICE], ["咨询合同\n合同编号：QH-HT-22"])
     asked = looked(ask, question)
@@ -126,9 +126,24 @@ def test_a_long_run_of_letters_is_read_at_once():
 
 
 def test_a_name_within_a_longer_one_is_another_s(ask, filed):  # noqa: F811
-    filed(["借条\n合成丁香公司借到合成甲人民币 8,000.00 元。"])
-    said = looked(ask, "借条上的钱还了没有？").answer("")
+    filed(["借款说明\n合成丁香公司借到合成甲人民币 8,000.00 元。"])
+    said = looked(ask, "借款说明上的钱还了没有？").answer("")
     assert "合成丁香公司借到" in said and "没有认出" in said and "2026-03-19" not in said
+
+
+@pytest.mark.parametrize("text, is_named", [
+    *((f"合成丁{one}人民币 8,000.00 元", True) for one in (
+        "尚欠", "应退还", "同意退还", "承诺归还", "归还", "本人欠", "共欠合成甲", "仍欠", "未还", "借到合成甲", "：", "")),
+    *((f"合成丁{one}借到合成甲人民币 8,000.00 元", False) for one in (
+        "香公司", "未来科技公司", "收藏品公司", "借贷有限公司", "因特网服务部", "从业服务社", "退税代理公司", "应急救援公司", "国"))])
+def test_who_a_document_speaks_of(text, is_named):
+    assert library_of.named(text, "合成丁", {"合成甲", "合成丁"}) is is_named
+
+
+def test_a_document_known_by_its_kind_alone_is_quoted_only(ask, filed):  # noqa: F811
+    filed([HEAD.replace("甲方", "运输合同\n甲方"), PRICE])
+    asked = looked(ask, "合同款付了多少？")
+    assert "50,000.00" in asked.answer("") and not asked.facts.found()
 
 
 def test_the_rest_of_the_question_is_still_open_where_the_number_is_nowhere(ask, filed):  # noqa: F811
@@ -145,3 +160,4 @@ def test_out_of_time_is_told(ask, filed, monkeypatch):  # noqa: F811
     revision = review.analysis_snapshot.revision(asked.case)
     assert canvas_ahead.read(asked.case, asked.facts, None, lambda: review.sides(asked.case, revision, asked.facts))
     assert not asked.facts.nowhere
+    assert "没有在流水里全部查完" in asked.answer("")

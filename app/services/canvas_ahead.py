@@ -41,12 +41,14 @@ def read(case, facts, run, sides):
     `sides` fills in who the case's own side is and returns the names of all others. Returns whether time ran out."""
     whole, short, loose = numbers(facts.question)
     known = library.documents(case)
-    if not (whole or short or known and (loose or library.titled(known, facts.question))):
+    if not (whole or short or known and (loose or library.titled(known, facts.question)[1])):
         return  # Most questions: the books are not opened for them.
     others = sides()
     found, whole = library.ahead(case, known, facts, whole, short, loose, others)
     if not (found or whole or short) or not _MONEY.search(library.ABOUT.sub(" ", facts.question)):
         return
+    if not (whole or short or loose) and len(library.titled(known, facts.question)[0]) == 2:
+        return  # 合同 alone says little of whose: quoted, and what of it to look for in the books is left to the model.
     facts.papers, before, until = {*whole}, len(facts.blocks), monotonic() + SECONDS
     asked, facts.objected = facts.objected, _Every()
 
@@ -68,7 +70,7 @@ def read(case, facts, run, sides):
             parties = _parties(facts.question, others, facts)
             for name in parties:
                 ask(party=name)
-        late = monotonic() >= until
+        late = facts.late = monotonic() >= until
         if known is not None and not (found or seen or parties or late) and sum(
                 bool(_MONEY.search(one)) for one in re.split("[？?。；;！!]|另外|顺便|还有|同时|以及|，再", facts.question)) < 2:
             facts.nowhere = ("知识库里没有这个编号，" + ("流水的流水号和摘要里也没有，" if whole else "") + "换写法再找也没有。"
@@ -84,15 +86,10 @@ def _parties(text, others, facts):
     return [name for name in named if not any(name != other and name in other for other in named)][:PARTIES]
 
 
-def _named(text, name):
-    """合成丁 in 合成丁应退还, not in 合成丁香公司."""
-    return library._names(text, name) or re.search(re.escape(name) + "[退还欠借收偿已未曾因从]", text)
-
-
 def _of(found, facts, whole, others, ask):
     from .canvas_answer import amounts_of
     text = "\n".join(clause for _, clauses in found for clause in clauses)
-    parties = _parties(text, [name for name in others if _named(text, name)], facts)
+    parties = _parties(text, [name for name in others if len(name) > 1 and library.named(text, name, {*others, *facts.own})], facts)
     amounts = list(dict.fromkeys(one for clause in library.telling(found, facts.question, whole)
                                  for one in amounts_of(clause) if one[0] > 0))[:AMOUNTS]
     if not parties:

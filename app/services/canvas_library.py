@@ -94,6 +94,20 @@ def _names(text, name):
     return bool(re.search(re.escape(name) + r"(?:(?!\w)|(?=[与和及向给应的为是在将需须按于付支]))", text))
 
 
+def named(text, name, known):
+    """Whether the text speaks of this party: 合成丁尚欠, not 合成丁香 or 合成丁未来科技公司."""
+    for match in re.finditer(re.escape(name), text):
+        rest = re.match("[一-鿿]*", text[match.end():])[0]
+        for other in known:
+            if len(other) > 1 and other in rest:
+                rest = rest[:rest.index(other)]
+        if re.search("公司|集团|中心|[店厂社院行部所](?:$|[尚应同承归本共仍未欠借退还收付在为与向])", rest):
+            continue
+        if not re.match(r"\w", text[match.end():]) or re.match("人民币|[与和及向给应的为是在将需须按于付支退还欠借收偿已未曾因从尚同承归共本仍]", rest):
+            return True
+    return False
+
+
 def _quoted(doc, clauses):
     clauses = [plain(one) for one in clauses]
     cut = [one if len(one) <= WIDTH else one[:WIDTH] + "……" for one in clauses[:CLAUSES]]
@@ -160,20 +174,35 @@ _KINDS = ("合同", "协议", "笔录", "借条", "欠条", "收条", "收据") 
 
 
 def _title(question, doc, clauses):
-    """How much of the document's title, up to its end, the question says: 笔录 of 询问笔录, 催告函."""
-    best = 0
+    """The part of the document's title, up to its end, that the question says: 笔录 of 询问笔录, 催告函."""
+    best = ""
     for title in (re.sub(r"\.\w{1,5}$", "", doc["name"]), clauses[0] if clauses and len(clauses[0]) <= 30 else ""):
         title = re.sub(r"[^一-鿿]+$", "", title)
-        size = next((n for n in range(len(title), 1, -1) if title[-n:] in question and (n > 2 or title[-2:] in _KINDS)), 0)
-        best = max(best, size)
+        best = max(best, next((title[-n:] for n in range(len(title), 1, -1) if title[-n:] in question and (n > 2 or title[-2:] in _KINDS)), ""), key=len)
     return best
 
 
 def titled(known, question):
-    """The documents whose title the question says most of."""
-    sizes = [_title(question, *one) for one in known.all]
-    best = max(sizes, default=0)
-    return [one for one, size in zip(known.all, sizes) if best and size == best]
+    """The most any title is said of in the question, and the documents that have it."""
+    said = [_title(question, *one) for one in known.all]
+    best = max(said, key=len, default="")
+    return best, [one for one, title in zip(known.all, said) if best and len(title) == len(best)]
+
+
+def _someone_else(question, text, others, own):
+    """付给乙的合同款 is not in the contract with 丙. Whoever the question names, in full, by the end of the name or by one
+    the books do not have, the document has to name too."""
+    known, rest = {*others, *own}, question
+    for name in sorted(known, key=len, reverse=True):
+        if len(name) > 1 and name in rest:
+            rest = rest.replace(name, " ")
+            if name not in own and not named(text, name, known):
+                return True
+    if any(one not in text for one in re.findall(r"(?:[付转打汇退还]给|欠|[和与跟])([^\s，。？的]{2,20})的", rest)):
+        return True
+    tails = {name: next((len(name) - at for at in range(1, len(name) - 1) if name[at:] in rest), 0) for name in others}
+    best = max(tails.values(), default=0)
+    return bool(best) and not any(named(text, name, known) for name, size in tails.items() if size == best)
 
 
 def telling(documents, question, asked):
@@ -226,15 +255,12 @@ def ahead(case, known, facts, whole, short, loose, others):
             return [], whole
         whole = list(dict.fromkeys([*whole, *(number for number in full if number not in short)]))
     else:
-        rest, named = facts.question, []
+        rest = facts.question
         for name in sorted({*others, *facts.own}, key=len, reverse=True):
-            if len(name) > 1 and name in rest:
-                rest = rest.replace(name, " ")
-                named += [name] * (name not in facts.own)
-        found, missing = titled(known, rest), []
-        # Which one is meant is not clear, or it is someone else's: 付给乙的合同款 is not in the contract with 丙.
-        if len(found) != 1 or not all(name in "\n".join(found[0][1]) for name in named):
-            return [], whole
+            rest = rest.replace(name, " ") if len(name) > 1 else rest
+        (title, found), missing = titled(known, rest), []
+        if len(found) != 1 or _someone_else(facts.question.replace(title, " "), "\n".join(found[0][1]), others, facts.own):
+            return [], whole  # Which one is meant is not clear.
     if lookup.bind(case) != known.grant:
         raise lookup.Unavailable("Knowledge binding changed during lookup")
     if len(whole) == 1 and any(re.search("合同|协议", "\n".join([doc["name"], *clauses])) for doc, clauses in found):

@@ -50,7 +50,7 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": [], "prop
 # A column of remarks beside the summary stays with the original. Not found in the one is not absent from the other.
 UNREAD = "这里只查了摘要，原件里单独的备注列未检索，不能说备注里也没有。"
 # 3 万元 is 3万元: the model sets blanks of its own.
-_WRITTEN = "contains(regexp_replace(coalesce({},''),'\\s','','g'),regexp_replace(?,'\\s','','g'))"
+_WRITTEN = "contains(" + ",".join(f"regexp_replace({one},'[\\s\u3000\u00a0]','','g')" for one in ("coalesce({},'')", "?")) + ")"
 DESCRIPTION = ("查钱的来往，合计和明细都由程序算好：一共多少、几笔、谁最多、跟谁来往、某段时间、某个摘要、某个流水号、最大或最后一笔、原件在哪。"
                "直接用，不必先查表结构。没说哪个账户就不填，默认本案全部本方账户，不要反问用户。")
 
@@ -102,6 +102,7 @@ class Facts:
     trades: set = field(default_factory=set)  # Numbers that turned out to be a payment's.
     agreed: object = None
     nowhere: str = ""  # What to do about a number that neither the documents nor the books have.
+    late: bool = False  # The program's own reading ahead was cut short.
     papers: set = field(default_factory=set)  # Numbers of papers the question names.
     ahead: set = field(default_factory=set)  # What the program read before the model's first look.
     repeats: int = 0

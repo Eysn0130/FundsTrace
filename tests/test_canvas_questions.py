@@ -195,6 +195,7 @@ MIXED_QUESTIONS = [
     ("m9", "SYN-RX-740 退款到账了吗？", ["没有出现SYN-RX-740"]),
     ("m10", "你好", []),
     ("m11", "本案2026年3月一共收了多少？", [str(total(way="入", time="2026-03"))]),
+    ("m12", "付给乙商贸的运输合同款有多少？", [str(total(way="出", peer="乙"))]),
     ("m4", "合同 SYN-HT-99 约定的价款是多少，实际付了多少？", ["没有出现SYN-HT-99"]),
 ]
 # What people wrote beside a payment, at odds with the payment itself.

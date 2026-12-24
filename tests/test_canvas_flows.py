@@ -605,3 +605,10 @@ def test_asked_who_of_a_few_payments_each_is_still_listed(ask):
     asked = ask()
     asked.facts.question = "这个账户转出给谁了，又收进来多少？"
     assert "87,000.00" in asked(payer="本方")
+
+
+@pytest.mark.parametrize("given", [{"summary": "款"}, {"summary": "款", "by": "对方"}, {"summary": "运 费", "by": "月份"}, {"summary": "运\u3000费"}])
+def test_a_sum_by_the_summary_is_told_for_what_it_is(ask, given):
+    asked = ask()
+    assert "没有查到" not in asked(**given)
+    assert "只作线索" in asked.answer("[[R1]]") and "没有写这些字的流水不在内" in asked.answer("[[R1]]")
