@@ -4,7 +4,7 @@
 // with; the local speech model is kept once for all cases.
 // Run: FT_HARNESS_STAGE=<stage> FT_HARNESS_NODE=<node 24.22.3> node desktop/harness/tests/plugin-switches.mjs
 import assert from 'node:assert/strict';
-import {mkdir, mkdtemp, readFile, realpath, rm, stat, truncate, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, truncate, writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -13,16 +13,22 @@ import {workbenchSettings, SETTINGS_IDENTITY} from '../workbench/settings.mjs';
 import {caseHomeName} from '../workbench/registry.mjs';
 import {mergeBundles, mergePatch, speechAssets} from '../workbench/profile-sync.mjs';
 
-// The merge itself: rows by id, the settings' own later changes kept, kept-off rows never carried.
+// The merge itself: only switches travel, the settings' own later changes stay, kept-off rows are never carried.
 {
   const base = '# layer\n- id: a\n  config:\n    x: 1\n- id: b\n  disabled: true\n';
   const settings = '# layer\n- id: a\n  config:\n    x: 2\n- id: b\n  disabled: true\n- id: s\n  disabled: true\n';
   assert.equal(mergePatch(base, base, settings), null);
-  assert.equal(mergePatch(base, base + '- id: c\n  disabled: true\n', settings),
-    settings + '- id: c\n  disabled: true\n', 'a row added in the case is added; the settings keep their own');
+  assert.equal(mergePatch(base, base + '- id: c\n  disabled: true\n', settings), settings + '- id: c\n  disabled: true\n', 'a switch set in the case');
   assert.equal(mergePatch(base, '# layer\n- id: a\n  config:\n    x: 1\n', settings),
-    '# layer\n- id: a\n  config:\n    x: 2\n- id: s\n  disabled: true\n', 'a row removed in the case is removed');
-  assert.equal(mergePatch(base, base.replace('x: 1', 'x: 9'), settings), settings.replace('x: 2', 'x: 9'), 'the case changed it last');
+    '# layer\n- id: a\n  config:\n    x: 2\n- id: s\n  disabled: true\n', 'a switch put back to its default');
+  assert.equal(mergePatch(base, base.replace('disabled: true', 'disabled: false'), settings), settings.replace('- id: b\n  disabled: true', '- id: b\n  disabled: false'));
+  // What is not a switch stays in the case: a model, a provider, a permission, an insert list.
+  assert.equal(mergePatch(base, base.replace('x: 1', 'x: 9') + '- id: agent-default-model\n  config:\n    provider: remote\n- insert:\n    - id: p\n      name: q\n', settings), null);
+  // A switch on a row that says more keeps the rest of the row as the settings have it.
+  assert.equal(mergePatch(base, base.replace('- id: a\n', '- id: a\n  disabled: true\n'), settings), settings.replace('- id: a\n', '- id: a\n  disabled: true\n'));
+  assert.equal(mergePatch(base.replace('- id: a\n', '- id: a\n  disabled: true\n'), base, settings.replace('- id: a\n', '- id: a\n  disabled: true\n')), settings);
+  // The settings changed the same switch meanwhile: theirs stays.
+  assert.equal(mergePatch(base, base.replace('disabled: true', 'disabled: false'), settings.replace('- id: b\n  disabled: true\n', '')), null);
   assert.equal(mergePatch(base, base + '- id: ui-trajectory\n  disabled: false\n', settings, ['ui-trajectory']), null);
   assert.equal(mergePatch('# c\n[]\n', '# c\n- id: c\n  disabled: true\n', '# c\n[]\n'), '# c\n- id: c\n  disabled: true\n');
   assert.equal(mergePatch('- id: c\n  disabled: true\n', '[]\n', '- id: c\n  disabled: true\n'), '[]\n');
@@ -74,7 +80,9 @@ try {
     await mkdir(path.dirname(ownSpeech('1', asset)), {recursive: true});
     await writeFile(ownSpeech('1', asset), ''); await truncate(ownSpeech('1', asset), asset.bytes);
   }
-  // A settings page is open meanwhile and changes something of its own.
+  // A model chosen in this case's chat is this case's: upstream writes it into the same layer.
+  await writeFile(path.join(caseProfile('1'), 'cordis.patch.yml'), await patchOf(caseProfile('1')) + '- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: synthetic-remote\n');
+  // A settings page is open meanwhile.
   const before = await settings.request('read', undefined, () => true);
   assert.ok(before?.fields?.permission);
 
@@ -83,6 +91,8 @@ try {
   assert.ok((await bundlesOf(profile)).includes(VOICE), 'voice input is in the settings');
   assert.match(await patchOf(profile), /- id: session-title-llm\n {2}disabled: true\n/);
   assert.doesNotMatch(await patchOf(profile), /ui-trajectory/, 'a row FundsTrace keeps off is not carried');
+  assert.doesNotMatch(await patchOf(profile), /agent-default-model/, 'a model chosen in one case is not every case\'s default');
+  assert.doesNotMatch(await patchOf(caseProfile('2')), /agent-default-model/);
   assert.ok((await bundlesOf(caseProfile('2'))).includes(VOICE), 'case 2 starts with voice input on');
   assert.match(await patchOf(caseProfile('2')), /session-title-llm/);
   assert.equal(two.readback.observedServices.productTelemetry, false);
@@ -112,26 +122,44 @@ try {
   await switchBundle(caseProfile('1'), 'synthetic-bundle-from-elsewhere');
   await one.stop();
   assert.equal((await bundlesOf(profile)).includes('synthetic-bundle-from-elsewhere'), false);
-  // Settings that no case can start on (here: a user layer nobody can read) go back to the last ones a case started
-  // with, and the case starts.
+  // Settings that no case can start on (here: a user layer nobody can read) are tried against the last ones a case
+  // started with; the case starts, the settings go back, and what they replaced is kept beside them.
   const good = await patchOf(profile), goodManifest = await readFile(path.join(profile, 'package.json'), 'utf8');
   await writeFile(path.join(profile, 'cordis.patch.yml'), good + '- id: [unreadable\n');
   two = await start('2');
   assert.equal(await patchOf(profile), good, 'the settings went back');
+  assert.equal(await patchOf(profile + '.replaced'), good + '- id: [unreadable\n');
+  await two.stop();
+  // A start that fails for a reason of its own leaves the settings, with the user's newest switch, as they are.
+  await switchOff(profile, 'session-title');
+  const changed = await patchOf(profile);
+  const cancelled = new AbortController(); cancelled.abort();
+  await assert.rejects(startHost({caseId: '2', caseKey: keyOf('2'), identity: keyOf('2'), signal: cancelled.signal}));
+  await mkdir(homeOf('9'), {recursive: true});
+  await symlink(dataDir, path.join(homeOf('9'), 'workspace'));
+  await assert.rejects(start('9'), /Case working folder was replaced/);
+  assert.equal(await patchOf(profile), changed, 'a case that cannot start whatever the settings does not undo them');
+  two = await start('2');
+  assert.equal(await patchOf(profile), changed);
   await two.stop();
   // With nothing to go back to, the refusal stands.
   await rm(profile + '.good', {recursive: true});
   await writeFile(path.join(profile, 'cordis.patch.yml'), good + '- id: [unreadable\n');
   await assert.rejects(start('2'));
   await writeFile(path.join(profile, 'cordis.patch.yml'), good);
-  // A composition changed by anything but the runtime's own bundles is refused before upstream is asked to load it:
-  // a bundle from elsewhere, or a package of the profile's own beside voice input.
+  // A composition changed by anything but upstream's optional bundles from this runtime is refused as before: another
+  // package of the runtime named as a bundle, or a package of the profile's own beside voice input. A name found
+  // nowhere changes nothing (upstream skips it), as before.
+  for (const change of [own => own.dsh.profile.bundles.push('@deepseek-ai/dsh-sdk-minimal'),
+    own => { own.dsh.profile.bundles.push(VOICE); own.dependencies = {'synthetic-package': '1.0.0'}; }]) {
+    const own = JSON.parse(goodManifest); change(own);
+    await writeFile(path.join(profile, 'package.json'), JSON.stringify(own, undefined, 2) + '\n');
+    await assert.rejects(start('2'), /Unrecognized Harness web bundle composition/);
+  }
+  await writeFile(path.join(profile, 'package.json'), goodManifest);
   await switchBundle(profile, 'synthetic-bundle-from-elsewhere');
-  await assert.rejects(start('2'), /Unrecognized Harness web bundle composition/);
-  const own = JSON.parse(goodManifest);
-  own.dsh.profile.bundles.push(VOICE); own.dependencies = {'synthetic-package': '1.0.0'};
-  await writeFile(path.join(profile, 'package.json'), JSON.stringify(own, undefined, 2) + '\n');
-  await assert.rejects(start('2'), /Unrecognized Harness web bundle composition/);
+  two = await start('2');
+  await two.stop();
   await writeFile(path.join(profile, 'package.json'), goodManifest);
 
   // The speech model, once in the shared folder (downloaded by a case, or put there by hand on an offline computer),

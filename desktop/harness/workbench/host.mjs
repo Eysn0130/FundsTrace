@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHarnessPolicy, verifyHarnessPolicy, localProvider } from '../policy/policy.mjs';
 import { verifyStage, verifyNode } from '../runtime/verify.cjs';
 import { caseHomeName, loadRegistry, purgePlan, saveRegistry } from './registry.mjs';
-import { carryBack, collectSpeech, keepGood, markSynced, readKept, restoreGood, seedSpeech, speechAssets } from './profile-sync.mjs';
+import { carryBack, collectSpeech, goodSettings, keepGood, layKept, markSynced, readKept, restoreGood, seedSpeech, speechAssets } from './profile-sync.mjs';
 import { disabledRows } from '../policy/policy.mjs';
 
 const run = promisify(execFile);
@@ -159,10 +159,15 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   const homes=new Map();
   // What the panel's plugin page changed inside a case goes back to the settings (profile-sync.mjs): only bundles of
   // this reviewed runtime, never a row FundsTrace keeps off, and only a user layer upstream can still read.
-  const shipped=name=>/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(name)
+  // Upstream's own optional bundles (the plugin manager's list), as far as this runtime has them. The standalone
+  // computer-use server is not a panel bundle.
+  const fromRuntime=createRequire(path.join(runtimeDir,'package.json'));
+  const {OPTIONAL_BUNDLES=[]}=await import(pathToFileURL(fromRuntime.resolve('@deepseek-ai/dsh-official-bundles')).href).catch(()=>({}));
+  const optional=new Set(OPTIONAL_BUNDLES.filter(name=>name!=='@deepseek-ai/dsh-cua-mcp'));
+  const inRuntime=name=>typeof name==='string' && /^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(name) && !name.includes('..')
     && lstat(path.join(runtimeDir,'node_modules',...name.split('/'),'package.json')).then(info=>info.isFile(),()=>false);
+  const shipped=async name=>optional.has(name) && await inRuntime(name);
   const readable=async patch=>{
-    const fromRuntime=createRequire(path.join(runtimeDir,'package.json'));
     const {parseEntryYaml}=await import(pathToFileURL(fromRuntime.resolve('@deepseek-ai/cordis-plugin-include')).href);
     try { return Array.isArray(parseEntryYaml(patch)); } catch { return false; }
   };
@@ -207,7 +212,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   // onPhase (optional) hears each start phase as it ends (the startup page's real Host steps).
   // kb (optional, case Hosts): the 知识库查证 provider and preset from desktop/harness/knowledge/home-bridge.mjs.
   // They are offered in the menus only; the default model and preset stay the user's.
-  const startOnce=async ({caseId,caseKey=caseId,identity,signal,role='case',onPhase,kb,canvasBridge})=>{
+  const startOnce=async ({caseId,caseKey=caseId,identity,signal,role='case',onPhase,kb,canvasBridge},kept)=>{
     // 浏览器 and 终端 call no model: the tools Host gets no model route (nor its key).
     const local=role==='tools' ? null : await modelRoute();
     const waiting=role==='case' && !fixture && !local && typeof localModel==='function';
@@ -241,7 +246,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const record=homes.get(home) ?? {caseKey,running:0,keep:role==='settings'};
     homes.set(home,record); record.caseKey??=caseKey;
     if (record.reserved) record.reserved--; else record.running++;
-    let released=false, copiedKeys=false, settingsUsed, startedWith;
+    let released=false, copiedKeys=false, settingsUsed, startedWith, composing=false;
     record.role??=role;
     const release=()=>{ if(!released){released=true;record.running--;} };
     // Any refusal before the Host is running releases the case home too (so a later purge can still remove it).
@@ -280,9 +285,12 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       const target=path.join(home,'dsh','profiles','web'), incoming=target+'.incoming';
       await mkdir(path.dirname(target),{mode:0o700,recursive:true});
       await rm(incoming,{recursive:true,force:true});
-      await cp(source,incoming,{recursive:true,verbatimSymlinks:true});
+      // In turn with the write-back, so the copy is never half of each.
+      await inTurn(()=>cp(source,incoming,{recursive:true,verbatimSymlinks:true}));
       await rm(target,{recursive:true,force:true});
       await rename(incoming,target);
+      // A start tried on the last settings a case started with (see startHost below).
+      if (kept) await layKept(target,kept);
       startedWith=await readKept(target);
       if (role==='case') {
         await markSynced(home);
@@ -305,6 +313,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     // Phase timings (ms) for start-up measurements: default dump, settings read, merged dump + policy check, Host ready.
     const timings={}, mark=(name,since)=>{timings[name]=Math.round(performance.now()-since);try{onPhase?.(name);}catch{}return performance.now();};
     let phase=performance.now();
+    composing=true;
     const patch=path.join(home,'workbench.yml');
     const profilePatch=path.join(home,'dsh','profiles','web','cordis.patch.yml');
     const homePatch=path.join(home,'dsh','cordis.patch.yml');
@@ -331,20 +340,22 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       phase=mark('compositionReused',phase);
     } else {
     await rm(checked,{force:true});
-    // The composition is the runtime's own bundles and nothing else: a package installed into the profile, or a
-    // bundle that is not in the reviewed runtime, is refused before upstream is asked to load (or fetch) it.
-    const profileDir=path.join(home,'dsh','profiles','web');
-    const profileManifest=await readFile(path.join(profileDir,'package.json'),'utf8').then(JSON.parse,error=>{ if(error?.code==='ENOENT') return null; throw error; });
-    if (profileManifest) {
-      if (Object.keys(profileManifest.dependencies ?? {}).length || await lstat(path.join(profileDir,'node_modules')).then(()=>true,()=>false)) throw Error('Unrecognized Harness web bundle composition');
-      for (const name of profileManifest.dsh?.profile?.bundles ?? []) if (typeof name!=='string' || !await shipped(name)) throw Error('Unrecognized Harness web bundle composition');
-    }
     const base=await run(command,[...args,'--dump-default-config'],options);
     phase=mark('defaultDump',phase);
     const localProfile=role==='case' && (waiting || local?.model==='qwen35-9b')
       ? (await run(command,[...args,'--dump-config'],options)).stdout : undefined;
     // The same release on an untouched profile, asked for only when the user's own bundles changed the default dump.
     const pristine=async()=>{
+      // Reached only when the user's bundles changed the default dump. What may differ is upstream's own optional
+      // bundles from this runtime: a package of the profile's own, or any other package of the runtime named as a
+      // bundle, is refused as before. (A name found nowhere is skipped by upstream and changes nothing.)
+      const profileDir=path.join(home,'dsh','profiles','web');
+      const manifest=JSON.parse(await readFile(path.join(profileDir,'package.json'),'utf8'));
+      if (Object.keys(manifest.dependencies ?? {}).length || await lstat(path.join(profileDir,'node_modules')).then(()=>true,()=>false)) throw Error('Unrecognized Harness web bundle composition');
+      for (const name of manifest.dsh?.profile?.bundles ?? []) {
+        if (['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app'].includes(name) || await shipped(name)) continue;
+        if (typeof name!=='string' || await inRuntime(name) || !/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(name)) throw Error('Unrecognized Harness web bundle composition');
+      }
       const fresh=path.join(home,'composition-pristine');
       await rm(fresh,{recursive:true,force:true});
       try { return (await run(command,[cliPath,'--profile','web','--dump-default-config'],{...options,env:{...env,DSH_HOME:fresh}})).stdout; }
@@ -423,19 +434,28 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       // A cancelled initialization or a rejected policy can fail after
       // copying the case credentials but before spawning a child.
       try { if (copiedKeys) await dropKeys(home); } finally { release(); }
+      // Refused while composing or starting on these settings, and not cancelled or out of time: the settings may be why.
+      if (composing && !signal?.aborted && !['TimeoutError','AbortError'].includes(error?.name) && !error?.killed && error?.code!=='ETIMEDOUT') {
+        try { error.settingsStage=true; } catch {}
+      }
       throw error;
     }
   };
-  // A case that cannot start on the present settings is tried once more on the last settings a case started with:
-  // one switch must never keep every Agent from starting.
+  // A case refused while composing on the present settings is tried once on the last settings a case started with.
+  // Only if that start succeeds do the settings go back to them (what they replace is kept in web.replaced): one
+  // switch must never keep every Agent from starting, and a failure that has another cause changes nothing.
   const startHost=async request=>{
     try { return await startOnce(request); }
     catch (error) {
-      if (request.role==='settings' || request.role==='tools' || request.signal?.aborted || !settingsProfile) throw error;
+      if (!error?.settingsStage || (request.role ?? 'case')!=='case' || request.signal?.aborted || !settingsProfile) throw error;
       const settings=await settingsProfile().catch(()=>null);
-      if (!settings || !await inTurn(()=>quietly('settings restore',()=>restoreGood(settings,settingsQuiet)))) throw error;
+      const kept=settings && await goodSettings(settings).catch(()=>null);
+      if (!kept) throw error;
+      let host;
+      try { host=await startOnce(request,kept); } catch { throw error; }
       console.warn('[agent-workbench] settings went back to the last ones a case started with:',String(error?.message).slice(0,200));
-      return startOnce(request);
+      await inTurn(()=>quietly('settings restore',()=>restoreGood(settings,kept,settingsQuiet)));
+      return host;
     }
   };
   // cases: the full list from GET /api/cases (null when it could not be read).
@@ -469,6 +489,9 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
           await rm(path.join(home,'dsh','profiles'),{recursive:true,force:true});
           await rm(path.join(home,'workbench.yml'),{force:true});
           await rm(path.join(home,'composition-check.json'),{force:true});
+          // The record of the copied settings, and the case's names for the shared speech files.
+          await rm(path.join(home,'profile-synced.json'),{force:true});
+          await rm(path.join(home,'dsh','speech-to-text','sensevoice','models'),{recursive:true,force:true});
           await trash(home);
           delete registry.homes[name];
           homes.delete(home);

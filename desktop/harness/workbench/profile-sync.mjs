@@ -3,9 +3,10 @@
 //
 // A case Host starts from a copy of the settings profile (host.mjs). Upstream's plugin manager, opened inside a case,
 // writes that copy: a plugin's switch is a `disabled` row in cordis.patch.yml, a bundle's switch (voice input) is the
-// bundle list in package.json. carryBack() takes the rows and bundles the case changed since it was last in step and
-// puts them into the settings, leaving alone whatever the settings changed meanwhile. Only bundles that ship in the
-// reviewed runtime are carried, never a package installed into a case, and never a row FundsTrace keeps off.
+// bundle list in package.json. carryBack() takes the switches and bundles the case changed since it was last in step
+// and puts them into the settings, leaving alone whatever the settings changed meanwhile. Nothing else a case writes
+// into its layer travels (a model chosen in one case is not every case's default). Only upstream's optional bundles
+// that ship in the reviewed runtime are carried, never a package installed into a case or a row FundsTrace keeps off.
 //
 // The local speech model (about 240 MB) is downloaded by upstream into the case's own DSH home. collectSpeech() keeps
 // the verified files once in a folder all cases share, and seedSpeech() gives a case hard links to them (a copy where
@@ -36,23 +37,39 @@ function items(source) {
     return {key: id === undefined ? 'text:' + part : 'id:' + id + '#' + nth, id, text: part.endsWith('\n') ? part : part + '\n'};
   })};
 }
-/** The settings' user layer with the rows this case changed since `base`; null when the case changed none of them. */
+// A plugin's switch: the literal `disabled` of the last top-level row of its id (rows inside an `insert` list and
+// everything else a row says are not switches). undefined: the row does not say, so the bundles' own default holds.
+const SWITCH = /^ {2}disabled: *(true|false)[ \t]*\r?$/m;
+function switches(source) {
+  const found = new Map();
+  for (const row of items(source).rows) if (row.id !== undefined) found.set(row.id, SWITCH.exec(row.text)?.[1]);
+  return found;
+}
+const onlySwitch = row => row.text.split('\n').filter(line => line.trim()).every((line, index) => index === 0 || SWITCH.test(line));
+/**
+ * The settings' user layer with the plugin switches this case changed since `base`; null when there are none to take.
+ * Only switches travel: a model, a provider or a permission chosen inside a case stays in that case. A switch the
+ * settings changed themselves meanwhile stays as the settings have it.
+ */
 export function mergePatch(base, current, settings, keptOff = []) {
-  const was = new Map(items(base).rows.map(row => [row.key, row])), now = items(current);
-  const is = new Map(now.rows.map(row => [row.key, row]));
+  const was = switches(base), now = switches(current), has = switches(settings);
   const target = items(settings);
   let changed = false;
-  for (const key of new Set([...was.keys(), ...is.keys()])) {
-    const before = was.get(key), after = is.get(key);
-    if (before?.text === after?.text || keptOff.includes((after ?? before).id)) continue;
-    const at = target.rows.findIndex(row => row.key === key);
-    if (after) {
-      if (at >= 0 && target.rows[at].text === after.text) continue;
-      if (at >= 0) target.rows[at] = after; else target.rows.push(after);
+  for (const id of new Set([...was.keys(), ...now.keys()])) {
+    const wanted = now.get(id);
+    if (was.get(id) === wanted || keptOff.includes(id) || has.get(id) !== was.get(id)) continue;
+    const at = target.rows.findLastIndex(row => row.id === id);
+    if (at < 0) {
+      if (wanted === undefined) continue;
+      target.rows.push({id, text: '- id: ' + id + '\n  disabled: ' + wanted + '\n'});
+    } else if (wanted === undefined) {
+      if (onlySwitch(target.rows[at])) target.rows.splice(at, 1);
+      else target.rows[at] = {...target.rows[at], text: target.rows[at].text.replace(new RegExp(SWITCH.source + '\\n?', 'm'), '')};
+    } else if (SWITCH.test(target.rows[at].text)) {
+      target.rows[at] = {...target.rows[at], text: target.rows[at].text.replace(SWITCH, '  disabled: ' + wanted)};
     } else {
-      // Removed in the case: removed from the settings too, unless the settings have since changed that row.
-      if (at < 0 || target.rows[at].text !== before.text) continue;
-      target.rows.splice(at, 1);
+      const [first, ...rest] = target.rows[at].text.split('\n');
+      target.rows[at] = {...target.rows[at], text: [first, '  disabled: ' + wanted, ...rest].join('\n')};
     }
     changed = true;
   }
@@ -101,8 +118,8 @@ export async function carryBack({home, settings, shipped, keptOff, valid, quiet 
     if (settingsManifest === null) return;
     const nextPatch = mergePatch(record.patch, patch, settingsPatch ?? '', keptOff);
     const nextManifest = mergeBundles(record.bundles, manifest, settingsManifest, shipped);
-    if (nextPatch !== null && !await valid(nextPatch)) return;
-    if (nextPatch !== null) { await replace(patchFile, nextPatch); wrote = true; }
+    if (nextPatch !== null && !await valid(nextPatch)) console.warn('[agent-workbench] plugin switches not taken: the settings layer would not be readable');
+    else if (nextPatch !== null) { await replace(patchFile, nextPatch); wrote = true; }
     if (nextManifest !== null) { await replace(manifestFile, nextManifest); wrote = true; }
   });
   // In step again whether or not anything was taken: the same difference is not offered twice.
@@ -121,20 +138,28 @@ export async function keepGood(settings, kept) {
   await mkdir(good, {recursive: true, mode: 0o700});
   for (const [index, name] of KEPT.entries()) if (kept[index] !== null) await replace(path.join(good, name), kept[index]);
 }
-/** Put the last settings a Host started with back. Returns false when there are none, or they are what is there. */
-export async function restoreGood(settings, quiet = work => work()) {
-  const good = settings + '.good';
-  const kept = await Promise.all(KEPT.map(name => text(path.join(good, name))));
-  if (kept.some(content => content === null)) return false;
-  let restored = false;
+/** The last settings a Host started with, as [content per kept file]; null when there are none or they are current. */
+export async function goodSettings(settings) {
+  const kept = await readKept(settings + '.good');
+  if (kept.some(content => content === null)) return null;
+  const present = await readKept(settings);
+  return kept.every((content, index) => content === present[index]) ? null : kept;
+}
+/** Write `kept` over the settings; what was there is kept beside them (web.replaced) for whoever wants it back. */
+export async function restoreGood(settings, kept, quiet = work => work()) {
   await quiet(async () => {
+    const present = await readKept(settings);
+    await mkdir(settings + '.replaced', {recursive: true, mode: 0o700});
     for (const [index, name] of KEPT.entries()) {
-      if (await text(path.join(settings, name)) === kept[index]) continue;
+      if (present[index] === kept[index]) continue;
+      if (present[index] !== null) await replace(path.join(settings + '.replaced', name), present[index]);
       await replace(path.join(settings, name), kept[index]);
-      restored = true;
     }
   });
-  return restored;
+}
+/** Lay `kept` over a case's own copy of the profile (a start tried on the last good settings). */
+export async function layKept(profile, kept) {
+  for (const [index, name] of KEPT.entries()) await replace(path.join(profile, name), kept[index]);
 }
 
 const SPEECH = ['speech-to-text', 'sensevoice', 'models'];
@@ -166,7 +191,12 @@ export async function collectSpeech({home, shared, assets}) {
   for (const asset of assets) {
     const kept = path.join(shared, 'sensevoice', 'models', asset.folder, asset.name);
     const own = path.join(home, 'dsh', ...SPEECH, asset.folder, asset.name);
-    if (await sized(kept, asset.bytes) || !await sized(own, asset.bytes)) continue;
+    if (!await sized(own, asset.bytes)) continue;
+    // Already the same file under two names: nothing to do. A shared file that is another one is replaced by a
+    // case's file with the pinned digest (a file put there by hand that upstream would not accept heals this way).
+    const [mine, theirs] = [await stat(own), await stat(kept).catch(absent)];
+    if (theirs && theirs.size === asset.bytes && theirs.ino === mine.ino && theirs.dev === mine.dev && mine.ino !== 0) continue;
+    if (theirs && theirs.size === asset.bytes && mine.mtimeMs <= theirs.mtimeMs) continue;
     if (await digest(own) === asset.sha256) await place(own, kept);
   }
 }
