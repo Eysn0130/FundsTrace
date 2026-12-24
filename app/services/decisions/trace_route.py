@@ -569,8 +569,13 @@ def _book(case_id, revision, rows, locators):
 
 def _read(case_id, anchor_id, revision):
     anchor = db.q_raw("select * from effective_visible_flows where case_id=? and id=?", [case_id, anchor_id])
-    if not anchor or not anchor[0]["payee_account"] or anchor[0]["self_account"] != anchor[0]["payee_account"]:
+    if not anchor or not anchor[0]["payee_account"]:
         return
+    own, _ = ledger_navigation.own_record(case_id, anchor[0]["payee_account"], anchor[0])
+    if own["self_account"] != own["payee_account"]:
+        return
+    if own["id"] != anchor_id:
+        anchor = db.q_raw("select * from effective_visible_flows where case_id=? and id=?", [case_id, own["id"]])
     [anchor] = anchor
     decision = ledger_navigation.proven(case_id, anchor["payee_account"], anchor, "target")
     if (decision["status"] != "pending" or decision["rule"] not in _PENDING
@@ -590,7 +595,7 @@ def _read(case_id, anchor_id, revision):
     # another destination in this window. Never silently omit such a book.
     account = anchor["self_account"]
     start, end = transaction_time.clock(anchor), _next_credit(case_id, account, rows)
-    if ledger_navigation._other_ledgers_between(case_id, account, anchor, start, end, [anchor_id, *ids]):
+    if ledger_navigation._other_ledgers_between(case_id, account, anchor, start, end, [anchor["id"], *ids]):
         return
     return _originals(case_id, revision, rows)
 
@@ -814,7 +819,10 @@ def settled_range(receipt):
 
 def direct_result(case_id, canvas_id, anchor, decision):
     """Run the same original-backed proof before committing a user trace, even without models."""
-    if decision["rule"] not in _PENDING or not decision["candidates"] or anchor.get("balance") is None:
+    if decision["rule"] not in _PENDING or not decision["candidates"]:
+        return
+    # A bank row without a balance is spared the reading of the originals.
+    if ledger_navigation.own_record(case_id, anchor["payee_account"], anchor)[0].get("balance") is None:
         return
     revision = analysis_snapshot.revision(case_id)
     window = _read(case_id, int(anchor["id"]), revision)

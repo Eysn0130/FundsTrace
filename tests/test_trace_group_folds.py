@@ -67,8 +67,8 @@ def test_a_payment_of_a_group_has_no_known_place_in_the_other_ledger(client, mak
 
 def test_a_pair_that_becomes_part_of_a_group_is_decided_again(client, make_case):
     from app.services import tracing
-    cid, paid, got = _case(client, make_case, ("10:30:11", "10:30:31", "10:30:51"))
-    _fold(cid, paid, got, "three_day")
+    cid, paid, got = _case(client, make_case, ("10:00:11", "10:00:31", "10:00:51"))
+    _fold(cid, paid, got, "120s")
     trace(client, cid, str(paid[2]["id"]))
     drawn = set(graph(client, cid)["tracked_ids"])
     with db.transaction():

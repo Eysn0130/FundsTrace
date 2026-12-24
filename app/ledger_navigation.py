@@ -207,6 +207,32 @@ def own_anchor(case_id, account, anchor):
     return rows[0] if len(rows) == 1 else None
 
 
+def own_record(case_id, account, anchor):
+    """The record a step of ``account`` is read from, and whether its place in the account's ledger is known.
+
+    That is ``anchor`` itself where the account's ledger states it, or where the case holds no ledger of the account;
+    otherwise the one record of that ledger known to be the same payment (``SAME_PAYMENT``, a confirmed event)."""
+    if (anchor.get("self_account") or "") == account:
+        return anchor, True
+    flows, key = _flows(case_id, account), [case_id, anchor["id"]]
+    rows = db.q(f"""select f.*,cast(f.trade_time as varchar) _written from {flows} f where f.case_id=? and f.self_account=?
+          and f.id in (select m.flow_id from {SAME_PAYMENT} m join {SAME_PAYMENT} a on a.case_id=m.case_id and a.kept_id=m.kept_id
+                       where a.case_id=? and a.flow_id=?
+                       union all select m.flow_id from event_members m join event_members a on a.case_id=m.case_id
+                           and a.event_id=m.event_id where a.case_id=? and a.flow_id=? and a.status='confirmed' and m.status='confirmed')
+          and not exists(select 1 from same_side_folds s where s.case_id=f.case_id and s.flow_id=f.id and s.kept_id<>f.id)
+        order by f.id limit 2""", [case_id, account, *key, *key])
+    if len(rows) == 1:
+        [own] = rows
+        written = own.pop("_written")
+        own["trade_time"] = own.get("trade_time_original") or written
+        if own["currency"] == anchor["currency"] and all(
+                (own[end] == account) == (anchor[end] == account) for end in ("payer_account", "payee_account")):
+            return own, True
+    return anchor, not rows and not db.q_raw(
+        f"select 1 from {flows} where case_id=? and self_account=? limit 1", [case_id, account])
+
+
 def neighbors(case_id, account, anchor, direction, count, *, own_entry=...):
     """Return nearest proved earlier credits/later debits on the own ledger.
 
@@ -434,28 +460,14 @@ def _proven(case_id, account, anchor, direction):
     currency = anchor.get("currency") or ""
     if currency.strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES or transaction_time.clock(anchor) is None:
         return pending("order_unknown")
+    # What another ledger books shares no proven clock with the account's own ledger (W3t): the step is read from the
+    # account's own record of the payment, and is unplaced while its ledger is not known to show one.
+    anchor, known = own_record(case_id, account, anchor)
+    if not known or transaction_time.clock(anchor) is None:
+        return {**pending("order_unknown"), "note": OTHER_LEDGER}
     anchor = {**anchor, "trade_time": transaction_time.text(transaction_time.clock(anchor))}
     at = transaction_time.clock(anchor)
     same, other = ("out", "in") if before else ("in", "out")
-    # Of a group counted as one, no record of the account is known to be the other ledger's one: its place here is unknown.
-    if (anchor.get("self_account") or "") != account and db.q_raw("""select 1 from mirror_pairs where case_id=? and rule=?
-            and flow_id in (select ? union all select kept_id from same_side_folds where case_id=? and flow_id=?) limit 1""",
-            [case_id, GROUPED, int(anchor["id"]), case_id, int(anchor["id"])]):
-        return {**pending("order_unknown"), "note": OTHER_LEDGER}
-    # An anchor another ledger books shares no proven clock with the account's own ledger (W3t): an own
-    # record within the skew of it may stand on either side, and the step is unplaced (v21, external
-    # review 4, T1).
-    if (anchor.get("self_account") or "") != account and _keeps_ledger(case_id, account):
-        width = timedelta(seconds=59, microseconds=999_999) if time_precision.whole_minutes(
-            case_id, {int(anchor["id"]): anchor["trade_time"]}) else timedelta(microseconds=999_999)
-        start = at
-        if at.microsecond:
-            width = timedelta()
-        if int(anchor["id"]) in _dated(case_id, [anchor]):
-            start, width = datetime.combine(at.date(), time.min), timedelta(days=1, microseconds=-1)
-        if _ledger_records(case_id, account, anchor, "any", ">=", _shift(start, -_SKEW - timedelta(microseconds=999_999)),
-                           until=_shift(start, _SKEW + width + timedelta(microseconds=999_999)), limit=1):
-            return {**pending("order_unknown"), "note": OTHER_LEDGER}
     ledger = _StepLedger(case_id, account, anchor)
     # A record that states only its date may fall anywhere in that day (H1).
     day = datetime.combine(at.date(), time.min)
@@ -1450,6 +1462,7 @@ def _proof(case_id, account, anchor, decision, direction):
     from . import balance_chain, principal, principal_ledger
     if decision.get("status") != "proven" or decision.get("rule") not in ("exact_amount", "exact_sum"):
         return None
+    anchor, _ = own_record(case_id, account, anchor)
     chosen = [int(row["id"]) for row in decision["rows"]]
     before = direction == "source"
     currency = anchor.get("currency") or ""

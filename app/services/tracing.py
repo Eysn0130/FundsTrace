@@ -40,7 +40,8 @@ BATCH_STEP_LIMIT = 10
 # v18: mixed money whose shares the ledger bounds answers with the range, without a dot.
 # v20: credits of the inflow's own time, and debits of the next credit's, stand where that ledger's balances place them.
 # v21: of payments and receipts only counted as one group, none is read as another's other side.
-TRACE_POLICY = "trace-window-v21"
+# v22: what another ledger books is read from the account's own record of it, or not at all.
+TRACE_POLICY = "trace-window-v22"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -1503,6 +1504,14 @@ def _reachable(case_id, requests, changed, gone):
                 where a.case_id=? and a.flow_id in (select unnest(?::bigint[])) and a.status='confirmed' and m.status='confirmed'""",
                     [*ids, *ids]):
         own_payment.setdefault(row["anchor_id"], set()).add(row["flow_id"])
+    # The step of what another ledger books is read from the account's own record of it (ledger_navigation.own_record).
+    stated = {}
+    if elsewhere := {mate for _, anchor, account in requests if (anchor.get("self_account") or "") != account
+                     for mate in own_payment.get(int(anchor["id"]), ())}:
+        stated = {row["id"]: _anchor(row) for row in db.q("""select id,self_account,balance,currency,trade_time,trade_time_utc,
+                trade_time_original,cast(trade_time as varchar) _precise_time from effective_flows f where case_id=?
+                and id in (select unnest(?::bigint[])) and not exists(select 1 from same_side_folds s
+                    where s.case_id=f.case_id and s.flow_id=f.id and s.kept_id<>f.id)""", [case_id, sorted(elsewhere)])}
 
     def start(clock):
         return datetime.combine(clock.date(), time.min)
@@ -1521,11 +1530,16 @@ def _reachable(case_id, requests, changed, gone):
             if touching and answered:
                 beyond.append((request, anchor, account))
             continue
-        at = transaction_time.clock(anchor)
+        own = anchor
+        if (anchor.get("self_account") or "") != account:
+            mine = [stated[mate] for mate in own_payment.get(int(anchor["id"]), ()) if mate in stated
+                    and stated[mate]["self_account"] == account]
+            own = mine[0] if len(mine) == 1 else anchor
+        at = transaction_time.clock(own)
         if at is None or any(item["clock"] is None for item in relevant):
             found.append((request, anchor, account))
             continue
-        key = (account, anchor.get("currency") or "")
+        key = (account, own.get("currency") or "")
         if key not in ledgers:
             rows = db.q("""select id,payer_account,trade_time_utc,cast(trade_time as varchar) trade_time from effective_flows
                 where case_id=? and (self_account=? or ? and coalesce(self_account,'')='') and (payer_account=? or payee_account=?)
@@ -1546,7 +1560,7 @@ def _reachable(case_id, requests, changed, gone):
             while chosen[index][2] != mate:
                 index += 1
             sides = {**sides, kind: (chosen[:index] + chosen[index + 1:], clocks[:index] + clocks[index + 1:])}
-        anchor_dated = bool(ledger_navigation._dated(case_id, [anchor]))
+        anchor_dated = bool(ledger_navigation._dated(case_id, [own]))
         outs, out_clocks = sides["out"]
         ins, in_clocks = sides["in"]
 
@@ -1565,7 +1579,7 @@ def _reachable(case_id, requests, changed, gone):
         def shares(items, clocks, clock, dated):
             """Whether a record of ``items`` may stand at the time of the one stored at ``clock``."""
             first, last = (start(clock), end(clock)) if dated else _may_stand(clock)
-            return any((day_only or first <= stamp <= last) and key != int(anchor["id"])
+            return any((day_only or first <= stamp <= last) and key != int(own["id"])
                        for stamp, day_only, key in items[bisect_left(clocks, start(clock)):bisect_left(clocks, end(clock))])
         nxt, prv = certain_next(ins, in_clocks), certain_previous(outs, out_clocks)
         if request["direction"] == "target":
@@ -1577,7 +1591,7 @@ def _reachable(case_id, requests, changed, gone):
                 first = bisect_right(out_clocks, at)
                 if bisect_right(out_clocks, high) - first == 0:
                     high = end(out_clocks[first]) if first < len(out_clocks) else None
-                if anchor.get("balance") is not None and first < len(out_clocks) and out_clocks[first] > nxt:
+                if own.get("balance") is not None and first < len(out_clocks) and out_clocks[first] > nxt:
                     # What is kept until that debit rests on the balances up to the record after it.
                     after = [clocks[index] for clocks in (in_clocks, out_clocks)
                              if (index := bisect_right(clocks, out_clocks[first])) < len(clocks)]
@@ -1587,7 +1601,7 @@ def _reachable(case_id, requests, changed, gone):
                 high = end(out_clocks[index]) if index < len(out_clocks) else None
             # Credits of the inflow's own time, and debits of the next one's, are placed by the balances of the whole
             # ledger (ledger_navigation._closed_book): any record of it may place them otherwise.
-            if anchor.get("balance") is not None and (
+            if own.get("balance") is not None and (
                     shares(ins, in_clocks, at, anchor_dated)
                     or nxt is not None and shares(outs, out_clocks, nxt, nxt.time() == time.min)):
                 low = high = None
@@ -1603,7 +1617,7 @@ def _reachable(case_id, requests, changed, gone):
                 low = start(in_clocks[index]) if index >= 0 else None
         low = None if low is None else min(low, start(at))
         high = None if high is None else max(high, end(at))
-        zoned = anchor.get("trade_time_utc") is not None
+        zoned = own.get("trade_time_utc") is not None
 
         def reaches(item):
             # Another ledger's clock, or one of another basis, may be up to a day away from this ledger's.
