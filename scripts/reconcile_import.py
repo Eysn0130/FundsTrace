@@ -17,7 +17,7 @@ docs/automatic-import.md 写明的口径另行判断，金额用 Decimal 重算�
 
 1. ``TMPDIR=<构建盘目录> python scripts/reconcile_import.py <语料目录> --output 改后.json --detail <仓库外>/改后.jsonl``；
 2. ``wrong`` 任何一项都不得增加，本次要修的一项应减少；改动方向规则时 ``minus_*``、``book_*`` 会整批移动，
-   须逐项说明，不能只看总数；``review`` 中 ``held:`` 增加说明有行不再计入，须逐项说明；
+   须逐项说明，不能只看总数；``dropped:`` 或 ``review`` 中 ``held:`` 增加说明有行不再计入，须逐项说明；
 3. ``refused:``、``tool_error:`` 和 ``unverified`` 增加说明核到的变少，不能当作通过；
 4. 需要定位时按 ``--detail`` 的文件序号（按大小排列）和物理行号在本机打开原件，不外传。
 
@@ -30,15 +30,16 @@ docs/automatic-import.md 之前，与其中「方向与余额链不符时方向�
 
 冲正以字样为准（用户 2026-12-24 的口径）：按冲正对不计入的两行，至少一行的状态、类型、摘要或备注栏要写明冲正、撤销、冲销、
 抹账一类，否则为 ``pair_without_words``；余额回到原数、流水号相同、金额写负数都不能代替字样。退汇、退款、退货是真实收付，不算。
-两行凑不成对的列为待看 ``pair_incomplete``。
-写了字样却计入、同一账户又有同额反向一笔的，列为待看 ``cancel_word_counted``：字样可能只是交易类型的类别名。
+写了字样却凑不成对的列为待看 ``pair_incomplete``，照抄原行标志的 ``pair_same_side``（余额却又朝同一边变了一次的是两笔真实收付，报 ``pair_both_moved``）、两行写了不同对方的 ``pair_party_differs`` 也列待看。
+写了字样却计入、同一账户又有同额反向一笔的，列为待看 ``cancel_word_counted``：字样可能只是交易类型的类别名（只在同一张表里找对方行）。docs/automatic-import.md 里凭流水号成对、
+把退汇当冲正字样的旧写法与此不一致，以此为准。
 
 同一本账在一张表里导出两遍时，本方卡号可以写得不同；本方账号、余额和流水号都写了且相同的，并成一笔是对的，
 列为待看 ``merged_under_two_cards``。只认名为「账号」的栏。
 
 同一本账里标志相同、金额相同的两行，余额先变动、后退回原值，且下一行从退回后的余额接上，后一行是失败或撤销后的冲回
 （正数、负数都算；两行至少一行写明冲正一类字样；中间夹有别的行时还须同一对方、余额逐行接得上）：两行都不计入，计入的报 ``hold:rebound``；没有字样、
-或凭余额认不准的，照原件计入，只列待看 ``balance_opposes_flag``。同一时刻的几笔换个先后就都
+或凭余额认不准的，照原件计入；正数行列为待看 ``balance_opposes_flag``，负数行仍按余额定方向。同一时刻的几笔换个先后就都
 符合标志的，只是原件没有按先后排，不算冲回。两笔同额付出之间恰好漏了一笔两倍金额的收入时，余额与冲回完全一样，分不开。
 
 同一张表、同一账户、同一币种为一本账。整本账按时间先后排列，余额变动绝大多数与标志相反的列为待看
@@ -56,7 +57,7 @@ docs/automatic-import.md 之前，与其中「方向与余额链不符时方向�
 
 - 不符（wrong）：原件写得明确，产品写入的值与之不同；金额、方向、本方账号都写明却没有计入（``dropped:处置:原因码``）；
   本方和对方登记成同一账号，收付各算一次（``both_ends_same_account``）；或原件自相矛盾、无法认定，产品却计入。
-- 待看（review）：只读得清一部分、或整行与已计入的完全相同，产品没有计入的行（``held:处置:原因码``），原件自身对不上（余额断开、
+- 待看（review）：读得出金额但本方或方向不是逐行写明、或整行与已计入的完全相同，产品没有计入的行（``held:处置:原因码``），原件自身对不上（余额断开、
   表尾合计），或线索不足以断定是产品读错。
 - 未核（unverified）：本工具认不出这一格、这一列或这种文件。
 """
@@ -80,7 +81,7 @@ from bisect import bisect
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
-from itertools import zip_longest
+from itertools import combinations, zip_longest
 from pathlib import Path
 
 CENT = Decimal("0.01")
@@ -1127,7 +1128,7 @@ class Region:
 
 
 _CANCELS = re.compile(r"冲正|冲销|冲账|抹账|撤销|撤消|反交易|红字|reversal|cancel", re.I)
-_NOT_CANCELS = re.compile(r"(未|非|不|无|没有?|尚未|未经|未被|不可|无法|不能)(冲正|冲销|冲账|抹账|撤销|撤消)"
+_NOT_CANCELS = re.compile(r"(未|非|不|无|没有?|尚未|未经|未被|不可|无法|不能)(冲正|冲销|冲账|抹账|撤销|撤消)|(冲正|冲销|冲账|抹账|撤销|撤消)(失败|不成功|未成功)"
                           r"|撤销[-—:(]?(预约|委托|账户|挂失|授权|止付|圈存|冻结|签约|绑定|申请|登记)|预授权撤销")
 
 
@@ -1535,6 +1536,9 @@ def _compare(report, region, record, out, where):
 def _compare_accounts(report, region, record, out, wrong):
     own = record["self_account"] or ""
     ends = region.columns("payer") + region.columns("payee")
+    same = own and record["payer_account"] and record["payer_account"] == record["payee_account"] and (_side(out) or out.minus)
+    if same:
+        wrong("both_ends_same_account")     # 收付两边各算一次，方向也看不出
     for role in ("payer", "payee") if ends else ():
         cells, stored = getattr(out, role), record[f"{role}_account"] or ""
         if not stored:
@@ -1563,9 +1567,7 @@ def _compare_accounts(report, region, record, out, wrong):
         return
     side = _direction(record)
     if side is None:
-        if own and out.direction and record["payer_account"] == record["payee_account"]:
-            wrong("both_ends_same_account")     # 收付两边各算一次，方向也看不出
-        else:
+        if not same:
             report.add("unverified", "peer_account:side")
         return
     stored = record["payee_account" if side == "out" else "payer_account"] or ""
@@ -1725,8 +1727,7 @@ def reconcile(tables, unread, source, kept=None):
                 _left_out(report, area, record, out, (member, number), counted)
                 if record["reason_code"] in {"matched_cancellation", "reversal_pair"} and out.amount:
                     own = tuple(account_text(cell.text) for cell in out.own)
-                    serial = _serial_of(number, area)
-                    pairs[own, out.currency, abs(out.amount), record["reason_code"]].append((number, area.says_cancelled(number), serial))
+                    pairs[own, out.currency, abs(out.amount), record["reason_code"]].append((number, area))
                 continue
             if record["flow_id"] is None:
                 report.add("wrong", "flow_missing", member, number)
@@ -1750,17 +1751,8 @@ def reconcile(tables, unread, source, kept=None):
                 owes = area.turned.get(number, ("",))[0] == "liability"   # 余额是欠款，付出使余额增加
                 chains[area.header].append((number, record["self_account"], record["currency"],
                                             record["amount"] if (side == "in") != owes else -record["amount"], record["balance"]))
-        groups = []
-        for rows in pairs.values():     # 流水号恰好相同的两行自成一对，其余按金额成组
-            serials = Counter(row[2] for row in rows if row[2])
-            groups += [[row for row in rows if row[2] == serial] for serial, count in serials.items() if count == 2]
-            groups.append([row for row in rows if serials[row[2]] != 2])
-        for rows in groups:     # 一对里至少一行要写明字样
-            plain = [row[0] for row in rows if not row[1]]
-            for number in plain[:max(2 * len(plain) - len(rows), 0)]:
-                report.add("wrong", "pair_without_words", member, number)
-            if len(rows) % 2:
-                report.add("review", "pair_incomplete", member, rows[-1][0])
+        for rows in pairs.values():
+            _cancelled(report, member, rows)
         _words_counted(report, member, area_of, readings, dispositions)
         for numbers in uses.values():
             _merged(report, table, area_of, numbers)
@@ -1850,6 +1842,50 @@ def _same_party(one, two):
     return bool(accounts[0] & accounts[1]) or partly and same_name is not False
 
 
+def _pull(number, area):
+    """这一行把余额往哪边推：标志给出的方向；负数取反，凭余额冲回的也取反。认不出的为 None。"""
+    out = area._read_row(number)
+    if out.minus:
+        return {"in": "out", "out": "in"}[out.minus]
+    return _side(out)
+
+
+def _both_moved(one, two, pulls):
+    """标志相同的两行，后一行的余额又朝同一边变了一个金额：两笔都真的动了账，不是冲正。"""
+    first, second = sorted((area._read_row(number) for number, area in (one, two)), key=lambda out: (out.moment is not None, out.moment and (out.moment.day, out.moment.clock or ())))
+    if None in (first.balance, second.balance, first.moment, second.moment) or (first.moment.day, first.moment.clock) == (second.moment.day, second.moment.clock):
+        return False
+    return second.balance - first.balance == {"in": abs(first.amount), "out": -abs(first.amount)}.get(pulls[one[0]])
+
+
+def _cancelled(report, member, rows):
+    """同一账户按冲正对不计入的同额各行，逐对配起来。每对至少一行写明字样；先配一进一出、流水号相同、对方相同的。
+    照抄原行标志的、对方不同的也可能是一对，但只列待看。配不上的：没有字样的是错，有字样的列为待看。"""
+    def fit(one, two):
+        if not (worded[one[0]] or worded[two[0]]):
+            return None
+        party, ways = _same_party(one, two), {pulls[one[0]], pulls[two[0]]}
+        back = ways == {"in", "out"} or one[0] in one[1].returned and two[0] in two[1].returned
+        serial = bool(serials[one[0]]) and serials[one[0]] == serials[two[0]]
+        return party is False, not back, not serial, party is None, abs(one[0] - two[0])
+
+    worded = {number: area.says_cancelled(number) for number, area in rows}
+    pulls = {number: _pull(number, area) for number, area in rows}
+    serials = {number: _serial_of(number, area) for number, area in rows}
+    found = sorted((rank, one, two) for one, two in combinations(range(len(rows)), 2) if (rank := fit(rows[one], rows[two])))
+    left = set(range(len(rows)))
+    for rank, one, two in found:
+        if one in left and two in left:
+            left -= {one, two}
+            if rank[1] and _both_moved(rows[one], rows[two], pulls):
+                report.add("wrong", "pair_both_moved", member, rows[one][0])
+            elif rank[0] or rank[1]:
+                report.add("review", "pair_party_differs" if rank[0] else "pair_same_side", member, rows[one][0])
+    for index in sorted(left):
+        number = rows[index][0]
+        report.add(*("review", "pair_incomplete") if worded[number] else ("wrong", "pair_without_words"), member, number)
+
+
 def _words_counted(report, member, area_of, readings, dispositions):
     """写了冲正字样却计入，同一账户又有计入的同额反向一笔。"""
     counted = {number: out for number, out in readings.items() if dispositions[number] == "imported" and out.amount}
@@ -1879,7 +1915,10 @@ def _left_out(report, region, record, out, where, counted=()):
     elif out.hold or out.limit and record["reason_code"] == "limit_change":
         report.info["left_out_agreed"] += 1
     elif record["reason_code"] in {"matched_cancellation", "reversal_pair"}:
-        report.info["left_out_cancelled_pair"] += 1
+        if out.amount:
+            report.info["left_out_cancelled_pair"] += 1
+        else:
+            report.add("unverified", f"left_out_unread:{reason}")
     elif out.amount == 0:
         report.info["left_out_zero"] += 1
     elif not out.amount or set(out.unknown) - {"balance"}:
@@ -1889,7 +1928,8 @@ def _left_out(report, region, record, out, where, counted=()):
             report.add("unverified", f"left_out_unread:{reason}")
         else:
             report.info["left_out_not_a_trade"] += 1
-    elif out.direction and _numbers(out.own) and not region.borrowed and _whole_row(region.table.rows[where[1]]) not in counted:
+    elif _side(out) and (_numbers(out.own) or not region.columns("own") and region.named_account().get("账号")) \
+            and not region.borrowed & {"amount", "income", "expense", "direction", "self_account"} and _whole_row(region.table.rows[where[1]]) not in counted:
         report.add("wrong", f"dropped:{reason}", *where)
     else:
         report.add("review", f"held:{reason}", *where)
