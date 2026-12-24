@@ -513,6 +513,34 @@ def reversal_break(details):
     return role in REVERSAL_ROLES or partner is not None
 
 
+def reversed_apart(case_id, *, batch_id=None):
+    """The rows of the reversal class that post nothing, as both rows of a proven pair do:
+    [(account key, currency, first moment, last)], None where the row does not say. ``batch_id``: those of
+    this batch alone, withdrawn or not."""
+    from . import db, table_import
+    marked = " or ".join(f"r.details_json like '%{field}%'" for field in REVERSAL_DETAILS)
+    fields = ",".join(f"json_extract_string(r.details_json,'$.{field}') {field}" for field in REVERSAL_DETAILS)
+    found = []
+    for row in db.q_raw(f"""select {fields},json_extract_string(r.details_json,'$.{PENDING_FIELD}') pending,
+                json_extract_string(r.details_json,'$.source_time_evidence') clocks,
+                json_extract_string(r.details_json,'$.source_time_evidence_limited') limited
+            from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+            where r.case_id=? and r.disposition not in (select unnest(?::varchar[])) and ({marked})
+              and {'o.active is distinct from false' if batch_id is None else 'o.batch_id=?'}""",
+                         [case_id, sorted(COUNTED_DISPOSITIONS), *([] if batch_id is None else [batch_id])]):
+        if not reversal_break({field: row[field] for field in REVERSAL_DETAILS if row[field] is not None}):
+            continue
+        facts = json.loads(row["pending"] or "{}")
+        clocks = [item for item in json.loads(row["clocks"] or "{}").get("values", ()) if item["role"] in {"transaction", "unspecified"}]
+        # The date and the time of day may be written in two columns. A written offset is not compared here.
+        stamp = (table_import._time(" ".join(item["wall_clock"] or "" for item in clocks))
+                 if clocks and not row["limited"] and all(item["basis"] == "source_wall_clock" for item in clocks) else None)
+        last = stamp and (datetime.combine(stamp.date(), time.max) if stamp.time() == time.min
+                          else stamp.replace(second=stamp.second or 59, microsecond=999_999))
+        found.append((facts.get("account"), facts.get("currency"), stamp, last))
+    return found
+
+
 def _wall_span(row):
     """The wall-clock span a record covers for a statement's period: the
     source's own written time (a zoned record's local time, not its UTC
