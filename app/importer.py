@@ -863,7 +863,7 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",
                                              "amount-sign-reading-v3", "amount-sign-reading-v4",
                                              "amount-sign-reading-v5", "amount-sign-reading-v6",
-                                             "amount-sign-reading-v7", "amount-sign-reading-v9",
+                                             "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9",
                                              "amount-sign-reading-v10"}),
                    # table_import.BALANCE_READING (F11, F13, D4 step 3).
                    "balance_reading": frozenset({"balance-reading-v1"}),

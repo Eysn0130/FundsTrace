@@ -531,3 +531,16 @@ def test_a_preview_held_by_its_notes_asks_for_a_new_preview(client, database, ma
     again = preview(client, case, content([head("摘要"), *rows({2: NOTES[0]})]))
     assert again["table_summary"]["accepted"] == 6
     assert complete(client, case, again)["stage"] == "done" and totals(client, case) == (6, "1941.25")
+
+
+@pytest.mark.parametrize("heading", ["备注", "摘要", "用途", "附言"])
+def test_a_note_of_a_payer_and_payee_table_never_holds_it_for_a_unit(heading):
+    """One payment saying 单位万元 once left a table with both accounts out whole (2026-12-24)."""
+    lines = [["交易时间", "付款账号", "收款账号", "交易金额", heading],
+             *([f"2026-03-0{day} 10:00:00", OWN, PEER, f"{day}.00", "货款"] for day in range(1, 7))]
+    plain = booked(read(content(lines)))
+    assert len(plain) == 6
+    for note in ("单位万元", "本表以分计", "金额单位：万元"):
+        for noted in ({3}, set(range(1, 7))):
+            said = [[*line[:-1], note] if number in noted else line for number, line in enumerate(lines)]
+            assert booked(read(content(said))) == plain, (heading, note)

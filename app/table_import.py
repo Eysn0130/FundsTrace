@@ -12712,6 +12712,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # The statement's own account, kept after a page that did not
         # continue it: a later page reprinting it continues it again.
         statement_own = own_account
+        spent = None
         for index, row in enumerate(raw_rows, start=1):
             one_code = None
             interpreted = summable = False
@@ -12721,9 +12722,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if included is not None and index not in included:
                 continue
             if profile in EVIDENCE_PROFILES or profile in {SOURCE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_ROWS_ARCHIVE_PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES}:
-                # A source row is consumed once. Keep the active header object,
-                # but release processed cells as the immutable plan is built.
-                raw_rows[index - 1] = None
+                # A source row is consumed once: release processed cells as the
+                # immutable plan is built. The row being read stays until the next
+                # one, a header for good: what is found for the rows below a header
+                # (their units, merged cells, tiers) starts from it.
+                if spent and document["header_rows"][-1:] != [spent]:
+                    raw_rows[spent - 1] = None
+                spent = index
             if header_no is not None and index == header_no + 1:
                 region_header, since_header = [_text(cell) for cell in row], []
                 document["header_rows"].append(index)
