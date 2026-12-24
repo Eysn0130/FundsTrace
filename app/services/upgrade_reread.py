@@ -148,13 +148,20 @@ from .cases import ServiceError
 #      Newest first, a total is told from a payment by the balances also where
 #      every flag of its ledger stands against them; one above every posting is held.
 #      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
-REREAD_GENERATION = 30
+#  31  taken by a change that enters main before this one.
+#  32  amount-sign-reading-v6: money that came back in a row writing the payment's
+#      own flag counts as it moved, where the balances of its ledger prove it.
+#  33 to 44  taken by changes that enter main before this one.
+#  45  amount-sign-reading-v8: 冲账 is paired with the payment its balance or its
+#      number proves; of one day a reversal pairs with the one payment its balance
+#      returns past though the two name the party differently.
+REREAD_GENERATION = 45
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {30: "d6379b8dfc5063fc52f49dc2e8b708a4"}
+READINGS_PINNED = {45: "9d7d7a798258ce10d914dd4a5cb5f964"}
 
 
 def readings_digest():
