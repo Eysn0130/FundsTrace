@@ -167,6 +167,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   const inRuntime=name=>typeof name==='string' && /^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(name) && !name.includes('..')
     && lstat(path.join(runtimeDir,'node_modules',...name.split('/'),'package.json')).then(info=>info.isFile(),()=>false);
   const shipped=async name=>optional.has(name) && await inRuntime(name);
+  const official=async name=>['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app'].includes(name) || await shipped(name);
   const readable=async patch=>{
     const {parseEntryYaml}=await import(pathToFileURL(fromRuntime.resolve('@deepseek-ai/cordis-plugin-include')).href);
     try { return Array.isArray(parseEntryYaml(patch)); } catch { return false; }
@@ -333,7 +334,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     // A bundle that is not this runtime's may appear where upstream looks after a check: never reuse one then.
     const profileManifest=await readFile(path.join(home,'dsh','profiles','web','package.json'),'utf8').then(JSON.parse,error=>{ if(error?.code==='ENOENT') return null; throw error; });
     const named=profileManifest?.dsh?.profile?.bundles ?? [], known=[];
-    for (const name of named) if (['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app'].includes(name) || await shipped(name)) known.push(name);
+    for (const name of named) if (await official(name)) known.push(name);
     const reusable=known.length===named.length;
     const cached=await readFile(checked,'utf8').then(JSON.parse).catch(()=>null);
     const address=localAddress(entries);
@@ -346,6 +347,14 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     } else {
     await rm(checked,{force:true});
     const base=await run(command,[...args,'--dump-default-config'],options);
+    // Any other bundle a profile names must be one upstream itself found nowhere and left out (it says so; retired names
+    // it takes off the list by itself). One it did find is refused here, before anything of it is loaded: it can bind
+    // a package of its own to a plugin's name without showing in the composition.
+    const listed=await readFile(path.join(home,'dsh','profiles','web','package.json'),'utf8').then(JSON.parse,error=>{ if(error?.code==='ENOENT') return null; throw error; });
+    for (const name of listed?.dsh?.profile?.bundles ?? []) {
+      if (await official(name)) continue;
+      if (typeof name!=='string' || !base.stderr.includes('skipping profile bundle '+JSON.stringify(name)+': ')) throw Error('Unrecognized Harness web bundle composition');
+    }
     phase=mark('defaultDump',phase);
     const localProfile=role==='case' && (waiting || local?.model==='qwen35-9b')
       ? (await run(command,[...args,'--dump-config'],options)).stdout : undefined;
@@ -355,15 +364,15 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     // (a package installed anywhere upstream looks, another package of the runtime named as a bundle) and it is
     // refused, unloaded. A name found nowhere is skipped by upstream and changes nothing.
     const dumpWith=async bundles=>{
-      const fresh=path.join(home,'composition-pristine'), profile=path.join(fresh,'profiles','web');
-      await rm(fresh,{recursive:true,force:true});
+      const fresh=path.join(home,'composition-pristine'), gone={recursive:true,force:true,maxRetries:5,retryDelay:100}, profile=path.join(fresh,'profiles','web');
+      await rm(fresh,gone);
       try {
         if (bundles) {
           await mkdir(profile,{recursive:true,mode:0o700});
           await writeFile(path.join(profile,'package.json'),JSON.stringify({name:'dsh-profile-web',private:true,dependencies:{},dsh:{profile:{bundles}}}),{mode:0o600});
         }
         return (await run(command,[cliPath,'--profile','web','--dump-default-config'],{...options,env:{...env,DSH_HOME:fresh}})).stdout;
-      } finally { await rm(fresh,{recursive:true,force:true}); }
+      } finally { await rm(fresh,gone); }
     };
     const pristine=async()=>{
       const profileDir=path.join(home,'dsh','profiles','web');

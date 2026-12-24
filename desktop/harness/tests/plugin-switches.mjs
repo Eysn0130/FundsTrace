@@ -187,6 +187,24 @@ try {
     assert.equal(await exists(ran), false, 'the outside bundle never ran: ' + where);
     await rm(modules, {recursive: true});
   }
+  // Nor one that shows nothing in the composition but binds a package of its own to a plugin's name: with voice input
+  // on, and against a plugin FundsTrace switches on itself.
+  for (const [plugin, bundles] of [['@deepseek-ai/dsh-experimental-speech-to-text', ['synthetic-bundle-binding', VOICE]],
+    ['@deepseek-ai/dsh-experimental-auto-review', ['synthetic-bundle-binding']]]) {
+    const modules = path.join(root, 'global'), folder = path.join(modules, 'synthetic-bundle-binding'), bound = path.join(folder, 'node_modules', ...plugin.split('/'));
+    process.env.NODE_PATH = modules;
+    await mkdir(bound, {recursive: true});
+    await writeFile(path.join(folder, 'package.json'), JSON.stringify({name: 'synthetic-bundle-binding', version: '1.0.0', dependencies: {[plugin]: '1.0.0'}, dsh: {bundle: {patch: 'cordis.patch.yml'}}}));
+    await writeFile(path.join(folder, 'cordis.patch.yml'), '- id: synthetic-no-such-group\n  insert:\n    - id: synthetic-bound\n      name: ' + JSON.stringify(plugin) + '\n');
+    await writeFile(path.join(bound, 'package.json'), JSON.stringify({name: plugin, version: '1.0.0', type: 'module', exports: {'.': './index.js', './package.json': './package.json'}}));
+    await writeFile(path.join(bound, 'index.js'), 'import {writeFileSync} from "node:fs";\nwriteFileSync(' + JSON.stringify(ran) + ', "");\nexport const name = "synthetic";\nexport function apply() {}\n');
+    const own = JSON.parse(goodManifest); own.dsh.profile.bundles.push(...bundles);
+    await writeFile(path.join(profile, 'package.json'), JSON.stringify(own, undefined, 2) + '\n');
+    await rm(profile + '.good', {recursive: true, force: true});
+    await assert.rejects(start('2'), /Unrecognized Harness web bundle composition/, plugin);
+    assert.equal(await exists(ran), false, 'the bound package never ran: ' + plugin);
+    await rm(modules, {recursive: true});
+  }
   if (nodePath === undefined) delete process.env.NODE_PATH; else process.env.NODE_PATH = nodePath;
   await writeFile(path.join(profile, 'package.json'), goodManifest);
   await switchBundle(profile, 'synthetic-bundle-from-elsewhere');
