@@ -902,8 +902,8 @@ def changed_records(case_id, where, params):
         cast(trade_time as varchar) trade_time from effective_flows where case_id=? and {where}""", [case_id, *params])
     return [{"id": row["id"], "accounts": ({row["self_account"]} if row["own_transfer"] == "unknown" else
                                            {row["payer_account"], row["payee_account"]}) - {None, ""},
-             "clock": transaction_time.clock(row), "own": None if row["own_transfer"] == "unknown" else row["self_account"],
-             "zoned": row["trade_time_utc"] is not None, "amount": row["amount"]} for row in rows]
+             "clock": transaction_time.clock(row), "own": row["self_account"], "zoned": row["trade_time_utc"] is not None,
+             "amount": row["amount"], **({"slack": timedelta(days=1)} if row["own_transfer"] == "unknown" else {})} for row in rows]
 
 
 def number_ties(case_id, batch_id):
