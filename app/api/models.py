@@ -1345,6 +1345,46 @@ class CleanupRequest(ContractModel):
     dry_run: bool = True
 
 
+class ImportIntakeFile(ContractModel):
+    relative_name: str = Field(min_length=1, max_length=4096)
+    size_bytes: int = Field(ge=0)
+    modified_ms: int | None = Field(default=None, ge=0)
+
+
+class ImportIntakeListed(ContractModel):
+    position: int = Field(ge=0, le=100000)
+    name: str = Field(min_length=1, max_length=4096)
+    directory: bool = False
+    files: list[ImportIntakeFile] = Field(min_length=1, max_length=1000)
+
+
+class ImportIntakeRequest(ContractModel):
+    group_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    entries: list[ImportIntakeListed] = Field(min_length=1, max_length=1000)
+
+
+class ImportIntakeBinding(ContractModel):
+    import_ids: list[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]] = Field(min_length=1, max_length=1000)
+    automatic: bool = False
+
+
+class ImportIntakeEntry(ContractModel):
+    entry_id: str
+    group_id: str
+    position: int
+    name: str
+    directory: bool
+    # missing: nothing was committed from it. working: its commit is still running. settled: it answers in the import records.
+    state: Literal["missing", "working", "settled"]
+    import_ids: list[str]
+    files: list[ImportIntakeFile]
+
+
+class ImportIntakeList(ContractModel):
+    case_id: Identifier
+    items: list[ImportIntakeEntry]
+
+
 class CleanupResult(ContractModel):
     dry_run: bool
     eligible: int

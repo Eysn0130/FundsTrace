@@ -1,0 +1,110 @@
+import { expect, test } from 'vitest';
+import { createImportWorkflow } from './import-workflow.mjs';
+
+// A fake service that keeps the list the way the real one does: a file is still owed until its import is done.
+function service() {
+  const entries = [], calls = [], stages = new Map();
+  let serial = 0;
+  const view = rows => ({ case_id: '1', items: rows.map(entry => ({ ...entry, import_ids: [...entry.import_ids],
+    state: entry.import_ids.length && entry.import_ids.every(id => stages.get(id) === 'done') ? 'settled' : 'missing' })) });
+  const preview = async file => {
+    calls.push(['preview', file.name]);
+    const import_id = `${file.name}-${++serial}`;
+    stages.set(import_id, 'ready');
+    return { case_id: '1', import_id, filename: file.name, mode: 'B', mapping: { amount: '交易金额' }, self_accounts_in_file: [],
+      automatic: true, stats: { ok: 1 } };
+  };
+  const client = {
+    preview,
+    commit: async (importId, body) => { calls.push(['commit', importId, body.material_group_id]); stages.set(importId, 'done'); return { case_id: '1', import_id: importId, started: true }; },
+    job: async importId => ({ case_id: '1', import_id: importId, stage: 'done', result: { ok: 1 } }),
+    selections: {
+      pending: async () => view(entries.filter(entry => !entry.removed)).items.filter(entry => entry.state !== 'settled')
+        .reduce((list, entry) => ({ ...list, items: [...list.items, entry] }), { case_id: '1', items: [] }),
+      record: async body => {
+        calls.push(['record', body.entries.map(entry => entry.name)]);
+        const made = body.entries.map(entry => ({ entry_id: `e${entries.length + entry.position}`, group_id: body.group_id, position: entry.position,
+          name: entry.name, directory: entry.directory, files: entry.files, import_ids: [] }));
+        entries.push(...made);
+        return view(made);
+      },
+      bind: async (entryId, body) => { calls.push(['bind', entryId, body.import_ids, body.automatic]); const entry = entries.find(row => row.entry_id === entryId); entry.import_ids = body.import_ids; return view([entry]); },
+      remove: async entryId => { calls.push(['remove', entryId]); entries.find(row => row.entry_id === entryId).removed = true; return { case_id: '1', items: [] }; },
+    },
+  };
+  return { client, calls, entries };
+}
+const open = client => createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client });
+const file = (name, size) => ({ name, size, lastModified: 5 });
+const lines = flow => flow.snapshot().items.map(item => [item.filename, item.phase]);
+
+test('the whole selection is listed before the first file is read, and each preview is bound before it is committed', async () => {
+  const { client, calls } = service();
+  const flow = open(client);
+  try {
+    await flow.start();
+    await flow.upload(() => [file('a.csv', 1), file('b.csv', 2)]);
+    expect(calls.map(call => call[0])).toEqual(['record', 'preview', 'bind', 'commit', 'preview', 'bind', 'commit']);
+    expect(calls[0][1]).toEqual(['a.csv', 'b.csv']);
+    expect(calls[2].slice(1)).toEqual(['e0', ['a.csv-1'], true]);
+    expect(await client.selections.pending()).toEqual({ case_id: '1', items: [] });
+  } finally { flow.dispose(); }
+});
+
+test('nothing is read when the list cannot be kept', async () => {
+  const { client, calls } = service();
+  client.selections.record = async () => { throw new Error('导入清单未能保存'); };
+  const flow = open(client);
+  try {
+    await flow.start();
+    await flow.upload(() => [file('a.csv', 1)]);
+    expect(calls).toEqual([]);
+    expect(flow.snapshot().items).toEqual([]);
+    expect(flow.snapshot().error).toBe('导入清单未能保存');
+  } finally { flow.dispose(); }
+});
+
+test('after a stop the files not reached come back as lines, and choosing them again keeps their batch and order', async () => {
+  const { client, calls, entries } = service();
+  const first = open(client);
+  const commit = client.commit;
+  // The process ends while the first file is being committed: the second and third were never read.
+  client.commit = async (...args) => { const value = await commit(...args); first.dispose(); return value; };
+  await first.start();
+  await first.upload(() => [file('a.csv', 1), file('b.csv', 2), file('c.csv', 3)]);
+  expect(calls.filter(call => call[0] === 'preview').map(call => call[1])).toEqual(['a.csv']);
+  client.commit = commit;
+  const group = entries[0].group_id;
+
+  const again = open(client);
+  try {
+    await again.start();
+    expect(lines(again)).toEqual([['b.csv', 'failed'], ['c.csv', 'failed']]);
+    expect(again.snapshot().items[0].error).toBe('上次没有导完，请重新选择这个文件。');
+    calls.length = 0;
+    // Chosen in another order, with a file the first selection never had.
+    await again.append(() => [file('c.csv', 3), file('new.csv', 9), file('b.csv', 2)]);
+    expect(calls.filter(call => call[0] === 'record').map(call => call[1])).toEqual([['new.csv']]);
+    expect(calls.filter(call => call[0] === 'commit').map(call => [call[1].split('-')[0], call[2] === group])).toEqual([
+      ['b.csv', true], ['c.csv', true], ['new.csv', false]]);
+    expect(lines(again)).toEqual([['b.csv', 'done'], ['c.csv', 'done'], ['new.csv', 'done']]);
+    expect((await client.selections.pending()).items).toEqual([]);
+  } finally { again.dispose(); }
+});
+
+test('a line the user removes is not owed any more, and a same-named file of another size does not stand in for it', async () => {
+  const { client, calls, entries } = service();
+  await client.selections.record({ group_id: 'g'.repeat(32), entries: [
+    { position: 0, name: 'b.csv', directory: false, files: [{ relative_name: 'b.csv', size_bytes: 2 }] },
+    { position: 1, name: 'c.csv', directory: false, files: [{ relative_name: 'c.csv', size_bytes: 3 }] }] });
+  const flow = open(client);
+  try {
+    await flow.start();
+    expect(flow.remove(flow.snapshot().items[1].id)).toBe(true);
+    expect(entries[1].removed).toBe(true);
+    calls.length = 0;
+    await flow.append(() => [file('b.csv', 20)]);
+    expect(calls[0]).toEqual(['record', ['b.csv']]);
+    expect(lines(flow)).toEqual([['b.csv', 'failed'], ['b.csv', 'done']]);
+  } finally { flow.dispose(); }
+});

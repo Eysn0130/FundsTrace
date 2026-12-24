@@ -46,6 +46,18 @@
       if (token === intent && current(context)) { revoke(); toast('导入界面加载失败，请重新打开：' + String(failure.message).slice(0, 160), 'err'); }
     }
   }
+  // Files an earlier selection listed and a stop kept from being imported. They are never dropped quietly:
+  // the import opens on them, each as a line to choose again.
+  async function showOwed(context, token) {
+    const response = await fetch('/api/v1/cases/' + encodeURIComponent(context.caseId) + '/imports/selections');
+    if (!response.ok) throw new Error('导入清单暂时无法读取');
+    const value = await response.json();
+    if (token !== intent || !current(context) || value.case_id !== String(context.caseId)) return;
+    const owed = value.items.filter(entry => entry.state === 'missing').length;
+    if (!owed) return;
+    toast('上次有 ' + owed + ' 个文件没有导完，请重新选择。', 'warn');
+    await display(context);
+  }
   async function restore(requestedId) {
     if (!requestedId && restored) return;
     const importId = requestedId || navigation.get('import_id'), context = caseContext(), token = ++intent;
@@ -77,6 +89,7 @@
         if (token === intent && current(context)) await display(context, item);
       }
       else if (importId) toast('未找到当前案件的导入记录，请从导入记录中核对。', 'warn');
+      else await showOwed(context, token);
     } catch (failure) { if (token === intent && current(context)) toast(String(failure.message).slice(0, 180), 'err'); }
   }
   // After an upgrade the service re-reads the case's retained originals (P5). Its summary

@@ -64,6 +64,7 @@ export function createImportWorkflow(options) {
   const lifetime = new AbortController(), listeners = new Set();
   const receiptChecks = new WeakMap(), columnWatches = new WeakMap();
   const unconfirmed = '原任务未确认完成，后续文件未上传';
+  const OWED_MESSAGE = '上次没有导完，请重新选择这个文件。';
   let items = [], serial = 0, selectedId = null, reading = false, running = false, stopped = false, error = '', started = false;
   let intake = 0, dataVersion = 0, withdrawing = false;
   let snapshot;
@@ -439,6 +440,11 @@ export function createImportWorkflow(options) {
           } finally { unwatch(); }
           if (!current(item, token)) return;
           accept(item, value);
+          if (item.entry && !prepared) {
+            await selections().bind(item.entry.entry_id, { import_ids: [value.import_id, ...(value.next_batches ?? []).map(batch => batch.import_id)],
+              automatic: value.automatic === true }, lifetime.signal);
+            if (!current(item, token)) return;
+          }
           // Only a fresh upload can authorize automatic submission. Repreview,
           // recovery and resuming a stopped queue never replay this decision.
           if (value.automatic === true && !value.layout_model_trial && !item.autoCancelled) {
@@ -453,6 +459,50 @@ export function createImportWorkflow(options) {
         }
       }
     } finally { if (alive()) { running = false; publish(); } }
+  }
+  // A selection is listed with the service before its first file is read, so a stop cannot lose the files
+  // that were still waiting. What an earlier selection still owes comes back as lines to choose again.
+  const selections = () => (options.surface || 'v1') === 'v1' ? options.client.selections : undefined;
+  const listedFiles = files => files.map(file => ({ relative_name: file.webkitRelativePath || file.name, size_bytes: file.size,
+    ...(Number.isFinite(file.lastModified) && file.lastModified >= 0 ? { modified_ms: Math.trunc(file.lastModified) } : {}) }));
+  const sameFiles = (entry, files) => entry.files.length === files.length && entry.files.every((file, index) =>
+    file.relative_name === files[index].relative_name && file.size_bytes === files[index].size_bytes);
+  async function loadOwed() {
+    const client = selections();
+    if (!client) return;
+    try {
+      const owed = await client.pending(lifetime.signal);
+      if (!alive() || owed.case_id !== options.target.caseId) return;
+      const lines = owed.items.filter(entry => entry.state === 'missing' && !items.some(item => item.entry?.entry_id === entry.entry_id))
+        .map(entry => Object.assign(makeItem(entry.name), { phase: 'failed', error: OWED_MESSAGE, entry, owed: true, directory: entry.directory,
+          materialGroupId: entry.group_id, sizeBytes: entry.files.reduce((total, file) => total + file.size_bytes, 0) }));
+      if (!lines.length) return;
+      items = [...lines, ...items];
+      if (selectedId === null) selectedId = lines[0].id;
+      publish();
+    } catch { /* The list is read again the next time the import opens. */ }
+  }
+  async function listSelection(accepted, materialGroupId) {
+    const client = selections();
+    if (!client) return accepted;
+    // A file chosen again takes the place, batch and order its first selection gave it.
+    const again = [], fresh = [];
+    for (const item of accepted) {
+      const files = listedFiles(item.files);
+      const line = items.find(row => row.owed && row.directory === item.directory && sameFiles(row.entry, files));
+      if (line) { line.owed = false; Object.assign(item, { entry: line.entry, materialGroupId: line.entry.group_id, place: items.indexOf(line) }); again.push(item); }
+      else fresh.push(item);
+    }
+    if (fresh.length) {
+      const listed = await client.record({ group_id: materialGroupId, entries: fresh.map((item, position) => ({ position,
+        name: item.filename, directory: item.directory, files: listedFiles(item.files) })) }, lifetime.signal);
+      if (listed.case_id !== options.target.caseId || listed.items.length !== fresh.length) throw new Error('导入清单未能保存，请重新选择文件。');
+      fresh.forEach((item, position) => { item.entry = listed.items.find(entry => entry.position === position); });
+      if (fresh.some(item => !item.entry)) throw new Error('导入清单未能保存，请重新选择文件。');
+    }
+    again.sort((left, right) => left.place - right.place);
+    items = items.filter(row => !again.some(item => item.entry === row.entry));
+    return [...again, ...fresh];
   }
   async function receive(read, directory, append) {
     if (!alive() || reading || withdrawing || (!append && (running || items.some(item => active(item) || item.phase === 'unknown' && item.importId)))) return;
@@ -475,8 +525,12 @@ export function createImportWorkflow(options) {
         : files.map(file => makeItem(file.name, [file]));
       const materialGroupId = crypto.randomUUID().replaceAll('-', '');
       for (const item of accepted) item.materialGroupId = materialGroupId;
-      items = append ? [...items, ...accepted] : accepted;
-      if (!append || selectedId === null) selectedId = accepted[0].id;
+      // Without a list to keep (a host that leaves it out) the first file is read in this same turn, as before.
+      const ordered = selections() ? await listSelection(accepted, materialGroupId) : accepted;
+      if (!alive() || token !== intake) return;
+      // Lines still owed stay in the list until their file is chosen again or they are removed.
+      items = append ? [...items, ...ordered] : [...items.filter(item => item.owed), ...ordered];
+      if (!append || selectedId === null || !items.some(item => item.id === selectedId)) selectedId = ordered[0].id;
       // A fresh selection authorizes those files only. Previously skipped files stay skipped.
       stopped = false;
     } catch (failure) { if (alive() && token === intake) error = failure.message; }
@@ -617,7 +671,7 @@ export function createImportWorkflow(options) {
     if (started || !alive()) return;
     started = true;
     const source = options.resume;
-    if (!source) return;
+    if (!source) { await loadOwed(); return; }
     if (source.case_id !== options.target.caseId || source.surface !== (options.surface || 'v1')) { error = '导入记录与当前案件工作区不一致。'; publish(); return; }
     const item = makeItem(source.filename); item.resume = source; item.importId = source.import_id;
     const saved = source.request || source;
@@ -744,6 +798,8 @@ export function createImportWorkflow(options) {
     remove(id) {
       const item = items.find(row => row.id === id);
       if (!alive() || withdrawing || !item || item.queryingOnly || !(['queued', 'ready', 'failed', 'skipped'].includes(item.phase) || item.phase === 'done' && item.job?.withdrawn)) return false;
+      // Taken out by the user: no longer owed. A failed call leaves the line to come back, never the reverse.
+      if (item.entry && item.phase !== 'done') void selections()?.remove(item.entry.entry_id, lifetime.signal).catch(() => {});
       removeItem(item);
       return true;
     },
