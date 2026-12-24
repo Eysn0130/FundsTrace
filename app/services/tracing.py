@@ -809,7 +809,7 @@ def refresh_all():
             diagnostics.record("trace_refresh_failed", error=error, case_id=row["id"])
 
 
-def _ledger_end(case_id, account, anchor, direction):
+def _ledger_end(case_id, account, anchor, direction, others_kind=frozenset()):
     """What the account's own ledger lets a step with no record past the anchor say. None: the case holds none.
 
     ``state`` is ``seen``: it lists the anchor and, up to ``at`` (the written time of its last record in the
@@ -817,7 +817,11 @@ def _ledger_end(case_id, account, anchor, direction):
     of another currency there. Every other state leaves the step undecided: the ledger does not list the
     anchor (``unlisted``), another ledger records such a payment of the account (``elsewhere``), a row that may
     be one waits unposted (``held``), or some of it may be missing there (``cut``), as where its balances part.
-    A record stands past the anchor when the span its written time leaves it reaches there (``_opposing_spans``)."""
+    A record stands past the anchor when the span its written time leaves it reaches there (``_opposing_spans``).
+
+    ``unread`` beside ``held``: nothing but these tables nobody could read as postings hold it. Whether they may
+    be postings their originals say (``unread_postings.may_list_postings``), read outside the lock; asked again
+    with those of another kind as ``others_kind``, they hold nothing."""
     from . import export_limits
     before, clock = direction == "source", transaction_time.sql_clock("f")
     currency, zoned = anchor["currency"], anchor.get("trade_time_utc") is not None
@@ -851,13 +855,22 @@ def _ledger_end(case_id, account, anchor, direction):
     record = f"f.id,f.currency,f.trade_time_utc,cast({clock} as varchar) as stamp"
     others = standing(db.q_raw(f"""select {record} from effective_flows f where f.case_id=? and {'f.payee_account' if before else 'f.payer_account'}=?
         and f.self_account is distinct from ? and f.payer_account is distinct from f.payee_account
-        and {near} and {ledger_navigation._NOT_THE_ANCHOR}""", [case_id, account, account, edge, *ids]))
+        and {near} and {ledger_navigation._NOT_THE_ANCHOR} and f.id not in (
+            select m.flow_id from fact_fold_members m join fact_fold_members o on o.case_id=m.case_id and o.kept_id=m.kept_id
+                join ledger_key_flows w on w.case_id=o.case_id and w.id=o.flow_id where m.case_id=? and w.self_account=?
+            union all select m.flow_id from event_members m join event_members o on o.case_id=m.case_id and o.event_id=m.event_id
+                join ledger_key_flows w on w.case_id=o.case_id and w.id=o.flow_id
+                where m.case_id=? and w.self_account=? and m.status='confirmed' and o.status='confirmed')""",
+        [case_id, account, account, edge, *ids, case_id, account, case_id, account]))
     if any((row["currency"] or currency) == currency for row in others):
         return {"state": "elsewhere"}
-    held = [written for written, span in _held_rows(case_id, account, zoned) if span is None or past(*span)]
+    rows_held, unread = _held_rows(case_id, account, zoned)
+    held = [written for written, span in rows_held if span is None or past(*span)]
     # CNY may be what the import supplied for a blank cell.
     if any(written in (None, currency, "CNY") for written in held):
         return {"state": "held"}
+    if unread := unread - others_kind:
+        return {"state": "held", "unread": unread}
     if (export_limits.ledger_open(case_id, account, "before" if before else "after", anchor["trade_time"])
             or not _balances_meet(case_id, account, currency, listed[0]["stamp"], before)
             or db.q_raw(f"select 1 {own} and f.currency is not distinct from ? and {clock} is null limit 1", [case_id, account, currency])):
@@ -875,36 +888,40 @@ def _ledger_end(case_id, account, anchor, direction):
 
 def _balances_meet(case_id, account, currency, at, before):
     """Whether no two balances of the account's own ledger, from its record of the anchor to its last (its first),
-    differ by other than what it posted between them. Of records at one time nobody knows the order, so only one
-    alone at its time is compared. A ledger of what is owed runs the other way, as three of them or more show."""
+    differ by other than what it posted between them. Nobody knows the order of records at one time, but the last
+    of them left one of their balances: that much each time says once all of its records state one. A ledger of
+    what is owed runs the other way, as three times or more show; one that writes 0 throughout states none."""
     clock = transaction_time.sql_clock("f")
-    [row] = db.q_raw(f"""with book as (
+    [row] = db.q_raw(f"""with book as materialized (
             select {clock} as stamp, f.balance, {clock} {'<=' if before else '>='} ? as within,
                    case when f.payer_account=f.payee_account then 0 when f.payee_account=f.self_account then f.amount else -f.amount end as moved
             from ledger_key_flows f where f.case_id=? and f.self_account=? and f.currency is not distinct from ?
               and {clock} is not null
         ), times as (
-            select stamp, any_value(within) as within, count(*) as n, any_value(balance) as balance, sum(moved) as moved from book group by stamp
-        ), run as (
-            select within, n, balance, sum(moved) over (order by stamp rows unbounded preceding) as total from times
+            select stamp, count(*)=count(balance) as told, sum(sum(moved)) over (order by stamp rows unbounded preceding) as total
+            from book group by stamp
         ), bases as (
-            select within, balance-total as asset, balance+total as debt from run where n=1 and balance is not null)
-        select count(distinct asset) filter (where within) as assets, count(distinct debt) as debts, count(*) as n from bases""",
-        [at, case_id, account, currency])
-    return row["assets"] <= 1 or row["n"] > 2 and row["debts"] == 1
+            select b.stamp, b.within, b.balance-t.total as asset, b.balance+t.total as debt
+            from book b join times t on t.stamp=b.stamp where t.told
+        )
+        select (select count(distinct stamp) from bases where within) as within, (select count(distinct stamp) from bases) as n,
+            (select max(n) from (select count(distinct stamp) as n from bases where within group by asset)) as assets,
+            (select max(n) from (select count(distinct stamp) as n from bases group by debt)) as debts,
+            (select count(*) from book where balance<>0) as told""", [at, case_id, account, currency])
+    return not row["told"] or not row["within"] or row["assets"] == row["within"] or row["n"] > 2 and row["debts"] == row["n"]
 
 
 def _held_rows(case_id, account, zoned):
-    """[(written currency or None, the span of its time or None where untold)] of the rows still waiting that may
-    move this account's money: those that write one of its numbers at any end, or no own number at all.
-
-    A row of a table nobody could read as postings may be of any: it counts where its source lists the account."""
+    """([(written currency or None, the span of its time or None where untold)], unread tables) of the rows still
+    waiting that may move this account's money: those that write one of its numbers at any end, or no own number
+    at all. A table nobody could read as postings is given as its (source, member), where that source lists the
+    account; it may hold no postings."""
     from .. import account_keys, table_import
     from . import export_limits
-    found, numbers, sources = [], None, None
+    found, tables, numbers, sources = [], set(), None, None
     unread = {"unknown_table", "ambiguous_region_header"}
     for row in db.q_raw("""with waiting as materialized (
-                select r.source_id,r.record_no,r.reason_code,r.details_json
+                select r.source_id,r.record_no,r.member_path,r.reason_code,r.details_json
                 from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
                 where r.case_id=? and r.disposition in ('unresolved','review') and o.active is distinct from false
                   and r.reason_code not in (select unnest(?::varchar[]))),
@@ -913,7 +930,7 @@ def _held_rows(case_id, account, zoned):
                     select i.source_id,i.record_no,i.side,unnest([i.account_value,i.card_value,i.joined_value]) as value
                     from import_identity_cells i join waiting w on w.source_id=i.source_id and w.record_no=i.record_no
                     where i.case_id=?) where coalesce(value,'')<>'' group by all)
-            select r.source_id,r.reason_code,json_extract_string(r.details_json,'$.source_ledger_evidence') e,
+            select r.source_id,r.member_path,r.reason_code,json_extract_string(r.details_json,'$.source_ledger_evidence') e,
                 json_extract_string(r.details_json,'$.balance_chain_row') facts,
                 json_extract_string(r.details_json,'$.source_time_evidence') clocks,
                 json_extract_string(r.details_json,'$.source_time_evidence_limited') limited,
@@ -949,6 +966,9 @@ def _held_rows(case_id, account, zoned):
                         [case_id, account])}
                 if row["source_id"] not in sources:
                     continue
+        if row["reason_code"] == "unknown_table":
+            tables.add((row["source_id"], row["member_path"]))
+            continue
         issues = set(row["issues"].split(","))
         written = None if "invalid_currency" in issues else raw.get("currency") or facts.get("currency")
         stamp, offset = raw.get("trade_time_utc") or raw.get("trade_time"), bool(raw.get("trade_time_utc"))
@@ -969,7 +989,21 @@ def _held_rows(case_id, account, zoned):
             low, high = ((ledger_navigation._shift(low, -ahead), ledger_navigation._shift(high, behind)) if zoned
                          else (ledger_navigation._shift(low, -behind), ledger_navigation._shift(high, ahead)))
         found.append((written, (ledger_navigation._shift(low, -skew), ledger_navigation._shift(high, skew))))
-    return found
+    return found, tables
+
+
+def _said_end(case_id, account, anchor, direction):
+    """``_ledger_end``, the tables nobody could read as postings looked at in their originals where they decide."""
+    from .decisions import unread_postings
+    with ledger_navigation.one_reading():
+        end = _ledger_end(case_id, account, anchor, direction)
+    if end and (unread := end.pop("unread", None)) and not any(
+            unread_postings.may_list_postings(case_id, *table) for table in sorted(unread)):
+        with ledger_navigation.one_reading():
+            end = _ledger_end(case_id, account, anchor, direction, unread)
+            if end:
+                end.pop("unread", None)
+    return end
 
 
 def traced_steps(case_id, canvas_id, anchor_id):
@@ -1025,9 +1059,8 @@ def traced_steps(case_id, canvas_id, anchor_id):
             step.update(basis=decision["rule"], until=decision["until"])
         elif decision["status"] == "none":
             step["basis"] = "no_record_before" if direction == "source" else "no_record_after"
-            with ledger_navigation.one_reading():
-                if end := _ledger_end(case_id, account, rows[0], direction):
-                    step["ledger_end"] = end
+            if end := _said_end(case_id, account, rows[0], direction):
+                step["ledger_end"] = end
         if decision["status"] == "proven":
             # Its grade (余额可证 / 等额对应), read here and never stored: it changes no decision (T-A, I3).
             step["row_ids"] = [str(row["id"]) for row in decision["rows"]]

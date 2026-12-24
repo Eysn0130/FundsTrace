@@ -4,6 +4,7 @@ import zipfile
 
 import pytest
 
+from app import db
 from app.services import export_limits
 from test_automatic_table_import import preview
 from test_export_limits import _feedback
@@ -226,3 +227,57 @@ def test_a_gap_on_the_far_side_of_the_anchor_does_not_matter(client, make_case, 
     imported(client, cid, statement(A, *((f"2026-01-{day:02d} 09:00:00", D, "进", f"{day}.00") for day in range(20, 0, -1))), "jan.csv")
     imported(client, cid, statement(A, PAID), "may.csv")
     assert _end(client, cid, IN) == {"state": "seen", "at": "2026-05-04 09:00:00"}
+
+
+@pytest.mark.parametrize("stamps", [("2026-05-06", "2026-05-06"), ("2026-05-06 09:00:00", "2026-05-06 09:00:00"),
+                                    ("2026-05-06", "2026-05-06", "2026-05-07", "2026-05-07")])
+@pytest.mark.parametrize("lacks", [0, 90])
+@pytest.mark.parametrize("backwards", [False, True])
+def test_balances_of_records_at_one_time_are_compared_without_their_order(client, make_case, stamps, lacks, backwards):
+    cid = make_case("SYN one time")
+    balances = [100 - lacks + 50 * at for at in range(1, len(stamps) + 1)]
+    rows = [("2026-05-04", B, "进", "100.00", "100.00"),
+            *((stamp, own, "进", "50.00", f"{balance}.00") for stamp, own, balance in zip(stamps, (D, E, C, D), balances))]
+    imported(client, cid, _balanced(*(rows[::-1] if backwards else rows)), "a.csv")
+    assert _end(client, cid, IN)["state"] == ("cut" if lacks else "seen")
+
+
+def test_a_balance_column_of_zeros_states_none(client, make_case):
+    cid = make_case("SYN zeros")
+    imported(client, cid, _balanced((*PAID, "0"), ("2026-05-06 09:00:00", E, "进", "50.00", "0"), ("2026-05-07 09:00:00", E, "进", "60.00", "0")), "a.csv")
+    assert _end(client, cid, IN)["state"] == "seen"
+
+
+@pytest.mark.parametrize("sheet,state", [
+    ([["说明"], ["本次查询结果仅供参考"]], "seen"),
+    ([["户名", "证件号码", "账号", "开户行", "开户日期", "账户状态"], ["甲", "SYN-ID", A, "合成行", "2020-01-01", "正常"]], "seen"),
+    ([["登录时间", "登录账号", "IP地址", "端口"], ["2026-05-05 10:00:00", A, "192.0.2.1", "8080"]], "seen"),
+    ([["办理时点", "备用一", "本次数额"], ["2026-06-05 10:00:00", C, "90.00"]], "held"),
+    ([["2026-06-05 10:00:00", C, "90"]], "held")])
+def test_only_a_table_that_may_list_postings_waits_beside_the_ledger(client, make_case, sheet, state):
+    """What a bank encloses with the ledger, a note or a list of accounts or log-ins, holds no payment."""
+    from openpyxl import Workbook
+    book, stream, cid = Workbook(), io.BytesIO(), make_case("SYN enclosed")
+    book.active.title = "交易明细"
+    for line in statement(A, PAID).decode().splitlines():
+        book.active.append(line.split(","))
+    other = book.create_sheet("附表")
+    for line in sheet:
+        other.append(line)
+    book.save(stream)
+    _load(client, cid, stream.getvalue(), "a.xlsx")
+    assert _end(client, cid, IN)["state"] == state
+
+
+@pytest.mark.parametrize("at", ["2026-05-04 08:59:30", "2026-05-04"])
+@pytest.mark.parametrize("judged", [True, False])
+def test_a_payment_this_ledger_lists_too_is_not_another_one(client, make_case, at, judged):
+    """Paid out just before the anchor; by the receiver's own clock, or date, it might stand after it."""
+    from test_mirror_pending_groups import name_pairs
+    cid = make_case("SYN listed by both")
+    imported(client, cid, statement(A, ("2026-05-04 08:59:00", C, "出", "90.00"), PAID), "a.csv")
+    imported(client, cid, statement(C, (at, A, "进", "90.00")), "c.csv")
+    if judged:
+        ids = [row["id"] for row in db.q("select id from flows where case_id=? and payer_account=? order by id", [cid, A])]
+        name_pairs(client, cid, [{"kept": ids[0], "folded": ids[1]}])
+    assert _end(client, cid, IN)["state"] == ("seen" if judged else "elsewhere")

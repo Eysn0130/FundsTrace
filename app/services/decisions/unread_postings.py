@@ -330,3 +330,61 @@ def open_rows(case_id, amount, low, high):
         raise Unread
     return [(reading.own, reading.line) for member, rows in members.items()
             for reading in _member(case_id, *member, rows) if _possible(reading, amount, low, high)]
+
+
+# A column of figures that are no money, and one of days, by its heading.
+_NO_MONEY = re.compile("序号|编号|行号|端口|次数$|年龄|电话|手机|邮编|证件|号码|代码|状态|标志|类型|版本|数量|笔数|号$")
+_DAYS = re.compile("日期|时间|时点|日$")
+_FIGURE = re.compile(r"[-+¥￥]?(?:\d{1,3}(?:,\d{3})+|\d{1,11})(?:\.\d+)?元?")
+_TABLES = OrderedDict()
+
+
+def may_list_postings(case_id, source_id, member_path):
+    """Whether a table the import could not read may list postings: a row of it writes a date or a clock and,
+    apart, a figure that may be money. A note, or a list of accounts, people or log-ins, does not. True where its
+    original cannot be read. The first call reads the original: make it outside db._lock."""
+    found = db.q_raw("""select m.member_path,m.encoding,m.role,m.sha256 member_sha256,m.size_bytes,s.parser_version,t.suffix,
+            (select max(source_row) from import_records r where r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path) as last_row
+        from import_members m join import_sources s on s.case_id=m.case_id and s.source_id=m.source_id
+        left join import_sessions t on t.case_id=m.case_id and t.import_id=m.source_id and t.stage='done'
+        where m.case_id=? and m.source_id=? and m.member_path=?""", [case_id, source_id, member_path])
+    if len(found) != 1 or not found[0]["suffix"] or found[0]["size_bytes"] > MAX_BYTES or not 0 < (found[0]["last_row"] or 0) <= MAX_ROWS:
+        return True
+    [member] = found
+    key = case_id, source_id, member_path, member["member_sha256"]
+    if key not in _TABLES:
+        answer = _lists_postings(case_id, source_id, member)
+        if answer is None:
+            return True
+        _TABLES[key] = answer
+        while len(_TABLES) > MAX_MEMBERS:
+            _TABLES.popitem(last=False)
+    return _TABLES[key]
+
+
+def _lists_postings(case_id, source_id, member):
+    """``may_list_postings`` of the original, or None when it cannot be read as registered."""
+    document, _ = trace_review._original_layout(case_id, {**member, "source_id": source_id})
+    heading = {}
+    try:
+        stream, _ = imports.get_source_file(case_id, source_id)
+        with stream, closing(import_originals.iter_region_rows(
+                stream, member["suffix"], member, document, member["parser_version"], 1, member["last_row"])) as physical:
+            for _number, cells in physical:
+                written = {column: (kind, _plain(text)) for column, (kind, text) in cells.items() if _plain(text)}
+                if len(written) > 1 and not any(kind in ("number", "date") or re.search(r"\d", text) for kind, text in written.values()):
+                    heading = {column: text for column, (_kind, text) in written.items()}
+                    continue
+                days = {column for column, (kind, text) in written.items() if kind == "date" or _DAYS.search(heading.get(column, ""))
+                        or _WHOLE_DATE.search(text) or _CLOCK.search(text)}
+                if days and any(column not in days and (kind in ("formula", "error") or _FIGURE.fullmatch(text))
+                                and not _NO_MONEY.search(heading.get(column, "")) for column, (kind, text) in written.items()):
+                    return True
+    except ServiceError as error:
+        if error.status in (404, 409):
+            return None
+        raise
+    except (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error,
+            zipfile.BadZipFile, import_originals.ET.ParseError):
+        return None
+    return False
