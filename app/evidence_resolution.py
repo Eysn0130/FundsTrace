@@ -1011,6 +1011,9 @@ def _project(evidence, collect_endpoints, staging):
             entities[key]["banks"] = sorted(stated)
     for target in entities.values():
         target["cards"] = sorted(target["cards"])
+        beside = [card for card in target["cards"] if card != target["account_number"] and target["account_number"] not in card_ledgers.get(card, ())]
+        if beside:
+            target["unregistered_cards"] = beside
         target["reliable_cards"] = sorted(target["reliable_cards"])
         target["names"] = sorted(target["names"])
         # Use the typed ledger number. Source associations do not establish
@@ -1201,11 +1204,14 @@ def _subject_aliases(entities):
     A node that is its number answers for every former key of that number: they
     differed only by the bank text and the kind of column it stood in. Where
     another account holds the number as a card, it answers for the account keys.
+    Only the account register gives a card to an account: a row that writes both
+    side by side leaves the card's marks on the card.
     """
     candidates = defaultdict(set)
     for item in entities:
         candidates[item["entity_id"]].add(item["entity_id"])
-    held = {card for item in entities for card in item["cards"] if card != item["account_number"]}
+    registered = {item["entity_id"]: set(item["cards"]) - {item["account_number"], *item.get("unregistered_cards", ())} for item in entities}
+    held = set().union(*registered.values())
     for item in entities:
         settled = item["kind"] in {"account", "subaccount"} and item["status"] in {"resolved", "name_conflict"}
         numbered = item["entity_id"] == item["account_number"]
@@ -1213,10 +1219,9 @@ def _subject_aliases(entities):
         for bank in item.get("banks") or [item["bank"]] * bool(item["bank"]):
             for kind in own_kinds:
                 candidates[_entity_id(bank, kind, item["account_number"])].add(item["entity_id"])
-            for card in item["cards"] if settled else ():
-                if card != item["account_number"]:
-                    for kind in ("card", "identifier"):
-                        candidates[_entity_id(bank, kind, card)].add(item["entity_id"])
+            for card in registered[item["entity_id"]] if settled else ():
+                for kind in ("card", "identifier"):
+                    candidates[_entity_id(bank, kind, card)].add(item["entity_id"])
     return sorted((alias, next(iter(targets))) for alias, targets in candidates.items() if len(targets) == 1)
 
 
@@ -1390,6 +1395,7 @@ def registry(case_id):
         for item in items:
             item.pop("reliable_cards", None)
             item.pop("banks", None)
+            item.pop("unregistered_cards", None)
         return {"case_id": str(cid), "resolution": summary(cid), "entities": items}
 
 

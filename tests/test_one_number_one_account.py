@@ -437,3 +437,29 @@ def test_only_the_account_register_makes_another_number_the_own_account(client, 
     assert nodes == sorted({OWN, LEFT, opposite})
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert stats["flows"] == 2 and totals == [{"currency": "CNY", "amount": "20.50"}]
+
+
+@pytest.mark.parametrize("also_account", [False, True])
+@pytest.mark.parametrize("way", ["opened", "restored"])
+def test_a_mark_on_an_unregistered_card_stays_on_the_card(client, database, make_case, monkeypatch, way, also_account):
+    """One row writes the card beside the account; no account register gives it to that account."""
+    from app import evidence_resolution
+    from test_folder_evidence import accepted, table, transaction
+
+    cid, card = make_case(f"SYN unregistered {way} {also_account}"), "6222000000000099"
+    with monkeypatch.context() as earlier:
+        earlier.setattr(evidence_resolution, "_whole_number", lambda number: False)
+        rows = [{"交易卡号": card, "交易账号": OWN, "交易对手账卡号": LEFT},
+                {"交易卡号": "", "交易账号": OWN, "交易对手账卡号": card, "对手开户银行": "Synthetic bank"},
+                *[{"交易卡号": "", "交易账号": card, "交易对手账卡号": LEFT}] * also_account]
+        accepted(client, cid, [("tx.csv", table("transaction", [transaction(**{**row, "交易流水号": f"SYN-T{turn}"})
+                                                               for turn, row in enumerate(rows)]))])
+        [node, *_] = [row["entity_id"] for row in database.q_raw(
+            "select entity_id from resolution_entities where case_id=? and account_number=? order by kind", [cid, card])]
+        database.x("insert into main_accounts(case_id,account,name) values (?,?,'SYN')", [cid, node])
+        database.x("insert into focus_nodes(case_id,account,scale) values (?,?,2)", [cid, node])
+        _set_document(database, cid, node, "SYN-DOC", 2)
+        package = client.get(f"/api/cases/{cid}/export").content
+    cid = _reopened(client, database, cid, way, package)
+    for name in ("effective_main_accounts", "effective_account_ids", "focus_nodes"):
+        assert database.q_raw(f"select account from {name} where case_id=?", [cid]) == [{"account": card}], name
