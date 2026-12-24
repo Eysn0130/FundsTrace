@@ -3939,10 +3939,18 @@ _LINE_LABEL = re.compile(_LEDGER_LABEL.pattern + "|戶名|帳", re.IGNORECASE)
 _MASKED_NUMBER = re.compile(r"\d[*xX]{2,}\d|\*{2,}\d{3,}|\d{3,}\*{2,}")
 
 
+_TOTAL_IN_LINE = re.compile(r"[合小总總累共][计計]|汇总|匯總|total", re.IGNORECASE)
+_MONEY_COLUMNS = ("amount", "income_amt", "expense_amt", "balance")
+
+
+def _compact_text(text):
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
+
+
 def _speaks_of_another(texts, stated):
     """Whether a line writes an account label or an account-shaped number, and not simply ``stated`` again."""
     cells = [cell for text in texts if text and not _neutral_cell(text) and not table_structure_reading.total_cell(text)
-             and (cell := re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)))]
+             and (cell := _compact_text(text))]
     if not any(_LINE_LABEL.search(cell) or _MASKED_NUMBER.search(cell) for cell in cells) and not _account_shapes(texts):
         return False
     return (any(re.search("名|客户", cell) for cell in cells)
@@ -3966,10 +3974,20 @@ def _own_account_goes_on(rows, header_no, candidates, stated):
             if another:
                 return False
             continue
-        # With no time, amounts may be another account's subtotal: what its mapped columns hold stays an entry's own.
-        entry = _writes_entry(texts, candidates)
-        total = any(table_structure_reading.total_cell(text) for text in texts if text)
-        if _speaks_of_another(texts if total or not entry else [*map(_text, times), *_unmapped_texts(texts, candidates)], stated):
+        # With no time, amounts may be another account's subtotal, told by its word or by both sides being written;
+        # what the mapped columns of any other row hold is an entry's own.
+        entry, looked = _writes_entry(texts, candidates), texts
+        money = {field: {item["index"] for item in candidates.get(field, ())} for field in _MONEY_COLUMNS}
+        wrote = {field for field, columns in money.items() if any(_money_cell(texts[index]) for index in columns if index < len(texts))}
+        rest = [text for index, text in enumerate(texts) if not any(index in columns for columns in money.values())]
+        total = {"income_amt", "expense_amt"} <= wrote or any(map(_TOTAL_IN_LINE.search, map(_compact_text, rest)))
+        if entry and total:
+            looked = rest
+        elif entry:
+            first = next(filter(None, texts), "")
+            looked = [*map(_text, times), *(text for text in _unmapped_texts(texts, candidates)
+                                            if text == first or _LINE_LABEL.search(_compact_text(text)))]
+        if _speaks_of_another(looked, stated):
             if entry:
                 return False
             another = True
