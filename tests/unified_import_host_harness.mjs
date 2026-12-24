@@ -24,7 +24,7 @@ function harness(url = 'http://synthetic.test/?case_id=1', loader, ports = {}) {
     setTimeout: (callback, delay) => { ports.delays?.push(delay); Promise.resolve().then(callback); return 0; },
     reconcileReread: binding => ports.refresh?.(binding), localStorage: ports.localStorage };
   vm.runInNewContext(source, sandbox);
-  return { api: window.FundsUnifiedImport, mounted, elements, requests, warnings, listeners,
+  return { api: window.FundsUnifiedImport, mounted, elements, requests, warnings, listeners, observe(value) { window.FundsImportWorkflow.observeExternal = value; },
     replacement: () => replacement, switchCase(value) { context = value; listeners.get('funds:feedback-binding')?.(); } };
 }
 
@@ -197,13 +197,41 @@ for (const session of [{ stage: 'importing' }, { stage: 'error', error_code: 'im
     assert.equal(h.mounted.length, 2);
   });
 }
-test('a list that cannot be read does not keep an interrupted import from reopening', async () => {
+test('a list that cannot be read does not keep an interrupted import from reopening, and is read again when it closes', async () => {
   const row = { case_id: '1', import_id: 'c'.repeat(32), surface: 'v1', filename: 'a.csv', stage: 'importing' };
-  const h = harness(undefined, undefined, { fetch: path => path.endsWith('/imports/selections') ? { ok: false }
+  let readable = false;
+  const h = harness(undefined, undefined, { fetch: path => path.endsWith('/imports/selections')
+    ? (readable ? { ok: true, json: async () => ({ case_id: '1', items: [entry('b.csv')] }) } : { ok: false })
     : { ok: true, json: async () => ({ case_id: '1', items: [row] }) } });
   await h.api.restore(); await turns();
   assert.equal(h.mounted.length, 1);
+  h.mounted[0].options.close(); await turns();
   assert.deepEqual(h.warnings, ['导入清单暂时无法读取']);
+  readable = true;
+  h.switchCase({ caseId: 1, generation: 2 }); await turns();
+  assert.deepEqual(h.warnings.slice(1), ['上次有 1 项没有导完，请重新选择。']);
+  assert.equal(h.mounted.length, 2);
+});
+test('an import that reopened and was swept away by a case change still leaves its case to be shown on return', async () => {
+  const row = { case_id: '1', import_id: 'c'.repeat(32), surface: 'v1', filename: 'a.csv', stage: 'error', error_code: 'import_interrupted' };
+  const h = harness(undefined, undefined, owedPorts([row], id => id === '1' ? [entry('b.csv')] : []));
+  await h.api.restore(); await turns();
+  assert.equal(h.mounted.length, 1);
+  h.switchCase({ caseId: 2, generation: 2 }); await turns();
+  assert.deepEqual(h.warnings, []);
+  h.switchCase({ caseId: 1, generation: 3 }); await turns();
+  assert.deepEqual(h.warnings, ['上次有 1 项没有导完，请重新选择。']);
+  assert.equal(h.mounted.length, 2);
+  assert.equal(h.mounted[1].options.resume, undefined);
+});
+test('when the interrupted import cannot be followed, the files still owed are shown all the same', async () => {
+  const row = { case_id: '1', import_id: 'c'.repeat(32), surface: 'v1', filename: 'a.csv', stage: 'importing' };
+  const h = harness(undefined, undefined, owedPorts([row], () => [entry('b.csv')]));
+  h.observe(async () => { throw new Error('合成占用失败'); });
+  await h.api.restore(); await turns();
+  assert.deepEqual(h.warnings, ['合成占用失败', '上次有 1 项没有导完，请重新选择。']);
+  assert.equal(h.mounted.length, 1);
+  assert.equal(h.mounted[0].options.resume, undefined);
 });
 test('a case entered later in the same window is checked once, and a case left meanwhile is not opened', async () => {
   const h = harness(undefined, undefined, owedPorts([], id => id === '2' ? [entry('b.csv')] : []));
@@ -216,3 +244,23 @@ test('a case entered later in the same window is checked once, and a case left m
   h.switchCase({ caseId: 2, generation: 4 }); await turns();
   assert.equal(h.warnings.length, 1);
 });
+for (const second of ['answers', 'fails']) {
+  test(`two readings of one case begun together show its files once, when the later one ${second}`, async () => {
+    const waiting = [];
+    const h = harness(undefined, undefined, { fetch: path => path.endsWith('/imports/selections')
+      ? new Promise(resolve => waiting.push(resolve)) : { ok: true, json: async () => ({ case_id: path.split('/')[4], items: [] }) } });
+    const owed = { ok: true, json: async () => ({ case_id: '2', items: [entry('b.csv')] }) };
+    const opened = h.api.restore(); await turns();
+    waiting.shift()({ ok: true, json: async () => ({ case_id: '1', items: [] }) }); await opened; await turns();
+    h.switchCase({ caseId: 2, generation: 2 }); h.listeners.get('funds:feedback-binding')(); await turns();
+    assert.equal(waiting.length, 2);
+    waiting.shift()(owed); await turns();
+    waiting.shift()(second === 'answers' ? owed : { ok: false }); await turns();
+    assert.deepEqual(h.warnings, ['上次有 1 项没有导完，请重新选择。']);
+    assert.equal(h.mounted.length, 1);
+    h.mounted[0].options.close(); await turns();
+    while (waiting.length) { waiting.shift()(owed); await turns(); }
+    assert.equal(h.mounted.length, 1);
+    assert.equal(h.warnings.length, 1);
+  });
+}
