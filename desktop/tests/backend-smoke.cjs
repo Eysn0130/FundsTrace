@@ -151,7 +151,10 @@ async function checkNormalStartup(ready) {
     report.checks.ownedChildForcedExit = true;
 
     const reopenStarted = performance.now();
-    const reopened = boot(); // The same data directory, after the held child has exited.
+    // The same data directory, after the held child has exited. Asked for the Rust module,
+    // a backend that lacks it or cannot load it does not start (app/native.py).
+    const reopened = boot(launchConfig({ packaged: true, resourcesPath: resources, dataDir,
+      env: { ...env, FUNDS_TRACE_NATIVE: '1' } }));
     stage = 'reopen-without-activation';
     const ready = await reopened.backend.ready;
     report.timings.reopenedBackendReadyMs = Math.round(performance.now() - reopenStarted);
@@ -161,6 +164,7 @@ async function checkNormalStartup(ready) {
     await assert.rejects(fs.stat(path.join(dataDir, 'license.dat')), { code: 'ENOENT' });
     report.checks.syntheticCasePersistedAfterCrash = true;
     report.checks.normalReopenWithoutActivation = true;
+    report.checks.rustModuleLoaded = true;
     report.checks.desktopTokenRequired = true;
     report.checks.legacyAndVersionedEntryPoints = true;
     stage = 'eof-shutdown';
