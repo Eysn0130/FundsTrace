@@ -710,8 +710,8 @@ def _closed_blocks(case_id, rows):
     return balance_chain.closed_by_time(case_id, [(account, currency, start, end)])[0]
 
 
-# What the balances of the whole ledger answer themselves: the order of its records whatever clock its files name,
-# and, asked of the waiting rows one by one, whether any could have moved money these do not show.
+# What the balances of the whole ledger answer themselves: the order of its records though no one file prints them
+# all, and, asked of the waiting rows one by one, whether any could have moved money these do not show.
 _BALANCES_ANSWER = {"source_clock_scope_unproved", "unresolved_source_records"}
 
 
@@ -719,13 +719,13 @@ def _rebuilt(case_id, rows, interval):
     """The interval as the account's whole ledger, rebuilt from its balances, proves it: these rows in the one
     order that chains, right after one another and after a record before them, or None.
 
-    A source need not number its postings nor hold them all. What a closed chain cannot show is money that
-    left and came back: the waiting rows are asked for it here, the other ledgers in `_read` and
+    A source need not number its postings nor hold them all. Several files are read as writing one clock, so none may
+    state a time zone nobody read. What a closed chain cannot show is money that left and came back: the waiting rows
+    and the reversals that post nothing are asked for it here, the other ledgers in `_read` and
     `balance_chain.closed_by_time`, up to the record after the last of these."""
     account, currency = key = rows[0]["self_account"], rows[0]["currency"]
-    if (set(interval["reasons"]) - _BALANCES_ANSWER or not interval["rows"] or any(row["trade_time"] is None for row in rows)
-            # Written times and instants agree only within one offset.
-            or len({row["trade_time_utc"] and row["trade_time"] - row["trade_time_utc"] for row in rows}) != 1):
+    if (set(interval["reasons"]) - _BALANCES_ANSWER or not interval["rows"] or not interval.get("clocks_read", True)
+            or any(row["trade_time"] is None for row in rows)):
         return
     index = ledger_navigation._once(("movements", case_id, account, currency),
                                     lambda: balance_chain._movement_index(case_id, {key}))
@@ -734,7 +734,11 @@ def _rebuilt(case_id, rows, interval):
     written = [row["trade_time"] for row in rows]
     if not balance_chain.closed_by_time(case_id, [(*key, min(written), max(written))], index=index, rebuilt=kept)[0]:
         return
-    ledger = balance_chain.rebuilt_ledger(case_id, key, timelines[key][1], reach, kept)
+    records = timelines[key][1]
+    # Written times and instants agree only within one offset.
+    if len({row["trade_time_utc"] and row["trade_time"] - row["trade_time_utc"] for row in records}) != 1:
+        return
+    ledger = balance_chain.rebuilt_ledger(case_id, key, records, reach, kept)
     ids = [row["id"] for row in rows]
     if ledger is None or any(row_id not in ledger.proofs or ledger.proofs[row_id].verdict != ledger_sequences.ONLY for row_id in ids):
         return
@@ -743,10 +747,17 @@ def _rebuilt(case_id, rows, interval):
         order.append(after.pop(order[-1]))
     if len(order) != len(ids):
         return
-    clocks = {row["id"]: reach(row) for row in timelines[key][1]}
+    clocks = {row["id"]: reach(row) for row in records}
     span = ledger.span(min(clocks[row_id][0] for row_id in ids), max(clocks[row_id][1] for row_id in ids))
-    if span.state != ledger_sequences.CLOSED or ledger_navigation.unposted_may_cancel(
-            case_id, account, currency, clocks[ids[0]][0], max(clocks[row_id][1] for row_id in span.keys)):
+    if span.state != ledger_sequences.CLOSED or balance_chain.off_chain(case_id, span.keys):
+        return
+    low, high = clocks[ids[0]][0], max(clocks[row_id][1] for row_id in span.keys)
+    numbers = {balance_chain.account_key(number) for number in (
+        account, *(row["raw_self_account"] for row in records), *ledger_navigation.own_numbers(case_id, account))}
+    if (any((owner is None or owner in numbers) and (unit is None or unit == currency)
+            and (first is None or first <= high and last >= low) for owner, unit, first, last in ledger_navigation._once(
+                ("reversed", case_id), lambda: balance_chain.reversed_apart(case_id)))
+            or ledger_navigation.unposted_may_cancel(case_id, account, currency, low, high)):
         return
     found = {row["id"]: row for row in interval["rows"]}
     order = [str(row_id) for row_id in order]

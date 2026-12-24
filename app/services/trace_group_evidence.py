@@ -105,7 +105,8 @@ def _other_ledger_balances(case_id, rows):
 
 
 def _shared_wall_clock_source(case_id, account, currency):
-    """A bare clock can order one ledger source, including all competing rows."""
+    """(shared, read): a bare clock can order one ledger source, including all competing rows. Without one, the
+    files may still write one clock, unless a source states beside it a time zone that nobody has read."""
     books = db.q_raw("""with own_rows as (
         select f.id from flows f
         left join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='self'
@@ -121,15 +122,14 @@ def _shared_wall_clock_source(case_id, account, currency):
     where r.disposition in ('imported','duplicate')
     group by s.source_id,r.member_path""",
         [case_id, currency, list(principal_ledger.UNKNOWN_CURRENCIES), account, account, case_id])
-    if not any(book["complete"] for book in books):
-        return False
     members = {}
     for book in books:
         members.setdefault(book["source_id"], set()).add(book["member_path"])
-    for row in db.q_raw("""select import_id,columns_json,
+    sessions = db.q_raw("""select import_id,columns_json,
                json_extract(result_json,'$.table_summary.documents') documents
         from import_sessions where case_id=? and import_id in (select unnest(?::varchar[]))""",
-        [case_id, list(members)]):
+        [case_id, list(members)])
+    for row in sessions:
         documents = json.loads(row["documents"] or "[]")
         if documents:
             headings = [heading for doc in documents if doc["member_path"] in members[row["import_id"]]
@@ -137,8 +137,8 @@ def _shared_wall_clock_source(case_id, account, currency):
         else:
             headings = json.loads(row["columns_json"] or "[]")
         if any(table_import._norm(heading) in _CLOCK_COLUMNS for heading in headings):
-            return False
-    return True
+            return False, False
+    return any(book["complete"] for book in books), len(sessions) == len(members)
 
 
 def prepare(case_id, account, observations, *, strict_source_clock=False):
@@ -170,10 +170,11 @@ def prepare(case_id, account, observations, *, strict_source_clock=False):
     result.update(principal_ledger.read(case_id, account, currency, start, end))
     result["metadata"] = event_resolution.ledger_metadata(case_id, [int(row["id"]) for row in result["rows"]])
     result["spans"] = _clock_spans(case_id, result["rows"])
-    if (strict_source_clock and kinds == {"unqualified"} and result["rows"]
-            and not _shared_wall_clock_source(case_id, account, currency)):
-        result["status"] = "unknown"
-        result["reasons"] = [*result["reasons"], "source_clock_scope_unproved"]
+    if strict_source_clock and kinds == {"unqualified"} and result["rows"]:
+        shared, result["clocks_read"] = _shared_wall_clock_source(case_id, account, currency)
+        if not shared:
+            result["status"] = "unknown"
+            result["reasons"] = [*result["reasons"], "source_clock_scope_unproved"]
     if result["rows"] and (result["status"] == "ready" or result["reasons"] == ["source_currency_unproved"]):
         result["competition"] = ledger_navigation.group_competition(case_id, account, observations)
     return result

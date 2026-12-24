@@ -132,3 +132,89 @@ def test_another_ledger_that_knows_of_more_opens_it_and_so_does_the_loss_of_a_fi
     assert _range(client, cid, anchor)
     client.delete(f"/api/batches/{jobs[0]['batch_id']}", params={"case_id": cid}).raise_for_status()
     assert _range(client, cid, anchor) is None
+
+
+@pytest.mark.parametrize("zones", [False, True], ids=["no zone written", "a zone nobody read"])
+def test_a_written_time_zone_nobody_reads_leaves_the_order_open(client, make_case, zones):
+    """The two records of +10:00 came before 10:00 +08:00. By the written clocks the balances close all the same."""
+    abroad = [(DAY + "11:30:00", E, "出", "20.00"), (DAY + "11:45:00", D, "进", "20.00")]
+    rows = [(DAY + "08:00:00", E, "出", "1.00"), CREDIT, *abroad, (DAY + "10:00:00", C, "出", "60.00"),
+            (DAY + "11:00:00", D, "进", "60.00"), (DAY + "13:00:00", E, "出", "3.00")]
+    [raw] = _files("11.00", sorted(rows), rows=rows)
+    if zones:
+        lines = raw.decode().splitlines()
+        written = ["时区", *("+10:00" if row in abroad else "+08:00" for row in sorted(rows))]
+        raw = "".join(f"{line},{zone}\n" for line, zone in zip(lines, written, strict=True)).encode()
+    head, *body = raw.decode().splitlines(keepends=True)
+    cid, ids, _ = _case(client, make_case, [(head + body[0]).encode(), (head + "".join(body[1:])).encode()])
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    assert _range(client, cid, anchor) == (None if zones else ("50.00", "60.00"))
+
+
+def _drawn(client, cid, anchor):
+    step, canvas = _step(client, cid, anchor), graph(client, cid)
+    return (step["status"], step.get("proof"), step.get("row_ids"), sorted(canvas["tracked_ids"]),
+            sorted((dot["anchor_id"], dot["direction"], dot["reason"]) for dot in canvas["trace_pending"]))
+
+
+_EVENING = [(DAY + "20:00:00", B, "进", "100.03"), (DAY + "22:00:00", C, "出", "60.00"), (DAY + "23:00:00", D, "进", "60.00")]
+_NIGHT = [("2026-05-20 01:00:00", C, "出", "60.00"), ("2026-05-20 02:00:00", D, "进", "60.00")]
+_TWINS = [(DAY + "08:00:00", E, "进", "60.00"), (DAY + "08:00:00", D, "出", "60.00")]
+
+
+@pytest.mark.parametrize("opening,files,later", [
+    ("10.00", [[(DAY + "08:00:00", E, "出", "10.00")], _EVENING], _NIGHT),
+    ("10.00", [[(DAY + "08:00:00", E, "出", "1.00")], _EVENING], _NIGHT),
+    ("9.00", [_TWINS[1:], [AFTER, (DAY + "10:00:00", C, "出", "60.00"), CREDIT, _TWINS[0]]], [("2026-05-01 08:00:00", E, "进", "1.00")]),
+], ids=["drawn", "bounded", "a record weeks before"])
+def test_a_record_far_from_the_step_decides_it_again(client, make_case, opening, files, later):
+    """The balances of the whole ledger answer: what the canvas shows after every import and withdrawal is what
+    deciding the whole case again shows."""
+    from app.services import tracing
+    # Of the two of one moment the receipt came first.
+    rows = sorted([row for part in (*files, later) for row in part], key=lambda row: (row[0], row in _TWINS[1:]))
+    cid, ids, _ = _case(client, make_case, _files(opening, *files, rows=rows))
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    before = _drawn(client, cid, anchor)
+    [raw] = _files(opening, later, rows=rows)
+    job = imported(client, cid, raw, "later.csv")["result"]
+    after = _drawn(client, cid, anchor)
+    tracing.rederive(cid, {A})
+    assert _drawn(client, cid, anchor) == after != before
+    client.delete(f"/api/batches/{job['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert _drawn(client, cid, anchor) == before
+
+
+_UNDONE = (DAY + "10:30:00", C, "出", "-20.01")
+
+
+def _reversed(raw):
+    """The row of a negative payment states that it undoes the one before it."""
+    return "".join(line.replace("转账", "冲正") if ",-20.01," in line else line for line in raw.decode().splitlines(keepends=True)).encode()
+
+
+@pytest.mark.parametrize("opening", ["9.00", "-1.00"], ids=["money before it", "empty before it"])
+def test_a_reversal_that_posts_nothing_leaves_the_step_open(client, make_case, opening):
+    rows = [BEFORE, CREDIT, FIRST, _UNDONE, SECOND, AFTER]
+    head, *body = _reversed(next(_files(opening, rows, rows=rows))).decode().splitlines(keepends=True)
+    cid, ids, _ = _case(client, make_case, [(head + body[0]).encode(), (head + "".join(body[1:])).encode()])
+    assert db.q_raw("select count(*) n from import_records where case_id=? and reason_code='reversal_pair'", [cid])[0]["n"] == 2
+    anchor = ids[B, A, "100.03"]
+    assert trace(client, cid, anchor)["reason"] == "pending"
+    assert _range(client, cid, anchor) is None
+
+
+@pytest.mark.parametrize("day,open_", [("2026-05-19 ", True), ("2026-05-18 ", False)], ids=["during the step", "the day before"])
+def test_a_reversal_printed_in_a_later_file_opens_the_step_it_falls_in(client, make_case, day, open_):
+    cid, ids, _ = _case(client, make_case, _files("9.00", *_PRINTED["no order at all"]))
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    bounds = _range(client, cid, anchor)
+    pair = [("2026-04-01 09:00:00", E, "进", "9.00"), (day + "10:00:00", E, "出", "20.01"), (day + "10:30:00", E, "出", "-20.01")]
+    job = imported(client, cid, _reversed(next(_files("0.00", pair, rows=pair))), "pair.csv")["result"]
+    assert db.q_raw("select count(*) n from import_records where case_id=? and reason_code='reversal_pair'", [cid])[0]["n"] == 2
+    assert _range(client, cid, anchor) == (None if open_ else bounds) and bounds
+    client.delete(f"/api/batches/{job['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert _range(client, cid, anchor) == bounds
