@@ -43,7 +43,8 @@ from .evidence import Unavailable as EvidenceUnavailable
 # v6: the investigator receives the original first packet and its explicit omissions.
 # v7: all forms of final hand-in share one correction.
 # v10: both checked native JSON replies, only after the current blind turn.
-VERSION = "investigate-v10"
+# v11: where the records two first answers chose differ, after the blind turn; three more reasons.
+VERSION = "investigate-v11"
 # Codes for an investigation that ends without an answer; all mean the item was
 # not investigated to its end (未查完) unless the tool said the question is stale.
 REASONS = frozenset({"investigation_reply_invalid", "investigation_mixed_turn", "investigation_unserved", "investigation_timeout",
@@ -687,7 +688,11 @@ VERDICT = "verdict-v2"
 # There is no code for an order that cannot be told: a rival whose order is unknown is not excluded.
 WHY = ("amount_differs", "currency_differs", "account_differs", "time_outside", "order_after", "balance_mismatch",
        "balance_sufficient", "serial_differs", "already_two", "other_ledger",
-       "window_outside_scan")
+       "window_outside_scan",
+       # reference_shared: both rows write one independent number, or each other's serial. no_other_side: only
+       # that the registered range searched holds no such row, never alone the proof that there is none.
+       # values_unfit: a whole column's values do not fit the use.
+       "reference_shared", "no_other_side", "values_unfit")
 COMMENT_CHARS = 40
 VERDICT_PROMPT = ("\n另给出 basis（结论所依据的记录号）和 excluded（逐项写出排除了竞争清单里的哪些代码、"
                   "排除理由代码和所据记录号；先后分不出的竞争不能算排除，不要列）。")
