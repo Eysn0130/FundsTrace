@@ -129,13 +129,17 @@ from .cases import ServiceError
 #  28  table-structure-reading-v9 (F81): the own number stated above the header
 #      is read whole (written in groups, beside a name, with a currency); a part
 #      of a number, or one of several, is never registered as the own account.
-REREAD_GENERATION = 28
+#  29-31  taken by changes that enter main before this one.
+#  32  amount-sign-reading-v6: money that came back in a row writing the payment's
+#      own flag is read by the balances: with a reversal named there, neither row
+#      counts; without one both do, the second as the money moved.
+REREAD_GENERATION = 32
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {28: "22ac7de90a5b328af684ae8cee168aeb"}
+READINGS_PINNED = {32: "758be13cc7244f5f24ad2544e5c074ab"}
 
 
 def readings_digest():

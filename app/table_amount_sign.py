@@ -60,10 +60,10 @@ SESSION_KEY = "_amount_sign_interpretation"
 # usage (flag_outcomes), never by the flag alone; and an own ledger whose
 # written flags all stand against its balances is read by the balances
 # (flagged_books). Version 5: rows that share a number are a reversal only
-# where wording, a minus or their balances say so (_pairs). Version 6: a payment
-# taken back in a row that writes the same direction again is a reversal where
-# the balances and one more thing say so (table_restorations), and a row a table
-# prints again takes the reading of the first.
+# where wording, a minus or their balances say so (_pairs). Version 6: money
+# that came back in a row writing the direction of the payment again is read by
+# the balances (table_restorations): with a reversal named there neither row
+# counts, else both do; a row a table prints again takes the reading of the first.
 VERSION = 6
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
@@ -1495,25 +1495,26 @@ _UNSETTLED = frozenset(("question", "mostly", "unshown"))
 
 
 def _books_without(books, facts, found):
-    """(the verdicts without the pairs table_restorations found, the rows of the pairs that do not hold).
+    """(the verdicts without the rows table_restorations found, the rows whose flags stand after all).
 
     A payment and its return under one flag are no evidence that the flags of the ledger are wrong. Left out, they
     may let a ledger's flags stand that waited; no verdict gets worse by it. Where the flags still say nothing, a
-    pair only its flags and balances speak for is none."""
+    row only the balances speak against waits with them."""
     def name(ledger):
         return ledger[0]["path"], ledger[0].get("table", ledger[0]["header"]), *_ledger(ledger[0])[2:]
-    asked = {name([fact]) for fact in facts if (fact["path"], fact["row"]) in found.pairs}
+    read = found.pairs.keys() | found.counted.keys()
+    asked = {name([fact]) for fact in facts if (fact["path"], fact["row"]) in read}
     again = {name(book[0]): book for book in flagged_books(
-        [fact for fact in facts if (fact["path"], fact["row"]) not in found.pairs])}
+        [fact for fact in facts if (fact["path"], fact["row"]) not in read])}
     kept, dropped = [], set()
     for book in books:
         now = again.get(name(book[0]))
         if name(book[0]) in asked and book[2] in _UNSETTLED:
             if now is not None and now[2] in {"stand", "rows"}:
-                # The rows of the pairs stay in the ledger; they are read as pairs.
+                # The rows found stay in the ledger; they are read as found.
                 book = book[0], book[1], now[2], now[3]
             else:
-                dropped |= {(fact["path"], fact["row"]) for fact in book[0]} & found.unsigned
+                dropped |= {(fact["path"], fact["row"]) for fact in book[0]} & found.flagged
         kept.append(book)
     return kept, dropped
 
@@ -1707,12 +1708,9 @@ def decide(facts, unlocated):
         # The strict pairing reads its rows, their originals and the rows just before them as the table writes them.
         # A pair with one of its own rows is offered to it.
         beside, strict = _strict_reach(once, watched)
-        restored.leads = {key: lead for key, lead in restored.leads.items()
-                          if not {key, (key[0], lead[0])} & (beside | strict)}
-        restored = restored.without({key for key, partner in restored.pairs.items()
-                                     if {key, (key[0], partner)} & beside and not {key, (key[0], partner)} & strict}
-                                    | {key for key in restored.moved if key not in restored.pairs and key in beside | strict})
-        if restored.pairs:
+        restored = restored.without({key for key, partner in {**restored.pairs, **restored.counted}.items()
+                                     if {key, (key[0], partner)} & beside and not {key, (key[0], partner)} & strict})
+        if restored.moved:
             books, dropped = _books_without(books, as_written, restored.spread(folded))
             restored = restored.without(dropped)
         offered = {key: partner for key, partner in restored.pairs.items() if {key, (key[0], partner)} & strict}
@@ -1721,7 +1719,10 @@ def decide(facts, unlocated):
         # pairs it (high 4): read with the D6 pairs and reversal class broken.
         ranks = {}
         early = _chain_movements(facts, unlocated, chain_breaks(facts, paired), ranks, restored.change)
-        paired.update(even(_reversal_pairs(unwatched, majorities, paired, early, ranks, ledgers, refused)))
+        def told(pairs):
+            """Without the pairs of a reversal that may take back one of several payments."""
+            return {key: partner for key, partner in pairs.items() if not {key, (key[0], partner)} & restored.asked}
+        paired.update(told(even(_reversal_pairs(unwatched, majorities, paired, early, ranks, ledgers, refused))))
         paired, refused, offered = (table_restorations.spread(pairs, folded, partner=True) for pairs in (paired, refused, offered))
         restored = restored.spread(folded)
     # The partner each watched row would have by D6: a pair the strict
@@ -1734,7 +1735,9 @@ def decide(facts, unlocated):
                   if watched(fact) and (fact["path"], fact["row"]) in candidates}
     # The shared balance chain (F16), broken at the reversal class (F69).
     proven = _chain_movements(facts, unlocated, chain_breaks(facts, paired), restored=restored.change)
-    returned = {key: way for key, way in restored.moved.items() if key not in paired and key not in offered}
+    # What the strict pairing leaves of a pair offered to it counts as the money moved.
+    held = {(fact["path"], fact["row"]) for fact in facts if watched(fact)}
+    returned = {key: way for key, way in restored.moved.items() if key not in paired and (key not in offered or key in held)}
     codes = _code_meanings(facts, unlocated, proven)
     regions = defaultdict(list)
     for fact in facts:
@@ -1872,10 +1875,6 @@ def decide(facts, unlocated):
     outcomes = {**final, **fallback}
     marks = ({**_unmatched_marks(facts, paired, outcomes, lambda fact: not watched(fact)), **_roles(facts, paired),
               **{key: {"role": role} for key, role in restored.roles.items() if key in paired}} if PAIRS else {})
-    # Money that came back with nothing but the balances to say it was a reversal: both rows count, without a dot.
-    for key, (partner, why) in restored.leads.items():
-        if key not in paired and (key[0], partner) not in paired and key not in marks:
-            marks[key] = {"note": f"可能为冲正对（与第 {partner} 行），未认定：{why}"}
     # A pair only its wording speaks for: both rows count, dotted for 2+1.
     for key, partner in refused.items():
         if PAIRS and key not in paired and (key[0], partner) not in paired:
@@ -1887,7 +1886,7 @@ def decide(facts, unlocated):
     # the shared number, if the strict pairing finds none (review F69, 乙).
     by_fact = {(fact["path"], fact["row"]): fact for fact in facts}
     rescue = ({key: partner for key, partner in table_restorations.spread(
-        _reversal_pairs(once, majorities, paired, early, ranks, ledgers), folded, partner=True).items()
+        told(_reversal_pairs(once, majorities, paired, early, ranks, ledgers)), folded, partner=True).items()
                if watched(by_fact[key]) or watched(by_fact[key[0], partner])} if PAIRS else {})
     rescue.update((key, partner) for key, partner in offered.items()
                   if key not in rescue and (key[0], partner) not in rescue)

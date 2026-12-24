@@ -6655,8 +6655,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     reversal_role = reading.get("role") if reading is not None else None
     if reversal_role:
         # F69: the one reversal recognition, written where the direction is.
-        if reversal_role.get("role"):
-            notes[table_amount_sign.ROLE_FIELD] = reversal_role["role"]
+        notes[table_amount_sign.ROLE_FIELD] = reversal_role["role"]
         if reversal_role.get("note"):
             notes[table_amount_sign.ROLE_NOTE_FIELD] = reversal_role["note"]
     if sign is not None and sign["status"] == table_amount_sign.PAIRED:

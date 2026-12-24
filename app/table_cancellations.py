@@ -490,12 +490,13 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
     # written: cancellation_validation_failed beside negative_amount and
     # missing_direction alone) was refused before any original was read:
     # no evidence against a pair either (review of da73867, high B).
+    # So is a row refused for other words beside its reversal (失败, 退款).
     def unread(row):
         found = by_row.get(row)
         issues = [issue for issue in (found["details"].get("validation_issues", "") if found else "").split(",")
                   if issue]
         reasons = [issue for issue in issues if issue.startswith("cancellation_")]
-        if not reasons or reasons[0] in _NO_ORIGINAL:
+        if not reasons or reasons[0] in _NO_ORIGINAL or reasons[0] == "cancellation_action_unproven":
             return True
         return (reasons[0] == "cancellation_validation_failed"
                 and set(issues) - set(reasons) <= _UNSIGNED_ISSUES)
