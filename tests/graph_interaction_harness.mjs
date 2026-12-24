@@ -1563,15 +1563,6 @@ test('graph interaction: a synthetic photo node keeps its minimum geometry acros
     'the geometry regression neither reads photo pixels nor contacts a server');
 });
 
-// Where an automatic amount rests: the middle of its own path, or the clear
-// stretch of that same path it was given when the middle was taken.
-function ownPathAnchor(f,item){
-  const ratio=f.state.graphView.autoLabelRatios.get(`${item.model.source}=>${item.model.target}`);
-  if(ratio===undefined)return item.getKeyShape().getPoint(.5);
-  assert.ok(ratio>0&&ratio<1&&ratio!==.5,'a moved label keeps a proper place along its path');
-  f.env.ownPathEdge=item;
-  return f.h.run(`ptAtRatio(edgePts(ownPathEdge),${ratio})`);
-}
 function cleanLabelScene({ crossing=false }={}) {
   const f=graphInteractions({geometry:true});f.h.bindApp();
   const coordinates=crossing?{A:[100,240],B:[700,240],U:[400,50],D:[400,450]}
@@ -1755,15 +1746,10 @@ test('clean graph interaction: simple horizontal labels sit above while branch l
 test('clean graph interaction: crossing forest labels retain path ownership despite collisions and filtered views',()=>{
   const f=cleanLabelScene({crossing:true});f.render();
   assert.equal(f.h.run('graphHasSimpleGeometry()'),false);
-  const boxes=f.state.graph.getEdges().map(item=>f.text(item).getBBox()),middles=f.state.graph.getEdges().map(item=>item.getKeyShape().getPoint(.5));
-  assert.ok(Math.abs(middles[0].x-middles[1].x)<60&&Math.abs(middles[0].y-middles[1].y)<20,'the two paths cross at their middles');
-  assert.ok(boxes[0].maxX<=boxes[1].minX||boxes[1].maxX<=boxes[0].minX||boxes[0].maxY<=boxes[1].minY||boxes[1].maxY<=boxes[0].minY,
-    'the two amounts no longer cover each other at the crossing');
-  assert.equal(f.state.graphView.autoLabelRatios.size,1,'one amount keeps the middle and the other steps along its own path');
   for(const item of f.state.graph.getEdges()){
-    const box=f.text(item).getBBox(),anchor=ownPathAnchor(f,item);
+    const box=f.text(item).getBBox(),anchor=item.getKeyShape().getPoint(.5);
     assert.equal(item.model.labelPlacement,'inline');
-    assert.ok(Math.abs((box.minX+box.maxX)/2-anchor.x)<1e-9&&Math.abs((box.minY+box.maxY)/2-anchor.y)<1e-9,'each amount stays on its own path');
+    assert.equal((box.minX+box.maxX)/2,anchor.x);assert.equal((box.minY+box.maxY)/2,anchor.y);
     assert.equal(f.text(item)._fundsLabelOffset,undefined,'edge labels never acquire node collision offsets');
     assert.equal(item.model.curvePolicy,'compact-arc');assertCompactRoute(f,item);assert.equal(f.text(item).visible,true);
     assert.ok(f.shape(item,'funds-edge-visible-path').getClip());
@@ -1773,85 +1759,26 @@ test('clean graph interaction: crossing forest labels retain path ownership desp
   assert.equal(f.state.graph.getEdges().length,1);
   assert.equal(f.h.run('graphHasSimpleGeometry()'),false,'filtering cannot reclassify the complete crossing graph');
   assert.equal(f.edge('A=>B').model.labelPlacement,'inline','the retained horizontal relationship stays on its own path');
-  assert.equal(f.state.graphView.autoLabelRatios.size,0,'with the crossing path filtered out the amount is back at the middle');
-  const alone=f.text(f.edge('A=>B')).getBBox(),middle=f.edge('A=>B').getKeyShape().getPoint(.5);
-  assert.equal((alone.minX+alone.maxX)/2,middle.x);assert.equal((alone.minY+alone.maxY)/2,middle.y);
   assert.equal(JSON.stringify(f.state.lastGraph),f.facts);
 });
 
-// Where automatic amounts rest is a function of the geometry in front of the
-// user. After any settled change, working it out again must change nothing.
-function assertAmountsSettled(f,message){
-  const drawn=JSON.stringify([...f.state.graphView.autoLabelRatios].sort());
-  f.h.run('refreshAutoLabelAnchors()');
-  assert.equal(drawn,JSON.stringify([...f.state.graphView.autoLabelRatios].sort()),message);
-}
-function crossingAmounts(){
+test('clean graph interaction: an amount nobody placed stays at the middle of its own line even under an account',()=>{
   const f=cleanLabelScene({crossing:true});f.render();
-  const view=f.state.graphView,moved=()=>JSON.stringify([...view.autoLabelRatios].sort());
-  assert.equal(view.autoLabelRatios.size,1);
-  const node=id=>f.state.graph.getNodes().find(item=>item.model.id===id);
-  const attached=id=>new Set(f.state.graph.getEdges().filter(item=>item.model.source===id||item.model.target===id));
-  const place=(id,x,y,options)=>{
-    const item=node(id);item.model.x=x;item.model.y=y;f.env.moved=[item];f.env.moveOptions=options;
-    f.h.run('refreshDraggedGraphGeometry(moved,moveOptions)');
-  };
-  return {...f,view,moved,attached,place};
-}
-
-test('automatic amounts: a move restored outside a drag settles, a live drag frame does not',()=>{
-  const f=crossingAmounts(),crossing=f.moved();
-  f.state.graphSelection={status:()=>({dragging:true}),refresh(){}};
-  f.place('D',1300,450,{movingEdges:f.attached('D')});
-  assert.equal(f.moved(),crossing,'while the pointer is down an amount keeps its place on the moving path');
-  f.state.graphSelection={status:()=>({dragging:false}),refresh(){}};
-  f.place('D',1300,450,{movingEdges:f.attached('D')});
-  assert.equal(f.view.autoLabelRatios.size,0,'the paths no longer cross');
-  assertAmountsSettled(f,'a settled move leaves nothing to work out');
-  // Undo and redo restore positions through the same collected-edge refresh.
-  f.place('D',400,450,{movingEdges:f.attached('D')});
-  assert.equal(f.moved(),crossing,'undoing the move brings back the same resting place');
-  assertAmountsSettled(f,'an undone move leaves nothing to work out');
-});
-
-test('automatic amounts: every exit of a bend or amount gesture settles and saves the middle',()=>{
-  for(const [cancelled,removed] of [[false,false],[true,false],[false,true]]){
-    const f=crossingAmounts(),crossing=f.moved(),[key]=[...f.view.autoLabelRatios.keys()],item=f.edge(key);
-    f.h.run('resetAutoLabelAnchors()');
-    assert.equal(f.view.autoLabelRatios.size,0);
-    f.env.gesture={edge:item,key,moved:true};f.env.gestureCancelled=cancelled;f.env.gestureRemoved=removed;
-    f.h.run('finishGraphEdgeGesture(gesture,gestureCancelled,gestureRemoved)');
-    assert.equal(f.moved(),crossing,`cancelled=${cancelled} removed=${removed}`);
-    if(cancelled)continue;
-    const saved=f.state.edgeSnapshotLabels[key],middle=item.getKeyShape().getPoint(.5),drawn=f.view.edgeLabelGeometry.get(key).anchor;
-    assert.equal(saved.manual,false);
-    assert.deepEqual([saved.lx,saved.ly],[middle.x,middle.y],'an amount nobody placed is saved at the middle of its path');
-    assert.notDeepEqual([drawn.x,drawn.y],[middle.x,middle.y],'while it is drawn on a clear stretch');
+  const edge=f.edge('A=>B'),middle=edge.getKeyShape().getPoint(.5),account=f.state.graph.getNodes().find(item=>item.model.id==='U');
+  account.model.x=middle.x;account.model.y=middle.y;f.env.moved=[account];
+  f.h.run('refreshDraggedGraphGeometry(moved)');f.h.run('refreshGraphRoutesAndLabels()');f.h.run('applyGraphLabels()');
+  for(const item of f.state.graph.getEdges()){
+    const box=f.text(item).getBBox(),anchor=item.getKeyShape().getPoint(.5);
+    assert.ok(Math.abs((box.minX+box.maxX)/2-anchor.x)<1e-9,'covering is accepted; the place of an amount is not changed to avoid it');
+    // A level line in a simple picture carries its amount just above the same middle.
+    if(item.model.labelPlacement==='inline')assert.ok(Math.abs((box.minY+box.maxY)/2-anchor.y)<1e-9);
+    else assert.ok(box.maxY<=anchor.y&&anchor.y-box.maxY<12,'above the middle, not along the line');
+    assert.equal(f.text(item).visible,true,'and the amount is still drawn');
   }
-});
-
-test('automatic amounts: a saved canvas records the middle, not where an amount rests',async()=>{
-  const f=crossingAmounts(),[key]=[...f.view.autoLabelRatios.keys()],item=f.edge(key),middle=item.getKeyShape().getPoint(.5);
-  const snapshot=await f.h.run('window.__collectSnapshot({scope:"all",embedPhotos:false})');
-  const saved=snapshot.edges.find(edge=>`${edge.source}=>${edge.target}`===key);
-  assert.equal(saved.labelManual,false);assert.equal(saved.labelRatio,null);
-  assert.deepEqual([saved.lx,saved.ly],[+middle.x.toFixed(2),+middle.y.toFixed(2)]);
-  const other=snapshot.edges.find(edge=>`${edge.source}=>${edge.target}`!==key),otherItem=f.edge(`${other.source}=>${other.target}`);
-  const otherMiddle=otherItem.getKeyShape().getPoint(.5);
-  assert.deepEqual([other.lx,other.ly],[+otherMiddle.x.toFixed(2),+otherMiddle.y.toFixed(2)]);
-});
-
-test('automatic amounts: a small view of a case beyond the route budget still settles',()=>{
-  const f=crossingAmounts(),crossing=f.moved();
-  f.state.lastGraph.edges.push(...Array.from({length:1600},(_,i)=>({source:'SYN-FAR-'+i,target:'SYN-FAR-'+(i+1),ids:[100+i],cnt:1,
-    amount_totals:[{currency:'CNY',amount:'0.01'}]})));
-  f.view.visibleIds=new Set(['A','B','U','D']);
-  f.h.run('resetAutoLabelAnchors()');
-  f.h.run('improveGraphRoutes({fit:false,settled:true})');
-  assert.equal(f.view.autoLabelRatios.size,0,'a caller that has just settled is believed');
-  f.h.run('improveGraphRoutes({fit:false})');
-  assert.equal(f.view.routeQuality.reason,'obstacle-budget');
-  assert.equal(f.moved(),crossing,'the visible crossing is settled although no route is planned');
+  const now=edge.getKeyShape().getPoint(.5);
+  assert.ok(Math.hypot(account.model.x-now.x,account.model.y-now.y)<1e-6,'the fixture really has an account on the middle of this line');
+  assert.deepEqual(plainGraph(f.state.edgeLabelPos),{},'nothing was recorded as a place the user chose');
+  assert.equal(JSON.stringify(f.state.lastGraph),f.facts);
 });
 
 test('clean graph interaction: manual line choices and bends survive automatic route refresh',()=>{
@@ -2058,10 +1985,10 @@ function contractScene(topology,options={}){
       const children=item.getContainer().children,text=children.find(shape=>shape.name==='text-shape');
       assert.ok(text,'all-label mode retains the full relationship amount');
       assert.equal(children.some(shape=>['text-bg-shape','funds-label-leader'].includes(shape.name)),false);
-      const box=text.getBBox(),anchor=ownPathAnchor(f,item);
+      const box=text.getBBox(),anchor=item.getKeyShape().getPoint(.5);
       assert.ok(Math.abs((box.minX+box.maxX)/2-anchor.x)<1e-7,'relationship labels stay centered on their own logical paths');
       if(item.model.labelPlacement==='inline'){
-        assert.ok(Math.abs((box.minY+box.maxY)/2-anchor.y)<1e-7,'complex labels stay on their own paths');
+        assert.ok(Math.abs((box.minY+box.maxY)/2-anchor.y)<1e-7,'complex labels stay in their own path middles');
         assert.ok(children.find(shape=>shape.name==='funds-edge-visible-path')?.getClip(),'inline text retains a real visible-path gap');
       }else assert.ok(box.maxY<anchor.y,'simple horizontal text remains above the line');
       if(item.model.curvePolicy==='compact-arc')assertCompactRoute(f,item);
@@ -3086,22 +3013,14 @@ function savedCrossingScene() {
     const boxes=f.state.graph.getEdges().map(item=>item.getContainer().children.find(s=>s.name==='text-shape').getCanvasBBox());
     return boxes.filter((a,i)=>boxes.slice(i+1).some(b=>a.minX<b.maxX&&b.minX<a.maxX&&a.minY<b.maxY&&b.minY<a.maxY)).length;
   };
-  // The premise of these contracts: with every automatic amount at the middle of its path, amounts cover each other.
-  const middleOverlaps=()=>{
-    f.h.run('resetAutoLabelAnchors()');
-    try{return overlaps();}finally{f.h.run('refreshAutoLabelAnchors()');}
-  };
-  return {...f,save,open,overlaps,middleOverlaps};
+  return {...f,save,open,overlaps};
 }
 
 test('graph route contract: reopening a saved crossing separates overlapping amounts on their own paths',async()=>{
   const f=savedCrossingScene(),positions=f.coords(),facts=JSON.stringify(f.state.lastGraph);
-  assert.equal(f.middleOverlaps(),2,'the original compact paths overlap at the crossing and on the reverse pair');
-  assert.equal(f.overlaps(),0,'each amount already rests on a clear stretch of its own path');
-  assert.deepEqual(f.coords(),positions);f.anchored();
+  assert.equal(f.overlaps(),2,'the original compact paths overlap at the crossing and on the reverse pair');
   f.open(await f.save());
   assert.equal(f.overlaps(),0);
-  assert.equal(f.middleOverlaps(),0,'the opening route repair separates the paths themselves, not only where the amounts rest');
   assert.deepEqual(f.coords(),positions);assert.equal(JSON.stringify(f.state.lastGraph),facts);
   f.anchored();
   f.attachCamera(f.state.graph);
@@ -3128,7 +3047,7 @@ test('graph route contract: restoring a session draft cannot bring back an overl
   for(const id of ['#flowTableDensity','#flowTableWrap'])f.h.element(id).dispatchEvent=()=>{};
   const session=f.env.window.FundsWorkspaceSession;
   f.state.canvasId=7;
-  assert.equal(f.middleOverlaps(),2);assert.equal(f.overlaps(),0);
+  assert.equal(f.overlaps(),2);
   const saved=await f.save(),positions=f.coords();
   const before=f.h.requests.length;
   session.capture();
@@ -3136,7 +3055,6 @@ test('graph route contract: restoring a session draft cannot bring back an overl
   assert.equal(f.overlaps(),0);
   assert.equal(session.restore(),true);
   assert.equal(f.overlaps(),0);
-  assert.equal(f.middleOverlaps(),0,'the restored draft keeps the repaired routes');
   assert.deepEqual(f.coords(),positions);
   assert.equal(f.history.status().count,0);
   assert.equal(f.h.requests.length,before);
@@ -3147,19 +3065,11 @@ test('graph route contract: opening a crossing leaves manual amount and bend geo
   f.state.edgeLabelPos['A=>C']=.49;
   f.state.edgeBendPos['C=>B']=[{x:386,y:353}];
   f.h.run('renderGraph();savePositions()');
-  // What the user placed by hand: a label's own place where the label was placed, a route where the route was.
-  // An amount nobody placed may rest elsewhere along its hand-drawn path once its neighbours are rerouted.
-  const original=await f.save(),manual=edges=>plainGraph(edges.filter(e=>e.labelManual||e.routeManual))
-    .map(edge=>edge.labelManual?edge:{...edge,lx:null,ly:null});
-  assert.equal(manual(original.edges).length,2);assert.ok(f.middleOverlaps()>0);
-  assert.equal(manual(original.edges).filter(edge=>edge.labelManual).length,1);
+  const original=await f.save(),manual=edges=>plainGraph(edges.filter(e=>e.labelManual||e.routeManual));
+  assert.equal(manual(original.edges).length,2);assert.ok(f.overlaps()>0);
   f.open(original);
   const saved=await f.save();
   assert.deepEqual(manual(saved.edges),manual(original.edges));
-  const routed=f.state.graph.getEdges().find(edge=>edge.model.source==='C'&&edge.model.target==='B');
-  const amount=routed.getContainer().children.find(shape=>shape.name==='text-shape').getBBox(),place=ownPathAnchor(f,routed);
-  assert.ok(Math.abs((amount.minX+amount.maxX)/2-place.x)<1e-7&&Math.abs((amount.minY+amount.maxY)/2-place.y)<1e-7,
-    'the amount nobody placed stays on its hand-drawn path');
   assert.equal(f.overlaps(),0,'automatic neighbors can still move around the fixed labels');
 });
 
@@ -3169,18 +3079,11 @@ test('graph route contract: two fixed reverse lanes cannot prevent a separate re
   f.state.edgeBendPos={'B=>C':[{x:357,y:320}],'C=>B':[{x:386,y:353}]};
   f.h.run('renderGraph();savePositions()');
   const original=await f.save();
-  assert.equal(f.middleOverlaps(),2);
+  assert.equal(f.overlaps(),2);
   f.open(original);
-  // Both directions were routed by hand. Keep those routes in place and resolve
-  // the independent A -> C / D -> B collision. Their amounts, which nobody
-  // placed, then part along the two hand-drawn paths.
-  assert.equal(f.overlaps(),0);
-  for(const key of ['B=>C','C=>B']){
-    const item=f.state.graph.getEdges().find(edge=>`${edge.model.source}=>${edge.model.target}`===key);
-    const box=item.getContainer().children.find(shape=>shape.name==='text-shape').getBBox(),anchor=ownPathAnchor(f,item);
-    assert.ok(Math.abs((box.minX+box.maxX)/2-anchor.x)<1e-7&&Math.abs((box.minY+box.maxY)/2-anchor.y)<1e-7,key+' keeps its amount on its own hand-drawn path');
-  }
-  assert.ok(['B=>C','C=>B'].some(key=>f.state.graphView.autoLabelRatios.has(key)));
+  // Both directions were placed by hand. Keep them in place and resolve
+  // the independent A -> C / D -> B collision.
+  assert.equal(f.overlaps(),1);
   assert.deepEqual(plainGraph(f.state.graphView.routeQuality.after.collisions.labelOverlap),
     [{a:'edgeLabel:B=>C',b:'edgeLabel:C=>B'}]);
   assert.deepEqual(plainGraph(f.state.edgeBendPos),{'B=>C':[{x:357,y:320}],'C=>B':[{x:386,y:353}]});
@@ -3297,35 +3200,6 @@ test('graph performance contract: cached single-route trials retain complete fre
   assert.deepEqual(f.routes()['B=>A'],baselineRoutes['B=>A'],'the colliding opposing candidate is rejected and the original compact route is retained');
 });
 
-test('graph performance contract: a picture too busy to judge keeps its settled amounts without a second measurement',()=>{
-  const f=actualRouteScene(),quality=f.env.FundsGraphRouteQuality,view=f.state.graphView;
-  const routes=f.routes();
-  // More settled amounts than a reset is worth, on a scene the gate cannot finish.
-  const settled=new Map(Array.from({length:101},(_,index)=>[`合成 ${index}=>合成 ${index+1}`,.42]));
-  view.autoLabelRatios=settled;
-  let measured=0,planned=0,synced=0;
-  f.env.FundsGraphRouteQuality={...quality,evaluate:input=>{measured++;const result=quality.evaluate(input);
-    return {...result,coverage:{...result.coverage,complete:false,unexamined:true,reason:'budget'}};}};
-  f.env.FundsGraphRouting={...f.kernel,plan:input=>{planned++;return f.kernel.plan(input)}};
-  const sync=f.env.syncGraphEdgeLabel;
-  f.env.syncGraphEdgeLabel=(...args)=>{synced++;return sync(...args)};
-  f.h.run('improveGraphRoutes({fit:false,settled:true})');
-  assert.equal(measured,1,'the scene is measured once, as drawn');
-  assert.equal(planned,0,'no route is planned on an unjudged scene');
-  assert.equal(synced,0,'no amount leaves its place');
-  assert.equal(view.autoLabelRatios,settled,'a caller that has just settled the amounts keeps that result');
-  assert.equal(view.routeQuality.reason,'quality-budget');
-  assert.equal(view.routeQuality.accepted,false);
-  assert.deepEqual(f.routes(),routes,'every route stays as drawn');
-  f.h.run('improveGraphRoutes({fit:false})');
-  assert.equal(measured,2);
-  assert.equal(planned,0);
-  assert.notEqual(view.autoLabelRatios,settled,'without that assurance the amounts settle again on the unchanged scene');
-  assert.ok([...view.autoLabelRatios.keys()].every(key=>f.state.graphView.edgeItems.has(key)));
-  assert.equal(synced,view.autoLabelRatios.size,'only an amount with a new place is drawn again');
-  assert.ok(synced>0);
-});
-
 function traceAutomaticPaint(f,initial=true){
   const graph=f.state.graph,get=graph.get.bind(graph),events=[];
   let enabled=initial,paints=0;
@@ -3440,7 +3314,7 @@ test('graph label refresh contract: temporarily hidden admitted text restores it
   assert.ok(visible?.isVisible());assert.ok(visible?.getClip(),'showing a label must recreate its real transparent path gap in the same refresh');
   assert.equal(item.getKeyShape().attr('opacity'),0);assert.equal(item.getKeyShape().capture,true);
   assert.deepEqual(plainGraph(visible.attr('path')),plainGraph(item.getKeyShape().attr('path')));
-  const point=ownPathAnchor(f,item),box=text.getBBox();
+  const point=item.getKeyShape().getPoint(.5),box=text.getBBox();
   assert.ok(Math.abs((box.minX+box.maxX)/2-point.x)<1e-7&&Math.abs((box.minY+box.maxY)/2-point.y)<1e-7);
   const body=node.getKeyShape().getCanvasBBox(),label=nodeText.getCanvasBBox();
   assert.ok(Math.abs(label.minY-body.maxY-6*f.state.graph.getZoom())<1e-7);assert.ok(Math.abs(label.minX+label.maxX-body.minX-body.maxX)<1e-7);

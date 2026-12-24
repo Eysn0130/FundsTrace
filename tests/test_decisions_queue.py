@@ -377,14 +377,25 @@ def test_the_runtime_revision_follows_the_static_server_build_not_running_proces
     revision = decision_queue.runtime_revision(Facts(**base, build="b12548"))
     assert revision == decision_queue.runtime_revision(Facts(**base, build="b12548", server_build={"d1-2b": "x"}))
     assert revision != decision_queue.runtime_revision(Facts(**base, build="b12600"))
-    assert decision_queue.runtime_revision(Facts(**base, threads=4)) != decision_queue.runtime_revision(
-        Facts(**base, threads=12))
-    # Older receipts used one count for all roles. An equivalent split is not a new question.
-    assert decision_queue.runtime_revision(Facts(**base, threads=4)) == decision_queue.runtime_revision(
-        Facts(**base, threads=4, qwen_threads=4))
-    assert decision_queue.runtime_revision(Facts(**base, threads=4, qwen_threads=4)) != decision_queue.runtime_revision(
-        Facts(**base, threads=4, qwen_threads=8))
+    for other in ({"parameters_sha256": "q" * 64}, {"weights": {"d1-2b": "w2"}}, {"backend": "vulkan"}):
+        assert revision != decision_queue.runtime_revision(Facts(**{**base, **other}, build="b12548"))
+    # The processor's worker counts decide how fast an answer comes, not the answer.
+    assert revision == decision_queue.runtime_revision(Facts(**base, build="b12548", threads=2, qwen_threads=8))
     assert decision_queue.runtime_revision(Facts()) is None
+
+
+def test_the_first_answers_have_a_revision_of_their_own():
+    facts = {"parameters_sha256": "p" * 64, "first_parameters_sha256": "f" * 64, "backend": "cpu", "build": "b12548",
+             "weights": {"d1-2b": "w1", "d3-nano": "w2", "qwen35-9b": "w3"}, "threads": 4}
+    revision = decision_queue.first_revision(facts)
+    assert revision.startswith("fa-")
+    for same in ({"parameters_sha256": "q" * 64}, {"backend": "vulkan"}, {"threads": 1},
+                 {"weights": {**facts["weights"], "qwen35-9b": "w4"}}):
+        assert decision_queue.first_revision({**facts, **same}) == revision
+    for other in ({"first_parameters_sha256": "g" * 64}, {"build": "b12600"},
+                  {"weights": {**facts["weights"], "d1-2b": "w4"}}, {"weights": {**facts["weights"], "d3-nano": "w4"}}):
+        assert decision_queue.first_revision({**facts, **other}) != revision
+    assert decision_queue.first_revision({"build": "b12548"}) is None
 
 
 # ---- Astra review of f7fc65e (2026-12-10): retries, bindings and refusals.
@@ -622,7 +633,7 @@ def test_in_memory_review_successor_is_bound_to_its_own_authority(make_queue, ma
 
 
 @pytest.mark.parametrize("domain,position", [("pair", "group:aa"), ("trace", "step:0:1:target")])
-def test_reopening_an_unchanged_ledger_keeps_the_previous_shared_worker_receipt(
+def test_another_processor_keeps_the_receipt_of_an_unchanged_question(
         make_case, make_queue, domain, position):
     runtime = Runtime()
     facts = {**runtime.facts(), "threads": 4}
@@ -634,10 +645,10 @@ def test_reopening_an_unchanged_ledger_keeps_the_previous_shared_worker_receipt(
     item.review_owner = object()
     assert run(queue, item, front=True) == [True]
     assert receipt(question)["reason"] == "confidence_below_gate"
-    facts["qwen_threads"] = 4
+    facts |= {"threads": 2, "qwen_threads": 8}
     assert run(queue, item, front=True) == [False]
     assert len(question.asked) == 1
-    facts["qwen_threads"] = 8
+    facts["weights"] = {**facts["weights"], "d1-2b": "another file"}
     assert run(queue, item, front=True) == [True]
     assert len(question.asked) == 2
     assert not question.adopted
