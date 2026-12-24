@@ -1003,13 +1003,16 @@ def _payments_of(case_id, flow_ids):
     for row in db.q_raw("""with posted as materialized (
             select w.flow_id,coalesce(d.kept_id,w.flow_id) kept_id from (select unnest(?::bigint[]) flow_id) w
             left join same_side_folds d on d.case_id=? and d.flow_id=w.flow_id
+        ), copies as (
+            select flow_id,kept_id copy_id from posted union all
+            select p.flow_id,d.flow_id from posted p join same_side_folds d on d.case_id=? and d.kept_id=p.kept_id
         ), facing as materialized (
             select p.flow_id,m.kept_id::varchar fact,m.peer_id other_id
             from posted p join mirror_pairs m on m.case_id=? and m.flow_id=p.kept_id
             union all
             select p.flow_id,e.event_id,case when (mine.self_account=mine.payer_account)
                     is distinct from (theirs.self_account=theirs.payer_account) then o.flow_id end
-            from posted p join event_members e on e.case_id=? and e.flow_id=p.kept_id and e.status='confirmed'
+            from copies p join event_members e on e.case_id=? and e.flow_id=p.copy_id and e.status='confirmed'
             join event_members o on o.case_id=e.case_id and o.event_id=e.event_id and o.status='confirmed'
             join flows mine on mine.case_id=e.case_id and mine.id=e.flow_id
             join flows theirs on theirs.case_id=o.case_id and theirs.id=o.flow_id
@@ -1018,7 +1021,7 @@ def _payments_of(case_id, flow_ids):
         from posted p left join facing f on f.flow_id=p.flow_id
         union all
         select f.flow_id,f.fact,d.flow_id from facing f
-        join same_side_folds d on d.case_id=? and d.kept_id=f.other_id""", [sorted(flow_ids), *[case_id] * 4]):
+        join same_side_folds d on d.case_id=? and d.kept_id=f.other_id""", [sorted(flow_ids), *[case_id] * 5]):
         fact, others = payments.get(row["flow_id"], (row["fact"], frozenset()))
         # A pair may also be an event; both of its records then settle on one name.
         payments[row["flow_id"]] = min(fact, row["fact"]), others | {row["other_id"]} - {None}

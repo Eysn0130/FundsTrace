@@ -11,8 +11,9 @@ import io
 from openpyxl import load_workbook
 import pytest
 
-from app import source_ledger
+from app import event_resolution, source_ledger
 from test_cross_source_support import withdraw
+from test_event_import import csv_rows, transaction
 from test_export_pending_note import descriptions
 from test_mirror_pending_groups import decide, export_import
 from test_same_side_split_edges import _judge
@@ -135,6 +136,28 @@ def test_two_ledgers_that_both_ask_answer_nothing(client, make_case, proof):
         assert asked["flow_id"] == flow_id
         assert "规则未能认定是否动账，待判定；本行已照常计入资金统计。" in _note(client, case_id, flow_id)
     assert {flow_id for ids in _dots(_graph(client, case_id)).values() for flow_id in ids} == set(flows)
+
+
+@pytest.mark.parametrize("received,groups", [("成功", {}), ("处理中", {"CNY": 1})])
+@pytest.mark.parametrize("copy_kept", [None, False, True])
+def test_a_confirmed_event_is_one_payment(client, database, make_case, received, groups, copy_kept):
+    """Both books declare one clearing reference: one event. A copy of the payer's record, whichever of the two
+    stands for them, belongs to it as well."""
+    case_id = make_case(f"Open question on an event {received} {copy_kept}")
+    for own, state in (("SYN-A", "处理中"), ("SYN-B", received)):
+        _import(client, case_id, f"{own}.csv", csv_rows([transaction(own, 交易状态=state)]))
+    assert event_resolution.summary(case_id)["confirmed_events"] == 1
+    if copy_kept is not None:
+        own_rows = "select id from flows where case_id=? and self_account='SYN-A' order by id"
+        [payer] = [row["id"] for row in database.q_raw(own_rows, [case_id])]
+        _import(client, case_id, "copy.csv", csv_rows([
+            {**{key: value for key, value in transaction("SYN-A", 交易时间="2026-01-01 10:00:01").items() if "参考号" not in key},
+             "交易状态": "处理中"}]))
+        [copy] = [row["id"] for row in database.q_raw(own_rows, [case_id]) if row["id"] != payer]
+        folded, kept = (payer, copy) if copy_kept else (copy, payer)
+        # No import folds an event's record into a copy today; the reader does not depend on that.
+        database.x("insert into same_side_folds(case_id,flow_id,kept_id) values (?,?,?)", [case_id, folded, kept])
+    assert source_ledger.question_counts(source_ledger.open_questions(case_id)) == groups
 
 
 def test_records_the_user_judged_one_are_one_question(client, make_case):
