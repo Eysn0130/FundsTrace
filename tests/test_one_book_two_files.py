@@ -6,6 +6,7 @@ order of import changes nothing, and what a withdrawal leaves counts alone. Amou
 """
 from datetime import datetime, timedelta
 from decimal import Decimal
+from itertools import permutations
 
 import pytest
 
@@ -28,9 +29,9 @@ def _book(count=40, *, shops=SHOPS, still=False, start="50000.00", step=timedelt
     return rows
 
 
-def _file(name, own, rows, *, serial=None, day=False, balance=True, counter=True):
+def _file(name, own, rows, *, serial=None, day=False, balance=True, counter=True, holder="甲"):
     head = ["交易时间", "本方账号", "本方户名"] + ["对方账号"] * counter + ["收付标志", "交易金额"] + ["余额"] * balance + ["币种"] + ["交易流水号"] * bool(serial)
-    lines = [[f"{when:%Y-%m-%d}" if day else f"{when:%Y-%m-%d %H:%M:%S}", own, "甲"] + [other] * counter + [side, amount]
+    lines = [[f"{when:%Y-%m-%d}" if day else f"{when:%Y-%m-%d %H:%M:%S}", own, holder] + [other] * counter + [side, amount]
              + [left] * balance + ["CNY"] + [f"{serial}{number:07d}"] * bool(serial)
              for number, (when, side, amount, left, other) in enumerate(rows)]
     return name, ("\n".join(",".join(line) for line in [head, *lines]) + "\n").encode()
@@ -109,3 +110,51 @@ def test_days_and_times_that_show_less_count_and_are_asked(client, make_case, ro
     _import(client, case, _file("days.csv", ACCOUNT, rows, day=True, **extra), _file("times.csv", ACCOUNT, rows, **extra))
     assert (counted(client, case), _asked(case)) == ((2 * len(rows), _sum(rows * 2)), len(rows))
     assert same_side_pairs.rebuild(case) is False
+
+
+def _listed(rows, *, serial=None, own=ACCOUNT):
+    """The same payments in a table of payers and payees, which names no own account and prints no balance."""
+    head = ["交易时间", "付款方账号", "付款方户名", "收款方账号", "收款方户名", "交易金额", "币种"] + ["交易流水号"] * bool(serial)
+    lines = [[f"{when:%Y-%m-%d %H:%M:%S}", *((other, "丁", own, "甲") if side == "进" else (own, "甲", other, "丁")), amount, "CNY"]
+             + [f"{serial}{number:07d}"] * bool(serial) for number, (when, side, amount, _, other) in enumerate(rows)]
+    return "listed.csv", ("\n".join(",".join(line) for line in [head, *lines]) + "\n").encode()
+
+
+@pytest.mark.parametrize("order", list(permutations(range(3))), ids=str)
+def test_a_table_of_payers_and_payees_and_the_books_of_both_count_each_payment_once(client, make_case, order):
+    """Six payments, two of them to an account whose own book books them two seconds later: whatever comes first,
+    they are six beside two of that account's own, and what stays after a withdrawal is counted from its own rows."""
+    case, rows = make_case("SYN payers and payees"), _book(6)
+    paid = [(when + timedelta(seconds=2), "进", amount, ACCOUNT) for when, side, amount, _, other in rows if side == "出" and other == SHOPS[2]]
+    received, balance = [], Decimal("7000.00")
+    for when, side, amount, other in [(rows[0][0] - timedelta(hours=3), "进", "11.00", SHOPS[4]), *paid,
+                                      (rows[-1][0] + timedelta(hours=9), "出", "5.00", SHOPS[4])]:
+        balance += Decimal(amount) if side == "进" else -Decimal(amount)
+        received.append((when, side, amount, f"{balance:.2f}", other))
+    assert paid
+    every = _sum([*rows, received[0], received[-1]])
+    files = [_listed(rows), _file("payer.csv", ACCOUNT, rows), _file("payee.csv", SHOPS[2], received, holder="丁")]
+    batches = dict(zip(order, _import(client, case, *(files[place] for place in order))))
+    assert counted(client, case) == (8, every)
+    assert client.delete(f"/api/batches/{batches[0]}", params={"case_id": case}).status_code == 200
+    assert counted(client, case) == (8, every)
+    assert client.delete(f"/api/batches/{batches[1]}", params={"case_id": case}).status_code == 200
+    assert counted(client, case) == (len(received), _sum(received))
+
+
+@pytest.mark.parametrize("turned", [False, True], ids=["table first", "book first"])
+def test_payments_alike_are_matched_by_their_count(client, make_case, turned):
+    """The table lists one payment of 25.00 three times, the book twice: three payments."""
+    case, [row, *_] = make_case("SYN payments alike"), _book(1)
+    book = [row, (*row[:3], f"{Decimal(row[3]) + Decimal(row[2]):.2f}", row[4])]
+    files = [_listed([row] * 3), _file("book.csv", ACCOUNT, book)]
+    _import(client, case, *(files[::-1] if turned else files))
+    assert counted(client, case) == (3, _sum([row] * 3))
+
+
+@pytest.mark.parametrize("turned", [False, True], ids=["table first", "book first"])
+def test_a_table_and_a_book_that_number_a_payment_otherwise_state_two(client, make_case, turned):
+    case, rows = make_case("SYN payments numbered"), _book(6)
+    files = [_listed(rows, serial="N"), _file("book.csv", ACCOUNT, rows, serial="M")]
+    _import(client, case, *(files[::-1] if turned else files))
+    assert counted(client, case) == (12, _sum(rows * 2))
