@@ -229,8 +229,7 @@ def own_record(case_id, account, anchor):
         if own["currency"] == anchor["currency"] and all(
                 (own[end] == account) == (anchor[end] == account) for end in ("payer_account", "payee_account")):
             return own, True
-    return anchor, not rows and not db.q_raw(
-        f"select 1 from {flows} where case_id=? and self_account=? limit 1", [case_id, account])
+    return anchor, not rows and not _keeps_ledger(case_id, account)
 
 
 def neighbors(case_id, account, anchor, direction, count, *, own_entry=...):
@@ -747,8 +746,9 @@ def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount, *, ba
 
 
 def _keeps_ledger(case_id, account):
-    """Whether the case holds records of the account's own ledger (its own column names it)."""
-    return bool(db.q_raw("select 1 from flows where case_id=? and self_account=? limit 1", [case_id, account]))
+    """Whether the case holds records of the account's own ledger (its own column names it, however it is written)."""
+    return _once(("keeps", case_id, account), lambda: bool(db.q_raw(
+        f"select 1 from {_flows(case_id, account)} where case_id=? and self_account=? limit 1", [case_id, account])))
 
 
 def _retained_until(ledger, anchor_span):
@@ -791,8 +791,6 @@ def _retained_until(ledger, anchor_span):
     if not db.q_raw(f"select 1 from flows f where f.case_id=? and f.id=? and {_NOT_THE_ANCHOR}",
                     [case_id, debit["id"], anchor["id"], case_id, anchor["id"], case_id, anchor["id"]]):
         return None
-    # Records with no own column stand beside the anchor's own ledger even where its file spells the number otherwise
-    # than they do (_keeps_ledger compares the spellings, and ledger.others follows it).
     others = ledger.others if ledger.others is not None and _keeps_ledger(case_id, account) else _once(
         ("others", case_id, account, ledger.currency), lambda: _other_ledger_rows(
             case_id, account, {"currency": ledger.currency}, None, None, [], None, bare=True))

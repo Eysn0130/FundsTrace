@@ -2164,6 +2164,15 @@ def auto_verify(case_id, flow_ids, anchors=None):
     rows = {row["id"]: row for row in db.q(
         "select * from effective_visible_flows where case_id=? and id in (select unnest(?::bigint[]))",
         [case_id, sorted({*ids, *map(int, anchors.values())})])}
+    # A step is read from the own ledger's record of its anchor, which writes the account as the destination does.
+    read_from = {key: int(anchor) for key, anchor in anchors.items()}
+    for key, anchor in read_from.items():
+        account = (rows.get(key) or {}).get("self_account")
+        if account and anchor in rows:
+            read_from[key] = int(ledger_navigation.own_record(case_id, account, rows[anchor])[0]["id"])
+    if unread := sorted(set(read_from.values()) - rows.keys()):
+        rows.update((row["id"], row) for row in db.q(
+            "select * from effective_visible_flows where case_id=? and id in (select unnest(?::bigint[]))", [case_id, unread]))
     locators = {}
     for item in _locators(case_id, ids, include_ledger=True, every_source=True):
         if item["flow_id"] not in locators and item["disposition"] in {"imported", "duplicate"} and item["suffix"]:
@@ -2178,8 +2187,7 @@ def auto_verify(case_id, flow_ids, anchors=None):
             receipts[flow_id] = _verification_receipt(revision, flow_id, "insufficient", "original_unavailable", automatic=True,
                                                       anchor_id=anchors.get(flow_id), record=identities.get(flow_id))
     for (source_id, _member), member_ids in members.items():
-        shared = {key: _shared_account(rows.get(key), rows.get(int(anchors[key])) if key in anchors else None)
-                  for key in member_ids}
+        shared = {key: _shared_account(rows.get(key), rows.get(read_from.get(key))) for key in member_ids}
         receipts.update(_member_verdicts(case_id, source_id, [(rows[key], locators[key]) for key in member_ids],
                                          revision, anchors, shared))
     earlier = _stored(case_id, ids)

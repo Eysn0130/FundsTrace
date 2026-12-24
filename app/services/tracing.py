@@ -1064,9 +1064,10 @@ def _catch_up(case_id, *, report=True):
 # What a step reads of a record beside its written facts: its ends, its clock, what it is counted with, and the
 # original rows that state it (their precision and order).
 _STANDING = """select f.id,f.self_account,f.payer_account,f.payee_account,f.trade_time_utc,cast(f.trade_time as varchar) trade_time,
-        m.kept_id,p.rule='mutual_group' grouped,e.event_id,coalesce(l.links,0) links
+        m.kept_id,s.kept_id own_kept,p.rule='mutual_group' grouped,e.event_id,coalesce(l.links,0) links
     from {flows} f left join fact_fold_members m on m.case_id=? and m.flow_id=f.id
     left join mirror_pairs p on p.case_id=m.case_id and p.flow_id=f.id
+    left join same_side_folds s on s.case_id=m.case_id and s.flow_id=f.id
     left join (select flow_id,sum(hash(source_id,source_row,disposition)) links from flow_sources
                where case_id=? group by flow_id) l on l.flow_id=f.id
     left join event_members e on e.case_id=? and e.flow_id=f.id and e.status='confirmed'
@@ -1077,7 +1078,7 @@ _STANDING = """select f.id,f.self_account,f.payer_account,f.payee_account,f.trad
 def _kept_ledgers(case_id, accounts):
     """Those with records of their own ledger. Records with no own column are the ledger of the others only
     (``ledger_navigation._keeps_ledger``): with its first own record, or without its last, an account's changes whole."""
-    return {row["self_account"] for row in db.q_raw("""select distinct self_account from flows
+    return {row["self_account"] for row in db.q_raw(f"""select distinct self_account from {db.case_flows(case_id)} f
         where case_id=? and self_account in (select unnest(?::varchar[]))""", [case_id, accounts])}
 
 
