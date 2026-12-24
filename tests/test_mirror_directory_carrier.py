@@ -336,3 +336,32 @@ def test_unscoped_claim_needs_a_usable_mention_even_without_a_reciprocal_pair(
         limited.setattr(database, "q_raw", bounded)
         assert mirror_relations.ledger_claims(cid) == ({}, {})
     assert "SYN-B-0002" in mirror_relations.ledger_claims(other)[1]
+
+
+@pytest.mark.parametrize("one", [True, False])
+def test_the_names_of_one_number_are_told_apart_only_by_a_person(one):
+    """A product's name states no holder; the brackets behind it may, and a name of a product's letters is a name."""
+    from app.mirror_relations import _apart, _one_holder
+    alike = [("甲", "定期一本通"), ("甲", "7天通知存款"), ("甲", "子账户"), ("甲", "不详"), ("甲", "本人"), ("甲", "甲活期"), ("甲", "甲（活期）"),
+             ("李四", "理财产品（李四）"), ("天一", "理财产品（天一）"), ("李四", "定期（一年）"), ("李四", "理财产品（A款）"),
+             ("李四", "定期一本通（东城支行）"), ("张三", "张*"),
+             ("李四", "定期存款（自动转存）"), ("李四", "理财产品（赎回）"), ("李四", "定期存款（0001）"), ("李四", "定期存款（2024年1月1日）"),
+             ("李四", "定期存款（人民币）（一年）"), ("李四", "大额存单（3年）（李四）"), ("李四（东城支行）", "李四活期（一年）"),
+             ("合成中心（有限合伙）", "合成中心（有限合伙）定期存款（一年）")]
+    other = [("甲", "三一"), ("甲", "12345"), ("甲", "丙活期"), ("张三", "理财产品（李四）"), ("三一", "理财产品（天一）"), ("李*", "王*"),
+             ("甲", "合成财富理财合伙企业（有限合伙）"), ("合成公司（甲店）", "合成公司（乙店）活期")]
+    wrong = [names for names in (alike if one else other) if _one_holder(names) is not one or _apart(*names) is not _apart(*names[::-1])]
+    assert not wrong
+    assert not _one_holder(["定期"])
+
+
+def test_a_product_that_names_the_holder_in_brackets_keeps_a_proved_payment_one(client, make_case):
+    """100.00 written by both ledgers under one clearing reference, and 30.00 the payer's ledger alone writes."""
+    head = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,交易币种,交易流水号,参考号机构,参考号渠道,参考号业务域,跨账簿事件参考号\n"
+    ours, theirs = "SYN-A-0001,甲", "SYN-B-0002,李四"
+    cid = make_case("Synthetic product naming its holder")
+    register(client, cid, ("a.csv", (head + f"2041-01-05 10:00:00,{ours},{theirs},借,100.00,CNY,S1,SYN-BANK,CLR,PAY,R1\n"
+                                     f"2041-01-08 10:00:00,{ours},SYN-B-0002,理财产品（李四）,借,30.00,CNY,S2,,,,\n").encode()))
+    register(client, cid, ("b.csv", (head + f"2041-01-05 10:00:05,{theirs},{ours},贷,100.00,CNY,S3,SYN-BANK,CLR,PAY,R1\n").encode()))
+    stats = client.get("/api/stats", params={"case_id": cid}).json()
+    assert (stats["flows"], stats["amount_totals"]) == (2, [{"currency": "CNY", "amount": "130.00"}])

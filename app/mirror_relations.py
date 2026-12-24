@@ -4,6 +4,7 @@ Only the mirror rules see these coordinates. The original endpoint IDs and
 each book's own account remain the keys of the graph and the balance chain.
 """
 import re
+import unicodedata
 
 from . import account_identity, account_keys, counterparty, db, table_import, table_mapping
 
@@ -25,10 +26,15 @@ def _plain_accounts(case_id):
 
 
 # What a bank prints for its own product where a holder's name goes, and the words such a line adds to it.
-_PRODUCT = "通知存款|结构性存款|大额存单|一本通|零存整取|整存整取|整存零取|存本取息|定期|活期|存款|存单|存折|理财"
-_BESIDE = ("账[户号]|子账[户号]|产品|储蓄|个人|人民币|本金|利息|智能|协定|约定|自动|到期|[存转][入出]|支取|购买|申购|赎回|转存|开户|销户"
-           "|[0-9一二三四五六七八九十个年月日天期号]|[-_/·,，:：]")
+_PRODUCT = "通知存款|结构性存款|大额存单|一本通|零存整取|整存整取|整存零取|存本取息|定期|活期|存款|存单|存折|理财|子账[户号]|储蓄"
+_WORDS = ("账[户号]|产品|个人|人民币|美元|本金|利息|本息|智能|协定|约定|自动|到期|[存转][入出]|支取|购买|申购|赎回|转存|开户|销户"
+          "|(?:非)?保本|稳健|基本户|半年")
+_BESIDE = rf"{_WORDS}|[0-9一二三四五六七八九十个年月日天期号]|[-_/·,，:：]"
 _PRODUCT_LINE = re.compile(rf"(?:{_BESIDE})*(?:{_PRODUCT})(?:{_PRODUCT}|{_BESIDE})*")
+# What the brackets behind a product's name add to it: a number, a term, words of the product, its kind or
+# branch. A note of single such letters alone (``天一``) may be a person's name.
+_PRODUCT_NOTE = re.compile(rf"(?=.*(?:[0-9]|{_WORDS}|{_PRODUCT}))(?:{_PRODUCT}|{_BESIDE})+"
+                           r"|[一二三四五六七八九十两]+(?:年|个?月|天|日)期?|.+(?:款|型|支行|分行|银行)")
 # The holder himself, or no holder, in words.
 _NOBODY = re.compile(r"本人(?:账[户号])?|自己|现金")
 
@@ -38,13 +44,21 @@ def _clear_ends(name):
     return name[:name.index("*")], name[name.rindex("*") + 1:]
 
 
+def _written(name):
+    """A stated name without its brackets, and what these say beside a product's own words."""
+    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", name)).casefold()
+    return account_identity.holder(name)[0], [note for note in account_identity.bracketed(text)
+                                              if note and not _PRODUCT_NOTE.fullmatch(note)]
+
+
 def _apart(one, other):
     """Whether two stated names are two holders'."""
-    (left, _), (right, _) = account_identity.holder(one), account_identity.holder(other)
+    (left, notes), (right, other_notes) = _written(one), _written(other)
     if account_identity.names_apart({one}, {other}):
-        # The holder's name with his product's behind it (``甲活期``) is his.
+        # The holder's name with his product's behind it (``甲活期``) is his, unless the brackets tell two apart.
         short, long = sorted((left, right), key=len)
-        return not (short and long.startswith(short) and _PRODUCT_LINE.fullmatch(long[len(short):]))
+        return not (short and long.startswith(short) and _PRODUCT_LINE.fullmatch(long[len(short):])
+                    and (not notes or not other_notes or notes == other_notes))
     one, other = left, right
     if "*" not in one or "*" not in other:
         return False
@@ -62,11 +76,13 @@ def _one_holder(names):
     """
     held = []
     for name in sorted(names):
-        # A name that stands in the brackets beside a product is one.
-        written, note = account_identity.holder(name)
-        nobody = not written.strip("*") or _NOBODY.fullmatch(written) or (
-            _PRODUCT_LINE.fullmatch(written) and re.fullmatch(rf"(?:{_PRODUCT}|{_BESIDE})*", note))
-        if counterparty.given(name, name=True) and not nobody:
+        written, notes = _written(name)
+        if _PRODUCT_LINE.fullmatch(written):
+            # Behind a product's name the brackets may name its holder (``理财产品（李四）``).
+            if not notes:
+                continue
+            written = name = "".join(notes)
+        if counterparty.given(name, name=True) and written.strip("*") and not _NOBODY.fullmatch(written):
             held.append(name)
     return bool(held) and not any(_apart(one, other) for at, one in enumerate(held) for other in held[:at])
 
