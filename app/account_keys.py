@@ -51,28 +51,9 @@ FULL_DIGITS = 8
 
 @lru_cache(maxsize=65536)
 def full_number(value):
-    """The digits of a whole account number written plain or in groups, else ``value`` as written.
-
-    A last group of one or two digits, unless the others are fours, may be a sequence or subaccount number
-    of its own (6222000011112222-1): alone it is kept as written."""
+    """The digits of a whole account number however it is split, else ``value`` as written."""
     key = spelling_key(value)
-    if key is None or key == value or not _whole_digits(key):
-        return value
-    groups = [len(group) for group in _DECORATION.split(_unwrapped(value)) if group]
-    return key if groups[-1] >= 3 or set(groups[:-1]) <= {4} else value
-
-
-def short_tails(case_id):
-    """``{spelling: number}`` for the numbers ``full_number`` keeps for their short last group although the
-    case writes their digits another way, too."""
-    found = defaultdict(set)
-    for row in db.q_raw("""with written as materialized (select distinct unnest([payer_account,payee_account,self_account]) raw from flows where case_id=?),
-                keyed as (select raw,regexp_replace(raw,'[^0-9]','','g') digits from written)
-            select raw from keyed where digits in (select digits from keyed where length(digits)>=? group by digits having count(*)>1)""",
-                        [case_id, FULL_DIGITS]):
-        if (key := spelling_key(row["raw"])) is not None and _whole_digits(key):
-            found[key].add(row["raw"])
-    return {raw: key for key, members in found.items() for raw in members if len(members) > 1 and raw != key and full_number(raw) == raw}
+    return key if key is not None and _whole_digits(key) else value
 
 
 def _whole_digits(key):

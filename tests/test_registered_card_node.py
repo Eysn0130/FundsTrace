@@ -1,5 +1,6 @@
 """A card that the account register gives to one account is that account's node, also where a record writes it
 in a column of counterparty accounts: every view is the same as if the record had written the account."""
+import json
 from decimal import Decimal
 
 import pytest
@@ -91,21 +92,23 @@ def test_the_card_is_its_own_node_while_nothing_or_two_accounts_claim_it(client,
     assert withdraw(client, cid, held) == 200 and _facts(client, cid) == apart
 
 
-def test_a_register_that_comes_after_the_trace_decides_the_step_again(client, make_case):
-    """The step stopped at the card: nothing left it. The register names the ledger that paid on, and its
-    withdrawal takes the step off again."""
-    cid = make_case("SYN card traced")
-    for book in (_payer(CARD), _ledger("own.csv", OWN, ("10:05:00", RIGHT, "借", "10.25", "0.00"))):
-        register(client, cid, book)
-    rows = listing(client, cid)["items"]
-    [payment] = [int(row["id"]) for row in rows if row["trade_time"].endswith("10:00:00")]
-    [onward] = [int(row["id"]) for row in rows if row["trade_time"].endswith("10:05:00")]
-    client.post("/api/main-accounts", json={"case_id": cid, "account": CARD})
-    assert trace(client, cid, payment)["picked_ids"] == []
-    def drawn():
-        graph = client.get("/api/graph", params={"case_id": cid}).json()
-        return any(onward in map(int, edge["ids"]) for edge in graph["edges"])
-    assert not drawn()
-    held = _registered(client, cid)
-    assert drawn()
-    assert withdraw(client, cid, held) == 200 and not drawn()
+def test_a_register_that_comes_after_the_trace_decides_the_step_again(client, database, make_case):
+    """The step stopped at the card: nothing left it. The register names the ledger that paid on, so the step asks
+    about that payment, as it does where the payment writes the account; the register's withdrawal takes it back."""
+    asked = {}
+    for number in (OWN, CARD):
+        cid = make_case(f"SYN card traced {number}")
+        for book in (_payer(number), BOOK):
+            register(client, cid, book)
+        rows = {row["trade_time"][-8:]: int(row["id"]) for row in listing(client, cid)["items"]}
+        client.post("/api/main-accounts", json={"case_id": cid, "account": number})
+        trace(client, cid, rows["10:00:00"])
+
+        def pending():
+            return [(row["reason"], json.loads(row["candidate_ids"]) == [rows["10:05:00"]]) for row in database.q_raw(
+                "select reason,candidate_ids from trace_pending where case_id=?", [cid])]
+        before = pending()
+        held = _registered(client, cid)
+        asked[number] = pending()
+        assert withdraw(client, cid, held) == 200 and pending() == before
+    assert before == [] and asked[CARD] == asked[OWN] == [("order_unknown", True)]

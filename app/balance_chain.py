@@ -994,7 +994,9 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
 
     # Within one precision both ends of the intervals are in the same order. Index each
     # separately so a single date-only record never forces every search to scan a whole day.
-    timelines, intervals = {}, defaultdict(lambda: defaultdict(list))
+    timelines, intervals = {}, _Movements(lambda: defaultdict(list))
+    intervals.cards = _claimed_cards(case_id, {end for rows in books.values() for row in rows
+                                               for end in (row["payer_account"], row["payee_account"]) if end})
     for (key, basis), records in books.items():
         if copies:
             records = [row for row in records if row["id"] not in copies]
@@ -1029,8 +1031,29 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
     return timelines, intervals, undated, withheld, reach
 
 
+class _Movements(defaultdict):
+    """The movements of each ledger by clock, and ``cards``: {card that keeps a node of its own: the accounts
+    the case's register or records say it belongs to}."""
+
+    def alike(self, left, right):
+        """Whether two ends may be one account: the same, or a card and an account it is stated for."""
+        return left == right or right in self.cards.get(left, ()) or left in self.cards.get(right, ())
+
+
+def _claimed_cards(case_id, ends):
+    from . import db
+    found = defaultdict(set)
+    for row in db.q_raw("""with claims as (select card,account from card_accounts where case_id=? and card<>account
+                and card in (select unnest(?::varchar[])))
+            select card,account from claims union select c.card,e.entity_id from claims c
+            join resolution_entities e on e.case_id=? and e.account_number=c.account""", [case_id, sorted(ends), case_id]):
+        found[row["card"]].add(row["account"])
+    return dict(found)
+
+
 def _missing_movements(key, start, end, rows, intervals, reserved):
     """Other books recording a movement in the proof window need a possible booking here.
+    An own row that writes the other book's card books that book's movement, though the card is no one's node.
     The window already includes W3's tolerance. Its two neighbours test the balance links only:
     a later gap beyond this window may affect a subsequent trace but not this pair."""
     from bisect import bisect_left, bisect_right
@@ -1074,16 +1097,22 @@ def _missing_movements(key, start, end, rows, intervals, reserved):
     # Swapping it with a later-ending match leaves the latter available to every later deadline.
     for slots in own.values():
         slots.sort(key=lambda span: span[1], reverse=True)
-    for low, high, transfer in sorted(required, key=lambda item: item[1]):
-        slots = own[transfer]
+    def booked(slots, low, high):
         for index in reversed(range(len(slots))):
             left, right = slots[index]
             if left <= high and low <= right:
                 slots.pop(index)
-                break
-        else:
-            return True
-    return False
+                return True
+        return False
+
+    required.sort(key=lambda item: item[1])
+    # The rows that write the same ends first: what a card may stand for takes only what they leave.
+    open_ = [item for item in required if not booked(own[item[2]], *item[:2])]
+    if not open_ or not intervals.cards:
+        return bool(open_)
+    return any(not any(movement[2] == transfer[2] and movement != transfer
+                       and all(map(intervals.alike, movement[:2], transfer[:2])) and booked(slots, low, high)
+                       for movement, slots in list(own.items())) for low, high, transfer in open_)
 
 
 def _paying(row):
