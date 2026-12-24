@@ -162,3 +162,10 @@ def pytest_sessionfinish(session, exitstatus):
             db._con.close()
             db._con = None
     _sandbox.cleanup()
+
+
+@pytest.fixture(params=[1, 0], ids=["account alone", "case whole"])
+def read_from(request, monkeypatch):
+    """An account's records are read alone, or with the whole case where it holds much of it: the answers are the same."""
+    from app import scoped_flows
+    monkeypatch.setattr(scoped_flows, "LARGEST_SHARE", request.param)

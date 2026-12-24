@@ -684,7 +684,8 @@ def _closed_blocks(case_id, rows):
     if not span or len(span) != 4:
         return False
     ordered = db.q_raw("select * from effective_visible_flows_among(?,?) order by trade_time", [case_id, list(span)])
-    if len(ordered) != 4 or [r["id"] for r in ordered[1:3]] != [credit["id"], debit["id"]]:
+    if (len(ordered) != 4 or [r["id"] for r in ordered[1:3]] != [credit["id"], debit["id"]]
+            or ledger_navigation.told_by_balances(case_id, account, ordered)):
         return False
     # A credit ending at zero came from a negative balance. Neither an
     # overdraft nor a default currency is evidence for a bookend.
@@ -743,8 +744,7 @@ def _rebuilt(case_id, rows, interval):
     if (set(interval["reasons"]) - _BALANCES_ANSWER or not interval["rows"] or not interval.get("clocks_read", True)
             or any(row["trade_time"] is None for row in rows)):
         return
-    index = ledger_navigation._once(("movements", case_id, account, currency),
-                                    lambda: balance_chain._movement_index(case_id, {key}))
+    index = ledger_navigation._movements(case_id, key)
     kept = ledger_navigation._once("rebuilt", dict)
     timelines, reach = index[0], index[4]
     records, ids, written = timelines[key][1] if key in timelines else [], [row["id"] for row in rows], [row["trade_time"] for row in rows]
@@ -778,7 +778,7 @@ def _rebuilt(case_id, rows, interval):
     prior = ledger.proofs[ids[0]].prior
     keys = {prior, *span.keys, *(row_id for row_id, clock in clocks.items() if spent < clock[0] <= high)}
     beside = [row for row in records if row["id"] in keys]
-    if len(beside) != len(keys) or any(
+    if len(beside) != len(keys) or ledger_navigation.told_by_balances(case_id, account, beside) or any(
             row["balance"] is None or min(row["balance"], *(row["balance"] - move for move in balance_chain._moves(row))) < 0 for row in beside):
         return
     followers = [row_id for row_id in keys - {prior, *ids} if ledger.proofs[row_id].prior == order[-1]]
@@ -845,7 +845,8 @@ def _assess(case_id, rows, verdicts, peers=None):
         return None, "部分原行缺少记账时刻"
     if not reason:
         closed = balance_chain.closed_rows(case_id, account, anchor["currency"], min(times), max(times), after=False)
-        if (not closed or [str(row["id"]) for row in closed[-len(ids):]] != order) and (
+        if (not closed or [str(row["id"]) for row in closed[-len(ids):]] != order
+                or ledger_navigation.told_by_balances(case_id, account, closed)) and (
                 share_only or not _closed_blocks(case_id, rows)):
             reason = "从入账前一笔到末笔候选出账的余额衔接或原行顺序未通过核对"
     if reason:

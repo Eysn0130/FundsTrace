@@ -66,6 +66,7 @@ _PRINTED = {
 }
 
 
+@pytest.mark.usefixtures("read_from")
 @pytest.mark.parametrize("printed", _PRINTED.values(), ids=_PRINTED)
 def test_mixed_money_is_bounded_whatever_the_print(client, make_case, printed):
     """10.00 before the credit: of the 50.03 paid out at least 40.03 is its own."""
@@ -89,6 +90,31 @@ def test_an_account_empty_before_the_credit_names_its_destinations(client, make_
     step = _step(client, cid, anchor)
     assert (step["status"], step["rule"], step["proof"]["certain"]) == ("proven", "verified_balance_route", "50.03")
     assert set(graph(client, cid)["tracked_ids"]) == {int(anchor), *map(int, paid)} and not graph(client, cid)["trace_pending"]
+
+
+@pytest.mark.usefixtures("read_from")
+@pytest.mark.parametrize("told", [None, 1, 3, 4], ids=["none", "before", "first", "second"])
+def test_a_payment_the_balances_gave_its_way_bounds_nothing(client, make_case, told):
+    """Marked as money in and written with a minus: only the balances tell that it left, and a row the ledger lacks
+    may have turned it. It may be the record before the shares or one of them."""
+    from app import balance_chain
+    rows = [(DAY + "07:00:00", E, "进", "1.00"), EMPTIED, CREDIT, FIRST, SECOND, AFTER]
+    if told is not None:
+        rows[told] = (*rows[told][:2], "进", "-" + rows[told][3])
+    cid, ids, _ = _case(client, make_case, _files("10.00", [rows[place] for place in (4, 0, 5, 3, 1, 2)], rows=rows))
+    assert len(balance_chain.read_from_balances(cid)) == (told is not None)
+    trace(client, cid, ids[B, A, "100.03"])
+    assert _range(client, cid, ids[B, A, "100.03"]) == (("40.03", "50.03") if told is None else None)
+
+
+@pytest.mark.parametrize("told", _ROWS, ids=["before", "credit", "first", "second", "after"])
+def test_so_does_any_record_of_the_shares_the_balances_told(client, make_case, monkeypatch, told):
+    from app import balance_chain
+    cid, ids, _ = _case(client, make_case, _files("9.00", [SECOND, BEFORE, AFTER, FIRST, CREDIT]))
+    [flow] = [int(value) for key, value in ids.items() if key[2] == told[3]]
+    monkeypatch.setattr(balance_chain, "read_from_balances", lambda *_: {flow})
+    trace(client, cid, ids[B, A, "100.03"])
+    assert _range(client, cid, ids[B, A, "100.03"]) is None
 
 
 def test_two_payments_of_one_moment_stand_as_their_balances_say(client, make_case):

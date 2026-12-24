@@ -60,6 +60,7 @@ def test_the_kept_one_of_a_repeated_own_record_is_read(client, make_case):
     assert ledger_navigation.own_record(cid, A, theirs)[0]["id"] == own[1]["id"]
 
 
+@pytest.mark.usefixtures("read_from")
 def test_the_balances_of_the_own_ledger_answer_a_step_started_from_the_other(client, make_case):
     """Mixed money: the range is the same from either record."""
     rows = [("2026-05-19 08:00:00", E, "出", "1.00", "50.00"), ("2026-05-21 09:00:00", B, "进", "100.00", "150.00"),

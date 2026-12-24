@@ -262,6 +262,7 @@ def test_a_source_that_says_whose_a_number_is_changes_the_steps_of_records_alrea
         assert canvas(client, database, first)[0] == []
 
 
+@pytest.mark.usefixtures("read_from")
 @pytest.mark.parametrize("withdrawn", [False, True])
 def test_a_card_that_becomes_another_accounts_has_its_steps_read_in_that_ledger(client, database, make_case, withdrawn):
     """Only the card's ledger is traced: 100 in, 100 to D. A file of other days says the card is C's, whose own

@@ -586,6 +586,7 @@ def test_many_credits_of_one_second_are_read_by_their_balances(client, make_case
     assert _step(client, cid, anchor)["rule"] == ("window_empty" if missing else "retained_until")
 
 
+@pytest.mark.usefixtures("read_from")
 @pytest.mark.parametrize("rows,clock", [
     ([("00:00:10", E, "出", "1.00", "99.00"), ("00:00:30", B, "进", "100.00", "199.00"), ("10:00:00", D, "出", "100.00", "99.00")],
      "2026-05-18 23:59:30"),
@@ -1029,3 +1030,113 @@ def test_an_archive_with_something_else_in_it_is_traced(client, make_case):
     imported(client, cid, statement(D, ("2026-03-01 08:00:00", E, "进", "7.00")), "d.csv")
     settled(client, cid)
     assert not graph(client, cid)["trace_stale"] and len(graph(client, cid)["tracked_ids"]) == 2
+
+
+@pytest.mark.parametrize("told", [False, True])
+def test_a_direction_the_balances_gave_proves_no_ledger_whole(client, make_case, told):
+    """C's 30.00 is marked out and written negative. Read by the balance as money in, it may as well have left while
+    60.00 the file lacks came in; then not all of B's 100.00 was there until D was paid."""
+    cid = make_case("SYN told by balances")
+    imported(client, cid, _dated_book(
+        ("2026-05-19 08:00:00", E, "出", "1.00", "99.00"), ("2026-05-19 09:00:00", B, "进", "100.00", "199.00"),
+        ("2026-05-19 10:00:00", C, *(("出", "-30.00") if told else ("进", "30.00")), "229.00"), ("2026-05-19 11:00:00", D, "出", "77.00", "152.00"),
+        ("2026-05-19 12:00:00", E, "出", "1.00", "151.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    from app import balance_chain
+    ids = rows_by(client, cid)
+    assert (int(ids[C, A, "30.00"]) in balance_chain.read_from_balances(cid)) == told
+    rule = trace(client, cid, int(ids[B, A, "100.00"]))["decision"]["rule"]
+    assert (rule == "retained_until") == (not told)
+
+
+@pytest.mark.parametrize("told", [False, True])
+def test_a_direction_the_balances_gave_neither_shares_nor_orders(client, make_case, monkeypatch, model_path, told):  # noqa: F811
+    """The same of the shares of B's 100.00 in two payments, and of which came first of two receipts of one second."""
+    from app import balance_chain
+    from app.services.decisions import trace_route
+    monkeypatch.setattr(trace_route, "MODEL_PATH", False)
+    out = ("进", "-30.00") if told else ("出", "30.00")
+    shared, ordered = make_case("SYN told shares"), make_case("SYN told order")
+    imported(client, shared, _dated_book(
+        ("2026-05-19 08:00:00", E, "进", "10.00", "10.00"), ("2026-05-19 09:00:00", B, "进", "100.00", "110.00"),
+        ("2026-05-19 10:00:00", C, *out, "80.00"), ("2026-05-19 11:00:00", D, "出", "20.00", "60.00"),
+        ("2026-05-19 12:00:00", E, "进", "5.00", "65.00")), "a.csv")
+    imported(client, ordered, _dated_book(
+        ("2026-05-19 07:00:00", E, "进", "9.00", "129.00"), ("2026-05-19 08:00:00", C, *out, "99.00"), ("2026-05-19 09:00:00", B, "进", "100.00", "249.00"),
+        ("2026-05-19 09:00:00", C, "进", "50.00", "149.00"), ("2026-05-19 11:00:00", D, "出", "100.00", "149.00"),
+        ("2026-05-19 12:00:00", E, "进", "5.00", "154.00")), "a.csv")
+    for cid in (shared, ordered):
+        client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+        ids = rows_by(client, cid)
+        trace(client, cid, int(ids[B, A, "100.00"]))
+        assert (int(ids[A, C, "30.00"]) in balance_chain.read_from_balances(cid)) == told
+    assert ("proof" in _step(client, shared, rows_by(client, shared)[B, A, "100.00"])) == (not told)
+    assert (len(graph(client, ordered)["tracked_ids"]) == 2) == (not told)
+
+
+@pytest.mark.parametrize("told", [False, True])
+def test_the_card_gives_no_share_by_a_direction_the_balances_gave(client, make_case, told):
+    from test_trace_review import review
+    cid = make_case("SYN told card")
+    imported(client, cid, _dated_book(
+        ("2026-05-19 07:00:00", E, "进", "30.00", "30.00"), ("2026-05-19 08:00:00", E, "出", "30.00", "0.00"),
+        ("2026-05-19 09:00:00", B, "进", "100.00", "100.00"), ("2026-05-19 10:00:00", C, *(("进", "-30.00") if told else ("出", "30.00")), "70.00"),
+        ("2026-05-19 11:00:00", D, "出", "70.00", "0.00"), ("2026-05-19 12:00:00", E, "进", "5.00", "5.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    anchor = rows_by(client, cid)[B, A, "100.00"]
+    trace(client, cid, int(anchor))
+    clues = [item["evidence"] for item in review(client, cid, anchor, x=5)["suggestions"]["targets"] if item["account"] == D]
+    assert clues
+    for clue in clues:
+        assert (clue["conditional_group_share"] is None) == told and ("全部来自" in clue["judgment"]) == (not told)
+
+
+@pytest.mark.parametrize("minus", ["", "-"])
+def test_a_ledger_that_writes_every_payment_with_a_minus_states_its_ways(client, make_case, minus):
+    cid = make_case("SYN minus is out")
+    imported(client, cid, _dated_book(
+        ("2026-05-19 08:00:00", E, "出", minus + "1.00", "99.00"), ("2026-05-19 09:00:00", B, "进", "100.00", "199.00"),
+        ("2026-05-19 10:00:00", C, "进", "50.00", "249.00"), ("2026-05-19 11:00:00", D, "出", minus + "120.00", "129.00"),
+        ("2026-05-19 12:00:00", E, "出", minus + "1.00", "128.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    assert trace(client, cid, int(rows_by(client, cid)[B, A, "100.00"]))["decision"]["rule"] == "retained_until"
+
+
+def test_a_receipt_written_with_a_minus_among_such_payments_is_still_told_by_the_balances(client, make_case):
+    from test_trace_review import review
+    cid = make_case("SYN minus on a receipt")
+    imported(client, cid, _dated_book(
+        ("2026-05-19 07:00:00", E, "进", "30.00", "30.00"), ("2026-05-19 08:00:00", E, "出", "-30.00", "0.00"),
+        ("2026-05-19 09:00:00", B, "进", "100.00", "100.00"), ("2026-05-19 10:00:00", C, "进", "-30.00", "70.00"),
+        ("2026-05-19 11:00:00", D, "出", "-70.00", "0.00"), ("2026-05-19 12:00:00", E, "进", "5.00", "5.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    found = rows_by(client, cid)
+    assert ledger_navigation._told(cid, A) == {int(found[A, C, "30.00"])}
+    trace(client, cid, int(found[B, A, "100.00"]))
+    clues = [item["evidence"] for item in review(client, cid, found[B, A, "100.00"], x=5)["suggestions"]["targets"] if item["account"] == D]
+    assert clues and all(clue["conditional_group_share"] is None and "全部来自" not in clue["judgment"] for clue in clues)
+    assert _step(client, cid, found[B, A, "100.00"])["proof"]["grade"] == "amount_match"
+
+
+def test_a_direction_the_balances_gave_is_known_under_the_account_the_case_joins(client, make_case):
+    """Two files write one account in two ways: which of its records were told is asked of the joined account."""
+    from app import balance_chain
+    cid = make_case("SYN told and joined")
+    imported(client, cid, _dated_book(("2026-06-19 09:00:00", E, "进", "3.00", "8.00"), ("2026-06-19 10:00:00", E, "出", "1.00", "7.00"),
+                                      ("2026-06-19 11:00:00", E, "出", "1.00", "6.00")), "plain.csv")
+    apart = "-".join(A[at:at + 4] for at in range(0, len(A), 4))
+    imported(client, cid, _dated_book(
+        ("2026-05-19 07:00:00", E, "进", "30.00", "30.00"), ("2026-05-19 08:00:00", E, "出", "30.00", "0.00"),
+        ("2026-05-19 09:00:00", B, "进", "100.00", "100.00"), ("2026-05-19 10:00:00", C, "进", "-30.00", "70.00"),
+        ("2026-05-19 11:00:00", D, "出", "70.00", "0.00"), ("2026-05-19 12:00:00", E, "进", "5.00", "5.00")).replace(A.encode(), apart.encode()), "a.csv")
+    packed = client.get(f"/api/cases/{cid}/export").content
+    restored = client.post("/api/cases/import", files={"file": ("told.fundcase", packed)}).json()["case_id"]
+    for case_id in (cid, restored):
+        [account] = {row["self_account"] for row in db.q_raw("select self_account from effective_flows where case_id=?", [case_id])}
+        assert len({row["self_account"] for row in db.q_raw("select self_account from flows where case_id=?", [case_id])}) == 2
+        client.post("/api/main-accounts", json={"case_id": case_id, "account": account}).raise_for_status()
+        [told] = balance_chain.read_from_balances(case_id)
+        assert ledger_navigation._told(case_id, account) == {told}
+        [anchor] = db.q_raw("select id from effective_flows where case_id=? and amount=100", [case_id])
+        trace(client, case_id, anchor["id"])
+        assert _step(client, case_id, anchor["id"])["proof"]["grade"] == "amount_match"

@@ -45,13 +45,15 @@ BATCH_STEP_LIMIT = 10
 # v22: what another ledger books is read from the account's own record of it, or not at all.
 # v23: where a heading states a time zone nobody read, neither shares within one file nor an equal amount or run
 # is settled by the written clocks.
-TRACE_POLICY = "trace-window-v23"
+# v24: a record whose way or amount only the balances tell proves no ledger whole.
+TRACE_POLICY = "trace-window-v24"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
 
 def _anchors(case_id):
-    """What to read in place of effective_flows for the anchors of the case's steps and dots alone."""
+    """What to read in place of effective_flows for the anchors of the case's steps and dots alone, once those are
+    written: an anchor with neither yet is read by its id (``effective_flows_among``)."""
     case = int(case_id)
     return (f"effective_flows_among({case},(select list(anchor_id) from (select anchor_id from trace_requests where case_id={case}"
             f" union select anchor_id from trace_pending where case_id={case})))")

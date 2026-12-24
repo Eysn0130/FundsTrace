@@ -1084,6 +1084,29 @@ def _moves(row):
     return (-amount,) if _paying(row) else (amount,)
 
 
+def read_from_balances(case_id, flow_ids=None):
+    """The records whose direction, or amount, only the balances of their ledger tell: following those balances they
+    prove no ledger whole. A row the ledger lacks may have turned the record's way, or hidden its amount.
+    Of these ``flow_ids`` only, when they are given: a large case's journal is slow to read through."""
+    from . import db, own_transfers
+    told = """(contains(r.details_json,'"balance_chain_basis"') or regexp_matches(r.details_json,
+            '"direction_basis": ?"(source_running_balance|balance_chain|source_flagged_negative_balance_chain)"'))"""
+    if flow_ids is None:
+        found = db.q_raw(f"""select distinct s.flow_id from import_records r
+            join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+            where r.case_id=? and {told}""", [case_id])
+        return {int(row["flow_id"]) for row in found} | own_transfers.unstated(case_id)
+    links, found = defaultdict(lambda: defaultdict(set)), set()
+    for row in db.q_raw("""select source_id,source_row,flow_id from flow_sources
+            where case_id=? and flow_id in (select unnest(?::bigint[]))""", [case_id, sorted(flow_ids)]):
+        links[row["source_id"]][row["source_row"]].add(int(row["flow_id"]))
+    for source, rows in links.items():
+        for row in db.q_raw(f"""select r.record_no from import_records r where r.case_id=? and r.source_id=? and r.record_no between ? and ?
+                and r.record_no in (select unnest(?::bigint[])) and {told}""", [case_id, source, min(rows), max(rows), list(rows)]):
+            found |= rows[row["record_no"]]
+    return found | own_transfers.unstated(case_id, flow_ids)
+
+
 def _chains_by_time(rows, reach, limit, closed):
     """Whether some order the written times allow chains ``rows``, an interval with its neighbours. ``closed()``
     answers for the interval when more than ``limit`` of them share an undecided time. Never which record
