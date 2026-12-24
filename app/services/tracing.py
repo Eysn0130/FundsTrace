@@ -1440,22 +1440,24 @@ def number_ties(case_id, batch_id):
 
 
 def _reachable(case_id, requests, changed, gone):
-    """The traced steps a change can reach (L5, Mid 1 ruling A).
+    """The traced steps a change can reach (L5, Mid 1 ruling A), and those only the whole ledger lets it reach.
 
     A step's decision reads its window (the records of the other kind from
     the anchor to the next record of its kind, or the nearest PROOF_WINDOW + 1
     without one) and the reverse-uniqueness range (to the nearest record of
     the other kind certainly beyond the anchor), on the account's own ledger,
     in whole days. Only a changed record of the account inside that, a drawn
-    or judged record that is gone, or a record with no time, can change it."""
+    or judged record that is gone, or a record with no time, can change it.
+    A step that the account's whole ledger answers, or may (``_routed``), any record of the account can change."""
     from bisect import bisect_left, bisect_right
     from datetime import datetime, time
     from app import transaction_time
     judged = {(row["anchor_id"], row["direction"]) for row in db.q(
         "select anchor_id,direction from trace_judgments where case_id=? and chosen_id in (select unnest(?::bigint[]))",
         [case_id, sorted(gone)])} if gone else set()
+    routed = {(row["canvas_id"], row["anchor_id"], "target") for row in _routed(case_id)}
     reading = ledger_navigation.PROOF_WINDOW + 1
-    ledgers, found = {}, []
+    ledgers, found, beyond = {}, [], []
     # The other records of the anchor's own payment bound no window (ledger_navigation._NOT_THE_ANCHOR).
     own_payment, ids = {}, [case_id, case_id, sorted({request["anchor_id"] for request, _, _ in requests})]
     for row in db.q("""select a.flow_id anchor_id,m.flow_id from fact_fold_members a join fact_fold_members m
@@ -1557,7 +1559,9 @@ def _reachable(case_id, requests, changed, gone):
                     and (high is None or item["clock"] < ledger_navigation._shift(high, slack)))
         if any(map(reaches, relevant)):
             found.append((request, anchor, account))
-    return found
+        elif (request["canvas_id"], request["anchor_id"], request["direction"]) in routed:
+            beyond.append((request, anchor, account))
+    return found, beyond
 
 
 def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
@@ -1599,7 +1603,13 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
         if account in mains or request["origin"] == "auto":
             steps.append((request, anchor, account))
     if NARROW and changed is not None:
-        steps = _reachable(case_id, steps, changed, gone)
+        steps, beyond = _reachable(case_id, steps, changed, gone)
+        # As many as the user traced on the account: past the limit they wait for the refresh, like the waiting rows' steps.
+        if len(beyond) > BATCH_STEP_LIMIT:
+            mark_stale(case_id)
+            refresh_later(case_id)
+        else:
+            steps = sorted(steps + beyond, key=lambda step: tuple(step[0][name] for name in ("canvas_id", "anchor_id", "direction")))
     if limit is not None and len(steps) > limit:
         mark_stale(case_id)
         refresh_later(case_id)
@@ -1701,16 +1711,21 @@ def _journal_changes(case_id, batch_id):
     accounts = _statement_accounts(case_id, batch_id)
     if not db.q_raw("""select 1 from import_records r join import_source_operations o
             on r.case_id=o.case_id and r.source_id=o.source_id where r.case_id=? and o.batch_id=?
-            and (r.disposition in ('unresolved','review','cancelled','duplicate')
+            and (r.disposition in ('unresolved','review','cancelled','duplicate') or r.reason_code='reversal_pair'
                  or r.disposition='removed' and r.reason_code='flow_deleted') limit 1""", [case_id, batch_id]):
         return accounts
-    return accounts | {row["account"] for row in db.q_raw("""select distinct f.payee_account account from trace_requests t
+    return accounts | {row["account"] for row in _routed(case_id)}
+
+
+def _routed(case_id):
+    """The steps the user traced that the account's whole ledger answers, or may (``trace_route``)."""
+    return db.q_raw("""select t.canvas_id,t.anchor_id,f.payee_account account from trace_requests t
             join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id
             left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
                  and p.anchor_id=t.anchor_id and p.direction=t.direction
             where t.case_id=? and t.direction='target' and t.origin='user'
               and (t.route_receipt_json is not null or p.reason in ('no_exact_amount','reverse_ambiguous','several_exact_amounts'))""",
-            [case_id])}
+            [case_id])
 
 
 def _waiting_changed(case_id, batch_id, ties=()):
