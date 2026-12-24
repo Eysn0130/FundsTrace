@@ -280,3 +280,31 @@ def test_a_records_card_is_the_only_one_its_role_states(database, make_case):
         where coalesce(k.account,c.own_card)<>coalesce(a.account,c.own_account) and c.own_account=f.self_account
           and not exists(select 1 from resolved_endpoints e where e.case_id=c.case_id and e.flow_id=c.flow_id) order by all"""
     assert database.q_raw("select * from card_account_bindings order by all") == database.q_raw(bindings) != []
+
+
+def test_a_page_of_one_weighs_a_pending_reference_shared_with_a_record_off_the_page(database, make_case):
+    from test_funds_projection import flow
+
+    cid = make_case("Synthetic shared pending reference")
+    for number in (1, 2, 3):
+        flow(database, cid, number, "10.00")
+        database.x("insert into event_members(case_id,flow_id,status,reason) values (?,?,'unknown','time_basis_incomparable')", [cid, number])
+        database.x("""insert into event_observation_cache(case_id,source_id,record_no,reference_key,flow_id,effective,source_typed,typed_accounts,evidence)
+            values (?,'SYN',?,?,?,true,false,false,'')""", [cid, number, "SYN-SHARED" if number < 3 else "SYN-ALONE", number])
+    pages = [funds.ledger_page("select * from flows where case_id=?", [cid], 1, offset) for offset in range(3)]
+    assert {page.rows[0]["id"]: page.rows[0]["fact_time_pending"] for page in pages} == {1: True, 2: True, 3: False}
+
+
+def test_an_event_is_listed_as_the_member_whose_original_row_comes_first(database, make_case):
+    from test_funds_projection import event, flow
+
+    cid = make_case("Synthetic original order")
+    for number in (1, 2, 3):
+        flow(database, cid, number, "10.00")
+        database.x("insert into flow_sources values (?,'SYN',?,?,'imported')", [cid, 10 - number, number])
+        database.x("insert into import_records values (?,'SYN',?,'SYN.csv',?,?,'imported','','{}')", [cid, 10 - number, 10 - number, f"SYN-{number}"])
+    database.x("insert into import_members values (?,'SYN','SYN.csv','transaction',?,1,'utf-8',3)", [cid, "0" * 64])
+    database.x("insert into import_source_operations values (?,'SYN',null,true)", [cid])
+    event(database, cid, "SYN-EVENT", [1, 2, 3], "10.00")
+    page = funds.ledger_page("select * from flows where case_id=?", [cid], 5, 0)
+    assert [(row["id"], row["observation_ids"]) for row in page.rows] == [(3, ["1", "2", "3"])]
