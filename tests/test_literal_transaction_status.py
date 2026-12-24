@@ -58,11 +58,12 @@ def test_mixed_source_status_flow_and_original_survive_cold_read(client, databas
     view = preview(client, case, payload, filename)
     summary = view["table_summary"]
     # D1/F4 (2026-12-04): the trial's literal policy reads statuses as tables
-    # do; an unexplained code (77) waits in the decision channel.
+    # do; an unexplained code (77) withholds nothing (user ruling of 2026-12-24):
+    # row 5 counts with a question, row 6 waits for its direction alone.
     assert summary["reason_counts"] == {
-        "failed_transaction": 1, "unknown_status": 2, "repeated_header": 1, "transaction_valid": 3,
+        "failed_transaction": 1, "invalid_direction": 1, "repeated_header": 1, "transaction_valid": 4,
     }
-    assert summary["currency_totals"] == {"CNY": "7.07"}
+    assert summary["currency_totals"] == {"CNY": "10.10"}
     root = f"/api/v1/cases/{case}"
     source_id = view["import_id"]
     replay = client.post(root + f"/imports/{source_id}/preview", json={"mode": view["mode"], "mapping": view["mapping"]})
@@ -73,9 +74,9 @@ def test_mixed_source_status_flow_and_original_survive_cold_read(client, databas
         database._con.close()
         database._con = None
     job = complete(client, case, replay.json())
-    assert job["stage"] == "done" and job["result"]["ok"] == 3
+    assert job["stage"] == "done" and job["result"]["ok"] == 4
     flows = client.get(root + "/flows", params={"granularity": "observations"}).json()["items"]
-    assert {flow["amount"] for flow in flows} == {"1.01", "2.02", "4.04"}
+    assert {flow["amount"] for flow in flows} == {"1.01", "2.02", "3.03", "4.04"}
     assert client.post("/api/track", json={"case_id": case, "flow_ids": [flow["id"] for flow in flows]}).status_code == 200
 
     def graph():
@@ -83,13 +84,13 @@ def test_mixed_source_status_flow_and_original_survive_cold_read(client, databas
         assert response.status_code == 200
         return response.json()
 
-    assert graph()["transaction_count"] == 3
-    assert graph()["edges"][0]["total"] == "7.07"
+    assert graph()["transaction_count"] == 4
+    assert graph()["edges"][0]["total"] == "10.10"
     with database._lock:
         database._con.close()
         database._con = None
-    assert graph()["transaction_count"] == 3
-    assert graph()["edges"][0]["total"] == "7.07"
+    assert graph()["transaction_count"] == 4
+    assert graph()["edges"][0]["total"] == "10.10"
 
     records = client.get(root + f"/imports/{source_id}/review", params={"member_path": member_path}).json()["items"]
     by_row = {item["source_row"]: item for item in records}
@@ -102,11 +103,12 @@ def test_mixed_source_status_flow_and_original_survive_cold_read(client, databas
     assert (source_cell["column"], source_cell["header"], source_cell["fields"], source_cell["value"]) == (
         8, "交易是否成功", ["status"], _FAILED_STATUS)
     assert all(by_row[row]["details"]["reported_status"] == "unknown" for row in (3, 4, 5))
-    assert by_row[6]["flow_id"] is None and by_row[6]["reason_code"] == "unknown_status"
+    assert by_row[5]["flow_id"] and "amount_sign_question" in by_row[5]["details"]
+    assert by_row[6]["flow_id"] is None and by_row[6]["reason_code"] == "invalid_direction"
     assert _POLICY_FIELD not in by_row[8]["details"]
     assert client.get(root + f"/sources/{source_id}/file").content == payload
     restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
-    assert len(client.get(f"/api/v1/cases/{restored}/flows", params={"granularity": "observations"}).json()["items"]) == 3
+    assert len(client.get(f"/api/v1/cases/{restored}/flows", params={"granularity": "observations"}).json()["items"]) == 4
 
     result = client.delete(root + f"/sources/{source_id}/operation", params={
         "expected_batch_id": job["result"]["batch_id"],
@@ -144,9 +146,9 @@ def test_pre_policy_session_asks_for_a_new_preview_then_reads_statuses_as_tables
     assert result["stage"] == "error" and "amount_sign_repreview" in json.dumps(result, ensure_ascii=False)
     fresh = preview(client, case, _table())
     assert fresh["table_summary"]["reason_counts"] == {
-        "failed_transaction": 1, "unknown_status": 2, "repeated_header": 1, "transaction_valid": 3}
+        "failed_transaction": 1, "invalid_direction": 1, "repeated_header": 1, "transaction_valid": 4}
     result = complete(client, case, fresh)
-    assert result["stage"] == "done" and result["result"]["ok"] == 3
+    assert result["stage"] == "done" and result["result"]["ok"] == 4
     items = client.get(f"/api/v1/cases/{case}/imports/{fresh['import_id']}/records").json()["items"]
     assert items[0]["reason_code"] == "failed_transaction" and items[0]["details"][_POLICY_FIELD] == _POLICY
 

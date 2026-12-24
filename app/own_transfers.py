@@ -38,6 +38,14 @@ _INSIDE_TYPES = "定期|活期|理财|通知存款|大额存单|结构性存款|
 _LEFT_OUT = '"counterparty_basis":"对手账号栏写的是本方账号或卡号，不作对手'
 
 
+def _whole(cell):
+    """Whether a cell holds a number written whole, with whatever suffix its bank gives it: a blank, a placeholder, a
+    masked number or one cut to scientific notation is none that two cells share, though both are written alike."""
+    return (f"({counterparty.sql_given(cell)} and regexp_matches({cell},'[0-9]')"
+            f" and not regexp_matches({cell},'[*＊×●•…]|[xX]{{2,}}|\\.{{2,}}')"
+            f" and not regexp_full_match(trim({cell}),'[0-9](\\.[0-9]+)?[eE]\\+?[0-9]+'))")
+
+
 def _program():
     from . import source_ledger
     return source_ledger._program()
@@ -108,14 +116,17 @@ def _find(connection, case_id=None):
             when f.raw_payer_account is distinct from f.raw_payee_account and f.raw_self_account=f.raw_payee_account then 'in' end direction
         from ledger_key_flows f where f.payer_account=f.payee_account and f.payer_account<>''""" + where, scope)
     # The own number of the row, or its card, in its counterparty cell: the import reading left it out (F80)
-    # or an earlier one kept it as another account. A restored case has no identity cells: its records say it.
+    # or an earlier one kept it as another account. Its records say the first, however the number is spelled; the cells
+    # the second, where the first that names anything is a whole number. A restored case has no identity cells.
     # The accounts of a case are read (ledger_key_flows) with no more than a small table beside them, once a statement:
     # the view itself takes a third of the budget of an opening with 1.5 million records.
-    connection.execute("""create or replace temp table _own_told as
+    counter = "coalesce(" + ",".join(f"case when {counterparty.sql_given('c.' + cell)} then c.{cell} end"
+                                      for cell in ("account_value", "card_value", "joined_value")) + ")"
+    connection.execute(f"""create or replace temp table _own_told as
         with said as (
             select c.case_id,c.source_id,c.record_no from import_identity_cells c join import_identity_cells o
               on o.case_id=c.case_id and o.source_id=c.source_id and o.record_no=c.record_no and o.side='self'
-            where c.side='counter' and coalesce(c.account_value,c.card_value,c.joined_value) in (o.account_value,o.card_value,o.joined_value)
+            where c.side='counter' and {_whole(counter)} and {counter} in (o.account_value,o.card_value,o.joined_value)
         ), bare as materialized (
             select case_id,source_id from import_sources anti join (select distinct case_id,source_id from import_identity_cells)
               using(case_id,source_id)
@@ -123,16 +134,14 @@ def _find(connection, case_id=None):
             from said
             -- A bank table read by its own rules, whose record says so itself; its numbers may be read with their banks.
             union select f.case_id,f.source_id,f.record_no from import_records f
-              where contains(f.details_json,'"own_account_direction"')""" + where + """
-            union select r.case_id,r.source_id,r.record_no from bare join import_records r using(case_id,source_id)
-              where contains(r.details_json,?)
+              where (contains(f.details_json,'"own_account_direction"') or contains(f.details_json,?)){where}
             union select s.case_id,s.source_id,s.source_row from bare join flow_sources s using(case_id,source_id)
               join flows f on f.case_id=s.case_id and f.id=s.flow_id
               join flow_source_cards c on c.case_id=f.case_id and c.flow_id=f.id and c.own_account=f.self_account
-              where c.own_card=case when f.payer_account=f.self_account then f.payee_account else f.payer_account end
+              where {_whole('c.own_card')} and c.own_card=case when f.payer_account=f.self_account then f.payee_account else f.payer_account end
         ) select distinct s.case_id,s.flow_id from flow_sources s
           join told c on c.case_id=s.case_id and c.source_id=s.source_id and c.record_no=s.source_row
-          where not exists(select 1 from _own_moves m where m.case_id=s.case_id and m.flow_id=s.flow_id)""", [*scope, _LEFT_OUT])
+          where not exists(select 1 from _own_moves m where m.case_id=s.case_id and m.flow_id=s.flow_id)""", [_LEFT_OUT, *scope])
     connection.execute("""insert into _own_moves
         select f.case_id,f.id,coalesce(nullif(f.self_account,''),nullif(f.payer_account,''),f.payee_account),
             case when f.raw_payer_account=f.raw_payee_account then null
@@ -311,6 +320,35 @@ def _other_cards(connection, where, scope):
         for name in ("_own_ends", "_own_heard"):
             connection.execute("drop table " + name)
     connection.execute("drop table _own_cards")
+
+
+def unstated(case_id, flow_ids=None):
+    """The records found here (among ``flow_ids``, when given) whose way no original states: the balances tell it, or
+    nothing does."""
+    from . import db
+    if flow_ids is not None:
+        # The accounts of a case are slow to read (ledger_key_flows): only for those neither the row's own cells
+        # nor its journal gives a way.
+        flow_ids = [int(row["flow_id"]) for row in db.q_raw("""select m.flow_id from own_transfers m
+            join flows f on f.case_id=m.case_id and f.id=m.flow_id where m.case_id=? and m.flow_id in (select unnest(?::bigint[]))
+              and not (f.payer_account is distinct from f.payee_account and coalesce(f.self_account in (f.payer_account,f.payee_account),false))""",
+                                                            [case_id, sorted(flow_ids)])]
+        flow_ids = flow_ids and [int(row["flow_id"]) for row in db.q_raw(f"""select w.flow_id from (select unnest(?::bigint[]) flow_id) w
+            where not exists (select 1 from flow_sources s join import_records r
+                on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+                where s.case_id=? and s.flow_id=w.flow_id and {_STATED} is not null)""", [flow_ids, case_id])]
+        if not flow_ids:
+            return set()
+    return {int(row["flow_id"]) for row in db.q_raw(f"""select m.flow_id from own_transfers m
+        join ledger_key_flows f on f.case_id=m.case_id and f.id=m.flow_id
+        where m.case_id=? and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
+          and not (f.raw_payer_account is distinct from f.raw_payee_account
+                   and coalesce(f.raw_self_account in (f.raw_payer_account,f.raw_payee_account),false))
+          and not exists (select 1 from flow_sources s join import_records r
+              on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+              where s.case_id=m.case_id and s.flow_id=m.flow_id and {_STATED} is not null)
+          {"" if flow_ids is None else "and m.flow_id in (select unnest(?::bigint[]))"}""",
+                                                   [case_id, *([] if flow_ids is None else [sorted(flow_ids)])])}
 
 
 # The balances of the original decide where nothing states the way, and only where a run of rows proves them:

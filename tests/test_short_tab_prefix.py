@@ -115,11 +115,26 @@ def test_no_short_tab_profile_inside_archive_or_directory(client, make_case, zip
     assert "csv_tail_incomplete_record" not in value["table_summary"]["reason_counts"]
 
 
+@pytest.mark.parametrize("number,column,text", [
+    (number, column, text) for number in (2, -1) for column in (11, 12) for text in (
+        "本表收付标志为对方视角", "本表交易金额单位为万元", "所有金额均以分列示", "本表交易仅为银行受理回执，不作为转账到账依据",
+        "付款账号仅供查询", "负数表示收入", "已冲正", "192.0.2.2", "123", "")] + [(-1, -1, "192.0.2.2"), (-1, -1, "")])
+def test_what_a_transaction_notes_changes_no_complete_row(number, column, text):
+    """The three complete rows count alike whatever a note, a branch or the unread last row holds."""
+    rows = split_clock()
+    rows[number][column] = text
+    plan = table.parse(encoded(rows), suffix=".csv", _auto_event_profile=True, _retain_physical_csv=True,
+                       _ordinary_source_posting=True, _structure_reading=True)
+    assert plan["profile"] == PROFILE
+    assert [(str(row["amount"]), row["payer_account"], row["payee_account"]) for row in plan["rows"]] == [
+        ("20.00", "0000021", "0000010"), ("0.01", "0000010", "0000022"), ("4.03", "0000023", "0000010")]
+
+
 @pytest.mark.parametrize("case", [
-    "amount_unit", "two_amounts", "two_times", "direction_scope", "query_account", "rate_in_tail",
+    "amount_unit", "two_amounts", "two_times", "query_account",
     "nonblank_suffix", "interior_gap", "second_header", "misaligned_tail", "wrong_currency",
-    "bank_instruction", "wrong_direction", "lost_metadata", "competing_columns", "other_delimiter",
-    "wrong_account", "double_direction", "omitted_clock", "wrong_status", "extra_units", "tail_shift",
+    "wrong_direction", "lost_metadata", "competing_columns", "other_delimiter",
+    "wrong_account", "double_direction", "omitted_clock", "wrong_status",
     "swapped_clock", "shifted_name", "alternative", "query_name", "rival_account", "foreign_currency",
 ])
 def test_scope_conflict_or_unproved_cells_never_use_the_prefix_profile(case):
@@ -131,12 +146,8 @@ def test_scope_conflict_or_unproved_cells_never_use_the_prefix_profile(case):
         rows[0][12] = "发生金额"
     elif case == "two_times":
         rows[0][12] = "交易时刻"
-    elif case == "direction_scope":
-        rows[-1][11] = "本表收付标志为对方视角"
     elif case == "query_account":
         rows[0][3] = "查询账号"
-    elif case == "rate_in_tail":
-        rows[-1][11] = "本表交易金额单位为万元"
     elif case == "nonblank_suffix":
         rows[1][-1] = "00:aa:bb:cc:dd:ee"
     elif case == "interior_gap":
@@ -148,8 +159,6 @@ def test_scope_conflict_or_unproved_cells_never_use_the_prefix_profile(case):
         rows[-1].append("SYN-T")
     elif case == "wrong_currency":
         rows[2][8] = "SYN-UNKNOWN"
-    elif case == "bank_instruction":
-        rows[2][11] = "本表交易仅为银行受理回执，不作为转账到账依据"
     elif case == "wrong_direction":
         rows[2][5] = "未知"
     elif case == "lost_metadata":
@@ -166,10 +175,6 @@ def test_scope_conflict_or_unproved_cells_never_use_the_prefix_profile(case):
         rows[-1][2] = ""
     elif case == "wrong_status":
         rows[0][12] = "交易状态"
-    elif case == "extra_units":
-        rows[-1][12] = "所有金额均以分列示"
-    elif case == "tail_shift":
-        rows[-1][-1] = "192.0.2.2"
     elif case == "swapped_clock":
         rows[2][1], rows[2][2] = rows[2][2], rows[2][1]
     elif case == "shifted_name":

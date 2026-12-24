@@ -257,7 +257,8 @@ def test_what_no_whole_ledger_proves_stands_as_written(why, rows, options):
 
 
 @pytest.mark.parametrize("why,change", [
-    ("whether it took place is not known", {"status_unknown": True}),
+    ("whether a hold took money is not known", {"doubt": "hold"}),
+    ("one column writes a success and one a failure", {"doubt": "conflict"}),
     ("its clock is another", {"utc": "2030-06-01T01:00:40Z"}),
 ])
 def test_what_the_cells_of_a_row_leave_open_stands(why, change):
@@ -269,6 +270,17 @@ def test_what_the_cells_of_a_row_leave_open_stands(why, change):
     assert table_restorations.find(facts, {})
     facts[40].update(change)
     assert not table_restorations.find(facts, {}), why
+
+
+def test_a_status_nobody_can_read_leaves_its_row_to_the_flag_beside_a_printed_balance():
+    """00 or N on every row holds none of them (the row counts): the balances prove what came back all the same.
+    A row that prints no balance of its own may not have moved anything."""
+    facts = _facts([*_pads(100), PAID, _back(), *_tail(100)])
+    for fact in facts:
+        fact["doubt"] = "status"
+    assert table_restorations.find(facts, {}) == {("table.csv", 43): "in"}
+    facts[41]["balance"] = None
+    assert not table_restorations.find(facts, {})
 
 
 def test_a_row_the_table_could_not_read_may_be_the_one_between():

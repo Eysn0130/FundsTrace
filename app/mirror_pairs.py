@@ -4181,12 +4181,22 @@ def rebuild(case_id):
     # Spellings of one number are read as one account (F15), and the card
     # aliases the user's answers state come next: they decide on which
     # relation the records of those answers now stand.
-    from . import account_keys
+    from . import account_identity, account_keys, event_resolution
     aliased = account_keys.refresh(case_id)
-    if _judged_cards(case_id):
+    # Whether an answer makes a card an account's is asked of the records as written: an alias that
+    # held only because two exports were read as one ledger would unsettle that very reading, which
+    # would then be read, taken up and unsettled again without end.
+    with account_identity.as_written(case_id):
+        judged = _judged_cards(case_id)
+    if judged:
         aliased = True
         from . import own_transfers
         own_transfers.refresh(db.con(), case_id)
+        # Identities read under the former aliases no longer fit the records: what was derived
+        # under them is derived again with each record as written, until the case is read.
+        if account_identity.readings_changed(case_id):
+            event_resolution.rebuild(case_id, force_full=True)
+            return True
     # The user's facts about pairs of records apply before the rules, for as
     # long as both records of a pair are present, whatever is imported or
     # withdrawn around them (a later import can make a rule applicable to
