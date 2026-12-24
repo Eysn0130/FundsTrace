@@ -639,7 +639,7 @@ class Flows:
             doubts.append("用户像是问" + ("本方付出、别人收的钱" if way == "payer" else "本方收进、别人付的钱") + "，这次 money 填的相反")
         if not {"payer", "payee", "party", "trade_no"} & {
                 name for name in given if given[name] not in OWN_WORDS} and given.get("by") not in ("对方", RETURNED):
-            words = {row[0] for row in db.execute("select distinct summary from ledger_rows where summary is not null limit 500").fetchall()}
+            words = {row[0] for row in db.execute("select distinct summary from ledger_rows where summary is not null order by summary limit 500").fetchall()}
             rest = asked
             for word in sorted(filter(None, words), key=len, reverse=True):
                 rest = rest.replace(word, " ")
