@@ -844,7 +844,7 @@ def _decorate_name_leaves(nodes, source, params):
 # Subtotal lines on an own node, in display order (F37).
 _TERMINAL_LABELS = {("cash", "out"): "取现", ("cash", "in"): "存现", ("fee", "out"): "费用", ("fee", "in"): "费用退回",
                     ("interest", "in"): "利息", ("interest", "out"): "利息支出",
-                    ("other", "out"): "其他支出", ("other", "in"): "其他收入"}
+                    ("other", "out"): "无对手方支出", ("other", "in"): "无对手方收入"}
 
 
 def _terminal_records(source):
