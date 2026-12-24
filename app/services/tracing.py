@@ -39,8 +39,9 @@ BATCH_STEP_LIMIT = 10
 # v17: only a column whose heading names the other party or an account may write the party.
 # v18: mixed money whose shares the ledger bounds answers with the range, without a dot.
 # v19: where the source's own order does not carry the balances, the whole ledger rebuilt from them does.
-# v22: shares within one file are not worked out by its clocks either when any heading states a time zone.
-TRACE_POLICY = "trace-window-v22"
+# v23: where a heading states a time zone nobody read, neither shares within one file nor an equal amount or run
+# is settled by the written clocks.
+TRACE_POLICY = "trace-window-v23"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -1738,6 +1739,13 @@ def _journal_changes(case_id, batch_id):
             and (r.disposition in ('unresolved','review','cancelled','duplicate') or r.reason_code='reversal_pair'
                  or r.disposition='removed' and r.reason_code='flow_deleted') limit 1""", [case_id, batch_id]):
         found += _on_whole_ledgers(case_id)
+    from .trace_group_evidence import zoned_members
+    if zoned_members(case_id):
+        # The files of a ledger may disagree on the zone wherever their records lie: every step of these accounts.
+        accounts = {row["account"] for row in db.q_raw("""select distinct unnest([f.self_account,f.payer_account,f.payee_account]) account
+            from effective_flows f where f.case_id=? and f.id in (select s.flow_id from flow_sources s join import_source_operations o
+                on o.case_id=s.case_id and o.source_id=s.source_id where s.case_id=? and o.batch_id=?)""", [case_id, case_id, batch_id])}
+        found.append({**change, "accounts": accounts - {None, ""}})
     return found
 
 
@@ -1823,6 +1831,9 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None, ti
         return rederive(case_id, guard, changed=beside) + _waiting_changed(case_id, batch_id, ties)
     if changed is not None:
         changed = [*changed, *beside]
+        from .trace_group_evidence import zoned_members
+        if zoned_members(case_id):
+            changed = [{**item, "clock": None} for item in changed]
     affected = []
     for row in db.q("select canvas_id,anchor_id,direction,candidate_ids from trace_pending where case_id=?", [case_id]):
         if row["anchor_id"] in gone or gone & set(json.loads(row["candidate_ids"])):

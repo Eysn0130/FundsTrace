@@ -31,6 +31,18 @@ def names_a_zone(heading):
     return any(_ZONE_HEADING.search(form) for form in (text, joined))
 
 
+def zoned_members(case_id):
+    """The (source, member) of the case's imports with a heading that may speak of a time zone (`names_a_zone`);
+    the member is None where the import kept one list of columns for the whole file."""
+    found = set()
+    for row in db.q_raw("""select import_id,columns_json,json_extract(result_json,'$.table_summary.documents') documents
+            from import_sessions where case_id=?""", [case_id]):
+        parts = [(doc["member_path"], doc["columns"]) for doc in json.loads(row["documents"] or "[]")] or [
+            (None, json.loads(row["columns_json"] or "[]"))]
+        found.update((row["import_id"], member) for member, columns in parts if any(map(names_a_zone, columns)))
+    return found
+
+
 def _positive_units(value):
     if value is None:
         return None

@@ -213,6 +213,39 @@ def test_one_file_that_states_a_time_zone_does_not_order_its_records(client, mak
     assert _range(client, cid, anchor) == (None if heading else ("40.03", "50.03"))
 
 
+_PAID = [(DAY + "10:00:00", C, "出", "100.03")], [(DAY + "10:00:00", C, "出", "60.01"), (DAY + "10:30:00", D, "出", "40.02")]
+
+
+@pytest.mark.parametrize("paid", _PAID, ids=["one", "run"])
+@pytest.mark.parametrize("heading", [None, "时区", "时 区", "Offset Hours", "夏令时"])
+def test_an_equal_amount_is_no_destination_by_clocks_of_unread_zones(client, make_case, paid, heading):
+    """10:00 +10:00 came before 09:00 +08:00. No balance is printed."""
+    raw = statement(A, CREDIT, *paid)
+    if heading:
+        raw = _zoned(raw, "+08:00", *["+10:00"] * len(paid), heading=heading)
+    cid, ids, _ = _case(client, make_case, [raw])
+    anchor, last = ids[B, A, "100.03"], ids[A, paid[-1][1], paid[-1][3]]
+    trace(client, cid, anchor)
+    assert _step(client, cid, anchor)["status"] == ("pending" if heading else "proven")
+    if len(paid) == 1:
+        trace(client, cid, last, "source")
+        [step] = [step for step in review(client, cid, last)["review"]["trace_steps"] if step["direction"] == "source"]
+        assert step["status"] == ("pending" if heading else "proven")
+
+
+def test_a_file_that_states_zones_decides_the_step_again_wherever_its_records_lie(client, make_case):
+    cid, ids, _ = _case(client, make_case, [statement(A, CREDIT, *_PAID[0], (DAY + "12:00:00", E, "进", "5.00"))])
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    before = _drawn(client, cid, anchor)
+    assert before[0] == "proven"
+    far = _zoned(statement(A, ("2026-08-19 08:00:00", E, "进", "1.00")), "+10:00")
+    job = imported(client, cid, far, "far.csv")["result"]
+    assert _drawn(client, cid, anchor)[0] == "pending" and graph(client, cid)["trace_pending"]
+    client.delete(f"/api/batches/{job['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert _drawn(client, cid, anchor) == before
+
+
 def _drawn(client, cid, anchor):
     step, canvas = _step(client, cid, anchor), graph(client, cid)
     return (step["status"], step.get("proof"), step.get("row_ids"), sorted(canvas["tracked_ids"]),

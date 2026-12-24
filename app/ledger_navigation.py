@@ -587,6 +587,8 @@ def _proven(case_id, account, anchor, direction):
             return {**pending("order_unknown", window), "note": OTHER_LEDGER}
         if _reverse_competitors(case_id, ledger, anchor, before, at, amount, anchor_dated, reverse, reverse_dated):
             return pending("reverse_ambiguous", window)
+        if anchor.get("trade_time_utc") is None and _zones_unread(case_id, account, anchor):
+            return pending("order_unknown", window)
         return {"status": "proven", "rule": rule, "rows": chosen, "candidates": window}
 
     from itertools import combinations
@@ -602,6 +604,21 @@ def _proven(case_id, account, anchor, direction):
     # A currency break in any possible ordering also vetoes a balance
     # proposal, even when every ordering has the same public pending code.
     return next((item for item in decisions if item.get("_currency_break")), decisions[0])
+
+
+def _zones_unread(case_id, account, anchor):
+    """Whether a file of the account's own ledger, or the anchor's, states a time zone that no import read into its
+    bare clocks."""
+    from .services import trace_group_evidence
+    zoned = _once(("zones", case_id), lambda: trace_group_evidence.zoned_members(case_id))
+    if not zoned:
+        return False
+    rows = db.q_raw(f"""select distinct s.source_id,r.member_path from {_flows(case_id, account, ids=[anchor["id"]])} f
+        join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+        join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+        where f.case_id=? and (f.self_account=? and f.currency=? or f.id=?)""",
+        [case_id, account, anchor.get("currency") or "", anchor["id"]])
+    return any({(row["source_id"], row["member_path"]), (row["source_id"], None)} & zoned for row in rows)
 
 
 # A bare clock is some local time, from UTC-12 to UTC+14: the instant of a bare clock L lies in
