@@ -344,7 +344,8 @@ _reading = threading.local()
 def one_reading():
     """Steps decided within it read once what does not depend on the step: an account's own ledger and numbers,
     the other ledgers' records of it, the waiting rows. The connection lock is held throughout and the
-    decisions write to no table these come from, so none of it can go out of date before it is let go."""
+    decisions write to no table these come from, so none of it can go out of date before it is let go. Nor do
+    they roll a transaction of their own back and go on: the copies made in it (``_flows``) would be gone."""
     with db.read_lock():
         if getattr(_reading, "kept", None) is not None:
             yield
@@ -355,9 +356,7 @@ def one_reading():
         finally:
             _reading.kept = None
             for name in _reading.tables.values():
-                # One made in a transaction that failed has gone with it.
-                with suppress(duckdb.Error):
-                    db.con().execute(f"drop table if exists {name}")
+                _drop(name)
 
 
 def _once(key, read):
@@ -371,33 +370,58 @@ def _once(key, read):
 
 # A round over many accounts keeps the copies of the last few; one step reads at most two accounts, in two views.
 _TABLES_KEPT = 8
+# What one copied record may take in memory, its names, banks and summary included. Ordinary ones take about 630 bytes.
+_COPY_BYTES = 1024
+
+
+def _copy_room():
+    """How many more records may be copied: the engine holds temporary tables in memory, a dropped one until its
+    transaction ends, so what they hold now is measured and all of them together may take an eighth of its limit."""
+    con = db.con()
+    held = con.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory() where tag='IN_MEMORY_TABLE'").fetchone()[0]
+    return max(0, int((db.memory_bytes(db._limit_text(con)) // 8 - held) // _COPY_BYTES))
+
+
+def _drop(name):
+    # One made in a transaction that failed has gone with it.
+    with suppress(duckdb.Error):
+        db.con().execute(f"drop table if exists {name}")
 
 
 def _flows(case_id, account, view="effective_flows", ids=()):
     """What to read the account's records of ``view`` from: within ``one_reading``, a temporary table of every
     record it is an end or the own side of; else the view, which computes the whole case for each question.
 
-    The same questions are put to either. ``ids``: records the question needs whatever their accounts are;
-    the table answers only when it holds them all."""
+    The same questions are put to either. An account with more records than there is room for is read from the
+    view. ``ids``: records the question needs whatever their accounts are; the table answers only when it holds
+    them all."""
     if getattr(_reading, "kept", None) is None or db.in_read_snapshot() or not account:
         return view
-
+    if view == "effective_visible_flows" and _flows(case_id, account) == "effective_flows":
+        # The effective records are asked for the most, and what is visible is no less.
+        return view
     key = view, case_id, account
 
     def copy():
         if len(_reading.tables) >= _TABLES_KEPT:
             oldest = next(iter(_reading.tables))
-            db.con().execute(f"drop table if exists {_reading.tables.pop(oldest)}")
+            _drop(_reading.tables.pop(oldest))
             del _reading.kept[oldest]
+        if not (room := _copy_room()):
+            return view
         _reading.made += 1
         name = f"temp.trace_read_{_reading.made}"
         db.con().execute(f"""create or replace temp table {name} as select * from {view}
-            where case_id=? and (self_account=? or payer_account=? or payee_account=?)""", [case_id, account, account, account])
+            where case_id=? and (self_account=? or payer_account=? or payee_account=?) limit {room + 1}""",
+                         [case_id, account, account, account])
+        if db.q_raw(f"select count(*) n from {name}")[0]["n"] > room:
+            _drop(name)
+            return view
         _reading.tables[key] = name
         return name
     table = _once(key, copy)
-    if ids and db.q_raw(f"select count(*) n from {table} where id in (select unnest(?::bigint[]))",
-                        [sorted(set(map(int, ids)))])[0]["n"] < len(set(map(int, ids))):
+    if ids and table != view and db.q_raw(f"select count(*) n from {table} where id in (select unnest(?::bigint[]))",
+                                          [sorted(set(map(int, ids)))])[0]["n"] < len(set(map(int, ids))):
         return view
     return table
 

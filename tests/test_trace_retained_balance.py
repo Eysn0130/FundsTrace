@@ -470,9 +470,37 @@ def test_steps_decided_together_answer_as_each_does_from_the_views(client, make_
         expected = answers()
     assert len({decision["rule"] for decision, _ in expected}) > 1
     monkeypatch.setattr(ledger_navigation, "_TABLES_KEPT", 2)
-    copies = []
+    held = "select table_name from duckdb_tables() where temporary and table_name like 'trace_read_%'"
     with ledger_navigation.one_reading():
         assert answers() == expected
-        copies = db.q_raw("select table_name from duckdb_tables() where temporary and table_name like 'trace_read_%'")
-    assert len(copies) == 2
-    assert not db.q_raw("select 1 from duckdb_tables() where temporary and table_name like 'trace_read_%'")
+        assert len(db.q_raw(held)) == 2
+    assert not db.q_raw(held)
+    # The same inside a transaction, where a dropped copy keeps its memory.
+    with db.transaction(), ledger_navigation.one_reading():
+        assert answers() == expected
+    assert not db.q_raw(held)
+    # An account with more records than there is room for is read from the view, and one that fits is still copied.
+    sizes = sorted(row["n"] for row in db.q_raw("""select count(*) n from (select id,unnest(list_distinct([payer_account,payee_account])) a
+        from effective_flows where case_id=?) where a<>'' group by a""", [cid]))
+    assert sizes[0] < sizes[-1]
+    for room, copied in ((0, False), (sizes[0], True)):
+        with monkeypatch.context() as patch:
+            patch.setattr(ledger_navigation, "_copy_room", lambda: room)
+            with db.transaction(), ledger_navigation.one_reading():
+                assert answers() == expected
+                assert bool(db.q_raw(held)) is copied
+                assert all(db.q_raw(f"select count(*) n from temp.{row['table_name']}")[0]["n"] <= room for row in db.q_raw(held))
+        assert not db.q_raw(held)
+
+
+def test_the_room_for_copies_is_what_the_engine_still_holds_free(client, make_case, monkeypatch):
+    """Measured, not counted: a copy dropped inside a transaction gives its memory back only at the end."""
+    monkeypatch.setattr(ledger_navigation, "_COPY_BYTES", 1)
+    make_case("SYN room")
+    with db.read_lock(), db.transaction():
+        before = ledger_navigation._copy_room()
+        assert 0 < before <= db.memory_bytes(db._limit_text(db.con())) // 8
+        db.con().execute("create temp table syn_room as select range id, repeat('x', 200) || range text from range(20000)")
+        assert before - ledger_navigation._copy_room() > 20000 * 200
+        db.con().execute("drop table temp.syn_room")
+        assert before - ledger_navigation._copy_room() > 20000 * 200
