@@ -31,7 +31,9 @@ BATCH_STEP_LIMIT = 10
 # the record (counterparty_value_mismatch); spellings of one number support it.
 # v12: a joint account-or-card counterparty column (账卡号) is checked by the
 # written number's shape (account_keys.identifier_shape).
-TRACE_POLICY = "trace-window-v13"
+# v14: a single debit that spends the account to zero carries the whole credit,
+# and a debit whose original names no one is drawn once its share is proved.
+TRACE_POLICY = "trace-window-v14"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -1135,7 +1137,8 @@ def _journal_changes(case_id, batch_id):
     even if the same observations and displayed endpoints survive."""
     if batch_id is None or not db.q_raw("select 1 from trace_requests where case_id=? limit 1", [case_id]):
         return set()
-    accounts = _statement_accounts(case_id, batch_id)
+    from .decisions import trace_route
+    accounts = _statement_accounts(case_id, batch_id) | trace_route.unnamed_accounts(case_id)
     if not db.q_raw("""select 1 from import_records r join import_source_operations o
             on r.case_id=o.case_id and r.source_id=o.source_id where r.case_id=? and o.batch_id=?
             and (r.disposition in ('unresolved','review','cancelled','duplicate')

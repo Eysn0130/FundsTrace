@@ -5,19 +5,22 @@ outflows or a conditional range. The product rereads the bound originals
 and computes all feasible shares before publishing, never using FIFO or
 a counterparty-column receipt as a destination.
 """
+from functools import cache
 from hashlib import sha256
 import json
+import re
+from types import SimpleNamespace
 from typing import NamedTuple
 from uuid import uuid4
 
 from fastapi import HTTPException
 
-from ... import analysis_snapshot, balance_chain, db, ledger_navigation, principal, principal_ledger
+from ... import analysis_snapshot, balance_chain, counterparty, db, ledger_navigation, principal, principal_ledger
 from ... import event_resolution, source_ledger, table_financial, table_import, table_time_formats, transaction_time
 from ...table_mapping import ACCOUNT_CARD_FIELDS
 from .. import import_column_decision, import_report, trace_group_evidence, trace_review, tracing
 from ..cases import ServiceError
-from . import card_queue, claims, evidence_trace, import_queue, investigate, registry
+from . import card_queue, claims, counterparty_numbers, evidence_trace, import_queue, investigate, registry
 
 
 POLICY = "trace-balance-route-v1"
@@ -31,6 +34,17 @@ _QUESTION = ("本笔入账后到下一笔同币种入账之前，按所列完整
              "哪些出账必定全部来自本笔？按原行选择完整去向。本笔可以有余款。若资金混同，"
              "只能给出条件区间，选区间。不得按金额相似、先入先出或对手列猜测。")
 _PENDING = {"no_exact_amount", "several_exact_amounts", "reverse_ambiguous"}
+# Why a proved share does not name its destination yet: what is open is who the other end is.
+UNVERIFIED, UNREAD, RIVAL = "peer_unverified", "peer_in_unread_column", "peer_record_elsewhere"
+registry.register_reasons({UNVERIFIED, UNREAD, RIVAL}, kind="improvable")
+_OPEN_PEER = {UNVERIFIED: "仍须核对原单上的对方身份。", UNREAD: "原表另有一列可能写着对方，尚待识别。",
+              RIVAL: "另一账本有同额反向记录，可能就是对方，尚待核对。"}
+# An unread column that writes a party, and one whose own heading says it is no party's number, or free text.
+_PARTY_HEADING = re.compile("对方|对手|对端|收款|付款|收方|付方|交易方|往来|商户|受益|汇款")
+_OTHER_HEADING = re.compile("流水|凭证|传票|日志|批次|订单|单号|序号|编号|柜员|终端|网点|机构|证件|身份证|电话|手机|时间|日期"
+                            "|摘要|备注|附言|用途|说明|留言")
+# How far apart two books may date one transfer, in days.
+_PEER_DAYS = 3
 
 
 class _Window(NamedTuple):
@@ -39,6 +53,8 @@ class _Window(NamedTuple):
     digest: str
     verdicts: dict
     cited: tuple
+    # Each row whose other end is not proved: None when its original names no one, else why that is open.
+    peers: dict
 
 
 def _tickets(case_id, canvas_id, anchor_ids, revision):
@@ -109,7 +125,7 @@ def _originals(case_id, revision, rows):
     base = _book(case_id, revision, rows, primary)
     if not base:
         return
-    digests = [base.digest]
+    digests, peers = [base.digest], base.peers
     for book in copies:
         if book is primary:
             continue
@@ -119,7 +135,9 @@ def _originals(case_id, revision, rows):
                 != (other.verdicts[key]["evidence_status"], other.verdicts[key]["reason"]) for key in ids):
             return
         digests.append(other.digest)
-    return base._replace(digest=sha256(card_queue._json(sorted(digests)).encode()).hexdigest())
+        # A copy may write a party where the first one is blank.
+        peers = {key: peers.get(key) or other.peers.get(key) for key in {**peers, **other.peers}}
+    return base._replace(digest=sha256(card_queue._json(sorted(digests)).encode()).hexdigest(), peers=peers)
 
 
 def _split_amount_matches(header, line, columns, ledger, amount):
@@ -263,6 +281,71 @@ def _own_only_posting(row, locator, ledger, line, columns):
             and table_import._source_currency(values["currency"]) == ledger["source_currency"])
 
 
+def _open_peer(row, header, line, own, *, incoming):
+    """Whether this original names no one at its other end (None), else why its party is still open.
+
+    Only columns count. A memo is often written by the parties themselves: it is a lead, never an identity."""
+    peer = "payer" if incoming else "payee"
+    if any(counterparty.given(row.get(key)) for key in (
+            peer + "_account", "raw_" + peer + "_account", peer + "_card", "source_counter_account")):
+        return UNVERIFIED
+    for index, cell in enumerate(line):
+        value = table_import._text(cell["value"]) if cell["present"] else ""
+        if not counterparty.given(value):
+            continue
+        if counterparty_numbers.names_other_end(cell["fields"]):
+            return UNVERIFIED
+        if cell["fields"]:
+            continue
+        heading = header[index]["value"] if index < len(header) else ""
+        if _PARTY_HEADING.search(heading) or not _OTHER_HEADING.search(heading) and counterparty_numbers.numbers_in(
+                [(index, value)], lambda _column: counterparty_numbers.TEXT_COLUMN, own()):
+            return UNREAD
+
+
+def _recorded_elsewhere(case_id, ids):
+    """Whether another ledger holds a record that may be the other side of one of these rows.
+
+    Same currency and amount, the opposite way, within ``_PEER_DAYS`` either way, not folded with another
+    ledger's record, and not naming someone else at its own other end."""
+    clock = transaction_time.sql_clock
+    # The narrow stored rows first: the effective projection is read for the few of one amount only.
+    near = db.q_raw(f"""select m.id mine,f.id from flows m join flows f on f.case_id=m.case_id and f.amount=m.amount
+            and f.currency is not distinct from m.currency and f.id<>m.id
+            and ({clock("f")} is null or abs(datediff('day',{clock("f")},{clock("m")}))<=?)
+        where m.case_id=? and m.id in (select unnest(?::bigint[]))""", [_PEER_DAYS, case_id, sorted(ids)])
+    if not near:
+        return False
+    ids = sorted({row["id"] for row in near})
+    mates = {}
+    for table, key, status in (("fact_fold_members", "kept_id", ""),
+                               ("event_members", "event_id", "and k.status='confirmed' and o.status='confirmed'")):
+        for row in db.q_raw(f"""select k.flow_id,o.flow_id mate from {table} k join {table} o
+                on o.case_id=k.case_id and o.{key}=k.{key} and o.flow_id<>k.flow_id {status}
+                where k.case_id=? and k.flow_id in (select unnest(?::bigint[]))""", [case_id, ids]):
+            mates.setdefault(row["flow_id"], []).append(row["mate"])
+    found = {row["id"]: row for row in db.q_raw("""select id,self_account,payer_account,raw_payer_account,
+            payee_account,raw_payee_account from effective_flows where case_id=? and id in (select unnest(?::bigint[]))""",
+        [case_id, sorted({*ids, *(row["mine"] for row in near), *(key for keys in mates.values() for key in keys)})])}
+    own = {}
+    for pair in near:
+        mine, row = found[pair["mine"]], found.get(pair["id"])
+        if row is None or row["self_account"] == mine["self_account"]:
+            continue
+        if any(key in found and found[key]["self_account"] != row["self_account"] for key in mates.get(row["id"], ())):
+            continue
+        # The other side of what we paid is what it received, and the reverse.
+        far, near_end = ("payee", "payer") if mine["payer_account"] == mine["self_account"] else ("payer", "payee")
+        if row["self_account"] and row["self_account"] != row[far + "_account"]:
+            continue
+        if mine["id"] not in own:
+            own[mine["id"]] = counterparty_numbers.own_numbers(case_id, SimpleNamespace(id=mine["id"]))
+        if not all(counterparty_numbers.excludes_own(row[key], own[mine["id"]])
+                   for key in (near_end + "_account", "raw_" + near_end + "_account")):
+            return True
+    return False
+
+
 def _book(case_id, revision, rows, locators):
     """Read every posting from the same physical area and verify its registered cells."""
     ids = [row["id"] for row in rows]
@@ -309,7 +392,12 @@ def _book(case_id, revision, rows, locators):
     money_fields = [("balance", table_import._balance_money)]
     if not split:
         money_fields.append(("amount", table_import._money))
-    material = []
+    material, peers = [], {}
+
+    @cache
+    def own_numbers():
+        return counterparty_numbers.own_numbers(case_id, SimpleNamespace(id=ids[0]))
+
     for row, loc in entries:
         try:
             raw = source_ledger.validate(loc["ledger_evidence"])
@@ -378,6 +466,10 @@ def _book(case_id, revision, rows, locators):
                 return
             if own_only and field == "amount" and format(value, ".2f") != raw["signed_amount"]:
                 return
+        incoming = row["id"] == ids[0]
+        if (verdicts[row["id"]]["evidence_status"] != "supported"
+                or not row["payer_account" if incoming else "payee_account"]):
+            peers[row["id"]] = _open_peer(row, header, line, own_numbers, incoming=incoming)
         # Display labels de-duplicate headings and invent labels for blank cells.
         # Keep the physical header and distinguish absent cells from explicit blanks.
         material.append({"原行": loc["source_row"], "列号、表头、原值": [
@@ -391,7 +483,7 @@ def _book(case_id, revision, rows, locators):
     # Split columns and statements without a counterparty extend the rule
     # proof only. Neither grants a new model question about these cells.
     return _Window(rows, None if split or own_only else packet, digest, verdicts,
-                   tuple((source, loc["record_no"]) for _, loc in entries))
+                   tuple((source, loc["record_no"]) for _, loc in entries), peers)
 
 
 def _read(case_id, anchor_id, revision):
@@ -458,8 +550,8 @@ def _outside_window(case_id, account, rows):
     return pending_clock.outside_window(case_id, low, high, trace=True)
 
 
-def _proof(case_id, rows, verdicts, *, share_only=False):
-    proof, _ = _assess(case_id, rows, verdicts, share_only=share_only)
+def _proof(case_id, window, *, share_only=False):
+    proof, _ = _assess(case_id, window.rows, window.verdicts, window.peers if share_only else None)
     return proof
 
 
@@ -537,12 +629,19 @@ def _closed_blocks(case_id, rows):
     return balance_chain.closed_by_time(case_id, [(account, currency, start, end)])[0]
 
 
-def _assess(case_id, rows, verdicts, *, share_only=False):
-    """Check all competing books, original positions, posting order and individual extrema."""
-    # The identity of an external party is indispensable for a destination.
-    # For a read-only bound within this one verified book only, the debit or
-    # credit can be positioned by its original row despite a blank peer ID.
-    # Never accept an inconsistent original or publish this as a route.
+def _cleared(opening, credit, debit, currency):
+    """One debit pays out the earlier balance and this credit together: how much of it is this credit's is certain."""
+    text = f"入账前余额 {opening} 连同本笔 {credit}，由这笔支出 {currency} {debit} 全部付出，余额归零。"
+    return text if len(text) <= 60 else "入账前余额连同本笔，由这笔支出全部付出，余额归零。"
+
+
+def _assess(case_id, rows, verdicts, peers=None):
+    """Check all competing books, original positions, posting order and individual extrema.
+
+    With ``peers`` (`_Window.peers`) a row whose other end is not proved is placed by its original row alone.
+    It is a destination only where that original names no one; an open party leaves the shares read-only."""
+    share_only = peers is not None
+    # Never accept an inconsistent original.
     for row in rows:
         verdict = verdicts[row["id"]]
         if verdict["evidence_status"] != "supported" and not (
@@ -558,7 +657,7 @@ def _assess(case_id, rows, verdicts, *, share_only=False):
         interval.update(status="ready", reasons=[],
                         competition=ledger_navigation.group_competition(case_id, account, rows))
     # _originals verified each source-ledger sign independently of the
-    # counterparty column. Use only those directions for a read-only bound.
+    # counterparty column. Without a named party use only those directions.
     directions = ({row["id"]: "out" if index else "in" for index, row in enumerate(rows)}
                   if share_only else None)
     group = trace_group_evidence.evidence(account, [anchor], outgoing, interval, retain_scope=True,
@@ -587,34 +686,45 @@ def _assess(case_id, rows, verdicts, *, share_only=False):
     if result["status"] != "ok":
         return None, "按账面余额未能核出每笔出账的可行份额"
     forced = all(t["min"] == t["max"] == t["amount"] > 0 for t in result["targets"])
-    unnamed = forced and (not anchor.get("payer_account")
-                          or any(not row.get("payee_account") for row in outgoing)
-                          or any(verdicts[row["id"]]["evidence_status"] != "supported" for row in rows))
-    if forced and share_only != unnamed:
+    # The whole credit in one larger debit: only a balance spent to zero leaves a single share.
+    cleared = not forced and len(outgoing) == 1 and all(
+        t["min"] == t["max"] == entries[0]["amount"] for t in result["targets"])
+    settled = forced or cleared
+    unnamed = [row["id"] for index, row in enumerate(rows)
+               if not row.get("payee_account" if index else "payer_account")
+               or verdicts[row["id"]]["evidence_status"] != "supported"] if settled else []
+    if settled and share_only != bool(unnamed):
         return None, "逐笔归属所需的交易对端身份与核对范围不符"
+    open_peer = next((reason for key in unnamed if (reason := peers.get(key, UNVERIFIED))), None)
+    if unnamed and not open_peer and _recorded_elsewhere(case_id, unnamed):
+        open_peer = RIVAL
     ranges = [{"flow_id": t["id"], "lower": principal_ledger.money(t["min"]), "upper": principal_ledger.money(t["max"]),
                "source_row": verdicts[int(t["id"])]["record"][3]} for t in result["targets"]]
     certain = joint["min"] if principal_ledger.units(joint["min"]) else None
-    grade = ledger_navigation.BALANCE_PROVEN if forced else ledger_navigation.BALANCE_PARTIAL if certain else "balance_range"
-    sentence = (group["judgment"] if forced else "入账前已有余额，按账面只能核算本笔对各项支出的份额。" if certain
+    grade = ledger_navigation.BALANCE_PROVEN if settled else ledger_navigation.BALANCE_PARTIAL if certain else "balance_range"
+    sentence = (group["judgment"] if forced
+                else _cleared(group["opening_balance"], principal_ledger.money(entries[0]["amount"]), group["observed_out"],
+                              group["currency"]) if cleared
+                else "入账前已有余额，按账面只能核算本笔对各项支出的份额。" if certain
                 else "原有余额足够支付，本笔可能参与了支出，但没有可确定的最低份额。")
-    if unnamed:
+    if open_peer:
         grade = "balance_range"
-        sentence = "账面可算出本笔在各项支出中的金额，仍须核对原单上的对方身份。"
-    return {"result": "destination" if forced and not unnamed else "range", "row_ids": ids[1:],
+        sentence = "账面可算出本笔在各项支出中的金额，" + _OPEN_PEER[open_peer]
+    elif unnamed and len(sentence) <= 48:
+        sentence += "原件未写对方账号。"
+    return {"result": "destination" if settled and not open_peer else "range", "row_ids": ids[1:],
+            **({"unnamed": [str(key) for key in unnamed]} if unnamed else {}),
+            **({"open_peer": open_peer} if open_peer else {}),
             "proof": {"grade": grade, "score": ledger_navigation.GRADE_SCORES.get(grade, 0), "certain": certain,
                       "score_basis": "已核实程度", "sentence": sentence,
-                      "basis": "balance_certain" if forced else "balance_range",
+                      "basis": "balance_certain" if forced else "balance_cleared" if cleared else "balance_range",
                       "lower": joint["min"], "upper": joint["max"], "total": group["observed_out"],
                       "currency": group["currency"], "allocations": ranges}}, None
 
 
 def rule_result(case_id, window):
-    """A unique destination needs the named ends. A bound alone never draws a row."""
-    checked = _proof(case_id, window.rows, window.verdicts)
-    if checked:
-        return checked
-    return _proof(case_id, window.rows, window.verdicts, share_only=True)
+    """A unique destination needs its ends proved, or originals which name no one there. A bound alone draws no row."""
+    return _proof(case_id, window) or _proof(case_id, window, share_only=True)
 
 
 def direct_destination(case_id, canvas_id, anchor, decision):
@@ -634,6 +744,25 @@ def direct_destination(case_id, canvas_id, anchor, decision):
             "pending_reason": decision["rule"], "source_sha256": window.digest}
 
 
+def unnamed_accounts(case_id):
+    """The accounts whose traced destinations rest, or could rest, on an original that names no one.
+
+    `_recorded_elsewhere` reads every ledger there, so a batch which touches none of these accounts can still
+    change the answer."""
+    rows = db.q_raw("""select f.payee_account account,json_extract_string(t.route_receipt_json,'$.unnamed') unnamed,p.candidate_ids,
+            coalesce(f.payer_account,'')='' blank
+        from trace_requests t join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id
+        left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
+             and p.anchor_id=t.anchor_id and p.direction=t.direction
+        where t.case_id=? and t.direction='target' and t.origin='user'
+          and (t.route_receipt_json is not null or p.reason in (select unnest(?::varchar[])))""", [case_id, sorted(_PENDING)])
+    waiting = {int(key): row["account"] for row in rows if row["candidate_ids"] for key in json.loads(row["candidate_ids"])}
+    blank = db.q_raw("""select id from effective_flows where case_id=? and id in (select unnest(?::bigint[]))
+        and coalesce(payee_account,'')=''""", [case_id, list(waiting)]) if waiting else []
+    return ({row["account"] for row in rows if row["unnamed"] or row["blank"] and row["candidate_ids"]}
+            | {waiting[row["id"]] for row in blank})
+
+
 def conditional_range(case_id, anchor_id, reason):
     """The ledger can bound each share without determining a destination.
 
@@ -644,7 +773,7 @@ def conditional_range(case_id, anchor_id, reason):
         return
     window = _read(case_id, anchor_id, analysis_snapshot.revision(case_id))
     if window:
-        checked = _proof(case_id, window.rows, window.verdicts, share_only=True)
+        checked = _proof(case_id, window, share_only=True)
         if checked and checked["result"] == "range":
             return checked
 
@@ -653,7 +782,8 @@ def revalidate(case_id, anchor_id, revision, receipt):
     """An unrelated import can change the case revision without revisiting this ledger."""
     window = _read(case_id, anchor_id, revision)
     if window and window.digest == receipt["source_sha256"]:
-        checked = _proof(case_id, window.rows, window.verdicts)
+        # The same reading which first decided it: a model's answer passed the check of the named ends only.
+        checked = rule_result(case_id, window) if receipt.get("actor") == "rule" else _proof(case_id, window)
         if checked and checked["result"] == receipt["result"] and checked["row_ids"] == receipt["row_ids"]:
             return {**receipt, **checked, "analysis_revision": revision}
 
@@ -712,8 +842,16 @@ def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False,
         if not window:
             return
         result = rule_result(case_id, window)
-        if result and (result["result"] != "range" or result["proof"]["basis"] != "balance_certain"):
+        if result and not result.get("open_peer"):
             return
+        if result and not MODEL_PATH:
+            # Its shares are proved, and no reading of a memo could prove who the party is: nothing is asked.
+            position, reason = registry.trace_position(canvas_id, anchor_id, "target"), result["open_peer"]
+            binding = sha256(f"{_REVIEW_VERSION}:{window.digest}:{ticket['tracked_at']}:{reason}".encode()).hexdigest()
+            if not check_only and registry.terminal(case_id, "trace", position, binding) is None:
+                registry.record(case_id, "trace", position, binding_sha256=binding, outcome="undecided", reason=reason,
+                                counts={card_queue.NO_MODEL_PATH: 1})
+            return {"domain": "trace", "position": position, "state": "unresolved"}
         if not result and window.material is None:
             return
         from . import pending_clock
