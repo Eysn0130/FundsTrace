@@ -14,10 +14,13 @@ def flow(own, name, day, flag, amount, balance=None):
     return [own, name, f"2026-07-0{day} 10:00:00", flag, amount, balance, PEER]
 
 
-def read(rows, merges):
+def read(rows, merges, number_format=None):
     book = Workbook()
     for row in rows:
         book.active.append(row)
+    if number_format:
+        for cell in book.active["A"][1:]:
+            cell.number_format = number_format
     for area in merges:
         book.active.merge_cells(area)
     raw = io.BytesIO()
@@ -51,3 +54,16 @@ def test_a_merge_that_covers_the_heading_or_another_column_gives_no_account():
     assert read(rows, ["A1:A3"]) == ["missing_identity"] * 2
     rows = [HEAD, flow(None, None, 1, "进", "100.00"), flow(None, None, 2, "出", "20.00")]
     assert read(rows, ["G2:G3"]) == ["missing_identity"] * 2
+
+
+@pytest.mark.parametrize("own,number_format", [
+    (6217000000000001234, None), (1234567890, "000000000000"), (621700000000, "0"), ('="62009900"&"00000001"', None)])
+def test_a_number_or_a_formula_is_read_as_if_every_row_wrote_it(own, number_format):
+    def rows(others):
+        return [HEAD, flow(own, "甲", 1, "进", "100.00"), flow(others, "甲", 2, "出", "20.00"), flow(others, "甲", 3, "出", "10.00")]
+    assert read(rows(None), ["A2:A4"], number_format) == read(rows(own), [], number_format)
+
+
+def test_a_heading_printed_again_is_no_account():
+    rows = [HEAD, flow(FIRST, "甲", 1, "进", "100.00"), HEAD, flow(None, None, 2, "出", "20.00")]
+    assert (FIRST, "甲") in (got := read(rows, ["A3:A4"])) and ("本方账号", "") not in got

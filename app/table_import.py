@@ -6147,11 +6147,12 @@ def _merged_units(raw, position, rows, header_row, candidates, suffix):
     Read only where a blank unit cell would hold its row (table_movement_units.blank_units)."""
     columns = {item["index"] for field, items in candidates.items() if field.endswith("_unit")
                for item in items if item.get("blank_yuan") is False}
-    return _merged_over(raw, position, rows, header_row, columns, suffix)
+    return {number: {column: _text(cell) for column, cell in cells.items()}
+            for number, cells in _merged_over(raw, position, rows, header_row, columns, suffix).items()}
 
 
 def _merged_own(raw, position, rows, header_row, candidates, suffix):
-    """{row: {column: what the merged cell writes}} of the own account, card and name cells it covers: every row of
+    """{row: {column: the merged cell itself}} of the own account, card and name cells it covers: every row of
     the merge is that account's (user ruling of 2026-12-24)."""
     return _merged_over(raw, position, rows, header_row, {
         item["index"] for field in ("self_account", "self_card", "self_name") for item in candidates.get(field, ())
@@ -6159,11 +6160,13 @@ def _merged_own(raw, position, rows, header_row, candidates, suffix):
 
 
 def _merged_over(raw, position, rows, header_row, columns, suffix):
-    """{row: {column: the word}} of the blank cells of ``columns`` that a cell merged down the workbook covers."""
+    """{row: {column: the cell that writes}} of the blank cells of ``columns`` that a cell merged down the workbook
+    covers. The cell is kept as it stands: a number keeps its format, a formula its stored result."""
     if suffix != ".xlsx" or not columns:
         return {}
     blank = {number for number, row in enumerate(rows, 1) if number > header_row and any(_cell_present(cell) for cell in row or ())
              and any(column < len(row) and not _text(row[column]) for column in columns)}
+    heading = [_text(cell) for cell in rows[header_row - 1]]
     try:
         merges = table_tiered_headers.xlsx_merge_ranges(raw, {position: blank})[position] if blank else {}
     except ValueError:
@@ -6172,8 +6175,9 @@ def _merged_over(raw, position, rows, header_row, columns, suffix):
     for number, ranges in merges.items():
         for left, first, right, last in ranges:
             if left == right and left - 1 in columns and header_row < first < number <= last and left <= len(rows[first - 1] or ()):
-                if (word := _text(rows[first - 1][left - 1])) and left <= len(rows[number - 1]) and not _text(rows[number - 1][left - 1]):
-                    found.setdefault(number, {})[left - 1] = word
+                if (_text(cell := rows[first - 1][left - 1]) and left <= len(rows[number - 1]) and not _text(rows[number - 1][left - 1])
+                        and [_text(item) for item in rows[first - 1]] != heading):  # A heading printed again is no account.
+                    found.setdefault(number, {})[left - 1] = cell
     return found
 
 
@@ -12710,8 +12714,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 if sign_reading else None)
 
                 def read_row(reading, chain_direction=None):
-                    for column, word in (*merged_units.get(index, {}).items(), *merged_own.get(index, {}).items()):
+                    for column, word in merged_units.get(index, {}).items():
                         reading = _with_cell(reading, column, word)
+                    if own_cells := merged_own.get(index):
+                        reading = [own_cells.get(column, cell) for column, cell in enumerate(reading)]
                     return _interpret_table_row(
                         reading, row_money_candidates, actual_mode, profile, active_reference_policy, source_contract,
                         sign_contracts.get(sheet["path"]), check_direction=check_direction_declaration,
