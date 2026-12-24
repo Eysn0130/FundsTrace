@@ -371,3 +371,23 @@ def test_words_after_di_are_no_ordinals(client, make_case, payer_note, payee_not
     register(client, cid, book("a.csv", [row("10:00:00", A, B, "借", 20, "", "SYN-P1", payer_note)]))
     register(client, cid, book("b.csv", [row("10:00:05", B, A, "贷", 20, "", "SYN-R1", payee_note)]))
     assert state(client, cid) == (2, "40.00", 1)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_a_payment_among_many_of_one_second_folds_only_where_the_ledger_is_whole(client, make_case, missing):
+    """The payer posts the 100.00 and eight payments to a third party in one second; its receipt is 30 seconds later."""
+    balance, day = 1000, "2041-01-03 10:00:00"
+    a = [row("2041-01-01 09:00:00", A, Z, "借", 1, balance)]
+    for amount in (1, 2, 3, 4, 100, 5, 6, 7, 8):
+        balance -= amount
+        a.append(row(day, A, B if amount == 100 else Z, "借", amount, balance))
+    a.append(row("2041-01-06 09:00:00", A, Z, "借", 9, balance - 9))
+    if missing:
+        a.pop(3)
+    cid = make_case("SYN payments of one second")
+    for item in (book("a.csv", a), gap_books("", "", payee_clock="2041-01-03 10:00:30")[1]):
+        register(client, cid, item)
+    records = [item for item in flows(client, cid) if item["amount"] == "100.00"]
+    assert len(records) == 2
+    funds, _, dots = state(client, cid)
+    assert (funds, dots) == ((13, 1) if missing else (13, 0))

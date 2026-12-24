@@ -7,7 +7,7 @@ When both summaries name one in the same shape (same non-digit prefix, same
 length) and the values differ, a pair that waits says so: a score of at most 15 and the reason, and the user
 may still answer "same". All rows are synthetic.
 
-v33: the parties write remarks themselves, so a remark neither folds a pair nor keeps one from folding. The two
+v34: the parties write remarks themselves, so a remark neither folds a pair nor keeps one from folding. The two
 ledgers decide; excerpts that do not close wait whatever is written.
 """
 from mirror_order_evidence import bank_bookends

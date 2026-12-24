@@ -140,7 +140,7 @@ def test_unposted_row_in_another_source_competes_at_its_own_precision(
     ("本次付款指令编号：CLEAR-902；本笔支付指令号：东/第3笔", "本次付款指令编号：CLEAR-903；本笔支付指令号：西/第4笔"),
 ])
 def test_no_note_rules_out_a_swap_of_two_transfers(client, make_case, notes):
-    """The clocks let either receipt follow either payment, whatever the notes name (v33: the parties write them)."""
+    """The clocks let either receipt follow either payment, whatever the notes name (v34: the parties write them)."""
     cid = make_case("SYN independent instructions on complete statement spans")
     for name, account, other, side, start, clocks, balances in (
         ("p.csv", A, B, "借", 900, ("10:00:03", "10:00:30"), (841, 782)),

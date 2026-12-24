@@ -20,7 +20,7 @@ closed ledgers unless the postings have separate source proof.
    Two records that both declare a scoped event reference of the same scope
    (issuer, channel, business scope) with different numbers are two orders
    of one numbering authority and never pair by rule. What the summaries say
-   decides nothing here (v33): in a pending group, two different order numbers
+   decides nothing here (v34): in a pending group, two different order numbers
    (订单号, 支付订单, ORDER NO ...) of one shape only lower the score. A bank's
    own serial, voucher or teller numbers never block.
 3. Remaining records pair on the same source date when at least one side has
@@ -74,9 +74,10 @@ from .table_import import _ISO_CURRENCIES
 # v30: a model's "same" answer states no card alias (advisor ruling of 2026-12-16).
 # v31: a number proves a transfer only when the receipt may follow the payment (posting_order, AHEAD).
 # v32: a 120-second pair with a lone record of its relation within LONE_REACH waits with it (lone_nearby).
-# v33: what the summaries say neither folds a pair nor holds one back (ruling of 2026-12-24: the parties write
+# v33: more than six records of one time chain when the ledger rebuilt from its balances closes.
+# v34: what the summaries say neither folds a pair nor holds one back (ruling of 2026-12-24: the parties write
 # them themselves).
-POLICY = "ledger-mirror-pairs-v33"
+POLICY = "ledger-mirror-pairs-v34"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
