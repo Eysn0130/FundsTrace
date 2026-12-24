@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Temporary measurement on hosted runners: public weights by their pinned digests, synthetic questions.
 set -euo pipefail
-role=$1; first=$2; minutes=$3; skip=$4; shift 4
+role=$1; first=$2; minutes=$3; skip=$4; reasoned=$5; set=$6; shift 6
 case "$RUNNER_OS" in
   Linux) asset=llama-b12548-bin-ubuntu-$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64).tar.gz;;
   macOS) asset=llama-b12548-bin-macos-arm64.tar.gz;;
@@ -26,6 +26,6 @@ assert digest.hexdigest() == entry["sha256"], "weights differ from the manifest"
 PY
 runs=(); for run in "$@"; do runs+=(--run "$run"); done
 python scripts/model_portability_probe.py --server "$server" --role "$role" --model "$work/$role.gguf" \
-  --questions .github/probe-first/questions.json --first "$first" --minutes "$minutes" --skip "$skip" "${runs[@]}" --out "$work/$role.json"
+  --questions .github/$set/questions.json --first "$first" --minutes "$minutes" --skip "$skip" --reasoned "$reasoned" "${runs[@]}" --out "$work/$role.json"
 rm -f "$work/$role.gguf"
 echo "REPORT-BEGIN $role"; python -c "import base64,gzip,sys;print(base64.b64encode(gzip.compress(open(sys.argv[1],'rb').read())).decode())" "$work/$role.json" | fold -w 4000; echo; echo "REPORT-END $role"

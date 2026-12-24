@@ -5,7 +5,8 @@ import math
 import pytest
 
 from app import db
-from app.services.decisions import calibration, card_queue, claims, evidence_trace, queue
+from app.services.decisions import (calibration, card_queue, claims, evidence_trace, import_agreement, import_columns,
+                                    queue)
 from app.services.decisions.review import REVIEW_VERSION
 from app.services.desktop_model_trial import Choice
 from test_destination_verification import record
@@ -95,62 +96,86 @@ def test_two_entries_cannot_claim_one_unit():
 FIRST_ANSWERS = "fa-" + "1" * 24
 ON_CPU = f"{FIRST_ANSWERS}:rt-{'2' * 24}:review-v14"
 ON_ADAPTER = f"{FIRST_ANSWERS}:rt-{'3' * 24}:review-v14"
-OTHER_THREADS = calibration.Reviewed(f"{FIRST_ANSWERS}:rt-{'5' * 24}:review-v14", 300, 0)
+RUNS = (calibration.ReviewRun("shipped", 59, 0), calibration.ReviewRun("perturbed", 59, 0))
 
 
-def test_an_entry_holds_on_every_computer_and_its_review_only_where_one_was_measured():
-    entry = _entry(model=ON_CPU, reviews=(OTHER_THREADS,))
-    find = lambda model, *entries: calibration.lookup(*entry[:4], model, entries=entries or (entry,))
+def _shipped(**changes):
+    """An entry as the product's own table would hold it."""
+    return _entry(model=ON_CPU, drift=calibration.DRIFT, review_runs=RUNS)._replace(**changes)
+
+
+def test_an_entry_holds_on_every_computer_and_its_review_only_where_it_was_measured():
+    [entry] = calibration._table(_shipped())
+    find = lambda model: calibration.lookup(*entry[:4], model, entries=(entry,))
     assert find(ON_CPU).review_threshold == .9
     # Another review configuration: agreeing first answers still count, its review does not.
     assert find(ON_ADAPTER) == find(ON_CPU)._replace(review_threshold=None)
-    assert calibration.unit_code(find(ON_ADAPTER)) == calibration.unit_code(find(ON_CPU))
     assert [found.review_threshold for found in calibration.unit_entries(
         "pair", "mirror-claim-v1", ON_ADAPTER, entries=(entry,))] == [None]
     # Other first answers, or a runtime that cannot name itself: nothing.
     assert find(ON_CPU.replace("fa-1", "fa-4")) is None
     assert find(ON_CPU.split(":", 1)[1]) is None
     assert calibration.unit_entries("pair", "mirror-claim-v1", None, entries=(entry,)) == []
-    # Its own full run without a wrong adoption opens it, in the same entry.
-    both = entry._replace(reviews=(OTHER_THREADS, calibration.Reviewed(ON_ADAPTER, 300, 0)))
-    assert find(ON_ADAPTER, both).review_threshold == .9
     with pytest.raises(ValueError):
-        find(ON_CPU, entry, entry._replace(model=ON_ADAPTER))
+        calibration._table(entry, entry._replace(model=ON_ADAPTER))
 
 
 @pytest.mark.parametrize("changes", [
-    {"reviews": ()}, {"reviews": (calibration.Reviewed(ON_CPU, 300, 0),)},
-    {"reviews": (calibration.Reviewed(ON_ADAPTER, 299, 0),)}, {"reviews": (calibration.Reviewed(ON_ADAPTER, 300, 1),)},
-    {"reviews": (calibration.Reviewed(ON_ADAPTER.replace("fa-1", "fa-4"), 300, 0),)}, {"reviews": ((ON_ADAPTER, 300, 0),)},
-    {"reviews": (calibration.Reviewed(ON_ADAPTER, 300, 0),), "review_threshold": None},
+    {"model": "review-agent-v7"}, {"model": ON_CPU.split(":", 1)[1]},    # the first answers are not told apart
+    {"first_threshold": .74},                                             # never measured: the routing starts at .75
+    {"drift": 0.0}, {"drift": calibration.DRIFT - .01}, {"drift": None},  # measured for a smaller allowance
+    {"review_runs": ()}, {"review_runs": RUNS[:1]}, {"review_runs": (RUNS[0], RUNS[0])}, {"review_runs": RUNS[::-1]},
+    {"review_runs": (RUNS[0], RUNS[1]._replace(adopted=58))}, {"review_runs": (RUNS[0]._replace(errors=1), RUNS[1])},
+    {"review_runs": (RUNS[0], RUNS[1]._replace(errors=1))},
 ])
-def test_a_review_threshold_needs_a_second_clean_run_with_the_same_first_answers(changes):
+def test_the_products_table_refuses_an_entry_not_measured_for_every_computer(changes):
     with pytest.raises(ValueError):
-        calibration.lookup("pair", "PAIR-SAME", "closed_side", "mirror-claim-v1", ON_CPU,
-                           entries=(_entry(model=ON_CPU, **changes),))
+        calibration._table(_shipped(**changes))
+    if "review_runs" in changes:
+        assert calibration._table(_shipped(**changes, review_threshold=None))   # its review stays closed
 
 
-@pytest.mark.parametrize("threshold", [.5, .75, .9, .99, .9999])
+def test_a_paused_unit_is_not_resumed_by_a_change_over_the_same_sealed_set():
+    code = calibration.unit_code(_shipped())
+    for same in ({"first_threshold": .99}, {"review_threshold": None}, {"holdout_adopted": 350}, {"action": "suggest"},
+                 {"model": ON_ADAPTER}, {"drift": 1.0}, {"review_runs": ()}):
+        assert calibration.unit_code(_shipped(**same)) == code
+    for other in ({"set_sha256": "b" * 64}, {"model": ON_CPU.replace("fa-1", "fa-4")}, {"path": "exclusive_number"},
+                  {"claim": "PAIR-COUNT"}, {"question": "mirror-claim-v2"}, {"domain": "trace"}):
+        assert calibration.unit_code(_shipped(**other)) != code
+
+
+@pytest.mark.parametrize("threshold", [.75, .8, .9, .99, .9999])
 def test_an_answer_adopted_on_any_computer_reached_the_measured_threshold_where_it_was_measured(threshold):
     required = calibration.carried(threshold)
-    assert threshold < required < 1
+    assert calibration.ROUTING <= threshold < required < 1
     # The largest drift towards a higher confidence here still leaves the measured threshold reached there.
     odds = math.log(required / (1 - required)) - calibration.DRIFT
     assert 1 / (1 + math.exp(-odds)) >= threshold - 1e-12
 
 
-def test_a_review_stays_on_the_processor_until_the_adapter_is_measured(monkeypatch):
+def test_the_routing_threshold_is_the_one_both_domains_use():
+    assert calibration.ROUTING == card_queue._THRESHOLD == import_columns.THRESHOLD
+
+
+def test_the_earlier_summary_path_stays_closed():
+    """It knows neither the allowance for another computer nor the check of the first answers: a summary column
+    is opened by an entry of the calibration table (`import_assessed`), never by this measurement."""
+    assert import_agreement.SUMMARY_MEASUREMENT is None
+
+
+def test_a_review_stays_on_the_processor_where_the_adapter_is_not_measured(monkeypatch):
     facts = {"parameters_sha256": "p" * 64, "first_parameters_sha256": "f" * 64, "build": "b12548", "backend": "cpu",
              "weights": {"d1-2b": "w1", "d3-nano": "w2", "qwen35-9b": "w3"}}
     adapter = {**facts, "parameters_sha256": "q" * 64, "backend": "vulkan"}
     model = lambda facts: calibration.model_revision(type("Runtime", (), {"facts": lambda self: facts})(), REVIEW_VERSION)
     assert not calibration.cpu_reviews_only(facts, adapter)      # nothing is measured on either
-    entry = _entry(model=model(facts), reviews=(OTHER_THREADS._replace(model=model({**facts, "parameters_sha256": "r" * 64})),))
-    monkeypatch.setattr(calibration, "ENTRIES", (entry,))
+    entry = _shipped(model=model(facts))
+    monkeypatch.setattr(calibration, "ENTRIES", calibration._table(entry))
     assert calibration.cpu_reviews_only(facts, adapter)
-    monkeypatch.setattr(calibration, "ENTRIES", (entry._replace(review_threshold=None, reviews=()),))
+    monkeypatch.setattr(calibration, "ENTRIES", (entry._replace(review_threshold=None),))
     assert not calibration.cpu_reviews_only(facts, adapter)      # agreeing first answers do not need the reviewer
-    monkeypatch.setattr(calibration, "ENTRIES", (entry._replace(reviews=(calibration.Reviewed(model(adapter), 300, 0),)),))
+    monkeypatch.setattr(calibration, "ENTRIES", (entry._replace(model=model(adapter)),))
     assert not calibration.cpu_reviews_only(facts, adapter)
 
 

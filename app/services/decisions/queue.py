@@ -139,19 +139,20 @@ def _revision(prefix, stable):
 def facts_revision(facts):
     """A stable code for the models and parameters behind an answer: weights, llama.cpp release, start
     parameters and backend. Worker counts are no part of it: the review model writes with the same number on
-    every computer (`model_runtime.ANSWER_THREADS`, one of the parameters) and reading does not depend on it."""
-    stable = {key: facts[key] for key in ("parameters_sha256", "weights", "backend", "build") if key in facts}
+    every computer (`model_runtime.ANSWER_THREADS`, one of the parameters) and reading does not depend on it.
+    A computer on which the first answers were found to come out differently has a revision of its own."""
+    stable = {key: facts[key] for key in ("parameters_sha256", "weights", "backend", "build", "answers_differ")
+              if key in facts}
     return _revision("rt-", stable) if stable else None
 
 
 def first_revision(facts):
     """The part behind the two first answers alone, or None where the runtime does not tell it apart. The
-    review model, and a display adapter only it uses, are no part of it. A computer on which they were found to
-    answer differently (`answers_differ`) has a revision of its own, under which nothing is calibrated."""
+    review model, and a display adapter only it uses, are no part of it."""
     try:
         stable = {"parameters_sha256": facts["first_parameters_sha256"], "build": facts["build"],
                   "weights": {role: facts["weights"][role] for role in FIRST}}
-        if facts.get("answers_differ"):
+        if "answers_differ" in facts:
             stable["answers_differ"] = facts["answers_differ"]
     except (KeyError, TypeError):
         return None

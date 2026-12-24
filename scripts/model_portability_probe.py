@@ -62,10 +62,12 @@ def _post(port, path, body):
 
 
 class Run:
-    """`threads[/batch threads][:variant]`"""
+    """`threads[/batch threads][:variant][+further server arguments]`"""
 
     def __init__(self, text):
         self.name = text
+        text, _, further = text.partition("+")
+        self.further = further.split()
         counts, _, self.variant = text.partition(":")
         threads, _, batch = counts.partition("/")
         self.threads, self.batch = int(threads), int(batch) if batch else None
@@ -102,7 +104,7 @@ def _start(args, run, scratch):
     command += settings
     if not recheck:
         command += product["first"]
-    command += args.also.split()
+    command += run.further
     log = open(Path(scratch) / "server.log", "wb")
     environment = {**os.environ, "LD_LIBRARY_PATH": str(server.parent), "DYLD_LIBRARY_PATH": str(server.parent)}
     if args.device and (library := server.with_name(product["library"])).is_file():
@@ -215,14 +217,13 @@ def main():
     parser.add_argument("--role", required=True, choices=ROLES)
     parser.add_argument("--model", required=True)
     parser.add_argument("--questions", required=True, help='a JSON list of {"id", "packet"}')
-    parser.add_argument("--run", action="append", required=True, help="threads[/batch threads][:processor library]")
+    parser.add_argument("--run", action="append", required=True, help="threads[/batch threads][:processor library][+server arguments]")
     parser.add_argument("--first", type=int, default=0, help="ask only this many questions")
     parser.add_argument("--skip", type=int, default=0, help="leave out this many questions at the start")
     parser.add_argument("--reasoned", type=int, default=0, help="the review model: ask this many again for grounds first")
     parser.add_argument("--tokens", type=int, default=320, help="most tokens of an answer with grounds")
     parser.add_argument("--device", help="a display adapter's name, for example Vulkan0")
     parser.add_argument("--layers", type=int, default=24)
-    parser.add_argument("--also", default="", help="further server arguments, for example \"--flash-attn off\"")
     parser.add_argument("--minutes", type=float, default=0, help="start no further run after this long")
     parser.add_argument("--against", action="append", default=[], help="another machine's report")
     parser.add_argument("--out", required=True)

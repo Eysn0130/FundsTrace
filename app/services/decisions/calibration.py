@@ -8,10 +8,12 @@ independent truth ended without a wrong adoption, in a commit of its own.
 
 One entry holds on every computer. It names what decides an answer (weights,
 llama.cpp release, start parameters, question), not what only decides its
-speed. What is left between two computers is rounding, and its bound
-(`DRIFT`) is added to every first threshold. The two first answers and the
-review are told apart: another review configuration, a display adapter for
-one, closes the review's conclusions and leaves agreeing first answers.
+speed. What is left between two computers is rounding. For a first answer its
+bound (`DRIFT`) is added to the threshold. A review is text, to which nothing
+can be added: it is measured under two roundings (`ReviewRun`). The two first
+answers and the review are told apart: another review configuration, a display
+adapter for one, closes the review's conclusions and leaves agreeing first
+answers.
 
 The table holds thresholds, counts and the digest of the sealed question set:
 never a threshold without the measurement behind it.
@@ -29,6 +31,11 @@ from . import registry
 ACTIONS = ("write", "suggest")
 # The least sealed questions a unit needs before anything it concludes is written back.
 HOLDOUT_MINIMUM = 300
+# The least of them the review itself concluded, in each of its runs.
+REVIEW_MINIMUM = 59
+# No agreement below this goes to the program's check (`card_queue._THRESHOLD`, `import_columns.THRESHOLD`), so a
+# held-out run cannot vouch for a lower first threshold.
+ROUTING = .75
 # The most a first answer's confidence may differ between two computers, in log-odds. PLACEHOLDER
 DRIFT = 0.25
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -41,12 +48,13 @@ _QUESTION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:=|-]{0,255}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
-class Reviewed(NamedTuple):
-    """The same sealed questions run again with another review configuration: a display adapter's, or another
-    count of writing threads, which rounds differently as another processor does."""
-    model: str
-    holdout_adopted: int
-    holdout_errors: int
+class ReviewRun(NamedTuple):
+    """One run of the review over the sealed questions that reach it, with the first answers it was shown."""
+    # "shipped": as the product starts the three models. "perturbed": each of them rounding differently
+    # (docs/decision-acceptance.md says how), as on another computer.
+    rounding: str
+    adopted: int
+    errors: int
 
 
 class Entry(NamedTuple):
@@ -60,8 +68,7 @@ class Entry(NamedTuple):
     model: str
     # Each first answer's least confidence, where the two agree, in the held-out run (`lookup` adds the drift).
     first_threshold: float
-    # The reviewer's least confidence; None while review conclusions of this unit are unmeasured. A review is text,
-    # to which no drift can be added: it needs a second clean run that rounds differently (`reviews`).
+    # The reviewer's least confidence; None while review conclusions of this unit are unmeasured.
     review_threshold: float | None
     # The held-out run: conclusions that passed every gate, and how many of them were wrong.
     holdout_adopted: int
@@ -69,8 +76,9 @@ class Entry(NamedTuple):
     # SHA-256 of the sealed held-out set (question and truth digests).
     set_sha256: str
     action: str = "write"
-    # Other review configurations under which the review threshold holds as well, each with its own run.
-    reviews: tuple[Reviewed, ...] = ()
+    # The allowance the held-out run was made for: which questions reach a review depends on it.
+    drift: float = 0.0
+    review_runs: tuple[ReviewRun, ...] = ()
 
 
 def _checked(entry):
@@ -92,19 +100,26 @@ def _checked(entry):
         raise ValueError("an entry names its sealed held-out set")
     if entry.action not in ACTIONS:
         raise ValueError("an entry writes back or suggests")
-    if entry.reviews and entry.review_threshold is None or not all(
-            isinstance(other, Reviewed) and type(other.model) is str and _MODEL.fullmatch(other.model)
-            and other.model != entry.model and _first_part(other.model) == _first_part(entry.model)
-            and type(other.holdout_adopted) is int and other.holdout_adopted >= HOLDOUT_MINIMUM
-            and type(other.holdout_errors) is int and other.holdout_errors == 0 for other in entry.reviews):
-        raise ValueError("another review configuration needs its own full run and no wrong adoption")
-    if entry.review_threshold is not None and _MODEL.fullmatch(entry.model) and not entry.reviews:
-        raise ValueError("a review threshold needs a second run that rounds differently")
     return entry
 
 
-# Empty until a unit's held-out run is reviewed. One commit per entry.
-ENTRIES: tuple[Entry, ...] = ()
+def _table(*entries):
+    """The entries as the product may ship them: measured for every computer, not only well formed."""
+    for entry in entries:
+        _checked(entry)
+        if not _MODEL.fullmatch(entry.model):
+            raise ValueError("an entry names the first answers and the whole configuration apart")
+        if entry.first_threshold < ROUTING:
+            raise ValueError("no first answer below the routing threshold was measured")
+        if type(entry.drift) not in (int, float) or not entry.drift >= DRIFT:
+            raise ValueError("an entry is measured with at least the present allowance for another computer")
+        if entry.review_threshold is not None and not (
+                [run.rounding for run in entry.review_runs] == ["shipped", "perturbed"]
+                and all(type(run.adopted) is int and run.adopted >= REVIEW_MINIMUM
+                        and type(run.errors) is int and run.errors == 0 for run in entry.review_runs)):
+            raise ValueError("a review threshold needs two clean runs of the review that round differently")
+    _index(entries)
+    return entries
 
 
 def _first_part(model):
@@ -113,7 +128,7 @@ def _first_part(model):
 
 
 def _reviewed(entry, model):
-    return entry.review_threshold is not None and model in (entry.model, *(other.model for other in entry.reviews))
+    return entry.review_threshold is not None and model == entry.model
 
 
 def carried(threshold):
@@ -137,6 +152,10 @@ def _index(entries):
             raise ValueError("one calibration entry per unit")
         found[key] = entry
     return found
+
+
+# Empty until a unit's held-out run is reviewed. One commit per entry.
+ENTRIES: tuple[Entry, ...] = _table()
 
 
 def lookup(domain, claim, path, question, model, *, entries=None):
@@ -196,14 +215,12 @@ def unit_entries(domain, question, model, *, entries=None):
 
 
 def unit_code(entry):
-    """The digest that names one entry outside this table: its unit and the run behind it. A new
-    calibration of the same unit has a sealed set of its own and with it another code, so what was paused
-    under the old one starts afresh. The thresholds are no part of it, as they are not the same in the table
-    and where they apply: a unit stays paused when they are raised or a display adapter comes or goes."""
-    run = entry._asdict()
-    for name in ("first_threshold", "review_threshold", "reviews"):
-        del run[name]
-    return sha256(json.dumps(list(run.values()), separators=(",", ":")).encode()).hexdigest()
+    """The digest that names one entry outside this table: its unit, the first answers and the sealed set. A new
+    calibration of the same unit opens a set of its own and with it another code, so what was paused under
+    the old one starts afresh. Thresholds, counts and the review configuration are no part of it: moving one
+    of them over the same set never resumes a paused unit."""
+    code = [entry.domain, entry.claim, entry.path, entry.question, _first_part(entry.model), entry.set_sha256]
+    return sha256(json.dumps(code, separators=(",", ":")).encode()).hexdigest()
 
 
 def pause(code):

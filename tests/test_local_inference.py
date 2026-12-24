@@ -1,7 +1,7 @@
 """Synthetic model sockets, task grants and the optional Windows device."""
 import json
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from time import sleep
 
 import pytest
@@ -236,10 +236,9 @@ def measured_on_the_processor(lab, monkeypatch):
     monkeypatch.setattr(qwen_device, "probe", lambda *args: device)
     monkeypatch.setattr(qwen_device.Device, "parameters", lambda self, defaults: defaults)
     monkeypatch.setattr(model_runtime, "CHAT_GRACE_SECONDS", 0)
+    monkeypatch.setattr(model_runtime, "SWITCH_GRACE_SECONDS", 0)
     models = [calibration._model(runtime._facts(on), REVIEW_VERSION) for on in (None, device)]
-    other_threads = calibration._model({**runtime._facts(None), "parameters_sha256": "r" * 64}, REVIEW_VERSION)
-    entry = calibration.Entry("pair", "PAIR-SAME", "closed_side", "mirror-claim-v1", models[0], .8, .9, 300, 0, "a" * 64,
-                              reviews=(calibration.Reviewed(other_threads, 300, 0),))
+    entry = calibration.Entry("pair", "PAIR-SAME", "closed_side", "mirror-claim-v1", models[0], .8, .9, 300, 0, "a" * 64)
     monkeypatch.setattr(calibration, "ENTRIES", (entry,))
     return runtime, device, entry, models
 
@@ -256,17 +255,19 @@ def test_an_unmeasured_adapter_serves_the_conversation_and_not_the_review(measur
     with runtime.lease([model_runtime.RECHECK]):
         reviewing = _serving(runtime)
         assert reviewing.device is None and reviewing.alive()
-    # Batch work and the next conversation go back to the adapter; the same process serves both.
+    # Batch work takes what is there. The next conversation goes back to the adapter.
     with runtime.front(20, "batch"):
+        assert _serving(runtime) is reviewing
+    with runtime.front(20):
         served = _serving(runtime)
         assert served.device == device and not reviewing.alive()
-    with runtime.front(20):
+    with runtime.front(20, "batch"):
         assert _serving(runtime) is served
 
 
 def test_a_measured_adapter_keeps_one_process_for_both(measured_on_the_processor, monkeypatch):
     runtime, device, entry, models = measured_on_the_processor
-    monkeypatch.setattr(calibration, "ENTRIES", (entry._replace(reviews=(calibration.Reviewed(models[1], 300, 0),)),))
+    monkeypatch.setattr(calibration, "ENTRIES", (entry._replace(model=models[1]),))
     assert calibration.model_revision(runtime, REVIEW_VERSION) == models[1]
     with runtime.lease([model_runtime.RECHECK]):
         reviewing = _serving(runtime)
@@ -313,7 +314,7 @@ def test_a_conversation_does_not_wait_for_the_load_of_a_review_on_the_processor(
 @pytest.mark.parametrize("confidence,held", [(.75, True), (.76, True), (.90, False)])
 def test_a_computer_whose_first_answers_differ_adopts_nothing(lab, monkeypatch, tmp_path, confidence, held):
     # The stub server names the first option with a confidence of .75, whatever it is asked.
-    asked = answer_check._question("合成材料", "选一项", YES="是", NO="否")
+    asked = answer_check._question("合成材料", "选一项", {"YES": "是", "NO": "否"})
     monkeypatch.setattr(answer_check, "QUESTIONS", (asked,))
     monkeypatch.setattr(answer_check, "EXPECTED", {
         lab.weights[role]["sha256"]: (("YES", confidence if role == model_runtime.FIRST[1] else .75),)
@@ -348,11 +349,118 @@ def test_the_built_in_answers_are_those_of_the_pinned_first_models():
             assert choice in question["questions"]["choice"]["criteria"] and .75 <= confidence < 1
 
 
-def test_a_first_model_without_a_usable_reply_does_not_start(lab, monkeypatch):
-    monkeypatch.setattr(calibration, "ENTRIES", (object(),))
-    monkeypatch.setattr(answer_check, "holds", lambda *_: (_ for _ in ()).throw(OSError()))
+def test_a_check_without_an_answer_closes_this_lease_only_and_never_a_model(lab, monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path)
     runtime = lab.runtime()
-    with pytest.raises(model_runtime.Unavailable):
+    before = calibration.model_revision(runtime, REVIEW_VERSION)
+    monkeypatch.setattr(calibration, "ENTRIES", (calibration.Entry(
+        "pair", "PAIR-SAME", "closed_side", "mirror-claim-v1", before, .8, None, 300, 0, "a" * 64),))
+
+    def late(*_):
+        raise TimeoutError
+
+    for held, expected in ((late, False), (late, False), (lambda *_: True, True)):
+        monkeypatch.setattr(answer_check, "holds", held)
         with runtime.lease([model_runtime.FIRST[0]]):
+            assert (calibration.model_revision(runtime, REVIEW_VERSION) == before) == expected
+        with runtime.front(20):      # The conversation is served all the same.
+            assert _serving(runtime).alive()
+        monkeypatch.setattr(runtime, "_chat_until", 0.0)
+    assert runtime._failed_starts == 0 and runtime.last_start_failure is None
+    events = [json.loads(line)["event"] for line in (tmp_path / "logs" / "diagnostics.jsonl").read_text().splitlines()]
+    assert events == ["first_answers_missing"] * 2
+
+
+def test_a_conversation_does_not_wait_for_the_check(lab, monkeypatch):
+    """The check holds no lock of the launcher, and says nothing about a computer it did not finish on."""
+    runtime = lab.runtime()
+    before = calibration.model_revision(runtime, REVIEW_VERSION)
+    monkeypatch.setattr(calibration, "ENTRIES", (calibration.Entry(
+        "pair", "PAIR-SAME", "closed_side", "mirror-claim-v1", before, .8, None, 300, 0, "a" * 64),))
+    asking, served = Event(), Event()
+
+    def holds(port, weights, limit, stopped):
+        asking.set()
+        assert served.wait(20)
+        return None if stopped() else True
+
+    monkeypatch.setattr(answer_check, "holds", holds)
+    failures = []
+
+    def review():
+        try:
+            with runtime.lease(model_runtime.ROLES):
+                pass
+        except ProviderError as error:
+            failures.append(str(error))
+
+    thread = Thread(target=review)
+    thread.start()
+    assert asking.wait(20)
+    with runtime.front(20):
+        served.set()
+        thread.join(20)
+    assert failures == ["model lease ended"] and not thread.is_alive()
+    assert runtime._answers_hold == {} and calibration.model_revision(runtime, REVIEW_VERSION) == before
+
+
+def test_a_review_waits_longer_where_it_would_take_the_adapter_from_the_conversation(measured_on_the_processor, monkeypatch):
+    runtime, device, entry, models = measured_on_the_processor
+    monkeypatch.setattr(model_runtime, "SWITCH_GRACE_SECONDS", 60)
+    with runtime.front(20):
+        served = _serving(runtime)
+    assert runtime.background_blocked() and runtime.background_wait() == "conversation"
+    with pytest.raises(ProviderError):
+        with runtime.lease([model_runtime.RECHECK]):
             pass
-    assert runtime.last_start_failure == "answers" and not runtime._processes
+    assert _serving(runtime) is served and runtime.take_preempted()
+    # Batch work, which moves nothing, does not wait for it, and neither does a review that stays on the adapter.
+    with runtime.front(20, "batch"):
+        pass
+    monkeypatch.setattr(calibration, "ENTRIES", (entry._replace(model=models[1]),))
+    assert not runtime.background_blocked()
+
+
+def test_a_conversation_that_comes_while_a_review_changes_the_device_ends_that_load(measured_on_the_processor, lab, monkeypatch):
+    """The adapter's process is already taken out and the CPU's not yet registered: nothing to mark, so the load
+    itself must see that its review gave way."""
+    runtime, device, _, _ = measured_on_the_processor
+    with runtime.front(20):
+        served = _serving(runtime)
+    lab.modes(**{model_runtime.RECHECK: {"load_seconds": 60}})
+    stopping, resume = Event(), Event()
+    stop = served.stop
+
+    def slowly():
+        stopping.set()
+        assert resume.wait(20)
+        stop()
+
+    monkeypatch.setattr(served, "stop", slowly)
+    failures = []
+
+    def review():
+        try:
+            with runtime.lease([model_runtime.RECHECK]):
+                pass
+        except ProviderError as error:
+            failures.append(str(error))
+
+    def talk():
+        with runtime.front(20):
+            failures.append(_serving(runtime).device)
+
+    reviewing, talking = Thread(target=review), Thread(target=talk)
+    reviewing.start()
+    assert stopping.wait(20)
+    talking.start()
+    while not runtime._front[(model_runtime.RECHECK, "chat")]:
+        sleep(.01)
+    begun = len(lab.started(model_runtime.RECHECK))
+    resume.set()
+    while len(lab.started(model_runtime.RECHECK)) == begun and not failures:
+        sleep(.01)
+    lab.modes()
+    reviewing.join(20)
+    talking.join(20)
+    assert failures == ["model lease ended", device]

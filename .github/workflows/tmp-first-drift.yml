@@ -12,21 +12,20 @@ jobs:
   measure:
     strategy:
       fail-fast: false
-      max-parallel: 12
+      max-parallel: 5
       matrix:
         include:
-          - {name: linux-d1, os: ubuntu-latest, steps: "d1-2b 0 80 0 4:haswell"}
-          - {name: linux-d3-a, os: ubuntu-latest, steps: "d3-nano 100 80 0 4:haswell"}
-          - {name: linux-d3-b, os: ubuntu-latest, steps: "d3-nano 0 80 100 4:haswell"}
-          - {name: windows-d1, os: windows-2022, steps: "d1-2b 0 80 0 4"}
-          - {name: windows-d3-a, os: windows-2022, steps: "d3-nano 100 80 0 4"}
-          - {name: windows-d3-b, os: windows-2022, steps: "d3-nano 0 80 100 4"}
-          - {name: macos-d1, os: macos-latest, steps: "d1-2b 0 80 0 4"}
-          - {name: macos-d3-a, os: macos-latest, steps: "d3-nano 100 80 0 4"}
-          - {name: macos-d3-b, os: macos-latest, steps: "d3-nano 0 80 100 4"}
-          - {name: arm-d1, os: ubuntu-24.04-arm, steps: "d1-2b 0 80 0 4"}
-          - {name: arm-d3-a, os: ubuntu-24.04-arm, steps: "d3-nano 100 80 0 4"}
-          - {name: arm-d3-b, os: ubuntu-24.04-arm, steps: "d3-nano 0 80 100 4"}
+          - {name: macos-d1, os: macos-latest, steps: "d1-2b 0 80 0 0 probe-first 4 4+--no-repack"}
+          - {name: macos-d3-a, os: macos-latest, steps: "d3-nano 100 80 0 0 probe-first 4 4+--no-repack"}
+          - {name: macos-d3-b, os: macos-latest, steps: "d3-nano 0 80 100 0 probe-first 4 4+--no-repack"}
+          - {name: review-arm-perturbed, os: ubuntu-24.04-arm, steps: "qwen35-9b 24 80 0 5 probe 4 8+--no-repack"}
+          - {name: review-linux-perturbed, os: ubuntu-latest, steps: "qwen35-9b 24 80 0 5 probe 4:haswell 8:haswell+--no-repack"}
+          - {name: windows-d1, os: windows-2022, steps: "d1-2b 0 80 0 0 probe-first 4"}
+          - {name: windows-d3-a, os: windows-2022, steps: "d3-nano 100 80 0 0 probe-first 4"}
+          - {name: windows-d3-b, os: windows-2022, steps: "d3-nano 0 80 100 0 probe-first 4"}
+          - {name: linux-d1, os: ubuntu-latest, steps: "d1-2b 0 80 0 0 probe-first 4:haswell"}
+          - {name: linux-d3-a, os: ubuntu-latest, steps: "d3-nano 100 80 0 0 probe-first 4:haswell"}
+          - {name: linux-d3-b, os: ubuntu-latest, steps: "d3-nano 0 80 100 0 probe-first 4:haswell"}
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
