@@ -104,6 +104,8 @@ def test_the_own_number_as_counterparty_is_no_loop(client, make_case):
 
 @pytest.mark.parametrize("mixed", [False, True])
 def test_a_card_of_two_ledgers_is_not_the_one_that_carries_its_number(client, make_case, mixed):
+    """Written as a card, it may be either ledger's. A column for accounts and cards names the number itself,
+    and one full number is one account (maintainer rule, 2026-12-03)."""
     from test_folder_evidence import accepted, account, table, transaction
 
     cid = make_case(f"SYN shared card {mixed}")
@@ -115,7 +117,7 @@ def test_a_card_of_two_ledgers_is_not_the_one_that_carries_its_number(client, ma
                                          transaction(**{"交易卡号": "", "交易账号": OWN, "交易对手账卡号": LEFT, "交易流水号": "SYN-T2"})])),
         ("accounts.csv", table("account", [account(number=OWN, card=OWN), account(number=RIGHT, card=OWN)]))])
     rows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
-    assert len({row["payer_account"] for row in rows}) == 2 and OWN in {row["payer_account"] for row in rows}
+    assert len({row["payer_account"] for row in rows}) == (1 if mixed else 2) and OWN in {row["payer_account"] for row in rows}
     assert {row["payee_account"] for row in rows} == {LEFT}
 
 
@@ -265,7 +267,7 @@ def test_the_mark_set_by_hand_is_kept(client, database, make_case, monkeypatch, 
 
 
 @pytest.mark.parametrize("bank", ["Synthetic bank", "Synthetic bank branch"])
-def test_a_number_that_is_a_card_here_and_an_account_there_stays_open(client, database, make_case, bank):
+def test_a_number_that_is_a_card_here_and_an_account_there_is_that_account(client, database, make_case, bank):
     from test_folder_evidence import accepted, account, table, transaction
 
     cid, card = make_case("SYN both " + bank), "6222000000000099"
@@ -275,7 +277,25 @@ def test_a_number_that_is_a_card_here_and_an_account_there_stays_open(client, da
     _folder(client, cid, _event("own.csv", card, "甲", "Synthetic bank", LEFT, "乙", "样例银行", "借", "3.00", ",,,", "09 10:00:00"))
     [end] = database.q_raw("""select e.entity_id,e.state from resolved_endpoints e join flows f on f.id=e.flow_id and f.case_id=e.case_id
         where e.case_id=? and e.role<>'self' and f.self_account=? and e.entity_id<>?""", [cid, RIGHT, RIGHT])
-    assert end["entity_id"] != OWN and end["state"] != "resolved"
+    # Never the account the register gives the card to: the payment names the number that keeps a ledger of its own.
+    assert end == {"entity_id": card, "state": "resolved"}
+
+
+@pytest.mark.parametrize("order", ["ab", "ba"])
+def test_a_source_that_leaves_the_counterparty_blank_does_not_contradict_the_other(database, make_case, order):
+    """One record in two sources, one of which writes no number for the other side: whichever is read first."""
+    from app import evidence_resolution as e
+    from test_resolution_delta import Case, _paid
+
+    cid = make_case("SYN blank beside " + order)
+    case = Case(database, cid, 0)
+    for source, other in zip(order, (LEFT, "")):
+        item = {**_paid(OWN, other, 1, family=source), "no": 1}
+        case.put(source, [item], [item["path"]])
+    with database.transaction():
+        e.rebuild(cid)
+    [end] = database.q_raw("select entity_id,state from resolved_endpoints where case_id=? and role='payee'", [cid])
+    assert end["entity_id"] == LEFT and end["state"] != "conflict"
 
 
 def test_a_later_material_leaves_the_node_of_a_subaccount(client, database, make_case):

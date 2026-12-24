@@ -28,7 +28,7 @@ from .table_import import PAYMENT_SOURCE_PROFILE, CSV_TAIL_FINANCIAL_PROFILES, D
 POLICY = "typed-account-evidence-v1"
 # Raised with every change to what this projection concludes, the number, placeholder and pair rules it
 # reads included: accounts that no changed source touches keep their stored rows (resolution_delta).
-CARD_PROJECTION = "endpoint-cards-v8-one-number-one-account"
+CARD_PROJECTION = "endpoint-cards-v9-one-number-one-account"
 _SCOPED_EQUAL_REASON = "scoped_equal_account_card_declaration"
 DETAIL_FIELD = "resolution_evidence"
 TRIAL_LEAF_OCCURRENCE_PREFIX = "trial-leaf:"
@@ -907,8 +907,11 @@ def _project(evidence, collect_endpoints, staging):
                     carrier = number or card
                     direct = {carrier} if (bank, carrier) in typed_accounts else set()
                     linked = card_targets.get((bank, carrier), set())
-                    if not linked and carrier in account_numbers and card_ledgers.get(carrier, {carrier}) == {carrier}:
-                        direct = {carrier}
+                    # A full number stated as an account is that account, also where a register gives a card of
+                    # the same number to another one: the cell names the number, not the other account.
+                    if carrier in account_numbers and (_whole_number(carrier) or
+                                                       not linked and card_ledgers.get(carrier, {carrier}) == {carrier}):
+                        direct, linked = {carrier}, set()
                     elif not linked and not direct and carrier not in account_numbers and card_account(carrier):
                         linked = {card_account(carrier)}
                     candidates = direct | linked
@@ -961,7 +964,7 @@ def _project(evidence, collect_endpoints, staging):
                 observed = (item["account"], card, card_state)
                 key = (flow_id, role)
                 existing = projections.get(key)
-                if existing is None:
+                if existing is None or not existing[0]:  # a source that writes none does not speak against this one
                     projections[key] = (target["entity_id"], state, reason, *observed)
                 elif existing[0] != target["entity_id"]:
                     previous = entities.get(existing[0], {})
