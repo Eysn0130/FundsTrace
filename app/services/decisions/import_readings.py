@@ -25,7 +25,7 @@ import unicodedata
 from decimal import Decimal
 from itertools import product
 
-from ... import account_keys, import_balance_proof, table_contracts, table_financial, table_import, table_time_columns, table_time_formats
+from ... import account_keys, import_balance_proof, table_contracts, table_financial, table_import, table_time_formats
 
 KIND = "region_reading"
 VERSION = "region-reading-balance-v1"
@@ -544,6 +544,10 @@ _SUMMED_UP = re.compile(r"笔数(?!额)|次数(?!额)|总额|总金额|总笔|�
                         r"|最大|最高|最小|最低")
 
 
+# The day of a contract, an instalment still due or a report. 实际还款日期 and 放款日期 are days money moved.
+_LIST_DAY = re.compile(r"合同|签订|签署|签约|约定|约[还還]|应[还還付收]|计划|预计|到期|统计|报表|账单")
+
+
 def open_header(rows, profile):
     """The heading row of a ledger that names all but its time or its amount, or None.
 
@@ -601,7 +605,7 @@ def open_header(rows, profile):
 
         def other_day(column):
             """合同签订日期, 约定还款日, 统计日期 over bare dates: a list of contracts, of instalments, of months."""
-            return (table_time_columns.OTHER_TIME.search(names[column])
+            return (_LIST_DAY.search(names[column])
                     and all(table_import._date_only(cells[column]) for cells in entries if dated(cells.get(column) or "")))
 
         missing = dated if amounts else money

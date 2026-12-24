@@ -113,13 +113,15 @@ def test_a_table_without_a_known_heading_is_opened_asked_and_booked(
 
 
 @pytest.mark.parametrize("form", ["csv", "xlsx"])
-def test_a_time_the_whole_column_tells_is_booked_without_a_question(client, make_case, form):
+@pytest.mark.parametrize("name,cells", [("本笔时间戳", None), ("实际还款日期", 10), ("放款日期", 10), ("登记日期", 10), ("数据日期", 10)])
+def test_an_unnamed_time_is_asked_about_and_books_as_the_user_says(client, make_case, form, name, cells):
     case = make_case()
-    view = preview(client, case, {"csv": _csv, "xlsx": _xlsx}[form](TIME, *ROWS), filename=f"合成.{form}")
-    assert view["table_summary"]["accepted"] == 3
-    assert complete(client, case, view, ready=True)["result"]["ok"] == 3
-    rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
-    assert sorted((r["trade_time"], r["amount"], r["balance"]) for r in rows) == [(r[0], r[4], r[5]) for r in ROWS]
+    rows = [[row[0][:cells], *row[1:]] for row in ROWS]
+    view = preview(client, case, {"csv": _csv, "xlsx": _xlsx}[form](_head(交易时间=name), *rows), filename=f"合成.{form}")
+    assert view["table_summary"]["accepted"] == 0 and view["table_summary"]["documents"][0]["header_rows"] == [1]
+    ready = _again(client, case, view, {**view["mapping"], "trade_time": name})
+    assert ready["table_summary"]["accepted"] == 3
+    assert complete(client, case, ready, ready=True)["result"]["ok"] == 3
 
 
 @pytest.mark.parametrize("packed", [False, True], ids=["alone", "archive"])
@@ -349,3 +351,28 @@ def test_a_clock_the_user_takes_away_is_not_put_back(client, make_case):
     assert complete(client, case, ready, ready=True)["result"]["ok"] == 5
     rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
     assert sorted(row["trade_time"] for row in rows) == [f"{day} 00:00:00" for day in days]
+
+
+@pytest.mark.parametrize("names,columns", [
+    (("交易日期", "业务时刻"), 1), (("交易日期", "业务时点"), 2)])
+def test_changing_another_column_leaves_the_clock_its_cells_told(client, make_case, names, columns):
+    days, clocks = [f"2026-01-0{n}" for n in range(1, 6)], [f"1{n}:0{n}:01" for n in range(1, 6)]
+    stamps = [f"{day} {clock}" for day, clock in zip(days, clocks)]
+    rows = [[*row, "合成甲", "合成乙"] for row in _entries(days, clocks if columns == 1 else stamps)]
+    case = make_case()
+    view = preview(client, case, _csv([*names, *NAMED[2:], "摘要", "随附说明"], *rows))
+    ready = _again(client, case, view, {**view["mapping"], "summary": "随附说明"})
+    assert ready["table_summary"]["accepted"] == 5
+    assert complete(client, case, ready, ready=True)["result"]["ok"] == 5
+    booked = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
+    assert sorted(row["trade_time"] for row in booked) == stamps
+
+
+def test_a_placeholder_clock_stays_blank_after_a_repeated_preview(client, make_case):
+    days, clocks = [f"2026-01-0{n}" for n in range(1, 6)], ["11:01:01", "-", "13:03:01", "无", "15:05:01"]
+    case = make_case()
+    view = preview(client, case, _csv(["交易日期", "业务时刻", *NAMED[2:]], *_entries(days, clocks)))
+    assert view["table_summary"]["accepted"] == 5
+    ready = _again(client, case, view, view["mapping"])
+    assert ready["table_summary"]["accepted"] == 5
+    assert complete(client, case, ready, ready=True)["result"]["ok"] == 5

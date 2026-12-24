@@ -7170,6 +7170,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if status_reading == "unknown" or action_reading in {"hold", "unclear"}:
         issues.append("unknown_status")
     if financial:
+        if table_time_columns.active():
+            candidates = table_time_columns.written(row, candidates)
         time_candidates = candidates
         corroboration_notes = notes if (corroborate_trade_clock and
                                         _redundant_trade_clock_columns(candidates)) else None
@@ -12109,8 +12111,6 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 raw_rows.clear()
             continue
         header_no, initial_tier = _initial_region(raw_rows, profile, tiers)
-        if header_no is None and initial_tier is None and structure and table_time_columns.active() and profile in READING_PROFILES:
-            header_no = table_time_columns.header(raw_rows, profile)
         upper_row, upper_labels = None, None
         if structure and initial_tier is None and suffix == ".xlsx" and not sections:
             upper_row, upper_labels = _two_row_header(raw, sheets.index(sheet) + 1, raw_rows, profile, header_no)

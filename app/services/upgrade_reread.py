@@ -156,8 +156,8 @@ from .cases import ServiceError
 #      whose balance is proved not to move is settled without its direction or status.
 #      A broken posting's remark holds no table; (人民币) or (CNY) in a heading names a currency, no unit.
 #      A blank unit cell is yuan where its column writes nothing or yuan, and waits where it writes another unit.
-#  38  table-structure-reading-v12 (F86): the time under a heading of its own is told by the whole column, a date
-#      column and a clock column make one time; a CSV that names all of a ledger but its amount or its time
+#  38  table-structure-reading-v12 (F86): a known date column and the one column of clocks beside it make one time,
+#      a placeholder there leaving the row its date; a CSV that names all of a ledger but its amount or its time
 #      keeps its heading row and is asked about, instead of being kept as source rows only.
 #      A unit column headed 单位 or 计量单位 is read by its cells, one merged cell for every row it covers; a
 #      blank one beside written units takes the unit the balance chain proves for its row.

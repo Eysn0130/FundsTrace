@@ -281,11 +281,16 @@ def _ordered(region, roles):
             for _stamp, block in groupby(entries if forward else entries[::-1], key=itemgetter(0)):
                 block = list(block)
                 # An amount of 0 beside a balance that stands still proves nothing; beside one that moved it is a break.
-                stands = {entry[2] for entry in block if entry[3]} | set(carried)
-                moved = {entry[4] for entry in block if not entry[3] and entry[2] not in stands and carried}
+                paid = [entry for entry in block if entry[3]]
+                stands = {entry[2] for entry in paid} | set(carried)
+                loose = [entry for entry in block if not entry[3] and entry[2] not in stands]
+                if loose and not carried and all(entry[1] in stands or entry[1] in {zero[2] for zero in loose} for entry in paid):
+                    # One balance of the first instant may be the one the ledger opens with, where no posting starts from another.
+                    loose = [entry for entry in loose if entry[2] != loose[0][2]]
+                moved = {entry[4] for entry in loose}
                 astray |= moved
-                still += sum(not entry[3] and entry[4] not in moved for entry in block)
-                block = [entry for entry in block if entry[3] or entry[4] in moved or not carried]
+                still += len(block) - len(paid) - len(moved)
+                block = [entry for entry in block if entry[3] or entry[4] in moved or not carried and not paid]
                 left = Counter(entry[2] for entry in block)
                 open_rows = []
                 for _s, before, after, movement, index in block:

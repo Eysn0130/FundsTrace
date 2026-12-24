@@ -92,7 +92,7 @@ PLAN_FLAG = "_table_structure_read"
 # v9 reads the own number stated above the header whole (F81).
 # v10 reads totals by the balance and party headings of two rows (F82).
 # v11 reads the other party's account under a heading of its own by its values (F85).
-# v12 finds the time of a posting under a heading of its own by the whole column (F86).
+# v12 reads the clock beside a known date column under a heading of its own by the whole column (F86).
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
 _REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11)

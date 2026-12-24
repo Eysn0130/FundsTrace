@@ -35,29 +35,40 @@ STAMPS = [f"{day} {clock}" for day, clock in zip(DAYS, CLOCKS)]
 
 
 @pytest.mark.parametrize("names,columns", [
-    (("业务时点",), (STAMPS,)), (("本次日期时间",), ([stamp.replace("-", "").replace(":", "") for stamp in STAMPS],)),
-    (("业务日", "业务时刻"), (DAYS, CLOCKS)), (("业务日", "业务时刻"), (DAYS, BARE)),
     # A known heading of the date: the clock beside it, or the same day with its clock, is never left out.
     (("交易日期", "业务时刻"), (DAYS, CLOCKS)), (("交易日期", "业务时刻"), (DAYS, BARE)), (("交易日期", "业务时点"), (DAYS, STAMPS)),
-    (("业务日", "交易时间"), (DAYS, CLOCKS)),
-    (("业务时点", "打印时间"), (STAMPS, ["2026-02-01 08:00:00"] * 5))])
-def test_the_time_is_the_one_column_that_writes_it(names, columns):
-    result = plan((*names, *HEAD[1:]), ledger(columns))
-    assert times(result) == STAMPS
+    (("交易日期", "业务时刻", "打印时间"), (DAYS, CLOCKS, ["2026-02-01 08:00:00"] * 5))])
+def test_the_clock_beside_a_known_date_is_read_with_it(names, columns):
+    assert times(plan((*names, *HEAD[1:]), ledger(columns))) == STAMPS
 
 
 @pytest.mark.parametrize("names,columns", [
-    # Two columns of times, one that stands still, and rows in no order: nothing says which or whether.
-    (("业务时点", "系统时点"), (STAMPS, STAMPS[::-1])), (("业务时点",), (["2026-02-01 08:00:00"] * 5,)),
-    (("业务时点",), ([STAMPS[n] for n in (2, 0, 4, 1, 3)],)), (("打印时间",), (STAMPS,)), (("开户日期",), (DAYS,)),
-    (("业务时点",), ([*STAMPS[:4], "另见附件"],))])
-def test_a_table_whose_time_is_not_told_books_nothing(names, columns):
+    # No heading names the time: which column it is, is a question, however well one fits.
+    (("业务时点",), (STAMPS,)), (("本次日期时间",), ([stamp.replace("-", "").replace(":", "") for stamp in STAMPS],)),
+    (("业务日", "业务时刻"), (DAYS, CLOCKS)), (("业务日", "交易时间"), (DAYS, CLOCKS)), (("业务日",), (DAYS,)),
+    (("业务时点", "系统时点"), (STAMPS, STAMPS[::-1])), (("打印时间",), (STAMPS,)), (("开户日期",), (DAYS,)),
+    (("业务时点", "系统时点"), ([*STAMPS[:2], "-", *STAMPS[3:]], [stamp.replace("2026-01", "2026-02") for stamp in STAMPS])),
+    (("交易时间", "受理日期", "清算日期"), (CLOCKS, DAYS, [day.replace("2026-01", "2026-02") for day in DAYS]))])
+def test_a_table_that_names_no_date_books_nothing(names, columns):
     assert not plan((*names, *HEAD[1:]), ledger(columns))["rows"]
+
+
+@pytest.mark.parametrize("cells", [[*CLOCKS[:2], cell, *CLOCKS[3:]] for cell in ("-", "--", "无", "NULL", "0", "", "91501", "待补")]
+                         + [["91501", "82030", "70559", "64510", "90002"], [clock.replace(":", "").lstrip("0") for clock in CLOCKS]])
+def test_a_clock_with_cells_that_are_none_lends_its_place_to_no_other(cells):
+    late = [f"20:0{n}:0{n}" for n in range(5)]
+    assert times(plan(("交易日期", "业务时刻", "系统时刻", *HEAD[1:]), ledger((DAYS, cells, late)))) == [f"{day} 00:00:00" for day in DAYS]
+
+
+@pytest.mark.parametrize("cell", ["-", "无", "NULL", "", "0000-00-00 00:00:00"])
+def test_a_placeholder_is_a_blank_clock(cell):
+    result = plan(("交易日期", "业务时刻", *HEAD[1:]), ledger((DAYS, [*CLOCKS[:2], cell, *CLOCKS[3:]])))
+    assert times(result) == [*STAMPS[:2], f"{DAYS[2]} 00:00:00", *STAMPS[3:]]
 
 
 @pytest.mark.parametrize("name,cells", [
     ("系统时点", ["2026-01-09 10:00:00"] * 5), ("内部标识", ["000101", "000102", "000103", "000104", "000105"]),
-    ("内部标识", ["110105"] * 5), ("柜员代码", BARE), ("起息时刻", CLOCKS)])
+    ("内部标识", ["110105"] * 5), ("柜员代码", BARE), ("起息时刻", CLOCKS), ("授权时刻", CLOCKS), ("复核时间", STAMPS), ("清算时刻", CLOCKS), ("临时柜员", BARE)])
 def test_a_known_date_keeps_its_day_beside_a_column_that_is_no_clock_of_it(name, cells):
     result = plan(("交易日期", name, *HEAD[1:]), ledger((DAYS, cells)))
     assert times(result) == [f"{day} 00:00:00" for day in DAYS]
@@ -66,16 +77,6 @@ def test_a_known_date_keeps_its_day_beside_a_column_that_is_no_clock_of_it(name,
 def test_a_known_time_is_never_moved_by_another_column():
     result = plan((*HEAD[:1], "业务时点", *HEAD[1:]), ledger((STAMPS, [stamp.replace("2026-01", "2026-02") for stamp in STAMPS])))
     assert times(result) == STAMPS
-
-
-def test_two_rows_prove_no_column():
-    assert not plan(("业务时点", *HEAD[1:]), ledger((STAMPS,), count=2))["rows"]
-
-
-def test_the_rows_of_two_accounts_each_run_their_own_way():
-    rows = ledger((STAMPS,))
-    other = [[*row[:1], "SYN-SECOND", *row[2:]] for row in rows]
-    assert times(plan(("业务时点", *HEAD[1:]), [*rows, *other])) == STAMPS * 2
 
 
 def test_an_earlier_reading_is_replayed_without_it():
@@ -104,6 +105,10 @@ LISTS = {
     "repayments with a direction": ((*PARTIES, "收付方向", "期次日"), listed(MONTHS, [["支"] * 5])),
     "months": (("本方账号", "本方户名", "收入金额", "支出金额", "余额", "统计日期"), monthly(MONTHS)),
     "months under a plain name": (("本方账号", "本方户名", "收入金额", "支出金额", "余额", "所属日"), monthly(MONTHS)),
+    **{f"approvals {name}": (("单号", *PARTIES, "用途", name, "审批状态"), [
+        [f"SYN-N{n}", "SYN-A", f"SYN-{n}", "合成甲", f"合成{n}", "1000.00", "合成货款", stamp, state]
+        for n, (stamp, state) in enumerate(zip(STAMPS, ("已通过", "已驳回", "待审批", "已通过", "已撤销")))])
+       for name in ("审批时间", "提交时间", "制单时间", "下单时间", "开票时间", "签约时点", "业务时点")},
     "months at their close": (("本方账号", "本方户名", "收入金额", "支出金额", "余额", "时点"), monthly([f"{day} 23:59:59" for day in MONTHS])),
 }
 

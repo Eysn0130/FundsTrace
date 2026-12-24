@@ -273,3 +273,18 @@ def test_a_zero_row_whose_balance_stood_still_is_no_break_and_no_proof():
 def test_bare_dates_do_not_pass_beside_a_clock_with_a_blank_cell():
     days = [(row[0][:10], *row[1:]) for row in ROWS]
     assert not check("trade_time", 1, rows=days, extra=[("业务时点", ["10:00:01", "", "11:20:30"])]).supported
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+@pytest.mark.parametrize("per_day", [10, 30])
+@pytest.mark.parametrize("zeros", [(2, 5, 8), (0, 4, 8)])
+def test_an_amount_of_zero_is_an_open_step_on_the_first_day_too(newest_first, per_day, zeros):
+    made = _long(range(30))["rows"]
+    rows = [(f"2026-01-0{n // per_day + 1}", *row[1:]) for n, row in enumerate(made)]
+    beside = ["0.00"] * 30
+    for n in zeros:
+        beside[n], rows[n] = rows[n][3], (*rows[n][:3], "0.00", *rows[n][4:])
+    if newest_first:
+        rows, beside = rows[::-1], beside[::-1]
+    result = check("amount", 4, rows=rows, extra=[("计价数", beside)])
+    assert not result.supported
