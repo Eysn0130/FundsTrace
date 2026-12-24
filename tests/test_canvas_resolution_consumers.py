@@ -71,7 +71,7 @@ def test_display_account_card_alias_and_internal_key_produce_same_paths(client, 
     assert aliases["paths"][0]["display_accounts"] == ["SYN-ACCOUNT-A", "SYN-ACCOUNT-B", "SYN-ACCOUNT-C"]
     assert aliases["paths"][0]["steps"][0]["source_display_account"] == "SYN-ACCOUNT-A"
     assert aliases["paths"][0]["steps"][0]["target_display_account"] == "SYN-ACCOUNT-B"
-    assert aliases["statistics_policy"] == "evidence-bounded-funds-v1"
+    assert aliases["statistics_policy"] == "selected-transactions-v1"
     assert aliases["resolution_revision"] == current_revision
     assert aliases["flows"][0]["payer_display_account"] == "RAW-" + keys[0]
     assert aliases["flows"][0]["self_display_account"] == "RAW-" + keys[0]

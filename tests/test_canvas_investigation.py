@@ -151,8 +151,9 @@ def test_paths_distinguish_topology_strict_time_and_currency(client, database, m
     topology = request(client, case_id, **body)
     assert topology["complete"] is True
     assert topology["paths"][0]["accounts"] == ["SYN-A", "SYN-B", "SYN-C"]
-    assert topology["paths"][0]["steps"][1]["count"] is None
-    assert topology["paths"][0]["steps"][1]["amount"] is None
+    assert topology["paths"][0]["steps"][1]["count"] == 2
+    assert topology["paths"][0]["steps"][1]["amount"] == "0.13"
+    assert topology["paths"][0]["steps"][1]["undecided_groups"] == 0
     assert topology["paths"][0]["steps"][1]["funds"] == unresolved_funds(2, ("CNY", "0.13"))
     chronological = request(client, case_id, mode="chronological", **body)
     assert len(chronological["paths"]) == 1
