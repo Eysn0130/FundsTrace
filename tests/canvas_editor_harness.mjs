@@ -629,6 +629,21 @@ test('tracking waits for a superseding same-canvas read before confirming or com
   assert.equal(f.history.status().count, 1);
 });
 
+test('undo adopts what a returned anchor draws on the changed ledger without an unknown state', async () => {
+  const f = editor();
+  await f.h.run('trackFlows([2])');
+  assert.equal(f.history.status().count, 1);
+  // The server decides the step of the returned anchor again: it draws record 3 as well.
+  f.intercept(path => {
+    if (path !== '/api/track/state') return null;
+    f.tracked.set('1:0', [1, 3]); return response({ ok: true, tracked_ids: [1, 3] });
+  });
+  await f.h.element('#btnUndo').onclick();
+  assert.deepEqual([...f.state.tracked].sort(), [1, 3]);
+  assert.equal(f.history.status().count, 0);
+  assert.equal(f.feedback.snapshot().tasks.some(item => item.status === 'unknown'), false);
+});
+
 test('undo revokes older graph reads so they cannot restore the removed membership', async () => {
   const f = editor(); await f.h.run('trackFlows([2])');
   const old = deferred(), started = deferred(); let reads = 0;

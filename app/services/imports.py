@@ -3683,6 +3683,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
         if not defer_events and not request.get(REREAD_REPLACES_KEY):
             try:
                 watched = tracing.watch(session["case_id"])
+                completing.callback(tracing.unwatch)
             except Exception as error:
                 # Outside the import's transaction: the import goes on, and its case waits to be decided whole.
                 diagnostics.record("import_trace_failed", error=error, import_id=import_id)

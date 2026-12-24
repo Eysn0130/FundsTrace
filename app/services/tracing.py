@@ -670,7 +670,17 @@ def rejudge(case_id, anchors):
 
 
 def _rejudge(case_id, anchors):
+    # A destination drawn from an anchor the user took off since is decided when the anchor is back
+    # (``reconsider``), against the question it came with: until then the question stays as it is.
+    away = {(row["canvas_id"], row["anchor_id"], row["direction"]) for row in db.q("""select r.canvas_id,r.anchor_id,r.direction
+        from trace_requests r join effective_flows s on s.case_id=r.case_id and s.id=r.anchor_id
+        join effective_main_accounts m on m.case_id=r.case_id
+            and m.account=case when r.direction='target' then s.payee_account else s.payer_account end
+        where r.case_id=? and r.origin='user' and r.drawn_ids<>'[]' and not exists(select 1 from tracked_flows t
+            where t.case_id=r.case_id and t.canvas_id=r.canvas_id and t.flow_id=r.anchor_id)""", [case_id])} if anchors else set()
     for canvas_id, anchor_id, direction in anchors:
+        if (canvas_id, anchor_id, direction) in away:
+            continue
         before = db.q("select candidate_ids from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?",
                       [case_id, canvas_id, anchor_id, direction])
         db.x("delete from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?",

@@ -1621,8 +1621,13 @@ def track_bulk(body: BulkTrackIn):
             db.x(f"insert or ignore into tracked_flows(case_id, flow_id, canvas_id) "
                  f"select ?, f.id, ? from effective_flows f where f.case_id = ? and f.id in ({ids2}) and {_DRAWABLE}",
                  [body.case_id, body.canvas_id, body.case_id])
-            tracing.reconsider(body.case_id, body.canvas_id, pick_ids, skip=[row["id"] for row in anchors],
+            tracing.reconsider(body.case_id, body.canvas_id, pick_ids, skip=list(steps),
                                back=back, direction=body.direction)
+            if destination:
+                # The original states it: the step decided again by the rule alone does not take it off.
+                db.x("insert or ignore into tracked_flows(case_id, flow_id, canvas_id) select ?, f.id, ? from effective_flows f "
+                     f"where f.case_id = ? and f.id = ? and {_DRAWABLE}",
+                     [body.case_id, body.canvas_id, body.case_id, int(destination["debit"]["id"])])
         tracked_ids = [row["flow_id"] for row in db.q(
             "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id",
             [body.case_id, body.canvas_id])]

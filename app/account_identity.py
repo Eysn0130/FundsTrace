@@ -1726,6 +1726,7 @@ def _read(case_id):
                     return
                 _tried.add(case_id)
             begun = _written(case_id)
+            waited = tracing.needs_refresh(case_id)
         # The comparison reads the whole case one statement at a time, each in a short transaction of
         # its own: writers and readers go between two. What it read is stored only where no write came
         # between (the analysis revision and the state the case was read from are as they were).
@@ -1756,7 +1757,8 @@ def _read(case_id):
                 _step()
                 if _taking_up(case_id):
                     _take_up(case_id)
-    if tracing.needs_refresh(case_id):
+    # Steps that waited before belong to whoever left them so: an import decides its own right after this.
+    if not waited and tracing.needs_refresh(case_id):
         tracing.refresh_later(case_id)
 
 

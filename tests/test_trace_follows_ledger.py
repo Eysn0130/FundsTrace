@@ -171,9 +171,11 @@ def test_an_answer_stands_when_its_tracing_fails(client, database, make_case, mo
 
 
 @pytest.mark.parametrize("change", ["none", "rival arrives", "rival withdrawn"])
-def test_a_restored_destination_stands_with_its_open_question_until_the_ledger_changes(client, database, make_case, change):
+@pytest.mark.parametrize("away", [False, True])
+def test_a_restored_destination_stands_with_its_open_question_until_the_ledger_changes(client, database, make_case, change, away):
     """A package carries what a local answer drew, with the question, and no originals to prove it again. That
-    holds for the question it came with: once another record competes, or no longer does, only the question is left."""
+    holds for the question it came with: once another record competes, or no longer does, only the question is left.
+    ``away``: the user took the anchor off meanwhile, and the case was decided whole before it is back."""
     cid = make_case("SYN restored destination")
     imported(client, cid, statement(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00"),
                                     (DAY + "11:00:00", E, "出", "100.00")), "a.csv")
@@ -186,16 +188,21 @@ def test_a_restored_destination_stands_with_its_open_question_until_the_ledger_c
     database.x("insert into tracked_flows(case_id,flow_id,canvas_id) values (?,?,0)", [cid, int(chosen)])
     before = canvas(client, database, cid)
     assert len(before[0]) == 2 and len(before[1]) == 1
-    if change == "none":
+    if away:
+        client.request("DELETE", "/api/track", json={"case_id": cid, "flow_ids": [int(anchor)]}).raise_for_status()
+    if change == "rival arrives":
+        rival()
+    elif change == "rival withdrawn":
+        client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
+    if change == "none" or away:
         with database.transaction():
             analysis_snapshot.invalidate(cid)
         client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
+    if away:
+        client.post("/api/track", json={"case_id": cid, "flow_ids": [int(anchor)]}).raise_for_status()
+    if change == "none":
         assert canvas(client, database, cid) == before
         return
-    if batch is None:
-        rival()
-    else:
-        client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
     drawn, dots, _ = canvas(client, database, cid)
     assert (len(drawn), [reason for _, _, reason in dots]) == (1, ["several_exact_amounts"])
 
