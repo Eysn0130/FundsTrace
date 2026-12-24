@@ -2047,6 +2047,8 @@ def flag_outcomes(books, proven, paired):
         notation = minus_is_out and not signs["out", "+"] and not signs["in", "-"] and verdict in {"stand", "rows", "owing", "unshown"}
         written_minus = any(fact["flag"] == "out" and fact["sign"] == "-" and not fact["held"] and not _says(fact)
                             for fact in ledger)
+        written_plus = any(fact["flag"] == "out" and fact["sign"] == "+" and not fact["held"] and not _says(fact)
+                           for fact in ledger)
         for fact in ledger:
             key = fact["path"], fact["row"]
             if key not in proved:
@@ -2062,7 +2064,7 @@ def flag_outcomes(books, proven, paired):
                 direction = None
             elif fact.get("reversal") and not proved[key]:
                 # It takes back what its flag names, unless the ledger writes every payment 出 with a minus.
-                usual = fact["flag"] == "out" and written_minus and not signs["out", "+"]
+                usual = fact["flag"] == "out" and written_minus and not written_plus
                 direction = "out" if usual else _turned(fact["flag"]), "explicit_direction"
             elif minus_is_out and not proved[key] and set(peers) == {"in"}:
                 direction = None
@@ -2284,7 +2286,7 @@ def _refused(facts, unlocated):
     asked = [fact for fact in facts if fact.get("success") == "no"]
     if not asked:
         return []
-    ledgers, proven = _Ledgers(facts, _column_majorities(facts)), _chain_movements(facts, unlocated, chain_breaks(facts))
+    ledgers, proven = _Ledgers(facts, _column_majorities(facts)[0]), _chain_movements(facts, unlocated, chain_breaks(facts))
 
     def change(fact):
         """What the balance changed by since the row before, or None."""
@@ -2307,7 +2309,7 @@ def _never_moved(facts, refused):
     moved comes back by moving). A reversal whose balance moved, or whose number a successful row bears, is none.
     ``open``: those with neither a number nor a balance to tell by that follow a row not successful more closely than
     a successful one; they take back neither, and are marked."""
-    ledgers, found, unclear = _Ledgers([*facts, *refused], _column_majorities(facts)), {}, set()
+    ledgers, found, unclear = _Ledgers([*facts, *refused], _column_majorities(facts)[0]), {}, set()
     waiting, numbers = defaultdict(list), {(_book(fact), fact["amount"], fact["number"]) for fact in facts if not fact.get("reversal")}
     for fact in refused:
         if not fact.get("reversal") and _pairable(fact):
@@ -2336,7 +2338,7 @@ def _undone(facts, refused, paired, left):
     """{(path, row): its partner's row}: the reversals left without an original that take back a row recorded as not
     successful, where no balance says that the reversal moved money and no successful row may be its original: neither
     of the two moved any. ``left``: the reversals to ask for."""
-    ledgers = _Ledgers([*facts, *refused], _column_majorities(facts))
+    ledgers = _Ledgers([*facts, *refused], _column_majorities(facts)[0])
     paid = defaultdict(list)
     for fact in facts:
         if not fact.get("reversal") and (fact["path"], fact["row"]) not in paired and _pairable(fact):
