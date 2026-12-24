@@ -315,6 +315,10 @@ def currency_headings(candidates):
     return {field: [read(item) for item in items] if field in _MONEY else items for field, items in candidates.items()}
 
 
+# Headings that name a unit and not whose. 单位 may also be an employer: what the column holds decides.
+_UNIT_HEADINGS = frozenset(("单位", "單位", "计量单位", "計量單位", "数额单位", "计价单位"))
+
+
 def blank_units(candidates, headers, rows, profile, seen):
     """``candidates`` whose unit columns say, as ``blank_yuan``, whether a blank unit cell leaves its row in yuan (v3).
 
@@ -322,11 +326,15 @@ def blank_units(candidates, headers, rows, profile, seen):
     rows beside it. Many sources fill the unit in only where it is not yuan, others once for all rows, and the two
     are ten thousand times apart. So where the column, its heading or a line of the table writes any other unit, the
     blank ones wait. Where it writes yuan alone they are yuan, and a column blank throughout, under a heading that
-    names no unit, is no unit column at all. The pages of ``rows`` that print these ``headers`` again are read as
+    names no unit, is no unit column at all. A column headed 单位 or 计量单位 is the unit column of every money
+    column without one of its own where a posting writes a unit other than yuan in it. The pages of ``rows`` that print these ``headers`` again are read as
     one table, once for all in ``seen``."""
     columns = {field: [item["index"] for item in items if "index" in item]
                for field, items in candidates.items() if field.endswith("_unit") and field[:-5] in _MONEY}
-    if unit_statement_reading.version() < 3 or not any(columns.values()):
+    parts = {index: source._header_parts(cell, profile) for index, cell in enumerate(headers) if source._text(cell)}
+    general = {index: unit for index, (base, _factor, unit) in parts.items() if base in _UNIT_HEADINGS
+               and not any(item.get("index") == index for items in candidates.values() for item in items)}
+    if unit_statement_reading.version() < 3 or not any(columns.values()) and not general:
         return candidates
     heading = tuple(source._text(cell) for cell in headers)
 
@@ -349,20 +357,29 @@ def blank_units(candidates, headers, rows, profile, seen):
                 inside = False
             if not inside:
                 continue
-            for index in {index for found in columns.values() for index in found if index < len(row)}:
+            for index in {index for found in (*columns.values(), general) for index in found if index < len(row)}:
                 word = source._unit_token(source._raw(row[index]) or "")
                 if word and (word in source._UNIT or word in MINOR_UNITS or dated_amount(row)
                              or line_kind(row, candidates, index) == "posting"):
                     spoken.setdefault(index, set()).add(word)
         seen[heading] = spoken
     spoken, found = seen[heading], dict(candidates)
+    for index, unit in general.items():
+        words = spoken.get(index, set()) | ({unit} - {"元/默认基础单位"})
+        if any(word in MINOR_UNITS or source._UNIT.get(word, 1) != 1 for word in words):
+            for field in _MONEY:
+                if candidates.get(field) and not columns.get(field + "_unit"):
+                    found[field + "_unit"] = [*found.get(field + "_unit", ()), {"index": index, "factor": Decimal(1), "unit": unit,
+                                                                                "basis": "unit_column_content"}]
+                    columns.setdefault(field + "_unit", [])
+    columns = {field: [item["index"] for item in found.get(field, ()) if "index" in item] for field in columns}
     for field, places in columns.items():
         words = set().union(*(spoken.get(index, ()) for index in places))
         # 金额单位(万元): the unit stands in the heading.
-        words |= {item["unit"] for item in candidates[field] if item.get("unit", "元/默认基础单位") != "元/默认基础单位"}
+        words |= {item["unit"] for item in found[field] if item.get("unit", "元/默认基础单位") != "元/默认基础单位"}
         if words:
             yuan = all(source._UNIT.get(word) == 1 for word in words)
-            found[field] = [{**item, "blank_yuan": yuan} for item in candidates[field]]
+            found[field] = [{**item, "blank_yuan": yuan} for item in found[field]]
         else:
             del found[field]
     return found
