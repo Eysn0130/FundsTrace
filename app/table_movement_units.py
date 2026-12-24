@@ -195,6 +195,8 @@ def _record_row(row, columns):
 _LABEL = re.compile(r"[一-鿿]{2,12}\s*[:：]")
 _COUNTED = re.compile(r"[0-9]{1,4}|(?:共|共计|总计|合计|第)?[0-9]{1,6}[笔条页张次户个份](?:/?共[0-9]{1,6}[笔条页张次户个份])?")
 _FLAG_CODE = re.compile(r"[0-9A-Za-z+-]{1,2}")
+_NO_NUMBER = re.compile(r"null|none|nan|nil|n/?a|#n/a|[*]+", re.I)
+_CLOCK_WORDS = re.compile(r"[年月日号时点分秒]|[上下中]午|凌晨|早上|晚上|(?:星期|周)[一二三四五六日天]")
 _ENDS = tuple((f"{side}_account", f"{side}_card") for side in ("counter", "payer", "payee"))
 
 
@@ -205,8 +207,8 @@ def entry_row(row, candidates, column=None):
     What a transaction says of units outside its own amount, currency and unit columns is a remark and sets
     nothing; what a total or a closing note says is the table's own. A transaction names its side (a known word,
     income or expense apart, or an account at both ends) and two of a time, an amount and accounts in figures, or
-    has three of these and its number without a side. A label beside its content (查询日期, a date; 账号, a number)
-    names no side. A cell that is nothing but a total makes the row a total unless a counterparty's or the row's
+    has three of these and its number without a side, or a time and an amount with a clock, decimals, a currency or
+    a balance. A label beside its content (查询日期, a date; 账号, a number) names no side; NULL is no number. A cell that is nothing but a total makes the row a total unless a counterparty's or the row's
     own number is written; with a time and an amount it may still be a payment."""
     reading = source.table_structure_reading
 
@@ -223,9 +225,9 @@ def entry_row(row, candidates, column=None):
 
     def number(cell):
         value = text(cell).replace(" ", "")
-        return bool(re.search("[0-9A-Za-z*]", value)) and not (
-            isinstance(source._raw(cell), datetime.date) or _TIME_WHOLE.fullmatch(text(cell).casefold())
-            or _COUNTED.fullmatch(value))
+        return bool(re.search("[0-9A-Za-z]", value)) and not (
+            re.search("[一-鿿]", value) or _NO_NUMBER.fullmatch(value) or isinstance(source._raw(cell), datetime.date)
+            or _TIME_WHOLE.fullmatch(text(cell).casefold()) or _COUNTED.fullmatch(value))
 
     def flag(cell):
         value = source._enum(source._raw(cell))
@@ -236,7 +238,8 @@ def entry_row(row, candidates, column=None):
         return any(map(number, cells(*fields)))
 
     times, amounts = cells("trade_time"), cells(*_MOVEMENT)
-    timed, valued = any(map(figure, times)), any(map(figure, amounts))
+    timed = any(figure(cell) and not re.search("[一-鿿]", _CLOCK_WORDS.sub("", text(cell))) for cell in times)
+    valued = any(map(figure, amounts))
     ends = [named(*end) for end in _ENDS]
     own, serial = named("self_account", "self_card"), named("trade_no")
     if not serial and not any(ends) and any(
@@ -248,10 +251,12 @@ def entry_row(row, candidates, column=None):
     found = timed + valued + own + sum(ends)
     if side and found >= 2 or found + serial >= 3:
         return True
-    if (any(source._time(cell) is not None for cell in times) and any(source._money_cell(cell) for cell in amounts)
-            and not any(candidates.get(field) for field in ("direction", "income_amt", "expense_amt", "self_account", "self_card",
-                                                            "trade_no", *(name for end in _ENDS for name in end)))):
-        return True  # the table has no column that could say more
+    if timed and valued and (
+            any(re.search("[0-9][:时点][0-9]", text(cell)) for cell in times) or any(re.search("[.][0-9]", text(cell)) for cell in amounts)
+            or any(map(figure, cells("balance"))) or any(map(text, cells("currency")))
+            or not any(candidates.get(field) for field in ("direction", "self_account", "self_card", "trade_no",
+                                                           *(name for end in _ENDS for name in end)))):
+        return True
     return None if side or found + serial >= 2 else False
 
 
@@ -527,7 +532,11 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             continue
         if (unit_statement_reading.version() >= 3 and pos > region and col - 1 not in unit_places(maps[region], rows[region - 1])
                 and entry_row(rows[pos - 1], maps[region], col - 1) is None):
-            # A total or a payment, the row does not say which: its words hold the table and scale nothing.
+            # A total or a payment, the row does not say which: its words scale nothing, and hold
+            # the table only where neither its headings nor a unit column state the unit.
+            if any(field.endswith("_unit") and items or field in _MOVEMENT and any(
+                    item.get("unit") != "元/默认基础单位" for item in items) for field, items in maps[region].items()):
+                continue
             scope, subject = "", ""
         # R1 (unit_statement_reading; advisor's ruling on 8b303ad): in a valid
         # record row, an unmapped or summary cell whose cue the former reading
