@@ -145,3 +145,14 @@ test('a failed migration cannot mark an old profile as a new installation', asyn
   assert.equal(fs.readFileSync(path.join(settingsHome,patch),'utf8'),'permission: workspace-write\n');
   assert.ok(fs.existsSync(path.join(settingsHome,'fundstrace-defaults-v2')));
 });
+
+test('a stored working folder is the case folder whatever separator or letter case Windows gave it', async () => {
+  const { samePath } = await import('../harness/session-history.mjs');
+  const win = path.win32, posix = path.posix, folder = 'D:\\Data\\fundstrace-workspaces\\' + 'a'.repeat(64);
+  for (const stored of [folder, folder.replaceAll('\\', '/'), 'd' + folder.slice(1), folder.toLowerCase(), folder + '\\', folder + '\\x\\..'])
+    assert.equal(samePath(stored, folder, win), true, stored);
+  for (const stored of [folder + '\\sub', win.dirname(folder), 'E' + folder.slice(1), folder.replace('aaaa', 'aaab'), '\\\\server\\share' + folder.slice(2),
+    '', undefined, null, 'fundstrace-workspaces\\' + 'a'.repeat(64)]) assert.equal(samePath(stored, folder, win), false, String(stored));
+  assert.equal(samePath('/data/w/abc', '/data/w/abc', posix), true); assert.equal(samePath('/data/w/abc/', '/data/w/abc', posix), true);
+  for (const stored of ['/data/w/ABC', '/data/w/abc/x', '/data/w', 'data/w/abc', '']) assert.equal(samePath(stored, '/data/w/abc', posix), false, stored);
+});

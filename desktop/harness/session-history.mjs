@@ -44,6 +44,8 @@ async function loadJournal(persistence,snapshot){
   }finally{await h.close()}
 }
 function caseWorkspacePath(root,owner){return path.join(root,'fundstrace-workspaces',owner)}
+/** The same folder as the platform names it: on Windows a stored path may differ in separator or letter case. */
+export function samePath(a,b,p=path){return typeof a==='string'&&typeof b==='string'&&!!a&&!!b&&p.isAbsolute(a)&&p.isAbsolute(b)&&p.relative(a,b)===''}
 export function createSessionHistory(host,root){
   const registry=host.workspaceRegistry,persistence=host.sessionPersistence,sessions=host.sessions;
   const composerSessions=new WeakSet();
@@ -154,7 +156,7 @@ export function createSessionHistory(host,root){
       if(!owner||!text(id)||id.length>256)invalid();
       const snapshot=await persistence.stat(id);
       if(action.op==='remove'){
-        if(!/^ft-view-[a-f0-9-]{36}$/.test(id)||(snapshot&&snapshot.header.cwd!==caseWorkspacePath(root,owner)))denied();
+        if(!/^ft-view-[a-f0-9-]{36}$/.test(id)||(snapshot&&!samePath(snapshot.header.cwd,caseWorkspacePath(root,owner))))denied();
       }else if(!snapshot||!new Set(registry.archivedSessionIds).has(id))denied();
       if(snapshot&&belongs(snapshot.header)!==action.caseId)denied();
       if(action.op==='restoreArchived'){
@@ -170,14 +172,14 @@ export function createSessionHistory(host,root){
       const id=action.sessionId,ctl=host.get('sessionController'),signal=AbortSignal.timeout(8000);
       if(!ctl||!owner||!/^ft-view-[a-f0-9-]{36}$/.test(id)||new Set(registry.archivedSessionIds).has(id))denied();
       const cwd=caseWorkspacePath(root,owner),existing=await persistence.stat(id);
-      if(existing&&(existing.header.cwd!==cwd||belongs(existing.header)!==action.caseId))denied();
+      if(existing&&(!samePath(existing.header.cwd,cwd)||belongs(existing.header)!==action.caseId))denied();
       if(!existing&&!sessions.get(id)){
         await mkdir(cwd,{recursive:true,mode:0o700});
-        const ws=workspaces.find(r=>r.w.path===cwd)?.w||await registry.create(await realpath(cwd),'FundsTrace '+action.caseId);
+        const ws=workspaces.find(r=>samePath(r.w.path,cwd))?.w||await registry.create(await realpath(cwd),'FundsTrace '+action.caseId);
         const created=await ctl.create({sessionId:id,workspaceId:ws.id});if(created.sessionId!==id)denied();
       }
       const {agent}=await ctl.resolveAgent(id);
-      if(!agent||agent.session.header.cwd!==cwd)denied();
+      if(!agent||!samePath(agent.session.header.cwd,cwd))denied();
       composerSessions.add(agent.session);
       const read=async()=>(await ctl.projections({sessionId:id},signal))?.values;
       const catalog=await ctl.modelCatalog(),prior=await read();
@@ -201,8 +203,8 @@ export function createSessionHistory(host,root){
       const cwd=caseWorkspacePath(root,owner);
       await mkdir(cwd,{recursive:true,mode:0o700});
       const existing=await persistence.stat(action.sessionId);
-      if(existing&&(existing.header.cwd!==cwd||belongs(existing.header)!==action.caseId))denied();
-      const w=workspaces.find(r=>r.w.path===cwd)?.w||await registry.create(await realpath(cwd),'FundsTrace '+action.caseId);
+      if(existing&&(!samePath(existing.header.cwd,cwd)||belongs(existing.header)!==action.caseId))denied();
+      const w=workspaces.find(r=>samePath(r.w.path,cwd))?.w||await registry.create(await realpath(cwd),'FundsTrace '+action.caseId);
       // Only the preview owns ft-view- journals. Actual Harness conversations
       // enter through the read path with their original IDs and events.
       const live=sessions.get(action.sessionId);
@@ -236,7 +238,7 @@ export function createSessionHistory(host,root){
       if(!owner||!/^ft-view-[a-f0-9-]{36}$/.test(action.sessionId))invalid();
       const stored=await persistence.stat(action.sessionId);
       if(!stored)return {};
-      if(belongs(stored.header)!==action.caseId||stored.header.cwd!==caseWorkspacePath(root,owner))denied();
+      if(belongs(stored.header)!==action.caseId||!samePath(stored.header.cwd,caseWorkspacePath(root,owner)))denied();
       if(action.op==='archive'){
         if(typeof action.archived!=='boolean')invalid();
         if(action.archived)await registry.archiveSession(action.sessionId);else await registry.unarchiveSession(action.sessionId);

@@ -393,3 +393,26 @@ test('a panel send waiting for a Session cannot acquire the binding published af
     assert.equal(received,before);
   }
 });
+
+test('a file moved to the trash closes its tab under either address, on Windows as on POSIX', () => {
+  const code = bridge.slice(bridge.indexOf('function namesCaseFile('), bridge.indexOf('const RUNNING_PREFIX'));
+  const names = vm.runInNewContext(code + ';namesCaseFile');
+  const base = 'dsh-resource://file/session/SYN-1/';
+  const posix = names('SYN-1', '/data/case/workspace', '图/白板.canvas');
+  for (const address of [base + '图/白板.canvas', base + '/data/case/workspace/图/白板.canvas']) assert.equal(posix(address), true, address);
+  for (const address of [base + '白板.canvas', base + '/data/case/workspace/白板.canvas', base + '/data/Case/workspace/图/白板.canvas',
+    base + '/data/other/workspace/图/白板.canvas', 'dsh-resource://file/session/SYN-2/图/白板.canvas', base + 'data/case/workspace/图/白板.canvas'])
+    assert.equal(posix(address), false, address);
+  // The Windows working folder has backslashes; the Host names the file from its drive letter with forward slashes.
+  for (const root of ['D:\\数据\\案件\\workspace', 'D:/数据/案件/workspace', 'd:\\数据\\案件\\workspace\\']) {
+    const windows = names('SYN-1', root, '图/白板.canvas');
+    for (const address of [base + '图/白板.canvas', base + 'D:/数据/案件/workspace/图/白板.canvas', base + 'd:/数据/案件/Workspace/图/白板.canvas',
+      base + 'D:\\数据\\案件\\workspace\\图\\白板.canvas']) assert.equal(windows(address), true, root + ' ' + address);
+    for (const address of [base + '白板.canvas', base + 'E:/数据/案件/workspace/图/白板.canvas', base + 'D:/数据/别案/workspace/图/白板.canvas',
+      base + 'D:/数据/案件/workspace/白板.canvas', 'dsh-resource://file/session/SYN-2/D:/数据/案件/workspace/图/白板.canvas'])
+      assert.equal(windows(address), false, root + ' ' + address);
+  }
+  // No working folder known: only the relative address is the file.
+  const bare = names('SYN-1', '', '白板.canvas');
+  assert.equal(bare(base + '白板.canvas'), true); assert.equal(bare(base + '/白板.canvas'), false);
+});

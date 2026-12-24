@@ -9,6 +9,16 @@ const ACTIVITY_LABELS = {
   thinking: '循迹思考中', searching: '循迹检索查证中', solving: '循迹深度研判中',
   composing: '循迹整理回复中', waiting: '循迹等待确认',
 };
+// Whether a tab's address names the file at `relative` in the case's working folder. A tab holds the address it was
+// opened with: relative to that folder, or the Host's absolute one, which is …/session/<id>/ followed by the absolute
+// path with forward slashes (a POSIX path keeps its leading slash; a Windows one starts at its drive letter, and
+// names there differ in neither letter case nor separator).
+function namesCaseFile(sessionId, workRoot, relative) {
+  const base = 'dsh-resource://file/session/' + sessionId + '/', root = String(workRoot).replace(/\\/g, '/').replace(/\/+$/, '');
+  const windows = /^[A-Za-z]:\//.test(root), fold = text => windows ? text.replace(/\\/g, '/').toLowerCase() : text;
+  const full = windows || root.startsWith('/') ? fold(base + root + '/' + relative) : null;
+  return address => address === base + relative || full !== null && fold(address) === full;
+}
 const RUNNING_PREFIX = new RegExp('^(?:深度求索中|' + Object.values(ACTIVITY_LABELS).join('|') + ')(?=，用时|$)');
 function orbActivity(state, density) {
   return {state, density, label: ACTIVITY_LABELS[state]};
@@ -682,14 +692,11 @@ window.__ModuleLoader__.load({
             if (event.origin !== location.origin || event.source !== window.parent || event.data?.type !== 'fundstrace-preview:close') return;
             const sessionId = String(event.data.sessionId || ''), relative = String(event.data.path || '');
             if (!sessionId || !relative) return;
-            const exact = 'dsh-resource://file/session/' + sessionId + '/' + relative;
-            // The Host's absolute form is …/session/<id>/ followed by the absolute path (its leading slash kept): the case's
-            // working folder plus the relative path, compared exactly.
             const workRoot = String((ctx.workspaces.list.getSnapshot().items || []).find(item => /[\\/]workspace$/.test(item.path))?.path || '');
+            const closing = namesCaseFile(sessionId, workRoot, relative);
             for (const record of ctx.sidebarRight.tabsIn?.(sessionId) || []) {
               let decoded = ''; try { decoded = decodeURIComponent(String(record.contentId || '')); } catch { continue; }
-              // The tab may hold the workspace-relative address it was opened with or the Host's absolute one.
-              if (decoded === exact || (workRoot.startsWith('/') && decoded === 'dsh-resource://file/session/' + sessionId + '/' + workRoot + '/' + relative)) ctx.sidebarRight.close(record.id);
+              if (closing(decoded)) ctx.sidebarRight.close(record.id);
             }
           };
           window.addEventListener('message', closeFile);
