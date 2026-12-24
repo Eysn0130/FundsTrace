@@ -1,0 +1,243 @@
+"""Two of the case's own people pay each other: the agent's sums are the canvas's own, relation by relation.
+
+The expected sums are added up here from the records one at a time (canvas_money_reference), never by the product."""
+from collections import defaultdict
+from decimal import Decimal
+import re
+
+import pytest
+
+import canvas_money_reference as reference
+from app import analysis_snapshot, db
+from app.services import canvas_answer, canvas_flows, canvas_sums, case_database, case_database_review as review
+from test_canvas_money_reference import effective, generate, track
+from test_event_import import csv_rows
+from test_mirror_pending_groups import decide
+from test_folder_evidence import accepted
+
+LIN, ZHOU = ("6200000000000101", "林合成"), ("6200000000000102", "周测试")
+BING, DING, WU = ("6200000000000103", "丙测试商行"), ("6200000000000104", "丁测试"), ("6200000000000105", "戊测试")
+# own book, time, payer, payee, amount, currency
+ROWS = [
+    (LIN, "2026-03-02 09:10:00", LIN, ZHOU, "120000.00", "CNY"),
+    (LIN, "2026-03-05 10:00:00", LIN, ZHOU, "8000.00", "CNY"),
+    (LIN, "2026-03-06 11:00:00", LIN, DING, "36000.00", "CNY"),
+    (LIN, "2026-03-07 12:00:00", LIN, WU, "12000.00", "CNY"),
+    (LIN, "2026-03-08 13:00:00", WU, LIN, "500.00", "CNY"),
+    (ZHOU, "2026-03-05 10:00:09", LIN, ZHOU, "8000.00", "CNY"),
+    (ZHOU, "2026-03-09 14:00:00", ZHOU, BING, "70000.00", "CNY"),
+    (ZHOU, "2026-03-10 15:00:00", ZHOU, LIN, "3000.00", "CNY"),
+]
+
+
+def load(client, make_case, rows=ROWS):
+    cid, files = make_case("Synthetic sums"), defaultdict(list)
+    for number, (own, when, payer, payee, amount, currency) in enumerate(rows, 1):
+        files[own[0] + ".csv"].append({
+            "交易流水号": f"SUM{number:04}", "交易时间": when, "本方账号": own[0], "本方户名": own[1],
+            "付款账号": payer[0], "付款人名称": payer[1], "收款账号": payee[0], "收款人名称": payee[1],
+            "交易金额": amount, "交易币种": currency, "摘要": "往来款"})
+    accepted(client, cid, [(name, csv_rows(lines)) for name, lines in files.items()], scope_bank=None)
+    return cid
+
+
+def asker(cid, question="", canvas=0):
+    facts = canvas_flows.Facts(question=question)
+    scope = {"case_id": cid, "canvas_id": canvas, "session_id": "synthetic", "generation": 1,
+             "analysis_revision": analysis_snapshot.revision(cid)}
+    tool = next(t for t in review.for_canvas(scope, lambda: True, facts) if t.name == "case_db_summary")
+
+    def ask(**given):
+        return tool.run(given)[0].split("\n\n以上结果由程序")[0]
+
+    ask.facts = facts
+    return ask
+
+
+@pytest.fixture
+def two(client, make_case):
+    cid = load(client, make_case)
+    yield cid
+    case_database.release(cid)
+
+
+def lines(text):
+    """[(payer, payee, currency, count, sum)] of the sums a result shows."""
+    return [(payer, payee, currency, int(count), Decimal(amount.replace(",", ""))) for payer, payee, currency, count, amount in re.findall(
+        r"^\|(?: [^|]* \|)?? ([^|]*) \| ([^|]*) \| ([A-Z]{3}|未写) \| (\d+) \| ([\d,.]+) \|$", text, re.M)]
+
+
+def first(text):
+    return text.split("\n\n")[1]
+
+
+def test_the_sum_is_the_canvass_own_and_says_what_is_undecided(client, two):
+    """120,000 and one payment of 8,000 both ledgers hold, not yet judged one: three, as the canvas counts them."""
+    track(db, two, effective(db, two))
+    graph = client.get("/api/graph", params={"case_id": two}).json()
+    names = {node["account"]: node["name"] for node in graph["nodes"]}
+    drawn = [edge for edge in graph["edges"] if (names[edge["source"]], names[edge["target"]]) == ("林合成", "周测试")]
+    assert (sum(edge["cnt"] for edge in drawn), sum(Decimal(edge["amount_totals"][0]["amount"]) for edge in drawn)) == (3, 136000)
+    assert len(graph["mirror_pending"]) == 1
+    text = asker(two)(payer="林合成", payee="周测试")
+    assert first(text) == ("林合成 付给 周测试 共 3 笔，合计 CNY 136,000.00。其中 1 组待核，暂按原样分别计。若为同一笔，则为 2 笔 CNY 128,000.00。")
+    assert lines(text) == [("林合成", "周测试", "CNY", 3, 136000)]
+    assert "反过来看，周测试 付给 林合成 CNY 3,000.00（1 笔）" in text
+
+
+def test_once_judged_the_sum_follows(client, two):
+    track(db, two, effective(db, two))
+    [group] = client.get("/api/graph", params={"case_id": two}).json()["mirror_pending"]
+    for verdict, said in (("same", "共 2 笔，合计 CNY 128,000.00。"), ("separate", "共 3 笔，合计 CNY 136,000.00。")):
+        assert decide(client, two, group, verdict).status_code == 200
+        assert first(asker(two)(payer="林合成", payee="周测试")) == "林合成 付给 周测试 " + said
+
+
+def test_a_payment_between_own_accounts_is_counted_once(two):
+    text = asker(two)()
+    assert first(text).startswith("共 8 笔（付出 3 笔，收入 1 笔，本方账户之间互转 4 笔，互转每笔只计一次）。")
+    assert "若为同一笔，就要少计 1 笔 CNY 8,000.00。" in first(text)
+    assert sum(count for *_, count, _ in lines(text)) == 8
+    assert first(asker(two)(payer="林合成")).startswith(
+        "林合成 付出共 5 笔，合计 CNY 184,000.00，其中 3 笔 CNY 136,000.00 是本方账户之间互转。")
+    assert first(asker(two)(party="周测试")).startswith("周测试 共 5 笔：付出 2 笔 CNY 73,000.00，收进 3 笔 CNY 136,000.00。")
+    assert "收本方钱最多的：周测试（也是本方），CNY 136,000.00" in asker(two)(payer="林合成", by="对方")
+
+
+@pytest.mark.parametrize("question, given, said", [
+    ("林合成付给周测试一共多少钱，几笔？", {"payer": "林合成"}, "林合成 付给 周测试 共 3 笔，合计 CNY 136,000.00。"),
+    ("林合成付给周测试一共多少钱，几笔？", {}, "林合成 付给 周测试 共 3 笔，合计 CNY 136,000.00。"),
+    ("林合成付给周测试一共多少钱，几笔？", {"payer": "林合成", "by": "对方"}, "林合成 付给 周测试 共 3 笔，合计 CNY 136,000.00。"),
+    ("林合成付给周测试一共多少钱，几笔？", {"payer": "周测试", "payee": "林合成"}, "林合成 付给 周测试 共 3 笔，合计 CNY 136,000.00。"),
+    ("林合成付给周测试一共多少钱，几笔？", {"money": list(canvas_flows.MONEY)[1], "party": "周测试"}, "林合成 付给 周测试 共 3 笔，合计 CNY 136,000.00。"),
+    ("周测试给林合成转过多少？", {"party": "周测试"}, "周测试 付给 林合成 共 1 笔，合计 CNY 3,000.00。"),
+    ("周测试收了林合成多少钱？", {"payee": "周测试"}, "林合成 付给 周测试 共 3 笔，合计 CNY 136,000.00。"),
+    ("周测试付给丙测试商行多少钱？", {"payer": "周测试"}, "周测试 付给 丙测试商行 共 1 笔，合计 CNY 70,000.00。"),
+    ("戊测试付给林合成多少？", {"payee": "本方"}, "戊测试 付给 林合成 共 1 笔，合计 CNY 500.00。")])
+def test_asked_of_two_the_first_sentence_is_theirs(two, question, given, said):
+    ask = asker(two, question)
+    assert first(ask(**given)).startswith(said)
+    # Read on for something else, and cited alone: the pair still comes first.
+    for more in ({"payee": "丁测试"}, {"by": "对方"}, {"by": "月份"}, {"party": "丁测试"}):
+        ask(**more)
+    ask.facts.blocks.insert(0, ask.facts.blocks.pop())
+    shown = canvas_answer.answer(ask.facts, "[[R1]]")
+    assert first(shown).startswith(said)
+
+
+def test_the_models_own_conditions_stay_and_the_pair_is_put_in_once(two):
+    ask = asker(two, "三月六日以前林合成付给周测试多少，付给丁测试多少？")
+    assert first(ask(payer="林合成", when="3月1日到3月4日")).startswith("林合成 付给 周测试 共 1 笔，合计 CNY 120,000.00。")
+    assert first(ask(payer="林合成", payee="丁测试")).startswith("林合成 付给 丁测试 共 1 笔，合计 CNY 36,000.00。")
+    ask = asker(two, "林合成付给周测试多少，付给丁测试多少？")
+    assert first(ask(payer="林合成", payee="丁测试")).startswith("林合成 付给 丁测试 共 1 笔")
+    assert first(ask(payer="林合成")).startswith("林合成 付给 周测试 共 3 笔")
+
+
+def test_of_several_own_people_the_one_named_is_not_mixed_with_the_other(two):
+    assert first(asker(two, "周测试一共付出去多少钱？")(money=list(canvas_flows.MONEY)[0])).startswith("周测试 付出共 2 笔，合计 CNY 73,000.00")
+    assert first(asker(two, "本案一共付出去多少钱？")(money=list(canvas_flows.MONEY)[0])).startswith("本方 付出共 7 笔")
+
+
+def test_that_there_is_none_of_what_was_asked_is_said_first(two):
+    ask = asker(two, "丙测试商行付给林合成多少钱？")
+    ask(party="丙测试商行")
+    ask(by="对方")
+    said = canvas_answer.answer(ask.facts, "[[R2]]")
+    assert said.startswith("**没有查到符合条件的流水**：付款方：丙测试商行；收款方：林合成")
+
+
+@pytest.mark.parametrize("question, pair", [
+    ("林合成付给周测试一共多少钱", (LIN, ZHOU)), ("林合成三月份一共转给周测试几笔", (LIN, ZHOU)), ("林合成给周测试打了多少", (LIN, ZHOU)),
+    ("林合成向周测试付过钱吗", (LIN, ZHOU)), ("从林合成转到周测试的有几笔", (LIN, ZHOU)), ("林合成有没有还钱给周测试", (LIN, ZHOU)),
+    ("周测试收到林合成多少钱", (LIN, ZHOU)), ("周测试从林合成那里收了多少", (LIN, ZHOU)), ("6200000000000101付给6200000000000102多少", (LIN, ZHOU)),
+    ("周测试付给丙测试商行多少", (ZHOU, BING)),
+    # Nothing outright: left to the model.
+    ("林合成和周测试之间怎么往来的", None), ("林合成欠周测试多少", None), ("林合成向周测试借了多少", None), ("林合成付给周测试的和周测试付给林合成的各多少", None),
+    ("林合成让周测试付了多少", None), ("林合成付了多少？周测试呢？", None), ("林合成替周测试付给丁测试多少", None), ("林合成不是付给周测试", None),
+    ("一共付了多少", None), ("", None)])
+def test_who_paid_whom_is_read_only_where_it_is_said_outright(two, question, pair):
+    from app.services import canvas_pairs
+    snap = case_database.snapshot(two)
+    found = canvas_pairs.read(snap.connection, question)[0]
+    wanted = pair and tuple(side[0] if "62000" in question else side[1] for side in pair)
+    assert found == (wanted or ())
+
+
+@pytest.mark.parametrize("seed, proof", [(1, False), (2, True), (3, False), (4, True)])
+def test_every_sum_equals_the_canvas_relation_by_relation(client, make_case, seed, proof):
+    """Random books of three own accounts with several currencies, cards, cash and one-sided names."""
+    rng, files = generate(seed, proof=proof, size=40)
+    cid = make_case(f"Synthetic sums {seed}")
+    accepted(client, cid, files, scope_bank=None)
+    every = effective(db, cid)
+    snap = case_database.snapshot(cid)
+    try:
+        for chosen in (None, sorted(rng.sample(every, len(every) // 2)), sorted(rng.sample(every, 5))):
+            track(db, cid, chosen or every)
+            rows = reference.rows(db, cid)
+            want = reference.expected(rows)
+            graph = client.get("/api/graph", params={"case_id": cid}).json()
+            shown = {(edge["source"], edge["target"]): (edge["cnt"], reference.money(edge["amount_totals"])) for edge in graph["edges"] if edge["cnt"]}
+            got, total = defaultdict(lambda: [0, {}]), [0, defaultdict(int)]
+            for one in canvas_sums.edges(snap, chosen):
+                cents = None if one.amount is None else int(one.amount * 100)
+                total[0] += one.count
+                total[1][one.currency] += cents
+                if one.payer and one.payee:
+                    got[one.payer, one.payee][0] += one.count
+                    got[one.payer, one.payee][1][one.currency] = cents
+            assert {ends: (count, dict(sorted(money.items()))) for ends, (count, money) in got.items()} == shown
+            assert (total[0], dict(sorted(total[1].items()))) == want["total"]
+            db.x("delete from tracked_flows where case_id=?", [cid])
+        # And what is shown of the whole case adds up to it, however it is divided.
+        rows = reference.rows(db, cid, whole_case=True)
+        count, money = reference.expected(rows)["total"]
+        for by in ("不分组", "对方", "月份", "摘要", "本方账户"):
+            sums = defaultdict(int)
+            with case_database.checked_read(snap, "select flow_no from ledger_rows"):
+                tool = canvas_flows.Flows(canvas_flows.Facts(), lambda source: None)
+                tool.snap, tool.sums = snap, {}
+                lined = tool._grouped(snap.connection, by, "true", [])
+            for one in lined:
+                sums[one.currency] += int(one.amount * 100)
+            assert sum(one.count for one in lined) == count and dict(sums) == money, by
+    finally:
+        case_database.release(cid)
+
+
+@pytest.mark.parametrize("given", [{"payer": "PAYER"}, {}, {"payee": "PAYEE", "by": "对方"}, {"party": "PAYER"}])
+def test_the_questions_put_to_the_model_are_answered_from_whatever_it_fills_in(client, make_case, given):
+    """The words the model's questions are held to, reached here without a model by calls it is likely to make."""
+    import test_canvas_questions as questions
+    _, files, asked = questions.book("two")
+    cid = make_case("Synthetic people")
+    accepted(client, cid, [(name, csv_rows(lines)) for name, lines in files.items()], scope_bank=None)
+    try:
+        for name, question, wanted in asked:
+            who = [person for person in questions.PEOPLE if person in question]
+            pair = sorted(who, key=question.index)
+            called = {key: pair[0] if value == "PAYER" else pair[-1] if value == "PAYEE" else value for key, value in given.items()}
+            ask = asker(cid, question)
+            if len(pair) == 1:
+                called = {} if "party" not in called else called
+            ask(**called)
+            said = canvas_answer.answer(ask.facts, "")
+            assert not questions.judge(name, said, wanted, []), (question, called, said[:400])
+    finally:
+        case_database.release(cid)
+
+
+def test_what_the_canvas_in_front_shows_is_told_where_it_is_less(client, two):
+    every, ask = effective(db, two), asker(two)
+    given = {"payer": "林合成", "payee": "周测试"}
+    assert "当前画布" not in ask(**given)  # Nothing on it at all.
+    track(db, two, every)
+    assert "当前画布" not in asker(two)(**given) and "当前画布" not in asker(two)()
+    rows = {row["id"]: row for row in reference.rows(db, two)}
+    [large] = [flow for flow, row in rows.items() if row["amount"] == "120000.00"]
+    db.x("delete from tracked_flows where case_id=? and flow_id=?", [two, large])
+    assert first(asker(two)(**given)).endswith("当前画布上显示 2 笔，合计 CNY 16,000.00。")
+    assert first(asker(two)()).endswith("当前画布上显示 7 笔。")
+    db.x("delete from tracked_flows where case_id=? and flow_id not in (select id from flows where case_id=? and amount=70000)", [two, two])
+    assert first(asker(two)(**given)).endswith("当前画布上没有显示这些流水。")

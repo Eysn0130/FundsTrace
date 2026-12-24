@@ -155,7 +155,7 @@ def for_canvas(scope, active, facts=None, opened=lambda source: None):
             or not isinstance(scope.get("session_id"), str) or not scope["session_id"]
             or type(scope.get("generation")) is not int or scope["generation"] < 0):
         raise evidence.Unavailable("binding_invalid")
-    flows = canvas_flows.Flows(canvas_flows.Facts() if facts is None else facts, opened)
+    flows = canvas_flows.Flows(canvas_flows.Facts() if facts is None else facts, opened, scope["canvas_id"])
     tools = _bound(scope, active, lambda flow: True, canvas=flows)
     summary = tools.pop(SUMMARY_TOOL)
     lent = official_review_wire.check_tools(
