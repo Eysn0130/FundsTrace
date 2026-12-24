@@ -488,7 +488,9 @@ fn compress<'py>(py: Python<'py>, raw: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
             out.reserve(raw.len() / 2 + 64)?;
             let read = encoder.total_in() as usize;
             match encoder.compress_vec(&raw[read..], &mut out.0, FlushCompress::Finish) {
-                Ok(Status::StreamEnd) => return Ok(PyBytes::new(py, &out.0)),
+                // zlib-rs takes at most 4 GiB in one call and would end the stream there.
+                Ok(Status::StreamEnd) if encoder.total_in() == raw.len() as u64 => return Ok(PyBytes::new(py, &out.0)),
+                Ok(Status::StreamEnd) => return declined(),
                 Ok(_) => {} // The buffer was full.
                 Err(_) => return declined(),
             }

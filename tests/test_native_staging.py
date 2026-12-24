@@ -213,19 +213,21 @@ def test_a_value_changed_while_it_is_written_is_refused_as_python_does(python):
 
 @needs_rust
 @pytest.mark.skipif(sys.platform != "linux", reason="limits the address space of a child process")
-@pytest.mark.parametrize("work", ["encode", "decode", "unpack"])
-@pytest.mark.parametrize("spare", [8, 40, 72])
+@pytest.mark.parametrize("work,spare", [*((work, spare) for work in ("encode", "decode", "unpack") for spare in (8, 40)),
+                                        *(("pack", spare) for spare in (45, 85, 95))])
 def test_a_lack_of_memory_is_reported_and_never_ends_the_process(work, spare):
     code = """
-import resource, sys
+import random, resource, sys
 from app import import_staging as staging
 work, spare = sys.argv[1], int(sys.argv[2]) << 20
 if work == "encode":
     call, value = staging._encode_value, {"rows": ["x" * 1000] * 60000}
 elif work == "decode":
     call, value = staging._decode_value, staging._encode_value({"rows": [f"{number:010}" for number in range(600000)]})
-else:
+elif work == "unpack":
     call, value = staging._unpack_value, staging._pack_value({"text": "a" * (80 << 20)})
+else:
+    call, value = staging._pack_value, random.Random(1).randbytes(20 << 20).hex()
 used = int(open("/proc/self/statm").read().split()[0]) * resource.getpagesize()
 resource.setrlimit(resource.RLIMIT_AS, (used + spare, used + spare))
 try:

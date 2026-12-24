@@ -53,7 +53,12 @@ def _decode_notes(raw):
 
 def _compress(raw):
     """A level 1 zlib stream. Its bytes depend on the implementation, the text it holds does not."""
-    return zlib.compress(raw, 1) if _native is None else _native.compress(raw)
+    if _native is not None:
+        try:
+            return _native.compress(raw)
+        except _native.Declined:
+            pass
+    return zlib.compress(raw, 1)
 
 
 def _decompress(payload, offset, size):
