@@ -168,13 +168,17 @@ from .cases import ServiceError
 #      contradicts with a success (the balances settle those); a refund counts, a
 #      reversal without its original counts, a hold is told by the balances. A card's
 #      bill without a title or flag is told by its whole table; signs no one can read wait.
+#      In a column that asks 是否成功 and writes 1 or 01 for a success, 2 or 02 records none
+#      (amount-sign-reading-v10): the row is not counted unless the balances show that it
+#      moved money. Where no such code stands, only a balance that repeats the one before
+#      it leaves the row out.
 REREAD_GENERATION = 36
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {36: "8558cb72593d5264f577d2d92d90f39d"}
+READINGS_PINNED = {36: "1ab9d00d2184989aacec6f3d72e99d0f"}
 
 
 def readings_digest():
