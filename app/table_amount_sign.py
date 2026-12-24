@@ -94,7 +94,6 @@ CONFLICT_REASON = "金额符号与收付标志矛盾"
 FLAG_COLUMN_REASON = "收付标志与金额所在的收入／支出列矛盾"
 UNDECIDED_REASON = "原表没有可认定收付方向的依据"
 KIND_REASON = "交易类型写的收付与金额正负号相反，已按正负号计入：负为付出、正为收入"
-REPAID_REASON = "本表只有还款是负数，可能是信用卡账单；原表没有写明，已按负为付出、正为收入计入"
 COLUMN_REASON = "收入／支出列内正负各半，无法按该列多数认定方向"
 # L2: 2+1 is not called yet; the row waits for a decision.
 MODEL_NOTE = "规则未能认定收付方向，待判定；保留原行和来源记账，未计入资金统计。"
@@ -162,7 +161,9 @@ CARD_POSTING_DATE = ("入账日期", "记账日期", "入账日", "记账日")
 ACTION_OUT = ("消费", "取现", "分期", "手续费", "利息", "年费")
 ACTION_IN = ("还款", "退货", "退款", "溢缴款转入", "返现")
 CARD_BASIS = "source_card_action"
-CARD_CONVENTION = "信用卡账簿：摘要动作词与金额符号一致（正为卡账户付出、负为卡账户收入）"
+CARD_CONVENTION = "信用卡账簿：正数为卡账户付出、负数为退货或还款记入"
+# A posting that brings money, as a bank's own columns name it.
+_BROUGHT = re.compile("工资|代发|薪|转入|存入|汇入|入账|收款|收入|结息|存款利息")
 _ACTION_OUT = re.compile("|".join(ACTION_OUT))
 _ACTION_IN = re.compile("|".join(ACTION_IN))
 # A column marking reversals (D6) and the values that mark one.
@@ -354,6 +355,20 @@ def card_ledger(cells):
         return True
     return (any(name in text for text in texts for name in CARD_LAST4)
             and any(name in text for text in texts for name in CARD_POSTING_DATE))
+
+
+def names_card(cells):
+    """Whether the cells name the table itself a credit card's bill, not a card its account pays."""
+    return balance_kind(cells) == "owed" and any(
+        re.search("(?:信用|贷记)卡(?!还款|自动还款)|账单日|到期还款日|本期应还|最低还款", _PAID_BY.sub("", _stated(text)))
+        for text in cells if isinstance(text, str) and text)
+
+
+def said(text):
+    """What the bank's own columns (not a remark) say a posting did: "spent", "out", "in" or None."""
+    if refund(text) or _BROUGHT.search(text or ""):
+        return "in"
+    return "spent" if spending(text) == "spend" else action(text)
 
 
 # F6: flag writings whose meaning is unique.
@@ -1592,13 +1607,50 @@ def _card_region(members):
     return any(fact.get("card_ledger") for fact in members)
 
 
-def _card_outcome(fact, chain):
+def _usage(members, chain):
+    """How a table with amounts of either sign and no flag uses them: "card" (what a card spent is positive, what
+    came back negative), "unclear", or None where nothing speaks against a minus for money out.
+
+    The words are the bank's own (``said``), never a remark. A card's bill needs all of it: something spent with a
+    plus, every minus money back, own accounts that are card numbers, and no balance that says otherwise on one
+    row and not on another. A merchant's takings look the same but for the card number. Without a balance, a
+    table that spends with a plus, or whose every minus is a repayment or a refund and that receives nothing,
+    leaves its signs unread (2026-12-24). A reversal turns whatever it takes back and says nothing of the usage.
+    """
+    signed = [fact for fact in members if fact["sign"] in {"+", "-"} and not fact.get("reversal")]
+    kinds = Counter((fact["sign"], fact.get("said")) for fact in signed)
+    minus = [fact for fact in signed if fact["sign"] == "-"]
+    if not minus:
+        return None
+    spent, back, got = kinds["+", "spent"], kinds["-", "in"], kinds["+", "in"]
+    paid, plain = kinds["-", "spent"] + kinds["-", "out"], kinds["-", None]
+    proofs = {chain[fact["row"]][0] == ("out" if fact["sign"] == "+" else "in")
+              for fact in signed if chain.get(fact["row"], (None,))[0]}
+    if (spent and back and not plain and (paid + got) * 10 < spent + back and len(proofs) < 2
+            and all(fact.get("card_own") for fact in signed)):
+        return "card"
+    if proofs:
+        return None
+    return "unclear" if (spent > paid and spent * 10 >= plain) or not (paid or plain or got) else None
+
+
+def _card_settled(members):
+    """Whether a table named a card's bill writes signs, and its worded rows bear them out but for one in ten."""
+    worded = Counter(fact["action"] == ("out" if fact["sign"] == "+" else "in") for fact in members
+                     if fact.get("action") and fact["sign"] in {"+", "-"})
+    return (all(fact.get("card_named") for fact in members) and any(fact["sign"] == "-" for fact in members)
+            and worded[False] * 10 <= worded.total())
+
+
+def _card_outcome(fact, chain, settled=False):
     written = "out" if fact["sign"] == "+" else "in"
     if fact.get("action") == written:
         return ("direction", written, CARD_BASIS)
     direction, basis = chain
     if direction:
         return ("direction", direction, basis)
+    if settled and not fact.get("action"):
+        return ("direction", written, CARD_BASIS)
     reason = CONFLICT if fact.get("action") else "negative_amount" if fact["sign"] == "-" else "missing_direction"
     return ("question", reason)
 
@@ -1617,7 +1669,7 @@ def decide(facts, unlocated):
     pairing leaves unpaired. flagged_negative, wording, kind_wording,
     balance_kind, table: what flagged_books reads a written flag by.
     """
-    final, status_final, fallback, asked = {}, {}, {}, {}
+    final, status_final, fallback = {}, {}, {}
     _by_subaccount(facts)
     # A ledger whose flags all stand against its balances is turned first, so
     # that every step below (reversal pairs too) reads its rows as they moved.
@@ -1680,6 +1732,7 @@ def decide(facts, unlocated):
             return fallback if watched(fact) else final
 
         if card:
+            settled = _card_settled(members)
             for fact in members:
                 key = fact["path"], fact["row"]
                 if fact["status"] == "other":
@@ -1691,11 +1744,15 @@ def decide(facts, unlocated):
                 elif fact["flag"] or fact["column"] or fact.get("declared") or fact["sign"] not in {"+", "-"}:
                     continue  # A flag, a 收入/支出 column or a closed declaration states the direction (M7).
                 else:
-                    target(fact)[key] = _card_outcome(fact, chain[fact["row"]])
+                    target(fact)[key] = _card_outcome(fact, chain[fact["row"]], settled)
             continue
-        negatives = [fact for fact in members if (fact["sign_read"] or fact.get("unworded"))
-                     and (fact["path"], fact["row"]) not in paired]
-        evidence = bool(negatives)
+        by_sign = [fact for fact in members if fact["status"] != "other" and (fact["path"], fact["row"]) not in paired
+                   and not (fact["flag"] or fact["column"] or fact.get("declared") or fact.get("code") is not None
+                            or fact["basis"] == "explicit_signed_amount")]
+        usage = _usage(by_sign, chain)
+        by_sign = {fact["row"] for fact in by_sign} if usage else ()
+        evidence = any((fact["sign_read"] or fact.get("unworded")) and (fact["path"], fact["row"]) not in paired
+                       for fact in members)
         contradicted = (any(fact["contradiction"] for fact in members)
                         or any(fact.get("flagged_negative") and flagged.get((fact["path"], fact["row"]), ())[:2] != ("direction", "out")
                                for fact in members))
@@ -1707,11 +1764,6 @@ def decide(facts, unlocated):
         if positive and any(fact["positive_candidate"] and chain.get(fact["row"], (None,))[0] == "out"
                             for fact in members):
             positive = False
-        if (positive and all(fact.get("action_word") == "还款" for fact in negatives)
-                and not any(chain[fact["row"]][0] for fact in members if fact["row"] in chain)):
-            # Nothing but repayments is negative: the signs count as written,
-            # and one question asks whether this is a card's bill.
-            asked[negatives[0]["path"], negatives[0]["row"]] = REPAID_REASON
         for fact in members:
             key = fact["path"], fact["row"]
             if fact["status"] == "other":
@@ -1722,6 +1774,12 @@ def decide(facts, unlocated):
                 continue
             if key in flagged:
                 outcomes[key] = flagged[key]
+                continue
+            if fact["row"] in by_sign:
+                written = "out" if fact["sign"] == "+" else "in"
+                agrees = fact.get("said") in ({"spent", "out", None} if written == "out" else {"in", None})
+                outcomes[key] = (("direction", written, CARD_BASIS) if usage == "card" and agrees else
+                                 ("question", "negative_amount" if fact["sign"] == "-" else "missing_direction"))
                 continue
             direction, basis = chain[fact["row"]]
             code = fact.get("code")
@@ -1802,8 +1860,7 @@ def decide(facts, unlocated):
                if watched_rows[key] or watched_rows[key[0], partner]} if PAIRS else {})
     rescue = {key: (rescue[key], mark["role"]) for key, mark in _roles(facts, rescue).items()}
     overrides, fallback = changed(final), changed(fallback)
-    if (not overrides and not status_final and not fallback and not marks and not held_marks and not rescue
-            and not asked):
+    if not overrides and not status_final and not fallback and not marks and not held_marks and not rescue:
         return None
-    return {"direction": overrides, "status": status_final, "asked": asked, "fallback": fallback,
+    return {"direction": overrides, "status": status_final, "fallback": fallback,
             "marks": marks, "held_marks": held_marks, "rescue": rescue}
