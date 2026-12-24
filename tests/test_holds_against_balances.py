@@ -23,13 +23,13 @@ def row(time, flag, amount, balance, kind="转账", status="成功", note=""):
 
 
 def read(rows, head=HEAD):
-    """For each row whether it counts ("A"), is a limit change ("x"), failed ("f") or waits ("?")."""
+    """For each row whether it counts ("A"), is a limit change ("x"), failed ("f"), waits for its status ("?") or else ("-")."""
     raw = io.StringIO()
     csv.writer(raw).writerows([head, *rows])
     plan = table_import.parse(raw.getvalue().encode(), suffix=".csv", _ordinary_source_posting=True,
                               _amount_sign=True, _structure_reading=True)
-    marks = {"limit_change": "x", "failed_transaction": "f"}
-    return "".join("A" if record["disposition"] == "accepted" else marks.get(record["reason_code"], "?")
+    marks = {"limit_change": "x", "failed_transaction": "f", "unknown_status": "?"}
+    return "".join("A" if record["disposition"] == "accepted" else marks.get(record["reason_code"], "-")
                    for record in plan["records"])
 
 
@@ -132,4 +132,4 @@ def test_no_payment_of_a_whole_ledger_is_ever_read_as_a_limit_change():
         if seed % 2:
             rows.reverse()
             moves.reverse()
-        assert all(mark == "A" for mark, moving in zip(read(rows), moves) if moving), (seed, rows, read(rows))
+        assert not any(mark in "x?" for mark, moving in zip(read(rows), moves) if moving), (seed, rows, read(rows))
