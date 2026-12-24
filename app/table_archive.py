@@ -16,7 +16,7 @@ import struct
 import zipfile
 import zlib
 
-from . import direction_totals, feedback_import, table_import, table_cancellations, import_attachments, import_progress, pdf_text_observations, rar_archive, table_xls
+from . import direction_totals, feedback_import, table_import, table_cancellations, import_attachments, import_progress, pdf_glyphs, pdf_tables, pdf_text_observations, rar_archive, table_xls
 
 
 IDENTITY_PROFILE = "funds-trace-table-archive-v1"
@@ -131,7 +131,7 @@ DAMAGED_CONTAINER_REASON = "压缩包损坏或不完整"
 ENCRYPTED_MEMBER_REASON = "压缩包已加密，需要密码"
 # Member names an isolated session reads, so it may retain them as unreadable.
 ISOLATED_MEMBER_KINDS = frozenset((".csv", ".tsv", ".txt", ".dat", ".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm",
-                                   ".docx", ".zip", ".rar", ".7z"))
+                                   ".docx", ".pdf", ".zip", ".rar", ".7z"))
 ENCRYPTED_ARCHIVE_MESSAGE = "压缩包已加密，需要密码；请解除密码后重新上传"
 # The currency notes and defaulted members one package read reports (never stored).
 UPLOAD_NOTES_KEY = "_upload_currency_notes"
@@ -142,6 +142,9 @@ UPLOAD_KEPT_KEY = "_upload_kept"
 def nothing_kept_message(unread):
     listed = "；".join(f"{path}（{reason}）" for path, reason in unread[:5])
     return f"压缩包或文件夹中的文件都已损坏、加密、为空或文字编码无法识别，没有可以收下的资料：{listed}"
+# {member path: what became of a PDF member}: its reading's label, why it could not be
+# read, or PDF_MEMBER_KEPT. The commit must find what the preview showed.
+PDF_MEMBERS_KEY, PDF_MEMBER_KEPT = "_pdf_members", "kept"
 # Package limits an upload may exceed as a whole and still be imported in
 # batches of whole members, each batch keeping every limit.
 BATCH_LIMIT_ERRORS = frozenset(("反馈包成员数超出安全处理范围", "反馈包累计展开量超出安全处理范围", "反馈包记录数超出安全处理范围"))
@@ -153,6 +156,8 @@ MAX_BATCHED_EXPANDED_BYTES = 4 * EVIDENCE_MAX_EXPANDED_BYTES
 _PACKAGE_MEMBER_ERRORS = frozenset((
     "新反馈包包含需使用原规则的旧版交易表，整包未接纳；未降级解释资金记录",
     "反馈包记录数超出安全处理范围",
+    # The reader was stopped or could not start: nothing is known of the file.
+    pdf_glyphs.CANCELLED, pdf_glyphs.UNAVAILABLE,
 ))
 UNREADABLE_REASON = "intake_member_unreadable"
 RETENTION_DETAIL = "member_retention_policy"
@@ -220,6 +225,9 @@ def _auxiliary_role(header, profile):
             role = evidence_resolution.classify_auxiliary(header, native_observations=True)
         role = role or next((name for name, names in feedback_import.SCHEMAS.items() if name != "transaction" and signature == frozenset(names)), None)
         role = {"task": "manifest", "address": "client", "phone": "client"}.get(role, role)
+    if (role is None and table_import.table_structure_reading.stated_totals_and_parties()
+            and table_import.table_structure_reading.priority_material(header)):
+        role = "priority"
     return role, source_auxiliary
 
 
@@ -596,7 +604,7 @@ def _auxiliary(payload, path, header, encoding, role, *, evidence=False, native_
         if standalone_feedback:
             feedback_columns = [header.index(field) for field in _STANDALONE_FEEDBACK_FIELDS[role]]
         digest = hashlib.sha256(payload).hexdigest()
-        records = []
+        records, ended = [], False
         from . import table_contracts
         contract_details = table_contracts.compile_contract({}).details() if evidence else {}
         for position, cells in enumerate(reader, start=2):
@@ -606,6 +614,19 @@ def _auxiliary(payload, path, header, encoding, role, *, evidence=False, native_
             reason = "auxiliary_table" if valid else "column_count_mismatch"
             disposition = "auxiliary" if valid else "unresolved"
             detail = "辅助来源资料，不生成资金流水" if valid else "辅助记录列数与表头不一致"
+            # An export that drops or adds a separator in every line leaves its freeze and feedback
+            # material what it is: no posting (F84). Its cells are kept, not read by column.
+            # It ends where another table may begin: from there on every line waits.
+            material = (not standalone_feedback and checked_rows is None
+                        and role in table_import.table_structure_reading.MATERIAL_ROLES
+                        and table_import.table_structure_reading.stated_totals_and_parties())
+            ended = ended or material and table_import.material_ends(cells, header, role, valid)
+            if ended:
+                valid, reason, disposition, detail = False, "column_count_mismatch", "unresolved", "辅助记录列数与表头不一致"
+            uneven = material and not valid and not ended
+            if uneven:
+                reason, disposition = "auxiliary_table", "auxiliary"
+                detail = table_import.table_structure_reading.UNEVEN_MATERIAL_TEXT
             if standalone_feedback:
                 repeated = [cell.strip() for cell in cells] == header
                 if not valid or table_import._locate_header([cells], table_import.VOUCHER_REFERENCE_PROFILE)[0] is not None:
@@ -624,7 +645,7 @@ def _auxiliary(payload, path, header, encoding, role, *, evidence=False, native_
                             "record_key": table_import.record_key(path, digest, position),
                             "disposition": disposition, "reason_code": reason,
                             "details": {"sheet": "", "source_row": str(position), "source_role": role,
-                                        "financial_effect": "not_a_flow" if valid else "undetermined",
+                                        "financial_effect": "not_a_flow" if valid or uneven else "undetermined",
                                         "reason": detail, **contract_details}})
             if valid and evidence:
                 from . import evidence_resolution
@@ -2270,6 +2291,8 @@ def plain_member_reason(reason):
     """Plain wording for why a member was not imported; the reader's own message stays the detail."""
     if reason in _PLAIN_MEMBER_REASONS or reason.endswith("：未识别表头"):
         return reason
+    if pdf_tables.NOT_IMPORTED in reason and reason != pdf_glyphs.DAMAGED:
+        return reason.replace(pdf_tables.NOT_IMPORTED, "")
     if "损坏" in reason and "加密" in reason:
         return "文件损坏、加密或不是能识别的表格"
     if "密码" in reason or "加密" in reason:
@@ -2556,7 +2579,17 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                     # Keep no second chunk buffer through member interpretation.
                     chunks.clear()
                     import_progress.next_member(0 if depth else size)
-                    if member_isolation and not metadata:
+                    as_pdf = (member_isolation and not metadata and suffix in {".pdf", ".xls"} and pdf_tables.is_pdf(payload)
+                              and not (pdf_member_observations or trial_members))
+                    if as_pdf:
+                        # A text PDF is read as its tables, as the same file alone. A session
+                        # previewed before that has a profile that only keeps it.
+                        as_pdf = profile in XLS_EVIDENCE_PROFILES
+                        plan.setdefault(PDF_MEMBERS_KEY, {})[path] = pdf_tables.READING if as_pdf else PDF_MEMBER_KEPT
+                    if as_pdf:
+                        plan.setdefault("_member_readings", {})[path] = pdf_tables.READING
+                        suffix = ".xls"
+                    elif member_isolation and not metadata:
                         # A workbook is read by its leading bytes; the name stays the member path.
                         if reading := table_xls.reading_kind(io.BytesIO(payload), suffix):
                             plan.setdefault("_member_readings", {})[path] = reading
@@ -2586,7 +2619,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                         part = pdf_text_observations.archive_plan(payload, path) or import_attachments.plan(payload, path)
                         merge(part, path, prefix)
                     elif suffix not in (".csv", ".tsv", ".txt", ".xlsx") and not (
-                            suffix == ".xls" and profile in XLS_EVIDENCE_PROFILES):
+                            suffix == ".xls" and profile in XLS_EVIDENCE_PROFILES
+                            or suffix == ".pdf" and member_isolation and not payload):
                         merge(import_attachments.plan(payload, path), path, prefix)
                     elif member_isolation and not payload:
                         retained[path] = EMPTY_MEMBER_REASON
@@ -2647,7 +2681,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
 
                             def member_parse(**extra):
                                 return table_import.parse(
-                                            io.BytesIO(payload), suffix=suffix, _pdf=False,
+                                            io.BytesIO(payload), suffix=suffix, _pdf=as_pdf,
                                             profile=member_profile,
                                             _ordinary_source_posting=ordinary_source_posting,
                                             reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
@@ -2670,7 +2704,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 part = (_auxiliary(payload, path, header, encoding, role, evidence=profile in EVIDENCE_PROFILES and not source_auxiliary,
                                                    native_observations=native_observations, delimiter=delimiter) if role
                                         else table_import.parse(
-                                            io.BytesIO(payload), suffix=suffix, _pdf=False,
+                                            io.BytesIO(payload), suffix=suffix, _pdf=as_pdf,
                                             profile=member_profile,
                                             _ordinary_source_posting=ordinary_source_posting,
                                             reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
@@ -2740,6 +2774,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 part = _unreadable_member(payload, path)
                             elif member_isolation and str(error) not in _PACKAGE_MEMBER_ERRORS:
                                 retained[path] = str(error)
+                                if as_pdf:
+                                    plan[PDF_MEMBERS_KEY][path] = str(error)
                                 part = _unreadable_member(payload, path, reason=str(error), policy=member_isolation)
                             else:
                                 raise

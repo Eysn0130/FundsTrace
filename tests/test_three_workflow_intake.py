@@ -379,13 +379,16 @@ def test_an_ordinary_workbook_does_not_inherit_the_trial_card_rule(client, make_
             else preview(client, case, raw, "direct.xlsx"))
     assert view["table_summary"]["profile"] == ("funds-trace-table-archive-v67" if directory else "funds-trace-table-v69")
     job = complete(client, case, view)
-    assert job["stage"] == "done" and (job["result"]["ok"], job["result"]["rows_dup"]) == (0 if numbered else 2, 0)
+    # Two cards of one account, one serial number, every other cell the same:
+    # a directory counts the payment once. A file on its own still holds both.
+    counted = (2, 0) if not numbered else (1, 1) if directory else (0, 0)
+    assert job["stage"] == "done" and (job["result"]["ok"], job["result"]["rows_dup"]) == counted
     base = f"/api/v1/cases/{case}"
     rows = client.get(f"{base}/imports/{view['import_id']}/records").json()["items"]
     assert [(r["source_row"], r["disposition"]) for r in rows] == [
-        (n, "unresolved" if numbered else "imported") for n in (2, 3)]
+        (2, "imported" if counted[0] else "unresolved"), (3, "duplicate" if counted[1] else "imported" if counted[0] else "unresolved")]
     flows = client.get(base + "/flows?granularity=observations").json()["items"]
-    assert sorted((f["amount"], f["currency"]) for f in flows) == ([] if numbered else [("100.00", "CNY")] * 2)
+    assert sorted((f["amount"], f["currency"]) for f in flows) == [("100.00", "CNY")] * counted[0]
 
 
 def test_a_mixed_trial_directory_uses_the_registered_reading_of_each_member(client, make_case, monkeypatch):
