@@ -30,6 +30,22 @@ def _case(client, make_case, *own, paid="2026-05-19 10:00:01", written=A):
     return cid, *([row for row in rows if row["self_account"] == own] for own in (B, A))
 
 
+@pytest.mark.parametrize("clock,near", [("09:58:30", True), ("09:57:00", False)])
+def test_two_ledgers_clocks_may_differ_by_two_minutes(client, make_case, clock, near):
+    """C's ledger alone states a payment A made shortly before B's money came: within what two clocks differ by, it
+    may have come after, and have taken part of that money."""
+    cid = make_case("SYN clocks of two ledgers")
+    imported(client, cid, statement(A, ("2026-05-19 08:00:00", E, "进", "1.00"), ("2026-05-19 10:00:01", B, "进", "100.00"),
+                                    ("2026-05-19 11:00:00", D, "出", "100.00"), ("2026-05-19 12:00:00", E, "进", "7.00")), "a.csv")
+    imported(client, cid, statement(C, (f"2026-05-19 {clock}", A, "进", "60.00")), "c.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    settled(client, cid)
+    anchor = rows_by(client, cid)[B, A, "100.00"]
+    [row] = db.q("select *,cast(trade_time as varchar) _precise_time from effective_flows where case_id=? and id=?", [cid, int(anchor)])
+    decision = ledger_navigation.proven(cid, A, tracing._anchor(row), "target")
+    assert (decision["status"], [paid["payee_account"] for paid in decision["rows"]]) == (("pending", []) if near else ("proven", [D]))
+
+
 LATE = [("2026-05-19 08:00:00", E, "出", "1.00", "100.00"), ("2026-05-19 10:20:00", D, "出", "100.00", "0.00"),
         ("2026-05-19 10:30:11", B, "进", "100.00", "100.00"), ("2026-05-19 10:40:00", C, "出", "100.00", "0.00"),
         ("2026-05-19 11:00:00", E, "进", "7.00", "7.00")]

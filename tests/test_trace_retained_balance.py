@@ -1,6 +1,6 @@
 """An inflow followed by another inflow before any payment: the closed ledger says until when it was all still there.
 The next debit is only named as the time limit, never as where the money went."""
-from app import db, ledger_navigation
+from app import db, ledger_navigation, own_transfers
 from app.services import tracing
 from test_proven_destinations import A, B, C, D, E, NAMES, graph, imported, rows_by, statement, trace
 from test_trace_refresh import refreshed, restored_from, settled
@@ -181,6 +181,8 @@ def test_a_move_inside_the_account_that_states_no_way_refuses(client, make_case,
     anchor = _start(client, cid)
     imported(client, cid, _no_way(clock), "ends.csv")
     assert db.q_raw("select own_transfer from effective_flows where case_id=? and own_transfer is not null", [cid]) == [{"own_transfer": "unknown"}]
+    ids = [row["id"] for row in db.q_raw("select id from effective_flows where case_id=?", [cid])]
+    assert len(own_transfers.unstated(cid)) == 1 and own_transfers.unstated(cid, ids) == own_transfers.unstated(cid)
     trace(client, cid, anchor)
     if refused:
         assert _step(client, cid, anchor)["rule"] == "window_empty"
