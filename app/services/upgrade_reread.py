@@ -201,13 +201,15 @@ from .cases import ServiceError
 #      number proves; of one day a reversal pairs with the one payment its balance
 #      returns past though the two name the party differently. (37 to 45 are taken by
 #      changes that enter main beside this one.)
-REREAD_GENERATION = 46
+#  47  amount-sign-reading-v12: an account whose every row writes one same flag while its balances rise and fall
+#      is read by the balances that prove a row; its other rows count as written, with a question.
+REREAD_GENERATION = 47
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {46: "1603317e99f1b224f4965897dcd78a4c"}
+READINGS_PINNED = {47: "543674967edcaa90403af0f5e580fb26"}
 
 
 def readings_digest():
