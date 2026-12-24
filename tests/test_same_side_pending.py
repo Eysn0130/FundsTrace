@@ -1104,8 +1104,9 @@ def test_an_evidence_archive_record_and_a_table_row_read_alike_in_either_order(c
     """Review of 6f70b3c, item 1: an evidence folder's archive record and C.csv's row.
 
     The same reference (SYN-E1, spelled SYN_E1 in C): one payment in either
-    order. C without a reference: two payments with a dot in either order,
-    and C's import note says so.
+    order. C without a reference: one as well. Both write both ends whole and
+    alike, the second, amount and currency too, and a cell one file leaves
+    out contradicts nothing (rulings of 2026-12-24; formerly two and a dot).
     """
     from test_folder_evidence import accepted
     from app import db
@@ -1121,11 +1122,8 @@ def test_an_evidence_archive_record_and_a_table_row_read_alike_in_either_order(c
     if variant == "same":
         assert (count, same_side_pairs.undecided_count(case_id)) == (1, 0)
     else:
-        assert (count, same_side_pairs.undecided_count(case_id)) == (2, 1)
-        if folder_first:
-            notes = " ".join(row["r"] or "" for row in db.q_raw(
-                "select json_extract_string(details_json,'$.reason') r from import_records where case_id=?", [case_id]))
-            assert "并待核" in notes and "不参与同侧待核" not in notes
+        folded = db.q_raw("select count(distinct flow_id)-count(distinct kept_id) n from same_side_folds where case_id=?", [case_id])[0]["n"]
+        assert (count - folded, same_side_pairs.undecided_count(case_id)) == (1, 0)
 
 
 def test_tables_archives_and_evidence_tables_meet_pending_pairs_by_one_rule():

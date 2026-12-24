@@ -10,6 +10,7 @@ from itertools import permutations
 
 import pytest
 
+from app.same_side_pairs import undecided_count
 from test_cross_source_support import register
 from test_ledger_fold_evidence import _check
 from test_ledger_identity import ACCOUNT, COUNTERS, START, THIRD, _busy, _total
@@ -42,7 +43,7 @@ def _once(client, cid, books, rows, *, turned=False):
     observed = sum(len(book) for _, book in books)
     canvas = _check(client, cid, len(rows), observed, _total(rows))
     assert len({own for own, _ in books} & set(canvas["nodes"])) == 1
-    assert "same" in _verdicts(cid).values()
+    assert "same" in _verdicts(cid).values() and not undecided_count(cid)
 
 
 def _apart(client, cid, books, rows, times=2):
@@ -113,12 +114,15 @@ def test_rows_of_its_own_in_a_listing_count(client, make_case):
 
 
 @pytest.mark.parametrize("alike", [1, 2, 6])
-def test_books_that_meet_in_a_few_rows_stay_two(client, make_case, alike):
-    """A batch leaves two accounts one balance six times at most, and dozens of rows are each its own."""
+def test_books_that_meet_in_a_few_rows_stay_two_and_count_those_rows_once(client, make_case, alike):
+    """Dozens of rows are each its own, so the accounts are two. A row alike in second, direction, amount, balance and
+    number is one posting all the same (ruling of 2026-12-24, 18:17; formerly counted under both)."""
     rows, others = _busy(60), [(stamp + timedelta(minutes=11), counter, side, amount + 3, balance + 7000, serial.replace("L", "M"))
                                for stamp, counter, side, amount, balance, serial in _busy(40)]
-    _apart(client, make_case(), [(ACCOUNT, _rows(rows)), (THIRD, _rows(rows[:alike] + others[alike:]))],
-           rows + rows[:alike] + others[alike:])
+    case = make_case()
+    register(client, case, _table("listed.csv", [(ACCOUNT, _rows(rows)), (THIRD, _rows(rows[:alike] + others[alike:]))]))
+    canvas = _check(client, case, 100 - alike, 100, _total(rows + others[alike:]))
+    assert {ACCOUNT, THIRD} <= set(canvas["nodes"]) and "same" not in _verdicts(case).values() and not undecided_count(case)
 
 
 def test_two_holders_of_rows_all_alike_stay_two(client, make_case):
@@ -139,11 +143,55 @@ def test_two_books_that_each_have_guests_of_their_own_stay_two(client, make_case
 
 def test_wages_alike_row_for_row_are_one_card_of_one_holder(client, make_case):
     """The original writes no difference between two cards nobody uses and one card listed twice: one holder's are
-    one (ruling of 2026-12-24, 08:24); fewer rows than a year and an amount that never varies tell nothing."""
+    one (ruling of 2026-12-24, 08:24). Fewer rows make no one account, and are one posting each (18:17)."""
     wages = [(START + timedelta(days=30 * month), COUNTERS[0], "贷", Decimal(5000), Decimal(5000 * (month + 1)), f"BATCH{month:02d}")
              for month in range(24)]
     _once(client, make_case("two years"), [(own, _rows(wages)) for own in NUMBERS[:2]], wages)
-    _apart(client, make_case("ten months"), [(own, _rows(wages[:10])) for own in NUMBERS[:2]], wages[:10] * 2)
+    case = make_case("ten months")
+    register(client, case, _table("listed.csv", [(own, _rows(wages[:10])) for own in NUMBERS[:2]]))
+    _check(client, case, 10, 20, _total(wages[:10]))
+    assert "same" not in _verdicts(case).values()
+
+
+FEW = (3, 11, 19, 27, 35)
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("change,form,extra,asked", [
+    ({}, None, 0, 0), ({"对方户名": "合成商店", "摘要": "往来"}, None, 0, 0),
+    ({"本方户名": "王五"}, None, 5, 0), ({"交易流水号": "SYN-OTHER"}, None, 5, 0), ({"余额": "1.00"}, None, 5, 0),
+    ({"交易流水号": ""}, None, 5, 5), ({"余额": ""}, None, 5, 5), ({"本方户名": ""}, None, 5, 5),
+    ({}, "%Y-%m-%d", 5, 5), ({}, "%Y-%m-%d %H:%M", 5, 5),
+], ids=["alike", "another text", "another holder", "another number", "another balance", "no number", "no balance", "no holder", "day", "minute"])
+def test_a_few_rows_under_two_numbers_of_one_holder(client, make_case, change, form, extra, asked, turned):
+    """Five of forty rows stand under a second number: one posting where all five facts are written and alike, asked
+    where one is lacking, two where one differs or the holder does (ruling of 2026-12-24, 18:17)."""
+    rows, form = _busy(40), form or "%Y-%m-%d %H:%M:%S"
+    few = _change([_rows(rows, form=form)[place] for place in FEW], range(5), **change)
+    case = make_case()
+    register(client, case, _table("few.csv", [(ACCOUNT, _rows(rows, form=form)), (THIRD, few)], turned=turned))
+    _check(client, case, 40 + extra, 45, _total(rows + [rows[place] for place in FEW] * bool(extra)))
+    assert undecided_count(case) == asked and "same" not in _verdicts(case).values()
+
+
+def test_a_row_the_books_of_both_numbers_need_counts_under_both_and_is_asked(client, make_case):
+    """One batch pays two accounts of one balance: each book goes on from there with a payment of its own."""
+    def book(first, second, mark):
+        paid = (START + timedelta(hours=9), COUNTERS[0], "贷", Decimal(500), Decimal(1500), "SYN-BATCH")
+        return [(START, COUNTERS[1], "贷", first, Decimal(1000), mark + "1"), paid,
+                (START + timedelta(hours=20), COUNTERS[2], "借", second, 1500 - second, mark + "2")]
+    mine, theirs = book(Decimal(40), Decimal(70), "SYN-A"), book(Decimal(60), Decimal(90), "SYN-B")
+    case = make_case()
+    register(client, case, _table("batch.csv", [(ACCOUNT, _rows(mine)), (THIRD, _rows(theirs))]))
+    _check(client, case, 6, 6, _total(mine + theirs))
+    assert undecided_count(case) == 1
+
+
+def test_three_numbers_that_list_a_row_count_it_once(client, make_case):
+    rows = _busy(20)
+    case = make_case("three")
+    register(client, case, _table("three.csv", [(ACCOUNT, _rows(rows)), *((own, _rows(rows)[7:8]) for own in NUMBERS[1:3])]))
+    _check(client, case, 20, 22, _total(rows))
 
 
 @pytest.mark.parametrize("heading", ["身份证号", "客户号", "凭证号", "柜员号", "交易网点", "本方开户行"])
