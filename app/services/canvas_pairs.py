@@ -47,11 +47,11 @@ _ALONE = re.compile(rf"{_FILL}(?:的{_THEIRS}|的银行|{_AFTER.pattern}|把|将
 
 
 # The rest of the sentence, whole: when, how much, of what. Any other word may ask of another payment.
-_NARROW = re.compile(rf"(?:{_FILL}(?:{_PAY}|收|拿|得))?(?>给|过|了|的|那?笔|(?:货|运|租|尾|定|首付|预付|工程|服务|咨询|手续|材料|保证|押|往来)(?:款|费|金)|{_MONEY}|一共|总共|合计|累计|共|都|是|有(?!限)|没有|多少|几|次|总额|金额|吗|呢|啊|元|美元|人民币|港币|港元|欧元|超过|不到|不足|大于|小于|以上|以下|大额|{_NUMBER}+(?:\.[0-9]+)?[万千百元块]*|最[大小早晚后多少高低]|第一|哪一?天|什么时候|每|{_DATE}|[{_STOP}])*+")
+_NARROW = re.compile(rf"(?:{_FILL}(?:{_PAY}|收|拿|得))?(?>{_DATE}|给|过|了|的|那?笔|工资|流水|转账|汇款|明细|(?:货|运|租|尾|定|首付|预付|工程|服务|咨询|手续|材料|保证|押|往来)(?:款|费|金)|{_MONEY}|一共|总共|合计|累计|共|都|是|有(?!限)|没有|多少|几|次|总额|金额|吗|呢|啊|元|美元|人民币|港币|港元|欧元|超过|不到|不足|大于|小于|以上|以下|大额|{_NUMBER}+(?:\.[0-9]+)?[万千百元块]*|最[大小早晚后多少高低]|第一|哪一?天|什么时候|每|[{_STOP}])*+")
 
 
 # A longer name that begins with the one: 周测试有色金属公司, 周测试花店. The books have no such party, or it would have been found.
-_LONGER = re.compile(rf"(?:(?!{_PAY}|收到|收了|给|多少|几|共|[的把从向在是{_STOP}]).){{0,10}}(?:公司|集团|商行|店|厂|中心|经营部|工作室)")
+_LONGER = re.compile(rf"(?:(?!{_PAY}|收|给|哪|在|通过|买|借|到|多少|几|共|[的把从向在是{_STOP}]).){{0,10}}(?:公司|集团|商行|店|厂|中心|经营部|工作室)")
 
 
 def _surfaces(names):
@@ -133,14 +133,22 @@ def clear(db, question):
     if not _pair(question, found):
         return False
     between, after = question[found[0][2]:found[1][1]], question[found[1][2]:]
-    return bool(_NARROW.fullmatch(after)) and not (_GAVE.fullmatch(between) and re.search("[收拿得]", after))
+    if _GAVE.fullmatch(between):
+        return bool(_whole(question, found) or _NARROW.fullmatch(after)) and not re.search("[收拿得]", after)
+    # The verb is still to come: 从甲那里收了, 向乙转入.
+    after = re.sub(rf"^((?:那里?|那儿|处|手里)?{_FILL}{_PAY})[入进到]", r"\1", after)
+    return bool(_whole(question, found) or _NARROW.fullmatch(re.sub("^(?:那里?|那儿|处|手里)", "", after)))
+
+
+def _whole(question, found):
+    rest = question
+    for _, start, end in reversed(found):
+        rest = rest[:start] + rest[end:]
+    return _PLAIN.fullmatch(rest)
 
 
 def plain(db, question):
     """(payer, payee) where the question asks for no more than what the one paid the other in all, or ()."""
     question, found, _ = _said(db, question)
     pair = _pair(question, found)
-    rest = question
-    for _, start, end in reversed(found):
-        rest = rest[:start] + rest[end:]
-    return pair if pair and _PLAIN.fullmatch(rest) else ()
+    return pair if pair and _whole(question, found) else ()

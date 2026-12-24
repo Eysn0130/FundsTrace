@@ -187,12 +187,26 @@ def test_narrowed_the_two_filled_in_wrongly_are_put_right(two, question, more, f
     assert first(ask(**filled, **more) if "核对条件" in text else text).startswith("林合成 付给 周测试 共 2 笔，合计 CNY 16,000.00。")
 
 
+@pytest.mark.parametrize("question, more, said", [
+    *((question, {}, "共 3 笔，合计 CNY 136,000.00。") for question in (
+        "周测试从林合成那里收了多少钱？", "林合成向周测试转入多少？", "林合成给周测试汇入多少？", "林合成付给周测试的转账一共多少？", "周测试收到林合成多少钱？",
+        "林合成给周测试打了多少？", "林合成借给周测试多少？", "从林合成转到周测试的有几笔？")),
+    ("林合成付给周测试2026年3月5日多少？", {"when": "2026年3月5日"}, "共 2 笔，合计 CNY 16,000.00。"),
+    ("林合成付给周测试3月的货款多少？", {"when": "3月"}, "共 3 笔，合计 CNY 136,000.00。")])
+@pytest.mark.parametrize("filled", [{"payer": "周测试"}, {"payer": "周测试", "payee": "林合成"}])
+def test_in_every_usual_way_of_asking_the_two_are_put_right(two, question, more, said, filled):
+    text = _said(ask := asker(two, question), **filled, **more)
+    assert first(ask(**filled, **more) if "核对条件" in text else text).startswith("林合成 付给 周测试 " + said)
+
+
 @pytest.mark.parametrize("question", ["林合成转给周测试多少，转回来多少？", "林合成转给周测试多少，回款多少？", "林合成转给周测试多少，又收了多少？",
                                       "林合成转给周测试多少，3月10日转回来多少？", "林合成付给周测试的钱占总支出多少？"])
 def test_a_question_of_two_things_leaves_the_second_to_the_model(two, question):
     turned = {"payer": "周测试", "payee": "林合成"}
     if "占" not in question:
         assert first(asker(two, question)(**turned)).startswith("周测试 付给 林合成 共 1 笔，合计 CNY 3,000.00。")
+    if "3月10日" in question:
+        assert "3,000.00" in first(asker(two, question)(party="周测试", when="3月10日"))
     ask = asker(two, question)
     assert first(ask(payer="林合成", payee="周测试")).startswith("林合成 付给 周测试 共 3 笔，合计 CNY 136,000.00。")
     assert first(ask(**turned)).startswith("周测试 付给 林合成 共 1 笔，合计 CNY 3,000.00。")
@@ -202,7 +216,8 @@ def test_a_question_of_two_things_leaves_the_second_to_the_model(two, question):
 
 @pytest.mark.parametrize("question", [
     "周测试在3月一共付出多少？", "周测试都把钱转给了谁？", "周测试把钱转给谁了？", "周测试曾经付出多少？", "周测试总支出多少？", "周测试实际付出多少？",
-    "周测试累计付出多少？", "周测试哪天付出最多？", "周测试全年付出多少？", "周测试主要付给谁？", "周测试的银行账户付出多少？", "周测试一共付给几家公司？"])
+    "周测试累计付出多少？", "周测试哪天付出最多？", "周测试全年付出多少？", "周测试主要付给谁？", "周测试的银行账户付出多少？", "周测试一共付给几家公司？",
+    "周测试哪家公司给的钱最多？", "周测试通过公司账户付出多少？", "周测试收公司工资多少？", "周测试借公司多少钱？", "周测试买厂房花了多少？"])
 def test_the_one_own_person_is_read_in_every_usual_way_of_asking(two, question):
     from app.services import canvas_pairs
     assert canvas_pairs.read(case_database.snapshot(two).connection, question) == ((), "周测试")

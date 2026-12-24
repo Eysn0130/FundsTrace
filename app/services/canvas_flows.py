@@ -975,7 +975,7 @@ class Flows:
         payer, payee = facts.pair or ("", "")
         # Of a question that asks for more, 转回来多少, the other way round may be the model's next step and no slip.
         # Once the two have had their sum there, every further question is the model's own.
-        fits = {"payer": (payer,), "payee": (payee,), "party": facts.pair} if not facts.clear else dict.fromkeys(("payer", "payee", "party"), facts.pair)
+        fits = {"payer": (payer,), "payee": (payee,), "party": () if held else facts.pair} if not facts.clear else dict.fromkeys(("payer", "payee", "party"), facts.pair)
         if facts.pair and (wanted and facts.clear or not facts.shown) and all(one_of(value, fits[name]) for name, value in people.items()):
             given = {key: value for key, value in given.items() if key not in ("party", "money")}
             given["payer"], given["payee"] = facts.pair
