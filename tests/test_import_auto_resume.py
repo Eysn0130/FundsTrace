@@ -217,8 +217,7 @@ print(json.dumps({'listed':listed,'sessions':[row['import_id'] for row in db.q_r
                   'queued':db.q_raw('select count(*) n from import_file_gc')[0]['n'],
                   'staged':db.q_raw('select count(*) n from import_upload_staging')[0]['n'],
                   'flows':db.q_raw('select count(*) n from flows')[0]['n'],'batches':db.q_raw('select count(*) n from batches')[0]['n']}))
-db._con.close()
-db._con=None
+db.close()
 """
 
 

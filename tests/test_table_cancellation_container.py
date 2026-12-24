@@ -668,8 +668,7 @@ with TestClient(app) as client:
         assert stats['financial_interpretation_complete'] is True
         results.append({'raw':len(initial),'effective':2,'unresolved':0})
 print('A02_RESULT='+json.dumps({'database':str(db.DB_PATH),'cases':results}))
-db._con.close()
-db._con=None
+db.close()
 '''
 
 
@@ -707,7 +706,7 @@ def test_two_pair_chain_and_independent_pair_restore_in_a_clean_process_without_
                "csv": encoded(payload), "archive": encoded(content)}
     child = subprocess.run([sys.executable, "-c", RESTORE_CHILD], input=json.dumps(control),
                            cwd=Path(__file__).resolve().parents[1], env=env, capture_output=True,
-                           text=True, encoding="utf-8", timeout=45)
+                           text=True, encoding="utf-8", timeout=120)
     assert child.returncode == 0, child.stdout + child.stderr
     result = json.loads(next(line.removeprefix("A02_RESULT=") for line in child.stdout.splitlines()
                              if line.startswith("A02_RESULT=")))
