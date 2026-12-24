@@ -305,8 +305,24 @@ def test_a_row_left_of_a_withdrawn_import_keeps_its_own_account(client, make_cas
     assert client.delete(f"/api/batches/{first['batch_id']}", params={"case_id": case}).status_code == 200
     content = _package(client, case)
     assert _restore(client, content).status_code == 200
-    answer = _restore(client, _forged(content, "self_account=payee_account,self_name=payee_name", sealed=True))
+    answer = _restore(client, _forged(content, "self_account='SYN-ELSE'", sealed=True))
     assert answer.status_code == 400, answer.text
+
+
+@pytest.mark.parametrize("left", ["both", "both and a copy", "payee and the copy", "payee"])
+def test_the_books_of_both_ends_on_one_flow_restore_as_v0_1_17_left_them(client, database, make_case, monkeypatch, left):
+    """Until its original was read again the payee's record stayed on the flow the payer's book had written."""
+    from test_identity_dedup_p0 import _shared_flow, _shared_flow_with_copy, _withdraw
+    case = make_case("SYN shared flow")
+    payer, first, _payee = (_shared_flow if left in ("both", "payee") else _shared_flow_with_copy)(client, case, monkeypatch)
+    if left.startswith("payee"):
+        _withdraw(client, case, payer, first, monkeypatch)
+    if left == "payee":
+        # v0.1.17 withdrew the payer's book without a second look at the own side of its flow.
+        database.x("update flows set self_account=payer_account,self_name=payer_name where case_id=?", [case])
+    answer = _restore(client, _package(client, case))
+    assert answer.status_code == 200 and answer.json()["party_notes"] == 1, answer.text
+    assert _facts(client, answer.json()["case_id"]) == _facts(client, case)
 
 
 def _another(details):
