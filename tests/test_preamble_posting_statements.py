@@ -42,7 +42,6 @@ def test_cover_line_naming_a_table_or_bank_does_not_withhold_the_rows(cover):
     assert read(cover, _ordinary_source_posting=True) == (["1.03"], "accepted", "transaction_valid")
 
 
-
 def read_note(note, heading="摘要"):
     raw = "\n".join((HEADER + "," + heading, f"{ROW},{note}", "")).encode()
     plan = table_import.parse(raw, suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE,
@@ -62,13 +61,13 @@ def read_note(note, heading="摘要"):
     ("本笔已撤销", ("unresolved", "unknown_status")), ("本笔交易不成功", ("unresolved", "unknown_status")),
     ("本笔未到账", ("unresolved", "unknown_status")), ("本笔作废", ("unresolved", "unknown_status")),
 ])
-def test_summary_stating_a_posting_effect_withholds_its_row(note, held):
-    assert read_note(note) == ([], *held)
-
-
-@pytest.mark.parametrize("heading", ["备注", "交易效力说明"])
-def test_failure_literal_in_any_remark_column_withholds_its_row(heading):
-    assert read_note("失败", heading) == ([], "unresolved", "unknown_status")
+def test_the_effect_column_withholds_its_row_and_a_summary_does_not(note, held):
+    """交易效力说明 is the source's own column for a posting's effect. The parties
+    write a summary or remark, so the same words there state nothing about the
+    posting (user ruling of 2026-12-24; it withheld the row before)."""
+    assert read_note(note, "交易效力说明") == ([], *held)
+    for heading in ("摘要", "备注", "附言", "交易说明", "附注", "资金说明"):
+        assert read_note(note, heading) == (["1.03"], "accepted", "transaction_valid"), heading
 
 
 @pytest.mark.parametrize("note", [

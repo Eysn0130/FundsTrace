@@ -4006,7 +4006,7 @@ def _direct_original_scope(sheet, profile):
     # Use the same statement parser that will constrain the actual job. The
     # original physical rows are all inspected, including short records. An
     # unplaced unit, endpoint or clock instruction cannot qualify this area.
-    posting = source_posting_scope.PostingEvidence()
+    posting = source_posting_scope.PostingEvidence(notes=True)
     for n, row in enumerate(rows[1:], 2):
         posting.observe(sheet["path"], 1, headers, row, n)
     claims = {}
@@ -11434,7 +11434,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 region_header, since_header = [_text(cell) for cell in row], []
                 document["header_rows"].append(index)
                 if posting_evidence is not None:
-                    posting_evidence.observe(sheet["path"], index, row, row, index, is_header=True)
+                    posting_evidence.observe(sheet["path"], index, row, row, index, is_header=True, candidates=candidates)
                 if use_tiers:
                     ambiguous_layouts.clear()
                     declarations = _direction_declarations(headers, index, direction_error_cells, recheck_enabled)
@@ -12163,7 +12163,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                if profile in CSV_DIRECT_ORIGINAL_PROFILES | BANK_FEEDBACK39_WORKBOOK_PROFILES
                                and len(row) == len(headers) else ())
                 posting_evidence.observe(sheet["path"], section, headers, row, index, is_header=index == section,
-                                        bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())))
+                                        bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())),
+                                        candidates=candidates)
             plan["records"].append(record)
             if sign_reading and (not interpreted or sum(map(_cell_present, row or ())) <= 2):
                 sign_notes = [*sign_notes, *(_text(cell) for cell in row or () if _cell_present(cell))]
