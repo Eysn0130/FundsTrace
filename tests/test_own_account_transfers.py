@@ -800,6 +800,24 @@ def test_whatever_says_the_card_is_someone_elses_keeps_the_payment(client, datab
     assert _state(client, database, case_id) == before and before[3] == []
 
 
+@pytest.mark.parametrize("card", ["622200XXXXXX0002", "622200xxxx0002", OTHER_CARD])
+def test_a_masked_card_or_a_marked_account_of_another_name_is_no_card_of_the_account(client, database, make_case, card):
+    """A pays 300 to a card its table writes masked: it may be B's, whose own ledger writes it whole. The whole card,
+    too, stays a party where the user marked A as somebody else's."""
+    from test_folder_evidence import accepted, account
+    case_id = make_case("SYN inside, masked card")
+    _import(client, case_id, "book.csv", _csv(NAMED, [["2026-01-05 10:00:00", A, SHOP, "丁", "进", "1000.00", "1000.00", "CNY"],
+                                                      ["2026-01-06 10:00:00", A, card, "甲", "出", "300.00", "700.00", "CNY"]]))
+    if card == OTHER_CARD:
+        client.post("/api/main-accounts", json={"case_id": case_id, "account": A, "name": "乙"}).raise_for_status()
+    else:
+        _import(client, case_id, "other.csv", _csv(NAMED, [["2026-01-06 10:00:02", OTHER_CARD, A, "甲", "进", "300.00", "300.00", "CNY"]]))
+    before = _state(client, database, case_id)
+    accepted(client, case_id, [("syn/账户.csv", table("account", [account(A, number, bank=BANK, **{"账户开户名称": "甲"})
+                                                                  for number in (CARD, card)]))], scope_bank=None)
+    assert _state(client, database, case_id) == before and before[3] == []
+
+
 def test_a_named_own_number_counts_once_in_a_workbook_inside_an_archive(client, make_case):
     """There the identity evidence fills both ends with A again: 丁 paid nothing twice."""
     import openpyxl
