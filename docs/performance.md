@@ -613,7 +613,7 @@ npm --prefix desktop test
 
 ## 2026-12-24：读取 XLSX 改用 Rust（默认关）
 
-XLSX 的行由 [Rust 模块](../native/README.md)拆成单元格，openpyxl 仍定义每个值。openpyxl 打开文件时还会为查表格范围把整张表多读一遍，用 Rust 时改在读行时一并核对。
+XLSX 的行由 [Rust 模块](../native/README.md)拆成单元格，openpyxl 仍定义每个值。表里没写范围时，openpyxl 打开文件还会为查范围把整张表多读一遍，用 Rust 时改在读行时一并核对。
 
 合成单表（28 列），同一份代码只切换 Rust，云端 4 核 Linux：
 
@@ -629,4 +629,5 @@ XLSX 的行由 [Rust 模块](../native/README.md)拆成单元格，openpyxl 仍�
 整次导入一轮，暂存两边都用 Rust。10 万行读表的峰值内存由 224、308 MB 降到 194、219 MB；整次导入的峰值在预览和提交的其他步骤，没有变化。
 
 - 对拍：`FUNDS_TRACE_NATIVE=1 .venv/bin/python -m pytest tests/test_native_xlsx.py`。逐格比较值、类型、数字格式、公式结果和报错。另以六个种子各跑约 45 秒，约 2.8 万本随机改坏的工作簿，修正一处（表格范围写坏时应报错）后结果和报错全部相同。
-- 未验证：Windows 实机和真件。核对前默认关。
+- 授权主机上用 `scripts/compare_workbooks.py` 逐格比过真件，零差异，全部由 Rust 读完。
+- 未验证：Windows 实机。核对前默认关。

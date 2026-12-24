@@ -4,7 +4,7 @@
 
 Workbooks are found by content, inside ZIP archives too. Nothing is written or imported. The output
 holds counts, and for a difference the running number of the workbook, its sheet, the cell position
-and the two types: no path, name or value.
+and the two types: no path, name or value, so warnings and errors are reduced to their type.
 """
 import argparse
 from collections import Counter
@@ -15,6 +15,7 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+import warnings
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,9 +24,11 @@ MEMBER_LIMIT = 300 * 1024 * 1024
 SHOWN = 50
 
 
-def workbooks(source, depth=0):
+def workbooks(source, passed_over, depth=0):
     """Positions of the workbooks in a file: () for the file itself, else the member indexes that lead to one."""
     try:
+        if source.read(4) != b"PK\3\4":
+            return
         with zipfile.ZipFile(source) as archive:
             members = archive.infolist()
             if any(member.filename == "[Content_Types].xml" for member in members):
@@ -33,14 +36,31 @@ def workbooks(source, depth=0):
                     yield ()
                 return
             for index, member in enumerate(members):
-                if depth < 3 and not member.is_dir() and member.file_size <= MEMBER_LIMIT and not member.flag_bits & 1:
+                if member.is_dir():
+                    continue
+                if depth == 3 or member.file_size > MEMBER_LIMIT or member.flag_bits & 1:
+                    passed_over["archive members passed over (encrypted, too large or too deep)"] += 1
+                    continue
+                try:
                     with archive.open(member) as part:
-                        if part.read(4) != b"PK\3\4":
-                            continue
-                    for inner in workbooks(io.BytesIO(archive.read(member)), depth + 1):
+                        packed = part.read(4) == b"PK\3\4"
+                    content = io.BytesIO(archive.read(member)) if packed else None
+                except Exception:
+                    passed_over["archive members that cannot be read"] += 1
+                    continue
+                if packed:
+                    for inner in workbooks(content, passed_over, depth + 1):
                         yield index, *inner
-    except (zipfile.BadZipFile, OSError, NotImplementedError, RuntimeError, EOFError):
-        return
+    except Exception:
+        passed_over["archives that cannot be read"] += 1
+
+
+def positions(path, passed_over):
+    try:
+        with path.open("rb") as source:
+            yield from workbooks(source, passed_over)
+    except OSError:
+        passed_over["files that cannot be read"] += 1
 
 
 def content(path, position):
@@ -67,8 +87,19 @@ def kind(value):
     return type(value).__name__ + (f"({type(inner).__name__})" if inner is not None else "")
 
 
+def quiet():
+    """openpyxl's warnings repeat what the cell holds."""
+    warnings.simplefilter("ignore")
+
+
 def compare(task):
-    path, position = task
+    try:
+        return compared(*task)
+    except Exception as error:
+        return Counter({"workbooks": 1, "workbooks not compared": 1}), [f"not compared, {type(error).__name__}"]
+
+
+def compared(path, position):
     from app import table_import, xlsx_cells
     rust, by_rust = xlsx_cells._native, xlsx_cells._rows
     counts, differences = Counter(workbooks=1), []
@@ -126,9 +157,9 @@ def main():
         # The application must not open the data directory of an installed or development copy.
         os.environ.update(FUND_DATA_DIR=data, FUNDS_TRACE_NATIVE="1", FUNDS_TRACE_LICENSE_SECRET="synthetic-comparison-key-not-for-use")
         files = [file for path in options.paths for file in (sorted(path.rglob("*")) if path.is_dir() else [path]) if file.is_file()]
-        tasks = [(file, position) for file in files for position in workbooks(file)]
         total, differing, shown = Counter(files=len(files)), 0, 0
-        with ProcessPoolExecutor(options.jobs) as pool:
+        tasks = [(file, position) for file in files for position in positions(file, total)]
+        with ProcessPoolExecutor(options.jobs, initializer=quiet) as pool:
             for number, (counts, differences) in enumerate(pool.map(compare, tasks), 1):
                 total += counts
                 total["differences"] += len(differences)
@@ -140,7 +171,8 @@ def main():
                     print(f"{number} of {len(tasks)} workbooks, {total['differences']} differences", file=sys.stderr)
     for name, count in sorted(total.items()):
         print(f"{name}: {count}")
-    print(f"workbooks that differ: {differing}")
+    print(f"sheets left to openpyxl by Rust: {total['sheets tried by Rust'] - total['sheets read by Rust']}")
+    print(f"workbooks that differ or were not compared: {differing}")
     return 1 if differing or not tasks else 0
 
 

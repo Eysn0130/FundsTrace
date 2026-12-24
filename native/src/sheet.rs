@@ -6,13 +6,21 @@
 //! below, well formed or not, is `Declined`; Python then reads the sheet itself.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
+use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyString};
 
 use crate::{declined, guarded};
 
 const CHUNK: usize = 256 * 1024;
+/// Limits no ordinary workbook reaches; past them Python reads the sheet. The first bounds what is
+/// held at once: one row or string, or all that stands before or after the rows.
+const HELD: usize = 16 * 1024 * 1024;
+const ROOT: usize = 8 * 1024;
+const ATTRIBUTES: usize = 64;
+const DEPTH: usize = 64;
 const MAIN: &[u8] = b"http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 /// What may stand inside a cell or a shared string, besides `v`, `f`, `is` and `t`: runs of
 /// formatted text and phonetic guides. An element openpyxl handles on its own is not here.
@@ -182,6 +190,9 @@ impl<'a> Xml<'a> {
                 return outside();
             }
             entities(value, |_, _, _| {})?;
+            if attributes.len() == ATTRIBUTES {
+                return outside();
+            }
             attributes.push((key, value));
         }
     }
@@ -199,6 +210,9 @@ impl<'a> Xml<'a> {
                 Kind::Close => return outside(),
                 kind => {
                     names.check(&tag, true)?;
+                    if inside.len() == DEPTH {
+                        return outside();
+                    }
                     if kind == Kind::Open {
                         inside.push(tag.name);
                     }
@@ -316,15 +330,42 @@ fn characters(value: &[u8]) -> Read<Cow<'_, str>> {
     if !value.iter().any(|byte| matches!(byte, b'&' | b'\r')) {
         return Ok(Cow::Borrowed(text));
     }
-    let line_ends = |part: &str| part.replace("\r\n", "\n").replace('\r', "\n");
-    let (mut out, mut from) = (String::new(), 0);
+    fn line_ends(mut part: &str, out: &mut String) {
+        while let Some(at) = part.find('\r') {
+            out.push_str(&part[..at]);
+            out.push('\n');
+            part = part[at + 1..].strip_prefix('\n').unwrap_or(&part[at + 1..]);
+        }
+        out.push_str(part);
+    }
+    // A reference is longer than what it stands for, so this is all the text can take.
+    let (mut out, mut from) = (reserved(value.len())?, 0);
     entities(value, |start, end, one| {
-        out.push_str(&line_ends(&text[from..start]));
+        line_ends(&text[from..start], &mut out);
         out.push(one);
         from = end;
     })?;
-    out.push_str(&line_ends(&text[from..]));
+    line_ends(&text[from..], &mut out);
     Ok(Cow::Owned(out))
+}
+
+/// An empty text with room for `size` bytes, if there is memory for them.
+fn reserved(size: usize) -> Read<String> {
+    let mut out = String::new();
+    out.try_reserve_exact(size).or_else(|_| outside())?;
+    Ok(out)
+}
+
+/// The pieces as one document in memory Python provides.
+fn document<'py>(py: Python<'py>, pieces: &[&[u8]]) -> PyResult<Bound<'py, PyBytes>> {
+    PyBytes::new_with(py, pieces.iter().map(|piece| piece.len()).sum(), |mut out| {
+        for piece in pieces {
+            let (to, rest) = out.split_at_mut(piece.len());
+            to.copy_from_slice(piece);
+            out = rest;
+        }
+        Ok(())
+    })
 }
 
 /// Bytes every XML 1.0 text may hold, in UTF-8.
@@ -486,6 +527,7 @@ fn row<'a>(data: &'a [u8], from: usize, names: &Names, previous: usize) -> Read<
         }
         let next = cell(&mut xml, names, &tag, start, last)?;
         last = next.column;
+        cells.try_reserve(1).or_else(|_| outside())?;
         cells.push(next);
     }
     if !allowed(&data[from..xml.at]) {
@@ -558,14 +600,18 @@ struct Source {
 }
 
 impl Source {
+    fn new(read: Py<PyAny>) -> Self {
+        Source { read, buffer: Vec::new(), at: 0, ended: false }
+    }
+
     /// Reads on, or declines a part that ends too early. A read that fails is repeated, and reported, by Python.
     fn more(&mut self, py: Python<'_>) -> PyResult<()> {
-        if self.ended {
-            return declined();
-        }
         self.buffer.drain(..self.at);
         self.at = 0;
-        let piece = self.read.call1(py, (CHUNK.max(self.buffer.len()),)).or_else(|_| declined())?;
+        if self.ended || self.buffer.len() > HELD {
+            return declined();
+        }
+        let piece = self.read.call1(py, (CHUNK.max(self.buffer.len()),)).or_else(|error| refused(py, error))?;
         let Ok(piece) = piece.bind(py).cast::<PyBytes>() else { return declined() };
         let piece = piece.as_bytes();
         self.ended = piece.is_empty();
@@ -589,7 +635,12 @@ impl Source {
     }
 }
 
-/// The root element after an optional mark and declaration: its names and its start tag.
+/// An error met on the way to Python's own reading, which will report it; an interruption stays one.
+fn refused<T>(py: Python<'_>, error: PyErr) -> PyResult<T> {
+    if error.is_instance_of::<PyException>(py) { declined() } else { Err(error) }
+}
+
+/// The root element after an optional mark and declaration, which are for Python to check: its names and its start tag.
 fn root(data: &[u8], name: &[u8]) -> Read<(Names, Vec<u8>, usize)> {
     let mut xml = Xml::new(data, 0);
     if data.len() < 5 {
@@ -600,7 +651,6 @@ fn root(data: &[u8], name: &[u8]) -> Read<(Names, Vec<u8>, usize)> {
     }
     if data[xml.at..].starts_with(b"<?xml") {
         let Some(size) = data[xml.at..].windows(2).position(|two| two == b"?>") else { return Err(Stop::Short) };
-        // Any encoding but UTF-8 is for Python, which also checks the declaration itself.
         let declaration = data[xml.at..xml.at + size].to_ascii_lowercase();
         if let Some(at) = declaration.windows(8).position(|word| word == b"encoding") {
             let value: Vec<u8> = declaration[at + 8..].iter().copied().filter(|byte| !blank(*byte)).collect();
@@ -613,7 +663,7 @@ fn root(data: &[u8], name: &[u8]) -> Read<(Names, Vec<u8>, usize)> {
     xml.skip_blanks()?;
     let start = xml.at;
     let tag = xml.tag()?;
-    if tag.kind != Kind::Open {
+    if tag.kind != Kind::Open || xml.at - start > ROOT {
         return outside();
     }
     Ok((Names::of(&tag, name)?, data[start..xml.at].to_vec(), xml.at))
@@ -631,6 +681,7 @@ fn rows_start(data: &[u8], from: usize, names: &Names) -> Read<(bool, usize)> {
             return if allowed(&data[from..xml.at]) { Ok((tag.kind == Kind::Open, xml.at)) } else { outside() };
         }
         match tag.kind {
+            Kind::Open if inside.len() == DEPTH => return outside(),
             Kind::Open => inside.push(tag.name),
             Kind::Empty => {}
             Kind::Close if inside.pop() == Some(tag.name) => {}
@@ -671,8 +722,7 @@ impl Values {
             }
             _ => {}
         }
-        let document = [&self.root.0[..], cell.xml, &self.root.1].concat();
-        self.cell.bind(py).call1((row, cell.column - 1, PyBytes::new(py, &document)))
+        self.cell.bind(py).call1((row, cell.column - 1, document(py, &[&self.root.0, cell.xml, &self.root.1])?))
     }
 }
 
@@ -748,7 +798,7 @@ impl Worksheet {
         cell: Py<PyAny>,
     ) -> PyResult<Self> {
         guarded(|| {
-            let mut source = Source { read, buffer: Vec::new(), at: 0, ended: false };
+            let mut source = Source::new(read);
             // The buffer keeps its start until the first row: what is read here is also the opening.
             let (names, root, (paired, end)) = source.part(py, |data, from| {
                 let (names, start, end) = root(data, b"worksheet")?;
@@ -756,7 +806,9 @@ impl Worksheet {
                 debug_assert_eq!(from, 0);
                 Ok(((names, start, rows), 0))
             })?;
-            let opening = source.buffer[..end].to_vec();
+            let mut opening = Vec::new();
+            opening.try_reserve_exact(end).or_else(|_| declined())?;
+            opening.extend_from_slice(&source.buffer[..end]);
             source.at = end;
             let root = (root, names.end(b"worksheet"));
             let values = Values { strings, formats, number, cell, root, repeated: Repeated::new() };
@@ -773,9 +825,9 @@ impl Worksheet {
     }
 
     /// The document up to the rows, closed there.
-    fn before<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+    fn before<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let rows = if self.paired { self.names.end(b"sheetData") } else { Vec::new() };
-        PyBytes::new(py, &[&self.opening[..], &rows, &self.values.root.1].concat())
+        guarded(|| document(py, &[&self.opening, &rows, &self.values.root.1]))
     }
 
     /// After the last row: the whole document without its rows.
@@ -787,15 +839,15 @@ impl Worksheet {
             while !self.source.ended {
                 self.source.more(py)?;
             }
-            Ok(PyBytes::new(py, &[&self.opening[..], &self.source.buffer[self.source.at..]].concat()))
+            document(py, &[&self.opening, &self.source.buffer[self.source.at..]])
         })
     }
 }
 
+/// One string of the table by its place in the buffer: its text where that is plain, else its XML.
 enum Entry {
-    /// The bytes of one string: its text where that is plain, else its XML.
-    Plain(Vec<u8>),
-    Other(Vec<u8>),
+    Plain(Range<usize>),
+    Other(Range<usize>),
     End,
 }
 
@@ -807,11 +859,16 @@ fn entry(data: &[u8], from: usize, names: &Names) -> Read<(Entry, usize)> {
     let tag = xml.tag()?;
     let entry = match (names.main(&tag)?, tag.kind) {
         (b"sst", Kind::Close) => Entry::End,
+        (b"si", Kind::Empty) if tag.attributes.is_empty() => Entry::Plain(0..0),
         (b"si", Kind::Open) => {
             names.check(&tag, false)?;
             match joined_text(&mut xml, names, &tag)? {
-                Some(text) => Entry::Plain(text.to_vec()),
-                None => Entry::Other(data[start..xml.at].to_vec()),
+                Some(text) if text.is_empty() => Entry::Plain(0..0),
+                Some(text) => {
+                    let at = text.as_ptr() as usize - data.as_ptr() as usize;
+                    Entry::Plain(at..at + text.len())
+                }
+                None => Entry::Other(start..xml.at),
             }
         }
         _ => return outside(),
@@ -819,23 +876,42 @@ fn entry(data: &[u8], from: usize, names: &Names) -> Read<(Entry, usize)> {
     if allowed(&data[from..xml.at]) { Ok((entry, xml.at)) } else { outside() }
 }
 
+/// openpyxl drops this escape from a shared string wherever it stands.
+fn unescaped(text: Cow<'_, str>) -> Read<Cow<'_, str>> {
+    const ESCAPE: &str = "x005F_";
+    if !text.contains(ESCAPE) {
+        return Ok(text);
+    }
+    let mut out = reserved(text.len())?;
+    text.split(ESCAPE).for_each(|piece| out.push_str(piece));
+    Ok(Cow::Owned(out))
+}
+
 /// The strings of a shared string table as openpyxl reads them. ``read`` gives the bytes of the
-/// part; ``other`` makes the string of an entry in pieces from a document that holds it alone.
+/// part; ``check`` parses the table without its strings and raises what it finds wrong; ``other``
+/// makes the string of an entry in pieces from a document that holds it alone.
 #[pyfunction]
-fn shared_strings<'py>(py: Python<'py>, read: Py<PyAny>, other: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyList>> {
+fn shared_strings<'py>(
+    py: Python<'py>,
+    read: Py<PyAny>,
+    check: &Bound<'py, PyAny>,
+    other: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyList>> {
     guarded(|| {
-        let mut source = Source { read, buffer: Vec::new(), at: 0, ended: false };
+        let mut source = Source::new(read);
         let (names, start) = source.part(py, |data, _| root(data, b"sst").map(|(names, start, at)| ((names, start), at)))?;
         let closed = names.end(b"sst");
+        check.call1((document(py, &[&source.buffer[..source.at], &closed])?,)).or_else(|error| refused(py, error))?;
         let found = PyList::empty(py);
         loop {
             match source.part(py, |data, from| entry(data, from, &names))? {
-                Entry::Plain(text) => {
-                    let text = characters(&text).or_else(|_| declined())?;
-                    // openpyxl drops this escape wherever it stands.
-                    found.append(PyString::new(py, &text.replace("x005F_", "")))?;
+                Entry::Plain(place) => {
+                    let text = characters(&source.buffer[place]).or_else(|_| declined())?;
+                    found.append(PyString::new(py, &unescaped(text).or_else(|_| declined())?))?;
                 }
-                Entry::Other(xml) => found.append(other.call1((PyBytes::new(py, &[&start[..], &xml, &closed].concat()),))?)?,
+                Entry::Other(place) => {
+                    found.append(other.call1((document(py, &[&start, &source.buffer[place], &closed])?,))?)?;
+                }
                 Entry::End => break,
             }
         }

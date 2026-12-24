@@ -36,7 +36,7 @@ class _Reader(ExcelReader):
         if table is not None:
             try:
                 with self.archive.open(table.PartName[1:]) as source:
-                    self.shared_strings = _native.shared_strings(source.read, _joined_string)
+                    self.shared_strings = _native.shared_strings(source.read, fromstring, _joined_string)
                     return
             except _native.Declined:
                 pass
@@ -116,8 +116,14 @@ def _rows(sheet, value, number):
     def other(row_no, index, xml):
         return value(row_no, index, ReadOnlyCell(sheet, **cells.parse_cell(fromstring(xml)[0])))
 
-    formats = [None if style in book._date_formats else ReadOnlyCell(sheet, 1, 1, None, style_id=style).number_format
-               for style in range(len(book._cell_styles))]
+    def number_format(style):
+        """The format of a plain number; None sends it to openpyxl, which fails where a cell uses an undefined format."""
+        try:
+            return None if style in book._date_formats else ReadOnlyCell(sheet, 1, 1, None, style_id=style).number_format
+        except IndexError:
+            return None
+
+    formats = [number_format(style) for style in range(len(book._cell_styles))]
     with sheet._get_source() as source:
         found = _native.Worksheet(source.read, sheet._shared_strings, formats, number, other)
         surroundings(found.before())

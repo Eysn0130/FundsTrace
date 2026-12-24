@@ -1,9 +1,15 @@
 """The Rust worksheet reader gives the cells openpyxl gives, or leaves the sheet to it."""
 from collections import Counter
+from contextlib import nullcontext
 from datetime import date, datetime, time, timedelta
+import importlib.util
 import io
 import os
+from pathlib import Path
 import random
+import re
+import subprocess
+import sys
 import zipfile
 
 from openpyxl import Workbook
@@ -97,7 +103,7 @@ def read(raw):
 
 @pytest.fixture
 def same(monkeypatch):
-    """Read a workbook with and without the Rust module; tells how many sheets the module read to the end."""
+    """Read a workbook with and without the Rust module; tells how many sheets the module read to the end, and the result."""
     whole, by_rust = Counter(), xlsx_cells._rows
 
     def counted(*arguments):
@@ -135,14 +141,18 @@ BODIES = ("", "<v/>", "<v></v>", "<v>0</v>", "<v>1</v>", "<v>4</v>", "<v>6</v>",
 @pytest.mark.parametrize("style", ["", *(f' s="{at}"' for at in range(len(FORMATS))), ' s="99"'])
 def test_numbers_read_alike_under_every_format(same, style, epoch):
     for number in NUMBERS:
-        same(workbook(one(f"<v>{number}</v>", style), epoch=epoch))
+        whole, found = same(workbook(one(f"<v>{number}</v>", style), epoch=epoch))
+        assert whole == (not isinstance(found, str))
+        assert whole or style == ' s="99"' or not re.fullmatch(r"-?\d+(\.\d*)?(e\d)?", number)
 
 
 @pytest.mark.parametrize("kind", ["", *(f' t="{name}"' for name in ("n", "s", "str", "inlineStr", "b", "e", "d", "z"))])
 def test_cell_contents_read_alike_for_every_type(same, kind):
     for body in BODIES:
-        same(workbook(one(body, kind)))
-        same(workbook(one(body, f'{kind} s="{MOMENT}"')))
+        for style in ("", f' s="{MOMENT}"'):
+            whole, found = same(workbook(one(body, kind + style)))
+            # Python reads the sheet where a cell holds more than values, formulas and text.
+            assert whole == (not isinstance(found, str) and re.search("<x|<b/>1|<!|<[?]|<extLst", body) is None)
 
 
 def test_the_module_settles_ordinary_cells_itself(same, monkeypatch):
@@ -200,31 +210,63 @@ DOCUMENTS = {
     "extensions": sheet('<row r="1" y:dy="0.25"><c r="A1"><f>B1</f><v>1</v></c></row>', root=f'xmlns="{MAIN}" xmlns:y="urn:y" xmlns:z="urn:z" z:Ignorable="y"'),
     "byte order mark": b"\xef\xbb\xbf" + sheet(ROW).encode(), "UTF-16": sheet(ROW).replace("UTF-8", "UTF-16").encode("utf-16"),
     "GBK": one("<v>户名</v>", ' t="str"').replace("UTF-8", "GBK").encode("gbk"), "broken UTF-8": one("<v>?</v>", ' t="str"').encode().replace(b"?", b"\xc3"),
-    "no declaration": sheet(ROW).split("\n", 1)[1], "bad declaration": sheet(ROW).replace("1.0", "9.x"), "entity": "<!DOCTYPE x [<!ENTITY a 'b'>]>" + sheet(ROW).split("\n", 1)[1],
-    "empty": "", "no XML": "hello", "cut off": sheet(ROW)[:-20],
+    "no declaration": sheet(ROW).split("\n", 1)[1], "unknown version": sheet(ROW).replace("1.0", "9.x"), "entity": "<!DOCTYPE x [<!ENTITY a 'b'>]>" + sheet(ROW).split("\n", 1)[1],
+    "no content": "", "no XML": "hello", "cut off": sheet(ROW)[:-20],
 }
 TABLES = {
     "none used": "", "few": "<si><t>x</t></si>", "extension": STRINGS + "<extLst/>", "other element": "<x/>" + STRINGS, "comment": STRINGS + "<!-- -->",
     "two texts": "<si><t>a</t><t>b</t></si>" + STRINGS, "attribute": '<si x="1"><t>a</t></si>' + STRINGS, "control character": "<si><t>\x02</t></si>" + STRINGS,
     "line ends": "<si><t>a\r\nb&#13;</t></si>" + STRINGS, "unclosed": STRINGS + "<si>",
+    **{f"declaration {text}": table(STRINGS).replace('version="1.0" encoding="UTF-8" standalone="yes"', text) for text in (
+        "foo", 'version="1.0" standalone="maybe"', 'encoding="UTF-8"', 'version="1.0" encoding="UTF-8" encoding="UTF-8"')},
+    **{f"root {name}": table(STRINGS).replace("<sst ", f"<sst {text} ") for name, text in {
+        "control character": 'x="\x01"', "no character": 'x="\ufffe"', "lone surrogate": 'x="\ud800"', "extension": 'xmlns:a="urn:a" a:x="1"',
+        "reserved prefix": 'xmlns:a="http://www.w3.org/XML/1998/namespace"', "reserved name": 'xmlns:a="http://www.w3.org/2000/xmlns/"'}.items()},
 }
 
 
-@pytest.mark.parametrize("rows", ROWS.values(), ids=ROWS)
-def test_rows_read_alike(same, rows):
-    same(workbook(sheet(rows)))
+# What openpyxl refuses, and what the module leaves to it. The module reads every other case itself.
+REFUSED = {
+    "last column", "no such column", "attribute repeated", "attribute unquoted", "attributes joined", "prefix undeclared",
+    "bad column width", "bad dimension", "bad merge", "bad margins", "more after the end", "GBK", "broken UTF-8", "no content",
+    "no XML", "cut off", "none used", "few", "attribute", "control character", "unclosed", *(name for name in TABLES if name.startswith(
+        ("declaration", "root")) and name != "root extension")}
+LEFT = {
+    "row repeated", "row before", "cell repeated", "cell before", "row zero", "small letter", "namespace within", "namespace changed",
+    "other element", "row within a row", "late comment", "rows after", "rows before", "data twice", "comment before",
+    "no rows element", "empty root", "no namespace", "strict namespace", "prefix left out", "UTF-16", "entity", "extension", "comment"}
 
 
-@pytest.mark.parametrize("document", DOCUMENTS.values(), ids=DOCUMENTS)
-def test_unusual_and_damaged_sheets_read_or_fail_alike(same, document):
-    same(workbook(document))
-    same(workbook(sheet(ROW), document))
+def outcome(whole, found):
+    return "refused" if isinstance(found, str) else "read" if whole else "left"
 
 
-@pytest.mark.parametrize("entries", TABLES.values(), ids=TABLES)
-def test_shared_strings_read_alike(same, entries):
+def expected(name):
+    return "refused" if name in REFUSED else "left" if name in LEFT else "read"
+
+
+@pytest.mark.parametrize("name", ROWS)
+def test_rows_read_alike(same, name):
+    assert outcome(*same(workbook(sheet(ROWS[name])))) == expected(name)
+
+
+@pytest.mark.parametrize("name", DOCUMENTS)
+def test_unusual_and_damaged_sheets_read_or_fail_alike(same, name):
+    assert outcome(*same(workbook(DOCUMENTS[name]))) == expected(name)
+    same(workbook(sheet(ROW), DOCUMENTS[name]))
+
+
+@pytest.mark.parametrize("name", TABLES)
+def test_shared_strings_read_alike(same, monkeypatch, name):
     used = sheet('<row r="1">' + "".join(f'<c r="{column}1" t="s"><v>{at}</v></c>' for at, column in enumerate("ABCDEF")) + "</row>")
-    same(workbook(used, strings=table(entries)))
+    raw = workbook(used, strings=TABLES[name] if "<sst" in TABLES[name] else table(TABLES[name]))
+    _, found = same(raw)
+    left = []
+    monkeypatch.setattr(xlsx_cells.ExcelReader, "read_strings", lambda reader: left.append(1))
+    with pytest.raises(Exception) if (refused := isinstance(found, str)) else nullcontext():
+        xlsx_cells.load(raw)
+        assert not refused
+    assert ("refused" if refused else "left" if left else "read") == expected(name)
 
 
 def test_a_sheet_given_back_late_repeats_and_loses_no_row(same):
@@ -275,3 +317,95 @@ def test_randomly_damaged_sheets_read_or_fail_alike(same, seed):
             text = text[:at] + pick.choice((pick.choice(PIECES), text[at + pick.randrange(1, 30):][:pick.randrange(60)])) + text[at + pick.randrange(6):]
         whole += same(workbook(text))[0]
     assert whole > 30
+
+
+def test_a_format_nobody_defined_matters_only_to_the_numbers_shown_with_it(same):
+    def styled(cells):
+        raw, packed = workbook(sheet(f'<row r="1">{cells}</row>')), io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(raw)) as source, zipfile.ZipFile(packed, "w") as target:
+            for name in source.namelist():
+                part = source.read(name)
+                target.writestr(name, part.replace(b"</cellXfs>", b'<xf numFmtId="999"/></cellXfs>') if name.endswith("styles.xml") else part)
+        return packed.getvalue()
+
+    undefined = len(FORMATS)
+    assert outcome(*same(styled('<c r="A1"><v>1</v></c>'))) == "read"
+    assert outcome(*same(styled(f'<c r="A1" t="s" s="{undefined}"><v>0</v></c><c r="B1" s="{undefined}"/>'))) == "read"
+    assert outcome(*same(styled(f'<c r="A1" s="{undefined}"><v>1</v></c>'))) == "refused"
+
+
+@pytest.mark.parametrize("oversized", ["held", "attributes", "root", "depth"])
+def test_oversized_xml_is_left_to_openpyxl(same, oversized):
+    names = " ".join(f'xmlns:n{number}="urn:{number}"' for number in range(400))
+    raw = {"held": lambda: workbook(sheet(ROW), strings=table(f"<si><t>{'a' * (17 << 20)}</t></si>")),
+           "attributes": lambda: workbook(sheet('<row r="1" ' + " ".join(f'a{number}="1"' for number in range(65)) + f"/>{ROW[:-6]}</row>".replace('"1"', '"2"'))),
+           "root": lambda: workbook(sheet(ROW, root=f'xmlns="{MAIN}" {names}')),
+           "depth": lambda: workbook(sheet(ROW, before="<x>" * 65 + "</x>" * 65))}[oversized]()
+    whole, found = same(raw)
+    assert not isinstance(found, str) and whole == (oversized == "held")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="limits the address space")
+@pytest.mark.parametrize("shape", ["string", "text in pieces", "cell", "after the rows", "before the rows"])
+def test_refused_memory_never_ends_the_process(shape):
+    code = """
+import resource, sys
+sys.path[:0] = ["", "tests"]
+import app, test_native_xlsx as given
+from app import table_import
+big = "a" * (12 << 20)
+raw = {"string": lambda: given.workbook(given.sheet(given.ROW), strings=given.table(f"<si><t>{big}&amp;x005F_</t></si>")),
+       "text in pieces": lambda: given.workbook(given.sheet(given.ROW), strings=given.table(f"<si><r><t>{big}</t></r></si>")),
+       "cell": lambda: given.workbook(given.one(f"<v>{big}</v>", ' t="e"')),
+       "after the rows": lambda: given.workbook(given.sheet(given.ROW, after=f'<x y="{big}"/>')),
+       "before the rows": lambda: given.workbook(given.sheet(given.ROW, before=f'<x y="{big}"/>'))}[sys.argv[1]]()
+used = int(open("/proc/self/statm").read().split()[0]) * resource.getpagesize()
+for spare in (40, 24, 12):
+    resource.setrlimit(resource.RLIMIT_AS, (used + (spare << 20), resource.RLIM_INFINITY))
+    try:
+        table_import._excel(raw, ".xlsx")
+    except table_import.TableImportError:
+        pass
+"""
+    result = subprocess.run([sys.executable, "-W", "ignore", "-c", code, shape], env={**os.environ, native.SETTING: "1"},
+                            cwd=Path(__file__).parents[1], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+
+
+COMPARISON = Path(__file__).parents[1] / "scripts" / "compare_workbooks.py"
+
+
+def test_the_comparison_on_real_files_tells_no_name_and_no_content(tmp_path):
+    account, name = "6222020200012345678", "合成王五"
+    folder = tmp_path / name
+    folder.mkdir()
+    # openpyxl warns with the number of a date cell that no date can show.
+    statement = workbook(one(f"<v>{account}</v>", f' s="{DAY}"'))
+    (folder / f"{name}{account}.xlsx").write_bytes(statement)
+    with zipfile.ZipFile(folder / f"{name}.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(f"{name}/{account}.xls", statement)
+        archive.writestr(f"{account}.txt", name * 4000)
+    packed = bytearray((folder / f"{name}.zip").read_bytes())
+    packed[packed.rindex(f"{account}.txt".encode(), 0, packed.index(b"PK\1\2")) + len(account) + 4] ^= 0xFF
+    (folder / f"{name}.zip").write_bytes(packed)
+    (folder / f"{account}.xlsx").write_bytes(b"PK\3\4" + name.encode())
+    result = subprocess.run([sys.executable, COMPARISON, folder], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert "workbooks: 2\n" in result.stdout and "differences: 0\n" in result.stdout
+    assert "archive members that cannot be read: 1\n" in result.stdout and "archives that cannot be read: 1\n" in result.stdout
+    assert account not in result.stdout and name not in result.stdout
+
+
+def test_the_comparison_reports_a_difference_and_a_file_it_cannot_open(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("compare_workbooks", COMPARISON)
+    comparison = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(comparison)
+    counts, notes = comparison.compare((tmp_path / "合成王五.xlsx", ()))
+    assert counts["workbooks not compared"] == 1 and notes == ["not compared, FileNotFoundError"]
+    monkeypatch.setattr(xlsx_cells, "_native", rust)
+    by_rust = xlsx_cells._rows
+    monkeypatch.setattr(xlsx_cells, "_rows", lambda *arguments: ([str(value) for value in row] for row in by_rust(*arguments)))
+    (tmp_path / "one.xlsx").write_bytes(workbook(sheet(ROW)))
+    counts, notes = comparison.compare((tmp_path / "one.xlsx", ()))
+    assert notes == ["sheet 1 row 1 column 1: _WorkbookValue(int) and str"]

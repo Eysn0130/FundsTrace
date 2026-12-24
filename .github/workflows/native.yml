@@ -10,6 +10,7 @@ on:
       - app/native.py
       - app/code_identity.py
       - app/import_staging.py
+      - app/table_import.py
       - app/xlsx_cells.py
       - scripts/build_native.py
       - scripts/build_desktop_backend.py
@@ -22,6 +23,10 @@ on:
       - tests/test_import_plan_staging.py
       - tests/test_details_pool_memory_policy.py
       - tests/test_staged_*.py
+      - tests/test_formula_results.py
+      - tests/test_review_xlsx_date_cells.py
+      - tests/test_spreadsheet_xml_path.py
+      - scripts/compare_workbooks.py
       - .github/workflows/native.yml
   workflow_dispatch:
 
