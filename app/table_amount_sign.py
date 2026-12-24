@@ -193,7 +193,7 @@ _REVOKED = re.compile(r"撤销|撤銷")
 _REFUND_REVOKED = re.compile("(?:" + "|".join(REFUND_WORDS) + r")\s*(?:撤销|撤銷)")
 _REFUND = re.compile("|".join(REFUND_WORDS))
 _NEGATED = re.compile(r"(?:(?:未|非|不|没有|沒有|没|沒|并未|尚未|未经|未經|未被)\s*|无|無)(?:" + "|".join(REVERSAL_WORDS + OFFSET_WORDS + REFUND_WORDS) + ")")
-_OFFSET = re.compile("|".join(OFFSET_WORDS))
+_OFFSET = re.compile("(?:" + "|".join(OFFSET_WORDS) + ")(?![户戶])")
 # F69: the original a reversal names in its own text (原交易流水号：…, 原流水号…).
 _ORIGINAL_NUMBER = re.compile(r"原(?:交易)?流水号?\s*(?:为|是)?\s*[:：=]?\s*([0-9A-Za-z][0-9A-Za-z_./-]*)")
 _BLOCK = {True: re.compile("|".join(BLOCK_NEGATIVE)), False: re.compile("|".join(BLOCK_POSITIVE))}
@@ -808,8 +808,9 @@ def _reversal_pairs(facts, ledgers, taken=()):
                 if (original is back or (original["path"], original["row"]) in taken
                         # Two rows that both say so and moved one way are two reversals.
                         or not other_way and (went or _says(original))
-                        # 冲账 alone is no evidence: the balance or the number is.
-                        or not back.get("reversal") and not (tied(original, back) or ledgers.returned(original, back))
+                        # 冲账 alone is no evidence: the balance or the number is, as between rows of two days.
+                        or not back.get("reversal") and not (
+                            other_way and not apart(original, back) and (tied(original, back) or ledgers.returned(original, back)))
                         or not _one_party(original, back) or ledgers.refuted(original, back) or ledgers.kept(original, back)
                         or unlikely(original, back)):
                     continue
@@ -843,7 +844,7 @@ def _reversal_pairs(facts, ledgers, taken=()):
             and not unlikely(original, back)]
         if len({_printed(original) for original in before}) != 1:
             return None
-        blank = back.get("reversal") and None in (ledgers.balance(before[0]), ledgers.balance(back))
+        blank = None in (ledgers.balance(before[0]), ledgers.balance(back))
         return before[0] if ledgers.returned(before[0], back) or (
             blank and ledgers.place(back) - ledgers.place(before[-1]) == 1) else None
 
@@ -884,7 +885,7 @@ def _reversal_pairs(facts, ledgers, taken=()):
                   worded, numbers=True)
         sweep(rows, lambda fact: (None, fact["counter"]),
               lambda back: () if named(back) else (back["counter"], "") if back["counter"] else (None,))
-        left = [fact for fact in rows if _says(fact) and (fact["path"], fact["row"]) not in taken]
+        left = [fact for fact in rows if fact.get("reversal") and (fact["path"], fact["row"]) not in taken]
         days = defaultdict(list)
         for fact in rows if left else ():
             days[fact["time"][:10]].append(fact)
@@ -966,9 +967,14 @@ class _Ledgers:
         return day if (_book(fact), day) in self.days else fact["time"]
 
     def follows(self, rows):
-        """How many of the rows move the balance of the one before to their own; one without an amount moves none."""
-        return sum(None not in (self.balance(one), self.balance(two), two["amount"]) and self.balance(one) + self.change(
-            two, _read(two, self.majorities)) == self.balance(two) for one, two in zip(rows, rows[1:]))
+        """How many of the rows move the balance of the one before to their own, a reversal either way, as some banks
+        copy the flag of its original; one without an amount moves none."""
+        def moves(one, two):
+            if None in (self.balance(one), self.balance(two), two["amount"]):
+                return False
+            moved, stated = self.balance(two) - self.balance(one), self.change(two, _read(two, self.majorities))
+            return moved == stated or _says(two) and bool(moved) and moved == -stated
+        return sum(moves(one, two) for one, two in zip(rows, rows[1:]))
 
     def place(self, fact):
         return self.line[fact["path"], fact["row"]]
@@ -1046,18 +1052,30 @@ class _Ledgers:
             original[key] == back[key] for key in ("flag", "sign", "balance"))
 
     def kept(self, original, back):
-        """Whether nothing came back by a reversal that repeats its original: from the last balance before the two to
-        the first after them, the rows between leave the original's money moved."""
-        if not self.repeats(original, back):
+        """Whether nothing came back: from the last balance before the two to the first after them the rows go on as
+        if the original alone had moved it. Asked where the reversal repeats its original, writes no balance or
+        stands in one moment with it; elsewhere its own balance tells."""
+        copied, left = self.repeats(original, back), self.balance(back)
+        if not (copied or left is None or self.moment(original) == self.moment(back)):
             return False
-        rows, first, last = self.rows[_book(back)], self.place(original), self.place(back)
-        start = next((place for place in range(first - 1, -1, -1) if self.balance(rows[place]) is not None), None)
-        end = next((place for place in range(last + 1, len(rows))
+        rows = self.rows[_book(back)]
+        first, last = sorted((self.place(original), self.place(back)))
+        start = next((place for place in range(first - 1, max(first - 65, -1), -1) if self.balance(rows[place]) is not None), None)
+        end = next((place for place in range(last + 1, min(last + 65, len(rows)))
                     if self.ordinary(rows[place]) and self.balance(rows[place]) is not None), None)
-        if start is None or end is None:
+        if start is None or end is None or last - first > REACH:
             return False
-        moved = sum(self.change(fact, self.way(fact)) for fact in rows[start + 1:end + 1] if self.ordinary(fact) and fact is not original)
-        return self.balance(rows[end]) - self.balance(rows[start]) - moved == self.change(original, self.way(original))
+        running = self.balance(rows[start])
+        for fact in rows[start + 1:end + 1]:
+            if fact is back:
+                if not copied and left not in (None, running):
+                    return False  # It moved the balance itself.
+            elif self.ordinary(fact):
+                running += self.change(fact, self.way(fact))
+            elif None not in (self.balance(fact), self.above(fact), fact["amount"]) and abs(
+                    moved := self.balance(fact) - self.above(fact)) == Decimal(fact["amount"]):
+                running += moved
+        return running == self.balance(rows[end])
 
     def went(self, fact):
         """The way a row went by its balance, or None."""

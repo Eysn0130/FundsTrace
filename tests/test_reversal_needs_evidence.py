@@ -158,6 +158,9 @@ def test_a_row_that_says_so_takes_back_the_row_before_it(client, make_case, why,
         ("09:00:40", B, "20.00", "出", "89.00", "", "冲正")], "88.00"),
     ("the flag and balance copied, no balance just after, and nothing came back", [
         PAID, ("09:00:40", B, "20.00", "出", "85.00", "", "冲正"), ("09:01:00", C, "3.00", "出", "", "SYN-8", "转账")], "81.00"),
+    ("the flag and balance copied, a 冲账 that moves the balance after it, and nothing came back", [
+        PAID, ("09:00:40", B, "20.00", "出", "85.00", "", "冲正"), ("09:01:00", C, "7.00", "进", "92.00", "SYN-8", "冲账")], "91.00"),
+    ("no balance on the reversal, and nothing came back", [PAID, ("09:00:40", B, "20.00", "进", "", "", "冲正")], "84.00"),
     ("the flag and balance of a receipt rows before, and nothing came back", [
         ("09:00:00", B, "20.00", "进", "125.00", "", "转账"), ("09:00:10", C, "5.00", "进", "130.00", "", "转账"),
         ("09:00:20", C, "5.00", "出", "125.00", "", "转账"), ("09:00:40", B, "20.00", "进", "125.00", "", "冲正")], "124.00"),
