@@ -2481,18 +2481,22 @@ def _pending_candidates(case_id, used, classes=None):
     # Read narrow first, wide last (RR investigation, 2026-12-11): the keys are found on a
     # narrow projection of effective_flows read once, and only the chosen records' display
     # columns are read whole (a large case has some thousand candidates among 10^5 flows;
-    # reading every flow whole held about 1 GiB). Both reads see one transaction.
+    # reading every flow whole held about 1 GiB). The names its ledgers state come first, by
+    # themselves: the statement then holds one row per possible candidate, and of the number
+    # and the name it writes only its counterparty's (1.5 million records, 2026-12-24).
+    # All three reads see one transaction.
     with nullcontext() if db.in_read_snapshot() else db.transaction():
         classes = classes or _Classes(case_id)
         source, params = mirror_relations.comparison_source(classes.books, case_id)
         reversals, paired = classes.reversals
-        chosen = db.q_raw(f"""with ef as materialized (
-                select id,payer_account,payee_account,self_account,trim(self_name) own_name,amount,currency,trade_time,
-                    raw_payer_account,raw_payee_account,payer_name,payee_name
-                from {source} where case_id=?
-            ), base as materialized (
-                select e.* from ef e
-                where e.amount>0 and e.currency in {_CURRENCIES_SQL}
+        ledgers = db.q_raw(f"""select distinct self_account account,trim(self_name) own_name
+            from {source} where case_id=? and coalesce(self_account,'')<>''""", [*params, case_id])
+        chosen = db.q_raw(f"""with base as materialized (
+                select e.id,e.payer_account,e.payee_account,e.self_account=e.payer_account paying,e.amount,e.currency,
+                    case when e.self_account=e.payer_account then e.raw_payee_account else e.raw_payer_account end raw_counter,
+                    trim(case when e.self_account=e.payer_account then e.payee_name else e.payer_name end) counter_name
+                from {source} e
+                where e.case_id=? and e.amount>0 and e.currency in {_CURRENCIES_SQL}
                   and coalesce(e.payer_account,'')<>'' and coalesce(e.payee_account,'')<>''
                   and e.payer_account<>e.payee_account
                   and e.self_account in (e.payer_account,e.payee_account)
@@ -2502,26 +2506,27 @@ def _pending_candidates(case_id, used, classes=None):
                   -- rule pair, but the user may still judge them.
                   and not exists (select 1 from event_members m where m.case_id=? and m.flow_id=e.id
                                   and (m.status='confirmed' or m.status='conflict' and m.reason<>'conflicting_event_facts'))
+            ), ledgers as materialized (
+                select unnest(?::varchar[]) account,unnest(?::varchar[]) own_name
             ), own as (
-                select distinct self_account account from ef where coalesce(self_account,'')<>''
+                select distinct account from ledgers
             ), named as (
-                select distinct self_account account,own_name from ef where coalesce(own_name,'')<>''
+                select account,own_name from ledgers where coalesce(own_name,'')<>''
             ), loose as (
-                select b.id,b.self_account=b.payer_account paying,b.payer_account,b.payee_account,b.amount,b.currency,
-                    case when b.self_account=b.payer_account then b.payee_account else b.payer_account end counter,
-                    trim(case when b.self_account=b.payer_account then b.payee_name else b.payer_name end) counter_name
+                select b.id,b.paying,b.payer_account,b.payee_account,b.amount,b.currency,b.raw_counter,b.counter_name,
+                    case when b.paying then b.payee_account else b.payer_account end counter
                 from base b
             ), digits as (
                 -- A masked or scientific-notation number whose visible digits fit
                 -- an own account links to it by the digits (F15/F12), whatever the name.
-                select l.id,m.account from loose l join base b on b.id=l.id
-                    join account_partial_matches m on m.case_id=? and m.flow_id=l.id
-                        and m.raw=case when l.paying then b.raw_payee_account else b.raw_payer_account end
+                select l.id,m.account from loose l
+                    join account_partial_matches m on m.case_id=? and m.flow_id=l.id and m.raw=l.raw_counter
                 where m.account in (select account from own) and l.counter not in (select account from own)
             ), ambiguous as (
                 select id from digits group by id having count(distinct account)>1
             ), opposite as (
-                select l.id partial_id,o.id from loose l join digits d on d.id=l.id join base o on o.self_account=d.account
+                select l.id partial_id,o.id from loose l join digits d on d.id=l.id
+                    join base o on case when o.paying then o.payer_account else o.payee_account end=d.account
                     and o.amount=l.amount and o.currency=l.currency
                     and case when l.paying then o.payer_account=l.payer_account and o.payee_account=d.account
                              else o.payee_account=l.payee_account and o.payer_account=d.account end
@@ -2531,32 +2536,33 @@ def _pending_candidates(case_id, used, classes=None):
                 union select id,account from digits
                 -- A spelling of the same digits that does not join (split at other
                 -- places, or under another name) may still be the account (F15).
-                union select l.id,m.account from loose l join base b on b.id=l.id
-                    join account_spelling_matches m on m.case_id=?
-                        and m.raw=case when l.paying then b.raw_payee_account else b.raw_payer_account end
+                union select l.id,m.account from loose l
+                    join account_spelling_matches m on m.case_id=? and m.raw=l.raw_counter
             ), linked as (
                 select l.id,l.paying,min(n.account) link_account from loose l join fits n on n.id=l.id
                 where l.counter not in (select account from own) and n.account<>l.counter
                   and l.id not in (select id from ambiguous)
-                  and exists (select 1 from base o where o.self_account=n.account and o.amount=l.amount and o.currency=l.currency
+                  and exists (select 1 from base o where case when o.paying then o.payer_account else o.payee_account end=n.account
+                      and o.amount=l.amount and o.currency=l.currency
                       and case when l.paying then o.payer_account=l.payer_account and o.payee_account=n.account
                                else o.payee_account=l.payee_account and o.payer_account=n.account end)
                 group by l.id,l.paying having count(distinct n.account)=1
             ), keyed as (
-                select b.id,b.payer_account,b.payee_account,b.self_account,b.amount,b.currency,
+                select b.id,b.payer_account,b.payee_account,b.paying,b.amount,b.currency,
                     case when not k.paying then k.link_account end link_payer,
                     case when k.paying then k.link_account end link_payee
                 from base b left join linked k on k.id=b.id
             ), keys as (
                 select coalesce(link_payer,payer_account) key_payer,coalesce(link_payee,payee_account) key_payee,amount,currency
-                from keyed group by all having count(distinct self_account)>1
+                from keyed group by all having count(distinct case when paying then payer_account else payee_account end)>1
             ) select b.id,b.link_payer,b.link_payee,
                 (select list(o.partial_id order by o.partial_id) from opposite o where o.id=b.id) ambiguous_partners,
                 b.id in (select partial_id from opposite) ambiguous
             from keyed b where exists(select 1 from keys k where k.key_payer=coalesce(b.link_payer,b.payer_account)
                 and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency)
               or b.id in (select partial_id from opposite) or b.id in (select id from opposite)""",
-            [*params, case_id, case_id, case_id, case_id])
+            [*params, case_id, case_id, [row["account"] for row in ledgers], [row["own_name"] for row in ledgers],
+             case_id, case_id])
         found = {row["id"]: row for row in chosen}
         rows = db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
                 f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.payer_name,f.payee_name,
@@ -4489,7 +4495,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     if scope == "pair" and (len(named) != 2 or len(member_ids) != 2):
         raise ServiceError(422, "mirror_pair_sides", "逐对认定须恰好指定付款、收款各一条记录")
     changed = ServiceError(409, "mirror_group_changed", "同笔分组已变化，请重新打开追踪核对")
-    with db.case_headroom("pair_decision", case_id), tracing.following(case_id), db._lock, db.transaction():
+    with db.case_headroom("pair_decision", case_id), tracing.following(case_id), db._lock, db.case_transaction(case_id):
         if analysis_snapshot.revision(case_id) != expected_revision:
             raise ServiceError(409, "analysis_revision_stale", "分析已更新，请重新打开追踪核对后再认定")
         rows = db.q_raw("select oversize,score_same,facts_json from mirror_groups where case_id=? and group_key=?",
