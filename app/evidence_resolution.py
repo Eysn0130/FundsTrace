@@ -846,26 +846,9 @@ class _WholeNumbers:
 
 def _stated_cards(case_id):
     """{card: accounts} the own rows of every table write beside each other, by spelling key."""
-    from . import table_import
     stated = defaultdict(set)
-    for row in db.q_raw("""with bare as materialized (
-                select s.source_id from import_sources s where s.case_id=$case and not exists(
-                    select 1 from import_identity_cells c where c.case_id=s.case_id and c.source_id=s.source_id)
-            ), written as (
-                select flow_id,own_card card,own_account account from flow_source_cards where case_id=$case
-                -- A table whose rows carry no ledger evidence, such as one with separate in and out columns.
-                union all select s.flow_id,c.card_value,c.account_value from import_identity_cells c
-                    join flow_sources s on s.case_id=c.case_id and s.source_id=c.source_id and s.source_row=c.record_no
-                    where c.case_id=$case and c.side='self' and coalesce(c.card_value,'')<>'' and coalesce(c.account_value,'')<>''
-                -- A restored case has no identity cells: its records say it.
-                union all select s.flow_id,json_extract_string(r.details_json,$field),null from bare
-                    join import_records r on r.case_id=$case and r.source_id=bare.source_id
-                    join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
-                    where contains(r.details_json,$note)
-            ) select distinct w.card,f.self_account account from written w
-            join flows f on f.case_id=$case and f.id=w.flow_id and f.self_account=coalesce(w.account,f.self_account)
-            where coalesce(f.self_account,'')<>'' and coalesce(w.card,'')<>''""",
-            {"case": case_id, "field": "$." + table_import.OWN_CARD_FIELD, "note": f'"{table_import.OWN_CARD_FIELD}"'}):
+    for row in db.q_raw("""select distinct c.own_card card,c.own_account account from flow_source_cards c
+            join flows f on f.case_id=c.case_id and f.id=c.flow_id and f.self_account=c.own_account where c.case_id=?""", [case_id]):
         card, account = (account_keys.spelling_key(row[key]) or row[key] for key in ("card", "account"))
         if card != account:
             stated[card].add(account)

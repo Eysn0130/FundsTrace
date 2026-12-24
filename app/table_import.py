@@ -6286,9 +6286,6 @@ def _amount_field(row, candidates, name, issues):
 
 
 OWN_ACCOUNT_DIRECTION_FIELD = "own_account_direction"
-# The own card a row writes beside its own account, where no ledger evidence of the row holds it: a restored
-# case has the records but not their identity cells.
-OWN_CARD_FIELD = "own_card_beside"
 OWN_ACCOUNT_COUNTERPARTY_BASIS = "对手账号栏写的是本方账号或卡号，不作对手；按缺对手处理"
 
 
@@ -7443,10 +7440,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         if (mode == "B" and amount == 0 and not direction and not raw_direction
                 and any(item.get("allow_unoriented") for item in candidates.get("direction", []))):
             issues.append("missing_direction")
+        own_card = identity_trace["own_card"] if identity_trace else _field(row, candidates, "self_card", [])
         snapshot = ledger.capture(fields, amount=amount, balance=balance, currency=currency,
             source_currency=currencies[0] if currencies else "", stamp=times[0] if times else None,
             direction=explicit_direction, raw_direction=raw_direction,
-            card=identity_trace["own_card"] if identity_trace else _field(row, candidates, "self_card", []),
+            card=own_card,
             issues=issues, signed=signed, mode=mode, reported_status=notes.get("reported_status"), before=before, zoned=zoned_fields,
             allow_unoriented=any(item.get("allow_unoriented") for item in candidates.get("direction", [])),
             allow_source_observation=any(item.get("allow_source_observation") for item in candidates.get("direction", [])),
@@ -7454,6 +7452,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                                      if _value(row, item) is not None), ""))
         if snapshot:
             notes[ledger.FIELD] = snapshot
+        elif stated := ledger.own_card(fields["self_account"], own_card):
+            notes[ledger.OWN_CARD_FIELD] = stated
     if (amount_sign is not None and mode == "A" and amount is not None and amount < 0
             and issues == ["negative_amount"]):
         # A two-ended row has no own side for its sign (D4): the decision
@@ -11133,10 +11133,6 @@ def _with_identity_cells(row, candidates, outcome):
              if entry["account"] or entry["card"] or entry["joined"] or entry["others"] or entry["key_from"]}
     if not sides:
         return outcome
-    own = sides.get("self") or {}
-    account, card = ((own.get(kind) or {}).get("value") for kind in ("account", "card"))
-    if account and card and account != card and result is not None and "source_ledger_evidence" not in details:
-        details = {**details, OWN_CARD_FIELD: card}
     # Carried to the import journal's narrow table (identity_cell_rows), never into the row details.
     details = {**details, IDENTITY_CELLS_FIELD: json.dumps({"policy": IDENTITY_CELLS_POLICY, **sides},
                                                            ensure_ascii=False, sort_keys=True, separators=(",", ":"))}

@@ -19,6 +19,8 @@ POLICY = "source-ledger-observations-v1"
 UNORIENTED_POLICY = "source-ledger-unoriented-v1"
 SOURCE_OBSERVATION_POLICY = "source-ledger-unoriented-v2"
 FIELD = "source_ledger_evidence"
+# The own account and card a row writes, where it keeps no snapshot (own_card).
+OWN_CARD_FIELD = "own_card_beside"
 MAX_BYTES = 8 * 1024 * 1024
 _COMMIT_CHUNK = 128
 FLOW_FIELDS = ("trade_no", "trade_time", "payer_name", "payer_account", "payer_bank", "payee_name",
@@ -77,6 +79,20 @@ def capture(fields, *, amount, balance, currency, source_currency, stamp, direct
     if len(encoded.encode("utf-8")) > MAX_BYTES:
         raise ValueError("来源记账语义超出单条处理范围")
     return encoded
+
+
+def own_card(account, card):
+    """The own card of a row that keeps no snapshot, such as one whose income and expense stand in two columns."""
+    return _json({"account": account, "card": card}) if account and card and account != card else None
+
+
+def validate_own_card(encoded):
+    """Validate the package boundary before using a persisted own card."""
+    from . import counterparty
+    value = json.loads(encoded) if isinstance(encoded, str) and len(encoded.encode("utf-8")) <= MAX_BYTES else None
+    if (not isinstance(value, dict) or set(value) != {"account", "card"}
+            or not all(counterparty.given(item) for item in value.values()) or value["account"] == value["card"]):
+        raise ValueError("来源本方卡号无效")
 
 
 def validate(encoded):
@@ -460,6 +476,7 @@ def refresh_index(connection, case_id=None, source_id=None):
 
 def refresh_cards(connection, case_id=None, source_id=None):
     """Keep source-owned card aliases independently of financial deduplication."""
+    from .table_cancellation_links import active_support_sql
     if source_id is None:
         scope, parameters = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
         connection.execute("delete from flow_source_cards" + scope, parameters)
@@ -487,6 +504,24 @@ def refresh_cards(connection, case_id=None, source_id=None):
             on conflict(case_id,flow_id,role,own_account,own_card) do nothing""",
             [source_case, record_source, record_nos[0], record_nos[-1], record_nos,
              source_case, record_source, record_nos[0], record_nos[-1]])
+        # The rows without a snapshot; the record they book says which end is their own.
+        connection.execute(f"""insert into flow_source_cards(case_id,flow_id,role,own_account,own_card)
+            with stated as materialized (
+                select r.record_no,json_extract_string(r.details_json,'$.{OWN_CARD_FIELD}') own from import_records r
+                where r.case_id=? and r.source_id=? and r.record_no between ?::bigint and ?::bigint
+                  and contains(r.details_json,'"{OWN_CARD_FIELD}"')
+                  and exists(select 1 from import_sources p where p.case_id=r.case_id and p.source_id=r.source_id
+                             and {active_support_sql('p')})
+            ), written as materialized (
+                select f.flow_id,json_extract_string(s.own,'$.account') own_account,json_extract_string(s.own,'$.card') own_card
+                from stated s join flow_sources f on f.source_row=s.record_no
+                where f.case_id=? and f.source_id=? and f.source_row between ?::bigint and ?::bigint)
+            select distinct f.case_id,f.id,case w.own_account when f.payer_account then 'payer'
+                when f.payee_account then 'payee' else 'self' end,w.own_account,w.own_card
+            from written w join flows f on f.id=w.flow_id and f.case_id=? and f.self_account=w.own_account
+            on conflict(case_id,flow_id,role,own_account,own_card) do nothing""",
+            [source_case, record_source, record_nos[0], record_nos[-1],
+             source_case, record_source, record_nos[0], record_nos[-1], source_case])
 
 
 def install_visible_view(connection, projection_sql):
