@@ -567,6 +567,24 @@ def test_the_room_for_copies_is_what_the_engine_still_holds_free(client, make_ca
         assert before - ledger_navigation._copy_room() > 20000 * 200
 
 
+@pytest.mark.parametrize("count", [6, 8, 40])
+@pytest.mark.parametrize("missing", [False, True])
+def test_many_credits_of_one_second_are_read_by_their_balances(client, make_case, count, missing):
+    """100.00 in at 09:00, then ``count`` credits of one second listed backwards, then a debit at 11:00."""
+    balance, ties = 199, []
+    for amount in range(1, count + 1):
+        balance += amount
+        ties.append(("10:00:00", C, "进", f"{amount}.00", f"{balance}.00"))
+    if missing:
+        ties.pop(2)
+    cid = make_case("SYN many of one second")
+    anchor = _start(client, cid, [("08:00:00", E, "出", "1.00", "99.00"), ("09:00:00", B, "进", "100.00", "199.00"),
+                                  *ties[::-1], ("11:00:00", D, "出", "120.00", f"{balance - 120}.00"),
+                                  ("12:00:00", E, "出", "1.00", f"{balance - 121}.00")])
+    trace(client, cid, anchor)
+    assert _step(client, cid, anchor)["rule"] == ("window_empty" if missing else "retained_until")
+
+
 @pytest.mark.parametrize("rows,clock", [
     ([("00:00:10", E, "出", "1.00", "99.00"), ("00:00:30", B, "进", "100.00", "199.00"), ("10:00:00", D, "出", "100.00", "99.00")],
      "2026-05-18 23:59:30"),

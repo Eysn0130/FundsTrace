@@ -17,7 +17,8 @@ def test_dynamic_import_controls_are_in_the_packaged_icon_list():
         assert (builder.ROOT / "static/ui-icons" / f"{name}.svg").is_file()
 
 
-def test_direct_build_entry_resolves_its_source_package(tmp_path):
+@pytest.mark.parametrize("collected", [True, False])
+def test_direct_build_entry_packages_its_own_sources_and_the_rust_module(tmp_path, collected):
     import subprocess
     import sys
     import textwrap
@@ -26,6 +27,12 @@ def test_direct_build_entry_resolves_its_source_package(tmp_path):
     scripts.mkdir()
     entry = scripts / "build_desktop_backend.py"
     entry.write_bytes((builder.ROOT / "scripts/build_desktop_backend.py").read_bytes())
+    (scripts / "build_native.py").write_text(
+        "from pathlib import Path\n"
+        "def build():\n"
+        "    module = Path(__file__).resolve().parent.parent / 'app' / '_native.pyd'\n"
+        "    module.touch()\n"
+        "    return module\n", encoding="utf-8")
     (tmp_path / "desktop_backend.py").touch()
     package = tmp_path / "app"
     package.mkdir()
@@ -36,21 +43,30 @@ def test_direct_build_entry_resolves_its_source_package(tmp_path):
         encoding="utf-8")
     probe = textwrap.dedent("""
         import importlib.metadata, runpy, sys
+        from pathlib import Path
         namespace = runpy.run_path(sys.argv[1])
         scope = namespace['main'].__globals__
         scope['resource_files'] = lambda: []
         scope['native_arch'] = lambda: 'x64'
         importlib.metadata.version = lambda name: '6.22.3'
-        def reached_native_build(*args, **kwargs):
+        def pyinstaller(command, cwd, check):
             # The packaged backend carries the program identity it cannot compute itself.
-            assert any(item.endswith('code-identity.json:.') for item in args[0]), args[0]
-            raise SystemExit(0)
-        scope['subprocess'].run = reached_native_build
+            assert any(item.endswith('code-identity.json:.') for item in command), command
+            # PyInstaller finds the Rust module by its import, so it is built by now.
+            assert (Path(cwd) / 'app/_native.pyd').is_file()
+            packaged = scope['BUILD'] / 'backend/funds-trace-backend/_internal/app'
+            packaged.mkdir(parents=True)
+            if sys.argv[2] == 'True':
+                (packaged / '_native.pyd').touch()
+        scope['subprocess'].run = pyinstaller
         scope['main']()
     """)
-    result = subprocess.run([sys.executable, "-I", "-c", probe, str(entry)],
+    result = subprocess.run([sys.executable, "-I", "-c", probe, str(entry), str(collected)],
                             cwd=scripts, text=True, capture_output=True)
-    assert result.returncode == 0, result.stderr
+    if collected:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode == 1 and "lacks the Rust module" in result.stderr
 
 
 def test_feedback_modules_override_non_javascript_system_mime(tmp_path):

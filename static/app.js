@@ -4978,7 +4978,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     directionQuestionDotHits(g.edges));
   view.traceDotNodes = new Set(g.nodes.filter(n => (n.terminal_subtotals || []).some(line => line.trace_anchors?.length)).map(n => n.account));
   view.cardMarkNodes = new Set(g.nodes.filter(n => otherCards(n).length).map(n => n.account));
-  updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), full.undrawn, full.trace_stale);
+  updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), projected.undrawn, full.trace_stale);
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
     : (view.fullIndex || FundsGraphView.createIndex(g));
   view.amountWidths = typeof FundsGraphRelations !== 'undefined' && state.presentation.amountWidth.enabled
@@ -6403,6 +6403,8 @@ function browseNodeFlows(workspace, counter = '') {
   const counterDisplay = counterAccount ? String(party?.display_account || counterNode?.display_account
     || party?.account_number || counterNode?.account_number || counterAccount).trim() : '';
   closeDrawer(false, { keepSelection: true });
+  // A counterparty known by name only has no number: its key selects its records, its name stands in the field.
+  if (node.name_leaf) return showAccountFlows(account, String(node.name || '').trim());
   return showAccountFlows(account, display, counterAccount, counterDisplay);
 }
 function openNodeMenu(workspace, element, trigger) {
@@ -6875,6 +6877,18 @@ async function removeEdgeFlow() {
   }
 }
 
+// A relation to review, as the view draws it: its records both ways, and those among them whose payment
+// the drawing counts on another relation.
+function drawnRelation(view, source, target) {
+  const drawn = view.index?.edgeByKey, there = drawn?.get(edgeKey({ source, target }));
+  if (!there) return null;
+  const reversed = source !== target ? drawn.get(edgeKey({ source: target, target: source })) : null;
+  const back = reversed?.kind !== 'source_ledger' ? reversed : null;
+  return { view, revision: view.revision, source, target, forward_ids: (there.ids || []).map(String), reverse_ids: (back?.ids || []).map(String),
+    elsewhere_ids: [there, back].flatMap(edge => edge?.elsewhere_ids || []).map(String),
+    analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest };
+}
+
 function bindEdgeWorkspaceUI() {
   $('#edgeRemove').onclick = () => { void removeEdgeFlow(); };
   $('#drawerBody').addEventListener('click', event => {
@@ -6885,17 +6899,14 @@ function bindEdgeWorkspaceUI() {
     if (button.id === 'edgeRemove') { void removeEdgeFlow(); return; }
     if (workspace.phase !== 'ready') return;
     if (button.id === 'edgeReview') {
-      const reversed = workspace.view.index?.edgeByKey?.get(edgeKey({ source: workspace.target, target: workspace.source }));
-      const reverseIds = workspace.source !== workspace.target && reversed?.kind !== 'source_ledger' ? reversed?.ids || [] : [];
-      if (workspace.ids.length > 1024 || reverseIds.length > 1024) {
+      const edge = drawnRelation(workspace.view, workspace.source, workspace.target);
+      if (!edge) return;
+      if (edge.forward_ids.length > 1024 || edge.reverse_ids.length > 1024) {
         toast('该关系超过单次核对上限，请先缩小画布筛选范围。', 'warn');
         return;
       }
       closeEdgeMenu(false);
-      void openContext(null, { view: workspace.view, revision: workspace.revision,
-        source: workspace.source, target: workspace.target, forward_ids: workspace.ids.map(String),
-        reverse_ids: reverseIds.map(String), analysis_revision: state.lastGraph.analysis_revision,
-        membership_digest: state.lastGraph.membership_digest });
+      void openContext(null, edge);
       return;
     }
     if (button.classList.contains('edge-more')) openEdgeMenu(button);
@@ -7428,6 +7439,19 @@ async function loadSameSidePairPage(selection, key, offset) {
   }
 }
 
+// A decision can move a payment to another relation: the review reads its relation again as it is now
+// drawn, inside the window and filter it was opened in.
+async function redrawnContextEdge(selection, operation) {
+  try { await window.FundsInvestigation?.waitForOpeningProjection?.(); } catch (_) { /* the view is not drawn: no relation */ }
+  if (!operation.current()) return false;
+  const edge = window.FundsInvestigation?.projectionReady?.() === false ? null
+    : drawnRelation(state.graphView, selection.edge.source, selection.edge.target);
+  if (edge) { Object.assign(selection.edge, edge); return true; }
+  closeContext();
+  toast('认定已保存，请在画布上重新打开这条连线。', 'warn');
+  return false;
+}
+
 /* One answer about two flows of a same-side group (or, with scope "group",
  * every open pair of it); the counts change, so the graph and this modal
  * reload as after a same-pair answer, on the page the user was reading. */
@@ -7445,8 +7469,7 @@ async function submitSameSideDecision(selection, key, verdict, pair, scope = 'pa
     await loadGraph();
     await refreshMirrorRows(context);
     if (!operation.current()) return;
-    if (selection.edge) Object.assign(selection.edge, { view: state.graphView, revision: state.graphView.revision,
-      analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
+    if (selection.edge && !await redrawnContextEdge(selection, operation)) return;
     const scroll = $('#ctxTableScroll').scrollTop;
     await loadContext();
     if (operation.reloaded()) {
@@ -7577,8 +7600,7 @@ async function submitMirrorDecision(selection, key, verdict, pair = null) {
     await loadGraph();
     await refreshMirrorRows(context);
     if (!operation.current()) return;
-    if (selection.edge) Object.assign(selection.edge, { view: state.graphView, revision: state.graphView.revision,
-      analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
+    if (selection.edge && !await redrawnContextEdge(selection, operation)) return;
     selection.keepPicks = picks;
     await loadContext();
     if (operation.reloaded()) {
@@ -7744,9 +7766,9 @@ async function loadContext() {
   try {
     if (request.edge) {
       if (!contextEdgeIsCurrent(request)) throw new Error('图谱已更新，请重新打开追踪核对');
-      const { source, target, forward_ids, reverse_ids, analysis_revision, membership_digest } = request.edge;
+      const { source, target, forward_ids, reverse_ids, elsewhere_ids, analysis_revision, membership_digest } = request.edge;
       value = await api('/api/context/edge', { method: 'POST', ...jsonOpts({
-        case_id: context.caseId, canvas_id: context.canvasId || 0, source, target, forward_ids, reverse_ids, analysis_revision, membership_digest,
+        case_id: context.caseId, canvas_id: context.canvasId || 0, source, target, forward_ids, reverse_ids, elsewhere_ids, analysis_revision, membership_digest,
       }) });
     } else {
       value = await api(`/api/context/${encodeURIComponent(request.flowId)}?review=true&x=${request.x}&${contextQuery(context)}`);
@@ -7819,9 +7841,7 @@ function contextFundsMarkup(directions, options = {}, aggregate = true) {
   const line = (direction, description) => {
     const booked = directions?.booked?.[direction], meta = directions?.annotations?.[direction];
     const countLabel = booked ? `${fmtCount(booked.cnt)} 笔` : '—';
-    const amountLabel = booked?.amount_totals.map(total => total.amount != null && total.currency
-      ? moneyLabel(total.amount, total.currency) : '—').join(' / ')
-      || booked?.total || '—';
+    const amountLabel = booked ? totalLabel(booked.amount_totals, booked.total).replaceAll('\n', ' / ') : '—';
     const time = options.time ? `<small>${esc(contextLineTime(meta?.times, options.format))}</small>` : '';
     const remark = options.remark ? `<small>备注 ${esc(meta?.remarks?.join(' / ') || '—')}</small>` : '';
     const summary = options.summary ? `<small>摘要 ${esc(meta?.summaries?.join(' / ') || '—')}</small>` : '';
@@ -7883,11 +7903,12 @@ function renderContextLines(selection) {
   if (!links) return;
   const funds = selection.lineFunds;
   links.innerHTML = contextFundsMarkup(funds, selection.lineOptions, selection.data.review.kind === 'edge');
-  const totals = $('#ctxLineTotals'), amount = funds?.totals;
+  const totals = $('#ctxLineTotals');
   if (totals) {
-    const direction = {forward:'左 → 右', reverse:'右 → 左', balanced:'持平'}[amount?.direction];
-    totals.innerHTML = `<div><dt>总额</dt><dd>${amount ? moneyHtml(amount.total, amount.currency) : '待核'}</dd></div>
-      <div><dt>净值</dt><dd>${amount ? esc(direction) + ' ' + moneyHtml(amount.net, amount.currency) : '待核'}</dd></div>`;
+    const direction = {forward:'左 → 右 ', reverse:'右 → 左 ', balanced:'持平 '};
+    const each = write => funds?.totals?.length ? funds.totals.map(write).join('<br>') : '—';
+    totals.innerHTML = `<div><dt>总额</dt><dd>${each(item => moneyHtml(item.total, item.currency))}</dd></div>
+      <div><dt>净值</dt><dd>${each(item => (direction[item.direction] || '') + moneyHtml(item.net, item.currency))}</dd></div>`;
   }
 }
 
@@ -9067,7 +9088,7 @@ function renderCtxRows(rows, picked) {
     return `<tr class="${rowClass.trim()}" data-flow-id="${esc(id)}">
       <td>${checkbox}</td><td class="mono">${accountPair(fields.card, fields.account)}</td><td class="mono context-account-column">${text(fields.account)}</td><td>${text(fields.name)}</td>
       <td class="context-time"><time>${datetime}</time>${uncertainTime}${marker ? `<span class="context-ownership${marker === '先后不明' || anchor ? '' : ' sr-only'}">${marker}</span>` : ''}</td>
-      <td>${text(direction)}${directionBasis}</td><td class="amt">${row.amount == null ? '—' : moneyHtml(row.amount, row.currency)}</td>
+      <td>${text(direction)}${directionBasis}</td><td class="amt">${moneyHtml(row.amount, row.currency)}</td>
       <td class="amt">${row.balance == null ? '—' : moneyHtml(row.balance, row.currency)}</td>
       <td class="mono">${accountPair(fields.counter_card, fields.counter_account)}${counterRole}</td><td class="mono context-account-column">${text(fields.counter_account)}${counterRole}</td>
       <td>${text(fields.counter_name)}</td><td class="context-summary"><span class="context-cell-value">${text(fields.remark)}</span></td><td class="context-summary"><span class="context-cell-value">${text(row.summary)}</span></td>

@@ -81,6 +81,16 @@ def leaf_name(name):
     return name.strip(" ")
 
 
+def leaf_source(source):
+    """The graph's rows with a name-only counterparty keyed by its leaf (own account + name). A move inside one
+    account (own_transfers) has no counterparty, whatever name its cell bears."""
+    def side(blank, own, name):
+        return (f"case when coalesce(f.{blank},'')='' and coalesce(f.{own},'')<>'' and f.own_transfer is null and {sql_given('f.' + name, name=True)}"
+                f" then {sql_leaf_key('f.' + own, 'f.' + name)} else f.{blank} end as {blank}")
+    return (f"select f.* replace({side('payer_account', 'payee_account', 'payer_name')},"
+            f"{side('payee_account', 'payer_account', 'payee_name')}) from ({source}) f")
+
+
 def leaf_key(own_account, name):
     """The graph key of a counterparty known by name only, under one own account."""
     return LEAF_PREFIX + hashlib.sha256(f"{own_account}\x1f{leaf_name(name)}".encode()).hexdigest()[:32]

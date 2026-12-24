@@ -168,6 +168,8 @@ function launchConfig({ packaged, platform = process.platform, arch = process.ar
       cleanEnv.FUND_MINERU_REVIEW_TIMEOUT_SECONDS = timeout;
     }
   }
+  // Which implementation the backend runs, Rust (1) or Python (0); app/native.py reads it.
+  if (['0', '1'].includes(env.FUNDS_TRACE_NATIVE)) cleanEnv.FUNDS_TRACE_NATIVE = env.FUNDS_TRACE_NATIVE;
   if (!synthetic && !modelTrial && env.FUNDS_TRACE_LICENSE_SECRET) cleanEnv.FUNDS_TRACE_LICENSE_SECRET = env.FUNDS_TRACE_LICENSE_SECRET;
   if (!synthetic && !modelTrial && env.FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE) {
     if (!path.isAbsolute(env.FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE)) throw new Error('License public key path must be absolute');

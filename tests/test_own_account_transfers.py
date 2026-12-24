@@ -381,3 +381,34 @@ def test_cells_an_upgrade_writes_in_place_are_read_at_once(client, database, mak
     with database.transaction():
         upgrade_reread._mark_read(int(case_id), [], (), cells)
     assert _sums(client, case_id) == (4, "1050.00", "320.00", {SHOP: ("1000.00", "20.00")})
+
+
+def test_the_canvas_its_window_and_the_relation_sums_state_what_the_account_page_states(client, make_case):
+    """The own holder's name beside the own number makes no leaf anywhere; a move with no way stands on the account."""
+    from app import canvas_totals
+    case_id = make_case("SYN inside, every canvas figure")
+    head = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "余额", "币种", "交易类型"]
+    _import(client, case_id, "book.csv", _csv(head, [[row[0], A, "合成赵一", row[2], "合成赵一" if row[2] == CARD else "合成店铺", *row[3:]]
+                                                    for row in BOOK]))
+    _card_stated(client, case_id)
+    _import(client, case_id, "two.csv", _csv([name for name in TWO_ENDED if name != "余额"], [
+        ["2026-01-09 10:00:00", A, A, "7.00", "CNY", "活期转定期"]]))
+    assert _sums(client, case_id) == (6, "1050.01", "320.00", {SHOP: ("1000.01", "20.00")})
+    _, lines, drawn = _drawn(client, case_id)
+    assert {label: line[:2] for label, line in lines.items()} == {
+        "本人账户内划转·转出": (1, "300.00"), "本人账户内划转·转入": (1, "50.00"), "本人账户内划转·收付未定": (1, "7.00")}
+    # Relation by relation: 1,000.01 and 50.00 in, 20.00 and 300.00 out, 7.00 on neither side.
+    for canvas_id in (None, 0):
+        sums = {(row["payer"], row["payee"]): row["total"] for row in canvas_totals.all_relation_totals(int(case_id), canvas_id=canvas_id)}
+        assert sums == {(SHOP, A): "1000.01", (A, SHOP): "20.00", (A, None): "300.00", (None, A): "50.00", (None, None): "7.00"}
+    window = {"case_id": int(case_id), "canvas_id": 0}
+    for scope in ({}, {"scope": "visible", "visible_accounts": [A, SHOP],
+                       "visible_edges": [{"source": SHOP, "target": A}, {"source": A, "target": SHOP}]}):
+        response = client.post("/api/canvas/investigation/time", json={**window, **scope})
+        assert response.status_code == 200, response.text
+        shown = response.json()
+        assert {node["account"] for node in shown["nodes"]} == {A, SHOP}
+        node = next(node for node in shown["nodes"] if node["account"] == A)
+        assert [node[key] for key in ("in_totals", "out_totals", "terminal_subtotals")] == [
+            drawn[key] for key in ("in_totals", "out_totals", "terminal_subtotals")]
+        assert (shown["summary"]["selected_count"], shown["summary"]["excluded_non_graphable_count"]) == (6, 0)

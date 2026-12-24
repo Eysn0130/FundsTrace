@@ -733,7 +733,7 @@ def _as_input_money(value, original):
 
 
 def observation_edges(case_id, source_sql, params):
-    """Records whose endpoints differ from their fact's: ``[{fact_id, payer_account, payee_account,
+    """Records whose endpoints differ from their fact's: ``[{id, fact_id, payer_account, payee_account,
     rep_payer, rep_payee}]``.
 
     Same-side judgments and reciprocal directory ledgers can both join records
@@ -742,15 +742,15 @@ def observation_edges(case_id, source_sql, params):
     if not db.q_raw("select 1 from fact_fold_members where case_id=? and flow_id<>kept_id limit 1", [case_id]):
         return []
     return db.q_raw(cte(source_sql) + """, _funds_edge_reps as (
-            select payer_account,payee_account,first_value(id) over w fact_id,
+            select id,payer_account,payee_account,first_value(id) over w fact_id,
                 first_value(payer_account) over w rep_payer,first_value(payee_account) over w rep_payee
             from _funds_ranked
             window w as (partition by case_id,fact_event_id,case when fact_event_id is null then coalesce(fact_rep_id,id) end
                 order by _funds_rank rows between unbounded preceding and unbounded following))
-        select fact_id,payer_account,payee_account,rep_payer,rep_payee from _funds_edge_reps
+        select id,fact_id,payer_account,payee_account,rep_payer,rep_payee from _funds_edge_reps
         where coalesce(payer_account,'')<>'' and coalesce(payee_account,'')<>''
           and (rep_payer is distinct from payer_account or rep_payee is distinct from payee_account)
-        order by fact_id,payer_account,payee_account""", params)
+        order by fact_id,payer_account,payee_account,id""", params)
 
 
 def from_rows(case_id, rows):

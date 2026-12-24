@@ -31,7 +31,12 @@ BATCH_STEP_LIMIT = 10
 # the record (counterparty_value_mismatch); spellings of one number support it.
 # v12: a joint account-or-card counterparty column (账卡号) is checked by the
 # written number's shape (account_keys.identifier_shape).
-TRACE_POLICY = "trace-window-v13"
+# v13: a closed own ledger that shows only credits up to the next debit keeps the whole amount until then.
+# v14: more than six records of one time chain when the ledger rebuilt from its balances closes.
+# v16: a single debit that spends the account to zero carries the whole credit,
+# and a debit whose original names no one is drawn once its share is proved.
+# v18: a move inside the account is a debit or a credit of its ledger; one that states no way may be either.
+TRACE_POLICY = "trace-window-v18"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -893,11 +898,12 @@ def changed_records(case_id, where, params):
     account that states no way names it as its own side alone, and is read as another ledger's record would be
     (ledger_navigation._unsettled_moves), with the slack of its clock."""
     from app import transaction_time
-    rows = db.q(f"""select self_account,payer_account,payee_account,own_transfer,trade_time_utc,cast(trade_time as varchar) trade_time
-        from effective_flows where case_id=? and {where}""", [case_id, *params])
-    return [{"accounts": ({row["self_account"]} if row["own_transfer"] == "unknown" else
-                          {row["payer_account"], row["payee_account"]}) - {None, ""}, "clock": transaction_time.clock(row),
-             "own": None if row["own_transfer"] == "unknown" else row["self_account"], "zoned": row["trade_time_utc"] is not None} for row in rows]
+    rows = db.q(f"""select id,self_account,payer_account,payee_account,own_transfer,amount,trade_time_utc,
+        cast(trade_time as varchar) trade_time from effective_flows where case_id=? and {where}""", [case_id, *params])
+    return [{"id": row["id"], "accounts": ({row["self_account"]} if row["own_transfer"] == "unknown" else
+                                           {row["payer_account"], row["payee_account"]}) - {None, ""},
+             "clock": transaction_time.clock(row), "own": None if row["own_transfer"] == "unknown" else row["self_account"],
+             "zoned": row["trade_time_utc"] is not None, "amount": row["amount"]} for row in rows]
 
 
 def number_ties(case_id, batch_id):
@@ -1199,7 +1205,9 @@ def after_import(case_id, batch_id):
     """An import changed these accounts' ledgers: the steps traced on them are decided again (M1).
 
     Returns how many automatically drawn steps it took off the canvas."""
+    from .decisions import trace_route
     changed = changed_records(case_id, "batch_id=?", [batch_id])
+    changed += trace_route.unnamed_reached(case_id, changed)
     if guard := _journal_changes(case_id, batch_id):
         changed.append({"accounts": guard, "clock": None, "own": None, "zoned": False})
     return (rederive(case_id, {account for item in changed for account in item["accounts"]}, changed=changed)
@@ -1222,6 +1230,11 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None, ti
     guard = _journal_changes(case_id, batch_id)
     if not gone:
         return (rederive(case_id, guard) if guard else 0) + _waiting_changed(case_id, batch_id, ties)
+    answered = set()
+    if changed is not None:
+        from .decisions import trace_route
+        reached = trace_route.unnamed_reached(case_id, changed)
+        changed, answered = [*changed, *reached], {account for item in reached for account in item["accounts"]}
     if guard and changed is not None:
         changed = [*changed, {"accounts": guard, "clock": None, "own": None, "zoned": False}]
     affected = []
@@ -1240,7 +1253,7 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None, ti
          [case_id, sorted(gone)])
     db.x("delete from trace_requests where case_id=? and anchor_id in (select unnest(?::bigint[]))", [case_id, sorted(gone)])
     rejudge(case_id, affected)
-    withdrawn = rederive(case_id, set(accounts) | guard, gone, changed) + _waiting_changed(case_id, batch_id, ties)
+    withdrawn = rederive(case_id, set(accounts) | guard | answered, gone, changed) + _waiting_changed(case_id, batch_id, ties)
     if batch_id is not None:
         traced = between_mains(case_id, ACCOUNTS_ONLY, sorted(set(filter(None, accounts))), owe=True)
         if traced["skipped"] is not None:
