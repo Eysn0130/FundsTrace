@@ -297,6 +297,14 @@ def test_a_case_created_again_with_the_same_id_gets_nothing_of_the_old_question(
     assert ask("status", binding=old["binding"]) == {"text": service_module.STALE_QUESTION}
     assert home_ticket(kb, "2" * 36, case="8")["binding"] != old["binding"]
     assert library.state(paths.case_root("8"))["sequence"] == 0
+    # The new case asks the same: nothing of the deleted case's originals is found.
+    fresh = ask_of(kb, "8", "2")
+    assert "还没有原文" in fresh("start")["text"] and "references" not in fresh("status")
+    # A library that could not be moved away is refused, not read.
+    kb.cases["8"] = "2026-12-06T08:00:00"
+    kb.service.desks.clear()
+    refused = kb.service.home({**old, "op": "catalog", "case_key": f"8-{kb.cases['8']}"})
+    assert "已删除的案件" in refused["text"] and "binding" not in refused
 
 
 def test_a_publication_keeps_its_library_while_pages_and_questions_come_and_go(kb, monkeypatch):
