@@ -47,7 +47,8 @@ BATCH_STEP_LIMIT = 10
 # is settled by the written clocks.
 # v24: a record whose way or amount only the balances tell proves no ledger whole.
 # v25: an account's ledger whose outermost records of one undecided time come back to where they began, with none
-# beyond them, is not proved whole.
+# beyond them, is not proved whole; and a record that states only its day stands at any time of it, together with all
+# whose times touch it, no longer at midnight.
 TRACE_POLICY = "trace-window-v25"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
