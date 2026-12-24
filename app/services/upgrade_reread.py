@@ -162,7 +162,7 @@ from .cases import ServiceError
 #      leaves it open may be its original, or where its text names the number of
 #      another row; both count and the 冲正 is marked. 出 beside a minus that no
 #      balance reaches still counts as paid, and is marked where the ledger writes
-#      no other payment with a minus.
+#      as many payments without a minus or paid the same amount.
 REREAD_GENERATION = 51
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

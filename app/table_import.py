@@ -7497,14 +7497,14 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes["reason"] = reason + "。" + table_amount_sign.STATUS_NOTE
     if blank_incomplete and issues and issues[0] == "unknown_status":
         notes.setdefault("reason", table_status.BLANK_REASON)
-    if amount_sign is not None and mode == "A" and amount and times and issues in ([], ["negative_amount"]):
+    if amount_sign is not None and mode == "A" and amount and times and issues in ([], ["negative_amount"], ["unknown_status"]):
         words = _sign_words(row, candidates)
         notes[table_amount_sign.FACT] = {
             "ends": (fields["payer_account"], fields["payee_account"]), "amount": format(amount.copy_abs(), ".2f"),
             "negative": amount < 0, "currency": currency or "CNY", "number": fields["trade_no"] or "",
             "time": times[0].isoformat(sep=" "),
             "reversal": bool(amount_sign.get("mark")) or table_amount_sign.reversal(words),
-            "original_number": table_amount_sign.original_number(words)}
+            "original_number": table_amount_sign.original_number(words), "waits": issues == ["unknown_status"]}
     if issues:
         return None, "unresolved", issues[0], {**notes, "validation_issues": ",".join(issues), "financial_effect": "undetermined"}
     if amount == 0:
@@ -12455,6 +12455,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if fact is not None and "ends" in fact:
                         fact["ends"] = row_ends.setdefault(fact["ends"], fact["ends"])
                         two_ended.append(table_amount_sign.Ended(path=region[0], row=index, **fact))
+                        if fact["waits"]:
+                            idle_numbers |= {(region[0], _text(_value(row, item)).strip()) for item in row_candidates.get("trade_no", ())}
+                            sign_unlocated.add(region)
                     elif fact is not None:
                         strict = strict_regions.get(region[1], False)
                         sign_facts.append({**fact, "path": region[0], "header": region[1], "row": index,

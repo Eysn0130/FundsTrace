@@ -140,7 +140,7 @@ ROLE_NOTE_FIELD = "reversal_note"
 PAIR_ROW_FIELD = "reversal_pair_row"
 ROLES = frozenset(("reversal", "reversed", "possibly_reversed"))
 UNMATCHED_NOTE = "冲正行，原交易未定"
-MINUS_REASON = "标志写“出”而金额带负号，本账其他付款都不带负号，也没有余额可证，可能是退回的款项"
+MINUS_REASON = "标志写“出”而金额带负号，没有余额可证，本账也有不带负号的付款，可能是退回的款项"
 FAILED_NOTE = "冲正行，原交易在原表中写明没有办成"
 FAILED_REASON = "原交易在原表中写明没有办成，没有动账；这条冲正保留原行，不计入统计和画布"
 # Detail keys the reading gate compares (what a preview shows as dots,
@@ -785,7 +785,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
 
     def another(original, back):
         """Whether the text of the reversal names the number of another row, in the table or not (2026-12-24)."""
-        return bool(back.get("original_number") and original["number"] and original["number"] != back["original_number"])
+        return bool(back.get("original_number") and _another_number(back["original_number"], original["number"]))
 
     def tied(original, back):
         return (original["number"] and original["number"] == named(back)
@@ -971,35 +971,61 @@ def _of_failed(facts, failed, ledgers, paired):
     return found, apart
 
 
-def _of_waiting(facts, ledgers, paired):
-    """The (path, row) of each 冲正 that may as well take back a row whose own status leaves open whether it went
-    through: nothing ties it to the payment it is paired with, no number and no balance that returns past it. It
-    counts and is marked, and that payment counts too (2026-12-24)."""
-    waiting = defaultdict(list)
-    for fact in facts:
-        if (fact["reason"] == "unknown_status" and fact["own"] and fact["time"] and fact["sign"] in {"+", "-"}
-                and not _says(fact)):
-            waiting[_book(fact), fact["amount"]].append(fact)
-    rows, unsure = {(fact["path"], fact["row"]): fact for fact in facts} if waiting else {}, set()
-    for key, partner in paired.items() if waiting else ():
-        back, taken = rows[key], rows.get((key[0], partner))
-        if taken is None or not back.get("reversal") or taken.get("reversal"):
-            continue
+def _another_number(stated, number):
+    """Whether the number a text states is plainly not the row's: neither a part of the other, whatever separates its
+    digits. A text may cut or mask a number, or leave out its leading zeros."""
+    one, two = (re.sub(r"[^0-9a-z]", "", (item or "").lower()).lstrip("0") for item in (stated, number))
+    return bool(one and two) and not (one.startswith(two) or one.endswith(two) or two.startswith(one) or two.endswith(one))
 
-        def same(fact):
-            number = back.get("original_number") or back["number"]
-            return (bool(number) and fact["number"] == number and not placeholder_number(number)
-                    and (_serial(number) or fact["time"][:10] == back["time"][:10]))
-        if ledgers.returned(taken, back):
+
+def _one_number(first, second):
+    """Whether two rows bear one issued number: a short counter starts again each day."""
+    number = first["number"]
+    return (not placeholder_number(number) and number == second["number"]
+            and (bool(_serial(number)) or bool(first["time"] and second["time"]) and first["time"][:10] == second["time"][:10]))
+
+
+def _of_waiting(facts, ledgers, paired):
+    """The (path, row) of each 冲正 that may as well take back another row than the payment it is paired with, which no
+    number and no balance that returns past it tie to it: a row whose own status leaves open whether it went through,
+    unless it is an earlier state of that very payment; or the row whose long number the 冲正 itself bears. It counts
+    and is marked, and that payment counts too (2026-12-24)."""
+    waiting, bearing = defaultdict(list), defaultdict(list)
+    wanted = {(back["path"], back["number"]) for back in facts
+              if back.get("reversal") and not back.get("original_number") and _serial(back["number"])}
+    for fact in facts:
+        if _says(fact) or not fact["own"]:
+            continue
+        if fact["reason"] == "unknown_status" and fact["time"] and fact["sign"] in {"+", "-"}:
+            waiting[_book(fact), fact["amount"]].append(fact)
+        if (fact["path"], fact["number"]) in wanted:
+            bearing[_book(fact), fact["number"]].append(fact)
+    rows, unsure = {(fact["path"], fact["row"]): fact for fact in facts} if waiting or bearing else {}, set()
+
+    def opposite(fact, back):
+        return _read(fact, ledgers.majorities) != ledgers.way(back) or fact["sign"] != back["sign"]
+
+    def earlier(fact, back):
+        return (ledgers.moment(fact), ledgers.place(fact)) < (ledgers.moment(back), ledgers.place(back))
+    for key, partner in paired.items() if waiting or bearing else ():
+        back, taken = rows[key], rows.get((key[0], partner))
+        if taken is None or not back.get("reversal") or taken.get("reversal") or ledgers.returned(taken, back):
+            continue
+        number = back.get("original_number") or back["number"]
+        if not placeholder_number(number) and taken["number"] == number and (_serial(number) or _one_number(taken, back)):
             continue
         for fact in waiting.get((_book(back), back["amount"]), ()):
-            if (ledgers.moment(fact) <= ledgers.moment(back) and _days(fact, back) <= ADJACENT_DAYS
-                    and (same(fact) or not same(taken))
-                    and (_read(fact, ledgers.majorities) != ledgers.way(back) or fact["sign"] != back["sign"])
-                    and not (fact.get("sub") and back.get("sub") and fact["sub"] != back["sub"])
+            # With no number to say so, a row of a day before the payment's is less likely its original.
+            if (earlier(fact, back) and _days(fact, back) <= ADJACENT_DAYS and not _one_number(fact, taken)
+                    and (fact["time"][:10] >= taken["time"][:10] or fact["number"] == number and not placeholder_number(number))
+                    and opposite(fact, back) and not (fact.get("sub") and back.get("sub") and fact["sub"] != back["sub"])
                     and _may_be_one(fact, back)):
                 unsure.add(key)
                 break
+        if not back.get("original_number") and not placeholder_number(taken["number"]) and any(
+                fact is not taken and (not fact["time"] or earlier(fact, back)) and (fact["sign"] not in {"+", "-"} or opposite(fact, back))
+                for fact in bearing.get((_book(back), back["number"]), ())):
+            unsure.add(key)
     return unsure
 
 
@@ -1015,6 +1041,7 @@ class Ended(NamedTuple):
     time: str
     reversal: bool
     original_number: str
+    waits: bool = False
 
 
 def two_ended(facts, numbers=()):
@@ -1027,6 +1054,11 @@ def two_ended(facts, numbers=()):
     is taken."""
     if not any(fact.reversal for fact in facts):
         return None
+    pending = defaultdict(list)
+    for fact in facts:
+        if fact.waits and not fact.reversal and all(fact.ends):
+            pending[fact.path, fact.currency, fact.amount, frozenset(fact.ends)].append(fact)
+    facts = [fact for fact in facts if not fact.waits]
     groups, bearing, direction, marks = defaultdict(list), defaultdict(set), {}, {}
     for key in numbers:
         bearing[key].add("")
@@ -1043,6 +1075,13 @@ def two_ended(facts, numbers=()):
 
     def free(fact):
         return (fact.path, fact.row) not in direction
+
+    def contested(original, back):
+        """Whether a row that waits, no earlier state of the original, may be what the reversal takes back."""
+        return any((fact.time, fact.row) < (back.time, back.row) and fact.time[:10] >= original.time[:10]
+                   and _apart(fact, back) <= ADJACENT_DAYS and (not back.negative or fact.ends == back.ends)
+                   and (placeholder_number(fact.number) or fact.number != original.number)
+                   for fact in pending.get((back.path, back.currency, back.amount, frozenset(back.ends)), ()))
 
     for rows in groups.values():
         if not any(fact.reversal for fact in rows):
@@ -1074,7 +1113,7 @@ def two_ended(facts, numbers=()):
                 if back.row not in unnumbered:
                     continue
                 stacks = [stack for ends, stack in waiting.items() if stack and (not back.negative or ends == back.ends)]
-                if len(stacks) == 1 and (not _apart(stacks[0][-1], back) or len(stacks[0]) == 1):
+                if len(stacks) == 1 and (not _apart(stacks[0][-1], back) or len(stacks[0]) == 1) and not contested(stacks[0][-1], back):
                     pair(back, stacks[0].pop())
     for fact in facts:
         if fact.reversal and free(fact):
@@ -1879,8 +1918,8 @@ def _turned(direction):
 def flag_outcomes(books, proven, paired, ledgers, asked=None):
     """{(path, row): outcome} of the rows whose flag or minus the balances of their ledger decide.
 
-    ``asked`` receives each row counted as paid by its 出 and minus alone in a ledger that writes no other payment
-    with one: it counts, and is asked about, since it may be money back (2026-12-24).
+    ``asked`` receives each row counted as paid by its 出 and minus alone, in a ledger that writes as many payments
+    without one or paid the same amount so: it counts, and is asked about, since it may be money back (2026-12-24).
 
     A negative beside a flag: 出 with a minus is a payment in a table that
     writes its payments so, and a payment taken back in a table that writes
@@ -1950,6 +1989,8 @@ def flag_outcomes(books, proven, paired, ledgers, asked=None):
             fact["flag"] == "out" and fact["sign"] == "+" and not fact["held"] and moved.get(fact["row"]) == {_turned("out") if verdict == "owing" else "out"}
             for fact in ledger)
         stated_out = verdict in {"stand", "rows", "owing", "unshown"}
+        balanced = any(fact.get("balance") is not None for fact in ledger)
+        paid = {fact["amount"] for fact in ledger if _plain_flag(fact) and fact["flag"] == "out"}
         notation = minus_is_out and not signs["out", "+"] and not signs["in", "-"] and verdict in {"stand", "rows", "owing", "unshown"}
         for fact in ledger:
             key = fact["path"], fact["row"]
@@ -1989,7 +2030,8 @@ def flag_outcomes(books, proven, paired, ledgers, asked=None):
                        and not proofs["out", True]["in"])):
                 # No balance reads the minus: it agrees with 出 (2026-12-04), unless a like row was money back.
                 direction = "out", "explicit_direction"
-                if asked is not None and signs["out", "-"] <= signs["out", "+"] > 0 and not plain["out"] and ways != {"out"}:
+                if asked is not None and ways != {"out"} and (
+                        balanced and fact["amount"] in paid or signs["out", "-"] <= signs["out", "+"] > 0 and not plain["out"]):
                     asked.add(key)
             else:
                 direction = None
@@ -2243,19 +2285,19 @@ def decide(facts, unlocated, failed=()):
     marks = ({**_unmatched_marks(facts, paired, outcomes, lambda fact: not watched(fact), doubts), **_roles(facts, paired)}
              if PAIRS else {})
     for key in minuses:
-        if outcomes.get(key, ("",))[0] == "direction":
+        if (outcomes.get(key, ("",))[0] == "direction"
+                and (by_key[key]["reason"] in _PAIRABLE_REASONS or status_final.get(key) == "counted")):
             marks.setdefault(key, {"why": MINUS_REASON})
     # The pair of each strict-read reversal, with the role of its row, if the strict pairing forms none.
     rescue = _reversal_pairs([fact for fact in facts if (fact["path"], fact["row"]) not in apart], ledgers, paired, held_doubts) if PAIRS else {}
     if rescue:
-        fresh = _of_waiting(facts, ledgers, rescue)
-        if failed:
-            fresh |= rescue.keys() & _of_failed(facts, failed, ledgers, {**paired, **rescue})[1]
-        while fresh:
+        def refused():
+            told = _of_failed(facts, failed, ledgers, {**paired, **rescue})[1] if failed else set()
+            return _of_waiting(facts, ledgers, rescue) | rescue.keys() & told
+        while fresh := refused():
             apart |= fresh
             held_doubts.clear()
             rescue = _reversal_pairs([fact for fact in facts if (fact["path"], fact["row"]) not in apart], ledgers, paired, held_doubts)
-            fresh = _of_waiting(facts, ledgers, rescue)
     rescue = ({key: partner for key, partner in rescue.items()
                if watched_rows[key] or watched_rows[key[0], partner]} if PAIRS else {})
     rescue = {key: (rescue[key], mark["role"]) for key, mark in _roles(facts, rescue).items()}

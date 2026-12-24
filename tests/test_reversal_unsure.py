@@ -48,6 +48,18 @@ def test_a_reversal_that_may_be_of_a_row_that_waits_takes_back_no_other(client, 
     ("the one that waits is of another amount", [
         _row("09:00:00", "21.00", number="SYN-LONG-7", status="已受理"), _row("09:01:00", "20.00", number="SYN-LONG-8"),
         _row("09:02:00", "20.00", "进", number="SYN-LONG-9", text="冲正")]),
+    ("an earlier state of the same payment, its number borne", [
+        _row("09:00:00", "20.00", number="SYN-LONG-8", status="处理中"), _row("09:00:05", "20.00", number="SYN-LONG-8"),
+        _row("09:02:00", "20.00", "进", number="SYN-LONG-8", text="冲正")]),
+    ("an earlier state of the same payment, its number named", [
+        _row("09:00:00", "20.00", number="SYN-LONG-8", status="处理中"), _row("09:00:05", "20.00", number="SYN-LONG-8"),
+        _row("09:02:00", "20.00", "进", text="冲正 原交易流水号：SYN-LONG-8")]),
+    ("an earlier state of the same payment, the reversal of another number", [
+        _row("09:00:00", "20.00", number="SYN-LONG-8", status="处理中"), _row("09:00:05", "20.00", number="SYN-LONG-8"),
+        _row("09:02:00", "20.00", "进", number="SYN-LONG-9", text="冲正")]),
+    ("one of days before waits, with no number", [
+        _row("09:00:00", "20.00", status="处理中", day="2030-05-28"), _row("09:01:00", "20.00"),
+        _row("09:02:00", "20.00", "进", text="冲正")]),
     ("the one that waits comes after", [
         _row("09:10:00", "20.00", number="SYN-LONG-7", status="已受理"), _row("09:01:00", "20.00", number="SYN-LONG-8"),
         _row("09:02:00", "20.00", "进", number="SYN-LONG-9", text="冲正")]),
@@ -64,6 +76,11 @@ def test_otherwise_the_payment_is_taken_back(client, make_case, why, rows):
     ("the reversal's own number, the text names another", "SYN-LONG-9", "冲正 原交易流水号：SYN-LONG-3", False),
     ("the number named", "SYN-LONG-8", "冲正 原交易流水号：SYN-LONG-8", True),
     ("the payment bears no number to speak against it", "", "冲正 原交易流水号：SYN-LONG-3", True),
+    *((f"the number written {how}", "20300608000012345678", f"冲正 原交易流水号：{named}", True) for how, named in [
+        ("with hyphens", "20300608-0000-12345678"), ("with spaces", "20300608 0000 12345678"),
+        ("masked", "20300608****5678"), ("by its last eight", "12345678"), ("by its first sixteen", "2030060800001234"),
+        ("with zeros before it", "0020300608000012345678")]),
+    ("a long number that is plainly another", "20300608000012345678", "冲正 原交易流水号：20300608000087654321", False),
 ])
 @pytest.mark.parametrize("balances", [("", "", ""), ("105.00", "85.00", "105.00")])
 def test_a_number_the_text_names_is_of_no_other_payment(client, make_case, why, paid, text, taken, balances):
@@ -75,17 +92,57 @@ def test_a_number_the_text_names_is_of_no_other_payment(client, make_case, why, 
     assert taken or records[3]["disposition"] == "imported" and _open(records[4]), why
 
 
+@pytest.mark.parametrize("why,other", [
+    ("it waits, of another amount", _row("09:00:00", "21.00", number="SYN-LONG-7", status="处理中")),
+    ("it went through, of another amount", _row("09:00:00", "21.00", number="SYN-LONG-7")),
+    ("its time does not read", _row("待补", "20.00", number="SYN-LONG-7", day="")),
+    ("its amount is blank", _row("09:00:00", "", number="SYN-LONG-7")),
+])
+def test_a_reversal_bearing_the_number_of_another_row_takes_back_no_other(client, make_case, why, other):
+    rows = [FIRST, other, _row("09:01:00", "20.00", number="SYN-LONG-8"),
+            _row("09:02:00", "20.00", "进", number="SYN-LONG-7", text="冲正")]
+    paired, _, records = _read(client, make_case, rows, HEADERS)
+    assert not paired and records[4]["disposition"] == "imported" and _open(records[5]), why
+
+
+def test_a_fee_given_back_under_the_number_of_the_reversal_does_not_stand_in_its_way(client, make_case):
+    rows = [FIRST, _row("09:01:00", "20.00", number="SYN-LONG-8"),
+            _row("09:01:30", "0.50", "进", number="SYN-LONG-7", text="手续费"),
+            _row("09:02:00", "20.00", "进", number="SYN-LONG-7", text="冲正")]
+    assert _read(client, make_case, rows, HEADERS)[0] == {3, 5}
+
+
+ENDED = ["交易时间", "付款方账号", "收款方账号", "交易金额", "交易币种", "交易流水号", "摘要", "交易状态"]
+
+
+@pytest.mark.parametrize("why,numbers,paired", [
+    ("another number waits", ("SYN-LONG-7", "SYN-LONG-8", "SYN-LONG-9"), set()),
+    ("no number tells them apart", ("", "", ""), set()),
+    ("an earlier state of the same payment", ("SYN-LONG-8", "SYN-LONG-8", "SYN-LONG-9"), {3, 4}),
+    ("the reversal bears the number of the one that went through", ("SYN-LONG-7", "SYN-LONG-8", "SYN-LONG-8"), {3, 4}),
+])
+def test_a_table_of_both_ends_reads_a_row_that_waits_the_same(client, make_case, why, numbers, paired):
+    waits, paid, back = numbers
+    rows = [["2030-06-01 09:00:00", A, B, "20.00", "CNY", waits, "转账", "处理中"],
+            ["2030-06-01 09:01:00", A, B, "20.00", "CNY", paid, "转账", "成功"],
+            ["2030-06-01 09:02:00", B, A, "20.00", "CNY", back, "冲正", "成功"]]
+    found, _, records = _read(client, make_case, rows, ENDED)
+    assert found == paired and records[2]["disposition"] == "unresolved", why
+    assert paired or records[3]["disposition"] == "imported" and _open(records[4]), why
+
+
 @pytest.mark.parametrize("word", ["转账", "退款"])
 @pytest.mark.parametrize("why,others,asked", [
     ("every other payment has no minus", ["3.00", "4.00"], True),
+    ("as many payments have no minus", ["3.00", "-4.00", "6.00"], True),
     ("the ledger writes its payments with one", ["-3.00", "-4.00"], False),
 ])
 def test_a_minus_no_balance_reads_counts_and_is_asked_about(client, make_case, word, why, others, asked):
     rows = [FIRST, *(_row(f"09:0{at}:00", amount, party=C) for at, amount in enumerate(others)),
             _row("10:00:00", "-20.00", text=word)]
     _, flows, records = _read(client, make_case, rows, HEADERS)
-    details = records[5]["details"]
-    assert (A, B, "20.00") in flows and records[5]["disposition"] == "imported", why
+    details = records[len(rows) + 1]["details"]
+    assert (A, B, "20.00") in flows and records[len(rows) + 1]["disposition"] == "imported", why
     assert ("possible_reversal_pair" in details) is asked and "reversal_role" not in details, why
     assert not asked or details["possible_reversal_reason"].endswith("可能是退回的款项"), why
 
@@ -95,6 +152,19 @@ def test_a_minus_of_an_amount_paid_before_counts_and_is_asked_about(client, make
     rows = [_row("08:00:00", "5.00", "进", "105.00", party=C), _row("09:00:00", "20.00"), _row("10:00:00", "-20.00")]
     _, flows, records = _read(client, make_case, rows, HEADERS)
     assert flows.count((A, B, "20.00")) == 2 and "possible_reversal_pair" in records[4]["details"]
+
+
+def test_a_minus_of_an_amount_paid_before_is_asked_about_where_most_payments_have_one(client, make_case):
+    rows = [_row("08:00:00", "5.00", "进", "105.00", party=C), _row("09:00:00", "20.00"), _row("09:30:00", "-3.00"),
+            _row("09:40:00", "-4.00"), _row("10:00:00", "-20.00")]
+    _, _, records = _read(client, make_case, rows, HEADERS)
+    assert records[6]["disposition"] == "imported" and "possible_reversal_pair" in records[6]["details"]
+
+
+def test_a_minus_that_does_not_count_is_not_marked(client, make_case):
+    rows = [FIRST, _row("09:00:00", "3.00", party=C), _row("10:00:00", "-30.00", status="处理中")]
+    _, _, records = _read(client, make_case, rows, HEADERS)
+    assert records[4]["disposition"] == "unresolved" and "possible_reversal_pair" not in records[4]["details"]
 
 
 @pytest.mark.parametrize("columns", ["plain", "strict"])
