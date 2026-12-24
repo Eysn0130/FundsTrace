@@ -273,7 +273,7 @@ def _several(plan, groups, by_position, numbers):
     balance are two postings all the same. A bank prints the closing balance beside each posting of a batch: the
     moment before left the account short of all of them, not of one. Or the amount came back in between, and
     another number the bank issued differs."""
-    books, wanted = defaultdict(lambda: defaultdict(set)), {by_position[pos]["self_account"] for positions in groups for pos in positions}
+    books, wanted = defaultdict(lambda: defaultdict(Counter)), {by_position[pos]["self_account"] for positions in groups for pos in positions}
     size = {pos: len(positions) for positions in groups for pos in positions}
 
     def moved(row):
@@ -286,7 +286,7 @@ def _several(plan, groups, by_position, numbers):
 
     for pos, row in by_position.items():
         if row.get("self_account") in wanted and row.get("trade_time"):
-            books[book(pos)][str(row["trade_time"])].add(moved(row))
+            books[book(pos)][str(row["trade_time"])][moved(row)] += 1
     order = {key: sorted(moments) for key, moments in books.items()}
 
     def told(one, other):
@@ -295,9 +295,13 @@ def _several(plan, groups, by_position, numbers):
             return False
         moments, ordered, at = books[book(one)], order[book(one)], str(by_position[one]["trade_time"])
         place = bisect_left(ordered, at)
-        before = {left for left, _ in moments[ordered[place - 1]]} if place else set()
-        # Another posting of the moment may have left the balance this one starts from.
-        if balance - change not in before | {left for left, _ in moments[at]} and any(balance - count * change in before for count in range(2, size[one] + 1)):
+        # The balances the other postings of the moment lead to from the moment before, each from the one it starts from.
+        reached = {left for left, _ in moments[ordered[place - 1]]} if place else set()
+        waiting = {(left, by) for left, by in moments[at] if by} - {(balance, change)}
+        while leads := {(left, by) for left, by in waiting if any(left - count * by in reached for count in range(1, moments[at][left, by] + 1))}:
+            waiting -= leads
+            reached |= {left for left, _ in leads}
+        if balance - change not in reached and any(balance - count * change in reached for count in range(2, size[one] + 1)):
             return True
         return (balance - change, -change) in moments[at] and None not in (mine := numbers(one), theirs := numbers(other)) and (
             overlap._shared_relation(mine, theirs) == "distinct")
