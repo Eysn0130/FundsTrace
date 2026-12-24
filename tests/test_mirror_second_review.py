@@ -246,7 +246,7 @@ def test_a_judged_payment_across_two_relations_pairs_each_order_once(client, mak
     a date-only row on one relation only, or on both). Since v20 a window holding a payment judged one
     across relations waits whole (no rule folds a joint component): 15 rows less the judged copy, nothing
     folded: 14 transfers, 140.00, a dot on each relation. Full numbers are one account in every file:
-    one relation, one dot, the same 14."""
+    one relation, one dot, the same 14 (an order number in a summary folds nothing without a balance)."""
     books = [numbers(item) for item in joint_books(payee_clock=payee_clock)]
     cid = joint_case(client, make_case, f"SYN joint {payee_clock} {dots}", books)
     assert state(client, cid) == (14, "140.00", dots)
@@ -256,10 +256,9 @@ def test_a_judged_payment_across_two_relations_does_not_bypass_the_day_limit(cli
     """Item 2: 31 more transfers on payer.csv and payee.csv make 66 rows of one relation's day, left to the
     same-day rule with the joint window: the whole day waits. The first new pair's orders differ past the
     slash (PAY-8000/01, PAY-8000/02), so the two never fold as one. 77 rows less the judged copy, nothing
-    folded: 76 records, 20 x 68 + 20.00 bookends = 1,380.00, with dots."""
-    cid = joint_case(client, make_case, "SYN joint dense", joint_books(dense=31, split=True))
-    count, total, dots = state(client, cid)
-    assert (count, total) == (76, "1380.00") and dots >= 1
+    folded: 76 records, 20 x 68 + 20.00 bookends = 1,380.00, with a dot on each relation."""
+    cid = joint_case(client, make_case, "SYN joint dense", [short(item) for item in joint_books(dense=31, split=True)])
+    assert state(client, cid) == (76, "1380.00", 2)
     found = peers(client, cid)
     assert found["SYN-H-P8000"] is None
 

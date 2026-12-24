@@ -156,23 +156,24 @@ def test_a_number_equal_to_the_rows_own_serial_is_no_order_number(client, make_c
     assert not group["facts"].get("order_conflict")
 
 
-def test_endpoint_account_numbers_are_no_order_numbers_even_when_resolved(client, database, make_case):
+@pytest.mark.parametrize("payer,payee,generated", [("AC-10-001", "AC-20-002", True), ("ACCT10000001", "ACCT20000002", False)],
+                         ids=["short", "full"])
+def test_endpoint_account_numbers_are_no_order_numbers_even_when_resolved(client, database, make_case, payer, payee, generated):
     # Each side names the other's account after an order label. The typed
-    # import resolves both endpoints to entity IDs; the raw account numbers
-    # as written are still recognised as accounts, not as two orders.
+    # import resolves two short numbers to entity IDs, a full number to itself;
+    # the raw account numbers as written are recognised as accounts, not as two orders.
     from app import event_resolution
     from test_event_import import csv_rows, transaction
     from test_folder_evidence import accepted
-    payer, payee = "ACCT10000001", "ACCT20000002"
     rows = [transaction(own, **{"付款账号": payer, "收款账号": payee, "交易流水号": "SYN-W2-001",
                                 "本笔交易后账面余额": balance, "摘要": f"订单 {other}"})
             for own, other, balance in ((payer, payee, "900.00"), (payee, payer, "100.00"))]
     rows = [{key: value for key, value in row.items() if key not in event_resolution.HEADERS.values()} for row in rows]
-    cid = make_case("Synthetic free-text orders typed endpoints")
+    cid = make_case(f"Synthetic free-text orders typed endpoints {payer}")
     accepted(client, cid, [("synthetic-typed.csv", csv_rows(rows))], scope_bank=None)
     resolved = database.q_raw("select payer_account,raw_payer_account,resolution_policy from effective_flows where case_id=?", [cid])
     assert {row["resolution_policy"] for row in resolved} == {"typed-account-evidence-v1"}
-    assert all(row["payer_account"] != row["raw_payer_account"] for row in resolved)
+    assert all((row["payer_account"] != row["raw_payer_account"]) == generated for row in resolved)
     flows = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in flows]}).status_code == 200
     graph = client.get("/api/graph", params={"case_id": cid}).json()
