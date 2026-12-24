@@ -1495,9 +1495,11 @@ def _reachable(case_id, requests, changed, gone):
             if touching and answered:
                 beyond.append((request, anchor, account))
             continue
+        # A row that waits is no record of a window: a whole ledger alone is read against it.
+        place = beyond if answered and all(item.get("waiting") for item in relevant) else found
         at = transaction_time.clock(anchor)
         if at is None or any(item["clock"] is None for item in relevant):
-            found.append((request, anchor, account))
+            place.append((request, anchor, account))
             continue
         key = (account, anchor.get("currency") or "")
         if key not in ledgers:
@@ -1573,7 +1575,7 @@ def _reachable(case_id, requests, changed, gone):
             return ((low is None or item["clock"] >= ledger_navigation._shift(low, -slack))
                     and (high is None or item["clock"] < ledger_navigation._shift(high, slack)))
         if any(map(reaches, relevant)):
-            found.append((request, anchor, account))
+            place.append((request, anchor, account))
         elif answered:
             beyond.append((request, anchor, account))
     return found, beyond
@@ -1784,7 +1786,7 @@ def _waiting_changed(case_id, batch_id, ties=()):
         if any(row.clock is None and row.ends & numbers for row in rows):
             every.add(account)
         for clock in {row.clock and row.clock.replace(hour=0, minute=0, second=0, microsecond=0) for row in rows}:
-            reached.append({"accounts": {account}, "clock": clock, "own": None, "zoned": False,
+            reached.append({"accounts": {account}, "clock": clock, "own": None, "zoned": False, "waiting": True,
                             "slack": ledger_navigation.WAITING_SLACK + timedelta(days=1)})
     return rederive(case_id, {account for item in reached for account in item["accounts"]}, changed=reached, limit=BATCH_STEP_LIMIT,
                     only={(step["canvas_id"], step["anchor_id"], step["direction"]) for step in steps
