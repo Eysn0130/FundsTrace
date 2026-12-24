@@ -4,8 +4,9 @@ import json
 from pathlib import Path
 import subprocess
 
-import duckdb
 import pytest
+
+from app import duckdb_engine
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +26,7 @@ def test_only_checkpoint_changes_may_precede_the_final_freeze(tmp_path, change_c
     (prior / "uploads").mkdir(parents=True)
     fixture.mkdir()
     database = prior / "fund.duckdb"
-    with duckdb.connect(str(database)) as connection:
+    with duckdb_engine.connect(str(database)) as connection:
         connection.execute("create sequence case_seq")
         connection.execute("create table cases as select 3 id, timestamp '2026-01-01' created_at")
     original = hashlib.sha256(database.read_bytes()).hexdigest()
@@ -41,7 +42,7 @@ def test_only_checkpoint_changes_may_precede_the_final_freeze(tmp_path, change_c
         "priorDatabaseSha256": original, "priorContentsSha256": digest.stdout.strip(),
         "sources": sources, "packageSha256": hashlib.sha256(b"synthetic package").hexdigest(),
     }), encoding="utf-8")
-    with duckdb.connect(str(database)) as connection:
+    with duckdb_engine.connect(str(database)) as connection:
         assert connection.execute("select nextval('case_seq')").fetchone() == (1,)
         connection.execute("checkpoint")
         if change_case:

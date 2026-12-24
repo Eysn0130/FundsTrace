@@ -29,7 +29,7 @@ from pathlib import Path
 
 import duckdb
 
-from .. import db, funds_projection, table_import, table_time_formats, time_precision
+from .. import db, duckdb_engine, funds_projection, table_import, table_time_formats, time_precision
 from . import case_database_check as check, case_money_guard, import_row_clock
 
 TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_members")
@@ -490,9 +490,9 @@ def build(case_id, *, store="memory"):
     if store == "file":
         _folder().mkdir(parents=True, exist_ok=True)
         path = _folder() / f"{uuid.uuid4().hex}.duckdb"
-        connection = duckdb.connect(str(path), config={"temp_directory": ""})
+        connection = duckdb_engine.connect(str(path), config={"temp_directory": ""})
     else:
-        connection = duckdb.connect(":memory:")
+        connection = duckdb_engine.connect()
     try:
         _bound(connection, _memory_budget())
         revision = _load(connection, case_id)
