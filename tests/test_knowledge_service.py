@@ -283,6 +283,12 @@ def test_a_case_created_again_with_the_same_id_gets_nothing_of_the_old_question(
     stock("8")
     old = home_ticket(kb, "2" * 36, case="8")
     assert ask_of(kb, "8", "2")("start") == {"busy": True}
+    # A worker that is only being started still shares the library's lock on macOS and Linux.
+    for _ in range(400):
+        if kb.service.task.get("process"):
+            break
+        time.sleep(0.01)
+    assert kb.service.task.get("process")
     kb.cases["8"] = "2026-12-05T08:00:00"
     kb.service.case_deleted("8")
     assert not kb.service.task["busy"] and "8" not in kb.service.held
