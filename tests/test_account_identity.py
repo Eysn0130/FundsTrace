@@ -600,6 +600,43 @@ def test_two_shops_whose_receipts_are_sent_on_at_once_are_two(days, own, written
         assert account_identity.copies(ours, theirs, sourced=sourced).status == "open"
 
 
+def _swept_hourly(days, platforms, own, label="X"):
+    """The two shops of ``_shared_out`` whose takings of an hour are sent on together at its end, in opening
+    hours; the ``own`` guests of each come at night."""
+    rows = []
+    for day in range(days):
+        for hour in range(8, 21):
+            at, taken = START.replace(hour=0) + timedelta(days=day, hours=hour), 0
+            for turn in range(1 + (day + hour) % 3):
+                number = 40 * day + 3 * hour + turn
+                amount = 20 + 7 * number % 1999
+                taken += amount
+                rows.append((at + timedelta(minutes=9 + 13 * turn, seconds=number % 50), f"SYN-PLATFORM-{number % platforms}", amount,
+                             f"SYN-IN-{day}-{hour}-{turn}"))
+            rows.append((at + timedelta(minutes=55), "SYN-POOL", -taken, f"SYN-OUT-{day}-{hour}"))
+        if day % 30 == 29:
+            rows.append((at + timedelta(minutes=57), "SYN-FEE", -15, f"SYN-F-{day}"))
+    for number in range(own):
+        at = START.replace(hour=0) + timedelta(days=(5 * number + 2 + (label == "Y")) % days, hours=number % 6, minutes=7 + 2 * (label == "Y"))
+        amount = 31 + 3 * number + (label == "X")
+        rows += [(at, f"SYN-GUEST-{label}-{number}", amount, f"SYN-{label}-IN-{number}"),
+                 (at + timedelta(minutes=20), "SYN-POOL", -amount, f"SYN-{label}-OUT-{number}")]
+    return _legs([(START.replace(hour=0) - timedelta(days=1), "SYN-OWNER", 5000, "SYN-FIRST"), *sorted(rows)])
+
+
+@pytest.mark.parametrize("platforms,own", [(4, 1), (4, 4), (8, 8), (8, 30)])
+@pytest.mark.parametrize("balances", [True, False])
+def test_two_shops_swept_with_the_hour_that_have_guests_of_their_own_are_two(platforms, own, balances):
+    """Review of 2026-12-24, fourth round: within the hour the balance does carry. What tells the shops apart is
+    money each took in and sent on alone: a row left out of an export would break its balance, this breaks
+    none. A third export of the common rows does not bring the two together (test_ledger_identity_copies)."""
+    ours, theirs = _swept_hourly(60, platforms, own), _swept_hourly(60, platforms, own, "Y")
+    if not balances:
+        theirs = [leg._replace(balance=None) for leg in theirs]
+    found = account_identity.copies(ours, theirs, sourced=True)
+    assert found.status == "open" and found.parted and found[3:5] == (2 * own, 2 * own), found
+
+
 def _drifting(years):
     """``_borrower`` whose debits are taken at another hour of the day each month."""
     legs = [(leg.clock[1] if leg.direction > 0 else leg.clock[1].replace(hour=(7 * number) % 24), leg.counter,

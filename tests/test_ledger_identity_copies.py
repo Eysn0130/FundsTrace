@@ -10,7 +10,7 @@ from decimal import Decimal
 import pytest
 
 from app import account_identity, db
-from test_account_identity import _borrower, _collects, _employee, _personal, _shared_out, _swept
+from test_account_identity import _borrower, _collects, _employee, _personal, _shared_out, _swept, _swept_hourly
 from test_cross_source_support import register
 from test_ledger_fold_evidence import _check
 from test_ledger_identity import ACCOUNT, CARD, COUNTERS, THIRD, _book, _busy, _total
@@ -157,6 +157,21 @@ def test_two_shops_whose_receipts_are_sent_on_at_once_stay_two(client, make_case
         register(client, cid, _book(own + ".csv", "本方账号", own, rows, serial=False))
     canvas = _check(client, cid, len(mine + theirs), len(mine + theirs), _total(mine + theirs))
     assert {ACCOUNT, THIRD} <= canvas["marks"].keys()
+
+
+@pytest.mark.parametrize("third", [False, True])
+def test_two_shops_swept_with_the_hour_that_have_guests_of_their_own_stay_two(client, make_case, third):
+    """The takings of an hour go on together at its end, and each shop has four guests of its own at night. A
+    third number that states the common rows alone brings the two no nearer."""
+    cid = make_case(f"copies hourly {third}")
+    books = [(ACCOUNT, _rows(_swept_hourly(20, 4, 4))), (THIRD, _rows(_swept_hourly(20, 4, 4, "Y")))]
+    if third:
+        books.append((OTHER_CARD, _rows(_swept_hourly(20, 4, 0))))
+    for own, rows in books:
+        register(client, cid, _book(own + ".csv", "本方账号", own, rows))
+    rows = [row for _, book in books for row in book]
+    canvas = _check(client, cid, len(rows), len(rows), _total(rows))
+    assert {own for own, _ in books} <= canvas["marks"].keys()
 
 
 @pytest.mark.parametrize("numbers", [2, 3])

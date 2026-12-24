@@ -23,7 +23,7 @@ A name only ever keeps identifiers apart. ``bridges`` and ``copies`` are pure.
 tables: the identities, every coinciding pair with its verdict or the reason
 no rule joins it, and the records that state one leg more than once.
 """
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, time
@@ -239,7 +239,8 @@ class Copies(NamedTuple):
     alike: int = 0
     # What the legs both state to the second show (``_whole``); None where nothing was compared.
     book: Whole | None = None
-    # Where open: over some stretch of time each holds rows of its own that no one book holds (``_parted``).
+    # Where open: each holds rows of its own that no one book holds (``_parted``) or that neither book misses
+    # (``_passed_through``).
     parted: bool = False
 
 
@@ -430,10 +431,11 @@ def _pair_up(only, slot, alike):
 
 
 def _left_out(one, other):
-    """Whether two legs may be one posting whose balance one export leaves out: one second, direction and
-    amount, and nothing written on both sides that differs."""
+    """Whether two legs may be one posting whose balance one export leaves out: one second (or, under one
+    number, one time as written), direction and amount, and nothing written on both sides that differs."""
     return ((one.balance is None) != (other.balance is None) and one.clock == other.clock
-            and _to_second(one) and _to_second(other) and _one_writing(one._replace(balance=None), other._replace(balance=None)))
+            and (_to_second(one) and _to_second(other) or _serial(one) != "" and _serial(one) == _serial(other))
+            and _one_writing(one._replace(balance=None), other._replace(balance=None)))
 
 
 def _contradict(only):
@@ -480,6 +482,23 @@ def _parted(alike, only, beyond=((), ()), *, inside=True):
                     return True
         start = end
     return False
+
+
+def _passed_through(alike, only):
+    """Whether each export states money alone that came and went between two rows both state. A row left out of
+    an export of one book breaks that export's balances; what passes through breaks neither, and two accounts
+    alike in their common dealings each have such of their own (a shop's own guests, swept with the hour)."""
+    shared = sorted({leg.clock[1] for leg in alike})
+
+    def nets(legs):
+        # A row of the very instant of one both state may stand before or after it.
+        for place in (bisect_left, bisect_right):
+            sums = Counter()
+            for leg in legs:
+                sums[place(shared, leg.clock[1])] += leg.direction * leg.amount
+            yield from sums.values()
+
+    return all(only) and all(0 in nets(legs) for legs in only)
 
 
 def _nearest(outside, *, after):
@@ -638,7 +657,9 @@ def copies(left, right, *, bar=BAR, sourced=False):
 
     By either way, where one export holds rows of its own at the edge of the
     days both cover and the other goes on beyond them, the other has to go on
-    from there: two accounts may part one after the other.
+    from there: two accounts may part one after the other. And the two do not
+    each hold money alone that came and went between rows both state
+    (``_passed_through``).
 
     ``sourced``: the caller read the serials' own columns and vetoed bank
     numbers that differ. What twins remain need an independent balance proof
@@ -756,7 +777,7 @@ def copies(left, right, *, bar=BAR, sourced=False):
         """The verdict where no one order of both was found, and whether their own rows part them."""
         found = verdict("open", reason)
         # Rows alike without a balance keep their place in time and show nothing of what stood between them.
-        if not (_parted(together, only, beyond, inside=False)
+        if not (passed_through or _parted(together, only, beyond, inside=False)
                 or _parted([leg for leg in together if leg.balance is not None], only)):
             return found
         return found._replace(parted=True, detail=found.detail.replace(" book ", " parted book ", 1))
@@ -772,9 +793,10 @@ def copies(left, right, *, bar=BAR, sourced=False):
         return lacking
 
     together = [*held.elements(), *twins, *written, *(_fuller(one, other) for one, other in filled)]
+    passed_through = _passed_through(together, only)
     if differing:
         return verdict("open", "copy_serial_differs")
-    if _parted(together, only, beyond, inside=False):
+    if passed_through or _parted(together, only, beyond, inside=False):
         return unproved("copy_union_open")
     if twins and not numbered and level != "renumbered":
         return verdict("open", "copy_two_numberings")
