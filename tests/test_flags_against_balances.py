@@ -941,3 +941,20 @@ def test_purchases_alone_flagged_in_on_a_card_are_asked_about(client, make_case)
     rows = [[*row[:4], "进", *row[5:]] for row in _book(A, [("out", f"{n}.00", "") for n in (30, 57, 41, 60, 11)], start="5000.00", owed=True)]
     case_id, records = _read(client, make_case, rows, body=_csv(["信用卡账单明细"], [HEADERS, *rows]))
     assert _undecided(records) == [] and len(_money_flows(client, case_id)) == len(rows) and _asked(records)
+
+
+@pytest.mark.parametrize("title,flag,moves", [
+    # Fourteen purchases rightly 出 and one repayment, or the other way round, on a card's bill.
+    ("信用卡账单明细", "出", (300, 57, 41, -200, 60, 11, 25, 130, 19, 72, 88, 14, 9, 33, 47)),
+    ("信用卡账单明细", "进", (-300, -57, -41, 200, -60, -11, -25, -130, -19, -72, -88, -14, -9, -33, -47)),
+    # A title no reader takes for a card's bill, or none: one row alone falls where the flag says 进.
+    ("信用卡历史账单查询结果", "进", (300, 57, 41, -200, 60, 11, 25, 130, 19, 72, 88)),
+    ("", "进", (300, 57, 41, -200, 60, 11, 25, 130, 19, 72, 88)), ("", "出", (-300, -57, -41, 200, -60, -11, -25, -130, -19))])
+def test_one_row_against_a_constant_flag_is_never_silent(client, make_case, title, flag, moves):
+    balance, rows = Decimal(5000), []
+    for number, move in enumerate(moves):
+        balance += move
+        rows.append([f"2030-01-{number + 1:02d} 09:00:00", A, B, f"{abs(move)}.00", flag, f"{balance:.2f}", "CNY", ""])
+    case_id, records = _read(client, make_case, rows, body=_csv([title], [HEADERS, *rows]) if title else None)
+    assert _undecided(records) == [] and _asked(records) == [3 + 3 if title else 3 + 2]
+    assert len(_money_flows(client, case_id)) == len(rows)

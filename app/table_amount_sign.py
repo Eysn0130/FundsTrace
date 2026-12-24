@@ -1880,13 +1880,14 @@ def flag_outcomes(books, proven, paired):
         agreed = Counter(chain_direction(fact, proven)[0] == fact["flag"] for fact in ledger if _plain_flag(fact)
                          and not fact.get("reversal") and not fact["refund"] and chain_direction(fact, proven)[0])
         constant, turned = verdict in CONSTANT, 0
-        # One flag on every row and too few amounts to say why the balances fall: as written, and asked about once.
-        # Rows whose order is open are no proof (against), but three of them are enough to ask.
-        debt = (verdict not in CONSTANT and any(fact.get("card_named") for fact in ledger)
-                and _titled_debt(ledger, _balance_meaning(ledger, moved)[0]))
+        # One flag on every row and too little to say why a balance moves the other way: as written, and asked about
+        # once. A row whose order is open is no proof (against), but enough to ask.
+        debt = verdict in {"owing", "unshown"} or (
+            verdict not in CONSTANT and any(fact.get("card_named") for fact in ledger)
+            and _titled_debt(ledger, _balance_meaning(ledger, moved)[0]))
         contra = {fact["row"] for fact in ledger if _plain_flag(fact) and not fact.get("reversal") and not fact["refund"]
                   and moved.get(fact["row"]) == {fact["flag"] if debt else _turned(fact["flag"])}}
-        kept = ((verdict in {"rows", "stand"} or verdict == "question" and not against) and len(contra) >= 3
+        kept = ((verdict in {"rows", "stand", "owing", "unshown"} or verdict == "question" and not against) and contra
                 and len({fact["flag"] for fact in ledger if fact["flag"]}) == 1)
         for fact in ledger:
             key = fact["path"], fact["row"]
