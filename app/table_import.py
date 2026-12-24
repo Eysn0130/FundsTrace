@@ -5807,7 +5807,7 @@ def xlsx_member_digest(workbook_digest, index, title):
 
 
 def archive_workbook_path(member_path):
-    worksheet = re.fullmatch(r"(.+\.(?:xls|xlsx|xlsm|et|html?|docx))/worksheets/[0-9]{4}", member_path, re.IGNORECASE)
+    worksheet = re.fullmatch(r"(.+\.(?:xls|xlsx|xlsm|et|html?|docx|pdf))/worksheets/[0-9]{4}", member_path, re.IGNORECASE)
     return worksheet[1] if worksheet else None
 
 
@@ -12161,8 +12161,9 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
 
     The reading is for a new or re-made ordinary preview and the sessions it
     prepared. Trial, confirmed-layout and archive parses keep their own rules.
-    ``_pdf``: a text PDF alone is read as its tables, whose rows then answer to
-    the page's own balances and totals (pdf_ledger); an archive member is not.
+    ``_pdf``: a text PDF is read as its tables, whose rows then answer to the
+    page's own balances and totals (pdf_ledger); an archive session that did
+    not record a member as such never reads it so.
     """
     pdf_raw = _pdf_original(source, options["suffix"]) if _pdf else None
     profile = options.get("profile") or (TIME_ROLE_XLS_PROFILE if options["suffix"].lower() == ".xls" else PROFILE)
