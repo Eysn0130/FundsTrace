@@ -4,11 +4,12 @@ A worksheet holds 1,048,576 rows and a cell 32,767 characters. pandas refuses a 
 openpyxl cuts a longer cell without a word. Here a longer table continues on further sheets, each with the
 heading, and a longer cell keeps its beginning and points to a sheet that holds the whole text.
 """
+import contextlib
+import os
 import re
 
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
-from openpyxl.styles import Alignment, Border, Font, Side
 from openpyxl.utils import get_column_letter
 
 import pandas as pd
@@ -18,12 +19,12 @@ MAX_CELL = 32_767      # UTF-16 code units, as Excel counts them
 LONG_TEXT_SHEET = "超长内容"
 _CONTINUED = f"……（未完，全文见工作表「{LONG_TEXT_SHEET}」）"
 _LONG_TEXT_COLUMNS = ["工作表", "单元格", "列名", "段号", "内容"]
-_EDGE = Side(style="thin")
 
 
-# XML has no room for these control characters; the format spells one _xHHHH_, and so a literal _xHHHH_ with its
-# first underscore spelled out.
-_SPELLED = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]|_(?=x[0-9A-Fa-f]{4}_)")
+# XML has no room for these characters; the format spells one _xHHHH_, and so text already reading _xHHHH_ (or made
+# to by the spelling that follows it) with its first underscore spelled out.
+_UNWRITABLE = r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]"
+_SPELLED = re.compile(_UNWRITABLE + r"|_(?=x[0-9A-Fa-f]{4}(?:_|" + _UNWRITABLE + "))")
 _UNIT = re.compile(r"_x[0-9A-Fa-f]{4}_|.", re.DOTALL)
 
 
@@ -61,8 +62,23 @@ class TableWorkbook:
         return self
 
     def __exit__(self, kind, error, trace):
-        if kind is None:
-            self._save()
+        try:
+            if kind is None:
+                self._save()
+        finally:
+            self._discard()
+
+    def _discard(self):
+        """Remove the row files a failed export would otherwise leave behind; a finished one has none."""
+        for sheet in self._book.worksheets:
+            writer = sheet._writer
+            if writer is None or not os.path.exists(writer.out):
+                continue
+            # Closed first: Windows does not delete an open file.
+            for part in (sheet._rows, writer):
+                with contextlib.suppress(Exception):
+                    part.close()
+            writer.cleanup()
 
     def add(self, frame, name, *, spelled=False):
         """Write ``frame`` under ``name``; return the names of the sheets it took."""
@@ -75,7 +91,7 @@ class TableWorkbook:
             # A sheet written row by row otherwise leaves its extent out, and streaming readers go by it.
             extent = f"A1:{get_column_letter(max(len(columns), 1))}{min(len(frame) - start, size) + 1}"
             sheet.calculate_dimension = lambda extent=extent: extent
-            sheet.append([self._heading(sheet, column) for column in columns])
+            sheet.append([self._text(sheet, str(column)) for column in columns])
             for number, row in enumerate(frame.iloc[start:start + size].itertuples(index=False, name=None), 2):
                 sheet.append([self._cell(sheet, value, title, number, column, columns, spelled)
                               for column, value in enumerate(row, 1)])
@@ -88,11 +104,11 @@ class TableWorkbook:
         self._book.save(self._stream)
 
     @staticmethod
-    def _heading(sheet, value):
-        cell = WriteOnlyCell(sheet, str(value))
+    def _text(sheet, value):
+        # openpyxl otherwise interprets user strings beginning '=' as formulas
+        # (and strings such as '#N/A' as errors). Preserve their literal value.
+        cell = WriteOnlyCell(sheet, value)
         cell.data_type = "s"
-        cell.font, cell.alignment = Font(bold=True), Alignment(horizontal="center", vertical="top")
-        cell.border = Border(left=_EDGE, right=_EDGE, top=_EDGE, bottom=_EDGE)
         return cell
 
     def _cell(self, sheet, value, title, row, column, columns, spelled):
@@ -105,8 +121,4 @@ class TableWorkbook:
             self._long += [(title, f"{get_column_letter(column)}{row}", str(columns[column - 1]), index, piece)
                            for index, piece in enumerate(_pieces(value, MAX_CELL), 1)]
             value = next(_pieces(value, MAX_CELL - _units(_CONTINUED))) + _CONTINUED
-        # openpyxl otherwise interprets user strings beginning '=' as formulas
-        # (and strings such as '#N/A' as errors). Preserve their literal value.
-        cell = WriteOnlyCell(sheet, value)
-        cell.data_type = "s"
-        return cell
+        return self._text(sheet, value)

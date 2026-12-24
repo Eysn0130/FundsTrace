@@ -1,5 +1,6 @@
 """The tracked-flow workbook keeps every row and every character past the limits of one sheet and one cell."""
 import io
+import tempfile
 
 import openpyxl
 import pandas as pd
@@ -57,13 +58,36 @@ def test_a_long_or_control_character_summary_is_exported_whole(client, make_case
     assert unescape(second["摘要"]) == "SYN\x07x_x0041_"
 
 
-@pytest.mark.parametrize("text", ["𠮷" * 20_000, "a\x01" * 20_000, "_x0041_" * 9_000, "=1+1" * 10_000])
+@pytest.mark.parametrize("text", ["𠮷" * 20_000, "a\x01" * 20_000, "_x0041_" * 9_000, "=1+1" * 10_000,
+                                  "_x0041\x07" * 9_000, "\uffff\ufffe" * 9_000])
 def test_pieces_fit_a_cell_and_join_to_the_whole(text):
     _, book = _written(pd.DataFrame({"文": [text]}))
     pieces = [row["内容"] for row in records(book[workbook_export.LONG_TEXT_SHEET])]
     assert all(len(piece.encode("utf-16-le")) // 2 <= workbook_export.MAX_CELL for piece in pieces)
     assert "".join(map(unescape, pieces)) == text
     assert book["表"]["A2"].data_type == "s"
+
+
+@pytest.mark.parametrize("text", ["_x0041\x07B", "A\uffffB", "A\ufffeB", "_x0041_", "__x0041__", "=1\n2", "#N/A"])
+def test_any_text_reads_back_as_written(text):
+    _, book = _written(pd.DataFrame({"文": [text]}))
+    assert unescape(book["表"]["A2"].value) == text
+
+
+class _Full(io.BytesIO):
+    def write(self, _data):
+        raise OSError("SYN no space")
+
+
+@pytest.mark.parametrize("stream, row", [(io.BytesIO(), [object()]), (_Full(), ["SYN"])])
+def test_a_failed_export_leaves_no_rows_on_disk(tmp_path, monkeypatch, stream, row):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    with pytest.raises((ValueError, OSError)):
+        with workbook_export.TableWorkbook(stream) as book:
+            book.add(pd.DataFrame({"文": ["SYN"]}), "一")
+            assert list(tmp_path.iterdir())
+            book.add(pd.DataFrame({"文": row}), "二")
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_text_that_just_fits_stays_in_its_cell():
