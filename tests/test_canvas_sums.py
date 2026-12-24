@@ -641,13 +641,60 @@ def test_one_account_of_two_files_pays_and_is_paid_back(client, make_case, numbe
         case_database.release(cid)
 
 
+A, B, C = ("6222000000000011", "周测试"), ("6222000000000022", "孙丙"), ("6222000000000033", "吴合成")
+
+
+@pytest.mark.parametrize("rows,pairs", [
+    # Paid and paid back: two records and one pair, told from the side that paid first.
+    ([(A, B, "05", "500.00"), (B, A, "09", "500.00"), (A, B, "10", "70.00"), (B, A, "11", "71.00")], [("周测试 付给 孙丙", "孙丙 付给 周测试")]),
+    # Passed on is out and in of one account as well, which is what an own ledger shows of it.
+    ([(A, B, "05", "500.00"), (B, C, "09", "500.00")], [("孙丙 付给 吴合成", "周测试 付给 孙丙")]),
+    ([(A, B, "05", "500.00"), (A, C, "09", "500.00")], []), ([(A, B, "05", "500.00"), (C, B, "09", "500.00")], []),
+    # By name alone it may be someone else of that name.
+    ([(("", "钱乙"), ("", "孙丙"), "05", "500.00"), (("", "孙丙"), ("", "钱乙"), "09", "500.00")], [("钱乙 付给 孙丙", "孙丙 付给 钱乙")])])
+def test_a_table_of_payer_and_payee_shows_what_came_back(client, make_case, rows, pairs):
+    cid = ends_only(client, make_case, [[f"2026-02-{day} 10:00:00", *payer, *payee, amount, "CNY", "往来"] for payer, payee, day, amount in rows])
+    try:
+        text = asker(cid)(by="同额往返")
+        shown = [line.strip("| ").split(" | ") for line in text.splitlines() if line.startswith("| CNY")]
+        assert [(line[2], line[4]) for line in shown] == pairs, text
+        if pairs:
+            assert f"同一账户付出又收进相同金额的，有 {len(pairs)} 对。" in text and ("按户名" in text) is (not rows[0][0][0]), text
+        else:
+            assert "没有同一账户一出一入" in text, text
+        if len(rows) == 4:
+            assert "有 1 对" in asker(cid)(by="同额往返", party="孙丙") and "有 1 对" in asker(cid)(by="同额往返", payer="周测试", payee="孙丙")
+    finally:
+        case_database.release(cid)
+
+
+def test_an_own_ledger_and_a_table_of_payer_and_payee_show_one_pair(client, make_case):
+    """What the own account paid is in its ledger, what came back in the other table alone; then in both, as one payment."""
+    from test_card_ledger_direction import _csv, _import
+    cid = load(client, make_case, [(LIN, "2026-02-05 10:00:00", LIN, B, "500.00", "CNY")])
+    head = ["交易时间", "付款账号", "付款人名称", "收款账号", "收款人名称", "交易金额", "币种", "摘要"]
+    _import(client, cid, "ends.csv", _csv(head, [["2026-02-09 10:00:00", *B, *LIN, "500.00", "CNY", "往来"]]))
+    try:
+        text = asker(cid)(by="同额往返")
+        assert "同一本方账户付出又收进相同金额的，有 1 对。" in text and "| 林合成 付给 孙丙 |" in text, text
+        case_database.release(cid)
+        _import(client, cid, "again.csv", _csv(head, [["2026-02-05 10:00:00", *LIN, *B, "500.00", "CNY", "往来"]]))
+        paid = [row["id"] for row in db.q("select id from flows where case_id=? and trade_time<'2026-02-06'", [cid])]
+        db.x("delete from event_members where case_id=?", [cid])
+        db.x("insert into resolved_events(case_id,event_id,payer_account,payee_account,amount,currency) values (?,'SYN-ONE',?,?,500,'CNY')", [cid, LIN[0], B[0]])
+        db.x("insert into event_members(case_id,flow_id,event_id,status,reason) select ?,unnest(?::bigint[]),'SYN-ONE','confirmed','synthetic'", [cid, paid])
+        assert len(paid) == 2 and "有 1 对。" in asker(cid)(by="同额往返")
+    finally:
+        case_database.release(cid)
+
+
 def test_what_goes_out_of_one_account_and_into_another_did_not_come_back(client, make_case):
     """Neither row writes an own account: the two are not one account's for that."""
     cid = ends_only(client, make_case, [
         ["2026-02-05 10:00:00", "", "钱乙", "6222000000000022", "孙丙", "500.00", "CNY", "借款"],
         ["2026-02-09 10:00:00", "6222000000000033", "周测试", "", "林合成", "500.00", "CNY", "还款"]])
     try:
-        assert "没有同一本方账户一出一入" in asker(cid)(by="同额往返")
+        assert "没有同一账户一出一入" in asker(cid)(by="同额往返")
     finally:
         case_database.release(cid)
     # The same two in the ledger of one account did.
