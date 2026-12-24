@@ -2563,7 +2563,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                     # Keep no second chunk buffer through member interpretation.
                     chunks.clear()
                     import_progress.next_member(0 if depth else size)
-                    as_pdf = (member_isolation and suffix in {".pdf", ".xls"} and pdf_tables.is_pdf(payload)
+                    as_pdf = (member_isolation and not metadata and suffix in {".pdf", ".xls"} and pdf_tables.is_pdf(payload)
                               and not (pdf_member_observations or trial_members))
                     if as_pdf:
                         # A text PDF is read as its tables, as the same file alone. A session

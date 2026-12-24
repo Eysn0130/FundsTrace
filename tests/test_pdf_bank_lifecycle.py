@@ -12,8 +12,10 @@ import pytest
 from app import case_packages, pdf_glyphs, pdf_tables, table_archive
 from app.services import imports, upgrade_reread
 from pdf_forms import Page, document
+from test_api_v1 import poll
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
+from test_import_auto_resume import idle_thread
 from test_intake_formats import biff_bytes
 from test_intake_resilience import directory
 from test_pdf_bank_import import OTHER, entries, plain_list, signed_grid, split_book
@@ -135,7 +137,7 @@ def packed(route, members):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         for name, raw in members:
-            archive.writestr(name, raw)
+            archive.writestr(zipfile.ZipInfo(name), raw)  # The same bytes whenever it is packed.
     return "资料.zip", buffer.getvalue()
 
 
@@ -363,18 +365,45 @@ def test_archives_sharing_one_pdf_do_not_hold_up_the_rest_of_the_case(client, da
     assert facts(database, cid) == before
 
 
-def test_an_archive_registered_twice_waits_for_the_user_to_keep_one(client, database, make_case, monkeypatch):
+def test_an_archive_registered_twice_is_read_again_together(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic archive registered twice")
-    members = [("交易.csv", CSV), ("流水.pdf", ledger_bytes())]
-    first, second = (former_import(client, cid, monkeypatch, "zip", members)["import_id"] for _copy in range(2))
+    for _copy in range(2):
+        former_import(client, cid, monkeypatch, "zip", [("交易.csv", CSV), ("流水.pdf", ledger_bytes())])
     before = facts(database, cid)
-    upgrade_reread.run_pending()
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     state = reread_state(client, cid)
-    assert {item["source_id"]: item["reason"] for item in state["needs_review"]} == dict.fromkeys((first, second), "evidence_context_overlap")
-    assert state["state"] == "none" and facts(database, cid) == before
-    batch = database.q_raw("select batch_id from import_source_operations where source_id=?", [second])[0]["batch_id"]
-    withdrawn = client.delete(f"/api/v1/cases/{cid}/sources/{second}/operation", params={"expected_batch_id": batch})
-    assert withdrawn.status_code == 200, withdrawn.text
-    view = client.post(f"/api/v1/cases/{cid}/reread/sources/{first}/preview")
-    assert view.status_code == 200, view.text
-    assert complete(client, cid, view.json())["stage"] == "done" and len(facts(database, cid)) == 21
+    assert len(facts(database, cid)) == 21 and not state["needs_review"], state
+    client.post(f"/api/v1/cases/{cid}/reread/revert", json={"expected_revision": state["revert_revision"]}).raise_for_status()
+    assert facts(database, cid) == before
+
+
+@pytest.mark.parametrize("name", ["__MACOSX/s.pdf", "._s.pdf", "sub/._s.xls"])
+def test_a_pdf_among_system_files_never_holds_up_its_archive(client, database, make_case, monkeypatch, name):
+    cid = make_case("Synthetic system files")
+    members = [("交易.csv", CSV), (name, ledger_bytes())]
+    job = complete(client, cid, member_preview(client, cid, "zip", members))
+    assert job["stage"] == "done" and job["result"]["ok"] == 1, job
+    former = make_case("Synthetic system files of the former reading")
+    former_import(client, former, monkeypatch, "zip", members)
+    former_import(client, former, monkeypatch, "zip", [("另.csv", CSV.replace(b"5.11", b"6.22")), ("流水.pdf", ledger_bytes())])
+    upgrade_reread.run_pending()
+    assert not reread_state(client, former)["needs_review"] and len(facts(database, former)) == 22
+
+
+@pytest.mark.parametrize("updated", [False, True])
+def test_an_interrupted_import_redone_while_its_pdf_stalls_writes_nothing(client, database, make_case, monkeypatch, updated):
+    cid = make_case("Synthetic stalled redo")
+    view = member_preview(client, cid, "zip", [("交易.csv", CSV), ("流水.pdf", ledger_bytes())])
+    with monkeypatch.context() as patch:
+        patch.setattr(imports.threading, "Thread", idle_thread)
+        client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/commit",
+                    json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}).raise_for_status()
+    database.x("update import_sessions set owner_token='previous-process' where import_id=?", [view["import_id"]])
+    if updated:
+        monkeypatch.setattr(imports, "code_identity", lambda: "synthetic-other-program")
+    with interrupted(monkeypatch, pdf_glyphs.STALLED):
+        assert imports.recover_interrupted() == {"recovered": 0, "resumed": 1}
+        job = poll(client, cid, view["import_id"])
+    assert (job["stage"], job["error_code"]) == ("error", "pdf_read_interrupted") and not facts(database, cid)
+    job = complete(client, cid, again(client, cid, view))
+    assert job["stage"] == "done" and job["result"]["ok"] == 21, job

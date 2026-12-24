@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 
-from .. import analysis_snapshot, db, diagnostics, pdf_glyphs
+from .. import analysis_snapshot, db, diagnostics
 from .cases import ServiceError
 
 # The interpretation generation. Every change to how a registered original is
@@ -1126,7 +1126,7 @@ def _prepare(case_id, old, replacing, budget):
     try:
         imports.share_original(old, new_id)
         kept = json.loads(db.q_raw("select request_json from import_sessions where import_id=?", [new_id])[0]["request_json"] or "{}")
-        if pdf_glyphs.PASSING & {*(kept.get(imports._PDF_MEMBERS) or {}).values()}:
+        if imports.pdf_cut_short(kept):
             # A PDF was not read to its end this time: never settled as this generation's reading.
             raise ServiceError(409, imports.PDF_INTERRUPTED, imports._errors[imports.PDF_INTERRUPTED])
         if (preview.get("automatic") is not True or preview.get("mode") != frozen.get("mode")
@@ -1308,8 +1308,16 @@ def _withdraw_originals(case_id, batches, *, serial=False):
     return defer_events
 
 
-def reread_case(case_id, left=None):
-    """Re-read one case; returns ``current``, ``unchanged``, ``waiting``, ``review``, ``deferred`` or ``failed``.
+def reread_case(case_id):
+    """Re-read one case; returns ``current``, ``unchanged``, ``waiting``, ``review``, ``deferred`` or ``failed``."""
+    left = {}
+    while isinstance(outcome := _reread_pass(case_id, left), _Refused):
+        left[outcome.args[0]] = outcome.args[1]
+    return outcome
+
+
+def _reread_pass(case_id, left):
+    """One read and write of a case, as ``reread_case``, or the ``_Refused`` original it met.
 
     ``left``: {source: reason} the write of an earlier pass refused; they are listed and the rest is read.
 
@@ -1354,11 +1362,20 @@ def reread_case(case_id, left=None):
     budget = [0 if low_memory else _PARSED_RECORDS]
     try:
         for done, old in enumerate(sources, 1):
-            if reason := (left or {}).get(old["import_id"]):
+            if reason := left.get(old["import_id"]):
                 skipped.append(_review_item(old, reason))
                 continue
+            itself = frozenset({old["import_id"]})
+            copies = frozenset(source["import_id"] for source in sources if source["import_id"] not in left
+                               and (source["sha256"], source["size_bytes"]) == (old["sha256"], old["size_bytes"]))
             try:
-                prepared.append((old, *_prepare(case_id, old, frozenset({old["import_id"]}), budget)))
+                try:
+                    prepared.append((old, *_prepare(case_id, old, itself, budget)))
+                except ServiceError as error:
+                    if error.code not in _REFUSALS or copies == itself:
+                        raise
+                    # Registrations of one original refuse each other's former reading: they are replaced together.
+                    prepared.append((old, *_prepare(case_id, old, copies, budget)))
             except ServiceError as error:
                 skipped.append(_review_item(old, error.code))
             with db.transaction():
@@ -1493,7 +1510,7 @@ def reread_case(case_id, left=None):
             if not restoring:
                 _set(case_id, staging_dir=None, state=previous.get("state") or "pending", attempts=previous.get("attempts") or 0)
         _drain_folders()
-        return reread_case(case_id, {**(left or {}), refused.args[0]: refused.args[1]})
+        return _Refused(*refused.args)  # Without its traceback, which holds what this pass parsed.
     except _Moved:
         _discard(prepared, staging)
         with db.transaction():

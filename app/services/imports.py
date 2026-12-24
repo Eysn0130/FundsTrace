@@ -141,7 +141,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
            pdf_tables.REPREVIEW: pdf_tables.REPREVIEW_MESSAGE,
-           PDF_INTERRUPTED: "有 PDF 这次没有读完，与预览时不同，本次未写入任何资金。请重新预览后再确认。",
+           PDF_INTERRUPTED: "有 PDF 这次没有读完或读出的结果与预览时不同，本次未写入任何资金。请重新预览后再确认。",
            long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
            unit_statement_reading.REPREVIEW: unit_statement_reading.REPREVIEW_MESSAGE,
            identity_reading.REPREVIEW: identity_reading.REPREVIEW_MESSAGE,
@@ -3545,12 +3545,18 @@ def _remember_member_readings(request, parsed):
             request[key] = plan[key]
 
 
+def pdf_cut_short(request):
+    """Whether a preview left a PDF member out because it was not read to its end this time."""
+    return bool(pdf_glyphs.PASSING & {*(request.get(_PDF_MEMBERS) or {}).values()})
+
+
 def _require_previewed_pdfs(request, plan):
     """Refuse to write where a PDF member is not read as the preview showed it."""
     before, now = request.get(_PDF_MEMBERS) or {}, (plan or {}).get(_PDF_MEMBERS) or {}
     if now == before and table_archive.PDF_MEMBER_KEPT not in now.values():
         return
-    code = PDF_INTERRUPTED if pdf_glyphs.PASSING & {*before.values(), *now.values()} else pdf_tables.REPREVIEW
+    kept = table_archive.PDF_MEMBER_KEPT in now.values() or before.keys() != now.keys()
+    code = pdf_tables.REPREVIEW if kept else PDF_INTERRUPTED
     raise ServiceError(409, code, _errors[code])
 
 
@@ -5935,6 +5941,11 @@ def _commit_after_update(case_id, import_id, surface, frozen):
                 raise _NotRedone()
             # The interrupted session takes the new preview's state, as a preview again by the user would.
             taken = {key: value for key, value in json.loads(new["request_json"] or "{}").items() if key != _REDO_PROBE_OF}
+            confirmed, now_read = frozen.get(_PDF_MEMBERS) or {}, taken.get(_PDF_MEMBERS) or {}
+            if pdf_cut_short(taken) or any(reading.startswith("pdf-") and not now_read.get(path, "").startswith("pdf-")
+                                           for path, reading in confirmed.items()):
+                # The user confirmed more than this preview read.
+                raise ServiceError(409, PDF_INTERRUPTED, _errors[PDF_INTERRUPTED])
             if replaced:
                 # A failed check rolls this temporary manifest back before
                 # deferred revocation runs. Match the original acceptance.
@@ -5965,7 +5976,7 @@ def _commit_after_update(case_id, import_id, surface, frozen):
         return _leave_interrupted(import_id)
     except ServiceError as error:
         code = _replacement_read_error(frozen, error.code)
-        if code or error.code in ("ready_evidence_unavailable", "reread_source_changed"):
+        if code or error.code in ("ready_evidence_unavailable", "reread_source_changed", PDF_INTERRUPTED):
             return _leave_interrupted(import_id, code or error.code)
         return _leave_interrupted(import_id)
     finally:
