@@ -4045,6 +4045,7 @@ def _cell_kind(text):
 
 # A column that says whether, which way or in what unit a transaction counts.
 _TELLS_HOW_TO_TAKE = re.compile(r"状态|结果|标[志识记]|是否|冲|撤|单位|方向|借贷|收付")
+_NUMBER_HEADING = re.compile(r"号(?!.*名)|电话|手机|证件|代码|柜员|终端|(?:id|no\.?)\s*$", re.I)
 _FEE_OR_MONEY = re.compile(_MONEY_WORD.pattern + r"|费用?$")
 
 
@@ -4054,20 +4055,20 @@ def _same_number(left, right):
 
 
 def _balance_joins(earlier, later, money, balances):
-    """Whose amount the balances of two records in a row differ by: "later", "earlier", "" for neither, None where either writes none.
+    """Whose amount the balances of two records in a row differ by: "later", "earlier", "both", "" for neither, None where either writes none.
 
     Oldest first by the later one's amount; newest first by the earlier one's,
     which says nothing of the later record's own amount."""
     def numbers(row, columns):
-        texts = (unicodedata.normalize("NFKC", row[column]).strip().replace(",", "") for column in columns)
+        texts = (unicodedata.normalize("NFKC", row[column]).strip().replace(",", "") for column in columns if column < len(row))
         return [Decimal(text) for text in texts if _cell_kind(text) in {"decimal", "digits", "number"}]
     before, after = numbers(earlier, balances), numbers(later, balances)
     if len(before) != 1 or len(after) != 1 or not money:
         return None
     step = abs(after[0] - before[0])
-    if step and step in map(abs, numbers(later, money)):
-        return "later"
-    return "earlier" if step and max(money) < min(balances) and step in map(abs, numbers(earlier, money)) else ""
+    own = bool(step) and step in map(abs, numbers(later, money))
+    other = bool(step) and max(money) < min(balances) and step in map(abs, numbers(earlier, money))
+    return "both" if own and other else "later" if own else "earlier" if other else ""
 
 
 def _whole_last_cell(row, column, above, candidates, *, joined):
@@ -4083,7 +4084,7 @@ def _whole_last_cell(row, column, above, candidates, *, joined):
         return bool(_TRADE_DATED_SECONDS.search(text) or _TRADE_SECOND_CLOCK.fullmatch(text)) and len(text) in map(len, written)
     if fields & {"balance", "amount", "income_amt", "expense_amt"}:
         cents = re.compile(r"[+-]?[0-9][0-9,]*\.[0-9]{2}")
-        return (joined == "later" or bool(joined) and "balance" in fields
+        return (joined in {"later", "both"} or bool(joined) and "balance" in fields
                 or all(cents.fullmatch(value) for value in (text, *written)))
     return text in written and not any(value != text and value.startswith(text) for value in written)
 
@@ -4124,7 +4125,8 @@ def _cut_tail(rows, start, last, candidates, *, ended):
 
     def columns(fields):
         return {item["index"] for field in fields for item in candidates.get(field, ()) if "index" in item}
-    entry, placed = columns(_ENTRY_FIELDS), columns(_PLACED_FIELDS)
+    statuses = {column for column, _ in _status_columns(rows[start])}
+    entry, placed = columns(_ENTRY_FIELDS) | statuses, columns(_PLACED_FIELDS) | statuses
     parties = columns(("counter_account", "counter_card"))
     accounts = parties | columns(("self_account", "self_card", "payer_account", "payee_account"))
     currencies = columns(("currency",)) | {column for column, cell in enumerate(rows[start]) if _CURRENCY_HEADING_LIKE.search(cell)}
@@ -4147,11 +4149,14 @@ def _cut_tail(rows, start, last, candidates, *, ended):
     joined = [_balance_joins(earlier, later, money, balances) for earlier, later in zip(above, [*above[1:], row])]
     # A balance moved by this record's own amount stands where it was written, and so does all to its left.
     # Newest first it is moved by the amount of the row above: this amount is then
-    # one written as those above, and nothing lost may tell how to take it.
-    own = bool(joined) and joined[-1] == "later" and "earlier" not in joined
+    # one written as those above, and nothing lost may tell how to take it. The
+    # balances are those of one account: the one the row above writes.
+    own = bool(joined) and joined[-1] in {"later", "both"} and "earlier" not in joined
+    oldest_first = own and "later" in joined
+    selves = columns(("self_account", "self_card"))
     shown = bool(joined and joined[-1]) and max(money) < min(balances) and all(
-        row[column].strip() in {other[column].strip() for other in above}
-        for column in entry - times - columns(("currency",)) if min(balances) < column < len(row)) and (own or not any(
+        row[column].strip() in ({above[-1][column].strip()} if column in selves else {other[column].strip() for other in above})
+        for column in entry - times - columns(("currency",)) if min(balances) < column < len(row)) and (oldest_first or not any(
             column in entry or _TELLS_HOW_TO_TAKE.search(rows[start][column]) and any(other[column].strip() for other in full)
             for column in range(len(row), width)))
     if max(entry) >= len(row) and not shown or not (shown or row[-1].strip()):
@@ -4166,11 +4171,11 @@ def _cut_tail(rows, start, last, candidates, *, ended):
            for column, cell in enumerate(rows[start]) if _norm(cell) in BOOKED_AMOUNT_HEADINGS):
         return 0, {}
     for balance in balances:
-        if any(_same_number(row[column], row[balance]) for column in range(balance)):
-            # Another balance written to the right may have moved here, and the balance to the left.
+        if any(_same_number(row[column], other[balance]) for column in range(balance) for other in (row, *above[-1:])):
+            # Another number written to the right may have moved here, and the balance to the left.
             if any(_cell_kind(other[column]) in {"decimal", "digits"}
                    and (column >= len(row) or row_kinds[column] not in {"decimal", "digits"}
-                        or _same_number(other[column], other[balance]) and not _same_number(row[column], row[balance]))
+                        or not _same_number(row[column], row[balance]))
                    for other in entries for column in range(balance + 1, width) if column not in placed):
                 return 0, {}
     for column, kind in enumerate(row_kinds):
@@ -4216,11 +4221,13 @@ def _cut_tail(rows, start, last, candidates, *, ended):
         if column in entry or column in balances:
             return 0, {}
         untaken[column] = "cut"
-    # A serial or telephone number written further right may have moved into the account's place.
+    # A serial or telephone number of a column further right may have moved into the account's place.
+    named = parties | columns(("counter_name", "self_name", "payer_name", "payee_name"))
     for column in parties - set(untaken):
         if (column < len(row) and row[column].strip() and row[column].strip() not in {other[column].strip() for other in above}
-                and any(_cell_kind(other[right]) == row_kinds[column] for other in entries
-                        for right in range(column + 1, width) if right not in parties)):
+                and any(_NUMBER_HEADING.search(rows[start][right]) or any(_cell_kind(other[right]) == row_kinds[column] for other in entries)
+                        # A cell moves no further than the row lost cells.
+                        for right in range(column + 1, min(width, column + 1 + width - len(row))) if right not in named)):
             untaken[column] = "moved"
     return width - len(row), untaken
 

@@ -410,6 +410,21 @@ HELD = {
         [*WHOLE, "摘要", "备注"], [*_with(OLDEST_FIRST, ["转存", ""], ["消费", "甲"]), [*WHOLE, "摘要", "币种"],
                                    ["2024-01-05", OWN, "贷", "5000.00", "5000.00", "转存", "美元"]],
         ["2024-01-06", OWN, "借", "100.00", "4900.00", "转存"]),
+    "newest first, an amount lost beside a frozen part": (
+        [*WHOLE, "可用余额", "手续费", "备注"], _with(NEWEST_FIRST, ["750.00", "", ""], ["800.00", "", ""]),
+        [*NEWEST_LAST[:3], "800.00", "800.00", "0.50"]),
+    "newest first, the status lost where every amount is the same": (
+        [*WHOLE, "摘要", "交易状态"], [["2024-01-05", OWN, "借", "100.00", "700.00", "消费", "成功"], ["2024-01-04", OWN, "借", "100.00", "800.00", "消费", "成功"]],
+        ["2024-01-03", OWN, "借", "100.00", "900.00", "消费"]),
+    "newest first, a blank in the result's place": (
+        [*WHOLE, "交易结果", "摘要", "备注"], _with(NEWEST_FIRST, ["成功", "转存", ""], ["成功", "消费", ""]), [*NEWEST_LAST, "", "季度"]),
+    "an unmoved balance in the lost amount's place": (
+        [*WHOLE, "冻结金额", "可用余额", "柜员号", "摘要"], _with(OLDEST_FIRST, ["0.00", "1000.00", "10011", "转存"], ["0.00", "950.00", "10012", "消费"]),
+        ["2024-01-05", OWN, "借", "950.00", "0.00", "950.00", "10013", "转存"]),
+    "the counterparty, another own account, in the own one's place": (
+        ["交易日期", "借贷标志", "交易金额", "余额", "本方账号", "对方账号", "备注"],
+        [["2024-01-03", "贷", "300.00", "300.00", PARTY, OWN, ""], ["2024-01-04", "贷", "1000.00", "1000.00", OWN, PARTY, ""],
+         ["2024-01-05", "借", "100.00", "900.00", OWN, PARTY, ""]], ["2024-01-06", "借", "100.00", "800.00", PARTY]),
     "the status of a later region lost, newest first": (
         [*WHOLE, "摘要", "备注"], [*_with(OLDEST_FIRST, ["转存", ""], ["消费", "甲"]), [*WHOLE, "摘要", "交易状态"],
                                    *_with(NEWEST_FIRST, ["转存", "成功"], ["消费", "成功"])], [*NEWEST_LAST, "转存"])}
@@ -432,7 +447,8 @@ def test_a_balance_that_goes_on_never_books_what_moved_or_was_lost(case):
 
 @pytest.mark.parametrize("right,above,number", [
     ("交易流水号", ("8000000000000001", "8000000000000002"), "8000000000000003"),
-    ("对方行号", ("102100099996", "102100099996"), "102100099996"), ("联系电话", ("13800000000", "13800000001"), "13800000002")])
+    ("对方行号", ("102100099996", "102100099996"), "102100099996"), ("联系电话", ("13800000000", "13800000001"), "13800000002"),
+    ("手机号", ("", ""), "13800000002"), ("商户号", ("M001", "M002"), "105290012345678"), ("对方证件号", ("SYN-X", ""), "990000000000000036")])
 def test_a_number_written_further_right_is_no_counterparty_account(right, above, number):
     rows = _with(OLDEST_FIRST, [PARTY, above[0]], [PARTY, above[1]])
     record, booked_row = _last_record([*WHOLE, "对方账号", right], rows, [*OLDEST_LAST, number])
@@ -440,6 +456,17 @@ def test_a_number_written_further_right_is_no_counterparty_account(right, above,
     assert "可能是右边移来的" in json.dumps(record["details"], ensure_ascii=False)
     # An account written above in that column is that account.
     assert _last_record([*WHOLE, "对方账号", right], rows, [*OLDEST_LAST, PARTY])[1]["payee_account"] == PARTY
+
+
+@pytest.mark.parametrize("head,rows,last,cut", [
+    (["交易日期", "本方账号", "支出", "账户余额", "收入"], [["2024-01-03", OWN, "", "1000.00", "1000.00"], ["2024-01-04", OWN, "50.00", "950.00", ""]],
+     ["2024-01-05", OWN, "50.00", "900.00"], 1),
+    (["交易日期", "本方账号", "借贷标志", "账户余额", "交易金额", "摘要"], [["2024-01-03", OWN, "贷", "1000.00", "1000.00", ""], ["2024-01-04", OWN, "借", "950.00", "50.00", ""]],
+     ["2024-01-05", OWN, "借", "900.00"], 2)])
+def test_an_amount_right_of_the_balance_may_be_lost(client, make_case, head, rows, last, cut):
+    summary, *_ = read(client, make_case, tsv(head, *rows, last))
+    assert summary["accepted"] == 2 and held(summary) == {(4, "row_width")}
+    assert read(client, make_case, tsv(head, *rows, [*last, *["50.00", ""][-cut:]]))[0]["accepted"] == 3
 
 
 def test_an_account_that_begins_a_longer_one_is_not_known_whole():
