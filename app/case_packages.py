@@ -2285,10 +2285,14 @@ def _table_cancellation_flow(details, flow, policy):
                            and (basis == "none" and not stated
                                 or basis == "legacy_voucher_fallback" and stated
                                 and details["cancellation_reference_sha256"] != policy.hash_value(stated)))
+    # A row that prints a posting stated already is booked under the facts of that posting and names those it was not
+    # booked under (import_reprints.adopt). What it observed itself keeps its digests; it pairs nothing.
+    left = () if "cancellation_role" in details else (json.loads(details.get(
+        table_import.table_structure_reading.DETAIL_FIELD) or "{}").get("duplicate_support") or {}).get("not_adopted", ())
     if (details["cancellation_time"] != actual_time
             or details["cancellation_movement"] != "positive" and not signed_read
-            or details["cancellation_scope_sha256"] not in actual_scopes
-            or details["cancellation_reference_sha256"] != primary_reference and not unbound_placeholder):
+            or details["cancellation_scope_sha256"] not in actual_scopes and not {"self_account", "currency"} & set(left)
+            or details["cancellation_reference_sha256"] != primary_reference and not unbound_placeholder and "trade_no" not in left):
         _invalid("自动表格成员观察与保留流水事实不一致")
     if "cancellation_amount" not in details:
         return

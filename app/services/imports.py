@@ -980,7 +980,8 @@ def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excl
     fields = (*table_import.STORED_FLOW_FIELDS, "self_account", "self_name")
     def signature(row, default_currency=""):
         if settling:
-            return repr(_own_movement(row))
+            movement = _own_movement(row)
+            return repr(movement if movement[4] else _reading_facts(row))
         return (importer._row_key(row, default_currency=default_currency),
                 row.get("self_account") or "", row.get("self_name") or "")
     header_profiles = (table_archive.HEADER_PROFILE, table_archive.GUARDED_PROFILE, table_archive.PRECISE_PROFILE, table_archive.REFERENCE_ROLE_PROFILE, table_archive.OPTIONAL_REFERENCE_PROFILE, table_archive.TIME_ROLE_PROFILE, table_archive.ZONED_PROFILE, table_archive.SOURCE_CONTRACT_PROFILE, table_archive.SOURCE_TEXT_PROFILE, table_archive.BANK31_VARIANT_PROFILE, table_archive.SOURCE_LEDGER_PROFILE, table_archive.POSTING_PAIR_PROFILE, table_archive.AUXILIARY_SCOPE_PROFILE, table_archive.NATIVE_OBSERVATION_PROFILE, table_archive.UNORIENTED_PROFILE, table_archive.NATIVE31_PROFILE, table_archive.SOURCE_OBSERVATION_PROFILE, table_archive.AUXILIARY_ROWS_PROFILE, *table_archive.BANK_SOURCE_CSV_PROFILES)

@@ -164,8 +164,10 @@ def test_an_extra_occurrence_is_another_payment_and_a_different_summary_is_not(
         _assert_book(database, cid, 4 + more, "12.25" if more else "11.00")
 
 
-def test_an_independent_transaction_code_can_distinguish_a_reused_mapped_number(
+def test_an_independent_transaction_code_tells_no_posting_of_one_number_and_balance_apart(
         client, database, make_case, measured):
+    """Ruling of 2026-12-24 (07:50): own account, second, amount, side, transaction number and moving balance alike
+    are one posting, whatever another code beside them says."""
     case = make_case("SYN two numbers")
     lines = _data("交易流水号").decode().splitlines()
     raw = ("\n".join([lines[0] + ",交易唯一编码", *[f"{line},{n:06d}" for n, line in enumerate(lines[1:], 1)]])
@@ -174,8 +176,8 @@ def test_an_independent_transaction_code_can_distinguish_a_reused_mapped_number(
     _, restored = export_import(client, case)
     for cid in (case, restored):
         result = _complete(client, cid, preview(client, cid, raw.replace(b",000001", b",000101")))
-        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (1, 3, 0)
-        _assert_book(database, cid, 5, "12.25")
+        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (0, 4, 0)
+        _assert_book(database, cid, 4, "11.00")
 
 
 @pytest.mark.parametrize("same", [False, True])

@@ -91,7 +91,9 @@ def test_one_upload_of_two_overlapping_exports_reads_like_two_uploads(client, ma
     assert outcome(together) == outcome(apart) == ((3, [{"currency": "CNY", "amount": "60.06"}]), 3)
 
 
-def test_a_standalone_original_that_no_longer_decodes_names_the_hold(client, database, make_case, monkeypatch):
+def test_a_standalone_original_that_no_longer_decodes_holds_no_money_back(client, database, make_case, monkeypatch):
+    """Ruling of 2026-12-24: rows are never held whole for want of a comparison. The facts both tables write are one,
+    a remark only one of them has contradicts nothing, and they count once."""
     from app.services import import_posting_overlap
     case = make_case()
     send(client, case, "alone", [("a.csv", export(ROWS[:3], numbered=False))])
@@ -100,6 +102,7 @@ def test_a_standalone_original_that_no_longer_decodes_names_the_hold(client, dat
 
     def broken(raw, suffix, profile, readings, **kwargs):
         if current.get("registered"):
+            current["met"] = True
             raise import_posting_overlap.table.TableImportError("synthetic decode failure")
         return real(raw, suffix, profile, readings, **kwargs)
 
@@ -113,8 +116,7 @@ def test_a_standalone_original_that_no_longer_decodes_names_the_hold(client, dat
     monkeypatch.setattr(import_posting_overlap, "_decode_table", broken)
     monkeypatch.setattr(import_posting_overlap, "_original_rows", tracking)
     again = send(client, case, "alone", [("b.csv", export(ROWS[:3], extra="备注", numbered=False))])
-    held = [record for record in again if record["disposition"] == "unresolved"]
-    assert held and {record["reason_code"] for record in held} == {import_posting_overlap.UNREADABLE_REASON}
+    assert current["met"] and not [record for record in again if record["disposition"] == "unresolved"]
     assert money(client, case) == (3, [{"currency": "CNY", "amount": "60.06"}])
 
 

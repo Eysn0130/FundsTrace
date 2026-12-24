@@ -272,11 +272,15 @@ def test_known_excluded_count_does_not_change_old_and_new_history_marker_scopes(
         early, later = (current, old) if kind == "superseded-v5" else (old, current)
         first, second = done(client, cid, early), done(client, cid, later)
         assert (first["result"]["ok"], second["result"]["ok"]) == (1, 0)
-        marker = table_import.HISTORY_CONFLICT_BASIS
-        unresolved, total = (0 if kind == "superseded-v5" else 1), "2.01"
+        unresolved, total = 0, "2.01"
     record = source_records(client, cid, later["import_id"])[0]
-    assert (record["disposition"], record["reason_code"], record["flow_id"]) == ("unresolved", "conflicting_field", None)
-    assert record["details"]["counterparty_basis"] == marker
+    if kind == "archive-v4":
+        assert (record["disposition"], record["reason_code"], record["flow_id"]) == ("unresolved", "conflicting_field", None)
+        assert record["details"]["counterparty_basis"] == marker
+    else:
+        # Only the holder's name was read otherwise: one physical row that moves the same money between the same
+        # accounts is the posting it was registered as (ruling of 2026-12-24).
+        assert (record["disposition"], record["reason_code"]) == ("duplicate", "transaction_valid") and record["flow_id"]
     expected = coverage_value(unresolved=unresolved, cancelled=2, excluded=1)
     assert_stats(client, cid, observations=2, accounts=4, batches=4,
                  bounds=[("CNY", total)], coverage=expected, ordinary=[('CNY', total)],

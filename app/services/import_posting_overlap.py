@@ -2666,7 +2666,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 incoming[key] = [row for row in group if row["_source_row"] not in taken]
 
     def numbers_of(pos):
-        original = actual.get((collision_records[pos].member, collision_records[pos].number))
+        # A row the comparison does not take up has no original read: its numbers are not known.
+        record = collision_records.get(pos)
+        original = actual.get((record.member, record.number)) if record is not None else None
         named = _named_cells(original, frozenset().union(*roles.get(
             (collision_records[pos].member, original[0]), {}).values())) if original else None
         # A cell no heading names may hold a number of its own wherever it holds a digit.
@@ -2682,7 +2684,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     compared = {key: [row for row in group if row["_source_row"] not in relisted] for key, group in compared.items()}
     booked, others = import_reprints.across(
         case, plan, compared, by_position, similar, shared, numbers_of,
-        lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)), file_of, session, snapshot, excluded)
+        lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)) if pos in collision_records else None, file_of, session, snapshot, excluded)
     prints.update(others)
     for pos, kept in list(relisted.items()):
         if kept in prints or kept in booked or not import_reprints.same_facts(by_position[pos], by_position[kept]):

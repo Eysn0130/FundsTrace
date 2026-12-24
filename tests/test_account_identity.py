@@ -708,10 +708,11 @@ def test_a_holder_who_pays_through_two_wallets_has_dealings_enough():
                  for number, leg in enumerate(legs)]
         found = account_identity.copies(legs, other, sourced=True)
         assert found.status == "same" and found.renumbered and len(found.paired) == count
-        # The same payments, each party at an hour of its own.
+        # The same payments, each party at an hour of its own: held to what one table is, row for row with a moving
+        # balance, they are one book as well (ruling of 2026-12-24, 10:29).
         fixed = [leg._replace(clock=balance_chain.clock(leg.clock[1].replace(hour=len(leg.counter) % 7, minute=0) + timedelta(days=number)))
                  for number, leg in enumerate(legs)]
-        assert account_identity.copies(fixed, fixed).status == "open"
+        assert account_identity.copies(fixed, fixed).status == "same"
 
 
 def test_a_long_book_whose_two_exports_leave_the_balances_out_is_one_ledger():
@@ -815,7 +816,8 @@ def test_two_currencies_numbered_otherwise_are_two_numberings():
 
 def test_a_shorter_book_needs_more_parties_and_hardly_an_amount_twice():
     """Twenty rows of ten counterparties, each amount its own, lying whole in the longer book, are one
-    ledger; with five counterparties, or where each states a row the other lacks, they stay open. So do nineteen."""
+    ledger, and so are twenty of five counterparties that pay ten amounts to four of them and move every balance
+    (ruling of 2026-12-24, 10:29). Nineteen, or two books that each state a row the other lacks, stay open."""
     def short(count, parties=10):
         rows = _export(_busy(count), counter=lambda number: f"SYN-PARTY-{number % parties}")
         return rows
@@ -825,7 +827,7 @@ def test_a_shorter_book_needs_more_parties_and_hardly_an_amount_twice():
     assert found[:5] == ("same", None, 20, 0, 0) and found.detail.endswith(" bar=short")
     assert account_identity.copies(longer[8:27], longer)[:2] == ("open", "copy_short_rows")
     few = short(40, parties=5)
-    assert account_identity.copies(few[8:28], few)[:2] == ("open", "copy_short_rows")
+    assert account_identity.copies(few[8:28], few)[:2] == ("same", None)
     own = longer[7:15] + longer[16:28] + [longer[27]._replace(clock=balance_chain.clock(longer[27].clock[1] + timedelta(seconds=5)), serial="SYN-OWN")]
     assert account_identity.copies(own, longer).status == "open"
 

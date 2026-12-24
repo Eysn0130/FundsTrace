@@ -569,7 +569,7 @@ def _two_ended(case_id):
     found = db.q_raw(f"""
             with legs as materialized (
               select f.id,coalesce(f.self_account,'') own,coalesce(f.payer_account,'') payer,coalesce(f.payee_account,'') payee,
-                     f.payer_name,f.payee_name,f.amount,f.currency,f.balance,coalesce(trim(f.trade_no),'') number,f.trade_time,f.trade_time_utc
+                     f.payer_name,f.payee_name,f.summary,f.amount,f.currency,f.balance,coalesce(trim(f.trade_no),'') number,f.trade_time,f.trade_time_utc
               from flows f where f.case_id=? and f.trade_time is not null and f.amount<>0
                 and coalesce(f.payer_account,'')<>coalesce(f.payee_account,'')
                 and f.id in (select id from {db.case_source_flows(case_id)} where case_id=?)
@@ -680,7 +680,9 @@ def _two_ended(case_id):
             if (peer["payer"], peer["payee"]) == (row["payer"], row["payee"]) and numbered(peer) == numbered(row) and free_for(row, peer):
                 bind(row, peer)
                 break
-    # Tables no book stands beside are exports of one another, matched the same way: by the second, or by the number.
+    # Tables no book stands beside are exports of one another, matched the same way: by the second, by the number, or
+    # where a summary only has the text of one more column.
+    said = lambda row: {part.strip() for part in (row["summary"] or "").split("；")} - {""}
     listed_as = {}
     for everyone, _ in places.values():
         firsts = []
@@ -688,7 +690,8 @@ def _two_ended(case_id):
             clocked = not row["undated"] and (row["trade_time"].second or row["trade_time"].microsecond)
             for first, *others in firsts:
                 if all(agrees(row, other) and files[row["id"]].isdisjoint(files[other["id"]]) and (
-                        clocked or numbered(row) and numbered(row) == numbered(other)) for other in (first, *others)):
+                        clocked or numbered(row) and numbered(row) == numbered(other)
+                        or said(row) <= said(other) or said(other) <= said(row)) for other in (first, *others)):
                     listed_as[row["id"]] = first["id"]
                     next(found for found in firsts if found[0] is first).append(row)
                     break
