@@ -563,11 +563,15 @@ def _case_members(case_id, revision):
         return None
 
     def compute():
-        index = defaultdict(set)
-        for row in db.q_raw("""select distinct fs.flow_id,fs.source_id,r.member_path from flow_sources fs
+        # Most flows of a case lie in one member: those of a member share one set.
+        index, shared = {}, {}
+        with db.raw_rows("""select distinct fs.flow_id,fs.source_id,r.member_path from flow_sources fs
                 join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-                where fs.case_id=?""", [case_id]):
-            index[str(row["flow_id"])].add((row["source_id"], row["member_path"]))
+                where fs.case_id=?""", [case_id]) as rows:
+            for row in rows:
+                flow_id, member = str(row["flow_id"]), (row["source_id"], row["member_path"])
+                found = frozenset({*index.get(flow_id, ()), member})
+                index[flow_id] = shared.setdefault(found, found)
         return index
     return _cached(case_id, revision, None, compute)
 

@@ -14,7 +14,7 @@ export function openSearch({caseList,frames,demoCase,reviewSession,openTarget,re
       seenKeys.add(frame.dataset.key);
       for(const s of nav.searchRecords()){
         if(!s.name||(s.archived&&!includeArchived))continue;
-        const base={caseId,canvasId:reviewSession?null:frame.dataset.canvasId,sessionId:s.id,stamp:s.touched||0};
+        const base={caseId,canvasId:reviewSession?null:frame.dataset.canvasId,sessionId:s.id,harnessId:s.harnessId,stamp:s.touched||0};
         rows.push({...base,type:'chat',title:s.name,parts:s.parts});
         for(const f of s.files)rows.push({...base,type:(f.kind==='image'||imageName.test(f.name))?'image':'document',title:f.name,messageId:f.messageId,detail:s.name,thumbnail:f.thumbnail});
       }
