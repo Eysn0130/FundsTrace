@@ -223,7 +223,7 @@ function harness() {
     preferenceStorage: { setItem() {} }, cancelGraphLayout() {}, resetGraphView() {}, newGraphPresentation: () => ({}),
     revokeZoomOptimization() {}, updateGraphViewStatus() {}, layoutJob: null,
     syncEdgeTypeControl() {}, syncFlowCkCount() {}, updateHeader() {}, resetBatchView() {},
-    scheduleGraphLabels() {}, syncGraphEdgeLabel() {}, rebuildGraphViewport() {}, applyGraphLabels() {}, refreshAutoLabelAnchors() {}, nodePhotoUrl: node => node.photo_at ? '/synthetic-photo.png' : '',
+    scheduleGraphLabels() {}, syncGraphEdgeLabel() {}, rebuildGraphViewport() {}, applyGraphLabels() {}, nodePhotoUrl: node => node.photo_at ? '/synthetic-photo.png' : '',
     jsonOpts: value => ({ headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value) }),
     switchTab: tab => { state.tab = tab; }, doSearch: (page, options) => { searches.push({ page, options, fields: Object.fromEntries(['fAccount', 'fName', 'fCounter', 'fKw', 'fMin', 'fMax', 'fFrom', 'fTo'].map(id => [id, document.getElementById(id).value])), tracked: document.getElementById('fTracked').checked }); },
     exploreNeighborhood: account => contextOpens.push(account),
