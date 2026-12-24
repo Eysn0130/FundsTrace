@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from decimal import Decimal
-from functools import lru_cache
 import datetime as dt
 import json
 
@@ -609,7 +608,17 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
     still = still_accounts(by_position, {by_position[pos]["self_account"] for pos in found})
     texts = {flow: _written({**prior, **{
         field: min(values) for field, values in more.get(flow, {}).items() if len(values) == 1}}, still) for flow, prior in priors.items() if flow in rows}
-    member = lru_cache(maxsize=None)(lambda pos: file_of(plan["records"][pos - 1]["member_path"]))
+    # One reading of each journal record: a large plan keeps them packed.
+    clocks, paths = {}, {}
+    for pos in found:
+        record = plan["records"][pos - 1]
+        clocks[pos], paths[pos] = second(by_position[pos], record["details"]), file_of(record["member_path"])
+
+    def member(pos):
+        if pos not in paths:
+            paths[pos] = file_of(plan["records"][pos - 1]["member_path"])
+        return paths[pos]
+
     alike = defaultdict(list)
     for flow in sorted(texts):
         alike[overlap._key(priors[flow]), _facts(priors[flow])].append(flow)
@@ -626,7 +635,7 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
         edges, reasons = {}, {}
         for pos in sorted(positions):
             mine, told = _written(by_position[pos], still), numbers(pos)
-            clock = second(by_position[pos], plan["records"][pos - 1]["details"])
+            clock = clocks[pos]
             for flow in sorted(found[pos]):
                 if flow not in texts or flow in claimed or not (reason := posting_prints.agree(mine, texts[flow])):
                     continue
