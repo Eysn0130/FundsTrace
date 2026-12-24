@@ -2647,7 +2647,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
 
                             def member_parse(**extra):
                                 return table_import.parse(
-                                            io.BytesIO(payload), suffix=suffix,
+                                            io.BytesIO(payload), suffix=suffix, _pdf=False,
                                             profile=member_profile,
                                             _ordinary_source_posting=ordinary_source_posting,
                                             reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
@@ -2670,7 +2670,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 part = (_auxiliary(payload, path, header, encoding, role, evidence=profile in EVIDENCE_PROFILES and not source_auxiliary,
                                                    native_observations=native_observations, delimiter=delimiter) if role
                                         else table_import.parse(
-                                            io.BytesIO(payload), suffix=suffix,
+                                            io.BytesIO(payload), suffix=suffix, _pdf=False,
                                             profile=member_profile,
                                             _ordinary_source_posting=ordinary_source_posting,
                                             reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY

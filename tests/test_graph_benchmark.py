@@ -108,7 +108,7 @@ def test_agent_workbench_is_an_opt_in_shell_on_the_real_graph(client):
 
 
 @pytest.mark.parametrize("arguments", [
-    ["--graph-nodes", "1"], ["--graph-nodes", "5001"], ["--graph-shape", "random"],
+    ["--graph-nodes", "1"], ["--graph-nodes", "10001"], ["--graph-shape", "random"],
     ["--graph-seed", "-1"], ["--port", "65536"],
     ["--agent-settings-origin", "http://127.0.0.1:50819"],
     ["--agent-workbench", "--agent-settings-origin", "https://example.com"],

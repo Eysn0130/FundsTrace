@@ -67,6 +67,11 @@ async def application_lifespan(application):
                 with db.transaction():
                     analysis_snapshot.revision(row["id"])
         import_service.recover_interrupted()
+        from .services import import_intake_queue
+        try:
+            import_intake_queue.sweep(startup=True)  # kept copies of selected files that no entry still needs
+        except Exception as error:
+            diagnostics.record("import_queue_sweep_failed", error=error)  # never keeps the service from starting
     except Exception as error:
         # The startup failure otherwise reaches only stderr, which the desktop discards.
         diagnostics.record("startup_failed", error=error)
@@ -345,6 +350,8 @@ def delete_case(case_id: int):
     if queue is not None:
         queue.drop_case(case_id)
     result = delete_package_case(case_id)
+    from . import canvas_playback
+    canvas_playback.forget(case_id)
     if queue is not None:
         queue.drop_case(case_id)  # anything queued while the case was being deleted
     # The desktop's knowledge base moves the case's library out at once (to the Recycle Bin via Main).
@@ -778,6 +785,34 @@ def canvas_investigation_time(body: canvas_investigation.TimeInvestigationIn):
             body, partial(_graph, figures_only=True), ledger_display=decisions.product_cards(app.state))
 
 
+@app.post("/api/canvas/investigation/playback")
+def canvas_investigation_playback(body: canvas_investigation.TimeInvestigationIn):
+    """Read a window once for its playback: its points in time, and what it states as a whole."""
+    from . import analysis_snapshot, canvas_playback
+    with analysis_snapshot.case_read_snapshot(body.case_id):
+        require_case(body.case_id)
+        _require_canvas(body.case_id, body.canvas_id)
+        return canvas_playback.start(body, partial(_graph, figures_only=True))
+
+
+@app.post("/api/canvas/investigation/frame")
+def canvas_investigation_frame(body: canvas_investigation.TimeInvestigationIn):
+    """One frame of a playback: the window up to ``until``, whole or as a filtered canvas shows it."""
+    from . import analysis_snapshot, canvas_playback
+    if body.until is None:
+        raise HTTPException(422, "播放帧须指明时刻")
+    with analysis_snapshot.case_read_snapshot(body.case_id):
+        require_case(body.case_id)
+        _require_canvas(body.case_id, body.canvas_id)
+        draw, ledger_display = partial(_graph, figures_only=True), decisions.product_cards(app.state)
+        text = canvas_playback.frame(body, draw, _journal_figures if ledger_display or body.scope == "visible" else None)
+        if text is not None:
+            return Response(text, media_type="application/json")
+        if body.scope == "visible":
+            return _graph(body.case_id, body.canvas_id, body)
+        return canvas_investigation.time_projection(body, draw, ledger_display=ledger_display)
+
+
 @app.post("/api/canvas/investigation/paths")
 def canvas_investigation_paths(body: canvas_investigation.PathInvestigationIn):
     with db._lock:
@@ -814,12 +849,6 @@ def _decorate_name_leaves(nodes, source, params):
                         name_leaf={"own_account": leaf["own_account"]})
 
 
-# Subtotal lines on an own node, in display order (F37).
-_TERMINAL_LABELS = {("cash", "out"): "取现", ("cash", "in"): "存现", ("fee", "out"): "费用", ("fee", "in"): "费用退回",
-                    ("interest", "in"): "利息", ("interest", "out"): "利息支出",
-                    ("other", "out"): "无对手方支出", ("other", "in"): "无对手方收入"}
-
-
 def _terminal_records(source):
     """Records with no counterparty at all, with their own account and subtotal line."""
     from . import counterparty
@@ -839,7 +868,7 @@ def _terminal_dots(source, params, anchor_ids):
     rows = db.q(f"""select id,_terminal_own,_terminal_direction,_terminal_kind from ({_terminal_records(source)}) t
         where id in (select unnest(?::bigint[]))""", [*params, sorted({int(item) for item in anchor_ids})])
     return {str(row["id"]): {"account": row["_terminal_own"],
-                             "label": _TERMINAL_LABELS[(row["_terminal_kind"], row["_terminal_direction"])]}
+                             "label": counterparty.TERMINAL_LABELS[(row["_terminal_kind"], row["_terminal_direction"])]}
             for row in rows}
 
 
@@ -853,17 +882,47 @@ def _decorate_terminals(nodes, source, params, dots=None):
         groups[tuple(row[key] for key in keys)].append(row)
     lines = defaultdict(list)
     for (own, direction, kind), rows in groups.items():
-        label = _TERMINAL_LABELS[(kind, direction)]
+        label = counterparty.TERMINAL_LABELS[(kind, direction)]
         lines[own].append({"kind": kind, "direction": direction, "label": label,
                            **funds_projection.decode_source_summary(rows)})
         if anchors := sorted((anchor for anchor, dot in (dots or {}).items()
                               if (dot["account"], dot["label"]) == (own, label)), key=int):
             lines[own][-1]["trace_anchors"] = anchors
-    order = list(_TERMINAL_LABELS)
+    order = list(counterparty.TERMINAL_LABELS)
     for node in nodes:
         if node["account"] in lines:
             node["terminal_subtotals"] = sorted(lines[node["account"]],
                                                 key=lambda item: order.index((item["kind"], item["direction"])))
+
+
+def _journal_figures(case_id, observations, relations, funds, transactions, *, whole=True, journals=None):
+    """``(ledger_summary, source_observation_notice)`` of a drawing, each None where it has none.
+
+    ``journals`` keeps the source journals already read from one frame of a playback to the next."""
+    from . import funds_projection, mirror_pairs
+    from .services import book_scope
+    product = decisions.product_cards(app.state)
+    if not product and (book_scope.active is not None or funds["observation_count"] <= 1):
+        return None, None
+    # A two-ledger fold already counts the pair once; its "two observations
+    # at their original sum" notice would contradict the graph (ticket P0-1).
+    # An undecided possible same transfer holding both observations shows
+    # no text either: only the edge's dot marks it (P0-3).
+    noted = {} if (whole and product and len(relations) == 1 and len(observations) == 2
+                   and not funds["confirmed_event_count"]
+                   and not funds.get("folded_observation_count")
+                   and not any(group["verdict"] is None and not group["oversize"]
+                               and {str(flow_id) for flow_id in observations} <= set(group["member_ids"])
+                               for group in mirror_pairs.groups_for_rows(case_id, sorted(observations)))) else None
+    ledger = funds_projection.canvas_ledger_summary(
+        case_id, observations, transactions, funds["observation_count"],
+        source_cache=journals if noted is None else noted, cross_source_only=not product)
+    if not ledger and noted:
+        from .services import trial_pair_comparison
+
+        if trial_pair_comparison.account_pair_lead(case_id, observations, noted, with_registration=False):
+            return None, {"observation_count": len(observations)}
+    return ledger, None
 
 
 def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=False):
@@ -923,7 +982,10 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
             # A point inside a day has reached, but does not prove, its records with no proved time of day;
             # nor does any point those of the day the window ends inside.
             from . import time_precision
-            unsettled = time_precision.unsettled(case_id, view.until, windowed, params + list(time_params), end=view.end)
+            # Read from the whole canvas: a filter does not decide which records without an account are undrawn.
+            unsettled = time_precision.unsettled(
+                case_id, view.until, f"select f.* from ({canvas_source}) f where true" + (" and (" + time_clause + ")" if time_clause else ""),
+                [*canvas_params, *time_params], end=view.end)
             if unsettled:
                 clauses.append("f.id not in (select unnest(?::bigint[]))")
                 clause_params.append(unsettled)
@@ -1074,32 +1136,13 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
             "resolution_revision": (current_resolution or {}).get("revision"), "resolution": current_resolution,
             "statistics_policy": funds_projection.SELECTION_POLICY, "transaction_count": sources[(3, None, None)]["cnt"], "nodes": nodes, "edges": edges,
             "tracked_ids": tracked, "main_accounts": mains, "focus_nodes": focus}
-    from .services import book_scope
-    product = decisions.product_cards(app.state)
+    observations = set(tracked) if delta else {int(flow_id) for edge in edges for flow_id in edge["ids"]}
+    ledger, note = _journal_figures(case_id, observations, edges, result["funds"], sources[(3, None, None)], whole=delta is None)
+    if ledger:
+        result["ledger_summary"] = ledger
+    if note:
+        edges[0]["source_observation_notice"] = result["source_observation_notice"] = note
     from . import mirror_pairs
-    if product or (book_scope.active is None and result["funds"]["observation_count"] > 1):
-        observations = set(tracked) if delta else {int(flow_id) for edge in edges for flow_id in edge["ids"]}
-        # A two-ledger fold already counts the pair once; its "two observations
-        # at their original sum" notice would contradict the graph (ticket P0-1).
-        # An undecided possible same transfer holding both observations shows
-        # no text either: only the edge's dot marks it (P0-3).
-        journals = ({} if delta is None and product and len(edges) == 1 and len(observations) == 2
-                    and not result["funds"]["confirmed_event_count"]
-                    and not result["funds"].get("folded_observation_count")
-                    and not any(group["verdict"] is None and not group["oversize"]
-                                and {str(flow_id) for flow_id in observations} <= set(group["member_ids"])
-                                for group in mirror_pairs.groups_for_rows(case_id, sorted(observations))) else None)
-        if ledger := funds_projection.canvas_ledger_summary(
-                case_id, observations, sources[(3, None, None)], result["funds"]["observation_count"],
-                source_cache=journals, cross_source_only=not product):
-            result["ledger_summary"] = ledger
-        elif journals:
-            from .services import trial_pair_comparison
-
-            if trial_pair_comparison.account_pair_lead(case_id, observations, journals, with_registration=False):
-                note = {"observation_count": len(observations)}
-                edges[0]["source_observation_notice"] = note
-                result["source_observation_notice"] = note
     if not figures_only:
         source_ledger.attach_graph(case_id, canvas_id, result, view)
         # Pending same-pair groups with both sides on this canvas (ticket P0-2).
@@ -1247,6 +1290,7 @@ class CanvasCloneIn(BaseModel):
 @app.post("/api/canvases/clone")
 def canvas_clone(body: CanvasCloneIn):
     """把源画布（含默认画布）的上图流水 + 形态另存为一张新画布；源画布保持不变"""
+    from .services import tracing
     with _case_transaction(body.case_id):
         _require_canvas(body.case_id, body.from_canvas)
         name = body.name.strip()
@@ -1259,6 +1303,7 @@ def canvas_clone(body: CanvasCloneIn):
         db.x("insert or ignore into tracked_flows(case_id, flow_id, canvas_id) "
              "select case_id, flow_id, ? from tracked_flows where case_id = ? and canvas_id = ?",
              [new_id, body.case_id, body.from_canvas])
+        tracing.clone(body.case_id, body.from_canvas, new_id)
         copied = db.q("select count(*) c from tracked_flows where case_id = ? and canvas_id = ?",
                       [body.case_id, new_id])[0]["c"]
         return {"ok": True, "canvas_id": new_id, "name": name, "copied": copied}
@@ -1337,9 +1382,9 @@ def track(body: TrackIn):
                  f"select ?,id,? from effective_visible_flows where case_id=? and id in ({marks})",
                  [body.case_id, body.canvas_id, body.case_id, *ids])
             from .services import tracing
-            tracing.restored(body.case_id, body.canvas_id, ids)
+            back = tracing.restored(body.case_id, body.canvas_id, ids)
             tracing.affirmed(body.case_id, body.canvas_id, ids)
-            tracing.reconsider(body.case_id, body.canvas_id, ids)
+            tracing.reconsider(body.case_id, body.canvas_id, ids, back=back)
             after = db.q("select count(*) n from tracked_flows where case_id=? and canvas_id=?", [body.case_id, body.canvas_id])[0]["n"]
             return {"ok": True, "added": after - before, **_undrawable_note(len(undrawable))}
         return {"ok": True, "added": 0, **_undrawable_note(len(undrawable))}
@@ -1383,7 +1428,6 @@ def restore_track_state(body: TrackStateIn):
         _require_flows(body.case_id, added, effective=True)
         undrawable = _undrawable(body.case_id, added)
         added = [flow_id for flow_id in added if flow_id not in undrawable]
-        desired -= undrawable
         if removed:
             marks = ",".join("?" for _ in removed)
             db.x(f"delete from tracked_flows where case_id=? and canvas_id=? and flow_id in ({marks})",
@@ -1395,14 +1439,17 @@ def restore_track_state(body: TrackStateIn):
                  [body.case_id, body.canvas_id, body.case_id, *added])
         from .services import tracing
         tracing.removed(body.case_id, body.canvas_id, removed)
-        tracing.restored(body.case_id, body.canvas_id, added)
+        back = tracing.restored(body.case_id, body.canvas_id, added)
         tracing.affirmed(body.case_id, body.canvas_id, added)
         # Records chosen in the review opened at an anchor are the user's
         # judgment on its step; other records only have steps decided again.
         if review is not None:
             tracing.judged(body.case_id, body.canvas_id, review.anchor_id, added)
-        tracing.reconsider(body.case_id, body.canvas_id, added)
-        return {"ok": True, "tracked_ids": sorted(desired), **_undrawable_note(len(undrawable))}
+        tracing.reconsider(body.case_id, body.canvas_id, added, back=back)
+        # A step whose anchor came back draws what the ledger proves now.
+        tracked_ids = [row["flow_id"] for row in db.q(
+            "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id", [body.case_id, body.canvas_id])]
+        return {"ok": True, "tracked_ids": tracked_ids, **_undrawable_note(len(undrawable))}
 
 
 @app.delete("/api/graph")
@@ -1557,12 +1604,18 @@ def track_bulk(body: BulkTrackIn):
 
         if pick_ids:
             from .services import tracing
-            tracing.restored(body.case_id, body.canvas_id, pick_ids)
+            back = tracing.restored(body.case_id, body.canvas_id, pick_ids)
             ids2 = ",".join(str(i) for i in pick_ids)
             db.x(f"insert or ignore into tracked_flows(case_id, flow_id, canvas_id) "
                  f"select ?, f.id, ? from effective_flows f where f.case_id = ? and f.id in ({ids2}) and {_DRAWABLE}",
                  [body.case_id, body.canvas_id, body.case_id])
-            tracing.reconsider(body.case_id, body.canvas_id, pick_ids, skip=[row["id"] for row in anchors])
+            tracing.reconsider(body.case_id, body.canvas_id, pick_ids, skip=list(steps),
+                               back=back, direction=body.direction)
+            if destination:
+                # The original states it: the step decided again by the rule alone does not take it off.
+                db.x("insert or ignore into tracked_flows(case_id, flow_id, canvas_id) select ?, f.id, ? from effective_flows f "
+                     f"where f.case_id = ? and f.id = ? and {_DRAWABLE}",
+                     [body.case_id, body.canvas_id, body.case_id, int(destination["debit"]["id"])])
         tracked_ids = [row["flow_id"] for row in db.q(
             "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id",
             [body.case_id, body.canvas_id])]
@@ -2824,6 +2877,15 @@ def _check_canvas_membership(case_id, canvas_id, membership):
                             headers={"X-FundsTrace-Canvas-Error": "membership"})
 
 
+def _check_tracing_current(case_id, canvas_id):
+    """Refuse an export of a canvas whose traced steps wait to be decided again on the ledger as it stands.
+
+    The page reads the canvas again on the refusal, which has them decided. Call under db._lock."""
+    from .services import tracing
+    if tracing.waits_on(case_id, canvas_id):
+        raise HTTPException(409, "追踪结果待更新，请稍后再导出", headers={"X-FundsTrace-Canvas-Error": "revision"})
+
+
 def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None):
     """Check the export's revision and read its same-pair note in one view.
 
@@ -2839,6 +2901,7 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         if expected is not None:
             analysis_snapshot.revision(case_id, expected)
         _check_canvas_membership(case_id, canvas_id, membership)
+        _check_tracing_current(case_id, canvas_id)
         if not note:
             return ""
         # Two-ledger groups, then same-side groups (D8): both still counted as
@@ -2960,6 +3023,7 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         from . import analysis_snapshot, event_resolution, funds_projection, mirror_pairs
         revision = analysis_snapshot.revision(case_id, expected_revision)
         _check_canvas_membership(case_id, canvas_id, membership_digest)
+        _check_tracing_current(case_id, canvas_id)
         rows, pending = _tracked_export_data(case_id, canvas_id)
         # 「原始账簿观察」 lists the selected observations in the same order as 「追踪流水」.
         original_rows = sorted(rows, key=lambda row: (*transaction_time.order_key(row), row["id"]))
@@ -3423,6 +3487,7 @@ buildWM();
     label:(e.label==null?'':e.label),data:e.data,labelVisible:e.labelVisible,style:edgeStyle(e.style),
     lx:finite(e.lx)?e.lx:null,ly:finite(e.ly)?e.ly:null,labelRatio:ratio(e.labelRatio),
     labelManual:e.labelManual===true,labelPlacement:e.labelPlacement==='above'?'above':e.labelPlacement==='inline'?'inline':null,
+    lane:e.type==='line'&&e.lane===1&&!(e.controlPoints&&e.controlPoints.length)?1:0,
     curvePolicy:['compact-arc','screen-right','obstacle-aware'].indexOf(e.curvePolicy)>=0?e.curvePolicy:null,
     routeManual:typeof e.routeManual==='boolean'?e.routeManual:undefined,
     routeAutoEligible:typeof e.routeAutoEligible==='boolean'?e.routeAutoEligible:undefined,
@@ -3432,6 +3497,7 @@ buildWM();
     document.getElementById('mount').style.top=top+'px';
     return Math.max(1,window.innerHeight-top);
   }
+  if(typeof labelGeometry.installStraightLanes==='function')labelGeometry.installStraightLanes(G6);
   var graph=new G6.Graph({container:'mount',width:window.innerWidth,height:graphHeight(),
     modes:{default:['drag-canvas','zoom-canvas','drag-node',
       // An edge whose records are counted on another edge names it on hover.
@@ -3534,8 +3600,11 @@ buildWM();
         var before=key&&typeof key.getPoint==='function'?point(key.getPoint(.49)):null;
         var after=key&&typeof key.getPoint==='function'?point(key.getPoint(.51)):null;
         var horizontal=before&&after&&Math.abs(after.y-before.y)<=Math.abs(after.x-before.x)*.12;
-        var above=simpleGraph&&m.routeAutoEligible!==false&&m.labelPlacement!=='inline'&&horizontal;
-        labelGeometry.placeEdge(item,{anchor:anchor,above:above,gap:4,style:m.style,visible:visible});
+        // One of two parallel straight lines carries its amount on its outer side.
+        var side=m.lane&&key&&typeof key.getPoint==='function'&&typeof labelGeometry.laneNormal==='function'
+          ?labelGeometry.laneNormal(point(key.getPoint(0)),point(key.getPoint(1)),m.lane):null;
+        var above=!side&&simpleGraph&&m.routeAutoEligible!==false&&m.labelPlacement!=='inline'&&horizontal;
+        labelGeometry.placeEdge(item,{anchor:anchor,above:above,side:side,gap:4,style:m.style,visible:visible});
       }else{
         labelGeometry.placeNode(item,{zoom:graph.getZoom?graph.getZoom():1});
         identity(item);annotation(item);
@@ -3681,14 +3750,24 @@ buildWM();
       if(initial){updateCurves(null,true,eligible);applyGeometry();}
       var proposalScene=actualScene(eligible);
       if(!proposalScene)throw new Error('missing-geometry');
+      // On opening, a relation's default curve is part of the picture: the area
+      // routes may use includes it, and the view is framed again when it grew.
+      var area=beforeScene.bounds,grown=false;
+      if(initial){
+        var drawn=proposalScene.bounds;
+        area={minX:Math.min(area.minX,drawn.minX),minY:Math.min(area.minY,drawn.minY),
+          maxX:Math.max(area.maxX,drawn.maxX),maxY:Math.max(area.maxY,drawn.maxY)};
+        grown=area.minX<beforeScene.bounds.minX||area.minY<beforeScene.bounds.minY
+          ||area.maxX>beforeScene.bounds.maxX||area.maxY>beforeScene.bounds.maxY;
+      }
       var proposal=routing.plan({nodes:proposalScene.nodes,edges:proposalScene.edges,conservative:true,
-        routingBounds:beforeScene.bounds,maxChecks:120000,maxEdges:320,maxObstacleEdges:1500,maxObstacleSegments:36000});
+        routingBounds:area,maxChecks:120000,maxEdges:320,maxObstacleEdges:1500,maxObstacleSegments:36000});
       if(proposal.stats.limited)throw new Error('quality-budget');
       proposal.routes.forEach(function(route){
         var item=proposalScene.items.get(route.id);if(!eligible.has(item))return;
         graph.updateItem(item,{type:'quadratic',curvePolicy:'obstacle-aware',controlPoints:route.controlPoints});
       });applyGeometry();
-      var afterScene=actualScene(eligible),after=measure(afterScene),box=beforeScene.bounds;
+      var afterScene=actualScene(eligible),after=measure(afterScene),box=area;
       var changed=Array.from(saved).filter(function(entry){var m=entry[0].getModel(),prior=entry[1];
         return m.curvePolicy!==prior.curvePolicy||JSON.stringify(m.controlPoints||[])!==JSON.stringify(prior.controlPoints);});
       var within=afterScene&&changed.every(function(entry){
@@ -3701,7 +3780,10 @@ buildWM();
       });
       var accepted=within&&noWorse(before,after);
       if(!accepted)restore();
-      else changed.forEach(function(entry){var frame=routeFrame(entry[0],positions);if(frame)routeFrames.set(entry[0],frame);});
+      else{
+        changed.forEach(function(entry){var frame=routeFrame(entry[0],positions);if(frame)routeFrames.set(entry[0],frame);});
+        if(grown)refit();
+      }
       graph._fundsRouteQuality={before:before,after:accepted?after:before,proposed:accepted?null:after,
         accepted:accepted,changed:accepted?changed.length:0,planner:proposal.stats,
         reason:accepted?'actual-quality-retained':'actual-quality-regression'};

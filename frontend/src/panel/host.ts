@@ -1,4 +1,4 @@
-import type { ImportIntakeBinding, ImportIntakeList, ImportIntakeRequest } from '../../../contracts/api-v1';
+import type { ImportIntakeBinding, ImportIntakeList, ImportIntakeRequest, ImportIntakeStored } from '../../../contracts/api-v1';
 import type { CaseStats, CleanupResult, CommitRequest, FlowPage, FlowSourceList, ImportJob, ImportPreview, ImportSourceMetadata, ImportRecordPage, ImportReviewPage, ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSessionList, RepreviewRequest, WithdrawnImport, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportPostingRoleTrialRequest, ModelTrialResult } from '../../../contracts/api-v1';
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
@@ -60,6 +60,10 @@ export interface FundsCaseClientV1 {
     record(body: ImportIntakeRequest, signal?: AbortSignal): Promise<ImportIntakeList>;
     bind(entryId: string, body: ImportIntakeBinding, signal?: AbortSignal): Promise<ImportIntakeList>;
     remove(entryId: string, signal?: AbortSignal): Promise<ImportIntakeList>;
+    /** Keeping a copy of a listed file, and previewing an entry from its copy, so that a stopped selection goes on by itself. */
+    store?(entryId: string, ordinal: number, file: Blob, signal?: AbortSignal): Promise<ImportIntakeStored>;
+    preview?(entryId: string, signal?: AbortSignal, previewId?: string): Promise<ImportPreview>;
+    forget?(entryIds: string[], stopped: boolean, unreadable?: boolean): Promise<ImportIntakeList>;
   }>;
   /** Re-reading retained originals after an upgrade (P5); a host may leave these out. */
   reread?(signal?: AbortSignal): Promise<RereadStatus>;

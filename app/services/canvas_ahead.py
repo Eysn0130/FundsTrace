@@ -83,7 +83,7 @@ def read(case, facts, run, sides):
 
 def _parties(text, others, facts):
     named = set()
-    for name in sorted((name for name in others if len(name) > 1), key=len, reverse=True):
+    for name in sorted((name for name in {*others, *facts.own} if len(name) > 1), key=len, reverse=True):
         if name in text:
             named.add(name)
             text = text.replace(name, " ")  # 合成丁 is not named by 合成丁香公司, but may be beside it.
