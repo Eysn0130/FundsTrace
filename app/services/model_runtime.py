@@ -576,12 +576,11 @@ class ModelRuntime:
         # No model starts unless the job owns it and its crashes stay on this machine.
         self._contained = self._owner_check is not None and _owned_job() and exclude(self._server.name)
 
-        # Per first-answer model asked so far, whether it answers here as where it was measured, or None where
-        # it gave no answer (`_check_answers`).
+        # Per first-answer model asked so far, whether it answers here as where it was measured (`_check_answers`).
         self._answers_hold = {}
         self._device = None
-        # The adapter of the Qwen start in progress (under _start_lock), or None for the CPU.
-        self._starting_on = None
+        # The adapter of the Qwen start in progress (under _start_lock), or None for the CPU, and the lease it is for.
+        self._starting_on = self._starting_for = None
         # On a fresh installation Main verifies the weights after backend
         # startup. Missing weights are not a negative hardware probe.
         self._device_pending = (os.name == "nt" and not self._launcher
@@ -759,7 +758,7 @@ class ModelRuntime:
                 if RECHECK in roles:
                     self._claim_qwen(token)
                 for role in roles:
-                    self._check_answers(role, self._ensure(role, review=True), token)
+                    self._check_answers(role, self._ensure(role, lease=token), token)
                 endpoints = _Endpoints(self, token)
                 _prepare_review(self._host)
                 provider = _provider(endpoints, self._host)
@@ -789,12 +788,16 @@ class ModelRuntime:
             self._idle.daemon = True
             self._idle.start()
 
+    def _over(self, lease):
+        # A provider's thread can outlive its lease.
+        return lease is not None and (lease is not self._lease or self._preempted is lease)
+
     def _claim_qwen(self, lease=None):
         # The lease check and the claim are one step: a late provider thread cannot leave the claim
         # set after its lease ended.
         longer = self._switch_grace()
         with self._state:
-            if lease is not None and (lease is not self._lease or self._preempted is lease):
+            if self._over(lease):
                 raise ProviderError("model lease ended")
             if self._background_qwen:
                 return
@@ -809,16 +812,16 @@ class ModelRuntime:
 
     def _endpoint(self, role, lease, deadline):
         # A lease that gave way to the conversation says so, whatever its clock reads by now.
-        if lease is not self._lease or self._preempted is lease:
+        if self._over(lease):
             raise ProviderError("model lease ended")
         # An expired review has no claim on the foreground's Qwen, even if warm.
         if monotonic() >= deadline:
             raise ProviderError("model deadline reached")
         if role == RECHECK:
             self._claim_qwen(lease)
-        elif lease is not self._lease or self._preempted is lease:
+        elif self._over(lease):
             raise ProviderError("model lease ended")
-        port = self._ensure(role, deadline, review=True)
+        port = self._ensure(role, deadline, lease=lease)
         self._check_answers(role, port, lease)
         return ("127.0.0.1", port)
 
@@ -838,7 +841,8 @@ class ModelRuntime:
                 raise ProviderError("model lease ended")
             return tuple(other for other in self._processes if (other in FIRST) != (role in FIRST))
 
-    def _ensure(self, role, deadline=None, *, review=False):
+    def _ensure(self, role, deadline=None, *, lease=None):
+        """The port of a running model, started if need be: for the review that holds `lease`, or for the foreground."""
         # A foreground cold start can still own the launcher when a review
         # asks for Qwen. Waiting for it spends the review's original grant.
         wait = -1 if deadline is None else max(0, deadline - monotonic())
@@ -847,12 +851,12 @@ class ModelRuntime:
         try:
             if deadline is not None and monotonic() >= deadline:
                 raise ProviderError("model deadline reached")
-            wanted = None if role != RECHECK else self._review_device() if review else self._device
+            wanted = None if role != RECHECK else self._review_device() if lease else self._device
             with self._state:
                 if self._closed:
                     raise Unavailable("runtime_failed")
-                if (review or role in FIRST) and self._lease is not None and self._preempted is self._lease:
-                    # The lease gave way while it waited for the launcher: it must not stop the model
+                if self._over(lease):
+                    # The lease gave way or ended while it waited for the launcher: it must not stop the model
                     # the conversation has just loaded to start one nobody will use.
                     raise ProviderError("model lease ended")
                 process = self._processes.get(role)
@@ -884,7 +888,7 @@ class ModelRuntime:
             try:
                 if role == RECHECK:
                     self._select_device(deadline)
-                device = None if role != RECHECK else self._review_device() if review else self._device
+                device = None if role != RECHECK else self._review_device() if lease else self._device
                 if device:
                     # Recheck free VRAM and device numbering after a long idle.
                     left = 6 if deadline is None else deadline - monotonic()
@@ -892,7 +896,7 @@ class ModelRuntime:
                         self._device = device = None
                 if deadline is not None and monotonic() >= deadline:
                     raise _StartFailed("deadline")
-                self._starting_on = device
+                self._starting_on, self._starting_for = device, lease
                 try:
                     port = self._start(role, deadline)
                 except _StartFailed as failure:
@@ -960,9 +964,8 @@ class ModelRuntime:
             closed = self._closed
             # A write took the memory while this load was on its way: it gives way like the others.
             process.yielded = process.yielded or bool(self._holds) or (
-                # So does a load on the CPU for a review that has meanwhile given way: the conversation waits.
-                role == RECHECK and process.device != self._device and self._lease is not None
-                and self._preempted is self._lease)
+                # So does a load on the CPU for a review that has meanwhile given way or ended: the conversation waits.
+                role == RECHECK and process.device != self._device and self._over(self._starting_for))
         if closed:
             raise _StartFailed("closed")
         if process.yielded:
@@ -986,24 +989,27 @@ class ModelRuntime:
     def _check_answers(self, role, port, lease):
         """Where a calibrated threshold could apply, the first use of a first-answer model waits until it has
         answered the built-in questions as it did where it was measured. Otherwise nothing it says is adopted here
-        (`first_revision`); a check without an answer is made again with the next lease. Never holds the launcher,
-        so a conversation does not wait for it."""
+        (`first_revision`). Without an answer in time this lease ends like any question the models did not answer in
+        time, and the next one asks again. Never holds the launcher, so a conversation does not wait for it."""
         from .decisions import calibration
 
         if role not in FIRST or self._answers_hold.get(role) is not None or not calibration.ENTRIES:
             return
-        stopped = lambda: self._closed or self._preempted is lease
+        stopped = lambda: self._closed or self._over(lease)
         try:
-            held = answer_check.holds(port, self._weights[role]["sha256"], calibration.DRIFT, stopped)
+            held = answer_check.holds(port, self._weights[role]["sha256"], calibration.DRIFT / 2, stopped)
         except (OSError, HTTPException, ValueError, RecursionError):
             held = None
-        if held is None and stopped():
-            return  # It gave way: nothing is known yet.
+        if held is None:
+            # Nothing is known about this computer: its revision stays, or every queued question would be stale.
+            if stopped():
+                raise ProviderError("model lease ended")
+            diagnostics.record("first_answers_missing", code=role.replace("-", "_"))
+            raise ProviderError("model deadline reached")
         with self._state:
             self._answers_hold[role] = held
         if not held:
-            diagnostics.record("first_answers_missing" if held is None else "first_answers_differ",
-                               code=role.replace("-", "_"))
+            diagnostics.record("first_answers_differ", code=role.replace("-", "_"))
 
     def _wait_healthy(self, process, limit=None):
         deadline = monotonic() + LOAD_SECONDS

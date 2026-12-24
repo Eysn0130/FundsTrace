@@ -7,7 +7,8 @@ another machine's saved report (`--against`). Everything else is the product's o
 
 First-answer models are asked through /v1/systemone and compared by option and log-odds of the confidence;
 the review model through /v1/chat/completions (greedy, the product's seed) and compared token by token.
-Synthetic questions only. The report holds options, numbers and digests, no question text.
+Synthetic questions only: the report holds no question text, but a digest per token, from which an answer can be
+looked up word by word.
 
     python scripts/model_portability_probe.py --server DIR/llama-server --role d1-2b --model d1-2B-Q4_K_M.gguf \\
         --questions questions.json --run 4 --run 8 --run 4:haswell --out report.json

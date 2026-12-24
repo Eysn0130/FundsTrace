@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 from threading import Event, Thread
-from time import sleep
+from time import monotonic, sleep
 
 import pytest
 
@@ -240,6 +240,7 @@ def measured_on_the_processor(lab, monkeypatch):
     models = [calibration._model(runtime._facts(on), REVIEW_VERSION) for on in (None, device)]
     entry = calibration.Entry("pair", "PAIR-SAME", "closed_side", "mirror-claim-v1", models[0], .8, .9, 300, 0, "a" * 64)
     monkeypatch.setattr(calibration, "ENTRIES", (entry,))
+    monkeypatch.setattr(answer_check, "holds", lambda *_: True)
     return runtime, device, entry, models
 
 
@@ -284,8 +285,77 @@ def test_a_review_that_gave_way_never_stops_the_conversations_model(measured_on_
         with runtime.lease([model_runtime.FIRST[0]]):
             with runtime._state:      # The conversation arrives between the review's claim and its load.
                 runtime._preempted = runtime._lease
-            runtime._ensure(model_runtime.RECHECK, review=True)
+            runtime._ensure(model_runtime.RECHECK, lease=runtime._lease)
     assert _serving(runtime) is served and served.alive()
+
+
+def _late_review(runtime, reached):
+    """A review's own thread that asks for Qwen, as (thread, failures). Its lease ends once `reached` is true."""
+    failures = []
+
+    def ask(lease):
+        try:
+            runtime._endpoint(model_runtime.RECHECK, lease, monotonic() + 60)
+        except ProviderError as error:
+            failures.append(str(error))
+
+    with runtime.lease([model_runtime.FIRST[0]]):
+        thread = Thread(target=ask, args=(runtime._lease,))
+        thread.start()
+        while not reached():
+            assert thread.is_alive(), failures
+            sleep(.01)
+    return thread, failures
+
+
+def test_a_review_that_ended_never_stops_the_conversations_model(measured_on_the_processor, monkeypatch):
+    runtime, device, _, _ = measured_on_the_processor
+    with runtime.front(20):
+        served = _serving(runtime)
+    ensure, loading, loaded = runtime._ensure, Event(), Event()
+
+    def queued(role, *args, **kwargs):       # Something else is being loaded: the review waits for the launcher.
+        if role == model_runtime.RECHECK:
+            loading.set()
+            assert loaded.wait(20)
+        return ensure(role, *args, **kwargs)
+
+    monkeypatch.setattr(runtime, "_ensure", queued)
+    thread, failures = _late_review(runtime, loading.is_set)
+    with runtime.front(20):
+        assert _serving(runtime) is served
+        loaded.set()
+        thread.join(20)
+    assert failures == ["model lease ended"] and _serving(runtime) is served and served.alive()
+
+
+def test_a_load_for_a_review_that_ended_meanwhile_is_given_up(measured_on_the_processor, lab, monkeypatch):
+    runtime, device, _, _ = measured_on_the_processor
+    with runtime.front(20):
+        served = _serving(runtime)
+    lab.modes(**{model_runtime.RECHECK: {"load_seconds": 60}})
+    stopping, resume = Event(), Event()
+    stop = served.stop
+
+    def slowly():
+        stopping.set()
+        assert resume.wait(20)
+        stop()
+
+    monkeypatch.setattr(served, "stop", slowly)
+    thread, failures = _late_review(runtime, stopping.is_set)
+    resume.set()
+    thread.join(20)
+    assert failures == ["model lease ended"] and not thread.is_alive()
+
+
+def test_a_review_does_not_claim_qwen_while_the_conversation_loads_it(measured_on_the_processor, lab):
+    runtime, device, _, _ = measured_on_the_processor
+    runtime._chat_loading = 1
+    with pytest.raises(ProviderError, match="model lease ended"):
+        with runtime.lease([model_runtime.RECHECK]):
+            pass
+    assert not runtime._background_qwen and not lab.started(model_runtime.RECHECK)
 
 
 def test_a_conversation_does_not_wait_for_the_load_of_a_review_on_the_processor(measured_on_the_processor, lab):
@@ -349,26 +419,32 @@ def test_the_built_in_answers_are_those_of_the_pinned_first_models():
             assert choice in question["questions"]["choice"]["criteria"] and .75 <= confidence < 1
 
 
-def test_a_check_without_an_answer_closes_this_lease_only_and_never_a_model(lab, monkeypatch, tmp_path):
+def test_a_check_without_an_answer_fails_one_question_and_changes_nothing_else(lab, monkeypatch, tmp_path, make_queue, make_case):
     monkeypatch.setattr(db, "DATA_DIR", tmp_path)
     runtime = lab.runtime()
     before = calibration.model_revision(runtime, REVIEW_VERSION)
     monkeypatch.setattr(calibration, "ENTRIES", (calibration.Entry(
         "pair", "PAIR-SAME", "closed_side", "mirror-claim-v1", before, .8, None, 300, 0, "a" * 64),))
+    checks = []
 
-    def late(*_):
-        raise TimeoutError
+    def holds(*_):
+        checks.append(1)
+        if len(checks) == 1:
+            raise TimeoutError
+        return True
 
-    for held, expected in ((late, False), (late, False), (lambda *_: True, True)):
-        monkeypatch.setattr(answer_check, "holds", held)
-        with runtime.lease([model_runtime.FIRST[0]]):
-            assert (calibration.model_revision(runtime, REVIEW_VERSION) == before) == expected
-        with runtime.front(20):      # The conversation is served all the same.
-            assert _serving(runtime).alive()
-        monkeypatch.setattr(runtime, "_chat_until", 0.0)
+    monkeypatch.setattr(answer_check, "holds", holds)
+    case = make_case()
+    questions = [Domain(case, position=f"m1:h2:c{n}") for n in range(4)]
+    run(make_queue(runtime), *(question.item() for question in questions))
+    assert [receipt(question)["outcome"] for question in questions] == ["failed", "adopted", "adopted", "adopted"]
+    assert receipt(questions[0])["reason"] == "model_timeout" and not questions[0].asked
+    assert calibration.model_revision(runtime, REVIEW_VERSION) == before
+    with runtime.front(20):      # The conversation is served all the same.
+        assert _serving(runtime).alive()
     assert runtime._failed_starts == 0 and runtime.last_start_failure is None
     events = [json.loads(line)["event"] for line in (tmp_path / "logs" / "diagnostics.jsonl").read_text().splitlines()]
-    assert events == ["first_answers_missing"] * 2
+    assert events == ["first_answers_missing"]
 
 
 def test_a_conversation_does_not_wait_for_the_check(lab, monkeypatch):

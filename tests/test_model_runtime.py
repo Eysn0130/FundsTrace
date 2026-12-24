@@ -442,7 +442,7 @@ def test_revocation_while_loading_qwen_blocks_even_prompt_tokenization(lab, monk
             raise ProviderError("synthetic source revoked")
 
     with gate._model([gate.says(gate.ANSWER)]) as (port, seen):
-        def cold_load(role, deadline, *, review=False):
+        def cold_load(role, deadline, *, lease=None):
             nonlocal active
             assert role == mr.RECHECK
             active = False

@@ -10,7 +10,7 @@ import json
 import math
 from time import monotonic
 
-# For all questions together.
+# For all questions to one model together.
 SECONDS = 90
 
 
