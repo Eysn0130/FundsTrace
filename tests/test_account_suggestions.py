@@ -1,5 +1,6 @@
 """Public account candidates use bounded, literal, case-bound synthetic queries."""
 
+import threading
 import pytest
 
 from test_account_registry import identity, listing
@@ -136,7 +137,9 @@ def test_empty_query_requires_the_case_but_never_scans_or_counts_candidates(clie
     calls = []
 
     def observed(sql, params=None):
-        calls.append(sql)
+        # The application, once started, looks in the background for traces to refresh: not this request's reading.
+        if not threading.current_thread().name.startswith("trace-refresh"):
+            calls.append(sql)
         return original(sql, params)
 
     monkeypatch.setattr(database, "q_raw", observed)
