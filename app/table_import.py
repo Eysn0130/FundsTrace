@@ -7895,7 +7895,11 @@ _ORIGINAL_SOURCES = {original_currency.NAMED: "列名写明", original_currency.
                      original_currency.EQUAL: "取两个金额相等各行的币种",
                      original_currency.DEFAULT: "原表没有写明账户币种，按人民币计"}
 _FLOAT_TAIL = Decimal("0.000001")
-_OWN_NUMBER_NOTE = re.compile(r"(?<![对付收][方款])(?:账号|帐号|卡号|账户|帐户)(?![^0-9*]{0,14}(?:额|日期|时间|打印|期间))[^0-9*]{0,14}([0-9*][0-9* -]{6,}[0-9])")
+_OWN_NUMBER_NOTE = re.compile(
+    r"(?<![对付收][方款])(?:账号|帐号|卡号|账户|帐户)"
+    r"(?![^0-9*]{0,14}(?:额|日期|时间|打印|期间|电话|热线|经理|合计|小计|累计|机构号|行号|证件))[^0-9*]{0,14}"
+    # The number is no date or period (账户对账单 2026-01-01至2026-01-31).
+    r"(?!(?:19|20)[0-9]{2}-?[01][0-9]-?[0-3][0-9](?![0-9]))([0-9*][0-9* -]{6,}[0-9])")
 
 
 class _OriginalPair:
@@ -7907,8 +7911,8 @@ class _OriginalPair:
         self.accounts, self.cards = candidates.get("self_account", ()), candidates.get("self_card", ())
         self.meanings, self.starts, self.books, self.aliases, self.yen = {}, [], [], {}, False
         self.times = [item for item in candidates.get("trade_time", ()) if item.get("index") is not None]
-        ends = [candidates.get(field, ()) for field in ("payer_account", "payee_account")]
-        self.ends = ends if all(ends) and not self.accounts and not self.cards else ()
+        self.ends = () if self.accounts or self.cards else [
+            items for field in ("payer_account", "payee_account") if (items := candidates.get(field))]
         self.written = False
 
     @staticmethod
@@ -7967,12 +7971,13 @@ class _OriginalPair:
         if self.balance and (own or not self.ends):
             balance = _money(_value(row, self.balance), self.balance)
         balance = None if balance[1] else balance[0]
-        if not self.dated(row):
-            # A posting that left its date out, or a total: it hands its balance on and says nothing else.
-            return original_currency.Row(None, None, "", balance, own)
         moved = self.moved(row)
         amount = abs(moved[0][1]) if moved else None
         original, unread = self.figure(row, self.original, rounded=True) if self.reported(row) else (amount, False)
+        if not self.dated(row) and not (self.currency_of(row) and amount and original and abs(original) == amount):
+            # A total, or a posting that left its date out: it hands its balance on, and only one amount in its
+            # currency says more.
+            return original_currency.Row(None, None, "", balance, own)
         stated = _source_currency(_text(row[account])) if account is not None and account < len(row) else ""
         return original_currency.Row(
             amount, None if original is None else abs(original), self.currency_of(row),
@@ -7999,7 +8004,10 @@ class _OriginalPair:
         account = account[0] if len(account) == 1 else None
 
         def stated(at, cells):
-            # The own account a line outside the postings names holds for those below it.
+            # The own account a line outside the postings names holds for those below it. A line with a currency
+            # is a posting that left its date out, whatever account its remark names.
+            if self.currency_of(cells):
+                return False
             note = _OWN_NUMBER_NOTE.search("".join(map(_text, cells)))
             if note and (not self.books or self.books[-1] != re.sub("[ -]", "", note[1])):
                 self.starts.append(at)

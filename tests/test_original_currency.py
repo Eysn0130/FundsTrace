@@ -493,3 +493,42 @@ def test_a_yuan_sign_does_not_outweigh_the_balance():
     for row in rows[1:]:
         row[6] = "¥" + row[6]
     assert flows(read(rows)) == [(value, "JPY") for value in column(rows, "原币金额")]
+
+
+@pytest.mark.parametrize("note", ("账户对账单 2026-01-01至2026-01-31", "账户交易明细 20260101-20260131",
+                                  "如有疑问请联系账户经理13800000000", "账户服务热线 4008888888", "账户合计 12345678.00"))
+def test_a_date_a_telephone_or_a_total_is_no_account(note):
+    first, second = ledger(), ledger(rows=6, equal=False)
+    for row in second[1:]:
+        row[-1] = ""
+    line = [note, *[""] * 6]
+    rows = [[f"账号：{OWN}", *[""] * 6], line, *([row[0], *row[2:]] for row in first),
+            [f"账号：{OTHER}", *[""] * 6], line, *([row[0], *row[2:]] for row in second[1:])]
+    assert flows(read(rows))[-6:] == [(value, "USD") for value in column(second, "原币金额")]
+    # Printed inside one account's book, it does not part the rows from the ones that show its currency.
+    book = [[f"账号：{OWN}", *[""] * 6], *([row[0], *row[2:]] for row in ledger(own="HKD", rows=8))]
+    for i in (5, 8):
+        book[i][3], book[i][4] = "555.00", "USD"
+    book.insert(6, line)
+    assert {currency for _, currency in flows(read(book))} == {"HKD"}
+    ended = two_ended(ledger("交易金额"))
+    assert not questions(read([[f"账号：{OWN}", *[""] * 6], line, *ended]))
+
+
+@pytest.mark.parametrize("title", (None, f"账号：{OWN}"))
+def test_a_table_with_the_payers_account_alone_is_read_by_row_too(title):
+    first, second = ledger("交易金额"), ledger("交易金额", rows=6, equal=False)
+    for row in second[1:]:
+        row[1], row[-1] = OTHER, ""
+    rows = [["交易时间", "付款账号", "收款人名称", *first[0][3:]], *([*row[:2], "乙", *row[3:]] for row in [*first[1:], *second[1:]])]
+    plan = read([[title, *[""] * 7], *rows] if title else rows)
+    assert flows(plan)[-6:] == [(value, "USD") for value in column(second, "原币金额")]
+
+
+def test_an_undated_posting_still_shows_the_account_currency():
+    rows = ledger(own="HKD", rows=12)
+    for i in (1, 4, 7, 10):
+        rows[i][0] = ""
+    rows[4][2] = "转至账户6228000000000099"
+    plan = read(rows)
+    assert {currency for _, currency in flows(plan)} == {"HKD"} and not questions(plan)
