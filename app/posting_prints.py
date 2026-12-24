@@ -1,11 +1,18 @@
 """Rows that print one posting again, told by the original cells and the running balance.
 
-Reading ``posting-identity-v13`` (rulings of 2026-12-24). A table can state one posting more than once:
+Reading ``posting-identity-v14`` (rulings of 2026-12-24). A table can state one posting more than once:
 
+* a row listed a second time anywhere in the file: next to it, thousands of rows further down, at no fixed
+  distance (``relisted``);
 * a whole stretch of rows listed again, cell for cell, at one distance (``blocks``);
 * the rows of one account listed once for each of its cards, or under several holder names (``listings``);
 * an earlier import of the same rows that left a column unread, or another export of the ledger that leaves
-  a cell blank (``same_cells``, ``unread_columns`` and ``agree``).
+  a cell blank (``same_cells`` and ``agree``).
+
+A row that is the same to the second, in amount, ends, numbers and the balance after it is that posting again,
+whatever text it carries: a second posting of the amount leaves another balance. Only three things make two such rows two postings, and the ledger
+tells them: the account moved back by the same amount within the second; the bank prints the closing balance of
+the second beside each of its rows; the balance does not follow the account at all.
 
 A blank is no record: only two cells that are both written and differ tell two rows apart. Rows alike are
 matched one to one, so a posting listed twice in each of two copies stays two. Of the rows judged one
@@ -17,25 +24,133 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from decimal import Decimal
+from itertools import product
+from math import prod
 from typing import NamedTuple
 import re
 import unicodedata
 
-# A stretch listed again shows this many different balances. Rows that write no balance have only their
+# So many rows proved to be listed twice show that the table lists its rows again: a row of it whose neighbours
+# are missing is one of them too. A stretch listed again shows this many different balances. Rows that write no balance have only their
 # seconds, and accounts that a schedule pays show the same seconds month after month: they need more.
 SHOWN, SECONDS_SHOWN = 5, 20
 # Distances looked at in one table, the most frequent first.
 DISTANCES = 32
+# One second in so many that prints its closing balance beside every row shows that the bank prints it so.
+CLOSING = 20
+# Counts tried for the rows of one second. Beyond it only counts that treat every row alike are, and the balance
+# before the second has to tell.
+READINGS = 256
 
 
 class Line(NamedTuple):
-    """One transaction row of a sheet: its position, physical row and cells (None where unread)."""
+    """One transaction row, in the order of the original."""
     pos: int
-    row: int
-    cells: object
-    second: object      # the written clock, None where it writes no seconds
+    row: int            # physical row
+    cells: object       # equal for rows the same in every original cell that tells postings apart; None where unread
+    whole: object       # equal for rows the same in every original cell
+    moment: object      # sortable; the written clock
+    exact: bool         # the original writes the second
     balance: Decimal | None
     change: Decimal | None
+
+
+def relisted(ledgers):
+    """``{position: position}``: each row an original lists again, and the row it repeats.
+
+    ``ledgers``: the lists of ``Line`` of one sheet, one for each own account and currency, each with all its rows.
+    """
+    found, closing = defaultdict(dict), 0
+    for lines in ledgers:
+        for repeats, neighbours in _seconds(lines):
+            found[neighbours].update(repeats)
+            closing += neighbours is None
+    proved = found["before"]
+    # Without the balance before it a second that prints its closing balance beside each of several equal
+    # postings reads like one posting listed again.
+    if closing * CLOSING <= len(proved) + len(found["after"]):
+        proved |= found["after"]
+        if len(proved) >= SHOWN:
+            proved |= found["none"]
+    return proved
+
+
+def _closing(rows):
+    """The balances a second may close with, ``rows`` being ``[(line, times)]``: those it reaches more often than
+    it leaves, each of them where it moves in a circle."""
+    reached = Counter()
+    for line, times in rows:
+        reached[line.balance] += times
+        reached[line.balance - line.change] -= times
+    return {balance for balance, more in reached.items() if more > 0} or {line.balance for line, _ in rows}
+
+
+def _moved(rows):
+    return sum(line.change * times for line, times in rows)
+
+
+def _seconds(lines):
+    """``({position: position}, neighbours)`` of each second in which a ledger lists a row again.
+
+    Each count of the rows, from once each to as often as they are listed, is one reading of the second. The one
+    whose opening balance was left nearest before it and whose closing balance is taken up nearest after it holds;
+    a second that more than one reading fits is not named. ``neighbours``: "before" where the balance before the
+    second told, "after" where only the one after it is there, "none" where neither is, and None, with nothing
+    repeated, for a second that prints its closing balance beside more than one row.
+    """
+    if len({line.balance for line in lines if line.balance is not None}) < 2:
+        return
+    groups = defaultdict(lambda: defaultdict(list))
+    for line in lines:
+        groups[line.moment][line.cells].append(line)
+    seconds, readings = [], {}
+    for index, moment in enumerate(sorted(groups)):
+        rows = [listed for listed in groups[moment].values() if None not in (listed[0].balance, listed[0].change)]
+        seconds.append([(listed[0], 1) for listed in rows])
+        moving = [listed[0].balance for listed in rows if listed[0].change]
+        if len(moving) != len(set(moving)):
+            yield {}, None
+        again = [len(listed) > 1 and listed[0].exact and bool(listed[0].change) for listed in rows]
+        if any(again) and len(rows) == len(groups[moment]):
+            times = [range(1, len(listed) + 1) if more else (len(listed),) for listed, more in zip(rows, again)]
+            every = prod(map(len, times)) <= READINGS
+            readings[index] = rows, [[(listed[0], count) for listed, count in zip(rows, counts)] for counts in (
+                product(*times) if every else (tuple(min(count[-1], max(count[0], most)) for count in times)
+                                               for most in range(1, 1 + max(map(len, times)))))], every
+    left, before = {}, {}
+    for index, rows in enumerate(seconds):
+        for number, reading in enumerate(readings[index][1] if index in readings else ()):
+            moved = _moved(reading)
+            before[index, number] = {balance: left.get(balance - moved) for balance in _closing(reading)}
+        left.update(dict.fromkeys(_closing(rows), index) if rows else ())
+    taken, found = {}, {}
+    for index in range(len(seconds) - 1, -1, -1):
+        tried = readings[index][1] if index in readings else [seconds[index]]
+        if index in readings:
+            found[index] = [max(((opened is not None) + (balance in taken),
+                                 (opened if opened is not None else -1) - taken.get(balance, len(seconds)), opened is not None)
+                                for balance, opened in before[index, number].items()) for number in range(len(tried))]
+        taken.update(dict.fromkeys((line.balance - line.change for line, _ in seconds[index]), index))
+        for reading in tried if seconds[index] else ():
+            moved = _moved(reading)
+            taken.update(dict.fromkeys((balance - moved for balance in _closing(reading)), index))
+    for index, (rows, tried, every) in sorted(readings.items()):
+        fits = found[index]
+        best = [number for number, fit in enumerate(fits) if fit == max(fits)]
+        links, _, opened = max(fits)
+        if len(best) == 1 and (every or opened):
+            chosen, told = best[0], "before"
+        elif every and len(best) == len(tried) and not opened and len({line.change > 0 for line, _ in tried[0] if line.change}) == 1:
+            # Nothing states the balance before the second, and nothing in it moves the account back.
+            chosen, told = 0, "after" if links else "none"
+        else:
+            continue
+        if len({line.change > 0 for line, _ in tried[0] if line.change}) == 1 and any(
+                count > 1 for listed, (line, count) in zip(rows, tried[chosen]) if line.change):
+            yield {}, None
+        # Another text may be another posting of a second that prints its closing balance: the balance before has to tell.
+        yield {line.pos: listed[0].pos for listed, (_, count) in zip(rows, tried[chosen]) for line in listed[count:]
+               if told == "before" or line.whole == listed[0].whole}, told
 
 
 def blocks(lines):
@@ -59,7 +174,7 @@ def blocks(lines):
     def settle(run, distance):
         copied = [lines[index] for index in run]
         balances = {line.balance for line in copied if line.balance is not None}
-        seconds = {line.second for line in copied if line.second is not None}
+        seconds = {line.moment for line in copied if line.exact}
         first, before = copied[0], lines[run[0] - 1]
         starts_anew = (None not in (first.balance, first.change, before.balance, before.change)
                        and before.balance + first.change != first.balance

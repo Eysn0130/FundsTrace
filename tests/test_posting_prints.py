@@ -1,4 +1,4 @@
-"""Of rows that print one posting exactly one counts, however the tables list it (posting-identity-v13).
+"""Of rows that print one posting exactly one counts, however the tables list it (posting-identity-v14).
 
 Rulings of 2026-12-24: a table lists the rows of one account once for each of its cards, or under several holder
 names; it lists a whole stretch several times; a copy of a table is imported after one more of its columns is
@@ -79,7 +79,9 @@ def reasons(case):
 
 
 def asked(client, case):
-    return len(client.get("/api/graph", params={"case_id": case}).raise_for_status().json()["same_side_pending"])
+    """Groups of rows the user is asked about."""
+    client.get(f"/api/v1/cases/{case}/stats").raise_for_status()
+    return db.q_raw("select count(*) n from same_side_groups where case_id=? and not coalesce(settled,false)", [case])[0]["n"]
 
 
 # One account listed for each card or holder ------------------------------------
@@ -158,19 +160,48 @@ def test_a_stretch_listed_again_counts_once(client, make_case, times, cells):
     assert counted(client, restored) == (30, [("CNY", money(30))])
 
 
-def test_the_same_two_rows_within_a_stretch_count_and_are_asked(client, make_case):
-    """Row three is written twice in every copy, to the second, with one balance and no number: it counts twice, once
-    for each of its places in the stretch, and is asked. It does not count ten times."""
+@pytest.mark.parametrize("cells,count,asks", [({}, 30, 0), ({"交易后余额": ""}, 31, 0), ({"交易后余额": "0.00"}, 31, 1)],
+                         ids=["balance", "no balance", "still balance"])
+def test_two_rows_alike_within_a_stretch(client, make_case, cells, count, asks):
+    """Row three is written twice in every copy of the stretch, to the second and without a number. Where the
+    balance shows that it moved once it counts once; else once for each of its places in the stretch, never ten times."""
     case = make_case()
-    rows = ledger(30, **BLANK_ENDS)
+    rows = ledger(30, **{**BLANK_ENDS, **cells})
     rows.insert(3, list(rows[2]))
     load(client, case, ("a.csv", table(rows * 5)))
-    assert counted(client, case) == (31, [("CNY", f"{sum(range(10, 40)) + 12}.00")]) and asked(client, case) == 1
+    assert counted(client, case) == (count, [("CNY", f"{sum(range(10, 40)) + 12 * (count - 30)}.00")])
+    assert asked(client, case) == asks
+
+
+@pytest.mark.parametrize("change", [{"摘要": "换了一句"}, {"对方户名": "合＊"}, {"对方账号": ""}, {"交易卡号": SECOND}])
+@pytest.mark.parametrize("missing", [(), ("交易流水号",)], ids=["whole", "no number"])
+@pytest.mark.parametrize("at", [3, 6])
+def test_another_text_beside_one_balance_is_no_second_posting(client, make_case, change, missing, at):
+    if missing and "对方账号" in change:
+        pytest.skip("the other account decides there: test_a_blank_or_another_text_is_no_second_posting")
+    case = make_case()
+    rows = ledger(8, **dict.fromkeys(missing, ""))
+    rows.insert(at, [change.get(name, cell) for name, cell in zip(HEAD, rows[2])])
+    result = load(client, case, ("a.csv", table(rows)))
+    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (8, 1, 0)
+    assert counted(client, case) == (8, [("CNY", money(8))]) and asked(client, case) == 0
+
+
+@pytest.mark.parametrize("kind", ["gap", "still", "holders", "cards"])
+def test_rows_that_nothing_proves_one_count_and_are_asked(client, make_case, kind):
+    case = make_case()
+    rows = ledger(8, 交易流水号="", **{"gap": {}, "still": {"交易后余额": "0.00"}}.get(kind, {"交易后余额": ""}))
+    listed = {"gap": [rows[0], rows[3], rows[3], rows[7]], "still": [*rows, rows[2]],
+              "holders": [*rows[:2], *([*row[:2], "合成丙", *row[3:]] for row in rows[:2])],
+              "cards": [*rows[:2], *([SECOND, *row[1:]] for row in rows[:2])]}[kind]
+    result = load(client, case, ("a.csv", table(listed)))
+    assert (result["ok"], result["table_summary"]["unresolved"]) == (len(listed), 0)
+    assert counted(client, case)[0] == len(listed) and asked(client, case) == (1 if kind in ("gap", "still") else 2)
 
 
 def lines(rows, *, seconds=True):
     """``[(cells, balance, change)]`` as consecutive sheet rows below one header."""
-    return [Line(number, number + 1, cells, cells[0] if seconds else None, balance, change)
+    return [Line(number, number + 1, cells, cells, cells[0], seconds, balance, change)
             for number, (cells, balance, change) in enumerate(rows, 1)]
 
 

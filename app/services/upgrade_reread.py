@@ -174,13 +174,16 @@ from .cases import ServiceError
 #      ledger's own heading withholds nothing.
 #      posting-identity-v12: two rows that both write a transaction number, or a
 #      balance after the posting, and write them differently are two postings.
-REREAD_GENERATION = 35
+#  37  posting-identity-v14: a row an original lists again anywhere in the file, the same in every
+#      cell, to the second and in the balance after it, counts once where the balances around that
+#      second leave room for it once only (36 belongs to a change under way beside this one).
+REREAD_GENERATION = 37
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {35: "1b50f8224481a74efdc49a0095e4bd1f"}
+READINGS_PINNED = {37: "11c52a9a58109daeb4c0425bad3f7572"}
 
 
 def readings_digest():
