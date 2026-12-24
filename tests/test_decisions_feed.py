@@ -374,6 +374,10 @@ def test_the_users_click_on_a_queued_question_is_the_users(monkeypatch, make_que
     queue._spent[case_id] = decision_queue.RUN_BUDGET_SECONDS
     for case, position in ((other, "group:first"), (case_id, "group:mine"), (case_id, "group:card"), (other, "group:last")):
         queue.submit(domain.item(case, position))
+    deadline = time.monotonic() + 20
+    while queue._current is None:  # The queue's own thread takes the first; on a busy machine that is later.
+        assert time.monotonic() < deadline
+        time.sleep(.01)
     assert queue.submit(domain.item(case_id, "group:mine"), front=True) is False
     card = domain.item(case_id, "group:card")
     card.review_owner = object()

@@ -523,3 +523,16 @@ def test_a_table_of_two_amount_columns_reads_a_reversal_beside_a_row_not_success
         row("01-10 10:00:00", "出", "300.00", "转账", "SYN0000003", "2"), row("01-10 10:06:00", "进", "300.00", "冲正", number, "1")]))
     flows = _money_flows(client, cid)
     assert (A, B, "300.00") in flows and ((B, A, "300.00") in flows) == (number != "SYN0000003")
+
+
+def test_a_placeholder_names_no_party_across_files_either(client, make_case):
+    """Two rows that both write - or 无 are of parties nobody knows: three days apart they are no pair."""
+    counts = []
+    for files in ("w", "ab"):
+        cid = make_case(f"占位对方 {files}")
+        paid, back = _row("01-10 10:00:00", "出", "300.00", "", "-", "转账", "N3"), _row("01-13 10:06:00", "进", "300.00", "", "-", "冲正", "N4")
+        paid[4] = back[4] = "无"
+        rows = [_row("01-05 10:00:00", "出", "9.00", "", C, "转账", "N1"), paid], [back, _row("01-15 10:00:00", "出", "7.00", "", C, "转账", "N5")]
+        _load(client, cid, **({"w": [*rows[0], *rows[1]]} if files == "w" else {"a": rows[0], "b": rows[1]}))
+        counts.append(sum(flow[2] == "300.00" for flow in _money_flows(client, cid)))
+    assert counts == [2, 2]
