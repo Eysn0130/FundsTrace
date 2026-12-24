@@ -672,8 +672,10 @@ def profile(account: str, case_id: int = 1):
 
 def _profile(account: str, case_id: int):
     from . import funds_projection, analysis_snapshot
-    source = "select * from effective_flows where case_id=? and (payer_account=? or payee_account=?)"
-    selection = [case_id, account, account]
+    # The account's own records, one inside it that states no way (own_transfers) included.
+    source = """select * from effective_flows where case_id=?
+        and (payer_account=? or payee_account=? or own_transfer='unknown' and self_account=?)"""
+    selection = [case_id, account, account, account]
     prefix = funds_projection.cte(source)
     def _query(sql, params):
         return db.q(prefix + sql, [*selection, *params])
@@ -686,13 +688,13 @@ def _profile(account: str, case_id: int):
           coalesce(sum(case when payer_account = ? then amount end), 0) as out_amt,
           coalesce(sum(case when payee_account = ? then amount end), 0) as in_amt,
           {transaction_time.sql_bounds()}
-        from selected_observations where case_id = ? and (payer_account = ? or payee_account = ?)
-    """, [account, account, account, account, case_id, account, account])[0]
+        from selected_observations where case_id = ?
+    """, [account, account, account, account, case_id])[0]
     nm = _query("""
         select name from (
           select payer_name as name from selected_observations where case_id = ? and payer_account = ?
           union all select payee_name from selected_observations where case_id = ? and payee_account = ?
-        ) where name is not null and name <> '' group by name order by count(*) desc limit 1
+        ) where name is not null and name <> '' group by name order by count(*) desc,name limit 1
     """, [case_id, account, case_id, account])
     r["account"] = account
     r["name"] = nm[0]["name"] if nm else ""
@@ -728,7 +730,10 @@ def _profile(account: str, case_id: int):
     from . import source_ledger
     r["source_ledger"] = source_ledger.summary(case_id, account=account, include_rows=True)
     if not r["name"]:
-        names = db.q("select payer_name as name from effective_visible_flows where case_id=? and payer_account=? union all select payee_name from effective_visible_flows where case_id=? and payee_account=? limit 1", [case_id, account, case_id, account])
+        names = db.q("""select name from (
+            select payer_name as name from effective_visible_flows where case_id=? and payer_account=?
+            union all select payee_name from effective_visible_flows where case_id=? and payee_account=?
+            ) where name<>'' group by name order by count(*) desc,name limit 1""", [case_id, account, case_id, account])
         r["name"] = names[0]["name"] if names else ""
     evidence_resolution.decorate_accounts(case_id, [r])
     evidence_resolution.decorate_accounts(case_id, r["top_counterparties"], key="acct")
@@ -820,7 +825,7 @@ def _name_leaf_source(source):
     from . import counterparty
 
     def side(blank, own, name):
-        return (f"case when coalesce(f.{blank},'')='' and coalesce(f.{own},'')<>'' and {counterparty.sql_given('f.' + name, name=True)}"
+        return (f"case when coalesce(f.{blank},'')='' and coalesce(f.{own},'')<>'' and f.own_transfer is null and {counterparty.sql_given('f.' + name, name=True)}"
                 f" then {counterparty.sql_leaf_key('f.' + own, 'f.' + name)} else f.{blank} end as {blank}")
     return (f"select f.* replace({side('payer_account', 'payee_account', 'payer_name')},"
             f"{side('payee_account', 'payer_account', 'payee_name')}) from ({source}) f")
@@ -832,7 +837,7 @@ def _decorate_name_leaves(nodes, source, params):
     leaves = {}
     for row in db.q(f"""select distinct coalesce(nullif(f.payer_account,''),f.payee_account) as own_account,
             trim(case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end) as leaf_name
-            from ({source}) f where (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='')
+            from ({source}) f where (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='') and f.own_transfer is null
               and {counterparty.sql_given("case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end", name=True)}""",
                     params):
         leaves[counterparty.leaf_key(row["own_account"], row["leaf_name"])] = row
@@ -845,18 +850,24 @@ def _decorate_name_leaves(nodes, source, params):
 # Subtotal lines on an own node, in display order (F37).
 _TERMINAL_LABELS = {("cash", "out"): "取现", ("cash", "in"): "存现", ("fee", "out"): "费用", ("fee", "in"): "费用退回",
                     ("interest", "in"): "利息", ("interest", "out"): "利息支出",
+                    ("own", "out"): "本人账户内划转·转出", ("own", "in"): "本人账户内划转·转入",
+                    ("own", "unknown"): "本人账户内划转·收付未定",
                     ("other", "out"): "无对手方支出", ("other", "in"): "无对手方收入"}
 
 
 def _terminal_records(source):
-    """Records with no counterparty at all, with their own account and subtotal line."""
+    """Records with no counterparty at all, with their own account and subtotal line.
+
+    A move inside one account (own_transfers) is one, whatever name its
+    counterparty cell bears; one that states no way stands on a line of its own."""
     from . import counterparty
     absent = "case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end"
-    return f"""select f.*,coalesce(nullif(f.payer_account,''),f.payee_account) _terminal_own,
-            case when coalesce(f.payer_account,'')<>'' then 'out' else 'in' end _terminal_direction,
-            {counterparty.sql_terminal_kind('f.summary', 'f.channel')} _terminal_kind
-        from ({source}) f where (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='')
-          and not {counterparty.sql_given(absent, name=True)}"""
+    kind = counterparty.sql_terminal_kind('f.summary', 'f.channel')
+    return f"""select f.*,coalesce(nullif(f.payer_account,''),nullif(f.payee_account,''),f.self_account) _terminal_own,
+            case when f.own_transfer='unknown' then 'unknown' when coalesce(f.payer_account,'')<>'' then 'out' else 'in' end _terminal_direction,
+            case when f.own_transfer='unknown' or f.own_transfer is not null and {kind}='other' then 'own' else {kind} end _terminal_kind
+        from ({source}) f where f.own_transfer='unknown' or (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='')
+          and (f.own_transfer is not null or not {counterparty.sql_given(absent, name=True)})"""
 
 
 def _terminal_dots(source, params, anchor_ids):
@@ -888,6 +899,12 @@ def _decorate_terminals(nodes, source, params, dots=None):
                               if (dot["account"], dot["label"]) == (own, label)), key=int):
             lines[own][-1]["trace_anchors"] = anchors
     order = list(_TERMINAL_LABELS)
+    unsettled = defaultdict(list)
+    for row in db.q_raw(f"select id,_terminal_own own from ({terminals}) t where own_transfer='unknown' order by id", params):
+        unsettled[row["own"]].append(str(row["id"]))
+    for own, asked in unsettled.items():
+        # A move inside the account with no way stated: its line's dot opens the record and why.
+        next(line for line in lines[own] if line["direction"] == "unknown")["trace_anchors"] = asked
     for node in nodes:
         if node["account"] in lines:
             node["terminal_subtotals"] = sorted(lines[node["account"]],
@@ -910,7 +927,8 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None):
             if any(edge.source not in accounts or edge.target not in accounts for edge in view.visible_edges):
                 raise HTTPException(422, "可见关系的两端须包含在可见账号集合中")
             source += """ and (((coalesce(f.payer_account,'')='' or coalesce(f.payee_account,'')='')
-                and coalesce(nullif(f.payer_account,''),nullif(f.payee_account,'')) in (select unnest(?::varchar[])))
+                and coalesce(nullif(f.payer_account,''),nullif(f.payee_account,''),
+                    case when f.own_transfer='unknown' then f.self_account end) in (select unnest(?::varchar[])))
                 or exists (select 1 from (select unnest(?::varchar[]) as src,unnest(?::varchar[]) as dst) v
                 where v.src=f.payer_account and v.dst=f.payee_account))"""
             params += [view.visible_accounts, [edge.source for edge in view.visible_edges], [edge.target for edge in view.visible_edges]]
@@ -982,7 +1000,9 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None):
                 where m.case_id=? and m.name<>'' and m.name=n.name and m.account<>n.account) then 1 else 0 end) is_same_name,
             max(ai.id_no) id_no,max(ap.updated_at) photo_at
         from (select payer_account account,payer_name as name from selected_observations
-              union all select payee_account,payee_name from selected_observations) n
+              union all select payee_account,payee_name from selected_observations
+              union all select self_account,coalesce(nullif(self_name,''),payer_name) from selected_observations
+                where own_transfer='unknown') n
         left join effective_account_ids ai on ai.case_id=? and ai.account=n.account
         left join effective_account_photos ap on ap.case_id=? and ap.account=n.account
         where coalesce(n.account,'')<>'' {node_scope}
@@ -1001,7 +1021,8 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None):
                 select f.* from effective_flows f join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
                 where f.case_id=? and t.canvas_id=?), subjects as (
                 select payer_account account,payer_name as name from canvas
-                union all select payee_account,payee_name from canvas)
+                union all select payee_account,payee_name from canvas
+                union all select self_account,coalesce(nullif(self_name,''),payer_name) from canvas where own_transfer='unknown')
                 select account,max(name) as name from subjects where account in (select unnest(?::varchar[]))
                 group by account""", [case_id, canvas_id, missing]))
     # sql_bounds already returns the original clock domain and formatted text.
@@ -1818,6 +1839,8 @@ def _context(flow_id, x, side, case_id, *, for_review=False):
     else:
         side = "payee"
         acct = f["payee_account"]
+    if f.get("own_transfer") == "unknown":
+        side, acct = "payer", f["self_account"]  # Neither end is booked: the account itself is both.
     if not acct:
         raise HTTPException(422, "该侧账号缺失，无法定位账户流水；原交易仍保留在明细中")
     from . import ledger_navigation
@@ -1826,7 +1849,7 @@ def _context(flow_id, x, side, case_id, *, for_review=False):
     rows = window["rows"]
     source_ledger.decorate(case_id, rows)
     for row in rows:
-        row["dir"] = "out" if row["payer_account"] == acct else "in"
+        row["dir"] = "unknown" if row.get("own_transfer") == "unknown" else "out" if row["payer_account"] == acct else "in"
         row["book"] = "self" if row["self_account"] == acct else "counter" if row["self_account"] else ""
         if for_review and (not own or row["book"] != "self") and row.get("context_relation") in {"before", "after"}:
             row["context_relation"] = "unordered"
@@ -3033,7 +3056,7 @@ def _tracked_export_data(case_id, canvas_id):
                f.payee_name, f.payee_account, f.payee_bank, f.amount, f.currency, f.summary, f.channel, f.id,
                f.raw_self_account,f.raw_payer_account,f.raw_payee_account,f.payer_display_account,f.payee_display_account,
                f.payer_card,f.payee_card,coalesce(case when f.self_card_state='confirmed' then nullif(f.self_card,'') end,f.self_source_card) self_card,f.payer_source_account,f.payee_source_account,f.self_source_account,
-               f.source_counter_account,f.source_counter_name,f.source_counter_bank
+               f.source_counter_account,f.source_counter_name,f.source_counter_bank,f.own_transfer
         from effective_visible_flows f join tracked_flows tf on tf.flow_id = f.id
         where tf.case_id = ? and tf.canvas_id = ? and f.case_id = ? order by f.trade_time
     """, [case_id, canvas_id, case_id])
@@ -3064,6 +3087,12 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
         cols.update(raw_self_account="本方账号", source_kind="记录含义", source_direction="来源标注方向", source_direction_status="方向状态", source_effect="资金影响",
                     source_counter_account="来源对方账号", source_counter_name="来源对方户名", source_counter_bank="来源对方开户行",
                     source_balance_change="本方客观余额差", source_balance_basis="余额差依据")
+    if any(row.get("own_transfer") for row in rows):
+        # One posting of one account (own_transfers): the side its ledger did not book stays blank.
+        ways = {"out": "转出", "in": "转入"}
+        rows = [{**row, "own_transfer": f"账户 {row['raw_self_account'] or row['raw_payer_account']} 收付未定，未计入收支"
+                 if row.get("own_transfer") == "unknown" else ways.get(row.get("own_transfer"), "")} for row in rows]
+        cols["own_transfer"] = "本人账户内划转"
     if snapshot:
         cols.update(event_id="已关联事件ID", event_state="事件证据状态", observation_count="所选原分录数")
     if any(row.get("fact_pair_pending") for row in rows):

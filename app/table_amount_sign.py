@@ -41,8 +41,11 @@ counts. The registered archives' strict pairing keeps its own rule.
 from collections import Counter, defaultdict
 from datetime import datetime
 from decimal import Decimal
+from itertools import groupby, islice
 import json
 import re
+
+from .table_structure_reading import split_own_number
 
 POLICY = "amount-sign-direction-v1"
 # Session-level reading version, as the currency and duplicate readings are
@@ -55,16 +58,18 @@ SESSION_KEY = "_amount_sign_interpretation"
 # negative beside a written flag is read by its balances and its table's own
 # usage (flag_outcomes), never by the flag alone; and an own ledger whose
 # written flags all stand against its balances is read by the balances
-# (flagged_books).
-VERSION = 4
+# (flagged_books). Version 5: rows that share a number are a reversal only
+# where wording, a minus or their balances say so (_pairs).
+VERSION = 5
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v4"
+READING = "amount-sign-reading-v5"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
 # 32-column table, a standalone one included (v2 on, F65/F69).
-STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3", "amount-sign-reading-v4"))
+STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3", "amount-sign-reading-v4",
+                             "amount-sign-reading-v5"))
 
 
 def session_read(request):
@@ -136,8 +141,9 @@ CHAIN = True
 # a real movement (never a pair) but its negative is not read by its sign.
 # F69: 退汇 (a returned remittance) reverses; 退回 and 退款 are refunds. A
 # negated word (未冲正, 非冲正, 不冲正, 无冲正) names no reversal.
-REVERSAL_WORDS = ("冲正", "撤销", "冲销", "抹账", "退汇", "沖正", "撤銷", "沖銷", "抹帳", "退匯")
-REFUND_WORDS = ("退款", "退货", "退税", "退回", "退貨", "退稅")
+# A remittance returned (退汇) went out and came back: money moved twice, as a refund is (2026-12-24).
+REVERSAL_WORDS = ("冲正", "撤销", "冲销", "抹账", "沖正", "撤銷", "沖銷", "抹帳")
+REFUND_WORDS = ("退款", "退货", "退税", "退回", "退汇", "退貨", "退稅", "退匯")
 # A closed list that may only block a sign reading of that sign.
 BLOCK_POSITIVE = ("转出", "付款", "取现")
 BLOCK_NEGATIVE = ("转入", "收款")
@@ -161,20 +167,23 @@ REVERSAL_MARK_VALUES = frozenset(("是", "y", "yes"))
 # of non-transaction objects (撤销预约, 撤销挂失, …), is negated (未撤销,
 # 不可撤销) or sits in a row table_status reads as a limit action (撤销冻结,
 # 预授权撤销). Recognition only holds a negative and marks the row; a missed
-# object never books a wrong amount (review of be8b34c). Pairing by the
-# balance alone needs a strong word (strong_reversal): the other words, a
-# 撤销 of anything else (撤销授信费), never pair two real movements.
+# object never books a wrong amount (review of be8b34c).
 _REVOKE = ("撤销", "撤銷")
+# How many earlier rows of one amount and party a reversal is held against.
+REACH = 512
 _REVERSAL = re.compile("|".join(word for word in REVERSAL_WORDS if word not in _REVOKE))
 NON_TRANSACTION_REVOCATIONS = ("预约", "委托", "账户", "帐户", "挂失", "授权", "止付", "圈存", "冻结", "签约", "绑定",
-                               "申请", "登记")
+                               "申请", "登记", "协议", "合同", "额度", "限额", "授信")
 _NOT_REVOKED = re.compile(r"(?:不可|无法|不能)\s*(?:撤销|撤銷)|(?:撤销|撤銷)\s*[-—:：（(]?\s*(?:"
-                          + "|".join(NON_TRANSACTION_REVOCATIONS) + ")")
+                          + "|".join(NON_TRANSACTION_REVOCATIONS) + ")"
+                          + r"|(?:预约|挂失|止付|圈存|冻结|签约|绑定|登记|协议|合同|额度|限额|授信)\s*已?(?:撤销|撤銷)")
+# A reversal that did not go through, or not yet, took nothing back.
+_FAILED = re.compile("(?:" + "|".join(REVERSAL_WORDS) + r")\s*(?:交易|操作)?\s*(?:失败|失敗|未成功|不成功|未完成|处理中|待定|待确认)")
+# One label of two kinds of posting (平台发起冲正/联机批交易, 消费撤销/退货) stands on either and says of no row which;
+# 冲正/转账 and 冲正0001/转账, where the word stands by itself, say what the row is.
+_KIND_ELSE = re.compile(r"(?:交易|业务|退货|退貨|退款)$")
+_TAG = re.compile(r"[（(][^（()）]*[)）]|\s")
 _REVOKED = re.compile(r"撤销|撤銷")
-_TRANSACTION_OBJECTS = r"(?:交易|转账|轉賬|轉帳|支付|汇款|匯款|消费|消費|付款|POS|pos|取现|取現|代付|代扣|退货|退貨|存款|取款|预授权完成)"
-_STRONG_REVOKED = re.compile(
-    rf"{_TRANSACTION_OBJECTS}\s*[-—:：（(]?\s*(?:撤销|撤銷)|(?:撤销|撤銷)\s*[-—:：（(]?\s*{_TRANSACTION_OBJECTS}|已(?:撤销|撤銷)")
-_CELLS = re.compile(r"[；;,，、\s]+")
 # A refund reversed (退货撤销) is a reversal, not a refund.
 _REFUND_REVOKED = re.compile("(?:" + "|".join(REFUND_WORDS) + r")\s*(?:撤销|撤銷)")
 _REFUND = re.compile("|".join(REFUND_WORDS))
@@ -194,34 +203,27 @@ def reversal(text):
     """Whether text names a reversal (F69: never a negated one, nor a row
     table_status reads as a hold or another limit action)."""
     from . import table_status
-    text = _NEGATED.sub(" ", text or "")
+    text = _FAILED.sub(" ", _NEGATED.sub(" ", text or ""))
     if table_status.action(text) in {"hold", "unclear"}:
         return False
-    return bool(_REVERSAL.search(text) or _REVOKED.search(_NOT_REVOKED.sub(" ", text)))
+    return any(_REVERSAL.search(cell) or _REVOKED.search(_NOT_REVOKED.sub(" ", cell))
+               for cell in text.split("；") if not _either(cell))
 
 
-# A charge in the reversal's own cell (冲正手续费, 撤销汇款手续费): a fee, not
-# the transaction, is named; it never pairs by the balance alone. 消费 is a
-# purchase, not a fee.
-_CHARGE = re.compile(r"(?<![消])[费費]|佣金|利息")
+def kind_text(cell):
+    """A cell of the bank's own kind of posting without a reversal that is one of the kinds it lists beside
+    others (平台发起冲正/联机批交易): the label stands on postings of either kind."""
+    parts = cell.split("/")
+    others = [part for part in parts if not reversal(part)]
+    return "/".join(others) if len(parts) > 1 and others else cell
 
 
-def strong_reversal(text):
-    """Whether a recognised reversal is worded strongly enough to pair by the
-    balance alone: 冲正, 冲销, 抹账, 退汇, or 撤销 of a transaction (POS撤销,
-    撤销-转账, 已撤销) or as a whole cell, in a cell (the summary and type
-    cells are joined by "；") that names no charge (费, 手续费, 服务费, 佣金,
-    利息, …)."""
-    if not reversal(text):
-        return False
-    for cell in (text or "").split("；"):
-        if not reversal(cell) or _CHARGE.search(cell):
-            continue
-        cell = _NEGATED.sub(" ", cell)
-        if (_REVERSAL.search(cell) or _STRONG_REVOKED.search(cell)
-                or any(part in _REVOKE for part in _CELLS.split(cell))):
-            return True
-    return False
+def _either(cell):
+    """Whether a cell names two kinds of posting, a reversal or another."""
+    parts = [_TAG.sub("", part) for part in cell.split("/")]
+    named = [part for part in parts if _REVERSAL.search(part) or _REVOKED.search(part)]
+    return (len(parts) > 1 and bool(named) and all(re.search(r"[\u4e00-\u9fff]{4}", part) for part in named)
+            and any(part not in named and _KIND_ELSE.search(part) for part in parts))
 
 
 def refund(text):
@@ -392,9 +394,33 @@ _PAID_BY = re.compile("(?:扣款|还款|付款|划款|代扣|转出|转入|约�
 _PAID_FROM = re.compile("(?:使用|通过|用|从|以)[^，,。；;、)）]*(?=扣款|还款|付款|划款|代扣)")
 
 
-def titles(cells):
-    """The cells that name a table or its account, as a title above a header does."""
-    return {_PAGE.sub("", text) for text in cells
+# Beside an account number read whole, only another currency, a kind of deposit or debt, or further digits
+# name another table: a page may or may not write the yuan, the holder or the branch again.
+_YUAN = r"(?:CNY|RMB|人民币)"
+_HOLDER = re.compile(r"(?:户名|姓名|(?:账户|帐户|客户|户主)名称)\s*:\s*[^\s,;|/()]*[\s,;|/()]*")
+_APART = re.compile(r"[0-9*]+|[A-Za-z$€£]+|[一-龥]{0,3}[元币圆金汇钞]|定期|活期|通知|理财|保证|贷|信用|透支|借记|基金|证券"
+                    "|一本通|积分|零存|整存|大额|存单|钱包|结构|冻结")
+
+
+def _named(text):
+    """What one title cell names, under readings that read an own number whole."""
+    from .table_import import _foreign_currency_alternatives
+    before, number, after = split_own_number(text)
+    if not number:
+        return _PAGE.sub("", before)
+    before = re.sub(_YUAN + r"户?[\s\-_/:]*$", "", _HOLDER.sub("", before), flags=re.IGNORECASE)
+    after = re.sub(_YUAN, " ", _PAGE.sub(" ", _HOLDER.sub(" ", after)), flags=re.IGNORECASE)
+    return _PAGE.sub("", before), number, *sorted({
+        *_APART.findall(after.upper()), *re.findall(_foreign_currency_alternatives(), after)})
+
+
+def titles(cells, *, whole=False):
+    """What names a table or its account, as a title above a header does.
+
+    whole: an own number is read whole (table-structure-reading-v9), so a later
+    page that writes it otherwise names the same table (_named).
+    """
+    return {_named(text) if whole else _PAGE.sub("", text) for text in cells
             if isinstance(text, str) and _TITLE.search(text) and not _FOOT.search(text.strip())}
 
 
@@ -533,7 +559,7 @@ def _clock(fact):
     return datetime.fromisoformat(fact["time"])
 
 
-def _chain_movements(facts, unlocated, breaks, ranks=None):
+def _chain_movements(facts, unlocated, breaks):
     """{(path, row): signed movement} the shared balance chain proves (F16).
 
     One stream per region, own account, card and currency, in physical row
@@ -544,9 +570,7 @@ def _chain_movements(facts, unlocated, breaks, ranks=None):
     (``breaks``; a decided plain row of a pair is offered only its proven
     movement) and a balance outside the ordinary vocabulary
     (``chain_balance`` false) break the chain in place; a region holding an
-    unplaced data row (``unlocated``) is not read. ``ranks``, when given,
-    receives each placed row's proven posting place: {(path, row):
-    (segment, rank)}.
+    unplaced data row (``unlocated``) is not read.
     """
     from . import balance_chain
     regions = defaultdict(list)
@@ -578,12 +602,9 @@ def _chain_movements(facts, unlocated, breaks, ranks=None):
             rows.append((key, fact, entry))
         for number, stream in enumerate(balance_chain.streams(rows).values()):
             chain = balance_chain.analyse(entry for _, entry in stream)
-            for index, ((fact, _), movement) in enumerate(zip(stream, chain.movement)):
+            for (fact, _), movement in zip(stream, chain.movement):
                 if fact is not None and movement:
                     proven[fact["path"], fact["row"]] = movement
-                if fact is not None and ranks is not None and chain.segment[index] is not None:
-                    ranks[fact["path"], fact["row"]] = ((fact["path"], fact["header"], number, chain.segment[index]),
-                                                        chain.rank[index])
             # A reversal reads its own movement from the row right before it,
             # strictly earlier, whose balance is readable (a refused pair's
             # original fell 100 -> 89, the reversal rose 89 -> 99: 10.00
@@ -692,25 +713,206 @@ def placeholder_number(number):
             or len(set(text)) == 1 and not text[0].isalnum())
 
 
-def _pairs(facts, majorities):
-    """D6: rows of one own ledger, counterparty and currency, one issued number
-    (never a placeholder such as 0000) and absolute amount, read in opposite directions (M5: by the directions read, so a
-    收入/支出 pair pairs alike whether its expense is written -100 or 100)."""
-    groups = defaultdict(list)
+def _book(fact):
+    """One own account and currency of one file, whichever printed header a row stands under."""
+    return fact["path"], fact["own"], fact["currency"]
+
+
+def _reversal_pairs(facts, majorities, ledgers, taken=()):
+    """{(path, row): its partner's row}: each row that says it reverses another, with the row it takes back.
+
+    2026-12-24: a row whose summary, remark, kind or mark column says 冲正 (REVERSAL_WORDS) is a reversal; one
+    that does not is none, whatever its number, its minus or the balances, and counts. The original is a row of
+    the same book and amount, before it or at its moment, with the same counterparty or one side blank, and
+    that the balances do not deny: the row whose number the text names, else one of the reversal's own number,
+    else the nearest. Where rows of one moment and two parties fit alike none is taken: the reversal then
+    counts as the balances say and is marked for 2+1."""
+    found, taken = {}, set(taken)
+    books = defaultdict(list)
     for fact in facts:
-        if not placeholder_number(fact["number"]) and _pairable(fact):
-            groups[fact["path"], fact["header"], fact["own"], fact["currency"], fact["number"], fact["amount"]].append(fact)
-    paired = {}
-    for members in groups.values():
-        # Opposite readings; one counterparty as the strict pairing reads it
-        # (a row naming none does not differ; two named, different parties
-        # are no reversal of each other); a refund is a real movement.
-        if len(members) != 2 or not _partners(*members, majorities):
+        if _pairable(fact):
+            books[_book(fact), fact["amount"]].append(fact)
+    numbers = {(fact["path"], fact["number"]) for fact in facts if fact["number"]}
+
+    def named(fact):
+        number = fact.get("original_number")
+        return number if number and (fact["path"], number) in numbers else None
+
+    def numbered(fact):
+        # A short counter starts again each day.
+        number = fact["number"]
+        return None if placeholder_number(number) else (number, None if _serial(number) else fact["time"][:10])
+
+    def nearest(back, stacks):
+        # Of one day, the row the balance returns past comes first, then one written the other way: some banks
+        # copy the original's flag onto its reversal, so where no balance says how the reversal moved, a row
+        # written the same way may be its original too.
+        went, near, best = ledgers.went(back), [], None
+        written = went or _read(back, majorities)
+        for stack in stacks:
+            while stack and (stack[-1]["path"], stack[-1]["row"]) in taken:
+                stack.pop()
+            for original in islice(reversed(stack), REACH):
+                moment = ledgers.moment(original)
+                if best and moment[:10] < best[0]:
+                    break
+                other_way = _read(original, majorities) != written
+                if (original is back or (original["path"], original["row"]) in taken or went and not other_way
+                        or not _one_party(original, back) or ledgers.refuted(original, back)):
+                    continue
+                rank = (moment[:10], ledgers.place(original) < ledgers.place(back), ledgers.returned(original, back),
+                        other_way, original["counter"] == back["counter"], moment)
+                if best is None or rank >= best:
+                    near = [*near, original] if rank == best else [original]
+                    best = rank
+        # Several alike in all that is counted: whichever is taken, the same money stays.
+        if len({(fact["counter"], fact["counter_name"], fact.get("sub")) for fact in near}) == 1:
+            near = [min(near, key=lambda fact: abs(fact["row"] - back["row"]))]
+        return near[0] if len(near) == 1 else None
+
+    def sweep(rows, originals, wanted, worded=False):
+        """Once through the rows of a book and amount in time: every original waits under its keys."""
+        waiting = defaultdict(list)
+        for _, together in groupby(rows, key=ledgers.moment):
+            together = list(together)
+            for fact in together:
+                if worded or not fact.get("reversal"):
+                    for key in originals(fact):
+                        waiting[key].append(fact)
+            for back in together:
+                if not back.get("reversal") or (back["path"], back["row"]) in taken:
+                    continue
+                original = nearest(back, [waiting[key] for key in wanted(back) if key in waiting])
+                if original is not None:
+                    for one, other in ((original, back), (back, original)):
+                        found[one["path"], one["row"]] = other["row"]
+                        taken.add((one["path"], one["row"]))
+    for rows in books.values():
+        if len(rows) < 2 or not any(fact.get("reversal") for fact in rows):
             continue
-        first, second = members
-        paired[first["path"], first["row"]] = second["row"]
-        paired[second["path"], second["row"]] = first["row"]
-    return paired
+        rows.sort(key=lambda fact: (ledgers.moment(fact), fact["row"]))
+        sweep(rows, lambda fact: (fact["number"],), lambda back: (named(back),) if named(back) else ())
+        for worded in (False, True):
+            sweep(rows, lambda fact: (numbered(fact),), lambda back: (numbered(back),) if numbered(back) and not named(back) else (),
+                  worded)
+        sweep(rows, lambda fact: (None, fact["counter"]),
+              lambda back: () if named(back) else (back["counter"], "") if back["counter"] else (None,))
+    return found
+
+
+def _ledger(fact):
+    return fact["path"], fact["header"], fact["own"], fact["currency"], fact.get("sub") or ""
+
+
+_SUBACCOUNT = re.compile(r"[0-9A-Za-z]{5,}[_-]([0-9]{1,6})")
+
+
+def subaccount(card):
+    """The number of the subaccount a card cell ends with (…_2), or ""."""
+    found = _SUBACCOUNT.fullmatch(re.sub(r"\s", "", card or ""))
+    return found.group(1) if found else ""
+
+
+def _by_subaccount(facts):
+    """Each subaccount keeps a balance of its own: a demand deposit moved whole into a time deposit of the same
+    account is two postings, not one taken back (2026-12-24). A row's subaccount parts its ledger only where the
+    account writes more than one."""
+    written = defaultdict(set)
+    for fact in facts:
+        if fact.get("sub"):
+            written[fact["path"], fact["own"], fact["currency"]].add(fact["sub"])
+    for fact in facts:
+        if fact.get("sub") and len(written[fact["path"], fact["own"], fact["currency"]]) < 2:
+            fact["sub"] = ""
+
+
+def _serial(number):
+    """The letters and digits of a number long enough to name one posting, or "": six at most are a counter that
+    starts again or a code of a kind of business, and other writing (网银) is no number."""
+    written = re.sub(r"[^0-9A-Za-z]", "", number or "")
+    return written if len(written.lstrip("0")) > 6 else ""
+
+
+class _Ledgers:
+    """What the balances of every own ledger of the facts say about a pair in it. ``owing``: the (path, row) of
+    ledgers whose balance falls with money in, as a debt does."""
+
+    def __init__(self, facts, majorities, owing=frozenset()):
+        self.majorities, self.owing = majorities, owing
+        self.rows, self.read = defaultdict(list), {}
+        for fact in facts:
+            if fact["time"]:
+                self.rows[_book(fact)].append(fact)
+        # A day that holds a row without a clock is one moment.
+        self.days = {(_book(fact), fact["time"][:10]) for rows in self.rows.values() for fact in rows if fact.get("midnight")}
+
+        # The rows of a book in time and, within a moment, down or up the page as its times run.
+        self.line = {}
+        for rows in self.rows.values():
+            rows.sort(key=lambda fact: fact["row"])
+            falls = sum((one["time"] > two["time"]) - (one["time"] < two["time"]) for one, two in zip(rows, rows[1:]))
+            rows.sort(key=lambda fact: (self.moment(fact), -fact["row"] if falls > 0 else fact["row"]))
+            self.line.update({(fact["path"], fact["row"]): index for index, fact in enumerate(rows)})
+
+    def moment(self, fact):
+        day = fact["time"][:10]
+        return day if (_book(fact), day) in self.days else fact["time"]
+
+    def place(self, fact):
+        return self.line[fact["path"], fact["row"]]
+
+    def beside(self, fact, other=None):
+        """The balances a row may follow: of the rows of its moment and of the moment before. A subaccount keeps a
+        balance of its own, which rows that name none may share."""
+        book = _book(fact)
+        if book not in self.read:
+            ticks = defaultdict(list)
+            for item in self.rows[book]:
+                ticks[self.moment(item)].append(item)
+            self.read[book] = ticks, {moment: index for index, moment in enumerate(sorted(ticks))}, sorted(ticks)
+        ticks, place, order = self.read[book]
+        at, sub = place[self.moment(fact)], fact.get("sub")
+        return {self.balance(item) for moment in order[max(at - 1, 0):at + 1] for item in ticks[moment]
+                if item is not fact and item is not other
+                and not (sub and item.get("sub") and item["sub"] != sub)} - {None}
+
+    def balance(self, fact):
+        balance = fact.get("balance") if fact.get("chain_balance", True) else None
+        return None if balance is None else Decimal(balance)
+
+    def change(self, fact, way):
+        amount = Decimal(fact["amount"])
+        return amount if (way == "in") != ((fact["path"], fact["row"]) in self.owing) else -amount
+
+    def went(self, fact):
+        """The way a row went by its balance, or None."""
+        balance = self.balance(fact)
+        if balance is None:
+            return None
+        printed = self.rows[_book(fact)][max(self.place(fact) - 1, 0)]
+        for before in ({self.balance(printed)} if printed is not fact else set(), self.beside(fact)):
+            ways = [way for way in ("in", "out") if balance - self.change(fact, way) in before]
+            if len(ways) == 1:
+                return ways[0]
+        return None
+
+    def returned(self, original, back):
+        """Whether the reversal leaves what stood before its original."""
+        paid, left = self.balance(original), self.balance(back)
+        return left is not None and (left in self.beside(original, back) if paid is None else
+                                     paid - self.change(original, _read(original, self.majorities)) == left)
+
+    def refuted(self, original, back):
+        """Whether the balances say the original moved the other way, or both rows moved the money one way."""
+        if original.get("sub") and back.get("sub") and original["sub"] != back["sub"]:
+            return True
+        moved, paid, left = self.change(original, _read(original, self.majorities)), self.balance(original), self.balance(back)
+        if paid is not None:
+            before = self.beside(original)
+            return paid - moved not in before and paid + moved in before
+        # The original writes no balance: what stood before it and what the reversal leaves say it.
+        before = self.beside(original, back) if left is not None else ()
+        return bool(before) and left not in before and left - 2 * moved in before
 
 
 def _pairable(fact):
@@ -730,47 +932,8 @@ def _scopes(facts):
     scopes = defaultdict(list)
     for fact in facts:
         if fact["own"] and fact["time"] and fact["sign"] in {"+", "-"}:
-            scopes[fact["path"], fact["header"], fact["own"], fact["currency"]].append(fact)
+            scopes[_ledger(fact)].append(fact)
     return [sorted(members, key=_order) for members in scopes.values()]
-
-
-def _tied(members, index):
-    """The positions of the rows sharing one clock with members[index], as a
-    range: their written order proves no posting order."""
-    start = end = index
-    while start > 0 and members[start - 1]["time"] == members[index]["time"]:
-        start -= 1
-    while end + 1 < len(members) and members[end + 1]["time"] == members[index]["time"]:
-        end += 1
-    return start, end
-
-
-def _readings(members, index, ranks, placed):
-    """[(row just before, balance before that row)] members[index] may be
-    posted after. A shared clock says only that the order is unknown, not
-    that any tied row is adjacent (review of da73867, high A): when the row
-    lies in an oriented segment, the balance chain's proven posting order
-    (``ranks``) gives the one reading, or none for the segment's first
-    posting; only a row the chain could not place (no oriented segment, or a
-    break) is read in the written order forward (index - 1, index - 2) and,
-    inside the shared clock, backward (index + 1, index + 2)."""
-    fact = members[index]
-    if place := ranks.get((fact["path"], fact["row"])):
-        # Its segment is oriented: the proven predecessor alone, and none for
-        # the segment's first posting (a file's first row or one right after
-        # a break; review of 7d7da5a, high 1).
-        before = placed.get((place[0], place[1] - 1))
-        if before is None:
-            return []
-        prior = placed.get((place[0], place[1] - 2))
-        return [(before, prior["balance"] if prior else None)]
-    found = []
-    if index >= 1:
-        found.append((members[index - 1], members[index - 2]["balance"] if index >= 2 else None))
-    start, end = _tied(members, index)
-    if index + 1 <= end:
-        found.append((members[index + 1], members[index + 2]["balance"] if index + 2 <= end else None))
-    return found
 
 
 def _beside(members, index):
@@ -788,69 +951,13 @@ def _same_number(members, fact):
             and item.get("number") == fact["number"] and item["amount"] == fact["amount"]]
 
 
-def _partners(first, second, majorities, read=None):
-    """Whether two rows can be one reversal pair: opposite read directions,
-    one counterparty as the strict pairing reads it, and no refund."""
-    read = read or (lambda fact: _read(fact, majorities))
-    return (read(first) != read(second)
-            and not (first.get("counter") and second.get("counter") and first["counter"] != second["counter"])
-            and not first["refund"] and not second["refund"])
-
-
-def _reversal_pairs(facts, majorities, paired, proven=None, ranks=None):
-    """F69: the original of each reversal row D6's shared number did not pair:
-    the issued number its own text names (原交易流水号), else the row just
-    before it in its ledger whose balance it returns (same amount, the
-    balance back where it was before that row). Rows sharing a clock are
-    read by the chain's proven posting order, else forward and backward in
-    the written order, and pair only when one row fits (_readings). A reversal
-    the balance chain proves (``proven``) reads in that direction, not by its
-    sign (review of 2668a06, high 4: -10.00 冲正 that brings 90 back to 100
-    is received)."""
-    found = {}
-    taken = set(paired)
-    proven, ranks = proven or {}, ranks or {}
-    by_key = {(fact["path"], fact["row"]): fact for fact in facts}
-    placed = {place: by_key[key] for key, place in ranks.items() if key in by_key}
-
-    def read(fact):
-        movement = proven.get((fact["path"], fact["row"])) if fact.get("reversal") else None
-        return ("in" if movement > 0 else "out") if movement else _read(fact, majorities)
-
-    def pair(first, second):
-        for one, other in ((first, second), (second, first)):
-            found[one["path"], one["row"]] = other["row"]
-            taken.add((one["path"], one["row"]))
-    for members in _scopes(facts):
-        for index, fact in enumerate(members):
-            key = fact["path"], fact["row"]
-            if not fact.get("reversal") or key in taken or not _pairable(fact):
-                continue
-            named = fact.get("original_number")
-            if named:
-                candidates = [item for item in members if item is not fact and item["number"] == named
-                              and item["amount"] == fact["amount"] and (item["path"], item["row"]) not in taken
-                              and _pairable(item) and _partners(fact, item, majorities, read)]
-                if len(candidates) == 1:
-                    pair(fact, candidates[0])
-                continue
-            if not fact.get("strong_reversal", True) or fact["balance"] is None:
-                continue  # The balance alone pairs only a strong reversal word.
-            fits = []
-            for before, prior in _readings(members, index, ranks, placed):
-                if before.get("before_balance") is not None:
-                    prior = before["before_balance"]
-                if ((before["path"], before["row"]) in taken or before.get("reversal")
-                        or before["amount"] != fact["amount"] or None in (prior, before["balance"])
-                        or not _pairable(before) or not _partners(fact, before, majorities, read)):
-                    continue
-                if (Decimal(fact["balance"]) == Decimal(prior)
-                        and (Decimal(before["balance"]) - Decimal(prior)).copy_abs() == Decimal(fact["amount"])
-                        and before not in fits):
-                    fits.append(before)
-            if len(fits) == 1:
-                pair(fact, fits[0])
-    return found
+def _one_party(first, second):
+    """Whether two rows name one counterparty, as the strict pairing reads it, or one of them names none."""
+    # The first of account and name that both write decides; a name may be written two ways beside one account.
+    party = next((key for key in ("counter", "counter_name") if first.get(key) and second.get(key)), None)
+    names = sorted((first[party], second[party]), key=len) if party else ("", "")
+    # A bank cuts a long name short: 某某有限公司 and 某某有限 are one.
+    return names[0] == names[1] or party == "counter_name" and len(names[0]) >= 4 and names[1].startswith(names[0])
 
 
 def _roles(facts, paired):
@@ -1110,7 +1217,7 @@ def flagged_books(facts):
     ledgers = defaultdict(list)
     for fact in facts:
         if fact["status"] != "other" and not fact["column"]:
-            ledgers[fact["path"], fact.get("table", fact["header"]), fact["own"], fact["currency"]].append(fact)
+            ledgers[fact["path"], fact.get("table", fact["header"]), *_ledger(fact)[2:]].append(fact)
     books, wrong, tables = [], set(), set()
     for ledger in ledgers.values():
         if not any(fact["flag"] for fact in ledger):
@@ -1195,7 +1302,7 @@ def flagged_books(facts):
 
 
 def _account(fact):
-    return fact["path"], fact["own"], fact["currency"], fact.get("columns")
+    return fact["path"], *_ledger(fact)[2:], fact.get("columns")
 
 
 def _plain_flag(fact):
@@ -1340,6 +1447,7 @@ def decide(facts, unlocated):
     balance_kind, table: what flagged_books reads a written flag by.
     """
     final, status_final, fallback = {}, {}, {}
+    _by_subaccount(facts)
     # A ledger whose flags all stand against its balances is turned first, so
     # that every step below (reversal pairs too) reads its rows as they moved.
     books, as_written = flagged_books(facts), facts
@@ -1365,18 +1473,12 @@ def decide(facts, unlocated):
     def watched(fact):
         return fact.get("strict") and (fact["coded"] or fact["held"] and fact.get("strict_claim", True))
     unwatched = [fact for fact in facts if not watched(fact)]
-    paired = _pairs(unwatched, majorities) if PAIRS else {}
-    if PAIRS:
-        # The direction the chain proves for a reversal, before the balance
-        # pairs it (high 4): read with the D6 pairs and reversal class broken.
-        ranks = {}
-        early = _chain_movements(facts, unlocated, chain_breaks(facts, paired), ranks)
-        paired.update(_reversal_pairs(unwatched, majorities, paired, early, ranks))
-    # The partner each watched row would have by D6: a pair the strict
-    # pairing then refuses is counted by its proven directions and marked.
-    candidates = _pairs([fact for fact in facts if fact.get("strict")], majorities) if PAIRS else {}
-    candidates = {(fact["path"], fact["row"]): candidates[fact["path"], fact["row"]] for fact in facts
-                  if watched(fact) and (fact["path"], fact["row"]) in candidates}
+    watched_rows = {(fact["path"], fact["row"]): watched(fact) for fact in facts}
+    # Balances that run against the flags read the flags' way round, whether as money owed or as a question.
+    owing = {(fact["path"], fact["row"]) for ledger, _, verdict, against in books
+             if verdict == "owing" or verdict == "question" and len(against) * 2 > len(ledger) for fact in ledger}
+    ledgers = _Ledgers(facts, majorities, owing)
+    paired = _reversal_pairs(unwatched, majorities, ledgers) if PAIRS else {}
     # The shared balance chain (F16), broken at the reversal class (F69).
     proven = _chain_movements(facts, unlocated, chain_breaks(facts, paired))
     codes = _code_meanings(facts, unlocated, proven)
@@ -1512,14 +1614,12 @@ def decide(facts, unlocated):
              if PAIRS else {})
     # Marks for the strict pairing's own rows, if it leaves them unpaired.
     held_marks = _unmatched_marks(facts, paired, outcomes, watched) if PAIRS else {}
-    # The original each strict-read reversal would have by the steps after
-    # the shared number, if the strict pairing finds none (review F69, 乙).
-    by_fact = {(fact["path"], fact["row"]): fact for fact in facts}
-    rescue = ({key: partner for key, partner in _reversal_pairs(facts, majorities, paired, early, ranks).items()
-               if watched(by_fact[key]) or watched(by_fact[key[0], partner])} if PAIRS else {})
+    # The pair of each strict-read reversal, with the role of its row, if the strict pairing forms none.
+    rescue = ({key: partner for key, partner in _reversal_pairs(facts, majorities, ledgers, paired).items()
+               if watched_rows[key] or watched_rows[key[0], partner]} if PAIRS else {})
+    rescue = {key: (rescue[key], mark["role"]) for key, mark in _roles(facts, rescue).items()}
     overrides, fallback = changed(final), changed(fallback)
-    if (not overrides and not status_final and not fallback and not candidates and not marks and not held_marks
-            and not rescue):
+    if (not overrides and not status_final and not fallback and not marks and not held_marks and not rescue):
         return None
-    return {"direction": overrides, "status": status_final, "fallback": fallback, "candidates": candidates,
+    return {"direction": overrides, "status": status_final, "fallback": fallback,
             "marks": marks, "held_marks": held_marks, "rescue": rescue}

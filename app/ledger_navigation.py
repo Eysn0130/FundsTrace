@@ -89,7 +89,7 @@ def _open_cut(case_id, anchor, source, params, selected):
         return False
     start = datetime.combine(transaction_time.parsed(last["trade_time"]).date(), time.min)
     rows = _query("select f.id, f.trade_time_utc, cast(trade_time as varchar) _precise_time " + source +
-                  " and trade_time>=cast(? as timestamp) and trade_time<cast(? as timestamp) limit ?",
+                  " and trade_time>=cast(? as timestamp) and trade_time<cast(? as timestamp) order by trade_time,id limit ?",
                   [*params, start, start + timedelta(days=1), MAX_NEIGHBORS + 1])
     chosen = {str(row["id"]) for row in selected} | {str(anchor["id"])}
     if all(str(row["id"]) in chosen for row in rows):
@@ -113,14 +113,14 @@ def context_window(case_id, account, anchor, count, *, own_entry):
     totals = _query("""select count(*) total,
         count(*) filter(where trade_time < cast(? as timestamp)) earlier,
         count(*) filter(where trade_time is null) undated
-        from effective_visible_flows where case_id=? and (payer_account=? or payee_account=?)""",
-        [at, case_id, account, account])[0]
+        from effective_visible_flows where case_id=? and (payer_account=? or payee_account=? or own_transfer='unknown' and self_account=?)""",
+        [at, case_id, account, account, account])[0]
     output = {"rows": [anchor], "total": totals["total"], "pos": None,
               "ordering": {"status": "unknown", "reasons": ["anchor_time_unknown"]}}
     if not at:
         return output
-    source = "from effective_visible_flows f where case_id=? and (payer_account=? or payee_account=?)"
-    params = [case_id, account, account]
+    source = "from effective_visible_flows f where case_id=? and (payer_account=? or payee_account=? or own_transfer='unknown' and self_account=?)"
+    params = [case_id, account, account, account]
     # A day whose records the clocks cannot order against the anchor is read whole, apart from the ranks.
     day = _anchor_day(case_id, {**anchor, "trade_time": at}, source, params)
     if day == LIMITED:
@@ -1298,11 +1298,12 @@ def _mixed_context(case_id, account, anchor, count):
     table = _flows(case_id, account, "effective_visible_flows")
     kinds = db.q_raw(f"""select count(*) total,bool_or(trade_time_utc is not null) zoned,
         bool_or(trade_time_utc is null and trade_time is not null) bare from {table}
-        where case_id=? and (payer_account=? or payee_account=?)""", [case_id, account, account])[0]
+        where case_id=? and (payer_account=? or payee_account=? or own_transfer='unknown' and self_account=?)""", [case_id, account, account, account])[0]
     if not (kinds["zoned"] and kinds["bare"]):
         return None
-    rows = db.q(f"""select * from {table} where case_id=? and (payer_account=? or payee_account=?)
-        order by id limit ?""", [case_id, account, account, 2 * count + 1])
+    rows = db.q(f"""select * from {table} where case_id=?
+        and (payer_account=? or payee_account=? or own_transfer='unknown' and self_account=?)
+        order by id limit ?""", [case_id, account, account, account, 2 * count + 1])
     for row in rows:
         row["context_relation"] = "anchor" if row["id"] == anchor["id"] else "unordered"
     if not any(row["id"] == anchor["id"] for row in rows):

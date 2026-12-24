@@ -10,7 +10,7 @@ from .cases import ServiceError, require_case
 
 _FLOW_ACCOUNTS = """
 with case_flows as materialized (
-    select case_id,id,payer_account,payer_name,payee_account,payee_name,self_account,self_name,source_counter_id,source_counter_name
+    select case_id,id,payer_account,payer_name,payee_account,payee_name,self_account,self_name,source_counter_id,source_counter_name,own_transfer
     from effective_visible_flows where case_id=?
 ), own_card_names as (
     select c.account, list(distinct c.own_card) as cards
@@ -24,9 +24,9 @@ with case_flows as materialized (
     select trim(payee_account), trim(coalesce(payee_name, ''))
     from case_flows where payee_account is not null
     union all
-    select trim(f.self_account), trim(coalesce(f.self_name, ''))
-    from case_flows f join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
-    where coalesce(f.self_account,'')<>''
+    select trim(f.self_account), trim(coalesce(nullif(f.self_name,''), case when f.own_transfer='unknown' then f.payer_name end, ''))
+    from case_flows f left join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
+    where coalesce(f.self_account,'')<>'' and (l.flow_id is not null or f.own_transfer='unknown')
     union all
     select source_counter_id,source_counter_name from case_flows where source_counter_id<>''
 ), flow_accounts as (
@@ -219,8 +219,9 @@ def account_profile(case_id, account):
                for key in ("crop_cx", "crop_cy", "crop_r")},
         }
         from app import funds_projection, analysis_snapshot
-        source = "select * from effective_flows where case_id=? and (trim(payer_account)=? or trim(payee_account)=?)"
-        selection = [cid, account, account]
+        source = """select * from effective_flows where case_id=?
+            and (trim(payer_account)=? or trim(payee_account)=? or own_transfer='unknown' and trim(self_account)=?)"""
+        selection = [cid, account, account, account]
         rollups = funds_projection.profile_summaries(source, selection, account)
         funds = rollups[(15, None)]
         sources = funds_projection.profile_summaries(source, selection, account, selected=True)

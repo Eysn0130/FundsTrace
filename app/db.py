@@ -10,7 +10,7 @@ from contextlib import ExitStack, contextmanager
 
 import duckdb
 
-from . import write_resources
+from . import duckdb_engine, write_resources
 from .paths import ROOT, BUNDLE_DIR, DATA_DIR
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -84,7 +84,7 @@ def _connect(path):
     # This must be set at open, before DuckDB creates a 2.0-only file.
     # Readers sharing the same instance must use an identical configuration.
     # Disable overflow before WAL recovery as well as before normal writes.
-    connection = duckdb.connect(str(path), config={"storage_compatibility_version": "v1.5.0", "temp_directory": ""})
+    connection = duckdb_engine.connect(str(path), config={"storage_compatibility_version": "v1.5.0", "temp_directory": ""})
     try:
         # Local to each connection. Native query progress must never share
         # stdout with the startup protocol or a recovery process's JSON.
@@ -410,11 +410,7 @@ def import_transaction(*, single_thread=False):
         with _read_admission:
             previous, threads = c.execute(
                 "select current_setting('disabled_optimizers'),current_setting('threads')").fetchone()
-            disabled = [value for value in previous.split(",") if value]
-            for name in ("join_order", "build_side_probe_side"):
-                if name not in disabled:
-                    disabled.append(name)
-            c.execute("set disabled_optimizers=?", [",".join(disabled)])
+            c.execute("set disabled_optimizers=?", [duckdb_engine.policy(previous, "join_order", "build_side_probe_side")])
         try:
             if threads > workers:
                 with _read_admission:
@@ -1020,6 +1016,24 @@ create table if not exists import_file_gc (
     sha256 varchar not null,
     delete_after timestamp not null
 );
+-- What one selection asked to import, kept from the moment it is chosen
+-- (services/import_intake_queue). An entry is one file or one folder group;
+-- what it still owes is derived from the sessions it points at.
+create table if not exists import_intake_entries (
+    entry_id varchar primary key, case_id integer not null, group_id varchar not null, position integer not null,
+    name varchar not null, directory boolean not null, state varchar not null default 'listed',
+    automatic boolean, error varchar, created_at timestamp not null,
+    unique (group_id, position)
+);
+create table if not exists import_intake_files (
+    entry_id varchar not null, case_id integer not null, ordinal integer not null, relative_name varchar not null,
+    size_bytes bigint not null, modified_ms bigint, sha256 varchar, stored boolean not null default false,
+    primary key (entry_id, ordinal)
+);
+create table if not exists import_intake_sessions (
+    entry_id varchar not null, case_id integer not null, part integer not null, import_id varchar not null,
+    primary key (entry_id, part)
+);
 -- 2+1 attempt receipts (decisions.registry): one terminal outcome per item and
 -- binding, so the same question is not sent to the models twice. Codes,
 -- booleans, counts and digests only, never packaged. The queue itself is
@@ -1412,14 +1426,19 @@ def con():
                       pe.endpoint_account payer_source_account,qe.endpoint_account payee_source_account,
                       se.endpoint_account self_source_account,
                       pe.card_state payer_card_state,qe.card_state payee_card_state,se.card_state self_card_state,
-                      case when pe.entity_id is not null or qe.entity_id is not null then 'typed-account-evidence-v1' else null end resolution_policy
+                      case when pe.entity_id is not null or qe.entity_id is not null then 'typed-account-evidence-v1' else null end resolution_policy,
+                      ot.direction _moved,ot.own _own
                     from source_effective_flows f
+                    left join own_transfers ot on ot.case_id=f.case_id and ot.flow_id=f.id
                     left join flow_source_card_projection c on c.case_id=f.case_id and c.flow_id=f.id
                     {endpoint_joins}
                     left join resolution_entities p on p.case_id=f.case_id and p.entity_id=pe.entity_id
                     left join resolution_entities q on q.case_id=f.case_id and q.entity_id=qe.entity_id
                     left join resolution_entities s on s.case_id=f.case_id and s.entity_id=se.entity_id
                     {key_joins}"""
+                # A record between two numbers of one account is one posting of it (own_transfers).
+                from . import own_transfers
+                effective_projection = own_transfers.sql_projection(effective_projection)
                 # The keys alone, for a reader that needs no number to show (account_identity): the card
                 # projection and the entities are not joined, which a case of millions of typed rows
                 # cannot afford to do twice under the interactive budget.
@@ -1431,6 +1450,7 @@ def con():
                     from source_effective_flows f
                     {endpoint_joins}
                     {key_joins}""")
+                own_transfers.refresh(candidate)
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 # One case's effective flows, computed from that case's rows alone: a reader of one case
                 # passes it here instead of filtering effective_flows, whose lookups run over every case.

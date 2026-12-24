@@ -3,12 +3,15 @@ from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal, localcontext
+from functools import cache
 import hashlib
 import json
 import os
 import tempfile
 
-from . import db, table_direction_recheck
+import duckdb
+
+from . import code_identity, db, table_direction_recheck
 from .money import money_decimal
 
 POLICY = "source-ledger-observations-v1"
@@ -196,6 +199,10 @@ def install_source_views(connection):
                or p.parser_version in ({_profiles(extended=True)}))""")
     connection.execute("""create table if not exists source_ledger_index (
         case_id bigint not null,flow_id bigint not null,primary key(case_id,flow_id))""")
+    # Which way the own ledger booked a move inside one account (own_transfers.py).
+    connection.execute("""create table if not exists own_transfers (
+        case_id bigint not null,flow_id bigint not null,direction varchar not null,
+        own boolean not null,primary key(case_id,flow_id))""")
     for column in ("counter_account", "counter_name", "counter_bank"):
         connection.execute(f"alter table source_ledger_index add column if not exists {column} varchar")
     # Financial deduplication can link opposing own ledgers to one flow. Keep
@@ -228,7 +235,9 @@ def install_source_views(connection):
           on f.case_id=c.case_id and f.source_id=c.source_id and f.source_row=c.record_no
         join flows w on w.case_id=f.case_id and w.id=f.flow_id
         where c.side='counter' and coalesce(c.account_value,'')<>'' and coalesce(c.card_value,'')<>''""")
-    refresh_index(connection)
+    connection.execute("""create table if not exists source_index_marks (
+        case_id bigint primary key,program varchar not null,inputs varchar not null,outputs varchar not null)""")
+    _refresh_stale(connection)
     # The import planner builds the right side. Stream flows and build
     # only the card records, not all postings for each card view.
     connection.execute("""create or replace view flow_source_card_aliases as
@@ -298,8 +307,87 @@ def _source_record_pages(connection, case_id, source_id=None):
             yield source_case, source_id, record_nos
 
 
+@cache
+def _program():
+    """The program that builds the index, or None when it cannot be told from another one."""
+    identity = code_identity.load()
+    return None if identity is None else _json({**identity, "duckdb": duckdb.__version__})
+
+
+def _index_facts(connection, case_id=None, without=None):
+    """{case: (inputs, outputs)}: row counts and order-free hash sums, by table.
+
+    Inputs are every stored value the index and the cards are built from, except the
+    text of import_records.details_json: a record's details are written once with its key
+    and never changed. ``without`` leaves out one source, whose rows all name it.
+    """
+    from .table_cancellation_links import active_support_sql
+    parts = (("cards", True, "flow_source_cards", "flow_id,role,own_account,own_card"),
+             ("index", True, "source_ledger_index", "flow_id,counter_account,counter_name,counter_bank"),
+             ("flows", False, "flow_sources", "source_id,source_row,flow_id"),
+             ("members", False, "import_members", "source_id,member_path"),
+             ("records", False, "import_records", "source_id,record_no,member_path,disposition"),
+             ("sources", False, "import_sources", f"source_id,parser_version,{active_support_sql('t')}"))
+    selects, parameters = [], []
+    for name, built, table, values in parts:
+        scope = []
+        if case_id is not None:
+            scope.append("t.case_id=?")
+            parameters.append(case_id)
+        if without is not None and not built:
+            scope.append("t.source_id<>?")
+            parameters.append(without)
+        selects.append(f"""select t.case_id,'{name}' part,{built} built,count(*) n,sum(hash({values})::hugeint) digest
+            from {table} t {"where " + " and ".join(scope) if scope else ""} group by t.case_id""")
+    facts = defaultdict(lambda: ["", ""])
+    for case, built, text in connection.execute(
+            "select case_id,built,string_agg(part||' '||n||' '||digest,';' order by part) from ("
+            + " union all ".join(selects) + ") group by case_id,built", parameters).fetchall():
+        facts[case][built] = text
+    return {case: tuple(value) for case, value in facts.items()}
+
+
+def _index_marks(connection, case_id=None):
+    scope, parameters = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
+    return {case: values for case, *values in connection.execute(
+        "select case_id,program,inputs,outputs from source_index_marks" + scope, parameters).fetchall()}
+
+
+def _is_marked(mark, facts):
+    """Whether this program built the index from these inputs and it is unchanged since."""
+    if facts == ("", ""):
+        return mark is None or mark[1:] == ["", ""]
+    return _program() is not None and mark == [_program(), *facts]
+
+
+def _mark_index(connection, case_id=None):
+    facts = _index_facts(connection, case_id) if _program() is not None else {}
+    for case in _index_marks(connection, case_id).keys() - facts.keys():
+        connection.execute("delete from source_index_marks where case_id=?", [case])
+    for case, values in facts.items():
+        connection.execute("""insert into source_index_marks(case_id,program,inputs,outputs) values (?,?,?,?)
+            on conflict(case_id) do update set program=excluded.program,inputs=excluded.inputs,outputs=excluded.outputs""",
+            [case, _program(), *values])
+
+
+def _refresh_stale(connection):
+    """At every start, rebuild the cases another program built or whose stored rows moved since.
+
+    Reading every record's evidence again takes about as long as importing it into the
+    index did, so a case with the same program, inputs and index is left as it stands.
+    """
+    marks, facts = _index_marks(connection), _index_facts(connection)
+    for case in sorted(marks.keys() | facts.keys()):
+        if not _is_marked(marks.get(case), facts.get(case, ("", ""))):
+            refresh_index(connection, case)
+
+
 def refresh_index(connection, case_id=None, source_id=None):
     """Rebuild by default; a source scope only adds immutable source support."""
+    # An added source keeps the mark only where the index was whole without it.
+    whole = source_id is None or _is_marked(
+        _index_marks(connection, case_id).get(case_id),
+        _index_facts(connection, case_id, source_id).get(case_id, ("", "")))
     if source_id is None:
         scope, parameters = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
         connection.execute("delete from source_ledger_index" + scope, parameters)
@@ -327,6 +415,8 @@ def refresh_index(connection, case_id=None, source_id=None):
             [source_case, record_source, record_nos[0], record_nos[-1], record_nos,
              source_case, record_source, record_nos[0], record_nos[-1]])
     refresh_cards(connection, case_id, source_id)
+    if whole:
+        _mark_index(connection, case_id)
 
 
 def refresh_cards(connection, case_id=None, source_id=None):
@@ -1035,6 +1125,8 @@ def question_counts(case_id):
         select count(*) n from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')}""",
         [case_id])[0]["n"]
+    counts["own_transfer"] = db.q_raw(
+        "select count(*) n from effective_flows where case_id=? and own_transfer='unknown'", [case_id])[0]["n"]
     return counts
 
 
@@ -1052,6 +1144,9 @@ def direction_question_export_note(count, counts=None):
         suspect = (f"本案 {counts['possible_reversal']} 条记录可能为冲正（含未配对的冲正行）、未能证明，"
                    "已按证明的方向计入或待判定")
         note = f"{note}；{suspect}" if note else suspect
+    if counts.get("own_transfer"):
+        own = f"本案 {counts['own_transfer']} 条本人账户内划转收付方向未能认定，未计入收支，单列待判定"
+        note = f"{note}；{own}" if note else own
     return note
 
 
@@ -1072,7 +1167,7 @@ def direction_question_note(case_id, flow_id):
           and contains(r.details_json,'"{QUESTION}"') and {active_support_sql('p')}
         order by r.source_id,r.record_no limit 1""", [case_id, int(flow_id)])
     if not rows:
-        return reversal_suspect_note(case_id, flow_id)
+        return own_transfer_note(case_id, flow_id) or reversal_suspect_note(case_id, flow_id)
     details = json.loads(rows[0]["details_json"])
     if not valid_question(details.get(QUESTION)):
         return None
@@ -1081,6 +1176,18 @@ def direction_question_note(case_id, flow_id):
                      for cell in question["cells"] if cell["role"] != "summary" or cell["raw"])
     subject = "是否动账" if question.get("field") == "status" else "收付方向"
     return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。规则未能认定{subject}，待判定；本行未计入资金统计。"
+
+
+def own_transfer_note(case_id, flow_id):
+    """Why a move inside one account counts on neither side (own_transfers)."""
+    rows = db.q_raw("""select s.source_row from effective_flows f
+        left join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+        where f.case_id=? and f.id=? and f.own_transfer='unknown' order by s.source_id,s.source_row limit 1""",
+                    [case_id, int(flow_id)])
+    if not rows:
+        return None
+    row = f"原第 {rows[0]['source_row']} 行：" if rows[0]["source_row"] is not None else ""
+    return f"{row}付款方与收款方是同一账户，原件的收付标志和余额定不出方向。本行是本人账户内划转，未计入收支，待判定。"
 
 
 def reversal_suspect_note(case_id, flow_id):
