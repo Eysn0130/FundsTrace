@@ -461,7 +461,7 @@ def test_an_undated_total_only_hands_its_balance_on(word, at):
     assert flows(plan) == [(value, "CNY") for value in column(rows, "变动金额")] and not questions(plan)
 
 
-@pytest.mark.parametrize("title", ("账户：乙 {}", "账号：人民币 {}", "账号为{}", "账号【{}】", "账号：NRA{}", "账号：{}|9000.00"))
+@pytest.mark.parametrize("title", ("账户：乙 {}", "账号：人民币 {}", "账号为{}", "账号【{}】", "账号：NRA{}", "账户编号：{}", "账号：{}|9000.00"))
 def test_every_way_to_state_the_next_account_parts_the_book(title):
     first, second = ledger(), ledger(rows=6, equal=False)
     for row in second[1:]:
@@ -497,7 +497,7 @@ def test_a_yuan_sign_does_not_outweigh_the_balance():
 
 @pytest.mark.parametrize("note", ("账户对账单 2026-01-01至2026-01-31", "账户交易明细 20260101-20260131",
                                   "账户对账单 2026-1-1至2026-1-31",
-                                  "如有疑问请联系账户经理13800000000", "账户服务热线 4008888888", "账户合计 12345678.00"))
+                                  "如有疑问请联系账户经理13800000000", "账户服务热线 4008888888", "账户合计 12345678.00", "账户对账单 编号2026010112345", "账户客户号 1234567890"))
 def test_a_date_a_telephone_or_a_total_is_no_account(note):
     first, second = ledger(), ledger(rows=6, equal=False)
     for row in second[1:]:
