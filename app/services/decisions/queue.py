@@ -67,7 +67,9 @@ _STARTS = 3
 class Feed(NamedTuple):
     """How one domain's undecided positions reach the queue without a card. `pending(case_id, canvas_id)` lists
     them in the order to ask, those on the canvas last read first (None: none was read); it reads the stored
-    state only, never an original, and omits what it knows to be ended. `ask(app, case_id, position)` builds one
+    state only, never an original. It need not look at receipts and must not drop a position for one: a
+    receipt holds for the question it was given for, and only `submit` can tell whether that is still the question,
+    and that an attempt the models never answered is asked again. `ask(app, case_id, position)` builds one
     question and submits it before it returns, or records why it cannot be asked. `questions()` names the
     question versions it asks under now, as its bindings and the calibration table do."""
     pending: Callable[[int, "int | None"], "list[str]"]
@@ -641,15 +643,15 @@ class DecisionQueue:
                 self._cond.notify_all()
 
     def _not_started(self, item):
-        """Whether an item the models could not be started for is left for later. The user's own is told of; one
-        that fails time after time is ended."""
+        """Whether an item the models could not be started for is left for later without a word. The user's own is
+        told of, and asked again later all the same; one that fails time after time is ended."""
         with self._cond:
             self._unstarted[item.key] = self._unstarted.get(item.key, 0) + 1
-            if item.asked_by_user or self._unstarted[item.key] > _STARTS:
+            if self._unstarted[item.key] > _STARTS:
                 return False
             if any(map(_calibrated, tuple(_feeds))):
                 self._held.add(int(item.case_id))
-            return True
+            return not item.asked_by_user
 
     def _work(self):
         while (item := self._next()) is not None:

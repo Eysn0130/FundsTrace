@@ -410,6 +410,23 @@ def test_a_question_the_user_asked_of_models_that_did_not_start_is_asked_again_l
     assert later.wait_idle(20) and domain.answered == names(2)
 
 
+def test_a_question_the_user_asked_is_asked_again_once_the_models_start(monkeypatch, make_queue, make_case):  # noqa: F811
+    from app.services.model_runtime import Unavailable
+    monkeypatch.setattr(decision_queue, "_HELD_SECONDS", 0.05)
+    domain, case_id, runtime = Pairs(monkeypatch, names(1)), make_case(), Runtime(fail=Unavailable("runtime_failed"))
+    domain.queue = queue = make_queue(runtime)
+    queue.submit(domain.item(case_id, "group:0"), front=True)
+    deadline = time.monotonic() + 20
+    while not runtime.leases:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    runtime.fail = None
+    while not domain.answered:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    assert queue.wait_idle(20) and domain.answered == names(1)
+
+
 def test_a_large_import_does_not_keep_an_uncalibrated_case_reading_as_busy(monkeypatch, make_queue, make_case):  # noqa: F811
     domain, case_id = Pairs(monkeypatch, names(1)), make_case()
     monkeypatch.setattr(calibration, "ENTRIES", (ENTRY._replace(question="q0"),))
@@ -442,6 +459,8 @@ def test_whatever_is_traced_feeds_the_case_when_the_canvas_is_read_again(
         monkeypatch, client, make_case, make_queue, direction, frame):  # noqa: F811
     from test_proven_destinations import A, B, C, imported
     from test_trace_proof_grades import ledger
+    from app import graph_transfer
+    monkeypatch.setattr(graph_transfer, "_MIN_NODES", 1)
     case_id = make_case("Synthetic traced case")
     imported(client, case_id, ledger(500, ("2026-05-01 09:00:00", B, "进", "100.03"),
                                      ("2026-05-01 10:00:00", C, "出", "20.01"), balances=True), "a.csv")
@@ -456,7 +475,9 @@ def test_whatever_is_traced_feeds_the_case_when_the_canvas_is_read_again(
         headers = {"X-FundsTrace-Graph": frame + (":" + token[0] if token[0] else "")} if frame else {}
         found = client.get("/api/graph", params={"case_id": case_id}, headers=headers)
         assert found.status_code == 200
-        token[0] = found.json().get("_frame", {}).get("token")
+        sent = found.json().get("_frame", {})
+        assert sent.get("base") == token[0]
+        token[0] = sent.get("id")
         return found.json()
     revision = read()["analysis_revision"]
     assert queue.wait_idle(20) and domain.lists == 1
@@ -469,7 +490,7 @@ def test_whatever_is_traced_feeds_the_case_when_the_canvas_is_read_again(
     # Nothing calls the review route for a source, nor where there is no ticket.
     record = out if direction == "source" else into
     traced(record)
-    assert read()["analysis_revision"] == revision
+    assert read()["analysis_revision"] == revision and bool(token[0]) is bool(frame)
     assert queue.wait_idle(20) and domain.lists == 2
     read()
     assert queue.wait_idle(20) and domain.lists == 2
@@ -477,6 +498,7 @@ def test_whatever_is_traced_feeds_the_case_when_the_canvas_is_read_again(
     with monkeypatch.context() as held:
         held.setattr(db, "_busy", True)
         client.request("DELETE", "/api/track", json={"case_id": case_id, "canvas_id": 0, "flow_ids": [record]}).raise_for_status()
+        token[0] = None  # An empty canvas is sent whole.
         read()
         assert queue.state(case_id)["listing"] is True
     assert queue.wait_idle(20) and domain.lists == 3
