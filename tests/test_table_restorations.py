@@ -262,6 +262,10 @@ def test_what_the_cells_of_a_row_leave_open_stands(why, change):
     assert table_restorations.find(facts, {}) == {("table.csv", 43): "in"}
     facts[41].update(change)
     assert not table_restorations.find(facts, {}), why
+    facts = _facts([*_pads(100), _back(amount="-20.00", balance="120.00"), *_tail(120)])
+    assert table_restorations.find(facts, {})
+    facts[40].update(change)
+    assert not table_restorations.find(facts, {}), why
 
 
 def test_a_row_the_table_could_not_read_may_be_the_one_between():
@@ -280,6 +284,24 @@ def test_each_subaccount_is_a_ledger_of_its_own():
 
 def test_a_ledger_that_shows_what_was_received_too_is_whole():
     assert _read(100, PAID, _back(), pads=_received(5), after=100)[1] == {1: OUT, 2: BACK}
+
+
+@pytest.mark.parametrize("lost", [(), (11,), (11, 21, 31), (5, 11, 17, 21, 27, 31)])
+def test_rows_missing_among_payments_of_one_amount_are_missed(lost):
+    """20 out, 20 in, again and again: the ledger joins such rows in several ways and names no gap."""
+    def turns(month, count, left_out=()):
+        return [_row(f"2030-{month}-{1 + n // 2:02d} {8 + n % 2:02d}:00:00", D, "20.00", "进" if n % 2 else "出", "100.00" if n % 2 else "80.00")
+                for n in range(count) if n not in left_out]
+    pads = turns("05", 40, lost)
+    found = table_restorations.find(_facts([*pads, PAID, _back("09:01:30"), *turns("07", 4)]), {})
+    assert found == ({} if lost else {("table.csv", len(pads) + 3): "in"})
+
+
+@pytest.mark.parametrize("moved,level", [(33, 133), (-33, 67)])
+def test_a_reversal_without_its_original_breaks_no_ledger(moved, level):
+    rows = [_row("08:00:00", C, "33.00", "出", f"{level}.00", text="冲正"), _row("09:00:00", B, "20.00", "出", f"{level - 20}.00", LONG + "1"),
+            _back(balance=f"{level}.00")]
+    assert _read(100, *rows, after=level)[1][3] == BACK
 
 
 def test_a_refund_a_shop_pays_out_is_a_payment():

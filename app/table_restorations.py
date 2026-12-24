@@ -98,10 +98,6 @@ def _span(fact):
     return (moment, moment + DAY - timedelta(seconds=1)) if fact.get("midnight") else (moment, moment)
 
 
-def _time(fact):
-    return fact["time"]
-
-
 def _number(value):
     return None if value is None else Decimal(value)
 
@@ -132,7 +128,7 @@ class _Book:
 
     def _usable(self, fact):
         return (fact["flag"] and not fact["column"] and signs._pairable(fact) and fact["amount"] is not None
-                and Decimal(fact["amount"]) and not fact.get("status_unknown") and fact["row"] not in self.paired)
+                and Decimal(fact["amount"]) and fact["row"] not in self.paired)
 
     @staticmethod
     def _balanced(fact):
@@ -174,7 +170,10 @@ class _Book:
 
     def _starts_from(self, fact, way):
         """Whether a row of the moment before, or of its own, left the balance the row starts from, moving so."""
-        before, moment = Decimal(fact["balance"]) - _change(fact, way), bisect_left(self.times, fact["time"])
+        return self._left(fact, _change(fact, way))
+
+    def _left(self, fact, move):
+        before, moment = Decimal(fact["balance"]) - move, bisect_left(self.times, fact["time"])
         return before in self.left[fact["time"]] or moment > 0 and before in self.left[self.times[moment - 1]]
 
     def tied(self, paid, back):
@@ -244,8 +243,9 @@ class _Book:
         if fact["amount"] is None or fact.get("status_unknown") or fact["status"] == "other" and Decimal(fact["amount"]):
             moves = ()
         else:
-            # Rows an earlier step paired moved the balance too, one there and one back.
-            way = (None if fact["row"] in self.paired else signs._turned(fact["flag"]) if fact["row"] in turned
+            # Rows an earlier step paired moved the balance too, one there and one back, and so did a reversal
+            # whose original is not found, which may write either way.
+            way = (None if fact["row"] in self.paired or fact.get("reversal") else signs._turned(fact["flag"]) if fact["row"] in turned
                    else signs._read(fact, self.majorities) if fact["flag"] or fact["column"] else fact["direction"])
             amount = Decimal(fact["amount"])
             moves = (amount,) if way == "in" else (-amount,) if way == "out" else (amount, -amount)
@@ -258,23 +258,18 @@ class _Book:
         around, proof = set(ledger.span(*_span(back)).reasons), ledger.proofs[back["row"]]
         if self.signed(back):
             # Its minus needs no payment beside it, and it is no print of one written without.
-            return not around - {"repeat_or_real", "loose_edge", "gap_nearby"} and (proof.move is not None or self._followed(back, turned))
+            return not around - {"repeat_or_real", "loose_edge", "gap_nearby"}
         return (not around - {"repeat_or_real"} and proof.move is not None
                 and (paid is None or ledger.order(paid["row"], back["row"]) == "before"))
 
-    def _followed(self, back, turned):
-        """Whether a row of its own moment or the next starts from the balance the row leaves."""
-        near = self.times[bisect_left(self.times, back["time"]):][:2]
-        rows = self.rows[bisect_left(self.rows, near[0], key=_time):bisect_right(self.rows, near[-1], key=_time)]
-        return any(other is not back and self._balanced(other) and len(moves := self._row(other, turned).moves) == 1
-                   and Decimal(other["balance"]) - moves[0] == Decimal(back["balance"]) for other in rows)
-
-    @staticmethod
-    def _whole(ledger, turned, share):
+    def _whole(self, ledger, turned, share):
         """Whether the balances, read as money held, bear the flags out from end to end: then nothing is left out
         where one is denied. Money owed moves the other way, and joins nothing read so."""
         joined = Counter(proof.move > 0 for row, proof in ledger.proofs.items() if proof.move and row not in turned)
-        broken = sum(proof.verdict == sequences.NONE or proof.stretch is None for proof in ledger.proofs.values())
+        # Where a few amounts come again and again the ledger may join a row in several ways, and names no gap.
+        broken = max(sum(proof.verdict == sequences.NONE or proof.stretch is None for proof in ledger.proofs.values()),
+                     sum(self._balanced(fact) and not any(self._left(fact, move) for move in self._row(fact, turned).moves)
+                         for fact in self.rows))
         return (sum(joined.values()) >= LEAST and min(joined[True], joined[False]) >= EITHER
                 and broken - 1 <= len(ledger.proofs) * share)    # nothing stands before the first row
 
