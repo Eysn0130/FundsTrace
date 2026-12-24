@@ -6141,7 +6141,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
   const openCamera=cameraBaseline.matrix,openZoom=cameraBaseline.zoom;
   const zoom=Math.abs(graph.getZoom?.()||1);
   let input;
-  try { input = { width: container.clientWidth || 900, height: container.clientHeight || 600, kind: state.layout, direction: state.layoutDirection, chromeObstacles:graphChromeObstacles(),
+  try { input = { width: container.clientWidth || 900, height: container.clientHeight || 600, kind: state.layout, direction: state.layoutDirection, straight: state.edgeType !== 'quadratic', chromeObstacles:graphChromeObstacles(),
     nodes: graph.getNodes().map(node => {
       const m=node.getModel(),bounds=graphLabelBounds(node,'node',false),shape=node.getKeyShape?.(),body=shape?.getBBox?.();
       const modelSize=Array.isArray(m.size)?Math.max(...m.size):m.size||32;
@@ -6169,7 +6169,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     }) }; }
   catch(_){finish('画布测量未完成，已保留原图。可重新布局后重试。',true);return;}
 
-  const sameCanvas=Math.abs(view.arranged?.width-input.width)<2&&Math.abs(view.arranged?.height-input.height)<2;
+  const sameCanvas=Math.abs(view.arranged?.width-input.width)<2&&Math.abs(view.arranged?.height-input.height)<2&&(view.arranged.straight??input.straight)===input.straight;
   if(mayTurn&&sameCanvas&&view.arranged.kind===input.kind&&view.arranged.direction===input.direction&&graphAlreadyArranged(graph,view.arranged)) {
     // Nothing moved since this view was arranged: read it the other way. In a
     // canvas of another size the same direction is spaced for it first.
@@ -6264,7 +6264,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
         fits:ownsCamera?view.cameraFit?.fits??null:null};
       view.layoutQuality={requested:input.kind,effective:candidate.kind,assessment:candidate.quality,rendered,
         attempts:job.attempts.map(attempt=>({...attempt})),routing:job.routing?{...job.routing}:null,geometry:'measured-footprint-estimate'};
-      state.layoutDirection=input.direction;view.arranged={direction:input.direction,kind:input.kind,nodes:candidate.result.nodes,layout:candidate.result.layout,width:input.width,height:input.height};
+      state.layoutDirection=input.direction;view.arranged={direction:input.direction,kind:input.kind,nodes:candidate.result.nodes,layout:candidate.result.layout,width:input.width,height:input.height,straight:input.straight};
       // The arrangement is complete without its journey.
       try{if(journey)window.FundsGraphMotion.play(graph,journey);}catch(_){window.FundsGraphMotion.finish(graph);}
       finish();
@@ -6298,7 +6298,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
       try {
         // One task at a time. A completed view keeps one warm pure-kernel
         // Worker; cancellation/invalid input always retires its active owner.
-        const worker=job.worker||new Worker('/static/graph-layout-worker.js?v=directed-fit-1');job.worker=worker;
+        const worker=job.worker||new Worker('/static/graph-layout-worker.js?v=clear-amounts-1');job.worker=worker;
         const response=await new Promise(resolve=>{
           let settled=false;
           const stop=value=>{
@@ -8392,6 +8392,15 @@ function recordedDestinationMarkup(value, visible) {
   </section>`;
 }
 
+function ledgerEndText({ state, at, mixed }, role) {
+  const source = role === 'source', side = source ? '来源' : '去向', kind = mixed ? '同币种' : '';
+  if (state === 'unlisted') return `账本未列本笔，${side}无法判定。`;
+  if (state === 'elsewhere') return `对方账本另记有本方${source ? '转入' : '转出'}，${side}无法判定。`;
+  if (state === 'held') return `账本另有待核流水，${side}无法判定。`;
+  if (state !== 'seen' || !at) return `账本流水可能不全，${side}无法判定。`;
+  return source ? `自账本${kind}首笔 ${esc(at)} 起，未见更早的${kind}转入。` : `截至账本${kind}末笔 ${esc(at)}，未见${kind}转出。`;
+}
+
 function sourceRecordedDestinationMarkup(value, visible) {
   if (!value || !visible.has(value.anchor.id) || !visible.has(value.debit.id)) return '';
   const { debit } = value;
@@ -8499,8 +8508,7 @@ function renderSuggestions(rows) {
       ? proof.allocations.filter(row => step.row_ids.includes(row.flow_id)).map(row =>
         `<p class="sg-step-proof">原第 ${esc(row.source_row)} 行 · 本笔可分配 ${moneyHtml(row.lower, proof.currency)} 至 ${moneyHtml(row.upper, proof.currency)}</p>`).join('') : '';
     const empty = selection.edge && !ref ? '在明细中选择「以此笔追踪」'
-      : settled ? (role === 'source' ? '之前无同类记录：本方账簿在这笔之前既没有转入，也没有上一笔转出，来源无可判定（不打点）。'
-        : '之后无同类记录：本方账簿在这笔之后既没有转出，也没有下一笔转入，去向无可判定（不打点）。')
+      : settled && step.ledger_end ? ledgerEndText(step.ledger_end, role)
       : completeWindow && selection.data.review.principal?.[role]?.reasons?.includes('own_ledger_anchor_missing')
         ? `缺少可核实的${role === 'source' ? '付款方' : '收款方'}本方账簿。` : '当前范围没有相应流水。';
     const absence = role === 'target' && !sourceDestination && !recorded && !list && completeWindow && selection.mode !== 'source'
@@ -10658,8 +10666,8 @@ function bindUI() {
         ...jsonOpts({ case_id: state.caseId, flow_ids: ids, direction: dir, x, canvas_id: state.canvasId || 0 }) });
       const dirLabel = dir === 'source' ? '来源' : '去向';
       const notMain = (r.skipped_not_main || []).length;
-      const zero = (r.detail || []).filter(d => d.picked === 0 && d.is_main && !['pending', 'retained_until'].includes(d.reason)).length;
-      const kept = (r.detail || []).filter(d => d.reason === 'retained_until').length;
+      const zero = (r.detail || []).filter(d => d.picked === 0 && d.is_main && !['pending', 'retained_until', 'range'].includes(d.reason)).length;
+      const kept = (r.detail || []).filter(d => ['retained_until', 'range'].includes(d.reason)).length;
       const pendingRows = (r.detail || []).filter(d => d.reason === 'pending'), pending = pendingRows.length;
       // Where each dot is: the record's edge, or its own node's subtotal line
       // when it has no counterparty (Mid 4).

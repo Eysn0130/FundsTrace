@@ -275,7 +275,8 @@ def test_a_format_eight_package_without_base_or_with_bad_references_is_refused(c
             for item in source.infolist():
                 data = source.read(item.filename)
                 archive.writestr(item.filename, change(item.filename, data))
-        return target.getvalue()
+        from package_formats import resealed
+        return resealed(target.getvalue())
 
     def no_base(name, data):
         if name != "meta.json":
