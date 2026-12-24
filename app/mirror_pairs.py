@@ -2067,10 +2067,9 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     told = [frozenset(pair) for pair in classes.expand(apart)]
     spanning = Counter(row["cls"] for row in rows)
     from . import mirror_same_number
-    disputed = {row_id for pair in told for row_id in pair}
     numbered = mirror_same_number.pairs(
-        case_id, rows, dated, classes, lambda row: not (row["in_conflict"] or row["id"] in reversals or row["id"] in disputed
-                                                        or spanning[row["cls"]] > 1), references)
+        case_id, rows, dated, classes, lambda row: not (row["in_conflict"] or row["id"] in reversals
+                                                        or spanning[row["cls"]] > 1), set(told), references)
     taken = {row["id"] for pair in numbered for row in pair}
     rows = [row for row in rows if row["id"] not in taken]
     for pair in numbered:

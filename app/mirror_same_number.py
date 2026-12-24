@@ -3,30 +3,35 @@
 A payment and a receipt of one amount and one written time, each naming the other's account in full, under a serial that
 nothing else in the case bears, are one transfer. The balances are no condition: a book's first row has none before it,
 and a card's book may write what is owed. They only speak against the pair, where both books are proved to lack a row
-there. Not told by a number: two books that each count their own rows, and, where a clock writes no seconds, a payment
-that ends its book beside a receipt that begins the other, which may be two of one batch. Such pairs are left to the
-other rules. Read-only; no remark is read.
+there. Not told by a number: two books that each count their own rows, or number whole batches between the two, and, where
+a clock writes no seconds, one of several such rows of that minute, or a payment that ends its book beside a receipt that
+begins the other, which may be two of one batch. Such pairs are left to the other rules. Read-only; no remark is read.
 """
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from . import account_keys, counterparty, db, mirror_doubts, mirror_pairs
 
 
-def pairs(case_id, rows, dated, classes, open_to, references):
+def pairs(case_id, rows, dated, classes, open_to, told, references):
     """[(payer row, payee row)] of ``rows`` that one serial number proves one transfer each. ``open_to(row)``: nothing
-    known of the record forbids folding it; ``references``: what each record declares."""
+    known of the record forbids folding it; ``told``: the pairs a user told apart; ``references``: what each record
+    declares."""
     sides = defaultdict(lambda: ([], []))
     for row in rows:
         number = _number(row, dated)
         if number is not None and open_to(row) and _names_other(row):
             sides[number][row["self_account"] != row["payer_account"]].append(row)
     found = [(left[0], right[0]) for left, right in sides.values() if len(left) == len(right) == 1
-             and _alike(left[0], right[0]) and not mirror_pairs._numbers_contradict(references, left[0]["id"], right[0]["id"])]
+             and _alike(left[0], right[0]) and frozenset((left[0]["id"], right[0]["id"])) not in told
+             and not mirror_pairs._numbers_contradict(references, left[0]["id"], right[0]["id"])]
+    beside = Counter((_relation(row), mirror_pairs._clock(row)) for row in rows)
+    found = [pair for pair in found if dated.minute.isdisjoint(row["id"] for row in pair)
+             or beside[_relation(pair[0]), mirror_pairs._clock(pair[0])] == 2]
     if not found:
         return []
-    alone, counting = _written_once(case_id, found, classes), _own_counts(case_id, found)
+    alone, counting = _written_once(case_id, found, classes), _own_counts(case_id, found, classes)
     extents = mirror_doubts._extents(case_id, {row["self_account"] for pair in found for row in pair})
     found = [pair for pair in found if pair[0]["id"] in alone and not _where_books_meet(*pair, dated, extents)
              and (pair[0]["self_account"], pair[1]["self_account"]) not in counting]
@@ -41,7 +46,8 @@ def _number(row, dated):
     if number is None or row["id"] in dated or account_keys.unusable_identifier(number) or account_keys.partial_number(number):
         return None
     digits = "".join(character for character in number if character.isdigit())
-    return None if len(digits) >= 6 and any(clock.strftime("%Y%m%d%H%M%S%f").startswith(digits)
+    # From the year, its last two digits, the month or the hour on.
+    return None if len(digits) >= 4 and any(clock.strftime("%Y%m%d%H%M%S%f").startswith(digits, at) for at in (0, 2, 4, 8)
                                             for clock in (row["trade_time"], row["trade_time_utc"]) if clock) else number
 
 
@@ -52,12 +58,16 @@ def _names_other(row):
                 or account_keys.partial_number(number))
 
 
+def _relation(row):
+    return tuple(row[field] for field in ("payer_account", "payee_account", "amount", "currency", "basis"))
+
+
 def _alike(payer, payee):
     """One relation, amount, currency and written time. A receipt that comes to the balance its payment left from is
-    the payment sent back, written under the payee."""
-    same = ("payer_account", "payee_account", "amount", "currency", "basis")
-    return (all(payer[field] == payee[field] for field in same) and mirror_pairs._clock(payer) == mirror_pairs._clock(payee)
-            and (payer["balance"] is None or payee["balance"] is None
+    the payment sent back, written under the payee; where nothing was left, it may as well be all of it in an empty
+    account."""
+    return (_relation(payer) == _relation(payee) and mirror_pairs._clock(payer) == mirror_pairs._clock(payee)
+            and (not payer["balance"] or payee["balance"] is None
                  or payee["balance"] != payer["balance"] + payer["amount"]))
 
 
@@ -71,23 +81,37 @@ def _written_once(case_id, found, classes):
     return {flow_id for number, flow_id in numbers.items() if len(bearing[number]) == 2}
 
 
-def _own_counts(case_id, found):
-    """The (payer's book, payee's book) that write some number both, on records that are no payment and its receipt:
-    each then numbers its own rows, and one number in both says nothing."""
+def _own_counts(case_id, found, classes):
+    """The (payer's book, payee's book) whose numbers say nothing of one transfer. Both write some number on records of
+    neither one amount, out and in, nor one time: each numbers its own rows. Or one of them writes a number on several
+    payments between the two: it numbers batches."""
     books = {(payer["self_account"], payee["self_account"]) for payer, payee in found}
     accounts = sorted({account for book in books for account in book})
-    written = defaultdict(lambda: defaultdict(set))
+    written, batches = defaultdict(lambda: defaultdict(set)), defaultdict(set)
     for row in db.q_raw(f"""with n as materialized (
-                select self_account own,trim(trade_no) number,amount,currency,self_account=payer_account paying
+                select id,self_account own,trim(trade_no) number,amount,currency,self_account=payer_account paying,
+                       payer_account,payee_account,coalesce(trade_time_utc,trade_time) clock
                 from {db.case_flows(case_id)} where case_id=? and self_account in (select unnest(?::varchar[]))
-                  and trim(coalesce(trade_no,''))<>'' group by all)
-            select * from n where number in (select number from n group by 1 having count(distinct own)>1)""",
+                  and trim(coalesce(trade_no,''))<>''
+            ), shared as (select number from n group by 1 having count(distinct own)>1),
+               repeated as (select own,payer_account,payee_account,number from n group by all having count(*)>1)
+            select n.* from n where number in (select number from shared)
+                or (own,payer_account,payee_account,number) in (select (own,payer_account,payee_account,number) from repeated)""",
                         [case_id, accounts]):
-        if mirror_pairs._plain_serial({"trade_no": row["number"]}) is not None:
-            written[row["number"]][row["own"]].add((row["amount"], row["currency"], row["paying"]))
-    return {(ours, theirs) for by_book in written.values() for ours in by_book for theirs in by_book
-            if (ours, theirs) in books and not any((amount, currency, not paying) in by_book[theirs]
-                                                   for amount, currency, paying in by_book[ours])}
+        if mirror_pairs._plain_serial({"trade_no": row["number"]}) is None:
+            continue
+        written[row["number"]][row["own"]].add((row["amount"], row["currency"], row["paying"], row["clock"]))
+        if (row["payer_account"], row["payee_account"]) in books:
+            batches[row["own"], row["payer_account"], row["payee_account"], row["number"]].add(classes.rep(row["id"]))
+    counting = {(payer, payee) for (_, payer, payee, _), records in batches.items() if len(records) > 1}
+    for by_book in written.values():
+        for ours, theirs in books & {(ours, theirs) for ours in by_book for theirs in by_book}:
+            moves = {(amount, currency, paying) for amount, currency, paying, _ in by_book[theirs]}
+            clocks = {clock for *_, clock in by_book[theirs]}
+            if not any((amount, currency, not paying) in moves or clock in clocks
+                       for amount, currency, paying, clock in by_book[ours]):
+                counting.add((ours, theirs))
+    return counting
 
 
 def _where_books_meet(payer, payee, dated, extents):

@@ -5,7 +5,7 @@ with it, or writes what is owed.
 """
 import pytest
 
-from app import db
+from app import db, mirror_pairs
 from test_cross_source_support import register
 from test_mirror_mutual import A, B, C, HEAD, NAMES, OTHER, _rules
 from test_mirror_second_review import book
@@ -46,6 +46,13 @@ def _case(client, make_case, ours, theirs, *others):
     # Another number both books write, on another transfer between them.
     ([BEFORE, PAID, _row(A, B, -1, "2041-03-16 08:00:00", "9.00", "948.00", "SYN-Z008")],
      [GOT, _row(B, A, 1, "2041-03-16 08:00:00", "9.00", "52.00", "SYN-Z008")]),
+    # One number for the interest both books are paid at one time, or for a transfer whose fee one book adds to it.
+    ([BEFORE, PAID, _row(A, OTHER, 1, "2041-03-16 08:00:00", "0.20", "957.20", "SYN-Z008")],
+     [GOT, _row(B, OTHER, 1, "2041-03-16 08:00:00", "0.10", "43.10", "SYN-Z008")]),
+    ([BEFORE, PAID, _row(A, B, -1, "2041-03-16 08:00:00", "10.00", "947.00", "SYN-Z008")],
+     [GOT, _row(B, A, 1, "2041-03-16 08:00:00", "9.00", "52.00", "SYN-Z008")]),
+    # All A held, into an empty account.
+    ([_row(A, OTHER, 1, "2041-03-14 09:00:00", "43.00", "43.00", "SYN-Z001"), _row(A, B, -1, balance="0.00")], [GOT, SPENT]),
 ])
 def test_one_number_folds_the_pair_whatever_the_balances_leave_open(client, make_case, ours, theirs):
     cid = _case(client, make_case, ours, theirs)
@@ -68,15 +75,34 @@ def test_one_number_folds_the_pair_whatever_the_balances_leave_open(client, make
     ([BEFORE, PAID, AFTER], [_row(B, A, 1, balance="43.00", account="6222****0001"), SPENT], []),
     ([BEFORE, _row(A, B, -1, balance="957.00", number="20410315100000"), AFTER],
      [_row(B, A, 1, balance="43.00", number="20410315100000"), SPENT], []),
+    *(([BEFORE, _row(A, B, -1, "2041-03-15 10:15:23", balance="957.00", number=number), AFTER],
+       [_row(B, A, 1, "2041-03-15 10:15:23", balance="43.00", number=number), SPENT], [])
+      for number in ("101523", "0315101523", "410315101523")),
+    # A's book gives each batch one number: this one's payment and receipt may be two of it.
+    ([BEFORE, *(_row(A, B, -1, f"2041-03-14 {hour}:00:00", f"{hour}.00", number="SYN-Z003") for hour in (11, 12)),
+      _row(A, B, -1), AFTER], [_row(B, A, 1), SPENT], []),
     # Sent back, and written under the payee: the balance is the one the payment left from.
     ([BEFORE, PAID, AFTER], [_row(B, A, 1, balance="1000.00"), SPENT], []),
     # To the minute, one book ends where the other begins.
     ([BEFORE, _row(A, B, -1, AT[:-3], balance="957.00")], [_row(B, A, 1, AT[:-3], balance="43.00"), SPENT], []),
+    # To the minute, with another payment and receipt of the amount in it.
+    ([BEFORE, _row(A, B, -1, AT[:-3], balance="957.00"), _row(A, B, -1, AT[:-3], balance="914.00", number="SYN-Z007"), AFTER],
+     [_row(B, A, 1, AT[:-3], balance="43.00", number="SYN-Z007"), _row(B, A, 1, AT[:-3], balance="86.00"), SPENT], []),
     # The day only.
     ([BEFORE, _row(A, B, -1, AT[:10], balance="957.00"), AFTER], [_row(B, A, 1, AT[:10], balance="43.00"), SPENT], []),
 ])
 def test_a_number_that_tells_nothing_leaves_the_pair_to_the_other_rules(client, make_case, ours, theirs, others):
     assert _rules(_case(client, make_case, ours, theirs, *others)) == []
+
+
+def test_only_the_pair_the_user_told_apart_stays_two(client, make_case):
+    cid = _case(client, make_case, [BEFORE, PAID, AFTER], [GOT, SPENT])
+    payer, payee = (row["id"] for row in db.q_raw(
+        "select id from flows where case_id=? and amount=43 order by self_account", [cid]))
+    assert [pair[2] for pair in mirror_pairs.proved(cid)] == ["120s"]
+    assert mirror_pairs.proved(cid, apart=frozenset({frozenset((payer, payee))})) == []
+    other = db.q_raw("select id from flows where case_id=? and trade_no='SYN-Z009'", [cid])[0]["id"]
+    assert [pair[2] for pair in mirror_pairs.proved(cid, apart=frozenset({frozenset((payer, other))}))] == ["120s"]
 
 
 def test_a_third_record_of_the_number_undoes_the_fold(client, make_case):
