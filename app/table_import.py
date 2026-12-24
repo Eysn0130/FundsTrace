@@ -8104,7 +8104,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if reading is not None and reading.get("card"):
         # F53: a liability book; a deposit-type balance chain must not read it.
         notes[table_amount_sign.BOOK_KIND_FIELD] = table_amount_sign.LIABILITY_BOOK
-    # A currency nobody can read is a ledger of its own to the balances too, under the writing it is booked with.
+    # The balances of an account read a currency nobody can read under the writing it is booked with (one_currency).
     unread_currency = open_currency = ""
     if ("invalid_currency" in issues and "currency_unit_conflict" not in issues and len(set(currencies)) < 2 and has_reported_currency
             and not required_currency and not coded_currencies and table_structure_reading.fixed_headings()):
@@ -8117,6 +8117,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         _amount_sign_fact(row, candidates, notes, sign, issues, amount=amount, fields=fields,
                           # M6: a blank currency counts as CNY for the chain as for booking.
                           currency=currency or open_currency or ("" if {"invalid_currency", "currency_unit_conflict"} & set(issues) else "CNY"),
+                          open_currency=not currency and bool(open_currency),
                           declared=bool(sign_contract and not sign_contract.get("error")),
                           times=times, zoned=zoned_fields, balance=balance, before=before, text=sign_text,
                           negative=sign_negative, coded=coded_amount, card=reading.get("card", False), book=reading.get("book") or {},
@@ -8353,7 +8354,7 @@ def _card_heading(name):
 
 
 def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, currency, times, zoned, balance,
-                      before, text, negative, coded, card=False, book, mark=False, status_columns=(),
+                      before, text, negative, coded, open_currency=False, card=False, book, mark=False, status_columns=(),
                       declared=False, doubt=None, state=None, success=None, standing=False, limit_type=False):
     """Record the facts pass two needs and, for an undecided row, its 2+1 question."""
     stamp = times[0] if times else None
@@ -8389,7 +8390,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "own": fields.get("self_account") or "", "card": card_number,
         "sub": table_amount_sign.subaccount(card_number),
         "counter": fields.get("counter_account") or "", "counter_name": _text(fields.get("counter_name")).strip(),
-        "currency": currency or "", "number": fields.get("trade_no") or "",
+        "currency": currency or "", "open_currency": open_currency, "number": fields.get("trade_no") or "",
         "time": stamp.isoformat(sep=" ") if stamp else None, "utc": bool(zoned and zoned.get("trade_time_utc")),
         "midnight": bool(stamp and stamp.time() == dt.time() and not (zoned and zoned.get("trade_time_utc"))),
         "balance": format(balance, ".2f") if balance is not None else None, "before": before is not None,
@@ -13654,6 +13655,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         raise TableImportError("分层规则无法重放已登记的表头边界")
     if sign_reading:
         overrides = amount_sign_overrides
+        sign_unlocated |= table_amount_sign.one_currency(sign_facts)
         if overrides is None:
             overrides = table_amount_sign.decide(sign_facts, sign_unlocated)
             fallback, held_marks, rescue = (

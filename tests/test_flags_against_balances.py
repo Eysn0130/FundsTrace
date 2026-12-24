@@ -868,6 +868,16 @@ def test_one_flag_over_few_amounts_follows_balances_that_all_close(client, make_
     assert _asked(records) if title else turned <= set(_asked(records))
 
 
+def test_two_rows_against_one_flag_do_not_turn_an_export_of_one_side(client, make_case):
+    """Two payments of twice the next sum are left out, and every balance still closes."""
+    balance, rows = Decimal(20000), []
+    for number, move in enumerate((5000, 8000, -300, 6000, -150, 7000)):
+        balance += move
+        rows.append([f"2030-01-{number + 1:02d} 09:00:00", A, B, f"{abs(move)}.00", "进", f"{balance:.2f}", "CNY", ""])
+    case_id, records = _read(client, make_case, rows)
+    assert _undecided(records) == [] and {payee for _, payee, _ in _money_flows(client, case_id)} == {A} and _asked(records)
+
+
 @pytest.mark.parametrize("gap", ["a missing row", "one time for two"])
 def test_one_flag_over_few_amounts_with_an_open_step_counts_as_written(client, make_case, gap):
     balance, rows = Decimal(20000), []

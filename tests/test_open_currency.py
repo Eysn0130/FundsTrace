@@ -97,3 +97,16 @@ def test_an_unread_currency_reads_the_balances_as_a_known_one_does(client, make_
                       if not row["amount"].startswith("-"))  # 出 beside a minus waits in a plain ledger, whatever the currency
     known = read("USD")
     assert len(known) == (5 if title or flag == "进" else 4) and read("XYZ") == known
+
+
+def test_an_unread_currency_between_yuan_rows_proves_nothing_by_itself(client, make_case):
+    """One balance runs through both currencies: the unread rows alone would close by chance."""
+    moves = [(5000, "CNY"), (-300, "外币"), (700, "CNY"), (800, "CNY"), (-750, "外币"), (-120, "外币"), (400, "CNY"), (-90, "外币")]
+    balance, rows = 20000, []
+    for day, (move, code) in enumerate(moves, 1):
+        balance += move
+        rows.append([f"2030-04-{day:02d} 10:00:00", OWN, PEER, "进" if move > 0 else "出", f"{move}.00", f"{balance}.00", code, "转账"])
+    case_id = make_case("open mixed")
+    _import(client, case_id, "a.csv", _csv(HEAD, rows))
+    read = sorted((row["amount"], row["payer_account"] == OWN, row["currency"]) for row in _flows(client, case_id))
+    assert read == sorted((f"{abs(move)}.00", move < 0, code) for move, code in moves)

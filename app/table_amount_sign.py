@@ -1578,6 +1578,22 @@ def _movements(ledger, clocks=True):
     return found
 
 
+def one_currency(facts):
+    """Take the currency nobody can read from the rows of an account whose table writes another beside it, and return
+    the (path, header) they stand under. One balance column may then run through both, and the rows of either
+    alone would close by chance."""
+    written = defaultdict(set)
+    for fact in facts:
+        written[fact["path"], fact["own"]].add(fact["currency"])
+    regions = set()
+    for fact in facts:
+        if fact["open_currency"] and len(written[fact["path"], fact["own"]]) > 1:
+            fact["currency"] = ""
+            if fact["sign"] != "0":
+                regions.add((fact["path"], fact["header"]))
+    return regions
+
+
 def _one_flag_closes(ledger, moved):
     """Whether a ledger of one written flag leaves nothing open: every row at a time of its own, and each balance
     after the first one way from the one before by the row's own amount. The clock then gives the posting order,
@@ -1724,8 +1740,9 @@ def flagged_books(facts):
       asks: were it a debt, every one of them would be the other way round.
       In an export of one side a payment of 2a left out before one of a turns
       it too, as where a sum came in two halves: three different amounts that
-      no agreeing row has are what no such habit explains, or two where every
-      row has a time of its own and every balance closes (_one_flag_closes).
+      no agreeing row has are what no such habit explains, or two over six
+      rows where every row has a time of its own and every balance closes
+      (_one_flag_closes).
     - "question": anything else. The flags count as written; the rows against
       them carry a question, or the first alone where none agrees (_asked). So does a table of
       an account whose other table of the same columns is turned, when its own balances show nothing.
@@ -1809,7 +1826,7 @@ def flagged_books(facts):
                 ready = verdict in {"rows", "question", "stand"}
             if (ready and agreeing and len(contrary) * 2 > unclosed
                     and len({fact["amount"] for fact in proved if fact["row"] in contrary}
-                            - {fact["amount"] for fact in proved if fact["row"] not in contrary}) >= (2 if whole else 3)):
+                            - {fact["amount"] for fact in proved if fact["row"] not in contrary}) >= (2 if whole and len(contrary) >= 6 else 3)):
                 verdict, against = {"held": "constant_held", "owed": "constant_owed"}.get(meaning, "constant"), contrary
                 if meaning == "owed":
                     moved = {row: {_turned(way) for way in ways} for row, ways in moved.items()}
