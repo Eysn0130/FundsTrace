@@ -436,11 +436,12 @@ def test_an_own_side_the_case_keeps_after_its_import_was_withdrawn_restores(clie
     copied = _imported(client, case, "file", (head + line + f"2026-01-01 11:00:00,{own},{facts},5.00,985.00,CNY\n").encode("utf-8-sig"))
     assert copied["rows_dup"] == 1
     assert client.delete(f"/api/batches/{first['batch_id']}", params={"case_id": case}).status_code == 200
+    # However many such flows a case has, its meta.json stays as short.
     [kept] = database.q_raw("select self_account own from flows where case_id=? and amount=10", [case])
     assert kept["own"] == own
     content = _package(client, case)
     with zipfile.ZipFile(io.BytesIO(content)) as source:
-        assert len(json.loads(source.read("meta.json"))["own_sides_kept"]) == 1
+        assert len(json.loads(source.read("meta.json"))["own_sides_kept"]) == 64
     # Stripped of both, it is as an older version wrote it.
     old = _changed(content, meta=lambda meta: (meta.pop("content_sha256"), meta.pop("own_sides_kept")))
     for package in (content, old):
@@ -449,7 +450,9 @@ def test_an_own_side_the_case_keeps_after_its_import_was_withdrawn_restores(clie
         again = _restore(client, _package(client, restored.json()["case_id"]))
         assert again.status_code == 200, again.text
         assert _facts(client, again.json()["case_id"]) == _facts(client, case)
-    assert _restore(client, _changed(content, meta=lambda meta: meta.update(own_sides_kept=[]))).status_code == 400
+    assert _restore(client, _changed(content, meta=lambda meta: meta.pop("own_sides_kept"))).status_code == 400
+    for change in ("self_account='6222000088880008'", "self_account=''", "self_account='6222000088880008',self_name='合成另一人'"):
+        assert _restore(client, _forged(content, change, sealed=True)).status_code == 400, change
     assert _restore(client, _forged(content, "payee_account='SYN-ELSE'", sealed=True)).status_code == 400
 
 
@@ -464,6 +467,6 @@ def test_a_row_that_conflicts_with_an_earlier_table_restores_waiting(client, dat
     restored = _restore(client, _package(client, case))
     assert restored.status_code == 200, restored.text
     # Page keys of accounts whose bank is not told are made of the new flow numbers: the stored rows are compared.
-    stored = "select * exclude (id, case_id, batch_id) from flows where case_id=? order by id"
+    stored = "select * exclude (id, case_id, batch_id, created_at) from flows where case_id=? order by amount, trade_time, summary, payee_account"
     copy = restored.json()["case_id"]
     assert database.q_raw(stored, [copy]) == database.q_raw(stored, [case]) and database.q_raw(waiting, [copy]) == [{"n": 1}]

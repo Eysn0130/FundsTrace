@@ -126,7 +126,7 @@ MAX_PACKAGE_EXPANDED_BYTES = 2 * 1024 * 1024 * 1024
 MAX_PACKAGE_MEMBER_BYTES = 512 * 1024 * 1024
 MAX_PACKAGE_META_BYTES = 1024 * 1024
 CONTENT_DIGEST = "content_sha256"
-# In meta.json: flows whose own side the case keeps though no record left in it wrote it (``_own_sides_kept``).
+# In meta.json: a digest of the own sides the case keeps though no record left in it wrote them (``_own_sides_kept``).
 OWN_SIDES_KEPT = "own_sides_kept"
 _PARTIES = tuple(f"{side}_{field}" for side in ("payer", "payee") for field in ("name", "account", "bank"))
 MAX_PACKAGE_MEMBERS = 10_000
@@ -399,17 +399,22 @@ def export_package(case_id):
 
 
 def _own_sides_kept(con, case_id):
-    """The flows whose own side no record left in the case explains to a restore: the import that wrote it was
-    withdrawn and those that only link the flow name another own account, not the other end of the payment."""
-    return [flow for flow, in con.execute("""with linked as (
+    """A digest of the flows, and their own sides, that no record left in the case explains to a restore: the import
+    that wrote one was withdrawn and a row that only links the flow names another own account, not the other end of
+    the payment. None where there is none."""
+    return _sides_digest(con.execute("""with linked as (
                 select flow_id from flow_sources where case_id=? group by flow_id having bool_and(disposition='duplicate'))
-            select distinct f.id from linked l join flows f on f.case_id=? and f.id=l.flow_id
+            select distinct f.id,f.self_account from linked l join flows f on f.case_id=? and f.id=l.flow_id
                 join flow_sources s on s.case_id=? and s.flow_id=f.id
                 join import_records r on r.case_id=? and r.source_id=s.source_id and r.record_no=s.source_row,
                 lateral (select json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.row.self_account') as own) e
-            where coalesce(f.self_account,'')<>'' and e.own<>f.self_account
-                and not ((f.payer_account=e.own and f.payee_account=f.self_account) or (f.payee_account=e.own and f.payer_account=f.self_account))
-            order by f.id""", [case_id] * 4).fetchall()]
+            where r.disposition='duplicate' and coalesce(f.self_account,'')<>'' and e.own<>f.self_account
+                and not coalesce((f.payer_account=e.own and f.payee_account=f.self_account) or (f.payee_account=e.own and f.payer_account=f.self_account),false)
+            order by f.id""", [case_id] * 4).fetchall())
+
+
+def _sides_digest(sides):
+    return hashlib.sha256(json.dumps([[flow, own] for flow, own in sides], separators=(",", ":")).encode("ascii")).hexdigest() if sides else None
 
 
 def _encoded_meta(metadata):
@@ -1210,14 +1215,7 @@ def _turned(flow, parties):
     return kept[0] != kept[1] and kept == (parties[1] or "", parties[0] or "")
 
 
-def _kept_sides(meta):
-    kept = meta.get(OWN_SIDES_KEPT, [])
-    if not isinstance(kept, list) or any(type(flow) is not int for flow in kept):
-        _invalid("保留本方的流水清单无效")
-    return frozenset(kept)
-
-
-def _table_journals(check, paths, unlike, kept_sides):
+def _table_journals(check, paths, unlike, sealed, kept_sides):
     """Validate automatic-table journals independently of bank-feedback rules.
 
     A record's flow is the one its flow_sha256 names. Its parties are not derived from the declared cells
@@ -1439,6 +1437,7 @@ def _table_journals(check, paths, unlike, kept_sides):
     reference_counts, reference_columns, reference_occurrences = {}, {}, {}
     physical_layouts, field_description_sources, pdf_observations = {}, set(), {}
     field_description_members, wrong_field_notes = set(), []
+    third_sides = {}
     accepted = ("imported", "duplicate")
     dispositions = (*accepted, "unresolved", "non_monetary", "non_transaction", "auxiliary", "removed")
     for rows in batches:
@@ -1938,10 +1937,10 @@ def _table_journals(check, paths, unlike, kept_sides):
                 if disposition == "duplicate" and any((stated[field] or "") != (kept[field] or "") for field in ("self_account", "self_name")):
                     # The flow keeps the own side its first import wrote, which this record does not know: none, its
                     # holder otherwise, a card, 现金, or (up to v0.1.17) the other end of the payment. With no record left
-                    # that wrote it, a package of this program lists the flow where it is none of the first or last.
-                    if (kept_sides is not None and kept["self_account"] and kept["self_account"] != stated["self_account"] and flow_id in unwritten and flow_id not in kept_sides
+                    # that wrote it, a package of this program answers for any but the first and the last in its meta.json.
+                    if (sealed and kept["self_account"] and kept["self_account"] != stated["self_account"] and flow_id in unwritten
                             and {kept["self_account"], stated["self_account"]} != {kept["payer_account"], kept["payee_account"]}):
-                        _invalid("来源记账与保留原始分录不一致")
+                        third_sides[flow_id] = kept["self_account"]
                     unlike.add((source_id, path, source_row))
                     stated = {**stated, **{field: kept[field] for field in ("self_account", "self_name")}}
                 if flow_id is not None and (ledger_entry["kind"] == "context"
@@ -2256,6 +2255,8 @@ def _table_journals(check, paths, unlike, kept_sides):
                     "record_key": key, "disposition": disposition,
                     "reason_code": reason, "details": details,
                 })
+    if sealed and _sides_digest(sorted(third_sides.items())) != kept_sides:
+        _invalid("来源记账与保留原始分录不一致")
     if address_qualifications:
         from . import residential_scope_notes
         for source_id,entries in address_qualifications.items():
@@ -2885,7 +2886,7 @@ def _validate_package(content, directory, unlike=None):
                         _invalid("记录日志引用了不存在或不支持的来源")
                 unlike = set() if unlike is None else unlike
                 _feedback_journals(check, paths, unlike)
-                _table_journals(check, paths, unlike, _kept_sides(exported) if CONTENT_DIGEST in exported else None)
+                _table_journals(check, paths, unlike, CONTENT_DIGEST in exported, exported.get(OWN_SIDES_KEPT))
                 _pdf_journals(check, paths)
                 _pdf_text_journals(check, paths)
             from .services import materials
