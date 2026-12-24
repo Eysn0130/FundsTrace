@@ -565,7 +565,8 @@
     });
     document.querySelector('#navSettings').onclick=()=>window.FundsAppearance?.openSettings();
     if (window.FundsDesktopPreferences) document.querySelector('#browserCaption').hidden=true;
-    const requested=new URL(location.href).searchParams.get('page');
+    // A page chosen on the rail before this script loaded (early-navigation.js) is the one to open.
+    const requested=window.FundsEarlyNavigation?.take() ?? new URL(location.href).searchParams.get('page');
     show(['cases','accounts','analysis'].includes(requested)?requested:'home');
   });
 })();
