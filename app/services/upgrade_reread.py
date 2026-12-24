@@ -205,13 +205,13 @@ from .cases import ServiceError
 #      is read by the balances that prove a row; its other rows count as written, with a question.
 #  48  table-structure-reading-v13 (ruling of 2026-12-24): a row whose currency cell nobody can read (01, 本外币)
 #      counts, its currency open as written; another currency column or the money heading of the row names it.
+#      A card written whole beside a masked account names the party, own or other.
 #  49  unit-statement-reading-v4: the currency the lines above and below the
 #      transactions state is read however its label is spaced (币　种：美元) or
 #      written beside the own number (账号：6222… USD). A blank currency cell is
 #      that currency, one that names another is held; a currency named without
 #      saying whose it is holds the rows and asks (currency_question); a table without
-#      a currency column counts its rows in no currency and asks once. A currency
-#      column writing 01 or 001 and nothing else is CNY.
+#      a currency column counts its rows in no currency and asks once.
 #      table-structure-reading-v14 (F86): a last record whose blank tail was cut no longer
 #      leaves the whole table out; 客户帐号 and alike are the own account beside split
 #      amounts too; 对方交易账号 names the counterparty, 对方记账账号 where that is blank;

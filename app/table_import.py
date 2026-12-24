@@ -7016,10 +7016,14 @@ def _identity_placeholder(value):
 
 
 def _stated_pair(pair):
-    """The account and card a row states: a placeholder states none, as a blank cell does (F85)."""
+    """The account and card a row states: a placeholder states none, as a blank cell does (F85), and an account
+    masked in part gives way to the card written whole beside it (its own cell stays on the original row)."""
+    from . import account_keys
     if not table_structure_reading.fixed_headings():
         return pair
-    return tuple("" if _identity_placeholder(value) else value for value in pair)
+    account, card = ("" if _identity_placeholder(value) else value for value in pair)
+    partial = account_keys.partial_number(account) if card else None
+    return "" if partial and partial[0] == "masked" and _writes_number(card) and _literal_identity(card) else account, card
 
 
 def _on_other_side(own, party, other):

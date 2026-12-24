@@ -111,7 +111,8 @@ PLAN_FLAG = "_table_structure_read"
 # v12 keeps each column to what its heading says (F84): two writings of one
 # name, bank or number, a mark for no entry (无, NULL, -) and a side left blank
 # no longer withhold a row.
-# v13 counts a row whose currency nobody can read, that currency open as written.
+# v13 counts a row whose currency nobody can read, that currency open as written, and names
+# a party by the card written whole beside its masked account.
 # v14 reads a last record whose blank tail was cut, role headings beside split
 # amounts, the counterparty's two accounts and a time written twice (F86);
 # 原币金额 as the only amount, 2020-01-02-03.04.05.123456, the domestic currency
