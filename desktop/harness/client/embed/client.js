@@ -82,6 +82,16 @@ window.__ModuleLoader__.load({
           ctx.slots.inject(name, () => ctx.slots.register({name, priority: -100}, Empty));
         }
         const previewing = location.hash.startsWith('#ft-preview=');
+        // Render the recorded cancellation on its own turn, including after
+        // reopening. A user stop or a different withdrawal is not a timeout.
+        if (!previewing) ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
+          name:'conversation.chat.turnTail', id:'fundstrace-canvas-expiry',
+        }, ({turn}) => {
+          const end = turn.end?.data.reason;
+          if (end?.kind !== 'aborted' || end.reason.kind !== 'hook'
+              || end.reason.reason !== 'fundstrace/canvas-query-expired') return null;
+          return createElement('div', {role:'status'}, '已超时停止，未查完。');
+        }));
         document.documentElement.dataset.ftEmbed = previewing ? 'preview' : '';
         if (!previewing) ctx.effect(() => {
           let disposed = false, stop;
