@@ -121,7 +121,7 @@ def test_a_two_ended_record_with_no_way_stated_is_neither_income_nor_expense(cli
     record = client.get(f"/api/context/{flow['id']}/record/{flow['id']}", params={"case_id": case_id},
                         headers={"X-FundsTrace-Review": opened["review"]["token"]})
     assert record.status_code == 200 and "付款方与收款方是同一账户" in record.json()["message"], record.text
-    assert "1 条本人账户内划转" in source_ledger.direction_question_export_note(0, source_ledger.question_counts(case_id))
+    assert "1 条本人账户内划转" in source_ledger.question_export_note(case_id)
     found = _get(client, f"/api/v1/cases/{case_id}/flows", granularity="observations", account=A)["items"]
     assert len(found) == 2
 
@@ -166,10 +166,10 @@ def test_two_cells_that_name_nothing_are_not_one_number(client, database, make_c
         ["2026-01-05 10:00:00", *cells, "出", "300.00", "700.00", "CNY"],
         ["2026-01-06 10:00:00", own, CARD, "6222000044440004", "", "进", "20.00", "720.00", "CNY"]]))
     assert _found(database, case_id) == []
-    # A masked number is read as no party's, and the card beside it does not stand in for it.
-    party = account or (None if nothing.endswith("9999") else card)
-    paid = {party: ("0.00", "300.00")} if party else {}
     count, income, expense, parties = sums = _sums(client, case_id, own)
+    # A number masked in part names a party of its own (F85: 单独成点), and the card beside it does not stand in for it.
+    party = account or (next(number for number in parties if number.startswith(nothing + "·")) if nothing.endswith("9999") else card)
+    paid = {party: ("0.00", "300.00")} if party else {}
     assert (count, income, expense) == (2, "20.00", "300.00")
     assert {number: money for number, money in parties.items() if number} == {**paid, "6222000044440004": ("20.00", "0.00")}
     _, restored = export_import(client, case_id)
@@ -544,7 +544,7 @@ STORED_ALIKE = {
               "1050.00", "320.00"),
     "trailing-minus": (_alike([["2026-01-05 10:00:00", SHOP, "1000.00", "CNY"], ["2026-01-06 10:00:00", A, "300.00-", "CNY"],
                                ["2026-01-07 10:00:00", SHOP, "-20.00", "CNY"]], SIGNED), "1000.00", "320.00"),
-    "declared-reverse": (_csv(["交易时间", "本方账号", "对方账号", "交易金额", "币种", "说明"],
+    "declared-reverse": (_csv(["交易时间", "本方账号", "对方账号", "交易金额", "币种", "金额说明"],
                               [["2026-01-05 10:00:00", A, SHOP, "-1000.00", "CNY", "本表交易金额正数表示本方支出，绝对值为元；负数表示本方收入。"],
                                ["2026-01-06 10:00:00", A, A, "300.00", "CNY", ""], ["2026-01-07 10:00:00", A, A, "-40.00", "CNY", ""],
                                ["2026-01-08 10:00:00", A, SHOP, "20.00", "CNY", ""]]), "1040.00", "320.00"),
@@ -750,20 +750,25 @@ def test_a_move_inside_an_account_leaves_a_referenced_transfer_counted_once(clie
     assert _get(client, "/api/stats", case_id=case_id)["flows"] == 1 + len(inside)
 
 
+LOOSE = [(A, "甲"), (A, "定期一本通"), (A, ""), (B, ""), (B, "不详"), (B, "理财产品"), (B, "*"), (SHOP, "")]
+
+
 def _two_ledgers(seed, layout, inside):
-    """The tables of A and B over the same payments, with or without the moves inside A, balances added up by hand."""
+    """The tables of A and B over the same payments, with or without the moves inside A, balances added up by hand.
+
+    ``inside`` "loose": some lines beside them name nobody, or a product, at the other end, which may be B."""
     import random
-    pick, books = random.Random(seed), {A: [], B: []}
+    pick, aside, books = random.Random(seed), random.Random(-seed), {A: [], B: []}
     held, clock = {A: Decimal(5000), B: Decimal(5000)}, pd.Timestamp("2026-01-05 09:00:00")
     number = 0
 
-    def book(own, other, name, way, amount, at, inner=False, reference=""):
+    def book(own, other, name, way, amount, at, inner=False, reference="", serial="SYN"):
         nonlocal number
-        number += 1
+        number += serial == "SYN"
         if inner and not inside:
             return
         held[own] += amount if way == "进" else -amount
-        books[own].append((str(at), other, name, way, f"{amount:.2f}", f"{held[own]:.2f}", f"SYN{number:04d}", reference))
+        books[own].append((str(at), other, name, way, f"{amount:.2f}", f"{held[own]:.2f}", f"{serial}{number:04d}", reference))
 
     # Both books open and close with a payment of another party, so every record between has its neighbours either way.
     def bookends():
@@ -782,8 +787,11 @@ def _two_ledgers(seed, layout, inside):
             book(payer, payee, names[payee], "出", amount, clock, reference=f"R{number}")
             book(payee, payer, names[payer], "进", amount, clock + pd.Timedelta(seconds=pick.choice([0, 2, 40])), reference=f"R{number - 1}")
         elif kind < .8:
-            way = pick.choice("进出")
-            book(A, A, "甲", way, amount, clock + pd.Timedelta(seconds=pick.choice([0, 1])), inner=True)
+            way, at = pick.choice("进出"), clock + pd.Timedelta(seconds=pick.choice([0, 1]))
+            other, name = aside.choice(LOOSE) if inside == "loose" else (A, "甲")
+            book(A, other, name, way, amount + 1 if other == B else amount, at, inner=True)
+            if other == B:
+                book(B, A, "甲", {"进": "出", "出": "进"}[way], amount + 1, at, inner=True, serial="SYNB")
         else:
             book(pick.choice([A, B]), SHOP, "丁", pick.choice("进出"), amount, clock)
     bookends()
@@ -821,6 +829,15 @@ def test_moves_inside_an_account_change_no_other_fold(client, database, make_cas
     bare, counted, kept = _other_folds(client, database, make_case, seed, layout, False)
     folds, flows, rows = _other_folds(client, database, make_case, seed, layout, True)
     assert folds == bare != [] and flows - counted == len(rows - kept) > 0
+
+
+@pytest.mark.parametrize("seed", [4, 5])
+@pytest.mark.parametrize("layout", ["plain", "referenced", "fixed"])
+def test_a_line_that_names_nobody_changes_no_other_fold(client, database, make_case, seed, layout):
+    bare, _, kept = _other_folds(client, database, make_case, seed, layout, False)
+    folds, _, rows = _other_folds(client, database, make_case, seed, layout, "loose")
+    assert [fold for fold in folds if set(fold) <= kept] == bare != [] and rows > kept
+    assert all(set(fold) <= rows - kept for fold in folds if not set(fold) <= kept)
 
 
 def _played(client, case_id):
@@ -893,6 +910,43 @@ def test_records_judged_one_move_of_two_ways_count_neither(client, make_case):
     assert _sums(client, case_id)[:3] == (5, "1400.00", "0.00")
     assert {label: line[:2] for label, line in _drawn(client, case_id)[1].items()} == {"本人账户内划转·收付未定": (1, "300.00")}
     assert _played(client, case_id) == {"本人账户内划转·收付未定": 1}
+
+
+def test_a_leg_whose_other_print_names_the_other_party_keeps_that_party(client, make_case):
+    """Two exports of one ledger state one payment: one writes the own number as the counterparty, the other the party.
+    The posting is a payment to that party, no move inside the account."""
+    from datetime import timedelta
+    from decimal import Decimal
+    from app import db
+    from test_cross_source_support import register
+    from test_ledger_identity import ACCOUNT, CARD, _book, _busy
+    case_id = make_case("one leg, two counterparties")
+    rows = _busy()
+    party, (stamp, _, _, _, balance, _) = rows[0][1], rows[-1]
+    for name, heading, own, counter, serial in (("acc.csv", "本方账号", ACCOUNT, ACCOUNT, "SYN-L-OWN"), ("card.csv", "本方卡号", CARD, party, "")):
+        register(client, case_id, _book(name, heading, own, [*rows, (
+            stamp + timedelta(hours=1), counter, "借", Decimal("12.34"), balance - Decimal("12.34"), serial)]))
+    ends = db.q_raw("select distinct payer_account payer,payee_account payee,own_transfer from effective_flows where case_id=? and amount=12.34", [case_id])
+    assert ends == [{"payer": ACCOUNT, "payee": party, "own_transfer": None}]
+
+
+def test_a_move_counted_on_neither_side_never_says_it_is_counted(client, database, make_case):
+    """Its state asks as well: neither the note of its dot nor the export says the row is in the sums."""
+    from app import source_ledger
+
+    case_id = make_case("SYN neither side")
+    _import(client, case_id, "two.csv", _csv(
+        ["交易时间", "付款账号", "收款账号", "交易金额", "币种", "交易类型", "交易是否成功（1成功 2处理中）"], [
+            ["2026-01-05 10:00:00", SHOP, A, "1000.00", "CNY", "转账", "1"],
+            ["2026-01-05 11:00:00", SHOP, A, "7.00", "CNY", "转账", "2"],
+            ["2026-01-06 10:00:00", A, A, "300.00", "CNY", "活期转定期", "2"]]))
+    assert _sums(client, case_id)[:3] == (3, "1007.00", "0.00")
+    ids = {str(row["amount"]): row["id"] for row in database.q_raw("select id,amount from effective_flows where case_id=?", [case_id])}
+    counted, neither = (source_ledger.direction_question_note(case_id, ids[amount]) for amount in ("7.00", "300.00"))
+    assert "本行已照常计入资金统计" in counted
+    assert "已照常计入" not in neither and "未计入收支" in neither and neither.count("原第 4 行") == 1 and "原第 3 行" not in neither
+    note = source_ledger.question_export_note(case_id)
+    assert "1 条记录是否动账待判定，已照常计入" in note and "本案 1 条本人账户内划转" in note
 
 
 @pytest.mark.parametrize("holder,name", [("张三", "张三"), (None, "整存整取户")])

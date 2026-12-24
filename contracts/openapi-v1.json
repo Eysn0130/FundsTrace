@@ -1181,7 +1181,8 @@
             "enum": [
               "model_header_choice",
               "remembered_confirmation",
-              "rule_balance_chain"
+              "rule_balance_chain",
+              "rule_column_proof"
             ],
             "title": "Basis",
             "type": "string"
@@ -3776,11 +3777,29 @@
       },
       "ImportColumnReading": {
         "additionalProperties": false,
-        "description": "A money unit or a day/month order this import read a column by where the original leaves it open.",
+        "description": "A money unit or a day/month order this import read a column by, or the heading row it read a table by\n(no column, no value), where the original leaves it open.",
         "properties": {
+          "basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis"
+          },
           "column": {
-            "title": "Column",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column"
           },
           "decided_by": {
             "const": "rule",
@@ -3806,7 +3825,8 @@
           "reading": {
             "enum": [
               "unit",
-              "day_order"
+              "day_order",
+              "header_row"
             ],
             "title": "Reading",
             "type": "string"
@@ -3816,8 +3836,15 @@
             "type": "string"
           },
           "value": {
-            "title": "Value",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
           }
         },
         "required": [

@@ -1005,7 +1005,7 @@ class ImportModelMapping(ContractModel):
     member_path: str
     header_row: int
     column: int
-    # rule_verified: the import's balance-chain rule proved the column (decided_by "rule").
+    # rule_verified: the import's balance-chain rule or its whole-column check proved the column (decided_by "rule").
     basis: Literal["model_verified", "model_agreed", "rule_verified", "manual_override"]
     model_suggested: bool
     decided_by: Literal["two_plus_one", "user_memory", "rule"]
@@ -1013,16 +1013,18 @@ class ImportModelMapping(ContractModel):
 
 
 class ImportColumnReading(ContractModel):
-    """A money unit or a day/month order this import read a column by where the original leaves it open."""
-    reading: Literal["unit", "day_order"]
+    """A money unit or a day/month order this import read a column by, or the heading row it read a table by
+    (no column, no value), where the original leaves it open."""
+    reading: Literal["unit", "day_order", "header_row"]
     member_path: str
     header_row: int
-    column: int
-    value: str
+    column: int | None
+    value: str | None
     decided_by: Literal["rule"]
     proof_kind: str
     proof_version: str
     receipt_id: str
+    basis: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ImportResult(ContractModel):
@@ -2238,8 +2240,9 @@ class ColumnUseDecision(ContractModel):
     heading_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     # remembered_confirmation: the column the user confirmed under the same
     # whole heading row on this machine, offered again without a model;
-    # rule_balance_chain: the import's balance-chain rule, with no model.
-    basis: Literal["model_header_choice", "remembered_confirmation", "rule_balance_chain"]
+    # rule_balance_chain: the import's balance-chain rule, with no model;
+    # rule_column_proof: the whole-column check on a path it may take by itself, with no model.
+    basis: Literal["model_header_choice", "remembered_confirmation", "rule_balance_chain", "rule_column_proof"]
     header_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     proof: dict[str, Any]
     admission: Literal["auto", "confirm_required"]

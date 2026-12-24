@@ -53,6 +53,8 @@ AMOUNT_SIGN_READING = True
 _REFRESHED_MONEY_READY = "_refreshed_money_ready"
 _MONEY_MAPPING_FIELDS = {"amount", "income_amt", "expense_amt"}
 _BANK_NAME_SOURCE_ONLY_POLICY = "reported-counter-bank-name-source-only-v1"
+# This preview met the heading and gave it no use; the rows it accepted do not rest on it.
+_BANK_NAME_UNASSIGNED_POLICY = "reported-counter-bank-name-unassigned-v1"
 _PRE_FINANCIAL_TABLE_PROFILES = {importer.PARSER_VERSION, table_import.IDENTITY_PROFILE, table_import.ROLE_PROFILE}
 _TRIAL_LAYOUT_DECISION = "_trial_layout_decision_v1"
 _INTAKE_POLICY = "intake-v1"
@@ -2889,7 +2891,11 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             # The user decides this mapping now; a frozen model choice no longer applies.
             if column_choice is not None:
                 raise ServiceError(422, "column_decision_invalid", "请在同一预览中确认映射建议")
-            import_column_decision.supersede(request)
+            # A stated layout or edited columns name every column anew: nothing earlier is kept.
+            named = getattr(body, "mapping", None) if column_edits is None else None
+            earlier = json.loads(session["mapping_json"] or "{}") if named else {}
+            import_column_decision.supersede(request, {
+                field for field, column in (named or {}).items() if earlier.get(field) == column})
         elif (surface == "v1" and column_choice is None and not financial_scope
               and "reference_policy" not in getattr(body, "model_fields_set", vars(body))):
             released = import_column_decision.release_unqualified(request)
@@ -3590,7 +3596,8 @@ def _parse_committed(session, request):
                                  name != identity_reading.RECEIPT_KEY
                                  or profile in table_import.REPORTED_ENDPOINT_PROFILES) and (
                                  name != table_structure_reading.RECEIPT_KEY
-                                 or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES))]
+                                 or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES,
+                                                *table_import.REPORTED_ENDPOINT_PROFILES))]
                     if not concerned:
                         raise
                     _close_staging(former(**_readings_off(concerned, request)))
@@ -3697,12 +3704,14 @@ def _run(import_id, prepared=None, *, defer_events=False):
         # No other write may run between the data commit and the completion
         # report: another import reading this session as still active would
         # persist a schedule-dependent review decision.
-        completing.enter_context(db._lock)
         # A re-read already owns its transaction and memory budget. Ordinary
-        # imports need the same bounded headroom until the receipt commits.
+        # imports need the same bounded headroom until the receipt commits, and
+        # borrow it before the writers' lock (db._loans), through the completion report.
         from . import upgrade_reread
         budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
             "import", relieve=upgrade_reread.large_write(session["case_id"], incoming=processed_total))
+        limit = completing.enter_context(budget)
+        completing.enter_context(db._lock)
         # A new reading of a registered original rewrites the canvases that show its rows; no other import uses one.
         canvases = (nullcontext() if getattr(db._transaction_state, "depth", 0) or request.get(REREAD_REPLACES_KEY)
                     or request.get(UPGRADE_REREAD_KEY) else db.canvases_beside())
@@ -3713,9 +3722,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
         watched = None if defer_events or request.get(REREAD_REPLACES_KEY) else completing.enter_context(
             tracing.importing(session["case_id"]))
         mains, newly_main = None, set()
-        with (budget as limit,
-              db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
-                  session["case_id"], limit, incoming=processed_total)) as con, canvases):
+        with db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
+                session["case_id"], limit, incoming=processed_total)) as con, canvases:
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
                 return
@@ -3991,6 +3999,10 @@ def _run(import_id, prepared=None, *, defer_events=False):
         if not getattr(db._transaction_state, "depth", 0):
             with _unreported_lock:
                 _unreported[import_id] = threading.current_thread()
+            # Which numbers are one ledger is read from the whole case, in a transaction of its own
+            # that cannot undo the import, before the tracing below and the completion report.
+            from .. import account_identity
+            account_identity.read_now(session["case_id"])
         # The serial re-read path admits no main accounts or trace state.
         if not defer_events:
             # Destinations between main accounts the rule proves are drawn without a
@@ -4168,7 +4180,7 @@ def _previous_money_equivalent(session, stored, columns, profile, manifest):
 
 def _stored_bank_name_policy(request):
     return request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) in (
-        table_import.COUNTER_BANK_NAME_POLICY, _BANK_NAME_SOURCE_ONLY_POLICY)
+        table_import.COUNTER_BANK_NAME_POLICY, _BANK_NAME_SOURCE_ONLY_POLICY, _BANK_NAME_UNASSIGNED_POLICY)
 
 
 def _bank_name_mapping_present(plan):
@@ -4177,18 +4189,18 @@ def _bank_name_mapping_present(plan):
 
 def _remember_bank_name_policy(request, plan):
     key = table_import.COUNTER_BANK_NAME_POLICY_KEY
-    if request.get(key) == _BANK_NAME_SOURCE_ONLY_POLICY:
+    if request.get(key) in (_BANK_NAME_SOURCE_ONLY_POLICY, _BANK_NAME_UNASSIGNED_POLICY):
         request.pop(key)
     profile = plan["profile"]
     if profile not in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES:
         return
     if _bank_name_mapping_present(plan):
         request[key] = table_import.COUNTER_BANK_NAME_POLICY
-    elif (key not in request and not plan["rows"]
-          and table_import.stored_counter_bank_name_columns(plan["columns"], profile)):
+    elif key not in request and table_import.stored_counter_bank_name_columns(plan["columns"], profile):
         # A current preview can check a bank-name heading without selecting
-        # a role for it. Replay that decision for a source-only receipt.
-        request[key] = _BANK_NAME_SOURCE_ONLY_POLICY
+        # a role for it. The import replays that decision; without it, it would
+        # take this preview for one made before the heading was checked at all.
+        request[key] = _BANK_NAME_UNASSIGNED_POLICY if plan["rows"] else _BANK_NAME_SOURCE_ONLY_POLICY
 
 
 def _ordinary_direction_alternatives(session, request, profile):
@@ -4883,18 +4895,24 @@ READER_WAIT_SECONDS = 60
 def _withdrawal(case_id):
     """A withdrawal rebuilds the same ledgers as an import, even for a tiny batch."""
     from . import upgrade_reread
-    with db._lock, ExitStack() as stack:
-        # A graph reader may keep its old snapshot until the withdrawal
-        # returns. Do not wait for that reader to change global settings,
-        # except where the rebuild needs the borrowed budget: a large case.
-        if getattr(db._transaction_state, "depth", 0) or not db._read_admission.acquire(
-                timeout=READER_WAIT_SECONDS if upgrade_reread.large_write(_cid(case_id)) else 0):
+    with ExitStack() as stack:
+        if getattr(db._transaction_state, "depth", 0):
             stack.enter_context(db.transaction())
             yield _cid(case_id)
             return
+        cid = _cid(case_id)
+        # A graph reader may keep its old snapshot until the withdrawal
+        # returns. Do not wait for that reader to change global settings,
+        # except where the rebuild needs the borrowed budget: a large case.
+        # The loan (taken before the writers' lock, db._loans) is then None.
+        large = upgrade_reread.large_write(cid)
+        limit = stack.enter_context(db.memory_headroom("import", relieve=large, wait=READER_WAIT_SECONDS if large else False))
+        stack.enter_context(db._lock)
+        if limit is None or not db._read_admission.acquire(timeout=READER_WAIT_SECONDS if large else 0):
+            stack.enter_context(db.transaction())
+            yield cid
+            return
         try:
-            cid = _cid(case_id)
-            limit = stack.enter_context(db.memory_headroom("import", relieve=upgrade_reread.large_write(cid)))
             stack.enter_context(db.import_transaction(single_thread=upgrade_reread.serial_write(cid, limit)))
             stack.enter_context(db.canvases_beside())
         finally:

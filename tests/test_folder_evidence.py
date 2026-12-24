@@ -83,6 +83,14 @@ def complete(client, cid, view, *, legacy=False, ready=False, timeout=60):
     raise AssertionError("synthetic task timed out")
 
 
+def staging_closed(stores, timeout=60):
+    """The task closes its staging just after the stage it reports can be read."""
+    deadline = time.monotonic() + timeout
+    while not all(store._closed for store in stores) and time.monotonic() < deadline:
+        time.sleep(.005)
+    return bool(stores) and all(store._closed for store in stores)
+
+
 def scoped(members, bank):
     result, has_tx = [], False
     for path, content in members:
@@ -666,9 +674,12 @@ def test_closed_native28_directory_preserves_normalized_direction_after_reopen(d
         }
         ledger_controls = [
             (10, "invalid_direction", "unknown", "unknown", None),
-            (11, "invalid_direction", "unknown", "no_movement", "0.00"),
             (12, "cancellation_action_unproven", "in", "unknown", None),
         ]
+        # Nothing moved, so a flag nobody can read leaves no question (2026-12-24).
+        zero = records[11]
+        assert (zero["disposition"], zero["reason_code"], zero["flow_id"]) == ("non_monetary", "zero_amount", None)
+        assert zero["details"]["financial_effect"] == "no_movement"
         for source_row, reason, direction, _, _ in ledger_controls:
             record = records[source_row]
             assert (record["disposition"], record["reason_code"]) == ("unresolved", reason)
