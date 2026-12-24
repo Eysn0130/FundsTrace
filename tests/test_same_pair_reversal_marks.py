@@ -214,6 +214,9 @@ def _whole_books(paid, received):
     # The marked receipt answers the second payment by time alone: these two wait, the first pair folds.
     ("a_proven_pair_beside", [("08:00:00", "SYN-PA1", "转账", "SYN-X-1"), ("08:01:00", "SYN-PA2", "转账", "SYN-X-2")],
      [("08:00:06", "SYN-RB1", "转账", "SYN-X-1"), ("08:01:06", "SYN-RB2", "转账冲正", "")], (7, "88.00", 1)),
+    # Each book marks another of the two payments: neither unmarked record is the other's by time.
+    ("a_mark_in_each_book", [("08:00:00", "SYN-PA1", "转账", ""), ("08:01:50", "SYN-PA2", "转账冲正", "")],
+     [("08:00:06", "SYN-RB1", "转账冲正", ""), ("08:01:56", "SYN-RB2", "转账", "")], (8, "108.00", 1)),
     ("one_serial", [("08:00:00", "SYN-PA1", "转账", "")], [("08:00:06", "SYN-PA1", "转账冲正", "")], (5, "48.00", 0)),
     ("time_alone", [("08:00:00", "SYN-PA1", "转账", "")], [("08:00:06", "SYN-RB1", "转账冲正", "")], (6, "68.00", 1))])
 def test_a_marked_receipt_folds_and_forbids_by_its_numbers_only(client, make_case, scene, paid, received, expected, b_first):

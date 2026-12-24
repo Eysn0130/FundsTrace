@@ -2158,12 +2158,13 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             if not left or not right:
                 continue
             # A marked record left out may stand for the one a side lacks, or carry the number of a record
-            # here. Then only a declared reference folds a pair of this window; the other records wait.
+            # here. Then only a declared reference folds a pair of this window. Beside one, the order in
+            # time says nothing of the records no number names: these wait.
             elsewhere = {row["id"] for own, others in ((left, right), (right, left)) for row in own
                          if left_out and _named_elsewhere(row, others, left_out, references)}
             partial = "number_outside_window" if elsewhere else None
+            beside = [row for row in left_out if any(_may_meet(row, other, dated) for other in every)]
             if len(left) != len(right):
-                beside = [row for row in left_out if any(_may_meet(row, other, dated) for other in every)]
                 paying = sum(row["self_account"] == row["payer_account"] for row in beside)
                 if len(left) + paying != len(right) + len(beside) - paying:
                     wait("counts_unequal", every)
@@ -2230,6 +2231,8 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                 pass
             elif partial:
                 why = partial
+            elif beside:
+                why = "order_open"
             elif not any(row["id"] in dated for row in rest):
                 order = lambda row: (_stamp(row), positions.get(row["id"], 0))
                 presumed = list(zip(sorted(left, key=order), sorted(right, key=order)))
