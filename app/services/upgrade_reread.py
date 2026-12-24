@@ -1584,6 +1584,10 @@ def _mark_read(case_id, originals, labels, cells=None):
                      (select distinct x.source_id from read_parquet(?) x where {active})""", [case_id, path, case_id])
             db.x(f"""insert into import_identity_cells(case_id,source_id,{columns})
                      select ?,x.source_id,{columns} from read_parquet(?) x where {active}""", [case_id, path, case_id])
+            # A counterparty cell can now be read as the own number of its row.
+            from app import analysis_snapshot, own_transfers
+            if own_transfers.refresh(db.con(), case_id):
+                analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         finally:
             Path(cells).unlink(missing_ok=True)
     for source_id, reading in labels:
