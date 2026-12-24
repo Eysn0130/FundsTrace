@@ -335,9 +335,9 @@ def test_tracked_workbook_lists_each_account_card_and_its_other_cards(client, da
     workbook = openpyxl.load_workbook(io.BytesIO(response.content), data_only=False)
     try:
         values = list(workbook["账户卡号"].values)
-        assert values[0] == ("账号", "户名", "显示卡号", "其余卡号")
+        assert values[0] == ("账号", "户名", "显示卡号", "其余卡号", "认定合并的其他号码")
         rows = {row[0]: row for row in values[1:]}
         assert set(rows) == {"SYN-ACCOUNT-C"}, "an account without cards has no row"
-        assert rows["SYN-ACCOUNT-C"][2:] == ("SYN-CARD-NEW", "SYN-CARD-OLD")
+        assert rows["SYN-ACCOUNT-C"][2:] == ("SYN-CARD-NEW", "SYN-CARD-OLD", None)
     finally:
         workbook.close()

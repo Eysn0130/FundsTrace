@@ -5,7 +5,9 @@ A pays B 20.00 at 08:00:09 (A's ledger). B's ledger is varied. Expected values a
 - named: B pays A 20.00 at 08:00:05 (SYN-B0) and books 20.00 back at 08:00:15 typed 转账冲正 naming SYN-B0.
   S0 proves the pair (reversal_pair): neither is booked, both leave the candidates; A's payment stands
   alone. 1 payment, 20.00, no dot.
-- unproven: the same 转账冲正 naming nothing. S0 cannot prove its original; it never folds with A's
+- unnamed: the same 转账冲正 naming nothing. It says it is a reversal and SYN-B0 is the one payment to A
+  before it, so S0 pairs them as well (maintainer, 2026-12-24). 1 payment, 20.00, no dot.
+- unproven: the same, but SYN-B0 paid C. S0 finds no original; the reversal never folds with A's
   payment 6 seconds away and waits with it. 3 records counted, 60.00, one dot.
 - compete: B books an ordinary 20.00 from A at 08:00:39 and a 转账冲正 of 20.00 from A at 08:00:49 that
   S0 cannot pair. Both are within 120 seconds of A's payment: the reversal competes though it never folds,
@@ -50,7 +52,9 @@ B_PAYS = "2041-03-02 08:00:05,SYN-B-0002,合成乙,SYN-A-0001,合成甲,借,20.0
 SCENES = {
     "named": (_book("b.csv", B_PAYS, "2041-03-02 08:00:15,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,100.00,"
                                      "SYN-B1,转账冲正,冲正原交易流水号：SYN-B0"), (1, "20.00", 0)),
-    "unproven": (_book("b.csv", B_PAYS, "2041-03-02 08:00:15,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,100.00,"
+    "unnamed": (_book("b.csv", B_PAYS, "2041-03-02 08:00:15,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,100.00,"
+                                       "SYN-B1,转账冲正,"), (1, "20.00", 0)),
+    "unproven": (_book("b.csv", B_PAYS.replace("SYN-A-0001,合成甲", "SYN-C-0003,合成丙"), "2041-03-02 08:00:15,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,100.00,"
                                         "SYN-B1,转账冲正,"), (3, "60.00", 1)),
     "compete": (_book("b.csv", "2041-03-02 08:00:39,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,120.00,SYN-A1,转账,",
                       "2041-03-02 08:00:49,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,140.00,SYN-B2,转账冲正,"),
@@ -77,7 +81,7 @@ def _state(client, cid):
     return stats["funds"]["count"]["upper"], total["amount"], len(graph["mirror_pending"])
 
 
-@pytest.mark.parametrize("scene", ["named", "unproven", "lookalike"])
+@pytest.mark.parametrize("scene", ["named", "unnamed", "unproven", "lookalike"])
 def test_summary_description_keeps_proven_and_unproven_reversals_apart(client, make_case, scene):
     (name, raw), expected = SCENES[scene]
     text = raw.decode().replace(",摘要\n", ",摘要描述\n")

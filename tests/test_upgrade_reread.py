@@ -1903,6 +1903,30 @@ def test_a_minus_beside_a_flag_is_read_again_by_its_balance_and_reverted(client,
     assert payer() == "000101" and facts(database, cid) == before
 
 
+def test_two_rows_once_taken_for_a_reversal_by_their_number_count_again_and_are_reverted(
+        client, database, make_case, monkeypatch):
+    """Generation 27: 20.00 received and 20.00 paid on under one number are two postings."""
+    monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", True)
+    text = "交易时间,本方账号,对方账号,交易金额,收付标志,币种,交易流水号\n" + "".join(
+        f"2026-03-01 1{hour}:00:00,000101,000202,{amount},{flag},CNY,{number}\n"
+        for hour, (amount, flag, number) in enumerate([("20.00", "收", "SYN-LONG-7"), ("20.00", "支", "SYN-LONG-7"),
+                                                       ("5.00", "支", "SYN-LONG-8")]))
+    cid = make_case("Synthetic number without evidence")
+    with monkeypatch.context() as former:
+        # Up to generation 26 rows of one number and amount were paired whatever their words.
+        former.setattr(table_amount_sign, "_reversal_pairs", lambda facts, ledgers, taken=(): {
+            (one["path"], one["row"]): other["row"] for one in facts for other in facts
+            if one is not other and (one["number"], one["amount"]) == (other["number"], other["amount"])})
+        former.setattr(table_amount_sign, "READING", "amount-sign-reading-v4")
+        load(client, cid, text)
+    before = facts(database, cid)
+    assert counted(client, cid) == (1, "5.00")
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert counted(client, cid) == (3, "45.00")
+    assert revert_current(client, cid).status_code == 200
+    assert counted(client, cid) == (1, "5.00") and facts(database, cid) == before
+
+
 def test_under_the_amount_sign_reading_a_source_mapped_by_hand_waits_for_review(
         client, database, make_case, monkeypatch):
     monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", True)
@@ -1964,15 +1988,17 @@ def _records(database, cid):
         [cid])]
 
 
-def test_generation_6_turns_two_differing_first_tier_accounts_pending(client, database, make_case, monkeypatch):
+def test_two_differing_first_tier_accounts_still_count_after_the_re_read(client, database, make_case, monkeypatch):
     text = ("交易时间,交易账号,本端账号,对方账号,交易金额,收付标志,币种\n"
             "2026-03-01 10:00:00,000101,000909,000202,100.00,收,CNY\n"
             "2026-03-01 11:00:00,000101,000101,000303,30.00,支,CNY\n")
     cid = _imported_before_identity_reading(client, database, make_case, monkeypatch, "Synthetic two own accounts", text)
     assert counted(client, cid) == (2, "130.00")
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
-    assert counted(client, cid) == (1, "30.00")
-    assert [reason for _no, _disposition, reason in _records(database, cid)] == ["conflicting_field", "transaction_valid"]
+    # Generation 6 alone turned the row with two own numbers pending; since
+    # generation 35 it counts under the first heading and is only marked.
+    assert counted(client, cid) == (2, "130.00")
+    assert [reason for _no, _disposition, reason in _records(database, cid)] == ["transaction_valid", "transaction_valid"]
     assert status(client, cid)["revert_available"] is True
 
 

@@ -1008,8 +1008,9 @@ def test_large_auxiliary_sheet_counts_before_trial_reopens_workbook(client, make
 
 def test_trial_does_not_apply_verified_amount_unit_to_another_physical_region(client, make_case):
     case = make_case()
-    raw = ("交易时间,本方账号,对方账号,交易金额,收付标志,备注,币种\n"
-           "2026-01-01 10:11:00,SYN-A,SYN-B,20000,出,本表交易金额正数表示本方支出，绝对值为分；负数表示本方收入。,CNY\n"
+    # The unit is the amount heading's own; what the parties wrote in 备注 is none (user ruling of 2026-12-24).
+    raw = ("交易时间,本方账号,对方账号,交易金额(分),收付标志,备注,币种\n"
+           "2026-01-01 10:11:00,SYN-A,SYN-B,20000,出,绝对值为元,CNY\n"
            "发生时点,账户载体,对手编号,货值,收付描述,留白,计量币\n"
            "2026-01-02 10:00:00,SYN-Y,SYN-X,500,出,,CNY\n").encode()
     _, url, revision = setup_review(client, case, raw)
@@ -1019,8 +1020,7 @@ def test_trial_does_not_apply_verified_amount_unit_to_another_physical_region(cl
     assert response.status_code == 200, response.text
     first, second = (r["rows"][0] for r in response.json()["regions"])
     assert first["preview"]["amount"] == "200.00"
-    assert second["preview"] is None and second["disposition"] == "unresolved"
-    assert second["reason"] == "conflicting_direction"
+    assert (second["preview"]["amount"], second["preview"]["currency"]) == ("500.00", "CNY")
 
 
 def test_trial_reads_a_blank_currency_cell_as_the_parser_does(client, make_case):

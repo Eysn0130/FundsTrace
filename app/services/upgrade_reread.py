@@ -123,18 +123,71 @@ from .cases import ServiceError
 #  26  amount-sign-reading-v4: a negative beside a written flag is read by its
 #      balances and its own ledger's usage, and an own ledger whose flags all
 #      stand against its balances by the balances.
-REREAD_GENERATION = 26
+#  27  amount-sign-reading-v5: a row is a reversal where its summary, remark,
+#      kind or mark column says 冲正, 撤销, 冲销 or 抹账 and nowhere else; rows
+#      left out for one number, a minus or their balances count again, and so
+#      do remittances returned (退汇).
+#  28  table-structure-reading-v9 (F81): the own number stated above the header
+#      is read whole (written in groups, beside a name, with a currency); a part
+#      of a number, or one of several, is never registered as the own account.
+#  29  posting-statement-reading-v2: a transaction's summary, remark or purpose
+#      no longer withholds it, another row or the table (R and digits inside a
+#      number were read as a row of the table), and a number written so above
+#      the header or in a footnote no longer withholds the table.
+#  30  unit-statement-reading-v3: no
+#      wording in a remark, summary or name of a transaction row sets the unit of an
+#      amount or holds the row or the table; headings, amount, unit and currency cells
+#      and text outside the transactions do.
+#      A currency cell written CN is CNY where its column writes CNY too and
+#      nothing else.
+#      table-structure-reading-v10 (F82): a row that states a total (收入合计,
+#      本页合计 ...) and moves no balance is not counted, a dated one included;
+#      a two-row header whose upper cell names a party (对方信息, 本方信息) gives
+#      the plain 账号, 户名 and 开户行 below it to that party.
+#      Newest first, a total is told from a payment by the balances also where
+#      every flag of its ledger stands against them; one above every posting is held.
+#      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
+#  33  posting-identity-v11: a row whose number cells cannot be compared is one more
+#      print of a registered posting when own account, written second, amount,
+#      direction and balance after it are the same and either side has one such row
+#      (31 and 32 belong to changes under way beside this one).
+#  34  amount-sign-reading-v7, posting-statement-reading-v3: a cell of a transaction
+#      gives its own row's value in its own column and states nothing of the table
+#      (currency, unit, sign, receipt, posting); only a status or outcome column
+#      withholds its row, and only by a failure it records; a refund counts, a
+#      reversal without its original counts, a hold is told by the balances.
+#  35  table-structure-reading-v11 (F84,
+#      user ruling of 2026-12-24): a heading says what its column holds and no
+#      cell changes that. Two columns of one name, bank or posting number that
+#      differ no longer withhold the row: the closest heading is read and both
+#      cells stay. 无, NULL, N/A, - and / are blank cells in status, flag,
+#      currency and amount columns; - is a flag only where the column writes +
+#      too. A two-ended row with one side blank counts with that side blank.
+#      amount-sign-reading-v8: a written flag the balances contradict counts as
+#      written, with a question, unless they prove money held; an income or
+#      expense column says its own direction; 存款 in a direction column is money
+#      received. F85: how an account is written (blank, a name, masked, all
+#      zeros, two own or two other columns that differ) never withholds a row
+#      whose amount, direction and own account or card are read, and no cell
+#      chooses the reading of a table; registered bank layouts included. A query
+#      account or card is the own one whatever merchant or terminal number its row
+#      writes, and a payer or payee cell left blank or written otherwise beside the
+#      ledger's own heading withholds nothing.
+#      posting-identity-v12: two rows that both write a transaction number, or a
+#      balance after the posting, and write them differently are two postings.
+REREAD_GENERATION = 35
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {26: "d08819699d05c102bf86a8863d07d03a"}
+READINGS_PINNED = {35: "1b50f8224481a74efdc49a0095e4bd1f"}
 
 
 def readings_digest():
     """A digest of every versioned reading of registered originals in this program."""
     from app import importer, pdf_import, pdf_text_import, table_archive, table_contracts, table_import
+    from app import source_posting_scope
     from app import table_sign_declarations, table_time_formats, feedback_import, evidence_resolution, table_cancellations
     from .import_posting_overlap import POSTING_IDENTITY_VERSION
     from .imports import SOURCE_CURRENCY_INTERPRETATION_VERSION
@@ -143,7 +196,7 @@ def readings_digest():
                                     pdf_import.PROFILE, pdf_text_import.PROFILE, importer.PARSER_VERSION}),
                 "versions": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
                              POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION,
-                             table_cancellations.REFERENCE_READING],
+                             table_cancellations.REFERENCE_READING, source_posting_scope.READING],
                 "source_readings": {name: sorted(versions) for name, versions in importer.SOURCE_READINGS.items()},
                 "current": {profile: current_readings(profile, amount_sign=True) for profile in sorted({
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES})
@@ -1836,6 +1889,18 @@ def _blocked(case_id, row):
     return None
 
 
+@contextlib.contextmanager
+def same_write(case_id):
+    """In the caller's transaction: the revision moves inside for what is derived from the case as its last
+    write left it (which numbers are one ledger, ``account_identity``). Where that write was the re-read, the
+    case still stands as re-read and can be reverted."""
+    row = _row(case_id) or {}
+    stands = row.get("state") == "current" and row.get("write_revision") == analysis_snapshot.revision(case_id)
+    yield
+    if stands:
+        db.x("update case_rereads set write_revision=? where case_id=?", [analysis_snapshot.revision(case_id), case_id])
+
+
 def _message(summary):
     return _summary_text(summary) + ("（含恢复原件后的补读）" if summary.get("restored") else "") + "。"
 
@@ -1857,6 +1922,7 @@ def _summary_text(summary):
 
 def revert(case_id, *, expected_revision):
     """Restore the previous revision exactly, atomically, while the case has not been written since."""
+    from .. import account_identity
     from . import imports
     with db.memory_headroom("upgrade_reread_revert", relieve=True), _rolled_back_cleanly(), db.import_transaction():
         _require_case(case_id)
@@ -1901,6 +1967,9 @@ def revert(case_id, *, expected_revision):
                                 "(select unnest(?::varchar[]))", [case_id, summary.get("sessions", [])]):
             request = {**json.loads(session["request_json"]), imports.UPGRADE_REVERTED_KEY: True}
             db.x("update import_sessions set request_json=? where import_id=?", [imports._json(request), session["import_id"]])
+        # The restored tables hold what was read of the case's ledgers when the snapshot was taken, or
+        # nothing where that reading still waited: read them again under this program.
+        account_identity.read_later(case_id)
         analysis_snapshot.invalidate(case_id)
         _queue_folder(row["snapshot_dir"])
         _set(case_id, state="reverted", declined_generation=REREAD_GENERATION, snapshot_dir=None, restore_due=False,

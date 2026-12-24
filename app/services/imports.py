@@ -1351,7 +1351,7 @@ def _bind_stored_cancellation_history(case_id, plan, rows, stats, source, exclud
     members = {member["member_path"]: member for member in plan["members"]}
     ordinary = any(_ordinary_csv_member(plan["profile"], source, member) for member in members.values())
     archive = plan["profile"] in table_archive.SUPPORTED_PROFILES
-    if not rows or not (ordinary or archive):
+    if not rows:
         return
     # A standalone CSV can be renamed. Inside an archive both the path
     # and the digest must match before a historical proof can apply.
@@ -1361,8 +1361,8 @@ def _bind_stored_cancellation_history(case_id, plan, rows, stats, source, exclud
     cursor = db.con().execute(f"""with recursive {table_cancellation_links.ctes(scoped=True)}
             select member_path,sha256,original_row,cancellation_row,original_details from a02_valid"""
             + (" where proof_source_id not in (select unnest(?::varchar[]))" if excluded else ""),
-            [case_id, *([sorted(excluded)] if excluded else [])])
-    while proofs := cursor.fetchmany(1024):
+            [case_id, *([sorted(excluded)] if excluded else [])]) if ordinary or archive else None
+    while proofs := cursor.fetchmany(1024) if cursor else ():
         for path, digest, original_row, cancellation_row, details in proofs:
             identity = (None if ordinary else path, digest)
             if identity not in identities:
@@ -1376,12 +1376,26 @@ def _bind_stored_cancellation_history(case_id, plan, rows, stats, source, exclud
             values = expected.get(cancelled, set())
             values.add(None)
             expected[cancelled] = values
-    if not expected:
+    # A pair the amount-sign reading keeps out of the totals is as much a stored fact as a strict one: another
+    # reading of the same file never adds one of its rows.
+    kept_out = {(digest, row) for digest, row in db.con().execute(f"""
+        select m.sha256,r.source_row from import_records r
+        join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        where r.case_id=? and r.reason_code='reversal_pair' and m.sha256 in (select unnest(?::varchar[]))
+          and {table_cancellation_links.active_support_sql('p')}
+          {"and r.source_id not in (select unnest(?::varchar[]))" if excluded else ""}""",
+        [case_id, sorted({member["sha256"] for member in members.values()}),
+         *([sorted(excluded)] if excluded else [])]).fetchall()}
+    if not expected and not kept_out:
         return
     conflicting = store.mapping() if store is not None else set()
     for row in rows:
         record = plan["records"][row["_source_row"] - 1]
         member = members[record["member_path"]]
+        if (member["sha256"], record["source_row"]) in kept_out:
+            conflicting.add(record["record_no"])
+            continue
         key = (None if ordinary else record["member_path"], member["sha256"], record["source_row"])
         proofs = expected.get(key)
         if not proofs:
@@ -3566,7 +3580,8 @@ def _parse_committed(session, request):
                                  name != identity_reading.RECEIPT_KEY
                                  or profile in table_import.REPORTED_ENDPOINT_PROFILES) and (
                                  name != table_structure_reading.RECEIPT_KEY
-                                 or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES))]
+                                 or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES,
+                                                *table_import.REPORTED_ENDPOINT_PROFILES))]
                     if not concerned:
                         raise
                     _close_staging(former(**_readings_off(concerned, request)))
@@ -3671,17 +3686,18 @@ def _run(import_id, prepared=None, *, defer_events=False):
         # No other write may run between the data commit and the completion
         # report: another import reading this session as still active would
         # persist a schedule-dependent review decision.
-        completing.enter_context(db._lock)
         # A re-read already owns its transaction and memory budget. Ordinary
-        # imports need the same bounded headroom until the receipt commits.
+        # imports need the same bounded headroom until the receipt commits, and
+        # borrow it before the writers' lock (db._loans), through the completion report.
         from . import upgrade_reread
         budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
             "import", relieve=upgrade_reread.large_write(session["case_id"], incoming=processed_total))
+        limit = completing.enter_context(budget)
+        completing.enter_context(db._lock)
         # The final ledger rebuild reads the entire case, not just the
         # new batch. Use the same worker budget as an upgrade re-read.
-        with (budget as limit,
-              db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
-                  session["case_id"], limit, incoming=processed_total)) as con):
+        with db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
+                session["case_id"], limit, incoming=processed_total)) as con:
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
                 return
@@ -3954,6 +3970,10 @@ def _run(import_id, prepared=None, *, defer_events=False):
         if not getattr(db._transaction_state, "depth", 0):
             with _unreported_lock:
                 _unreported[import_id] = threading.current_thread()
+            # Which numbers are one ledger is read from the whole case, in a transaction of its own
+            # that cannot undo the import, before the tracing below and the completion report.
+            from .. import account_identity
+            account_identity.read_now(session["case_id"])
         # The serial re-read path admits no main accounts or trace state.
         if not defer_events:
             # Destinations between main accounts the rule proves are drawn without a
@@ -4837,16 +4857,23 @@ def source_metadata(case_id, source_id):
 def _withdrawal(case_id):
     """A withdrawal rebuilds the same ledgers as an import, even for a tiny batch."""
     from . import upgrade_reread
-    with db._lock, ExitStack() as stack:
-        # A graph reader may keep its old snapshot until the withdrawal
-        # returns. Never wait for that reader to change global settings.
-        if getattr(db._transaction_state, "depth", 0) or not db._read_admission.acquire(blocking=False):
+    with ExitStack() as stack:
+        if getattr(db._transaction_state, "depth", 0):
             stack.enter_context(db.transaction())
             yield _cid(case_id)
             return
+        cid = _cid(case_id)
+        # A graph reader may keep its old snapshot until the withdrawal
+        # returns. Never wait for that reader to change global settings:
+        # the loan (taken before the writers' lock, db._loans) is then None.
+        limit = stack.enter_context(db.memory_headroom(
+            "import", relieve=upgrade_reread.large_write(cid), wait=False))
+        stack.enter_context(db._lock)
+        if limit is None or not db._read_admission.acquire(blocking=False):
+            stack.enter_context(db.transaction())
+            yield cid
+            return
         try:
-            cid = _cid(case_id)
-            limit = stack.enter_context(db.memory_headroom("import", relieve=upgrade_reread.large_write(cid)))
             stack.enter_context(db.import_transaction(single_thread=upgrade_reread.serial_write(cid, limit)))
         finally:
             db._read_admission.release()

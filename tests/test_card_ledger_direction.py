@@ -49,19 +49,19 @@ def test_a_marked_card_statement_reads_a_repayment_in_and_is_not_pending(client,
 
 def test_a_debit_ledger_without_card_markers_keeps_the_deposit_reading(client, make_case):
     """A debit account paying its card writes 信用卡还款 as a negative: an
-    outflow. The signed header keeps "positive is income" there; under an
-    ordinary header 还款 never supports that, so the plus sign is not written
-    and the decision channel has the row."""
-    for index, (heading, booked) in enumerate((("带符号交易金额", [(DEBIT, CARD, "500.00"), (SHOP, DEBIT, "3000.00")]),
-                                               ("交易金额", [(DEBIT, CARD, "500.00")]))):
+    outflow. With nothing but signs a minus is paid and a plus received,
+    whatever the summary says (2026-12-24); under an ordinary header, where
+    every minus is a 还款, one question asks whether the ledger is a card's."""
+    for index, (heading, questions) in enumerate((("带符号交易金额", 0), ("交易金额", 1))):
         case_id = make_case(f"F53 debit {index}")
         headers = ["交易时间", "本方账号", "对方账号", heading, "币种", "摘要"]
         view, job = _import(client, case_id, "debit.csv", _csv(headers, [
             ["2026-01-05 10:00:00", DEBIT, SHOP, "+3000.00", "CNY", "工资"],
             ["2026-01-06 09:00:00", DEBIT, CARD, "-500.00", "CNY", "信用卡还款"]]))
-        assert _money_flows(client, case_id) == booked
-        assert "source_book_kind" not in {key for item in _records(client, case_id, view).values()
-                                          for key in item["details"]}
+        assert _money_flows(client, case_id) == [(DEBIT, CARD, "500.00"), (SHOP, DEBIT, "3000.00")]
+        details = [item["details"] for item in _records(client, case_id, view).values()]
+        assert not any("source_book_kind" in item for item in details)
+        assert sum("amount_sign_question" in item for item in details) == questions
 
 
 def test_a_card_action_against_its_sign_follows_the_reversed_chain_or_the_channel(client, make_case):
