@@ -162,11 +162,15 @@ class Open:
         return self.answers.get(self._at(header_row), {}).get((reading, column + 1))
 
     def ask(self, header_row, reading, columns, options):
-        """List a question about ``columns`` (from 0) once. It is put where a row waits for it (``wait``) or an answer stands."""
+        """List a question about ``columns`` (from 0) once. It is put where a row waits for it (``wait``) or an answer stands.
+        ``options``: the answers left, or how to find them, asked once: a statement prints its header on every page."""
         place = (self._at(header_row), reading, columns[0] + 1)
-        return self._asked.setdefault(place, {
-            "reading": reading, "header_row": place[0], "column": place[2], "columns": [column + 1 for column in columns],
-            "options": list(options), "value": self.answer(header_row, reading, columns[0]), "rows": 0})
+        if place not in self._asked:
+            self._asked[place] = {
+                "reading": reading, "header_row": place[0], "column": place[2], "columns": [column + 1 for column in columns],
+                "options": list(options() if callable(options) else options),
+                "value": self.answer(header_row, reading, columns[0]), "rows": 0}
+        return self._asked[place]
 
     def wait(self, header_row, reading):
         """Count a row that waits for the question of this table."""
@@ -186,7 +190,7 @@ class Open:
         noted = held or bool(notes) and units.apply({(header_row, 0): notes}, header_row, 0, [], candidates)[1] == "unknown_unit"
         columns = () if settled or beyond else money_columns(candidates, noted)
         if columns:
-            self.ask(header_row, UNIT, columns, unit_options(rows, header_row, headers, candidates, columns, profile))
+            self.ask(header_row, UNIT, columns, lambda: unit_options(rows, header_row, headers, candidates, columns, profile))
             if word := self.answer(header_row, UNIT, columns[0]):
                 self._units[header_row] = dict.fromkeys(columns, word)
                 seen = seen.setdefault((UNIT, word), {})

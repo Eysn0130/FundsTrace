@@ -85,8 +85,14 @@ def answer(session, request, values, parser):
             raise ServiceError(422, _INVALID, "同一处只能选定一个答案")
         given[_place(value)] = {**value, "value": item.value}
     held = {_place(item): item["value"] for item in frozen(request)}
+    if gone := [place for place, item in given.items() if item["value"] is None and place not in held]:
+        raise ServiceError(422, _INVALID, f"第 {gone[0][1]} 行起的表没有这道已答的题，无法撤回")
+    # What a balance's unit may be hangs on the unit of the amounts beside it: with another one it is asked again.
+    moved = {place[:2] for place, item in given.items()
+             if place[2] in (table_answers.UNIT, table_answers.BLANK) and held.get(place) != item["value"]}
     kept = [item for item in import_column_decision.frozen_readings(request)
-            if item.get("decided_by") != USER or _place(item) not in given]
+            if item.get("decided_by") != USER or _place(item) not in given
+            and not (item["reading"] == table_answers.BALANCE and _place(item)[:2] in moved)]
     for place, item in given.items():
         if item["value"] is None:
             continue
@@ -120,6 +126,21 @@ def _tables(plan):
         header: _labels(document, header) for header in document.get("header_rows") or ()}) for document in plan["documents"]}
 
 
+def narrow(plan):
+    """Leave a day-order question only the order its heading is written in elsewhere in the source, where dates or a
+    rule tell one: the tables of one heading write their dates one way, whichever member they fill."""
+    told, tables = {}, _tables(plan)
+    for document in plan["documents"]:
+        labels = tables[document["member_path"]][1]
+        for header, column, order in document.pop(table_import.TOLD_DAYS, ()):
+            told.setdefault((labels.get(header), column), set()).add(order)
+    for document in plan["documents"] if told else ():
+        for question in document.get(table_import.VALUE_QUESTIONS, ()):
+            orders = told.get((tables[document["member_path"]][1].get(question["header_row"]), question["column"]), ())
+            if question["reading"] == table_answers.DAY and len(orders) == 1:
+                question["options"] = [order for order in question["options"] if order in orders]
+
+
 def _facts(row):
     return hash((row["amount"], row.get("payer_account"), row.get("payee_account"), row.get("payer_name"),
                  row.get("payee_name"), row.get("self_account"), row.get("trade_time"), row.get("currency"))), hash(row.get("balance"))
@@ -137,20 +158,30 @@ def check(before, plan, places):
     for member, header, _reading, _column in places:
         rows, labels = tables.get(member, ((), {}))
         answered.setdefault(member, set()).update(row for row in rows if labels[row] == labels.get(header))
+
+    def answers(member, row):
+        rows = tables.get(member, ((), {}))[0]
+        index = bisect_right(rows, row)
+        return index > 0 and rows[index - 1] in answered.get(member, ())
+    met = 0
     for record in plan["records"]:
         number, member = record["record_no"], record["member_path"]
         old, new = before.get(number), after.get(number)
+        met += old is not None
         if old is None and new is None:
             continue
-        rows = tables.get(member, ((), {}))[0]
-        index = bisect_right(rows, record["source_row"])
-        inside = index > 0 and rows[index - 1] in answered.get(member, ())
+        inside = answers(member, record["source_row"])
+        partner = record.get("details", {}).get("reversal_pair_row", "")
+        if old is not None and new is None and not inside and record["disposition"] != "unresolved" and partner.isdigit() and answers(member, int(partner)):
+            continue  # Its reversal stands in the answered table: read in its unit, the two are one payment taken back.
         if old is None:
             added += not inside
         elif (new is None and (not inside or record["disposition"] == "unresolved")
               or new is not None and (old[0] != new[0] or not inside and old[1] != new[1])):
             raise ServiceError(422, "region_value_changes_booked",
                                f"按这个选项，第 {record['source_row']} 行已能入账的记录会改变，未采用；原预览保持不变")
+    if met != len(before):
+        raise ServiceError(422, "region_value_changes_booked", "按这个选项，已能入账的记录会缺失，未采用；原预览保持不变")
     return added
 
 
@@ -163,6 +194,8 @@ def bind(request, plan):
         for question in document.get(table_import.VALUE_QUESTIONS, ()):
             if question["value"] is None:
                 continue
+            if question["value"] not in question["options"]:
+                raise ServiceError(422, _INVALID, f"第 {question['header_row']} 行起的表与同表头的另一张表日期顺序不同，请选同一种")
             heading = labels.get(question["header_row"])
             place = (document["member_path"], question["header_row"], question["reading"], question["column"])
             bound[place] = {"columns": question["columns"], "header_rows": [row for row in rows if labels[row] == heading]}

@@ -653,6 +653,7 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
                                                 **({"_verified_reference": verified_reference} if verified_reference is not None else {}),
                                                 **({"_auto_event_profile": True} if _auto_event_profile else {})))
             try:
+                import_value_answers.narrow(plan)
                 if plan["profile"] in evidence_resolution.PROFILES and "_plan_store" not in plan:
                     from app.import_staging import stage_plan
                     stage_plan(plan)

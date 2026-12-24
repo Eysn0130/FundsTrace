@@ -6904,6 +6904,8 @@ def _day_month_candidates(candidates, row, member, headers, orders, proofs, stat
 COLUMN_QUESTIONS = "open_columns"
 # The questions the user may answer (table_answers).
 VALUE_QUESTIONS = "value_questions"
+# The day/month orders its dates or a rule tell of a member's columns: (header row, column from 1, order).
+TOLD_DAYS = "told_day_orders"
 _MAX_COLUMN_QUESTIONS = 512
 _MONEY_QUESTION = ("amount", "income_amt", "expense_amt")
 _QUESTION_FIELDS = {
@@ -12149,7 +12151,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # (its own or another sheet's) is parsed once more with that note.
     note_rows, note_transactions, defaulted, yen_signed = {}, {}, set(), set()
     precision_candidates, chain_rows, kept_readings, measured_rows = {}, {}, {}, {}
-    opens, blank_rows = {}, {}  # what the user may answer (table_answers)
+    opens, blank_rows, told_days = {}, {}, {}  # what the user may answer (table_answers), and the day orders told
     # (member, row) -> (own account cell, own card cell) of rows read by tier (I1).
     identity_rows = {}
     carry = chain_carry if chain_carry is not None else {"units": {}, "later": {}, "pending": {}}
@@ -12722,6 +12724,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     for item in row_money_candidates.get(field, ()) if "day_month" in item
                     and answered_days.get(item["index"] + 1) == item["day_month"]
                     and (sheet["path"], tuple(map(_text, headers)), item["index"]) not in (day_month_orders or {})}
+                told_days.setdefault(sheet["path"], set()).update(
+                    (document["header_rows"][-1], item["index"] + 1, item["day_month"]) for field in ("trade_time", "time_part")
+                    for item in row_money_candidates.get(field, ())
+                    if item.get("day_month") in ("dmy", "mdy") and item["index"] not in answered_days)
                 for column in answered_days:
                     places.ask(document["header_rows"][-1], table_answers.DAY, (column,),
                                _day_options(day_month_orders, sheet["path"], headers, column))
@@ -12850,7 +12856,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if places.answers and result is not None and (
                         said := places.said(document["header_rows"][-1], row, row_candidates, answered_days)):
                     parsed_details["reason"] = _beside_formula_basis(parsed_details, said)
-                if reason == "unknown_unit" and disposition == "unresolved":
+                if disposition == "unresolved" and "unknown_unit" in (reason, *parsed_details.get("validation_issues", "").split(",")):
                     places.wait(document["header_rows"][-1], table_answers.UNIT)
                 elif result is not None and any(
                         "scale_open" in item and _text(_value(row, item)) and not _row_in_yuan(row, item["scale_open"])
@@ -13454,6 +13460,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "withhold_sheets": needed,
                              "withhold_yen": yen_needed, "chain_readings": None, "chain_carry": None})
     _list_open_places(plan["documents"], opens)
+    for document in plan["documents"]:
+        if told := told_days.get(document["member_path"]):
+            document[TOLD_DAYS] = sorted(told)
     if day_watch is not None and _summary_rows(day_watch):
         structure_used.add("summary_row")
     if any(entry["basis"] == table_structure_reading.SPLIT_BASIS for entry in plan["mapping_evidence"]):

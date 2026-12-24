@@ -369,7 +369,8 @@ def booked_days(case_id, region, factors):
     if not written:
         return {}
     batches = {row["batch"]: row["inferred"] for row in db.q_raw("""
-        select json_extract_string(result_json, '$.batch_id') as batch, result_json like '%"day_order"%' as inferred
+        select json_extract_string(result_json, '$.batch_id') as batch,
+            coalesce(json_extract(result_json, '$.column_readings')::varchar like '%"day_order"%', false) as inferred
         from import_sessions where case_id=? and result_json is not null""", [int(case_id)])}
     held = {}
     for row in db.q_raw("""select batch_id, self_account, amount, balance, currency, trade_time from flows where case_id=?

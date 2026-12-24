@@ -168,6 +168,61 @@ def test_one_day_order_holds_for_every_table_of_the_heading(client, make_case):
     assert [row[0][:10] for row in flows(client, case)] == ["2026-04-03", "2026-04-05", "2026-08-07"]
 
 
+def test_a_day_order_another_member_proves_is_the_only_one_offered(client, make_case):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr("a.csv", text([DAYS[0], "25/04/2026,SYN-BOOK1,SYN-PEER1,入,10,"]))
+        archive.writestr("b.csv", text([DAYS[0], "07/08/2026,SYN-BOOK2,SYN-PEER1,入,30,"]))
+    case = make_case()
+    view = preview(client, case, stream.getvalue(), "synthetic.zip")
+    [document] = [item for item in view["table_summary"]["documents"] if item.get("value_questions")]
+    assert document["value_questions"][0]["options"] == ["dmy"]
+    assert not any("told_day_orders" in item for item in view["table_summary"]["documents"])
+    assert answer(client, case, view, *chosen(view, "mdy")).status_code == 422
+    after = answer(client, case, view, *chosen(view, "dmy")).raise_for_status().json()
+    assert complete(client, case, after, ready=True)["stage"] == "done"
+    assert [row[0][:10] for row in flows(client, case)] == ["2026-04-25", "2026-08-07"]
+
+
+BALANCED = ["交易时间,本方账号,对方账号,收付标志,交易金额(单位),账户余额",
+            "2026-07-01 10:00:00,SYN-BOOK1,SYN-PEER1,入,2,900", "2026-07-02 10:00:00,SYN-BOOK1,SYN-PEER1,入,3,40",
+            "2026-07-03 10:00:00,SYN-BOOK1,SYN-PEER1,出,1,7000"]
+
+
+def test_a_unit_changes_or_goes_after_the_balance_was_answered(client, make_case):
+    """What the balance may be hangs on the unit beside it: with another unit, or none, it is asked again."""
+    case = make_case()
+    first = answered(client, case, "万元", BALANCED)
+    assert [item["value"] for item in questions(first, "balance_unit")] == [None]
+    both = answer(client, case, first, *chosen(first, "元", "balance_unit")).raise_for_status().json()
+    assert [item["value"] for item in questions(both)] == ["万元", "元"]
+    changed = answer(client, case, both, *chosen(both, "千元", "unit")).raise_for_status().json()
+    assert [item["value"] for item in questions(changed)] == ["千元", None]
+    both = answer(client, case, changed, *chosen(changed, "元", "balance_unit")).raise_for_status().json()
+    back = answer(client, case, both, *chosen(both, None, "unit")).raise_for_status().json()
+    assert back["awaiting_answer"] is True and [item["value"] for item in questions(back)] == [None]
+    assert answer(client, case, back, *chosen(back, None, "unit")).status_code == 422  # nothing left to take back
+
+
+def test_a_table_that_waits_for_its_unit_and_its_days_asks_both(client, make_case):
+    view = preview(client, make_case(), text(["交易日期,本方账号,对方账号,收付标志,交易金额(单位),备注",
+                                              "03/04/2026,SYN-BOOK1,SYN-PEER1,入,10,", "05/04/2026,SYN-BOOK1,SYN-PEER1,入,20,"]))
+    assert {item["reading"] for item in questions(view)} == {"unit", "day_order"}
+
+
+def test_the_options_are_found_once_however_often_the_header_is_printed(client, make_case, monkeypatch):
+    from app import table_answers
+
+    calls, real = [], table_answers.unit_options
+    monkeypatch.setattr(table_answers, "unit_options", lambda *args: calls.append(1) or real(*args))
+    lines = ledger()
+    preview(client, make_case(), text(lines))
+    once = len(calls)
+    calls.clear()
+    preview(client, make_case("Printed again"), text(lines * 12))
+    assert len(calls) == once
+
+
 def test_an_answer_of_another_generation_is_asked_again(client, make_case, monkeypatch):
     case = make_case()
     view = preview(client, case, text(ledger()))
@@ -201,6 +256,16 @@ def test_a_row_booked_without_the_answer_is_never_moved(client, make_case, monke
         with pytest.raises(answers.ServiceError):
             check(after, **kinds)
     assert check({2: (22, 2)}, r1="cancelled") == 0  # its reversal is read now
+    # The row of another table goes with it only where its reversal stands in the answered one.
+    pair = plan["records"][1]
+    pair["details"] = {"reversal_pair_row": "2"}
+    assert check({1: (11, 1)}, r2="non_transaction") == 0
+    pair["details"] = {"reversal_pair_row": "12"}
+    with pytest.raises(answers.ServiceError):
+        check({1: (11, 1)}, r2="non_transaction")
+    plan["records"] = plan["records"][:1]
+    with pytest.raises(answers.ServiceError):
+        check({1: (11, 1)})  # a booked row the new reading no longer holds
 
 
 BLANK = ["交易时间,本方账号,对方账号,收付标志,交易金额,单位,备注", "2026-07-01 10:00:00,SYN-BOOK1,SYN-PEER1,入,1.5,万元,",

@@ -133,7 +133,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
   const resultElement = useRef<HTMLElement>(null);
   const inspectorElement = useRef<HTMLDivElement>(null);
   const focusInspector = useRef(false);
-  const [questionFocus, setQuestionFocus] = useState(0), answered = useRef<string | undefined>(undefined);
+  const [questionFocus, setQuestionFocus] = useState(0), answered = useRef<{ item: string; label: string } | undefined>(undefined);
   const body = useRef<HTMLDivElement>(null);
   const footer = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -236,8 +236,10 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
   useLayoutEffect(() => {
     // The table is drawn anew for each preview: the keyboard stays where the answer was given.
     if (!answered.current || item?.phase === 'previewing') return;
+    // Another file chosen meanwhile: the keyboard is the user's.
+    if (answered.current.item !== item?.id) { answered.current = undefined; return; }
     const control = [...inspectorElement.current?.querySelectorAll<HTMLSelectElement>('select[data-value-question]') ?? []]
-      .find(element => element.getAttribute('aria-label') === answered.current);
+      .find(element => element.getAttribute('aria-label') === answered.current?.label);
     if (!control || control.disabled) return;
     answered.current = undefined;
     control.closest('tr')?.scrollIntoView?.({ block: 'center' }); control.focus({ preventScroll: true });
@@ -459,7 +461,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
             <ImportColumnMappings key={`${item.importId}:${preview?.ready_evidence?.revision}:${selected?.id}:${item.dirty}`}
               item={item} documents={documents} mappingRows={mappingRows} classified={classified} flow={flow}
               disabled={processing || state.withdrawing || anyUnknown} canApply={!!client.previewLateColumns} canAsk={!!client.askColumn}
-              onAnswer={control => { answered.current = control; }}
+              onAnswer={label => { answered.current = { item: item.id, label }; }}
               onEdit={field => {
                 const editor = mappingEditor.current;
                 if (!editor) return;
