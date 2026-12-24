@@ -9,6 +9,8 @@ export interface ImportTreeNode {
   attachment?: boolean;
   /** The member could not be read; it was retained and not imported. */
   failure?: string;
+  /** The already imported file whose bytes every table of this one repeats. */
+  repeats?: string;
   containsAttachments?: boolean;
   sizeBytes?: number;
   dataRows?: number;
@@ -33,6 +35,7 @@ export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
     const members = summary?.members ?? [];
     const membersByPath = new Map(members.map(member => [member.member_path, member]));
     const failures = new Map((tableSummary?.member_failures ?? []).map(failure => [failure.member_path, failure.reason]));
+    const repeats = new Map((tableSummary?.member_repeats ?? []).map(repeat => [repeat.member_path, repeat.filename]));
     // Display only: an archive member's name as written (a GBK name read as cp437). Paths stay raw.
     const memberNames = tableSummary?.member_names ?? {};
     for (const member of members) {
@@ -70,6 +73,10 @@ export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
       }
       const descendants = node.children.reduce((total, child) => total + finish(child), 0);
       node.fileCount = node.kind === 'file' ? 1 : node.children.length ? descendants : node.kind === 'sheet' ? 1 : 0;
+      if (node.kind === 'file' || node.kind === 'sheet') {
+        const names = new Set(node.memberPaths.map(path => repeats.get(path)));
+        node.repeats = names.size === 1 ? [...names][0] : undefined;
+      }
       for (const path of node.memberPaths) {
         const member = membersByPath.get(path);
         if (member?.role === 'attachment') node.containsAttachments = true;

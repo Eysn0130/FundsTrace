@@ -1565,6 +1565,10 @@ def _remember_posting_overlap(request, plan):
         request[same_ledger_repeat.SESSION_KEY] = same_ledger_repeat.shown(plan)
 
 
+# Plan key: {member path: (file name, member path) of the imported file it repeats byte for byte}.
+_MEMBER_REPEATS = "_member_repeats"
+
+
 def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=()):
     """Bind cancellation evidence to every stored interpretation of its original.
 
@@ -1579,11 +1583,19 @@ def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(
         plan["_trial_occurrence_links"] = links
     else:
         plan.pop("_trial_occurrence_links", None)
-    evidence_resolution.reject_historical_overlap(case_id, plan, excluded_sources)
+    copied = evidence_resolution.reject_historical_overlap(case_id, plan, excluded_sources)
+    if copied:
+        # A file this case already imported adds nothing; the other files go on.
+        links, conflicting = evidence_resolution.registered_copies(case_id, plan, copied, excluded_sources)
+        plan["_trial_occurrence_links"] = {**plan.get("_trial_occurrence_links", {}), **links}
+        _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
     # Check again in the commit transaction. Only the same-original checks
     # below can be skipped; the caller still compares cross-file postings.
     matched = _matching_member_digests(case_id, plan)
+    plan.pop(_MEMBER_REPEATS, None)
     if matched:
+        if repeats := evidence_resolution.repeated_members(case_id, plan, excluded_sources):
+            plan[_MEMBER_REPEATS] = repeats
         # A row an earlier structure reading registered differently names
         # its own remedy (withdraw the old source), ahead of the generic hold.
         _bind_reading_history(case_id, plan, rows, stats, excluded_sources)
@@ -1754,6 +1766,9 @@ def _table_summary(plan, filename=None):
             **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
             **({"member_names": plan[table_archive.MEMBER_NAMES_KEY]} if plan.get(table_archive.MEMBER_NAMES_KEY) else {}),
             **({"member_failures": failures} if failures else {}),
+            **({"member_repeats": [{"member_path": path, "filename": name, "source_member": member}
+                                   for path, (name, member) in sorted(plan[_MEMBER_REPEATS].items())]}
+               if plan.get(_MEMBER_REPEATS) else {}),
             **({"documents_kept": kept} if kept else {}),
             **({"question_counts": question_counts} if question_counts else {}),
             "mapping_evidence": [{key: str(value) for key, value in entry.items()}

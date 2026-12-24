@@ -396,6 +396,14 @@ class ImportMemberFailure(ContractModel):
     rows: int = 1
 
 
+class ImportMemberRepeat(ContractModel):
+    """A table whose bytes this case had already imported: it adds no flow."""
+    member_path: str
+    # The imported file it repeats, and where that file holds the same table.
+    filename: str
+    source_member: str
+
+
 class DirectionAmounts(ContractModel):
     """A currency's counted money by the side of the row's own account; a side the file cannot tell is null."""
     income: Amount | None = Field(alias="in")
@@ -432,6 +440,7 @@ class TableSummary(ContractModel):
     question_counts: dict[str, int] = Field(default_factory=dict, exclude_if=lambda counts: not counts,
                                             description="Counted rows with a question attached, by question.")
     member_failures: list[ImportMemberFailure] = Field(default_factory=list, exclude_if=lambda failures: not failures)
+    member_repeats: list[ImportMemberRepeat] = Field(default_factory=list, exclude_if=lambda repeats: not repeats)
     # Files not read as transactions but kept as documents (PDFs, letters, other attachments).
     documents_kept: int = Field(default=0, exclude_if=lambda count: not count)
 

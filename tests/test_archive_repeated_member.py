@@ -1,0 +1,191 @@
+"""An archive or a directory holding a file the case already imported: nothing twice, nothing missing, in any order.
+
+All data is invented.
+"""
+import csv
+import io
+from itertools import permutations
+
+from openpyxl import Workbook
+import pytest
+
+from app import case_packages
+from test_automatic_table_import import preview
+from test_feedback_import_api import complete
+from test_pdf_bank_lifecycle import ledger_bytes, member_preview
+from test_table_contract_lifecycle import FACT_COLUMNS
+from xls_fixtures import workbook
+
+HEAD = ["交易卡号", "交易户名", "交易时间", "交易金额", "交易余额", "收付标志", "交易对手账卡号", "对手户名", "交易流水号", "币种"]
+
+
+def lines(count=4, start=0, *, reference=True, balance=True, twins=0):
+    """Rows of one invented ledger; ``twins`` repeats the last one with no number or balance telling them apart."""
+    found, held = [], 1000
+    for number in range(start, start + count):
+        held += 10 + number
+        found.append(["6222020200099998888", "测试甲", f"2026-01-{1 + number % 28:02d} 10:{number % 60:02d}:01", f"{10 + number}.00",
+                      f"{held}.00" if balance else "", "进", "6217000100099997777", "测试乙",
+                      f"SYN{number:08d}" if reference else "", "CNY"])
+    return [HEAD, *found, *([found[-1]] * twins)]
+
+
+def encoded(kind, rows):
+    if kind == "csv":
+        stream = io.StringIO()
+        csv.writer(stream).writerows(rows)
+        return stream.getvalue().encode("utf-8-sig")
+    if kind == "xls":
+        return workbook([("流水", rows)])
+    if kind == "pdf":
+        return ledger_bytes()
+    book, stream = Workbook(), io.BytesIO()
+    for row in rows:
+        book.active.append(row)
+    book.save(stream)
+    return stream.getvalue()
+
+
+def facts(database, cid):
+    return database.q_raw(f"select {FACT_COLUMNS} from flows where case_id=? order by all", [cid])
+
+
+def imported(client, cid, item):
+    """Import one ``(name, bytes)`` alone or ``(route, members)`` whole; the committed job."""
+    name, body = item
+    view = member_preview(client, cid, name, body) if name in ("zip", "directory") else preview(client, cid, body, name)
+    job = complete(client, cid, view)
+    assert job["stage"] == "done", job
+    return {**job["result"], "import_id": view["import_id"], "previewed": view["table_summary"].get("member_repeats", [])}
+
+
+def withdraw(client, cid, result):
+    response = client.delete(f"/api/v1/cases/{cid}/sources/{result['import_id']}/operation",
+                             params={"expected_batch_id": result["batch_id"]})
+    assert response.status_code == 200, response.text
+
+
+def counts(result):
+    return result["ok"], result["rows_dup"]
+
+
+OTHER = ("乙.csv", encoded("csv", lines(3, 100)))
+
+
+@pytest.mark.parametrize("route", ["zip", "directory"])
+@pytest.mark.parametrize("kind", ["csv", "xls", "xlsx", "pdf"])
+def test_a_file_imported_alone_does_not_refuse_the_archive_holding_it(client, database, make_case, kind, route):
+    raw = encoded(kind, lines())
+    size = 20 if kind == "pdf" else 4
+    alone, whole = (f"单独.{kind}", raw), (route, [(f"内/改名.{kind}", raw), OTHER])
+    cid = make_case("Synthetic file then archive")
+    assert counts(imported(client, cid, alone)) == (size, 0)
+    result = imported(client, cid, whole)
+    assert counts(result) == (3, size)
+    assert result["table_summary"]["unresolved"] == 0
+    # The receipt and its preview name the member and the file it repeats.
+    [repeat] = result["table_summary"]["member_repeats"]
+    assert result["previewed"] == [repeat]
+    assert f"内/改名.{kind}" in repeat["member_path"] and repeat["filename"] == f"单独.{kind}"
+    other = make_case("Synthetic archive then file")
+    assert counts(imported(client, other, whole)) == (size + 3, 0)
+    again = imported(client, other, alone)
+    assert counts(again) == (0, size) and len(again["table_summary"]["member_repeats"]) == 1
+    assert facts(database, cid) == facts(database, other) and len(facts(database, cid)) == size + 3
+    restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
+    assert facts(database, restored) == facts(database, cid)
+
+
+@pytest.mark.parametrize("route", ["zip", "directory"])
+@pytest.mark.parametrize("kind", ["csv", "xls", "xlsx", "pdf"])
+def test_withdrawing_either_import_takes_only_what_it_alone_brought(client, database, make_case, kind, route):
+    raw = encoded(kind, lines())
+    size = 20 if kind == "pdf" else 4
+    alone, whole = (f"单独.{kind}", raw), (route, [(f"甲.{kind}", raw), OTHER])
+    cid = make_case("Synthetic withdrawal before the archive")
+    withdraw(client, cid, imported(client, cid, alone))
+    result = imported(client, cid, whole)
+    assert counts(result) == (size + 3, 0) and "member_repeats" not in result["table_summary"]
+    expected = facts(database, cid)
+    for index, order in enumerate(permutations((alone, whole))):
+        for first in (alone, whole):
+            cid = make_case(f"Synthetic withdrawal {index} {first[0]}")
+            results = {item[0]: imported(client, cid, item) for item in order}
+            withdraw(client, cid, results[first[0]])
+            # The archive holds the file too: it stays while either import does.
+            assert len(facts(database, cid)) == (size + 3 if first is alone else size)
+            assert imported(client, cid, first)["ok"] == (0 if first is alone else 3)
+            assert facts(database, cid) == expected
+            for source in database.q_raw("select source_id import_id,batch_id from import_source_operations where case_id=? and active", [cid]):
+                withdraw(client, cid, source)
+            assert not facts(database, cid)
+
+
+def test_a_withdrawal_between_preview_and_commit_brings_the_file_in(client, database, make_case):
+    raw = encoded("xlsx", lines())
+    cid = make_case("Synthetic withdrawal under a preview")
+    alone = imported(client, cid, ("甲.xlsx", raw))
+    view = member_preview(client, cid, "zip", [("甲.xlsx", raw), OTHER])
+    withdraw(client, cid, alone)
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and counts(job["result"]) == (7, 0), job
+    assert "member_repeats" not in job["result"]["table_summary"]
+
+
+@pytest.mark.parametrize("route", ["zip", "directory"])
+def test_an_archive_of_imported_files_only_adds_nothing(client, database, make_case, route):
+    cid = make_case("Synthetic archive already imported")
+    files = [(f"甲{index}.{kind}", encoded(kind, lines(4, 10 * index))) for index, kind in enumerate(("csv", "xls", "xlsx"))]
+    for item in files:
+        imported(client, cid, item)
+    before = facts(database, cid)
+    result = imported(client, cid, (route, files))
+    assert counts(result) == (0, 12) and facts(database, cid) == before
+    assert [item["filename"] for item in result["table_summary"]["member_repeats"]] == [name for name, _ in files]
+
+
+@pytest.mark.parametrize("kind", ["csv", "xls", "xlsx"])
+@pytest.mark.parametrize("ledger", [
+    {"reference": False}, {"reference": False, "balance": False}, {"reference": False, "balance": False, "twins": 2},
+    {"balance": False, "twins": 1},
+], ids=["no number", "no number or balance", "equal rows", "one number twice"])
+def test_shared_files_come_to_the_same_flows_in_every_order(client, database, make_case, kind, ledger):
+    """One file alone, in two archives and twice in a directory: each order gives the flows of its files read once."""
+    raw = encoded(kind, lines(**ledger))
+    items = [(f"单独.{kind}", raw), ("zip", [(f"甲.{kind}", raw), OTHER]),
+             ("directory", [(f"一/甲.{kind}", raw), (f"二/副本.{kind}", raw), ("丙.xlsx", encoded("xlsx", lines(2, 200)))])]
+    single = make_case("Synthetic files read once")
+    for item in (items[0], OTHER, items[2][1][2]):
+        imported(client, single, item)
+    expected = facts(database, single)
+    for index, order in enumerate(permutations(items)):
+        cid = make_case(f"Synthetic shared files {index}")
+        for item in order:
+            imported(client, cid, item)
+        assert facts(database, cid) == expected, [name for name, _ in order]
+
+
+def test_another_member_stating_the_same_rows_meets_the_imported_file_as_before(client, database, make_case):
+    raw, longer = encoded("xlsx", lines(4)), encoded("csv", lines(7))
+    totals = set()
+    items = [("甲.xlsx", raw), ("zip", [("甲.xlsx", raw), ("全年.csv", longer)])]
+    for index, order in enumerate(permutations(items)):
+        cid = make_case(f"Synthetic overlapping export {index}")
+        for item in order:
+            imported(client, cid, item)
+        totals.add(str(facts(database, cid)))
+        assert len(facts(database, cid)) == 7
+    assert len(totals) == 1
+
+
+def test_a_file_registered_under_other_facts_is_held_and_the_rest_imported(client, database, make_case):
+    raw = encoded("xlsx", lines(3))
+    cid = make_case("Synthetic other facts")
+    imported(client, cid, ("甲.xlsx", raw))
+    [flow] = database.q_raw("select id from flows where case_id=? and trade_no='SYN00000001'", [cid])
+    database.x("update flows set payer_name='另一读法' where id=?", [flow["id"]])
+    before = facts(database, cid)
+    result = imported(client, cid, ("zip", [("甲.xlsx", raw), OTHER]))
+    assert counts(result) == (3, 2)
+    assert result["table_summary"]["reason_counts"]["conflicting_field"] == 1
+    assert [row for row in facts(database, cid) if row in before] == before and len(facts(database, cid)) == 6
