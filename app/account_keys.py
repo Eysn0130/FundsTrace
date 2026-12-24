@@ -11,16 +11,19 @@ so nodes, pairs and traces see one account. A spelling alone keeps its own
 form, so an ordinary number is never rewritten. The table is derived from the
 flows and card columns of the case and is rebuilt with the mirror pairs.
 
-Two spellings join only when they split the number at the same places, or
-one of them is not split at all, and the names written with them do not
-conflict (review of b57bdd9): SYN-A1-23 and SYN-A12-3, or 6222-0000-1111-22
-and 6222-0000-1111-2-2, stay two accounts. Spellings of one key that do not
+A whole number of digits written in ordinary groups (``full_number``) is that
+number, wherever the groups end and whatever names stand beside it (maintainer
+rule, 2026-12-03). Other spellings join only when they split the number at the
+same places, or one of them is not split at all, and the names written with
+them do not conflict (review of b57bdd9): SYN-A1-23 and SYN-A12-3, or
+6222-0000-1111-22 and 6222-0000-1111-2-2, stay two accounts. Spellings of one key that do not
 join may still be one account: ``account_spelling_matches`` links each to the
 others, so a payment and a receipt written that way wait with a yellow dot.
 """
 import re
 import unicodedata
 from collections import defaultdict
+from functools import lru_cache
 
 from . import db
 
@@ -41,6 +44,22 @@ def spelling_key(value):
         return None
     key = _DECORATION.sub("", _unwrapped(value))
     return key if key and _KEY.fullmatch(key) else None
+
+
+FULL_DIGITS = 8
+
+
+@lru_cache(maxsize=65536)
+def full_number(value):
+    """The digits of a whole account number written plain or in ordinary groups, else ``value`` as written.
+
+    Ordinary groups have three digits or more, or are fours with a shorter last one. A short group
+    elsewhere may be a sequence or subaccount number of its own (6222000011112222-1), which is kept."""
+    key = spelling_key(value)
+    if key is None or key == value or len(key) < FULL_DIGITS or not (key.isascii() and key.isdigit()):
+        return value
+    groups = [len(group) for group in _DECORATION.split(_unwrapped(value)) if group]
+    return key if min(groups) >= 3 or set(groups[:-1]) == {4} and groups[-1] < 4 else value
 
 
 def _splits(value):
@@ -106,10 +125,15 @@ def _spelling_readings(case_id):
     for key, members in groups.items():
         if len(members) < 2:
             continue
-        clusters = _clusters(members)
+        ordinary = sorted(raw for raw in members if full_number(raw) == key)
+        if any(raw != key for raw in ordinary):
+            others = {raw: names for raw, names in members.items() if raw not in ordinary}
+            clusters = [ordinary, *_clusters(others)]
+        else:
+            clusters = _clusters(members)
         accounts = []
         for cluster in clusters:
-            account = key if len(clusters) == 1 or key in cluster else min(cluster)
+            account = key if len(clusters) == 1 or key in cluster or cluster == ordinary else min(cluster)
             account = account if len(cluster) > 1 else cluster[0]
             found.update((raw, account) for raw in cluster if raw != account)
             accounts.append(account)

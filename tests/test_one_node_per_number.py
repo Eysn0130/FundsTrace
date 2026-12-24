@@ -142,6 +142,38 @@ def test_two_payments_are_not_one_ledger_printed_twice(client, database, make_ca
     assert (flows, total, pages[A]) == (2, "1000.00", ("1000.00",))
 
 
+@pytest.mark.parametrize("number", ["", SHOP])
+def test_two_names_are_two_counterparties_of_two_payments(client, database, make_case, number):
+    cid = make_case(f"SYN two names {number}")
+    _register(client, cid, (A, CARD))
+    for name, own, counter, called in (("a.csv", (A, ""), number, "丁"), ("card.csv", ("", CARD), "", "戊")):
+        _plain(client, cid, name, [("2026-01-06 10:00:00", "出", "500.00", "0.00", counter, called)], *own, serial="7001")
+    assert _facts(client, database, cid)[:2] == (2, "1000.00")
+
+
+@pytest.mark.parametrize("last", [True, False])
+def test_the_print_that_names_the_payer_stands_for_an_asked_record(client, database, make_case, last):
+    cid = make_case(f"SYN asked and named {last}")
+    _register(client, cid, (A, CARD))
+    _plain(client, cid, "b.csv", PAYER, B)
+    head = ["交易时间", "本方账号", "收付标志", "交易金额", "余额", "币种"]
+    unnumbered = _csv(head, [[row[0], A, row[1], row[2], row[3], "CNY"] for row in PAYEE])
+    steps = [lambda: _plain(client, cid, "a.csv", [(*row[:4], "", "") for row in PAYEE], A, serial="7001"),
+             lambda: register(client, cid, ("again.csv", unnumbered)),
+             lambda: _plain(client, cid, "card.csv", PAYEE, "", CARD, serial="7001")]
+    for step in steps if last else reversed(steps):
+        step()
+    for _ in range(3):
+        [row, *_] = database.q_raw("""select group_key,list(flow_id order by flow_id) ids from same_side_group_members m where case_id=?
+            and not exists(select 1 from same_side_group_pairs p where p.case_id=m.case_id and p.group_key=m.group_key and p.judged<>'')
+            group by group_key order by group_key""", [cid])
+        revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
+        answer = client.post(f"/api/v1/cases/{cid}/same-side-decisions", json={
+            "group_key": row["group_key"], "member_ids": list(map(str, row["ids"])), "verdict": "same", "analysis_revision": revision})
+        assert answer.status_code == 200, answer.text
+    assert _facts(client, database, cid)[:2] == (5, "1560.00")
+
+
 def test_a_pending_pair_and_the_card_print_count_each_record_once(client, database, make_case):
     """The account's file twice, once without the number, waits for an answer; the card's print adds nothing."""
     cid = make_case("SYN pending and printed")
@@ -173,6 +205,29 @@ def test_a_number_written_in_groups_is_the_same_card(client, database, make_case
     _plain(client, cid, "b.csv", [(*row[:4], grouped(CARD) if row[4] == CARD else row[4], row[5]) for row in PAYER], account_as(B))
     _plain(client, cid, "a.csv", [(*row[:4], account_as(B) if row[4] == B else row[4], row[5]) for row in PAYEE],
            account_as(A), grouped(CARD))
+    assert _facts(client, database, cid)[:2] == (5, "1560.00")
+
+
+@pytest.mark.parametrize("third,holder", [("6222 0000 0000 0107", "甲"), (CARD, "甲某")])
+def test_another_grouping_or_holder_of_the_card_changes_nothing(client, database, make_case, third, holder):
+    cid, written = make_case(f"SYN another grouping {third}"), "622200-0000000107"
+    _plain(client, cid, "b.csv", [(*row[:4], written if row[4] == CARD else row[4], row[5]) for row in PAYER], B)
+    _plain(client, cid, "a.csv", PAYEE, A, written)
+    assert _facts(client, database, cid)[:2] == (5, "1560.00")
+    _plain(client, cid, "c.csv", [("2026-03-01 10:00:00", "出", "9.00", "9.00", third, holder)], OTHER)
+    assert _facts(client, database, cid)[:2] == (6, "1569.00")
+
+
+@pytest.mark.parametrize("dashed", ["counterparty", "own card", "account"])
+def test_a_bank_table_reads_a_number_in_groups_whole(client, database, make_case, dashed):
+    cid = make_case(f"SYN bank table groups {dashed}")
+    written = "6222-0000-0000-0018" if dashed == "account" else "6222-0000-0000-0107"
+    if dashed == "own card":
+        _bank(client, cid, "a.csv", PAYEE, A, written)
+        _plain(client, cid, "b.csv", PAYER, B)
+    else:
+        _plain(client, cid, "a.csv", PAYEE, A, CARD)
+        _bank(client, cid, "b.csv", [(*row[:4], written if row[4] == CARD else row[4], row[5]) for row in PAYER], B)
     assert _facts(client, database, cid)[:2] == (5, "1560.00")
 
 

@@ -821,6 +821,29 @@ def _card_accounts(registered, beside, accounts, one_child, whole):
     return nodes, owners, claims
 
 
+class _WholeNumbers:
+    """Evidence whose account numbers written in groups are read whole (account_keys.full_number); the
+    records keep what they wrote."""
+
+    def __init__(self, evidence):
+        self.evidence = evidence
+
+    def __iter__(self):
+        for source_id, position, flow_id, data in self.evidence:
+            data = self._read(data)
+            if "endpoints" in data:
+                read = {role: self._read(item) for role, item in data["endpoints"].items()}
+                if any(read[role] is not item for role, item in data["endpoints"].items()):
+                    data = {**data, "endpoints": read}
+            yield source_id, position, flow_id, data
+
+    @staticmethod
+    def _read(item):
+        whole = {key: number for key in ("account", "card", "parent")
+                 if item.get(key) and (number := account_keys.full_number(item[key])) != item[key]}
+        return {**item, "_written_account": item.get("account", ""), **whole} if whole else item
+
+
 def _stated_cards(case_id):
     """{card: accounts} the own rows of every table write beside each other, by spelling key."""
     stated = defaultdict(set)
@@ -834,7 +857,7 @@ def _stated_cards(case_id):
 
 def _project(evidence, collect_endpoints, staging):
     case = evidence if isinstance(evidence, _CaseEvidence) else None
-    evidence = contextualize(evidence)
+    evidence = _WholeNumbers(contextualize(evidence))
     typed_cards, beside = defaultdict(set), _stated_cards(case.case_id) if case is not None else {}
     card_targets, scoped_card_targets, parent_claims = defaultdict(set), defaultdict(set), []
     declarations = []
@@ -915,7 +938,10 @@ def _project(evidence, collect_endpoints, staging):
 
     registered = {card: ledgers for card, ledgers in card_ledgers.items() if ledgers != {card}}
     # A number not written whole is read as a card only among the tables without typed evidence.
-    short = {card: accounts for card, ledgers in beside.items() if (accounts := ledgers - typed_cards.get(card, set()))}
+    typed_keys = {(account_keys.spelling_key(card) or card, account_keys.spelling_key(account) or account)
+                  for card, ledgers in typed_cards.items() for account in ledgers}
+    short = {card: accounts for card, ledgers in beside.items()
+             if (accounts := {account for account in ledgers if (card, account) not in typed_keys})}
     beside = {card: beside.get(card, set()) | typed_cards.get(card, set()) for card in beside.keys() | typed_cards.keys()}
     nodes, owners, claims = _card_accounts(
         registered, beside, {item["account"] for _, item in declarations} | child_parent.keys()
@@ -1073,7 +1099,8 @@ def _project(evidence, collect_endpoints, staging):
                     continue
                 card_state = ("missing" if not card else "conflict" if conflict or len(targets) > 1 or data.get("_source_scope_conflict")
                               else "confirmed" if state == "resolved" else "unresolved")
-                observed = (item["account"], card, card_state)
+                written = item.get("_written_account", item["account"])
+                observed = (written, card, card_state)
                 key = (flow_id, role)
                 existing = projections.get(key)
                 if existing is None or not existing[0]:  # a source that writes none does not speak against this one
@@ -1098,7 +1125,7 @@ def _project(evidence, collect_endpoints, staging):
                         projections[key] = (uncertain["entity_id"], "conflict", "conflicting_source_context", "", "", "conflict")
                 else:
                     old_account, old_card, old_card_state = existing[3:]
-                    account = min(value for value in (old_account, item["account"]) if value) if old_account or item["account"] else ""
+                    account = min(value for value in (old_account, written) if value) if old_account or written else ""
                     cards_disagree = bool(old_card and card and old_card != card)
                     unresolved_disagreement = old_card_state == "conflict" and not old_card or card_state == "conflict" and not card
                     merged_card = "" if cards_disagree or unresolved_disagreement else old_card or card
