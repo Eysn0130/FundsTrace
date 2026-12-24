@@ -1005,12 +1005,16 @@ def unposted_may_cancel(case_id, account, currency, low, high):
     return False
 
 
-def own_digests(case_id, account, numbers):
-    """What the import notes of a row may write for this account's: the digest of a number it is known by."""
+def undone_owners(case_id, account, numbers, owners):
+    """Of the ``owners`` that rows posting nothing state (``balance_chain.reversed_apart``: the digest of a number as
+    written, or None), those that may be this account: all but a number another ledger of the case is written under."""
     from . import balance_chain
+    ledgers = _once(("ledgers written", case_id), lambda: {balance_chain.account_key(row["self_account"]): row["self_account"]
+        for row in db.q_raw("select distinct self_account from flows where case_id=? and coalesce(self_account,'')<>''", [case_id])})
     written = _once(("written", case_id, account), lambda: {row["raw_self_account"] for row in db.q_raw(
         f"select distinct raw_self_account from {_flows(case_id, account)} where case_id=? and self_account=?", [case_id, account])})
-    return {balance_chain.account_key(number) for number in {account, *numbers, *written} if number}
+    return {owner for owner in owners if (number := ledgers.get(owner)) is None or number == account or number in written
+            or (account_keys.spelling_key(number) or number) in numbers}
 
 
 def undone_between(case_id, account, currency, low, high):
@@ -1018,32 +1022,33 @@ def undone_between(case_id, account, currency, low, high):
     account held less, or more, for a while, and the balances that follow one another then do not show in which order."""
     from . import balance_chain
     low, high = _shift(low.replace(tzinfo=None), -WAITING_SLACK), _shift(high.replace(tzinfo=None), WAITING_SLACK)
-    rows = [owner for owner, unit, first, last in _once(("reversed", case_id), lambda: balance_chain.reversed_apart(case_id))
-            if (not unit or unit in (currency, "CNY")) and (first is None or first <= high and last >= low)]
-    return bool(rows) and (None in rows or not own_digests(case_id, account, own_numbers(case_id, account)).isdisjoint(rows))
+    owners = {owner for owner, unit, first, last in _once(("reversed", case_id), lambda: balance_chain.reversed_apart(case_id))
+              if (not unit or unit in (currency, "CNY")) and (first is None or first <= high and last >= low)}
+    return bool(owners) and bool(undone_owners(case_id, account, own_numbers(case_id, account), owners))
 
 
 def zone_sources(case_id):
-    """The sources of the case that write a time zone in a column of its own, which no import reads into the times."""
+    """The sources of the case that write a time zone in a column of its own, which no import reads into the times.
+    Their headings are kept with the import: a case restored from a package has none to read."""
     from . import table_import
     from .services.trace_group_evidence import _CLOCK_COLUMNS
     found = set()
     for row in db.q_raw("""select import_id,columns_json,json_extract(result_json,'$.table_summary.documents') documents
             from import_sessions where case_id=?""", [case_id]):
         documents = json.loads(row["documents"] or "[]")
-        headings = [name for item in documents for name in item["columns"]] if documents else json.loads(row["columns_json"] or "[]")
+        headings = [name for item in documents for name in item.get("columns") or ()] if documents else json.loads(row["columns_json"] or "[]")
         if any(table_import._norm(name) in _CLOCK_COLUMNS for name in headings):
             found.add(row["import_id"])
     return found
 
 
 def zone_unread(case_id, account):
-    """Whether the account's own ledger holds bare times of a source that writes their zone apart (``zone_sources``):
-    by such clocks nothing certainly comes before or after anything else."""
+    """Whether any ledger states of the account a bare time whose zone its source writes apart (``zone_sources``): the
+    anchor, its window and what bars it are placed by the clocks of all of them, and by such a one nothing is."""
     sources = _once(("zones", case_id), lambda: zone_sources(case_id))
     return bool(sources) and _once(("zone unread", case_id, account), lambda: bool(db.q_raw(
         f"""select 1 from {_flows(case_id, account)} f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
-            where f.case_id=? and (f.self_account=? or coalesce(f.self_account,'')='' and (f.payer_account=? or f.payee_account=?))
+            where f.case_id=? and (f.self_account=? or f.payer_account=? or f.payee_account=?)
               and f.trade_time_utc is null and s.source_id in (select unnest(?::varchar[])) limit 1""",
         [case_id, account, account, account, sorted(sources)])))
 
