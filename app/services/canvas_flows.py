@@ -357,8 +357,7 @@ def _named(side, value):
         return f"coalesce({name},'') in (select coalesce({name},'') from {side}_names where {like(name)})"
     return (f"({written(side + '_name')} or (way='{own_way}' and ({written('own_name')} or own_card=?))"
             f" or {side}_party in (select party from party_numbers where number=?)"
-            f" or {side}_key in (select key from party_names where known and number is null and {like('name')})"
-            f" or ({side}_key,{side}_written) in (select key,written from asked_names where asked=? and state in ('named','same')))", [value] * 12)
+            f" or ({side}_key,{side}_written) in (select key,written from asked_names where asked=? and state in ('named','same')))", [value] * 9)
 
 
 def _where(given):
@@ -431,6 +430,7 @@ class Flows:
     def __init__(self, facts, opened, canvas=None):
         self.facts, self.opened, self.canvas = facts, opened, canvas
         self.called = {}  # Each account asked for by name, and what it is called for that.
+        self.others = set()  # What was told of others on a shared number, which leaves the asked person's sum as sure.
 
     def read(self, snap, target):
         """The text for the model. Less its last paragraph it is what the person is shown."""
@@ -536,7 +536,7 @@ class Flows:
         if not given.keys() - {"payer", "payee", "party", "by", "order", "limit", "original"} and not db.execute(
                 # One account of a person is not all the person paid.
                 "select count(*) from ledger_rows where list_has_any([own_account,own_card,peer_account],?::varchar[])", [named]).fetchone()[0]:
-            fresh, unsure = {}, bool(notes) or self.unsure or self._undecided(db, where, params)[1]
+            fresh, unsure = {}, bool({*notes} - self.others) or self.unsure or self._undecided(db, where, params)[1]
             for one in self._between(db, where, params):
                 fresh.setdefault((one.payer, one.payee), []).append(None if unsure or one.amount is None else one)
             facts.paid.update(fresh)
@@ -686,7 +686,7 @@ class Flows:
             canvas_sums.ask(db, person)
             for party, label in db.execute(f"""select p.party,min(a.label) from asked_names a join parties p using(key) where a.asked=? and a.label<>'' group by 1
                     union all select p.party,min(n.name) from party_names n join parties p using(key)
-                        where not n.known and {canvas_sums.LIKE.format('n.name')} group by 1""", [person] * 4).fetchall():
+                        where not n.known and n.name<>'' and {canvas_sums.LIKE.format('n.name')} group by 1""", [person] * 4).fetchall():
                 self.called.setdefault(party, set()).add(label)
 
     def _apart(self, db, given):
@@ -698,8 +698,9 @@ class Flows:
             rest, values, _ = _where({key: value for key, value in given.items() if key not in names})
             numbers = dict(db.execute("""select key,min(number) from party_names where key in (select key from asked_names where asked=? and key<>'')
                 group by 1""", [person]).fetchall())
-            for state in [row[0] for row in db.execute(
-                    "select distinct state from asked_names where asked=? and state in ('other','unsure') order by 1", [person]).fetchall()]:
+            states = [row[0] for row in db.execute(
+                "select distinct state from asked_names where asked=? and state in ('other','short','unsure') order by 1", [person]).fetchall()]
+            for turn, state in enumerate(states):
                 sums, count, called, held = [], 0, {}, set()
                 for side, word in (("payer", "付出"), ("payee", "收进")):
                     if side not in names and "party" not in names:
@@ -710,10 +711,10 @@ class Flows:
                         and not coalesce(({where}),false) and (fact_key is null or fact_key not in (
                             select fact_key from sided_rows base where fact_key is not null and ({where})))"""
                     given_ = [*values, person, state, *params, *params]
-                    if state == "unsure":
+                    if turn:
                         sql += f""" and (fact_key is null or fact_key not in (select fact_key from sided_rows base where fact_key is not null and ({rest})
-                            and ({side}_key,{side}_written) in (select key,written from asked_names where asked=? and state='other')))"""
-                        given_ += [*values, person]
+                            and ({side}_key,{side}_written) in (select key,written from asked_names where asked=? and state in (select unnest(?::varchar[])))))"""
+                        given_ += [*values, person, states[:turn]]
                     whole = {}
                     for one, _, _ in self._edges(db, sql, given_):
                         whole.setdefault(one.currency, Sum(None, None, one.currency)).add(NOBODY, NOBODY, one.count, one.amount)
@@ -727,10 +728,17 @@ class Flows:
                     continue
                 listed = sorted(called, key=lambda name: (-called[name], name))
                 shown = "".join(f"“{_text(name)}”" for name in listed[:3] if name) + (f"等 {len(listed)} 种" if len(listed) > 3 else "")
+                account = "、".join(sorted(held)[:3]) + (f" 等 {len(held)} 个" if len(held) > 3 else "")
+                total = f"，{'，'.join(sums)}，没有计入。"
+                if state == "short":
+                    names = f"户名写作{shown}" + ("或空着" if "" in called else "") if shown else "户名空着"
+                    notes.append(f"与{_text(person)}同号（{_text(account)}）的另有 {count} 笔{names}，这个号码认不准是同一账户{total}")
+                    if not any(canvas_sums._same(name, person) for name in called):
+                        self.others.add(notes[-1])
+                    continue
                 # Of several accounts of the person, which.
-                account = f"（{'、'.join(sorted(held)[:3])}{f' 等 {len(held)} 个' if len(held) > 3 else ''}）" if len(set(numbers.values())) > 1 else ""
-                notes.append(f"{_text(person)}用的账号{account}另有 {count} 笔" + (
-                    f"户名写作别的名字（{shown}）" if state == "other" else "户名空着、打码，或对得上不止一个人，分不清是谁的") + f"，{'，'.join(sums)}，没有计入。")
+                notes.append(f"{_text(person)}用的账号{f'（{account}）' if len(set(numbers.values())) > 1 else ''}另有 {count} 笔" + (
+                    f"户名写作别的名字（{shown}）" if state == "other" else "户名空着、打码，或对得上不止一个人，分不清是谁的") + total)
         return notes
 
     def _parties(self):
@@ -1002,10 +1010,10 @@ class Flows:
                     leaves.setdefault(party.label, set()).add(key)
         if alike := sorted(name for name, keys in leaves.items() if len(keys) > 1):
             notes.append(f"{'、'.join(map(_text, alike[:3]))}{f'等 {len(alike)} 个对方' if len(alike) > 3 else ''}没有账号，按户名合在一起，不一定是同一人。")
-        bare = db.execute(_BASE + "select count(*) from base where (" + " or ".join(f"""not {side}_own and (nullif(trim({side}_name),'') is null
-                    or ({side}_key,{side}_written) in (select key,written from party_names where number is not null and name=''))
+        bare = db.execute(_BASE + "select count(*) from base where (" + " or ".join(f"""(not {side}_own or way='{other}') and (nullif(trim({side}_name),'') is null
+                    or ({side}_key,{side}_written) in (select key,written from party_names where whole and name=''))
                 and {side}_key in (select key from party_names n join parties p using(key) where n.known and n.name not in ('',coalesce(p.account,'')))"""
-            for side in ("payer", "payee")) + f") and ({where})", params).fetchone()[0]
+            for side, other in (("payer", "入"), ("payee", "出"))) + f") and ({where})", params).fetchone()[0]
         if bare:
             notes.append(f"其中 {bare} 条流水没有写对方户名，按账号相同归入。")
         return notes + self._spelled(db, given, where, params)

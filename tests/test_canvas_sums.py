@@ -13,6 +13,7 @@ from app import analysis_snapshot, canvas_totals, db, duckdb_engine
 from app.services import canvas_answer, canvas_flows, canvas_sums, case_database, case_database_review as review
 from test_canvas_query import binding, desktop, register, send  # noqa: F401
 from test_canvas_money_reference import effective, generate, track
+from test_cross_source_support import register as one_by_one
 from test_event_import import csv_rows
 from test_mirror_pending_groups import decide
 from test_folder_evidence import accepted
@@ -288,10 +289,12 @@ def test_what_an_account_written_with_another_name_holds_is_counted_and_told_of_
 def test_only_a_whole_number_is_one_account_whoever_its_records_name(client, make_case, number):
     cid = load(client, make_case, [
         (LIN, "2026-03-04 09:00:00", LIN, (number, "孙丙"), "10.00", "CNY"), (LIN, "2026-03-05 09:00:00", LIN, (number, "钱乙"), "20.00", "CNY"),
-        (LIN, "2026-03-06 09:00:00", LIN, (number, "钱*"), "1.00", "CNY")])
+        (LIN, "2026-03-06 09:00:00", LIN, (number, "钱*"), "1.00", "CNY"), (LIN, "2026-03-07 09:00:00", LIN, (number, ""), "5.00", "CNY")])
     try:
         text = asker(cid)(payee="钱乙")
-        assert first(text).startswith("钱乙 收进共 1 笔，合计 CNY 20.00。") and "另有" not in text and "写作" not in text
+        assert first(text).startswith("钱乙 收进共 1 笔，合计 CNY 20.00。") and "用的账号" not in text and "一并计入" not in text
+        # What else stands on such a number is told of, and given to no one.
+        assert re.search(r"与钱乙同号（.*）的另有 3 笔户名写作“孙丙”“钱\*”或空着，这个号码认不准是同一账户，收进合计 CNY 16.00，没有计入。", text), text
     finally:
         case_database.release(cid)
 
@@ -425,10 +428,12 @@ def test_one_number_the_case_holds_for_two_accounts():
         ("fte_a", number, "钱乙", False, 2, "钱乙"), ("fte_b", number, "钱*", False, 1, "钱*"), ("fte_b", number, "孙丙", False, 1, "孙丙"),
         ("fte_c", "8888", "钱*", False, 1, "钱*"), ("fte_d", number, "钱乙", False, 1, "钱乙"), ("fte_d", "6200000000000888", "赵甲", False, 1, "赵甲")], {})
     connection.executemany("insert into parties values (?,?,?,?,?,?)", parties)
-    connection.executemany("insert into party_names values (?,?,?,?,?,?,?,?)", names)
+    connection.executemany("insert into party_names values (?,?,?,?,?,?,?,?,?)", names)
     canvas_sums.ask(connection, "钱乙")
     assert connection.execute("select key,name,state from asked_names where key<>'' order by all").fetchall() == [
-        ("fte_a", "钱乙", "named"), ("fte_b", "孙丙", "other"), ("fte_b", "钱*", "unsure")]
+        ("fte_a", "钱乙", "named"), ("fte_b", "孙丙", "other"), ("fte_b", "钱*", "unsure"),
+        # Written with two whole numbers, it goes by neither.
+        ("fte_d", "赵甲", "short"), ("fte_d", "钱乙", "named")]
 
 
 @pytest.mark.parametrize("one, other, same", [
@@ -437,6 +442,93 @@ def test_one_number_the_case_holds_for_two_accounts():
     ("钱乙", "孙*", False), ("钱乙", "孙丙", False), ("张三", "张三丰", False), ("钱乙", "钱乙商行", True), ("张*", "张家港合成公司", False), ("合成商贸有限公司", "合成科技有限公司", False)])
 def test_which_names_may_be_one_person(one, other, same):
     assert canvas_sums._same(one, other) is canvas_sums._same(other, one) is same
+
+
+def test_a_short_own_number_another_ledger_gives_to_someone_else(client, make_case):
+    """Two tables imported one by one key it by the number itself."""
+    own = "8888", "钱乙"
+    cid = make_case(f"Synthetic short {uuid4().hex[:8]}")
+    for number, rows in enumerate(([(own, "01", own, LIN, "300.00"), (own, "02", own, LIN, "4.00")],
+                                   [(ZHOU, "03", ("8888", "孙丙"), ZHOU, "7.00"), (ZHOU, "04", ("8888", ""), ZHOU, "5.00")])):
+        one_by_one(client, cid, (f"book{number}.csv", csv_rows([{
+            "交易流水号": f"SHORT{day}", "交易时间": f"2026-03-{day} 09:00:00", "本方账号": mine[0], "本方户名": mine[1], "付款账号": payer[0], "付款人名称": payer[1],
+            "收款账号": payee[0], "收款人名称": payee[1], "交易金额": amount, "交易币种": "CNY", "摘要": "往来款"} for mine, day, payer, payee, amount in rows])))
+    try:
+        text = asker(cid)(payer="孙丙")
+        assert re.match("孙丙 (付出|付给 周测试 )共 1 笔，合计 CNY 7.00", first(text)), text
+        assert "付出合计 CNY 309.00，没有计入。" in text
+        text = asker(cid)(payer="钱乙")
+        assert first(text).startswith("钱乙 付出共 3 笔，合计 CNY 309.00") and "与钱乙同号（8888）的另有 1 笔户名写作“孙丙”，" in text, text
+        assert "其中 1 条流水没有写对方户名，按账号相同归入。" in text
+        assert "合计 CNY 316.00" in first(asker(cid)(payer="8888"))
+    finally:
+        case_database.release(cid)
+
+
+def test_another_firm_on_a_public_number_leaves_the_sum_sure(client, make_case):
+    cid = load(client, make_case, [
+        (LIN, "2026-03-04 09:00:00", LIN, ("95588", "合成甲公司"), "100.00", "CNY"), (LIN, "2026-03-05 09:00:00", LIN, ("95588", "合成乙公司"), "20.00", "CNY")])
+    try:
+        ask = asker(cid)
+        assert "与合成甲公司同号（95588）的另有 1 笔" in ask(payer="林合成", payee="合成甲公司")
+        [[paid]] = ask.facts.paid.values()
+        assert paid.amount == Decimal("100.00")
+    finally:
+        case_database.release(cid)
+
+
+def test_a_whole_name_known_of_a_shared_number_alone_is_no_part_of_a_longer_one(client, make_case):
+    cid = load(client, make_case, [
+        (LIN, "2026-03-04 09:00:00", LIN, ("8888", "合成甲"), "100.00", "CNY"), (LIN, "2026-03-05 09:00:00", LIN, ("8888", "合成丁"), "20.00", "CNY"),
+        (LIN, "2026-03-06 09:00:00", LIN, ("6200000000000777", "合成甲乙商行"), "7.00", "CNY")])
+    try:
+        assert first(asker(cid)(payee="合成甲")).startswith("合成甲 收进共 1 笔，合计 CNY 100.00。")
+    finally:
+        case_database.release(cid)
+
+
+@pytest.mark.parametrize("number", ["12345678", "NRA12345678901"])
+def test_what_the_case_takes_for_a_whole_number_is_one_here_too(client, make_case, number):
+    cid = load(client, make_case, [
+        (LIN, "2026-03-04 09:00:00", LIN, (number, "钱乙"), "1.00", "CNY"), (LIN, "2026-03-05 09:00:00", LIN, (number, "钱*"), "2.00", "CNY"),
+        (LIN, "2026-03-06 09:00:00", LIN, (number, ""), "4.00", "CNY")])
+    try:
+        text = asker(cid)(payee="钱乙")
+        assert first(text).startswith("林合成 付给 钱乙 共 3 笔，合计 CNY 7.00。") or first(text).startswith("钱乙 收进共 3 笔，合计 CNY 7.00。"), text
+    finally:
+        case_database.release(cid)
+
+
+def test_a_name_registered_anew_is_the_one_answered_with(client, make_case):
+    """The case's revision stands: what an account is registered as is no part of it."""
+    number = "6200000000000107"
+    cid = load(client, make_case, [((number, "钱*"), "2026-03-01 09:00:00", LIN, (number, "钱*"), "8.00", "CNY")])
+    try:
+        before = analysis_snapshot.revision(cid)
+        kept = case_database.snapshot(cid)
+        for name in ("钱乙", "钱丁"):
+            db.x("delete from main_accounts where case_id=? and account=?", [cid, number])
+            db.x("insert into main_accounts(case_id,account,name,source) values (?,?,?,'manual')", [cid, number, name])
+            assert first(asker(cid)(payee=number)).startswith(f"{name} 收进共 1 笔") and analysis_snapshot.revision(cid) == before
+        assert kept.closed and case_database.snapshot(cid) is case_database.snapshot(cid)
+    finally:
+        case_database.release(cid)
+
+
+def test_an_account_that_moves_money_inside_itself_is_an_own_one(client, make_case):
+    """A table of payer and payee alone names no own account, but no one else's has such a record. 1,000 and 50 in and
+    twice 300 out, as the account's page has them (test_a_two_ended_record_takes_its_way_from_the_balance)."""
+    from test_card_ledger_direction import _csv, _import
+    from test_own_account_transfers import A, SHOP, TWO_ENDED
+    cid = make_case(f"Synthetic inside {uuid4().hex[:8]}")
+    _import(client, cid, "two.csv", _csv(TWO_ENDED, [
+        ["2026-01-04 10:00:00", SHOP, A, "5.00", "5.00", "CNY", "转账"], ["2026-01-05 10:00:00", SHOP, A, "995.00", "1000.00", "CNY", "转账"],
+        ["2026-01-06 10:00:00", A, A, "300.00", "700.00", "CNY", "活期转定期"], ["2026-01-06 11:00:00", A, A, "300.00", "400.00", "CNY", "活期转定期"],
+        ["2026-01-08 10:00:00", A, A, "50.00", "450.00", "CNY", "定期转活期"]]))
+    try:
+        assert "共 3 笔，合计 CNY 1,050.00" in first(asker(cid)(payee="本方")) and "共 2 笔，合计 CNY 600.00" in first(asker(cid)(payer="本方"))
+    finally:
+        case_database.release(cid)
 
 
 def test_what_one_account_is_called():
