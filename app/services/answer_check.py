@@ -3,15 +3,17 @@
 Processors round differently, and a calibrated threshold allows for that (`calibration.DRIFT`). The allowance
 was measured on the processor libraries of the pinned llama.cpp release at hand, not on every one it brings.
 The runtime therefore asks each first-answer model these synthetic questions once before its first use, and a
-computer on which an answer differs by more adopts nothing.
+computer on which an answer lies further than half of it from the measured one adopts nothing: two computers that
+pass then differ by no more than all of it.
 """
 from http.client import HTTPConnection
 import json
 import math
 from time import monotonic
 
-# For all questions to one model together.
-SECONDS = 90
+# For all questions to one model together: as much as both first answers of a real question have
+# (`official_review_wire.FIRST_SECONDS`).
+SECONDS = 180
 
 
 def _question(state, instructions, criteria):
