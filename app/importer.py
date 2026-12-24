@@ -90,6 +90,8 @@ LATE_SYNONYMS = {
     "amount": ["本次发生额", "本笔发生额", "变动金额", "变动额", "出入账金额", "出入帐金额", "实付金额"],
     "counter_name": ["往来单位简称", "往来单位名称", "往来单位"],
 }
+# 同上，自 table-structure-reading-v11（F84）起读。
+LATER_SYNONYMS = {"balance": ["存款账户余额"], "summary": ["摘要名称"]}
 
 # 本方身份列的整格表头（table-structure-reading-v6，用户 12-16 口径）：账号列与卡号列同一性质，
 # 任一有值即可定主端。只在该读法下、且本表区没有其他本方、付款方、收款方列时读取；
@@ -845,7 +847,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                             "table-structure-reading-v3", "table-structure-reading-v4",
                                             "table-structure-reading-v5", "table-structure-reading-v6",
                                             "table-structure-reading-v7", "table-structure-reading-v8",
-                                            "table-structure-reading-v9", "table-structure-reading-v10"}),
+                                            "table-structure-reading-v9", "table-structure-reading-v10",
+                                            "table-structure-reading-v11"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",

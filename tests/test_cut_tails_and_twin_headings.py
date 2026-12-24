@@ -1,0 +1,270 @@
+"""F84 (table-structure-reading-v11): small statements that were left out whole.
+
+A last record that lost only its blank tail, an own account headed 客户帐号 beside
+split amounts, a counterparty written by two accounts, codes no rule can read, and
+one time written to the minute and to the second. All data is synthetic; the
+expected money is computed by hand from the rows.
+"""
+import io
+from itertools import count
+import json
+
+from openpyxl import Workbook
+import pytest
+
+from app import table_import, table_structure_reading
+from test_automatic_table_import import preview
+from test_short_tab_prefix import CASES, cut_case, encoded, split_clock
+
+_CASES = count(1)
+OWN = "10010000000000000018"
+CARD = "6222000000000000018"
+A_HEAD = ["客户帐号", "交易日期", "借方发生额", "贷方发生额", "对方账户", "对方户名", "摘要描述", ""]
+A_ROWS = [[OWN, "2024-01-03", "0.00", "1200.00", "20010000000000000026", "合成甲", "转存", ""],
+          [OWN, "2024-01-04", "300.50", "0.00", "", "", "消费", ""],
+          [OWN, "2024-01-05", "0.00", "88.20", "30010000000000000000000034", "合成乙", "汇入", ""],
+          [OWN, "2024-01-06", "45.00", "0.00", "", "", "费用", ""]]
+A_MONEY = {("in", "1200.00"), ("out", "300.50"), ("in", "88.20"), ("out", "45.00")}
+C_HEAD = ("客户账号 客户名称 交易日期 借方发生额 贷方发生额 存款账户余额 存款积数 摘要代码 摘要名称 交易备注 对方记账账号 对方记账账号名 "
+          "对方记账行号 币种代码 钞汇代码 对方交易账号 对方交易账号名 对方支付行号 对方交易行名").split() + [""]
+D_HEAD = ("明细序号 账号 账户类型 交易日期 交易时间 交易机构 交易柜员 交易码 交易金额 借贷标记 贷方发生额 借方发生额 现转标记 账户余额 凭证代号 "
+          "凭证种类 单式凭证使用状态 时间戳 机构代号 授权柜员 柜员流水号 摘要代码 冲补标志 记录状态 交易备注 交易渠道 使用账号 交易方式 代理人 "
+          "代理人证件类型 代理人证件号码 交易对手 交易对手开户行 备注").split()
+E_HEAD = ("交易日期 交易时间 交易时间 明细号 交易账号 摘要 借方发生额 贷方发生额 账户余额 交易机构号 交易机构名称 对方账号 对方户名 对方行号 "
+          "对方行名 柜员号 交易流水号 交易渠道 交易备注").split()
+
+
+def c_row(day, out, into, balance, booked, traded, *, booked_name="", traded_name=""):
+    return [OWN, "合成本人", day, out, into, balance, "0.00", "1001", "转账", "", booked, booked_name, "102100099996", "156",
+            "钞", traded, traded_name, "102100099996", "", ""]
+
+
+C_ROWS = [c_row("20240103", "0.00", "1200.00", "1200.00", "622200000000001", "6222000000000026", traded_name="合成甲"),
+          c_row("20240104", "300.50", "0.00", "899.50", "6222000000000034", ""),
+          c_row("20240105", "0.00", "100.50", "1000.00", "6222000000000000042", "6222000000000042"),
+          c_row("20240106", "45.00", "0.00", "955.00", "622200000000005", "")]
+MONEY = {("in", "1200.00"), ("out", "300.50"), ("in", "100.50"), ("out", "45.00")}
+
+
+def d_row(number, day, amount, flag, into, out, balance, *, reversal="0", state="0"):
+    return [str(number), CARD, "活期", day, "10:11:12", "0101", "T01", "1001", amount, flag, into, out, "1", balance, "", "", "0",
+            "20240103101112", "0101", "", "202401030000001", "101", reversal, state, "", "柜面", CARD, "现金", *[""] * 6]
+
+
+D_ROWS = [d_row(1, "2024-01-03", "1200.00", "2", "1200.00", "0", "1200.00"), d_row(2, "2024-01-04", "300.50", "1", "0", "300.50", "899.50"),
+          d_row(3, "2024-01-05", "100.50", "2", "100.50", "0", "1000.00"), d_row(4, "2024-01-06", "45.00", "1", "0", "45.00", "955.00")]
+
+
+def e_row(day, clock, minute, number, out, into, balance):
+    return [day, clock, minute, str(number), CARD, "转账", out, into, balance, "0101", "合成支行", "6222000000000000026", "合成甲",
+            "102100099996", "合成银行", "T01", f"ABCD00000000000000{number}", "网银", ""]
+
+
+E_ROWS = [e_row("2024-01-03", "10:11:12", "2024/1/03 10:11", 1, "0.00", "1200.00", "1200.00"),
+          e_row("2024-01-04", "11:11:12", "2024/1/04 11:11", 2, "300.50", "0.00", "899.50"),
+          e_row("2024-01-05", "09:11:12", "2024/1/05 9:11", 3, "0.00", "100.50", "1000.00"),
+          e_row("2024-01-06", "13:11:00", "2024/1/06 13:11", 4, "45.00", "0.00", "955.00")]
+
+
+def tsv(*rows, cut=0, end="\n", sep="\t"):
+    body = [sep.join(row) for row in rows]
+    if cut:
+        assert body[-1].endswith(sep * cut)
+        body[-1] = body[-1][:-cut]
+    return ("\n".join(body) + end).encode()
+
+
+def booked(client, case, view):
+    """{(side, amount): flow} of the committed rows."""
+    body = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}
+    if ready := view.get("ready_evidence") or view.get("layout_review"):
+        body["ready_revision"] = ready["revision"]
+    base = f"/api/v1/cases/{case}"
+    response = client.post(f"{base}/imports/{view['import_id']}/commit", json=body)
+    assert response.status_code < 300, response.text
+    for _ in range(600):
+        job = client.get(f"{base}/imports/{view['import_id']}").json()
+        if job["stage"] in {"done", "failed"}:
+            break
+    assert job["stage"] == "done", job
+    flows = client.get(f"{base}/flows?granularity=observations").json()["items"]
+    own = {OWN, CARD}
+    found = {("in" if flow["payee_account"] in own else "out", flow["amount"]): flow for flow in flows}
+    assert len(found) == len(flows)
+    return found
+
+
+def read(client, make_case, content, name="小表.tsv"):
+    case = make_case(f"合成{next(_CASES)}")
+    view = preview(client, case, content, name)
+    return view["table_summary"], case, view
+
+
+def held(summary):
+    return {(row["source_row"], row["reason_code"]) for row in summary["unresolved_examples"]}
+
+
+@pytest.mark.parametrize("head,rows,cut,money", [
+    (A_HEAD, A_ROWS, 1, A_MONEY), (A_HEAD, A_ROWS, 0, A_MONEY), (C_HEAD, C_ROWS, 2, MONEY), (C_HEAD, C_ROWS, 0, MONEY),
+    (D_HEAD, D_ROWS, 6, MONEY), (D_HEAD, D_ROWS, 0, MONEY), (E_HEAD, E_ROWS, 0, MONEY)])
+@pytest.mark.parametrize("end", ["\n", ""])
+def test_each_small_statement_is_booked_whole(client, make_case, head, rows, cut, money, end):
+    summary, case, view = read(client, make_case, tsv(head, *rows, cut=cut, end=end))
+    assert (summary["accepted"], summary["unresolved"]) == (4, 0), summary["reason_counts"]
+    assert set(booked(client, case, view)) == money
+
+
+def test_a_workbook_reads_the_same_headings(client, make_case):
+    for head, rows, money in ((A_HEAD, A_ROWS, A_MONEY), (C_HEAD, C_ROWS, MONEY), (E_HEAD, E_ROWS, MONEY)):
+        book, stream = Workbook(), io.BytesIO()
+        for row in (head, *rows):
+            book.active.append(row)
+        book.save(stream)
+        summary, case, view = read(client, make_case, stream.getvalue(), "小表.xlsx")
+        assert summary["accepted"] == 4, summary["reason_counts"]
+        assert set(booked(client, case, view)) == money
+
+
+@pytest.mark.parametrize("case", ["", *CASES])
+def test_a_cut_table_is_read_as_the_table_it_was_cut_from(case):
+    rows, delimiter = cut_case(case)
+    whole = [*rows[:-1], rows[-1] + [""] * (len(rows[0]) - len(rows[-1]))]
+
+    def plan(table):
+        read = table_import.parse(encoded(table, delimiter), suffix=".csv", _auto_event_profile=True, _retain_physical_csv=True,
+                                  _ordinary_source_posting=True, _structure_reading=True, _amount_sign=True)
+        return ([(record["source_row"], record["reason_code"]) for record in read["records"]],
+                [{field: row.get(field) for field in table_import.FLOW_FIELDS} for row in read["rows"]])
+    (reasons, flows), (expected, booked_rows) = plan(rows), plan(whole)
+    if case == "misaligned_tail":
+        # A cell is missing in its middle: neither table books that record.
+        assert (reasons.pop(), expected.pop()) == ((5, "row_width"), (5, "invalid_direction"))
+    assert reasons == expected and flows == booked_rows
+
+
+def test_a_cut_member_of_an_archive_is_read_alike(client, make_case):
+    from test_folder_evidence import preview as folder_preview
+
+    view = folder_preview(client, make_case("合成目录"), [("合成.csv", encoded(split_clock()))], zipped=True, scope_bank=None)
+    assert view["table_summary"]["accepted"] == 4
+
+
+def test_a_last_record_whose_note_is_blank_too(client, make_case):
+    rows = [*A_ROWS[:-1], [*A_ROWS[-1][:6], "", ""]]
+    assert read(client, make_case, tsv(A_HEAD, *rows, cut=1))[0]["accepted"] == 4
+
+
+@pytest.mark.parametrize("last", [
+    [OWN, "2024-01-06", "45.00"],                                      # the other amount column is gone
+    [OWN, "2024-01-06"],
+    [OWN],
+    [OWN, "2024-01-06", "1200.00", "20010000000000000026", "合成甲", "转存"],   # one cell short in the middle
+    [OWN, "2024-01-06", "45.00", "", "", "", ""],                       # an amount blank where every record writes one
+    ["2024-01-06", "45.00", "0.00", "", "", "费用"],
+    ["合计", "4", "345.50", "1288.20"]])
+def test_a_last_record_that_lost_more_is_held_alone(client, make_case, last):
+    summary, case, view = read(client, make_case, tsv(A_HEAD, *A_ROWS[:-1], last))
+    assert summary["accepted"] == 3
+    assert summary["currency_totals"] == {"CNY": "1588.70"}
+    assert set(booked(client, case, view)) == A_MONEY - {("out", "45.00")}
+
+
+def test_a_file_cut_inside_a_cell_books_no_part_of_it(client, make_case):
+    head, rows = A_HEAD[:4] + ["对方账户", "对方户名"], [row[:6] for row in A_ROWS[:-1]]
+    for last, kept in (([OWN, "2024-01-06", "0.00", "45.0"], 3), ([OWN, "2024-01-06", "0.00", "45"], 3),
+                        ([OWN, "2024-01-06", "0.00", "45.00", "200100000000"], 3),
+                        ([OWN, "2024-01-06", "0.00", "45.00"], 4),
+                        ([OWN, "2024-01-06", "0.00", "45.00", "20010000000000000026"], 4)):
+        summary, *_ = read(client, make_case, tsv(head, *rows, last, end=""))
+        assert summary["accepted"] == kept, last
+
+
+def test_short_records_before_the_last_keep_their_reading(client, make_case):
+    rows = [A_ROWS[0], A_ROWS[1][:7], *A_ROWS[2:]]
+    summary, *_ = read(client, make_case, tsv(A_HEAD, *rows))
+    assert summary["accepted"] == 3 and held(summary) == {(3, "row_width")}
+
+
+def test_every_separator_and_several_blank_lines_after(client, make_case):
+    assert read(client, make_case, tsv(A_HEAD, *A_ROWS, cut=1, sep=",") + b"\n\n", "小表.csv")[0]["accepted"] == 4
+
+
+@pytest.mark.parametrize("value", ["合成本人", "未知"])
+def test_a_role_heading_is_checked_by_its_cells_beside_split_amounts(client, make_case, value):
+    rows = [[value, *row[1:]] for row in A_ROWS]
+    assert read(client, make_case, tsv(A_HEAD, *rows))[0]["accepted"] == 0
+
+
+def test_a_second_name_of_a_role_never_holds_a_split_row(client, make_case):
+    head = ["本方账号", *A_HEAD[1:7], "对方客户名"]
+    rows = [[*row[:7], "合成另写"] for row in A_ROWS]
+    assert read(client, make_case, tsv(head, *rows))[0]["accepted"] == 4
+
+
+def test_the_counterparty_is_the_account_that_traded_and_else_the_one_booked(client, make_case):
+    rows = [c_row("20240103", "0.00", "1200.00", "1200.00", "622200000000001", "6222000000000026", booked_name="合成记账", traded_name="合成交易"),
+            c_row("20240104", "300.50", "0.00", "899.50", "6222000000000034", "", booked_name="合成记账", traded_name=""),
+            c_row("20240105", "0.00", "100.50", "1000.00", "", "", booked_name="", traded_name="合成交易"),
+            c_row("20240106", "45.00", "0.00", "955.00", "", "6222000000000042", booked_name="合成记账", traded_name="")]
+    _summary, case, view = read(client, make_case, tsv(C_HEAD, *rows))
+    flows = booked(client, case, view)
+    party = {key: (flow["payer_account"], flow["payer_name"]) if key[0] == "in" else (flow["payee_account"], flow["payee_name"])
+             for key, flow in flows.items()}
+    assert party == {("in", "1200.00"): ("6222000000000026", "合成交易"), ("out", "300.50"): ("6222000000000034", "合成记账"),
+                     ("in", "100.50"): ("", "合成交易"), ("out", "45.00"): ("6222000000000042", "")}
+
+
+@pytest.mark.parametrize("flags", [("1", "1", "1", "1"), ("0", "1", "0", "1"), ("9", "8", "7", "6"), ("1", "2", "1", "2")])
+@pytest.mark.parametrize("reversal,state", [("0", "0"), ("1", "1"), ("2", "9")])
+@pytest.mark.parametrize("balances", [True, False])
+def test_codes_no_rule_can_read_leave_the_columns_their_direction(client, make_case, flags, reversal, state, balances):
+    rows = []
+    for row, flag in zip(D_ROWS, flags):
+        row = [*row[:9], flag, *row[10:]]
+        row[D_HEAD.index("冲补标志")], row[D_HEAD.index("记录状态")] = reversal, state
+        row[D_HEAD.index("账户余额")] = row[D_HEAD.index("账户余额")] if balances else ""
+        rows.append(row)
+    summary, case, view = read(client, make_case, tsv(D_HEAD, *rows, cut=6))
+    assert summary["accepted"] == 4, summary["reason_counts"]
+    assert set(booked(client, case, view)) == MONEY
+
+
+def test_a_time_written_twice_is_the_one_to_the_second(client, make_case):
+    _summary, case, view = read(client, make_case, tsv(E_HEAD, *E_ROWS))
+    assert not view["table_summary"].get("question_counts")
+    assert sorted(flow["trade_time"] for flow in booked(client, case, view).values()) == [
+        "2024-01-03 10:11:12", "2024-01-04 11:11:12", "2024-01-05 09:11:12", "2024-01-06 13:11:00"]
+
+
+@pytest.mark.parametrize("minute", ["2024/1/03 10:12", "2024/1/04 10:11"])
+def test_two_times_that_differ_count_and_ask(client, make_case, minute):
+    rows = [e_row("2024-01-03", "10:11:12", minute, 1, "0.00", "1200.00", "1200.00"), *E_ROWS[1:]]
+    summary, case, view = read(client, make_case, tsv(E_HEAD, *rows))
+    assert summary["accepted"] == 4 and summary["question_counts"] == {table_structure_reading.TIME_QUESTION_FIELD: 1}
+    assert booked(client, case, view)[("in", "1200.00")]["trade_time"] == "2024-01-03 10:11:12"
+    records = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/records").json()["items"]
+    [marked] = [record for record in records if table_structure_reading.TIME_QUESTION_FIELD in record["details"]]
+    assert marked["source_row"] == 2
+    assert json.loads(marked["details"][table_structure_reading.TIME_QUESTION_FIELD]) == [{"column": 3, "value": minute}]
+
+
+def test_the_day_may_be_written_only_beside_the_minute(client, make_case):
+    head, rows = E_HEAD[1:], [row[1:] for row in E_ROWS]
+    _summary, case, view = read(client, make_case, tsv(head, *rows))
+    assert booked(client, case, view)[("in", "1200.00")]["trade_time"] == "2024-01-03 10:11:12"
+
+
+def test_times_of_two_names_are_two_statements(client, make_case):
+    head = [*E_HEAD[:2], "交易日期时间", *E_HEAD[3:]]
+    rows = [e_row("2024-01-03", "10:11:12", "2024/1/03 10:12", 1, "0.00", "1200.00", "1200.00"), *E_ROWS[1:]]
+    summary, *_ = read(client, make_case, tsv(head, *rows))
+    assert not summary.get("question_counts")
+
+
+def test_an_earlier_reading_reads_as_it_did():
+    # A time written on the minute is the same in both columns, by the earlier reading too.
+    for content, before in ((tsv(A_HEAD, *A_ROWS), 0), (tsv(E_HEAD, *E_ROWS), 1)):
+        for version, kept in ((10, before), (True, 4)):
+            plan = table_import.parse(io.BytesIO(content), suffix=".tsv", profile=table_import.VOUCHER_REFERENCE_PROFILE,
+                                      _structure_reading=version)
+            assert plan["stats"]["accepted"] == kept

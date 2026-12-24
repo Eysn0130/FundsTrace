@@ -146,13 +146,17 @@ from .cases import ServiceError
 #      Newest first, a total is told from a payment by the balances also where
 #      every flag of its ledger stands against them; one above every posting is held.
 #      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
-REREAD_GENERATION = 30
+#  31  table-structure-reading-v11 (F84): a last record whose blank tail was cut no longer
+#      leaves the whole table out; 客户帐号 and alike are the own account beside split
+#      amounts too; 对方交易账号 names the counterparty, 对方记账账号 where that is blank;
+#      a time written to the minute and to the second counts by the latter.
+REREAD_GENERATION = 31
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {30: "d6379b8dfc5063fc52f49dc2e8b708a4"}
+READINGS_PINNED = {31: "d1c01cb945a171378e4d6b1ec97a533d"}
 
 
 def readings_digest():

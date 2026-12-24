@@ -27,7 +27,7 @@ import re
 import unicodedata
 import zipfile
 
-from .importer import (FIELD_SYNONYMS, LATE_SYNONYMS, OWN_IDENTITY_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
+from .importer import (FIELD_SYNONYMS, LATE_SYNONYMS, LATER_SYNONYMS, OWN_IDENTITY_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
                        SPLIT_SUFFIX_STEMS, SPLIT_SUFFIXES, _row_key)
 from . import import_progress, money
 from .table_mapping import (
@@ -1418,6 +1418,7 @@ _ALIASES["currency"].discard(_norm("钞汇标志"))
 _READING_FIELDS = {_norm(word): field for field, words in READING_SYNONYMS.items() for word in words}
 # F83: read only where the region names the item no other way.
 _LATE_FIELDS = {_norm(word): field for field, words in LATE_SYNONYMS.items() for word in words}
+_LATER_FIELDS = {_norm(word): field for field, words in LATER_SYNONYMS.items() for word in words}
 _OWN_IDENTITY_FIELDS = {_norm(word): field for field, words in OWN_IDENTITY_SYNONYMS.items() for word in words}
 # F79: each split heading with a suffix of its own side, and of the other side (never read).
 _SPLIT_SUFFIXED = {_norm(stem + separator + suffix): (field if side == field else None)
@@ -1533,7 +1534,8 @@ _CURRENCY_SIGN_HEADING = re.compile(r"(?:原|交易|外|本|记账|结算)?币(?
 _PLACEHOLDER_CURRENCY = re.compile(r"[-—–_]*|无|無|156")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
 DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row",
-                            table_structure_reading.TOTAL_QUESTION_FIELD, identity_complement.COLUMNS_FIELD,
+                            table_structure_reading.TOTAL_QUESTION_FIELD, table_structure_reading.TIME_QUESTION_FIELD,
+                            identity_complement.COLUMNS_FIELD,
                             identity_complement.CONFLICT_FIELD, identity_complement.BALANCE_FIELD,
                             # The proof of a row written as a same-ledger repeat (I7).
                             same_ledger_repeat.DETAIL_FIELD})
@@ -2099,6 +2101,21 @@ def _ordinary_value(field, heading, cell):
     return None
 
 
+# F84: a bank that writes its counterparty twice, by the account that traded and
+# by the account it was booked through. The first is the counterparty; the second
+# is where the row leaves the first blank.
+_COUNTER_TRADED, _COUNTER_BOOKED = _norm("对方交易账号"), _norm("对方记账账号")
+_COUNTER_PAIR_NAMES = _norm("对方交易账号名"), _norm("对方记账账号名")
+
+
+def _counter_pair(names):
+    """The columns of the traded and the booked counterparty account, where the row of headings has one of each."""
+    if (table_structure_reading.cut_tails_and_twin_headings()
+            and names.count(_COUNTER_TRADED) == names.count(_COUNTER_BOOKED) == 1):
+        return names.index(_COUNTER_TRADED), names.index(_COUNTER_BOOKED)
+    return None
+
+
 def _ordinary_role_columns(headers, profile, found, region_rows):
     """Validate exact v3 headings against this region, never rows of the next table."""
     amounts = found.get("income_amt") or found.get("expense_amt") or found.get("amount")
@@ -2118,8 +2135,10 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
                     or len(markers) > 1):
         amounts[0]["ordinary_direction_checks"] = tuple((index, names[index]) for index in markers)
         pending.pop("direction")
-    if not found.get("amount"):
+    split = not found.get("amount")
+    if split and not table_structure_reading.cut_tails_and_twin_headings():
         return
+    money = [item for field in ("amount", "income_amt", "expense_amt") for item in found.get(field, ())]
     if "核算账号" in names and {"产品号", "产品编号"}.intersection(names):
         pending.pop("self_account", None)
     if _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names) or _QUERY_OWNER_HEADINGS.keys() & set(names):
@@ -2129,11 +2148,19 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
     # explicit label of that role can contradict a row, never fill a blank in it.
     for field in pending.keys() & found.keys():
         columns = pending.pop(field)
+        if split:
+            # F84 only adds what no other heading names.
+            continue
         for item in found[field]:
             if field.endswith("_account") and names[item["index"]] in _CARD_HEADERS:
                 continue
             item["ordinary_checks"] = tuple((index, names[index]) for index in columns if index != item["index"])
+    pair = _counter_pair(names)
+    if pair and set(pending.get("counter_account", ())) != set(pair):
+        pair = None
     choices = {columns[0]: field for field, columns in pending.items() if len(columns) == 1}
+    if pair:
+        choices.update(dict.fromkeys(pair, "counter_account"))
     if not choices:
         return
     # A new own identifier cannot turn a source-only table with competing
@@ -2156,7 +2183,7 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
             if _later_header(row, found, profile, checking_roles=True):
                 break
             continue
-        if len(row) != len(headers) or not any(_money(_value(row, item), item)[0] is not None for item in found["amount"]):
+        if len(row) != len(headers) or not any(_money(_value(row, item), item)[0] is not None for item in money):
             continue
         for index, field in tuple(choices.items()):
             value = _text(row[index])
@@ -2169,6 +2196,10 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
         if not choices:
             return
     usable = {field: index for index, field in choices.items() if index in seen}
+    if pair and all(index in seen and index in choices for index in pair):
+        usable["counter_account"] = pair[0]
+    else:
+        pair = None
     roles = set(found) | set(usable)
     if not (roles & {"self_account", "self_card"} and roles & {"direction", "income_amt", "expense_amt"}):
         return
@@ -2179,6 +2210,15 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
         found[field] = [{"index": index, "factor": Decimal(1), "unit": "元/默认基础单位",
                          "signed": False, "unit_currency": "", "basis": table_structure_reading.SYNONYM_BASIS,
                          "ordinary_role": True, "declared_dc": names[index] in _DECLARED_DC}]
+    if pair:
+        for item in found.get("counter_account", ()):
+            if item["index"] == pair[0]:
+                item["yields"] = (*pair, pair[1])
+        # The name goes with the account the row is read by.
+        traded_name, booked_name = _COUNTER_PAIR_NAMES
+        for item in found.get("counter_name", ()):
+            if names[item["index"]] == traded_name and names.count(booked_name) == 1:
+                item["yields"] = (*pair, names.index(booked_name))
 
 
 def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
@@ -2318,7 +2358,8 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
 
 _MONEY_WORD = re.compile(r"金额|数额|发生额|本金|价款|款额|总额|总价|总计|合计|实付|应付|实收|应收")
 _LATE_TAKEN = {"trade_time": ("trade_time",), "amount": ("amount", "income_amt", "expense_amt"),
-               "counter_name": ("counter_name", "payer_name", "payee_name")}
+               "counter_name": ("counter_name", "payer_name", "payee_name"),
+               "balance": ("balance",), "summary": ("summary",)}
 
 
 def _late_headings(headers, profile, found):
@@ -2329,9 +2370,10 @@ def _late_headings(headers, profile, found):
     other heading speaks of money (应付金额, 订单金额)."""
     placed = {item["index"] for items in found.values() for item in items if "index" in item}
     late = {}
+    fields = {**_LATE_FIELDS, **_LATER_FIELDS} if table_structure_reading.cut_tails_and_twin_headings() else _LATE_FIELDS
     for index, header in enumerate(headers):
         base, factor, unit = _header_parts(header, profile)
-        if index not in placed and (field := _LATE_FIELDS.get(base)):
+        if index not in placed and (field := fields.get(base)):
             late.setdefault(field, []).append((index, base, factor, unit))
     for field, columns in late.items():
         if len(columns) != 1 or any(found.get(name) for name in _LATE_TAKEN[field]):
@@ -3935,14 +3977,78 @@ def standalone_source_auxiliary(source, suffix):
     return refresh_stats(plan)
 
 
-def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, *, standalone_auxiliary=False):
+# The columns a cut last record must still write: without one of them it is no
+# complete transaction. The others only prove that its cells stand in place.
+_ENTRY_FIELDS = ("trade_time", "time_part", "amount", "income_amt", "expense_amt", "direction", "currency", "status",
+                 "self_account", "self_card", "payer_account", "payee_account")
+_PLACED_FIELDS = (*_ENTRY_FIELDS, "balance", "counter_account", "counter_card")
+
+
+def _cell_kind(text):
+    text = unicodedata.normalize("NFKC", text).strip()
+    if re.fullmatch(r"[+-]?[0-9][0-9,]*\.[0-9]+", text):
+        return "decimal"
+    if re.fullmatch(r"[+-]?[0-9][0-9,]*", text):
+        return "digits" if len(text) < 10 else "number"
+    if not text:
+        return "blank"
+    return "time" if _time(text) is not None or table_financial.clock(text) is not None else "text"
+
+
+def _cut_tail(rows, start, candidates, *, ended):
+    """The blank cells the file's last record lost at its end (F84), 0 when it lost more than those.
+
+    A file stripped of its trailing blanks ends in a written cell; else what is
+    missing is blank in every full record too, and each amount column is written.
+    Every entry column is still there and every number, time and flag is written the way the
+    full records above write that column. A file that does not end its last line
+    may have been cut inside a cell: that cell must be as long as theirs.
+    """
+    width = len(rows[start])
+    last = max((number for number, row in enumerate(rows) if any(cell.strip() for cell in row)), default=0)
+    row = rows[last]
+    if last <= start + 1 or not start + 1 <= last or len(row) >= width:
+        return 0
+    entry = {item["index"] for field in _ENTRY_FIELDS for item in candidates.get(field, ()) if "index" in item}
+    placed = {item["index"] for field in _PLACED_FIELDS for item in candidates.get(field, ()) if "index" in item}
+    if not entry or max(entry) >= len(row):
+        return 0
+    full = [other for other in rows[start + 1:last] if len(other) == width and any(cell.strip() for cell in other)]
+    if not row[-1].strip() and (
+            any(cell.strip() for other in full for cell in other[len(row):])
+            or any(not row[item["index"]].strip() for field in ("amount", "income_amt", "expense_amt")
+                   for item in candidates.get(field, ()))):
+        return 0
+    # A cell this record leaves blank moves none beside it, but an amount, direction or own account is never left out.
+    times = {item["index"] for field in ("trade_time", "time_part") for item in candidates.get(field, ()) if "index" in item}
+    stated = (entry - times - {item["index"] for field in ("currency", "status") for item in candidates.get(field, ())
+                               if "index" in item})
+    if times and not any(row[column].strip() for column in times):
+        return 0
+    for column in placed:
+        if column >= len(row) or not row[column].strip() and column not in stated:
+            continue
+        if _cell_kind(row[column]) not in {_cell_kind(other[column]) for other in full}:
+            return 0
+    column = len(row) - 1
+    if not ended and column in placed:
+        def size(cell):
+            return len(cell.rpartition(".")[2]) if _cell_kind(cell) == "decimal" else len(cell.strip())
+        if size(row[column]) not in {size(other[column]) for other in full if other[column].strip()}:
+            return 0
+    return width - len(row)
+
+
+def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, *, standalone_auxiliary=False,
+                       cut_tail=None):
     """Use complete quoted records and recognized column structure as evidence.
 
     ``trimmed_cells`` receives, per 1-based row, the blank cells beyond the
     header width that an ordinary profile ignored. Under the structure reading
     a record of another width between full-width records no longer rejects
     the file (F23): ``misaligned_rows`` receives each one's physical line and
-    original text, and only that record is undecided.
+    original text, and only that record is undecided. ``cut_tail`` receives the
+    last record that lost only blank cells at its end, and their number (F84).
     """
     from . import feedback_import, table_archive
     auxiliary = set(table_archive._AUXILIARY) | set(table_archive._SOURCE_AUXILIARY)
@@ -3959,6 +4065,7 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
                  or profile in ARCHIVE_STRUCTURE_PROFILES and table_structure_reading.active())
     middle = structure and table_structure_reading.active()
     chosen_misaligned = []
+    chosen_cut = {}
     for delimiter in (",", "\t", ";", "|"):
         # Absent separators produce identical quoted records and structure.
         # Keep the first one, including its format choice and safety errors.
@@ -3988,13 +4095,24 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
         # member has already passed quote, field and record safety validation.
         valid = not (auxiliary_rows and header is not None)
         # A width difference anywhere else keeps the existing rule.
-        trimmed, closing, misaligned, last_full = {}, (), [], 0
+        trimmed, closing, misaligned, last_full, cut = {}, (), [], 0, {}
         if structure and header is not None:
             closing = _closing_notes(rows, start)
             if middle:
                 last_full = max((number for number, row in enumerate(rows[start + 1:], start + 2)
                                  if len(row) >= width and not any(cell.strip() for cell in row[width:])
                                  and any(cell.strip() for cell in row)), default=0)
+                if last_full and table_structure_reading.cut_tails_and_twin_headings():
+                    last = max(number for number, row in enumerate(rows, 1) if any(cell.strip() for cell in row))
+                    if last > last_full and last not in closing and len(rows[last - 1]) < width:
+                        lost = _cut_tail(rows, start, _boundary_candidates(rows[start], profile),
+                                         ended=text.endswith(("\n", "\r")))
+                        if lost:
+                            rows[last - 1].extend([""] * lost)
+                            cut[last] = lost
+                        else:
+                            # Its own matter, like one between full records.
+                            last_full = last + 1
         for number, row in enumerate(rows[start + 1:], start + 2):
             if not row or not any(cell.strip() for cell in row):
                 continue
@@ -4023,7 +4141,7 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
             candidate_priority = 2 if recognized else int(max(map(len, rows)) > 1)
             if candidate_priority > priority:
                 choice, priority, ambiguous = (rows, delimiter), candidate_priority, False
-                chosen_trimmed, chosen_misaligned = trimmed, misaligned
+                chosen_trimmed, chosen_misaligned, chosen_cut = trimmed, misaligned, cut
             elif candidate_priority == priority and not ambiguous and rows != choice[0]:
                 ambiguous = True
         # Keep one exact representative, rather than every delimiter matrix
@@ -4041,6 +4159,8 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
         trimmed_cells.update(chosen_trimmed)
     if misaligned_rows is not None and chosen_misaligned:
         misaligned_rows.update(_physical_lines(text, choice[1], chosen_misaligned))
+    if cut_tail is not None:
+        cut_tail.update(chosen_cut)
     return choice
 
 
@@ -4086,13 +4206,15 @@ def _csv(raw, suffix, profile=IDENTITY_PROFILE):
         return [sheet]
     text, encoding = _csv_text(raw)
     if profile in SOURCE_CONTRACT_PROFILES:
-        trimmed, misaligned = {}, {}
-        rows, delimiter = _strict_source_csv(text, profile, trimmed, misaligned)
+        trimmed, misaligned, cut = {}, {}, {}
+        rows, delimiter = _strict_source_csv(text, profile, trimmed, misaligned, cut_tail=cut)
         sheet = {"path": "table.csv", "name": "", "rows": rows, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw), "encoding": encoding, "delimiter": delimiter}
         if trimmed:
             sheet["trimmed_blank_cells"] = trimmed
         if misaligned:
             sheet["misaligned_rows"] = misaligned
+        if cut:
+            sheet["cut_tail"] = cut
         return [sheet]
     choices = []
     for delimiter in ("\t", ",", ";", "|"):
@@ -5469,7 +5591,13 @@ def _value(row, candidate):
     anchors = candidate.get("owner_name_anchor_indices")
     if anchors is not None and not any(index < len(row) and _text(row[index]) for index in anchors):
         return ""
-    return row[candidate["index"]] if candidate["index"] < len(row) else ""
+    index = candidate["index"]
+    if yields := candidate.get("yields"):
+        # F84: this row writes only the other of the two accounts.
+        first, second, other = yields
+        if not _text(row[first] if first < len(row) else "") and _text(row[second] if second < len(row) else ""):
+            index = other
+    return row[index] if index < len(row) else ""
 
 
 def _field(row, candidates, name, issues, *, normalize=None):
@@ -6352,6 +6480,7 @@ def _financial_candidates(row, candidates):
 _TRADE_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 _TRADE_SECOND_CLOCK = re.compile(r"[0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?\Z")
 _TRADE_MINUTE_DATETIME = re.compile(r"[0-9]{4}([-/])[0-9]{1,2}\1[0-9]{1,2}[ T][0-9]{1,2}:[0-9]{2}\Z")
+_WALL_SECONDS = re.compile(r"[0-9]{4}([-/])[0-9]{1,2}\1[0-9]{1,2}[ T][0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?")
 _TRADE_DATED_SECONDS = re.compile(r"(?:[ T][0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?"
                                   r"(?:Z|[+-][0-9]{2}:[0-9]{2})?|^[0-9]{14}|^[0-9]{8} [0-9]{6}|^[0-9]{6})\Z")
 
@@ -6579,8 +6708,49 @@ def _posting_days(row, candidates):
     return days
 
 
+def _twin_times(row, items):
+    """The minute-only cells beside a cell of the same heading written to the second (F84): [(item, its time)]."""
+    if not table_structure_reading.cut_tails_and_twin_headings():
+        return []
+    named = defaultdict(list)
+    for item in items:
+        if "index" in item and not item.get("time_format"):
+            named[_norm(item.get("source_name") or "")].append(item)
+    coarse = []
+    for name, twins in named.items():
+        if not name or len(twins) < 2:
+            continue
+        texts = [(item, _text(_value(row, item))) for item in twins]
+        fine = [text for _item, text in texts if _TRADE_SECOND_CLOCK.fullmatch(text) or _WALL_SECONDS.fullmatch(text)]
+        if len(fine) == 1:
+            coarse += [(item, stamp) for item, text in texts
+                       if _TRADE_MINUTE_DATETIME.fullmatch(text) and (stamp := _time(text)) is not None]
+    return coarse
+
+
+def _without_twins(row, candidates):
+    """Each minute-only twin is its day beside the time written to the second, or nothing where a day is written too."""
+    twins = _twin_times(row, (*candidates.get("trade_time", ()), *candidates.get("time_part", ())))
+    if not twins:
+        return candidates
+    places = {item["index"]: stamp for item, stamp in twins}
+    rest = [item for item in candidates.get("trade_time", ()) if item.get("index") not in places]
+    if not any(_time(_value(row, item)) is not None for item in rest):
+        rest += [{**item, "source_component": stamp.date().isoformat()} for item, stamp in twins]
+    return {**candidates, "trade_time": rest,
+            "time_part": [item for item in candidates.get("time_part", ()) if item.get("index") not in places]}
+
+
+def _twin_time_question(row, candidates, stamp):
+    """The columns that write another time than ``stamp``, which the row counts by, beyond its seconds."""
+    apart = [(item, other) for item, other in _twin_times(row, (*candidates.get("trade_time", ()), *candidates.get("time_part", ())))
+             if other != stamp.replace(second=0, microsecond=0)]
+    return [{"column": item["index"] + 1, "value": _text(_value(row, item))} for item, _other in apart]
+
+
 def _financial_times(row, candidates, issues, *, corroboration_notes=None, compact_dated_clock=False, source_parts=None):
     """Normalize every date/clock candidate before comparing semantic values."""
+    candidates = _without_twins(row, candidates)
     if corroboration_notes is not None:
         corroborated = _corroborate_minute_clock(row, candidates, issues, source_parts=source_parts)
         if corroborated is not None:
@@ -9924,10 +10094,13 @@ def _counter_scope(candidates, headers):
              if item.get("basis") in {"explicit_identity_role", "role_qualified_header", "exact_header_alias"}}
     legacy = {"银行账号": "account", "卡号": "card", "账卡号": "mixed"}
     scope = []
+    pair = _counter_pair([_norm(_text(header)) for header in headers])
     for index, header in enumerate(headers):
         title = _text(header)
         role = counter_instrument_role(_norm(title))
-        if role == "possible" and table_structure_reading.active():
+        if pair and (index in pair or _norm(title) in _COUNTER_PAIR_NAMES):
+            role = "other"
+        elif role == "possible" and table_structure_reading.active():
             # A heading with 账户 and 名 (对方账户名) is a name, not an account;
             # a counterparty-account spelling (对方账户账号) is the account (F21).
             if _account_name_heading(_norm(title)) or any(item["index"] == index and item.get("ordinary_role")
@@ -11874,6 +12047,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             structure_notes = {}
             if index in trimmed_cells:
                 structure_notes["trailing_blank_cells"] = trimmed_cells[index]
+            if index in sheet.get("cut_tail", ()):
+                structure_notes["cut_blank_cells"] = sheet["cut_tail"][index]
             if index in row_groups:
                 # F51: this row and the next one or two are one transaction.
                 row = row_groups[index]["row"]
@@ -12230,6 +12405,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if question := _total_question(row, candidates, page_sums):
                         details[table_structure_reading.TOTAL_QUESTION_FIELD] = json.dumps(
                             question, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                if (structure and result is not None and disposition == "accepted"
+                        and (apart := _twin_time_question(row, candidates, result["trade_time"]))):
+                    details[table_structure_reading.TIME_QUESTION_FIELD] = json.dumps(
+                        apart, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                 if structure and result is not None and (posted := next((
                         item for item in candidates.get("trade_time", ())
                         if item.get("posting_date_only") and _time(_value(row, item)) is not None), None)):
@@ -12585,6 +12764,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if disposition != "accepted":
                 # A row downgraded after its total question was asked is not marked (F75).
                 details.pop(table_structure_reading.TOTAL_QUESTION_FIELD, None)
+                details.pop(table_structure_reading.TIME_QUESTION_FIELD, None)
             if result is not None and _ranked(candidates):
                 # The row's own account and every card it writes, for the balance alert (H2, H-4).
                 accounts, cards = _identity_columns(candidates, "self_account")
@@ -12647,6 +12827,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if not counted and ((not closing and record["disposition"] in ("unresolved", "non_monetary"))
                                     or summable) and index not in page_sums.details:
                     page_sums.details.append(index)
+                if counted and table_structure_reading.TIME_QUESTION_FIELD in details:
+                    marks = plan.setdefault(identity_complement.QUESTION_COUNTS, {})
+                    marks[table_structure_reading.TIME_QUESTION_FIELD] = marks.get(
+                        table_structure_reading.TIME_QUESTION_FIELD, 0) + 1
                 if counted and table_structure_reading.TOTAL_QUESTION_FIELD in details:
                     plan[table_structure_reading.TOTAL_QUESTION_COUNT] = (
                         plan.get(table_structure_reading.TOTAL_QUESTION_COUNT, 0) + 1)
