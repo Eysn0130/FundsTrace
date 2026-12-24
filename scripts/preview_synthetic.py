@@ -266,9 +266,15 @@ def main():
     root = Path(__file__).resolve().parents[1]
     if args.agent_workbench:
         transcript = root / "docs/prototypes/agent-workbench/dsh"
-        if not all((transcript / name).is_file() for name in ("app.js", "app.css", "command-menu.js", "command-menu.css")):
+        if not all((transcript / name).is_file() for name in ("command-menu.js", "command-menu.css")):
             raise SystemExit("Build the Agent preview first: npm --prefix scripts/agent_preview/native-ui ci "
                                "&& npm --prefix scripts/agent_preview/native-ui run build")
+        # The build makes the command menu only. The seeded transcript view (dsh/app.js, dsh/app.css) is no longer
+        # built from the pinned Harness: without files left by an older build, this preview has nothing to show.
+        if not all((transcript / name).is_file() for name in ("app.js", "app.css")):
+            raise SystemExit("The Agent panel preview is not available from this checkout: its transcript view "
+                               "(docs/prototypes/agent-workbench/dsh/app.js, app.css) is no longer built. "
+                               "See the panel in the desktop workbench: npm --prefix desktop run agent-workbench")
 
     if not (root / "frontend/dist/index.html").is_file():
         raise SystemExit("Build frontend first: cd frontend && npm ci && npm run build")
