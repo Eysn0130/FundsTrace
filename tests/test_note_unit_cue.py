@@ -153,3 +153,39 @@ def test_a_posting_without_a_flag_column_scales_no_other(time):
     plain = [row.format(time=f"2026-07-0{day} 10:00:00", note="").replace("20.00", amount) for day, amount in ((1, "30.00"), (2, "50.00"))]
     raw = "\n".join((header, *plain, row.format(time=time, note="本表金额以万元列示"), "")).encode()
     assert amounts(raw)[:2] == amounts("\n".join((header, *plain, "")).encode())
+
+
+# Review of 0a14b355: signed amounts under an own account named above the table; NULL and labelled words are no numbers.
+@pytest.mark.parametrize("header,row", [
+    ("交易时间,交易金额,余额,对方账号,对方户名,摘要,备注", "{time},{amount},70.00,,,取现,{note}"),
+    ("交易时间,交易金额,余额,对方账号,对方户名,交易流水号,摘要,备注", "{time},{amount},70.00,,,,取现,{note}"),
+    ("交易时间,交易金额,交易币种,对方账号,对方户名,摘要,备注", "{time},{amount},CNY,,,取现,{note}"),
+    ("交易时间,收付标志,交易金额,对方账号,备注", "{time},,{amount},,{note}"),
+    ("交易时间,本方账号,交易金额,余额,对方账号,备注", "{time},0018,{amount},70.00,,{note}"),
+    ("交易时间,本方账号,交易金额,余额,对方账号,备注", "{time},{own},{amount},70.00,,{note}")])
+@pytest.mark.parametrize("time", ["2026-07-0{} 10:00:00", "2026-07-0{}", "07/1{}/2026"])
+@pytest.mark.parametrize("note", TABLE_NOTES)
+def test_a_posting_of_a_plain_personal_statement_holds_nothing_by_its_remark(header, row, time, note):
+    def read(last):
+        rows = [row.format(time=time.format(day), amount=amount, note=last if day == 3 else "",
+                           own="" if day == 3 else "6217000000000001001")
+                for day, amount in ((1, "-30.00"), (2, "-50.00"), (3, "-10.00"))]
+        raw = "\n".join(("账号：6217000000000001001", header, *rows, "")).encode()
+        plan = table_import.parse(raw, suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE,
+                                  _structure_reading=True, _amount_sign=True)
+        return [str(row["amount"]) for row in plan["rows"]]
+    assert len(read("")) >= 2 and read(note) == read("")
+
+
+@pytest.mark.parametrize("line", [
+    *(f"合计,{blank},{blank},{blank},{blank},110.00,{blank},{blank},{blank},{blank}" for blank in ("NULL", "null", "N/A", "***")),
+    "打印日期2026-08-01,柜员号0001,网点号0102,,,,,,,", "2026-08-01,柜员0001,网点0102,,,,,,,", "2026-08-01,柜员0001,,,,,,,验证码AB12CD,",
+    "回单编号20260801,验证码AB12,0102网点,,,,,,,"])
+@pytest.mark.parametrize("note", ["金额单位：万元", "本表金额以万元列示"])
+def test_filled_blanks_and_labelled_codes_make_no_posting(line, note):
+    assert not {"30.00", "50.00", "10.00"} & set(amounts(ledger(f"{line},{note}")))
+
+
+def test_a_total_that_may_be_a_payment_holds_nothing_where_the_heading_states_the_unit():
+    raw = ledger("2026-07-04 10:00:00,SYN-BOOK,,,出,20.00,70.00,CNY,,收款合计,金额单位：万元").replace("交易金额".encode(), "交易金额(元)".encode(), 1)
+    assert amounts(raw)[:3] == ["30.00", "50.00", "10.00"]
