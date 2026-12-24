@@ -1794,9 +1794,13 @@ def _journal_changes(case_id, batch_id):
     # Times written beside a zone nobody read place no record of the ledgers they are in (ledger_navigation.zone_unread).
     if (zoned := ledger_navigation.zone_sources(case_id)) and db.q_raw("""select 1 from import_source_operations
             where case_id=? and batch_id=? and source_id in (select unnest(?::varchar[])) limit 1""", [case_id, batch_id, sorted(zoned)]):
-        found.append({**change, "accounts": {row["account"] for row in db.q_raw("""select distinct
-                case when t.direction='target' then f.payee_account else f.payer_account end account
-            from trace_requests t join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id where t.case_id=?""", [case_id])}})
+        traced = [row["account"] for row in db.q_raw("""select case when t.direction='target' then f.payee_account else f.payer_account end account
+            from trace_requests t join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id where t.case_id=?""", [case_id])]
+        if len(traced) > BATCH_STEP_LIMIT:
+            mark_stale(case_id)
+            refresh_later(case_id)
+        else:
+            found.append({**change, "accounts": set(traced)})
     return found
 
 
@@ -1837,19 +1841,20 @@ def _waiting_changed(case_id, batch_id, ties=()):
     undone = balance_chain.reversed_apart(case_id, batch_id=batch_id)
     if not brought and not undone and not ties:
         return 0
-    reached, every, others = [], set(), None
+    reached, every, others, all_undone = [], set(), None, None
     for account, numbers in ledger_navigation.known_numbers(case_id, {step["account"] for step in steps if step["account"]}).items():
         rows, marks = brought, undone
         if named := [tie for tie in ties if tie & numbers]:
             every.add(account)
             numbers = numbers.union(*named)
             others = ledger_navigation.waiting_rows(case_id) if others is None else others
-            rows, marks = [*brought, *others], [*undone, *balance_chain.reversed_apart(case_id)]
+            all_undone = balance_chain.reversed_apart(case_id) if all_undone is None else all_undone
+            rows, marks = [*brought, *others], [*undone, *all_undone]
         rows = [row for row in rows if not row.whole or row.ends & numbers]
         if any(row.clock is None and row.ends & numbers for row in rows):
             every.add(account)
-        own = ledger_navigation.own_digests(case_id, account, numbers) if marks else ()
-        clocks = [*(row.clock for row in rows), *(clock for owner, _, clock, _ in marks if owner is None or owner in own)]
+        own = ledger_navigation.undone_owners(case_id, account, numbers, {owner for owner, *_ in marks}) if marks else ()
+        clocks = [*(row.clock for row in rows), *(clock for owner, _, clock, _ in marks if owner in own)]
         for clock in {clock and clock.replace(hour=0, minute=0, second=0, microsecond=0) for clock in clocks}:
             reached.append({"accounts": {account}, "clock": clock, "own": None, "zoned": False, "waiting": True,
                             "slack": ledger_navigation.WAITING_SLACK + timedelta(days=1)})
