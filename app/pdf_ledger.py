@@ -527,12 +527,12 @@ def _bare_signs(sides, plus, breaks):
     if plus:
         # + and - say the side. Only a ledger that writes both the other way throughout may mean it so.
         return [] if paid and minus_received and not (received or minus_paid or breaks) else paid + minus_received
+    # While every balance closes, only a few can be wrong: many say that a plain amount tells no side here.
+    few = len(paid) < 3 or len(paid) <= len(minus_paid) or 5 * len(paid) <= len(received)
     if minus_received and 0 < len(minus_paid) <= len(minus_received):
-        return minus_received + minus_paid + paid
+        return minus_received + minus_paid + (paid if few or breaks else [])
     if minus_paid:
         # A minus goes out, so a plain amount comes in, unless this column writes most payments plainly.
-        # While every balance closes, only a few can be wrong: many say that a plain amount tells no side here.
-        few = len(paid) < 3 or len(paid) <= len(minus_paid) or 5 * len(paid) <= len(received)
         if few or breaks and (len(paid) <= len(received) or not received):
             return minus_received + paid
         return minus_received + (received if len(received) == 1 or 5 * len(received) <= len(paid) else [])
@@ -667,13 +667,15 @@ def _check(table, rows):
     _settle_breaks(shown, rows)
     _totals(table, rows, columns, breaks)
     # The first row of a chain has no balance above it. It stands when its amount
-    # is written exactly like rows the chain proved.
+    # is written exactly like rows the chain proved. Where plain amounts are read as
+    # paid the column's plain amounts tell no side, and nothing speaks for this one's.
     kinds = {row.kind: row.signed > 0 for row in rows if row.proved and row.signed}
     for key, order in chained.items():
         if order is None or sum(row.proved for row in order) < 2:
             continue
         row = order[0]
-        if not row.proved and row.balance is not None and row.signed and kinds.get(row.kind) == (row.signed > 0):
+        if not row.proved and row.balance is not None and row.signed and kinds.get(row.kind) == (row.signed > 0) and (
+                len(row.kind) == 2 or any(row.kind[2]) or (row.signed > 0) != row.kind[1]):
             row.proved = True
     return shown
 

@@ -109,7 +109,8 @@ _FOREIGN_MONEY = re.compile(r"(?:美元|港币|港元|欧元|日元|英镑|澳�
 _NEW_OWNER = re.compile(rf"^\W*(?:[一二三四五六七八九十\d]{{1,2}}[、.．]\s*)?(?:.{{0,4}}(?:[账帐]\s*号|卡\s*号|户\s*名|储\s*种|币\s*种|货\s*币|介质)"
                         rf"|.{{0,4}}[账帐]\s*户\s*(?:名称|序号|明细)?\s*(?:[:：]|[\w*]*\d)|(?i:account|a/c|card|curr)|.{{0,20}}?{_FOREIGN_MONEY.pattern}|\d[\d* -]{{10,30}}$)")
 # What a page may say anew without naming another ledger: hints, then days, numbers behind their own label and titles.
-_OWNER_WORDS = re.compile(r"定期|活期|储蓄(?!银行)|理财|存款|子户|尾号|姓名|合约|[主副附]卡|附属卡|结算户|资金户|保证金|以下[为是]")
+_OWNER_WORDS = re.compile(r"定期|活期|储蓄(?!银行)|理财|存款|子户|尾号|姓名|合约|[主副附]卡|附属卡|结算户|资金户|保证金|以下[为是]"
+                          r"|(?:以下|下列|本页起|属于|对账单为|明细为).*[户卡]|(?:工资|结算|贷款)账?户|账户\s*[一二三四五六七八九十\d]|第\s*[二三四五六七八九十\d]+\s*(?:个|账)?户")
 _BANK = re.compile(r"[\u3400-\u9fff]{2,10}?(?:银行|信用社|信用联社|农商行)")
 _HINT = re.compile(r"\W*(?:温馨提示|重要提示|提示|说明|声明|注\s*[:：意]|备注|客服|投诉|咨询|谨防|防范|警惕|请(?:您|勿|妥善|核对|及时|注意)|如有|如对|本对账单|本明细|本回单|以下空白|下无正文|https?|www)")
 _NO_OWNER = re.compile(

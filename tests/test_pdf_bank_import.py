@@ -395,7 +395,7 @@ BREAKING = [5000, -3000, 1000, -2000, 7700, -900, 4400, -1250, 3300, -777]
 
 @pytest.mark.parametrize("line", ["卡号：6222020200033334444", "账号 6222020200033334444", "美元账户", "储种：定期", "Account No. 6222020200033334444",
                                   "定期存款", "子户 002", "尾号 4444", "姓名：测试乙", "明细账户二",
-                                  "副卡明细", "说明：以下为定期存款明细", "注：以下为附属卡交易", "定期存款测试银行", "结算户工商银行对账单", "编号：002", "结算户 起止日期：2024-02-01 至 2024-02-28", "开户网点：测试支行 账户 002", "期初余额：5,550.00"])
+                                  "副卡明细", "说明：以下为定期存款明细", "注：以下为附属卡交易", "备注：账户二明细", "提示：以下交易属于李四账户", "定期存款测试银行", "结算户工商银行对账单", "编号：002", "结算户 起止日期：2024-02-01 至 2024-02-28", "开户网点：测试支行 账户 002", "期初余额：5,550.00"])
 @pytest.mark.parametrize("blank", [0, 1])
 def test_a_break_where_the_page_names_another_ledger_holds_the_original(line, blank):
     first, second = chained(BREAKING), chained(BREAKING, start=555_000, first=dt.datetime(2024, 2, 2, 9, 0, 5))
@@ -509,6 +509,17 @@ def test_plain_amounts_beside_few_minuses_never_count_as_paid():
     for row in rows:
         row[1] = row[1].lstrip("+")
     assert set(flows(plan_of(ledger.raw(rows)))) <= set(expected(items))
+
+
+@pytest.mark.parametrize("newest", [False, True])
+def test_a_first_row_is_not_paid_because_plain_amounts_below_are(newest):
+    # Purchases are written plainly and a refund with a minus: nothing says that the wages above them came in.
+    items = chained([800000, -3000, -1250, -9900, -4500, 1990, -700, -8800, -2300, -1500, -640], start=1_000_000)
+    ledger, rows = signed_book(items)
+    for index, row in enumerate(rows):
+        row[1] = ("-" if index == 5 else "") + row[1].lstrip("+-")
+    plan = plan_of(ledger.raw(rows[::-1] if newest else rows))
+    assert sorted(flows(plan)) == [item for item in expected(items)[1:] if item in flows(plan)] and len(flows(plan)) >= 9
 
 
 def test_a_written_plus_never_counts_as_paid():
