@@ -4817,6 +4817,10 @@ def _same_number(left, right):
     return all(_cell_kind(text) in {"decimal", "digits", "number"} for text in (left, right)) and abs(Decimal(left)) == abs(Decimal(right))
 
 
+def _signed_number(text):
+    return Decimal(unicodedata.normalize("NFKC", text).strip().replace(",", ""))
+
+
 def _balance_joins(earlier, later, money, balances):
     """Whose amount the balances of two records in a row differ by: "later", "earlier", "both", "" for neither, None where either writes none.
 
@@ -4850,6 +4854,49 @@ def _whole_last_cell(row, column, above, candidates, *, joined):
         return (joined in {"later", "both"} or bool(joined) and "balance" in fields
                 or all(cents.fullmatch(value) for value in (text, *written)))
     return text in written and not any(value != text and value.startswith(text) for value in written)
+
+
+def _broken_off(rows, start, last, candidates):
+    """"hold", "cell" or "" of the last cell of a file without a last line end whose last record has every cell.
+
+    Most such files are whole. A cell is broken off where it shows: a sum with fewer decimals than all above it, or one
+    the balances write longer; a number that begins a longer one of its column. The row waits where its amount or its
+    own account is broken, and counts without the cell elsewhere. What the balances prove stands."""
+    row, column = rows[last], len(rows[start]) - 1
+    text = unicodedata.normalize("NFKC", row[column]).strip().replace(",", "")
+    fields = {field for field, items in candidates.items() for item in items if item.get("index") == column}
+    above = [other for other in rows[start + 1:last] if len(other) > column and other[column].strip()
+             and _cell_kind(other[column]) in {"decimal", "digits", "number"}]
+    money = {"amount", "income_amt", "expense_amt"}
+    if not text or not above:
+        return ""
+    if fields & (money | {"balance"}):
+        def value(cells, *names):
+            texts = [cells[item["index"]] for name in names for item in candidates.get(name, ())
+                     if "index" in item and item["index"] < len(cells) and cells[item["index"]].strip()]
+            return _signed_number(texts[0]) if len(texts) == 1 and _cell_kind(texts[0]) in {"decimal", "digits", "number"} else None
+        # The sums the balances of the row above make this cell: the step of an amount, either side of a balance.
+        before, after, amount = value(above[-1], "balance"), value(row, "balance"), value(row, *money)
+        if "balance" in fields:
+            made = [before + amount, before - amount] if before is not None and amount is not None else []
+        else:
+            made = [abs(after - before)] if before is not None and after is not None else []
+        try:
+            written = Decimal(text)
+        except DecimalException:
+            written = None
+        if written is not None and (written in made or "balance" not in fields and abs(written) in made):
+            return ""
+        places = {len(other[column].strip().partition(".")[2]) for other in above}
+        if len(places) == 1 and len(text.partition(".")[2]) < min(places) or any(
+                format(sum_, "f").lstrip("-").startswith(text.lstrip("-")) for sum_ in made if sum_):
+            return "cell" if "balance" in fields else "hold"
+        return ""
+    owns, others = {"self_account", "self_card"}, {side + kind for side in ("counter", "payer", "payee") for kind in ("_account", "_card")}
+    if fields & (owns | others) and text.isdigit() and any(
+            other[column].strip() != text and other[column].strip().startswith(text) for other in above):
+        return "cell" if not fields & owns else "hold"
+    return ""
 
 
 def _last_region(rows, start, last, candidates, profile):
@@ -4990,7 +5037,7 @@ def _cut_blanks(row, headings, full, entries, candidates, *, ended, note=False):
     kinds = [{_cell_kind(text) for text in texts} for texts in above]
     if note and (lost & counting or split and (
             sum(bool(row[column].strip()) for column in amounts if column <= end) != 1
-            or any(not cell.strip() and "blank" not in kinds[column] for column, cell in enumerate(row)))
+            or any(not cell.strip() and "blank" not in kinds[column] for column, cell in enumerate(row[:max(counting)])))
             or any(_cell_kind(row[column].strip()) not in kinds[column] for column in balances if column <= end)):
         return None
     for column, cell in enumerate(map(str.strip, () if whole else row)):
@@ -5021,10 +5068,20 @@ def _cut_blanks(row, headings, full, entries, candidates, *, ended, note=False):
             if right <= {"blank"}:
                 if not headings[column + 1].strip() and not (note and kind == "blank"):
                     return False   # A column without a name or a value holds nothing.
+            elif note and (kind == "blank" or kind not in kinds[column]):
+                continue  # Written so in neither place, it does not tell which is its own.
             elif kind not in right and not (kind in numeric and right & numeric and (kind != "decimal" or "decimal" in right)):
                 return False
         return True
-    goes_on = any(_balance_joins(entries[-1], row, amounts, [balance]) for balance in balances if balance <= end)
+    joins = {_balance_joins(entries[-1], row, amounts, [balance]) for balance in balances if balance <= end}
+    goes_on = any(joins)
+    if note and split and joins == {"later"}:
+        # A balance that rises by what stands under the money out, or falls by the money in, stands beside its place.
+        [balance] = [column for column in balances if column <= end]
+        rises = _signed_number(row[balance]) > _signed_number(entries[-1][balance])
+        side = next(column for column in amounts if column <= end and row[column].strip())
+        if rises != (side in columns("income_amt")) and _signed_number(row[side]) > 0:
+            return None
     if not whole and (note or not goes_on) and moves(max(column for column in counting if column <= end)) or any(
             not whole and row[column].strip() not in above[column] and moves(column) for column in sides if column <= end):
         return None
@@ -5337,6 +5394,11 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
                         cut[last] = lost, untaken, doubts
                         # Else its own matter; and so are short records before it.
                         last_full = max(last_full, last + 1)
+                    elif (last > start + 2 and last == len(rows) and len(rows[last - 1]) == width and not text.endswith(("\n", "\r"))
+                          and table_structure_reading.exported_codes()):
+                        region, found = _last_region(rows, start, last - 1, _boundary_candidates(rows[start], profile), profile)
+                        if broken := _broken_off(rows, region, last - 1, found) if len(rows[region]) == width else "":
+                            cut[last] = 0, {width - 1: "cut"} if broken == "cell" else {}, ("cell",) if broken == "cell" else ()
         for number, row in enumerate(rows[start + 1:], start + 2):
             if not row or not any(cell.strip() for cell in row):
                 continue
@@ -14577,7 +14639,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 disposition, reason = "unresolved", CSV_TAIL_INCOMPLETE_REASON
                 details.update(financial_effect="undetermined", validation_issues=reason,
                                reason=f"本行缺少第 {len(row) + 1} 至 {len(headers)} 列原格。请核对原表。")
-            elif len(row) != len(headers) and not (
+            elif (len(row) != len(headers) or lost_cells == 0 and not doubts) and not (
                     profile in CSV_TAIL_FINANCIAL_PROFILES and len(row) == sheet["present_tail_width"]):
                 disposition, reason = "unresolved", "row_width"
                 details["financial_effect"] = "undetermined"
@@ -14586,6 +14648,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                          f"表头有 {len(headers)} 格，不能唯一并回，原文可查，待核后办理。")
                 if profile in CSV_DIRECT_ORIGINAL_PROFILES:
                     details["reason"] = f"本行有 {len(row)} 个实有原格，原表头有 {len(headers)} 格。缺哪列待核，按原位置保存。"
+                if len(row) == len(headers):
+                    details["reason"] = "文件末尾没有换行，最后一格看得出没有写完，原文可查，待核后办理。"
                 if _shifted(row, candidates):
                     details["reason"] = _SHIFT_REASON
                     details[table_structure_reading.TAIL_QUESTION_FIELD] = json.dumps(

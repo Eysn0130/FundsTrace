@@ -1191,3 +1191,72 @@ def test_a_last_column_never_written_before_may_be_cut(name):
     plan = table_import.parse("\r\n".join("\t".join(row) for row in rows).encode(), suffix=".tsv",
                               _auto_event_profile=True, _structure_reading=True, _amount_sign=True)
     assert len(plan["rows"]) >= 2 and all(str(row["amount"]) in {"50.00", "20.00", "10.00"} for row in plan["rows"])
+
+
+@pytest.mark.parametrize("head,rows", [
+    (["交易时间", "本方账号", "余额", "支出金额", "收入金额", "对方户名", "摘要", "备注"],
+     [["110.00", "", "50.00", "乙行", "转账", "x"], ["90.00", "20.00", "", "乙行", "转账", "x"], ["120.30", "30.30", "", "结息"]]),
+    (["交易时间", "本方账号", "收付标志", "交易金额", "余额", "手续费", "对方账号", "对方户名", "摘要", "备注"],
+     [["贷", "50.00", "110.00", "0.00", "20010000000000000026", "乙", "转账", "货款"],
+      ["借", "20.00", "90.00", "0.00", "20010000000000000026", "乙", "转账", "货款"], ["贷", "120.30", "0.00", "", "", "结息"]])])
+def test_interest_without_a_counterparty_does_not_hide_a_missing_cell(head, rows):
+    lines = [head, *([f"2024-01-0{day} 10:00:00", OWN, *row] for day, row in enumerate(rows, 3))]
+    plan = table_import.parse(("\r\n".join(map("\t".join, lines)) + "\r\n").encode(), suffix=".tsv",
+                              _auto_event_profile=True, _structure_reading=True, _amount_sign=True)
+    assert _last(plan)[1] is None
+
+
+def _open_end(head, rows):
+    plan = table_import.parse("\r\n".join(",".join(row) for row in (head, *rows)).encode(), suffix=".csv",
+                              _auto_event_profile=True, _structure_reading=True, _amount_sign=True)
+    record, row = _last(plan)
+    return row, table_structure_reading.TAIL_QUESTION_FIELD in record["details"]
+
+
+@pytest.mark.parametrize("last,amount,asked", [
+    ("10.00", "10.00", False), ("10", None, True), ("10.0", None, True), ("1", None, True)])
+@pytest.mark.parametrize("balance", ["500.00", ""])
+def test_an_amount_broken_off_at_the_end_of_the_file_waits(last, amount, asked, balance):
+    head = ["交易时间", "本方账号", "余额", "收付标志", "交易金额"]
+    line = lambda day, balance, flag, money: [f"2024-01-0{day} 10:00:00", OWN, balance, flag, money]
+    row, question = _open_end(head, [line(3, "110.00", "贷", "50.00"), line(4, "90.00", "借", "20.00"), line(5, balance, "借", last)])
+    assert (row and str(row["amount"]), question) == (amount, asked)
+
+
+def test_what_the_balances_prove_is_not_broken_off():
+    head = ["交易时间", "本方账号", "余额", "收付标志", "交易金额"]
+    line = lambda day, balance, flag, money: [f"2024-01-0{day} 10:00:00", OWN, balance, flag, money]
+    rows = [line(3, "110.00", "贷", "50.00"), line(4, "90.00", "借", "20.00")]
+    row, question = _open_end(head, [*rows, line(5, "80.00", "借", "10")])
+    assert (str(row["amount"]), question) == ("10", False) or row["amount"] == 10 and not question
+    # Whole sums: the balances write this one longer.
+    rows = [line(3, "110", "贷", "50"), line(4, "90", "借", "20")]
+    assert _open_end(head, [*rows, line(5, "60", "借", "3")]) == (None, True)
+    assert _open_end(head, [*rows, line(5, "60", "借", "30")])[0]["amount"] == 30
+    assert _open_end(head, [*rows, line(5, "300", "借", "7")])[0]["amount"] == 7
+
+
+@pytest.mark.parametrize("last,kept,asked", [("80.00", "80.00", False), ("80", "80", False), ("8", None, True), ("500", None, True), ("500.00", "500.00", False)])
+def test_a_balance_broken_off_is_left_out_and_the_row_counts(last, kept, asked):
+    head = ["交易时间", "本方账号", "收付标志", "交易金额", "余额"]
+    line = lambda day, flag, money, balance: [f"2024-01-0{day} 10:00:00", OWN, flag, money, balance]
+    row, question = _open_end(head, [line(3, "贷", "50.00", "110.00"), line(4, "借", "20.00", "90.00"), line(5, "借", "10.00", last)])
+    assert row["amount"] == 10 and row["payer_account"] == OWN and question == asked
+    assert row["balance"] is None if kept is None else float(row["balance"]) == float(kept)
+
+
+@pytest.mark.parametrize("last,counted,asked", [(OWN, True, False), (OWN[:9], False, True), ("30010000000000000099", True, False)])
+def test_an_own_account_broken_off_waits(last, counted, asked):
+    head = ["交易时间", "收付标志", "交易金额", "余额", "本方账号"]
+    line = lambda day, flag, money, balance, own: [f"2024-01-0{day} 10:00:00", flag, money, balance, own]
+    row, question = _open_end(head, [line(3, "贷", "50.00", "110.00", OWN), line(4, "借", "20.00", "90.00", OWN), line(5, "借", "10.00", "80.00", last)])
+    assert (bool(row), question) == (counted, asked)
+
+
+@pytest.mark.parametrize("last,taken,asked", [("20010000000000000026", "20010000000000000026", False), ("2001000000", "", True), ("95588", "95588", False)])
+def test_a_counterparty_broken_off_is_left_out(last, taken, asked):
+    head = ["交易时间", "本方账号", "收付标志", "交易金额", "余额", "对方账号"]
+    line = lambda day, flag, money, balance, party: [f"2024-01-0{day} 10:00:00", OWN, flag, money, balance, party]
+    row, question = _open_end(head, [line(3, "贷", "50.00", "110.00", "20010000000000000026"), line(4, "借", "20.00", "90.00", "20010000000000000026"),
+                                     line(5, "借", "10.00", "80.00", last)])
+    assert (row["payee_account"], question) == (taken, asked)

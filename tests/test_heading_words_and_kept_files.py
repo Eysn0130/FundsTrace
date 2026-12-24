@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from app import source_ledger, table_mapping
+from app import source_ledger, table_amount_sign, table_mapping
 from app import importer, table_import
 from test_amount_direction_rules import A, B, C, _csv, _import, _money_flows
 from test_exported_codes import REPORT, _read
@@ -91,3 +91,22 @@ def test_a_row_whose_flag_vouches_for_nothing_counts_without_evidence(client, ma
     cid = make_case("只扣一行")
     _, job = _import(client, cid, "codes.csv", _csv(REPORT, _report_rows()))
     assert job["result"]["ok"] == 2
+
+
+@pytest.mark.parametrize("head", [
+    "交易日期,帐号,对方帐号,交易金额,余额,币种,摘要", "交易日期,帐号,对方帐号,交易金额,币种,摘要", "交易日期,帐号,借贷标志,交易金额,余额,币种",
+    "交易日期,帐号,借贷标志,交易金额,币种", "交易日期,付款帐号,付款户名,收款帐号,收款户名,交易金额,币种", "交易日期,付款户名,收款户名,交易金额,币种",
+    "交易日期,客户帐号,对方帐号,交易金额,余额,币种", "交易日期,对方帐号,对方户名,交易金额,余额,币种", "交易日期,卡号,交易金额,余额,币种"])
+@pytest.mark.parametrize("balances", [("100.00", "90.00", "80.00"), ("100.00", "100.00", "100.00"), ("", "", "")])
+def test_a_row_that_counts_says_which_way_the_money_went_or_asks(head, balances):
+    names = head.split(",")
+    values = {"帐号": "20010000000000000018", "客户帐号": "20010000000000000018", "卡号": "20010000000000000018",
+              "对方帐号": "20010000000000000026", "对方户名": "乙", "付款户名": "甲", "收款户名": "乙", "交易金额": "10.00", "币种": "001"}
+    rows = [[{**values, "交易日期": f"2024-01-0{day}", "余额": balance}.get(name, "") for name in names]
+            for day, balance in enumerate(balances, 3)]
+    plan = table_import.parse("\n".join(map(",".join, [names, *rows])).encode(), suffix=".csv", _auto_event_profile=True,
+                              _structure_reading=True, _amount_sign=True)
+    details = {record["record_no"]: record["details"] for record in plan["records"]}
+    for row in plan["rows"]:
+        assert (row["self_account"] and row["self_account"] in (row["payer_account"], row["payee_account"])
+                or table_amount_sign.QUESTION in details[row["_source_row"]])
