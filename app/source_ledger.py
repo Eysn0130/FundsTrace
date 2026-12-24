@@ -903,23 +903,39 @@ def decorate(case_id, rows):
 _PROJECTED = re.compile(r"account|bank|card|counter|resolution|own_transfer")
 
 
-def visible_selection(where):
-    """The records of ``effective_visible_flows as flows`` that meet ``where``, for a reader of their own columns only.
+def visible_selection(case_id, where, params):
+    """The records of ``effective_visible_flows as flows`` that meet ``where``, for a reader of their own columns only:
+    their SQL, its parameters, and how their totals are read (funds_projection.Financial): from the financial
+    records that meet the filter without the counterparty only the source ledger states.
 
     Unless the filter reads a projected column, the projection is not joined: its lookups hold a row per
-    record, which a large case cannot afford once per page."""
-    view = "effective_visible_flows" if _PROJECTED.search(where) else "source_visible_flows"
-    return f"select * from {view} as flows where {where}"
-
-
-def financial_selection(case_id, where):
-    """How the totals of ``visible_selection(where)`` are read: from the financial records that meet the filter
-    without the counterparty only the source ledger states."""
-    stated = re.sub(r"\b(?:flows\.)?source_counter_(?:account|name|bank|id)\b", "''", where)
-    view = "effective_flows" if _PROJECTED.search(where) else "source_effective_flows"
+    record, which a large case cannot afford once per page. Where it does, the projection is asked beforehand,
+    once and in parts, which records meet it; the listing is then read from the records by their ids."""
+    from . import scoped_flows
     from .funds_projection import Financial
-    return Financial(f"select * from {view} as flows where {stated}", stated if stated != where else None,
-        "select * from case_source_effective_flows(?) where id in (select unnest(?::bigint[]))", [case_id])
+    case, stated = int(case_id), re.sub(r"\b(?:flows\.)?source_counter_(?:account|name|bank|id)\b", "''", where)
+    if not _PROJECTED.search(where):
+        return f"select * from source_visible_flows as flows where {where}", params, Financial(
+            f"select * from source_effective_flows as flows where {stated}", None,
+            "select * from case_source_effective_flows(?) where id in (select unnest(?::bigint[]))", [case])
+    differs = stated != where
+    found = scoped_flows.found(case, f"""select string_agg(id,',') filter (where counted) counted,string_agg(id,',') filter (where not counted) aside
+        from (select id,{f"coalesce(({stated}),false)" if differs else "true"} counted from {{flows}} as flows where {where})""",
+        [*(params if differs else ()), *params])
+    counted, aside = (scoped_flows.listed(part[name] for part in found) for name in ("counted", "aside"))
+    # Both lists for both readings of the listing's parameters: what is listed, and what of it is counted.
+    return (f"""select * from flows where case_id={case}
+            and id in (select unnest(?::bigint[]) union all select unnest(?::bigint[]))""", [counted, aside], Financial(
+        f"""select * from {db.case_source_flows(case)}
+            where id in (select unnest(?::bigint[])) and id not in (select unnest(?::bigint[]))""", None,
+        """select * from case_source_effective_flows(?)
+            where id in (select unnest(?::bigint[])) and id in (select unnest(?::bigint[]))""", [case, counted]))
+
+
+def any_zoned(case_id, where, params):
+    """Whether a record that meets the filter states its time with an offset."""
+    chosen, chosen_params, _ = visible_selection(case_id, where, params)
+    return bool(db.q_raw(f"select 1 from ({chosen}) where trade_time_utc is not null limit 1", chosen_params))
 
 
 # Also excludes positive, unoriented source observations from the legacy

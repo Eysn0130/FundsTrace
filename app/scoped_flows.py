@@ -31,6 +31,8 @@ from . import source_ledger
 # Reading records alone finds them first and then looks each table up for them: past this share of the case,
 # reading the case whole costs no more.
 LARGEST_SHARE = 1 / 3
+# A question about the computed names of every record is put to so many records at a time (``found``).
+LARGEST_PART = 600_000
 
 
 def _listed(accounts):
@@ -71,6 +73,34 @@ def of_written(case_id, accounts):
     if whole := _whole(case_id, accounts, "effective_flows"):
         return f"(select * from {whole})"
     return f"effective_flows_written({int(case_id)},{_listed(accounts)})"
+
+
+def found(case_id, query, params, view="effective_visible_flows"):
+    """The rows of ``query`` over every record of the case, one part of the case after another: ``{flows}`` in it
+    stands for the rows of ``view`` of the part.
+
+    Projecting all records of a large case at once holds most of the interactive budget, however few of them
+    are wanted. What a record states does not depend on the others, so neither does which part it is found in."""
+    from . import db
+    case = int(case_id)
+    [records] = db.q_raw("select count(*) n from flows where case_id=?", [case])
+    if records["n"] <= LARGEST_PART:
+        whole = db.case_flows(case) if view == "effective_flows" else f"(select * from {view} where case_id={case})"
+        return db.q_raw(query.replace("{flows}", whole), params)
+    rows = []
+    for part in db.q_raw(f"""select min(id) first,max(id) last from (
+            select id,ntile({-(-records["n"] // LARGEST_PART)}) over (order by id) part from flows where case_id=?)
+            group by part order by part""", [case]):
+        ids = f"(select list(id) from flows where case_id={case} and id between {part['first']} and {part['last']})"
+        rows += db.q_raw(query.replace("{flows}", f"{view}_among({case},{ids})"), params)
+    return rows
+
+
+def listed(parts):
+    """One parameter for ``unnest(?::bigint[])`` from the comma-separated ids that ``found`` read, part by part.
+
+    As text: of a million ids it takes the engine a tenth of the time to write and Python none to hold."""
+    return "[" + ",".join(filter(None, parts)) + "]"
 
 
 # What the projection reads, by its text in db.py, and the few rows of it that the wanted records need.

@@ -504,12 +504,8 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
     def like(v):
         return f"%{v.strip()}%"
 
-    if account_exact and account.startswith(counterparty.LEAF_PREFIX):
-        # A canvas's counterparty known by name only: the records its leaf stands for, under its own account alone.
-        conds.append(f"""id in (select f.id from ({counterparty.leaf_source("select * from effective_flows where case_id=?")}) f
-            where f.payer_account=? or f.payee_account=?)""")
-        params += [case_id, account, account]
-    elif account.strip():
+    leaf = account_exact and account.startswith(counterparty.LEAF_PREFIX)
+    if account.strip() and not leaf:
         entities = entity_condition(("payer_account", "payee_account", "self_account"), "{} ilike ?", like(account), case_id)
         conds.append("(payer_account = ? or payee_account = ? or self_account = ? or raw_self_account = ?)" if account_exact else """(payer_account ilike ? or payee_account ilike ? or self_account ilike ? or raw_self_account ilike ? or payer_display_account ilike ? or payee_display_account ilike ?
             or id in (select c.flow_id from flow_source_card_aliases c where c.case_id=? and c.own_card ilike ?)
@@ -577,20 +573,26 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             _require_canvas(case_id, canvas_id)
             canvas = {"case_id": case_id, "canvas_id": canvas_id,
                       "membership_digest": trace_review.canvas_membership(case_id, canvas_id)}
-        if time_filter_basis == "utc" and not db.q_raw(
-                "select 1 from effective_visible_flows as flows where " + " and ".join(conds) + " and trade_time_utc is not null limit 1", params):
+        from . import funds_projection, scoped_flows, source_ledger
+        if leaf:
+            # A canvas's counterparty known by name only: the records its leaf stands for, under its own account alone.
+            found = scoped_flows.found(case_id, f"""select string_agg(f.id,',') ids from ({counterparty.leaf_source("select * from {flows}")}) f
+                where f.payer_account=? or f.payee_account=?""", [account] * 2, view="effective_flows")
+            conds.append("id in (select unnest(?::bigint[]))")
+            params.append(scoped_flows.listed(part["ids"] for part in found))
+        if time_filter_basis == "utc" and not source_ledger.any_zoned(case_id, " and ".join(conds), params):
             raise HTTPException(422, {"code": "time_basis_incomparable", "message": "当前范围没有可与UTC窗口比较的显式时区记录"})
         if time_clause:
             conds.append(time_clause)
             params.extend(time_params)
         where = " and ".join(conds)
         # Keep identity filters bound to this case and committed snapshot.
-        from . import funds_projection, source_ledger
         if granularity not in {"events", "observations"}:
             raise HTTPException(422, "无效的明细粒度")
+        chosen, chosen_params, financial = source_ledger.visible_selection(case_id, where, params)
         listing = funds_projection.ledger_page(
-            source_ledger.visible_selection(where), params, size, (page - 1) * size,
-            payload=("select * from visible_flow_rows(?,?::bigint[])", [case_id]), observations=granularity == "observations", financial=source_ledger.financial_selection(case_id, where))
+            chosen, chosen_params, size, (page - 1) * size,
+            payload=("select * from visible_flow_rows(?,?::bigint[])", [case_id]), observations=granularity == "observations", financial=financial)
         # Match db.q's legacy wire conversion after the bounded raw lookup.
         rows = listing.rows
         for row in rows:
