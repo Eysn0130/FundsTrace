@@ -465,7 +465,7 @@ def _proven(case_id, account, anchor, direction):
     if not known or transaction_time.clock(anchor) is None:
         return {**pending("order_unknown"), "note": OTHER_LEDGER}
     # What stands before or after the anchor rests on clocks of one zone.
-    if zone_unread(case_id, account):
+    if zone_unread(case_id, account, anchor):
         return pending("order_unknown")
     anchor = {**anchor, "trade_time": transaction_time.text(transaction_time.clock(anchor))}
     at = transaction_time.clock(anchor)
@@ -1058,30 +1058,22 @@ def undone_between(case_id, account, currency, low, high):
     return bool(owners) and bool(undone_owners(case_id, account, own_numbers(case_id, account), owners))
 
 
-def zone_sources(case_id):
-    """The sources of the case that write a time zone in a column of its own, which no import reads into the times.
-    Their headings are kept with the import: a case restored from a package has none to read."""
-    from . import table_import
-    from .services.trace_group_evidence import _CLOCK_COLUMNS
-    found = set()
-    for row in db.q_raw("""select import_id,columns_json,json_extract(result_json,'$.table_summary.documents') documents
-            from import_sessions where case_id=?""", [case_id]):
-        documents = json.loads(row["documents"] or "[]")
-        headings = [name for item in documents for name in item.get("columns") or ()] if documents else json.loads(row["columns_json"] or "[]")
-        if any(table_import._norm(name) in _CLOCK_COLUMNS for name in headings):
-            found.add(row["import_id"])
-    return found
-
-
-def zone_unread(case_id, account):
-    """Whether any ledger states of the account a bare time whose zone its source writes apart (``zone_sources``): the
-    anchor, its window and what bars it are placed by the clocks of all of them, and by such a one nothing is."""
-    sources = _once(("zones", case_id), lambda: zone_sources(case_id))
-    return bool(sources) and _once(("zone unread", case_id, account), lambda: bool(db.q_raw(
-        f"""select 1 from {_flows(case_id, account)} f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
-            where f.case_id=? and (f.self_account=? or f.payer_account=? or f.payee_account=?)
-              and f.trade_time_utc is null and s.source_id in (select unnest(?::varchar[])) limit 1""",
-        [case_id, account, account, account, sorted(sources)])))
+def zone_unread(case_id, account, anchor):
+    """Whether a file with a record any ledger states of the account, or with the anchor, may state a time zone that no
+    import read into its times (``trace_group_evidence.zoned_members``), and one of the two is a bare time: the anchor,
+    its window and what bars it are placed by the clocks of all of them, and by such a one nothing is. The headings are
+    kept with the import: a case restored from a package has none to read."""
+    from .services import trace_group_evidence
+    zoned = _once(("zones", case_id), lambda: trace_group_evidence.zoned_members(case_id))
+    if not zoned:
+        return False
+    found = db.q_raw(f"""select distinct s.source_id,r.member_path from {_flows(case_id, account, ids=[anchor["id"]])} f
+        join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+        join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+        where f.case_id=? and (f.self_account=? or f.payer_account=? or f.payee_account=? or f.id=?)
+          and (f.trade_time_utc is null or ?)""",
+                     [case_id, account, account, account, anchor["id"], anchor.get("trade_time_utc") is None])
+    return any({(row["source_id"], row["member_path"]), (row["source_id"], None)} & zoned for row in found)
 
 
 def _untimed(case_id, account, currency, amount=None):

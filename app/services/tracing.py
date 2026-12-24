@@ -43,7 +43,9 @@ BATCH_STEP_LIMIT = 10
 # v20: credits of the inflow's own time, and debits of the next credit's, stand where that ledger's balances place them.
 # v21: of payments and receipts only counted as one group, none is read as another's other side.
 # v22: what another ledger books is read from the account's own record of it, or not at all.
-TRACE_POLICY = "trace-window-v22"
+# v23: where a heading states a time zone nobody read, neither shares within one file nor an equal amount or run
+# is settled by the written clocks.
+TRACE_POLICY = "trace-window-v23"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -1495,7 +1497,8 @@ def _reachable(case_id, requests, changed, gone):
     without one) and the reverse-uniqueness range (to the nearest record of
     the other kind certainly beyond the anchor), on the account's own ledger,
     in whole days. Only a changed record of the account inside that, a drawn
-    or judged record that is gone, or a record with no time, can change it.
+    or judged record that is gone, or a record with no time, can change it,
+    unless a file of the case states a time zone nobody read: then any changed record of the account can.
     A destination whose window has records at one time at either end reads the
     whole ledger: its balances place them.
     A step that the account's whole ledger answers, or may (``_routed``), any record of the account can change."""
@@ -1507,6 +1510,9 @@ def _reachable(case_id, requests, changed, gone):
     routed = {(row["canvas_id"], row["anchor_id"], "target") for row in _routed(case_id)} if requests else set()
     reading = ledger_navigation.PROOF_WINDOW + 1
     ledgers, found, beyond = {}, [], []
+    # Where a file states a zone nobody read, no clock says how far a change is from a step.
+    from .trace_group_evidence import zoned_members
+    unread = bool(requests and zoned_members(case_id))
     # The other records of the anchor's own payment bound no window (ledger_navigation._NOT_THE_ANCHOR).
     own_payment, ids = {}, [case_id, case_id, sorted({request["anchor_id"] for request, _, _ in requests})]
     for row in db.q(f"""select a.flow_id anchor_id,m.flow_id from {ledger_navigation.SAME_PAYMENT} a join {ledger_navigation.SAME_PAYMENT} m
@@ -1641,6 +1647,8 @@ def _reachable(case_id, requests, changed, gone):
             place.append((request, anchor, account))
         elif answered:
             beyond.append((request, anchor, account))
+        elif unread:
+            found.append((request, anchor, account))
     return found, beyond
 
 
@@ -1792,6 +1800,7 @@ def _journal_changes(case_id, batch_id):
     invalidate a route even if the same observations and displayed endpoints survive."""
     if batch_id is None or not db.q_raw("select 1 from trace_requests where case_id=? limit 1", [case_id]):
         return []
+    from .trace_group_evidence import zoned_members
     change = {"clock": None, "own": None, "zoned": False}
     found = [{**change, "accounts": accounts}] if (accounts := _statement_accounts(case_id, batch_id)) else []
     if db.q_raw("""select 1 from import_records r join import_source_operations o
@@ -1800,7 +1809,7 @@ def _journal_changes(case_id, batch_id):
                  or r.disposition='removed' and r.reason_code='flow_deleted') limit 1""", [case_id, batch_id]):
         found += _on_whole_ledgers(case_id)
     # Times written beside a zone nobody read place no record of the ledgers they are in (ledger_navigation.zone_unread).
-    if (zoned := ledger_navigation.zone_sources(case_id)) and db.q_raw("""select 1 from import_source_operations
+    if (zoned := {source for source, _ in zoned_members(case_id)}) and db.q_raw("""select 1 from import_source_operations
             where case_id=? and batch_id=? and source_id in (select unnest(?::varchar[])) limit 1""", [case_id, batch_id, sorted(zoned)]):
         traced = [row["account"] for row in db.q_raw("""select case when t.direction='target' then f.payee_account else f.payer_account end account
             from trace_requests t join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id where t.case_id=?""", [case_id])]

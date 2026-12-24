@@ -1167,7 +1167,7 @@ def _recorded_destination_in_source(case_id, own, rows, *, allow_absence, source
         return {}
     header = [cell["value"] for cell in physical[1]]
     headings = [table_import._norm(value) for value in header]
-    if any(value in trace_group_evidence._CLOCK_COLUMNS for value in headings):
+    if any(map(trace_group_evidence.names_a_zone, header)):
         return {}
     candidates = table_import._candidates(header, profile)
     if source_navigation:
