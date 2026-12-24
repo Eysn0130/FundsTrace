@@ -515,24 +515,85 @@ def test_an_account_main_again_catches_up_with_what_came_meanwhile(client, make_
     assert tracing.refresh(cid) and _kept(client, cid, anchor) == found
 
 
-@pytest.mark.parametrize("opening,limit", [(900, 10), (-100, 10), (900, 0)], ids=["bounded", "drawn", "past the limit"])
+def _sealed(opening):
+    """``_unnamed`` with a payment before it, and a receipt and a payment after: no window of the step has an open end."""
+    head, first, *step = _unnamed(opening=opening).decode().splitlines(keepends=True)
+    before, *after = [line for line in ledger(opening, ("2026-04-30 10:00:00", E, "出", "1.00"), ("2026-05-03 09:00:00", B, "进", "5.00"),
+                                              ("2026-05-03 10:00:00", D, "出", "1.50")).decode().splitlines(keepends=True)[2:]]
+    lines, balance = [head, first, before, *step, *after], opening
+    for number, line in enumerate(lines[1:], 1):
+        cells = line.split(",")
+        balance += (1 if cells[5] == "进" else -1) * int(cells[6].replace(".", ""))
+        lines[number] = ",".join([*cells[:8], f"{balance // 100}.{balance % 100:02d}", cells[9]])
+    return "".join(lines).encode()
+
+
+FAR = ("2026-09-01 10:30:00", E, "进", "2.00")
+
+
+@pytest.mark.parametrize("opening,limit", [(1000, 10), (0, 10), (1000, 0)], ids=["bounded", "drawn", "past the limit"])
 def test_a_record_of_the_account_far_from_the_step_decides_it_again(client, make_case, monkeypatch, opening, limit):
     """The shares rest on the account's whole ledger. A record months later in another file, of no balance, leaves
     no one file that prints it: the step says so at once, or once the refresh it is left to is done."""
     from app.services import tracing
-    cid, ids, _ = _case(client, make_case, _unnamed(opening=opening))
+    cid, ids, _ = _case(client, make_case, _sealed(opening))
     anchor = ids[B, A, "100.03"]
     paid = set(map(int, trace(client, cid, anchor)["picked_ids"]))
     before = _kept(client, cid, anchor)
-    assert before == ([], paid) and len(paid) == (0 if opening > 0 else 2)
+    assert before == ([], paid) and len(paid) == (0 if opening else 2)
     monkeypatch.setattr(tracing, "BATCH_STEP_LIMIT", limit)
-    later = imported(client, cid, statement(A, ("2026-09-01 10:30:00", E, "进", "2.00")), "later.csv")["result"]
-    for found in ((["no_exact_amount"], set()), before):
-        assert not limit or not graph(client, cid)["trace_stale"]
-        tracing.refresh(cid)
-        assert _kept(client, cid, anchor) == found and not graph(client, cid)["trace_stale"]
-        if found != before:
-            _withdraw(client, cid, later)
+    with monkeypatch.context() as patched:
+        if not limit:
+            patched.setattr(tracing, "refresh_later", lambda case_id: None)
+        later = imported(client, cid, statement(A, FAR), "later.csv")["result"]
+        assert graph(client, cid)["trace_stale"] == (not limit)
+        assert _kept(client, cid, anchor) == (before if not limit else (["no_exact_amount"], set()))
+    assert tracing.refresh(cid) and _kept(client, cid, anchor) == (["no_exact_amount"], set())
+    _withdraw(client, cid, later)
+    assert tracing.refresh(cid) and _kept(client, cid, anchor) == before
+
+
+def _by_card(client, cid):
+    """A payment that names its card alone may be of any account."""
+    from test_folder_evidence import accepted, table, transaction
+    accepted(client, cid, [("flows.csv", table("transaction", [transaction(**{
+        "交易账号": "", "交易金额": "50.00", "交易余额": "7.00", "交易时间": "2026-05-01 10:30:30", "交易流水号": "SYN-CARD"})]))])
+    assert [row["state"] for row in db.q_raw("select state from resolved_endpoints where case_id=? and role='self' and state<>'resolved'",
+                                             [cid])] == ["card_only"]
+
+
+@pytest.mark.parametrize("limit", [10, 0], ids=["at once", "past the limit"])
+@pytest.mark.parametrize("own", [True, False], ids=["the account's", "a card's"])
+def test_a_far_record_leaves_what_a_package_brought_as_the_refresh_does(client, make_case, monkeypatch, limit, own):
+    from app.services import tracing
+    cid, ids, _ = _case(client, make_case, _sealed(0))
+    trace(client, cid, ids[B, A, "100.03"])
+    other = restored_from(client, cid)
+    anchor = rows_by(client, other)[B, A, "100.03"]
+    brought = _kept(client, other, anchor)
+    assert brought[0] == ["no_exact_amount"] and len(brought[1]) == 2
+    monkeypatch.setattr(tracing, "BATCH_STEP_LIMIT", limit)
+    imported(client, other, statement(A, FAR), "later.csv") if own else _by_card(client, other)
+    assert _kept(client, other, anchor) == brought
+    tracing.mark_stale(other)
+    assert tracing.refresh(other) and _kept(client, other, anchor) == brought
+
+
+@pytest.mark.parametrize("opening", [1000, 0], ids=["bounded", "drawn"])
+def test_a_record_of_no_settled_account_decides_the_step_again(client, make_case, opening):
+    from app.services import tracing
+    cid, ids, _ = _case(client, make_case, _sealed(opening))
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    before = _kept(client, cid, anchor)
+    _by_card(client, cid)
+    found = _kept(client, cid, anchor)
+    assert found == (["no_exact_amount"], set()) != before and not graph(client, cid)["trace_stale"]
+    tracing.mark_stale(cid)
+    assert tracing.refresh(cid) and _kept(client, cid, anchor) == found
+    [batch] = db.q_raw("select batch_id from flows where case_id=? and trade_no='SYN-CARD'", [cid])
+    client.delete(f"/api/batches/{batch['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert _kept(client, cid, anchor) == before
 
 
 def test_the_user_may_still_answer_a_bounded_step(client, make_case):
