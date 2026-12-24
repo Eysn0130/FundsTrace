@@ -672,7 +672,7 @@ def _named_pages(connection, case_id, flow_ids, members, originals):
     while first < len(numbers):
         last = first + 1
         end = min(first + 4096, len(numbers))
-        while last < end and sources[last] == sources[first] and numbers[last] - numbers[first] < 4096:
+        while last < end and sources[last] == sources[first] and int(numbers[last]) - int(numbers[first]) < 4096:
             last += 1
         yield str(sources[first]), numbers[first:last].tolist()
         first = last
@@ -682,7 +682,7 @@ def _named_pages(connection, case_id, flow_ids, members, originals):
 def _record_pages(case_id, ids, *, members=(), originals=()):
     """Validate full snapshots before retaining only source-read fields.
 
-    Every payload uses an exact source PK page; 4096 bounds rows, not bytes.
+    Every payload uses an exact source PK page; 4096 bounds its range of record numbers, not bytes.
     Yield only after its borrowed result is exhausted so consumers may query.
     """
     wanted, members, originals = set(ids), set(members), set(originals)

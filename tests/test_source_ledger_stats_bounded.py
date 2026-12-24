@@ -284,7 +284,7 @@ def test_public_stats_and_tail_details_avoid_casewide_payload_and_unused_balance
     assert len(detail_ids) == 1 and len(detail_ids[0]) == len(balances) == 50
     assert [str(value) for value in detail_ids[0]] == [row['id'] for row in expected_details['records']]
     assert payloads and all(not set(first) & set(item['keys']) for item in payloads[:2])
-    assert payloads[0]['keys'] == tail
+    assert [item['keys'] for item in payloads[:2]] == [tail[:-1], tail[-1:]]  # The last number is far from the others.
 
 
 @pytest.mark.parametrize('damage', ['selected-field', 'context-field', 'context-json'])
