@@ -15,6 +15,7 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 | `GET /cases/{case_id}/flows/{flow_id}/sources` | `page=1`、`page_size=50` | `FlowSourceList`，来源摘要、源行口径及首次／重复关联 |
 | `GET /cases/{case_id}/sources/{source_id}/file` | 无 | 本案已登记的原始上传文件；附件流，`Cache-Control: no-store` |
 | `GET /cases/{case_id}/imports` | `limit=100`，1～200 | `ImportSessionList`，按创建时间、ID 倒序的最近会话与持久回执 |
+| `GET`／`POST /cases/{case_id}/imports/selections`，`POST .../selections/{entry_id}/sessions`，`DELETE .../selections/{entry_id}` | `ImportIntakeRequest`（`group_id`、按顺序的 `entries`）；`ImportIntakeBinding`（`import_ids`、`automatic`） | `ImportIntakeList`；登记一次选择的清单、绑定导入会话、移除条目；GET 只列未导完的条目（`state` 为 `missing`、`partial` 或 `working`） |
 | `POST /cases/{case_id}/imports/cleanup` | `CleanupRequest`，`dry_run=true` | `CleanupResult`；默认预览，`false` 执行本案到期文件清理 |
 | `POST /cases/{case_id}/imports/preview` | multipart `file` | `ImportPreview`，模式、列映射、统计、前 8 行及本方账号候选 |
 | `POST /cases/{case_id}/imports/{import_id}/preview` | `RepreviewRequest`，`mode/mapping` | `ImportPreview` |
@@ -90,6 +91,8 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 两路独立单选。分歧或一致但把握度未过线时调用官方 Harness 复审。复审先独立答题，可再用本案只读工具查证。无效首答需重试，双方均明确弃权时保留待核。两首高信一致但程序核证不通过时也保留待核。未标定的复审意见记录为 `review_vote_unmeasured`，不获得写回资格。发起复审调用才计入 `review_asked`，程序否决本身不计调用。未定事项在原列标小黄点，`field_rule_only` 表示交给规则及用户，`new_column_suggested` 表示建议保留为新增列。
 
 映射表与汇总按当前预览或已提交回执的 `table_summary.mapping_evidence` 显示实际采用的字段，按成员、表头行和物理列定位。`rule_verified`、`model_verified` 和 `model_agreed` 同样显示“已识别”。`decided`、暂存建议、自动采用资格或单独的冻结回执都不足以表示当前映射已采用。处理中显示进度，建议保留待确认操作，只有最终未决的位置标小黄点。后台 `model_mapping`、原有依据码及修订不变，撤回仍须匹配该格的有效回执。详见[三域决策与验收](decision-acceptance.md#用户看到的结果)。
+
+`table_summary.currency_direction_totals`（0.2.1）按币种给出本文件已计入各行的合计，与 `accepted`、`currency_totals` 同一批行：含与本案已有流水重复的，不含冲正、待判和无资金变动的行。键为币种，值为 `in`、`out` 两个十进制字符串；`in`、`out` 按本方账号在收方还是付方。本方账号同时写在收付两端的行，按该行读出的方向计。计入而没有本方方向的行（表里只写付款方、收款方，没有本方账号）合在 `undirected`，没有这种行时不给此键；三项相加等于该币种的 `currency_totals`。整个币种都没有方向时 `in`、`out` 为 `null`，表示无法区分，不是零。没有计入行，或回执写于此字段之前时，整个字段不出现。
 
 从进度进入完成态时按本案、原件和批次查回已提交修订，和直接打开完成回执走同一列状态查询。首次上传、提交中和完成态的 `planned=false` 均表示计划尚未发布，不能将空列表当作终态。首次自动上传等候 30 秒后可按原规则提交一次。同一观察者继续只读查询原修订，计划在等候上限后再过 30 秒仍未发布时结束查询并提示稍后查看。迟到的建议不发起新的提交、替换或派题。`planned=true` 时按返回的原格状态呈现，无问题时列表为空。计划清理或服务重开后，仅按仍有效的原件、完整提交修订、回执中的成员和表区定位留存终态。位置短码有歧义时不挂接。查询不恢复任务，也不授予重试或写入资格。对无列号的未决事项，识别字段留空，状态写明待核角色，保留表前原格、文件名或工作表名定位。
 

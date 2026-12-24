@@ -341,7 +341,7 @@
       ctx.save();
       try {
         ctx.lineJoin='round';
-        ctx.lineWidth=Math.min(2.6, size*.18)/zoom;
+        ctx.lineWidth=Math.min(5, size*.36)/zoom;
         ctx.strokeStyle=labelEdge();
         this.stroke(ctx);
       } finally { ctx.restore(); }

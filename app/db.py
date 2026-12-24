@@ -1016,6 +1016,24 @@ create table if not exists import_file_gc (
     sha256 varchar not null,
     delete_after timestamp not null
 );
+-- What one selection asked to import, kept from the moment it is chosen
+-- (services/import_intake_queue). An entry is one file or one folder group;
+-- what it still owes is derived from the sessions it points at.
+create table if not exists import_intake_entries (
+    entry_id varchar primary key, case_id integer not null, group_id varchar not null, position integer not null,
+    name varchar not null, directory boolean not null, state varchar not null default 'listed',
+    automatic boolean, error varchar, created_at timestamp not null,
+    unique (group_id, position)
+);
+create table if not exists import_intake_files (
+    entry_id varchar not null, case_id integer not null, ordinal integer not null, relative_name varchar not null,
+    size_bytes bigint not null, modified_ms bigint, sha256 varchar, stored boolean not null default false,
+    primary key (entry_id, ordinal)
+);
+create table if not exists import_intake_sessions (
+    entry_id varchar not null, case_id integer not null, part integer not null, import_id varchar not null,
+    primary key (entry_id, part)
+);
 -- 2+1 attempt receipts (decisions.registry): one terminal outcome per item and
 -- binding, so the same question is not sent to the models twice. Codes,
 -- booleans, counts and digests only, never packaged. The queue itself is
