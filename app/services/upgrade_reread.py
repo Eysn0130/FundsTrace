@@ -158,13 +158,18 @@ from .cases import ServiceError
 #  50  amount-sign-reading-v11: a 冲正 whose original the table says failed counts
 #      nowhere; a table that writes payer and payee pairs its 冲正 as well; 退款 in a
 #      summary or remark no longer decides the direction of a minus.
-REREAD_GENERATION = 50
+#  51  amount-sign-reading-v13: a 冲正 takes back no payment where a row whose status
+#      leaves it open may be its original, or where its text names the number of
+#      another row; both count and the 冲正 is marked. 出 beside a minus that no
+#      balance reaches still counts as paid, and is marked where the ledger writes
+#      no other payment with a minus.
+REREAD_GENERATION = 51
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {50: "25ea79c883ef969e34872dbd3bb1ace0"}
+READINGS_PINNED = {51: "59908492820897c0e786718bf04558f8"}
 
 
 def readings_digest():

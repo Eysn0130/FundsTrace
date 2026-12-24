@@ -88,3 +88,25 @@ def test_a_minus_no_balance_reads_counts_and_is_asked_about(client, make_case, w
     assert (A, B, "20.00") in flows and records[5]["disposition"] == "imported", why
     assert ("possible_reversal_pair" in details) is asked and "reversal_role" not in details, why
     assert not asked or details["possible_reversal_reason"].endswith("可能是退回的款项"), why
+
+
+@pytest.mark.parametrize("columns", ["plain", "strict"])
+def test_a_minus_beside_a_receipt_waits_and_says_why(client, make_case, columns):
+    """The sign and the flag contradict each other and no balance settles it: never guessed (maintainer, 2026-12-04)."""
+    from app import source_ledger
+    from test_table_cancellations import COLUMNS, transaction
+    if columns == "plain":
+        rows, headers = [FIRST, _row("09:00:00", "3.00", party=C), _row("09:01:00", "-20.00", "进")], HEADERS
+    else:
+        headers = list(COLUMNS)
+        rows = [[transaction(**{"交易时间": f"2030-06-01 09:0{at}:00", "交易金额": amount, "交易余额": "", "收付标志": flag,
+                                "交易流水号": f"SYN-LONG-{at}", "摘要说明": "转账"})[column] for column in COLUMNS]
+                for at, (amount, flag) in enumerate([("5.00", "进"), ("3.00", "出"), ("-20.00", "进")])]
+    _, flows, records = _read(client, make_case, rows, headers)
+    details = records[4]["details"]
+    assert records[4]["disposition"] == "unresolved" and len(flows) == 2
+    assert details["reason"].startswith("金额符号与收付标志矛盾") and "冲正" not in details["reason"]
+    case_id = client.get("/api/cases").json()
+    case_id = max(item["id"] for item in (case_id["cases"] if isinstance(case_id, dict) else case_id))
+    ledger = source_ledger.selected_rows(case_id)
+    assert len(source_ledger.direction_questions(case_id, [row["id"] for row in ledger])) == 1
