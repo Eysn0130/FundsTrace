@@ -6096,8 +6096,59 @@ _PLAIN_OVER_PRECISE = re.compile(r"[0-9]+\.[0-9]{3,}")
 
 def _with_cell(row, column, value):
     changed = list(row)
-    changed[column] = format(value, "f")
+    changed[column] = value if isinstance(value, str) else format(value, "f")
     return changed
+
+
+def _merged_units(raw, position, rows, header_row, candidates, suffix):
+    """{row: {column: the unit}} of the unit cells a merged cell of the workbook covers: written once, for all of them.
+    Read only where a blank unit cell would hold its row (table_movement_units.blank_units)."""
+    columns = {item["index"] for field, items in candidates.items() if field.endswith("_unit")
+               for item in items if item.get("blank_yuan") is False}
+    if suffix != ".xlsx" or not columns:
+        return {}
+    blank = {number for number, row in enumerate(rows, 1) if number > header_row and any(_cell_present(cell) for cell in row or ())
+             and any(column < len(row) and not _text(row[column]) for column in columns)}
+    try:
+        merges = table_tiered_headers.xlsx_merge_ranges(raw, {position: blank})[position] if blank else {}
+    except ValueError:
+        return {}
+    found = {}
+    for number, ranges in merges.items():
+        for left, first, right, last in ranges:
+            if left == right and left - 1 in columns and header_row < first < number <= last and left <= len(rows[first - 1] or ()):
+                if (word := _text(rows[first - 1][left - 1])) and left <= len(rows[number - 1]) and not _text(rows[number - 1][left - 1]):
+                    found.setdefault(number, {})[left - 1] = word
+    return found
+
+
+def _unit_cells(row, candidates):
+    """[(unit column, its item)] of the unit columns beside a money cell this row writes."""
+    return [(item["index"], item) for field in table_financial.MONEY_FIELDS for item in candidates.get(field + "_unit", ())
+            if any(_text(_value(row, money)) for money in candidates.get(field, ()))]
+
+
+def _chain_unit(row, candidates, read_row):
+    """The movements of a row whose only want is its blank unit: one under yuan and one under each unit its column
+    writes. ``anchored`` where the balance's own heading writes yuan; else a row of the table that writes its unit
+    must close with these balances first (_chain_amounts), for a chain in 万元 closes with 万元 as well."""
+    cells = _unit_cells(row, candidates)
+    if len({column for column, _item in cells}) != 1 or candidates.get("balance_unit") or not all("words" in item for _c, item in cells):
+        return None
+    column, words = cells[0][0], {"元", *(word for _column, item in cells for word in item["words"])}
+    if _text(row[column]) or any(_UNIT.get(word) is None for word in words):
+        return None
+    found, kept = {}, None
+    for factor, word in sorted({_UNIT[word]: word for word in sorted(words)}.items()):
+        full = read_row(_with_cell(row, column, word))
+        reading = full[0][0]
+        sign = _ledger_sign(reading) if reading is not None and reading["self_account"] else 0
+        if not sign or reading["amount"] <= 0:
+            return None
+        found[sign * reading["amount"]] = word
+        kept = kept or (reading, (("cell", column, word), full))
+    return {"column": column, "original": None, "movements": tuple(found), "units": found, "result": kept[0], "reading": kept[1],
+            "anchored": all(item.get("unit") == "元" for item in candidates.get("balance", ()))}
 
 
 def _chain_direction(row, candidates, direction):
@@ -6145,10 +6196,12 @@ def _chain_candidate(row, candidates, mode, read_row, reason, details):
     a credit and a debit. The row is read once, through the full row reading;
     only a closed balance chain may later choose a value (see _chain_amounts).
     Rows failing for any other reason, and signed, scaled or decorated cells,
-    stay as they are.
+    stay as they are. A blank unit cell offers each unit its column writes.
     """
     if not any(_text(_value(row, item)) for item in candidates.get("balance", ())):
         return None
+    if reason == "unknown_unit":
+        return _chain_unit(row, candidates, read_row) if details.get("validation_issues") == "unknown_unit" else None
     if reason == "missing_direction":
         if mode != "B" or details.get("validation_issues") != "missing_direction":
             return None
@@ -6417,7 +6470,7 @@ def _ledger_sign(result):
     return 0
 
 
-def _chain_amounts(plan, candidates, chain_rows, breaks=frozenset()):
+def _chain_amounts(plan, candidates, chain_rows, breaks=frozenset(), measured=()):
     """Read each member's own-account streams for the movements the chain proves.
 
     Every data row keeps its physical place (balance_chain.streams): a
@@ -6430,6 +6483,10 @@ def _chain_amounts(plan, candidates, chain_rows, breaks=frozenset()):
     writes only after this parse. A record of a liability book
     (``source_book_kind``, F53: its balance rises with spending) is never
     read as a deposit book's: it only breaks its stream.
+
+    measured: {row: its region's headings} of the rows that write a unit. A
+    blank unit takes the one its balances prove only where such a row of the
+    same stream closes too: the balances are then in yuan.
     """
     from . import balance_chain
 
@@ -6467,11 +6524,17 @@ def _chain_amounts(plan, candidates, chain_rows, breaks=frozenset()):
     for rows in members.values():
         for stream in balance_chain.streams(rows).values():
             chain = balance_chain.analyse(entry for _, entry in stream)
+            sure = {measured[key] for (key, _), movement in zip(stream, chain.movement) if movement is not None and key in measured}
             for (key, _), movement in zip(stream, chain.movement):
                 candidate = candidates.get(key)
                 if candidate is None or movement is None or movement not in candidate["movements"]:
                     continue
                 amount = abs(movement)
+                if units := candidate.get("units"):
+                    if candidate["anchored"] or candidate["headings"] in sure:
+                        proved[key] = {"column": candidate["column"], "amount": units[movement], "direction": None, "original": None,
+                                       "basis": f"本行单位格空白；前后余额闭合证明本笔按「{units[movement]}」计为 {amount}，按此计入"}
+                    continue
                 if candidate["column"] is None:
                     direction = "in" if movement > 0 else "out"
                     basis = (f"原表未写收付方向；前后余额闭合证明本笔为{'入账' if movement > 0 else '出账'} "
@@ -11971,7 +12034,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # into transactions; a sheet that kept a CNY default under a foreign note
     # (its own or another sheet's) is parsed once more with that note.
     note_rows, note_transactions, defaulted, yen_signed = {}, {}, set(), set()
-    precision_candidates, chain_rows, kept_readings = {}, {}, {}
+    precision_candidates, chain_rows, kept_readings, measured_rows = {}, {}, {}, {}
     # (member, row) -> (own account cell, own card cell) of rows read by tier (I1).
     identity_rows = {}
     carry = chain_carry if chain_carry is not None else {"units": {}, "later": {}, "pending": {}}
@@ -12079,9 +12142,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives,
             model_columns=_model_region(sheet["path"], header_no + 1 if header_no is not None else None),
             region_rows=(raw_rows, header_no + 1) if structure and header_no is not None else None)
-        unit_words = {}
+        unit_words, merged_units = {}, {}
         if header_no is not None:
             candidates = _stated_units(candidates, sheet["path"], header_no + 1, headers, raw_rows, profile, unit_words)
+            merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, header_no + 1, candidates, suffix)
         preamble_withhold = _preamble_withholds_cny(raw_rows[:preamble_end]) if preamble_end else None
         own_account, own_pending = None, None
         identity_fallback = None
@@ -12407,6 +12471,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     model_columns=_model_region(sheet["path"], index),
                     region_rows=(raw_rows, index) if structure else None)
                 candidates = _stated_units(candidates, sheet["path"], index, headers, raw_rows, profile, unit_words)
+                merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix)
                 source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
                 fixed_layout = _registered_feedback_layout(headers, profile)
@@ -12508,6 +12573,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 unit_rows, {header_no + 1, *sections, *stated_headers, *document["header_rows"]},
                                 places, headers, header_no + 1, candidates))):
                     money_problem, unit_origin = "unknown_unit", "原件另写有与所选计量单位不同或读不出的单位"
+                if index in merged_units and money_problem is None and not unit_origin:
+                    unit_origin = "；".join(f"第 {column + 1} 列合并单元格写「{word}」" for column, word in merged_units[index].items())
                 region_days = _stated_day_orders(sheet["path"], document["header_rows"][-1], headers, row_money_candidates)
                 stated_days.update(region_days)
                 row_money_candidates = _day_month_candidates(row_money_candidates, row, sheet["path"], headers,
@@ -12557,6 +12624,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 if sign_reading else None)
 
                 def read_row(reading, chain_direction=None):
+                    for column, word in merged_units.get(index, {}).items():
+                        reading = _with_cell(reading, column, word)
                     return _interpret_table_row(
                         reading, row_money_candidates, actual_mode, profile, active_reference_policy, source_contract,
                         sign_contracts.get(sheet["path"]), check_direction=check_direction_declaration,
@@ -12592,10 +12661,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     parsed_details["balance_chain_basis"] = adopted["basis"]
                     if adopted["original"] is not None:
                         parsed_details["balance_chain_original"] = adopted["original"]
-                elif (chain_amounts is None and not money_problem and reason in {"amount_precision", "missing_direction"}
+                elif (chain_amounts is None and not money_problem and reason in {"amount_precision", "missing_direction", "unknown_unit"}
                       and balance_reading_on()):
                     candidate = _chain_candidate(row, row_candidates, actual_mode, read_row, reason, parsed_details)
                     if candidate is not None:
+                        candidate["headings"] = tuple(region_header or ())
                         precision_candidates[(sheet["path"], index)] = candidate
                         which, full = candidate.pop("reading")
                         kept_readings.setdefault((sheet["path"], index), {})[which] = _kept_reading(
@@ -12634,6 +12704,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     parsed_details[balance_chain.PENDING_FIELD] = facts
                     if reason == "missing_identity":
                         own_fill_directions[(sheet["path"], index)] = _written_direction(row, row_candidates)
+                if chain_amounts is None and result is not None and any(
+                        _text(_value(row, item)) or column in merged_units.get(index, ()) for column, item in _unit_cells(row, candidates)
+                        if "words" in item):
+                    measured_rows[(sheet["path"], index)] = tuple(region_header or ())
                 if chain_amounts is None and (disposition in {"accepted", "unresolved", "non_monetary"} or reversal):
                     # References only: balances are read if some row needs the chain.
                     balance_items = row_candidates.get("balance", ())
@@ -13148,7 +13222,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                          "chain_readings": None, "chain_carry": None})
     if precision_candidates and (proved := _chain_amounts(
             plan, precision_candidates, chain_rows,
-            table_amount_sign.chain_breaks(sign_facts) if sign_reading else frozenset())):
+            table_amount_sign.chain_breaks(sign_facts) if sign_reading else frozenset(), measured_rows)):
         # The balance chain reads the records the amount-sign reading left
         # (its reversal marks included) and keeps its decisions as they are.
         sign_fallback = plan.get(table_amount_sign.FALLBACK)

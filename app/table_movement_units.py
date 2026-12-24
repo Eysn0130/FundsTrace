@@ -347,8 +347,8 @@ def blank_units(candidates, headers, rows, profile, seen):
     are ten thousand times apart. So where the column, its heading or a line of the table writes any other unit, the
     blank ones wait. Where it writes yuan alone they are yuan, and a column blank throughout, under a heading that
     names no unit, is no unit column at all. A column headed 单位 or 计量单位 is the unit column of every money
-    column without one of its own where a posting writes a unit other than yuan in it. The pages of ``rows`` that print these ``headers`` again are read as
-    one table, once for all in ``seen``."""
+    column without one of its own where a posting writes a unit other than yuan in it. The pages of ``rows`` that
+    print these ``headers`` again are read as one table, once for all in ``seen``."""
     columns = {field: [item["index"] for item in items if "index" in item]
                for field, items in candidates.items() if field.endswith("_unit") and field[:-5] in _MONEY}
     given = {item.get("index") for items in candidates.values() for item in items}
@@ -401,7 +401,7 @@ def blank_units(candidates, headers, rows, profile, seen):
         words |= {item["unit"] for item in found[field] if item.get("unit", "元/默认基础单位") != "元/默认基础单位"}
         if words:
             yuan = all(source._UNIT.get(word) == 1 for word in words)
-            found[field] = [{**item, "blank_yuan": yuan} for item in found[field]]
+            found[field] = [{**item, "blank_yuan": yuan, "words": tuple(sorted(words))} for item in found[field]]
         else:
             del found[field]
     return found
