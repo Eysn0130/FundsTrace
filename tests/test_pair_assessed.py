@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from app import db, mirror_pairs
+from app import db, mirror_mutual, mirror_pairs
 from app.services.decisions import calibration, card_queue, evidence_pair, pair_assessed, pair_group, queue, registry
 from test_cross_source_support import cold_reopen, register, withdraw
 from test_mirror_pending_groups import decide, name_pairs
@@ -19,7 +19,9 @@ C = "SYN-C-0003"
 
 @pytest.fixture(autouse=True)
 def model_path(monkeypatch):
+    """The model path alone: its simplest pairs are ones the mutual rule folds by itself (test_mirror_mutual.py)."""
     monkeypatch.setattr(pair_group, "MODEL_PATH", True)
+    monkeypatch.setattr(mirror_mutual, "folds", lambda *_: [])
 
 
 def _books(client, make_case, paid=(), received=(), after=(), summary=("", ""), kind=("转账", "转账"),
@@ -724,3 +726,31 @@ def test_only_headings_that_name_no_posting_make_another_kind_of_table(heads, ot
 
     heading = {n: ("text", text) for n, text in enumerate(heads, 1)}
     assert unread_postings._another_kind(heading, table_import.IDENTITY_PROFILE) is other
+
+
+@pytest.mark.parametrize("ours,own", [(("本方账号", "本方户名"), ()), (("渠道", "摘要"), ()), (None, ("SYN-0002",))])
+def test_a_number_under_two_rows_of_headings_is_not_taken_for_the_rows_own(client, make_case, ours, own):
+    """对方信息 over 账号: the lower row alone reads as the row's own account, and it is the counterparty's. So it
+    is read only where a title stands above the headings (``ours`` None)."""
+    import io
+    from datetime import date
+    from decimal import Decimal
+
+    from openpyxl import Workbook
+
+    from app.services.decisions import unread_postings
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["交易信息", None, None, None, None, "本方信息", None, "对方信息", None] if ours else ["合成流水"])
+    sheet.append(["交易时间", "借贷标志", "交易金额", "账户余额", "币种", *(ours or ("渠道", "摘要")), "账号", "户名"])
+    for cells in ("A1:E1", "F1:G1", "H1:I1") if ours else ():
+        sheet.merge_cells(cells)
+    sheet.append(["2041-03-02 10:00:00", "借", "43.00", "957.00", "CNY", "SYN-0001", "合成甲", "SYN-0002", "合成乙"])
+    sheet.append(["2041-03-03 10:00:00", "", "44.00", "", "CNY", "", "", "SYN-0002", "合成乙"])
+    stream = io.BytesIO()
+    workbook.save(stream)
+    cid = make_case("SYN two rows of headings")
+    register(client, cid, ("two.xlsx", stream.getvalue()))
+    [(read, line)] = unread_postings.open_rows(cid, Decimal(44), date(2041, 3, 1), date(2041, 3, 6))
+    assert read == own and "SYN-0002" in line

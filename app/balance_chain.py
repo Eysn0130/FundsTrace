@@ -800,6 +800,46 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     return answers
 
 
+def broken_by_time(spans, index):
+    """For each (account, currency, start, end): whether the ledger's own balances prove that it lacks a row there,
+    from the nearest record before ``start`` to the nearest after ``end`` as far as the ledger goes.
+
+    They do when they follow the amounts somewhere in the span and no order of the records' written times makes them
+    follow throughout. A record with no time or no balance, two records alike, one a statement contradicts, more than
+    TIE_ORDERS records of one undecided time, or balances that never move with the amounts prove nothing.
+    ``index``: the ``_movement_index`` of these ledgers."""
+    from bisect import bisect_left, bisect_right
+    timelines, _, undated, withheld, reach = index
+    answers = []
+    for account, currency, start, end in spans:
+        clocks, ordered = timelines.get((account, currency), ([], []))
+        first, last = bisect_left(clocks, start), bisect_right(clocks, end)
+        if (account, currency) in undated or first == last:
+            answers.append(False)
+            continue
+        first, last = max(first, 1), min(last, len(clocks) - 1)
+        rows = ordered[bisect_left(clocks, clocks[first - 1]):bisect_right(clocks, clocks[last])]
+        spelled = [reach(row) for row in rows]
+        answers.append(not any(row["id"] in withheld or row["balance"] is None for row in rows)
+                       and len({(row["trade_time"], row["amount"], row["self_account"] == row["payer_account"],
+                                 row["balance"]) for row in rows}) == len(rows)
+                       and not _tied_beyond(spelled, TIE_ORDERS)
+                       and any(_chains_by_time(rows[n:n + 2], spelled[n:n + 2], TIE_ORDERS) for n in range(len(rows) - 1))
+                       and not _chains_by_time(rows, spelled, TIE_ORDERS))
+    return answers
+
+
+def _tied_beyond(reach, limit):
+    """Whether more than ``limit`` records, in time order, stand in one run of overlapping written times."""
+    latest, size = None, 0
+    for low, high in reach:
+        size = size + 1 if latest is not None and low <= latest else 1
+        latest = high if size == 1 else max(latest, high)
+        if size > limit:
+            return True
+    return False
+
+
 def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
     """Index account and counterpart movements once, before judging any window."""
     from . import db, time_precision
