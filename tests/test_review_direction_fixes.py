@@ -218,11 +218,12 @@ def _strict_carriers(client, make_case, label, rows):
     return results
 
 
-def test_h1_n2_twins_the_strict_pairing_never_reads_pair_by_d6_in_every_carrier(client, make_case):
-    """乙: +6.00 进 and -6.00 出 (no reversal words) share SYN-T7; the strict
-    pairing never reads them, so D6 pairs them in every carrier. The
-    reversal-worded -4.00 has no original; its balance rose 100 -> 104, so
-    the chain reads 4.00 received. Expected: 1.00 out + 4.00 in = 5.00."""
+def test_h1_n2_twins_that_only_share_a_number_count_in_every_carrier(client, make_case):
+    """乙: +6.00 进 and -6.00 出 (no reversal words) share SYN-T7. The number
+    alone says nothing was taken back (2026-12-23), so both count in every
+    carrier: received, then paid. The reversal-worded -4.00 has no original;
+    its balance rose 100 -> 104, so the chain reads 4.00 received. Expected:
+    1.00 + 6.00 out and 6.00 + 4.00 in = 17.00."""
     from test_table_cancellations import transaction
     rows = [transaction(),
             transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "6.00", "收付标志": "进",
@@ -234,8 +235,9 @@ def test_h1_n2_twins_the_strict_pairing_never_reads_pair_by_d6_in_every_carrier(
     seen = []
     for carrier, case_id, view in _strict_carriers(client, make_case, "H1 N2", rows):
         flows = _raw_flows(client, case_id)
-        assert flows == [("SYN-COUNTER", "SYN-OWN", "4.00"), ("SYN-OWN", "SYN-COUNTER", "1.00")], carrier
-        assert _totals(_stats(client, case_id)) == {"CNY": "5.00"}, carrier
+        assert flows == [("SYN-COUNTER", "SYN-OWN", "4.00"), ("SYN-COUNTER", "SYN-OWN", "6.00"),
+                         ("SYN-OWN", "SYN-COUNTER", "1.00"), ("SYN-OWN", "SYN-COUNTER", "6.00")], carrier
+        assert _totals(_stats(client, case_id)) == {"CNY": "17.00"}, carrier
         seen.append(flows)
     assert all(item == seen[0] for item in seen)
 
@@ -314,17 +316,29 @@ def test_m4_p12_split_columns_with_same_entry_balances_ask_for_a_new_preview(cli
 # M5: D6 pairs by the directions read.
 
 @pytest.mark.parametrize("expense", ["-100.00", "100.00"])
-def test_m5_an_income_and_expense_pair_pairs_alike_however_the_expense_is_written(client, make_case, expense):
+def test_m5_an_income_and_an_expense_with_one_number_count_however_the_expense_is_written(client, make_case, expense):
     case_id = make_case(f"M5 {expense}")
     headers = ["交易时间", "本方账号", "对方账号", "收入金额", "支出金额", "交易币种", "交易流水号"]
     view, job = _import(client, case_id, "pair.csv", _csv(headers, [
         ["2030-06-01 09:00:00", A, B, "100.00", "", "CNY", "SYN-N1"],
         ["2030-06-01 10:00:00", A, B, "", expense, "CNY", "SYN-N1"],
         ["2030-06-01 11:00:00", A, C, "30.00", "", "CNY", "SYN-N2"]]))
+    # Received, then paid: a minus in 支出金额 is how the column writes, and one number is no reversal.
+    assert _money_flows(client, case_id) == [(A, B, "100.00"), (B, A, "100.00"), (C, A, "30.00")]
+    assert _totals(_stats(client, case_id)) == {"CNY": "230.00"}
+
+
+def test_m5_a_row_against_the_sign_of_its_column_takes_its_twin_back(client, make_case):
+    """-100.00 in a 收入金额 column of positives reverses the 100.00 that shares its number."""
+    case_id = make_case("M5 taken back")
+    headers = ["交易时间", "本方账号", "对方账号", "收入金额", "支出金额", "交易币种", "交易流水号"]
+    view, job = _import(client, case_id, "pair.csv", _csv(headers, [
+        ["2030-06-01 09:00:00", A, B, "100.00", "", "CNY", "SYN-N1"],
+        ["2030-06-01 10:00:00", A, B, "-100.00", "", "CNY", "SYN-N1"],
+        ["2030-06-01 11:00:00", A, C, "30.00", "", "CNY", "SYN-N2"]]))
     records = _records(client, case_id, view)
     assert {records[row]["reason_code"] for row in (2, 3)} == {"reversal_pair"}
     assert _money_flows(client, case_id) == [(C, A, "30.00")]
-    assert _totals(_stats(client, case_id)) == {"CNY": "30.00"}
 
 
 # M6: a blank currency counts as CNY for the chain and never unlocates a region.
@@ -398,16 +412,37 @@ def test_m9_p19_a_party_label_does_not_block_a_salary_and_a_blocked_row_waits_al
 
 # Review M1: in one amount column a flagged row pairs by its flag.
 
-@pytest.mark.parametrize("second", ["100.00", "-100.00"])
-def test_m1_a_flagged_row_pairs_by_its_flag_however_its_sign_is_written(client, make_case, second):
-    """100.00 进 N1 and 100.00 出 N1 pair exactly as 100.00 进 N1 and
-    -100.00 出 N1 do (both read in and out): neither row counts."""
-    case_id = make_case(f"M1 {second}")
+def test_m1_two_flagged_rows_with_one_number_count(client, make_case):
+    """100.00 进 N1 and 100.00 出 N1: one number says neither takes the other back (2026-12-23)."""
+    case_id = make_case("M1 flagged")
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易流水号"]
     view, job = _import(client, case_id, "flagged.csv", _csv(headers, [
         ["2030-06-01 09:00:00", A, B, "100.00", "进", "CNY", "SYN-N1"],
-        ["2030-06-01 10:00:00", A, B, second, "出", "CNY", "SYN-N1"],
+        ["2030-06-01 10:00:00", A, B, "100.00", "出", "CNY", "SYN-N1"],
         ["2030-06-01 11:00:00", A, C, "30.00", "出", "CNY", "SYN-N2"]]))
+    assert _money_flows(client, case_id) == [(A, B, "100.00"), (A, C, "30.00"), (B, A, "100.00")]
+
+
+def test_m1_a_minus_beside_out_with_no_balance_is_no_reversal_of_money_received(client, make_case):
+    """100.00 进 N1 and -100.00 出 N1, no balance: the minus agrees with 出 (2026-12-04), a payment. Money
+    received and paid on counts both ways (until 2026-12-23 the number alone took both out)."""
+    case_id = make_case("M1 minus")
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易流水号"]
+    view, job = _import(client, case_id, "flagged.csv", _csv(headers, [
+        ["2030-06-01 09:00:00", A, B, "100.00", "进", "CNY", "SYN-N1"],
+        ["2030-06-01 10:00:00", A, B, "-100.00", "出", "CNY", "SYN-N1"],
+        ["2030-06-01 11:00:00", A, C, "30.00", "出", "CNY", "SYN-N2"]]))
+    assert _money_flows(client, case_id) == [(A, B, "100.00"), (A, C, "30.00"), (B, A, "100.00")]
+
+
+@pytest.mark.parametrize("wording", ["冲正", "撤销"])
+def test_m1_a_flagged_row_pairs_by_its_flag_beside_reversal_wording(client, make_case, wording):
+    case_id = make_case(f"M1 {wording}")
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易流水号", "摘要"]
+    view, job = _import(client, case_id, "flagged.csv", _csv(headers, [
+        ["2030-06-01 09:00:00", A, B, "100.00", "出", "CNY", "SYN-N1", "转账"],
+        ["2030-06-01 10:00:00", A, B, "100.00", "进", "CNY", "SYN-N1", wording],
+        ["2030-06-01 11:00:00", A, C, "30.00", "出", "CNY", "SYN-N2", "转账"]]))
     records = _records(client, case_id, view)
     assert {records[row]["reason_code"] for row in (2, 3)} == {"reversal_pair"}
     assert _money_flows(client, case_id) == [(A, C, "30.00")]
@@ -542,7 +577,7 @@ def test_l9_p28_a_booked_amount_without_its_currency_column_is_never_the_transac
 
 def test_the_committed_source_records_its_reading(client, database, make_case):
     """The unified readings field: the receipt, the records page and
-    import_sources.readings_json carry {"amount_sign": "amount-sign-reading-v4"}, a
+    import_sources.readings_json carry {"amount_sign": "amount-sign-reading-v5"}, a
     name and version registered in importer.SOURCE_READINGS. (The case
     package carries readings_json in the readings layer T1 introduces.)"""
     from app import importer
@@ -550,7 +585,7 @@ def test_the_committed_source_records_its_reading(client, database, make_case):
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "交易币种"]
     view, job = _import(client, case_id, "reading.csv", _csv(headers, [["2030-06-01 09:00:00", A, B, "-1.00", "CNY"]]))
     expected = job["result"]["readings"]
-    assert expected["amount_sign"] == "amount-sign-reading-v4" and importer.valid_readings(expected)
+    assert expected["amount_sign"] == "amount-sign-reading-v5" and importer.valid_readings(expected)
     page = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()
     assert page["readings"] == expected
     [stored] = database.q_raw("select readings_json from import_sources where case_id=?", [int(case_id)])
@@ -609,14 +644,14 @@ def test_high_nofall_a_strict_pair_reads_alike_in_every_carrier_when_the_reading
 
 def test_high_d6_a_blank_counterparty_does_not_differ(client, make_case):
     """D6 reads one counterparty as the strict pairing does: 20.00 出 to B
-    and its 20.00 进 naming no counterparty share SYN-D6 and pair; nothing
+    and its 20.00 进 冲正 naming no counterparty share SYN-D6 and pair; nothing
     counts. Two written, different counterparties never pair (M1)."""
     case_id = make_case("D6 blank counterparty")
-    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易流水号"]
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易流水号", "摘要"]
     view, job = _import(client, case_id, "blank.csv", _csv(headers, [
-        ["2030-06-01 09:00:00", A, B, "20.00", "出", "CNY", "SYN-D6"],
-        ["2030-06-01 10:00:00", A, "", "20.00", "进", "CNY", "SYN-D6"],
-        ["2030-06-01 11:00:00", A, C, "30.00", "出", "CNY", "SYN-D7"]]))
+        ["2030-06-01 09:00:00", A, B, "20.00", "出", "CNY", "SYN-D6", "转账"],
+        ["2030-06-01 10:00:00", A, "", "20.00", "进", "CNY", "SYN-D6", "冲正"],
+        ["2030-06-01 11:00:00", A, C, "30.00", "出", "CNY", "SYN-D7", "转账"]]))
     records = _records(client, case_id, view)
     assert {records[row]["reason_code"] for row in (2, 3)} == {"reversal_pair"}
     assert _money_flows(client, case_id) == [(A, C, "30.00")]
@@ -643,18 +678,23 @@ def test_mid1_kept_a_pair_refused_for_an_untimed_row_is_marked_in_every_carrier(
         assert records[4]["reason_code"] == "cancellation_unlocated_record", carrier
 
 
-@pytest.mark.parametrize("number", ["8888", "1", "AAAA"])
-def test_mid2_a_short_real_number_is_evidence_for_d6(client, make_case, number):
-    """A short real number (one character repeated, or one character) is no
-    placeholder: 20.00 出 and 20.00 进 with B sharing it pair; nothing counts."""
+@pytest.mark.parametrize("number,paired", [("8888", False), ("1", False), ("AAAA", True)])
+def test_mid2_a_short_counter_and_wording_are_no_evidence_for_d6(client, make_case, number, paired):
+    """20.00 出 and 20.00 进 冲正 with B, no balances. A counter of a few digits comes round every day and a
+    summary is free text that never decides an amount (user, 2026-12-24): both rows count and are marked as
+    a possible pair. AAAA is no such counter, and stands on these two rows alone."""
     case_id = make_case(f"Mid2 {number}")
-    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易流水号"]
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易流水号", "摘要"]
     view, job = _import(client, case_id, "short.csv", _csv(headers, [
-        ["2030-06-01 09:00:00", A, B, "20.00", "出", "CNY", number],
-        ["2030-06-01 10:00:00", A, B, "20.00", "进", "CNY", number]]))
+        ["2030-06-01 09:00:00", A, B, "20.00", "出", "CNY", number, "转账"],
+        ["2030-06-01 10:00:00", A, B, "20.00", "进", "CNY", number, "冲正"]]))
     records = _records(client, case_id, view)
-    assert {records[row]["reason_code"] for row in (2, 3)} == {"reversal_pair"}
-    assert _money_flows(client, case_id) == []
+    if paired:
+        assert {records[row]["reason_code"] for row in (2, 3)} == {"reversal_pair"}
+        assert _money_flows(client, case_id) == []
+    else:
+        assert sorted(_money_flows(client, case_id)) == sorted([(A, B, "20.00"), (B, A, "20.00")])
+        assert [records[row]["details"]["possible_reversal_pair"] for row in (2, 3)] == ["3", "2"]
 
 
 def _forget_readings(stored, names):
@@ -694,7 +734,7 @@ def test_low_a_ready_predating_both_readings_records_the_readings_that_read_it(c
                           ["2030-06-01 10:00:00", A, C, "35.00", "进", "CNY", "SYN-L2"]])
     _, fresh = _import(client, make_case("Low fresh"), "low.csv", blob)
     expected = fresh["result"]["readings"]
-    assert expected["amount_sign"] == "amount-sign-reading-v4"
+    assert expected["amount_sign"] == "amount-sign-reading-v5"
     case_id = make_case("Low predating")
     view = _predating_ready(client, database, case_id, "low.csv", blob, _reading_keys())
     job = _commit(client, case_id, view)
@@ -1074,7 +1114,7 @@ def test_a_source_read_by_the_amount_sign_reading_and_its_export_imported_again(
                           ["2030-07-05 12:00:00", A, C, "30.00", "出", "70.00", "CNY", "SYN-E2", "转账"]])
     case_id = make_case("Export imported again")
     view, job = _import(client, case_id, "export.csv", blob)
-    assert job["result"]["readings"]["amount_sign"] == "amount-sign-reading-v4"
+    assert job["result"]["readings"]["amount_sign"] == "amount-sign-reading-v5"
     before = (_money_flows(client, case_id), _totals(_stats(client, case_id)))
     assert before == ([(A, B, "1.00"), (A, C, "30.00")], {"CNY": "31.00"})
     again, repeated = _import(client, case_id, "export-copy.csv", blob)
