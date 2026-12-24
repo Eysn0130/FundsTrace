@@ -17,7 +17,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from ... import account_keys, analysis_snapshot, balance_chain, counterparty, db, ledger_navigation, principal, principal_ledger
-from ... import event_resolution, source_ledger, table_financial, table_import, table_mapping, table_time_formats, transaction_time
+from ... import event_resolution, scoped_flows, source_ledger, table_financial, table_import, table_mapping, table_time_formats, transaction_time
 from ...table_mapping import ACCOUNT_CARD_FIELDS
 from .. import import_column_decision, import_report, trace_group_evidence, trace_review, tracing
 from ..cases import ServiceError
@@ -87,13 +87,14 @@ def _tickets(case_id, canvas_id, anchor_ids, revision):
     rows = db.q_raw("""select p.anchor_id,p.reason,p.candidate_ids,p.recorded_at,r.requested_at,t.tracked_at,f.batch_id,r.review_nonce
         from trace_pending p join trace_requests r using(case_id,canvas_id,anchor_id,direction)
         join tracked_flows t on t.case_id=p.case_id and t.canvas_id=p.canvas_id and t.flow_id=p.anchor_id
-        join effective_flows f on f.case_id=p.case_id and f.id=p.anchor_id
+        join effective_flows_among(?,?) f on f.id=p.anchor_id
         where p.case_id=? and p.canvas_id=? and p.anchor_id in (select unnest(?::bigint[])) and p.direction='target'
           and r.origin='user' and p.reason in (select unnest(?::varchar[]))
           and (p.canvas_id=0 or exists(select 1 from canvases where case_id=p.case_id and id=p.canvas_id))
           and exists(select 1 from effective_main_accounts where case_id=p.case_id and account=f.payee_account)
           and not exists(select 1 from trace_judgments where case_id=p.case_id and anchor_id=p.anchor_id
-                           and direction='target')""", [case_id, canvas_id, list(anchor_ids), sorted(_PENDING)])
+                           and direction='target')""",
+                    [case_id, list(anchor_ids), case_id, canvas_id, list(anchor_ids), sorted(_PENDING)])
     found = {}
     for row in rows:
         key = [_SESSION, POLICY, case_id, canvas_id, revision, *map(str, row.values())]
@@ -405,7 +406,7 @@ def _recorded_elsewhere(case_id, ids):
                 where k.case_id=? and k.flow_id in (select unnest(?::bigint[]))""", [case_id, ids]):
             mates.setdefault(row["flow_id"], []).append(row["mate"])
     found = {row["id"]: row for row in db.q_raw("""select id,self_account,self_name,payer_account,raw_payer_account,payer_name,
-            payee_account,raw_payee_account,payee_name from effective_flows where case_id=? and id in (select unnest(?::bigint[]))""",
+            payee_account,raw_payee_account,payee_name from effective_flows_among(?,?)""",
         [case_id, sorted({*ids, *(row["mine"] for row in near), *(key for keys in mates.values() for key in keys)})])}
     rivals = []
     for pair in near:
@@ -571,7 +572,7 @@ def _book(case_id, revision, rows, locators):
 
 
 def _read(case_id, anchor_id, revision):
-    anchor = db.q_raw("select * from effective_visible_flows where case_id=? and id=?", [case_id, anchor_id])
+    anchor = db.q_raw("select * from effective_visible_flows_among(?,[?::bigint])", [case_id, anchor_id])
     if not anchor or not anchor[0]["payee_account"] or anchor[0]["self_account"] != anchor[0]["payee_account"]:
         return
     [anchor] = anchor
@@ -580,8 +581,7 @@ def _read(case_id, anchor_id, revision):
             or not decision["candidates"] or decision.get("_currency_break")):
         return
     ids = [int(row["id"]) for row in decision["candidates"]]
-    found = {row["id"]: row for row in db.q_raw("""select * from effective_visible_flows
-        where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, ids])}
+    found = {row["id"]: row for row in db.q_raw("select * from effective_visible_flows_among(?,?)", [case_id, ids])}
     if len(found) != len(ids):
         return
     rows = [anchor, *(found[key] for key in ids)]
@@ -616,9 +616,9 @@ def _outside_window(case_id, account, rows):
     low = high = None
     # Keep the exact same prior effective ledger and next-credit semantics
     # as closed_rows and _read. Zero-value display records are not boundaries.
-    [prior] = db.q_raw("""select max(trade_time) stamp from effective_flows
-        where case_id=? and self_account=? and currency=? and trade_time < ?""",
-        [case_id, account, anchor["currency"], anchor["trade_time"]])
+    [prior] = db.q_raw(f"""select max(trade_time) stamp from {scoped_flows.of(case_id, [account])}
+        where self_account=? and currency=? and trade_time < ?""",
+        [account, anchor["currency"], anchor["trade_time"]])
     boundary = ledger_navigation._ledger_records(case_id, account, anchor, "in", ">=",
                                                   transaction_time.clock(anchor), limit=1)
     if prior["stamp"] and boundary:
@@ -656,8 +656,7 @@ def _closed_blocks(case_id, rows):
     span = balance_chain._span_rows(case_id, account, currency, start, end)
     if not span or len(span) != 4:
         return False
-    ordered = db.q_raw("""select * from effective_visible_flows
-        where case_id=? and id in (select unnest(?::bigint[])) order by trade_time""", [case_id, list(span)])
+    ordered = db.q_raw("select * from effective_visible_flows_among(?,?) order by trade_time", [case_id, list(span)])
     if len(ordered) != 4 or [r["id"] for r in ordered[1:3]] != [credit["id"], debit["id"]]:
         return False
     # A credit ending at zero came from a negative balance. Neither an
@@ -846,8 +845,8 @@ def unnamed_reached(case_id, changed):
     rows = [row for row in tracing.changed_records(case_id, "id in (select unnest(?::bigint[]))", [sorted(waiting)])
             if len(row["accounts"]) < 2]
     near = _opposite(case_id, [row["id"] for row in rows]) if rows else []
-    named = {row["id"] for row in db.q_raw("""select id from effective_flows where case_id=? and id in (select unnest(?::bigint[]))
-        and (payer_account in (select unnest(?::varchar[])) or payee_account in (select unnest(?::varchar[])))""",
+    named = {row["id"] for row in db.q_raw("""select id from effective_flows_among(?,?)
+        where payer_account in (select unnest(?::varchar[])) or payee_account in (select unnest(?::varchar[]))""",
         [case_id, sorted({row["id"] for row in near}), *[sorted({item["own"] for item in changed} - {None, ""})] * 2])} if near else ()
     held = {row["mine"] for row in near if row["id"] in named}
     return [row for row in rows if row["id"] in held or any(
