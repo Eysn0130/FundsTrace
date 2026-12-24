@@ -400,6 +400,13 @@ def card_ledger(cells):
             and any(name in text for text in texts for name in CARD_POSTING_DATE))
 
 
+def names_card(cells):
+    """Whether the cells name the table itself a credit card's bill, not a card its account pays."""
+    return balance_kind(cells) == "owed" and any(
+        re.search("(?:信用|贷记)卡(?!还款|自动还款)|账单日|到期还款日|本期应还|最低还款", _PAID_BY.sub("", _stated(text)))
+        for text in cells if isinstance(text, str) and text)
+
+
 # F6: flag writings whose meaning is unique.
 FLAG_IN = frozenset(("存", "存款", "汇入", "来账", "+"))
 FLAG_OUT = frozenset(("取", "汇出", "往账", "-"))
@@ -2062,13 +2069,24 @@ def _plus_means(rows, chain, owed=False):
     return meant
 
 
-def _card_outcome(fact, chain):
+def _card_settled(members):
+    """Whether a table named a card's bill writes amounts of either sign, and its worded rows bear a plus for money
+    spent out but for one in ten (2026-12-24)."""
+    worded = Counter(fact["action"] == ("out" if fact["sign"] == "+" else "in") for fact in members
+                     if fact.get("action") and fact["sign"] in {"+", "-"})
+    return (all(fact.get("card_named") for fact in members) and any(fact["sign"] == "-" for fact in members)
+            and worded[False] * 10 <= worded.total())
+
+
+def _card_outcome(fact, chain, settled=False):
     written = "out" if fact["sign"] == "+" else "in"
     if fact.get("action") == written:
         return ("direction", written, CARD_BASIS)
     direction, basis = chain
     if direction:
         return ("direction", direction, basis)
+    if settled and not fact.get("action"):
+        return ("direction", written, CARD_BASIS)
     reason = CONFLICT if fact.get("action") else "negative_amount" if fact["sign"] == "-" else "missing_direction"
     return ("question", reason)
 
@@ -2258,6 +2276,7 @@ def decide(facts, unlocated):
             return fallback if watched(fact) else final
 
         if card:
+            settled = _card_settled(members)
             for fact in members:
                 key = fact["path"], fact["row"]
                 if fact["status"] == "other":
@@ -2271,7 +2290,7 @@ def decide(facts, unlocated):
                 elif fact["flag"] or fact["column"] or fact.get("declared") or fact["sign"] not in {"+", "-"}:
                     continue  # A flag, a 收入/支出 column or a closed declaration states the direction (M7).
                 else:
-                    target(fact)[key] = _card_outcome(fact, chain[fact["row"]])
+                    target(fact)[key] = _card_outcome(fact, chain[fact["row"]], settled)
             continue
         # Balances that deny the directions a ledger writes read its other rows as money owed, or raise a question.
         for row, (way, basis) in list(chain.items()):

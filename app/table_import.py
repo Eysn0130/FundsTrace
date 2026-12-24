@@ -8354,7 +8354,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "any_interest": table_amount_sign.names_interest(text, book.get("type")),
         "repaid": any(table_amount_sign.repayment_only(words) for words in (text, book.get("type"))),
         "retail": "零售交易" in (book.get("type") or "") and table_amount_sign.spending(book.get("type")) == "spend",
-        "kind_way": table_amount_sign.kind_way(book.get("kinds", ())), "balance_kind": book.get("kind"),
+        "card_named": bool(book.get("card")), "kind_way": table_amount_sign.kind_way(book.get("kinds", ())), "balance_kind": book.get("kind"),
         "by_card": _card_heading(notes.get("source_account_column")) if fields.get("self_account") else bool(card_number), "table": book.get("table"), "columns": book.get("names"),
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
@@ -13035,7 +13035,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     same = sign_book is not None and region_header == sign_book["columns"] and named <= sign_titles
                     sign_book = {"header": document["header_rows"][-1:], "columns": region_header, "names": str(region_header),
                                  "table": sign_book["table"] if same else index,
-                                 "kind": kind or (sign_book["kind"] if same else None)}
+                                 "kind": kind or (sign_book["kind"] if same else None),
+                                 "card": table_amount_sign.names_card(sign_cells) or same and sign_book["card"]}
                     sign_titles |= named
                 sign_notes = []
                 sign_status = (amount_sign_overrides or {}).get("status", {}).get((sheet["path"], index))
