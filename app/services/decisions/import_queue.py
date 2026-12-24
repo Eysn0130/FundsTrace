@@ -580,7 +580,6 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 calibration.model_revision(runtime(), review.REVIEW_VERSION))
         calibrated = calibration.binding(*unit)
         reviews_calibrated = calibration.reviews_measured(*unit)
-        granted.clear()
 
     # The whole-column check of each answer that reached it, and the calibrated entry it passed.
     checks, granted = {}, {}
@@ -764,6 +763,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         return decision
 
     def answer(provider, evidence):
+        # A question cut after its answers is asked again: what an earlier attempt passed is not this one's.
+        checks.clear()
+        granted.clear()
         decision = answered(provider, evidence)
         if isinstance(decision, str):
             return decision
