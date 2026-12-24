@@ -320,10 +320,18 @@ _WRITTEN_TIME = re.compile(
     rf"|(?<![0-9*:]){_CLOCK}(?![0-9*:])"
     rf"|[第共]\s?{_COUNT}\s?[页笔条张]|(?:页码|页数|笔数)[\s:]{{0,3}}{_COUNT}(?![0-9,/])"
     r"|(?<![0-9*\-/])[0-9]{1,4}\s?/\s?[0-9]{1,4}\s?页"
-    r"|(?<![0-9*\-])(?:[0-9]{1,2}[笔页月](?!码)|[1-3]类)"
+    r"|(?<![0-9*\-])(?:[0-9]{1,2}(?:\s?[笔页条]|月)(?![码形])|[0-9]{1,2}(?:,[0-9]{3})+\s?[笔页条]|[1-3]类)"
+    # 1113 333,128 笔: its first three digits may be the last group before it.
+    r"|(?<![0-9*\-])(?<![0-9*]\s)(?<![0-9*]\s\s)[0-9]{3}(?:,[0-9]{3})+\s?[笔页条]"
+    # Behind a number in one piece, or a card's shorter last group, more digits are no group of it.
+    r"|(?:(?<=[0-9]{12}\s)|(?<=[0-9]{4} [0-9]{4} [0-9]{4} [0-9]{4} [0-9]{3}\s))[0-9]{3,6}\s?[笔页条](?![码形])"
+    r"|(?<=\s)-\s?[1-9][0-9]{0,3}\s?-(?=\s*(?:\n|$))"
     r"|(?<![0-9*.,\-])-?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,9})\.[0-9]{2}(?![0-9.*])元?"
     # Of three digits or more it may be the last group before it.
     r"|(?<![0-9*\-])(?<![0-9*]\s)(?:[0-9]{3,6}[笔页](?!码)|[0-9]{1,9}元)")
+# A page of its pages (1/3, Page 1 of 3), standing apart; 001/002 or 3/1 may be the rest of numbers.
+_PAGE_OF = re.compile(r"(?<![^\s；;,、|])(?i:page\s?|p\.?\s?)?([1-9][0-9]?)(?:\s?/\s?|\s(?i:of)\s)([1-9][0-9]{0,3})(?![^\s；;,、|])")
+_PAGE = re.compile(r"(?<![^\s；;,、|])(?i:page)\s?[1-9][0-9]?(?!\s*[-/0-9*]|[^\s；;,、|])")
 _SPAN_DAY, _SPAN_MONTH = r"(?:19|20)[0-9]{6}", r"(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])"
 _SPAN = rf"({_SPAN_DAY})(?:\s{{0,5}}(?:-{{1,2}}|[~至到])?\s{{0,5}}({_SPAN_DAY}))?|{_SPAN_MONTH}(?:\s?[-~至到]\s?{_SPAN_MONTH})?"
 _COMPACT_SPAN = re.compile(_SPAN)
@@ -372,6 +380,10 @@ def _digits(value):
 
 def _days(match):
     return all(_calendar(part * 2) for part in match.groups()[:2] if part)
+
+
+def _without_pages(value):
+    return _PAGE_OF.sub(lambda found: "；" if int(found[1]) <= int(found[2]) else found[0], value)
 
 
 def _hidden(value):
@@ -453,6 +465,7 @@ def _whole_number(written):
     said = _MONEY_SIGN.sub(lambda found: _MONEY_SIGNS[found[0].upper()], written)
     said = _NAME_MASK.sub("", _hidden(_NAME_POINT.sub("", said)))
     said = _WRITTEN_TIME.sub(lambda found: "；" + "\n" * found[0].count("\n"), said)
+    said = _PAGE.sub("；", _without_pages(said))
     said = _LONE_SPAN.sub(lambda found: "；" if (_calendar(found["stamp"]) if found["stamp"] else _days(found)) else found[0], said)
     label = ""
     if following := _NEXT_LABEL.search(said):
@@ -479,7 +492,9 @@ def _whole_number(written):
         if end == word.end():
             end = _WRITTEN_NUMBER.match(said, start).end()
         value = _one_number(said[start:end], re.match(r"\s*；", said[end:]) is not None)
-        if re.match("[A-Za-z_笔页元年月]", said[end:] + glued) and not _CODE_NEXT.match(said, end):
+        # 128 笔 behind a card's groups may be a count, or its last group and a word.
+        counted = value and " " in value and re.match(r"\s+[笔页条份](?![码形眉名])", said[end:])
+        if counted or re.match("[A-Za-z_笔页元年月]", said[end:] + glued) and not _CODE_NEXT.match(said, end):
             value = None
     rest = said[end:]
     if (value is None or cut and end == len(said) or re.match(r"\s*--", rest) or _OTHER_NUMBER.search(before) or _LETTER_SUFFIX.match(rest)
@@ -514,6 +529,11 @@ def _stated_numbers(rows, text, kind):
             for index, written, label in places:
                 if read := _whole_number(written):
                     after = next((value for value in cells[index:] if value), "")
+                    # 6222020200011113333 1/1 in the next cell is as well another number.
+                    beside = _without_pages(_WRITTEN_TIME.sub("；", after[:_STATED_LENGTH])).strip(" /、,;；")
+                    other = _WRITTEN_NUMBER.match(beside)
+                    if other and _digits(other[0]) >= 12 and not (_digits(other[0]) in (12, 14) and _calendar(re.sub("[^0-9]", "", other[0]).ljust(14, "0"))):
+                        after = beside
                     if (re.fullmatch(r"[0-9*][0-9* \-]{2,}(?:\([^()]*\))?", _hidden(after))
                             and _number_key(after) != _number_key(read[0])
                             and not re.fullmatch(rf"{_SPAN}|{_YEAR_MONTH}", after)
