@@ -12,10 +12,15 @@ on:
       - app/import_staging.py
       - scripts/build_native.py
       - scripts/build_desktop_backend.py
+      - desktop/host-policy.cjs
       - desktop/tests/backend-smoke.cjs
       - requirements-desktop.lock
+      - requirements-dev.lock
       - tests/test_native_*.py
       - tests/test_import_staging*.py
+      - tests/test_import_plan_staging.py
+      - tests/test_details_pool_memory_policy.py
+      - tests/test_staged_*.py
       - .github/workflows/native.yml
   workflow_dispatch:
 

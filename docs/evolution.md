@@ -25,7 +25,7 @@ static/{index.html,          static/              # 迁移期间继续维护
 static/analysis.*              features/{cases,imports,transactions,graph,exports}/
 static/vendor/g6.min.js        components/、api/、styles/
 tests/、scripts/             tests/、scripts/、docs/
-                             crates/              # 获准的完整 Rust 模块；采用另行验收
+                             native/              # Rust 模块，见 native/README.md
 ```
 
 先从 `main.py` 提取一个完整业务用例及必要调用方，避免只按行数切文件。数据库连接与事务仍由统一边界管理；UI 分组不复制数据语义。按用途分离源码、合成样例、测试夹具、生成物和本地运行数据；旧文件名、环境变量及 `.fundcase` 格式保留到有兼容迁移证据时再调整。

@@ -2,7 +2,9 @@
 
 `native/` 编译成一个 Python 扩展 `app/_native`，供 `app/` 里的热点代码调用。目前只有导入暂存的编码、解码和压缩（`src/staged.rs`，对应 `app/import_staging.py`）。
 
-**结果由 Python 定义。** 每个函数要么返回与 Python 版完全相同的结果，要么抛 `Declined`，由调用处改走 Python 版。少见或损坏的输入一律交回 Python，用户看到的报错因此不变。
+**结果由 Python 定义。** 每个函数要么返回与 Python 版完全相同的结果，要么抛 `Declined`，由调用处改走 Python 版。少见或损坏的输入、内部崩溃、大块内存申请失败，都交回 Python，用户看到的报错因此不变。
+
+已知差异：内存耗尽到连几十字节的小块都申请不到时，Rust 会直接结束进程，Python 则报内存不足。随数据增长的缓冲都先试着申请，不会走到这一步，剩下的是对象构造中的零星小块。
 
 ## 编译
 
@@ -12,7 +14,7 @@
 .venv/bin/python scripts/build_native.py
 ```
 
-源码开发可以不编译，缺模块时程序走 Python。桌面打包（`scripts/build_desktop_backend.py`）会自动编译，包里缺模块则构建失败。
+源码开发可以不编译，缺模块时程序走 Python。改过 `native/` 要重新编译，否则 `FUNDS_TRACE_NATIVE=1` 用的还是旧模块（`tests/test_native_staging.py` 会查出来）。桌面打包（`scripts/build_desktop_backend.py`）会自动编译，包里缺模块则构建失败。
 
 ## 开关
 
@@ -24,7 +26,7 @@
 | `0` | 只用 Python |
 | 不设 | 按 `app/native.py` 的 `ENABLED`，现为关 |
 
-`ENABLED` 在 Windows 验收机上用安装包核对过再改为开。开满一个发行版且没有切回的理由后，删掉开关和对应的 Python 实现。
+`ENABLED` 改为开之前，要在 Windows 验收机上用安装包以 `1` 和 `0` 各完成一次导入，查回的流水、金额和来源一致，并裁决上面的已知差异。开满一个发行版且没有切回的理由后，删掉开关和对应的 Python 实现。
 
 ## 增加一个函数
 

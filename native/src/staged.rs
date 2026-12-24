@@ -3,13 +3,13 @@
 use std::borrow::Cow;
 use std::io::Write;
 
-use flate2::{write::ZlibEncoder, Compression, Decompress, FlushDecompress, Status};
+use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
 
-use crate::Declined;
+use crate::{declined, guarded};
 
 /// Deeper values are left to Python, whose own recursion limit applies.
 const DEPTH: usize = 64;
@@ -23,10 +23,6 @@ struct Types {
 }
 
 static TYPES: PyOnceLock<Types> = PyOnceLock::new();
-
-fn declined<T>() -> PyResult<T> {
-    Err(Declined::new_err("outside the native subset"))
-}
 
 fn types(py: Python<'_>) -> PyResult<&Types> {
     TYPES.get(py).map_or_else(declined, Ok)
@@ -51,87 +47,127 @@ fn configure_staged(py: Python<'_>, copied: Vec<Py<PyType>>) -> PyResult<()> {
     Ok(())
 }
 
-/// One JSON string as `json.dumps(..., ensure_ascii=False)` writes it.
-fn write_text(out: &mut Vec<u8>, value: &str) {
-    out.push(b'"');
-    let bytes = value.as_bytes();
-    let mut start = 0;
-    for (at, &byte) in bytes.iter().enumerate() {
-        if byte >= 0x20 && byte != b'"' && byte != b'\\' {
-            continue;
-        }
-        out.extend_from_slice(&bytes[start..at]);
-        start = at + 1;
-        match byte {
-            b'"' => out.extend_from_slice(b"\\\""),
-            b'\\' => out.extend_from_slice(b"\\\\"),
-            b'\n' => out.extend_from_slice(b"\\n"),
-            b'\r' => out.extend_from_slice(b"\\r"),
-            b'\t' => out.extend_from_slice(b"\\t"),
-            0x0c => out.extend_from_slice(b"\\f"),
-            0x08 => out.extend_from_slice(b"\\b"),
-            _ => out.extend_from_slice(format!("\\u{byte:04x}").as_bytes()),
-        }
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+/// The text being written. Without memory to grow it is left to Python.
+struct Text(Vec<u8>);
+
+impl Text {
+    fn new() -> PyResult<Self> {
+        let mut out = Text(Vec::new());
+        out.reserve(4096)?;
+        Ok(out)
     }
-    out.extend_from_slice(&bytes[start..]);
-    out.push(b'"');
+
+    fn reserve(&mut self, size: usize) -> PyResult<()> {
+        self.0.try_reserve(size).or_else(|_| declined())
+    }
+
+    fn put(&mut self, bytes: &[u8]) -> PyResult<()> {
+        self.reserve(bytes.len())?;
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    /// One JSON string as `json.dumps(..., ensure_ascii=False)` writes it.
+    fn string(&mut self, value: &str) -> PyResult<()> {
+        self.put(b"\"")?;
+        let bytes = value.as_bytes();
+        let mut start = 0;
+        for (at, &byte) in bytes.iter().enumerate() {
+            if byte >= 0x20 && byte != b'"' && byte != b'\\' {
+                continue;
+            }
+            self.put(&bytes[start..at])?;
+            start = at + 1;
+            match byte {
+                b'"' => self.put(b"\\\"")?,
+                b'\\' => self.put(b"\\\\")?,
+                b'\n' => self.put(b"\\n")?,
+                b'\r' => self.put(b"\\r")?,
+                b'\t' => self.put(b"\\t")?,
+                0x0c => self.put(b"\\f")?,
+                0x08 => self.put(b"\\b")?,
+                _ => {
+                    self.put(b"\\u00")?;
+                    self.hex(byte)?;
+                }
+            }
+        }
+        self.put(&bytes[start..])?;
+        self.put(b"\"")
+    }
+
+    fn hex(&mut self, byte: u8) -> PyResult<()> {
+        self.put(&[HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]])
+    }
+
+    fn integer(&mut self, value: i64) -> PyResult<()> {
+        let mut digits = [0; 20];
+        let mut free = &mut digits[..];
+        write!(free, "{value}")?;
+        let used = 20 - free.len();
+        self.put(&digits[..used])
+    }
 }
 
-fn write_items(out: &mut Vec<u8>, dict: &Bound<'_, PyDict>, types: &Types, depth: usize) -> PyResult<()> {
-    out.extend_from_slice(b"[\"d\",[");
+fn write_items(out: &mut Text, dict: &Bound<'_, PyDict>, types: &Types, depth: usize) -> PyResult<()> {
+    out.put(b"[\"d\",[")?;
     for (at, (key, item)) in dict.iter().enumerate() {
-        out.extend_from_slice(if at == 0 { b"[" } else { b",[" });
+        out.put(if at == 0 { b"[" } else { b",[" })?;
         let Ok(key) = key.cast_exact::<PyString>() else { return declined() };
-        write_text(out, utf8(key)?);
-        out.push(b',');
+        out.string(utf8(key)?)?;
+        out.put(b",")?;
         write_value(out, &item, types, depth + 1)?;
-        out.push(b']');
+        out.put(b"]")?;
     }
-    out.extend_from_slice(b"]]");
+    out.put(b"]]")?;
     Ok(())
 }
 
 fn write_sequence<'py>(
-    out: &mut Vec<u8>,
+    out: &mut Text,
     tag: u8,
     values: impl Iterator<Item = Bound<'py, PyAny>>,
     types: &Types,
     depth: usize,
 ) -> PyResult<()> {
-    out.extend_from_slice(&[b'[', b'"', tag, b'"', b',', b'[']);
+    out.put(&[b'[', b'"', tag, b'"', b',', b'['])?;
     for (at, item) in values.enumerate() {
         if at > 0 {
-            out.push(b',');
+            out.put(b",")?;
         }
         write_value(out, &item, types, depth + 1)?;
     }
-    out.extend_from_slice(b"]]");
+    out.put(b"]]")?;
     Ok(())
 }
 
-fn write_value(out: &mut Vec<u8>, value: &Bound<'_, PyAny>, types: &Types, depth: usize) -> PyResult<()> {
+fn write_value(out: &mut Text, value: &Bound<'_, PyAny>, types: &Types, depth: usize) -> PyResult<()> {
     let py = value.py();
     if depth > DEPTH {
         return declined();
     }
     if let Ok(value) = value.cast_exact::<PyString>() {
-        out.extend_from_slice(b"[\"v\",");
-        write_text(out, utf8(value)?);
-        out.push(b']');
+        out.put(b"[\"v\",")?;
+        out.string(utf8(value)?)?;
+        out.put(b"]")?;
     } else if value.is_none() {
-        out.extend_from_slice(b"[\"v\",null]");
+        out.put(b"[\"v\",null]")?;
     } else if let Ok(value) = value.cast_exact::<PyBool>() {
-        out.extend_from_slice(if value.is_true() { b"[\"v\",true]" } else { b"[\"v\",false]" });
+        out.put(if value.is_true() { b"[\"v\",true]" } else { b"[\"v\",false]" })?;
     } else if value.is_exact_instance_of::<PyInt>() {
         let Ok(value) = value.extract::<i64>() else { return declined() };
-        write!(out, "[\"v\",{value}]")?;
+        out.put(b"[\"v\",")?;
+        out.integer(value)?;
+        out.put(b"]")?;
     } else if let Ok(value) = value.cast_exact::<PyFloat>() {
         if !value.value().is_finite() {
             return declined();
         }
-        out.extend_from_slice(b"[\"v\",");
-        out.extend_from_slice(utf8(&value.repr()?)?.as_bytes());
-        out.push(b']');
+        out.put(b"[\"v\",")?;
+        out.put(utf8(&value.repr()?)?.as_bytes())?;
+        out.put(b"]")?;
     } else if let Ok(value) = value.cast_exact::<PyDict>() {
         write_items(out, value, types, depth)?;
     } else if let Ok(value) = value.cast_exact::<PyTuple>() {
@@ -141,20 +177,20 @@ fn write_value(out: &mut Vec<u8>, value: &Bound<'_, PyAny>, types: &Types, depth
     } else {
         let kind = value.get_type();
         if kind.is(types.decimal.bind(py)) {
-            out.extend_from_slice(b"[\"m\",");
-            write_text(out, utf8(&value.str()?)?);
-            out.push(b']');
+            out.put(b"[\"m\",")?;
+            out.string(utf8(&value.str()?)?)?;
+            out.put(b"]")?;
         } else if kind.is(types.datetime.bind(py)) {
             let written = value.call_method0(intern!(py, "isoformat"))?;
-            out.extend_from_slice(b"[\"z\",");
-            write_text(out, utf8(written.cast::<PyString>()?)?);
-            out.push(b']');
+            out.put(b"[\"z\",")?;
+            out.string(utf8(written.cast::<PyString>()?)?)?;
+            out.put(b"]")?;
         } else if let Ok(value) = value.cast_exact::<PyBytes>() {
-            out.extend_from_slice(b"[\"b\",\"");
+            out.put(b"[\"b\",\"")?;
             for byte in value.as_bytes() {
-                write!(out, "{byte:02x}")?;
+                out.hex(*byte)?;
             }
-            out.extend_from_slice(b"\"]");
+            out.put(b"\"]")?;
         } else if types.copied.iter().any(|known| kind.is(known.bind(py))) {
             let copy = value.call_method0(intern!(py, "copy"))?;
             let Ok(copy) = copy.cast_exact::<PyDict>() else { return declined() };
@@ -173,30 +209,41 @@ fn write_value(out: &mut Vec<u8>, value: &Bound<'_, PyAny>, types: &Types, depth
 #[pyfunction]
 fn encode_value<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBytes>> {
     let py = value.py();
-    let mut out = Vec::with_capacity(4096);
-    write_value(&mut out, value, types(py)?, 0)?;
-    Ok(PyBytes::new(py, &out))
+    guarded(|| {
+        let mut out = Text::new()?;
+        write_value(&mut out, value, types(py)?, 0)?;
+        Ok(PyBytes::new(py, &out.0))
+    })
 }
 
 /// `json.dumps(notes)` for notes that hold only text.
 #[pyfunction]
 fn encode_notes<'py>(notes: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBytes>> {
-    let Ok(notes) = notes.cast_exact::<PyDict>() else { return declined() };
-    let mut out = Vec::with_capacity(4096);
-    out.push(b'{');
-    for (at, (key, value)) in notes.iter().enumerate() {
-        let (Ok(key), Ok(value)) = (key.cast_exact::<PyString>(), value.cast_exact::<PyString>()) else {
-            return declined();
-        };
-        if at > 0 {
-            out.push(b',');
+    guarded(|| {
+        let Ok(notes) = notes.cast_exact::<PyDict>() else { return declined() };
+        let mut out = Text::new()?;
+        out.put(b"{")?;
+        for (at, (key, value)) in notes.iter().enumerate() {
+            let (Ok(key), Ok(value)) = (key.cast_exact::<PyString>(), value.cast_exact::<PyString>()) else {
+                return declined();
+            };
+            if at > 0 {
+                out.put(b",")?;
+            }
+            out.string(utf8(key)?)?;
+            out.put(b":")?;
+            out.string(utf8(value)?)?;
         }
-        write_text(&mut out, utf8(key)?);
-        out.push(b':');
-        write_text(&mut out, utf8(value)?);
-    }
-    out.push(b'}');
-    Ok(PyBytes::new(notes.py(), &out))
+        out.put(b"}")?;
+        Ok(PyBytes::new(notes.py(), &out.0))
+    })
+}
+
+/// Room for `text` and one more character, or Python takes over.
+fn append(value: &mut String, text: &str) -> PyResult<()> {
+    value.try_reserve(text.len() + 4).or_else(|_| declined())?;
+    value.push_str(text);
+    Ok(())
 }
 
 /// Reads only the compact text this codec writes; anything else is declined.
@@ -256,16 +303,17 @@ impl<'a> Reader<'a> {
                     return Ok(match owned {
                         None => Cow::Borrowed(tail),
                         Some(mut value) => {
-                            value.push_str(tail);
+                            append(&mut value, tail)?;
                             Cow::Owned(value)
                         }
                     });
                 }
                 Some(b'\\') => {
                     let value = owned.get_or_insert_with(String::new);
-                    value.push_str(&self.text[from..self.at]);
+                    append(value, &self.text[from..self.at])?;
                     let mark = bytes.get(self.at + 1).copied();
                     self.at += 2;
+                    // `append` keeps room for this one character.
                     value.push(match mark {
                         Some(b'"') => '"',
                         Some(b'\\') => '\\',
@@ -383,7 +431,11 @@ impl<'a> Reader<'a> {
                 let mut values = Vec::new();
                 self.eat("[")?;
                 self.list("]", |reader| {
-                    values.push(reader.value(py, types, depth + 1)?);
+                    let value = reader.value(py, types, depth + 1)?;
+                    if values.try_reserve(1).is_err() {
+                        return declined();
+                    }
+                    values.push(value);
                     Ok(())
                 })?;
                 if tag == b't' { PyTuple::new(py, values)?.into_any() } else { PyList::new(py, values)?.into_any() }
@@ -401,52 +453,73 @@ impl<'a> Reader<'a> {
 /// `_decode_value`: an equal value with the same types and key order.
 #[pyfunction]
 fn decode_value<'py>(py: Python<'py>, raw: &[u8]) -> PyResult<Bound<'py, PyAny>> {
-    let mut reader = Reader::new(raw)?;
-    let value = reader.value(py, types(py)?, 0)?;
-    reader.end()?;
-    Ok(value)
+    guarded(|| {
+        let mut reader = Reader::new(raw)?;
+        let value = reader.value(py, types(py)?, 0)?;
+        reader.end()?;
+        Ok(value)
+    })
 }
 
 #[pyfunction]
 fn decode_notes<'py>(py: Python<'py>, raw: &[u8]) -> PyResult<Bound<'py, PyDict>> {
-    let mut reader = Reader::new(raw)?;
-    let notes = PyDict::new(py);
-    reader.eat("{")?;
-    reader.list("}", |reader| {
-        let key = reader.key(py)?;
-        reader.eat(":")?;
-        let value = reader.string()?;
-        notes.set_item(key, PyString::new(py, &value))
-    })?;
-    reader.end()?;
-    Ok(notes)
+    guarded(|| {
+        let mut reader = Reader::new(raw)?;
+        let notes = PyDict::new(py);
+        reader.eat("{")?;
+        reader.list("}", |reader| {
+            let key = reader.key(py)?;
+            reader.eat(":")?;
+            let value = reader.string()?;
+            notes.set_item(key, PyString::new(py, &value))
+        })?;
+        reader.end()?;
+        Ok(notes)
+    })
 }
 
 /// `zlib.compress(raw, 1)`: a zlib stream of the same text, not always the same bytes.
 #[pyfunction]
 fn compress<'py>(py: Python<'py>, raw: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
-    let mut encoder = ZlibEncoder::new(Vec::with_capacity(raw.len() / 2 + 64), Compression::new(1));
-    encoder.write_all(raw)?;
-    Ok(PyBytes::new(py, &encoder.finish()?))
+    guarded(|| {
+        let mut encoder = Compress::new(Compression::new(1), true);
+        let mut out = Text(Vec::new());
+        loop {
+            out.reserve(raw.len() / 2 + 64)?;
+            let read = encoder.total_in() as usize;
+            match encoder.compress_vec(&raw[read..], &mut out.0, FlushCompress::Finish) {
+                Ok(Status::StreamEnd) => return Ok(PyBytes::new(py, &out.0)),
+                Ok(_) => {} // The buffer was full.
+                Err(_) => return declined(),
+            }
+        }
+    })
 }
 
 /// The `size` bytes a zlib stream after `offset` holds. A stream that is damaged or cut,
 /// holds another length or is followed by anything is declined, and Python reports it.
 #[pyfunction]
 fn decompress<'py>(py: Python<'py>, payload: &[u8], offset: usize, size: usize) -> PyResult<Bound<'py, PyBytes>> {
-    let Some(stream) = payload.get(offset..) else { return declined() };
-    // DEFLATE cannot expand further than this, so a false size allocates nothing large.
-    if size / 1032 > stream.len() {
-        return declined();
-    }
-    let mut raw = Vec::with_capacity(size + 1);
-    let mut decoder = Decompress::new(true);
-    let status = decoder.decompress_vec(stream, &mut raw, FlushDecompress::Finish);
-    // Only `StreamEnd` says that the checksum was read and matched.
-    if !matches!(status, Ok(Status::StreamEnd)) || raw.len() != size || decoder.total_in() != stream.len() as u64 {
-        return declined();
-    }
-    Ok(PyBytes::new(py, &raw))
+    guarded(|| {
+        let Some(stream) = payload.get(offset..) else { return declined() };
+        // DEFLATE cannot expand further than this, so a false size allocates nothing large.
+        if size / 1032 > stream.len() {
+            return declined();
+        }
+        PyBytes::new_with(py, size, |raw| {
+            let mut decoder = Decompress::new(true);
+            let status = decoder.decompress(stream, raw, FlushDecompress::Finish);
+            // Only `StreamEnd` says that the checksum was read and matched.
+            if matches!(status, Ok(Status::StreamEnd))
+                && decoder.total_out() == size as u64
+                && decoder.total_in() == stream.len() as u64
+            {
+                Ok(())
+            } else {
+                declined()
+            }
+        })
+    })
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

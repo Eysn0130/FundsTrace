@@ -1,7 +1,7 @@
 """The Rust staging codec returns what the Python code returns, or leaves the input to it."""
 from collections import OrderedDict
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from decimal import Decimal
 from enum import IntEnum
 import json
@@ -196,6 +196,46 @@ def test_a_plan_reads_back_the_same_records(python, monkeypatch, database):
                 "at": datetime(2026, 1, 1) + timedelta(seconds=number), "values": [TEXTS[number % len(TEXTS)], None],
                 "details": {"note": TEXTS[number % len(TEXTS)], "row": str(number)}} for number in range(400)]
     assert plan(records) == python(plan, records)
+
+
+@needs_rust
+def test_a_value_changed_while_it_is_written_is_refused_as_python_does(python):
+    def changing():
+        class Changing(tzinfo):
+            def utcoffset(self, moment):
+                value[f"new{len(value)}"] = 1
+                return timedelta(0)
+        value = {}
+        value.update(at=datetime(2026, 1, 1, tzinfo=Changing()), after=1)
+        return value
+    assert outcome(staging._encode_value, changing()) == python(outcome, staging._encode_value, changing())
+
+
+@needs_rust
+@pytest.mark.skipif(sys.platform != "linux", reason="limits the address space of a child process")
+@pytest.mark.parametrize("work", ["encode", "decode", "unpack"])
+@pytest.mark.parametrize("spare", [8, 40, 72])
+def test_a_lack_of_memory_is_reported_and_never_ends_the_process(work, spare):
+    code = """
+import resource, sys
+from app import import_staging as staging
+work, spare = sys.argv[1], int(sys.argv[2]) << 20
+if work == "encode":
+    call, value = staging._encode_value, {"rows": ["x" * 1000] * 60000}
+elif work == "decode":
+    call, value = staging._decode_value, staging._encode_value({"rows": [f"{number:010}" for number in range(600000)]})
+else:
+    call, value = staging._unpack_value, staging._pack_value({"text": "a" * (80 << 20)})
+used = int(open("/proc/self/statm").read().split()[0]) * resource.getpagesize()
+resource.setrlimit(resource.RLIMIT_AS, (used + spare, used + spare))
+try:
+    call(value)
+except MemoryError:
+    pass
+"""
+    result = subprocess.run([sys.executable, "-c", code, work, str(spare)], env={**os.environ, native.SETTING: "1"},
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
 
 
 @needs_rust
