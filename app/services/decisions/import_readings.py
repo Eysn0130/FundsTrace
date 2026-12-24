@@ -535,7 +535,7 @@ _FORMED = Decimal("0.9")
 
 
 # A heading that sums up many postings (转出笔数, 交易总额, 首次交易时间): its table lists accounts or parties, not postings.
-_SUMMED_UP = re.compile(r"笔数|次数|总额|总金额|总笔|总数|总计|合计|累计|小计|汇总|平均|均值|占比|首次|首笔|末次|末笔|最早|最晚|最近|最后"
+_SUMMED_UP = re.compile(r"笔数(?!额)|次数(?!额)|总额|总金额|总笔|总数|总计|合计|累计|小计|汇总|平均|均值|占比|首次|首笔|末次|末笔|最早|最晚|最近|最后"
                         r"|最大|最高|最小|最低")
 
 
@@ -554,7 +554,9 @@ def open_header(rows, profile):
     - a column no rule knows is written as the missing item throughout (dates, or money);
     - the known time and money columns are written so too;
     - no other row of the first lines could be the heading, one printed again excepted,
-      and none above it is an upper level."""
+      and none above it is an upper level;
+    - no row anywhere below is another heading (``table_import.other_heading``): a second table with
+      its columns in another order would be read by the first one's."""
     from . import import_queue
 
     written = {number: {column: str(text).strip() for column, text in cells.items()
@@ -601,6 +603,8 @@ def open_header(rows, profile):
     if not fits or any(names != fits[0][1] for _number, names in fits):
         return None
     number, names = fits[0]
+    if any(table_import.other_heading(cells.values(), names.values()) for line, cells in written.items() if line > number):
+        return None
     if any(not _title_or_note(text) for line, cells in written.items() if line < number for text in cells.values()):
         return None
     return number

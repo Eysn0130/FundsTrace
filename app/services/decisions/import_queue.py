@@ -1457,9 +1457,11 @@ def settle_headers(case_id, import_id, preview):
                 path, last = document["member_path"], document.get("source_rows")
                 if type(last) is not int or last < 2:
                     continue
-                cells += last
-                if cells > RULE_ROWS or time.monotonic() - started > RULE_SECONDS:
+                if time.monotonic() - started > RULE_SECONDS:
                     break
+                if cells + last > RULE_ROWS:
+                    continue  # too long for this pass; the shorter ones after it still are not
+                cells += last
                 encoding, sheet = members[path]["encoding"], document.get("sheet", "")
                 rows = member_rows(source, session, path, encoding, sheet, last, profile)
                 if not rows:

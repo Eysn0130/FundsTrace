@@ -599,7 +599,7 @@ def _auxiliary(payload, path, header, encoding, role, *, evidence=False, native_
         if standalone_feedback:
             feedback_columns = [header.index(field) for field in _STANDALONE_FEEDBACK_FIELDS[role]]
         digest = hashlib.sha256(payload).hexdigest()
-        records = []
+        records, ended = [], False
         from . import table_contracts
         contract_details = table_contracts.compile_contract({}).details() if evidence else {}
         for position, cells in enumerate(reader, start=2):
@@ -611,9 +611,14 @@ def _auxiliary(payload, path, header, encoding, role, *, evidence=False, native_
             detail = "辅助来源资料，不生成资金流水" if valid else "辅助记录列数与表头不一致"
             # An export that drops or adds a separator in every line leaves its freeze and feedback
             # material what it is: no posting (F84). Its cells are kept, not read by column.
-            uneven = (not valid and not standalone_feedback and checked_rows is None
-                      and role in table_import.table_structure_reading.MATERIAL_ROLES
-                      and table_import.table_structure_reading.stated_totals_and_parties())
+            # It ends where another table may begin: from there on every line waits.
+            material = (not standalone_feedback and checked_rows is None
+                        and role in table_import.table_structure_reading.MATERIAL_ROLES
+                        and table_import.table_structure_reading.stated_totals_and_parties())
+            ended = ended or material and table_import.material_ends(cells, header, role, valid)
+            if ended:
+                valid, reason, disposition, detail = False, "column_count_mismatch", "unresolved", "辅助记录列数与表头不一致"
+            uneven = material and not valid and not ended
             if uneven:
                 reason, disposition = "auxiliary_table", "auxiliary"
                 detail = table_import.table_structure_reading.UNEVEN_MATERIAL_TEXT

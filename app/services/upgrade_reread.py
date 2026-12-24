@@ -154,7 +154,7 @@ REREAD_GENERATION = 30
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {30: "9cca2652e71227b3b7a1f7ff95f184ef"}
+READINGS_PINNED = {30: "1e6c3f1f2592b9ec54ac6373d8955a88"}
 
 
 def readings_digest():
@@ -170,7 +170,7 @@ def readings_digest():
                 "versions": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
                              POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION,
                              table_cancellations.REFERENCE_READING, import_readings.VERSION, import_readings.HEADER_VERSION,
-                             import_readings.OPEN_HEADER_VERSION],
+                             import_readings.OPEN_HEADER_VERSION, import_readings.DAY_VERSION],
                 "source_readings": {name: sorted(versions) for name, versions in importer.SOURCE_READINGS.items()},
                 "current": {profile: current_readings(profile, amount_sign=True) for profile in sorted({
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES})
@@ -1119,6 +1119,18 @@ def _new_mapped_column(preview, old):
     return bool(current and current - positions(json.loads(old["result_json"] or "{}").get("table_summary")))
 
 
+def _headings(case_id, preview, surface):
+    """The preview with the heading rows a new upload is given by rule (generation 30)."""
+    from .decisions import import_queue
+
+    if surface != "v1" or not preview.get("table_summary"):
+        return preview
+    try:
+        return import_queue.settle_headers(case_id, preview["import_id"], preview)
+    except ServiceError:
+        return preview  # as for an upload: the preview stands as it was read
+
+
 def _prepare(case_id, old, replacing, budget):
     """A new session reading this original as a new upload would, committed but not yet written.
 
@@ -1146,6 +1158,7 @@ def _prepare(case_id, old, replacing, budget):
         held = set()
         preview = imports._upload_sync(threading.Event(), case_id, stream, old["filename"], surface,
                                        redo_probe_of=old["import_id"], replacing=replacing, held_out=held)
+        preview = _headings(case_id, preview, surface)
     new_id = preview["import_id"]
     try:
         imports.share_original(old, new_id)
@@ -1826,8 +1839,9 @@ def review_preview_sync(cancelled, case_id, source_id):
         raise ServiceError(404, "reread_review_not_found", "这份原件不在需要核对的列表中")
     old = rows[0]
     with imports._source(old, snapshot=True) as stream:
-        return imports._upload_sync(cancelled, str(case_id), stream, old["filename"], old["surface"],
-                                    replacing=frozenset({source_id}), review_of=source_id)
+        return _headings(str(case_id), imports._upload_sync(
+            cancelled, str(case_id), stream, old["filename"], old["surface"],
+            replacing=frozenset({source_id}), review_of=source_id), old["surface"])
 
 
 DEFERRED = "案件较大，待案件包分片功能上线后再重读"
