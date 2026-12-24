@@ -819,3 +819,17 @@ def test_records_judged_one_move_of_two_ways_count_neither(client, make_case):
     assert _sums(client, case_id)[:3] == (5, "1400.00", "0.00")
     assert {label: line[:2] for label, line in _drawn(client, case_id)[1].items()} == {"本人账户内划转·收付未定": (1, "300.00")}
     assert _played(client, case_id) == {"本人账户内划转·收付未定": 1}
+
+
+@pytest.mark.parametrize("holder,name", [("张三", "张三"), (None, "整存整取户")])
+def test_a_move_inside_one_account_opens_no_path_to_its_written_name(client, make_case, holder, name):
+    case_id = make_case("SYN own move path")
+    header = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "余额", "币种", "交易类型"]
+    _import(client, case_id, "book.csv", _csv(header, [
+        ["2026-01-05 10:00:00", A, holder or "", SHOP, "某公司", "进", "1000.00", "1000.00", "CNY", "转账"],
+        ["2026-01-08 10:00:00", A, holder or "", A, name, "出", "50.00", "950.00", "CNY", "活期转定期"]]))
+    from app import db
+    assert [row["own_transfer"] for row in db.q_raw(
+        "select own_transfer from effective_flows where case_id=? order by id", [case_id])] == [None, "out"]
+    found = client.post("/api/analysis/paths", json={"case_id": case_id, "src": A if holder else SHOP, "dst": name}).json()
+    assert found["count"] == 0 and found["paths"] == []
