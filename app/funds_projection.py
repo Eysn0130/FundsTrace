@@ -902,7 +902,12 @@ def _row_summary(rows):
 
 def summarize_rows(rows):
     """Pure summary of already canonical selected_facts, including wire money."""
-    facts, cases, seen = [], set(), set()
+    return _row_summary(_canonical_facts(rows))
+
+
+def _canonical_facts(rows):
+    """Each fact's own summary fields, checked one by one: a large case is never copied to be added up."""
+    cases, seen = set(), set()
     for row in rows:
         status, event_id, count = row.get("fact_status"), row.get("fact_event_id"), row.get("observation_count")
         if (status not in {"confirmed", "unresolved"} or type(count) is not int or count < 1
@@ -922,10 +927,9 @@ def summarize_rows(rows):
             amount = None
         if status == "confirmed" and (amount is None or amount <= 0 or row.get("currency") not in _ISO_CURRENCIES):
             raise ValueError("invalid confirmed funds amount")
-        facts.append({**row, "amount": amount})
-    if len(cases) > 1:
-        raise ValueError("funds projection requires one case scope")
-    return _row_summary(facts)
+        yield {"fact_status": status, "observation_count": count, "amount": amount, "currency": row["currency"]}
+        if len(cases) > 1:
+            raise ValueError("funds projection requires one case scope")
 
 
 def _selected_id(value):
