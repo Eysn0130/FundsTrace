@@ -252,6 +252,36 @@ test('while the background still lists its questions the canvas waits without a 
   assert.deepEqual(h.live(), []);
 });
 
+test('the listing field decides over an import question; a second listing and one after an answer are waited for too', async () => {
+  const h = scene(), importing = { domain: 'import', position: 'group:g1' };
+  let now = 1000;
+  h.context.Date = Object.assign(Object.create(Date), { now: () => now });
+  h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r1', busy: true, listing: true, pending: [importing] });
+  await h.run(300);
+  assert.deepEqual(h.live(), [1500], 'still listing beside an import question');
+  assert.equal(h.fills(), [YELLOW, YELLOW, YELLOW].join());
+  // Questions asked for longer than the listing limit do not use up the wait of the next listing.
+  h.reply({ analysis_revision: 'r1', busy: true, listing: true, pending: [asking] });
+  await h.poll();
+  assert.equal(h.fills(), [BLUE, YELLOW, YELLOW].join());
+  now += 11 * 60 * 1000;
+  h.reply({ analysis_revision: 'r1', busy: true, listing: true, pending: [importing] });
+  await h.poll();
+  assert.equal(h.live().length, 1);
+  // The answer is written while the background lists on: one graph read, and the queue is still read.
+  h.reply({ analysis_revision: 'r1', busy: true, listing: true, pending: [asking] });
+  await h.poll();
+  h.reply({ analysis_revision: 'r2', busy: true, listing: true, pending: [] });
+  await h.poll();
+  assert.equal(h.loads.length, 1);
+  assert.equal(h.live().length, 1);
+  // Listing ended with nothing for this canvas.
+  h.reply({ analysis_revision: 'r2', busy: true, listing: false, pending: [] });
+  await h.poll();
+  assert.deepEqual(h.live(), []);
+});
+
 test('a relation with several undecided steps is blue while any of them is asked; the canvas number is part of the position', async () => {
   const h = harness();
   const hits = h.context.traceDotEdgeHits([{ source: 'A', target: 'B', ids: [21, 22, 23] }, { source: 'B', target: 'C', ids: [31] },

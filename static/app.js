@@ -3658,8 +3658,9 @@ async function pollGraphAsking(context) {
   watch.request=null;watch.failures=0;
   // Import questions are queued too; they change no dot and keep no read going.
   const asked=(status.pending||[]).filter(item=>item.domain==='pair'||item.domain==='trace');
-  // Busy without a position: the background is still listing its questions. Wait for them, but not for ever.
-  const listing=!!status.busy&&!(status.pending||[]).length;
+  // The background is still listing its questions and gave none for this canvas yet. Wait for them, but not for
+  // ever. A status without the field says so by being busy without a position.
+  const listing=!asked.length&&(typeof status.listing==='boolean'?status.listing:!!status.busy&&!(status.pending||[]).length);
   if(!listing) { if(watch.listing)watch.attempts=0;watch.listing=0; }
   else watch.listing=watch.listing||Date.now();
   const goOn=asked.length>0||listing&&Date.now()-watch.listing<=ASKING_LIST_MS;
