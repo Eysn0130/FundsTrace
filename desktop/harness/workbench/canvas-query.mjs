@@ -13,8 +13,9 @@ function sidecar(port, bootstrap, body, timeout) {
     res => {
       let raw = '';
       res.setEncoding('utf8');
-      res.on('data', s => { raw += s; if (raw.length > 65536) res.destroy(); });
+      res.on('data', s => { raw += s; if (raw.length > 262144) { fail(); res.destroy(); } });
       res.on('error', fail);
+      res.on('close', fail);
       res.on('end', () => {
         try { resolve({status:res.statusCode, result:JSON.parse(raw)}); }
         catch { fail(); }
@@ -54,7 +55,11 @@ export function canvasBridge(port, bootstrap, caseKey, signal) {
         if (type === 'ftdb.inserted' && !task.messageId) {
           task.messageId = message.messageId;
           clearTimeout(task.timer);
-          task.timer = setTimeout(() => revoke(id, true), 1_800_000);
+          // A tool call already under way may take a minute more.
+          task.timer = setTimeout(() => {
+            send({type:'ftdb.late', id});
+            task.timer = setTimeout(() => revoke(id, true), 90_000);
+          }, 1_710_000);
           return;
         }
         if (type === 'ftdb.claim') {

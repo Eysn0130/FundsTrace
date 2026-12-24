@@ -72,7 +72,21 @@ EXPECTED = [
 def _canvas(scope, active=lambda: True, generation=1, canvas_id=0):
     binding = {"case_id": scope["case_id"], "analysis_revision": scope["analysis_revision"],
                "canvas_id": canvas_id, "session_id": "synthetic-question", "generation": generation}
-    return {t.name: t for t in wire.check_tools(review.for_canvas(binding, active))}
+    return {t.name: t for t in review.for_canvas(binding, active)}
+
+
+def _case_tools(client, cid):
+    """The background grant over every record of the case."""
+    items = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
+    tools = _tools({"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid),
+                    "record_ids": [item["id"] for item in items]})
+    _ask(tools, "schema")
+    return tools
+
+
+def _numbered(tools, trade):
+    """One record on the canvas, by the number a free query gives it."""
+    return _lines(_ask(tools, "query", sql=f"select flow_no from ledger_rows where trade_no='{trade}'"))[0]
 
 
 def _lines(text):
@@ -85,10 +99,9 @@ def _group(tools):
     return _lines(text)[1].split()[0]
 
 
-@pytest.mark.parametrize("register", [_tools, _canvas])
-def test_group(books, register, client, database):
+def test_group(books, client):
     scope, _ = books
-    tools = register(scope)
+    tools = _tools(scope)
     schema = _ask(tools, "schema")
     assert all(name in schema for name in ("source_records", "pending_members", "fact_key", "case_db_drill"))
     assert _lines(_ask(tools, "query", sql=RIVALS)) == [
@@ -120,10 +133,6 @@ def test_group(books, register, client, database):
     incoming = _ask(tools, "query", sql="""select trade_no,payer_account,payee_account,time_precision
         from ledger_rows join source_records using(flow_no) where trade_no='SYN-R1'""")
     assert _lines(incoming) == ["SYN-R1 | SYN-B | SYN-A | minute"]
-    if register is _canvas:
-        local = (database.DATA_DIR / "logs" / "case-query.jsonl").read_text(encoding="utf-8")
-        assert case_database.digest(FILTER) in local and "source_records" in local
-        assert all(value not in local for value in ("select ", "100.01", "SYN-", ".csv"))
     graph = client.get("/api/graph", params={"case_id": scope["case_id"]}).json()
     assert graph["analysis_revision"] == scope["analysis_revision"]
     assert len(graph["mirror_pending"]) == 1 and len(graph["mirror_pending"][0]["member_ids"]) == 3
@@ -194,7 +203,7 @@ def test_derived_amounts_and_joined_rows_remain_leads_and_grants_do_not_mix(book
     live = True
     canvas = _canvas(scope, lambda: live)
     _ask(canvas, "schema")
-    old = _group(canvas)
+    old = _lines(_ask(canvas, "drill", handle=_numbered(canvas, "SYN-P1")))[0].split()[0]
     with pytest.raises(evidence.Unavailable, match="binding_invalid"):
         _tools({**scope, "record_ids": "12"})
     review_only = _tools({**scope, "record_ids": []})
@@ -217,7 +226,6 @@ def test_derived_amounts_and_joined_rows_remain_leads_and_grants_do_not_mix(book
     fresh = _canvas(scope, generation=2)
     _ask(fresh, "schema")
     assert fresh[review.DRILL_TOOL].run({"handle": old})[1]["numbers"] == {"refused": 1}
-    _group(fresh)
 
 
 def test_confirmed_transfer_both_ledgers_and_a_selection_of_one(client, make_case):
@@ -225,8 +233,7 @@ def test_confirmed_transfer_both_ledgers_and_a_selection_of_one(client, make_cas
     members = [("sender.csv", csv_rows([transaction("SYN-A")])),
                ("receiver.csv", csv_rows([transaction("SYN-B", 记账顺序号="2")]))]
     accepted(client, cid, members, scope_bank=None)
-    tools = _canvas({"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)})
-    _ask(tools, "schema")
+    tools = _case_tools(client, cid)
     text = _ask(tools, "summary", sql="select flow_no from ledger_rows", by="currency")
     assert _lines(text)[0].endswith("CNY | 2 | 200.00 | 1 | 100.00 | 2 | 0 | 0")
     rows = _lines(_ask(tools, "drill", handle=_lines(text)[0].split()[0]))
@@ -239,11 +246,21 @@ def test_confirmed_transfer_both_ledgers_and_a_selection_of_one(client, make_cas
     # An incompatible third declaration invalidates the event, never its source observations.
     accepted(client, cid, [("contradiction.csv", csv_rows([transaction("SYN-A", 交易金额="101.00")]))],
              scope_bank=None)
-    updated = _canvas({"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}, generation=2)
-    _ask(updated, "schema")
+    updated = _case_tools(client, cid)
     conflict = _ask(updated, "summary", sql="select flow_no from ledger_rows", by="currency")
     assert _lines(conflict)[0].endswith("CNY | 3 | 301.00 | 0 | ∅ | 3 | 0 | 3")
     assert len(_lines(_ask(updated, "drill", handle=_lines(conflict)[0].split()[0]))) == 3
+    canvas = _canvas({"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}, generation=2)
+    print(_ask(canvas, "summary"))
+    case_database.release(cid)
+
+    # A payment beside them is totalled, and the answer still says what the total leaves out.
+    accepted(client, cid, [("apart.csv", csv_rows([transaction("SYN-A", 交易流水号="SYN-APART", 交易金额="7.00",
+                                                               跨账簿事件参考号="REF-APART", 交易时间="2026-02-02 08:00:00")]))],
+             scope_bank=None)
+    partly = _canvas({"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}, generation=3)
+    text = _ask(partly, "summary", payer="本方")
+    assert "| CNY | 1 | 7.00 |" in text and "冲突" in text and "301.00" not in text
     case_database.release(cid)
 
 
@@ -273,8 +290,9 @@ def test_decimal_carry_is_exact_and_same_amount_in_another_case_is_absent(client
     cid = _import(client, make_case, columns + maximum + "2026-01-02 02:00:00,SYN-A,SYN-C,0.01,SYN-A\n", "sum")
     _import(client, make_case, columns + maximum.replace("SYN-B", "OTHER"), "other")
     scope = {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}
-    tools = _canvas(scope)
-    _ask(tools, "schema")
+    canvas = _canvas(scope)
+    assert "| CNY | 2 | 10,000,000,000,000,000.00 |" in _ask(canvas, "summary", payer="本方")
+    tools = _case_tools(client, cid)
     whole = _ask(tools, "summary", sql="select flow_no from ledger_rows", by="currency")
     assert _lines(whole)[0].endswith("CNY | 2 | 10000000000000000.00 | 2 | 10000000000000000.00 | 2 | 0 | 0")
     detail = _ask(tools, "drill", handle=_lines(whole)[0].split()[0])
@@ -291,8 +309,7 @@ def test_unposted_workbook_rival_stays_searchable_and_confirmed_supports_keep_ph
     rows[0]["交易网点名称"] = "合成不同网点"
     _, workbook = pair(client, cid, True, rows)
     assert workbook["rows"][2]["disposition"] == "unresolved"
-    tools = _canvas({"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)})
-    _ask(tools, "schema")
+    tools = _case_tools(client, cid)
     unresolved = _ask(tools, "query", sql="""select src_row,disposition,flow_no from source_records
         where disposition='unresolved'""")
     assert _lines(unresolved) == ["2 | unresolved | ∅"]
@@ -316,7 +333,7 @@ def test_canvas_closed_during_a_page_does_not_return_the_old_result(books, clien
     canvas_id = create_canvas(client, cid, "Synthetic drill")
     tools = _canvas(scope, canvas_id=canvas_id)
     _ask(tools, "schema")
-    group = _group(tools)
+    number = _numbered(tools, "SYN-P1")
     read = case_database_drill.Drill.read
 
     def close_after_read(*args):
@@ -326,7 +343,7 @@ def test_canvas_closed_during_a_page_does_not_return_the_old_result(books, clien
 
     monkeypatch.setattr(case_database_drill.Drill, "read", close_after_read)
     with pytest.raises(investigate.ReviewToolFailure, match="stale"):
-        tools[review.DRILL_TOOL].run({"handle": group})
+        tools[review.DRILL_TOOL].run({"handle": number})
 
 
 def _financial_tools(client, cid, name, text):
@@ -483,10 +500,9 @@ def test_clock_role_controls(client, make_case, columns, expected):
     case_database.release(cid)
 
 
-@pytest.mark.parametrize("register", [_tools, _canvas])
-def test_counterparty(books, register):
-    """The other side by direction, largest first within a currency and way, through both grants."""
-    tools = register(books[0])
+def test_counterparty(books):
+    """The other side by direction, largest first within a currency and way, through the background grant."""
+    tools = _tools(books[0])
     _ask(tools, "schema")
     # LATE is A paying B again: the outflows of A to B are three records in two currencies.
     text = _ask(tools, "summary", sql="select flow_no from ledger_rows where own_account='SYN-A'",
@@ -504,12 +520,12 @@ def test_largest_counterparty_first(client, make_case):
              "收款账号": to, "收款人名称": to + "名", "交易金额": amount, "交易币种": "CNY"}
             for n, (to, amount) in enumerate([("SYN-1", "5.00"), ("SYN-2", "70.10"), ("SYN-1", "6.00"), ("SYN-3", "20.00")], 1)]
     accepted(client, cid, [("a.csv", csv_rows(rows))], scope_bank=None)
-    tools = _canvas({"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)})
-    _ask(tools, "schema")
+    tools = _case_tools(client, cid)
     text = _ask(tools, "summary", sql="select flow_no from ledger_rows where way='出'", by="currency,way,peer_account,peer_name")
     assert [line.split(" | ")[3:5] + [line.split(" | ")[8]] for line in _lines(text)] == [
         ["SYN-2", "SYN-2名", "70.10"], ["SYN-3", "SYN-3名", "20.00"], ["SYN-1", "SYN-1名", "11.00"]]
-    assert "原件由循迹保管" in _ask(tools, "drill", handle=_lines(text)[0].split()[0])
+    canvas = _canvas({"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)})
+    assert "最多的：SYN-2名，CNY 70.10" in _ask(canvas, "summary", payer="本方", by="对方")
     case_database.release(cid)
 
 
@@ -522,9 +538,9 @@ def test_canvas_opens_a_record_by_its_number_and_an_empty_answer_names_the_exten
     lines = _lines(_ask(tools, "drill", handle=number))
     assert [line.split(" | ")[1] for line in lines] == [number] * 2
     assert "100.01" in _ask(tools, "drill", handle=lines[0].split()[0])
-    for name, args in [("query", {"sql": "select flow_no from ledger_rows where \"time\"<'2025-01-01'"}),
-                       ("summary", {"sql": "select flow_no from ledger_rows where \"time\"<'2025-01-01'", "by": "currency"})]:
-        assert "不等于没有发生。本案共 7 条流水" in _ask(tools, name, **args)
+    assert "不等于没有发生。本案共 7 条流水" in _ask(
+        tools, "query", sql="select flow_no from ledger_rows where \"time\"<'2025-01-01'")
+    assert "没有查到符合条件的流水" in _ask(tools, "summary", when="2024年")
     lent = _tools(scope)
     _ask(lent, "schema")
     # The background review keeps to handles it was given: its schema has no such form, nor does the reader accept one.
@@ -534,7 +550,7 @@ def test_canvas_opens_a_record_by_its_number_and_an_empty_answer_names_the_exten
 
 
 def test_stored_columns_beside_the_key_select_the_same_records(books):
-    tools = _canvas(books[0])
+    tools = _tools(books[0])
     _ask(tools, "schema")
     plain, wider = (_lines(_ask(tools, "summary", sql=f"select {columns} from ledger_rows where way='出'", by="currency,way"))
                     for columns in ("flow_no", "currency, amount, flow_no"))
@@ -542,3 +558,30 @@ def test_stored_columns_beside_the_key_select_the_same_records(books):
     for columns in ("amount", "flow_no, flow_no", "flow_no, amount*2"):
         text, receipt = tools["case_db_summary"].run({"sql": f"select {columns} from ledger_rows", "by": "currency"})
         assert receipt["numbers"]["refused"] == 1, text
+
+
+def test_a_count_of_nothing_and_an_unknown_number_say_so(books):
+    tools = _canvas(books[0])
+    _ask(tools, "schema")
+    for sql in ("select count(*) from ledger_rows where way='无'",
+                "select count(*), sum(amount) from ledger_rows where currency='CNY' and way='无'"):
+        assert "不等于没有发生" in _ask(tools, "query", sql=sql)
+    assert "没有查到" not in _ask(tools, "query", sql="select count(*) from ledger_rows")
+    assert "没有这个流水号" in _ask(tools, "drill", handle="999999")
+
+
+def test_a_canvas_question_needs_no_schema_and_leaves_counts_only_in_the_log(books, database):
+    text = _ask(_canvas(books[0]), "summary", party="SYN-B")
+    assert "| CNY |" in text and "| USD |" in text
+    lent = _tools(books[0])
+    first = lent["case_db_summary"].run({"sql": "select flow_no from ledger_rows", "by": "currency"})
+    assert "case_db_schema" in first[0] and first[1]["numbers"] == {"refused": 1}
+    log = database.DATA_DIR / "logs" / "case-query.jsonl"
+    assert not log.exists() or all(value not in log.read_text(encoding="utf-8") for value in ("select ", "100.01", "SYN-", ".csv"))
+
+
+def test_an_unknown_balance_is_not_reported_as_nothing_found(books):
+    tools = _canvas(books[0])
+    one = "select nullif(way, way) from ledger_rows limit 1"
+    assert "没有查到" not in _ask(tools, "query", sql=one)
+    assert "没有查到" in _ask(tools, "query", sql="select count(*) from ledger_rows where flow_no=-1")

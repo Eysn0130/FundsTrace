@@ -20,7 +20,7 @@ import threading
 
 from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
 from ..cases import ServiceError
-from . import gates, import_agreement, import_columns, import_identity, import_proofs, investigate, registry, review
+from . import calibration, claims, gates, import_agreement, import_assessed, import_columns, import_identity, import_proofs, investigate, registry, review
 from . import procedures
 from .queue import Evidence, Pending, for_app, runtime_revision
 
@@ -137,10 +137,13 @@ def _region_reasons(summary, regions, whole_file):
 
 def _open_fields(unique, reasons, present=frozenset(), *, hints=frozenset()):
     """Fields no rule column covers. `present` holds every field with any rule candidate:
-    tied candidates stay with the rules and the user (the write entry refuses them too)."""
+    tied candidates stay with the rules and the user (the write entry refuses them too).
+    Two date columns still make a ledger, so a tied time never closes the other fields.
+    A tied amount does: which money the row posts is not established."""
     held = {field for fields in unique.values() for field in fields}
+    timed = _LEDGER_TIME in held | present
     amounts = table_import._MODEL_COVERS["amount"]
-    if _LEDGER_TIME in held and held & amounts:
+    if timed and held & amounts:
         possible = set(import_columns.FIELDS) | hints
     elif held & amounts and "missing_time" in reasons:
         possible = hints & {"trade_time"}
@@ -344,7 +347,7 @@ def _layout(case_id, import_id, preview):
         # Complete ledgers often have dozens of unrelated metadata columns.
         # A missing optional field opens only the physical columns with a
         # relevant heading. Never read the source on this request path.
-        hints = {n: table_import._model_confirm_headings(labels[n - 1].removesuffix(f" [列{n}]"), summary["profile"])
+        hints = {n: _open_uses(labels[n - 1].removesuffix(f" [列{n}]"), summary["profile"])
                  for n in targets}
         fields = _open_fields(unique.get(key, {}), reasons[key], present.get(key, set()),
                               hints={field for names in hints.values() for field in names})
@@ -370,7 +373,7 @@ _OTHER_NOTE = re.compile(
 
 
 def _column_roles(heading, profile):
-    roles = table_import._model_confirm_headings(heading, profile)
+    roles = _open_uses(heading, profile)
     if ("summary" in roles or "channel" in roles) and _OTHER_NOTE.fullmatch(table_import._norm(heading)):
         return tuple(role for role in roles if role not in {"summary", "channel"})
     return roles
@@ -389,7 +392,7 @@ def plan(case_id, import_id, preview, *, layout=None):
         return [], []
     profile = imports._table_profile(session)
     readings = json.loads(session["request_json"] or "{}").get(imports.READINGS_KEY) or {}
-    ends = _region_ends(manifest)
+    ends = _region_ends(manifest, preview.get("table_summary") or {})
     asks, skipped = [], []
     fixed = _unique_fields(preview.get("table_summary") or {})
     for (member, header), fields, targets, private in open_cells:
@@ -562,6 +565,12 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                "packet_version": import_columns.COLUMN_VERSION, "column_context": "roles-and-memory-v9",
                "question_version": import_columns.COLUMN_VERSION, "fields": ",".join(scope["fields"]),
                "threshold": str(import_columns.THRESHOLD), "preview_revision": revision}
+    # The unit an assessed conclusion must be calibrated under before it may enter without the user.
+    unit = (DOMAIN, import_assessed.question(narrowed), calibration.model_revision(runtime(), review.REVIEW_VERSION))
+    calibrated = calibration.binding(*unit)
+    reviews_calibrated = calibration.reviews_measured(*unit)
+    if calibrated != "unmeasured":
+        binding["calibration"] = calibrated
 
     if narrowed:
         binding["question_version"] = import_columns.SCOPED_QUESTION_VERSION
@@ -583,6 +592,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return "stale"
         if not _live(case_id, import_id, revision):
             return "stale"
+        if (calibration.model_revision(runtime(), review.REVIEW_VERSION) != unit[2]
+                or calibration.binding(*unit) != calibrated):
+            return "stale"
         if RULE_ONLY_FIELDS.intersection(scope["fields"]):
             return RULE_ONLY
         # Availability can change without a change to runtime.facts(). Bind
@@ -599,6 +611,31 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     # is in and before adoption: reading the whole region back can take as long
     # as the preview's parse and must not run under the database lock adoption holds.
     shapes = {}
+    # The whole-column check of each answer that reached it, and the calibrated entry it passed.
+    checks, granted = {}, {}
+
+    def assess(field):
+        """`claims.Verified` over the whole region, or "stale"."""
+        region = _whole_region(case_id, import_id, scope)
+        if region is None or not active():
+            return "stale"
+        return import_assessed.verify(region, field, target_column, policy)
+
+    def reviewed(result):
+        """Whether the reviewer's answer may stand: its unit's own review threshold, the target column
+        read in the investigation and the program's whole-column check. Otherwise the answer keeps the
+        treatment of an unmeasured one."""
+        if (not reviews_calibrated or result.answer not in scope["fields"] or result.confidence is None
+                or not result.terminal_matched or not result.witness_delivered):
+            return False
+        checks[result.answer] = check = assess(result.answer)
+        if isinstance(check, str):
+            return check
+        found = calibration.checked_unit(DOMAIN, check, *unit[1:])
+        if found is None or found.review_threshold is None or result.confidence < found.review_threshold:
+            return False
+        granted[result.answer] = found
+        return True
 
     def material(decision):
         column = decision.payload["column"]
@@ -677,7 +714,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 context = (f"首包展示 {asked.counts['sample_rows']} 行样值，不能代替整列核证。"
                            f"因篇幅省略、可补查的参照列号为 {omitted}。未授权的身份列不在补查范围内。\n")
                 result = investigate.agent(provider, decision, asked.text, asked.question,
-                                           asked.options, tools, schemas, target, active, supplement=context + procedure,
+                                           asked.options, tools, schemas, target, active,
+                                           require_confidence=reviews_calibrated, supplement=context + procedure,
                                            witness=lambda finding: evidence_import.shows_column(
                                                finding, target, target_column))
             except procedures.ProcedureMismatch:
@@ -694,6 +732,11 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                     reason = "review_abstained"
                 elif result.answer == "direction" and not (result.terminal_matched and result.witness_delivered):
                     reason = "review_vote_unmeasured"
+                elif (stands := reviewed(result)) == "stale":
+                    return "stale"
+                elif stands:
+                    # Checked whole, under a unit whose review votes were measured.
+                    pass
                 elif (DIRECTION_HINT_VERSION and not narrowed
                       and decision.review_gate.reason == "review_vote_unmeasured"
                       and decision.gate.reason == "confidence_below_gate"
@@ -782,7 +825,29 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         elif field in import_agreement.SHAPED:
             texts = _whole_column(case_id, import_id, scope, column)
             shapes[column] = "stale" if texts is None else import_agreement.field_shape(field, texts)
-        return decision
+        if "summary_proof" in decision.payload or field not in import_assessed.FIELDS:
+            return decision
+        check = checks.get(field) or assess(field)
+        if isinstance(check, str):
+            return check
+        decision = replace(decision, counts={**decision.counts, **claims.counts(check),
+                                             "claim_supported": int(check.supported)})
+        payload = {**decision.payload, "assessed_reason": check.reason or "first_vote_unmeasured"}
+        entry_ = granted.get(field)
+        if entry_ is None and decision.gate.passed and decision.gate.choice == field:
+            entry_ = calibration.checked_unit(DOMAIN, check, *unit[1:])
+            if entry_ is not None and any(first.confidence < entry_.first_threshold
+                                          for first in decision.first.values()):
+                entry_, payload["assessed_reason"] = None, "confidence_below_gate"
+        if entry_ is not None and entry_.action == "write":
+            before = import_assessed.trial(case_id, import_id, revision, scope, field, column)
+            if before is None or not active():
+                return "stale"
+            if isinstance(before, str):
+                payload["assessed_reason"] = before
+            else:
+                payload["assessed_proof"] = import_assessed.proof(check, before, entry_)
+        return replace(decision, payload=payload)
 
     def adopt(decision, _evidence):
         if (refused := import_columns.refusal(asked, decision)) is not None:
@@ -816,7 +881,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             "basis": "model_header_choice",
             "proof": decision.payload.get("proof", {"kind": "none"}),
             "admission": "confirm_required",
-            "agreement": {"admitted": False, "reason": "field_not_measured"},
+            "agreement": {"admitted": False, "reason": decision.payload.get("assessed_reason", "field_not_measured")},
             "first": [{"model": tag, "choice": decision.first[tag].choice,
                        "confidence_bucket": _bucket(decision.first[tag].confidence)}
                       for tag in sorted(decision.first)],
@@ -835,6 +900,12 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                     and not import_agreement.withdrawn(staged["header_sha256"], field, column)):
                 staged.update(proof={**proof, "binding_sha256": item.binding_sha256, "analysis_revision": analysis},
                               admission="auto", agreement={"admitted": True, "reason": None}, gate=summary_gate)
+        if proof := decision.payload.get("assessed_proof"):
+            staged["gate"].update(threshold_basis="calibrated_unit", unit_question=unit[1], unit_model=unit[2])
+            candidate = {**staged, "proof": {**proof, "binding_sha256": item.binding_sha256}}
+            if (import_assessed.unit_entry(candidate) and _current(case_id, import_id, revision)
+                    and not import_agreement.withdrawn(staged["header_sha256"], field, column)):
+                staged = {**candidate, "admission": "auto", "agreement": {"admitted": True, "reason": None}}
         _stage(case_id, import_id, revision, position, staged)
         return None
 
@@ -951,7 +1022,7 @@ def _field_shape(field, column, region, profile):
         # A second, still unassigned currency statement is evidence too.
         # Never silence a conflict by binding just the model's preference.
         currencies = [n for n, label in region.headings.items() if n != column
-                      and "currency" in table_import._model_confirm_headings(label, profile)]
+                      and "currency" in _open_uses(label, profile)]
     if field in table_financial.MONEY_FIELDS:
         _, factor, unit = table_import._header_parts(heading, profile)
         money = {"index": 0, "factor": factor, "unit": unit,
@@ -1069,6 +1140,11 @@ _NOT_BOOK_BALANCE = re.compile(r"可用|可支取|可使用|可提现|冻结|透
                                re.IGNORECASE)
 
 
+def _open_uses(heading, profile):
+    """The uses a heading leaves open to a question, in an archive member as in the same table alone."""
+    return table_import._model_confirm_headings(heading, profile, table_import.READING_PROFILES)
+
+
 def _chain_money(text):
     if text is None or not str(text).strip():
         return None
@@ -1179,15 +1255,173 @@ def _balance_ruled(case_id, import_id, revision, prefix, scope, headings, profil
     return chosen
 
 
-def _region_ends(manifest):
-    """{(member, header): the region's last original row}, where the preview recorded it."""
+def _region_ends(manifest, summary):
+    """{(member, header): the region's last original row}, where the preview recorded it.
+
+    The layout review lists only single text and xlsx sources. The members of an
+    archive or a directory, and the other formats, state their rows in the
+    preview's own documents."""
     ends = {}
-    for item in manifest.get("layout_members", ()):
-        scope = item["scope"]
+    listed = [item["scope"] for item in manifest.get("layout_members", ())]
+    members = {scope["member_path"] for scope in listed}
+    documents = [document for document in summary.get("documents", ())
+                 if document["member_path"] not in members and type(document.get("source_rows")) is int]
+    for scope in (*listed, *documents):
         headers = scope["header_rows"]
         for header, following in zip(headers, [*headers[1:], scope["source_rows"] + 1]):
             ends[scope["member_path"], header] = following - 1
     return ends
+
+
+# Each region is read back with a parse of its whole source, inside the upload's own request.
+# A large package leaves its further regions to the background questions.
+RULE_ROWS = 200_000
+# And how often the upload is read again for them: a few refused tables never hold it for long.
+RULE_ATTEMPTS = 8
+
+
+def _affordable(preview, regions):
+    """The regions, in order, whose readings stay within RULE_ROWS; one is always read."""
+    size = (preview.get("table_summary") or {}).get("record_total") or 0
+    return regions[:max(1, RULE_ROWS // max(1, int(size)))]
+
+
+def _admit_rules(case_id, import_id, preview, revision, receipts):
+    """The preview read again with the rules' staged results, through the ordinary repreview entry."""
+    from app.api.models import ColumnDecisionChoice, RepreviewRequest
+    from .. import imports
+
+    try:
+        return imports.repreview(case_id, import_id, RepreviewRequest(
+            mode=preview["mode"], mapping=preview["mapping"], ready_revision=revision,
+            column_decisions=[ColumnDecisionChoice(receipt_id=receipt) for receipt in receipts]))
+    except ServiceError:
+        # Not admitted (the preview moved on): no rule result is left behind as a suggestion.
+        with db.transaction() as con:
+            con.execute(f"""delete from import_column_decisions where import_id=? and preview_revision=?
+                            and position in ({",".join("?" * len(receipts))})""", [import_id, revision, *receipts])
+        raise
+
+
+_READING_REASONS = frozenset({"unknown_unit"})
+
+
+def _waits(before, after, request):
+    """Whether the rows a rule has made readable show something the user must settle first."""
+    from .. import imports
+
+    def conflicts(preview):
+        return int(((preview.get("table_summary") or {}).get("reason_counts") or {}).get("conflicting_field") or 0)
+
+    # A repreview does not say which reference conflict it met; any new one holds where that choice is offered.
+    return imports._preview_needs_confirmation(
+        after, request, reference_choice_conflict=conflicts(after) > conflicts(before))
+
+
+def automatic_after_readings(case_id, before, after):
+    """Whether a preview the rules have just given its unit may go in by itself.
+
+    An unread unit alone holds an upload back. Once it is settled the ordinary
+    conditions decide; any other reason the upload waited for still holds it,
+    and so does one that only the rows now read can show."""
+    from .. import imports
+
+    request = json.loads(imports._session(case_id, after["import_id"])["request_json"] or "{}")
+    if _waits(before, after, request):
+        return False
+    if before.get("automatic") is True:
+        return True
+    summary = before.get("table_summary") or {}
+    held = (set(summary.get("reason_counts", ())) & _READING_REASONS and summary.get("unresolved")
+            and not summary.get("accepted"))
+    return bool(held and before.get("automatic") is False and "reference_policy_basis" not in request
+                and not after.get("reference_policy_available"))
+
+
+def settle_readings(case_id, import_id, preview):
+    """Rules first: the unit or day order a region's balance chain singles out (`import_readings`).
+
+    A date whose day and month cannot be told apart stays open. A table whose reading the parser refuses is left out by itself:
+    the others are read as if each had come alone. Regions of one member under
+    the same headings are one table, on one scale, and go in together."""
+    from .. import imports
+    from .. import import_column_decision
+    from . import import_readings
+
+    left, size, found = None, None, {}
+    for _attempt in range(RULE_ATTEMPTS):
+        layout = _layout(case_id, import_id, preview)
+        summary = preview.get("table_summary") or {}
+        documents = {document["member_path"]: document for document in summary.get("documents", ())}
+        asked = {(member, question["header_row"]) for member, document in documents.items()
+                 for question in document.get(table_import.COLUMN_QUESTIONS, ())
+                 if question["reason_code"] in _READING_REASONS}
+        if layout is None or not asked:
+            return preview
+        session, manifest, revision, members, regions, *_rest = layout
+        ends, profile = _region_ends(manifest, summary), imports._table_profile(session)
+        held = import_column_decision.frozen_readings(json.loads(session["request_json"] or "{}"))
+
+        def scope(key):
+            return {"source_sha256": session["sha256"], "member_path": key[0], "header_row": key[1],
+                    "region_last_row": ends[key], "preview_revision": revision}
+
+        if left is None:
+            left = _affordable(preview, sorted(asked & regions.keys() & ends.keys()))
+        for key in left:
+            # A region is read once for its answer, and again only after one of its own was taken.
+            if key not in found:
+                region = (_whole_region(case_id, import_id, scope(key)) if key in asked and key in ends
+                          and ends[key] - key[1] > import_readings.import_balance_proof.MIN_STEPS else None)
+                found[key] = (region.headings, import_readings.settle(region, profile, held)) if region else ({}, [])
+        tables = _same_tables(left, found, documents)
+        left = [key for table in tables for key in table]
+        batch = tables[:size]
+        if not batch:
+            return preview
+        taken, positions = [key for table in batch for key in table], []
+        for key in taken:
+            headings, readings = found[key]
+            for reading, column, value in readings:
+                position = f"{revision[:12]}:{members.index(key[0])}:{key[1]}:{reading}{column}"
+                _stage(case_id, import_id, revision, position,
+                       import_readings.staged(scope(key), headings, reading, column, value))
+                positions.append(position)
+        try:
+            before, preview = preview, _admit_rules(case_id, import_id, preview, revision, positions)
+        except ServiceError as refused:
+            if not _live(case_id, import_id, revision):
+                raise
+            _log.info("region reading not applied: %s", refused.code)
+            if len(batch) == 1:
+                left = [key for key in left if key not in taken]
+            size = max(1, len(batch) // 2)
+            continue
+        size = size and size * 2
+        for key in taken:
+            del found[key]
+        preview["automatic"] = automatic_after_readings(case_id, before, preview)
+    return preview
+
+
+def _same_tables(left, found, documents):
+    """`left` in tables: regions of one member under the same headings are on one scale, so a unit
+    counts only where every one of them, asked or not, was given the same. Regions with nothing found go."""
+    def labels(member, header):
+        columns = documents[member].get("region_columns", {}).get(str(header))
+        return member, tuple(columns if isinstance(columns, list) else documents[member]["columns"])
+
+    tables = {}
+    for key in left:
+        if found[key][1]:
+            tables.setdefault(labels(*key), []).append(key)
+    for table in list(tables):
+        member = table[0]
+        units = {frozenset(item for item in found.get((member, header), ({}, []))[1] if item[0] == "unit")
+                 for header in documents[member]["header_rows"] if labels(member, header) == table}
+        if len(units) != 1:
+            del tables[table]
+    return list(tables.values())
 
 
 def apply_rules(case_id, import_id, preview):
@@ -1200,9 +1434,9 @@ def apply_rules(case_id, import_id, preview):
     proves it again over the retained original (import_column_decision).
     """
     from app import import_balance_proof
-    from app.api.models import ColumnDecisionChoice, RepreviewRequest
     from .. import imports
 
+    preview = settle_readings(case_id, import_id, preview)
     layout = _layout(case_id, import_id, preview)
     if layout is None:
         return preview
@@ -1210,13 +1444,13 @@ def apply_rules(case_id, import_id, preview):
     if not _live(case_id, import_id, revision):
         return preview
     profile = imports._table_profile(session)
-    ends = _region_ends(manifest)
+    ends = _region_ends(manifest, preview.get("table_summary") or {})
     receipts = []
-    for (member, header), fields, _targets, _private in open_cells:
-        last = ends.get((member, header))
-        # Too few rows for the chain's minimum: the original is not read again.
-        if not set(fields) & set(RULE_FIELDS) or last is None or last - header <= import_balance_proof.MIN_STEPS:
-            continue
+    # Too few rows for the chain's minimum: the original is not read again.
+    eligible = [(key, fields) for key, fields, _targets, _private in open_cells
+                if set(fields) & set(RULE_FIELDS) and key in ends and ends[key] - key[1] > import_balance_proof.MIN_STEPS]
+    for (member, header), fields in _affordable(preview, eligible):
+        last = ends[member, header]
         scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
                  "region_last_row": last, "preview_revision": revision,
                  "region_fields": tuple(fields)}
@@ -1229,17 +1463,17 @@ def apply_rules(case_id, import_id, preview):
     if not receipts:
         return preview
     try:
-        result = imports.repreview(case_id, import_id, RepreviewRequest(
-            mode=preview["mode"], mapping=preview["mapping"], ready_revision=revision,
-            column_decisions=[ColumnDecisionChoice(receipt_id=receipt) for receipt in receipts]))
-    except ServiceError:
-        # Not admitted (a package, the preview moved on): no rule decision is left behind as a suggestion.
-        with db.transaction() as con:
-            con.execute(f"""delete from import_column_decisions where import_id=? and preview_revision=?
-                            and position in ({",".join("?" * len(receipts))})""", [import_id, revision, *receipts])
-        raise
-    # A rule's decision asks nothing of the user: the import stays as automatic as it was.
-    result["automatic"] = preview.get("automatic")
+        result = _admit_rules(case_id, import_id, preview, revision, receipts)
+    except ServiceError as refused:
+        if not _live(case_id, import_id, revision):
+            raise
+        # The columns stay open; the readings settled above are the session's and stay shown.
+        _log.info("balance rule not applied: %s", refused.code)
+        return preview
+    # A rule's decision asks nothing of the user: the import stays as automatic as it was,
+    # unless the rows now read show a reason to wait.
+    result["automatic"] = preview.get("automatic") if preview.get("automatic") is not True else (
+        not _waits(preview, result, json.loads(imports._session(case_id, import_id)["request_json"] or "{}")))
     return result
 
 
@@ -1253,7 +1487,7 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
     # an outstanding question to a different grant.
     if asks:
         _, manifest, _, _, regions, _, _ = layout
-        ends = _region_ends(manifest)
+        ends = _region_ends(manifest, preview.get("table_summary") or {})
     revision = (preview.get("ready_evidence") or {}).get("revision")
     queue = for_app(app)
     policy = (preview.get("table_summary") or {}).get("profile") or ""
@@ -1279,7 +1513,7 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
         if not fields:
             # A remembered marker can take the last compatible choice.
             # Preserve a separate note ruled out for the remaining field.
-            hints = table_import._model_confirm_headings(headings[column], policy)
+            hints = _open_uses(headings[column], policy)
             if set(scope["region_fields"]).intersection(hints):
                 skipped.append((position, key, COLUMN_ROLE_CONFLICT))
             continue
@@ -1624,7 +1858,10 @@ def _staged_for_display(case_id, import_id, revision, session=None):
                        where case_id=? and import_id=? and preview_revision=? order by position""",
                     [int(case_id), import_id, revision])
     from .. import imports
+    from . import import_readings
 
+    # A rule's unit is no column use and nothing to confirm.
+    rows = [row for row in rows if json.loads(row["decision_json"]).get("kind") != import_readings.KIND]
     try:
         imports._source(session)
         return _display_decisions(session, revision, rows), None

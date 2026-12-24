@@ -5,15 +5,19 @@ and the review profile, checked by official_review_runtime.verify. The profile i
 copied into a per-question folder and pointed at this library's MCP endpoint and
 the relay's per-question key. No credentials, shell, persistent chat or browser.
 """
+from contextlib import contextmanager, suppress
 import hashlib
+import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
 import time
 
 from .. import model_runtime, official_review_runtime
+from . import excerpts
 from ..desktop_model_trial import ProviderError
 from .engine import LOOP, clean_env, endpoint, read
 from .evidence import SourceNames, verified_answer, matched_chunks, source_positions
@@ -73,15 +77,65 @@ def profile_text(source, model):
     return config.replace(_GATE_AUTH, "'Bearer ' + process.env.KB_MCP_KEY")
 
 
+def _leads_away(path):
+    try:
+        found = os.lstat(path)
+    except OSError:
+        return True
+    return stat.S_ISLNK(found.st_mode) or bool(
+        getattr(found, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def discard(folder):
+    """Remove a question's folder. The Harness can write below Windows' 260-character limit, where a
+    plain path neither deletes the file nor the folders above it; the extended form reaches it."""
+    target = os.path.abspath(folder)
+    if os.name == "nt" and not target.startswith("\\\\"):
+        target = "\\\\?\\" + target
+    shutil.rmtree(target, ignore_errors=True)
+    if os.path.isdir(target):
+        # Read-only content: open the folders on the way down, then try once more.
+        with suppress(OSError):
+            os.chmod(target, stat.S_IRWXU)
+        for base, folders, files in os.walk(target):
+            # Never through a link or a Windows junction to somewhere else.
+            folders[:] = [name for name in folders if not _leads_away(os.path.join(base, name))]
+            for name in (*folders, *files):
+                path = os.path.join(base, name)
+                if not _leads_away(path):
+                    with suppress(OSError):
+                        os.chmod(path, stat.S_IRWXU)
+        shutil.rmtree(target, ignore_errors=True)
+
+
+def sweep(scratch):
+    """Remove what stopped or failed questions left behind; returns how many folders would not go."""
+    for left in scratch.glob("chat-*"):
+        discard(left)
+    return sum(1 for _ in scratch.glob("chat-*"))
+
+
+@contextmanager
+def question_folder(scratch):
+    """One question's private folder. Failing to tidy it up never costs the user an answer already given;
+    whatever a stopped or failed question left behind goes with the next one, since the service runs one
+    task at a time."""
+    scratch.mkdir(parents=True, exist_ok=True)
+    sweep(scratch)
+    folder = Path(mkdtemp(dir=scratch, prefix="chat-"))
+    try:
+        yield folder
+    finally:
+        discard(folder)
+
+
 def ask(store, provider, question, *, harness, cli, scratch, concise=False, scope="case"):
     """Search scope is bound by the engine's MCP endpoint, one library per question."""
     if scope not in ("case", "general"):
         raise ValueError("Unknown knowledge scope")
     bound = endpoint(store)
     node, source = Path(harness["node"]), Path(harness["profile"])
-    scratch.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=scratch, prefix="chat-") as tmp:
-        work = Path(tmp)
+    with question_folder(scratch) as work:
         home = work / "dsh"
         profile = home / "profiles" / PROFILE
         profile.mkdir(parents=True)
@@ -135,6 +189,7 @@ def ask(store, provider, question, *, harness, cli, scratch, concise=False, scop
     stats["model_uncertainty_phrase"] = bool(re.search("不能|无法|不足以|不确定|未能|尚不|未有", answer))
     answer, refs, guard = verified_answer(store.root, documents, provider.tool_evidence, question, answer,
                                           diagnostics=stats)
+    missing = stats.pop("missing", ())   # names an asked number, so it stays out of the recorded statistics
     matched = matched_chunks(visible["documents"], provider.tool_evidence)
     # Only after the original and its selected part have passed the source
     # check may a registered filename be omitted from the language check.
@@ -144,6 +199,18 @@ def ask(store, provider, question, *, harness, cli, scratch, concise=False, scop
         answer = "现有原文没有提供足以核实这一判断的依据。请查看下列来源。"
         guard = True
         stats["guard_reason"] = "unsupported_qualification"
+    if guard and stats.get("guard_reason") in excerpts.REASONS:
+        # The model's words stay out. The original's sentences about the asked number are listed instead.
+        hit = [doc["id"] for doc, _ in matched]
+        if listed := (excerpts.collect(store.root, documents, question, hit, statement=stats["guard_reason"] == "statement")
+                      or excerpts.nearest(store.root, documents, question, hit)):
+            if stats["guard_reason"] == excerpts.UNSEARCHED:
+                # The notice says the originals lack the number. They do not: the search missed them.
+                answer = excerpts.MISSED.format("、".join(missing))
+            provider.excerpts = {"lead": excerpts.LEAD, **excerpts.ranked(listed, documents, question)}
+            refs = list(dict.fromkeys([*refs, *(row["id"] for row in listed["rows"]),
+                                       *(i for _, ids in listed["notes"] for i in ids)]))
+            stats.update(excerpts=len(listed["rows"]), excerpt_notes=len(listed["notes"]))
     provider.verified_ids = refs
     provider.positions = source_positions(matched, question) if refs else {}
     stats["positioned_sources"] = len(provider.positions)

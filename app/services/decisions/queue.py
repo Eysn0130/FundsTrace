@@ -160,19 +160,39 @@ def _checked_evidence(item, value):
     return Evidence(MappingProxyType(dict(value.binding)), value.digest)
 
 
-def runtime_revision(runtime):
-    """A stable code for the models and parameters behind an answer."""
+def _revision(prefix, stable):
+    return prefix + sha256(json.dumps(stable, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:24]
+
+
+def facts_revision(facts):
+    """A stable code for the models and parameters behind an answer: weights, llama.cpp release, start
+    parameters and backend. Worker counts are no part of it: the review model writes with the same number on
+    every computer (`model_runtime.ANSWER_THREADS`, one of the parameters) and reading does not depend on it.
+    A computer on which the first answers were found to come out differently has a revision of its own."""
+    stable = {key: facts[key] for key in ("parameters_sha256", "weights", "backend", "build", "answers_differ")
+              if key in facts}
+    return _revision("rt-", stable) if stable else None
+
+
+def first_revision(facts):
+    """The part behind the two first answers alone, or None where the runtime does not tell it apart. The
+    review model, and a display adapter only it uses, are no part of it."""
     try:
-        facts = runtime.facts()
+        stable = {"parameters_sha256": facts["first_parameters_sha256"], "build": facts["build"],
+                  "weights": {role: facts["weights"][role] for role in FIRST}}
+        if "answers_differ" in facts:
+            stable["answers_differ"] = facts["answers_differ"]
+    except (KeyError, TypeError):
+        return None
+    return _revision("fa-", stable)
+
+
+def runtime_revision(runtime):
+    """`facts_revision` of this runtime, or None."""
+    try:
+        return facts_revision(runtime.facts())
     except Exception:
         return None
-    stable = {key: facts[key] for key in ("parameters_sha256", "weights", "backend", "build", "threads") if key in facts}
-    # The old shared thread count already describes equal-sized role pools.
-    if "qwen_threads" in facts and facts["qwen_threads"] != facts.get("threads"):
-        stable["qwen_threads"] = facts["qwen_threads"]
-    if not stable:
-        return None
-    return "rt-" + sha256(json.dumps(stable, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:24]
 
 
 def binding_sha256(item, evidence, revision):

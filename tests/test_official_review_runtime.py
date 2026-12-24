@@ -28,6 +28,7 @@ from app.services.official_review_gateway import OfficialReviewProvider
 from app.services.decisions import review
 from test_decisions_import_queue import models as import_models  # noqa: F401
 import test_official_review_mcp as gate
+from test_trace_counterparty import role_question  # noqa: F401
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -269,6 +270,28 @@ def test_harness_composes_exactly_the_registered_rows(subset, tmp_path):
 
 
 @installed
+def test_the_knowledge_question_starts_from_the_subset_behind_its_closed_proxy(subset, tmp_path):
+    """The question's Harness runs with every outside address sent to a closed port, which loads the proxy client.
+    Without a gate to talk to it ends as a failed connection, never as a missing package."""
+    from app.services.knowledge import agent, engine
+
+    env = engine.clean_env(tmp_path)
+    home = tmp_path / "dsh-home"
+    profile = home / "profiles" / agent.PROFILE
+    profile.mkdir(parents=True)
+    (profile / "package.json").write_text((PROFILE / "package.json").read_text("utf8").replace(
+        runtime.PROFILE, agent.PROFILE), "utf8")
+    (profile / "cordis.patch.yml").write_text(agent.profile_text(
+        (PROFILE / "cordis.patch.yml").read_text("utf8"), "qwen35-9b"), "utf8")
+    env.update(DSH_HOME=str(home), DSH_TELEMETRY_DISABLED="1", FUNDS_TRACE_REVIEW_GATE="9", FUNDS_TRACE_REVIEW_KEY="k",
+               FUNDS_TRACE_REVIEW_MS="20000", KB_MCP_URL="http://127.0.0.1:9/mcp", KB_MCP_KEY="k")
+    done = subprocess.run([NODE, str(subset.joinpath(*runtime.CLI.split("/"))), "--profile", agent.PROFILE],
+                          input=b"synthetic", cwd=tmp_path, env=env, capture_output=True, timeout=90)
+    assert b"ERR_MODULE_NOT_FOUND" not in done.stderr and b"Cannot find" not in done.stderr, done.stderr[-2000:]
+    assert done.returncode and agent.harness_reason(done.stderr) != "unknown", done.stderr[-2000:]
+
+
+@installed
 def test_real_harness_decides_directly(subset):
     done = _review(subset, [gate.says(gate.ANSWER)])
 
@@ -288,7 +311,8 @@ def test_real_harness_decides_directly(subset):
 
 
 @installed
-def test_real_host_checks_one_original_role_without_changing_the_closed_shares(subset, client, make_case, import_models):
+def test_real_host_checks_one_original_role_without_changing_the_closed_shares(
+        subset, client, make_case, import_models, role_question):  # noqa: F811
     """Ordinary bulk trace, real MCP and DuckDB, scripted local endpoints, synthetic source only."""
     from app.services.decisions import procedures, queue
     from test_official_review_tools import calls
@@ -501,7 +525,7 @@ def test_real_model_client_keeps_its_answer_allowance_up_to_the_gates_limit(subs
 
 @installed
 def test_real_model_client_keeps_its_answer_allowance_over_two_reads_at_the_limit(subset):
-    rows = gate._rows_for_estimate_of(2000)
+    rows = gate._rows_for_estimate_of(6100)
     while gate._client_estimate(rows, reads=2) > 16384 - 256 - 4096:
         rows["R2"]["C17"][1] = rows["R2"]["C17"][1][:-16]
     assert gate._client_estimate(rows, reads=2) > 16384 - 256 - 4096 - 12

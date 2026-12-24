@@ -16,7 +16,7 @@ import struct
 import zipfile
 import zlib
 
-from . import feedback_import, table_import, table_cancellations, import_attachments, import_progress, pdf_text_observations, rar_archive, table_xls
+from . import direction_totals, feedback_import, table_import, table_cancellations, import_attachments, import_progress, pdf_text_observations, rar_archive, table_xls
 
 
 IDENTITY_PROFILE = "funds-trace-table-archive-v1"
@@ -2663,7 +2663,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                             _source_name=path.rsplit("/", 1)[-1],
                                             **{"_decoded_csv": decoded_csv, "_amount_sign": amount_sign,
                                                "_strict_pairing": strict_pairing, **extra})
-                            with localcontext() as context:
+                            with table_import.member_scope(path), localcontext() as context:
                                 if profile in CANCELLATION_PROFILES:
                                     context.prec = max(context.prec, 50)
                                 working_pool()
@@ -2708,7 +2708,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 strict = part.get("profile") not in table_import.TRIAL_TABLE_PROFILES
 
                                 def reparse(overrides):
-                                    with localcontext() as context:
+                                    with table_import.member_scope(path), localcontext() as context:
                                         context.prec = max(context.prec, 50)
                                         again = member_parse(_decoded_csv=None, _amount_sign_overrides=overrides)
                                     for key in ("_currency_note", "_default_cny"):
@@ -2732,6 +2732,9 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                             else:
                                 part.pop("_csv_format", None)
                                 part.pop(table_import.table_amount_sign.FALLBACK, None)
+                        except table_import.ModelColumnError:
+                            # A frozen reading that does not fit is no damaged member.
+                            raise
                         except table_import.TableImportError as error:
                             if member_retention == MEMBER_RETENTION_POLICY and str(error) in _UNREADABLE_MEMBER_ERRORS:
                                 part = _unreadable_member(payload, path)
@@ -2806,6 +2809,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
             return plan
         counts = {key: 0 for key in ("accepted", "unresolved", "non_monetary", "non_transaction", "auxiliary")}
         reasons, totals, examples = {}, {}, []
+        directions = direction_totals.DirectionTotals()
         for record in plan["records"]:
             counts[record["disposition"]] += 1
             reasons[record["reason_code"]] = reasons.get(record["reason_code"], 0) + 1
@@ -2815,10 +2819,12 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
             context.prec = 40
             for row in plan["rows"]:
                 totals[row["currency"]] = totals.get(row["currency"], Decimal(0)) + row["amount"]
+                directions.add(row, plan["records"])
         plan["stats"] = {"total": len(plan["records"]), "ok": len(plan["rows"]),
                          "skipped": len(plan["records"]) - len(plan["rows"]), "bad_examples": examples,
                          **counts, "reason_counts": reasons,
-                         "currency_totals": {currency: format(amount, ".2f") for currency, amount in sorted(totals.items())}}
+                         "currency_totals": {currency: format(amount, ".2f") for currency, amount in sorted(totals.items())},
+                         "currency_direction_totals": directions.result()}
         return plan
     except BaseException:
         if details_pool is not None:

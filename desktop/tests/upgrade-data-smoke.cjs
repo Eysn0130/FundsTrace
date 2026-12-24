@@ -181,6 +181,9 @@ async function verifyEmptyCase(ready, caseId) {
   assert.deepEqual(stats.source_ledger, { count:0, unknown_effect_count:0, zero_count:0, paired_count:0 });
   assert.deepEqual(stats.import_coverage, { scope:'source_reported_flows', unresolved_records:0, non_monetary_records:0,
     cancelled_records:0, excluded_flows:0, financial_interpretation_complete:true });
+  // The prior client writes this case too and has none of the added fields; the current one has all of them.
+  const added = Object.keys(addedStats([])).filter(key => Object.hasOwn(stats, key));
+  if (added.length) assert.deepEqual(Object.fromEntries(added.map(key => [key, stats[key]])), addedStats([]));
   assert.deepEqual([rows, canvases, defaultTrackedIds, mains, identities], [[], [], [], [], []]);
   assert.deepEqual(await json(ready, '/api/batches?case_id=' + caseId), []);
   assert.deepEqual(await json(ready, '/api/v1/cases/' + caseId + '/imports'), { case_id:caseId, items:[] });
@@ -349,13 +352,26 @@ async function verifyCaseImport(ready, current, origin, kind = 'original') {
 async function verifyClosedOperations(database, links) {
   await promisify(execFile)(PYTHON, ['-I', '-B', '-c', `
 import duckdb, json, sys
-with duckdb.connect(sys.argv[1], read_only=True) as db:
+with duckdb.connect(sys.argv[1], read_only=True, config={'disabled_optimizers': 'statistics_propagation'}) as db:
     for link in json.loads(sys.argv[2]):
         rows = db.execute("""select o.source_id, cast(o.batch_id as varchar) from import_source_operations o
             join batches b on b.case_id=o.case_id and b.id=o.batch_id
             where o.case_id=? and o.active""", [int(link["caseId"])]).fetchall()
         assert rows == [(link["sourceId"], link["batchId"])]
 `, database, JSON.stringify(links)], { windowsHide:true, timeout:30000, maxBuffer:4096 });
+}
+// Case statistics that prior clients do not answer, worked out from the rows
+// the prior client itself recorded. The fixtures' times carry no zone, and
+// none of their records is a possible same payment of another.
+function addedStats(rows) {
+  const counts = new Map();
+  for (const { currency, trade_time: time } of rows) {
+    assert.match(time, /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
+    counts.set(currency, (counts.get(currency) || 0) + 1);
+  }
+  const times = rows.map(row => row.trade_time).sort();
+  return { currency_counts: [...counts].sort(([a], [b]) => a < b ? -1 : 1).map(([currency, count]) => ({ currency, count })),
+    tmin: times[0] ?? null, tmax: times.at(-1) ?? null, time_basis: 'unqualified', undecided_groups: [] };
 }
 function assertOriginalSnapshot(current, original, allowCoverageAddition = false, upgradedRevisions) {
   let comparable = current;
@@ -366,6 +382,15 @@ function assertOriginalSnapshot(current, original, allowCoverageAddition = false
       financial_interpretation_complete: true });
     comparable = { ...current, stats: { ...current.stats } };
     delete comparable.stats.import_coverage;
+  }
+  if (allowCoverageAddition === true) {
+    for (const [key, value] of Object.entries(addedStats(original.rows))) {
+      if (Object.hasOwn(original.stats, key)) continue;
+      assert.ok(Object.hasOwn(current.stats, key), key);
+      assert.deepEqual(current.stats[key], value, key);
+      const { [key]: _, ...stats } = comparable.stats;
+      comparable = { ...comparable, stats };
+    }
   }
   if (allowCoverageAddition === true && upgradedRevisions && original.stats.analysis_revision !== undefined) {
     // A new analysis policy invalidates cached revisions without changing facts.
@@ -600,11 +625,12 @@ async function analysis(ready, imported) {
   assert.equal(paths.paths.length, 2);
   function assertObservationPath(item, edges, currency, amounts, total) {
     assert.equal(item.currency, currency); assert.equal(item.continuous, true);
-    assert.equal(item.total, null); assert.equal(item.metric_basis, 'observation_clue');
+    assert.equal(item.total, total); assert.equal(item.undecided_groups, 0); assert.equal(item.metric_basis, 'observation_clue');
     assert.deepEqual(item.funds.count, { lower: 0, upper: amounts.length });
     assert.deepEqual(item.funds.totals, [{ currency, amount: null, lower: '0.00', upper: total }]);
     assert.deepEqual(edges.map(edge => edge.observation_amount), amounts);
-    assert.ok(edges.every(edge => edge.amount === null && edge.currency === currency));
+    assert.deepEqual(edges.map(edge => edge.amount), amounts);
+    assert.ok(edges.every(edge => edge.currency === currency));
   }
   assertObservationPath(paths.paths[0], paths.paths[0].path, 'CNY', MONEY.slice(0, 2), '10000000000000000.00');
   assertObservationPath(paths.paths[1], paths.paths[1].path, 'USD', MONEY.slice(3), '50.30');
@@ -652,7 +678,7 @@ async function priorContents(database) {
   const { stdout } = await promisify(execFile)(PYTHON, ['-I', '-B', '-c', `
 import duckdb, hashlib, sys
 digest = hashlib.sha256()
-with duckdb.connect(sys.argv[1], read_only=True) as db:
+with duckdb.connect(sys.argv[1], read_only=True, config={'disabled_optimizers': 'statistics_propagation'}) as db:
     tables = db.execute("select table_name,sql from duckdb_tables() where not internal order by table_name").fetchall()
     assert tables
     for name, ddl in tables:
@@ -851,4 +877,4 @@ if (require.main === module) main().catch(error => {
 });
 module.exports = { fixtureCsv, facts, normalizeSnapshot, canvasSnapshot, assertOriginalSnapshot, byTradeNumber, settledRereads,
   fixtureRuns, priorLibrary, priorContents, restoredExpectation, assertRestored, verifyCaseNames, verifyFlowSources,
-  assertReceipt, verifyEmptyCases, workbenchCheckpoint };
+  assertReceipt, verifyEmptyCases, workbenchCheckpoint, exercise, currentStage: () => stage };

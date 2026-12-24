@@ -190,7 +190,7 @@ describe('automatic table import', () => {
     const reminder = screen.queryByLabelText('账户关联结果');
     if (conflicts) expect(reminder?.textContent).toContain('1 处资料冲突');
     else expect(reminder).toBeNull();
-    expect(screen.getByLabelText('表格自动识别与全量校验汇总').textContent).toContain('未计入资金流水 2 条');
+    expect(screen.getByLabelText('表格自动识别与全量校验汇总').textContent).toContain('待判2');
   });
 
   it('keeps every existing file suffix and advertises XLS and RAR in the file picker', () => {
@@ -390,7 +390,7 @@ describe('automatic table import', () => {
     const reasons = {
       conflicting_unit: '金额单位声明相互矛盾',
       balance_amount_conflict: '本笔交易前后账面余额差与金额不一致',
-      balance_direction_conflict: '本笔交易前后账面余额变化与收支方向矛盾',
+      balance_direction_conflict: '余额变化与收支方向矛盾',
       missing_amount: '缺少形成资金流水必需的交易金额',
       missing_time: '缺少形成资金流水必需的交易时间',
       negative_amount: '来源未明确负号含义',

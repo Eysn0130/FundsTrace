@@ -1,0 +1,318 @@
+"""One case tool for the canvas: what the case's own documents say, quoted by the program.
+
+A question often sets the books against a contract. The model names the contract or the words to look for; the
+documents, the clauses and how the agreed price and what was paid differ are the program's. No amount or conclusion about a document is taken from the model's words.
+"""
+from dataclasses import dataclass
+from decimal import Decimal
+import re
+
+from .canvas_flows import plain
+from .knowledge import library, lookup
+
+NAME = "case_library_search"
+DESCRIPTION = ("查本案知识库里的合同、协议、笔录等文字资料，返回资料名和原文。问题提到合同、编号或约定时用它，不要用命令或读文件去找。"
+               "钱实际转了多少仍用 case_db_summary。两边是否一致由程序比对。")
+SCHEMA = {"type": "object", "additionalProperties": False, "required": ["query"], "properties": {
+    "query": {"type": "string", "minLength": 1, "maxLength": 120,
+              "description": "合同编号和要找的内容，用空格隔开，如 HT-001 价款"}}}
+NUMBER = re.compile(r"(?<![A-Za-z0-9])(?=[A-Za-z0-9_/-]*\d)[A-Za-z]{1,8}[A-Za-z0-9]*(?:[-_/][A-Za-z0-9]+)+(?![A-Za-z0-9])")
+ABOUT = re.compile(r"合同(?!款)|协议|笔录|知识库|资料里|约定")
+_PRICE = re.compile(r"(?:合同|协议)?(?:总?价款|总价|总金额|总额)|合同金额|协议金额")
+# A price that is still open, partial or of another agreement settles nothing.
+_OPEN = re.compile(r"暂定|暂估|预计|不超过|不低于|以上|以下|约为|变更|调整|原定|原价|修订|补充|另行|若|如果|违约|赔偿|已付|未付|支付至|尾款|首付|预付|定金|%|％|不含|除外")
+# Said beside the price or anywhere else, these may change or divide it. The person is told which.
+_CHANGED = re.compile(r"第[一二三四五六七八九十\d]+[期次笔批]|分期|每[年季月周日天吨台件个次套米]|单价|改为|更改|变更|调整|作废|取消|无效|失效|草稿|解除|终止"
+                      r"|折|优惠|减免|减价|下调|上调|扣减|抵扣|抵销|另付|另计|增加|追加|修订|补充协议|协商|结算")
+CLAUSES, WIDTH, DOCUMENTS = 6, 220, 3
+
+
+@dataclass(frozen=True)
+class Agreed:
+    """The one price a single document gives for the one contract asked about."""
+    number: str
+    document: str
+    amount: Decimal
+    currency: str
+    text: str
+    open: str = ""  # Why this price is set against nothing.
+    hints: str = ""
+
+
+def numbers(text):
+    return list(dict.fromkeys(match[0].upper() for match in NUMBER.finditer(text)))
+
+
+# The number of a payment reads like a contract's.
+_PAYMENT = re.compile(rf"(?:流水|交易|订单|凭证|单)(?:编?号码?)?(?:是|为|[：:])?\s*(?:{NUMBER.pattern})", NUMBER.flags)
+
+
+def contracts(question):
+    return numbers(_PAYMENT.sub(" ", question))
+
+
+def _clauses(text):
+    return [one.strip() for one in re.split(r"(?<=[。；;])|\n+", text) if one.strip()]
+
+
+def _agreed(number, documents):
+    from .canvas_answer import amounts_of
+
+    def left(why):
+        return Agreed(number, "", None, "", "", why)
+
+    if not documents:
+        return None
+    if len(documents) != 1:
+        return left("写有这个编号的资料不止一份")
+    doc, clauses = documents[0]
+    text = "\n".join(clauses)
+    if doc.get("scans"):
+        return left("合同是图像识别稿，数字以原图为准")
+    if numbers(text) != [number]:
+        return left("资料里还写有别的合同编号")
+    priced = [one for one in clauses if _PRICE.search(one) and re.search(r"\d|[壹贰叁肆伍陆柒捌玖拾佰仟]", one)]
+    found = set()
+    for one in priced:
+        amounts = set(amounts_of(one))
+        if _OPEN.search(one) or len(amounts) != 1 or not next(iter(amounts))[1]:
+            return left("合同价款写得不确定")
+        found |= amounts
+    if len(found) != 1:
+        return left("合同里没有读到唯一的价款")
+    (amount, currency), = found
+    # What a late delivery costs is in every contract and changes nothing of its price.
+    rest = [one for one in clauses if not re.search(r"违约|逾期|滞纳|赔偿", one)]
+    hints = list(dict.fromkeys(match[0] for one in rest for match in _CHANGED.finditer(one)))[:4]
+    if any(set(amounts_of(one)) - found for one in rest):
+        hints.append("别的金额")
+    return Agreed(number, doc["name"], amount, currency, text, hints="、".join(hints))
+
+
+def _names(text, name):
+    """Whether the contract names this party itself, not one whose name only begins alike."""
+    return bool(re.search(re.escape(name) + r"(?:(?!\w)|(?=[与和及向给应的为是在将需须按于付支]))", text))
+
+
+# What follows a name: words no name of a firm begins with, then signs of a firm, then words some firms do begin with.
+_OWES = re.compile("人民币|先生|女士|应(?![急用])|未(?!来)|已|尚|须|需|将|仍|共欠|同意|承诺|归还|本人|欠|所(?=[欠借付收退还])|向(?![阳上日导])|[与及]|和(?![平谐美顺信])")
+_FIRM = re.compile("公司|集团|中心|[店厂社院行部所](?:$|[尚应同承归本共仍未欠借退还收付在为与向])")
+_DOES = re.compile("[给的为是在按于付支退还借收偿曾因从]")
+
+
+def named(text, name, known):
+    """Whether the text speaks of this party: 合成丁尚欠, not 合成丁香 or 合成丁未来科技公司."""
+    for match in re.finditer(re.escape(name), text):
+        rest = re.match("[一-鿿]*", text[match.end():])[0]
+        for other in known:
+            if len(other) > 1 and other in rest:
+                rest = rest[:rest.index(other)]
+        if not re.match(r"\w", text[match.end():]) or _OWES.match(rest) or not _FIRM.search(rest) and _DOES.match(rest):
+            return True
+    return False
+
+
+def _quoted(doc, clauses):
+    clauses = [plain(one) for one in clauses]
+    cut = [one if len(one) <= WIDTH else one[:WIDTH] + "……" for one in clauses[:CLAUSES]]
+    name = re.sub(r"[\r\n*`\[\]<>|]", " ", doc["name"])
+    return "\n".join([f"**资料《{name}》**" + ("（图像识别稿，数字以原图为准）" if doc.get("scans") else ""), "",
+                      *("> " + one.replace("\n", " ") + "\n>" for one in cut)]).removesuffix("\n>")
+
+
+def look(case, query, facts):
+    """The quoted passages, as one block of the answer."""
+    facts.used = True
+    grant = lookup.bind(case)
+    facts.absent = {*contracts(facts.question)}
+    if grant is None or not grant.head:
+        return "**本案知识库里还没有资料**，合同、笔录等文字内容无从查起。"
+    documents = library.snapshot(grant.root, grant.head)["documents"]
+    # The person's own words decide which contract is meant, over a number the model may have mistyped.
+    asked = numbers(facts.question) or numbers(query)
+    words = [one for one in re.split(r"[\s，、,]+", NUMBER.sub(" ", query)) if len(one) > 1]
+    found = []
+    if asked:
+        for doc in documents:
+            clauses = list(dict.fromkeys(one for chunk in doc["chunks"] for one in _clauses(chunk["content"])))
+            if set(asked) & set(numbers("\n".join([doc["name"], *clauses]))):
+                found.append((doc, clauses))
+        blocks = [_quoted(doc, [one for one in clauses if set(asked) & set(numbers(one)) or _PRICE.search(one)
+                                or any(word in one for word in words)])
+                  for doc, clauses in found[:DOCUMENTS]]
+        if len(asked) == 1:
+            facts.agreed = _agreed(asked[0], found)
+        missing = [one for one in asked if not any(one in numbers("\n".join([doc["name"], *clauses])) for doc, clauses in found)]
+        facts.absent = set() if found else facts.absent
+        if missing:
+            blocks.append(f"**本案知识库里没有出现 {'、'.join(missing)}**。")
+        if len(found) > DOCUMENTS:
+            blocks.append(f"另有 {len(found) - DOCUMENTS} 份资料也写有这个编号，未列。")
+    else:
+        by_id = {doc["id"]: doc for doc in documents}
+        hits = {}
+        for hit in lookup.search(case, query, 4, binding=grant):
+            hits.setdefault(hit["document"], []).extend(
+                [one for one in _clauses(hit["text"]) if any(word in one for word in words)] or _clauses(hit["text"])[:2])
+        blocks = [_quoted(by_id[key], list(dict.fromkeys(clauses))) for key, clauses in hits.items()]
+        blocks = blocks or [f"**本案知识库里没有查到“{' '.join(words) or query}”**。"]
+    if lookup.bind(case) != grant:
+        raise lookup.Unavailable("Knowledge binding changed during lookup")
+    return "\n\n".join(blocks)
+
+
+def _shared(question, text):
+    """Whether a text has two characters running of the question's own words."""
+    words = re.sub(r"人民币|多少|什么|怎么|哪里|[^\w]", " ", question)
+    return any(" " not in words[at:at + 2] and words[at:at + 2] in text for at in range(len(words) - 1))
+
+
+def _segment(text, short):
+    """The whole numbers a short one stands for, or the short one where the text gives it as a number of its own."""
+    full = [number for number in numbers(text) if short in re.split(r"[-_/]", number)]
+    return full or [short] * bool(re.search(
+        rf"(?:编号|登记号?|备案号?|案号|文书号?|第)\s*[：:]?\s*{short}(?![\d.,])|(?<![\d.,]){short}\s*号", text))
+
+
+_KINDS = ("合同", "协议", "笔录", "借条", "欠条", "收条", "收据")  # Two characters that name a document by themselves, as 记录 does not.
+
+
+def _title(question, doc, clauses):
+    """The part of the document's title, up to its end, that the question says: 笔录 of 询问笔录, 催告函."""
+    best = ""
+    for title in (re.sub(r"\.\w{1,5}$", "", doc["name"]), clauses[0] if clauses and len(clauses[0]) <= 30 else ""):
+        title = re.sub(r"[^一-鿿]+$", "", title)
+        best = max(best, next((title[-n:] for n in range(len(title), 1, -1) if title[-n:] in question and (n > 2 or title[-2:] in _KINDS)), ""), key=len)
+    return best
+
+
+def titled(known, question):
+    """The most any title is said of in the question, and the documents that have it."""
+    said = [_title(question, *one) for one in known.all]
+    best = max(said, key=len, default="")
+    return best, [one for one, title in zip(known.all, said) if best and len(title) == len(best)]
+
+
+_NOBODY = re.compile("流水|实际|对方|账上|账面|银行|合同|上面|上述|前面|这|那|他|她|本案|案里|知识库|资料|我们|签订|签的|双方|去年|今年|上传|要查")
+_FIRMS = re.compile("[有限责任股份集团公司]+")  # The end of many a name, and no one's.
+_LEAD = re.compile("^(?:请|帮我|麻烦|我想|想|查|看|问|核对|一下|下|[付转打汇退还欠]?给|欠|[和与跟])+")  # 看一下丙物流的合同 names 丙物流.
+
+
+def _someone_else(question, text, others, own):
+    """付给乙的合同款 is not in the contract with 丙. Whoever the question names, in full, by the end of the name or by one
+    the books do not have, the document has to name too."""
+    known, rest = {*others, *own}, question
+    ends = {name: [name[at:] for at in range(1, len(name) - 1) if not _FIRMS.fullmatch(name[at:])] for name in others}
+    for name in sorted(known, key=len, reverse=True):
+        if len(name) > 1 and name in rest:
+            rest = rest.replace(name, " ")
+            if name not in own and not named(text, name, known):
+                return True
+    said = re.findall(r"(?:[付转打汇退还]给|欠|[和与跟])([^\s，。？的]{2,20})的", rest) + re.findall(r"([一-鿿]{2,12})的(?:[这那]?[份个])?[《“\"「]? 《 ", rest)
+    if any(_LEAD.sub("", one) not in text and not _NOBODY.search(one) for one in said):
+        return True
+    tails = {name: next((len(end) for end in parts if end in rest), 0) for name, parts in ends.items()}
+    best = max(tails.values(), default=0)
+    return bool(best) and not any(named(text, name, known) for name, size in tails.items() if size == best)
+
+
+def telling(documents, question, asked):
+    """The clauses a question is likely after: with its number, an amount, or its own words, in their order."""
+    from .canvas_answer import amounts_of
+    return [one for _, clauses in documents for one in clauses
+            if set(asked) & set(numbers(one)) or amounts_of(one) or _shared(question, one)]
+
+
+def documents(case):
+    """[(document, its clauses)] of the published edition with the grant they were read under, None where it cannot be read."""
+    try:
+        grant = lookup.bind(case)
+        known = library.snapshot(grant.root, grant.head)["documents"] if grant and grant.head else []
+    except (lookup.Unavailable, ValueError, OSError):
+        return None
+    return Known(grant, [(doc, list(dict.fromkeys(one for chunk in doc["chunks"] for one in _clauses(chunk["content"])))) for doc in known])
+
+
+@dataclass(frozen=True)
+class Known:
+    grant: object
+    all: list
+
+    def __bool__(self):
+        return bool(self.all)
+
+
+def ahead(case, known, facts, whole, short, loose, others):
+    """The documents the question itself names, quoted. Returns them and the full numbers they are known by."""
+    def say(block):
+        facts.used = True
+        facts.blocks.append(block)
+        facts.documents.append(block)
+
+    asked, short = [*whole, *short, *loose], [*short, *loose]
+    if known is None:
+        if asked:
+            say("**本案知识库现在读不了**，合同、笔录等文字内容没有查到。")
+        return [], whole
+    texts = ["\n".join([doc["name"], *clauses]) for doc, clauses in known.all]
+    if asked:
+        stands = {one: list(dict.fromkeys(full for text in texts for full in ([one] * (one in numbers(text)) if one in whole else _segment(text, one))))
+                  for one in asked}
+        full = list(dict.fromkeys(number for one in asked for number in stands[one]))
+        found = [one for one, text in zip(known.all, texts) if any(
+            number in numbers(text) or number in short and _segment(text, number) == [number] for number in full)]
+        missing = [one for one in asked if not stands[one] and one not in loose]
+        if not found and not missing:
+            return [], whole
+        whole = list(dict.fromkeys([*whole, *(number for number in full if number not in short)]))
+    else:
+        rest = facts.question
+        for name in sorted({*others, *facts.own}, key=len, reverse=True):
+            rest = rest.replace(name, " ") if len(name) > 1 else rest
+        (title, found), missing = titled(known, rest), []
+        if len(found) != 1 or _someone_else(facts.question.replace(title, " 《 "), "\n".join(found[0][1]), others, facts.own):
+            return [], whole  # Which one is meant is not clear.
+        if len(title) == 2 and re.search(rf"[一-鿿](?<![的份个这那本该和与跟在从看付签按照据问下查案]){title}", rest):
+            return [], whole  # 采购合同 is not the only contract there is.
+    if lookup.bind(case) != known.grant:
+        raise lookup.Unavailable("Knowledge binding changed during lookup")
+    if len(whole) == 1 and any(re.search("合同|协议", "\n".join([doc["name"], *clauses])) for doc, clauses in found):
+        facts.agreed = _agreed(whole[0], found)
+    facts.absent = {one for one in missing if one in whole} if not found else set()
+    said = [_quoted(doc, clauses if len(clauses) <= CLAUSES else telling([(doc, clauses)], facts.question, whole) or clauses[:2]) for doc, clauses in found[:DOCUMENTS]]
+    if missing:
+        said.append("**本案知识库里" + (f"没有出现 {'、'.join(missing)}**。" if known else f"还没有资料**，{'、'.join(missing)} 的内容无从查起。"))
+    if len(found) > DOCUMENTS:
+        said.append(f"另有 {len(found) - DOCUMENTS} 份资料也写有这个编号，未列。")
+    say("\n\n".join(said))
+    return found[:DOCUMENTS], whole
+
+
+def compared(facts):
+    """The two numbers side by side, and by how much they differ. Whether they are one and the same money is the
+    person's to say: no wording of a contract is read for that."""
+    agreed = facts.agreed
+    if not agreed or not facts.found():
+        return ""
+    if not facts.paid:
+        return f"没有比对合同 {agreed.number} 与流水的金额：查到的不是双方之间全部往来的合计。"
+    lines = []
+    if not agreed.open:
+        for (payer, payee), sums in facts.paid.items():
+            if not (_names(agreed.text, payer) and _names(agreed.text, payee)):
+                continue
+            for paid in sums:
+                if paid is None:
+                    lines.append(f"流水里 {payer} 付给 {payee} 的合计还不确定，有待核或没有计入的，没有与合同比对。")
+                    continue
+                said = f"流水里 {payer} 付给 {payee} 合计 {paid.currency} {paid.amount:,.2f}（{paid.count} 笔），"
+                if paid.currency.upper() != agreed.currency:
+                    lines.append(said + "与合同币种不同，没有比对。")
+                    continue
+                gap = paid.amount - agreed.amount
+                lines.append(said + ("与合同价款**两数相等**。" if not gap else
+                                     f"比合同价款{'多' if gap > 0 else '少'} {paid.currency} {abs(gap):,.2f}，**两数不相等**。"))
+    if not lines:
+        return f"没有比对合同 {agreed.number} 与流水的金额：{agreed.open or '合同双方与查到的收付双方对不上'}。请对照上面两边的原文。"
+    return "\n\n".join([f"合同 {agreed.number} 写的价款是 {agreed.currency} {agreed.amount:,.2f}。", *lines,
+                        (f"合同里还写有“{agreed.hints}”，" if agreed.hints else "") + "这里只比数字，是不是同一笔款请看合同原文。"])

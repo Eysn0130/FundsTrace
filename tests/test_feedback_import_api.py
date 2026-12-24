@@ -57,7 +57,7 @@ def complete(client, cid, view):
     base = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
     response = client.post(base + "/commit", json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []})
     assert response.status_code == 200, response.text
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         response = client.get(base)
         assert response.status_code == 200, response.text

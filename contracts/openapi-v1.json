@@ -435,7 +435,7 @@
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/Case"
+              "$ref": "#/components/schemas/CaseListItem"
             },
             "title": "Items",
             "type": "array"
@@ -445,6 +445,74 @@
           "items"
         ],
         "title": "CaseList",
+        "type": "object"
+      },
+      "CaseListItem": {
+        "additionalProperties": false,
+        "properties": {
+          "account_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Count"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "flow_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Flow Count"
+          },
+          "id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "undecided_groups": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CurrencyCount"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Undecided Groups"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "created_at"
+        ],
+        "title": "CaseListItem",
         "type": "object"
       },
       "CaseStats": {
@@ -503,6 +571,13 @@
               }
             ],
             "title": "Currency"
+          },
+          "currency_counts": {
+            "items": {
+              "$ref": "#/components/schemas/CurrencyCount"
+            },
+            "title": "Currency Counts",
+            "type": "array"
           },
           "event_summary": {
             "anyOf": [
@@ -592,6 +667,58 @@
               }
             ],
             "title": "Statistics Policy"
+          },
+          "time_basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "utc",
+                  "unqualified",
+                  "mixed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Basis"
+          },
+          "tmax": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tmax"
+          },
+          "tmin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tmin"
+          },
+          "undecided_groups": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CurrencyCount"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Undecided Groups"
           }
         },
         "required": [
@@ -1517,6 +1644,25 @@
         "title": "CurrencyAmount",
         "type": "object"
       },
+      "CurrencyCount": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          }
+        },
+        "required": [
+          "currency",
+          "count"
+        ],
+        "title": "CurrencyCount",
+        "type": "object"
+      },
       "DecisionEnded": {
         "additionalProperties": false,
         "description": "A same-pair group (`group:<group_key>`) or trace step\n(`step:<canvas>:<anchor>:<target|source>`) whose background attempt ended\nwithout an answer: the yellow dot stays, with the program's reason and its class.\nA key whose members or canvas changed stays listed and simply matches nothing.",
@@ -1726,6 +1872,54 @@
         "title": "DetectedMainAccount",
         "type": "object"
       },
+      "DirectionAmounts": {
+        "additionalProperties": false,
+        "description": "A currency's counted money by the side of the row's own account; a side the file cannot tell is null.",
+        "properties": {
+          "in": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "In"
+          },
+          "out": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Out"
+          },
+          "undirected": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Undirected"
+          }
+        },
+        "required": [
+          "in",
+          "out"
+        ],
+        "title": "DirectionAmounts",
+        "type": "object"
+      },
       "EventSummary": {
         "additionalProperties": false,
         "properties": {
@@ -1801,6 +1995,109 @@
           "note"
         ],
         "title": "EventSummary",
+        "type": "object"
+      },
+      "ExportLimitSuspect": {
+        "additionalProperties": false,
+        "description": "An account of a member, or a whole member, whose ledger rows number exactly what an export may stop at.\n\nA clue only. The export stops at last_row: what may be missing is later than last_time where the rows are\nlisted forward, earlier where they are listed in reverse, and either where the order cannot be told.",
+        "properties": {
+          "first_row": {
+            "title": "First Row",
+            "type": "integer"
+          },
+          "first_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Time"
+          },
+          "header_row": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Header Row"
+          },
+          "last_row": {
+            "title": "Last Row",
+            "type": "integer"
+          },
+          "last_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Time"
+          },
+          "listed": {
+            "anyOf": [
+              {
+                "enum": [
+                  "forward",
+                  "reverse"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Listed"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "account",
+              "member"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "self_account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Self Account"
+          }
+        },
+        "required": [
+          "scope",
+          "member_path",
+          "header_row",
+          "self_account",
+          "rows",
+          "first_row",
+          "last_row",
+          "first_time",
+          "last_time",
+          "listed"
+        ],
+        "title": "ExportLimitSuspect",
         "type": "object"
       },
       "FeedbackExample": {
@@ -2414,6 +2711,20 @@
       "FlowPage": {
         "additionalProperties": false,
         "properties": {
+          "amount_totals": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ProjectedCurrencyAmount"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount Totals"
+          },
           "analysis_revision": {
             "anyOf": [
               {
@@ -2429,6 +2740,17 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
             "type": "string"
+          },
+          "cnt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cnt"
           },
           "funds": {
             "anyOf": [
@@ -3447,6 +3769,66 @@
         "title": "ImportColumnProfile",
         "type": "object"
       },
+      "ImportColumnReading": {
+        "additionalProperties": false,
+        "description": "A money unit or a day/month order this import read a column by where the original leaves it open.",
+        "properties": {
+          "column": {
+            "title": "Column",
+            "type": "integer"
+          },
+          "decided_by": {
+            "const": "rule",
+            "title": "Decided By",
+            "type": "string"
+          },
+          "header_row": {
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "proof_kind": {
+            "title": "Proof Kind",
+            "type": "string"
+          },
+          "proof_version": {
+            "title": "Proof Version",
+            "type": "string"
+          },
+          "reading": {
+            "enum": [
+              "unit",
+              "day_order"
+            ],
+            "title": "Reading",
+            "type": "string"
+          },
+          "receipt_id": {
+            "title": "Receipt Id",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reading",
+          "member_path",
+          "header_row",
+          "column",
+          "value",
+          "decided_by",
+          "proof_kind",
+          "proof_version",
+          "receipt_id"
+        ],
+        "title": "ImportColumnReading",
+        "type": "object"
+      },
       "ImportColumnSample": {
         "additionalProperties": false,
         "properties": {
@@ -3598,6 +3980,212 @@
           "heading"
         ],
         "title": "ImportHeaderRoleMatch",
+        "type": "object"
+      },
+      "ImportIntakeBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "automatic": {
+            "default": false,
+            "title": "Automatic",
+            "type": "boolean"
+          },
+          "import_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Import Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "import_ids"
+        ],
+        "title": "ImportIntakeBinding",
+        "type": "object"
+      },
+      "ImportIntakeEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "directory": {
+            "title": "Directory",
+            "type": "boolean"
+          },
+          "entry_id": {
+            "title": "Entry Id",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/ImportIntakeFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "group_id": {
+            "title": "Group Id",
+            "type": "string"
+          },
+          "import_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Import Ids",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "position": {
+            "title": "Position",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "missing",
+              "working",
+              "partial",
+              "settled"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id",
+          "group_id",
+          "position",
+          "name",
+          "directory",
+          "state",
+          "import_ids",
+          "files"
+        ],
+        "title": "ImportIntakeEntry",
+        "type": "object"
+      },
+      "ImportIntakeFile": {
+        "additionalProperties": false,
+        "properties": {
+          "modified_ms": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified Ms"
+          },
+          "relative_name": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Relative Name",
+            "type": "string"
+          },
+          "size_bytes": {
+            "minimum": 0.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "relative_name",
+          "size_bytes"
+        ],
+        "title": "ImportIntakeFile",
+        "type": "object"
+      },
+      "ImportIntakeList": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ImportIntakeEntry"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "case_id",
+          "items"
+        ],
+        "title": "ImportIntakeList",
+        "type": "object"
+      },
+      "ImportIntakeListed": {
+        "additionalProperties": false,
+        "properties": {
+          "directory": {
+            "default": false,
+            "title": "Directory",
+            "type": "boolean"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/ImportIntakeFile"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Files",
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "position": {
+            "maximum": 1000000.0,
+            "minimum": 0.0,
+            "title": "Position",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "position",
+          "name",
+          "files"
+        ],
+        "title": "ImportIntakeListed",
+        "type": "object"
+      },
+      "ImportIntakeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/ImportIntakeListed"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Entries",
+            "type": "array"
+          },
+          "group_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Group Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_id",
+          "entries"
+        ],
+        "title": "ImportIntakeRequest",
         "type": "object"
       },
       "ImportJob": {
@@ -6962,6 +7550,13 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Batch Id",
             "type": "string"
+          },
+          "column_readings": {
+            "items": {
+              "$ref": "#/components/schemas/ImportColumnReading"
+            },
+            "title": "Column Readings",
+            "type": "array"
           },
           "feedback": {
             "anyOf": [
@@ -10384,6 +10979,79 @@
         "title": "ProjectedCurrencyAmount",
         "type": "object"
       },
+      "QueryLimit": {
+        "additionalProperties": false,
+        "description": "A query the bank itself says went past its limit, so the ledger here is incomplete.\n\nOf the account, or, where the row names none, of the file. answered_from and answered_to are the days it did\nanswer for, where it says so.",
+        "properties": {
+          "answered_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered From"
+          },
+          "answered_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered To"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "self_account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Self Account"
+          },
+          "self_card": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Self Card"
+          },
+          "source_row": {
+            "title": "Source Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "member_path",
+          "source_row",
+          "self_account",
+          "self_card",
+          "reason",
+          "answered_from",
+          "answered_to"
+        ],
+        "title": "QueryLimit",
+        "type": "object"
+      },
       "ReportedResidenceAction": {
         "additionalProperties": false,
         "properties": {
@@ -11996,6 +12664,13 @@
             "title": "Column Regions",
             "type": "array"
           },
+          "currency_direction_totals": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DirectionAmounts"
+            },
+            "title": "Currency Direction Totals",
+            "type": "object"
+          },
           "currency_totals": {
             "additionalProperties": {
               "pattern": "^-?[0-9]+\\.[0-9]{2}$",
@@ -12032,6 +12707,13 @@
             "default": 0,
             "title": "Excluded Flows",
             "type": "integer"
+          },
+          "export_limit_suspects": {
+            "items": {
+              "$ref": "#/components/schemas/ExportLimitSuspect"
+            },
+            "title": "Export Limit Suspects",
+            "type": "array"
           },
           "mapping_evidence": {
             "items": {
@@ -12080,6 +12762,13 @@
           "profile": {
             "title": "Profile",
             "type": "string"
+          },
+          "query_limits": {
+            "items": {
+              "$ref": "#/components/schemas/QueryLimit"
+            },
+            "title": "Query Limits",
+            "type": "array"
           },
           "question_counts": {
             "additionalProperties": {
@@ -12960,6 +13649,18 @@
     "/api/v1/cases": {
       "get": {
         "operationId": "v1_list_cases",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "with_counts",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "With Counts",
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -13320,6 +14021,91 @@
                 "observations"
               ],
               "title": "Granularity",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "time_from",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Time From",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "time_to",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Time To",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "min_amount",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Min Amount"
+            }
+          },
+          {
+            "in": "query",
+            "name": "max_amount",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Max Amount"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "time_desc",
+              "enum": [
+                "time_desc",
+                "time_asc",
+                "amount_desc",
+                "amount_asc"
+              ],
+              "title": "Sort",
               "type": "string"
             }
           }
@@ -14015,6 +14801,456 @@
           }
         },
         "summary": "Upload",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/imports/selections": {
+      "get": {
+        "operationId": "v1_import_selection_pending",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportIntakeList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Intake Pending",
+        "tags": [
+          "v1"
+        ]
+      },
+      "post": {
+        "operationId": "v1_import_selection_record",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportIntakeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportIntakeList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Intake Record",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/imports/selections/{entry_id}": {
+      "delete": {
+        "operationId": "v1_import_selection_remove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Entry Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportIntakeList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Intake Remove",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/imports/selections/{entry_id}/sessions": {
+      "post": {
+        "operationId": "v1_import_selection_bind",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Entry Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportIntakeBinding"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportIntakeList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Intake Bind",
         "tags": [
           "v1"
         ]

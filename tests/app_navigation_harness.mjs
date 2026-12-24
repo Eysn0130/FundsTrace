@@ -109,7 +109,7 @@ function harness(startup = {}) {
     await Promise.all((callbacks.get('message') || []).map(callback => callback(event)));
   }
   async function emit(type, event = {}) { await Promise.all((callbacks.get(type) || []).map(callback => callback({ type, ...event }))); }
-  return { calls, posts, state, frame, analysis, graph, nav, request, receive, emit, element, sandbox, feedbackOptions,
+  return { emitReady: () => { for (const ready of callbacks.get('DOMContentLoaded') || []) ready(); }, calls, posts, state, frame, analysis, graph, nav, request, receive, emit, element, sandbox, feedbackOptions,
     navigation: sandbox.window.FundsAppNavigation, srcWrites: () => srcWrites,
     ready: (instanceId = 'workspace-document-1', target = frame) => receive({ channel: 'fundstrace:workspace', version: 1, type: 'ready', instanceId }, { source: target.contentWindow }),
     caseRead(fn) { caseRead = fn; }, openRead(fn) { caseOpen = fn; }, freshRead(fn) { freshRead = fn; },
@@ -257,6 +257,17 @@ test('case changes and rapid returns release the old surface while a frame loads
   assert.ok(!h.graph.inert && h.analysis.hidden);
 });
 
+test('a ready page is uncovered while the window paints no frames', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = harness(); h.sandbox.requestAnimationFrame = () => 0; // Minimised, locked or covered window.
+  h.sandbox.setTimeout = setTimeout; h.sandbox.clearTimeout = clearTimeout;
+  h.navigation.show('cases'); await h.ready();
+  t.mock.timers.tick(1000);
+  assert.ok(!h.frame.classList.contains('page-incoming'));
+  assert.equal(h.element('pageOpening').hidden, true);
+  assert.equal(h.graph.classList.contains('page-outgoing'), false);
+});
+
 test('a slow first page stays covered until its own ready or a return home', async () => {
   const h = harness(), status = h.element('pageOpening');
   let expire;
@@ -391,6 +402,22 @@ test('a non-owner data refresh cannot unlock a pending selection, including an e
   }
 });
 
+test('a case chosen while the workbench is still opening is opened once it is ready, also when the opening settled on another canvas', async () => {
+  for (const [settle, ok] of [[state => { state.canvasId = 7; state.canvasGeneration += 1; }, true], [() => {}, true],
+    [state => { state.caseId = 2; state.caseGeneration += 1; }, false], [null, false]]) {
+    const h = harness(), startup = deferred(); await h.ready();
+    h.state.firstScreen = { context: h.sandbox.caseContext(), startup: startup.promise };
+    const operation = h.receive(h.request({ requestId: 'opening' })); await flush();
+    assert.equal(replyFor(h, 'opening'), undefined, 'nothing is answered before the opening ends');
+    // The opening resolves its canvas (here: the one the case last showed), or fails, or the case changes under it.
+    if (settle) settle(h.state);
+    delete h.state.firstScreen; startup.resolve(settle !== null); await operation;
+    const result = replyFor(h, 'opening');
+    assert.equal(result.ok, ok, JSON.stringify(result));
+    if (ok) assert.deepEqual(h.calls.open.map(call => String(call[0] ?? call.id ?? call)), ['2']);
+    else { assert.equal(result.error, '工作台未就绪或已切换，请重新操作'); assert.equal(h.calls.open.length, 0); }
+  }
+});
 for (const action of ['select-case', 'open-canvas', 'track-cycle']) test(`${action} publishes owner pending and releases before its success or failure result`, async () => {
   for (const failed of [false, true]) {
     const h = harness(), gate = deferred(); await h.ready();
@@ -971,4 +998,32 @@ test('optional desktop analysis warm-up is idle, once, current-case only and nev
   assert.equal(idle.length, 0);
   assert.ok(!h.analysis.hidden && !h.analysis.classList.contains('page-incoming'));
   assert.equal(h.posts.at(-1).message.caseId, '2');
+});
+
+test('a page chosen on the rail before the workbench scripts loaded is the one that opens', async () => {
+  const opens = (early, address) => {
+    const h = harness(early === undefined ? {} : { FundsEarlyNavigation: { take: () => early } });
+    // The address is read when the document is ready, which the harness has already announced: announce it again.
+    if (address) { h.sandbox.location.href = 'http://synthetic.local/?page=' + address; h.emitReady(); }
+    return h.navigation.page;
+  };
+  assert.equal(opens('cases'), 'cases'); assert.equal(opens('accounts'), 'accounts'); assert.equal(opens('analysis'), 'analysis');
+  // The choice stands over the page the address asked for, also when it is the home page.
+  assert.equal(opens('home', 'cases'), 'home'); assert.equal(opens('accounts', 'analysis'), 'accounts');
+  // Nothing chosen, or no early script at all: the address decides as before.
+  assert.equal(opens(null, 'cases'), 'cases'); assert.equal(opens(undefined, 'accounts'), 'accounts'); assert.equal(opens(null), 'home');
+  assert.equal(opens('settings'), 'home');
+});
+
+test('the early script keeps the last rail page clicked, hands it over once and then stops listening', () => {
+  const listeners = new Map();
+  const document = { addEventListener: (type, callback, capture) => listeners.set(type, [callback, capture]),
+    removeEventListener: (type, callback) => { if (listeners.get(type)?.[0] === callback) listeners.delete(type); } };
+  const window = {};
+  vm.runInNewContext(readFileSync(new URL('../static/early-navigation.js', import.meta.url), 'utf8'), { window, document });
+  const [click, capture] = listeners.get('click'); assert.equal(capture, true);
+  const on = page => ({ target: { closest: selector => selector === '#appRail [data-nav-page]' && page ? { dataset: { navPage: page } } : null } });
+  click(on(null)); click({ target: null }); click(on('accounts')); click(on(null)); click(on('cases'));
+  assert.equal(window.FundsEarlyNavigation.take(), 'cases');
+  assert.equal(listeners.has('click'), false); assert.equal(window.FundsEarlyNavigation.take(), null);
 });

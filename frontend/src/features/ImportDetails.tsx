@@ -49,7 +49,7 @@ const feedbackReasons: Record<string, string> = {
   amount_conflict: '金额字段相互冲突', amount_unit_conflict: '金额单位相互冲突', unknown_amount_unit: '金额单位无法确定',
   conflicting_unit: '金额单位声明相互矛盾',
   balance_amount_conflict: '本笔交易前后账面余额差与金额不一致',
-  balance_direction_conflict: '本笔交易前后账面余额变化与收支方向矛盾',
+  balance_direction_conflict: '余额变化与收支方向矛盾',
   direction_conflict: '方向字段与金额含义冲突', ambiguous_direction: '资金方向无法唯一确定',
   ambiguous_date: '日期格式存在多种解释', field_conflict: '来源字段相互冲突',
   invalid_row_width: '记录列数与表头不一致', repeated_header: '重复表头，未作为交易',
@@ -115,7 +115,35 @@ export function ResolutionSummary({ value, complete }: { value: NonNullable<Impo
   </section>;
 }
 
-export function TableSummary({ summary, complete = false, uncertain = false }: { summary: TableSummaryData; complete?: boolean; uncertain?: boolean }) {
+/** Amounts of the counted rows by currency, as the receipt gives them: income, expense, and what was counted with no
+ *  side of its own. A side the receipt could not determine is null. Absent on receipts written before it gave them. */
+type DirectionTotals = { [currency: string]: { in?: string | null; out?: string | null; undirected?: string | null } };
+/** The figures to hold against the bank's slip, each as the receipt stated it when the file was imported: nothing is
+ *  added up or derived here. A part that is zero is left out; the parts are not forced to meet the number of original rows. */
+export function ReconcileFigures({ summary, duplicates }: { summary: TableSummaryData; duplicates?: number }) {
+  const totals = (summary as TableSummaryData & { currency_direction_totals?: DirectionTotals | null }).currency_direction_totals;
+  const sides = totals && typeof totals === 'object' ? Object.entries(totals).filter(([, value]) => value && typeof value === 'object') : [];
+  const parts: Array<[string, number | undefined]> = [['冲正', summary.cancelled], ['待判', summary.unresolved], ['无资金变动', summary.non_monetary],
+    ['非交易行', summary.non_transaction], ['辅助资料', summary.auxiliary]];
+  // Every currency of the receipt is listed on each side: an amount as written, or — where the receipt has none to give.
+  const money = (label: string, side: 'in' | 'out' | 'undirected', listed = sides) => listed.length > 0 && <div><dt>{label}</dt>
+    <dd>{listed.map(([currency, value]) => <span key={currency} className="mono">{typeof value[side] === 'string' ? formatMoney(value[side]) : '—'} {currency || '未标注币种'}</span>)}</dd></div>;
+  return <div className="ft-reconcile-row"><span>导入时</span><dl className="ft-reconcile">
+    <div><dt>原件行数</dt><dd>{summary.record_total}</dd></div>
+    <div><dt>计入笔数</dt><dd>{summary.accepted}{!!duplicates && <small> 其中重复 {duplicates}</small>}</dd></div>
+    {parts.map(([label, count]) => !!count && <div key={label}><dt>{label}</dt><dd>{count}</dd></div>)}
+    {money('收入合计', 'in')}{money('支出合计', 'out')}{money('未分方向', 'undirected', sides.filter(([, value]) => typeof value.undirected === 'string'))}
+  </dl></div>;
+}
+
+/** The receipt counts a whole file. They stand beside one member's report only when that member is the whole file. */
+export const memberFigures = (summary: TableSummaryData | null | undefined, memberPath: string, duplicates?: number) =>
+  summary && summary.members.length === 1 && summary.members[0].member_path === memberPath
+    ? <ReconcileFigures summary={summary} duplicates={duplicates} /> : undefined;
+
+export function TableSummary({ summary, complete = false, uncertain = false, duplicates }: { summary: TableSummaryData; complete?: boolean; uncertain?: boolean;
+  /** Counted rows of this import that repeat one already held (in the case or earlier in the file), known once it is committed. */
+  duplicates?: number }) {
   const evidence = summary.mapping_evidence ?? [], documents = summary.documents ?? [], examples = summary.unresolved_examples ?? [];
   const attachmentPaths = new Set(summary.members.filter(member => member.role === 'attachment').map(member => member.member_path));
   // Display only: an archive member's name as written; the path stays the identity.
@@ -127,7 +155,7 @@ export function TableSummary({ summary, complete = false, uncertain = false }: {
     document.header_row == null && (!Array.isArray(document.columns) || document.columns.length === 0));
   return <section className="resume-summary" aria-label="表格自动识别与全量校验汇总">
     <p><strong>表格自动识别 · 全量校验</strong></p>
-    <p>来源记录 {summary.record_total} 条 · 可靠识别流水 {summary.accepted} 条 · 已配对冲正/撤销 {summary.cancelled ?? 0} 条（双方均不计有效资金） · 未计入资金流水 {summary.unresolved} 条 · 无资金变动 {summary.non_monetary} 条 · 非交易记录 {summary.non_transaction} 条 · 辅助资料 {summary.auxiliary} 条</p>
+    <ReconcileFigures summary={summary} duplicates={duplicates} />
     {summary.accepted === 0 && (summary.documents_kept ?? 0) > 0 && <p role="status">已收下 {summary.documents_kept} 份资料，暂不能读取为流水。</p>}
     {headerless && <p role="note">未能识别表头行。请确认文件第一行是列名后重新导入。</p>}
     {(summary.member_failures ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未导入的文件">{summary.member_failures!.map(failure => <li key={failure.member_path}>未导入：{/(^|\/)worksheets\/\d{4}$/.test(failure.member_path) ? failure.reason : `${shown(failure.member_path)}（${failure.reason}）`}{failure.detail && <span className="ft-member-failure-detail">读取提示：{failure.detail}</span>}</li>)}</ul>}

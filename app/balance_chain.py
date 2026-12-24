@@ -55,8 +55,8 @@ Stable API, version 2 (other rules call it; extend, do not change it):
     row, as it proves posting order (coordinator ruling 2026-12-04): one exact
     link, hidden-row coincidence accepted. A filtered export misleads it only
     when the rows it hides net, to the cent, to twice the amount the other way;
-    a written, consistent direction is never overturned (D4 step 6), so the
-    chain decides only rows nothing else decides. ``breaks`` lists each index
+    a split column's written direction is never overturned (D4 step 6), and a
+    written flag only by its whole ledger (table_amount_sign.flagged_books). ``breaks`` lists each index
     ``i`` whose link to ``i - 1`` closes in neither direction, or where a
     definite clock would run backwards in every reading the run allows; it
     does not depend on which orientation a segment takes. ``proved(i)``: the
@@ -126,6 +126,8 @@ from itertools import permutations
 import json
 import re
 import threading
+
+from . import ledger_sequences
 
 POLICY = "balance-chain-v1"
 BASIS = "balance_chain"
@@ -742,6 +744,8 @@ def closed_span(case_id, account, currency, start, end):
 
 # The most records of one undecided time a chain by time weighs in every order.
 TIE_ORDERS = 6
+# The most records of a ledger rebuilt from its balances to answer for more than that: a larger one is not closed there.
+REBUILT_ROWS = 200_000
 
 
 # Also used by the trace window. A journal row with no usable time
@@ -764,7 +768,7 @@ def untimed_records(rows):
             yield details["row"]
 
 
-def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None):
+def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None, rebuilt=None):
     """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
     currency chains by its balances, record by record, in the order of the records' own times, from the
     nearest record before ``start`` to the nearest after ``end`` (P0-M v21, ruling of 2026-12-11: W5, closed
@@ -772,19 +776,38 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     some orders open, but a chain must close in an order possible for every written interval: each
     balance is the previous one moved by the amount. Not closed: no record on a side,
     a record with no balance, two records alike in time, amount, direction and balance (a repeated row,
-    left to the same-side rule), more than TIE_ORDERS records of one undecided time, or a gap, including
-    one another ledger exposes despite the balances closing."""
+    left to the same-side rule), more than TIE_ORDERS records of one undecided time that the ledger rebuilt
+    from its balances (``ledger_sequences``) does not answer closed, or a gap, including
+    one another ledger exposes despite the balances closing. ``index``: the ``_movement_index`` of these
+    ledgers, when the caller keeps it for several questions, and ``rebuilt`` a dict kept with it, for the
+    ledger rebuilt last: whole, since a record that states only its day or minute may stand in a span it is
+    not written in, and once for all its spans."""
     from bisect import bisect_left, bisect_right
     by_ledger = {(account, currency) for account, currency, _, _ in spans}
-    timelines, intervals, undated, withheld, reach = _movement_index(
+    timelines, intervals, undated, withheld, reach = index or _movement_index(
         case_id, by_ledger, account_claims=account_claims, same_side=same_side)
-    answers = []
-    for index, (account, currency, start, end) in enumerate(spans):
+    rebuilt = {} if rebuilt is None else rebuilt
+
+    def closed(key, start, end):
+        name = case_id, *key
+        if name not in rebuilt:
+            ordered = timelines[key][1]
+            rebuilt.clear()
+            rebuilt[name] = ledger_sequences.rebuild(
+                ledger_sequences.Row(row["id"], *reach(row), (_signed(row),),
+                                     None if row["balance"] is None else Decimal(row["balance"]))
+                for row in ordered) if len(ordered) <= REBUILT_ROWS else None
+        ledger = rebuilt[name]
+        return ledger is not None and ledger.span(start, end).state == ledger_sequences.CLOSED
+
+    answers = [False] * len(spans)
+    # One ledger after another: only one is kept rebuilt.
+    for number in sorted(range(len(spans)), key=lambda number: spans[number][:2]):
+        account, currency, start, end = spans[number]
         key = account, currency
         clocks, ordered = timelines.get(key, ([], []))
         first, last = bisect_left(clocks, start), bisect_right(clocks, end)
         if key in undated or first == 0 or last == len(clocks):
-            answers.append(False)
             continue
         before = bisect_left(clocks, clocks[first - 1])
         beyond = bisect_right(clocks, clocks[last])
@@ -792,10 +815,10 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
         # The three-day rule has separately verified the two original IDs by
         # number. Reserve both slots for this span only: neither can cover
         # another movement. Both remain in the balance chain.
-        reserved = named_pairs[index // 2] if named_pairs else ()
-        answers.append(not any(row["id"] in withheld for row in rows)
-                       and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS)
-                       and not _missing_movements(key, start, end, rows, intervals, reserved))
+        reserved = named_pairs[number // 2] if named_pairs else ()
+        answers[number] = (not any(row["id"] in withheld for row in rows)
+                           and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS, lambda: closed(key, start, end))
+                           and not _missing_movements(key, start, end, rows, intervals, reserved))
     return answers
 
 
@@ -969,13 +992,24 @@ def _missing_movements(key, start, end, rows, intervals, reserved):
     return False
 
 
-def _chains_by_time(rows, reach, limit):
+def _paying(row):
+    return row["self_account"] == row["payer_account"]
+
+
+def _signed(row):
+    return -Decimal(row["amount"]) if _paying(row) else Decimal(row["amount"])
+
+
+def _chains_by_time(rows, reach, limit, closed):
+    """Whether some order the written times allow chains ``rows``, an interval with its neighbours. ``closed()``
+    answers for the interval when more than ``limit`` of them share an undecided time. Never which record
+    stood before which, nor that several which cancel out are not missing: a caller concluding that asks the
+    rows the imports kept waiting too."""
     if any(row["balance"] is None for row in rows):
         return False
-    paying = lambda row: row["self_account"] == row["payer_account"]  # noqa: E731
     seen = set()
     for row in rows:
-        key = (row["trade_time"], row["amount"], paying(row), row["balance"])
+        key = (row["trade_time"], row["amount"], _paying(row), row["balance"])
         if key in seen:
             return False
         seen.add(key)
@@ -990,8 +1024,7 @@ def _chains_by_time(rows, reach, limit):
             groups.append([(row, low, high)])
             latest = high
     if any(len(group) > limit for group in groups):
-        return False
-    signed = lambda row: -Decimal(row["amount"]) if paying(row) else Decimal(row["amount"])  # noqa: E731
+        return closed()
     # The balances the chain may stand at after each group (None: before the first record).
     states = {None}
     for group in groups:
@@ -1003,7 +1036,7 @@ def _chains_by_time(rows, reach, limit):
                     # Place each record as early as allowed by all preceding ones.
                     earliest = max(earliest, low)
                     if earliest > high or (balance is not None
-                                           and Decimal(row["balance"]) - Decimal(balance) != signed(row)):
+                                           and Decimal(row["balance"]) - Decimal(balance) != _signed(row)):
                         break
                     balance = row["balance"]
                 else:

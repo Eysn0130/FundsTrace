@@ -3,6 +3,7 @@ import json
 import re
 import subprocess
 import sys
+import threading
 import time
 
 from fastapi import FastAPI, HTTPException
@@ -601,7 +602,9 @@ def test_panel_question_through_worker(kb, monkeypatch, mode):
     head = "edition-000000000001"
     folder = root / head
     folder.mkdir()
-    doc = document(folder, 1, "SYN.txt", b"SYN answer from the source")
+    # Only an amount or a payment that its original states is given in the model's own words.
+    said = "合同 QH-SY-01 价款为人民币 500.00 元。"
+    doc = document(folder, 1, "SYN.txt", f"合成说明\n{said}".encode())
     engine.write(folder / "view.json", {"documents": [doc], "pages": []})
     engine.write(folder / "binding.json", {"kb": "syn", "mcp": "/mcp/syn", "bearer": "syn"})
     engine.write(root / "current.json", dict(library.state(root), head=head, sequence=1, lineage=[head]))
@@ -609,14 +612,14 @@ def test_panel_question_through_worker(kb, monkeypatch, mode):
     if mode.startswith("before"):
         damage_original(original, mode)
 
-    panel_worker(kb, monkeypatch, mode)
+    panel_worker(kb, monkeypatch, f"answer:{said}" if mode == "ok" else mode)
 
     ticket = home_ticket(kb, "b" * 36)
 
     def home(op):
         return kb.post(P + "/home", headers={"x-ftkb-owner": "desktop-main"},
                        json={**ticket, "op": op, "model": "9b",
-                             "question": "SYN question", "skipped": 0}).json()
+                             "question": "合同 QH-SY-01 价款多少？" if mode == "ok" else "SYN question", "skipped": 0}).json()
 
     assert home("start") == {"busy": True}
     for _ in range(400):
@@ -640,9 +643,119 @@ def test_panel_question_through_worker(kb, monkeypatch, mode):
     elif mode == "no_hit":
         assert result["text"].startswith("本次没有取得可回查的原文分块") and result["references"] == []
     else:
-        assert result["text"] == "SYN answer" and result["references"][0]["ordinal"] == 0
+        assert result["text"] == said and result["references"][0]["ordinal"] == 0
     journal = kb.service.journal.read_text("utf8")
-    assert all(text not in journal for text in ("SYN question", "SYN answer", "SYN.txt", str(folder), doc["sha256"]))
+    assert all(text not in journal for text in ("SYN question", "SYN answer", "QH-SY-01", "500.00", "SYN.txt", str(folder), doc["sha256"]))
+
+
+@pytest.mark.parametrize("said", ["价款为 77777.00 元", "有效"], ids=["amount", "wording"])
+def test_a_held_answer_returns_the_originals_own_sentences_with_openable_positions(kb, monkeypatch, said):
+    from knowledge_fixtures import document
+
+    opened(kb)
+    root = paths.case_root("7")
+    head = "edition-000000000001"
+    folder = root / head
+    folder.mkdir()
+    texts = ["合同编号：QH-HT-93\n本合同总价为人民币 125000.00 元。", "合同 QH-HT-93 价款为人民币 90000.00 元。"]
+    docs = [document(folder, i, f"资料{i}.md", text.encode()) for i, text in enumerate(texts, 1)]
+    engine.write(folder / "view.json", {"documents": docs, "pages": []})
+    engine.write(folder / "binding.json", {"kb": "syn", "mcp": "/mcp/syn", "bearer": "syn"})
+    engine.write(root / "current.json", dict(library.state(root), head=head, sequence=1, lineage=[head]))
+    panel_worker(kb, monkeypatch, f"answer:合同 QH-HT-93 {said}。")
+    ticket = {**home_ticket(kb, "b" * 36), "question": "合同 QH-HT-93 的价款是多少？", "model": "9b", "skipped": 0}
+    assert kb.service.home({**ticket, "op": "start"}) == {"busy": True}
+    for _ in range(400):
+        if not kb.service.task["busy"]:
+            break
+        time.sleep(0.05)
+    result = kb.service.home({**ticket, "op": "status"})
+    assert said not in json.dumps(result, ensure_ascii=False)
+    # Each file keeps its own link. A panel that shows the sentences does not repeat it.
+    assert [ref["ordinal"] for ref in result["references"]] == [0, 1] and all(ref["locator"] for ref in result["references"])
+    rows = result["excerpts"]["rows"]
+    # The second file was never retrieved, yet it states another amount for the same number.
+    # The sentence that names the number and the price asked for comes first, the rest as in the originals.
+    assert [row["text"] for row in rows] == [texts[1], "合同编号：QH-HT-93", "本合同总价为人民币 125000.00 元。"]
+    version = {"sequence": 1, "head": head}
+    for row in rows:
+        doc, point = service_module._resolve_citation(row["locator"], kb.service.active["case"], "case", version, docs)
+        assert doc["locations"][point[0]]["text"][point[1]:point[2]] == row["text"]
+    journal = kb.service.journal.read_text("utf8")
+    assert "125000" not in journal and "QH-HT-93" not in journal
+
+
+@pytest.mark.parametrize("ending", ["ready", "absent", "failed", "cancelled", "reopened"])
+def test_a_question_waits_for_the_first_harness_check_without_blocking_the_page(kb, monkeypatch, ending):
+    _, bound = opened(kb)
+    release, checks, begun = threading.Event(), [], []
+
+    def harness():
+        checks.append(1)
+        assert release.wait(8)
+        if ending == "failed":
+            raise RuntimeError("SYN private path")
+        return None if ending == "absent" else {"node": "syn"}
+
+    kb.service.harness = harness
+    monkeypatch.setattr(library, "snapshot", lambda *_: {"documents": [{"id": "d"}]})
+    begin = kb.service.begin
+    monkeypatch.setattr(kb.service, "begin", lambda *a, **k: begun.append(k) if k.get("harness") else begin(*a, **k))
+    ticket = home_ticket(kb, "d" * 36)
+
+    def home(op, **more):
+        return kb.service.home({**ticket, "op": op, **more})
+
+    try:
+        asked = time.monotonic()
+        assert home("start", model="9b", question="SYN question", skipped=0) == {"busy": True}
+        # The page's own probe (8 seconds) and the Agent's request (12 seconds) are answered meanwhile.
+        page = {"case": "7", "session": bound["session"], "seq": 0}
+        assert kb.post(P + "/status", json=page).status_code == 200
+        assert home("status") == {"busy": True}
+        assert time.monotonic() - asked < 5 and not begun
+        if ending == "cancelled":
+            assert home("cancel") == {"busy": False}
+        elif ending == "reopened":
+            kb.service.invalidate()
+    finally:
+        release.set()
+    kb.service.harness_check["thread"].join(20)
+    if ending == "ready":
+        assert home("status") == {"busy": True}
+        assert begun[0]["harness"] == {"node": "syn"} and begun[0]["question"] == "SYN question"
+    elif ending == "absent":
+        assert home("status") == {"text": "查证环境正在准备，请稍后再试。"}
+    elif ending == "failed":
+        with pytest.raises(RuntimeError):
+            home("status")
+    elif ending == "cancelled":
+        assert home("status") == {"text": service_module.STALE_QUESTION}
+    if ending != "ready":
+        assert not begun
+    assert not kb.service.waiting and checks == [1]
+    if ending == "cancelled":
+        # A later question checks again instead of taking what a withdrawn one left behind.
+        ticket = home_ticket(kb, "e" * 36)
+        assert home("start", model="9b", question="SYN question", skipped=0) == {"busy": True}
+        assert checks == [1, 1] and len(begun) == 1
+
+
+def test_a_waiting_question_is_dropped_when_it_is_refused(kb, monkeypatch):
+    opened(kb)
+    release = threading.Event()
+    kb.service.harness = lambda: release.wait(8) and None
+    monkeypatch.setattr(library, "snapshot", lambda *_: {"documents": [{"id": "d"}]})
+    ticket = home_ticket(kb, "f" * 36)
+    try:
+        assert kb.service.home({**ticket, "op": "start", "model": "9b", "question": "SYN question",
+                                "skipped": 0}) == {"busy": True}
+        kb.service.task = {"busy": True, "event": None}
+        assert "正在处理" in kb.service.home({**ticket, "op": "status"})["text"]
+        assert not kb.service.waiting
+    finally:
+        release.set()
+        kb.service.task = {"busy": False, "event": None}
 
 
 def test_panel_refuses_an_unreadable_snapshot_on_the_second_check(kb, monkeypatch):
@@ -705,7 +818,7 @@ def test_panel_worksheet_locator_survives_restart_only_with_verified_case_and_so
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "合成"
-    sheet["A1"], sheet["A4"], sheet["D4"] = "编号", "🚀AA-100-X", "AA-100 金额100元。"
+    sheet["A1"], sheet["D1"], sheet["A4"], sheet["D4"] = "编号", "说明", "🚀AA-100-X", "AA-100 金额100元。"
     data = BytesIO()
     workbook.save(data)
     head = "edition-" + "b" * 12

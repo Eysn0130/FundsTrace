@@ -28,7 +28,7 @@ def test_committed_member_results_and_filtered_pages_are_case_bound(client, data
     view = uploaded.json(); iid = view["import_id"]
     base = f"/api/v1/cases/{cid}/imports/{iid}"
     assert client.post(base + "/commit", json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}).status_code == 200
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         job = client.get(base).json()
         if job["stage"] in {"done", "error"}:

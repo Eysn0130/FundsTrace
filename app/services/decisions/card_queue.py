@@ -5,6 +5,7 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 from types import SimpleNamespace
+from typing import NamedTuple
 
 from fastapi import HTTPException
 
@@ -12,7 +13,7 @@ from ... import db, mirror_pairs
 from .. import case_database_review, model_runtime, official_review_wire, trace_review, trial_pair_decision
 from ..cases import ServiceError
 from ..desktop_model_trial import Choice, first_answers
-from . import calibration, claims, evidence_pair, gates, investigate, procedures, queue, registry, review
+from . import calibration, claims, evidence_dossier, evidence_pair, gates, investigate, procedures, queue, registry, review
 from .evidence import OriginalCells, Unavailable
 
 # A routing threshold alone never grants permission to publish: only an entry of
@@ -20,6 +21,17 @@ from .evidence import OriginalCells, Unavailable
 _THRESHOLD = 0.75
 _ABSTAIN = "DEFER"
 MAX_CARD_CHARS = 6000
+
+
+class Grant(NamedTuple):
+    """What a decision is published on: the calibrated unit and the check that held under it."""
+    entry: calibration.Entry
+    check: claims.Verified
+
+
+def _refusal(check):
+    """The domain's own registered reason for refusing, so a pending position says what was missing."""
+    return check.reason if check is not None and check.reason in registry.reasons() else "proof_failed"
 
 
 def _json(value):
@@ -32,8 +44,9 @@ def _offer(text, options):
     return choices, len(text) + len(_json(choices)) > MAX_CARD_CHARS
 
 
-def _investigate(provider, decision, text, question, options, tools, schemas, scope, active, inquiry=None):
-    """Bind the host's matched transcript to cited reads made for this card, on this turn."""
+def _investigate(provider, decision, text, question, options, tools, schemas, scope, active, inquiry=None, rows=()):
+    """Bind the host's matched transcript to cited reads made for this card, on this turn. `rows`: the
+    dossier's own (`evidence_dossier.Row`), to say in which cells the records two first answers chose differ."""
     reads = []
     sql_counts = {case_database_review.QUERY_TOOL: "review_sql_queries",
                   case_database_review.SUMMARY_TOOL: "review_sql_summaries",
@@ -69,7 +82,9 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
     result = investigate.agent(provider, decision, text, question, options,
                                {name: tracked(name, tool) for name, tool in tools.items()},
                                schemas, scope, active, require_confidence=True,
-                               verdict=inquiry.spec if inquiry is not None else None)
+                               verdict=inquiry.spec if inquiry is not None else None,
+                               supplement=evidence_dossier.divergence(
+                                   rows, {tag: answer.choice for tag, answer in decision.first.items()}))
     # A refusal, hand-in or earlier receipt is not a read. The protocol has
     # already checked the call sequence and executed/forwarded totals.
     cited = False
@@ -84,8 +99,9 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
 
 
 def _answer(provider, text, question, options, digest, tools, schemas, scope, active, verify, unit=None,
-            *, inquiry=None):
-    """`unit`: the domain, question version and model configuration whose calibration entries may open
+            *, inquiry=None, rows=(), precheck=False):
+    """`precheck`: the domain's check does not depend on the model, so when it refuses every option no
+    model is asked and the position keeps the check's own reason. `unit`: the domain, question version and model configuration whose calibration entries may open
     a write (`calibration.checked_unit`). Without one, or without an entry for the supported check's
     claim type and path, nothing is adopted."""
     last, held = {}, {}
@@ -109,9 +125,12 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
         result = last.get("check")
         if result is None or result.claim is None:
             return decision
-        # Keep the exact entry that passed this option's threshold until the final transaction.
-        return replace(decision, payload=grant, counts={**decision.counts, **claims.counts(result)})
+        # Keep the exact entry that passed this option's threshold, and its check, until the final transaction.
+        return replace(decision, payload=None if grant is None else Grant(grant, result), counts={**decision.counts, **claims.counts(result)})
 
+    if precheck and not any([supported(code) for code in options if code != _ABSTAIN]):
+        reasons = {_refusal(check) for check in held.values()}
+        return reasons.pop() if len(reasons) == 1 else "proof_failed"
     first = first_answers(provider, text, question, options, active)
     if first is None:
         return "stale"
@@ -124,7 +143,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
         # Strong agreement never starts another model, including when the
         # independent original check contradicts the shared answer.
         if gate.choice not in options or not supported(gate.choice):
-            return receipt(replace(decision, gate=gates.Gate(False, None, "proof_failed")))
+            return receipt(replace(decision, gate=gates.Gate(False, None, _refusal(last.get("check")))))
         found = entry(gate.choice)
         if found is None:
             return receipt(replace(decision, gate=gates.Gate(False, None, "first_vote_unmeasured")))
@@ -141,7 +160,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
     vote = decision.review_gate
     if vote is None or vote.reason in review.UNSERVED or vote.reason == "review_invalid":
         return decision
-    result, cited = _investigate(provider, decision, text, question, options, tools, schemas, scope, active, inquiry)
+    result, cited = _investigate(provider, decision, text, question, options, tools, schemas, scope, active, inquiry, rows)
     if not active():
         return "stale"
     # After seeing the competing claims the reviewer may identify a
@@ -153,7 +172,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
     elif result.answer == _ABSTAIN:
         checked = gates.Gate(False, None, "review_abstained")
     elif answer is None or not supported(result.answer):
-        checked = gates.Gate(False, None, "proof_failed")
+        checked = gates.Gate(False, None, "proof_failed" if answer is None else _refusal(last.get("check")))
     elif inquiry is not None and not cited:
         checked = gates.Gate(False, None, "review_evidence_missing")
     elif (found := entry(result.answer)) is None or found.review_threshold is None:
@@ -187,7 +206,7 @@ def question_version(policy, *parts):
 
 def _schedule(app, domain, position, body, revision, source, policy, material, question, options,
               tools, schemas, scope, verify, publish, *, check_only, review_owner, validate=None, versions=(),
-              model_path=True, pending_reason=None, inquiry=None):
+              model_path=True, pending_reason=None, inquiry=None, rows=(), precheck=False):
     """`model_path` False: the domain has no check that could accept a model's answer here (its checks
     coincide with its rules); nothing is queued. The position ends at once: its reason is still the rule's
     own pending code (`pending_reason`, in that code's class), and the attempt counts `no_model_path` apart,
@@ -242,7 +261,7 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
 
         try:
             decision = _answer(provider, text, question, options, snapshot.digest, tools, schemas, scope,
-                               active, verify, unit, inquiry=inquiry)
+                               active, verify, unit, inquiry=inquiry, rows=rows, precheck=precheck)
             # A revoked reread can look like missing proof. It cannot settle a reopened card.
             return decision if active() else "stale"
         except (ServiceError, HTTPException) as exc:
@@ -255,16 +274,22 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
         if choice not in options or choice == _ABSTAIN:
             return "proof_failed"
         grant = decision.payload
-        if (not isinstance(grant, calibration.Entry)
-                or calibration.lookup(domain, grant.claim, grant.path, version, unit[2]) != grant):
+        if (not isinstance(grant, Grant)
+                or calibration.lookup(domain, grant.entry.claim, grant.entry.path, version, unit[2]) != grant.entry):
             return "evidence_changed"
+        if claims.assessed(grant.check):
+            if calibration.paused(grant.entry):
+                return "assessed_paused"
+            # The check that may be published is the one made now, on the same path and competition.
+            if not claims.same_ground(grant.check, claims.checked(verify(choice))):
+                return "evidence_changed"
         # A role proposal is not itself a destination and has no route publisher.
-        return None if publish is not None and grant.action == "write" else queue.SUGGESTION_ONLY
+        return None if publish is not None and grant.entry.action == "write" else queue.SUGGESTION_ONLY
 
     def adopt(decision, _snapshot):
         choice = (decision.review_gate or decision.gate).choice
         try:
-            return None if publish(choice) else "proof_failed"
+            return None if publish(choice, decision.payload) else "proof_failed"
         except (HTTPException, ServiceError) as exc:
             if getattr(exc, "status_code", getattr(exc, "status", None)) in (404, 409):
                 return "stale"
@@ -358,7 +383,7 @@ def pairing(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
             return claims.Verified("supported", claim="PAIR-SETTLEMENT", path="settlement_statement")
         return claims.Verified("insufficient", claim="PAIR-SETTLEMENT", reason="proof_failed")
 
-    def publish(code):
+    def publish(code, _grant):
         plan, witness = targets[code]
         outcome = trial_pair_decision.adopt(case_id, body, digest, plan, (witness,))
         if not outcome:

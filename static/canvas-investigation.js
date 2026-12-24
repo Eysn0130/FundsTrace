@@ -200,8 +200,6 @@
     const promise = read('/api/canvas/investigation/time', requestBody(w)).then(result => {
       if (!live(context, source)) throw new Error('画布已更新，请重新打开研判');
       checkProjection(result, context, source);
-      const originals = new Map(source.nodes.map(node => [String(node.account), node]));
-      result.nodes = result.nodes.map(node => ({ ...originals.get(String(node.account)), ...node }));
       cache.set(key, result); errors.delete(key);
       // Bounded projections; the full tracked graph remains the single fact source.
       while (cache.size > 12) cache.delete(cache.keys().next().value);
@@ -212,15 +210,17 @@
   }
   function displayGraph(full) {
     ensureSource();
-    if (state.graphLoading) return { ...full, nodes: [], edges: [], funds: null, ledger_summary: null };
+    const unread = { ...full, nodes: [], edges: [], funds: null, ledger_summary: null, undrawn: null };
+    if (state.graphLoading) return unread;
     const savedKey = windowKey(state.presentation.timeWindow);
     if (lastWindow && savedKey !== lastWindow && preview) resetPreview();
     lastWindow = savedKey;
     const value = effectiveWindow();
     if (!hasWindow(value)) return full;
     const key = windowKey(value), found = cache.get(key);
+    // Every figure of a window is the projection's own: a node field it leaves out has none in this window.
     if (found) return { ...full, nodes: withCurrentMetadata(found.nodes), edges: found.edges, funds: found.funds || found.summary?.funds,
-      ledger_summary: found.ledger_summary, analysis_revision: found.analysis_revision || full.analysis_revision };
+      ledger_summary: found.ledger_summary, undrawn: found.undrawn, analysis_revision: found.analysis_revision || full.analysis_revision };
     if (!inflight.has(key) && !errors.has(key)) {
       const context = caseContext(), source = full;
       const promise = loadProjection(value).then(() => {
@@ -234,7 +234,7 @@
       void promise.catch(() => sync());
     }
     // Never draw old/full-period totals under a narrower time label.
-    return { ...full, nodes: [], edges: [], funds: null, ledger_summary: null };
+    return unread;
   }
   function withCurrentMetadata(nodes) {
     const originals = new Map(state.lastGraph.nodes.map(node => [String(node.account), node]));
@@ -263,7 +263,7 @@
     if (found) {
       const byAccount = new Map(found.nodes.map(node => [String(node.account), node]));
       return { ...graph, funds: found.funds, ledger_summary: found.ledger_summary, analysis_revision: found.analysis_revision,
-        nodes: withCurrentMetadata(graph.nodes.map(node => ({ ...node, ...byAccount.get(String(node.account)) }))), edges: found.edges };
+        nodes: withCurrentMetadata(graph.nodes.map(node => byAccount.get(String(node.account)) || node)), edges: found.edges };
     }
     if (!inflight.has(key) && !errors.has(key)) {
       const promise = read('/api/graph/view', body).then(result => {
@@ -429,7 +429,7 @@
     const transactions = result.summary?.transactions;
     const facts = transactions && transactions.cnt !== null ? `${transactions.cnt} 笔 · ${totalLabel(transactions.amount_totals || [])}` : funds && root.FundsFacts ? `${root.FundsFacts.count(funds)} · ${root.FundsFacts.totals(funds)}`
       : `${result.summary?.selected_count ?? result.flows?.length ?? 0} 笔${totals.length ? ` · ${totalLabel(totals)}` : ''}`;
-    return `${result.nodes.length} 个账户 · ${result.edges.length} 条有向关系 · ${facts} ${transactions?.pending_observation_count ? ` · ${transactions.pending_observation_count} 条来源观察的同笔关系待核对` : ''} · 无时间 ${result.summary?.missing_time_count ?? 0} 条记录${result.summary?.time_incomparable_count ? ` · ${result.summary.time_incomparable_count} 条未标时区记录未参与UTC比较` : ''}`;
+    return `${result.nodes.length} 个账户 · ${result.edges.length} 条有向关系 · ${facts} ${transactions?.pending_observation_count ? ` · ${transactions.pending_observation_count} 条来源观察的同笔关系待核对` : ''} · 无时间 ${result.summary?.missing_time_count ?? 0} 条记录${result.summary?.time_incomparable_count ? ` · ${result.summary.time_incomparable_count} 条未标时区记录未参与UTC比较` : ''}${result.summary?.other_clock_count ? ` · ${result.summary.other_clock_count} 笔时间依据不同，未参与播放` : ''}`;
   }
   function insideBounds(w) {
     const bounds = [startsInsideDay(w?.start) ? `起点 ${w.start}` : '', endsInsideDay(w?.end) ? `终点 ${w.end}` : ''].filter(Boolean);
@@ -583,7 +583,7 @@
       return `<section class="investigation-path"><h3>路径 ${index+1} · ${esc(path.currency || '未标注币种')} · ${hops.length} 跳</h3>
         <p class="investigation-chain">${(path.display_accounts || accounts.map(accountLabel)).map(esc).join(' → ')}</p>${hopChecks(path)}
         ${path.principal ? `<details class="investigation-evidence"><summary>核查来源份额与限制</summary><p>${esc(root.FundsFacts?.principal(path.principal) || '本次来源份额尚未确定').replaceAll('\n','<br>')}</p></details>` : ''}
-        <div class="investigation-table-scroll"><table><thead><tr><th>有向交易</th><th>金额 / 币种</th><th>交易时间<br><small class="muted">同一笔优先取本次范围内的付款方原行</small></th><th>流水依据</th></tr></thead><tbody>${hops.map(h => `<tr><td>${esc(h.source_display_account || accountLabel(h.source))} → ${esc(h.target_display_account || accountLabel(h.target))}</td><td>${esc(h.funds && root.FundsFacts ? root.FundsFacts.totals(h.funds) : `${h.amount ?? h.total ?? '金额待定'} ${path.currency ?? h.currency ?? ''}`)}</td><td>${esc(h.trade_time || h.time || `${stamp(h.first_time || h.tmin, h.first_time_precision) || '—'} — ${stamp(h.last_time || h.tmax, h.last_time_precision) || '—'}`)}</td><td>${evidence(h)}</td></tr>`).join('')}</tbody></table></div>
+        <div class="investigation-table-scroll"><table><thead><tr><th>有向交易</th><th>金额 / 币种</th><th>交易时间<br><small class="muted">同一笔优先取本次范围内的付款方原行</small></th><th>流水依据</th></tr></thead><tbody>${hops.map(h => `<tr><td>${esc(h.source_display_account || accountLabel(h.source))} → ${esc(h.target_display_account || accountLabel(h.target))}</td><td>${esc(totalLabel([{ amount: h.amount ?? h.total ?? null, currency: h.currency ?? path.currency ?? '' }]))}${h.undecided_groups ? `<br><small class="muted">待认定 ${esc(h.undecided_groups)} 组</small>` : ''}</td><td>${esc(h.trade_time || h.time || `${stamp(h.first_time || h.tmin, h.first_time_precision) || '—'} — ${stamp(h.last_time || h.tmax, h.last_time_precision) || '—'}`)}</td><td>${evidence(h)}</td></tr>`).join('')}</tbody></table></div>
         <footer><button type="button" class="btn small" data-path-focus="${index}">定位并选中路径账户</button><button type="button" class="btn small" data-path-group="${index}">用路径账户新建分组</button></footer></section>`;
     }).join('');
     el('pathDownload').addEventListener('click', () => {

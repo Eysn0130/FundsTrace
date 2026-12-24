@@ -97,13 +97,20 @@ def test_unproven_mirrors_match_graph_bounds_and_keep_original_source_links(clie
 
 def test_cancellation_and_non_graphable_rows_do_not_enter_investigation(client, database, make_case):
     case_id = make_case()
-    ids = seed(database, case_id, [{}, {"payer_account": ""}, {"amount": None}])
+    ids = seed(database, case_id, [{}, {"payer_account": "", "payer_name": ""}, {"amount": None},
+                                   {"payer_account": "", "payer_name": "", "payee_account": "", "payee_name": ""}])
     source(database, case_id, ids[0], cancelled=True)
     result = request(client, case_id)
-    assert len(result["edges"]) == len(result["flows"]) == 1
-    assert result["flows"][0]["id"] == str(ids[2]) and result["flows"][0]["amount"] is None
-    assert result["funds"] == unresolved_funds(1, ("CNY", None))
-    assert result["summary"]["tracked_effective_count"] == 2
+    assert {flow["id"]: flow["amount"] for flow in result["flows"]} == {
+        str(ids[1]): "0.10", str(ids[2]): None, str(ids[3]): "0.10"}
+    assert result["funds"] == unresolved_funds(3, ("CNY", None))
+    # The record with one end has no relation: it is the subtotal of that end, as on the whole canvas (F37).
+    assert [edge["cnt"] for edge in result["edges"]] == [1]
+    [node] = [node for node in result["nodes"] if node["account"] == "SYN-B"]
+    assert [(line["direction"], line["cnt"], line["total"]) for line in node["terminal_subtotals"]] == [("in", 1, "0.10")]
+    # The record with neither end cannot be drawn; it is counted apart, never lost.
+    assert result["undrawn"] == {"count": 1, "amount_totals": [{"currency": "CNY", "amount": "0.10"}]}
+    assert result["summary"]["tracked_effective_count"] == 3
     assert result["summary"]["excluded_non_graphable_count"] == 1
 
 
@@ -151,8 +158,9 @@ def test_paths_distinguish_topology_strict_time_and_currency(client, database, m
     topology = request(client, case_id, **body)
     assert topology["complete"] is True
     assert topology["paths"][0]["accounts"] == ["SYN-A", "SYN-B", "SYN-C"]
-    assert topology["paths"][0]["steps"][1]["count"] is None
-    assert topology["paths"][0]["steps"][1]["amount"] is None
+    assert topology["paths"][0]["steps"][1]["count"] == 2
+    assert topology["paths"][0]["steps"][1]["amount"] == "0.13"
+    assert topology["paths"][0]["steps"][1]["undecided_groups"] == 0
     assert topology["paths"][0]["steps"][1]["funds"] == unresolved_funds(2, ("CNY", "0.13"))
     chronological = request(client, case_id, mode="chronological", **body)
     assert len(chronological["paths"]) == 1

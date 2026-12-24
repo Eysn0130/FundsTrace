@@ -1,129 +1,248 @@
 """Refuse a total that would mix currencies or count one payment twice.
 
 The canvas Agent writes its own SELECT. A sum of `amount` over a case with two currencies, or over both
-ledgers of one folded payment, runs without an error and reads like an answer. The statement's checked
-syntax tree shows both, so the program refuses it and names the way to ask again. It is asked only of
-statements that aggregate money. When in doubt it refuses: a second query costs a moment, a wrong total
-costs the case.
+ledgers of one folded payment, runs without an error and reads like an answer. Rather than follow money
+through every form SQL has, this lets money be totalled, compared or ranked in one plain form only: a single
+SELECT over `ledger_rows` itself, where each group or the condition names one currency. Money in any other
+form may be listed, not worked with. `case_db_summary` answers the rest, with each payment counted once.
 """
+from functools import lru_cache
 import json
 
-_TOTALS = frozenset("sum avg mean fsum sumkahan median quantile quantile_cont quantile_disc product".split())
-_EXTREMES = frozenset("max min arg_max arg_min argmax argmin max_by min_by".split())
-_MONEY = frozenset({"amount", "balance", "fact_amount"})
-_CURRENCY = frozenset({"currency", "fact_currency"})
-# Counts and positions of the snapshot's tables: a total of these is not money.
-_PLAIN = frozenset({"records", "record_no", "flow_no", "src_row", "header_row", "kept_flow_no", "time", "utc_time",
-                    "source_time", "first_time", "last_time", "trade_no"})
+from . import case_database
+
+_CURRENCY = {"amount": {"currency"}, "balance": {"currency"}, "fact_amount": {"currency", "fact_currency"}}
+_COUNTS = frozenset("count count_star count_if approx_count_distinct".split())
+# These give one value of the rows they are asked over, or its place: repeated rows do no harm.
+_ONE_OF = frozenset("""max min any_value arbitrary first last arg_max arg_min max_by min_by row_number
+    rank dense_rank rank_dense percent_rank cume_dist lag lead first_value last_value nth_value""".split())
+# These work on the values of one row.
+_ROW = frozenset("""+ - * / // % abs round ceil ceiling floor sign coalesce ifnull nullif greatest least concat || format printf
+    to_char strftime trunc""".split())
 
 
-def _children(node):
-    return node.values() if isinstance(node, dict) else node if isinstance(node, list) else ()
+class _Refused(Exception):
+    pass
 
 
-def _walk(node, *, inside=True):
-    """Every dict of this query's own expressions. With inside=False, not those of a nested query."""
+@lru_cache(maxsize=1)
+def _plain_names():
+    """Every stored column that is not money. Read on first use: case_database imports this module."""
+    return frozenset(name for _, columns in case_database.DESCRIPTIONS.values() for name in columns) - set(_CURRENCY)
+
+
+def _walk(node):
     if isinstance(node, dict):
         yield node
-        if not inside and node.get("type") in ("SELECT_NODE", "SET_OPERATION_NODE"):
-            return
-    for child in _children(node):
-        yield from _walk(child, inside=inside)
+        node = list(node.values())
+    if isinstance(node, list):
+        for child in node:
+            yield from _walk(child)
 
 
-def _column(node):
-    names = node.get("column_names") if isinstance(node, dict) and node.get("class") == "COLUMN_REF" else None
-    return str(names[-1]).lower() if names else None
+def _name(node):
+    return str(node["column_names"][-1]).lower() if node.get("class") == "COLUMN_REF" else None
 
 
-def _columns(node):
-    return {name for item in _walk(node) if (name := _column(item))}
+def _money(node):
+    """The money an expression touches. A name that is no stored column may stand for money, a star or a
+    position does."""
+    found = set()
+    for item in _walk(node):
+        if item.get("class") == "COLUMN_REF" and _name(item) not in _plain_names():
+            found.add(_name(item))
+        elif item.get("class") in ("STAR", "POSITIONAL_REFERENCE"):
+            found.add("*")
+    return found
 
 
-def _one_currency(condition):
-    """Whether the condition holds for the rows of one named currency only."""
-    if not isinstance(condition, dict):
-        return False
-    kind = condition.get("type")
-    if kind == "CONJUNCTION_AND":
-        return any(map(_one_currency, condition["children"]))
-    if kind == "COMPARE_EQUAL":
-        sides = condition["left"], condition["right"]
-    elif kind == "COMPARE_IN" and len(condition["children"]) == 2:
-        sides = condition["children"]
-    else:
-        return False
-    return any(_column(a) in _CURRENCY and b.get("class") == "CONSTANT" for a, b in (sides, sides[::-1]))
+def _constant(node):
+    value = node.get("literal", node.get("value")) if node.get("class") == "CONSTANT" else None
+    value = value.get("text", value.get("value")) if isinstance(value, dict) else value
+    return None if value is None else str(value)
 
 
-def _source_one_currency(source, ctes, seen=()):
-    if not isinstance(source, dict):
-        return False
-    kind = source.get("type")
-    if kind == "SUBQUERY":
-        return _query_one_currency((source.get("subquery") or {}).get("node"), ctes, seen)
-    if kind == "BASE_TABLE":
-        name = str(source.get("table_name", "")).lower()
-        return name in ctes and name not in seen and _query_one_currency(ctes[name], ctes, (*seen, name))
-    if kind == "JOIN":
-        # Only the side that carries the money matters, and it is not known which: both, or a side of no money.
-        sides = [source.get("left"), source.get("right")]
-        return any(_source_one_currency(side, ctes, seen) for side in sides) and all(
-            _source_one_currency(side, ctes, seen) or str(side.get("table_name", "")).lower() not in ("ledger_rows", *ctes)
-            and side.get("type") == "BASE_TABLE" for side in sides)
-    return False
+def _conjuncts(node):
+    if (node or {}).get("type") == "CONJUNCTION_AND":
+        return [part for child in node["children"] for part in _conjuncts(child)]
+    return [node] if node else []
 
 
-def _query_one_currency(node, ctes, seen=()):
-    return (isinstance(node, dict) and node.get("type") == "SELECT_NODE"
-            and (_one_currency(node.get("where_clause")) or _source_one_currency(node.get("from_table"), ctes, seen)))
+def _named_currency(condition):
+    """The currency columns a condition holds to one constant."""
+    names = set()
+    for part in _conjuncts(condition):
+        if part.get("type") == "COMPARE_EQUAL":
+            sides = part["left"], part["right"]
+        elif part.get("type") == "COMPARE_IN" and len(part.get("children") or ()) == 2:
+            sides = part["children"]
+        else:
+            continue
+        names |= {_name(one) for one, other in (sides, sides[::-1]) if _constant(other) is not None}
+    return names & {"currency", "fact_currency"}
 
 
-def _aggregates(node):
-    own = {key: value for key, value in node.items() if key not in ("from_table", "cte_map")}
-    for item in _walk(list(own.values()), inside=False):
+def _whole(node):
+    """A plain star: every column, under its own name."""
+    return node.get("class") == "STAR" and not any(
+        node.get(key) for key in ("columns", "expr", "exclude_list", "replace_list", "rename_list", "qualified_exclude_list"))
+
+
+def _modifiers(node, kind):
+    return [item for item in node.get("modifiers") or () if item.get("type") == kind]
+
+
+def _cut(node):
+    return any(item.get("type") in ("LIMIT_MODIFIER", "LIMIT_PERCENT_MODIFIER") or item.get("distinct_on_targets")
+               for item in _walk(node))
+
+
+def _functions(node):
+    for item in _walk(node):
         if item.get("class") in ("FUNCTION", "WINDOW"):
             name = str(item.get("function_name", "")).lower()
-            if name in _TOTALS or name in _EXTREMES:
-                columns = _columns(item.get("arguments") or item.get("children"))
-                if columns - _PLAIN - _CURRENCY:
-                    yield name, columns, item
+            # A count over a window has an order of its own.
+            if name not in _COUNTS or item["class"] == "WINDOW":
+                yield name, item, _money([value for key, value in item.items() if key not in ("filter", "filter_expr")])
 
 
-def _argument_one_currency(item):
-    if _one_currency(item.get("filter") or item.get("filter_expr")):
-        return True
-    cases = [n for n in _walk(item.get("arguments") or item.get("children")) if n.get("class") == "CASE"]
-    return any(all(_one_currency(check.get("when_expr")) for check in case["case_checks"])
-               and (case.get("else_expr") or {}).get("class") == "CONSTANT" for case in cases)
+def totals(items):
+    """Whether these output columns hold a count or a total, not only values of single rows."""
+    return any(item.get("class") == "FUNCTION" and str(item.get("function_name", "")).lower() in _COUNTS | {"sum", "avg", "min", "max"}
+               for item in _walk(items))
+
+
+def _plain(node, several, folded):
+    """One SELECT over ledger_rows, its aliases replaced by what they stand for."""
+    items = [item for item in node["select_list"] if item.get("class") != "STAR"]
+    given = {str(item["alias"]).lower(): item for item in items if item.get("alias")}
+
+    met = 0
+
+    def resolved(value, depth=0):
+        nonlocal met
+        met += 1
+        if met > 50_000:
+            raise _Refused("form")
+        if isinstance(value, list):
+            return [resolved(item, depth) for item in value]
+        if not isinstance(value, dict):
+            return value
+        name = _name(value)
+        if name in given and name not in _plain_names() and name not in _CURRENCY:
+            if depth > 8:
+                raise _Refused("form")
+            return resolved(given[name], depth + 1)
+        return {key: resolved(item, depth) for key, item in value.items()}
+
+    def positioned(expressions):
+        for item in expressions:
+            number = _constant(item)
+            if number is not None and number.isdecimal():
+                # A position after a star could be any column.
+                stars = [one for one in node["select_list"] if one.get("class") == "STAR"]
+                item = stars[0] if stars else node["select_list"][int(number) - 1]
+            yield resolved(item)
+
+    items, everything = resolved(items), resolved(node["select_list"])
+    if len(node.get("group_sets") or ()) > 1:
+        raise _Refused("mixed" if several else "form")
+    groups = items if node.get("aggregate_handling") == "FORCE_AGGREGATES" else list(
+        positioned(node.get("group_expressions") or ()))
+    named = _named_currency(node.get("where_clause"))
+
+    def within_one(money, fixed):
+        if not money <= set(_CURRENCY):
+            raise _Refused("form")
+        if several and any(not _CURRENCY[name] & fixed for name in money):
+            raise _Refused("mixed")
+
+    # Each total is to be read beside its currency.
+    shown = {_name(item) for item in items} | (
+        {"currency", "fact_currency"} if any(_whole(item) for item in node["select_list"]) else set())
+    orders = [item["orders"] for item in _modifiers(node, "ORDER_MODIFIER")]
+    orders = list(positioned([order["expression"] for group in orders for order in group]))
+    rest = {key: value for key, value in node.items() if key not in ("select_list", "modifiers", "from_table", "group_expressions")}
+    for name, item, money in _functions([everything, orders, groups, resolved(rest)]):
+        if not money or name in _ROW and item["class"] == "FUNCTION":
+            continue
+        # A window runs across the groups, so only its own partitions divide it.
+        parts = item.get("partitions") or () if item["class"] == "WINDOW" else groups
+        within_one(money, named | {_name(part) for part in parts} & shown)
+        if name not in _ONE_OF and (folded or item.get("distinct")):
+            raise _Refused("twice")
+    if _cut(node):
+        for item in orders:
+            within_one(_money(item), named | shown)
+
+
+def _listed(statement):
+    """Any other form: money may be shown and matched for equality, never worked with."""
+    if any(item.get("type") == "SET_OPERATION_NODE" or item.get("column_name_alias") or item.get("aliases")
+           for item in _walk(statement)):
+        raise _Refused("form")
+    for name, item, money in _functions(statement):
+        if money and not (name in _ROW and item["class"] == "FUNCTION"
+                          and sum(bool(_money(part)) for part in item.get("arguments") or item.get("children") or ()) < 2):
+            raise _Refused("form")
+    # An order inside another query decides which row comes first, with a LIMIT or without.
+    last = {id(item) for item in _modifiers(statement, "ORDER_MODIFIER")}
+    for item in _walk(statement):
+        kind = str(item.get("type", ""))
+        if (item.get("class") == "SUBQUERY" and _money(item)
+                or kind == "COMPARE_BETWEEN" and _money(item["input"]) and _money([item["lower"], item["upper"]])
+                or kind.startswith("COMPARE_") and kind != "COMPARE_EQUAL" and "left" in item
+                and _money(item["left"]) and _money(item["right"])
+                or kind == "ORDER_MODIFIER" and (id(item) not in last or _cut(statement)) and (
+                    _money(item) or any(_constant(order["expression"]) is not None for order in item["orders"]))):
+            raise _Refused("form")
+
+
+def _check(statement, several, folded):
+    for item in _walk(statement):
+        # A stored name given to something else would make every reading of names below untrue.
+        given = [str(item.get("alias") or "").lower()]
+        given += [str(entry["key"]).lower() for entry in (item.get("cte_map") or {}).get("map") or ()]
+        for alias in given:
+            if (alias in _plain_names() or alias in _CURRENCY) and _name(item) != alias:
+                raise _Refused("form", alias)
+    source = statement.get("from_table") or {}
+    nested = [item for item in _walk(statement) if item.get("class") == "SUBQUERY"]
+    if (statement["type"] == "SELECT_NODE" and source.get("type") == "BASE_TABLE" and not source.get("column_name_alias")
+            and str(source["table_name"]).lower() == "ledger_rows"
+            and not (statement.get("cte_map") or {}).get("map") and not any(map(_money, nested))):
+        _plain(statement, several, folded)
+    else:
+        _listed(statement)
 
 
 def refusal(tree, currencies, folded):
     """Why this checked statement may not run, or None. `currencies` are the ledger's distinct ones and
     `folded` says whether any observation is another record of a payment already counted."""
     statement = json.loads(tree)["statements"][0]["node"]
-    if not _columns(statement) & _MONEY:
+    if "ledger_rows" not in {str(item.get("table_name", "")).lower() for item in _walk(statement)}:
         return None
-    ctes = {str(entry["key"]).lower(): (entry["value"].get("query_node") or entry["value"].get("query") or {})
-            for node in _walk(statement) for entry in (node.get("cte_map") or {}).get("map") or []}
-    # A node under "query" may hold the select one level down.
-    ctes = {name: node.get("node", node) for name, node in ctes.items()}
-    distinct = "fact_key" in _columns(statement)
-    for node in _walk(statement):
-        if node.get("type") != "SELECT_NODE":
-            continue
-        # A currency listed beside an aggregate is grouped by: the engine refuses it otherwise.
-        listed = any(_column(item) in _CURRENCY for item in [*node.get("select_list", ()), *node.get("group_expressions", ())])
-        for name, _, item in _aggregates(node):
-            # A window lists its currency per row without dividing the total by it.
-            divided = (any(_column(p) in _CURRENCY for p in item.get("partitions") or ())
-                       if item["class"] == "WINDOW" else listed)
-            if len(currencies) > 1 and not (divided or _argument_one_currency(item) or _query_one_currency(node, ctes)):
-                shown = "、".join(value or "未注明" for value in currencies)
-                return (f"未执行：本案有 {shown} 多个币种，不同币种的金额不能相加或比大小。"
-                        "请在 SELECT 和 GROUP BY 中加入 currency 重新查询，并按币种分别答复。")
-            if folded and name in _TOTALS and not distinct:
-                return ("未执行：本案有同一笔款的多条记录，直接加总会重复计数。"
-                        "请改用 case_db_summary，sql 写 SELECT flow_no FROM ledger_rows WHERE 条件，"
-                        "以返回的 transactions、total 作为笔数和金额。")
-    return None
+    # A source under a column's name hides the whole row behind it.
+    hidden = any(str(item.get("alias") or "").lower() in _plain_names() for item in _walk(statement) if "class" not in item)
+    if not hidden and not _money(statement):
+        return None
+    try:
+        _check(statement, len(currencies) > 1, folded)
+        return None
+    except _Refused as refused:
+        reason, *taken = refused.args
+    except Exception:
+        # A form of the tree not met before.
+        reason, taken = "form", []
+    if reason == "mixed":
+        shown = "、".join(value or "未注明" for value in currencies)
+        return (f"未执行：本案有 {shown} 多个币种，不同币种的金额不能相加或比大小。"
+                "请在 SELECT 和 GROUP BY 中加入 currency 重新查询，并按币种分别答复。")
+    if reason == "twice":
+        return ("未执行：同一笔款可能有多条记录，直接加总会重复计数。"
+                "请改用 case_db_summary 填条件，合计由它算好。")
+    if taken:
+        return f"未执行：别名 {taken[0]} 与本案表中的列同名，请换一个别名再查。"
+    return ("未执行：金额的合计、比较和排名只能直接查 ledger_rows 一张表，不套子查询、不关联、不合并，"
+            "关联条件可写成 WHERE flow_no IN (SELECT flow_no FROM …)。"
+            "合计请用 case_db_summary。")

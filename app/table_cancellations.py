@@ -15,7 +15,7 @@ import io
 import json
 import re
 
-from . import table_import
+from . import direction_totals, table_import
 from .money import cny_spelling
 from .feedback_cancellations import cancellation_text
 
@@ -27,8 +27,10 @@ POLICY = "table-paired-cancellation-v1"
 # source without its original froze under v1 keep the digest of the cell as written.
 REFERENCE_READING = "cancellation-reference-v2"
 # Directions the shared balance chain proved (table_amount_sign.RUNNING_BASIS,
-# table_contracts.CHAIN_DIRECTION_BASIS).
-_CHAIN_BASES = frozenset(("source_running_balance", "balance_chain"))
+# table_contracts.CHAIN_DIRECTION_BASIS), alone or for the row's like (PEER_BASIS).
+# A ledger read by its balances as a whole (BOOK_BASIS) is no such row: every
+# row of it is written, only the other way round, and pairs as written ones do.
+_CHAIN_BASES = frozenset(("source_running_balance", "balance_chain", "source_flagged_negative_balance_chain"))
 MOVEMENTS = frozenset({"positive", "negative", "zero", "unknown", "non_transaction", "header"})
 STATUSES = frozenset({"code_success", "text_success", "other"})
 ACTIONS = frozenset({"affirmative", "none", "conflict"})
@@ -243,6 +245,7 @@ class Statistics:
     def __init__(self):
         self.counts = dict.fromkeys(("accepted", "unresolved", "non_monetary", "non_transaction", "auxiliary", "cancelled"), 0)
         self.reasons, self.totals, self.examples = {}, {}, []
+        self.directions = direction_totals.DirectionTotals()
         self.total = self.ok = 0
 
     def add(self, plan):
@@ -255,13 +258,15 @@ class Statistics:
             context.prec = 50
             for row in plan["rows"]:
                 self.totals[row["currency"]] = self.totals.get(row["currency"], Decimal(0)) + row["amount"]
+                self.directions.add(row, plan["records"])
         self.total += len(plan["records"])
         self.ok += len(plan["rows"])
 
     def result(self):
         return {"total": self.total, "ok": self.ok, "skipped": self.total - self.ok,
                 "bad_examples": self.examples, **self.counts, "reason_counts": self.reasons,
-                "currency_totals": {currency: format(amount, ".2f") for currency, amount in sorted(self.totals.items())}}
+                "currency_totals": {currency: format(amount, ".2f") for currency, amount in sorted(self.totals.items())},
+                "currency_direction_totals": self.directions.result()}
 
 
 def refresh_stats(plan):

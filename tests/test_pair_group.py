@@ -19,6 +19,11 @@ from test_product_card_queue import calibrate, local, _settled
 from test_trace_review import review
 
 
+# The closure proof refuses with its bare code; the check of one posting on each side names what is missing.
+REFUSED = {"proof_failed", "pair_text_objects", "pair_ledger_open", "pair_shape_unsupported", "pair_unread_open",
+           "pair_unread_unchecked"}
+
+
 def _books(client, make_case, mode="linked"):
     cid = make_case("Synthetic dual ledgers")
     paid = [row("10:00:00", A, B, "借", 43, 957, "SN-P008", "本次收款行交易流水号 SN-R009")]
@@ -70,8 +75,10 @@ def _books(client, make_case, mode="linked"):
 
 
 def _question():
-    from app.services.decisions import evidence_pair, investigate
-    return card_queue.question_version(pair_group.POLICY, evidence_pair.VERSION, investigate.VERSION)
+    from app.services.decisions import evidence_pair, investigate, pair_assessed, procedures
+    return card_queue.question_version(pair_group.POLICY, evidence_pair.DOSSIER, evidence_pair.VERSION, investigate.VERSION,
+                                       investigate.VERDICT, procedures.DELIVERY,
+                                       procedures.digest(evidence_pair.PROCEDURE), pair_assessed.VERSION)
 
 
 def _runtime(local, monkeypatch, choice="R2", reviewed=None):
@@ -100,9 +107,11 @@ def test_ordinary_card_cites_two_original_rows_and_user_can_override(client, dat
     packet = json.loads(runtime.seen[0][1])
     assert packet["锚点"] == "R1"
     for index, amount, number in ((1, "957", "SN-P008"), (2, "543", "SN-R009")):
-        entry = packet["账簿原行"][f"R{index}"]
-        assert (entry["表头行"], entry["原行"]) == (1, 3)  # journal ordinal 2, physical line 3
-        assert entry["列号、表头、原值"][6:10] == [
+        entry = packet["记录"][f"R{index}"]
+        table = packet["表"][entry["表"]]
+        assert (table["表头行"], entry["原行"]) == (1, 3)  # journal ordinal 2, physical line 3
+        assert [[*column[:2], value] for column, value in
+                zip(table["列号、原表头、用途"], entry["按列顺序的原值"], strict=True)][6:10] == [
             [7, "交易金额", "43.00"], [8, "余额", amount], [9, "币种", "CNY"], [10, "交易流水号", number]]
     [decision] = db.q_raw("select * from mirror_decisions where case_id=?", [cid])
     assert decision["actor"] == "model"
@@ -159,10 +168,12 @@ def test_clock_matching_must_be_forced_in_the_complete_closed_books(
     assert card["review"]["model_check"]["domain"] == "pair"
     result = _settled(client, cid, "pair")
     assert result["outcome"] == ("adopted" if accepted else "undecided")
-    assert len(runtime.seen) == 2
-    if mode in {"forced", "forced-empty", "ambiguous"}:
+    # Where the program could accept no answer at all, no model is asked.
+    asked = mode in {"forced", "forced-empty"} or accepted
+    assert len(runtime.seen) == (2 if asked else 0)
+    if mode in {"forced", "forced-empty"}:
         assert set(runtime.seen[0][2]) == {"R2", "R4", "DEFER"}
-        assert len(json.loads(runtime.seen[0][1])["账簿原行"]) == 4
+        assert len(json.loads(runtime.seen[0][1])["记录"]) == 4
     if mode == "forced-empty":
         assert "SYN-SLIP" in runtime.seen[0][1] and "SYN-LOG" in runtime.seen[0][1]
     if accepted:
@@ -178,11 +189,12 @@ def test_clock_matching_must_be_forced_in_the_complete_closed_books(
 
 def test_model_folds_expire_on_a_competing_import_and_source_withdrawal(client, make_case, local, monkeypatch):
     cid, anchor, peer, right = _books(client, make_case)
-    runtime = _runtime(local, monkeypatch, "R1")
+    runtime = _runtime(local, monkeypatch)
     review(client, cid, peer)
     assert _settled(client, cid, "pair")["outcome"] == "adopted"
     assert state(client, cid) == (5, "47.00", 0)
-    assert json.loads(runtime.seen[0][1])["锚点"] == "R2"
+    # One payment and one receipt are one question, whichever of them is opened.
+    assert json.loads(runtime.seen[0][1])["锚点"] == "R1"
     monkeypatch.delattr(client.app.state, "model_runtime")
     register(client, cid, book("extra.csv", [row("10:00:50", B, A, "贷", 43, 586, "SN-R012")]))
     assert state(client, cid) == (7, "133.00", 1)
@@ -226,7 +238,7 @@ def test_no_partial_originals_go_to_a_model(client, make_case, local, monkeypatc
 def test_disagreement_enters_review_of_the_same_physical_rows(client, make_case, local, monkeypatch,
                                                              read, confidence, reason):
     from app.services.desktop_model_trial import Choice
-    from test_official_review_tools import agent_review, calls, gate
+    from test_official_review_tools import agent_review, calls, wire
 
     cid, anchor, _, _ = _books(client, make_case, "forced")
     assert state(client, cid) == (8, "176.00", 1)
@@ -244,8 +256,9 @@ def test_disagreement_enters_review_of_the_same_physical_rows(client, make_case,
             assert "首判候选" not in text
             return {"choice": "R2"}
         assert "首判候选" in text
-        replies = [calls("group_list", {})] if read else []
-        replies.append(gate.says({"answer": "R2", "confidence": confidence}))
+        replies = [calls("compare_cells", {"record": 1, "other": 2})] if read else []
+        replies.append(calls(wire.SUBMIT, {"answer": "R2", "confidence": confidence, "basis": ["R1", "R2"],
+                                           "excluded": []}, "call_2"))
         return agent_review(runtime, replies, text, *args, **kwargs)
 
     runtime.review_counterparty = review_originals
@@ -269,44 +282,13 @@ def test_clock_unique_silent_group_is_already_settled_by_rule(client, make_case,
     assert not db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])
 
 
-def test_pair_packet_counts_defer_before_compacting(client, make_case, local, monkeypatch):
+def test_an_over_long_question_asks_no_model(client, make_case, local, monkeypatch):
+    from app.services.decisions import evidence
     cid, anchor, _, _ = _books(client, make_case, "forced")
     runtime = local()
-    runtime.response = "DEFER"
+    monkeypatch.setattr(evidence, "DOSSIER_CHARS", 200)
     review(client, cid, anchor)
-    assert _settled(client, cid, "pair")["reason"] == "first_abstained"
-    _, text, options = runtime.seen[0]
-    assert "DEFER" in options and "表" not in json.loads(text)
-    # Only the abstention makes the uncompressed packet exceed this budget.
-    budget = len(text) + len(card_queue._json(options)) - 1
-    monkeypatch.setattr(card_queue, "MAX_CARD_CHARS", budget)
-    other, key, _, _ = _books(client, lambda name: make_case(name + " compact"), "forced")
-    review(client, other, key)
-    assert _settled(client, other, "pair")["reason"] == "first_abstained"
-    assert len(runtime.seen) == 4 and runtime.seen[2][1:] == runtime.seen[3][1:]
-    _, compact, offered = runtime.seen[2]
-    assert offered == options and len(compact) + len(card_queue._json(offered)) <= budget
-    assert "表" in json.loads(compact) and len(json.loads(compact)["账簿原行"]) == 4
-
-
-def test_compact_question_retains_all_competitors_and_physical_cells():
-    from types import SimpleNamespace
-    rows, originals = [], {}
-    for n in range(1, 23):
-        rows.append(SimpleNamespace(id=n, trade_no=f"SYN-{n:04}"))
-        origin = {"source_id": str(n % 2), "member_path": "ledger.csv", "header_scope": "2", "sheet": None,
-                  "source_row": 2 + n}
-        raw = [[1, "交易账号", f"00{n}"], [2, "不相关附注", "x" * 1024], [3, "交易金额", "000.07"],
-               [4, "交易流水号", f"SYN-{n:04}"], [5, " 摘要 ", None if n % 2 else ""]]
-        cells = [{"fields": fields} for fields in (["self_account"], [], ["amount"], [], ["summary"])]
-        originals[n] = origin, cells, raw
-    packet = pair_group._compact(rows, originals, set(range(1, 12)), "R1")
-    assert len(packet["表"]) == 2 and len(packet["账簿原行"]) == 22
-    assert len(card_queue._json(packet)) < card_queue.MAX_CARD_CHARS
-    for index, (key, (table, line, side, values)) in enumerate(packet["账簿原行"].items(), 1):
-        assert (key, line, side) == (f"R{index}", 2 + index, "付" if index <= 11 else "收")
-        assert [[col, label, v] for (col, label), v in zip(packet["表"][table]["列号和表头"], values, strict=True)] == [
-            row for row in originals[index][2] if row[0] != 2]
+    assert _settled(client, cid, "pair")["reason"] == "input_over_budget" and not runtime.seen
 
 
 @pytest.mark.parametrize("second", ["SYN用途", "SYN摘要", ""])
@@ -423,16 +405,16 @@ def test_unserialled_posting_does_not_require_reference_excerpts_or_borrow_a_sli
 
 
 @pytest.mark.parametrize("prior", ["mirror-group-correspondence-v1", "mirror-group-correspondence-v2",
-                                    "mirror-group-correspondence-v3"])
-def test_failed_proof_is_preserved_but_does_not_suppress_unmeasured_v4(client, make_case, local, monkeypatch, prior):
+                                    "mirror-group-correspondence-v3", "mirror-group-correspondence-v4"])
+def test_failed_proof_is_preserved_but_does_not_suppress_unmeasured_v5(client, make_case, local, monkeypatch, prior):
     cid, anchor, _, _ = _books(client, make_case, "forced")
     runtime = local()
     with monkeypatch.context() as former:
         former.setattr(pair_group, "POLICY", prior)
         runtime.response = "R4"
         review(client, cid, anchor)
-        assert _settled(client, cid, "pair")["reason"] == "proof_failed"
-    assert pair_group.POLICY == "mirror-group-correspondence-v4"
+        assert _settled(client, cid, "pair")["reason"] in REFUSED
+    assert pair_group.POLICY == "mirror-group-correspondence-v5"
     runtime.response = "R2"
     review(client, cid, anchor)
     assert queue.for_app(client.app).wait_idle(20)
@@ -498,7 +480,7 @@ def test_the_entire_pair_and_both_bookends_must_exclude_every_gap(
     assert before[2] == 1
     _runtime(local, monkeypatch)
     assert review(client, cid, anchor)["review"]["model_check"]["domain"] == "pair"
-    assert _settled(client, cid, "pair")["reason"] == "proof_failed"
+    assert _settled(client, cid, "pair")["reason"] in REFUSED
     assert state(client, cid) == before
     assert not db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])
 
@@ -526,7 +508,7 @@ def test_a_journal_claim_cannot_exclude_a_rival_without_the_matching_local_cell(
     _, anchor, _, _ = _books(client, lambda _: cid)
     _runtime(local, monkeypatch)
     review(client, cid, anchor)
-    assert _settled(client, cid, "pair")["reason"] == "proof_failed"
+    assert _settled(client, cid, "pair")["reason"] in REFUSED
     assert state(client, cid) == (7, "92.00", 1)
 
 
@@ -545,7 +527,7 @@ def test_a_split_clock_cannot_supply_the_missing_day_even_if_its_digits_look_lik
     assert source["rows"][3]["disposition"] == "unresolved"
     _runtime(local, monkeypatch)
     review(client, cid, anchor)
-    assert _settled(client, cid, "pair")["reason"] == "proof_failed"
+    assert _settled(client, cid, "pair")["reason"] in REFUSED
     assert state(client, cid) == (7, "92.00", 1)
 
 
@@ -591,7 +573,7 @@ def test_gap_days_stream_past_the_page_limit_and_check_the_last_journal_batch(cl
 
 
 def test_over_budget_gaps_are_unfinished_and_never_excluded(client, make_case, local, monkeypatch):
-    cid, anchor, _, _ = _books(client, make_case)
+    cid, anchor, _, _ = _books(client, make_case, "forced")
     assert pending_clock.outside_window(cid, None, None)
     _gaps(client, cid, "20410101123456", "2041-06-01 11:34:22")
     assert not pending_clock.outside_window(cid, None, None)
@@ -603,12 +585,13 @@ def test_over_budget_gaps_are_unfinished_and_never_excluded(client, make_case, l
     monkeypatch.setattr(pending_clock, "MAX_PENDING", 1)
     assert pending_clock.over_budget(cid)
     assert not pending_clock.outside_window(cid, date(2041, 3, 1), date(2041, 3, 3))
+    before = state(client, cid)
     runtime = _runtime(local, monkeypatch)
     assert review(client, cid, anchor)["review"]["model_check"]["state"] == "unresolved"
     result = _settled(client, cid, "pair")
     assert (result["outcome"], result["reason"]) == ("over_budget", "input_over_budget")
     assert registry.reason_class(result["reason"]) == "unfinished"
-    assert not runtime.seen and state(client, cid) == (7, "92.00", 1)
+    assert not runtime.seen and state(client, cid) == before
 
 
 def test_two_gap_members_use_one_source_snapshot_and_their_own_physical_rows(client, make_case, monkeypatch):

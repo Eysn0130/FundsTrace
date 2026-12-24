@@ -166,13 +166,13 @@ html[data-ft-accent="amber"] { --accent:var(--accent-amber); --action-fill:#8a57
 html[data-ft-theme] body { background-color:var(--surface-base); color:var(--text-primary); font-family:var(--font-family-ui); font-size:var(--font-size-body); line-height:var(--line-height-body); }
 @supports (backdrop-filter:blur(1px)) {
   html[data-ft-translucency="true"] { --material-surface:color-mix(in srgb,var(--surface-raised) 88%,transparent); }
-  html[data-ft-translucency="true"] :is(#topbar,.toolbar-menu,.toolbar-form,.action-dialog,.fta-settings,.account-workspace .aw-profile,.cases-workspace .case-actions-menu,.funds-trace .modal) { background-color:var(--material-surface); backdrop-filter:blur(18px) saturate(1.12); }
+  html[data-ft-translucency="true"] :is(#topbar,.toolbar-menu,.toolbar-form,.action-dialog,.fta-settings,.account-workspace .aw-profile,.funds-trace .more-menu-list,.funds-trace .modal) { background-color:var(--material-surface); backdrop-filter:blur(18px) saturate(1.12); }
   html[data-ft-translucency="true"] #appRail { background-color:color-mix(in srgb,var(--surface-rail) 88%,transparent); backdrop-filter:blur(18px) saturate(1.12); }
 }
 @media (prefers-reduced-transparency:reduce), (forced-colors:active) {
   html[data-ft-theme] { --material-surface:var(--surface-raised); }
   html[data-ft-theme] #appRail { background-color:var(--surface-rail); }
-  html[data-ft-theme] :is(#appRail,#topbar,.toolbar-menu,.toolbar-form,.action-dialog,.fta-settings,.account-workspace .aw-profile,.cases-workspace .case-actions-menu,.funds-trace .modal) { backdrop-filter:none; }
+  html[data-ft-theme] :is(#appRail,#topbar,.toolbar-menu,.toolbar-form,.action-dialog,.fta-settings,.account-workspace .aw-profile,.funds-trace .more-menu-list,.funds-trace .modal) { backdrop-filter:none; }
 }
 
 /* The settings dialog is self-contained; it does not restyle native business dialogs. */

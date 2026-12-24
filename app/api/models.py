@@ -27,8 +27,20 @@ class Case(ContractModel):
     created_at: str | None
 
 
+class CurrencyCount(ContractModel):
+    currency: str
+    count: int
+
+
+class CaseListItem(Case):
+    # Present only when asked for (with_counts).
+    flow_count: int | None = None
+    account_count: int | None = None
+    undecided_groups: list[CurrencyCount] | None = None
+
+
 class CaseList(ContractModel):
-    items: list[Case]
+    items: list[CaseListItem]
 
 
 class CaseCreate(ContractModel):
@@ -165,6 +177,12 @@ class CaseStats(ContractModel):
     amount_total: Amount | None
     currency: str | None
     amount_totals: list[ProjectedCurrencyAmount]
+    # Always sent; an omission would stay absent (exclude_unset), never read as none.
+    currency_counts: list[CurrencyCount] = Field(default_factory=list)
+    tmin: str | None = None
+    tmax: str | None = None
+    time_basis: Literal["utc", "unqualified", "mixed"] | None = None
+    undecided_groups: list[CurrencyCount] | None = None
     import_coverage: ImportCoverage | None = None
 
 
@@ -264,6 +282,9 @@ class FlowPage(ContractModel):
     analysis_revision: str | None = None
     case_id: Identifier
     items: list[Flow]
+    # The filtered range's transactions as currently decided; total counts listed rows.
+    cnt: int | None = None
+    amount_totals: list[ProjectedCurrencyAmount] | None = None
     total: int
     page: int
     page_size: int
@@ -375,6 +396,46 @@ class ImportMemberFailure(ContractModel):
     rows: int = 1
 
 
+class ExportLimitSuspect(ContractModel):
+    """An account of a member, or a whole member, whose ledger rows number exactly what an export may stop at.
+
+    A clue only. The export stops at last_row: what may be missing is later than last_time where the rows are
+    listed forward, earlier where they are listed in reverse, and either where the order cannot be told.
+    """
+    scope: Literal["account", "member"]
+    member_path: str
+    header_row: int | None
+    self_account: str | None
+    rows: int
+    first_row: int
+    last_row: int
+    first_time: str | None
+    last_time: str | None
+    listed: Literal["forward", "reverse"] | None
+
+
+class QueryLimit(ContractModel):
+    """A query the bank itself says went past its limit, so the ledger here is incomplete.
+
+    Of the account, or, where the row names none, of the file. answered_from and answered_to are the days it did
+    answer for, where it says so."""
+    member_path: str
+    source_row: int
+    self_account: str | None
+    self_card: str | None
+    reason: str
+    answered_from: str | None
+    answered_to: str | None
+
+
+class DirectionAmounts(ContractModel):
+    """A currency's counted money by the side of the row's own account; a side the file cannot tell is null."""
+    income: Amount | None = Field(alias="in")
+    out: Amount | None
+    # Counted rows with no side of their own (payer and payee stated, own account not): in, out and this make the total.
+    undirected: Amount | None = Field(default=None, exclude_if=lambda amount: amount is None)
+
+
 class TableSummary(ContractModel):
     unsupported_attachments: int = 0
     non_business_attachments: int = 0
@@ -390,6 +451,7 @@ class TableSummary(ContractModel):
     auxiliary: int
     reason_counts: dict[str, int]
     currency_totals: dict[str, Amount]
+    currency_direction_totals: dict[str, DirectionAmounts] = Field(default_factory=dict, exclude_if=lambda totals: not totals)
     members: list[FeedbackMember]
     unresolved_examples: list[FeedbackExample] = Field(default_factory=list)
     documents: list[dict[str, Any]] = Field(default_factory=list)
@@ -404,6 +466,8 @@ class TableSummary(ContractModel):
     member_failures: list[ImportMemberFailure] = Field(default_factory=list, exclude_if=lambda failures: not failures)
     # Files not read as transactions but kept as documents (PDFs, letters, other attachments).
     documents_kept: int = Field(default=0, exclude_if=lambda count: not count)
+    export_limit_suspects: list[ExportLimitSuspect] = Field(default_factory=list, exclude_if=lambda found: not found)
+    query_limits: list[QueryLimit] = Field(default_factory=list, exclude_if=lambda found: not found)
 
 
 ReadyEvidenceRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -948,6 +1012,19 @@ class ImportModelMapping(ContractModel):
     proof_kind: str
 
 
+class ImportColumnReading(ContractModel):
+    """A money unit or a day/month order this import read a column by where the original leaves it open."""
+    reading: Literal["unit", "day_order"]
+    member_path: str
+    header_row: int
+    column: int
+    value: str
+    decided_by: Literal["rule"]
+    proof_kind: str
+    proof_version: str
+    receipt_id: str
+
+
 class ImportResult(ContractModel):
     resolution: ResolutionSummary | None = None
     total: int
@@ -978,6 +1055,8 @@ class ImportResult(ContractModel):
                                      description="Session-level readings this source was read by, name to version.")
     # Column uses frozen from 2+1 into this import (codes only).
     model_mapping: list[ImportModelMapping] = Field(default_factory=list, exclude_if=lambda items: not items)
+    # Units and day orders frozen into this import, and what decided them (codes only).
+    column_readings: list[ImportColumnReading] = Field(default_factory=list, exclude_if=lambda items: not items)
 
 
 class ImportMemberResult(ContractModel):
@@ -1307,6 +1386,47 @@ class WithdrawnImport(ContractModel):
 
 class CleanupRequest(ContractModel):
     dry_run: bool = True
+
+
+class ImportIntakeFile(ContractModel):
+    relative_name: str = Field(min_length=1, max_length=4096)
+    size_bytes: int = Field(ge=0)
+    modified_ms: int | None = Field(default=None, ge=0)
+
+
+class ImportIntakeListed(ContractModel):
+    position: int = Field(ge=0, le=1000000)
+    name: str = Field(min_length=1, max_length=4096)
+    directory: bool = False
+    files: list[ImportIntakeFile] = Field(min_length=1, max_length=1000)
+
+
+class ImportIntakeRequest(ContractModel):
+    group_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    entries: list[ImportIntakeListed] = Field(min_length=1, max_length=1000)
+
+
+class ImportIntakeBinding(ContractModel):
+    import_ids: list[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]] = Field(min_length=1, max_length=1000)
+    automatic: bool = False
+
+
+class ImportIntakeEntry(ContractModel):
+    entry_id: str
+    group_id: str
+    position: int
+    name: str
+    directory: bool
+    # missing: nothing was committed from it. working: its commit is still running. partial: some batches of
+    # an archive were committed and the rest wait in the import records. settled: it answers in the import records.
+    state: Literal["missing", "working", "partial", "settled"]
+    import_ids: list[str]
+    files: list[ImportIntakeFile]
+
+
+class ImportIntakeList(ContractModel):
+    case_id: Identifier
+    items: list[ImportIntakeEntry]
 
 
 class CleanupResult(ContractModel):

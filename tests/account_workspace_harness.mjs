@@ -1113,6 +1113,19 @@ test('node browse displays its public account and replaces stale exact-value tok
   assert.equal(params.account,undefined);assert.equal(params.account_exact,undefined);assert.equal(params.entity,display+' edited');
 });
 
+test('browsing a counterparty known by name only selects exactly the records its leaf stands for', async () => {
+  const h=harness(),own='fte_00000000000000000001',leaf='ftn_00000000000000000000000000000001';
+  h.state.lastGraph.nodes=[graphNode(own,{display_account:'SYN-OWN'}),
+    graphNode(leaf,{name:'合成对手',display_account:'',account_number:'',name_leaf:{own_account:own}})];
+  networkReady(h);await h.open(leaf);
+  h.element('fName').value='SYN-STALE';
+  await h.element('ndBrowse').click();await flush();
+  h.run(section('function searchParams(page)', '\nasync function doSearch('));
+  const params=JSON.parse(h.run('JSON.stringify(Object.fromEntries(searchParams(1)))'));
+  assert.deepEqual([params.account,params.account_exact,params.name],[leaf,'1',undefined]);
+  assert.equal(h.element('fAccount').value,'合成对手');
+});
+
 for(const source of ['profile','graph']) test(`counterparty browse uses known ${source} display values and keeps both exact identities`,async()=>{
   const h=harness(),account='fte_00000000000000000001',counter='fte_9007199254740993999';
   const display='0000000000000000123',counterDisplay='0009007199254740993123456789';

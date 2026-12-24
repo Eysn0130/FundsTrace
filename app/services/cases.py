@@ -7,6 +7,7 @@ import duckdb
 
 from app import db, transaction_time
 from app.import_coverage import import_coverage
+from app.money import money_decimal
 
 
 class ServiceError(Exception):
@@ -46,8 +47,43 @@ def case_json(row):
     return {"id": str(row["id"]), "name": row["name"], "created_at": timestamp(row["created_at"])}
 
 
-def list_cases():
-    return {"items": [case_json(row) for row in raw_query("select id,name,created_at from cases order by id")]}
+# A currency filter's value for flows whose source marks none (listed as "").
+UNMARKED_CURRENCY = "__none__"
+# Last counts read for each case, by database, case and committed revision.
+_COUNTS = {}
+
+
+def undecided_groups(case_id):
+    """Each currency's groups not decided yet, counted as the exported workbook's 待认定组数 is, for the whole case."""
+    from app import funds_projection, same_side_pairs
+    counts = funds_projection.undecided_by_currency(
+        case_id, [row["group_key"] for row in raw_query(
+            "select group_key from mirror_groups where case_id=? and verdict is null", [case_id])],
+        [group["group_key"] for group in same_side_pairs.undecided_groups(case_id)])
+    return [{"currency": currency, "count": count} for currency, count in sorted(counts.items())]
+
+
+def _case_counts(cid):
+    from app import analysis_snapshot, funds_projection
+    with db.memory_headroom("case_counts"), db._lock:
+        if not raw_query("select 1 from cases where id=?", [cid]):
+            return None  # Deleted since the list was read.
+        key, revision = (str(db.DB_PATH), cid), analysis_snapshot.revision(cid)
+        held = _COUNTS.get(key)
+        if held is None or held[0] != revision:
+            fields = funds_projection.summary("select * from effective_flows where case_id=?", [cid], selected=True)
+            held = _COUNTS[key] = revision, {"flow_count": fields["cnt"], "account_count": account_count(cid),
+                                             "undecided_groups": undecided_groups(cid)}
+        return held[1]
+
+
+def list_cases(with_counts=False):
+    items = [case_json(row) for row in raw_query("select id,name,created_at from cases order by id")]
+    if with_counts:
+        # One case at a time, so that other requests are served in between.
+        counted = [(item, _case_counts(int(item["id"]))) for item in items]
+        items = [{**item, **counts} for item, counts in counted if counts is not None]
+    return {"items": items}
 
 
 def create_case(name):
@@ -92,8 +128,10 @@ def stats(case_id):
     with db.memory_headroom("case_stats"), db._lock:
         cid = require_case(case_id)
         source = "select * from effective_flows where case_id=?"
-        funds = funds_projection.summary(source, [cid])
-        fields = funds_projection.summary(source, [cid], selected=True)
+        funds, fields, currency_counts = funds_projection.summaries(source, [cid])
+        bounds = raw_query(funds_projection.cte("""select case_id,id,amount,currency,balance,trade_time,trade_time_utc
+            from (select * from effective_flows where case_id=?) _funds_input""")
+            + f"select {transaction_time.sql_bounds()} from ordinary_facts", [cid])[0]
         rows = raw_query("""select (select count(*) from batches where case_id=?) batches,
             (select count(*) from flows where case_id=?) raw_flows""", [cid, cid])
         row = rows[0]
@@ -106,6 +144,9 @@ def stats(case_id):
         return {"case_id": case_id, "funds": funds, "event_summary": event_resolution.summary(cid),
                 "analysis_revision": analysis_snapshot.revision(cid), "statistics_policy": funds_projection.SELECTION_POLICY,
                 "resolution": resolution, "resolution_revision": resolution["revision"] if resolution else None,
+                "tmin": bounds["tmin"], "tmax": bounds["tmax"], "time_basis": bounds["time_basis"],
+                "currency_counts": currency_counts,
+                "undecided_groups": undecided_groups(cid),
                 **row, "amount_total": fields["total"],
                 "currency": fields["amount_totals"][0]["currency"] if len(fields["amount_totals"]) == 1 else None,
                 "amount_totals": fields["amount_totals"], "import_coverage": coverage}
@@ -121,7 +162,43 @@ def preview_flow(row):
             "balance": amount(row["balance"]) if row.get("balance") is not None else None}
 
 
-def flows(case_id, account, kw, page, page_size, granularity="events"):
+# Undated flows and unknown amounts come last either way; the ID makes every order total.
+FLOW_ORDERS = {
+    "time_desc": None,  # transaction_time.sql_order(), the listing's own order
+    "time_asc": f"(trade_time_utc is not null) desc,{transaction_time.sql_clock()} asc nulls last,id asc",
+    "amount_desc": "amount desc nulls last,id desc",
+    "amount_asc": "amount asc nulls last,id asc",
+}
+
+
+def _flow_filters(time_from, time_to, min_amount, max_amount, currency):
+    """The legacy listing's time window and exact amount bounds, plus one currency."""
+    conditions, params = [], []
+    try:
+        lower, upper = (money_decimal(value) if value not in (None, "") else None for value in (min_amount, max_amount))
+    except ValueError as error:
+        raise ServiceError(422, "invalid_amount_range", str(error)) from None
+    if lower is not None and upper is not None and lower > upper:
+        raise ServiceError(422, "invalid_amount_range", "金额下限不能超过上限")
+    for value, comparison in ((lower, ">="), (upper, "<=")):
+        if value is not None:
+            conditions.append(f"amount{comparison}?")
+            params.append(value)
+    if currency:
+        conditions.append("coalesce(currency,'')=?")
+        params.append("" if currency == UNMARKED_CURRENCY else currency)
+    try:
+        clause, bounds, basis = transaction_time.window(time_from, time_to)
+    except (ValueError, TypeError):
+        raise ServiceError(422, "invalid_time_range", "时间格式无效，或时间边界混用了来源壁钟与显式偏移") from None
+    if clause:
+        conditions.append(clause)
+        params += bounds
+    return conditions, params, bool(clause) and basis == "utc"
+
+
+def flows(case_id, account, kw, page, page_size, granularity="events", *, time_from="", time_to="",
+          min_amount=None, max_amount=None, currency=None, sort="time_desc"):
     with db._lock:
         cid = require_case(case_id)
         conditions, params = ["case_id=?"], [cid]
@@ -142,13 +219,23 @@ def flows(case_id, account, kw, page, page_size, granularity="events"):
         if kw.strip():
             conditions.append("(summary ilike ? or trade_no ilike ?)")
             params += [f"%{kw.strip()}%"] * 2
+        filters, bindings, zoned = _flow_filters(time_from, time_to, min_amount, max_amount, currency)
+        if zoned and not raw_query("select 1 from effective_visible_flows where " + " and ".join(conditions)
+                                   + " and trade_time_utc is not null limit 1", params):
+            raise ServiceError(422, "time_basis_incomparable", "当前范围没有可与UTC窗口比较的显式时区记录")
+        conditions += filters
+        params += bindings
         where = " and ".join(conditions)
         from app import funds_projection
         source = f"select * from effective_visible_flows where {where}"
+        if sort.startswith("amount") and not currency and len(raw_query(
+                f"select distinct coalesce(currency,'') currency from effective_visible_flows where {where} limit 2", params)) > 1:
+            raise ServiceError(422, "currency_required", "所选范围有多个币种，按金额排序须指定币种")
         # effective_visible_flows preserves one row per case/id: its source is flows
         # with existence filters and endpoint/entity joins on unique keys.
         rows, funds = funds_projection.page_with_summary(source, params, page_size, (page - 1) * page_size,
-                                                        observations=granularity == "observations", unique_source=True)
+                                                        observations=granularity == "observations", unique_source=True,
+                                                        order=FLOW_ORDERS[sort])
         # The same locked selection already counts observations and one row per
         # confirmed event or unresolved observation, including on an empty page.
         total = (funds["observation_count"] if granularity == "observations"
@@ -157,9 +244,10 @@ def flows(case_id, account, kw, page, page_size, granularity="events"):
         events = {item["flow_id"]: item for item in event_resolution.members(cid, [str(row["id"]) for row in rows])}
         revision = analysis_snapshot.revision(cid)
         from app import source_ledger
-        funds = funds_projection.summary(source_ledger.financial_source(source), params)
+        funds, selected, _ = funds_projection.summaries(source_ledger.financial_source(source), params)
         source_ledger.decorate(cid, rows)
     return {"case_id": case_id, "total": total, "page": page, "page_size": page_size, "funds": funds, "analysis_revision": revision,
+            "cnt": selected["cnt"], "amount_totals": selected["amount_totals"],
             "items": [{**preview_flow(row), "id": str(row["id"]), "case_id": str(row["case_id"]),
                        "analysis_revision": revision, "observation_count": row.get("observation_count", 1),
                        "observation_ids": row.get("observation_ids", [str(row["id"])]),

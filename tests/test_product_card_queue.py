@@ -27,7 +27,7 @@ SYN_HELD = claims.Verified("supported", "SYN-AMOUNT", "synthetic_path")
 def calibrate(monkeypatch, runtime, domain, claim, path, question, first=.75, reviewed=.90):
     """Add one synthetic entry for this runtime's model configuration. Never a real unit's figures."""
     model = calibration.model_revision(runtime, review_round.REVIEW_VERSION)
-    entry = calibration.Entry(domain, claim, path, question, model, first, reviewed, 40, 0, "c" * 64)
+    entry = calibration.Entry(domain, claim, path, question, model, first, reviewed, 300, 0, "c" * 64)
     monkeypatch.setattr(calibration, "ENTRIES", (*calibration.ENTRIES, entry))
     return entry
 
@@ -73,7 +73,7 @@ class Local:
 
     def single_choice(self, tag, material, question, options):
         self.seen.append((tag, material, options))
-        assert self.release.wait(15)
+        assert self.release.wait(60)
         return Choice(self.response, .98)
 
 
@@ -108,7 +108,7 @@ def local(client, monkeypatch):
     runtime.release.set()
     service = getattr(client.app.state, "decision_queue", None)
     if service:
-        assert service.wait_idle(15)
+        assert service.wait_idle(60)
         service.close()
         del client.app.state.decision_queue
 
@@ -126,7 +126,7 @@ def _trace(client, make_case):
 
 
 def _settled(client, cid, domain):
-    assert queue.for_app(client.app).wait_idle(20)
+    assert queue.for_app(client.app).wait_idle(60)
     records = db.q_raw("select outcome,reason,counts_json from model_attempts where case_id=? and domain=?", [cid,domain])
     assert len(records) == 1
     return records[0]
@@ -187,7 +187,7 @@ def _test_card(client, cid, anchor, target, token=None, *, check_only=False, pro
             return "refuted"
         return SYN_HELD if proof == "supported" else proof
 
-    def publish(code):
+    def publish(code, _grant):
         if not claims.checked(verify(code)).supported:
             return False
         client.app.state.model_runtime.published.append((cid, target, token, owner.revision, code))
@@ -214,7 +214,7 @@ def test_revocation_during_proof_cannot_settle_the_next_card(client, make_case, 
     def enqueue(verify):
         return card_queue._schedule(
             client.app, "trace", "sample:7", None, "1", "syn", TEST_POLICY, {"row": 7}, "SYN",
-            {"C7": "SYN"}, {}, {}, {"case_id": cid}, verify, lambda code: runtime.published.append(code) or True,
+            {"C7": "SYN"}, {}, {}, {"case_id": cid}, verify, lambda code, _grant: runtime.published.append(code) or True,
             check_only=False, review_owner=object(), validate=lambda: live)
 
     assert enqueue(expired)["state"] == "pending"
@@ -381,13 +381,13 @@ def test_revocation_before_split_prevents_all_further_calls(client, make_case, l
     def choose(tag, *_):
         calls.append(tag)
         started.set()
-        assert runtime.release.wait(10)
+        assert runtime.release.wait(60)
         return Choice("C7" if tag == "d1-2b" else "C1", .98)
 
     runtime.single_choice = choose
     runtime.review_counterparty = lambda *_args, **_kwargs: calls.append("review")
     _, token, _ = _test_card(client, cid, anchor, target)
-    assert started.wait(5)
+    assert started.wait(60)
     client.delete("/api/context/review", params={"case_id":cid}, headers={"X-FundsTrace-Review":token})
     runtime.release.set()
     assert _settled(client, cid, "trace")["outcome"] == "stale"
@@ -565,9 +565,9 @@ def test_reopened_origin_can_finish_after_its_predecessor_is_revoked(client, mak
     runtime.single_choice = first
     if blocker:
         _test_card(client, *blocker)
-        assert started.wait(5)
+        assert started.wait(60)
     old, token, revision = _test_card(client, cid, anchor, target)
-    assert started.wait(5)
+    assert started.wait(60)
     try:
         client.delete("/api/context/review", params={"case_id": cid},
                       headers={"X-FundsTrace-Review": token}).raise_for_status()

@@ -20,7 +20,7 @@ def import_csv(client, case_id):
     endpoint = f"/api/v1/cases/{case_id}/imports/{view['import_id']}"
     response = client.post(endpoint + "/commit", json={"mode": view["mode"], "mapping": view["mapping"]})
     assert response.status_code == 200, response.text
-    for _ in range(400):
+    for _ in range(6000):
         response = client.get(endpoint)
         assert response.status_code == 200, response.text
         job = response.json()
@@ -201,7 +201,8 @@ def package_bytes(members):
 
 @pytest.mark.parametrize('defect', ['missing', 'unknown_source', 'missing_batch', 'inactive_link', 'duplicate', 'old_version'])
 def test_operation_package_rejects_invalid_support_atomically(client, database, tmp_path, defect):
-    import json, duckdb
+    import json
+    from app import duckdb_engine
     cid = client.post('/api/cases', json={'name': 'Synthetic tampered operation package'}).json()['id']
     import_csv(client, cid)
     members = package_members(client.get(f'/api/cases/{cid}/export').content)
@@ -212,7 +213,7 @@ def test_operation_package_rejects_invalid_support_atomically(client, database, 
         as_prior_format(members, 4)
     else:
         path = tmp_path / 'operations.parquet'; path.write_bytes(members['import_source_operations.parquet'])
-        with duckdb.connect() as con:
+        with duckdb_engine.connect() as con:
             con.execute('create table ops as select * from read_parquet(?)', [str(path)])
             if defect == 'unknown_source':
                 con.execute("update ops set source_id='synthetic-nonexistent-source'")

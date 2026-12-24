@@ -159,8 +159,8 @@ def _original(snap, place, limit):
 class Drill:
     """Short-lived handles live with one tool registration, never with the shared case snapshot."""
 
-    def __init__(self, permitted, rows, chars, *, log=False):
-        self.log = log
+    def __init__(self, permitted, rows, chars, *, log=False, by_number=False):
+        self.log, self.by_number = log, by_number
         self.permitted = permitted
         self.rows, self.chars = rows, chars
         self.links = OrderedDict()
@@ -175,7 +175,7 @@ class Drill:
     def read(self, snap, target):
         if target.get("handle", "").isdecimal():
             # The person's own question may name one record of the ledger directly. Never lent to the background review.
-            if not self.log:
+            if not self.by_number:
                 raise database.QueryError("handle", "请传回汇总给出的 G、P 或 D 编号。")
             page = Page(f"SELECT flow_no FROM ledger_rows WHERE flow_no={int(target['handle'])}", "", ())
         elif "handle" in target:
@@ -221,4 +221,4 @@ class Drill:
         if self.log:
             database.record(snap.case_id, digest_text=database.digest(page.sql),
                             tables=("ledger_rows", "source_records", "pending_members"), rows=listed, outcome="ok")
-        return evidence.Finding("\n".join(lines), {"listed": listed, "more": int(more)}, (), clipped or more)
+        return evidence.Finding("\n".join(lines), {"listed": listed, "more": int(more), **({"nothing": int(not rows and not page.offset)} if self.log else {})}, (), clipped or more)

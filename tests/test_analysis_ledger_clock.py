@@ -166,7 +166,8 @@ def test_report_lists_every_outgoing_leg_of_a_split(client, make_case):
     table = html[html.index("<h3>快进快出"):html.index("<script")]
     for index in range(1, 7):
         assert f"→ SYN-T{index}" in table
-    assert table.count("0.00–10.00") == 6 and "0.00–60.00" in table
+    assert pair["out_total"] == "60.00" and pair["diff"] == "0.00"
+    assert table.count(">10.00") + table.count(" 10.00") == 6 and "60.00" in table and "待核" not in table and "–" not in table
 
 
 def close_ledgers(client, case, *, include_c=False):

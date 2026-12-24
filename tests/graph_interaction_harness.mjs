@@ -1218,6 +1218,32 @@ test('stable expansion: locating recent additions omits filtered or missing acco
   assert.equal(await f.h.run('locateGraphAdditions()'),false);assert.deepEqual(f.camera,camera);assert.equal(calls.length,1);
 });
 
+test('a flow opened with its canvas shows the whole canvas while every account stays readable, and the flow alone when it cannot',async()=>{
+  const inside=f=>f.ids.map(id=>{const box=f.graph.findById(id).getContainer().getCanvasBBox();return box.minX>=0&&box.maxX<=900&&box.minY>=0&&box.maxY<=600});
+  const open=async far=>{
+    const f=graphLocatorScene();
+    if(far){f.state.positions[f.ids[2]]={x:9000,y:5000};f.h.run('renderGraph()');f.settle();}
+    f.graph.get('group').setMatrix([1.5,0,0,0,1.5,0,-2400,-1500,1]);
+    const before=f.snapshot(),ends=[f.graph.findById(f.ids[0]),f.graph.findById(f.ids[1])];
+    const result=await f.env.focusGraphItems(ends,{readingEnvelope:true,surround:f.graph.getNodes(),preferredZoom:1.5});f.settle();
+    assert.equal(result.ok,true);assert.equal(f.snapshot(),before,'only the camera moves');
+    return f;
+  };
+  let f=await open(false);
+  assert.deepEqual(inside(f),[true,true,true],'the third account is not cut off beside the flow');
+  assert.ok(f.camera[0]>=.85-1e-9&&f.camera[0]<=1.5+1e-9);
+  f=await open(true);
+  assert.deepEqual(inside(f),[true,true,false],'a canvas too large to read whole still closes on the flow');
+  assert.ok(f.camera[0]>=.85-1e-9);
+  // Without the canvas around it, the same two accounts are framed exactly as before.
+  const plain=graphLocatorScene(),wide=graphLocatorScene();
+  for(const [scene,options] of [[plain,{}],[wide,{surround:[wide.graph.findById(wide.ids[0])]}]]){
+    scene.graph.get('group').setMatrix([1.5,0,0,0,1.5,0,-2400,-1500,1]);
+    await scene.env.focusGraphItems([scene.graph.findById(scene.ids[0]),scene.graph.findById(scene.ids[1])],{readingEnvelope:true,preferredZoom:1.5,...options});scene.settle();
+  }
+  assert.deepEqual(wide.camera,plain.camera);
+});
+
 test('stable expansion: continuing a public neighborhood reveals saved accounts without fitting or moving the existing view',async()=>{
   const f=stableExpansionScene(),copy=value=>JSON.parse(JSON.stringify(value)),leaves=Array.from({length:81},(_,i)=>`SYN-NEIGHBOR-${String(i).padStart(3,'0')}`);
   f.h.bindApp();
@@ -1733,6 +1759,25 @@ test('clean graph interaction: crossing forest labels retain path ownership desp
   assert.equal(f.state.graph.getEdges().length,1);
   assert.equal(f.h.run('graphHasSimpleGeometry()'),false,'filtering cannot reclassify the complete crossing graph');
   assert.equal(f.edge('A=>B').model.labelPlacement,'inline','the retained horizontal relationship stays on its own path');
+  assert.equal(JSON.stringify(f.state.lastGraph),f.facts);
+});
+
+test('clean graph interaction: an amount nobody placed stays at the middle of its own line even under an account',()=>{
+  const f=cleanLabelScene({crossing:true});f.render();
+  const edge=f.edge('A=>B'),middle=edge.getKeyShape().getPoint(.5),account=f.state.graph.getNodes().find(item=>item.model.id==='U');
+  account.model.x=middle.x;account.model.y=middle.y;f.env.moved=[account];
+  f.h.run('refreshDraggedGraphGeometry(moved)');f.h.run('refreshGraphRoutesAndLabels()');f.h.run('applyGraphLabels()');
+  for(const item of f.state.graph.getEdges()){
+    const box=f.text(item).getBBox(),anchor=item.getKeyShape().getPoint(.5);
+    assert.ok(Math.abs((box.minX+box.maxX)/2-anchor.x)<1e-9,'covering is accepted; the place of an amount is not changed to avoid it');
+    // A level line in a simple picture carries its amount just above the same middle.
+    if(item.model.labelPlacement==='inline')assert.ok(Math.abs((box.minY+box.maxY)/2-anchor.y)<1e-9);
+    else assert.ok(box.maxY<=anchor.y&&anchor.y-box.maxY<12,'above the middle, not along the line');
+    assert.equal(f.text(item).visible,true,'and the amount is still drawn');
+  }
+  const now=edge.getKeyShape().getPoint(.5);
+  assert.ok(Math.hypot(account.model.x-now.x,account.model.y-now.y)<1e-6,'the fixture really has an account on the middle of this line');
+  assert.deepEqual(plainGraph(f.state.edgeLabelPos),{},'nothing was recorded as a place the user chose');
   assert.equal(JSON.stringify(f.state.lastGraph),f.facts);
 });
 

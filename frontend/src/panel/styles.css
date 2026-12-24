@@ -464,10 +464,14 @@
   line-height: 1.4
 }
 
-:where(.funds-trace) .flow-table td:nth-child(2),:where(.funds-trace) .flow-table td:nth-child(4) {
-  min-width: 140px;
+:where(.funds-trace) .transactions:not([data-columns="all"]) .flow-table .extra-column {
+  display: none
+}
+
+:where(.funds-trace) .flow-table .party-cell {
   max-width: 220px;
-  overflow-wrap: anywhere
+  overflow: hidden;
+  text-overflow: ellipsis
 }
 
 :where(.funds-trace) .time-cell {
@@ -1227,6 +1231,58 @@ to {
   margin-top: 10px
 }
 
+:where(.funds-trace) .ft-reconcile-row {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  margin: 10px 0
+}
+
+:where(.funds-trace) .ft-reconcile-row > span {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--font-size-meta)
+}
+
+:where(.funds-trace) .ft-reconcile {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  min-width: 0;
+  margin: 0
+}
+
+:where(.funds-trace) .ft-reconcile > div {
+  min-width: 0
+}
+
+:where(.funds-trace) .ft-reconcile dt {
+  color: var(--muted);
+  font-size: var(--font-size-meta)
+}
+
+:where(.funds-trace) .ft-reconcile dd {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums
+}
+
+:where(.funds-trace) .ft-reconcile dd > span {
+  display: block;
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap
+}
+
+:where(.funds-trace) .ft-reconcile dd > small {
+  margin-left: 4px;
+  color: var(--muted);
+  font-size: var(--font-size-meta);
+  font-weight: 400
+}
+
 :where(.funds-trace) .import-history .error-banner {
   margin-top: 12px
 }
@@ -1315,11 +1371,11 @@ to {
 }
 
 :where(.funds-trace) .case-facts {
-  grid-template-columns: repeat(3,1fr);
+  grid-template-columns: repeat(2,1fr);
   row-gap: 18px
 }
 
-:where(.funds-trace) .case-facts>div:nth-child(3) {
+:where(.funds-trace) .case-facts>div:nth-child(2) {
   border: 0
 }
 
@@ -1563,4 +1619,89 @@ to {
   font-size: var(--font-size-meta);
   line-height: var(--line-height-meta);
   overflow-wrap: anywhere;
+}
+
+:where(.funds-trace) .filters .range-filter {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-4);
+  color: var(--muted)
+}
+
+:where(.funds-trace) .filters .range-filter input {
+  width: 128px
+}
+
+:where(.funds-trace) .filters .amount-range input {
+  width: 92px;
+  font-variant-numeric: tabular-nums
+}
+
+:where(.funds-trace) .filters select {
+  flex: none;
+  min-height: var(--control-height-compact);
+  padding: 0 var(--space-8);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--control-radius);
+  background: var(--surface-control);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--font-size-body)
+}
+
+:where(.funds-trace) .scope-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-12);
+  margin: 0;
+  font-size: var(--font-size-body);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap
+}
+
+:where(.funds-trace) .scope-facts .currency-total {
+  display: inline-flex;
+  gap: var(--space-4)
+}
+
+:where(.funds-trace) .sort-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: -4px -6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--control-radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer
+}
+
+:where(.funds-trace) .sort-heading:hover {
+  background: var(--workbench-hover, color-mix(in srgb, currentColor 8%, transparent))
+}
+
+:where(.funds-trace) th[aria-sort] .sort-heading {
+  color: var(--text-primary)
+}
+
+:where(.funds-trace) th[aria-sort="ascending"] .sort-heading::after {
+  content: "↑" / ""
+}
+
+:where(.funds-trace) th[aria-sort="descending"] .sort-heading::after {
+  content: "↓" / ""
+}
+
+:where(.funds-trace) .filters.ranged {
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  justify-content: flex-start
+}
+
+:where(.funds-trace) .filters.ranged label {
+  min-width: 150px
 }

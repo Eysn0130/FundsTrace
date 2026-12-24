@@ -497,11 +497,16 @@ test('missing selected algorithm output is an invalid response rather than an em
   assert.equal(h.element('results').textContent.includes('未发现资金闭环'), false); assert.notEqual(h.element('analysisError').textContent.trim(), '');
 });
 
-test('result scope remains bound to this response snapshot after a fresher stats read', async () => {
-  const h = harness(); await h.ready(); const value = result(); value.source_snapshot = { flows: 111, accounts: 222 }; await finishedRun(h, value);
-  h.network(() => ({ flows: 777, accounts: 888 })); await h.run('showStats()');
-  assert.match(h.element('resultScope').textContent, /111/); assert.match(h.element('resultScope').textContent, /222/);
-  assert.doesNotMatch(h.element('resultScope').textContent, /777|888/); assert.match(h.element('caseStats').textContent, /777/);
+test('a finished run prints no second count beside the header, and says so once the case has changed since', async () => {
+  const h = harness({ initialNetwork: path => path === '/api/cases' ? cases : { flows: 111, accounts: 222, analysis_revision: 'r1' } }); await h.ready();
+  const value = result(); value.analysis_revision = 'r1'; value.source_snapshot = { flows: null, accounts: 222, amount_totals: [{ currency: 'CNY', amount: null }], funds: { observation_count: 3 } };
+  await finishedRun(h, value);
+  assert.equal(h.element('resultScope').textContent, '');
+  h.network(() => ({ flows: 777, accounts: 888, analysis_revision: 'r1' })); await h.run('showStats()');
+  assert.equal(h.element('resultScope').textContent, ''); assert.match(h.element('caseStats').textContent, /777/);
+  h.network(() => ({ flows: 777, accounts: 888, analysis_revision: 'r2' })); await h.run('showStats()');
+  assert.equal(h.element('resultScope').textContent, '案件数据已更新 · 原结果为历史快照，请重新运行');
+  assert.doesNotMatch(h.element('resultScope').textContent, /\d|待定|来源观察/);
 });
 
 test('editing draft parameters marks pending changes without mutating the completed run', async () => {
@@ -658,7 +663,7 @@ test('nonempty algorithm fields preserve exact multi-currency values and explici
   assert.match(h.element('results').textContent, /¥10,000,000,000,000,000\.01/); assert.match(h.element('results').textContent, /USD 10,000,000,000,000,000\.01/);
   assert.match(h.element('analysisScopeNote').textContent, /非去重本金/);
   await h.element('resultTab-fast_flows').click(); const pair = h.element('results').textContent;
-  assert.match(pair, /配对账户/); assert.match(pair, /仅作为复核线索/); assert.doesNotMatch(pair, /过账账户|金额守恒/);
+  assert.match(pair, /配对账户/); assert.doesNotMatch(pair, /过账账户|金额守恒/);
   assert.match(pair, /9,999,999,999,999,999\.99/); assert.match(pair, /9,999,999,999,999,999\.98/); assert.match(pair, /USD 0\.01/); assert.match(pair, /25%/);
   await h.element('resultTab-outliers').click(); assert.match(h.element('results').textContent, /10,000,000,000,000,000\.01/); assert.match(h.element('results').textContent, /3\.125/); assert.match(h.element('results').textContent, /近似/);
   assert.match(h.element('results').textContent, /<合成>/); assert.equal(!!h.element('results').querySelector('script'), false);
@@ -899,9 +904,7 @@ test('bounded cycle and path searches disclose limits even when they return no f
   for (const algorithm of ['cycles', 'paths']) {
     const value = emptyResult([algorithm]); value[algorithm].truncated = true;
     h.run(`render(${JSON.stringify(value)},${JSON.stringify([algorithm])})`);
-    assert.match(h.element('results').textContent, /搜索或显示已达上限/);
-    assert.match(h.element('results').textContent, /有界搜索未返回/);
-    assert.match(h.element('results').textContent, /未显示结果不代表不存在/);
+    assert.match(h.element('results').textContent, /已达上限，可能还有未列出的结果/);
   }
 });
 
@@ -926,27 +929,40 @@ test('cycle details span their seven-column result table', async () => {
   assert.equal(h.element('results').querySelector('.detail-row td')?.getAttribute('colspan'), '7');
 });
 
-test('analysis header and immutable result scope use the same evidence-bounded projection', async () => {
-  const exact = {status:'exact',count:{lower:1,upper:1},totals:[{currency:'CNY',amount:'100.00',lower:'100.00',upper:'100.00'}]};
-  const h = harness({initialNetwork:path => path === '/api/cases' ? cases : {flows:2,accounts:2,funds:exact}}); await h.ready();
-  assert.match(h.element('caseStats').textContent, /1 个事件.*100\.00/);
-  assert.doesNotMatch(h.element('caseStats').textContent, /2 笔|200\.00/);
-  const value = result(); value.source_snapshot = {flows:2,accounts:2,funds:exact}; await finishedRun(h,value);
-  assert.match(h.element('resultScope').textContent, /1 个事件.*100\.00/);
-  h.network(() => ({flows:2,accounts:2,funds:{status:'bounded',count:{lower:0,upper:2},totals:[{currency:'CNY',amount:null,lower:'0.00',upper:'200.00'}]}}));
-  await h.run('showStats()');
-  assert.match(h.element('caseStats').textContent, /0–2 个事件（待核）.*0\.00–200\.00/);
-  assert.match(h.element('resultScope').textContent, /1 个事件.*100\.00/);
+test('a run on newer data than the header rereads the header instead of calling the fresh result a historical snapshot', async () => {
+  let revision = 'r1';
+  const h = harness({ initialNetwork: path => path === '/api/cases' ? cases : { flows: 61, accounts: 2, analysis_revision: revision } }); await h.ready();
+  assert.match(h.element('caseStats').textContent, /61 笔/);
+  revision = 'r2'; const value = result(); value.analysis_revision = 'r2'; await h.algorithms(value.algorithms || ['cycles']);
+  h.network(path => path === '/api/analysis/run' ? value : { flows: 63, accounts: 2, analysis_revision: revision });
+  await h.run('run()'); for (let i = 0; i < 6; i++) await flush();
+  assert.match(h.element('caseStats').textContent, /63 笔/); assert.equal(h.element('resultScope').textContent, '');
+  revision = 'r3'; await h.run('showStats()');
+  assert.match(h.element('resultScope').textContent, /历史快照/);
+  value.analysis_revision = 'r3'; await h.run('run()'); for (let i = 0; i < 6; i++) await flush();
+  assert.equal(h.element('resultScope').textContent, '');
 });
 
-test('existing algorithm results display unresolved funds ranges instead of exact observed totals', async () => {
+test('the analysis header shows one count and amount as currently determined, never a range', async () => {
+  const funds = {status:'bounded',count:{lower:0,upper:2},totals:[{currency:'CNY',amount:null,lower:'0.00',upper:'200.00'}]};
+  const h = harness({initialNetwork:path => path === '/api/cases' ? cases : {flows:1,accounts:2,amount_totals:[{currency:'CNY',amount:'100.00'}],funds}}); await h.ready();
+  assert.equal(h.element('caseStats').textContent, '流水 1 笔 · ¥100.00 · 2 个账户');
+  h.network(() => ({flows:2,accounts:2,amount_totals:[{currency:'CNY',amount:null},{currency:'',amount:'0.01'}],funds}));
+  await h.run('showStats()');
+  assert.match(h.element('caseStats').textContent, /^流水 2 笔 · CNY 金额待定 · /);
+  assert.doesNotMatch(h.element('caseStats').textContent, /–|待核|¥0\.00|200\.00/);
+  h.network(() => ({flows:2,accounts:2,funds})); await h.run('showStats()');
+  assert.equal(h.element('caseStats').textContent, '流水 2 笔 · 2 个账户');
+});
+
+test('existing algorithm results display one amount as currently decided and name open same-payment groups', async () => {
   const funds = {status:'bounded',count:{lower:0,upper:2},totals:[{currency:'CNY',amount:null,lower:'0.00',upper:'200.00'}]};
   const h = harness(); await h.ready();
-  const value = cycleResult(); value.cycles.funds = funds; Object.assign(value.cycles.cycles[0],{total:null,funds,metric_basis:'observation_clue'});
+  const value = cycleResult(); value.cycles.funds = funds; Object.assign(value.cycles.cycles[0],{total:'200.00',undecided_groups:1,funds,metric_basis:'observation_clue'});
   await finishedRun(h,value);
-  assert.match(h.element('results').textContent,/CNY 0\.00–200\.00（待核）/);
-  assert.doesNotMatch(h.element('results').textContent,/¥300\.00/);
-  assert.match(h.element('analysisScopeNote').textContent,/含未决观察/);
+  assert.match(h.element('results').textContent,/¥200\.00\s*待认定 1 组/);
+  assert.doesNotMatch(h.element('results').textContent,/–200\.00|（待核）/);
+  assert.equal(h.element('analysisScopeNote').textContent,'');
   assert.match(h.element('results').textContent,/98\.8%/);
 });
 
@@ -995,13 +1011,10 @@ test('report task completes only after the file download is initiated and retain
   assert.notEqual(h.feedbackEvents.at(-1).id, started.id);
 });
 
-test('preview follows selected methods without a run, and collapsed validation returns focus to the first missing field', async () => {
+test('result tabs stay hidden before a run, and collapsed validation returns focus to the first missing field', async () => {
   const h = harness(); await h.ready();
-  assert.equal(h.element('analysisPlan').hidden, false);
   assert.equal(h.element('resultTabs').hidden, true);
   await h.algorithms(['fast_flows']); await h.edit('ffWin','47'); await h.edit('ffTol','0');
-  assert.match(h.element('planFast').textContent,/47.*0%/);
-  assert.equal(h.document.querySelector('[data-plan="cycles"]').hidden, true);
   await h.algorithms(['paths']); await h.element('btnAnalysisConfig').click();
   assert.equal(h.element('panel').hidden, true);
   assert.equal(h.element('btnAnalysisConfig').getAttribute('aria-expanded'), 'false');
@@ -1032,7 +1045,6 @@ test('a syntactically incomplete numeric input cannot silently run using the emp
 test('successful results and report notices stay attached to the submitted selection while editing a new draft', async () => {
   const h = harness(); await h.ready();
   await finishedRun(h, emptyResult(['cycles','outliers']));
-  assert.equal(h.element('analysisPlan').hidden, true);
   assert.equal(h.element('resultTabs').hidden, false);
   assert.equal(h.element('resultTabs').querySelectorAll('[role="tab"]').map(tab=>tab.dataset.algorithm).join(','),
     h.document.querySelectorAll('.alg').map(input=>input.value).join(','));
@@ -1059,15 +1071,39 @@ test('a fast-flow pair without a sender name retains the display account or comp
     const pair = { account:'SYN-B', in_flow:{id:'31', amount:'0.01', currency:'CNY', from:'',
       from_acct:'00090071992547409931', from_acct_display_account:displayed, time:'2026-01-10 10:00:00'},
       out_flows:[{id:'32', amount:'0.01', currency:'CNY', to:'', to_acct:'000SYN-C'}],
-      out_total:'0.01', diff:null, currency:'CNY', max_delay_min:0 };
+      out_total:'0.01', diff:'0.00', currency:'CNY', max_delay_min:0 };
     const input = {fast_flows:{count:1, window_minutes:30, tolerance:0, pairs:[pair]}};
     h.run("render(" + JSON.stringify(input) + ",['fast_flows'])");
     const cells=h.element('results').querySelector('.analysis-pair').querySelectorAll('td');
     assert.ok(cells[1].textContent.includes(displayed || pair.in_flow.from_acct));
     if (displayed) assert.ok(!cells[1].textContent.includes(pair.in_flow.from_acct));
     assert.ok(cells[2].textContent.includes('000SYN-C'));
-    assert.match(cells[3].textContent,/差额待核/);
+    assert.match(cells[3].textContent,/差额 ¥0\.00/);
     assert.match(cells[4].textContent,/0 分钟/);
     assert.equal(cells[5].querySelector('.btn-detail').getAttribute('aria-expanded'),'false');
   }
+});
+
+test('the narrow findings layout never fixes the height of a result cell', () => {
+  // Below 960px a result row's cells are laid out as blocks, where a height cuts the lower
+  // lines (amount, return ratio, period) and squeezes an opened detail instead of growing with it.
+  const css = readFileSync(new URL('../static/analysis.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [];
+  let depth = 0, scope = '', start = 0;
+  for (let index = 0; index < css.length; index += 1) {
+    if (css[index] === '{') {
+      const prelude = css.slice(start, index).trim();
+      if (depth === 0 && prelude.startsWith('@')) scope = prelude; else rules.push({ scope: depth ? scope : '', selector: prelude, body: css.slice(index + 1, css.indexOf('}', index)) });
+      depth += 1; start = index + 1;
+    } else if (css[index] === '}') { depth -= 1; if (depth === 0) scope = ''; start = index + 1; }
+  }
+  // The nested detail table keeps real table cells at every width; only the result rows themselves become blocks.
+  const fixed = rules.filter(rule => /\.analysis-table\s*>\s*tbody\s*>\s*tr\s*>\s*td\b/.test(rule.selector) && /(^|;)\s*height:\s*\d/.test(rule.body));
+  assert.ok(fixed.length > 0);
+  for (const rule of fixed) assert.equal(rule.scope, '@container findings (width >= 960px)', rule.selector);
+  // A cycle's timing may break between its start, its end and its span, so three actions are never pushed past the right
+  // edge of a table that is wide enough to be a table; each of the three stays on one line.
+  const timing = rules.filter(rule => /\.analysis-timing\b(?!\s+span)/.test(rule.selector.split(',').find(part => /\.analysis-timing\b/.test(part)) || 'span') && /white-space:\s*nowrap/.test(rule.body));
+  assert.deepEqual(timing.map(rule => rule.selector), []);
+  assert.ok(rules.some(rule => /\.analysis-timing span/.test(rule.selector) && /white-space:\s*nowrap/.test(rule.body)));
 });

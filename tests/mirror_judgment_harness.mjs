@@ -616,3 +616,85 @@ for (const side of ['mirror', 'same-side']) for (const succeeds of [false, true]
     assert.deepEqual(refreshed, ['graph', 'rows', 'modal']);
   });
 }
+
+// workflow-ui.js replaces state.ctx with a copy each time the modal reloads, so the
+// submit lock is carried onto the new object. The real wrapper is run here.
+const workflow = readFileSync(new URL('../static/workflow-ui.js', import.meta.url), 'utf8');
+const wrapperStart = workflow.indexOf('const originalContext = loadContext;');
+const reloadWrapper = workflow.slice(wrapperStart, workflow.indexOf("const status = $('#ctxTrackStatus');", wrapperStart));
+for (const side of ['mirror', 'same-side']) {
+  test(`${side}: the reloaded modal accepts the next answer after one is committed`, async () => {
+    const calls = [], locked = [], table = { scrollTop: 40 };
+    const groups = [group('g1', '10', '13')];
+    const lastGraph = { analysis_revision: 'r1', nodes: [], edges: [], tracked_ids: [] };
+    const state = { caseId: 1, canvasGeneration: 1, search: {}, lastGraph,
+      ctx: { phase: 'ready', context: { caseId: 1, canvasGeneration: 1 }, data: { analysis_revision: 'r1', mirror_groups: groups, same_side_groups: groups } } };
+    const context = vm.createContext({
+      state, mirrorJudgment: { decided: new Set() }, jsonOpts: body => ({ body }), $: () => table, $$: () => [],
+      caseContext: () => ({ caseId: 1, canvasGeneration: 1 }), isCurrentCase: () => true,
+      contextIsCurrent: item => !!item && state.ctx === item && !item.closed, toast: message => assert.fail(message),
+      syncContextSelection: () => locked.push(!!state.ctx.mirrorSubmitting),
+      loadGraph: async () => {}, refreshStats: async () => {}, doSearch: async () => {},
+      loadContext: async () => { table.scrollTop = 0; Object.assign(state.ctx, { phase: 'ready' }); },
+      api: async (url, options) => { calls.push(options.body.verdict); return { group_key: 'g1' }; },
+    });
+    vm.runInContext(app.slice(app.indexOf('async function submitSameSideDecision('), app.indexOf('function closeContext(')), context);
+    vm.runInContext(reloadWrapper, context);
+    const submit = verdict => side === 'mirror' ? context.submitMirrorDecision(state.ctx, 'g1', verdict)
+      : context.submitSameSideDecision(state.ctx, 'g1', verdict, ['10', '13']);
+    const opened = state.ctx;
+    await submit('same');
+    assert.notEqual(state.ctx, opened, 'the reload replaces the modal state');
+    assert.ok(!state.ctx.mirrorSubmitting);
+    assert.equal(locked.at(-1), false, 'the controls are rendered unlocked');
+    assert.equal(table.scrollTop, 40);
+    await submit('separate');
+    assert.deepEqual(calls, ['same', 'separate']);
+  });
+}
+
+// A decision can move a payment to another relation. The open review takes its records from the canvas as redrawn.
+const reviewCode = app.slice(app.indexOf('function drawnRelation('), app.indexOf('function bindEdgeWorkspaceUI('))
+  + app.slice(app.indexOf('async function redrawnContextEdge('), app.indexOf('/* One answer about two flows of a same-side group'))
+  + app.slice(app.indexOf('async function submitSameSideDecision('), app.indexOf('function mirrorGroupMarkup('))
+  + app.slice(app.indexOf('async function refreshMirrorRows('), app.indexOf('function closeContext('));
+for (const side of ['mirror', 'same-side']) for (const verdict of ['same', 'separate', 'gone', 'window failed']) {
+  test(`${side} ${verdict}: a relation under review is read again as the redrawn canvas counts it`, async () => {
+    const drawing = (edges, revision) => ({ revision, index: { edgeByKey: new Map(edges.map(edge => [`${edge.source}>${edge.target}`, edge])) } });
+    const apart = [{ source: 'A', target: 'B', ids: ['10'] }, { source: 'B', target: 'A', ids: ['12'] }];
+    const folded = [{ ...apart[0], elsewhere_ids: ['10'], counted_elsewhere: 1 }, apart[1]];
+    const [before, after] = { same: [apart, folded], separate: [folded, apart], gone: [apart, [apart[1]]], 'window failed': [apart, folded] }[verdict];
+    const groups = [group('g1', '10', '13')], opened = [], said = [], projection = Promise.withResolvers();
+    const state = { caseId: 1, canvasGeneration: 1, search: {}, graphView: drawing(before, 1),
+      lastGraph: { analysis_revision: 'r1', membership_digest: 'm1', tracked_ids: [] } };
+    let ready = true, closed = 0;
+    const context = vm.createContext({
+      state, mirrorJudgment: { decided: new Set() }, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
+      edgeKey: edge => `${edge.source}>${edge.target}`, isCurrentCase: () => true,
+      contextIsCurrent: item => state.ctx === item, toast: text => said.push(text), syncContextSelection() {},
+      window: { FundsInvestigation: { waitForOpeningProjection: () => projection.promise, projectionReady: () => ready } },
+      // The whole canvas arrives first; the open window's own drawing replaces it once that is read.
+      loadGraph: async () => { ready = false; state.lastGraph = { analysis_revision: 'r2', membership_digest: 'm2', tracked_ids: [] };
+        state.graphView = drawing([], 2);
+        setTimeout(() => { if (verdict === 'window failed') return projection.reject(new Error('synthetic'));
+          ready = true; state.graphView = drawing(after, 3); projection.resolve(); }); },
+      refreshStats: async () => {}, doSearch: async () => {}, closeContext: () => { closed += 1; }, api: async () => ({ group_key: 'g1' }),
+      loadContext: async () => opened.push({ ...state.ctx.edge }),
+    });
+    vm.runInContext(reviewCode, context);
+    const edge = context.drawnRelation(state.graphView, 'A', 'B');
+    assert.deepEqual([...edge.elsewhere_ids], verdict === 'separate' ? ['10'] : []);
+    state.ctx = { edge, context: { caseId: 1, canvasGeneration: 1 }, data: { analysis_revision: 'r1', mirror_groups: groups, same_side_groups: groups } };
+    await (side === 'mirror' ? context.submitMirrorDecision(state.ctx, 'g1', 'same')
+      : context.submitSameSideDecision(state.ctx, 'g1', 'same', ['10', '13']));
+    if (verdict === 'gone' || verdict === 'window failed') {
+      assert.deepEqual([opened.length, closed, said.length], [0, 1, 1], 'a relation no longer drawn has nothing to review');
+      return;
+    }
+    assert.deepEqual(said, []);
+    assert.equal(opened.length, 1);
+    assert.deepEqual([[...opened[0].forward_ids], [...opened[0].reverse_ids], [...opened[0].elsewhere_ids]],
+      [['10'], ['12'], verdict === 'same' ? ['10'] : []]);
+    assert.deepEqual([opened[0].revision, opened[0].analysis_revision, opened[0].membership_digest], [3, 'r2', 'm2']);
+  });
+}

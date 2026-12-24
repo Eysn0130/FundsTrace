@@ -47,8 +47,8 @@ const sidecar=await listen((req,res,raw)=>{
   if(b.method==='tools/list'){
     grants.add(b.grant);
     history.push(b.grant);
-    return json({grant:b.grant,tools:['schema','query','summary','drill'].map(s=>({
-      name:'case_db_'+s,description:s,inputSchema:{type:'object',properties:{}}}))});
+    return json({grant:b.grant,tools:['db_summary','db_drill','library_search','db_query','db_schema'].map(s=>({
+      name:'case_'+s,description:s,inputSchema:{type:'object',properties:{}}}))});
   }
   if(!grants.has(b.grant))return res.writeHead(409).end('{}');
   if(b.method==='revoke'){grants.delete(b.grant);return json({});}
@@ -64,6 +64,7 @@ const sidecar=await listen((req,res,raw)=>{
     return json({ticket});
   }
   assert.equal(b.method,'tools/call');
+  if(b.params?.name==='case_db_answer')return json({content:[{type:'text',text:b.params.arguments.text}]});
   leaked ||= visible(JSON.stringify(b.params));
   toolCalls++;
   json({content:[{type:'text',text:'synthetic schema'}]});

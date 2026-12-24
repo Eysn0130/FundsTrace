@@ -14,7 +14,7 @@ def test_path_steps_and_currency_scope_use_the_same_unresolved_funds(client, dat
                          {"currency": "USD", "amount": Decimal("3.00")}])
     value = request(client, cid, endpoint="paths", start_account="SYN-A", end_account="SYN-B", currency="CNY")
     step = value["paths"][0]["steps"][0]
-    assert step["amount"] is step["count"] is None
+    assert (step["count"], step["amount"]) == (2, "200.00")
     assert step["funds"] == value["summary"]["funds"]
     assert step["funds"]["count"] == {"lower": 0, "upper": 2}
     assert step["funds"]["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": "200.00"}]

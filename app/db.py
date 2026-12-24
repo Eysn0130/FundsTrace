@@ -10,7 +10,7 @@ from contextlib import ExitStack, contextmanager
 
 import duckdb
 
-from . import write_resources
+from . import duckdb_engine, write_resources
 from .paths import ROOT, BUNDLE_DIR, DATA_DIR
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -84,7 +84,7 @@ def _connect(path):
     # This must be set at open, before DuckDB creates a 2.0-only file.
     # Readers sharing the same instance must use an identical configuration.
     # Disable overflow before WAL recovery as well as before normal writes.
-    connection = duckdb.connect(str(path), config={"storage_compatibility_version": "v1.5.0", "temp_directory": ""})
+    connection = duckdb_engine.connect(str(path), config={"storage_compatibility_version": "v1.5.0", "temp_directory": ""})
     try:
         # Local to each connection. Native query progress must never share
         # stdout with the startup protocol or a recovery process's JSON.
@@ -410,11 +410,7 @@ def import_transaction(*, single_thread=False):
         with _read_admission:
             previous, threads = c.execute(
                 "select current_setting('disabled_optimizers'),current_setting('threads')").fetchone()
-            disabled = [value for value in previous.split(",") if value]
-            for name in ("join_order", "build_side_probe_side"):
-                if name not in disabled:
-                    disabled.append(name)
-            c.execute("set disabled_optimizers=?", [",".join(disabled)])
+            c.execute("set disabled_optimizers=?", [duckdb_engine.policy(previous, "join_order", "build_side_probe_side")])
         try:
             if threads > workers:
                 with _read_admission:
@@ -1020,6 +1016,24 @@ create table if not exists import_file_gc (
     sha256 varchar not null,
     delete_after timestamp not null
 );
+-- What one selection asked to import, kept from the moment it is chosen
+-- (services/import_intake_queue). An entry is one file or one folder group;
+-- what it still owes is derived from the sessions it points at.
+create table if not exists import_intake_entries (
+    entry_id varchar primary key, case_id integer not null, group_id varchar not null, position integer not null,
+    name varchar not null, directory boolean not null, state varchar not null default 'listed',
+    automatic boolean, error varchar, created_at timestamp not null,
+    unique (group_id, position)
+);
+create table if not exists import_intake_files (
+    entry_id varchar not null, case_id integer not null, ordinal integer not null, relative_name varchar not null,
+    size_bytes bigint not null, modified_ms bigint, sha256 varchar, stored boolean not null default false,
+    primary key (entry_id, ordinal)
+);
+create table if not exists import_intake_sessions (
+    entry_id varchar not null, case_id integer not null, part integer not null, import_id varchar not null,
+    primary key (entry_id, part)
+);
 -- 2+1 attempt receipts (decisions.registry): one terminal outcome per item and
 -- binding, so the same question is not sent to the models twice. Codes,
 -- booleans, counts and digests only, never packaged. The queue itself is
@@ -1057,6 +1071,12 @@ create table if not exists import_column_rejections (
     header_sha256 varchar not null, field varchar not null, column_number integer not null,
     rejected_at timestamp not null,
     primary key (header_sha256, field, column_number)
+);
+-- Decision units the user overturned a conclusion of: they write nothing more on
+-- this computer until recalibrated. Digests only, outside every case and package.
+create table if not exists paused_decision_units (
+    unit_sha256 varchar primary key,
+    paused_at timestamp not null
 );
 -- An upload's original being written before its session exists (registered
 -- and committed first, removed with the session insert). run_id is the

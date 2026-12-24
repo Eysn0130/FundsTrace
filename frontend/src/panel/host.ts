@@ -1,3 +1,4 @@
+import type { ImportIntakeBinding, ImportIntakeList, ImportIntakeRequest } from '../../../contracts/api-v1';
 import type { CaseStats, CleanupResult, CommitRequest, FlowPage, FlowSourceList, ImportJob, ImportPreview, ImportSourceMetadata, ImportRecordPage, ImportReviewPage, ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSessionList, RepreviewRequest, WithdrawnImport, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportPostingRoleTrialRequest, ModelTrialResult } from '../../../contracts/api-v1';
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
@@ -7,7 +8,8 @@ export const FUNDS_PANEL_VERSION = 'funds-panel.v1' as const;
 
 export type FundsCaseContextV1 = Readonly<{ caseId: string; name: string }>;
 export type FundsScopeBindingV1 = Readonly<{ caseId: string; scopeKey: string; generation: number }>;
-export type FundsFlowFiltersV1 = Readonly<{ account: string; kw: string; page: number }>;
+/** The range, currency and order are optional: a host that does not know them lists as before and answers without `cnt`. */
+export type FundsFlowFiltersV1 = Readonly<{ account: string; kw: string; page: number; time_from?: string; time_to?: string; min_amount?: string; max_amount?: string; currency?: string; sort?: 'time_desc' | 'time_asc' | 'amount_desc' | 'amount_asc' }>;
 export type FundsTrendSelectionV1 = Readonly<{ timelineSearch?: string; timelineScope?: 'all' | 'selected' | 'except'; timelineAccounts?: readonly string[] }>;
 export type FundsReportQueryV1 = FundsTrendSelectionV1 & Readonly<{ memberPath: string; currency?: string; account?: string; peerAccount?: string; timelineGrain?: 'auto' | 'day' | 'month' | 'year'; timelinePage?: number; page?: number; accountsPage?: number; relationsPage?: number; expectedRevision?: string }>;
 export type FundsReportRecordsQueryV1 = FundsReportQueryV1 & Readonly<{ expectedRevision: string; counterparty?: string; direction?: 'in' | 'out'; timeStart?: string; timeEnd?: string; timeBasis?: 'utc' | 'unqualified' }>;
@@ -52,6 +54,13 @@ export interface FundsCaseClientV1 {
   importReportAccounts?(sourceId: string, query: FundsReportAccountQueryV1, signal?: AbortSignal): Promise<ImportReportAccountOptions>;
   sources(flowId: string, page?: number, signal?: AbortSignal): Promise<FlowSourceList>;
   cleanup(dryRun: boolean, signal?: AbortSignal): Promise<CleanupResult>;
+  /** The list of what a selection asked to import, kept so that a stop cannot lose the files still waiting; a host may leave it out. */
+  selections?: Readonly<{
+    pending(signal?: AbortSignal): Promise<ImportIntakeList>;
+    record(body: ImportIntakeRequest, signal?: AbortSignal): Promise<ImportIntakeList>;
+    bind(entryId: string, body: ImportIntakeBinding, signal?: AbortSignal): Promise<ImportIntakeList>;
+    remove(entryId: string, signal?: AbortSignal): Promise<ImportIntakeList>;
+  }>;
   /** Re-reading retained originals after an upgrade (P5); a host may leave these out. */
   reread?(signal?: AbortSignal): Promise<RereadStatus>;
   revertReread?(expectedRevision: string, signal?: AbortSignal): Promise<RereadStatus>;

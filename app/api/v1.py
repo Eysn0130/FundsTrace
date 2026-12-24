@@ -12,12 +12,13 @@ from urllib.parse import quote
 from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException
 
-from app.services import assistance, cases, imports, import_ready_evidence, import_report, upgrade_reread
+from app.services import assistance, cases, imports, import_intake_queue, import_ready_evidence, import_report, upgrade_reread
 from app import diagnostics, evidence_resolution, table_import
 from .models import SubaccountColumnAction, ReportedResidenceAction, OpeningReplyAction
 from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest,
                      CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
+from .models import ImportIntakeBinding, ImportIntakeList, ImportIntakeRequest
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
 from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage, RereadApplyRequest, RereadRevertRequest, RereadStatus
 from .models import SameSideDecisionRequest, SameSideDecisionResult, SameSidePairPage
@@ -92,11 +93,12 @@ ERROR_RESPONSES = {status: {"model": ApiError, "description": description} for s
 router = APIRouter(prefix="/api/v1", tags=["v1"], route_class=ContractRoute, responses=ERROR_RESPONSES)
 CaseId = Annotated[str, Path(pattern=r"^[1-9][0-9]{0,18}$")]
 ImportId = Annotated[str, Path(pattern=r"^[0-9a-f]{12,32}$")]
+IntakeEntryId = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
 
 
-@router.get("/cases", response_model=CaseList, operation_id="v1_list_cases")
-def list_cases():
-    return cases.list_cases()
+@router.get("/cases", response_model=CaseList, response_model_exclude_unset=True, operation_id="v1_list_cases")
+def list_cases(with_counts: bool = False):
+    return cases.list_cases(with_counts)
 
 
 @router.post("/cases", response_model=Case, status_code=201, operation_id="v1_create_case")
@@ -111,8 +113,12 @@ def stats(case_id: CaseId):
 
 @router.get("/cases/{case_id}/flows", response_model=FlowPage, operation_id="v1_list_flows")
 def flows(case_id: CaseId, account: str = "", kw: str = "", page: int = Query(1, ge=1, le=2_147_483_647),
-          page_size: int = Query(50, ge=1, le=200), granularity: Literal["events", "observations"] = "events"):
-    return cases.flows(case_id, account, kw, page, page_size, granularity)
+          page_size: int = Query(50, ge=1, le=200), granularity: Literal["events", "observations"] = "events",
+          time_from: str = "", time_to: str = "", min_amount: str | None = None, max_amount: str | None = None,
+          currency: str | None = Query(None, max_length=100),
+          sort: Literal["time_desc", "time_asc", "amount_desc", "amount_asc"] = "time_desc"):
+    return cases.flows(case_id, account, kw, page, page_size, granularity, time_from=time_from, time_to=time_to,
+                       min_amount=min_amount, max_amount=max_amount, currency=currency, sort=sort)
 
 
 @router.get("/cases/{case_id}/flows/{flow_id}/sources", response_model=FlowSourceList, operation_id="v1_flow_sources")
@@ -316,6 +322,28 @@ def report(case_id: CaseId, source_id: ImportId):
 
     return StreamingResponse(chunks(), media_type="application/json", background=BackgroundTask(stream.close),
                              headers={"Cache-Control": "no-store", "Content-Disposition": f"attachment; filename*=utf-8''{quote(filename, safe='')}"})
+
+
+@router.get("/cases/{case_id}/imports/selections", response_model=ImportIntakeList, operation_id="v1_import_selection_pending")
+def intake_pending(case_id: CaseId):
+    return import_intake_queue.pending(case_id)
+
+
+@router.post("/cases/{case_id}/imports/selections", response_model=ImportIntakeList, operation_id="v1_import_selection_record")
+def intake_record(case_id: CaseId, body: ImportIntakeRequest):
+    return import_intake_queue.record(case_id, body.group_id, [entry.model_dump() for entry in body.entries])
+
+
+@router.post("/cases/{case_id}/imports/selections/{entry_id}/sessions", response_model=ImportIntakeList,
+             operation_id="v1_import_selection_bind")
+def intake_bind(case_id: CaseId, entry_id: IntakeEntryId, body: ImportIntakeBinding):
+    return import_intake_queue.bind(case_id, entry_id, body.import_ids, body.automatic)
+
+
+@router.delete("/cases/{case_id}/imports/selections/{entry_id}", response_model=ImportIntakeList,
+               operation_id="v1_import_selection_remove")
+def intake_remove(case_id: CaseId, entry_id: IntakeEntryId):
+    return import_intake_queue.remove(case_id, entry_id)
 
 
 @router.post("/cases/{case_id}/imports/cleanup", response_model=CleanupResult, operation_id="v1_cleanup_uploads")

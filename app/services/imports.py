@@ -458,7 +458,7 @@ def _accounts(rows):
     return sorted(seen.values(), key=lambda entry: -entry["count"])
 
 
-def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, unit_statement=None, **options):
+def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, region_readings=None, unit_statement=None, **options):
     """Parse a source; ``identity_complement`` turns the same-class identity reading on or off (None: as the caller's).
 
     The plan records whether the reading read it and whether a header it
@@ -473,10 +473,15 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
     import_progress.reading()
     frozen_columns = (contextlib.nullcontext() if model_columns is None
                       else table_import.model_columns(model_columns))
-    with (identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,
-          unit_statement_reading.reading(unit_statement)):
-        identity_version = identity_reading.version()
-        parsed = _parse_read(source, mode, mapping, **options)
+    try:
+        with (identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,
+              table_import.region_readings(**(region_readings or {})),
+              unit_statement_reading.reading(unit_statement)):
+            identity_version = identity_reading.version()
+            parsed = _parse_read(source, mode, mapping, **options)
+    except table_import.ModelColumnError as error:
+        # Raised where the parse ends: a frozen reading whose region the source does not have.
+        raise ServiceError(422, "column_decision_invalid", str(error)) from None
     import_progress.summarizing()
     plan = parsed[0].attrs.get("table_plan") if parsed and hasattr(parsed[0], "attrs") else None
     if isinstance(plan, dict):
@@ -825,7 +830,7 @@ def _bind_feedback_plan(case_id, parsed, excluded=()):
             currency = row["currency"]
             totals[currency] = totals.get(currency, Decimal("0.00")) + row["amount"]
             by_direction = directions.setdefault(currency, {"in": Decimal("0.00"), "out": Decimal("0.00")})
-            direction = "out" if records[row["_source_row"]]["details"]["source_direction"] == "出" else "in"
+            direction = feedback_import.flow_direction(records[row["_source_row"]]["details"])
             by_direction[direction] += row["amount"]
     updated = plan["stats"]
     updated.update(ok=len(rows), reason_counts=reasons,
@@ -1735,6 +1740,8 @@ def _table_summary(plan, filename=None):
             "accepted": len(plan["rows"]),
             "cancelled": stats.get("cancelled", 0), "excluded_flows": 0, "effective_added": None,
             **{key: stats[key] for key in ("unresolved", "non_monetary", "non_transaction", "auxiliary", "reason_counts", "currency_totals")},
+            # Absent where nothing was counted, and from a preview kept before it was stated.
+            **({"currency_direction_totals": stats["currency_direction_totals"]} if stats.get("currency_direction_totals") else {}),
             "members": plan["members"], "documents": plan["documents"],
             # Absent when there is none, as in the v1 receipt, so the stored
             # legacy receipt and its v1 reading stay the same document.
@@ -2865,7 +2872,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                     and body.reference_policy != request.get("reference_policy")
                     and any(not choice.confirmed_by_user and not choice.rejected_by_user for choice in column_choice)):
                 raise ServiceError(422, "column_decision_invalid", "自动映射不能同时更改编号读法")
-            if surface != "v1" or profile not in table_import.SUPPORTED_PROFILES or any(
+            if surface != "v1" or profile not in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES) or any(
                     (trial_roles, trial_layout_decision, field_note_policy, reference_trial, subaccount_choice,
                      financial_scope)):
                 raise ServiceError(422, "column_decision_unsupported", "此来源暂不支持采用映射建议")
@@ -3035,6 +3042,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             parsed = _parse(source, body.mode if use_request_mapping else None,
                             chosen_mapping if use_request_mapping else None, suffix=session["suffix"],
                             model_columns=import_column_decision.regions(request),
+                            region_readings=import_column_decision.region_readings(request),
                             source_name=session["filename"],
                             feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
                             table_profile=profile, reference_policy=reference_policy, verified_reference=reference_proof,
@@ -3256,7 +3264,7 @@ def _receipt(raw):
             "self_accounts_count": raw.get("self_accounts_count", 0), "main_matched": raw.get("main_matched", []),
             "accounts_in_batch": raw.get("accounts_in_batch", 0), "main_detected": raw.get("main_detected", [])}
     for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections",
-                "trace_skipped", "trace_withdrawn", "readings", "model_mapping"):
+                "trace_skipped", "trace_withdrawn", "readings", "model_mapping", "column_readings"):
         if key in raw:
             result[key] = raw[key]
     return result
@@ -3478,6 +3486,7 @@ def _run_options(session, request, *, is_table, layout, financial_scope):
         pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
         narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True,
         model_columns=import_column_decision.regions(request),
+        region_readings=import_column_decision.region_readings(request),
         **_member_reading_options(request))
 
 
@@ -3802,6 +3811,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 receipt["readings"] = provenance["readings"]
             if model_mapping := import_column_decision.receipt(request):
                 receipt["model_mapping"] = model_mapping
+            if column_readings := import_column_decision.readings_receipt(request):
+                receipt["column_readings"] = column_readings  # where each answered unit or day order came from
             db.x("insert into import_source_operations(case_id,source_id,batch_id,active) values (?,?,?,true)",
                  [session["case_id"], import_id, receipt["batch_id"]])
             if provenance["parser_version"] in evidence_resolution.PROFILES:
@@ -3873,6 +3884,11 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 receipt["table_summary"].update(
                     excluded_flows=total - counts["n"] - source_ledger.nonpositive_count(session["case_id"]),
                     effective_added=counts["added"])
+                from . import export_limits
+                if cut := export_limits.suspects(session["case_id"], import_id, receipt["table_summary"]["documents"]):
+                    receipt["table_summary"]["export_limit_suspects"] = cut
+                if limits := export_limits.query_limits(session["case_id"], import_id):
+                    receipt["table_summary"]["query_limits"] = limits
             if carrying:
                 upgrade_reread.follow_replacement(session["case_id"])
                 carrying = False
@@ -4260,6 +4276,10 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
                    ledger if ledger.get("kind") in {"ledger", "financial"} else None)
 
     old, new = plans
+    for plan in plans:
+        for document in plan["documents"]:
+            for key in (table_import.COLUMN_QUESTIONS, table_import.COLUMN_QUESTIONS + "_omitted"):
+                document.pop(key, None)  # where to look, not what was read
     return (all(old[field] == new[field] for field in ("mode", "mapping", "columns", "documents", "rows"))
             and list(recorded_outcomes(old)) == list(recorded_outcomes(new)))
 
@@ -4952,7 +4972,7 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     if not defer_projection:
         removed = [row["id"] for row in db.q("select id from flows where batch_id=? and case_id=?", [batch_id, case_id])]
         from . import tracing
-        changed = tracing.changed_records(case_id, "batch_id=?", [batch_id])
+        changed, ties = tracing.changed_records(case_id, "batch_id=?", [batch_id]), tracing.number_ties(case_id, batch_id)
         touched = {account for item in changed for account in item["accounts"]}
         db.x("delete from tracked_flows where case_id=? and flow_id in "
              "(select id from flows where batch_id=? and case_id=?)", [case_id, batch_id, case_id])
@@ -4982,7 +5002,7 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     # The dots and receipts that name a withdrawn record go with it; the
     # anchors they left are decided again on the remaining ledger (F31, F32).
     from . import tracing
-    return tracing.forget_flows(case_id, removed, touched, changed, batch_id)
+    return tracing.forget_flows(case_id, removed, touched, changed, batch_id, ties)
 
 
 def get_source_file(case_id, source_id):
@@ -5359,11 +5379,13 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
                           if source['parser_version'] == table_import.BANK_FEEDBACK39_WORKBOOK_PROFILE
                           and document.get("header_rows") == [1]
                           and table_import.is_bank_feedback39(document.get("columns", ())) else None)
+        cells = {}
         try:
             with original:
                 cells = import_originals.read_cells(original, session['suffix'], members[0], document, evidence,
                                                     {item['source_row'] for item in items}, review_profile,
-                                                    for_layout=unclassified_trial_csv, physical_presence=True)
+                                                    for_layout=unclassified_trial_csv, physical_presence=True,
+                                                    shown_dates=True)
                 if active_book_batch is not None:
                     original.seek(0)
                     with import_originals.csv_original_records(original, members[0]["encoding"], document,
@@ -5458,6 +5480,12 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
                 item['original'] = row_cells
         except (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error, zipfile.BadZipFile, import_originals.ET.ParseError):
             original_error = '原始单元格暂无法读取，请另存原件查看'
+        # Every check above compared the stored scalars, also where two records
+        # share a row. What goes out shows a workbook date cell as the import read it.
+        for row_cells in cells.values():
+            for cell in row_cells:
+                if (shown := cell.pop('shown', None)) is not None:
+                    cell.update(value=shown, kind='date')
         if not original_error and current_book_rows and len(current_book_rows) == document["source_rows"]:
             notes = retained_directions.review_book_rows(current_book_rows, book_column, items)
             if notes:

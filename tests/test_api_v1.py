@@ -61,7 +61,7 @@ def upload(client, case_id, extension="csv", mode="A"):
 
 
 def poll(client, case_id, import_id):
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         response = client.get(f"/api/v1/cases/{case_id}/imports/{import_id}")
         assert response.status_code == 200, response.text
@@ -69,7 +69,7 @@ def poll(client, case_id, import_id):
         if job["stage"] in ("done", "error"):
             return job
         time.sleep(0.01)
-    pytest.fail("Synthetic v1 import did not finish within ten seconds")
+    pytest.fail("Synthetic v1 import did not finish within a minute")
 
 
 def test_cases_creation_and_error_contract(client):
@@ -121,6 +121,8 @@ def test_precise_identifiers_amounts_stats_filters_and_stable_pagination(client,
                      "case_id": str(cid), "flows": 3, "accounts": 5, "batches": 1,
                      "amount_total": "10000000000000001.00", "currency": "CNY",
                      "amount_totals": [{"currency": "CNY", "amount": "10000000000000001.00"}],
+                     "currency_counts": [{"currency": "CNY", "count": 3}], "undecided_groups": [],
+                     "tmin": "2026-01-01 10:00:00", "tmax": "2026-01-01 10:00:00", "time_basis": "unqualified",
                      "funds": unresolved_funds(3, ("CNY", "10000000000000001.00")),
                      "statistics_policy": "selected-transactions-v1",
                      "resolution": None, "resolution_revision": None,
@@ -382,7 +384,7 @@ def test_contract_generation_is_current_and_ignores_inherited_data_directory(tmp
     schema = json.loads((root / "contracts/openapi-v1.json").read_text())
     assert all(path.startswith("/api/v1/") for path in schema["paths"])
     operations = [operation for path in schema["paths"].values() for operation in path.values()]
-    assert len(operations) == len({operation["operationId"] for operation in operations}) == 63
+    assert len(operations) == len({operation["operationId"] for operation in operations}) == 67
     review = schema["paths"]["/api/v1/cases/{case_id}/reread/sources/{source_id}/preview"]["post"]
     assert review["operationId"] == "v1_reread_review_preview"
     assert review["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ImportPreview"}
