@@ -112,6 +112,12 @@ TERMINAL_KINDS = (
     ("interest", ("利息", "结息")),
     ("cash", ("取现", "取款", "存现", "现金")),
 )
+# Subtotal lines on an own node, in display order (F37).
+TERMINAL_LABELS = {("cash", "out"): "取现", ("cash", "in"): "存现", ("fee", "out"): "费用", ("fee", "in"): "费用退回",
+                    ("interest", "in"): "利息", ("interest", "out"): "利息支出",
+                    ("own", "out"): "本人账户内划转·转出", ("own", "in"): "本人账户内划转·转入",
+                    ("own", "unknown"): "本人账户内划转·收付未定",
+                    ("other", "out"): "无对手方支出", ("other", "in"): "无对手方收入"}
 _CASH_MACHINE = "(?i:ATM|CDM|CRS)|自助(?:设备|终端|柜员|银行|取|存)|自动柜员"
 _CASH_WORDS = "取现|取款|存现|存款|现金"
 # Money moved between accounts, products named after cash, and a posting that says it is not cash.

@@ -71,7 +71,7 @@ def _case_counts(cid):
         key, revision = (str(db.DB_PATH), cid), analysis_snapshot.revision(cid)
         held = _COUNTS.get(key)
         if held is None or held[0] != revision:
-            fields = funds_projection.summary("select * from effective_flows where case_id=?", [cid], selected=True)
+            _, fields, _ = funds_projection.summaries("select * from effective_flows where case_id=?", [cid], unique=True)
             held = _COUNTS[key] = revision, {"flow_count": fields["cnt"], "account_count": account_count(cid),
                                              "undecided_groups": undecided_groups(cid)}
         return held[1]
@@ -106,7 +106,7 @@ def account_count(case_id):
     with db.read_lock():
         accounts = {row["account"] for row in raw_query(funds_projection.cte(
             """select case_id,id,amount,currency,balance,payer_account,payee_account
-               from (select * from effective_flows where case_id=?) _funds_input""") + """
+               from (select * from effective_flows where case_id=?) _funds_input""", unique=True) + """
             select distinct account from (select unnest([payer_account,payee_account]) account from ordinary_facts)
             where coalesce(account,'')<>''""", [case_id])}
         accounts.update(row["account"] for row in raw_query("""
@@ -128,9 +128,9 @@ def stats(case_id):
     with db.memory_headroom("case_stats"), db._lock:
         cid = require_case(case_id)
         source = "select * from effective_flows where case_id=?"
-        funds, fields, currency_counts = funds_projection.summaries(source, [cid])
+        funds, fields, currency_counts = funds_projection.summaries(source, [cid], unique=True)
         bounds = raw_query(funds_projection.cte("""select case_id,id,amount,currency,balance,trade_time,trade_time_utc
-            from (select * from effective_flows where case_id=?) _funds_input""")
+            from (select * from effective_flows where case_id=?) _funds_input""", unique=True)
             + f"select {transaction_time.sql_bounds()} from ordinary_facts", [cid])[0]
         rows = raw_query("""select (select count(*) from batches where case_id=?) batches,
             (select count(*) from flows where case_id=?) raw_flows""", [cid, cid])

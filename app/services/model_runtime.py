@@ -576,8 +576,11 @@ class ModelRuntime:
         # No model starts unless the job owns it and its crashes stay on this machine.
         self._contained = self._owner_check is not None and _owned_job() and exclude(self._server.name)
 
-        # Per first-answer model asked so far, whether it answers here as where it was measured (`_check_answers`).
+        # Per first-answer model asked so far, whether it answers here as where it was measured, and the models that
+        # once gave no answer (`_check_answers`).
         self._answers_hold = {}
+        self._answers_missed = set()
+        self._checking = False
         self._device = None
         # The adapter of the Qwen start in progress (under _start_lock), or None for the CPU, and the lease it is for.
         self._starting_on = self._starting_for = None
@@ -788,6 +791,12 @@ class ModelRuntime:
             self._idle.daemon = True
             self._idle.start()
 
+    def preempt(self):
+        """End the lease whose models are still being readied, if any: its question was dropped. Never waits."""
+        with self._state:
+            if self._provider is None:
+                self._preempted = self._lease
+
     def _over(self, lease):
         # A provider's thread can outlive its lease.
         return lease is not None and (lease is not self._lease or self._preempted is lease)
@@ -988,28 +997,45 @@ class ModelRuntime:
 
     def _check_answers(self, role, port, lease):
         """Where a calibrated threshold could apply, the first use of a first-answer model waits until it has
-        answered the built-in questions as it did where it was measured. Otherwise nothing it says is adopted here
-        (`first_revision`). Without an answer in time this lease ends like any question the models did not answer in
-        time, and the next one asks again. Never holds the launcher, so a conversation does not wait for it."""
+        answered the built-in questions as it did where it was measured. Otherwise, or when it twice has no answer
+        in time, neither model is checked again and nothing they say is adopted here (`first_revision`): their
+        answers stay suggestions. Each time this lease ends and the queue asks the same question again, under the
+        revision that then holds. A conversation interrupts the check, and does not wait for it: this never holds
+        the launcher."""
         from .decisions import calibration
 
-        if role not in FIRST or self._answers_hold.get(role) is not None or not calibration.ENTRIES:
+        if (role not in FIRST or role in self._answers_hold or False in self._answers_hold.values()
+                or not calibration.ENTRIES):
             return
         stopped = lambda: self._closed or self._over(lease)
+        with self._state:
+            if self._front[(RECHECK, "chat")] or self._chat_loading:
+                # It came while the model was loading. Reading beside it, the model could miss its time.
+                self._preempted, self._was_preempted = lease, True
+            else:
+                self._checking = True
         try:
-            held = answer_check.holds(port, self._weights[role]["sha256"], calibration.DRIFT / 2, stopped)
+            held = None if stopped() else answer_check.holds(
+                port, self._weights[role]["sha256"], calibration.DRIFT / 2, stopped)
         except (OSError, HTTPException, ValueError, RecursionError):
             held = None
-        if held is None:
-            # Nothing is known about this computer: its revision stays, or every queued question would be stale.
-            if stopped():
-                raise ProviderError("model lease ended")
-            diagnostics.record("first_answers_missing", code=role.replace("-", "_"))
-            raise ProviderError("model deadline reached")
-        with self._state:
-            self._answers_hold[role] = held
+        finally:
+            with self._state:
+                self._checking = False
+        if held is None and stopped():
+            raise ProviderError("model lease ended")
         if not held:
-            diagnostics.record("first_answers_differ", code=role.replace("-", "_"))
+            diagnostics.record("first_answers_missing" if held is None else "first_answers_differ",
+                               code=role.replace("-", "_"))
+        with self._state:
+            if held is None and role not in self._answers_missed:
+                self._answers_missed.add(role)
+            else:
+                self._answers_hold[role] = bool(held)
+            if not held:
+                self._was_preempted = True
+        if not held:
+            raise ProviderError("model lease ended")
 
     def _wait_healthy(self, process, limit=None):
         deadline = monotonic() + LOAD_SECONDS
@@ -1086,7 +1112,8 @@ class ModelRuntime:
                         or self._chat_loading or self._split and self._front[(EMBED, "chat")])
 
     def take_preempted(self):
-        """Whether a lease gave way to a conversation since the last call. The queue asks such an item again."""
+        """Whether a lease gave way to a conversation, or ended with the built-in check, since the last call. The
+        queue asks such an item again."""
         with self._state:
             found, self._was_preempted = self._was_preempted, False
             return found
@@ -1123,9 +1150,10 @@ class ModelRuntime:
                 if self._lease is not None or chat or monotonic() < self._chat_until:
                     raise FrontBusy()
             else:
-                # The conversation comes first. With little memory even the first answers give way; the
-                # embedding model shares the memory of a lease that has reached Qwen.
-                takes = (self._background_qwen or self._split) if role == RECHECK else (self._split and not self._background_qwen)
+                # The conversation comes first. With little memory even the first answers give way, and with any
+                # their built-in check does; the embedding model shares the memory of a lease that has reached Qwen.
+                takes = ((self._background_qwen or self._split or self._checking) if role == RECHECK
+                         else self._split and not self._background_qwen)
                 if self._lease is not None and self._preempted is not self._lease and takes:
                     self._preempted, self._was_preempted = self._lease, True
                     if role == RECHECK:

@@ -132,9 +132,8 @@ def cross_books(notes):
 
 
 def test_the_serial_a_receipt_names_for_this_time_pairs_not_the_original(client, make_case):
-    """Item 5: each receipt names the original payment and, for this time, the other one. Since v20 the
-    summaries are no positive evidence and the coded receipts' notes, unlike the payments' empty ones, are
-    no proof of one transfer (text gate): four records of 20.00 and four bookends: 8, 86.00, one dot."""
+    """Item 5: each receipt names the original payment and, for this time, the other one. A summary
+    is no evidence for a pair or against one: four records of 20.00 and four bookends: 8, 86.00, one dot."""
     cid = make_case("SYN original and this time")
     for item in cross_books(["原付款行交易流水号 SYN-P001；本次付款行交易流水号 SYN-P002",
                              "原付款行交易流水号 SYN-P002；本次付款行交易流水号 SYN-P001"]):
@@ -368,8 +367,8 @@ def test_another_ledgers_record_in_the_window_leaves_a_run_unproven(client, make
     ("订单号 PAY-0001 共 2 期", "订单号 PAY-0001"),
 ])
 def test_words_after_di_are_no_ordinals(client, make_case, payer_note, payee_note):
-    """第三方, 第一医院 and 共 2 期 name no instalment, but since v20 two coded summaries that differ in any
-    character are no proof of one transfer (text gate): two records of 20.00, one dot."""
+    """第三方, 第一医院 and 共 2 期 name no instalment, and no summary is evidence:
+    with nothing closing the ledgers, two records of 20.00, one dot."""
     cid = make_case("SYN no ordinal")
     register(client, cid, book("a.csv", [row("10:00:00", A, B, "借", 20, "", "SYN-P1", payer_note)]))
     register(client, cid, book("b.csv", [row("10:00:05", B, A, "贷", 20, "", "SYN-R1", payee_note)]))

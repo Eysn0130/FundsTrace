@@ -30,7 +30,7 @@ from pathlib import Path
 import duckdb
 
 from .. import db, duckdb_engine, funds_projection, table_import, table_time_formats, time_precision
-from . import case_database_check as check, case_money_guard, import_row_clock
+from . import canvas_sums, case_database_check as check, case_money_guard, import_row_clock
 
 TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_members")
 
@@ -454,6 +454,7 @@ def _load(connection, case_id):
         standing = db.q_raw("select count(*) n from effective_flows where case_id=?", [case_id])[0]["n"]
         _copy(connection, "main_marks", _MAIN_SQL, [case_id])
         _copy(connection, "pairs_known", _PAIRS_SQL, [case_id])
+        canvas_sums.load(connection, case_id, _insert)
     copied = connection.execute("select count(*) from ledger_rows").fetchone()[0]
     if copied != standing:
         raise SnapshotError("ledger_incomplete", f"本案生效流水 {standing} 条，其中 {standing - copied} 条找不到所依的原始记录，"

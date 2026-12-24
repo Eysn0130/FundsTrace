@@ -311,8 +311,11 @@ test('a group dialog from a previous canvas generation cannot mutate the current
 async function startPlayback(h) {
   const opening = h.api.execute('timePlayback'); h.respond(h.calls.length - 1); await opening;
   const start = h.element('investigationStartPlayback').click(); await flush();
+  // The window is read once for its frames.
+  assert.equal(h.calls.at(-1).path, '/api/canvas/investigation/playback');
   h.respond(h.calls.length - 1); await flush();
   // The first cumulative frame keeps the window, adds its timeline point and has its own request.
+  assert.equal(h.calls.at(-1).path, '/api/canvas/investigation/frame');
   assert.equal(h.calls.at(-1).body.until, time1, JSON.stringify({calls:h.calls.map(call=>call.body),status:h.element('investigationStatus').textContent,toasts:h.toasts})); h.respond(h.calls.length - 1); await start; await flush();
   assert.equal(h.api.exportWindow().until, time1); assert.equal(h.api.exportWindow().preview, true);
 }
@@ -383,6 +386,15 @@ test('playback controls preserve saved scope and wait for layout, history and no
   await h.element('investigationKeep').click();
   assert.equal(h.state.presentation.timeWindow.end, time2); assert.equal(h.api.exportWindow().preview, false);
   assert.equal(h.commands.length, 1, 'only applying the playback window enters display history');
+});
+
+test('dragging the progress slider reads the frame it was dropped on', async () => {
+  const h = fixture(); await startPlayback(h);
+  const count = h.calls.length, seek = h.element('investigationSeek');
+  assert.equal(seek.value, '0'); seek.value = '1'; await seek.dispatch('change'); await flush();
+  assert.equal(h.calls.length, count + 1); assert.equal(h.calls[count].body.until, time2);
+  h.respond(count, projection('0.02')); await flush();
+  assert.equal(h.api.exportWindow().until, time2); assert.equal(seek.value, '1');
 });
 
 test('playback frames never request a fit or consume a saved-canvas opening fit', async () => {
