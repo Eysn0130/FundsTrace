@@ -633,7 +633,8 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
     with none of the account's own records, that may stand between ``low`` and ``high`` (the anchor's clocks;
     None: no bound, the own ledger gives none there). Each record is read at what it states: its second
     (two ledgers' clocks may differ by _SKEW), its whole day when it states only its date, any zone when its
-    clock basis is not the anchor's, anywhere when it states no time. With ``amount``, only that amount."""
+    clock basis is not the anchor's, anywhere when it states no time. With ``amount``, only that amount.
+    A move inside the account whose way nothing states counts as one: it may have taken money out or put it back."""
     zoned = anchor.get("trade_time_utc") is not None
     if others is None:
         rows = _other_ledger_rows(case_id, account, anchor, low, high, shown, amount)
@@ -643,10 +644,22 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
         late = "9999-12-31" if high is None else _shift(high, timedelta(days=2)).date().isoformat()
         rows = [row for row in others if row["id"] not in shown and (row["stamp"] is None or early <= row["stamp"][:10] <= late) and
                 (amount is None or row["amount"] is not None and Decimal(row["amount"]) == Decimal(str(amount)))]
+    rows = [*rows, *(row for row in _unsettled_moves(case_id, account, anchor.get("currency") or "")
+                     if amount is None or row["amount"] is not None and Decimal(row["amount"]) == Decimal(str(amount)))]
     if any(row["stamp"] is None for row in rows) or _untimed(case_id, account, anchor.get("currency") or "", amount):
         return True
     return any((high is None or first <= high) and (low is None or last >= low)
                for _, first, last in _opposing_spans(case_id, rows, zoned))
+
+
+def _unsettled_moves(case_id, account, currency):
+    """The moves inside the account that state no way (own_transfers): neither end names the account."""
+    def read():
+        if not db.q_raw("select 1 from own_transfers where case_id=? and direction='unknown' limit 1", [case_id]):
+            return []
+        return db.q_raw(f"""select f.id,f.trade_time_utc,cast({transaction_time.sql_clock("f")} as varchar) stamp,f.amount,f.currency
+            from {_flows(case_id, account)} f where f.case_id=? and f.self_account=? and f.own_transfer='unknown'""", [case_id, account])
+    return [row for row in _once(("unsettled", case_id, account), read) if (row["currency"] or "") == currency]
 
 
 def _opposing_spans(case_id, rows, zoned):
@@ -673,7 +686,8 @@ def group_competition(case_id, account, observations):
     dated, minutes = _dated(case_id, observations), _minutes(case_id, observations)
     spans = {str(row["id"]): _clock_span(row, dated, minutes) for row in observations}
     low, high = min(x for x, _ in spans.values()), max(y for _, y in spans.values())
-    rows = _other_ledger_rows(case_id, account, anchor, low, high, [], None)
+    rows = [*_other_ledger_rows(case_id, account, anchor, low, high, [], None),
+            *_unsettled_moves(case_id, account, anchor.get("currency") or "")]
     unknown = any(row["stamp"] is None for row in rows) or _untimed(case_id, account, anchor["currency"])
     timed = [row for row in rows if row["stamp"] is not None]
     return spans, list(_opposing_spans(case_id, timed, anchor.get("trade_time_utc") is not None)), unknown
@@ -742,8 +756,7 @@ def _retained_until(ledger, anchor_span):
         return None
     end = debit["_clock"]
     # A transfer to the account's own number is a debit too; at the very time of the next one it takes nothing before it.
-    # One inside the account whose way nothing states may be a debit.
-    if any(row["payer_account"] == account or row["own_transfer"] == "unknown" for row in own[first:bisect_left(clocks, end)]):
+    if any(row["payer_account"] == account for row in own[first:bisect_left(clocks, end)]):
         return None
     rows = own[first:bisect_right(clocks, end)]
     written = next((row["trade_time"] for row in rows if row["id"] == anchor["id"]), None)
@@ -781,7 +794,7 @@ def _retained_until(ledger, anchor_span):
 def _own_ledger(case_id, account, currency):
     """The account's own timed records in this currency, in the order of their clocks: (clocks, records)."""
     clock = transaction_time.sql_clock()
-    rows = db.q_raw(f"""select id,payer_account,payee_account,own_transfer,balance,trade_time,trade_time_utc,trade_time_original,{clock} _clock
+    rows = db.q_raw(f"""select id,payer_account,payee_account,balance,trade_time,trade_time_utc,trade_time_original,{clock} _clock
         from {_flows(case_id, account)} where case_id=? and self_account=? and currency=? and {clock} is not null order by _clock,id""",
                     [case_id, account, currency])
     return [row["_clock"] for row in rows], rows
