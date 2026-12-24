@@ -47,14 +47,18 @@ def test_user_and_startup_rebuild_entries_take_case_headroom():
 
 def test_no_operation_borrows_for_a_whole_case_and_then_opens_a_plain_transaction():
     """Whatever borrows for a rebuild takes its transaction from ``case_transaction``, the review queue included."""
-    import re
+    import ast
     from pathlib import Path
 
     found = []
     for path in Path(db.__file__).parent.rglob("*.py"):
-        for with_ in re.findall(r"^ *with [^\n]*case_headroom\((?:[^\n]*\n)*?[^\n]*:\n", path.read_text(encoding="utf-8"), re.M):
-            found.append(path.name)
-            assert "db.case_transaction(" in with_ and "db.transaction()" not in with_, (path, with_)
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.With):
+                entered = [ast.unparse(item.context_expr) for item in node.items]
+                if any("case_headroom(" in item for item in entered):
+                    found.append(path.name)
+                    assert any("case_transaction(" in item for item in entered), (path, entered)
+                    assert not any("db.transaction()" in item for item in entered), (path, entered)
     assert len(found) == 7
 
 
@@ -65,6 +69,7 @@ LARGE_CASE = ("1", {"join_order", "build_side_probe_side"})
 def policies(database, monkeypatch):
     """(threads, optimizers off) at each rebuild of the two-ledger pairs."""
     seen, rebuild = [], mirror_pairs.rebuild
+    monkeypatch.setattr(db.write_resources, "idle_cpus", lambda: 4)  # an import takes no more threads than are idle
 
     def spy(case_id):
         threads, off = db.con().execute(
@@ -103,16 +108,50 @@ def test_a_large_cases_rebuild_runs_as_an_imports_does(client, make_case, monkey
     assert policies
     if large or operation == "pairs_policy":
         assert policies == [LARGE_CASE] * len(policies)
-    elif operation != "withdrawal":
-        assert policies == [(resting, set())] * len(policies)
+    else:
+        assert policies == [(resting, LARGE_CASE[1] if operation == "withdrawal" else set())] * len(policies)
     assert db.con().execute("select current_setting('threads')::varchar").fetchone()[0] == resting
 
 
-@pytest.mark.parametrize("busy", [True, False])
-def test_a_large_withdrawal_waits_a_while_for_a_reader_and_then_goes_on(client, make_case, monkeypatch, policies, busy):
+@pytest.mark.parametrize("records,borrowed,alone", [(300_000, True, False), (300_000, False, True), (1_000_000, True, True)])
+def test_a_case_is_large_against_the_budget_the_operation_holds(database, make_case, monkeypatch, records, borrowed, alone):
+    """1.4 GiB of records: too many for the resting 1 GiB, not for the 4 GiB lent."""
+    from contextlib import nullcontext
+
+    GiB = 1024**3
+    cid = make_case("Synthetic budget in force")
+    db._set_memory_limit(db.con(), GiB)
+    monkeypatch.setattr(db, "_engine_memory", int(16 * GiB * 0.8))
+    monkeypatch.setattr(db.write_resources, "available_bytes", lambda: 8 * GiB)
+    monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: records)
+    with db.case_headroom("pair_decision", cid, relieve=False) if borrowed else nullcontext(), db.case_transaction(cid):
+        threads = db.con().execute("select current_setting('threads')::varchar").fetchone()[0]
+    assert (threads == "1") is alone
+
+
+@pytest.mark.parametrize("large", [True, False])
+def test_a_large_cases_revert_runs_as_an_imports_does(database, make_case, monkeypatch, large):
+    cid, seen, row = make_case("Synthetic large revert"), [], upgrade_reread._row
+
+    def spy(case_id):
+        seen.append(db.con().execute("select current_setting('threads')::varchar").fetchone()[0])
+        return row(case_id)
+
+    monkeypatch.setattr(upgrade_reread, "_row", spy)
+    monkeypatch.setattr(db.write_resources, "idle_cpus", lambda: 4)
+    if large:
+        monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: 10**7)
+    with pytest.raises(upgrade_reread.ServiceError):
+        upgrade_reread.revert(cid, expected_revision="SYN")
+    assert (seen[0] == "1") is large
+
+
+@pytest.mark.parametrize("large,busy", [(True, True), (True, False), (False, True), (False, False)])
+def test_a_large_withdrawal_waits_a_while_for_a_reader_and_then_goes_on(client, make_case, monkeypatch, policies, large, busy):
     """A reader that ends lets it take the settings a large case needs; one that does not never stops it."""
     cid, sources = setup(client, make_case, "Synthetic large withdrawal", ["2026-01-02 10:00:00"], [LATER])
-    monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: 10**7)
+    if large:
+        monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: 10**7)
     waited, admission = [], db._read_admission
 
     class Admission:
@@ -132,8 +171,10 @@ def test_a_large_withdrawal_waits_a_while_for_a_reader_and_then_goes_on(client, 
     policies.clear()
     monkeypatch.setattr(db, "_read_admission", Admission())
     assert withdraw(client, cid, sources[0]) == 200
-    assert waited == [30] and policies
-    assert (policies[0] == LARGE_CASE) is not busy
+    assert waited == [30 if large else 0] and policies
+    # The planner's order is left out of every import; one thread only of a large one.
+    assert policies[0][1] == (set() if busy else LARGE_CASE[1])
+    assert (policies[0][0] == "1") is (large and not busy)
 
 
 

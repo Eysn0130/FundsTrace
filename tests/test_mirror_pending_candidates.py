@@ -59,6 +59,19 @@ def test_the_candidates_of_two_own_ledgers_are_read_as_before(client, make_case)
             row["id"] for row in rows[1:]]
 
 
+def test_a_name_links_a_record_only_to_the_one_account_that_bears_it(client, make_case):
+    """A pays two cards, one bearing the name of two own accounts and one no name: neither has a receipt to be linked to."""
+    cid = make_case("Synthetic candidates by name")
+    register(client, cid, _ledger("SYN-A.csv", [
+        "2026-03-04 12:00:00,SYN-A-0001,SYN甲,SYN-CARD-9,SYN丙,借,30.00",
+        "2026-03-05 12:00:00,SYN-A-0001,SYN甲,SYN-CARD-8,,借,40.00",
+        "2026-03-06 12:00:00,SYN-A-0001,SYN甲,SYN-A-0001,SYN甲,借,30.00"]))
+    for own, name, amount in (("SYN-C-0003", "SYN丙", "30.00"), ("SYN-D-0004", " SYN丙 ", "30.00"), ("SYN-E-0005", "", "40.00")):
+        register(client, cid, _ledger(own + ".csv", [f"2026-03-04 12:00:10,{own},{name},SYN-A-0001,SYN甲,贷,{amount}"]))
+    with db.transaction():
+        assert mirror_pairs._pending_candidates(int(cid), set()) == []
+
+
 def test_crossing_proofs_reopen_both_pairs_without_rereading_the_books(client, make_case, monkeypatch):
     from test_mirror_second_review import A, B, Z, book, row, state
 
