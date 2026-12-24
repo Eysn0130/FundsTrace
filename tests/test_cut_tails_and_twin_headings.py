@@ -868,7 +868,8 @@ def test_an_earlier_reading_reads_as_it_did():
     ids=["A", "A whole", "C", "D", "E", "short tab"])
 def test_an_upgrade_books_what_was_left_out_and_reverts(client, database, make_case, monkeypatch, content, before, money):
     with monkeypatch.context() as former:
-        former.setattr(table_structure_reading, "cut_tails_and_twin_headings", lambda: False)
+        for reading in ("cut_tails_and_twin_headings", "exported_codes"):
+            former.setattr(table_structure_reading, reading, lambda: False)
         summary, case, view = read(client, make_case, content)
         assert summary["accepted"] == before
         assert len(booked(client, case, view)) == before
