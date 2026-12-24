@@ -24,21 +24,54 @@ def _plain_accounts(case_id):
         for key, field in (("own_heading", "self_account"), ("other_heading", "counter_account")))]
 
 
-# What a bank prints for its own product where a holder's name goes. An organisation may bear such a word in its name.
-_PRODUCT = re.compile(r"定期|活期|存款|存单|存折|一本通|零存整取|整存|存本取息|理财|大额存|子账户")
-_ORGANISATION = re.compile(r"公司|银行|合作社|联社|中心|事务所|基金会|协会|学校|[店厂部社行院]$")
+# What a bank prints for its own product where a holder's name goes, and the words such a line adds to it.
+_PRODUCT = "通知存款|结构性存款|大额存单|定期一本通|活期一本通|一本通|零存整取|整存整取|整存零取|存本取息|定期|活期|存款|存单|存折|理财|子账[户号]"
+_PRODUCT_LINE = re.compile(rf"(?:{_PRODUCT}|账[户号]|产品|储蓄|个人|人民币|本金|利息|智能|协定|约定|自动|到期|[存转][入出]|支取|购买|申购|赎回|转存"
+                           r"|开户|销户|[0-9一二三四五六七八九十个年月日天期号]|[-_/·,，:：])+")
+# The holder himself, or no holder, in words.
+_NOBODY = re.compile(r"本人(?:账[户号])?|自己|现金")
+
+
+def _clear_ends(name):
+    """What a name shows before its first and after its last masked character."""
+    return name[:name.index("*")], name[name.rindex("*") + 1:]
+
+
+def _apart(one, other):
+    """Whether two stated names are two holders'."""
+    if account_identity.names_apart({one}, {other}):
+        return True
+    (one, _), (other, _) = account_identity.holder(one), account_identity.holder(other)
+    if "*" not in one or "*" not in other:
+        return False
+    (head, tail), (start, end) = _clear_ends(one), _clear_ends(other)
+    return (not (head.startswith(start) or start.startswith(head))
+            or not (tail.endswith(end) or end.endswith(tail)))
 
 
 def _one_holder(names):
     """Whether the names stated for one number name a holder, and none names another.
 
-    A blank, a placeholder and a product name state no holder. Two writings of
-    one name (width, spaces, a masked part, a note in brackets) are one.
+    A blank, a placeholder and a product's own name, whole, state no holder;
+    a name with such a word in it is a name. Two writings of one name (width,
+    spaces, a masked part, a note in brackets) are one.
     """
-    held = [name for name in sorted(names) if counterparty.given(name, name=True)
-            and not (_PRODUCT.search(name) and not _ORGANISATION.search(name))]
-    return bool(held) and not any(account_identity.names_apart({one}, {other})
-                                  for at, one in enumerate(held) for other in held[:at])
+    held = []
+    for name in sorted(names):
+        written = account_identity.holder(name)[0]
+        if (counterparty.given(name, name=True) and written.strip("*") and not _PRODUCT_LINE.fullmatch(written)
+                and not _NOBODY.fullmatch(written)):
+            held.append(name)
+    return bool(held) and not any(_apart(one, other) for at, one in enumerate(held) for other in held[:at])
+
+
+def _declared_names(case_id, numbers):
+    """{(number, name)} the account tables of the case declare for these numbers."""
+    return {(row["number"], row["name"].strip()) for row in db.q_raw("""select said->>'$.account' number,said->>'$.name' as name
+        from (select json_extract_string(r.details_json,'$.resolution_evidence')::json said from import_records r
+              join evidence_sources b on b.case_id=r.case_id and b.source_id=r.source_id and b.active
+              where r.case_id=? and r.disposition='auxiliary' and contains(r.details_json,'"resolution_evidence"'))
+        where said->>'$.role'='account' and said->>'$.account' in (select unnest(?::varchar[]))""", [case_id, sorted(numbers)]) if row["name"]}
 
 
 def reciprocal_books(case_id):
@@ -92,8 +125,8 @@ def ledger_claims(case_id):
         select distinct own_number raw from lines where coalesce(own_number,'')<>''
     ), mentions as (
         -- The name at the other end of a move inside one account is its product's, or anyone's: it is set aside.
-        select id,typed,p raw,payer_account node,trim(payer_name) stated,'payer' side,p=q or payer_account=payee_account inside from lines
-        union all select id,typed,q,payee_account,trim(payee_name),'payee',p=q or payer_account=payee_account from lines
+        select id,typed,p raw,payer_account node,trim(payer_name) stated,'payer' side,coalesce(p=q,false) or coalesce(payer_account=payee_account,false) inside from lines
+        union all select id,typed,q,payee_account,trim(payee_name),'payee',coalesce(p=q,false) or coalesce(payer_account=payee_account,false) from lines
         union all select id,typed,own_number,self_account,trim(self_name),'self',false from lines
     ), plain as (
         select flow_id from flow_sources where case_id=?
@@ -122,6 +155,9 @@ def ledger_claims(case_id):
     # Declarations without transactions also count against uniqueness.
     names = {row["raw"]: set(row["stated"] or ()) for row in rows}
     aside = {row["raw"]: set(row["aside"] or ()) - names[row["raw"]] for row in rows}
+    if any(aside.values()):
+        for number, name in _declared_names(case_id, [number for number, found in aside.items() if found]):
+            aside[number].discard(name)
     blocked = set()
     for number, stated in names.items():
         key = account_keys.spelling_key(number)

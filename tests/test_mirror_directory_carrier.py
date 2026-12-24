@@ -120,7 +120,8 @@ def test_reciprocal_books_keep_each_edge_and_its_own_physical_rows(client, make_
         assert_unresolved_funds(view["funds"], 2, [("CNY", "100.01"), ("USD", "0.07")])
 
 
-@pytest.mark.parametrize("variant", ["different_name", "other_account", "nobody_named", "no_serial", "unclosed", "masked_x"])
+@pytest.mark.parametrize("variant", ["different_name", "other_partnership", "other_beside_a_product", "other_masked", "declared_name",
+                                     "other_account", "nobody_named", "no_serial", "unclosed", "masked_x"])
 def test_a_shared_number_or_name_alone_does_not_bridge_two_books(client, make_case, variant):
     from test_ledger_mirror_pairs import counted, track_all
 
@@ -128,6 +129,11 @@ def test_a_shared_number_or_name_alone_does_not_bridge_two_books(client, make_ca
     a, b = PAY + ",,", RECEIVE + ",,"
     if variant == "different_name":
         b = b.replace("甲", "丙")
+    elif variant.startswith("other_") and variant != "other_account":
+        # Every other name is one, though a product's word stands in it or a part of it is masked.
+        ours, theirs = {"other_partnership": ("甲", "合成财富理财合伙企业（有限合伙）"), "other_beside_a_product": ("甲", "丙活期"),
+                        "other_masked": ("甲*", "丙*")}[variant]
+        a, b = a.replace("甲", ours), b.replace("甲", theirs)
     elif variant == "other_account":
         b = b.replace("SYN-A-0001", "SYN-A-0004")
     elif variant == "nobody_named":
@@ -138,9 +144,19 @@ def test_a_shared_number_or_name_alone_does_not_bridge_two_books(client, make_ca
         b = b.replace("SYN-XFER-001", "SYN-LOCAL-002")
     elif variant == "unclosed":
         a, b = a.replace("SYN-XFER-001", ""), b.replace("SYN-XFER-001", "")
-    _folder(client, cid, _book("payer.csv", a))
-    _folder(client, cid, _book("payee.csv", b))
+    if variant == "declared_name":
+        # The account table names another holder of A, and so does the product's place on a move inside A.
+        from test_feedback_parser import table
+        from test_folder_evidence import account, accepted
+        accepted(client, cid, [("syn/账户.csv", table("account", [account("SYN-A-0001", "", bank="", **{"账户开户名称": "丙"})]))], scope_bank=None)
+        a = a + "\n2026-01-09 10:00:00,SYN-A-0001,甲,SYN-A-0001,丙,借,0.01,CNY,SYN-IN-1,,"
+        a = a.replace("0.01,CNY,SYN-IN-1", "3.00,CNY,SYN-IN-1")
+    _folder(client, cid, _settled("payer.csv", *a.split("\n")) if variant != "no_serial" and variant != "unclosed" else _book("payer.csv", a))
+    _folder(client, cid, _settled("payee.csv", b) if variant != "no_serial" and variant != "unclosed" else _book("payee.csv", b))
     track_all(client, cid)
+    if variant == "declared_name":
+        assert counted(client, cid) == (3, [{"currency": "CNY", "amount": "203.02"}], 0)
+        return
     assert counted(client, cid) == (2, [{"currency": "CNY", "amount": "200.02"}], 0)
     graph = _graph(client, cid)
     assert sorted((edge["cnt"], edge["total"]) for edge in graph["edges"]) == [(1, "100.01")] * 2
