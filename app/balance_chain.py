@@ -788,9 +788,11 @@ def owed_ledgers(case_id, *, account_claims=None, same_side=None):
     A source names the book a credit card or other liability ledger (``source_book_kind``), and every record of the
     ledger, from all its sources and in the order of the written times, joins the next when a payment out raises
     the balance and a receipt lowers it. The name alone proves nothing: many such books write the balance as money
-    held, a debt being negative. Nor do the balances alone. A ledger that could join as money held too, two records
-    alike in time, amount, direction and balance, a gap, a record without a time, balance or direction, or a balance a statement says is no book balance leaves the
-    ledger out, and it is read as before."""
+    held, a debt being negative. Nor do the balances alone. Left out, and read as before, is a ledger
+
+    - that could be money held too, whole or with one record missing;
+    - with a gap, or with two records alike in time, amount, direction and balance;
+    - with a record without a time, balance or direction, or a balance a statement says is no book balance."""
     from . import db
     named = {(row["account"], row["currency"]) for row in db.q_raw(f"""with marked as (
             select s.flow_id from import_records r
@@ -815,12 +817,13 @@ def owed_ledgers(case_id, *, account_claims=None, same_side=None):
         if len({(row.start, row.end, row.moves, row.balance) for row in posted}) < len(posted):
             return False  # one record printed twice, or two: the balances cannot say
 
-        def may_join(sign):
-            """In whatever order, each balance a record starts from is one another left, but for the first."""
+        def loose(sign):
+            """How many records start, in whatever order, from a balance no other left: one, the first, if all join."""
             started = Counter(row.balance - sign * row.moves[0] for row in posted)
-            return (started - Counter(row.balance for row in posted)).total() <= 1
-        # Where money held may join too, even in an order the clocks rule out, the writing is not told.
-        if may_join(1) or not may_join(-1):
+            return (started - Counter(row.balance for row in posted)).total()
+        # Money held that lacks one record has two. Where it may join so, even in an order the clocks rule out, the
+        # writing is not told: a few round amounts with one of them missing can join as a debt by chance.
+        if loose(1) <= 2 or loose(-1) > 1:
             return False
         ledger = ledger_sequences.rebuild(posted, liability=True)
         return len(ledger.stretches) == 1 and all(

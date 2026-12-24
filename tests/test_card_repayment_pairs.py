@@ -129,6 +129,20 @@ def test_a_book_with_one_row_printed_twice_names_no_writing(client, make_case, b
     assert balance_chain.owed_ledgers(case_id) == frozenset()
 
 
+@pytest.mark.parametrize("rows", [
+    [("2026-01-10 11:00:00", "进", 300, -600), ("2026-01-12 10:00:00", "进", 200, -800)],
+    [("2026-01-10", "出", 200, -200), ("2026-01-10", "出", 200, -400), ("2026-01-11", "进", 100, -300),
+     ("2026-01-12", "进", 100, -400)]])
+def test_money_held_that_lacks_one_record_is_not_a_debt(client, make_case, rows):
+    """A payment of 400, then of 200, is missing before the last row; read as a debt what is left joins."""
+    headers = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", "摘要", "余额"]
+    lines = [[when, CARD, OTHER, way, f"{amount}.00", "CNY", "退款" if way == "进" else "消费", f"{balance}.00"]
+             for when, way, amount, balance in rows]
+    case_id = make_case(f"缺一行 {len(rows)}")
+    register(client, case_id, ("card.csv", _csv(["信用卡账单（合成）"] + [""] * 7, [headers, *lines])))
+    assert balance_chain.owed_ledgers(case_id) == frozenset()
+
+
 @pytest.mark.parametrize("broken", ["a row is missing", "two writings", "no such name"])
 def test_a_book_that_does_not_prove_its_writing_vouches_for_nothing(client, make_case, broken):
     """The debt reading needs the name and the whole ledger. Each repayment waits as before, counted in both books."""
