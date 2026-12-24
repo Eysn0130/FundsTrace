@@ -6,7 +6,7 @@ import json
 import pytest
 
 from app import db, mirror_pairs
-from app.services.decisions import calibration, card_queue, evidence_pair, pair_assessed, pair_group, queue, registry
+from app.services.decisions import calibration, card_queue, evidence_pair, pair_assessed, pair_books, pair_group, queue, registry
 from test_cross_source_support import cold_reopen, register, withdraw
 from test_mirror_pending_groups import decide, name_pairs
 from test_mirror_second_review import A, B, HEAD, Z, book, row, state
@@ -502,7 +502,8 @@ def test_competition_lists_every_posting_an_independent_search_finds(client, mak
     cid, anchor, peer = _books(client, make_case, received=extra)
     rows = {r["id"]: r for r in db.q_raw("select * from effective_flows where case_id=?", [cid])}
     pair = rows[anchor], rows[peer]
-    found = {rival.flow_id: rival.why for rival in pair_assessed.competition(cid, pair)}
+    books = pair_books.Books(pair_books.Case(cid, [(anchor, peer)]), [(anchor, peer)])
+    found = {rival.flow_id: rival.why for rival in pair_assessed.competition(books, pair)}
     expected = {key: "names_another" if C in (r["payer_account"], r["payee_account"]) else None
                 for key, r in rows.items() if key not in (anchor, peer) and r["amount"] == 43
                 and any(r["self_account"] == own["self_account"]
