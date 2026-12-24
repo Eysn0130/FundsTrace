@@ -498,52 +498,78 @@ def install_visible_view(connection, projection_sql):
 
 
 def open_currency_twins_sql(case=None):
-    """(case_id, flow_id, kept_id): a posting whose currency nobody can read (01) that another original of the case
-    prints with its currency named: one posting, read as the original that names it.
+    """(case_id, flow_id, kept_id, currency): the prints of one posting of which some write a currency nobody can
+    read (01) and another original names it. The one read first is kept, so that what the user drew or judged of it
+    stands, and reads the currency named; the others are not counted.
 
-    The same own account, transaction number, moment, amount, balance and way, out of no common original, and a
-    number or a clock to tell it by: two accounts of one number may open with the same sum on one day. Several alike
-    are matched one to one, and nothing is where the others name two currencies. Read from the records as they
-    stand, whichever came first, so that withdrawing the one that names it brings the other back."""
+    The same own account, moment, amount, balance and way, out of no common original, and a transaction number or a
+    clock to tell it by: two accounts of one number may open with the same sum on one day. One without a number is
+    one with a number where nothing else is alike. Several alike in one original are matched one to one with
+    another's, and nothing is where the others name two currencies. Read from the records as they stand, so that
+    withdrawing one gives the others back."""
     from .principal_ledger import KNOWN_CURRENCIES
     known = "(" + ",".join(f"'{name}'" for name in KNOWN_CURRENCIES) + ")"
-    chosen = f"and case_id={case}" if case is not None else ""
-    facts = ("case_id,self_account own,coalesce(trade_no,'') number,coalesce(trade_time_utc,trade_time) moment,trade_time_utc is not null zoned,"
-             "amount,balance,self_account=payer_account paid")
-    keys = "case_id,own,number,moment,zoned,amount,balance,paid"
+    chosen = f"and f.case_id={case}" if case is not None else ""
+    facts = ("coalesce(trade_time_utc,trade_time) moment,trade_time_utc is not null zoned,amount,balance,"
+             "f.self_account=f.payer_account paid,coalesce(trade_no,'') number,"
+             "trade_time<>date_trunc('day',trade_time) clocked")
+    keys = "case_id,own,moment,zoned,amount,balance,paid"
+    spelled = "left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account"
+    # The original of each comes by its own flow, never by source: every record of one would meet every record of it.
+    placed = f"""select *,row_number() over (partition by {keys},number,named,origin order by id) nth,
+            count(*) over (partition by {keys},named,origin)=1 alone
+          from (select p.*,(select min(o.source_id) from flow_sources o where o.case_id=p.case_id and o.flow_id=p.id) origin"""
     return f"""
         with open_prints as materialized (
-          select *,row_number() over (partition by {keys} order by id) nth from (select id,{facts} from flows
-            where upper(trim(coalesce(currency,''))) not in {known} and trim(coalesce(currency,''))<>'' and amount>0
-              and balance is not null and coalesce(self_account,'')<>'' and trade_time is not null
-              and (coalesce(trade_no,'')<>'' or trade_time<>date_trunc('day',trade_time)) {chosen})
+          {placed} from (select f.case_id,f.id,coalesce(s.account,f.self_account) own,'' named,{facts} from flows f {spelled}
+            where upper(trim(coalesce(f.currency,''))) not in {known} and trim(coalesce(f.currency,''))<>'' and amount>0
+              and balance is not null and coalesce(f.self_account,'')<>'' and trade_time is not null
+              and (coalesce(trade_no,'')<>'' or trade_time<>date_trunc('day',trade_time)) {chosen}) p)
         ), named_prints as materialized (
-          select n.*,row_number() over (partition by {keys},currency order by id) nth from (select id,currency,{facts} from flows
-            where currency in {known} and exists (select 1 from open_prints) {chosen}) n
-          semi join open_prints o using({keys})
+          {placed} from (select f.case_id,f.id,coalesce(s.account,f.self_account) own,f.currency named,{facts} from flows f {spelled}
+            where f.currency in {known} and exists (select 1 from open_prints) {chosen}) p
+            semi join open_prints w using({keys}))
         ), print_pairs as materialized (
-          select o.case_id,o.id flow_id,n.id kept_id,n.currency from open_prints o join named_prints n using({keys},nth)
+          select o.case_id,o.id flow_id,n.id named_id,n.named currency from open_prints o join named_prints n using({keys})
+          where o.number=n.number and o.nth=n.nth
+            or (o.number='')<>(n.number='') and o.clocked and o.alone and n.alone
         ), print_origins as materialized (
-          -- Each side by its own flow first: joined by source, every record of one would meet every record of it.
-          select p.case_id,p.flow_id,p.kept_id,a.source_id from print_pairs p
+          select p.case_id,p.flow_id,p.named_id,a.source_id from print_pairs p
           join flow_sources a on a.case_id=p.case_id and a.flow_id=p.flow_id
         ), one_original as materialized (
-          select distinct p.case_id,p.flow_id,p.kept_id from print_origins p
-          join flow_sources b on b.case_id=p.case_id and b.flow_id=p.kept_id and b.source_id=p.source_id
+          select distinct p.case_id,p.flow_id,p.named_id from print_origins p
+          join flow_sources b on b.case_id=p.case_id and b.flow_id=p.named_id and b.source_id=p.source_id
+        ), one_posting as materialized (
+          select case_id,flow_id,min(named_id) named_id,min(currency) currency from print_pairs p
+          anti join one_original s using(case_id,flow_id,named_id)
+          group by case_id,flow_id having count(distinct currency)=1
+        ), its_prints as materialized (
+          select case_id,named_id,flow_id,currency from one_posting
+          union select case_id,named_id,named_id,currency from one_posting
         )
-        select case_id,flow_id,min(kept_id) kept_id from print_pairs p
-        anti join one_original s using(case_id,flow_id,kept_id)
-        group by case_id,flow_id having count(distinct currency)=1"""
+        select case_id,flow_id,min(flow_id) over (partition by case_id,named_id) kept_id,currency from its_prints"""
 
 
-def source_visible_sql(flows="flows", ledger="source_ledger_index", effective="source_effective_flows"):
+def settled_flows_sql(case_id):
+    """The records of a case for a reader of ``flows`` itself: each posting once, in the currency an original names."""
+    from .principal_ledger import KNOWN_CURRENCIES
+    if not db.q_raw("""select 1 from flows where case_id=? and trim(coalesce(currency,''))<>''
+            and upper(trim(currency)) not in (select unnest(?::varchar[])) limit 1""", [case_id, list(KNOWN_CURRENCIES)]):
+        return "flows"
+    return f"""(select f.* replace(coalesce(twin.currency,f.currency) as currency) from flows f
+        left join ({open_currency_twins_sql(int(case_id))}) twin on twin.case_id=f.case_id and twin.flow_id=f.id
+        where f.case_id={int(case_id)} and (twin.flow_id is null or twin.flow_id=twin.kept_id))"""
+
+
+def source_visible_sql(flows="flows", ledger="source_ledger_index", effective="source_effective_flows", case=None):
     # The own card is the one the projection reads anyway (self_source_card, with_counter_sql);
     # joined here too, every reader of either view would derive it twice.
     return f"""
-        select f.*,coalesce(l.counter_account,'') source_counter_account,
+        select f.* replace(coalesce(twin.currency,f.currency) as currency),coalesce(l.counter_account,'') source_counter_account,
             coalesce(l.counter_name,'') source_counter_name,coalesce(l.counter_bank,'') source_counter_bank,
             ''::varchar source_own_card
         from {flows} f left join {ledger} l on l.case_id=f.case_id and l.flow_id=f.id
+        left join ({open_currency_twins_sql(case)}) twin on twin.case_id=f.case_id and twin.flow_id=f.id and twin.flow_id=twin.kept_id
         where l.flow_id is not null or exists (
             select 1 from {effective} a where a.case_id=f.case_id and a.id=f.id)"""
 

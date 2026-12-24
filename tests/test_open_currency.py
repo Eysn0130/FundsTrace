@@ -257,7 +257,8 @@ def test_signed_amounts_of_two_currencies_in_one_table_all_count(client, make_ca
 
 
 @pytest.mark.parametrize("booked,code,expected", [
-    (None, "01", "01"), ("", "01", "01"), ("人民币", "01", "CNY"), ("美元", "01", "USD"), (None, "USD", "CNY"), ("本外币", "01", None)])
+    (None, "01", "01"), ("", "01", "01"), ("人民币", "01", "CNY"), ("美元", "01", "USD"), (None, "USD", "CNY"),
+    ("本外币", "01", "本外币"), ("01", "14", "01"), ("01", "USD", "01"), ("01", "01", "01"), ("-", "01", "01"), ("人民币万元", "01", None)])
 def test_a_booked_amount_without_a_stated_currency_keeps_the_open_one(client, database, make_case, booked, code, expected):
     """入账金额 beside a currency nobody can read is no yuan unless the table says so."""
     case_id = make_case(f"booked {booked} {code}")
@@ -265,8 +266,74 @@ def test_a_booked_amount_without_a_stated_currency_keeps_the_open_one(client, da
     row = ["2030-04-01 09:00:00", OWN, PEER, "进", "5.00", "", code, "转账", "35.00", *([booked] if booked is not None else [])]
     view, _ = _import(client, case_id, "a.csv", _csv(head, [row]))
     found = _effective(database, case_id)
-    assert found == [("35.00", expected)] if expected else ("CNY" not in [currency for _, currency in found] and len(found) == 1), found
+    assert found == ([("35.00", expected)] if expected else []), found
     [record] = _records(client, case_id, view).values()
-    if expected == "01":
-        assert "01" in record["details"]["currency_basis"]
-    assert ("amount_sign_question" in record["details"]) == (expected in ("01", None))
+    unread = expected not in ("CNY", "USD", None)
+    assert ("amount_sign_question" in record["details"]) == unread
+    assert not unread or expected in record["details"]["currency_basis"]
+
+
+def _numbered(code, number, own=OWN):
+    return [[*row[:1], own, *row[2:], number and f"{number}-{n}"] for n, row in enumerate(_rows(code, code))]
+
+
+@pytest.mark.parametrize("prints,expected", [
+    ([("01", "N"), ("本外币", "N"), ("人民币", "N")], 1), ([("人民币", "N"), ("本外币", "N"), ("01", "N")], 1),
+    ([("01", "N"), ("人民币", "")], 1), ([("01", ""), ("人民币", "N")], 1), ([("01", "N"), ("人民币", "M")], 2),
+    ([("01", "N"), ("人民币", "N"), ("美元", "N")], 3)], ids=["three", "three back", "named blank", "code blank", "two numbers", "two names"])
+def test_prints_of_one_posting_count_once(client, database, make_case, prints, expected):
+    case_id = make_case(f"prints {prints}")
+    for at, (code, number) in enumerate(prints):
+        _import(client, case_id, f"{at}.csv", _csv(NAMED, _numbered(code, number)))
+    found = _effective(database, case_id)
+    assert len(found) == 2 * expected and (expected > 1 or {currency for _, currency in found} == {"CNY"}), found
+
+
+def test_one_account_written_two_ways_is_one_account(client, database, make_case):
+    case_id = make_case("spaced")
+    spaced = " ".join(OWN[at:at + 4] for at in range(0, len(OWN), 4))
+    _import(client, case_id, "a.csv", _csv(NAMED, _numbered("01", "N", spaced)))
+    _import(client, case_id, "b.csv", _csv(NAMED, _numbered("人民币", "N")))
+    assert _effective(database, case_id) == [("1.00", "CNY"), ("2.00", "CNY")]
+
+
+def test_what_is_on_the_canvas_stays_when_another_original_names_its_currency(client, database, make_case):
+    """Drawn as 01, then the 人民币 print arrives: the same records stay drawn, now in yuan; withdrawn or restored alike."""
+    case_id = make_case("drawn first")
+
+    def drawn(case):
+        edges = client.get("/api/graph", params={"case_id": case}).json()["edges"]
+        rows = database.q_raw("""select f.id,f.currency,f.amount from effective_visible_flows f join tracked_flows t
+            on t.case_id=f.case_id and t.flow_id=f.id where f.case_id=? order by f.amount""", [case])
+        return len(edges), [(row["currency"], format(row["amount"], ".2f")) for row in rows], [row["id"] for row in rows]
+    _print(case_id, client, "code.csv", ["01"] * 2)
+    ids = [row["id"] for row in database.q_raw("select id from effective_flows where case_id=? order by amount", [case_id])]
+    tracked = client.post("/api/track", json={"case_id": case_id, "flow_ids": ids})
+    assert tracked.status_code == 200, tracked.text
+    before = drawn(case_id)
+    assert before[0] and before[1] == [("01", "1.00"), ("01", "2.00")]
+    _print(case_id, client, "named.csv", ["人民币"] * 2)
+    after = drawn(case_id)
+    assert after == (before[0], [("CNY", "1.00"), ("CNY", "2.00")], ids)
+    scoped = database.q_raw("select currency from effective_flows_among(?,?::bigint[])", [case_id, ids])
+    assert [row["currency"] for row in scoped] == ["CNY", "CNY"]
+    context = client.get(f"/api/context/{ids[0]}", params={"case_id": case_id})
+    assert context.status_code == 200 and "CNY" in context.text, context.text
+    package = client.get(f"/api/cases/{case_id}/export")
+    restored = client.post("/api/cases/import", files={"file": ("a.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    assert drawn(restored.json()["case_id"])[:2] == after[:2]
+    [batch] = database.q_raw("select id from batches where case_id=? and filename='named.csv'", [case_id])
+    assert client.delete(f"/api/batches/{batch['id']}", params={"case_id": case_id}).status_code == 200
+    assert drawn(case_id) == before
+
+
+def test_the_named_print_makes_the_ledger_readable(client, make_case):
+    from datetime import datetime
+
+    from app import principal_ledger
+    case_id = make_case("readable")
+    _print(case_id, client, "code.csv", ["01"] * 2)
+    _print(case_id, client, "named.csv", ["人民币"] * 2)
+    read = principal_ledger.read(case_id, OWN, "CNY", datetime(2030, 4, 1), datetime(2030, 4, 2))
+    assert "currency_evidence_unknown" not in read["reasons"] and len(read["rows"]) == 2, read

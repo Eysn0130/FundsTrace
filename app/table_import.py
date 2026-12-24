@@ -8304,8 +8304,9 @@ def _declared_account_currency(preamble):
 
 
 def _booked_amount(row, headers, candidates, declared=None, unread=""):
-    """F53: the (amount, currency) booked on the account when the region has
-    入账金额 with 入账币种 beside its transaction amount, or None.
+    """F53: the (amount, currency, column of its currency) booked on the account when the region has
+    入账金额 with 入账币种 beside its transaction amount, or None. A currency nobody can read is given as
+    written, None where the cell writes a scale too (人民币万元): then the amount itself is open.
 
     入账金额 paired with 出账金额 or 支出 is an income column instead (not here).
     ``unread``: the transaction currency of a row whose cell nobody can read. Where nothing states the
@@ -8327,10 +8328,16 @@ def _booked_amount(row, headers, candidates, declared=None, unread=""):
     account = [index for index, name in enumerate(names) if name in ACCOUNT_CURRENCY_HEADINGS]
     column = currencies[0] if currencies else account[0] if len(account) == 1 else None
     raw = _text(row[column]) if column is not None and column < len(row) else ""
+    if raw and _no_entry(raw):
+        raw = ""
     currency = _source_currency(raw) if raw else (declared if not currencies and declared else unread or "CNY")
-    if currency not in _ISO_CURRENCIES and currency != unread:
-        return None
-    return amount.copy_abs(), currency
+    if raw and currency not in _ISO_CURRENCIES:
+        if not table_structure_reading.fixed_headings():
+            return None
+        written = unicodedata.normalize("NFKC", raw).strip()
+        currency = (None if not written.isdecimal() and _SCALE_IN_CURRENCY.search(written)
+                    else " ".join(written.upper().split())[:40])
+    return amount.copy_abs(), currency, column if raw else None
 
 
 @functools.lru_cache(256)
@@ -13308,16 +13315,30 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # F53 (2026-12-04): the booked amount and currency are what moved
                     # on the account; the transaction amount and currency stay as
                     # source evidence of the same event, never a second payment.
-                    amount_value, currency_value = booked
+                    amount_value, currency_value, currency_column = booked
                     sign_used.add("booked_amount")
-                    if currency_value != open_writing and parsed_details.pop(OPEN_CURRENCY, None):
+                    if parsed_details.get(OPEN_CURRENCY) and (currency_value != open_writing or currency_column is not None):
+                        del parsed_details[OPEN_CURRENCY]
                         parsed_details.pop(table_amount_sign.QUESTION, None)  # The booked one answers it.
+                    unread = currency_value is not None and currency_value not in _ISO_CURRENCIES
+                    if unread and currency_column is not None:
+                        parsed_details[OPEN_CURRENCY] = currency_value
+                        parsed_details["currency_basis"] = f"{OPEN_CURRENCY_BASIS}（入账币种原格：{currency_value}）"
+                        parsed_details.setdefault(table_amount_sign.QUESTION, table_amount_sign.question(
+                            {"cny", "other"}, _question_cells(row, {"currency": [{"index": currency_column}]}, currency=True),
+                            CURRENCY_REASON, field="currency"))
                     parsed_details.update(source_transaction_amount=format(result["amount"], ".2f"),
                                           source_transaction_currency=result["currency"],
-                                          currency_basis=(parsed_details["currency_basis"] if currency_value == open_writing
-                                                          and open_writing else BOOKED_CURRENCY_BASIS))
-                    result = {**result, "amount": amount_value, "currency": currency_value}
-                    parsed_details["flow_sha256"] = flow_digest(result)
+                                          currency_basis=parsed_details["currency_basis"] if unread else BOOKED_CURRENCY_BASIS)
+                    if currency_value is None:
+                        # What moved on the account is in a unit its currency cell writes and nobody can read.
+                        result, disposition, reason = None, "unresolved", "invalid_currency"
+                        parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
+                                          "currency_basis": UNBOUND_CURRENCY_BASIS,
+                                          "reason": f"入账币种格第 {currency_column + 1} 列连单位一起写，入账金额的单位认不出，金额待核。"}
+                    else:
+                        result = {**result, "amount": amount_value, "currency": currency_value}
+                        parsed_details["flow_sha256"] = flow_digest(result)
                     parsed_details.pop("source_ledger_evidence", None)
                 if (profile in BANK_FEEDBACK39_WORKBOOK_PROFILES and result is not None
                         and not _bank39_reported_endpoints(row, row_candidates, result)):

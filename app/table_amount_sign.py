@@ -1370,6 +1370,12 @@ class _Ledgers:
                 return ways[0]
         return None
 
+    def step(self, fact):
+        """What the balance moved by from the row above, where that is the row's own amount one way or the other."""
+        balance, above = self.balance(fact), self.above(fact)
+        moved = None if None in (balance, above) else balance - above
+        return moved if moved and abs(moved) == Decimal(fact["amount"]) else None
+
     def returned(self, original, back):
         """Whether the reversal leaves what stood before its original."""
         paid, left = self.balance(original), self.balance(back)
@@ -1379,6 +1385,8 @@ class _Ledgers:
     def refuted(self, original, back):
         """Whether the balances say the original moved the other way, or both rows moved the money one way."""
         if original.get("sub") and back.get("sub") and original["sub"] != back["sub"]:
+            return True
+        if None not in (steps := [self.step(original), self.step(back)]) and steps[0] == steps[1]:
             return True
         moved, paid, left = self.change(original, self.way(original)), self.balance(original), self.balance(back)
         if paid is not None:
