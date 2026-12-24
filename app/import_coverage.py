@@ -428,7 +428,7 @@ def import_coverage(case_id, *, known_excluded=None):
               left join resolved h on h.source_id=r.source_id and h.record_no=r.record_no
               left join a02_resolved_negative n on n.case_id=? and n.source_id=r.source_id and n.record_no=r.record_no
             ), assessed as (
-              select max(row_conflict) identity_conflict,arg_min(disposition,standing*1099511627776+record_no) disposition,min(standing) standing
+              select max(row_conflict) identity_conflict,arg_min(disposition,(standing,record_no)) disposition,min(standing) standing
               from classified group by place,source_row
             ), evaluations as (
               select a.disposition,a.identity_conflict,s.parser_version,s.unsupported_rule from assessed a join sources s using(standing)
