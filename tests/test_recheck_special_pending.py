@@ -10,6 +10,7 @@ pair (2+1 later). Every row is synthetic.
 """
 import pytest
 
+from earlier_program import earlier_program
 from test_identity_dedup_p0 import _import
 from test_same_side_pending import _by_original
 
@@ -40,6 +41,8 @@ def test_a_row_a_special_source_cannot_prove_a_copy_is_counted_and_pending(
         client, database, make_case, monkeypatch, kind, special_first, variant):
     """On 27b3468: "same" gave (1, 0, 1) (the later row held, no dot), "possible" (2, 0, 0) (no dot).
     Now both give (2, 1, 0) in either order: two payments, one pending pair, nothing held."""
+    if kind == "bank39":  # v181 is an earlier program's reading
+        earlier_program(monkeypatch)
     case_id = make_case(f"Synthetic special pending {kind} {special_first} {variant}")
     special, table = _by_original("direct" if kind == "direct" else "bank39", variant)
 
@@ -56,8 +59,11 @@ def test_a_row_a_special_source_cannot_prove_a_copy_is_counted_and_pending(
 
 
 @pytest.mark.parametrize("kind", ["direct", "bank39"])
-def test_a_special_source_uploaded_again_stays_one_payment_without_a_dot(client, database, make_case, kind):
+def test_a_special_source_uploaded_again_stays_one_payment_without_a_dot(
+        client, database, make_case, monkeypatch, kind):
     """Control: the same bytes again are proved copies of their own rows; nothing pending."""
+    if kind == "bank39":  # v181 is an earlier program's reading
+        earlier_program(monkeypatch)
     case_id = make_case(f"Synthetic special again {kind}")
     special, _ = _by_original("direct" if kind == "direct" else "bank39", "same")
     _import(client, case_id, *special)
@@ -100,7 +106,9 @@ def _again(client, case_id, carrier, name, blob):
 @pytest.mark.parametrize("special_first", [True, False], ids=["special-first", "table-first"])
 @pytest.mark.parametrize("kind", ["direct", "bank39"])
 def test_the_same_bytes_of_a_pending_pair_again_add_nothing_through_any_carrier(
-        client, database, make_case, kind, special_first, carrier):
+        client, database, make_case, monkeypatch, kind, special_first, carrier):
+    if kind == "bank39":  # v181 is an earlier program's reading
+        earlier_program(monkeypatch)
     case_id = make_case(f"Synthetic special again {kind} {special_first} {carrier}")
     special, table = _by_original("direct" if kind == "direct" else "bank39", "same")
     files = [special, table] if special_first else [table, special]
@@ -112,13 +120,17 @@ def test_the_same_bytes_of_a_pending_pair_again_add_nothing_through_any_carrier(
         assert _outcome(database, case_id) == (2, 1, 0), (carrier, name)
 
 
-def test_a_bank_workbook_through_the_directory_then_alone_adds_nothing(client, database, make_case):
+@pytest.mark.parametrize("earlier,outcome", [(False, (1, 0, 0)), (True, (1, 0, 1))], ids=["current", "earlier-program"])
+def test_a_bank_workbook_through_the_directory_then_alone_adds_nothing(client, database, make_case, monkeypatch, earlier, outcome):
     """B1: the same bytes through the directory entry, which resolves the accounts (F62), then as a
-    single upload: one physical row of one original, never two payments (3beacb1: 2, no dot). The two
-    readings differ, so the later row cannot be written as the other's duplicate: it is held."""
+    single upload: one physical row of one original, never two payments (3beacb1: 2, no dot). Both
+    entries read it alike now (F85) and the later row is a duplicate; the readings of v181 and the
+    directory differed, so there it could not be written as one and was held."""
     from test_folder_evidence import accepted
+    if earlier:
+        earlier_program(monkeypatch)
     case_id = make_case("Synthetic bank workbook directory then alone")
     special, _ = _by_original("bank39", "same")
     accepted(client, case_id, [special], scope_bank=None)
     _import(client, case_id, *special)
-    assert _outcome(database, case_id) == (1, 0, 1)
+    assert _outcome(database, case_id) == outcome

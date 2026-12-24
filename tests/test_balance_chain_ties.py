@@ -107,7 +107,8 @@ def test_a_gap_after_the_ties_and_before_the_end_is_a_gap():
 
 def test_a_ledger_is_rebuilt_once_for_all_its_spans(monkeypatch):
     rebuilt, rebuild = [], balance_chain.ledger_sequences.rebuild
-    monkeypatch.setattr(balance_chain.ledger_sequences, "rebuild", lambda rows: rebuilt.append(1) or rebuild(rows))
+    monkeypatch.setattr(balance_chain.ledger_sequences, "rebuild",
+                        lambda rows, **reading: rebuilt.append(1) or rebuild(rows, **reading))
     rows, balance = [(at(9), -1, 100)], 100
     for amount in range(1, 300):
         balance += amount

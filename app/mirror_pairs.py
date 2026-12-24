@@ -78,7 +78,14 @@ from .table_import import _ISO_CURRENCIES
 # v34: what the summaries say neither folds a pair nor holds one back (ruling of 2026-12-24: the parties write
 # them themselves).
 # v35: a move inside one account is one posting of its own book and takes no part in another pair (own_transfers).
-POLICY = "ledger-mirror-pairs-v35"
+# v36: another change of 0.2.1.
+# v37: a line that states no holder, a product, a card beside the account or its bank otherwise parts no two books
+#      (mirror_relations.ledger_claims).
+# v38: an unproven reversal mark neither folds a record nor keeps one from folding (_unnamed_marks).
+# v39 is another change of 0.2.1.
+# v40: a ledger a source names a credit card or other liability book closes by its debt, where the whole of it
+#      proves that its balances are the debt (balance_chain.owed_ledgers).
+POLICY = "ledger-mirror-pairs-v40"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -101,9 +108,11 @@ def _reversals(case_id):
     proved, so this holds for any carrier or former record that kept them as flows.
 
     ``reversals``: every other marked record (a reversal whose original is undecided, a possibly reversed
-    record). It counts as its ledger reads it, never folds with the other ledger by a rule, still
-    competes there (_reversal_competition) and waits for judgment with a dot when the other ledger holds
-    a candidate for it. A record S0 did not mark is an ordinary record whatever its text says."""
+    record). It counts as its ledger reads it. The mark only says that it is in doubt (v38): it folds
+    with the record of the other ledger that shares a number with it, on the evidence any pair needs, and
+    never on time and amount alone; without such a number it stands in no other pair's way and waits for
+    judgment with a dot when the other ledger holds a candidate for it (_unnamed_marks).
+    A record S0 did not mark is an ordinary record whatever its text says."""
     from .table_amount_sign import reversal_marks
     marked, partners = {}, []
     for row in db.q_raw("""select fs.flow_id,r.source_id,r.member_path,r.details_json from flow_sources fs
@@ -152,36 +161,6 @@ def _meets(rule, row, other, dated=frozenset()):
     if rule == "same_day":
         return _day(row) == _day(other)
     return abs(_day(other) - _day(row)) <= RULE_DAYS
-
-
-def _reversal_competition(found, rows, reversals, classes=None, dated=frozenset()):
-    """Folds a rule chose while a marked reversal of the other ledger competes in that rule's own window.
-
-    A reversal never folds by rule but still competes (review of daa92cb): when it is a candidate of a
-    folded record (same ends, amount and currency, on the opposite ledger, inside the rule's window), the
-    fold is not made; its records wait with the reversal for judgment, with a dot (_pending). A same-side
-    payment judged one meets it on any relation of its records (``classes``), and a reversal stating only
-    its date spans its whole day (``dated``, _meets; external review of 2026-12-10, item 4, and its second
-    pass, item 8: the day before a window just past midnight too)."""
-    if not reversals:
-        return set()
-    by_key = defaultdict(list)
-    for flow_id in reversals:
-        if (row := rows.get(flow_id)) is not None:
-            by_key[_rule_key(row)].append(row)
-    contested = set()
-    for kept, folded, rule in found:
-        two = [rows.get(kept), rows.get(folded)]
-        if None in two:
-            continue
-        for row, other in (two, two[::-1]):
-            members = [rows[flow_id] for flow_id in (classes.of(row["id"]) if classes else [row["id"]]) if flow_id in rows]
-            if any(reversal["self_account"] != member["self_account"] and reversal["id"] != other["id"]
-                   and _meets(rule, member, reversal, dated)
-                   for member in members for reversal in by_key.get(_rule_key(member), ())):
-                contested.add((kept, folded, rule))
-                break
-    return contested
 
 
 def _serial(value):
@@ -541,12 +520,14 @@ def _stamp(row):
     return _clock(row).replace(microsecond=0)
 
 
-def _chain(block, paying):
+def _chain(block, paying, owed=frozenset()):
     """One ledger's same-second records of one key in the order their balances
-    chain (each balance is the previous one moved by the amount), or None."""
+    chain (each balance is the previous one moved by the amount, a debt the
+    other way: ``owed``), or None."""
     if any(row["balance"] is None for row in block):
         return None
-    step = -block[0]["amount"] if paying else block[0]["amount"]
+    rises = paying == ((block[0]["self_account"], block[0]["currency"]) in owed)
+    step = block[0]["amount"] if rises else -block[0]["amount"]
     by_balance = {row["balance"]: row for row in block}
     if len(by_balance) != len(block):
         return None
@@ -559,7 +540,7 @@ def _chain(block, paying):
     return ordered if len(ordered) == len(block) else None
 
 
-def _posting_positions(case_id, rows):
+def _posting_positions(case_id, rows, owed):
     """Each record's place among its own ledger's records of one key booked in
     the same second (or on the same date-only day).
 
@@ -579,7 +560,7 @@ def _posting_positions(case_id, rows):
     for paying, block in tied:
         declared = principal_ledger.source_order([{"id": str(row["id"])} for row in block], metadata)
         by_id = {str(row["id"]): row for row in block}
-        ordered = [by_id[row["id"]] for row in declared] if declared is not None else _chain(block, paying)
+        ordered = [by_id[row["id"]] for row in declared] if declared is not None else _chain(block, paying, owed)
         if ordered is not None:
             positions.update({row["id"]: place for place, row in enumerate(ordered)})
     return positions
@@ -1304,7 +1285,7 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None, withheld=N
     from . import event_resolution
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
     orders = _order_numbers(rows)
-    positions = _posting_positions(case_id, rows)
+    positions = _posting_positions(case_id, rows, classes.owed)
     rules = _Rules((references, orders), classes.expand(apart))
     evidence = {"positions": positions, "numbers": (references, orders), "apart_members": rules.members, "dated": dated}
 
@@ -1596,6 +1577,55 @@ def _plain_serial(row):
     if not text or len(set(text)) == 1 or counterparty.is_placeholder(unicodedata.normalize("NFKC", text)) or text.isdigit() and len(text) < 6:
         return None
     return text
+
+
+def _written_numbers(row, references):
+    """The numbers a record names a transfer by: its serial and its declared references."""
+    serial = _plain_serial(row)
+    return {("reference", scope, value) for scope, values in (references.get(row["id"]) or {}).items()
+            for value in values} | ({("serial", serial)} if serial is not None else set())
+
+
+def _unnamed_marks(payers, payees, reversals, references, near):
+    """The marked records of one relation that no number ties to one record of the other ledger (v38).
+
+    ``reversals``: records marked as a reversal, or as possibly reversed, without proof (_reversals). Such
+    a record takes part in the rules only when it shares a serial or a declared reference with exactly one
+    record of the other ledger that ``near(payer, payee)`` admits, and no other record of its own ledger writes
+    that number. Any other is left out of the rules, so its mark neither folds it nor keeps the records
+    beside it from folding; the numbers it writes still speak (_named_elsewhere)."""
+    sides, left_out = (payers, payees), []
+    while True:
+        written = defaultdict(lambda: ([], []))
+        marked = [(side, row) for side in (0, 1) for row in sides[side] if row["id"] in reversals]
+        if not marked:
+            return left_out
+        for side in (0, 1):
+            for row in sides[side]:
+                for number in _written_numbers(row, references):
+                    written[number][side].append(row)
+        unnamed = []
+        for side, row in marked:
+            shared = [written[number] for number in _written_numbers(row, references) if written[number][1 - side]]
+            others = {other["id"]: other for both in shared for other in both[1 - side]}
+            if (len(others) != 1 or any(len(both[side]) != 1 for both in shared)
+                    or not near(*((row, *others.values()) if side == 0 else (*others.values(), row)))):
+                unnamed.append(row)
+        if not unnamed:
+            return left_out
+        # A marked record named only by one left out is named by none that stays.
+        left_out += unnamed
+        gone = {row["id"] for row in unnamed}
+        sides = tuple([row for row in rows if row["id"] not in gone] for rows in sides)
+
+
+def _named_elsewhere(row, others, left_out, references):
+    """Whether a marked record left out of the rules writes a number of ``row`` that none of ``others`` does:
+    the number says that ``row`` answers that record, so it folds with no other on time or balances."""
+    ours = _written_numbers(row, references)
+    theirs = {number for other in left_out if other["self_account"] != row["self_account"]
+              for number in _written_numbers(other, references)}
+    return bool(ours & theirs - {number for other in others for number in _written_numbers(other, references)})
 
 
 def _clamped(stamp, delta):
@@ -2027,7 +2057,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     dated = _precision(case_id, rows)
     from . import event_resolution
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
-    positions = _posting_positions(case_id, rows)
+    positions = _posting_positions(case_id, rows, classes.owed)
     told = [frozenset(pair) for pair in classes.expand(apart)]
     spanning = Counter(row["cls"] for row in rows)
     by_key = defaultdict(list)
@@ -2039,6 +2069,11 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     for _, members in sorted(by_key.items(), key=_key_order):
         payers = [row for row in members if row["self_account"] == row["payer_account"]]
         payees = [row for row in members if row["self_account"] != row["payer_account"]]
+        left_out = _unnamed_marks(payers, payees, reversals, references,
+                                  lambda payer, payee: _may_meet(payer, payee, dated))
+        if left_out:
+            gone = {row["id"] for row in left_out}
+            payers, payees = ([row for row in side if row["id"] not in gone] for side in (payers, payees))
         if not payers or not payees:
             continue
         union = _linked(payers, payees, dated)
@@ -2078,11 +2113,20 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             ids = {row["id"] for row in every}
             if not left or not right:
                 continue
+            # A marked record left out may be the counterpart of any record it stands beside, or carry the
+            # number of one here. Then only a declared reference folds a pair of this window: local serials
+            # and the order in time hold for a complete window, and the other records wait.
+            elsewhere = {row["id"] for own, others in ((left, right), (right, left)) for row in own
+                         if left_out and _named_elsewhere(row, others, left_out, references)}
+            beside = [row for row in left_out if any(_may_meet(row, other, dated) for other in every)]
+            partial = "number_outside_window" if elsewhere else "order_open" if beside else None
             if len(left) != len(right):
-                wait("counts_unequal", every)
-                continue
+                paying = sum(row["self_account"] == row["payer_account"] for row in beside)
+                if len(left) + paying != len(right) + len(beside) - paying:
+                    wait("counts_unequal", every)
+                    continue
+                partial = "counts_unequal"
             for reason, hit in (("event_conflict", lambda row: row["in_conflict"]),
-                                ("reversal", lambda row: row["id"] in reversals),
                                 ("told_apart", lambda row: any(row["id"] in pair and pair <= ids for pair in told)),
                                 ("number_shared", lambda row: any(row["id"] in name and not ids <= name for name in unclear)),
                                 ("joint_payment", lambda row: spanning[row["cls"]] > 1)):
@@ -2121,12 +2165,17 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             if crossing(chosen):
                 wait("number_against_order", every)
                 continue
+            if partial:
+                chosen = [(payer, payee) for payer, payee in chosen if elsewhere.isdisjoint((payer["id"], payee["id"]))
+                          and _shares(references, payer["id"], payee["id"])]
             taken = {row["id"] for pair in chosen for row in pair}
             left, right = ([row for row in side if row["id"] not in taken] for side in (left, right))
             rest = [*left, *right]
             presumed, why = [], None
             if not rest:
                 pass
+            elif partial:
+                why = partial
             elif not any(row["id"] in dated for row in rest):
                 order = lambda row: (_stamp(row), positions.get(row["id"], 0))
                 presumed = list(zip(sorted(left, key=order), sorted(right, key=order)))
@@ -2200,7 +2249,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             found.extend(chosen)
     if unclosed:
         closed = {(payer["id"], payee["id"]) for payer, payee in
-                  _closed_between(case_id, [pair for _, proposed, _ in unclosed for pair in proposed], dated,
+                  _closed_between(case_id, [pair for _, proposed, _ in unclosed for pair in proposed], dated, classes=classes,
                                   account_claims=classes.ledger_claims[1])}
         for chosen, proposed, rest in unclosed:
             found.extend(chosen)
@@ -2234,7 +2283,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             weak_numbers.pop(flow_id, None)
         isolated = [(a, b) for a, b in isolated if a["id"] not in supported]
         # An isolated pair with both ledgers closed needs no shared number.
-        for payer, _ in _closed_between(case_id, isolated, dated, account_claims=classes.ledger_claims[1]):
+        for payer, _ in _closed_between(case_id, isolated, dated, classes=classes, account_claims=classes.ledger_claims[1]):
             weak_numbers.pop(payer["id"], None)
     gaps = _reciprocal_gaps(case_id, found, references, classes)
     if balance_conflicts is not None:
@@ -2325,17 +2374,17 @@ def proof_census(case_id):
     Counter of window candidates by (proof kind, both ledgers
     closed around the pair by balance chains, only the order counterpart may meet), and the unproven
     reasons. Proof kinds: serial, reference, order_one, order_many, same_day."""
-    found, reasons = [], []
-    proved(case_id, reasons=reasons, census=found)
+    found, reasons, classes = [], [], _Classes(case_id)
+    proved(case_id, classes=classes, reasons=reasons, census=found)
     if not found:
         return Counter(), Counter(reason for reason, _ in reasons)
     rows = [row for _, payer, payee, _, _ in found for row in (payer, payee)]
     dated = _precision(case_id, rows)
-    closed = {(pair[0]["id"], pair[1]["id"]) for pair in _closed_between(case_id, [(p, q) for _, p, q, _, _ in found], dated)}
+    closed = {(pair[0]["id"], pair[1]["id"]) for pair in _closed_between(case_id, [(p, q) for _, p, q, _, _ in found], dated, classes=classes)}
     tally = Counter((kind, (payer["id"], payee["id"]) in closed, alone) for kind, payer, payee, _, alone in found)
     order = [(payer, payee) for kind, payer, payee, _, _ in found
              if kind in {"order_one", "order_many", "same_day"} and (payer["id"], payee["id"]) not in closed]
-    for key, count in unclosed_census(case_id, order, dated).items():
+    for key, count in unclosed_census(case_id, order, dated, classes.owed).items():
         tally[("unclosed", *key)] += count
     return tally, Counter(reason for reason, _ in reasons)
 
@@ -2400,7 +2449,7 @@ def _chain_by_time(rows):
     return True, reordered, residual
 
 
-def unclosed_census(case_id, pairs, dated):
+def unclosed_census(case_id, pairs, dated, owed=frozenset()):
     """Counter of why a side of each pair is not closed around it (diagnostic, 2026-12-11): no_balance,
     source_edge (no record of that ledger before or after the span), same_time_duplicate (two records of the
     ledger at one time, one amount and direction in the span), tie_order (closes in time order once a tie is
@@ -2410,7 +2459,7 @@ def unclosed_census(case_id, pairs, dated):
     tally = Counter()
     spans = list(_ledger_spans(pairs, dated))
     closed = balance_chain.closed_by_time(case_id, [(row["self_account"], row["currency"], low, high)
-                                                    for row, (low, high) in spans])
+                                                    for row, (low, high) in spans], owed=owed)
     reasons = [["closed", "closed"] for _ in pairs]
     for index, ((row, (low, high)), ok) in enumerate(zip(spans, closed)):
         side = "payer" if index % 2 == 0 else "payee"
@@ -2571,8 +2620,8 @@ def _pending_candidates(case_id, used, classes=None):
         more = found[row["id"]]
         row.update(link_payer=more["link_payer"], link_payee=more["link_payee"],
                    ambiguous_partners=more["ambiguous_partners"], ambiguous=more["ambiguous"])
-    # Both records of a proven reversal pair are no candidates; any other marked record waits for
-    # judgment and never folds by rule (_reversals).
+    # Both records of a proven reversal pair are no candidates; any other marked record folds only with
+    # the record a number names (_unnamed_marks).
     for row in rows:
         row["reversal"] = row["id"] in reversals
     return [row for row in rows if row["id"] not in used and row["id"] not in paired]
@@ -2707,7 +2756,7 @@ def _three_day(buckets, rules, boundary, spans=None):
     never folds here either. The two records share a time basis; a record
     linked to the other ledger by its counterparty's name only
     (_pending_candidates), or one sharing a scoped reference whose facts
-    disagree (no rule pairs it), or a reversal (_reversals), still competes
+    disagree (no rule pairs it), still competes
     but never folds. A date-only
     record on a boundary day of either ledger (``boundary(row)``) waits, as
     under the same-day rule. A record with more than RULE_SCAN records in
@@ -2744,7 +2793,7 @@ def _three_day(buckets, rules, boundary, spans=None):
         if (first == payer["cls"] and near[first] == {second} and near[second] == {first}
                 and payer["basis"] == payee["basis"] and not boundary(payer) and not boundary(payee)
                 and _covered(payer, payee, spans or {})
-                and not any(node["link_payer"] or node["link_payee"] or node["event_conflict"] or node.get("reversal")
+                and not any(node["link_payer"] or node["link_payee"] or node["event_conflict"]
                             for node in (payer, payee))):
             pairs.append((payer, payee))
     return pairs
@@ -2832,17 +2881,17 @@ def _movement_counts(spans):
     return count
 
 
-def _closed_between(case_id, pairs, dated, *, account_claims=None, named=False):
+def _closed_between(case_id, pairs, dated, *, classes, account_claims=None, named=False):
     """The pairs whose two ledgers are both closed and gapless from the earlier record less TOLERANCE to
     the later one plus it (a date-only record: its whole day): each chains by its balances in the order of
     its records' own times, by balance_chain.closed_by_time in one read (P0-M; v21, ruling of 2026-12-11:
-    W5, closed in time order). A ledger with no balance chain there is not closed: the pair then waits."""
+    W5, closed in time order), a ledger proved to state its debt by the debt (v40). A ledger with no balance chain there is not closed: the pair then waits."""
     from . import balance_chain
     windows = list(_ledger_spans(pairs, dated))
     spans = [(row["self_account"], row["currency"], low, high) for row, (low, high) in windows]
     identified = [(payer["id"], payee["id"]) for payer, payee in pairs] if named else None
     closed = balance_chain.closed_by_time(case_id, spans, account_claims=account_claims, named_pairs=identified,
-                                          same_side=same_side_representatives(case_id)) if spans else []
+                                          same_side=same_side_representatives(case_id), owed=classes.owed) if spans else []
     if any(closed):
         overlaps = _unresolved_movements(case_id)
         for index, (row, (low, high)) in enumerate(windows):
@@ -3329,7 +3378,18 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     for row in rows:
         row["_order"] = keys.get(row["id"], ())
     rules = _Rules((), apart)
-    buckets = [sides for sides in by_key.values() if sides[0] and sides[1]]
+    buckets, unnamed, left_out_of = [], set(), {}
+    marked = {row["id"] for row in rows if row["reversal"]}
+    for sides in by_key.values():
+        # A marked record no number names is asked about, but neither folds nor competes (v38).
+        if left_out := _unnamed_marks(*sides, marked, references,
+                                      lambda payer, payee: abs(_day(payer) - _day(payee)) <= RULE_DAYS):
+            gone = {row["id"] for row in left_out}
+            unnamed |= gone
+            sides = tuple([row for row in side if row["id"] not in gone] for side in sides)
+            left_out_of.update(dict.fromkeys((row["id"] for side in sides for row in side), left_out))
+        if sides[0] and sides[1]:
+            buckets.append(sides)
     coverage = classes.pending_coverage if buckets else {}
 
     def boundary(row):
@@ -3348,13 +3408,16 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     # One number names one transfer only when each side writes it once on this relation.
     written = Counter((row["payer_account"], row["payee_account"], row["amount"], row["currency"],
                        row["self_account"] == row["payer_account"], "serial", value)
-                      for row in every if (value := _plain_serial(row)))
+                      for row in every if row["id"] not in unnamed and (value := _plain_serial(row)))
     def once(row, kind, value):
         return written[row["payer_account"], row["payee_account"], row["amount"], row["currency"],
                        row["self_account"] == row["payer_account"], kind, value] == 1
 
     def named(payer, payee):
         if _numbers_contradict(references, payer["id"], payee["id"]):
+            return False
+        if any(_named_elsewhere(row, (other,), left_out_of.get(row["id"], ()), references)
+               for row, other in ((payer, payee), (payee, payer))):
             return False
         # A receipt booked before its payment is not proved by any number (v31).
         if posting_order(payer, payee, dated) == VIOLATES:
@@ -3374,7 +3437,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     # Each ledger must show it lacks no record between the two (P0-M): a
     # record whose counterpart is missing would otherwise fold with the only
     # other one of its key within three days.
-    pairs = _closed_between(case_id, pairs, dated, account_claims=classes.ledger_claims[1], named=True)
+    pairs = _closed_between(case_id, pairs, dated, classes=classes, account_claims=classes.ledger_claims[1], named=True)
     if proof_order is not None:
         for payer, payee in pairs:
             _record_order(proof_order, payer, payee, dated)
@@ -3720,6 +3783,11 @@ class _Classes:
     @cached_property
     def ledger_claims(self):
         return mirror_relations.ledger_claims(self.case_id)
+
+    @cached_property
+    def owed(self):
+        from . import balance_chain
+        return balance_chain.owed_ledgers(self.case_id, account_claims=self.ledger_claims[1], same_side=self.kept)
 
     @cached_property
     def reversals(self):
@@ -4123,12 +4191,22 @@ def rebuild(case_id):
     # Spellings of one number are read as one account (F15), and the card
     # aliases the user's answers state come next: they decide on which
     # relation the records of those answers now stand.
-    from . import account_keys
+    from . import account_identity, account_keys, event_resolution
     aliased = account_keys.refresh(case_id)
-    if _judged_cards(case_id):
+    # Whether an answer makes a card an account's is asked of the records as written: an alias that
+    # held only because two exports were read as one ledger would unsettle that very reading, which
+    # would then be read, taken up and unsettled again without end.
+    with account_identity.as_written(case_id):
+        judged = _judged_cards(case_id)
+    if judged:
         aliased = True
         from . import own_transfers
         own_transfers.refresh(db.con(), case_id)
+        # Identities read under the former aliases no longer fit the records: what was derived
+        # under them is derived again with each record as written, until the case is read.
+        if account_identity.readings_changed(case_id):
+            event_resolution.rebuild(case_id, force_full=True)
+            return True
     # The user's facts about pairs of records apply before the rules, for as
     # long as both records of a pair are present, whatever is imported or
     # withdrawn around them (a later import can make a rule applicable to
