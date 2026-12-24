@@ -196,6 +196,29 @@ def test_payments_near_one_booking_time_may_each_hold_the_receipt_before(client,
     assert _rules(_spaced(client, make_case, clocks, True, booked=booked)) == []
 
 
+def _days(client, make_case, days, dated, whole=()):
+    """Both books write 43 from A to B on each of ``days``. ``dated``: the books that write no time of day; ``whole``: those that reach
+    far past both ends, not to the next day only."""
+    cid = make_case("Synthetic daily transfers")
+    for own, peer, sign in ((A, B, -43), (B, A, 43)):
+        ends = {} if own in whole else {
+            "first": f"2041-03-{days[0] - 1:02} 09:00:00", "last": f"2041-03-{days[-1] + 1:02} 09:00:00"}
+        rows = _ledger(own, [(f"2041-03-{day:02} 10:00:00", peer, sign) for day in days], True, **ends)
+        if own in dated:
+            rows = [[row[0][:10], *row[1:]] for row in rows]
+        register(client, cid, book(f"{own}.csv", rows, head=HEAD))
+    return cid
+
+
+@pytest.mark.parametrize("dated", [(B,), (A,), (A, B)])
+@pytest.mark.parametrize("days,whole,folded", [
+    ([12, 13, 14, 15], (), 0), ([12, 14], (), 0), ([12, 14, 16], (A,), 3), ([12, 14, 16], (B,), 3),
+    ([12], (), 1), ([12, 17, 22], (), 3)])
+def test_same_day_pairs_of_one_stretch_fold_where_one_book_is_whole(client, make_case, days, whole, folded, dated):
+    """Booked a day late, with the first payment and the last receipt missing, the books would read just the same."""
+    assert _rules(_days(client, make_case, days, dated, whole)) == ["same_day"] * folded
+
+
 def test_a_receipt_written_to_the_minute_is_not_earlier_than_its_payment(client, make_case):
     assert _rules(_spaced(client, make_case, [30 / 3600, 4.62, 7.3], False, minute=True)) == ["120s"] * 3
 
