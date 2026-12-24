@@ -200,6 +200,25 @@ def test_a_move_that_states_no_way_may_be_where_the_money_went(client, make_case
     assert (step["status"], step["rule"]) == (("proven", "exact_amount") if proven else ("pending", "order_unknown"))
 
 
+@pytest.mark.parametrize("amount,drawn", [("100.00", True), ("7.00", False)])
+def test_a_move_that_states_no_way_reaches_the_steps_already_decided(client, make_case, amount, drawn):
+    """Traced first, imported after: the canvas follows without another trace, and again when it is withdrawn."""
+    cid = make_case("SYN own move, no way, later")
+    paid = [_ROWS[0], _ROWS[1], ("10:00:00", D, "出", "100.00", "99.00"), ("12:00:00", E, "出", "1.00", "98.00")]
+    anchor = _start(client, cid, paid if drawn else _ROWS)
+    trace(client, cid, anchor)
+
+    def shown():
+        canvas = graph(client, cid)
+        return len(canvas["tracked_ids"]), [item["reason"] for item in canvas["trace_pending"]]
+    settled = (2, []) if drawn else (1, [])
+    assert shown() == settled
+    batch = imported(client, cid, _no_way("2026-05-19 09:30:00", amount), "ends.csv")
+    assert shown() == (1, ["order_unknown" if drawn else "window_empty"])
+    client.delete(f"/api/batches/{batch['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert shown() == settled
+
+
 @pytest.mark.parametrize("card_first", [True, False])
 def test_a_transfer_to_the_own_card_at_the_time_of_the_next_debit_does_not_depend_on_the_order(client, make_case, monkeypatch, card_first):
     monkeypatch.setitem(NAMES, CARD, NAMES[A])

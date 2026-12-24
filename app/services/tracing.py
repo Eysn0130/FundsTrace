@@ -889,11 +889,13 @@ NARROW = True
 
 
 def changed_records(case_id, where, params):
-    """The accounts and times of records an import added or a withdrawal is about to remove."""
+    """The accounts and times of records an import added or a withdrawal is about to remove. A move inside one
+    account that states no way names it as its own side alone."""
     from app import transaction_time
-    rows = db.q(f"""select self_account,payer_account,payee_account,trade_time_utc,cast(trade_time as varchar) trade_time
+    rows = db.q(f"""select self_account,payer_account,payee_account,own_transfer,trade_time_utc,cast(trade_time as varchar) trade_time
         from effective_flows where case_id=? and {where}""", [case_id, *params])
-    return [{"accounts": {row["payer_account"], row["payee_account"]} - {None, ""}, "clock": transaction_time.clock(row),
+    return [{"accounts": ({row["self_account"]} if row["own_transfer"] == "unknown" else
+                          {row["payer_account"], row["payee_account"]}) - {None, ""}, "clock": transaction_time.clock(row),
              "own": row["self_account"], "zoned": row["trade_time_utc"] is not None} for row in rows]
 
 
