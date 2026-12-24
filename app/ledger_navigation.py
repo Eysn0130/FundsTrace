@@ -87,7 +87,7 @@ def _open_cut(case_id, anchor, source, params, selected):
         return False
     start = datetime.combine(transaction_time.parsed(last["trade_time"]).date(), time.min)
     rows = _query("select f.id, f.trade_time_utc, cast(trade_time as varchar) _precise_time " + source +
-                  " and trade_time>=cast(? as timestamp) and trade_time<cast(? as timestamp) limit ?",
+                  " and trade_time>=cast(? as timestamp) and trade_time<cast(? as timestamp) order by trade_time,id limit ?",
                   [*params, start, start + timedelta(days=1), MAX_NEIGHBORS + 1])
     chosen = {str(row["id"]) for row in selected} | {str(anchor["id"])}
     if all(str(row["id"]) in chosen for row in rows):
