@@ -936,6 +936,43 @@ def _of_failed(facts, failed, ledgers, taken):
     return found
 
 
+def two_ended(facts):
+    """The pairs and marks of a table that writes both ends of every row, {"direction", "marks"}, or None.
+
+    A fact: path, row, ends (payer, payee), amount, negative, currency, number, time, reversal, original_number. No
+    balance speaks here, so a 冲正 takes back a row between its two ends: the one its text names, else one of its own
+    number, else the nearest of its day, else the only one before it. A minus copies the payment's ends; a plain
+    amount may copy them or turn them, and where rows of both ways stand before it, neither is taken."""
+    groups, direction, marks = defaultdict(list), {}, {}
+    if not any(fact["reversal"] for fact in facts):
+        return None
+    for fact in facts:
+        if all(fact["ends"]):
+            groups[fact["path"], fact["currency"], fact["amount"], frozenset(fact["ends"])].append(fact)
+    for rows in groups.values():
+        rows.sort(key=lambda fact: (fact["time"], fact["row"]))
+        for back in rows:
+            if not back["reversal"]:
+                continue
+            before = [fact for fact in rows if not fact["reversal"] and not fact["negative"] and fact["time"] <= back["time"]
+                      and (fact["path"], fact["row"]) not in direction and (not back["negative"] or fact["ends"] == back["ends"])]
+            named, number = back["original_number"], back["number"]
+            if named and any(fact["number"] == named for fact in facts if fact["path"] == back["path"]):
+                near = [fact for fact in before if fact["number"] == named]
+            else:
+                near = [] if placeholder_number(number) else [
+                    fact for fact in before if fact["number"] == number and _days(fact, back) <= bool(_serial(number))]
+                near = near or [fact for fact in before if not _days(fact, back)] or (before if len(before) == 1 else [])
+            if near and len({fact["ends"] for fact in near}) == 1:
+                for one, other, role in ((back, near[-1], "reversal"), (near[-1], back, "reversed")):
+                    direction[one["path"], one["row"]] = ("pair", other["row"])
+                    marks[one["path"], one["row"]] = {"role": role}
+    for fact in facts:
+        if fact["reversal"] and (fact["path"], fact["row"]) not in direction:
+            marks[fact["path"], fact["row"]] = {"role": "reversal", "note": UNMATCHED_NOTE, "suspect": (None, "原交易未定")}
+    return {"direction": direction, "marks": marks}
+
+
 def _ledger(fact):
     return fact["path"], fact["header"], fact["own"], fact["currency"], fact.get("sub") or ""
 

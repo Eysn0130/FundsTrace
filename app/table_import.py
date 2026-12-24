@@ -7022,7 +7022,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         sign = table_amount_sign.classify_columns(flag=direction, column="income" if income not in (None, 0) else "expense",
                                                   negative=split_negative, mark=reading.get("mark", False))
     sign = table_amount_sign.overridden(sign, reading.get("override") if reading is not None else None)
-    reversal_role = reading.get("role") if reading is not None else None
+    if (mode == "A" and amount_sign is not None and (override := amount_sign.get("override")) and override[0] == "pair"):
+        sign = {"status": table_amount_sign.PAIRED, "pair": override[1]}
+    reversal_role = amount_sign.get("role") if amount_sign is not None else None
     if reversal_role:
         # F69: the one reversal recognition, written where the direction is.
         notes[table_amount_sign.ROLE_FIELD] = reversal_role["role"]
@@ -7483,6 +7485,14 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes["reason"] = reason + "。" + table_amount_sign.STATUS_NOTE
     if blank_incomplete and issues and issues[0] == "unknown_status":
         notes.setdefault("reason", table_status.BLANK_REASON)
+    if amount_sign is not None and mode == "A" and amount and times and issues in ([], ["negative_amount"]):
+        words = _sign_words(row, candidates)
+        notes[table_amount_sign.FACT] = {
+            "ends": (fields["payer_account"], fields["payee_account"]), "amount": format(amount.copy_abs(), ".2f"),
+            "negative": amount < 0, "currency": currency or "CNY", "number": fields["trade_no"] or "",
+            "time": times[0].isoformat(sep=" "),
+            "reversal": bool(amount_sign.get("mark")) or table_amount_sign.reversal(words),
+            "original_number": table_amount_sign.original_number(words)}
     if issues:
         return None, "unresolved", issues[0], {**notes, "validation_issues": ",".join(issues), "financial_effect": "undetermined"}
     if amount == 0:
@@ -11607,7 +11617,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     sign_facts, sign_unlocated, sign_used, status_filled, strict_regions = [], set(), set(), {}, {}
-    failed_facts = []
+    failed_facts, two_ended = [], []
     # The closed members of a frozen archive reading: their adapter decides their money.
     adapted = set()
     # A workbook's summary-named sheets beside its details (ruling 5).
@@ -12428,7 +12438,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if sign_reading:
                     fact = parsed_details.pop(table_amount_sign.FACT, None)
                     region = (sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0)
-                    if fact is not None:
+                    if fact is not None and "ends" in fact:
+                        two_ended.append({**fact, "path": region[0], "row": index})
+                    elif fact is not None:
                         strict = strict_regions.get(region[1], False)
                         sign_facts.append({**fact, "path": region[0], "header": region[1], "row": index,
                                            "strict": strict, "strict_claim": strict and _strict_claim(row, headers),
@@ -12716,6 +12728,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         overrides = amount_sign_overrides
         if overrides is None:
             overrides = table_amount_sign.decide(sign_facts, sign_unlocated, failed_facts)
+            if ended := table_amount_sign.two_ended(two_ended):
+                overrides = overrides or {"direction": {}, "status": {}, "marks": {}}
+                for name, found in ended.items():
+                    overrides[name] = {**overrides[name], **found}
             fallback, held_marks, rescue = (
                 {key: value for key, value in (overrides.pop(name, None) or {}).items() if key[0] not in adapted}
                 if overrides else None for name in ("fallback", "held_marks", "rescue"))
