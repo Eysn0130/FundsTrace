@@ -738,3 +738,61 @@ def test_moves_inside_an_account_change_no_other_fold(client, database, make_cas
     bare, counted, kept = _other_folds(client, database, make_case, seed, layout, False)
     folds, flows, rows = _other_folds(client, database, make_case, seed, layout, True)
     assert folds == bare != [] and flows - counted == len(rows - kept) > 0
+
+
+def _judge(client, case_id, verdict="same"):
+    graph = _get(client, "/api/graph", case_id=case_id)
+    [group] = graph["same_side_pending"]
+    response = client.post(f"/api/v1/cases/{case_id}/same-side-decisions", json={
+        "group_key": group["group_key"], "verdict": verdict, "analysis_revision": graph["analysis_revision"], "member_ids": group["member_ids"]})
+    assert response.status_code == 200, response.text
+    return group
+
+
+def _inside(number, opened, balance):
+    """One table of A: what opens its ledger, and 300.00 moved inside A on 2026-01-06."""
+    return _csv(["交易时间", "支付唯一编号", "付款账号", "收款账号", "交易金额", "余额", "币种", "交易类型"], [
+        *opened, ["2026-01-06 10:00:00", number, A, A, "300.00", balance, "CNY", "活期转定期"]])
+
+
+def _opened(*amounts):
+    held, rows = Decimal(0), []
+    for day, amount in enumerate(amounts, 4):
+        held += Decimal(amount)
+        rows.append([f"2026-01-{day:02d} 10:00:00", f"SYN-90{day}{amount[0]}", SHOP, A, amount, f"{held:.2f}", "CNY", "转账"])
+    return rows
+
+
+# Which of the two represents the payment follows from their contents: these numbers give both.
+@pytest.mark.parametrize("proved,bare", [("SYN-1-23", "SYN123"), ("SYN-12-3", "SYN123"), ("SYN123", "SYN-1-23"), ("SYN-2-34", "SYN234"),
+                                         ("SYN234", "SYN-23-4")])
+def test_records_judged_one_move_count_the_way_one_of_them_proves(client, database, make_case, proved, bare):
+    """1,000 in and 300 inside, out by the balances of one file: the same whichever record represents the payment."""
+    case_id = make_case("SYN inside, judged one")
+    _import(client, case_id, "proved.csv", _inside(proved, _opened("5.00", "995.00"), "700.00"))
+    _import(client, case_id, "bare.csv", _inside(bare, [], "700.00"))
+    ids = [int(row["id"]) for row in client.get(f"/api/v1/cases/{case_id}/flows", params={"granularity": "observations"}).json()["items"]]
+    client.post("/api/track", json={"case_id": case_id, "canvas_id": 0, "flow_ids": ids}).raise_for_status()
+    # Not judged yet: two records, the one with no way beside the other.
+    assert _sums(client, case_id)[:3] == (4, "1000.00", "300.00")
+    assert {label: line[0] for label, line in _drawn(client, case_id)[1].items()} == {"本人账户内划转·转出": 1, "本人账户内划转·收付未定": 1}
+    group = _judge(client, case_id)
+    assert _sums(client, case_id)[:3] == (3, "1000.00", "300.00")
+    assert {label: line[:2] for label, line in _drawn(client, case_id)[1].items()} == {"本人账户内划转·转出": (1, "300.00")}
+    # Withdrawn with the file that proves the way, the record left has none again.
+    source = database.q("select batch_id from flows where case_id=? group by batch_id having count(*)=3", [case_id])[0]["batch_id"]
+    client.delete(f"/api/batches/{source}", params={"case_id": case_id}).raise_for_status()
+    assert _sums(client, case_id)[:3] == (1, "0.00", "0.00") and len(group["member_ids"]) == 2
+
+
+def test_records_judged_one_move_of_two_ways_count_neither(client, make_case):
+    """One file's balances prove 300 out, the other's 300 in: judged one payment, its way is nobody's to choose."""
+    case_id = make_case("SYN inside, judged one, two ways")
+    _import(client, case_id, "out.csv", _inside("SYN-1-23", _opened("5.00", "995.00"), "700.00"))
+    _import(client, case_id, "in.csv", _inside("SYN123", _opened("6.00", "394.00"), "700.00"))
+    ids = [int(row["id"]) for row in client.get(f"/api/v1/cases/{case_id}/flows", params={"granularity": "observations"}).json()["items"]]
+    client.post("/api/track", json={"case_id": case_id, "canvas_id": 0, "flow_ids": ids}).raise_for_status()
+    assert _sums(client, case_id)[:3] == (6, "1700.00", "300.00")
+    _judge(client, case_id)
+    assert _sums(client, case_id)[:3] == (5, "1400.00", "0.00")
+    assert {label: line[:2] for label, line in _drawn(client, case_id)[1].items()} == {"本人账户内划转·收付未定": (1, "300.00")}
