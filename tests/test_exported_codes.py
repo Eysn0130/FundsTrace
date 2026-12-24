@@ -427,3 +427,48 @@ def test_a_pair_of_letters_is_booked(client, make_case):
             ["2024-01-04 10:00:00", OWN, OTHER, "O", "人民币", "30.00", "70.00"]]
     case = make_case("Synthetic letters")
     assert sorted(booked(client, case, preview(client, case, _csv(*rows), "标志.csv"))) == [("in", "100.00"), ("out", "30.00")]
+
+
+def _stamps(heads, *cells):
+    plan = _read([*heads, "本方账号", "对方账号", "收付标志", "交易金额"], [*cells, OWN, OTHER, "出", "10.00"])
+    return [str(row["trade_time"]) for row in plan["rows"]] or [record["reason_code"] for record in plan["records"] if record["disposition"] == "unresolved"]
+
+
+@pytest.mark.parametrize("day", ["20240105.", "20240105.0", "2024-01-05.", "20240105"])
+@pytest.mark.parametrize("heading", ["交易日期", "交易时间"])
+def test_a_dot_after_the_day_is_no_part_of_it(heading, day):
+    assert _stamps([heading], day) == ["2024-01-05 00:00:00"]
+
+
+@pytest.mark.parametrize("clock", ["5", "0", "24", "9:3", "25:61", "不详", "10203045", "20121015", "20240105"])
+def test_a_clock_nobody_reads_leaves_the_day(clock):
+    """The day counts, the clock is not guessed."""
+    assert _stamps(["交易日期", "交易时间"], "2024-01-05", clock) == ["2024-01-05 00:00:00"]
+
+
+@pytest.mark.parametrize("stamp", ["2024-01-05 5", "2024-01-05 25:61", "20240105 7"])
+def test_a_day_with_a_clock_nobody_reads_leaves_the_day(stamp):
+    assert _stamps(["交易时间"], stamp) == ["2024-01-05 00:00:00"]
+
+
+@pytest.mark.parametrize("cells, reason", [(("2024-01-05", "20240106"), "conflicting_time"), (("2024-13-05", "10:20:30"), "invalid_time"),
+                                           (("20241305", "5"), "invalid_time"), (("2024-01-05", "2024-01-06 10:20"), "conflicting_time")])
+def test_another_day_or_no_day_is_not_passed_over(cells, reason):
+    assert _stamps(["交易日期", "交易时间"], *cells) == [reason]
+
+
+@pytest.mark.parametrize("clock, read", [("93015", "09:30:15"), ("093015", "09:30:15"), ("9:30", "09:30:00")])
+def test_a_clock_that_reads_is_kept(clock, read):
+    assert _stamps(["交易日期", "交易时间"], "20240105", clock) == [f"2024-01-05 {read}"]
+
+
+@pytest.mark.parametrize("heads", [("交易时间", "交易日期时间"), ("交易日期", "交易时间")])
+def test_a_time_to_the_second_goes_before_the_same_to_the_minute(heads):
+    fine, coarse = "2024-01-05 10:20:30", "2024-01-05 10:20"
+    assert _stamps(heads, fine, coarse) == _stamps(heads, coarse, fine) == [fine]
+    assert _stamps(heads, fine, "2024-01-05 10:21") == _stamps(heads, fine, "2024-01-06 10:20") == ["conflicting_time"]
+
+
+def test_a_minute_beside_its_seconds_and_the_day():
+    assert _stamps(["交易日期", "交易时间", "交易时分秒"], "2024-01-05", "10:20", "10:20:30") == ["2024-01-05 10:20:30"]
+    assert _stamps(["交易日期", "交易时间", "交易时分秒"], "2024-01-05", "10:21", "10:20:30") == ["conflicting_time"]

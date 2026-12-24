@@ -125,6 +125,8 @@ _COMPACT_DAY = re.compile(r"(\d{4})(\d{2})(\d{2})[ T](\d{1,2}:\d{2}.*)", re.S)
 _DOTTED_CLOCK = re.compile(r"(.*\d)([ T])(\d{1,2})\.(\d{2})\.(\d{2})", re.S)
 # 2020-01-02-03.04.05.123456, as DB2 writes a timestamp, or with a space before the clock.
 _DASHED_STAMP = re.compile(r"(\d{4}-\d{1,2}-\d{1,2})[- T](\d{1,2})[.:](\d{2})[.:](\d{2})(\.\d{1,9})?")
+# 20240105. and 20240105.0, a day a program wrote as a number.
+DOT_AFTER_DAY = re.compile(r"^(\d{8}|\d{4}-\d{1,2}-\d{1,2})\.0*$")
 _LONG_FRACTION = re.compile(r"(.*\d:\d{2}\.\d{6})\d{1,3}", re.S)
 
 
@@ -134,12 +136,12 @@ def day_month_parts(raw):
     return (int(match[1]), int(match[3])) if match else None
 
 
-def plain_time(raw, *, day_month=None, dashed=False):
+def plain_time(raw, *, day_month=None, dashed=False, dotted=False):
     """An ordinary date-time spelling in the historical year-first form, or None when none applies.
 
     ``day_month`` is the order the cell's whole column proves ('dmy' or
     'mdy'); without it a d/m/yyyy date is not read. ``dashed`` reads
-    2020-01-02-03.04.05.123456 too.
+    2020-01-02-03.04.05.123456 too, ``dotted`` the day 20240105. as well.
     """
     text = raw.strip()
     if match := _CJK_STAMP.fullmatch(text):
@@ -153,6 +155,8 @@ def plain_time(raw, *, day_month=None, dashed=False):
         text = f"{year}-{int(month):02d}-{int(day):02d}{rest}"
     if dashed and (match := _DASHED_STAMP.fullmatch(text)):
         text = f"{match[1]} {match[2]}:{match[3]}:{match[4]}{match[5] or ''}"
+    if dotted:
+        text = DOT_AFTER_DAY.sub(r"\1", text)
     if match := _DOTTED_CLOCK.fullmatch(text):
         text = f"{match[1]}{match[2]}{match[3]}:{match[4]}:{match[5]}"
     if match := _COMPACT_DAY.fullmatch(text):

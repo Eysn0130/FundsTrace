@@ -200,7 +200,8 @@ from .cases import ServiceError
 #      transactions state is read however its label is spaced (币　种：美元) or
 #      written beside the own number (账号：6222… USD). A blank currency cell is
 #      that currency, one that names another is held; a currency named without
-#      saying whose it is holds the rows and asks (currency_question). A currency
+#      saying whose it is holds the rows and asks (currency_question); a table without
+#      a currency column counts its rows in no currency and asks once. A currency
 #      column writing 01 or 001 and nothing else is CNY.
 #      table-structure-reading-v13 (F86): a last record whose blank tail was cut no longer
 #      leaves the whole table out; 客户帐号 and alike are the own account beside split
@@ -210,7 +211,8 @@ from .cases import ServiceError
 #      heading speaks of money; 2020-01-02-03.04.05.123456 is read; the currency
 #      code 001 is CNY cell by cell, proved by an equal yuan amount and asked about
 #      where it cannot be; a status I or A nowhere explained counts as blank;
-#      a flag I or O is in or out, or what the balances prove.
+#      a flag I or O is in or out, or what the balances prove; a day that reads counts
+#      where its clock does not (20240105., 5).
 #      A counterparty number named twice in one heading, or as the payee or payer
 #      beside an own account, is the counterparty's.
 REREAD_GENERATION = 43

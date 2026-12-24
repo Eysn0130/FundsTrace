@@ -161,8 +161,9 @@ def _table(line, currency=None, sep=",", workbook=False):
 
 
 def _outcome(plan):
-    """The currencies booked, and the candidates each held transaction asks about."""
-    held = [record["details"] for record in plan["records"] if record["reason_code"] == "invalid_currency"]
+    """The currencies booked ("" where it is open), and the candidates each transaction asks about."""
+    held = [record["details"] for record in plan["records"] if "currency_question" in record["details"]]
+    assert sum(record["reason_code"] == "invalid_currency" for record in plan["records"]) + sum(not row["currency"] for row in plan["rows"]) == len(held)
     return [row["currency"] for row in plan["rows"]], [json.loads(details["currency_question"])["candidates"] for details in held]
 
 
@@ -181,7 +182,7 @@ OF_NOTHING = ["户名：张福林", "户名：美元贸易公司", "户名：USD
 def test_a_currency_stated_for_the_account_is_never_yuan(line):
     for options in ({}, {"sep": "\t"}, {"workbook": True}):
         assert _outcome(_table(line, "", **options)) == (["USD", "USD"], [])
-        assert _outcome(_table(line, None, **options)) == ([], [["CNY", "USD"]] * 2)
+        assert _outcome(_table(line, None, **options)) == (["", ""], [["CNY", "USD"]] * 2)
     assert _outcome(_table(line, "人民币")) == ([], [["CNY", "USD"]] * 2)
     assert _outcome(_table(line, "美元")) == (["USD", "USD"], [])
 
@@ -190,7 +191,9 @@ def test_a_currency_stated_for_the_account_is_never_yuan(line):
 def test_a_currency_of_nobody_in_particular_is_asked_about(line):
     asked = ["CNY", "HKD" if "HKD" in line else "USD"]
     for options in ({}, {"sep": "\t"}, {"workbook": True}):
-        assert _outcome(_table(line, "", **options)) == _outcome(_table(line, None, **options)) == ([], [asked] * 2)
+        assert _outcome(_table(line, "", **options)) == ([], [asked] * 2)
+        # Without a currency column the rows count, in no currency.
+        assert _outcome(_table(line, None, **options)) == (["", ""], [asked] * 2)
     # A currency on the own number's line contradicts a written 人民币; a title does not.
     assert _outcome(_table(line, "人民币")) == (([], [asked] * 2) if line == "账号：O 合成 USD" else (["CNY", "CNY"], []))
 
@@ -203,7 +206,7 @@ def test_a_name_a_remark_or_a_rate_states_no_currency(line):
 
 def test_the_question_names_the_line_and_its_text():
     [first, second] = [json.loads(record["details"]["currency_question"]) for record in _table("账号：O 户名：合成 USD")["records"]
-                       if record["reason_code"] == "invalid_currency"]
+                       if "currency_question" in record["details"]]
     assert first == second == {"policy": "currency-question-v1", "line": 1, "text": f"账号:{OWN} 户名:合成 USD", "candidates": ["CNY", "USD"]}
 
 
@@ -230,7 +233,8 @@ def test_a_closing_line_states_the_currency_of_blank_cells_too(head, rows, closi
         return _outcome(table_import.parse(io.BytesIO(text.getvalue().encode()), suffix=".csv", _structure_reading=True, _amount_sign=True,
                                            _source_name="syn.csv"))
     booked = ["CNY", "CNY"], []
-    assert read(None) == read("") == (([], [["CNY", "USD"]] * 2) if foreign else booked)
+    assert read("") == (([], [["CNY", "USD"]] * 2) if foreign else booked)
+    assert read(None) == ((["", ""], [["CNY", "USD"]] * 2) if foreign else booked)
     # What the column writes is the rows' own currency: a closing line may be one of several totals.
     assert read("人民币") == booked and read("美元") == (["USD", "USD"], [])
 
@@ -243,9 +247,9 @@ def _booked(day, currency="", booked="", own=OWN):
 
 
 def _kept(plan):
-    """({booked currency}, how many rows are held with a currency question)."""
+    """({booked currency}, how many rows ask a currency question): "" is a row counted in no currency."""
     return ({row["currency"] for row in plan["rows"]},
-            sum("currency_question" in record["details"] for record in plan["records"] if record["disposition"] == "unresolved"))
+            sum("currency_question" in record["details"] for record in plan["records"]))
 
 
 @pytest.mark.parametrize("currency", ["", "美元", "欧元"])
@@ -332,9 +336,9 @@ def test_guidance_on_other_accounts_and_a_nought_total_hold_no_yuan(line, closin
 def test_a_currency_named_in_any_of_these_ways_is_asked_about(line):
     head = [name for name in BLOCK_HEAD if name != "币种"]
     without = [[cell for index, cell in enumerate(row) if index != 5] for row in _page(1)]
-    assert _kept(_book(["账号：" + OWN], [line], head, *without)) == (set(), 2)
-    assert _kept(_book(["账号：" + OWN], head, *without, [line])) == (set(), 2)
-    assert _kept(_book(["账号：" + OWN], head, *without, [line], *without)) == (set(), 4)
+    assert _kept(_book(["账号：" + OWN], [line], head, *without)) == ({""}, 2)
+    assert _kept(_book(["账号：" + OWN], head, *without, [line])) == ({""}, 2)
+    assert _kept(_book(["账号：" + OWN], head, *without, [line], *without)) == ({""}, 4)
     assert _kept(_book(_line("账号：" + OWN), _line(line), BLOCK_HEAD, *_page(1))) == (set(), 2)
 
 
@@ -343,7 +347,7 @@ def test_a_currency_named_in_any_of_these_ways_is_asked_about(line):
 def test_a_currency_stated_for_the_account_counts_whatever_follows_it(line):
     head = [name for name in BLOCK_HEAD if name != "币种"]
     without = [[cell for index, cell in enumerate(row) if index != 5] for row in _page(1)]
-    assert _kept(_book(["账号：" + OWN], [line], head, *without)) == (set(), 2)
+    assert _kept(_book(["账号：" + OWN], [line], head, *without)) == ({""}, 2)
     assert _totals(_line("账号：" + OWN), _line(line), BLOCK_HEAD, *_page(1)) == {"USD": "8.00"}
 
 

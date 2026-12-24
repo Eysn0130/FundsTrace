@@ -6594,7 +6594,8 @@ def _time(value, *, compact_dated_clock=False, day_month=None):
     parsed = _historical_time(value, compact_dated_clock=compact_dated_clock)
     if parsed is None and isinstance(_raw(value), str) and (
             plain := table_time_formats.plain_time(
-                _text(value), day_month=day_month, dashed=table_structure_reading.dashed_stamps())) is not None:
+                _text(value), day_month=day_month, dashed=table_structure_reading.dashed_stamps(),
+                dotted=table_structure_reading.exported_codes())) is not None:
         if (plain_parsed := _historical_time(plain)) is not None and _read_spelling(3):
             parsed = plain_parsed
     return parsed
@@ -6639,6 +6640,8 @@ def _date_only(value):
     if isinstance(value, dt.date):
         return True
     raw = _text(value).replace("年", "-").replace("月", "-").replace("日", "")
+    if table_structure_reading.exported_codes():
+        raw = table_time_formats.DOT_AFTER_DAY.sub(r"\1", raw)
     # A d/m/yyyy or m/d/yyyy date is a date too, whichever order its column proves (F10).
     return bool(re.fullmatch(r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{8}|\d{1,2}([-/.])\d{1,2}\1\d{4}", raw))
 
@@ -8227,6 +8230,66 @@ def _without_twins(row, candidates):
                              + (added if field == "trade_time" else []) for field in ("trade_time", "time_part")}}
 
 
+# What may stand where a clock belongs and is none (5, 0, 25:61, 10203045): figures and their marks, or no figure at all.
+_NO_CLOCK = re.compile(r"[\d:：.\s]{1,12}|[^\d]{1,12}")
+# A day written whole, then a clock not read.
+_DAY_THEN = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8})[ T.]+[\d:：.]{1,8}")
+_MINUTE_CLOCK = re.compile(r"\d{1,2}:\d{2}")
+
+
+def _certain_times(row, candidates):
+    """The times without what a certain day makes needless (F87): a clock nobody can read, never guessed at,
+    and a time to the minute that another cell writes to the second."""
+    if not table_structure_reading.exported_codes():
+        return candidates
+    fields = ("trade_time", "time_part")
+    kept = {field: [] for field in fields}
+    for field in fields:
+        for item in candidates.get(field, ()):
+            text = _text(_value(row, item)) if not item.get("time_format") else ""
+            if (day := _DAY_THEN.fullmatch(text)) and _time(text) is None and _time(day[1]) is not None:
+                item = {**item, "source_component": day[1]}
+            kept[field].append(item)
+    written = [(_norm(item.get("source_name", "")) in _CLOCK_HEADERS, _time(value).date()) for item in kept["trade_time"]
+               if (value := _value(row, item)) is not None and _text(value) and not item.get("time_format")
+               and _date_only(value) and _time(value) is not None]
+    # What a column of days writes goes before eight figures under 交易时间.
+    days = {day for clock, day in written if not clock} or {day for _clock, day in written}
+    gone = set()
+    if len(days) == 1:
+        [day] = days
+        for field in fields:
+            for item in kept[field]:
+                text = _text(_value(row, item))
+                if (item.get("time_format") or not text or not _NO_CLOCK.fullmatch(text) or table_financial.clock(text) or _plain_clock(text)
+                        or field == "trade_time" and _norm(item.get("source_name", "")) not in _CLOCK_HEADERS):
+                    continue
+                other = _time(text)
+                # Eight figures are another day near this one, or a clock to the hundredth: 10203045.
+                if other is None or _date_only(text) and abs((other.date() - day).days) > 366 and table_financial.clock(text[:6]):
+                    gone.add((field, item.get("index")))
+    left = [(field, item, _text(_value(row, item))) for field in fields for item in kept[field]
+            if (field, item.get("index")) not in gone and not item.get("time_format")]
+    fine = {text for _field, _item, text in left if _TRADE_SECOND_CLOCK.fullmatch(text) or _WALL_SECONDS.fullmatch(text)}
+    coarse = [(field, item, text) for field, item, text in left if _TRADE_MINUTE_DATETIME.fullmatch(text) or _MINUTE_CLOCK.fullmatch(text)]
+    if len(fine) == 1 and coarse:
+        [text] = fine
+        clock = table_financial.clock(text)
+        stamp = clock or (_time(text) and _time(text).time())
+        dated = clock is None or any(_date_only(_value(row, item)) for _field, item, _text_value in left)
+        same = [(field, item, _time(other)) for field, item, other in coarse if stamp and (
+            minute := (_time(other).time() if _time(other) else table_financial.clock(other))) == stamp.replace(second=0, microsecond=0)
+            and (clock is not None or not _time(other) or _time(other).date() == _time(text).date())]
+        if len(same) == len(coarse) and (dated or len({day.date() for _field, _item, day in same if day}) == 1):
+            for field, item, day in same:
+                if dated or not day:
+                    gone.add((field, item.get("index")))
+                else:
+                    kept[field] = [{**entry, "source_component": day.date().isoformat()} if entry is item else entry for entry in kept[field]]
+    return {**candidates, **{field: [item for item in kept[field] if (field, item.get("index")) not in gone] for field in fields
+                             if field in candidates}}
+
+
 def _twin_time_question(row, candidates, stamp):
     """The cells of one time heading that write another time than ``stamp``, which the row counts by, beyond its seconds."""
     twins = _twin_times(row, _time_items(candidates))
@@ -8243,7 +8306,7 @@ def _twin_time_question(row, candidates, stamp):
 
 def _financial_times(row, candidates, issues, *, corroboration_notes=None, compact_dated_clock=False, source_parts=None):
     """Normalize every date/clock candidate before comparing semantic values."""
-    candidates = _without_twins(row, candidates)
+    candidates = _certain_times(row, _without_twins(row, candidates))
     if corroboration_notes is not None:
         corroborated = _corroborate_minute_clock(row, candidates, issues, source_parts=source_parts)
         if corroborated is not None:
@@ -8578,9 +8641,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                                      compact_dated_clock=compact_dated_clock)
     else:
         times, time_kinds = [], []
-        time_parts = [_text(_value(row, candidate)) for candidate in candidates.get("time_part", []) if _text(_value(row, candidate))]
+        time_candidates = _certain_times(row, candidates)
+        time_parts = [_text(_value(row, candidate)) for candidate in time_candidates.get("time_part", []) if _text(_value(row, candidate))]
         # A dedicated date and ordinary 'time' column is a supported split format.
-        time_candidates = candidates.get("trade_time", [])
+        time_candidates = time_candidates.get("trade_time", [])
         date_values, clock_values = [], []
         for candidate in time_candidates:
             value = _value(row, candidate)
@@ -14446,7 +14510,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # blank or a ¥ currency cell.
                 format_column = (_foreign_money_format(row, row_candidates) if result is not None
                                  and parsed_details.get("currency_basis") in FORMAT_CHECKED_CNY_BASES else None)
-                question = None
+                question, open_currency = None, False
                 if result is not None and parsed_details.get("currency_basis") == DEFAULT_CNY_BASIS:
                     # No currency column is bound. A currency-like column left
                     # unbound is read on this row: any value but CNY holds the
@@ -14480,6 +14544,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     else:
                         currency_reason = None
                         defaulted.add(sheet["path"])
+                    open_currency = bool(currency_reason) and not column and cny_basis == DEFAULT_CNY_BASIS and _block_currency_read()
                 elif (result is not None and parsed_details.get("currency_basis") in {*BLANK_LIKE_CNY_BASES, BLOCK_CURRENCY_BASIS}
                       and (column := _blank_currency_withheld_by(row, headers, row_candidates, unbound_currency))):
                     currency_reason = f"原表第 {column} 列像币种栏，现有依据无法核实，金额待核。"
@@ -14502,6 +14567,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 elif format_column:
                     currency_reason = money_format_reason(format_column)
                 else:
+                    currency_reason = None
+                if open_currency:
+                    # The table has no currency column and names a foreign currency elsewhere: the row counts, in no
+                    # currency, and the line that names it is asked about once.
+                    result = {**result, "currency": ""}
+                    parsed_details.update(currency_basis=UNBOUND_CURRENCY_BASIS, reason=currency_reason.replace("金额待核", "本行照常计入，币种待定"),
+                                          flow_sha256=flow_digest(result),
+                                          **({unit_statement_reading.CURRENCY_QUESTION_FIELD: question} if question else {}))
+                    parsed_details.pop("source_ledger_evidence", None)
                     currency_reason = None
                 booked = (_booked_amount(row, headers, row_candidates, declared_account_currency if in_block else "")
                           if sign_reading and result is not None and not currency_reason else None)
