@@ -65,10 +65,11 @@ def test_the_balance_reads_a_refund_as_received(client, make_case):
     assert (B, A, "7.00") in flows
 
 
-def test_in_the_banks_own_kind_of_posting_the_word_stands(client, make_case):
+def test_in_the_banks_own_kind_of_posting_the_word_decides_nothing_either(client, make_case):
+    """A refund is a payment of its own: its flag says which way (ruling of 2026-12-24)."""
     rows = [[*row[:5], "", *row[6:]] for row in _table(*OPEN, (B, "-7.00", "出", "", "退款", ""))]
-    _, _, records = _read(client, make_case, rows, HEADERS)
-    assert records[5]["reason_code"] == "negative_amount"
+    _, flows, records = _read(client, make_case, rows, HEADERS)
+    assert records[5]["disposition"] == "imported" and (A, B, "7.00") in flows
 
 
 @pytest.mark.parametrize("why,rows", [
@@ -88,11 +89,12 @@ def test_a_refund_the_balances_about_it_say_came_in_is_not_paid_out(client, make
 
 
 @pytest.mark.parametrize("word", ["转账", "退款"])
-def test_a_table_that_writes_its_signs_for_the_other_side_leaves_both_alike(client, make_case, word):
+def test_a_remark_that_the_signs_are_the_other_sides_leaves_both_alike(client, make_case, word):
+    """Only a line outside the postings states it for the table (ruling of 2026-12-24)."""
     headers = [*HEADERS, "备注"]
     rows = [[*row[:5], "", *row[6:], "正负号按对方视角" if at == 0 else ""] for at, row in enumerate(_table(*OPEN, (B, "-7.00", "出", "", "", word)))]
-    _, _, records = _read(client, make_case, rows, headers)
-    assert records[5]["reason_code"] == "negative_amount"
+    _, flows, records = _read(client, make_case, rows, headers)
+    assert records[5]["disposition"] == "imported" and (A, B, "7.00") in flows
 
 
 BACK = [(B, "-7.00", "出", "82.00", "", "退款"), (C, "3.00", "出", "79.00", "", "转账"), (B, "-8.00", "出", "87.00", "", "退款")]
@@ -124,7 +126,8 @@ def test_where_the_balances_close_with_it_paid_it_was(client, make_case, why, ro
 def test_two_open_rows_one_paid_and_one_received_stay_open(client, make_case, words):
     """Of two alike the balances say that one was paid and one came back, not which."""
     open_rows = [(B, "-9.00", "出", "", "", word) for word in words]
-    _, flows, records = _read(client, make_case, _table(*OPEN, *BACK, *open_rows, (C, "1.00", "出", "86.00", "", "转账")), HEADERS)
+    _, flows, records = _read(client, make_case, _table(*OPEN, *BACK, *open_rows, (C, "1.00", "出", "86.00", "", "转账"),
+                                                          (C, "1.00", "出", "85.00", "", "转账")), HEADERS)
     assert not {(A, B, "9.00"), (B, A, "9.00")} & set(flows)
     assert [record["details"]["source_signed_amount"] for record in records.values()
             if record["disposition"] == "unresolved"] == ["-9.00", "-9.00"]

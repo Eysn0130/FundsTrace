@@ -7326,6 +7326,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     status_places = [*(amount_sign or {}).get("status_columns", ())]
     if amount_sign is not None:
         status_override = amount_sign.get("status_override")
+        # A row that failed, read for what it would say had it happened (_parse).
+        supposed = status_override == "supposed"
+        if supposed:
+            status_override = "counted"
         if status_override == "void":
             return None, "non_transaction", table_status.LIMIT_CHANGE, {
                 "financial_effect": "not_a_flow", "reason": table_status.LIMIT_REASON}
@@ -7380,7 +7384,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # The isolated trial's literal status policy reads the same way (F4).
         literal = bool(transaction_status_policy and any(item["source_name"] == source_transaction_status.COLUMN
                                                          for item in status_candidates))
-        if status_reading == "not_happened" or status_override == "failed":
+        if status_reading == "not_happened" and not supposed or status_override == "failed":
             return None, "non_transaction", "failed_transaction", {
                 "financial_effect": "not_a_flow", "reported_status": "explicit_failure",
                 **({source_transaction_status.DETAIL_FIELD: transaction_status_policy} if literal else {})}
@@ -13362,7 +13366,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     elif (reason == "failed_transaction" and actual_mode == "B" and amount_sign_overrides is None
                             and sheet["path"] not in adapted):
                         # What the row would say had it happened: a 冲正 under its number took nothing back.
-                        sign_options = {**sign_options, "status_override": "counted", "used": set()}
+                        sign_options = {**sign_options, "status_override": "supposed", "used": set()}
                         if (fact := read_row(row)[0][3].get(table_amount_sign.FACT)) is not None:
                             failed_facts.append({**fact, "path": region[0], "header": region[1], "row": index})
                 if profile in SOURCE_LEDGER_PROFILES and "source_ledger_evidence" in parsed_details:

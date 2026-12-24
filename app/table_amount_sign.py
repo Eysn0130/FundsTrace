@@ -2301,8 +2301,9 @@ def flag_outcomes(books, proven, paired, ledgers):
                 direction = "out", "explicit_direction"
             else:
                 direction = None
-            if (received or unclear) and direction == ("out", "explicit_direction"):
-                direction = None
+            if ((received or unclear) and direction == ("out", "explicit_direction")
+                    or (unclear or ways == {"out"}) and direction == ("in", PEER_BASIS)):
+                direction = None  # The balances about a row come before what its like were.
             if (direction is None and fact["flag"] == "out" and stated_out and not proved[key] and key not in contrary
                     and verdict != "unshown" and fact["time"] is not None and agreed[True] and not agreed[False]):
                 # The flags of the ledger are right. Where the balances about the row close with it paid, so it was, as
