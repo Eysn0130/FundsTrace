@@ -892,24 +892,24 @@ def _differ(case_id, watched, *, but=None):
                 union all select * from (select * from now except select * from trace_standing) where true {others})
         select id,{ends},trade_time_utc,trade_time,
             count(*) over (partition by id)=2 and count(distinct struct_pack(a:=self_account,b:=payer_account,c:=payee_account)) over (partition by id)=2 ends,
-            -- What its sources say of its time and order bears on every step of its accounts.
+            -- What its sources say of its time and order bears on the steps that read it, as if it came or went.
             count(distinct links) over (partition by id)=2 or count(*) over (partition by id)=1 sources from differ
             order by id""",
          [case_id, case_id, case_id, accounts, accounts, accounts, *([case_id, but] * 2 if but is not None else [])])
     try:
-        whole = db.q_raw("select count(*) n from trace_moved where not (ends or sources)")[0]["n"] > DIFFER_LIMIT
-        rows = [] if whole else db.q_raw(f"select {ends},trade_time_utc,trade_time from trace_moved where not (ends or sources)")
+        whole = db.q_raw("select count(*) n from trace_moved where not ends")[0]["n"] > DIFFER_LIMIT
+        rows = [] if whole else db.q_raw(f"select {ends},trade_time_utc,trade_time from trace_moved where not ends")
         every = {row["account"] for row in db.q_raw(f"""select distinct unnest([{ends}]) account from trace_moved
-            where ends or sources or ?""", [whole])} | {account for _, account in watched["cards"] ^ _cards(case_id, accounts)}
+            where ends or ?""", [whole])} | {account for _, account in watched["cards"] ^ _cards(case_id, accounts)}
         moved = {row["account"] for row in db.q_raw(f"select distinct unnest([{ends}]) account from trace_moved where ends or sources")}
     finally:
         with contextlib.suppress(Exception):
             db.x("drop table trace_moved")
     from app import transaction_time
+    # A record of another account now joined or left a whole ledger: every step of either account (no time).
     changed = [{"accounts": {row["payer_account"], row["payee_account"], row["self_account"]} - {None, ""},
                 "clock": transaction_time.clock(row), "own": row["self_account"],
                 "zoned": row["trade_time_utc"] is not None} for row in rows]
-    # No time: every step of the account.
     changed += [{"accounts": {account}, "clock": None, "own": None, "zoned": False} for account in sorted(every - {None, ""})]
     return changed, moved - {None, ""}
 
