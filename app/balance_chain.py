@@ -776,6 +776,7 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     in time order). Records of several source files make one ledger. Overlapping time intervals leave
     some orders open, but a chain must close in an order possible for every written interval: each
     balance is the previous one moved by the amount. Not closed: no record on a side,
+    outermost records of one undecided time that come back to where they began (``_round``) with none beyond them,
     a record with no balance, two records alike in time, amount, direction and balance (a repeated row,
     left to the same-side rule), more than TIE_ORDERS records of one undecided time that the ledger rebuilt
     from its balances (``ledger_sequences``) does not answer closed, or a gap, including
@@ -814,6 +815,9 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
         if key in undated or before == first or last == beyond:
             continue
         rows = ordered[before:beyond]
+        outer = _runs(rows, reach)
+        if _round(outer[0]) or _round(outer[-1]):
+            continue
         # The three-day rule has separately verified the two original IDs by
         # number. Reserve both slots for this span only: neither can cover
         # another movement. Both remain in the balance chain.
@@ -834,6 +838,7 @@ def _around(ledger, start, end):
     those whose written times reach into [start, end], with all whose times overlap theirs; from ``before`` and to
     ``beyond`` those next to them, again whole: a record that states only its day may stand before or after any of
     its day. One written to the second stands at its clock against ``start``, which a caller may set just past it.
+    Outer records that come back to where they began (``_round``) fix no balance: those next to them are taken too.
     ``ledger``: the clocks, the records, ``reach`` and the widths of the written times."""
     from bisect import bisect_left, bisect_right
     from .mirror_pairs import DAY, _clamped
@@ -857,7 +862,20 @@ def _around(ledger, start, end):
     first, last = back(bisect_left(clocks, start), start, timedelta(seconds=1)), bisect_right(clocks, end)
     last = on(last, first)
     before = back(first - 1, clocks[first - 1]) if first else 0
-    return before, first, last, on(last + 1, last) if last < len(clocks) else last
+    beyond = on(last + 1, last) if last < len(clocks) else last
+    place = first
+    while 0 < before < place and _round(ordered[before:place]):
+        before, place = back(before - 1, clocks[before - 1]), before
+    place = last
+    while place < beyond < len(clocks) and _round(ordered[place:beyond]):
+        beyond, place = on(beyond + 1, beyond), beyond
+    return before, first, last, beyond
+
+
+def _round(run):
+    """Whether records of one undecided time may come back to the balance they began with: any of them may then be
+    first, so its balances do not say which one the ledger held before or after them."""
+    return len(run) > 1 and (any(len(_moves(row)) > 1 for row in run) or not sum(_moves(row)[0] for row in run))
 
 
 def broken_by_time(spans, index, unread):
