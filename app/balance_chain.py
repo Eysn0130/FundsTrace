@@ -119,7 +119,7 @@ from __future__ import annotations
 
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 import hashlib
 from itertools import permutations
@@ -833,17 +833,19 @@ def _around(ledger, start, end):
     """(before, first, last, beyond): places in one ledger's records, in time order. From ``first`` to ``last`` stand
     those whose written times reach into [start, end], with all whose times overlap theirs; from ``before`` and to
     ``beyond`` those next to them, again whole: a record that states only its day may stand before or after any of
-    its day. ``ledger``: the clocks, the records, ``reach`` and the widths of the written times."""
+    its day. One written to the second stands at its clock against ``start``, which a caller may set just past it.
+    ``ledger``: the clocks, the records, ``reach`` and the widths of the written times."""
     from bisect import bisect_left, bisect_right
     from .mirror_pairs import DAY, _clamped
     clocks, ordered, reach, widths = ledger
     width = max(widths, default=DAY)
 
-    def back(place, stamp):
-        """The first record from which on the written times overlap up to ``stamp``, the time of record ``place``."""
+    def back(place, stamp, least=timedelta(0)):
+        """The first record from which on the written times overlap up to ``stamp``, the time of record ``place``.
+        ``least``: how wide the written time of one must be to reach a ``stamp`` that is no record's."""
         while (found := next((number for number in range(bisect_left(clocks, _clamped(stamp, -width)), place)
-                              if reach(ordered[number])[1] >= stamp), None)) is not None:
-            place, stamp = found, clocks[found]
+                              if (ends := reach(ordered[number]))[1] >= stamp and ends[1] - ends[0] >= least), None)) is not None:
+            place, stamp, least = found, clocks[found], timedelta(0)
         return place
 
     def on(place, read):
@@ -852,7 +854,7 @@ def _around(ledger, start, end):
             read, place = place, max(place, bisect_right(clocks, max(reach(row)[1] for row in ordered[read:place])))
         return place
 
-    first, last = back(bisect_left(clocks, start), start), bisect_right(clocks, end)
+    first, last = back(bisect_left(clocks, start), start, timedelta(seconds=1)), bisect_right(clocks, end)
     last = on(last, first)
     before = back(first - 1, clocks[first - 1]) if first else 0
     return before, first, last, on(last + 1, last) if last < len(clocks) else last

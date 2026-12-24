@@ -766,5 +766,5 @@ def test_a_number_under_two_rows_of_headings_is_not_taken_for_the_rows_own(clien
     workbook.save(stream)
     cid = make_case("SYN two rows of headings")
     register(client, cid, ("two.xlsx", stream.getvalue()))
-    [(read, line)] = unread_postings.open_rows(cid, Decimal(44), date(2041, 3, 1), date(2041, 3, 6))
+    [(read, line)] = unread_postings.open_rows(unread_postings.readings(cid), Decimal(44), date(2041, 3, 1), date(2041, 3, 6))
     assert read == own and "SYN-0002" in line
