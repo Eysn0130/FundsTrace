@@ -687,7 +687,8 @@ def test_a_card_with_its_own_ledger_stays_a_party_however_it_is_written(client, 
 
 
 @pytest.mark.parametrize("says", ["ledger", "account table", "own bank", "other bank", "its own account", "spelled",
-                                  "a payment to it", "spelled table", "table without an account", "the row", "no name", "own name", "another row"])
+                                  "a payment to it", "spelled table", "table without an account", "the row", "no name", "own name", "payer named", "another row",
+                                  "a spaced row", "a dotted row", "a row paying it", "a row it pays"])
 def test_whatever_says_the_card_is_someone_elses_keeps_the_payment(client, database, make_case, says):
     """A pays 300 to OTHER_CARD. The table gives A that card, and another source, of whatever form, does not agree."""
     from test_folder_evidence import accepted, account
@@ -695,9 +696,9 @@ def test_whatever_says_the_card_is_someone_elses_keeps_the_payment(client, datab
     paid = [["2026-01-05 10:00:00", A, SHOP, "", A, "甲", "", "1000.00", "1000.00", "CNY"],
             ["2026-01-06 10:00:00", A, A, "Other bank" if says == "own bank" else "", OTHER_CARD, {"the row": "乙", "no name": ""}.get(says, "甲"),
              "Other bank" if says == "other bank" else "", "300.00", "700.00", "CNY"]]
-    paid = [[*row, "乙" if says == "own name" else ""] for row in paid]
+    paid = [[*row, "乙" if says == "own name" else "", "乙" if says == "payer named" and row[2] == A else ""] for row in paid]
     _import(client, case_id, "book.csv", _csv(["交易时间", "本方账号", "付款账号", "付款开户行", "收款账号", "收款户名", "收款开户行",
-                                               "交易金额", "余额", "币种", "本方户名"], paid))
+                                               "交易金额", "余额", "币种", "本方户名", "付款户名"], paid))
     if says == "ledger":
         accepted(client, case_id, [_bank_book([
             ("2026-01-05 11:00:00", "进", "50.00", "50.00", SHOP, "丁", ""), ("2026-01-06 10:00:02", "进", "300.00", "350.00", A, "甲", ""),
@@ -708,8 +709,13 @@ def test_whatever_says_the_card_is_someone_elses_keeps_the_payment(client, datab
     elif says == "a payment to it":
         _import(client, case_id, "shop.csv", _csv(["交易时间", "本方账号", "对方账号", "对方卡号", "对方户名", "收付标志", "交易金额", "余额", "币种"],
                                                   [["2026-01-05 10:00:00", SHOP, B, OTHER_CARD, "乙", "出", "7.00", "93.00", "CNY"]]))
-    elif says == "another row":
-        _import(client, case_id, "shop.csv", _csv(NAMED, [["2026-01-05 10:00:00", SHOP, OTHER_CARD, "乙", "出", "7.00", "93.00", "CNY"]]))
+    elif says in ("a row paying it", "a row it pays"):  # no own number: the table is nobody's ledger
+        ends = [SHOP, "丁", OTHER_CARD, "乙"] if says == "a row paying it" else [OTHER_CARD, "乙", SHOP, "丁"]
+        _import(client, case_id, "shop.csv", _csv(["交易时间", "付款账号", "付款户名", "收款账号", "收款户名", "交易金额", "币种"],
+                                                  [["2026-01-05 10:00:00", *ends, "7.00", "CNY"]]))
+    elif says.endswith(" row") and says != "the row":
+        card = {"a spaced row": "6222 0000 1111 0002", "a dotted row": "6222.0000.1111.0002"}.get(says, OTHER_CARD)
+        _import(client, case_id, "shop.csv", _csv(NAMED, [["2026-01-05 10:00:00", SHOP, card, "乙", "出", "7.00", "93.00", "CNY"]]))
     elif says == "spelled":
         _import(client, case_id, "card.csv", _csv(NAMED, [["2026-01-05 09:00:00", "6222\u00a00000\u00a01111\u00a00002", SHOP, "丁", "进", "1.00", "1.00", "CNY"]]))
     elif says == "its own account":
