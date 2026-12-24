@@ -764,6 +764,11 @@ def build_rows(df, mode, mapping=None):
     return rows, stats
 
 
+def _currency_or(value, default):
+    """A row's currency: ``default`` where none was read (None); "" is a currency left open, never the default."""
+    return default if value is None else value
+
+
 def _row_key(r, default_currency=""):
     """全列指纹：所有导入列完全一致才视为同一笔（重复）流水"""
     bal = r.get("balance")
@@ -772,7 +777,7 @@ def _row_key(r, default_currency=""):
             r.get("payee_name") or "", r.get("payee_account") or "", r.get("payee_bank") or "",
             decimal.Decimal(str(r.get("amount") or 0)).quantize(_CENT),
             decimal.Decimal(str(bal)).quantize(_CENT) if bal is not None else None,
-            r.get("currency") or default_currency, r.get("summary") or "", r.get("channel") or "")
+            _currency_or(r.get("currency"), default_currency), r.get("summary") or "", r.get("channel") or "")
     return key + ("explicit_offset", _tkey(r["trade_time_utc"]), r.get("trade_time_original"), r.get("trade_time_offset")) if r.get("trade_time_utc") is not None else key
 
 
@@ -1022,7 +1027,7 @@ def _csv_filename(filename):
 def _flow_insert_values(row):
     return (row["trade_no"], row["trade_time"], row["payer_name"], row["payer_account"], row.get("payer_bank") or "",
             row["payee_name"], row["payee_account"], row.get("payee_bank") or "",
-            row["amount"], row.get("balance"), row.get("currency") or "CNY", row.get("summary") or "",
+            row["amount"], row.get("balance"), _currency_or(row.get("currency"), "CNY"), row.get("summary") or "",
             row.get("channel") or "", row.get("self_account") or "", row.get("self_name") or "",
             row.get("trade_time_utc"), row.get("trade_time_original"), row.get("trade_time_offset"))
 
@@ -1641,7 +1646,7 @@ def _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, s
                     values = [row.get(name) for name in fields]
                     for index, name in enumerate(fields):
                         if name not in {"trade_time", "amount", "balance", "trade_time_utc", "trade_time_original", "trade_time_offset"}:
-                            values[index] = values[index] or ("CNY" if name == "currency" else "")
+                            values[index] = _currency_or(values[index], "CNY") if name == "currency" else values[index] or ""
                     data.append([fid, case_id, batch_id, *values])
                 frame = pd.DataFrame(data, columns=columns)
                 frame["trade_time"] = pd.to_datetime(frame["trade_time"])

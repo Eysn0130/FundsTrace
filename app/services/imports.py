@@ -1066,7 +1066,7 @@ READING_HISTORY_LINKS = "_reading_history_links"
 def _reading_facts(row):
     """The money facts a structure reading must agree on: time, amount, currency and both accounts."""
     from .import_posting_overlap import _key
-    return _key({**row, "currency": row.get("currency") or "CNY"})
+    return _key({**row, "currency": importer._currency_or(row.get("currency"), "CNY")})
 
 
 def _local_reading_sources(case_id, sources):
