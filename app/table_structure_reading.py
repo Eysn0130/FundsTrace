@@ -31,7 +31,11 @@ decision and is never shown as a pending layout.
   number, or a vertically merged number cell) whose cells complement each
   other into one transaction are read as that transaction; the other rows
   are recorded as its parts. Complete rows are never joined.
-- F86 (v12, 2026-12-24): common ways to write a transaction time or amount
+- F87 (v12, 2026-12-24): a 币种 beside 原币金额 is the currency of 原币金额 and
+  not of 变动金额, 交易金额 or an income or expense column. Where the figures
+  differ the balance says which one moved; where it does not, 原币金额 and its
+  currency are taken and the row is asked (original_currency).
+- F86 (v13, 2026-12-24): common ways to write a transaction time or amount
   (importer.NEAR_SYNONYMS: 业务日期时间, 账面数额, a pair 存入数额 / 取出数额 ...)
   are read where nothing else in the row names that item. A table without a
   heading row by every rule before, with a row that names an account and either
@@ -82,8 +86,8 @@ import re
 import unicodedata
 
 
-VERSION = 12
-POLICY = "table-structure-reading-v12"
+VERSION = 13
+POLICY = "table-structure-reading-v13"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -102,14 +106,15 @@ PLAN_FLAG = "_table_structure_read"
 # v11 keeps each column to what its heading says (F84): two writings of one
 # name, bank or number, a mark for no entry (无, NULL, -) and a side left blank
 # no longer withhold a row.
-# v12 looks once more for the heading row of a table that writes its date or its amounts in other words (F86).
+# v12 gives a currency column beside 原币金额 to 原币金额 (F87).
+# v13 looks once more for the heading row of a table that writes its date or its amounts in other words (F86).
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
             "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6",
             "table-structure-reading-v7", "table-structure-reading-v8", "table-structure-reading-v9",
-            "table-structure-reading-v10", "table-structure-reading-v11", POLICY)
+            "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -147,32 +152,37 @@ def session_reading(version):
 
 
 def role_headers():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7, 8, 9, 10, 11)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
 
 
 def holder_names():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7, 8, 9, 10, 11)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7, 8, 9, 10, 11, 12)
 
 
 def summary_descriptions():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7, 8, 9, 10, 11)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7, 8, 9, 10, 11, 12)
 
 
 def split_suffixes():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (7, 8, 9, 10, 11)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (7, 8, 9, 10, 11, 12)
 
 
 def own_counterparty():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (8, 9, 10, 11) or _FIXED.get()
+    return _ACTIVE.get() is True or _ACTIVE.get() in (8, 9, 10, 11, 12) or _FIXED.get()
 
 
 def whole_own_number():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (9, 10, 11)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (9, 10, 11, 12)
 
 
 def stated_totals_and_parties():
     """F82."""
-    return _ACTIVE.get() is True or _ACTIVE.get() in (10, 11)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (10, 11, 12)
+
+
+def original_currency():
+    """F87 reads only from v12 on."""
+    return _ACTIVE.get() is True or _ACTIVE.get() == 12
 
 
 def near_headings():
@@ -186,7 +196,7 @@ def fixed_headings():
 
 
 def own_identity_headings():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7, 8, 9, 10, 11)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7, 8, 9, 10, 11, 12)
 
 
 SUMMARY_DESCRIPTION = "摘要描述"
@@ -244,7 +254,7 @@ def reading(enabled, source_name="", fixed=None):
 
     ``fixed`` states F84 and F85 apart from the rest, for a profile that keeps its own reading."""
     tokens = ((_ACTIVE, _ACTIVE.set(enabled)), (_SOURCE_NAME, _SOURCE_NAME.set(source_name or "")),
-              (_FIXED, _FIXED.set(enabled in (True, 11) if fixed is None else fixed)))
+              (_FIXED, _FIXED.set(enabled in (True, 11, 12) if fixed is None else fixed)))
     try:
         yield
     finally:
@@ -257,7 +267,7 @@ def source_name():
 
 
 def active():
-    """False when off, True for current, or 2-10 on replay (including archive members)."""
+    """False when off, True for current, or 2-12 on replay (including archive members)."""
     return _ACTIVE.get()
 
 

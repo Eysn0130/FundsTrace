@@ -137,7 +137,7 @@ def test_new_roles_keep_direction_and_separate_the_own_account_from_its_card(cli
     view = preview(client, cid, raw)
     assert view["mapping"]["self_account"] == "本人账号" and view["mapping"]["self_card"] == "本人卡号"
     job = _commit(client, cid, view)
-    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v12"
+    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v13"
     cold_reopen(database)
     base = f"/api/v1/cases/{cid}"
     rows = client.get(base + "/flows?granularity=observations").json()["items"]
@@ -731,7 +731,8 @@ def test_new_holder_rule_cannot_break_an_existing_role_tie(client, make_case, or
     assert "self_name" not in view["mapping"]
     assert _commit(client, cid, view)["result"]["ok"] == 1
     [written] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
-    assert written["amount"] == "10.01" and not written["payer_name"]
+    # Two names differ: the row counts under the heading that writes 户名, in either order (2026-12-24).
+    assert written["amount"] == "10.01" and written["payer_name"] == ("合成甲", "合成丙")[order.index("本人户名")]
     assert written["payee_name"] == ROW[6]
 
 
@@ -846,7 +847,7 @@ def test_withdrawing_the_older_batch_keeps_only_agreeing_description_support(
 
     for attempt in range(2):
         repeat = _commit(client, cid, preview(client, cid, raw, "repeat.csv"))["result"]
-        assert repeat["readings"]["table_structure"] == "table-structure-reading-v12"
+        assert repeat["readings"]["table_structure"] == "table-structure-reading-v13"
         assert (repeat["ok"], repeat["rows_dup"], repeat["table_summary"]["unresolved"]) == (
             (0, 0, 1) if description else (0, 1, 0))
         assert observations(cid) == [("", "10.01")]

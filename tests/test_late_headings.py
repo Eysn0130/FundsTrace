@@ -79,7 +79,7 @@ def test_the_earlier_reading_leaves_them_alone():
     assert not _read(_head(交易日期="记账日"), version=9)["rows"]
 
 
-# F86 (table-structure-reading-v12)
+# F86 (table-structure-reading-v13)
 
 @pytest.mark.parametrize("old, new", [
     *(("交易日期", name) for name in ("业务日期时间", "本笔交易日期", "动账日期", "交易时点")),
