@@ -1005,6 +1005,11 @@ create table if not exists resolved_endpoints (
 create table if not exists resolution_projection_versions (
     case_id integer primary key, card_version varchar not null
 );
+-- What each source contributed to the stored account projection (resolution_delta).
+create table if not exists resolution_inputs (
+    case_id integer not null, source_id varchar not null, digest varchar not null, journal varchar not null,
+    primary key (case_id, source_id)
+);
 create table if not exists resolution_subject_aliases (
     case_id integer not null, raw_account varchar not null, account varchar not null,
     primary key (case_id, raw_account)

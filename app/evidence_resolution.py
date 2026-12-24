@@ -652,6 +652,12 @@ class _CaseEvidence:
                 namespace = staging.stage_ranges(self.case_id, auxiliary_only)
                 yield from staging.ranges(namespace)
 
+    def _rows(self, source, first, last, auxiliary_only):
+        auxiliary_filter = " and r.disposition='auxiliary'" if auxiliary_only else ""
+        with db._lock:
+            return db.con().execute(_EVIDENCE_QUERY + auxiliary_filter + " order by r.source_id,r.record_no", {
+                "case_id": self.case_id, "source_id": source, "first": first, "last": last, "profiles": sorted(PROFILES)}).fetchall()
+
     def __iter__(self):
         return self._iterate(False)
 
@@ -667,14 +673,10 @@ class _CaseEvidence:
             # Only exhaustion can publish the snapshot. An abandoned first
             # iterator leaves later passes on the normal SQL path.
             self._replay = None
-        auxiliary_filter = " and r.disposition='auxiliary'" if auxiliary_only else ""
-        query = _EVIDENCE_QUERY + auxiliary_filter + " order by r.source_id,r.record_no"
         namespaces, records, auxiliary = {}, 0, 0
         with self.staging.seen() if self.staging is not None else nullcontext(set()) as seen:
             for source, first, last in self._ranges(auxiliary_only):
-                with db._lock:
-                    rows = db.con().execute(query, {"case_id": self.case_id, "source_id": source,
-                        "first": first, "last": last, "profiles": sorted(PROFILES)}).fetchall()
+                rows = self._rows(source, first, last, auxiliary_only)
                 for source_id, position, details, flow_id, member_path in rows:
                     metadata = json.loads(details)
                     value = metadata.get(DETAIL_FIELD)
@@ -1052,45 +1054,78 @@ def _materialize_endpoints(projections):
 
 def rebuild(case_id):
     """Called inside the importing/deleting transaction; no partial revision."""
+    from . import resolution_delta
     evidence = _load(case_id)
     if (isinstance(evidence, _CaseEvidence) or not evidence) and not db.q_raw(f"select 1 from import_sources where case_id=? and parser_version in ({_PROFILE_SQL}) limit 1", [case_id, *sorted(PROFILES)]):
         return None
-    with _ResolutionStaging() as staging:
-        if isinstance(evidence, _CaseEvidence):
-            evidence._validated_values = {}
-        try:
-            return _rebuild(case_id, evidence, staging)
-        finally:
-            if isinstance(evidence, _CaseEvidence):
-                evidence._validated_values.clear()
-                evidence._validated_values = None
-
-
-def _rebuild(case_id, evidence, staging):
-    with evidence._fixed_ranges(staging) if isinstance(evidence, _CaseEvidence) else nullcontext():
+    part = resolution_delta.touched(case_id) if isinstance(evidence, _CaseEvidence) else None
+    if part is not None:
+        with _replayed(part) as staging:
+            entities, endpoints, conflicts, _ = _compute(part, staging=staging)
+            summary = part.store(entities, endpoints, conflicts)
+        if summary is not None:
+            resolution_delta.remember(case_id, part.digests)
+        part.close()
+        if summary is not None:
+            return _keep_revision(case_id, summary)
+    with _replayed(evidence) as staging:
         entities, endpoints, conflicts, unresolved = _compute(evidence, staging=staging)
-    summary = {"policy": POLICY, "entities": len(entities),
-               "resolved_endpoints": len(endpoints) - unresolved, "unresolved_endpoints": unresolved,
-               "conflicts": conflicts,
-               "auxiliary_records": evidence.auxiliary_count if isinstance(evidence, _CaseEvidence) else sum(data["role"] != "transaction" for *_, data in evidence),
-               "evidence_records": evidence.record_count if isinstance(evidence, _CaseEvidence) else len(evidence),
-               "note": "仅使用明确类型的来源声明；未提供机构、仅卡及矛盾关系保留局部缺口，不按姓名或余额合并。"}
-    # Raw evidence has served all decisions and summary counts. Retaining the
-    # decoded journal during persistence duplicates the entire case.
-    del evidence
-    subject_aliases = _subject_aliases(entities)
-    db.x("delete from resolved_endpoints where case_id=?", [case_id])
-    db.x("delete from resolution_entities where case_id=?", [case_id])
-    db.x("delete from resolution_subject_aliases where case_id=?", [case_id])
+        summary = _summary(len(entities), len(endpoints), unresolved, conflicts,
+                           evidence.auxiliary_count if isinstance(evidence, _CaseEvidence) else sum(data["role"] != "transaction" for *_, data in evidence),
+                           evidence.record_count if isinstance(evidence, _CaseEvidence) else len(evidence))
+        # Raw evidence has served all decisions and summary counts. Retaining the
+        # decoded journal during persistence duplicates the entire case.
+        del evidence
+        subject_aliases = _subject_aliases(entities)
+        for table in ("resolved_endpoints", "resolution_entities", "resolution_subject_aliases"):
+            db.x(f"delete from {table} where case_id=?", [case_id])
+        _insert_entities(case_id, entities)
+        _insert_endpoints(case_id, endpoints)
+        _insert_aliases(case_id, subject_aliases)
+    resolution_delta.remember(case_id)
+    return _keep_revision(case_id, summary)
+
+
+@contextmanager
+def _replayed(evidence):
+    with _ResolutionStaging() as staging:
+        if not isinstance(evidence, _CaseEvidence):
+            yield staging
+            return
+        evidence._validated_values = {}
+        try:
+            with evidence._fixed_ranges(staging):
+                yield staging
+        finally:
+            evidence._validated_values.clear()
+            evidence._validated_values = None
+
+
+def _summary(entities, endpoints, unresolved, conflicts, auxiliary, records):
+    return {"policy": POLICY, "entities": entities, "resolved_endpoints": endpoints - unresolved, "unresolved_endpoints": unresolved,
+            "conflicts": conflicts, "auxiliary_records": auxiliary, "evidence_records": records,
+            "note": "仅使用明确类型的来源声明；未提供机构、仅卡及矛盾关系保留局部缺口，不按姓名或余额合并。"}
+
+
+def _insert_entities(case_id, entities):
     if entities:
         _insert_projection("resolution_entities", ["case_id", "entity_id", "kind", "account_number", "display_account", "bank", "details_json"],
                            ([case_id, item["entity_id"], item["kind"], item["account_number"], item["display_account"], item["bank"], _json(item)] for item in _consume_projection(entities)))
+
+
+def _insert_endpoints(case_id, endpoints):
     if endpoints:
         _insert_projection("resolved_endpoints", ["case_id", *_ENDPOINT_COLUMNS],
                            ([case_id, *(item[column] for column in _ENDPOINT_COLUMNS)] for item in _consume_projection(endpoints)))
-    if subject_aliases:
+
+
+def _insert_aliases(case_id, aliases):
+    if aliases:
         _insert_projection("resolution_subject_aliases", ["case_id", "raw_account", "account"],
-                           ([case_id, alias, account] for alias, account in _consume_projection(subject_aliases)))
+                           ([case_id, alias, account] for alias, account in _consume_projection(aliases)))
+
+
+def _keep_revision(case_id, summary):
     revision = summary["revision"] = _stored_revision(case_id, summary)
     # The projection is recomputable from the retained originals and records:
     # a revision keeps its summary, not a second copy of every endpoint.

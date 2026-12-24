@@ -90,6 +90,7 @@ def test_unfinished_capture_uses_sql_and_keeps_the_revision(
 
     monkeypatch.setattr(e, "tempfile", SimpleNamespace(TemporaryFile=capture))
     with database.transaction():
+        database.x("delete from resolution_inputs where case_id=?", [cid])  # the whole case, not the part a source touched
         assert e.rebuild(cid) == receipt["resolution"]
     assert decisions(database, cid) == before
     assert streams and all(stream.closed for stream in streams)

@@ -164,6 +164,7 @@ def test_supplier_is_fresh_after_scope_and_later_source_write(client, database, 
     monkeypatch.setattr(e, "_load", lambda target: supplier if target == cid else load(target))
     observer = observe(database, monkeypatch)
     with database.transaction():
+        database.x("delete from resolution_inputs where case_id=?", [cid])  # the whole case, not the part a source touched
         previous = e.rebuild(cid)
     assert_two_scans(observer, cid)
     assert supplier._range_state is None and supplier.staging is None and supplier._validated_values is None
