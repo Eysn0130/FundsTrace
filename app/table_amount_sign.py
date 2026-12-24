@@ -1957,7 +1957,7 @@ def flag_outcomes(books, proven, paired, ledgers, asked=None):
                        and not proofs["out", True]["in"])):
                 # No balance reads the minus: it agrees with 出 (2026-12-04), unless a like row was money back.
                 direction = "out", "explicit_direction"
-                if asked is not None and not minus_is_out and not plain["out"] and ways != {"out"}:
+                if asked is not None and signs["out", "-"] <= signs["out", "+"] > 0 and not plain["out"] and ways != {"out"}:
                     asked.add(key)
             else:
                 direction = None
