@@ -401,3 +401,77 @@ def test_a_pair_drawn_before_it_was_known_leaves_the_workbook_with_the_canvas(cl
     assert listed("追踪流水") == [300.0, 500.0, 9000.0]
     _import(client, cid, "b.csv", _csv(HEAD, [BACK]))
     assert listed("追踪流水") == [500.0, 9000.0]
+
+
+@pytest.mark.parametrize("third", ["account", "card"])
+def test_two_exports_of_one_ledger_stay_one_where_a_later_file_takes_a_payment_back(client, make_case, third):
+    """The payment stands in both exports, its reversal in a third file: both prints leave, and the rest counts once."""
+    from datetime import timedelta
+    from decimal import Decimal
+    from test_cross_source_support import register
+    from test_ledger_identity import ACCOUNT, CARD, _book, _busy
+    from test_ledger_identity import _read as identities
+    rows, seen = _busy(), {}
+    last = rows[-1]
+    paid = (last[0] + timedelta(hours=1), "6217000000000009", "借", Decimal("777.00"), last[4] - 777, "SYN-PAY")
+    back = (paid[0] + timedelta(minutes=5), paid[1], "贷", paid[3], last[4], "SYN-BACK")
+    after = [(paid[0] + timedelta(hours=n), "6217000000000017", "借", Decimal(n), last[4] - n * (n + 1) // 2, f"SYN-M{n}") for n in (1, 2, 3)]
+    own = {"account": ("本方账号", ACCOUNT), "card": ("本方卡号", CARD)}
+    for word in ("冲正", "转账"):
+        cid = make_case(f"两份导出 {word}")
+        for name, kind, held in (("a.csv", "account", [*rows, paid]), ("c.csv", "card", [*rows, paid]), ("later.csv", third, [back, *after])):
+            _, blob = _book(name, *own[kind], held)
+            head, *lines = blob.decode().splitlines()
+            register(client, cid, (name, "\n".join([head + ",摘要", *(
+                line + "," + (word if row is back else "转账") for line, row in zip(lines, held))]).encode()))
+        joined, open_pairs, _ = identities(cid)
+        funds = client.get(f"/api/v1/cases/{cid}/stats").json()
+        seen[word] = funds["funds"]["count"]["upper"]
+        assert len(joined) == 1 and not open_pairs, word
+        pairs = db.q_raw("select paired from case_reversals where case_id=?", [int(cid)])
+        assert [row["paired"] for row in pairs] == ([True] * 3 if word == "冲正" else [])
+        assert not source_ledger.question_counts(int(cid))["possible_reversal"]
+    assert (seen["转账"], seen["冲正"]) == (65, 63), seen
+
+
+STATUS = [*HEAD, "是否成功"]
+
+
+@pytest.mark.parametrize("failed", ["2", "失败"])
+@pytest.mark.parametrize("why,number,balance,counted,paired", [
+    ("its number is that of the row not successful", "SYN0000003", "", ["out 300.00"], 1),
+    ("nothing tells which of the two", "SYN0000007", "", ["in 300.00", "out 300.00"], 0),
+    ("the balance shows that money came back", "SYN0000007", "9500.00", [], 2),
+])
+def test_a_row_not_successful_is_asked_before_a_payment_that_went_through(client, make_case, failed, why, number, balance, counted, paired):
+    done = "1" if failed == "2" else "成功"
+    first = [[*_row("01-05 10:00:00", "出", "9.00", "", C, "转账", "SYN0000000"), done],
+             [*_row("01-08 10:00:00", "出", "300.00", "9200.00" if balance else "", B, "转账", "SYN0000001"), done],
+             [*_row("01-10 10:00:00", "出", "300.00", "9200.00" if balance else "", B, "转账", "SYN0000003"), failed]]
+    second = [[*_row("01-10 10:06:00", "进", "300.00", balance, B, "冲正", number), done],
+              [*_row("01-15 10:00:00", "进", "33.00", "", C, "转账", "SYN0000009"), done]]
+    for order in itertools.permutations([("a.csv", first), ("b.csv", second)]):
+        cid = make_case(f"未成功在前 {order[0][0]}")
+        for name, rows in order:
+            _import(client, cid, name, _csv(STATUS, rows))
+        ways = sorted(("in" if payee == A else "out") + f" {amount}" for payer, payee, amount in _money_flows(client, cid) if B in (payer, payee))
+        assert ways == counted, why
+        rows = db.q_raw("select paired from case_reversals where case_id=?", [int(cid)])
+        assert sum(row["paired"] for row in rows) == paired, why
+        assert source_ledger.question_counts(int(cid))["possible_reversal"] == (0 if paired else 1), why
+
+
+def test_the_reversal_of_a_row_not_successful_says_so_and_counts_again_without_it(client, make_case):
+    cid = make_case("未成功的那份撤回")
+    failed = [*_row("01-10 10:00:00", "出", "300.00", "", B, "转账", "SYN0000003"), "失败"]
+    other = [*_row("01-05 10:00:00", "出", "9.00", "", C, "转账", "SYN0000000"), "成功"]
+    _import(client, cid, "b.csv", _csv(STATUS, [[*_row("01-10 10:06:00", "进", "300.00", "", B, "冲正", "SYN0000003"), "成功"]]))
+    _import(client, cid, "a.csv", _csv(STATUS, [other, failed]))
+    [row] = db.q_raw("select flow_id,paired from case_reversals where case_id=?", [int(cid)])
+    assert row["paired"] and "写明没有成功" in case_reversals.note(int(cid), row["flow_id"])
+    assert len(_money_flows(client, cid)) == 1
+    from app.services import imports
+    batch = db.q_raw("""select distinct s.batch_id from flow_sources fs join flows s on s.case_id=fs.case_id and s.id=fs.flow_id
+        join import_sources p on p.case_id=fs.case_id and p.source_id=fs.source_id where fs.case_id=? and p.filename='a.csv'""", [int(cid)])[0]["batch_id"]
+    imports.withdraw_batch(int(cid), batch)
+    assert _money_flows(client, cid) == [(B, A, "300.00")] and source_ledger.question_counts(int(cid))["possible_reversal"] == 1

@@ -176,6 +176,26 @@ def test_a_payment_a_refund_gave_back_is_not_taken_back_again(refund):
     assert read[6][1] == "in" and read[6][2]["possible_reversal_pair"] == "4"
 
 
+@pytest.mark.parametrize("why,rows,expected", [
+    ("the balances show it paid", [_row(1, C, "1.00", "出", "100.00"), _row(2, B, "20.00", "出", "80.00"),
+                                   _row(3, B, "-20.00", "出"), _row(4, C, "1.00", "出", "59.00")], "out"),
+    ("the balances show that nothing moved", [_row(1, C, "1.00", "出", "100.00"), _row(2, B, "20.00", "出", "80.00"),
+                                              _row(3, B, "-20.00", "出"), _row(4, C, "1.00", "出", "79.00")], None),
+    ("the table writes payments with a minus", [_row(1, C, "-1.00", "出"), _row(2, C, "-3.00", "出"), _row(3, C, "-5.00", "出"),
+                                                _row(4, B, "20.00", "出"), _row(5, B, "-20.00", "出")], "out"),
+    ("nothing speaks against it", [*PLAIN, _row(3, B, "20.00", "出"), _row(4, B, "-20.00", "出")], "in"),
+])
+def test_the_word_refund_never_changes_how_a_minus_moved(why, rows, expected):
+    place = next(n for n, row in enumerate(rows, 1) if row[3] == "-20.00")
+    for text in ("转账", "退款"):
+        worded = [list(row) for row in rows]
+        worded[place - 1][-1] = text
+        way, marks = _read(worded)[place][1:3]
+        assert way == expected, (why, text)
+        # Beside a word that says so nothing is left to ask.
+        assert bool(marks.get("possible_reversal_pair")) == (expected == "in" and text == "转账"), (why, text)
+
+
 def test_a_refund_does_not_hide_the_other_print_of_a_repayment():
     twins = [_row(20, B, amount, "进", number="SYN-7", text="还款") for amount in ("20.00", "-20.00")]
     assert _back([*SPENT, *REPAID, *twins, _row(22, B, "20.00", "出", text="退款")], 7, 8) == [("in", False), (None, False)]

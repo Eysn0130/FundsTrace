@@ -7383,7 +7383,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # The isolated trial's literal status policy reads the same way (F4).
         literal = bool(transaction_status_policy and any(item["source_name"] == source_transaction_status.COLUMN
                                                          for item in status_candidates))
-        if status_reading == "not_happened" or status_override == "failed":
+        if status_reading == "not_happened" and status_override != "counted" or status_override == "failed":
             return None, "non_transaction", "failed_transaction", {
                 "financial_effect": "not_a_flow", "reported_status": "explicit_failure",
                 **({source_transaction_status.DETAIL_FIELD: transaction_status_policy} if literal else {})}
@@ -13364,6 +13364,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             sign_unlocated.add(region)
                     elif disposition == "unresolved":
                         sign_unlocated.add(region)
+                    elif reason == "failed_transaction" and actual_mode == "B" and sheet["path"] not in adapted:
+                        # What the row would say had it happened: a 冲正 of it may stand in another file.
+                        sign_options = {**sign_options, "status_override": "counted", "override": None, "role": None, "used": set()}
+                        fact = read_row(row)[0][3].get(table_amount_sign.FACT)
+                        if posting := fact and table_amount_sign.idle_posting({**fact, "path": region[0], "header": region[1], "row": index}):
+                            parsed_details[table_amount_sign.POSTING_FIELD] = posting
                 if profile in SOURCE_LEDGER_PROFILES and "source_ledger_evidence" in parsed_details:
                     observation = json.loads(parsed_details["source_ledger_evidence"])
                     observation["header_scope"] = document["header_rows"][-1]

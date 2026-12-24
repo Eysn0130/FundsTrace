@@ -575,9 +575,13 @@ def _all(**cells):
     ("the money owed on a card", TURNED, 115, {"change": _all(card_ledger=True)}, {1: "in", 2: None}),
     ("a row of no known account", [*TURNED, _row("11:00:00", D, "40.00", "进", "", own="")], 115, {}, {1: "out", 2: None}),
     ("a row that could not be read", TURNED, 115, {"unlocated": {("table.csv", 1)}}, {1: None, 2: None}),
-    ("a minus its words speak against", [TURNED[0], _row("09:00:00", B, "-20.00", "", "120.00", text="退款")], 115, {}, {1: "out", 2: None}),
+    ("a minus its words speak against", [TURNED[0], _row("09:00:00", B, "-20.00", "", "120.00", text="退款")], 115, {},
+     {1: "out", 2: "negative_amount"}),
+    # What the code means stays open. The balances of the first three rows say how each moved (100 + 3 = 103,
+    # 103 - 3 = 100, 120 - 5 = 115), whatever their code; the last one stands where no row before it leaves 100.
     ("a code used both ways", [_row("08:10:00", D, "3.00", "", "103.00"), _row("08:20:00", D, "3.00", "", "100.00"), *TURNED], 115,
-     {"change": lambda facts: [fact.update(code="7") for fact in facts if not fact["flag"]]}, dict.fromkeys((1, 2, 3, 4))),
+     {"change": lambda facts: [fact.update(code="7") for fact in facts if not fact["flag"]]},
+     {1: "in", 2: "out", 3: "out", 4: None}),
 ])
 def test_a_row_without_a_direction_waits_where_the_ledger_has_no_one_place_for_it(why, rows, after, options, expected):
     assert _unsaid(rows, after, **options) == expected, why

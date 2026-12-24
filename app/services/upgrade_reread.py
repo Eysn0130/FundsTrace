@@ -204,8 +204,8 @@ from .cases import ServiceError
 #      money that came back right beside a reversal of the same amount is read too.
 #      A minus no balance reads is a card's repayment where the table prints them
 #      so, or money back from a like row before it; it is no refused reversal.
-#  43  a reversal left alone in its file, and both rows of a pair, keep their posting
-#      (reversal_posting), which the case-wide pairing reads (case_reversals).
+#  43  a reversal left alone in its file, both rows of a pair, and a row recorded as not successful
+#      keep their posting (reversal_posting), which the case-wide pairing reads (case_reversals).
 REREAD_GENERATION = 43
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

@@ -156,8 +156,9 @@ ROLE_FIELD = "reversal_role"
 ROLE_NOTE_FIELD = "reversal_note"
 PAIR_ROW_FIELD = "reversal_pair_row"
 # The posting of a row that is one half of a pair, or a reversal left alone in
-# its file, as the case-wide pairing reads it (case_reversals.py): the first
-# has no flow, the second may have none.
+# its file, or a row recorded as not successful (without a role), as the
+# case-wide pairing reads it (case_reversals.py): the first and the last have
+# no flow, the second may have none.
 POSTING_FIELD = "reversal_posting"
 POSTING_LIMIT = 8192
 _POSTING_TEXTS = {"own": 128, "counter": 128, "counter_name": 120, "number": 256, "original_number": 256, "sub": 32}
@@ -1369,6 +1370,12 @@ def _posting(fact, majorities, owing=frozenset()):
                       ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def idle_posting(fact):
+    """``_posting`` of a row recorded as not successful, or None where it says too little to have an original's place."""
+    return _posting(fact, {}) if (not fact.get("reversal") and fact["amount"] and Decimal(fact["amount"])
+                                  and fact["currency"] and _pairable(fact)) else None
+
+
 def read_posting(text):
     """The facts ``_posting`` wrote, or None for anything else."""
     try:
@@ -1898,24 +1905,25 @@ def _last_like(fact, rows):
     return None
 
 
-def _takes_back(fact, likes, signs):
+def _takes_back(fact, likes, signs, known=None):
     """The row a minus takes back where no balance says how the money moved: the last like it of its flag and
-    amount, in a table that writes most rows of that flag without a minus. Nothing else takes it back."""
+    amount, in a table that writes most rows of that flag without a minus. Nothing else takes it back.
+    ``known``: the one a refund already found (_refunded)."""
     if signs[fact["flag"], "+"] <= signs[fact["flag"], "-"]:
         return None
-    return _last_like(fact, likes.get((fact["flag"], fact["amount"]), ()))
+    return known or _last_like(fact, likes.get((fact["flag"], fact["amount"]), ()))
 
 
 def _refunded(ledger, likes):
     """The rows of ``likes`` that a row saying it is a refund gives back, each taken out of them: a minus beside
-    the row's own flag, or money the other way. And the refunds that found one."""
-    given, refunds = defaultdict(list), set()
+    the row's own flag, or money the other way. And {(path, row) of the refund: the row it found}."""
+    given, refunds = defaultdict(list), {}
     for fact in sorted((fact for fact in ledger if fact["flag"] and fact["time"] and (fact["held"] or fact["refund"])),
                        key=lambda fact: (fact["time"], fact["row"])):
         flag = fact["flag"] if fact["sign"] == "-" else _turned(fact["flag"])
         if (back := _last_like(fact, likes.get((flag, fact["amount"]), ()))) is not None:
             given[flag, fact["amount"]].append(back)
-            refunds.add((fact["path"], fact["row"]))
+            refunds[fact["path"], fact["row"]] = back
     for rows in given.values():
         rows.sort(key=lambda fact: (fact["time"], fact["row"]))
     return given, refunds
@@ -2047,9 +2055,7 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=()):
             elif bare and fact["flag"] == "in" and until and fact["time"] <= until:
                 # The turn of the notation may print one row both ways: then the other one counts.
                 direction = None if (fact["amount"], fact["time"]) in received else ("in", "explicit_direction")
-            elif bare and key in refunds:
-                direction = None if turns[fact["flag"]] else (_turned(fact["flag"]), "explicit_direction")
-            elif bare and (back := _takes_back(fact, likes, printed)) is not None:
+            elif bare and (back := _takes_back(fact, likes, printed, refunds.get(key))) is not None:
                 direction = taken[key] = None
                 if not turns[fact["flag"]] and not back.get("doubt"):
                     direction, taken[key] = (_turned(fact["flag"]), "explicit_direction"), back["row"]
@@ -2292,18 +2298,19 @@ def _refused(facts, unlocated):
     return [fact for fact in asked if failed(fact)]
 
 
-def _never_moved(facts, refused):
+def _never_moved(facts, refused, taken=frozenset()):
     """({(path, row): its partner's row}, open): the reversals that take back a row recorded as not successful before any
     successful one is asked: those of its number, and those the balance shows to have moved nothing (what a success
     moved comes back by moving). A reversal whose balance moved, or whose number a successful row bears, is none.
     ``open``: those with neither a number nor a balance to tell by that follow a row not successful more closely than
-    a successful one; they take back neither, and are marked."""
+    a successful one; they take back neither, and are marked. ``taken``: the rows that have an answer already."""
     ledgers, found, unclear = _Ledgers([*facts, *refused], _column_majorities(facts)), {}, set()
     waiting, numbers = defaultdict(list), {(_book(fact), fact["amount"], fact["number"]) for fact in facts if not fact.get("reversal")}
     for fact in refused:
         if not fact.get("reversal") and _pairable(fact):
             waiting[_book(fact), fact["amount"]].append(fact)
-    for back in sorted((fact for fact in facts if fact.get("reversal") and _pairable(fact)), key=_order):
+    for back in sorted((fact for fact in facts if fact.get("reversal") and _pairable(fact)
+                        and (fact["path"], fact["row"]) not in taken), key=_order):
         rows = [fact for fact in waiting[_book(back), back["amount"]] if (fact["path"], fact["row"]) not in found
                 and ledgers.place(fact) < ledgers.place(back) and _one_party(fact, back)]
         number = back.get("original_number") or back["number"]
@@ -2709,7 +2716,10 @@ def decide(facts, unlocated):
     # Marks for the strict pairing's own rows, if it leaves them unpaired.
     held_marks = _unmatched_marks(facts, paired, outcomes, watched, posting) if PAIRS else {}
     for key, row in taken.items():
-        # It counts, and says that nothing but its minus tells so.
+        # It counts, and says that nothing but its minus tells so. The word 退款 says it too: that row asks nothing,
+        # and moves no other way than the same row without the word.
+        if by_key[key]["refund"]:
+            continue
         (held_marks if watched_rows[key] else marks).setdefault(key, {"role": None, "suspect": (row, TAKEN_BACK)})
     rescue = {key: partner for key, partner in rescue.items() if watched_rows[key] or watched_rows[key[0], partner]}
     if refused and PAIRS:

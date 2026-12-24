@@ -986,10 +986,9 @@ def _reversed_ids(case_id, ids):
 
 
 def paired_outside(case_id, ids):
-    """Those of these flows a pair of two files takes out that no source evidence draws either."""
-    return {row["flow_id"] for row in db.q_raw("""select distinct x.flow_id from case_reversals x
-        where x.case_id=? and x.paired and x.flow_id in (select unnest(?::bigint[]))
-          and not exists(select 1 from source_ledger_index l where l.case_id=x.case_id and l.flow_id=x.flow_id)""",
+    """Those of these flows a pair of two files takes out: no canvas draws them."""
+    return {row["flow_id"] for row in db.q_raw("""select distinct flow_id from case_reversals
+        where case_id=? and paired and flow_id in (select unnest(?::bigint[]))""",
         [case_id, sorted(set(map(int, ids)))])} if ids else set()
 
 
@@ -1256,7 +1255,7 @@ _UNPAIRED = """not exists(select 1 from case_reversals x
     where x.paired and x.case_id=r.case_id and x.source_id=r.source_id and x.record_no=r.record_no)"""
 
 # Nor on the row beside a reversal, once that reversal pairs with one of another file.
-_STILL_SUSPECT = f"""{_UNPAIRED} and not (json_extract_string(r.details_json,'$.reversal_role')='possibly_reversed'
+_STILL_SUSPECT = f"""{_UNPAIRED} and not (coalesce(json_extract_string(r.details_json,'$.reversal_role'),'')='possibly_reversed'
     and exists(select 1 from case_reversals x join import_records v
         on v.case_id=x.case_id and v.source_id=x.source_id and v.record_no=x.record_no
         where x.paired and x.role='reversal' and x.case_id=r.case_id and x.source_id=r.source_id and v.member_path=r.member_path

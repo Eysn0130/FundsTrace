@@ -1569,6 +1569,13 @@ def con():
                     anti join (select case_id,flow_id from case_reversals where paired and flow_id is not null) x on x.case_id=f.case_id and x.flow_id=f.id
                     {"where f.case_id=" + case if case is not None else ""}"""
                 candidate.execute("create or replace view source_effective_flows as " + source_effective_sql())
+                # The rows of a ledger as it was kept: those a reversal of another file takes back stand in its
+                # balances, though they leave the totals.
+                across = "anti join (select case_id,flow_id from case_reversals where paired and flow_id is not null) x on x.case_id=f.case_id and x.flow_id=f.id"
+                kept_sql = source_effective_sql()
+                if kept_sql.count(across) != 1:
+                    raise RuntimeError("the source-effective flows no longer leave out the pairs of two files once")
+                candidate.execute("create or replace view source_ledger_flows as " + kept_sql.replace(across, ""))
                 candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
                                   + scoped_flows.qualified(candidate, source_effective_sql("cid")))
                 # A placeholder counterparty (counterparty.py) names no account:
@@ -1684,14 +1691,16 @@ def con():
                 # The keys alone, for a reader that needs no number to show (account_identity): the card
                 # projection and the entities are not joined, which a case of millions of typed rows
                 # cannot afford to do twice under the interactive budget.
-                candidate.execute(f"""create or replace view ledger_key_flows as
-                    with aliases as materialized (select * from card_account_aliases)
-                    select f.* exclude(payer_account,payee_account,self_account),
-                      {account_keys_sql},
-                      f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account
-                    from source_effective_flows f
-                    {endpoint_joins}
-                    {key_joins}""")
+                # ledger_book_flows: the same of every row that stands in a ledger's balances.
+                for keyed, kept in (("ledger_key_flows", "source_effective_flows"), ("ledger_book_flows", "source_ledger_flows")):
+                    candidate.execute(f"""create or replace view {keyed} as
+                        with aliases as materialized (select * from card_account_aliases)
+                        select f.* exclude(payer_account,payee_account,self_account),
+                          {account_keys_sql},
+                          f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account
+                        from {kept} f
+                        {endpoint_joins}
+                        {key_joins}""")
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 # One case's effective flows, computed from that case's rows alone: a reader of one case
                 # passes it here instead of filtering effective_flows, whose lookups run over every case.
