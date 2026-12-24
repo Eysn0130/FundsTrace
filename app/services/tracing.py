@@ -624,7 +624,7 @@ def _may_stand(clock):
 
 def _last_inflows(case_id, payments):
     """For each payment, its payer's own-ledger inflows that may be the last before it, by ID: back to the latest
-    that certainly came before it, and those of that one's own time."""
+    that certainly came before it, and those of that one's own day."""
     from bisect import bisect_right
     from collections import defaultdict
     from app import transaction_time
@@ -650,9 +650,9 @@ def _last_inflows(case_id, payments):
                 if int(inflows[position]["id"]) == int(payment["id"]):
                     continue
                 found[int(inflows[position]["id"])] = inflows[position]
-                first, last = _may_stand(clocks[position])
-                if latest is None and last < paid[0]:
-                    latest = first
+                # One stored without a time of day stands first in its day, and may have come last.
+                if latest is None and _may_stand(clocks[position])[1] < paid[0]:
+                    latest = datetime.combine(clocks[position].date(), time.min)
     return found
 
 
@@ -689,11 +689,11 @@ def _possible_steps(case_id, credits, mains):
             first, last = _may_stand(at)
             closes = None
             # Only records of the credit's currency bear on its step (L1).
-            for index in range(bisect_left(clocks, first), len(events)):
+            for index in range(bisect_left(clocks, datetime.combine(first.date(), time.min)), len(events)):
                 clock, outflow, flow_id, currency = events[index]
                 if closes and clock > closes:
                     break
-                if flow_id == key or currency != credit.get("currency"):
+                if flow_id == key or currency != credit.get("currency") or _may_stand(clock)[1] < first:
                     continue
                 if outflow:
                     found.add(key)
@@ -1469,7 +1469,9 @@ def _reachable(case_id, requests, changed, gone):
     without one) and the reverse-uniqueness range (to the nearest record of
     the other kind certainly beyond the anchor), on the account's own ledger,
     in whole days. Only a changed record of the account inside that, a drawn
-    or judged record that is gone, or a record with no time, can change it."""
+    or judged record that is gone, or a record with no time, can change it.
+    A destination whose window has records at one time at either end reads the
+    whole ledger: its balances place them."""
     from bisect import bisect_left, bisect_right
     from app import transaction_time
     judged = {(row["anchor_id"], row["direction"]) for row in db.q(
@@ -1543,8 +1545,8 @@ def _reachable(case_id, requests, changed, gone):
         def shares(items, clocks, clock, dated):
             """Whether a record of ``items`` may stand at the time of the one stored at ``clock``."""
             first, last = (start(clock), end(clock)) if dated else _may_stand(clock)
-            return any(day_only or first <= stamp <= last
-                       for stamp, day_only, _ in items[bisect_left(clocks, start(clock)):bisect_left(clocks, end(clock))])
+            return any((day_only or first <= stamp <= last) and key != int(anchor["id"])
+                       for stamp, day_only, key in items[bisect_left(clocks, start(clock)):bisect_left(clocks, end(clock))])
         nxt, prv = certain_next(ins, in_clocks), certain_previous(outs, out_clocks)
         if request["direction"] == "target":
             low = start(prv) if prv else None

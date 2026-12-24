@@ -802,6 +802,10 @@ def _retained_among_credits(ledger, anchor_span, day, day_end):
     return _retained_until(ledger, anchor_span)
 
 
+# Records looked through on either side for one that stands alone at its time.
+_ALONE = 200
+
+
 def _closed_book(ledger, low, high, records):
     """The account's own ledger rebuilt from its balances (``ledger_sequences.Ledger``), to ask in which order the
     ``records`` standing between two clocks came; None unless it is closed there and holds them all.
@@ -819,15 +823,16 @@ def _closed_book(ledger, low, high, records):
         return None
 
     def alone(place, step):
-        """The nearest place from here on whose record shares its minute with no other, or None."""
-        minutes = {}
-        while 0 <= place < len(own):
-            for near in (place - 1, place, place + 1):
-                if 0 <= near < len(own):
-                    minutes[near] = clocks[near].replace(second=0, microsecond=0)
-            if minutes[place] not in (minutes.get(place - 1), minutes.get(place + 1)):
+        """The nearest place from here on whose record shares its minute with no other, nor its day where one of that
+        day is stored without a time of day; None when there is none among the nearest _ALONE."""
+        for place in range(place, len(own) if step > 0 else -1, step)[:_ALONE]:
+            day = datetime.combine(clocks[place].date(), time.min)
+            start = clocks[place].replace(second=0, microsecond=0)
+            end = start + timedelta(minutes=1)
+            if clocks[bisect_left(clocks, day)] == day:
+                start, end = day, day + timedelta(days=1)
+            if bisect_left(clocks, end) - bisect_left(clocks, start) == 1:
                 return place
-            place += step
     first, last = alone(first - 1, -1), alone(last, 1)
     if first is None or last is None:
         return None

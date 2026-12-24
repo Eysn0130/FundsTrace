@@ -763,3 +763,53 @@ def test_the_automatic_step_does_not_depend_on_which_record_of_one_second_a_file
     settled(client, cid)
     found = rows_by(client, cid)
     assert set(graph(client, cid)["tracked_ids"]) == {int(found[B, A, "100.00"]), int(found[A, D, "100.00"])}
+
+
+@pytest.mark.parametrize("early,hidden", [("2026-05-14 09:00:00", True), ("2026-05-01 09:00:00", False)])
+def test_a_record_that_states_only_its_day_pins_no_order(client, make_case, early, hidden):
+    """The record of 05-19 may have come between the two credits: what pins them is the one of 05-10."""
+    cid = make_case("SYN a day before the second")
+    imported(client, cid, _dated_book(
+        ("2026-05-10 08:00:01", E, "出", "1.00", "100.00"), ("2026-05-19", E, "出", "1.00", "99.00"),
+        ("2026-05-19 09:00:01", C, "进", "50.00", "149.00"), ("2026-05-19 09:00:01", B, "进", "100.00", "249.00"),
+        ("2026-05-20 10:00:01", D, "出", "100.00", "149.00"), ("2026-05-21 10:00:01", E, "出", "1.00", "148.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    found = rows_by(client, cid)
+    anchor, paid = int(found[B, A, "100.00"]), int(found[A, D, "100.00"])
+    trace(client, cid, anchor)
+    assert set(graph(client, cid)["tracked_ids"]) == {anchor, paid}
+    imported(client, cid, _waiting((early, "49.00", "CNY"), ("2026-05-19 09:00:01", "149.00", "CNY"),
+                                   ("2026-05-19 09:00:01", "100.00", "CNY")), "w.csv")
+    settled(client, cid)
+    # Without the 49.00 the other two bring no sum back to nothing.
+    assert set(graph(client, cid)["tracked_ids"]) == ({anchor} if hidden else {anchor, paid})
+
+
+@pytest.mark.parametrize("marked", [(A, D), (D, A)], ids=["payer first", "payee first"])
+def test_the_automatic_step_of_an_inflow_that_states_only_its_day_is_registered_either_way(client, make_case, marked):
+    cid = make_case("SYN automatic day")
+    imported(client, cid, _dated_book(
+        ("2026-05-10 08:00:01", E, "出", "1.00", "99.00"), ("2026-05-19 09:00:01", C, "进", "50.00", "149.00"),
+        ("2026-05-19", B, "进", "100.00", "249.00"), ("2026-05-20 10:00:01", D, "出", "100.00", "149.00"),
+        ("2026-05-21 10:00:01", E, "出", "1.00", "148.00")), "a.csv")
+    for account in marked:
+        client.post("/api/main-accounts", json={"case_id": cid, "account": account}).raise_for_status()
+    settled(client, cid)
+    found = rows_by(client, cid)
+    assert set(graph(client, cid)["tracked_ids"]) == {int(found[B, A, "100.00"]), int(found[A, D, "100.00"])}
+
+
+@pytest.mark.parametrize("tied", [False, True])
+def test_a_far_record_reaches_only_the_steps_whose_window_holds_records_of_one_time(client, make_case, monkeypatch, tied):
+    cid = make_case("SYN far record")
+    imported(client, cid, _dated_book(
+        ("2026-05-10 08:00:01", E, "出", "1.00", "99.00"), ("2026-05-11 09:00:01" if tied else "2026-05-11 08:00:01", C, "进", "50.00", "149.00"),
+        ("2026-05-11 09:00:01", B, "进", "100.00", "249.00"), ("2026-05-12 10:00:01", D, "出", "100.00", "149.00"),
+        ("2026-05-13 09:00:01", C, "进", "50.00", "199.00"), ("2026-05-14 10:00:01", E, "出", "1.00", "198.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    trace(client, cid, rows_by(client, cid)[B, A, "100.00"])
+    decided, working = [], tracing.decide
+    monkeypatch.setattr(tracing, "decide", lambda *args, **kwargs: decided.append(1) or working(*args, **kwargs))
+    imported(client, cid, _dated_book(("2026-08-14 10:00:01", E, "出", "3.00", "195.00")), "far.csv")
+    settled(client, cid)
+    assert bool(decided) == tied
