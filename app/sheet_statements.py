@@ -9,7 +9,10 @@ themselves (摘要, 备注, 户名, 开户行). So
 - what holds for the table (unit, currency, sign, kind of material, whether its
   rows were posted) is read above the heading, in it, in a line of the source's
   own among the rows (合计, 制表人, 注：) and in the sheet's name;
-- a row that cannot be told from a transaction is taken for one;
+- a row that cannot be told from a transaction is taken for one, also a note
+  alone on its row below a transaction, which may go on from it. Right below
+  the heading, a blank row or a line of the source's own it has nothing to go
+  on from, and is the source's;
 - a blank cell is no record: nothing else is inferred from it.
 
 Every reader that looks through a whole sheet for such statements asks here.
@@ -70,6 +73,11 @@ _LINE_WORDS = re.compile(
     r"^(?:制表|复核|审核|经办|打印|制单|填表|导出|操作)(?:人|员|日期|时间|柜员|(?:机构|网点|单位):|(?![一-鿿]))|^柜员|"
     r"^(?:特别|重要|温馨)?(?:说明|提示|备注|附注|注释|注)(?![一-鿿])|^第[0-9]+页|"
     r"^以下(?:空白|无|为空)")
+_DAY = re.compile(r"[0-9]{4}([-/.年]?)[0-9]{1,2}[-/.月]?[0-9]{1,2}日?|")
+_COUNT = re.compile(r"[0-9]{0,4}")
+_NOTHING = re.compile(r"\s*|null|none|n/?a|[-*/]+", re.I)
+# What stands before its own content, where a transaction has its time or number (查询日期 2026-08-01, 账号 6217...).
+_LABEL_WORDS = re.compile(r"^[一-鿿]{0,4}(?:日期|时间|期间|账号|卡号|户名|姓名|币种)$")
 _SUM_WORDS = re.compile(r"(?:余额|结余|结存|金额|汇总|记录数)$")
 _HAN = re.compile(r"[一-鿿]+")
 _CURRENCY_WORDS = re.compile(r"人民币|RMB|CNY|元(?![一-鿿])", re.I)
@@ -93,7 +101,8 @@ class Section:
     through (交易状态, 失败原因). ``others``: neither those nor a place where the
     parties write their words (摘要, 用途, any 说明).
     """
-    def __init__(self, headings):
+    def __init__(self, headings, number=0):
+        self.above = number, SOURCE  # the row read last, first the heading itself (``number``)
         self.names = names = [table._norm(table._text(heading)) for heading in headings]
         self.notes = frozenset(i for i, name in enumerate(names) if name in original._NOTE_HEADINGS | ADDITIONAL_NOTES)
         self.statuses = tuple(i for i, name in enumerate(names) if name in table._ALIASES["status"])
@@ -108,8 +117,20 @@ class Section:
                     others.add(i)
         self.outcomes, self.others = frozenset(outcomes), frozenset(others)
 
-    def kind(self, row, shown, typed):
-        """PAYMENT, SOURCE or UNCLEAR, for a row read whole. ``shown``, ``typed``: table_import._row_evidence."""
+    def read(self, number, row, shown, typed, *, booked=False):
+        """``kind`` of the next row of the section, in the order of the page; ``booked``: it was accepted."""
+        above, kind = self.above
+        kind = PAYMENT if booked else self.kind(row, shown, typed, kind == SOURCE and above == number - 1)
+        self.above = number, kind
+        return kind
+
+    def kind(self, row, shown, typed, begins=False):
+        """PAYMENT, SOURCE or UNCLEAR, for a row read whole. ``shown``, ``typed``: table_import._row_evidence.
+        ``begins``: no transaction stands right above it."""
+        if not any(map(table._cell_present, row)):
+            return SOURCE  # It says nothing, and nothing goes on past it.
+        if begins and not shown - {"footer"} and not any(i < len(row) and table._cell_present(row[i]) for i in typed):
+            return SOURCE
         if self._source_line(row, shown, typed):
             return SOURCE
         return PAYMENT if len(shown - {"footer"}) > 1 else UNCLEAR
@@ -127,9 +148,8 @@ class Section:
         """``speaks``, or the column is kept for what holds for the table (金额符号约定)."""
         return column < len(self.names) and self.names[column] in _CONTRACT_HEADINGS or self.speaks(column, kind, typed)
 
-    def stated(self, row, shown, typed):
+    def stated(self, row, kind, typed):
         """The row with None for each cell in which a transaction speaks of itself alone."""
-        kind = self.kind(row, shown, typed)
         return [cell if self.states(column, kind, typed) else None for column, cell in enumerate(row)]
 
     def _source_line(self, row, shown, typed):
@@ -144,7 +164,10 @@ class Section:
         names, others = self.names, self.others
         if "total" in shown:
             return True
-        if {"time", "account", "direction"} <= shown or {"time", "accounts"} <= shown:
+        if {"time", "account"} <= shown and shown & {"accounts", "direction"}:
+            return False
+        if {"time", "account", "sum"} <= shown and not any(
+                i < len(row) and _prose(table._text(row[i])) for i, kind in typed.items() if kind == "time"):
             return False
         said = {i: unicodedata.normalize("NFKC", raw).strip() for i, cell in enumerate(row)
                 if isinstance(raw := table._raw(cell), str) and raw.strip()}
@@ -155,12 +178,18 @@ class Section:
             opens = _SOURCE_LINE.match(text)
             party = i < len(names) and i not in others
             name = i < len(names) and _NAME_HEADING.search(names[i])
+            if (typed.get(i) == "time" or not i and not typed.get(i)) and not party and _LABEL_WORDS.search(words):
+                return True
             if (i in typed or not i) and not party and not name:
                 if total or (opens or _LINE_WORDS.search(words) or "sum" in shown and _SUM_WORDS.search(words)) and (
                         typed.get(i) == "time" or count < 3 and "account" not in shown):
                     return True
             elif opens and (count < 2 and (not party or not i) or total and not party and not shown & {"account", "direction"}):
                 return True
+        if shown == {"time", "sum"} and "account" in typed.values() and all(
+                {"time": _DAY, "sum": _COUNT}.get(typed.get(i), _NOTHING).fullmatch(table._text(cell))
+                for i, cell in enumerate(row) if i in typed or i in others):
+            return True  # A day and a bare count, and nothing of a transaction beside them (2026-08-01, 4).
         first = min(said, default=None)
         if first and all(i < len(names) and i not in others for i in said):
             # Text in the parties' columns alone goes on from the row above,
@@ -174,13 +203,33 @@ class Section:
             if typed.get(i) == "time" or not i and names and _SERIAL_HEADING.fullmatch(names[0]))
 
 
+def _booked(row, candidates):
+    """Whether the parser books a row like this one: a time and a sum that are read, a side, and no total."""
+    def cells(*fields):
+        return [table._value(row, item) for field in fields for item in candidates.get(field, ()) if item.get("index") is not None]
+
+    def money(cell):
+        return bool(table._text(cell)) and table._money_cell(cell) and any(digit in table._text(cell) for digit in "123456789")
+    parts = any(map(money, cells("income_amt", "expense_amt")))
+    if not any(table._time(cell) is not None for cell in cells("trade_time")) or not (parts or any(map(money, cells("amount")))):
+        return False
+    flags = cells("direction")
+    sided = (parts or any(table._enum(table._raw(cell)) in table._IN | table._OUT for cell in flags)
+             or not flags and any(map(table._text, cells("self_account", "self_card", *_COUNTERS)))
+             or all(any(map(table._text, cells(f"{side}_account", f"{side}_card"))) for side in ("payer", "payee")))
+    return sided and not table._total_candidate(row, candidates)
+
+
+_COUNTERS = ("counter_account", "counter_card", "counter_name")
+
+
 def payment_words(rows, first, candidates, profile=None):
     """A test (row, column), counted from one, for the cells in which a transaction speaks of itself alone.
 
     ``first`` is the index of the sheet's first heading, None where it has
     none. The later headings are looked for only once a cell asks, which must
     be before any row is released. A reader that goes row by row asks the
-    section it is in instead (Section.stated).
+    section it is in instead (Section.read, Section.stated).
     """
     regions, judged, last = [], {}, None
 
@@ -192,25 +241,37 @@ def payment_words(rows, first, candidates, profile=None):
                     regions.append((at, table._candidates(rows[at], profile), Section(rows[at])))
         return regions[bisect_right([at for at, *_ in regions], index) - 1]
 
-    def judge(index):
+    def judge(index, begins=False):
         nonlocal last
         _, found, section = region(index)
+        row = rows[index] or ()
         if last is None:
             last = next((at for at in range(len(rows) - 1, first, -1)
-                         if len(table._row_evidence(rows[at], region(at)[1], None)[0]) > 1), first)
-        shown, typed = table._row_evidence(rows[index], found, None)
-        if not shown and index > last and sum(map(table._cell_present, rows[index])) <= 2:
+                         if len(table._row_evidence(rows[at] or (), region(at)[1], None)[0]) > 1), first)
+        shown, typed = table._row_evidence(row, found, None)
+        if _booked(row, found):
+            return PAYMENT, typed
+        if not shown and index > last and sum(map(table._cell_present, row)) <= 2:
             shown = frozenset(("footer",))
-        return section.kind(rows[index], shown, typed), typed
+        return section.kind(row, shown, typed, begins), typed
+
+    def kind(index):
+        """What the row is; one that may go on from the row above is read after it."""
+        start = index
+        while start not in judged:
+            judged[start] = judge(start)
+            if judged[start][0] != UNCLEAR or start - 1 == region(start)[0]:
+                break
+            start -= 1
+        for at in range(start, index + 1):
+            if judged[at][0] == UNCLEAR and (at - 1 == region(at)[0] or judged[at - 1][0] == SOURCE):
+                judged[at] = judge(at, True)
+        return judged[index]
 
     def said(number, column):
         index, column = number - 1, column - 1
         if first is None or index <= first:
             return False
         at, _, section = region(index)
-        if index == at:
-            return False
-        if index not in judged:
-            judged[index] = judge(index)
-        return not section.states(column, *judged[index])
+        return index != at and not section.states(column, *kind(index))
     return said
