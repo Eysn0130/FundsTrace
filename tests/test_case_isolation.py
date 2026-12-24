@@ -82,13 +82,13 @@ def test_multi_step_write_cannot_revive_a_deleted_case(client, database, make_ca
     insert_flow(database, cid, flow_row)
     entered, proceed = threading.Event(), threading.Event()
     # Pause the writer after its case check while the transaction lock is held.
-    original_q = main.db.q
-    def pause_q(sql, params=None):
-        if sql.startswith("insert into canvases"):
-            entered.set()
-            assert proceed.wait(5)
-        return original_q(sql, params)
-    monkeypatch.setattr(main.db, "q", pause_q)
+    checked = main._canvas_name
+    def pause(body):
+        name = checked(body)
+        entered.set()
+        assert proceed.wait(5)
+        return name
+    monkeypatch.setattr(main, "_canvas_name", pause)
     with ThreadPoolExecutor(max_workers=2) as pool:
         saving = pool.submit(client.post, "/api/canvases/save", json={"case_id": cid, "name": "Concurrent", "snapshot": {}})
         assert entered.wait(5)

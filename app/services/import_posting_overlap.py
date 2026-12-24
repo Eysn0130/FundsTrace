@@ -2498,7 +2498,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 before_code.add(source["source_id"])
     chosen_summaries = {(e["member_path"], e["header_row"]): table._norm(e["column"])
                         for e in plan.get("mapping_evidence", ()) if e["field"] == "summary"
-                        and e["basis"] in ("model_agreed", "manual_override") and optional_summary_heading(e["column"])}
+                        and e["basis"] in ("model_verified", "manual_override") and optional_summary_heading(e["column"])}
 
     def omitted_summary(item, member, original, prior, src, old_member, old_number):
         """Only one mapping adopted the value of the other file's sole description."""

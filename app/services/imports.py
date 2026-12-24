@@ -130,7 +130,7 @@ _active_stages = ("parsing", "importing")
 _messages = {"parsing": "解析文件…", "importing": "写入流水…", "done": "导入完成",
              "error": "导入失败，请检查文件与列映射后重试", "ready": "等待确认导入"}
 _errors = {"import_interrupted": "上次导入被中断，未完成的数据已回滚，请确认后重试",
-           "preview_history_changed": "本案其他来源已变化，可入账的原行与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
+           "preview_history_changed": "本案其他来源或自动映射的依据已变化，与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
            "amount_sign_repreview": "金额正负号的收付读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
@@ -2884,7 +2884,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 raise ServiceError(409, "preview_changed", "请按当前来源预览修改原列用途")
             request[source_column_use.CHOICES] = [item.model_dump() for item in column_edits]
         column_choice = getattr(body, "column_decisions", None)
-        released_summary = False
+        released = False
         if column_edits is not None or not same_mapping:
             # The user decides this mapping now; a frozen model choice no longer applies.
             if column_choice is not None:
@@ -2892,7 +2892,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             import_column_decision.supersede(request)
         elif (surface == "v1" and column_choice is None and not financial_scope
               and "reference_policy" not in getattr(body, "model_fields_set", vars(body))):
-            released_summary = import_column_decision.release_unqualified_summary(request)
+            released = import_column_decision.release_unqualified(request)
         if column_choice is not None:
             if ("reference_policy" in body.model_fields_set
                     and body.reference_policy != request.get("reference_policy")
@@ -3190,7 +3190,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             from .import_posting_overlap import HOLD
             if (renewed or (session["revoked_revision"] and request.get(REREAD_REPLACES_KEY))
                     or request.get(_REPLACEMENT_BINDING, {}).get("revoked")
-                    or released_summary or posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
+                    or released or posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
                     or request.get(table_import.SOURCE_POSTING_HOLDS_KEY) or import_column_decision.frozen(request)):
                 result["automatic"] = False
             if request.get(_TRIAL_LAYOUT_DECISION, {}).get("origin") == "model_assisted":
@@ -3703,6 +3703,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
         from . import upgrade_reread
         budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
             "import", relieve=upgrade_reread.large_write(session["case_id"], incoming=processed_total))
+        # A new reading of a registered original rewrites the canvases that show its rows; no other import uses one.
+        canvases = (nullcontext() if getattr(db._transaction_state, "depth", 0) or request.get(REREAD_REPLACES_KEY)
+                    or request.get(UPGRADE_REREAD_KEY) else db.canvases_beside())
         # The final ledger rebuild reads the entire case, not just the
         # new batch. Use the same worker budget as an upgrade re-read.
         from . import tracing
@@ -3711,11 +3714,11 @@ def _run(import_id, prepared=None, *, defer_events=False):
             tracing.importing(session["case_id"]))
         with (budget as limit,
               db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
-                  session["case_id"], limit, incoming=processed_total)) as con):
+                  session["case_id"], limit, incoming=processed_total)) as con, canvases):
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
                 return
-            import_column_decision.check_summary_overlap(session["case_id"], request, rows)
+            import_column_decision.check_qualified(request)
             if replaced := request.get(REREAD_REPLACES_KEY):
                 # The user confirmed a new reading of this original: its registration goes with this
                 # write, and canvas references and verdicts follow its rows (review H-2).
@@ -4882,6 +4885,7 @@ def _withdrawal(case_id):
             cid = _cid(case_id)
             limit = stack.enter_context(db.memory_headroom("import", relieve=upgrade_reread.large_write(cid)))
             stack.enter_context(db.import_transaction(single_thread=upgrade_reread.serial_write(cid, limit)))
+            stack.enter_context(db.canvases_beside())
         finally:
             db._read_admission.release()
         yield cid

@@ -533,18 +533,22 @@ test('a file read straight from the window waits while the case screen reloads, 
   } finally { flow.dispose(); }
 });
 
-test('a case that stays closed to writes stops the wait and leaves the file to be chosen again', async () => {
+test.each(['preview', 'bind', 'commit'])('a case closed to writes for long is waited out: the %s is made when the screen is back, however late', async step => {
   const { client, calls } = service();
-  let asked = 0;
-  client.preview = async () => { asked += 1; throw Object.assign(new Error('当前案件不可编辑，请等待读取完成或重新打开。'), { code: 'case_not_editable' }); };
-  const flow = createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, intakeWaitMs: 1, editableTries: 3 });
+  // More refusals than any fixed number of tries would cover: the wait ends when the screen is back, not before.
+  let refusals = 120;
+  for (const [name, owner] of [['preview', client], ['commit', client], ['bind', client.selections]]) {
+    const real = owner[name];
+    owner[name] = async (...args) => { if (name === step && refusals-- > 0) throw Object.assign(new Error('当前案件不可编辑，请等待读取完成或重新打开。'), { code: 'case_not_editable' }); return real(...args); };
+  }
+  const flow = createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, intakeWaitMs: 1 });
   try {
     await flow.start();
     await flow.upload(() => [file('a.csv', 1), file('b.csv', 2)]);
-    expect(lines(flow)[0]).toEqual(['a.csv', 'unknown']);
-    expect(calls.some(call => call[0] === 'commit')).toBe(false);
-    expect(asked).toBe(4);
-    expect((await client.selections.pending()).items.map(entry => entry.name)).toEqual(['a.csv', 'b.csv']);
+    expect(refusals).toBeLessThan(0);
+    expect(lines(flow)).toEqual([['a.csv', 'done'], ['b.csv', 'done']]);
+    expect(calls.filter(call => call[0] === 'commit').map(call => call[1])).toEqual(['a.csv-1', 'b.csv-2']);
+    expect(await client.selections.pending()).toEqual({ case_id: '1', items: [] });
   } finally { flow.dispose(); }
 });
 
@@ -576,8 +580,46 @@ test.each(['preview', 'bind', 'commit'])('stopped while its %s waits for the cas
     expect(calls.filter(call => call[0] === 'commit').map(call => call[1])).toEqual(['a.csv-1']);
     expect(lines(flow).map(line => line[1])).not.toContain('unknown');
     expect(lines(flow)[0]).toEqual(['a.csv', 'done']);
+    // The user's stop is the only stop: nothing is reported as an unconfirmed task.
+    expect(flow.snapshot().items.map(item => item.error).filter(error => /未确认/.test(error ?? ''))).toEqual([]);
     // What was never sent is not left as a task under way.
     expect([...tasks].filter(([id]) => id !== 'import:a.csv-1')).toEqual([]);
     expect(tasks.get('import:a.csv-1')).not.toBe('running');
+  } finally { flow.dispose(); }
+});
+
+test('a file the reader refuses is reported to the list as unreadable, and the files after it are still imported', async () => {
+  const { client, calls } = service();
+  const preview = client.preview;
+  client.preview = async file => { if (file.name === 'bad.csv') throw Object.assign(new Error('CSV编码无法安全识别'), { status: 400, failureKind: 'file' }); return preview(file); };
+  const marked = [];
+  client.selections.forget = async (ids, stopped, unreadable) => { marked.push([ids, stopped, unreadable]); return { case_id: '1', items: [] }; };
+  const flow = open(client);
+  try {
+    await flow.start();
+    await flow.upload(() => [file('bad.csv', 1), file('b.csv', 2)]);
+    expect(lines(flow)).toEqual([['bad.csv', 'failed'], ['b.csv', 'done']]);
+    expect(marked).toEqual([[['e0'], false, true]]);
+    expect(calls.filter(call => call[0] === 'commit').length).toBe(1);
+  } finally { flow.dispose(); }
+});
+
+test('a stop that comes while a preview is being listed keeps it from being committed by itself', async () => {
+  const { client, calls } = service();
+  let release, listing;
+  const reached = new Promise(resolve => { listing = resolve; });
+  const bind = client.selections.bind;
+  client.selections.bind = async (...args) => { listing(); await new Promise(resolve => { release = resolve; }); return bind(...args); };
+  const flow = open(client);
+  try {
+    await flow.start();
+    const done = flow.upload(() => [file('a.csv', 1), file('b.csv', 2)]);
+    await reached;
+    flow.stop();
+    release();
+    await done;
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(calls.filter(call => call[0] === 'commit')).toEqual([]);
+    expect(lines(flow)).toEqual([['a.csv', 'ready'], ['b.csv', 'skipped']]);
   } finally { flow.dispose(); }
 });
