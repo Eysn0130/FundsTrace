@@ -80,13 +80,14 @@ def _tickets(case_id, canvas_id, anchor_ids, revision):
     rows = db.q_raw("""select p.anchor_id,p.reason,p.candidate_ids,p.recorded_at,r.requested_at,t.tracked_at,f.batch_id,r.review_nonce
         from trace_pending p join trace_requests r using(case_id,canvas_id,anchor_id,direction)
         join tracked_flows t on t.case_id=p.case_id and t.canvas_id=p.canvas_id and t.flow_id=p.anchor_id
-        join effective_flows f on f.case_id=p.case_id and f.id=p.anchor_id
+        join effective_flows_among(?,?) f on f.id=p.anchor_id
         where p.case_id=? and p.canvas_id=? and p.anchor_id in (select unnest(?::bigint[])) and p.direction='target'
           and r.origin='user' and p.reason in (select unnest(?::varchar[]))
           and (p.canvas_id=0 or exists(select 1 from canvases where case_id=p.case_id and id=p.canvas_id))
           and exists(select 1 from effective_main_accounts where case_id=p.case_id and account=f.payee_account)
           and not exists(select 1 from trace_judgments where case_id=p.case_id and anchor_id=p.anchor_id
-                           and direction='target')""", [case_id, canvas_id, list(anchor_ids), sorted(_PENDING)])
+                           and direction='target')""",
+                    [case_id, list(anchor_ids), case_id, canvas_id, list(anchor_ids), sorted(_PENDING)])
     found = {}
     for row in rows:
         key = [_SESSION, POLICY, case_id, canvas_id, revision, *map(str, row.values())]

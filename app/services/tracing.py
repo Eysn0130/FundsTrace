@@ -40,6 +40,10 @@ TRACE_POLICY = "trace-window-v16"
 JUDGMENT_GONE = "judgment_record_gone"
 
 
+# The anchors of the case's steps, read alone.
+_ANCHORS = "effective_flows_among(?,(select list(distinct anchor_id) from trace_requests where case_id=?))"
+
+
 def adopt(case_id, decisions, anchors, *, originals=True):
     """Check the proven destinations of all ``decisions`` against their originals before any is drawn (F32).
 
@@ -421,8 +425,8 @@ def mains_changed(case_id, accounts):
     accounts = sorted(set(filter(None, accounts)))
     if not accounts:
         return 0
-    steps = db.q("""select r.canvas_id,r.anchor_id,r.direction,a.payee_account account from trace_requests r
-        join effective_flows a on a.case_id=r.case_id and a.id=r.anchor_id where r.case_id=? and r.origin='auto'""", [case_id])
+    steps = db.q(f"""select r.canvas_id,r.anchor_id,r.direction,a.payee_account account from trace_requests r
+        join {_ANCHORS} a on a.id=r.anchor_id where r.case_id=? and r.origin='auto'""", [case_id] * 3)
     if len(steps) > BATCH_STEP_LIMIT:
         mark_stale(case_id)
         _owe(case_id, ACCOUNTS_ONLY, None, accounts)
@@ -760,9 +764,9 @@ def _refresh(case_id):
             dots = sorted({(row["canvas_id"], row["anchor_id"], row["direction"]) for row in db.q(
                 "select canvas_id,anchor_id,direction from trace_pending where case_id=?", [case_id])})
             steps = sorted({(row["canvas_id"], row["anchor_id"], row["direction"], row["account"]) for row in db.q(
-                """select r.canvas_id,r.anchor_id,r.direction,case when r.direction='target' then a.payee_account
+                f"""select r.canvas_id,r.anchor_id,r.direction,case when r.direction='target' then a.payee_account
                    else a.payer_account end account from trace_requests r
-                   join effective_flows a on a.case_id=r.case_id and a.id=r.anchor_id where r.case_id=?""", [case_id])},
+                   join {_ANCHORS} a on a.id=r.anchor_id where r.case_id=?""", [case_id] * 3)},
                 key=lambda step: step[:3])
         work = [("dot", dots[index:index + REFRESH_CHUNK]) for index in range(0, len(dots), REFRESH_CHUNK)] + \
                [("step", steps[index:index + REFRESH_CHUNK]) for index in range(0, len(steps), REFRESH_CHUNK)]
@@ -892,7 +896,7 @@ def changed_records(case_id, where, params):
     """The accounts and times of records an import added or a withdrawal is about to remove."""
     from app import transaction_time
     rows = db.q(f"""select id,self_account,payer_account,payee_account,amount,trade_time_utc,cast(trade_time as varchar) trade_time
-        from effective_flows where case_id=? and {where}""", [case_id, *params])
+        from effective_flows_among(?,(select list(id) from flows where case_id=? and {where}))""", [case_id, case_id, *params])
     return [{"id": row["id"], "accounts": {row["payer_account"], row["payee_account"]} - {None, ""},
              "clock": transaction_time.clock(row), "own": row["self_account"], "zoned": row["trade_time_utc"] is not None,
              "amount": row["amount"]} for row in rows]
@@ -1036,15 +1040,14 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
     accounts, gone = sorted(set(filter(None, accounts))), set(map(int, gone))
     if not accounts:
         return 0
-    requests = db.q("""select r.canvas_id,r.anchor_id,r.direction,r.drawn_ids,r.origin from trace_requests r
-        join effective_flows a on a.case_id=r.case_id and a.id=r.anchor_id
+    requests = db.q(f"""select r.canvas_id,r.anchor_id,r.direction,r.drawn_ids,r.origin from trace_requests r
+        join {_ANCHORS} a on a.id=r.anchor_id
         where r.case_id=? and case when r.direction='target' then a.payee_account else a.payer_account end
-              in (select unnest(?::varchar[])) order by r.canvas_id,r.anchor_id,r.direction""", [case_id, accounts])
+              in (select unnest(?::varchar[])) order by r.canvas_id,r.anchor_id,r.direction""", [case_id, case_id, case_id, accounts])
     # The anchors, read at once; a step the user traced counts while its anchor is
     # on its canvas, an automatic one always. Only main accounts' steps are decided.
-    anchors = {row["id"]: _anchor(row) for row in db.q("""select f.*,cast(f.trade_time as varchar) _precise_time
-        from effective_flows f where f.case_id=? and f.id in (select anchor_id from trace_requests where case_id=?)""",
-                                                       [case_id, case_id])}
+    anchors = {row["id"]: _anchor(row) for row in db.q(
+        f"select f.*,cast(f.trade_time as varchar) _precise_time from {_ANCHORS} f", [case_id, case_id])}
     shown = {(row["canvas_id"], row["flow_id"]) for row in db.q("""select canvas_id,flow_id from tracked_flows
         where case_id=? and flow_id in (select anchor_id from trace_requests where case_id=?)""", [case_id, case_id])}
     mains = {row["account"] for row in db.q("select account from effective_main_accounts where case_id=?", [case_id])}
@@ -1146,13 +1149,13 @@ def _journal_changes(case_id, batch_id):
             and (r.disposition in ('unresolved','review','cancelled','duplicate')
                  or r.disposition='removed' and r.reason_code='flow_deleted') limit 1""", [case_id, batch_id]):
         return accounts
-    return accounts | {row["account"] for row in db.q_raw("""select distinct f.payee_account account from trace_requests t
-            join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id
+    return accounts | {row["account"] for row in db.q_raw(f"""select distinct f.payee_account account from trace_requests t
+            join {_ANCHORS} f on f.id=t.anchor_id
             left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
                  and p.anchor_id=t.anchor_id and p.direction=t.direction
             where t.case_id=? and t.direction='target' and t.origin='user'
               and (t.route_receipt_json is not null or p.reason in ('no_exact_amount','reverse_ambiguous','several_exact_amounts'))""",
-            [case_id])}
+            [case_id] * 3)}
 
 
 def _waiting_changed(case_id, batch_id, ties=()):
@@ -1163,12 +1166,12 @@ def _waiting_changed(case_id, batch_id, ties=()):
     it writes. An account whose numbers the batch ties together (``number_ties``) may have gained or lost
     one: there the waiting rows of every batch reach every step. Past the import's limit the whole case
     waits for the background refresh, so that no import holds the writers' lock for every step."""
-    if batch_id is None or not (steps := db.q("""select t.canvas_id,t.anchor_id,t.direction,
+    if batch_id is None or not (steps := db.q(f"""select t.canvas_id,t.anchor_id,t.direction,
                 case when t.direction='target' then f.payee_account else f.payer_account end account,
                 t.direction='target' and t.origin='user' and t.drawn_ids='[]' and (p.reason is null or p.reason='window_empty') kept
-            from trace_requests t join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id
+            from trace_requests t join {_ANCHORS} f on f.id=t.anchor_id
             left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
-                 and p.anchor_id=t.anchor_id and p.direction=t.direction where t.case_id=?""", [case_id])):
+                 and p.anchor_id=t.anchor_id and p.direction=t.direction where t.case_id=?""", [case_id] * 3)):
         return 0
     brought = ledger_navigation.waiting_rows(case_id, batch_id=batch_id)
     if not brought and not ties:

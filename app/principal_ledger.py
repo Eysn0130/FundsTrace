@@ -71,8 +71,10 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
           select fs.flow_id,fs.source_id,fs.source_row from flow_sources fs
           where fs.case_id=? and fs.flow_id in (select id from picked)
         ), records as materialized (
-          select r.source_id,r.record_no,r.disposition,r.details_json from import_records r
-          where r.case_id=? and (r.source_id,r.record_no) in (select (source_id,source_row) from links)
+          select r.source_id,r.record_no,r.disposition,r.details_json
+          from import_records r join (select distinct source_id,source_row from links) l
+            on r.source_id=l.source_id and r.record_no=l.source_row
+          where r.case_id=?
         )
         select distinct f.id::varchar id, coalesce(f.trade_time_utc,f.trade_time) stamp,
                case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
