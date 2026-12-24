@@ -1,5 +1,6 @@
 """Read-only evidence for a group of credits and debits in one accounting ledger."""
 from datetime import time, timezone
+from functools import lru_cache
 from itertools import groupby
 import json
 import re
@@ -22,12 +23,13 @@ _ZONE_HEADING = re.compile(r"时区|時区|時區|时差|時差|偏移|世界[�
                            r"|txn?tz")
 
 
+@lru_cache(4096)
 def names_a_zone(heading):
     """Whether a heading may speak of a time zone, which no import reads into the times (`_ZONE_HEADING`)."""
     text = unicodedata.normalize("NFKC", str(heading)).casefold()
     # A bank may space or break a heading between its characters. Joined up it loses the word breaks and the sign,
     # and "out c…" or "input c…" would read as UTC.
-    joined = re.sub(r"[op]utc", "", re.sub(r"[\s_-]+", "", text))
+    joined = re.sub(r"[op]utc(?=[a-z])", "", re.sub(r"[\s_-]+", "", text))
     return any(_ZONE_HEADING.search(form) for form in (text, joined))
 
 
@@ -37,7 +39,7 @@ def zoned_members(case_id):
     found = set()
     for row in db.q_raw("""select import_id,columns_json,json_extract(result_json,'$.table_summary.documents') documents
             from import_sessions where case_id=?""", [case_id]):
-        parts = [(doc["member_path"], doc["columns"]) for doc in json.loads(row["documents"] or "[]")] or [
+        parts = [(doc["member_path"], doc.get("columns") or ()) for doc in json.loads(row["documents"] or "[]")] or [
             (None, json.loads(row["columns_json"] or "[]"))]
         found.update((row["import_id"], member) for member, columns in parts if any(map(names_a_zone, columns)))
     return found

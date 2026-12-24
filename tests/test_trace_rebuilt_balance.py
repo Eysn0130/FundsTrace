@@ -1,6 +1,9 @@
 """Shares proved by the balances of the account's whole ledger where no file prints its postings one after another.
 Every expected share is worked by hand from the synthetic rows."""
 from decimal import Decimal
+import io
+import json
+import zipfile
 
 import pytest
 
@@ -192,7 +195,7 @@ def test_a_written_time_zone_nobody_reads_leaves_the_order_open(client, make_cas
     ("时 区", True), ("时\u3000区", True), ("时\n区", True), ("时_区", True), ("交易时-区", True), ("U T C", True),
     ("交易时间[+0800]", True), ("Time Offset Amount", True), ("Offset ACST", True), ("交易时间+8", True), ("交易时间(北京)", True),
     ("收入(+)", False), ("余额(元)", False), ("收款人账号", False), ("Counterparty Name", False), ("Value Date", False),
-    ("Offsetting Account", False), ("Payout Currency", False), ("out_count", False), ("Payout Channel", False), ("Input Channel", False),
+    ("Offsetting Account", False), ("Payout Currency", False), ("out_count", False), ("Payout Channel", False), ("Timestamp U T C", True), ("Input Channel", False),
     ("UTCOffset", True), ("UTCOccurredAt", True), ("UTCOrderTime", True), ("UTCUpdateTime", True),
     ("交易时间", False), ("交易日期", False), ("Transaction Time", False), ("Posting Date", False), ("Latest Balance", False),
     ("Offset Account", False), ("对方账号", False)])
@@ -233,15 +236,64 @@ def test_an_equal_amount_is_no_destination_by_clocks_of_unread_zones(client, mak
         assert step["status"] == ("pending" if heading else "proven")
 
 
-def test_a_file_that_states_zones_decides_the_step_again_wherever_its_records_lie(client, make_case):
-    cid, ids, _ = _case(client, make_case, [statement(A, CREDIT, *_PAID[0], (DAY + "12:00:00", E, "进", "5.00"))])
+@pytest.mark.parametrize("again", [False, True], ids=["new record", "record already there"])
+def test_a_file_that_states_zones_decides_the_step_again_wherever_its_records_lie(client, make_case, again):
+    late = ("2026-08-19 08:00:00", E, "进", "1.00")
+    cid, ids, _ = _case(client, make_case, [statement(A, CREDIT, *_PAID[0], AFTER, *[late] * again)])
     anchor = ids[B, A, "100.03"]
     trace(client, cid, anchor)
     before = _drawn(client, cid, anchor)
     assert before[0] == "proven"
-    far = _zoned(statement(A, ("2026-08-19 08:00:00", E, "进", "1.00")), "+10:00")
+    far = _zoned(statement(A, late), "+10:00")
     job = imported(client, cid, far, "far.csv")["result"]
     assert _drawn(client, cid, anchor)[0] == "pending" and graph(client, cid)["trace_pending"]
+    client.delete(f"/api/batches/{job['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert _drawn(client, cid, anchor) == before
+
+
+def _two_ended(payer, payee, clock, zone=None):
+    head, row = "交易时间,付款账号,收款账号,交易金额,币种", f"{DAY}{clock},{payer},{payee},100.03,CNY"
+    return f"{head},时区\n{row},{zone}\n".encode() if zone else f"{head}\n{row}\n".encode()
+
+
+@pytest.mark.parametrize("zone", [None, "+10:00"])
+@pytest.mark.parametrize("files", [
+    lambda zone: [_two_ended(B, A, "09:00:00"), _two_ended(A, C, "10:00:00", zone)],
+    # The other ledger's payment came at 11:30 +08:00, inside the window.
+    lambda zone: [statement(A, CREDIT, *_PAID[0], AFTER), _zoned(statement(E, (DAY + "13:30:00", A, "进", "100.03")), zone)
+                  if zone else statement(E, (DAY + "13:30:00", A, "进", "100.03"))],
+], ids=["no own side", "another ledger"])
+def test_every_file_with_a_record_of_the_account_counts(client, make_case, files, zone):
+    cid = make_case("SYN unread zones elsewhere")
+    for number, raw in enumerate(files(zone)):
+        imported(client, cid, raw, f"part{number}.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = rows_by(client, cid)
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    assert _step(client, cid, anchor)["status"] == ("pending" if zone else "proven")
+
+
+def test_a_package_with_an_attachment_traces_and_comes_and_goes(client, make_case):
+    """An attachment has no columns to read a zone from."""
+    def packed(*rows):
+        with zipfile.ZipFile(raw := io.BytesIO(), "w") as archive:
+            archive.writestr("流水.csv", statement(A, *rows))
+            archive.writestr("说明.jpg", b"\xff\xd8synthetic")
+        return raw.getvalue()
+    cid = make_case("SYN attachment")
+    imported(client, cid, packed(CREDIT, *_PAID[0], AFTER), "near.zip")
+    assert any("columns" not in doc for row in db.q_raw("""select json_extract(result_json,'$.table_summary.documents') documents
+        from import_sessions where case_id=?""", [cid]) for doc in json.loads(row["documents"]))
+    [own] = db.q_raw("select distinct self_account from effective_flows where case_id=?", [cid])
+    client.post("/api/main-accounts", json={"case_id": cid, "account": own["self_account"]}).raise_for_status()
+    ids = rows_by(client, cid)
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    before = _drawn(client, cid, anchor)
+    assert before[0] == "proven"
+    job = imported(client, cid, packed(("2026-08-19 08:00:00", E, "进", "1.00")), "far.zip")["result"]
+    assert _drawn(client, cid, anchor) == before
     client.delete(f"/api/batches/{job['batch_id']}", params={"case_id": cid}).raise_for_status()
     assert _drawn(client, cid, anchor) == before
 

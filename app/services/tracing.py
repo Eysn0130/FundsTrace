@@ -1461,7 +1461,8 @@ def _reachable(case_id, requests, changed, gone):
     without one) and the reverse-uniqueness range (to the nearest record of
     the other kind certainly beyond the anchor), on the account's own ledger,
     in whole days. Only a changed record of the account inside that, a drawn
-    or judged record that is gone, or a record with no time, can change it.
+    or judged record that is gone, or a record with no time, can change it,
+    unless a file of the case states a time zone nobody read: then any changed record of the account can.
     A step that the account's whole ledger answers, or may (``_routed``), any record of the account can change."""
     from bisect import bisect_left, bisect_right
     from datetime import datetime, time
@@ -1472,6 +1473,9 @@ def _reachable(case_id, requests, changed, gone):
     routed = {(row["canvas_id"], row["anchor_id"], "target") for row in _routed(case_id)} if requests else set()
     reading = ledger_navigation.PROOF_WINDOW + 1
     ledgers, found, beyond = {}, [], []
+    # Where a file states a zone nobody read, no clock says how far a change is from a step.
+    from .trace_group_evidence import zoned_members
+    unread = bool(requests and zoned_members(case_id))
     # The other records of the anchor's own payment bound no window (ledger_navigation._NOT_THE_ANCHOR).
     own_payment, ids = {}, [case_id, case_id, sorted({request["anchor_id"] for request, _, _ in requests})]
     for row in db.q("""select a.flow_id anchor_id,m.flow_id from fact_fold_members a join fact_fold_members m
@@ -1501,7 +1505,7 @@ def _reachable(case_id, requests, changed, gone):
         # A row that waits is no record of a window: a whole ledger alone is read against it.
         place = beyond if answered and all(item.get("waiting") for item in relevant) else found
         at = transaction_time.clock(anchor)
-        if at is None or any(item["clock"] is None for item in relevant):
+        if unread or at is None or any(item["clock"] is None for item in relevant):
             place.append((request, anchor, account))
             continue
         key = (account, anchor.get("currency") or "")
@@ -1739,13 +1743,6 @@ def _journal_changes(case_id, batch_id):
             and (r.disposition in ('unresolved','review','cancelled','duplicate') or r.reason_code='reversal_pair'
                  or r.disposition='removed' and r.reason_code='flow_deleted') limit 1""", [case_id, batch_id]):
         found += _on_whole_ledgers(case_id)
-    from .trace_group_evidence import zoned_members
-    if zoned_members(case_id):
-        # The files of a ledger may disagree on the zone wherever their records lie: every step of these accounts.
-        accounts = {row["account"] for row in db.q_raw("""select distinct unnest([f.self_account,f.payer_account,f.payee_account]) account
-            from effective_flows f where f.case_id=? and f.id in (select s.flow_id from flow_sources s join import_source_operations o
-                on o.case_id=s.case_id and o.source_id=s.source_id where s.case_id=? and o.batch_id=?)""", [case_id, case_id, batch_id])}
-        found.append({**change, "accounts": accounts - {None, ""}})
     return found
 
 
@@ -1831,9 +1828,6 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None, ti
         return rederive(case_id, guard, changed=beside) + _waiting_changed(case_id, batch_id, ties)
     if changed is not None:
         changed = [*changed, *beside]
-        from .trace_group_evidence import zoned_members
-        if zoned_members(case_id):
-            changed = [{**item, "clock": None} for item in changed]
     affected = []
     for row in db.q("select canvas_id,anchor_id,direction,candidate_ids from trace_pending where case_id=?", [case_id]):
         if row["anchor_id"] in gone or gone & set(json.loads(row["candidate_ids"])):
