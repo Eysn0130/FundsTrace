@@ -32,7 +32,11 @@ def test_only_the_server_closure_is_installed():
     names = set(PIN["files"]) | set(PIN["crt"]["files"])
     executables = {name for name in names if name.endswith(".exe")}
     assert executables == {PIN["server"]} and PIN["files"][PIN["server"]]["from"] == "llama-server.exe"
-    assert not [name for name in names if re.search(r"rpc|vulkan|connect|cuda|sycl|opencl|bench|cli", name)]
+    backend = "funds-trace-vulkan.dll"
+    assert PIN["files"][backend]["from"] == "ggml-vulkan.dll"
+    assert not [name for name in names - {backend} if re.search(r"rpc|vulkan|connect|cuda|sycl|opencl|bench|cli", name)]
+    assert lr.unresolved({backend: pe(["vulkan-1.dll"]), PIN["server"]: pe(["vulkan-1.dll"])}) == {
+        PIN["server"]: ["vulkan-1.dll"]}
     assert PIN["crt"]["files"] == CRT
     assert {name for name in names if name.startswith("ggml-cpu-")}  # every CPU variant; ggml picks one at run time
     for name, entry in PIN["files"].items():

@@ -8,7 +8,7 @@ const CHANNEL = 'funds-trace:preferences';
 const DEFAULT_APPEARANCE = Object.freeze({ version: 1, theme: 'dark', accent: 'blue', translucency: false });
 const labels = new Set(['money', 'time', 'summary', 'currency']);
 const pinnableKinds = new Set(['word', 'excel', 'ppt', 'pdf', 'image', 'code', 'web', 'notes', 'browser', 'terminal', 'files']);
-const keys = new Set(['fund_case', 'fund_edge_type', 'fund_show_ids', 'fund_show_photos', 'fund_edge_label', 'fund_edge_labels', 'fund_sidebar_width', 'fund_appearance', 'fund_minimap_expanded', 'fund_conversation_shortcuts', 'fund_case_file_pins']);
+const keys = new Set(['fund_case', 'fund_edge_type', 'fund_show_ids', 'fund_show_photos', 'fund_edge_label', 'fund_edge_labels', 'fund_sidebar_width', 'fund_appearance', 'fund_minimap_expanded', 'fund_conversation_shortcuts', 'fund_case_file_pins', 'fund_last_canvas']);
 
 function normalizeAppearance(parsed) {
   if (!parsed || Array.isArray(parsed) || Object.keys(parsed).sort().join() !== 'accent,theme,translucency,version'
@@ -61,6 +61,8 @@ function validPreference(key, value) {
   switch (key) {
     case 'fund_appearance': return readAppearance(value) !== null;
     case 'fund_case': return /^[1-9]\d{0,18}$/.test(value);
+    // The canvas each case last showed, as case:canvas pairs, most recent last. IDs only; the page checks them against the case.
+    case 'fund_last_canvas': return /^[1-9]\d{0,18}:[1-9]\d{0,18}(?:,[1-9]\d{0,18}:[1-9]\d{0,18}){0,15}$/.test(value);
     case 'fund_edge_type': return ['line', 'polyline', 'quadratic'].includes(value);
     case 'fund_show_ids': case 'fund_show_photos': case 'fund_minimap_expanded': return value === '0' || value === '1';
     case 'fund_sidebar_width': return /^(0|[1-9]\d{0,2})$/.test(value) && Number(value) <= 760;

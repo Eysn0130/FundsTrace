@@ -1448,6 +1448,21 @@ test('cloning a formatted selected edge loads the named canvas after G6 retires 
   assert.equal(retiredGeometryReads, 0);
 });
 
+test('a canvas picked while the workbench is opening opens once it is ready, also when the opening settled on another canvas', async () => {
+  for (const [settle, opened] of [['state.canvasId=9;state.canvasGeneration++', 20], ['0', 20], ['state.caseGeneration++', null], [null, null]]) {
+    const h = harness('app.js'); installCanvasControls(h);
+    const startup = deferred(), before = h.run('state.canvasId');
+    h.network(path => response(path.startsWith('/api/graph?') ? { nodes: [], edges: [], tracked_ids: [] }
+      : path.startsWith('/api/canvases/20?') ? {id:20,name:'Canvas B',snapshot:{nodes:[],edges:[]}} : {canvas_id:20,name:'Canvas B'}));
+    h.run('state.firstScreen={context:caseContext()}; state.firstScreen').startup = startup.promise;
+    const picking = h.element('#canvasSel').onchange({target:{value:'20',selectedOptions:[{textContent:'Canvas B'}]}});
+    await flush(); assert.equal(h.run('state.canvasId'), before, 'nothing changes before the opening ends');
+    if (settle) h.run(settle);
+    h.run('delete state.firstScreen'); startup.resolve(settle !== null); await picking;
+    assert.equal(h.run('state.canvasId'), opened ?? (settle?.includes('canvasId') ? 9 : before));
+  }
+});
+
 test('a pending canvas switch revokes the old graph before neighborhood, export or save actions', async () => {
   const h = harness('app.js'); installCanvasControls(h);
   const pendingGraph = deferred();

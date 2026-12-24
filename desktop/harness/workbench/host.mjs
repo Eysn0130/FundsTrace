@@ -52,6 +52,8 @@ async function availablePort() {
 // The relay can wait 25 s to load Qwen and 600 s for a silent model. Allow five seconds for
 // delivery on both the adapter's next output and the SDK's first HTTP response.
 const LOCAL_MODEL_TIMEOUT_MS = 630_000;
+// Each step of a start. A busy or slow computer takes well over half a minute; a process that ends is noticed at once.
+const START_TIMEOUT_MS = 120_000;
 const LOCAL_ENTRY='fundstrace-local-model', ORIGIN_MARK='"baseURL":"FT_LOCAL_MODEL_ADDRESS"';
 const loopbackModel=value=>{
   if (typeof value!=='string' || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/v1$/.test(value)) throw Error('Invalid local model address');
@@ -262,7 +264,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     if (fixture) { env.FT_HARNESS_TEST_MODEL=fixture.model; env.FT_HARNESS_TEST_GATE=fixture.gateDir; }
     if (local) { env.FT_HARNESS_LOCAL_MODEL=local.model; env.FT_LOCAL_MODEL_KEY=local.key; }
     const command=node, args=[cliPath,'--profile','web'];
-    const options={cwd:work,env,signal,timeout:30000,maxBuffer:1024*1024};
+    const options={cwd:work,env,signal,timeout:START_TIMEOUT_MS,maxBuffer:1024*1024};
     // Phase timings (ms) for start-up measurements: default dump, settings read, merged dump + policy check, Host ready.
     const timings={}, mark=(name,since)=>{timings[name]=Math.round(performance.now()-since);try{onPhase?.(name);}catch{}return performance.now();};
     let phase=performance.now();
@@ -330,7 +332,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       if (role!=='settings') await dropKeys(home);
     };
     try {
-      const deadline=AbortSignal.any([signal,AbortSignal.timeout(30000)]);
+      const deadline=AbortSignal.any([signal,AbortSignal.timeout(START_TIMEOUT_MS)]);
       // The settings bridge shares this pipe: wait for the policy readback itself, ignoring its messages.
       const ready=new Promise((resolve,reject)=>{
         const onMessage=message=>{

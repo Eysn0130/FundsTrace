@@ -27,8 +27,10 @@ POLICY = "table-paired-cancellation-v1"
 # source without its original froze under v1 keep the digest of the cell as written.
 REFERENCE_READING = "cancellation-reference-v2"
 # Directions the shared balance chain proved (table_amount_sign.RUNNING_BASIS,
-# table_contracts.CHAIN_DIRECTION_BASIS).
-_CHAIN_BASES = frozenset(("source_running_balance", "balance_chain"))
+# table_contracts.CHAIN_DIRECTION_BASIS), alone or for the row's like (PEER_BASIS).
+# A ledger read by its balances as a whole (BOOK_BASIS) is no such row: every
+# row of it is written, only the other way round, and pairs as written ones do.
+_CHAIN_BASES = frozenset(("source_running_balance", "balance_chain", "source_flagged_negative_balance_chain"))
 MOVEMENTS = frozenset({"positive", "negative", "zero", "unknown", "non_transaction", "header"})
 STATUSES = frozenset({"code_success", "text_success", "other"})
 ACTIONS = frozenset({"affirmative", "none", "conflict"})

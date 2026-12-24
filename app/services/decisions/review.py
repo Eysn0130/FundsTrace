@@ -13,9 +13,10 @@ the same question is asked again once it is.
 from dataclasses import replace
 from time import monotonic
 
+from .. import case_database_review
 from ..desktop_model_trial import ProviderError, _first_packet, first_review
 from ..model_runtime import Unavailable
-from ..official_review_wire import Reasoning
+from ..official_review_wire import ANSWER_LIMIT, CONTEXT, Reasoning
 from . import gates
 
 
@@ -28,9 +29,11 @@ TOOL_TURN_REASONING = 0
 FINAL_REASONING = 0
 # A different reviewer must get a fresh attempt, even when the host
 # reports no weight metadata. Earlier decisions keep the recorded model.
-# The three allowances are part of the name: an answer reasoned with another allowance is another reviewer's.
+# The three allowances, the window with its answer limit and the lent case tools are part of the name: an answer
+# reasoned with another allowance, or over material of another length or shape, is another reviewer's.
 REVIEW_VERSION = ("review-agent-v12-qwen35-9b-reasoning-"
-                  f"{BLIND_REASONING}-{TOOL_TURN_REASONING}-{FINAL_REASONING}-cited-review")
+                  f"{BLIND_REASONING}-{TOOL_TURN_REASONING}-{FINAL_REASONING}-cited-review"
+                  f"-window-{CONTEXT}-{ANSWER_LIMIT}-{case_database_review.VERSION}")
 RECHECK = "qwen35-9b"
 
 
