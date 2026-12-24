@@ -30,16 +30,14 @@ TABLES = {
     "asked_names": """create table asked_names (asked varchar not null, key varchar not null, written varchar not null, name varchar not null,
         state varchar not null, label varchar not null)""",
     "party_numbers": "create table party_numbers (party varchar not null, number varchar not null)",
+    # Ends of records that write no account at either, by a name that may be the own side's: the account may be its or not.
+    "own_alike": "create table own_alike (key varchar not null)",
 }
 
 # Whether a side is the ledger's own account, and the name the record gives it: the holder's, where it is.
 _OWN = {side: f"(not starts_with(s.{side}_key,'{counterparty.LEAF_PREFIX}') and (l.way='{way}' or s.payer_key=s.payee_key and l.way is not null))"
         for side, way in (("payer", "出"), ("payee", "入"))}
 _WRITTEN = {side: f"trim(coalesce(case when {own} then nullif(trim(l.own_name),'') end,l.{side}_name,''))" for side, own in _OWN.items()}
-
-# No end has an account: whoever is written may or may not be the holder of one that is called the same.
-NAMELESS = "coalesce(payer_key,payee_key) is not null and " + " and ".join(
-    f"coalesce(starts_with({side}_key,'{counterparty.LEAF_PREFIX}'),true)" for side in ("payer", "payee"))
 
 # Both sides of each record as the canvas draws them, whichever account's ledger it was written in. Who a side is
 # goes by the case's own reading of the accounts (TABLES), what it is called by the record itself. Written out once:
@@ -61,8 +59,7 @@ ROWS = f"""create table sided_rows as with named as (
         left join parties a on a.key=s.payer_key left join parties b on b.key=s.payee_key)
     select n.*, strftime(n."time",'%Y-%m') "month",
     case when payer_own and payee_own then '内' when payer_own then '出' when payee_own then '入'
-        when {NAMELESS} and (payer_written in (select name from party_names where own and name<>'')
-            or payee_written in (select name from party_names where own and name<>'')) then '名'
+        when payer_key in (select key from own_alike) or payee_key in (select key from own_alike) then '名'
         when payer_key is not null or payee_key is not null then '外' end kind,
     case when payer_key is not null or payee_key is not null then one_payer end payer_label,
     case when payer_key is not null or payee_key is not null then one_payee end payee_label,
@@ -88,9 +85,13 @@ def load(connection, insert, registered):
     seen = [(key, number, name if counterparty.given(name, name=True) else "", own, count, name) for key, number, name, own, count in
             connection.execute(f"select *,count(*) from ({sides}) group by all order by all").fetchall()]
     parties, names, numbers = _parties(seen, registered)
+    nameless = {key for ends in connection.execute(f"""select distinct payer_key,payee_key from flow_sides where coalesce(payer_key,payee_key) is not null
+        and coalesce(starts_with(payer_key,?),true) and coalesce(starts_with(payee_key,?),true)""", [counterparty.LEAF_PREFIX] * 2).fetchall() for key in ends}
+    held = {name for _, _, name, own, *_ in seen if own and name} if nameless else ()
+    alike = sorted({key for key, _, name, *_ in seen if key in nameless and name and any(_same(name, one) for one in held)})
     for table, columns, rows in (("parties", ["key", "party", "label", "account", "own", "several"], parties),
                                  ("party_names", ["key", "written", "name", "number", "whole", "known", "records", "own", "other"], names),
-                                 ("party_numbers", ["party", "number"], numbers)):
+                                 ("party_numbers", ["party", "number"], numbers), ("own_alike", ["key"], alike)):
         for start in range(0, len(rows), 8192):
             insert(connection, table, pd.DataFrame(rows[start:start + 8192], columns=columns, dtype=object))
     connection.execute(ROWS)

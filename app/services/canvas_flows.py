@@ -124,7 +124,7 @@ def _alike(rows):
 
 
 KINDS = {"出": "付出", "入": "收入", "内": "本方账户之间互转", "外": "两边都不是本方",
-         "名": "只写户名、与本方同名而分不清是不是本方", None: "没有写明两方"}
+         "名": "只写户名、与本方户名相同或对得上，分不清是不是本方", None: "没有写明两方"}
 
 
 @dataclass
@@ -762,12 +762,14 @@ class Flows:
             if mine := [name for name in ("payer", "payee") if given.get(name) in OWN_WORDS]:
                 # The own side is asked for, and a name without an account does not say that it is one.
                 sql, values, _ = _where({key: value for key, value in given.items() if key not in mine})
-                sql += " and kind='名' and " + " and ".join(f"{name}_written in (select name from party_names where own and name<>'')" for name in mine)
+                sql += " and kind='名' and " + " and ".join(f"{name}_key in (select key from own_alike)" for name in mine)
+                # One a ledger of the own side's holds as well, and is settled to be the same, is counted.
+                sql += f" and (fact_key is null or fact_key not in (select fact_key from sided_rows base where fact_key is not null and ({where})))"
                 sums = {}
-                for one, _, _ in self._edges(db, sql, values):
+                for one, _, _ in self._edges(db, sql, [*values, *params]):
                     sums.setdefault(one.currency, Sum(None, None, one.currency)).add(NOBODY, NOBODY, one.count, one.amount)
                 if sums:
-                    notes.append(f"另有 {sum(one.count for one in sums.values())} 笔只写了户名、没有账号，户名与本方相同，分不清是不是本方账户，合计 "
+                    notes.append(f"另有 {sum(one.count for one in sums.values())} 笔只写了户名、没有账号，户名与本方相同或对得上，分不清是不是本方账户，合计 "
                                  + "、".join(f"{_text(currency or '未写')} {_money(one.amount)}" for currency, one in sorted(sums.items())) + "，没有计入。")
         if {"when", "clock_from", "clock_to"} & given.keys():
             rest = {key: value for key, value in given.items() if not key.startswith(("when", "clock"))}
@@ -827,10 +829,10 @@ class Flows:
             f"{_text(currency or '未写')} {_money(amount)}" for currency, (_, amount) in here.items()) if {"payer", "payee"} & given.keys() else "") + "。"
 
     def _grouped(self, db, by, where, params):
-        rows, mine = {}, {row[0] for row in db.execute("select distinct name from party_names where own and name<>''").fetchall()}
+        rows, mine = {}, {row[0] for row in db.execute("select key from own_alike").fetchall()}
         for one, payer, payee in self._edges(db, where, params, {"月份": "month", "摘要": "summary"}.get(by)):
             kind = "内" if payer.own and payee.own else "出" if payer.own else "入" if payee.own else "外" if one.payer or one.payee else None
-            if kind == "外" and _nameless(one) and {payer.label, payee.label} & mine:
+            if kind == "外" and {one.payer, one.payee} & mine:
                 kind = "名"
             own, peer = (payer, payee) if kind != "入" else (payee, payer)
             # Between two own accounts, or two others, there is no one side to sum on: each relation stands by itself.
@@ -1033,7 +1035,7 @@ class Flows:
         if alike := sorted(name for name, keys in leaves.items() if len(keys) > 1):
             notes.append(f"{'、'.join(map(_text, alike[:3]))}{f'等 {len(alike)} 个对方' if len(alike) > 3 else ''}没有账号，按户名合在一起，不一定是同一人。")
         # In a table of names alone everyone called the same goes by one key.
-        if alike := sorted(name for name, count in bare.items() if name not in alike and (count > 1 or len(ends[name]) > 1)):
+        if alike := sorted(name for name, count in bare.items() if name not in alike and (count > 1 or by != "对方" and len(ends[name]) > 1)):
             notes.append(f"{'、'.join(map(_text, alike[:3]))}{f'等 {len(alike)} 个名字' if len(alike) > 3 else ''}有只写户名、没有账号的流水，按户名合在一起，不一定是同一人。")
         bare = db.execute(_BASE + "select count(*) from base where (" + " or ".join(f"""(not {side}_own or way='{other}') and (nullif(trim({side}_name),'') is null
                     or ({side}_key,{side}_written) in (select key,written from party_names where whole and name=''))
