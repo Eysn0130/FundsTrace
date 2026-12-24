@@ -2969,12 +2969,13 @@ def _swap_windows(case_id, pairs, dated, account_claims):
     two records to be of two different transfers (v36).
 
     The payer's ledger would lack this receipt's own payment, booked no later than the receipt; the payee's this
-    payment's own receipt, booked no earlier than the payment. One transfer is booked at most WHOLE_REACH apart."""
+    payment's own receipt, booked no earlier than the payment. One transfer is booked at most WHOLE_REACH apart,
+    or TOLERANCE more by the clocks."""
     from . import balance_chain
     windows = []
     for number, (row, (low, high)) in enumerate(_ledger_spans(pairs, dated)):
-        beyond = WHOLE_REACH - TOLERANCE
-        windows.append((row, (low, _clamped(high, beyond)) if number % 2 else (_clamped(low, -beyond), high)))
+        # The span already reaches TOLERANCE past the two, as far as the clocks may be off (_stretches).
+        windows.append((row, (low, _clamped(high, WHOLE_REACH)) if number % 2 else (_clamped(low, -WHOLE_REACH), high)))
     return windows, balance_chain._movement_index(
         case_id, {(row["self_account"], row["currency"]) for row, _ in windows},
         account_claims=account_claims, same_side=same_side_representatives(case_id))
@@ -3028,26 +3029,28 @@ def _shifted(case_id, pairs, by_key, key, folded, dated, classes):
     for number, stretch in enumerate(_stretches([*pairs, *beside], dated)):
         members[stretch].append(number)
     asked = [[pairs[number]] for numbers in members.values()
-             if len(numbers) > 1 and (numbers[-1] >= len(pairs) or _regular([pairs[number] for number in numbers]))
+             if len(numbers) > 1 and (numbers[-1] >= len(pairs) or _regular([pairs[number] for number in numbers], dated))
              for number in numbers if number < len(pairs)]
     whole = {payer["id"] for ((payer, _),) in _one_whole(case_id, asked, dated, classes.unposted, beside=beside,
                                                          account_claims=classes.ledger_claims[1])}
     return {payer["id"] for ((payer, _),) in asked} - whole
 
 
-def _regular(pairs):
+def _regular(pairs, dated):
     """Whether every receipt of these may be the one of the payment before: the payments then stand as far apart as
-    transfers take. Three or more do at one interval, or at multiples of the shortest (a weekend left out); two, within
-    an hour or at whole hours. A receipt before its own payment is likelier the one of the payment before."""
-    if any(_clock(payee) < _clock(payer) for payer, payee in pairs):
+    transfers take. Those paid ahead of a daily or hourly booking stand whole hours apart, others at one interval or at
+    multiples of the shortest (a weekend left out); two, within an hour as well. Each of two clocks may be off by
+    TOLERANCE's reach, and so may the shortest interval each time it is counted. A receipt certainly before its own
+    payment is likelier the one of the payment before."""
+    if any(_reach(payee, dated)[1] < _reach(payer, dated)[0] for payer, payee in pairs):
         return True
     clocks = sorted(_clock(payer) for payer, _ in pairs)
     gaps = [after - before for before, after in zip(clocks, clocks[1:])]
     least, hour = min(gaps), timedelta(hours=1)
-    if least <= TOLERANCE or len(gaps) == 1 and least <= hour:
+    if least <= TOLERANCE or len(gaps) == 1 and least <= hour or all(
+            abs(gap - round(gap / hour) * hour) <= TOLERANCE for gap in gaps):
         return True
-    unit = hour if len(gaps) == 1 else least
-    return all(abs(gap - round(gap / unit) * unit) <= TOLERANCE for gap in gaps)
+    return len(gaps) > 1 and all(abs(gap - (times := round(gap / least)) * least) <= (times + 1) * TOLERANCE for gap in gaps)
 
 
 def _one_whole(case_id, groups, dated, unposted, *, beside=(), account_claims=None):

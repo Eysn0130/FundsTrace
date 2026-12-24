@@ -160,21 +160,50 @@ def test_books_cut_at_either_end_of_a_chain_do_not_lose_a_transfer(client, make_
 DAY = 86400
 
 
-def _spaced(client, make_case, clocks, shifted, early=0):
+def _spaced(client, make_case, clocks, shifted, early=0, booked=None, minute=False, more=()):
     """A paid 43 at each of ``clocks`` (hours). Shifted: B booked each at the time of the next; A's book begins after the
     first and B's ends before the last. Else B booked each at once, and each book covers only the hour before the first and
-    after the last, so that neither is known to be whole. ``early``: seconds B's clock is ahead."""
+    after the last, so that neither is known to be whole. ``early``: seconds B's clock is ahead.
+    ``booked``: the hours B writes instead; ``minute``: B writes no seconds; ``more``: moves of A's book and of B's."""
     from datetime import datetime, timedelta
 
     at = lambda hours, seconds=0: str(datetime(2041, 3, 15, 10) + timedelta(hours=hours, seconds=seconds))  # noqa: E731
     cid = make_case("Synthetic spaced transfers")
     shown = clocks[1:] if shifted else clocks
-    ours, theirs = [(at(clock), B, -43) for clock in shown], [(at(clock, 5 - early), A, 43) for clock in shown]
+    ours, theirs = [(at(clock), B, -43) for clock in shown], [
+        (at(clock, 0 if booked else 5 - early), A, 43) for clock in booked or shown]
+    for moves, others in zip((ours, theirs), more):
+        moves += others
     ends = {A: {"first": at(shown[0], -1200)}, B: {"last": at(shown[-1], 1200)}} if shifted else dict.fromkeys(
         (A, B), {"first": at(shown[0] - 1), "last": at(shown[-1] + 1)})
     for own, moves in ((A, ours), (B, theirs)):
-        register(client, cid, book(f"{own}.csv", _ledger(own, moves, True, **ends[own]), head=HEAD))
+        rows = _ledger(own, moves, True, **ends[own])
+        if minute and own == B:
+            rows = [[row[0][:-3], *row[1:]] for row in rows]
+        register(client, cid, book(f"{own}.csv", rows, head=HEAD))
     return cid
+
+
+MINUTE = 1 / 60
+
+
+@pytest.mark.parametrize("clocks,booked", [
+    # Paid within two minutes ahead of a daily booking; one of a daily payment a minute off, over a weekend; booked on
+    # Mondays, Wednesdays and Fridays.
+    ([0, 24 - 2 * MINUTE, 48, 72 - 2 * MINUTE, 96, 120], [24, 48, 72, 96, 120]),
+    ([0, 24, 48 + MINUTE, 120, 144], None), ([0, 48, 96, 168, 216], None)])
+def test_payments_near_one_booking_time_may_each_hold_the_receipt_before(client, make_case, clocks, booked):
+    assert _rules(_spaced(client, make_case, clocks, True, booked=booked)) == []
+
+
+def test_a_receipt_written_to_the_minute_is_not_earlier_than_its_payment(client, make_case):
+    assert _rules(_spaced(client, make_case, [30 / 3600, 4.62, 7.3], False, minute=True)) == ["120s"] * 3
+
+
+def test_a_lone_payment_and_a_lone_receipt_in_the_stretch_change_no_count(client, make_case):
+    """Two pairs 30 hours apart, a payment B's book lacks and a receipt A's lacks: four transfers either way."""
+    more = [("2041-03-17 05:10:00", B, -43)], [("2041-03-17 13:30:00", A, 43)]
+    assert _rules(_spaced(client, make_case, [0, 30.41], False, more=more)) == ["120s"] * 2
 
 
 @pytest.mark.parametrize("clocks,early,folded", [
