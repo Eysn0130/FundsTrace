@@ -1376,12 +1376,26 @@ def _bind_stored_cancellation_history(case_id, plan, rows, stats, source, exclud
             values = expected.get(cancelled, set())
             values.add(None)
             expected[cancelled] = values
-    if not expected:
+    # A pair the amount-sign reading keeps out of the totals is as much a stored fact as a strict one: another
+    # reading of the same file never adds one of its rows.
+    kept_out = {(digest, row) for digest, row in db.con().execute(f"""
+        select m.sha256,r.source_row from import_records r
+        join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        where r.case_id=? and r.reason_code='reversal_pair' and m.sha256 in (select unnest(?::varchar[]))
+          and {table_cancellation_links.active_support_sql('p')}
+          {"and r.source_id not in (select unnest(?::varchar[]))" if excluded else ""}""",
+        [case_id, sorted({member["sha256"] for member in members.values()}),
+         *([sorted(excluded)] if excluded else [])]).fetchall()}
+    if not expected and not kept_out:
         return
     conflicting = store.mapping() if store is not None else set()
     for row in rows:
         record = plan["records"][row["_source_row"] - 1]
         member = members[record["member_path"]]
+        if (member["sha256"], record["source_row"]) in kept_out:
+            conflicting.add(record["record_no"])
+            continue
         key = (None if ordinary else record["member_path"], member["sha256"], record["source_row"])
         proofs = expected.get(key)
         if not proofs:
