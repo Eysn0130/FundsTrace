@@ -219,7 +219,7 @@ TABLES = {
     "line ends": "<si><t>a\r\nb&#13;</t></si>" + STRINGS, "unclosed": STRINGS + "<si>",
     **{f"declaration {text}": table(STRINGS).replace('version="1.0" encoding="UTF-8" standalone="yes"', text) for text in (
         "foo", 'version="1.0" standalone="maybe"', 'encoding="UTF-8"', 'version="1.0" encoding="UTF-8" encoding="UTF-8"')},
-    **{f"root {name}": table(STRINGS).replace("<sst ", f"<sst {text} ") for name, text in {
+    **{f"root {name}": table("<si><t>甲</t></si>" * 6).replace("<sst ", f"<sst {text} ") for name, text in {
         "control character": 'x="\x01"', "no character": 'x="\ufffe"', "lone surrogate": 'x="\ud800"', "extension": 'xmlns:a="urn:a" a:x="1"',
         "reserved prefix": 'xmlns:a="http://www.w3.org/XML/1998/namespace"', "reserved name": 'xmlns:a="http://www.w3.org/2000/xmlns/"'}.items()},
 }
@@ -334,19 +334,45 @@ def test_a_format_nobody_defined_matters_only_to_the_numbers_shown_with_it(same)
     assert outcome(*same(styled(f'<c r="A1" s="{undefined}"><v>1</v></c>'))) == "refused"
 
 
-@pytest.mark.parametrize("oversized", ["held", "attributes", "root", "depth"])
-def test_oversized_xml_is_left_to_openpyxl(same, oversized):
-    names = " ".join(f'xmlns:n{number}="urn:{number}"' for number in range(400))
-    raw = {"held": lambda: workbook(sheet(ROW), strings=table(f"<si><t>{'a' * (17 << 20)}</t></si>")),
-           "attributes": lambda: workbook(sheet('<row r="1" ' + " ".join(f'a{number}="1"' for number in range(65)) + f"/>{ROW[:-6]}</row>".replace('"1"', '"2"'))),
-           "root": lambda: workbook(sheet(ROW, root=f'xmlns="{MAIN}" {names}')),
-           "depth": lambda: workbook(sheet(ROW, before="<x>" * 65 + "</x>" * 65))}[oversized]()
-    whole, found = same(raw)
-    assert not isinstance(found, str) and whole == (oversized == "held")
+OVERSIZED = {
+    "row": lambda: sheet(f'<row r="1"><c r="A1"><v>1</v></c>{" " * (16 << 20)}</row>'),
+    "after the rows": lambda: sheet(ROW, after=" " * (16 << 20)),
+    "attributes": lambda: sheet('<row r="1" ' + " ".join(f'a{number}="1"' for number in range(64)) + "/>"),
+    "root": lambda: sheet(ROW, root=f'xmlns="{MAIN}" x="{"a" * 8200}"'),
+    "declaration": lambda: sheet(ROW).replace("?>", " " * 8200 + "?>"),
+    "depth before the rows": lambda: sheet(ROW, before="<x>" * 65 + "</x>" * 65),
+    "depth in a cell": lambda: one("<is><r>" + "<rPr>" * 65 + "</rPr>" * 65 + "<t>a</t></r></is>", ' t="inlineStr"'),
+}
+
+
+@pytest.mark.parametrize("name", OVERSIZED)
+def test_oversized_sheets_are_left_to_openpyxl(same, name):
+    whole, found = same(workbook(OVERSIZED[name]()))
+    assert whole == 0 and (not isinstance(found, str) or name == "depth in a cell")
+
+
+def test_an_oversized_string_table_is_left_to_openpyxl():
+    def read_strings(size):
+        part = io.BytesIO(table(f"<si><t>{'a' * size}</t></si>").encode())
+        return rust.shared_strings(part.read, bytes, bytes)
+
+    assert len(read_strings(15 << 20)[0]) == 15 << 20
+    with pytest.raises(rust.Declined):
+        read_strings(17 << 20)
+
+
+@pytest.mark.parametrize("error, seen", [(KeyboardInterrupt, KeyboardInterrupt), (OSError, None)])
+def test_an_interruption_is_not_taken_for_a_damaged_file(error, seen):
+    def read(_size):
+        raise error
+
+    for call in (lambda: rust.shared_strings(read, bytes, bytes), lambda: rust.Worksheet(read, [], [], float, float)):
+        with pytest.raises(seen or rust.Declined):
+            call()
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="limits the address space")
-@pytest.mark.parametrize("shape", ["string", "text in pieces", "cell", "after the rows", "before the rows"])
+@pytest.mark.parametrize("shape", ["declaration", "string", "text in pieces", "cell", "after the rows", "before the rows"])
 def test_refused_memory_never_ends_the_process(shape):
     code = """
 import resource, sys
@@ -354,13 +380,14 @@ sys.path[:0] = ["", "tests"]
 import app, test_native_xlsx as given
 from app import table_import
 big = "a" * (12 << 20)
-raw = {"string": lambda: given.workbook(given.sheet(given.ROW), strings=given.table(f"<si><t>{big}&amp;x005F_</t></si>")),
+raw = {"declaration": lambda: given.workbook(given.sheet(given.ROW), strings=given.table("").replace("?>", f" {big}?>")),
+       "string": lambda: given.workbook(given.sheet(given.ROW), strings=given.table(f"<si><t>{big}&amp;x005F_</t></si>")),
        "text in pieces": lambda: given.workbook(given.sheet(given.ROW), strings=given.table(f"<si><r><t>{big}</t></r></si>")),
        "cell": lambda: given.workbook(given.one(f"<v>{big}</v>", ' t="e"')),
        "after the rows": lambda: given.workbook(given.sheet(given.ROW, after=f'<x y="{big}"/>')),
        "before the rows": lambda: given.workbook(given.sheet(given.ROW, before=f'<x y="{big}"/>'))}[sys.argv[1]]()
 used = int(open("/proc/self/statm").read().split()[0]) * resource.getpagesize()
-for spare in (40, 24, 12):
+for spare in range(44, 4, -5):
     resource.setrlimit(resource.RLIMIT_AS, (used + (spare << 20), resource.RLIM_INFINITY))
     try:
         table_import._excel(raw, ".xlsx")
@@ -390,17 +417,28 @@ def test_the_comparison_on_real_files_tells_no_name_and_no_content(tmp_path):
     (folder / f"{name}.zip").write_bytes(packed)
     (folder / f"{account}.xlsx").write_bytes(b"PK\3\4" + name.encode())
     result = subprocess.run([sys.executable, COMPARISON, folder], capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, result.stderr
-    assert result.stderr == ""
+    assert result.returncode == 1 and result.stderr == ""
     assert "workbooks: 2\n" in result.stdout and "differences: 0\n" in result.stdout
     assert "archive members that cannot be read: 1\n" in result.stdout and "archives that cannot be read: 1\n" in result.stdout
+    assert "sheets left to openpyxl by Rust: 0\nstring tables left to openpyxl by Rust: 0\n" in result.stdout
     assert account not in result.stdout and name not in result.stdout
+    missing = subprocess.run([sys.executable, COMPARISON, folder / "没有"], capture_output=True, text=True, timeout=60)
+    assert missing.returncode == 1 and "files that cannot be read: 1\n" in missing.stdout and "没有" not in missing.stdout + missing.stderr
 
 
 def test_the_comparison_reports_a_difference_and_a_file_it_cannot_open(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("compare_workbooks", COMPARISON)
     comparison = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(comparison)
+    passed_over = Counter()
+
+    def walk(_path, onerror):
+        onerror(PermissionError(13, "Permission denied", str(tmp_path / "合成王五")))
+        return []
+
+    with monkeypatch.context() as patch:
+        patch.setattr(comparison.os, "walk", walk)
+        assert comparison.files_below(tmp_path, passed_over) == [] and passed_over == {"folders that cannot be read": 1}
     counts, notes = comparison.compare((tmp_path / "合成王五.xlsx", ()))
     assert counts["workbooks not compared"] == 1 and notes == ["not compared, FileNotFoundError"]
     monkeypatch.setattr(xlsx_cells, "_native", rust)

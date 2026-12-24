@@ -18,6 +18,7 @@ const CHUNK: usize = 256 * 1024;
 /// Limits no ordinary workbook reaches; past them Python reads the sheet. The first bounds what is
 /// held at once: one row or string, or all that stands before or after the rows.
 const HELD: usize = 16 * 1024 * 1024;
+/// The start tag of the root, and the declaration before it.
 const ROOT: usize = 8 * 1024;
 const ATTRIBUTES: usize = 64;
 const DEPTH: usize = 64;
@@ -358,14 +359,15 @@ fn reserved(size: usize) -> Read<String> {
 
 /// The pieces as one document in memory Python provides.
 fn document<'py>(py: Python<'py>, pieces: &[&[u8]]) -> PyResult<Bound<'py, PyBytes>> {
-    PyBytes::new_with(py, pieces.iter().map(|piece| piece.len()).sum(), |mut out| {
+    let made = PyBytes::new_with(py, pieces.iter().map(|piece| piece.len()).sum(), |mut out| {
         for piece in pieces {
             let (to, rest) = out.split_at_mut(piece.len());
             to.copy_from_slice(piece);
             out = rest;
         }
         Ok(())
-    })
+    });
+    made.or_else(|error| refused(py, error))
 }
 
 /// Bytes every XML 1.0 text may hold, in UTF-8.
@@ -611,7 +613,8 @@ impl Source {
         if self.ended || self.buffer.len() > HELD {
             return declined();
         }
-        let piece = self.read.call1(py, (CHUNK.max(self.buffer.len()),)).or_else(|error| refused(py, error))?;
+        let size = CHUNK.max(self.buffer.len()).min(HELD + 1 - self.buffer.len());
+        let piece = self.read.call1(py, (size,)).or_else(|error| refused(py, error))?;
         let Ok(piece) = piece.bind(py).cast::<PyBytes>() else { return declined() };
         let piece = piece.as_bytes();
         self.ended = piece.is_empty();
@@ -651,6 +654,9 @@ fn root(data: &[u8], name: &[u8]) -> Read<(Names, Vec<u8>, usize)> {
     }
     if data[xml.at..].starts_with(b"<?xml") {
         let Some(size) = data[xml.at..].windows(2).position(|two| two == b"?>") else { return Err(Stop::Short) };
+        if size > ROOT {
+            return outside();
+        }
         let declaration = data[xml.at..xml.at + size].to_ascii_lowercase();
         if let Some(at) = declaration.windows(8).position(|word| word == b"encoding") {
             let value: Vec<u8> = declaration[at + 8..].iter().copied().filter(|byte| !blank(*byte)).collect();

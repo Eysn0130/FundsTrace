@@ -629,5 +629,5 @@ XLSX 的行由 [Rust 模块](../native/README.md)拆成单元格，openpyxl 仍�
 整次导入一轮，暂存两边都用 Rust。10 万行读表的峰值内存由 224、308 MB 降到 194、219 MB；整次导入的峰值在预览和提交的其他步骤，没有变化。
 
 - 对拍：`FUNDS_TRACE_NATIVE=1 .venv/bin/python -m pytest tests/test_native_xlsx.py`。逐格比较值、类型、数字格式、公式结果和报错。另以六个种子各跑约 45 秒，约 2.8 万本随机改坏的工作簿，修正一处（表格范围写坏时应报错）后结果和报错全部相同。
-- 授权主机上用 `scripts/compare_workbooks.py` 逐格比过真件，零差异，全部由 Rust 读完。
+- 授权主机上用 `scripts/compare_workbooks.py` 逐格比过真件，零差异，工作表都由 Rust 读完。
 - 未验证：Windows 实机。核对前默认关。

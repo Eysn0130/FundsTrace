@@ -4,7 +4,8 @@
 
 Workbooks are found by content, inside ZIP archives too. Nothing is written or imported. The output
 holds counts, and for a difference the running number of the workbook, its sheet, the cell position
-and the two types: no path, name or value, so warnings and errors are reduced to their type.
+and the two types: no path, name or value, so warnings are dropped and errors reduced to their type.
+The exit code is 0 only if every file could be read and no workbook differs.
 """
 import argparse
 from collections import Counter
@@ -22,18 +23,22 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 MEMBER_LIMIT = 300 * 1024 * 1024
 SHOWN = 50
+LEFT = SHEETS, STRINGS = "sheets left to openpyxl by Rust", "string tables left to openpyxl by Rust"
 
 
 def workbooks(source, passed_over, depth=0):
     """Positions of the workbooks in a file: () for the file itself, else the member indexes that lead to one."""
     try:
         if source.read(4) != b"PK\3\4":
+            passed_over["files of another kind"] += 1
             return
         with zipfile.ZipFile(source) as archive:
             members = archive.infolist()
             if any(member.filename == "[Content_Types].xml" for member in members):
                 if any(member.filename.startswith("xl/") for member in members):
                     yield ()
+                else:
+                    passed_over["files of another kind"] += 1
                 return
             for index, member in enumerate(members):
                 if member.is_dir():
@@ -48,11 +53,22 @@ def workbooks(source, passed_over, depth=0):
                 except Exception:
                     passed_over["archive members that cannot be read"] += 1
                     continue
-                if packed:
-                    for inner in workbooks(content, passed_over, depth + 1):
-                        yield index, *inner
+                if not packed:
+                    passed_over["files of another kind"] += 1
+                    continue
+                for inner in workbooks(content, passed_over, depth + 1):
+                    yield index, *inner
     except Exception:
         passed_over["archives that cannot be read"] += 1
+
+
+def files_below(path, passed_over):
+    def unreadable(_error):
+        passed_over["folders that cannot be read"] += 1
+
+    if not path.is_dir():
+        return [path]
+    return [Path(folder, name) for folder, _, names in sorted(os.walk(path, onerror=unreadable)) for name in sorted(names)]
 
 
 def positions(path, passed_over):
@@ -96,18 +112,27 @@ def compare(task):
     try:
         return compared(*task)
     except Exception as error:
-        return Counter({"workbooks": 1, "workbooks not compared": 1}), [f"not compared, {type(error).__name__}"]
+        return not_compared(error)
+
+
+def not_compared(error):
+    return Counter({"workbooks": 1, "workbooks not compared": 1}), [f"not compared, {type(error).__name__}"]
 
 
 def compared(path, position):
     from app import table_import, xlsx_cells
-    rust, by_rust = xlsx_cells._native, xlsx_cells._rows
-    counts, differences = Counter(workbooks=1), []
+    rust, by_rust, by_openpyxl = xlsx_cells._native, xlsx_cells._rows, xlsx_cells.ExcelReader.read_strings
+    counts, differences, left = Counter(workbooks=1), [], Counter()
 
     def counted(*arguments):
-        counts["sheets tried by Rust"] += 1
+        left[SHEETS] += 1
         yield from by_rust(*arguments)
-        counts["sheets read by Rust"] += 1
+        left[SHEETS] -= 1
+
+    def strings(reader):
+        if xlsx_cells._native is not None and reader.package.find(xlsx_cells.SHARED_STRINGS) is not None:
+            left[STRINGS] += 1
+        by_openpyxl(reader)
 
     def read(module, label):
         xlsx_cells._native = module
@@ -119,17 +144,18 @@ def compared(path, position):
         finally:
             counts[f"milliseconds {label}"] += round((time.perf_counter() - start) * 1000)
 
-    xlsx_cells._rows = counted
+    xlsx_cells._rows, xlsx_cells.ExcelReader.read_strings = counted, strings
     try:
         raw = content(path, position)
         expected, found = read(None, "openpyxl"), read(rust, "Rust")
     finally:
-        xlsx_cells._native, xlsx_cells._rows = rust, by_rust
+        xlsx_cells._native, xlsx_cells._rows, xlsx_cells.ExcelReader.read_strings = rust, by_rust, by_openpyxl
     if isinstance(expected, str) or isinstance(found, str):
         counts["workbooks refused"] += 1
         if expected != found:
             differences.append("refused by one side only" if type(expected) is not type(found) else "refused for another reason")
         return counts, differences
+    counts.update(left)
     counts["sheets"] += len(expected)
     if len(expected) != len(found):
         return counts, ["another number of sheets"]
@@ -156,11 +182,17 @@ def main():
     with tempfile.TemporaryDirectory(prefix="fundstrace-compare-") as data:
         # The application must not open the data directory of an installed or development copy.
         os.environ.update(FUND_DATA_DIR=data, FUNDS_TRACE_NATIVE="1", FUNDS_TRACE_LICENSE_SECRET="synthetic-comparison-key-not-for-use")
-        files = [file for path in options.paths for file in (sorted(path.rglob("*")) if path.is_dir() else [path]) if file.is_file()]
-        total, differing, shown = Counter(files=len(files)), 0, 0
+        total, differing, shown = Counter(), 0, 0
+        files = [file for path in options.paths for file in files_below(path, total)]
+        total["files"] = len(files)
         tasks = [(file, position) for file in files for position in positions(file, total)]
         with ProcessPoolExecutor(options.jobs, initializer=quiet) as pool:
-            for number, (counts, differences) in enumerate(pool.map(compare, tasks), 1):
+            for number, result in enumerate([pool.submit(compare, task) for task in tasks], 1):
+                try:
+                    counts, differences = result.result()
+                except Exception as error:
+                    # The system ended the worker, for one: the rest is then not compared either.
+                    counts, differences = not_compared(error)
                 total += counts
                 total["differences"] += len(differences)
                 differing += bool(differences)
@@ -169,12 +201,18 @@ def main():
                 shown += len(differences)
                 if number % 100 == 0:
                     print(f"{number} of {len(tasks)} workbooks, {total['differences']} differences", file=sys.stderr)
+    for name in LEFT:
+        total[name] += 0
     for name, count in sorted(total.items()):
         print(f"{name}: {count}")
-    print(f"sheets left to openpyxl by Rust: {total['sheets tried by Rust'] - total['sheets read by Rust']}")
     print(f"workbooks that differ or were not compared: {differing}")
-    return 1 if differing or not tasks else 0
+    unread = any(count for name, count in total.items() if name.endswith("cannot be read"))
+    return 1 if differing or unread or not tasks else 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        code = main()
+    except Exception as error:
+        code = f"stopped: {type(error).__name__}"
+    raise SystemExit(code)
