@@ -1,0 +1,37 @@
+# Rust 模块
+
+`native/` 编译成一个 Python 扩展 `app/_native`，供 `app/` 里的热点代码调用。目前只有导入暂存的编码、解码和压缩（`src/staged.rs`，对应 `app/import_staging.py`）。
+
+**结果由 Python 定义。** 每个函数要么返回与 Python 版完全相同的结果，要么抛 `Declined`，由调用处改走 Python 版。少见或损坏的输入一律交回 Python，用户看到的报错因此不变。
+
+## 编译
+
+装好 [rustup](https://rustup.rs) 后运行，工具链版本由 `rust-toolchain.toml` 指定并自动下载，依赖按 `Cargo.lock` 的摘要核对：
+
+```sh
+.venv/bin/python scripts/build_native.py
+```
+
+源码开发可以不编译，缺模块时程序走 Python。桌面打包（`scripts/build_desktop_backend.py`）会自动编译，包里缺模块则构建失败。
+
+## 开关
+
+环境变量 `FUNDS_TRACE_NATIVE` 在启动时读一次，安装版同样认：
+
+| 值 | 行为 |
+| --- | --- |
+| `1` | 用 Rust，模块缺失或加载不了就不启动 |
+| `0` | 只用 Python |
+| 不设 | 按 `app/native.py` 的 `ENABLED`，现为关 |
+
+`ENABLED` 在 Windows 验收机上用安装包核对过再改为开。开满一个发行版且没有切回的理由后，删掉开关和对应的 Python 实现。
+
+## 增加一个函数
+
+1. 先有 Python 版和它的用例，再写 Rust 版，接口接收和返回 Python 对象，不设中间表示。
+2. 与 Python 版不能保证一致的输入抛 `Declined`。
+3. 在 `tests/test_native_*.py` 里对拍：正常值、边界值、损坏输入，比较类型、键序、正负零和报错。
+4. 量完整的用户操作，不只量函数本身，结果写进[性能记录](../docs/performance.md)。
+5. 新增依赖写进 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
+
+[Rust module 工作流](../.github/workflows/native.yml)在 Windows、macOS、Linux 上编译并对拍，再在 Windows 和 macOS 上打包后端、启动一次。它不在 `PR required` 里，合并前单独看结果。

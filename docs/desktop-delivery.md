@@ -224,7 +224,7 @@ Agent 面板开启时，启动页还要把 Agent 准备好再放行（2026-12-11
 
 ## 可重复 Windows 构建与验证
 
-Windows x64／PowerShell 7、Node 22.22.1、uv 和 Python 3.11：
+Windows x64／PowerShell 7、Node 22.22.1、uv、Python 3.11，以及编译 [Rust 模块](../native/README.md)用的 rustup 和 Visual Studio C++ 生成工具：
 
 ```powershell
 .\scripts\build-windows.ps1
