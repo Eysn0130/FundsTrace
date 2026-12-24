@@ -63,18 +63,18 @@ SESSION_KEY = "_amount_sign_interpretation"
 # nowhere else (_reversal_pairs). 7: no other wording of a transaction
 # withholds it or turns its sign, a blank status is no record, and a hold is
 # told by the balances (6 is the reading of card books, #480).
-# 9: 2 or 02 in a column that asks 是否成功 and writes 1 or 01 for it records no
-# success (8 belongs to a change under way beside this one).
-VERSION = 9
+# 10: 2 or 02 in a column that asks 是否成功 and writes 1 or 01 for it records no
+# success (8 and 9 belong to changes under way beside this one).
+VERSION = 10
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v9"
+READING = "amount-sign-reading-v10"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
 # 32-column table, a standalone one included (v2 on, F65/F69).
 STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3", "amount-sign-reading-v4",
-                             "amount-sign-reading-v5", "amount-sign-reading-v7", "amount-sign-reading-v9"))
+                             "amount-sign-reading-v5", "amount-sign-reading-v7", "amount-sign-reading-v10"))
 
 
 def session_read(request):
@@ -1608,24 +1608,28 @@ def _card_outcome(fact, chain):
 def _refused(facts, unlocated):
     """The rows whose code says that they did not succeed (table_status.success_code), and that no balance shows to have
     moved money: their own balance before, that of the row before them in their book, or the balance chain. A book the
-    chain cannot read as a whole (a row elsewhere without a time or an account) still shows its own rows."""
+    chain cannot read as a whole (a row elsewhere without a time or an account) still shows its own rows. Where no code
+    for a success stands, only a balance that repeats the one before it says that the row moved nothing."""
     # The tables of one layout in which a code for a success stands: there the other code records none.
     answered = {fact.get("columns") for fact in facts if fact.get("success") == "yes"}
-    asked = [fact for fact in facts if fact.get("success") == "no" and fact.get("columns") in answered]
+    asked = [fact for fact in facts if fact.get("success") == "no"]
     if not asked:
         return []
     ledgers, proven = _Ledgers(facts, _column_majorities(facts)), _chain_movements(facts, unlocated, chain_breaks(facts))
 
-    def moved(fact):
-        if chain_direction(fact, proven)[0]:
-            return True
-        if fact["amount"] is None or fact.get("balance") is None:
+    def change(fact):
+        """What the balance changed by since the row before, or None."""
+        before = fact.get("before_balance")
+        if before is None and fact["time"] and ledgers.place(fact):
+            before = ledgers.rows[_book(fact)][ledgers.place(fact) - 1].get("balance")
+        return None if None in (before, fact.get("balance")) else Decimal(fact["balance"]) - Decimal(before)
+
+    def failed(fact):
+        if chain_direction(fact, proven)[0] or fact["amount"] is None:
             return False
-        before = [fact.get("before_balance")]
-        if before[0] is None and fact["time"] and ledgers.place(fact):
-            before = [ledgers.rows[_book(fact)][ledgers.place(fact) - 1].get("balance")]
-        return before[0] is not None and abs(Decimal(fact["balance"]) - Decimal(before[0])) == Decimal(fact["amount"]) != 0
-    return [fact for fact in asked if not moved(fact)]
+        moved = change(fact)
+        return moved == 0 if fact.get("columns") not in answered else moved is None or abs(moved) != Decimal(fact["amount"])
+    return [fact for fact in asked if failed(fact)]
 
 
 def _never_moved(facts, refused):
@@ -1757,7 +1761,7 @@ def decide(facts, unlocated):
                 if chain_direction(fact, proven, liability=card)[0]:
                     status_final[fact["path"], fact["row"]] = "counted"
                 elif (fact["path"], fact["row"]) in standing:
-                    status_final[fact["path"], fact["row"]] = {"hold": "void", "contradicted": "failed"}.get(fact["doubt"], "pending")
+                    status_final[fact["path"], fact["row"]] = "refused" if fact.get("success") == "no" else {"hold": "void", "contradicted": "failed"}.get(fact["doubt"], "pending")
                 elif same_code:
                     status_final[fact["path"], fact["row"]] = "same", fact["state"]
         chain = {fact["row"]: chain_direction(fact, proven, liability=card) for fact in members

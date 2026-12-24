@@ -87,6 +87,18 @@ def test_a_heading_that_lists_its_codes_is_read_by_them():
     assert read(rows, head("交易是否成功（1成功 2失败）")) == "Af"
 
 
+def test_a_table_of_nothing_but_such_codes_is_read_by_its_balances():
+    # The first has no balance before it: it counts and is asked about. The retries repeat it and moved nothing.
+    rows = [flow(day, "出", "30.00", "0.00", "02") for day in range(1, 5)]
+    assert read(rows, head()) == "qfff"
+    moved = [flow(1, "出", "30.00", "70.00", "02"), flow(2, "出", "30.00", "40.00", "02"), flow(3, "出", "30.00", "40.00", "02")]
+    assert read(moved, head()).replace("q", "A") == "AAf"
+    assert read([flow(day, "出", "30.00", "", "02") for day in range(1, 5)], head()) == "qqqq"
+    bank = [bank_row(**{"交易是否成功": "02", "交易流水号": f"SYN-{day}", "凭证号": f"V-{day}", "交易时间": f"2026-07-0{day} 10:00:00",
+                        "交易余额": "0.00"}) for day in range(1, 5)]
+    assert read([[cells.get(name, "") for name in COLUMNS] for cells in bank], COLUMNS) == "qfff"
+
+
 @pytest.mark.parametrize("codes,reading", [
     (["02", "02"], "qq"),  # No success is written with a code: 02 has no meaning yet.
     (["成功", "02"], "Aq"),
