@@ -333,11 +333,60 @@ def test_a_file_that_ends_its_last_line_is_not_cut_inside_a_cell(client, make_ca
     assert read(client, make_case, tsv(head, *rows, [OWN, "2024-01-06", "0.00", last]))[0]["accepted"] == 4
 
 
-def test_a_file_cut_inside_an_account_books_no_part_of_it(client, make_case):
+def test_a_file_cut_inside_a_counterparty_account_counts_the_row_and_gives_it_to_nobody(client, make_case):
     head = [*A_HEAD[:4], "对方账户", "对方户名"]
     rows = [[*A_ROWS[0][:4], "6222000000000026", ""], [*A_ROWS[1][:4], "6222000000000000026", ""], [*A_ROWS[2][:4], "", ""]]
-    assert read(client, make_case, tsv(head, *rows, [*A_ROWS[3][:4], "6222000000000042"], end=""))[0]["accepted"] == 3
-    assert read(client, make_case, tsv(head, *rows, [*A_ROWS[3][:4], "6222000000000042"]))[0]["accepted"] == 4
+    for number, end, party in (("6222000000000042", "", ""), ("6222000000000042", "\n", "6222000000000042"),
+                               ("6222000000000026", "", "6222000000000026")):   # written whole above
+        summary, case, view = read(client, make_case, tsv(head, *rows, [*A_ROWS[3][:4], number], end=end))
+        assert summary["accepted"] == 4
+        assert booked(client, case, view)["out", "45.00"]["payee_account"] == party
+
+
+BALANCED = ["本方账号", "交易日期", "收付标志", "交易金额", "账户余额", "摘要", "备注"]
+BALANCED_ROWS = [[OWN, "2024-01-03", "进", "1200", "1200", "转存", "甲"], [OWN, "2024-01-04", "出", "300", "900", "消费", "乙"]]
+
+
+@pytest.mark.parametrize("last,kept", [
+    ([OWN, "2024-01-05", "出", "45.50", "854.50"], True),     # whole yuan above, cents here; notes above, none here
+    ([OWN, "2024-01-05", "出", "45.50", "854.5"], True),
+    ([OWN, "2024-01-05", "出", "45.50", "85"], False),         # does not go on from the row above
+    ([OWN, "2024-01-05", "出", "45.50", "855.50"], False),
+    ([OWN, "2024-01-05", "出", "854.50"], False)])
+@pytest.mark.parametrize("end", ["\n", ""])
+def test_a_balance_that_goes_on_books_the_last_record_however_it_is_written(client, make_case, last, kept, end):
+    summary, case, view = read(client, make_case, tsv(BALANCED, *BALANCED_ROWS, last, end=end))
+    assert summary["accepted"] == 2 + kept
+    if kept:
+        assert ("out", "45.50") in booked(client, case, view)
+        return
+    [row] = [row for row in summary["unresolved_examples"] if row["source_row"] == 4]
+    assert row["reason_code"] == "row_width"
+    plan = table_import.parse(tsv(BALANCED, *BALANCED_ROWS, last, end=end), suffix=".tsv", _structure_reading=True, _amount_sign=True,
+                              _auto_event_profile=True, _retain_physical_csv=True, _ordinary_source_posting=True)
+    question = json.loads(plan["records"][-1]["details"][table_structure_reading.TAIL_QUESTION_FIELD])
+    assert question == {"cells": len(last), "columns": len(BALANCED)}
+
+
+@pytest.mark.parametrize("written,kept", [("人民币", True), ("美元", False)])
+def test_a_currency_lost_with_the_end_is_never_taken_for_cny(client, make_case, written, kept):
+    head = [*BALANCED[:5], "币种", "摘要"]
+    rows = [[*row[:5], written, "转存"] for row in BALANCED_ROWS]
+    summary, *_ = read(client, make_case, tsv(head, *rows, [OWN, "2024-01-05", "出", "45", "855"]))
+    assert summary["accepted"] == 2 + kept
+
+
+@pytest.mark.parametrize("head,rows,last,kept", [
+    (["本方账号", "收付标志", "交易金额", "交易时间", "摘要"], [[OWN, "进", "1200.00", "2024-01-03 10:11:12", ""], [OWN, "出", "300.50", "2024-01-04 10:11:12", ""]],
+     [OWN, "出", "45.00", "2024-01-05 10:11:12"], True),
+    (["本方账号", "收付标志", "交易金额", "交易时间", "摘要"], [[OWN, "进", "1200.00", "2024-01-03 10:11:12", ""], [OWN, "出", "300.50", "2024-01-04 10:11:12", ""]],
+     [OWN, "出", "45.00", "2024-01-05 10:11"], False),
+    (["交易日期", "收付标志", "交易金额", "本方账号", "摘要"], [["2024-01-03", "进", "1200.00", OWN, ""], ["2024-01-04", "出", "300.50", OWN, ""]],
+     ["2024-01-05", "出", "45.00", OWN], True),
+    (["交易日期", "收付标志", "交易金额", "本方账号", "摘要"], [["2024-01-03", "进", "1200.00", OWN, ""], ["2024-01-04", "出", "300.50", OWN, ""]],
+     ["2024-01-05", "出", "45.00", OWN[:-3]], False)])
+def test_the_last_cell_of_an_unfinished_line_must_be_known_whole(client, make_case, head, rows, last, kept):
+    assert read(client, make_case, tsv(head, *rows, last, end=""))[0]["accepted"] == 2 + kept
 
 
 def test_short_records_before_the_last_keep_their_reading(client, make_case):

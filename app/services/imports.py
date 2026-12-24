@@ -52,6 +52,7 @@ AMOUNT_SIGN_READING = True
 _REFRESHED_MONEY_READY = "_refreshed_money_ready"
 _MONEY_MAPPING_FIELDS = {"amount", "income_amt", "expense_amt"}
 _BANK_NAME_SOURCE_ONLY_POLICY = "reported-counter-bank-name-source-only-v1"
+_BANK_NAME_UNMAPPED_POLICY = "reported-counter-bank-name-unmapped-v1"
 _PRE_FINANCIAL_TABLE_PROFILES = {importer.PARSER_VERSION, table_import.IDENTITY_PROFILE, table_import.ROLE_PROFILE}
 _TRIAL_LAYOUT_DECISION = "_trial_layout_decision_v1"
 _INTAKE_POLICY = "intake-v1"
@@ -3335,7 +3336,8 @@ _READING_DETAILS = {name: _OUTCOME_DETAILS for name in _READING_GATES}
 # page does not make (total_line_question); a held total is its own reason
 # code (total_line_pending), compared with every record's reason.
 _READING_DETAILS[table_structure_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {
-    table_structure_reading.TOTAL_QUESTION_FIELD, table_structure_reading.TIME_QUESTION_FIELD}
+    table_structure_reading.TOTAL_QUESTION_FIELD, table_structure_reading.TIME_QUESTION_FIELD,
+    table_structure_reading.TAIL_QUESTION_FIELD}
 # The amount-sign reading's dots, pairs and questions (table_amount_sign.COMPARED_DETAILS).
 _READING_DETAILS[table_amount_sign.RECEIPT_KEY] = _OUTCOME_DETAILS | table_amount_sign.COMPARED_DETAILS
 # I1 (H3): the columns a row's own identity came from, its marks, and its own
@@ -4132,7 +4134,7 @@ def _previous_money_equivalent(session, stored, columns, profile, manifest):
 
 def _stored_bank_name_policy(request):
     return request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) in (
-        table_import.COUNTER_BANK_NAME_POLICY, _BANK_NAME_SOURCE_ONLY_POLICY)
+        table_import.COUNTER_BANK_NAME_POLICY, _BANK_NAME_SOURCE_ONLY_POLICY, _BANK_NAME_UNMAPPED_POLICY)
 
 
 def _bank_name_mapping_present(plan):
@@ -4141,18 +4143,18 @@ def _bank_name_mapping_present(plan):
 
 def _remember_bank_name_policy(request, plan):
     key = table_import.COUNTER_BANK_NAME_POLICY_KEY
-    if request.get(key) == _BANK_NAME_SOURCE_ONLY_POLICY:
+    if request.get(key) in (_BANK_NAME_SOURCE_ONLY_POLICY, _BANK_NAME_UNMAPPED_POLICY):
         request.pop(key)
     profile = plan["profile"]
     if profile not in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES:
         return
     if _bank_name_mapping_present(plan):
         request[key] = table_import.COUNTER_BANK_NAME_POLICY
-    elif (key not in request and not plan["rows"]
-          and table_import.stored_counter_bank_name_columns(plan["columns"], profile)):
+    elif key not in request and table_import.stored_counter_bank_name_columns(plan["columns"], profile):
         # A current preview can check a bank-name heading without selecting
-        # a role for it. Replay that decision for a source-only receipt.
-        request[key] = _BANK_NAME_SOURCE_ONLY_POLICY
+        # a role for it. Recorded, or the commit would take the preview for one
+        # made before these headings were read and refuse it each time.
+        request[key] = _BANK_NAME_UNMAPPED_POLICY if plan["rows"] else _BANK_NAME_SOURCE_ONLY_POLICY
 
 
 def _ordinary_direction_alternatives(session, request, profile):

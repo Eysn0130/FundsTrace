@@ -91,7 +91,11 @@ LATE_SYNONYMS = {
     "counter_name": ["往来单位简称", "往来单位名称", "往来单位"],
 }
 # 同上，自 table-structure-reading-v11（F84）起读。
-LATER_SYNONYMS = {"balance": ["存款账户余额"], "summary": ["摘要名称"]}
+LATER_SYNONYMS = {
+    "balance": ["存款账户余额"], "summary": ["摘要名称"],
+    # 对方行名、对方银行等已在同义词表；其余“对方＋行名、银行、银行名称”的写法（table_mapping.reported_counter_bank_name_header）。
+    "counter_bank": [party + name for party in ("交易对方", "交易对手", "对手方", "对手", "对方") for name in ("行名", "银行", "银行名称")],
+}
 
 # 本方身份列的整格表头（table-structure-reading-v6，用户 12-16 口径）：账号列与卡号列同一性质，
 # 任一有值即可定主端。只在该读法下、且本表区没有其他本方、付款方、收款方列时读取；

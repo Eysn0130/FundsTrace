@@ -1535,7 +1535,7 @@ _PLACEHOLDER_CURRENCY = re.compile(r"[-—–_]*|无|無|156")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
 DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row",
                             table_structure_reading.TOTAL_QUESTION_FIELD, table_structure_reading.TIME_QUESTION_FIELD,
-                            identity_complement.COLUMNS_FIELD,
+                            table_structure_reading.TAIL_QUESTION_FIELD, identity_complement.COLUMNS_FIELD,
                             identity_complement.CONFLICT_FIELD, identity_complement.BALANCE_FIELD,
                             # The proof of a row written as a same-ledger repeat (I7).
                             same_ledger_repeat.DETAIL_FIELD})
@@ -2400,7 +2400,7 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
 _MONEY_WORD = re.compile(r"金额|数额|发生额|本金|价款|款额|总额|总价|总计|合计|实付|应付|实收|应收")
 _LATE_TAKEN = {"trade_time": ("trade_time",), "amount": ("amount", "income_amt", "expense_amt"),
                "counter_name": ("counter_name", "payer_name", "payee_name"),
-               "balance": ("balance",), "summary": ("summary",)}
+               "balance": ("balance",), "summary": ("summary",), "counter_bank": ("counter_bank",)}
 
 
 def _late_headings(headers, profile, found):
@@ -4067,36 +4067,58 @@ def _balance_joins(earlier, later, money, balances):
     return bool(step) and step in map(abs, amounts)
 
 
+def _whole_last_cell(row, column, above, candidates, *, joined):
+    """Whether the last cell of a file cut or stripped of its line end is known to be written whole.
+
+    A balance or amount by the balances going on, an amount also by the cents
+    every record writes; an account, flag or status as written above; a time
+    by its seconds."""
+    fields = {field for field, items in candidates.items() for item in items if item.get("index") == column}
+    text, written = row[column].strip(), {other[column].strip() for other in above} - {""}
+    if fields & {"trade_time", "time_part"}:
+        text = unicodedata.normalize("NFKC", text)
+        return bool(_TRADE_DATED_SECONDS.search(text) or _TRADE_SECOND_CLOCK.fullmatch(text)) and len(text) in map(len, written)
+    if fields & {"balance", "amount", "income_amt", "expense_amt"}:
+        cents = re.compile(r"[+-]?[0-9][0-9,]*\.[0-9]{2}")
+        return joined or all(cents.fullmatch(value) for value in (text, *written))
+    return text in written
+
+
 def _cut_tail(rows, start, last, candidates, *, ended):
-    """The blank cells ``last``, the last transaction record, lost at its end (F84), 0 when anything else may be missing.
+    """(blank cells lost, column cut short) of ``last``, the last transaction record (F84); 0 cells when anything else may be missing.
 
     A file stripped of its trailing blanks ends in a written cell. A cell
     missing further left would move the rest: so a time, amount, flag or
     account must be written the way some transaction above writes that column,
     and no text or long number stand among other numbers. A balance that goes
-    on from the row above shows that nothing to its left moved. Without it what
+    on from the row above shows that nothing to its left moved, however the
+    numbers are written and whatever the rows above write at their end; an own
+    account or flag to its right must be one written above. Without it what
     was lost must be blank in every full record, the own account one written
     above, no balance or fee absent where one is written above, no balance may
     break off, and where the right one of two split amounts is blank the text
     beside them must be written in the same columns as in some transaction of
     that side. A file that does not end its last line may have been cut inside
-    its last cell.
+    its last cell (_whole_last_cell); a counterparty account that may be is
+    named as the column cut short, and the row counts without it.
     """
     width = len(rows[start])
     row = rows[last]
-    if last <= start + 1 or len(row) >= width or not row[-1].strip():
-        return 0
+    if last <= start + 1 or len(row) >= width:
+        return 0, None
 
     def columns(fields):
         return {item["index"] for field in fields for item in candidates.get(field, ()) if "index" in item}
     entry, placed = columns(_ENTRY_FIELDS), columns(_PLACED_FIELDS)
-    full = [other for other in islice(rows, start + 1, last)
-            if len(other) == width and any(cell.strip() for cell in other) and other != rows[start]]
-    if not full or not entry or max(entry) >= len(row):
-        return 0
+    accounts = columns(("self_account", "self_card", "payer_account", "payee_account", "counter_account", "counter_card"))
+    full = [other[:width] for other in islice(rows, start + 1, last)
+            if len(other) >= width and any(cell.strip() for cell in other[:width]) and not any(cell.strip() for cell in other[width:])
+            and other != rows[start]]
+    if not full or not entry:
+        return 0, None
     times = columns(("trade_time", "time_part"))
-    if times and not any(row[column].strip() for column in times):
-        return 0
+    if times and not any(row[column].strip() for column in times if column < len(row)):
+        return 0, None
     # Page lines and subtotals show nothing of how a transaction is written.
     money, numeric = columns(("amount", "income_amt", "expense_amt")), {"decimal", "digits", "number"}
     entries = [other for other in full if any(other[column].strip() for column in times)
@@ -4107,56 +4129,61 @@ def _cut_tail(rows, start, last, candidates, *, ended):
     balances = [column for column in columns(("balance",)) if column < len(row)]
     joined = [_balance_joins(earlier, later, money, balances) for earlier, later in zip(above, [*above[1:], row])]
     # A balance that goes on from the row above stands where it was written, and so does all to its left.
-    shown = bool(joined and joined[-1]) and max(columns(_ENTRY_FIELDS) - columns(("currency", "status"))) < min(balances)
+    shown = bool(joined and joined[-1]) and max(money) < min(balances) and all(
+        row[column].strip() in {other[column].strip() for other in above}
+        for column in entry - times - columns(("currency", "status")) if min(balances) < column < len(row))
+    if max(entry) >= len(row) and not (shown and all(
+            _source_currency(text) == "CNY" for column in columns(("currency",)) if column >= len(row)
+            for other in full if (text := other[column].strip()))) or not (shown or row[-1].strip()):
+        return 0, None
     if shown and any(_same_number(row[column], row[balance]) for balance in balances for column in range(balance)):
         # Another balance written to the right may have moved here, and the balance to the left.
         if any(other[column] in {"decimal", "digits"} and (column >= len(row) or row_kinds[column] not in {"decimal", "digits"})
                for other in (list(map(_cell_kind, cells)) for cells in entries)
                for column in range(max(balances) + 1, width) if column not in placed):
-            return 0
+            return 0, None
     for column, kind in enumerate(row_kinds):
         written = {other[column] for other in kinds}
+        if shown and column not in accounts and kind in numeric and written & numeric:
+            continue
         if column not in placed:
             # A column of numbers holds no text, and a long number stands where such numbers are written.
             written.discard("blank")
             if kind != "blank" and (written and written <= numeric and kind not in written
                                     or kind == "number" and kind not in written):
-                return 0
+                return 0, None
         elif kind not in written and not (kind == "blank" and (column in times or shown and column not in entry)):
-            return 0
+            return 0, None
     if not shown:
         if joined and joined[-1] is False and False not in joined[:-1]:
-            return 0
+            return 0, None
         if any(cell.strip() for other in full for cell in other[len(row):]):
-            return 0
+            return 0, None
         # The counterparty's account may have moved into the place of the own one.
         if any(row[column].strip() and row[column].strip() not in {other[column].strip() for other in above}
                for column in columns(("self_account", "self_card"))):
-            return 0
+            return 0, None
         if any(row_kinds[column] == "blank" and any(other[column] != "blank" for other in kinds) for column in balances):
-            return 0
+            return 0, None
         if any(kind not in numeric and (any(other[column] == "decimal" for other in kinds)
                                         or kinds and all(other[column] in numeric for other in kinds)
                                         or kind != "blank" and _FEE_OR_MONEY.search(rows[start][column].strip()))
                for column, kind in enumerate(row_kinds) if column not in placed):
-            return 0
+            return 0, None
         # Nor does a column of words hold a number: an amount moved there from the right.
         if any(kind in {"decimal", "digits"} and (written := {other[column] for other in kinds} - {"blank"}) and not written & numeric
                for column, kind in enumerate(row_kinds) if column not in placed):
-            return 0
+            return 0, None
         sides = columns(("income_amt", "expense_amt"))
         if (sides and row_kinds[max(sides)] == "blank"
                 and not any(column > max(sides) and row_kinds[column] != "blank" for column in balances)
                 and [kind == "blank" for kind in row_kinds[min(sides):]] not in [
                     [kind == "blank" for kind in other[min(sides):]] for other in kinds]):
-            return 0
+            return 0, None
     column = len(row) - 1
-    if not ended and column in placed:
-        # Only an amount with the cents every record writes is known to be whole.
-        cents = re.compile(r"[+-]?[0-9][0-9,]*\.[0-9]{2}")
-        if not all(cents.fullmatch(other[column].strip()) for other in (row, *full) if other[column].strip()):
-            return 0
-    return width - len(row)
+    if not ended and column in placed and not _whole_last_cell(row, column, above, candidates, joined=bool(joined and joined[-1])):
+        return (width - len(row), column) if column not in entry and column not in balances else (0, None)
+    return width - len(row), None
 
 
 def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, *, standalone_auxiliary=False,
@@ -4168,7 +4195,8 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
     a record of another width between full-width records no longer rejects
     the file (F23): ``misaligned_rows`` receives each one's physical line and
     original text, and only that record is undecided. ``cut_tail`` receives the
-    last record that lost only blank cells at its end, and their number (F84).
+    last record that lost cells at its end: their number, 0 where they cannot be
+    told, and the column cut short (F84).
     """
     from . import feedback_import, table_archive
     auxiliary = set(table_archive._AUXILIARY) | set(table_archive._SOURCE_AUXILIARY)
@@ -4227,11 +4255,10 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
                     last = max(number for number, row in enumerate(rows, 1)
                                if number not in closing and any(cell.strip() for cell in row))
                     if last > start + 1 and len(rows[last - 1]) < width:
-                        lost = _cut_tail(rows, start, last - 1, _boundary_candidates(rows[start], profile),
-                                         ended=last < len(rows) or text.endswith(("\n", "\r")))
-                        if lost:
-                            rows[last - 1].extend([""] * lost)
-                            cut[last] = lost
+                        lost, partial = _cut_tail(rows, start, last - 1, _boundary_candidates(rows[start], profile),
+                                                  ended=last < len(rows) or text.endswith(("\n", "\r")))
+                        rows[last - 1].extend([""] * lost)
+                        cut[last] = lost, partial
                         # Else its own matter; and so are short records before it.
                         last_full = max(last_full, last + 1)
         for number, row in enumerate(rows[start + 1:], start + 2):
@@ -12220,8 +12247,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             structure_notes = {}
             if index in trimmed_cells:
                 structure_notes["trailing_blank_cells"] = trimmed_cells[index]
-            if index in sheet.get("cut_tail", ()):
-                structure_notes["cut_blank_cells"] = sheet["cut_tail"][index]
+            lost_cells, cut_column = sheet.get("cut_tail", {}).get(index, (None, None)) if structure else (None, None)
+            if lost_cells:
+                structure_notes["cut_blank_cells"] = lost_cells
             if index in row_groups:
                 # F51: this row and the next one or two are one transaction.
                 row = row_groups[index]["row"]
@@ -12445,6 +12473,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                          f"表头有 {len(headers)} 格，不能唯一并回，原文可查，待核后办理。")
                 if profile in CSV_DIRECT_ORIGINAL_PROFILES:
                     details["reason"] = f"本行有 {len(row)} 个实有原格，原表头有 {len(headers)} 格。缺哪列待核，按原位置保存。"
+                if lost_cells == 0:
+                    details[table_structure_reading.TAIL_QUESTION_FIELD] = json.dumps(
+                        {"cells": len(row), "columns": len(headers)}, sort_keys=True, separators=(",", ":"))
             elif region_error:
                 disposition, reason = "unresolved", region_error
                 details.update(financial_effect="undetermined", validation_issues=region_error)
@@ -12486,6 +12517,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 row_money_candidates = _day_month_candidates(row_money_candidates, row, sheet["path"], headers,
                                                              day_month_orders, day_month_proofs, region_days)
                 row_money_candidates = _cn_candidates(row_money_candidates, index, cn_cells)
+                if cut_column is not None:
+                    # The counterparty account the file ends in may be cut short: kept as written, given to nobody.
+                    structure_notes["counterparty"] = f"文件在第 {cut_column + 1} 列结束，对方账号可能没写完，待核，未采用"
+                    row_money_candidates = {**row_money_candidates, **{
+                        field: [item for item in row_money_candidates.get(field, ()) if item.get("index") != cut_column]
+                        for field in ("counter_account", "counter_card") if field in row_money_candidates}}
                 interpreted = True
                 if own_account:
                     # The own account stated above the header (F3), cited per row.

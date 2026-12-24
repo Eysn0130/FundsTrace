@@ -210,6 +210,8 @@ TOTAL_QUESTION_CODE = "total_mismatch_counted"
 TOTAL_QUESTION_COUNT = "_total_line_questions"
 # A counted row whose two time columns of one name differ beyond the seconds (F84).
 TIME_QUESTION_FIELD = "time_columns_question"
+# The last record of a file ends early and nothing shows which cells it lost (F84).
+TAIL_QUESTION_FIELD = "cut_tail_question"
 # A total its page's counted and listed rows both miss, beside rows read but
 # not counted: held, never counted (F75).
 TOTAL_PENDING_REASON = "total_line_pending"
