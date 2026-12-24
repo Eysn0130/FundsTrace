@@ -473,6 +473,35 @@ def test_a_computer_too_slow_for_the_check_is_asked_twice_and_keeps_its_suggesti
     assert events == ["first_answers_missing"] * 2
 
 
+@pytest.mark.parametrize("write", [False, True])
+def test_a_dropped_question_ends_the_check_at_once(lab, monkeypatch, make_queue, make_case, write):
+    """Another case opened, or this case's sources changed, while the model is still reading a built-in question."""
+    lab.modes(**{model_runtime.FIRST[0]: {"hang": True}})
+    runtime = lab.runtime()
+    before = calibration.model_revision(runtime, REVIEW_VERSION)
+    monkeypatch.setattr(calibration, "ENTRIES", (calibration.Entry(
+        "pair", "PAIR-SAME", "closed_side", "mirror-claim-v1", before, .8, None, 300, 0, "a" * 64),))
+    monkeypatch.setattr(answer_check, "EXPECTED", {
+        lab.weights[role]["sha256"]: (("YES", .75),) * len(answer_check.QUESTIONS) for role in model_runtime.FIRST})
+    asking, ask = Event(), answer_check._ask
+
+    def asked(*args):
+        asking.set()
+        return ask(*args)
+
+    monkeypatch.setattr(answer_check, "_ask", asked)
+    queue, question = make_queue(runtime), Domain(make_case())
+    assert queue.submit(question.item()) and asking.wait(20)
+    if write:
+        monkeypatch.setattr(answer_check, "holds", lambda *_: True)      # for the same question, asked again
+        queue.source_changed(question.case_id)
+    else:
+        queue.drop_case(question.case_id)
+    assert queue.wait_idle(10)
+    assert receipt(question)["outcome"] == ("adopted" if write else "stale")
+    assert runtime._answers_missed == set() and calibration.model_revision(runtime, REVIEW_VERSION) == before
+
+
 def test_a_conversation_does_not_wait_for_the_check(lab, monkeypatch):
     """The check holds no lock of the launcher, and says nothing about a computer it did not finish on."""
     runtime = lab.runtime()

@@ -207,7 +207,7 @@ class DecisionQueue:
         self._runtime = runtime
         self._items: "OrderedDict[tuple, Pending]" = OrderedDict()
         self._current: Pending | None = None
-        # The running item's provider while it holds a lease: what a cut ends.
+        # What a cut of the running item ends: the runtime while it readies the models, then the provider.
         self._leased = None
         # Keys whose running attempt no longer counts, with the reason it ends with.
         self._cancelled: dict[tuple, str] = {}
@@ -284,8 +284,8 @@ class DecisionQueue:
         return True
 
     def _cut(self, item, reason):
-        """Under self._cond: end `item`'s running attempt with `reason`. Returns the provider to preempt
-        (outside the lock), or None when the attempt holds no lease yet; it then ends at its next check."""
+        """Under self._cond: end `item`'s running attempt with `reason`. Returns what to preempt (outside
+        the lock), or None when the attempt has not asked for its models yet; it then ends at its next check."""
         self._cancelled.setdefault(item.key, reason)
         if self._leased is not None and self._leased[0] is item:
             return self._leased[1]
@@ -491,6 +491,8 @@ class DecisionQueue:
         try:
             # Asked again after both first answers: from the review on, so only the review model loads.
             roles = (_RECHECK,) if item.kept_first else item.roles
+            with self._cond:
+                self._leased = (item, runtime)
             with runtime.lease(roles) as provider:
                 from ..official_review_gateway import OfficialReviewProvider
                 if isinstance(provider, OfficialReviewProvider):
