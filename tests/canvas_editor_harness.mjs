@@ -334,7 +334,7 @@ test('canvas editor snapshots include only IDs, geometry and display choices', (
   const snapshot = f.snapshot(), text = JSON.stringify(snapshot);
   assert.equal(snapshot.positions['SYN-A'].x, 44);
   assert.doesNotMatch(text, /PRIVATE|"(?:amount|photo|total|amount_totals)"|999999/);
-  assert.deepEqual(Object.keys(snapshot).sort(), ['autoRoutes','edgeTypes','camera','cameraOffset','cameraTransform','edgeBendPos','edgeLabelPos','edgeLabels','edgeSnapshotLabels','edgeType','graphView','layout','positions','showIds','showPhotos','trackedIds','presentation','resolutionRevision'].sort());
+  assert.deepEqual(Object.keys(snapshot).sort(), ['autoRoutes','edgeTypes','camera','cameraOffset','cameraTransform','edgeBendPos','edgeLabelPos','edgeLabels','edgeSnapshotLabels','edgeType','graphView','layout','layoutDirection', 'positions','showIds','showPhotos','trackedIds','presentation','resolutionRevision'].sort());
 });
 
 test('display history omits reconstructible defaults and retains manual positions and routes', () => {

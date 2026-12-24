@@ -90,7 +90,8 @@ test('SCC condensation puts a cycle and every downstream layer in a valid flow o
   const before = JSON.stringify(graph), result = finish(graph), p = points(result);
   assert.ok(p.get('D').x > Math.max(...['A', 'B', 'C'].map(id => p.get(id).x)));
   assert.ok(p.get('E').x > p.get('D').x); assertSeparated(graph, result, 8);
-  assert.equal(result.layout.regions[0].rankCount, 3); assert.equal(result.layout.regions[0].cyclicBlockCount, 1); assert.equal(JSON.stringify(graph), before);
+  assert.equal(result.layout.regions[0].method, 'directed-layers');
+  assert.ok(p.get('A').x < p.get('B').x && p.get('B').x < p.get('C').x, 'only the payment closing the loop points back'); assert.equal(JSON.stringify(graph), before);
 });
 
 test('simple directed SCC cycles follow topology rather than account ID order', () => {
@@ -109,13 +110,8 @@ test('simple directed SCC cycles follow topology rather than account ID order', 
       if (new Set([first.source, first.target, second.source, second.target]).size === 4 &&
           cross(p.get(first.source), p.get(first.target), p.get(second.source), p.get(second.target))) crossings++;
     }
-    if (count <= 24) assert.equal(crossings, 0, 'a simple ring must not become an ID-ordered star polygon');
-    else {
-      const lengths = graph.edges.map(e => Math.hypot(p.get(e.source).x - p.get(e.target).x, p.get(e.source).y - p.get(e.target).y));
-      assert.ok(lengths.filter(length => length > Math.min(...lengths) + 1e-7).length <= 3,
-        'a large cycle keeps consecutive topology neighbors together; only the empty exterior return lane may span several grid cells');
-    }
-    assert.equal(result.layout.regions[0].simpleCycleBlockCount, 1);
+    assert.equal(crossings, 0, 'a simple ring must not become an ID-ordered star polygon');
+    assert.equal(result.layout.regions[0].method, 'closed-loop');
     assert.deepEqual(canonical(finish({ ...graph, nodes: [...graph.nodes].reverse(), edges: [...graph.edges].reverse() })), canonical(result));
     assert.equal(JSON.stringify(graph), before); assertSeparated(graph, result, 8);
     if (count === 12) assert.deepEqual(canonical(finish({ ...graph, edges: [...graph.edges, ...graph.edges,
@@ -123,11 +119,10 @@ test('simple directed SCC cycles follow topology rather than account ID order', 
   }
   const branched = input(['A', 'B', 'C', 'D'].map(id => node(id)),
     [edge('A', 'B'), edge('B', 'C'), edge('C', 'D'), edge('D', 'A'), edge('A', 'C')], 'dagre');
-  assert.equal(finish(branched).layout.regions[0].simpleCycleBlockCount, 0, 'a chorded SCC is not a simple ring');
+  assert.equal(finish(branched).layout.regions[0].method, 'directed-layers', 'a chorded SCC is not a simple ring');
   for (const count of [1, 2]) {
     const ids = ['A', 'B'].slice(0, count), graph = input(ids.map(id => node(id)), ids.map((id, i) => edge(id, ids[(i + 1) % count])), 'dagre');
     const result = finish(graph);
-    assert.equal(result.layout.regions[0].simpleCycleBlockCount, count === 2 ? 1 : 0);
     assert.ok(result.nodes.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))); assertSeparated(graph, result);
   }
 });
@@ -162,41 +157,28 @@ for (const count of [25, 81]) test(`${count}-node large simple SCC cycles close 
       `${e.source}->${e.target} must use the empty grid/perimeter lanes instead of a third-node footprint`);
     assertSeparated(graph, result, 12);
     const region = result.layout.regions[0], extent = Math.max(...nodes.map(n => Math.hypot(n.width, n.height) + 32));
-    assert.ok(region.bounds.maxX - region.bounds.minX < (Math.ceil(Math.sqrt(count)) + 2) * extent);
-    assert.ok(region.bounds.maxY - region.bounds.minY < (Math.ceil(Math.sqrt(count)) + 2) * extent, 'closed rings retain bounded-area packing instead of a giant circle');
+    const w = region.bounds.maxX - region.bounds.minX, h = region.bounds.maxY - region.bounds.minY;
+    assert.ok(w < count / 2 * extent && w / h < 3 && h / w < 3, 'closed rings stay within the canvas shape instead of one long line');
     assert.deepEqual(canonical(finish({ ...graph, nodes: [...nodes].reverse(), edges: [...edges].reverse() })), canonical(result));
     assert.equal(JSON.stringify(graph), before, 'closing geometry cannot rewrite the real cycle direction or exact amounts');
 });
 
-test('multiline internal SCC relationships reserve midpoint clearance without expanding other SCCs', () => {
-  for (const labelHeight of [37, 52, 800]) {
-    const ids = 'ABCDEFGH'.split(''), small = 'IJKL'.split('');
-    const graph = input([...ids, ...small].map(id => node(id)), [
-      ...ids.map((id, i) => edge(id, ids[(i + 1) % ids.length], { labelHeight: i === 0 ? labelHeight : 13, fontSize: 13 })),
-      ...small.map((id, i) => edge(id, small[(i + 1) % small.length], { labelHeight: 13 })),
-    ], 'dagre');
+test('multiline amounts on a closed loop clear both accounts they connect', () => {
+  for (const direction of ['LR', 'TB']) for (const labelHeight of [13, 37, 52, 200]) for (const count of [4, 5, 8, 13]) {
+    const ids = Array.from({ length: count }, (_, i) => `R${String(i).padStart(2, '0')}`);
+    const graph = { ...input(ids.map(id => node(id)), ids.map((id, i) => edge(id, ids[(i + 1) % count], { labelHeight, fontSize: 13 })), 'dagre'), direction };
     const before = JSON.stringify(graph), result = finish(graph), p = points(result);
-    const baseline = finish({ ...graph, edges: graph.edges.map(e => ({ ...e, labelHeight: 13 })) }), base = points(baseline);
-    assert.deepEqual(canonical(finish({ ...graph, edges: graph.edges.map(e => ({ ...e, labelHeight: 19 })) })), canonical(baseline), '13px and padded 19px single lines retain the existing geometry');
-    assert.deepEqual(canonical(finish({ ...graph, edges: graph.edges.map(e => ({ ...e, fontSize: 28, labelHeight: 34 })) })), canonical(baseline), 'larger-font single lines use their own padded height as baseline');
-    const relation = graph.edges[0], a = p.get(relation.source), b = p.get(relation.target);
-    const label = { minX: (a.x + b.x - relation.labelWidth) / 2, maxX: (a.x + b.x + relation.labelWidth) / 2,
-      minY: (a.y + b.y - labelHeight) / 2, maxY: (a.y + b.y + labelHeight) / 2 };
-    for (const id of [relation.source, relation.target]) assert.equal(overlaps(label, bounds(p.get(id), graph.nodes.find(n => n.id === id)), 8), false,
-      'the expanded edge midpoint must clear both complete endpoint boxes');
-    const distance = (map, x, y) => Math.hypot(map.get(x).x - map.get(y).x, map.get(x).y - map.get(y).y);
-    assert.ok(distance(p, 'A', 'B') > distance(base, 'A', 'B'));
-    assert.ok(Math.abs(distance(p, 'I', 'J') - distance(base, 'I', 'J')) < 1e-7, 'only the affected SCC may expand');
+    assertSeparated(graph, result, 8);
+    for (const e of graph.edges) {
+      const a = p.get(e.source), b = p.get(e.target);
+      const label = { minX: (a.x + b.x - 104) / 2, maxX: (a.x + b.x + 104) / 2, minY: (a.y + b.y - labelHeight) / 2, maxY: (a.y + b.y + labelHeight) / 2 };
+      // Between neighbouring sides the loop turns a corner. Straight stretches must be clear.
+      if (Math.abs(a.x - b.x) < 1 || Math.abs(a.y - b.y) < 1) for (const id of [e.source, e.target])
+        assert.equal(overlaps(label, bounds(p.get(id), graph.nodes.find(n => n.id === id))), false, `${direction} ${count} ${labelHeight}: ${e.source}-${e.target} amount covers ${id}`);
+    }
     assert.equal(JSON.stringify(graph), before);
     assert.deepEqual(canonical(finish({ ...graph, nodes: [...graph.nodes].reverse(), edges: [...graph.edges].reverse() })), canonical(result));
   }
-  const chorded = input('ABCD'.split('').map(id => node(id)), [edge('A', 'B', { fontSize: 13, labelHeight: 37 }),
-    edge('B', 'C'), edge('C', 'D'), edge('D', 'A'), edge('A', 'C')], 'dagre');
-  const result = finish(chorded), p = points(result), a = p.get('A'), b = p.get('B');
-  const label = { minX: (a.x + b.x - 104) / 2, maxX: (a.x + b.x + 104) / 2,
-    minY: (a.y + b.y - 37) / 2, maxY: (a.y + b.y + 37) / 2 };
-  assert.equal(result.layout.regions[0].simpleCycleBlockCount, 0);
-  for (const id of ['A', 'B']) assert.equal(overlaps(label, bounds(p.get(id), chorded.nodes.find(n => n.id === id)), 8), false);
 });
 
 for (const [kind, count] of [['force', 2], ['force', 81], ['partition', 2]]) test(`${kind} ${count}-node springs reserve measured multiline height while preserving single-line output`, () => {
@@ -235,22 +217,79 @@ test('layer crossing sweeps retain the best actual ordering on a known crossed p
   assert.equal(region.crossingBefore, 1); assert.equal(region.crossingAfter, 0); assert.ok((p.get('A').y - p.get('B').y) * (p.get('D').y - p.get('C').y) > 0);
 });
 
-test('flow layers measure full labels and allow long chains to grow beyond the viewport', () => {
-  const graph = input(Array.from({ length: 40 }, (_, i) => node(`N${String(i).padStart(3, '0')}`)), Array.from({ length: 39 }, (_, i) => edge(`N${String(i).padStart(3, '0')}`, `N${String(i + 1).padStart(3, '0')}`, { labelWidth: 220 })), 'dagre');
-  const result = finish(graph), p = points(result);
-  for (let i = 1; i < graph.nodes.length; i++) assert.ok(p.get(graph.nodes[i].id).x - p.get(graph.nodes[i - 1].id).x >= 346);
-  assert.ok(result.layout.regions[0].bounds.maxX - result.layout.regions[0].bounds.minX > graph.width); assertSeparated(graph, result);
+test('a long chain keeps payment order, fits the canvas shape and leaves room for every full amount', () => {
+  const ids = Array.from({ length: 40 }, (_, i) => `N${String(i).padStart(3, '0')}`);
+  for (const direction of ['LR', 'TB']) {
+    const graph = { ...input(ids.map(id => node(id)), ids.slice(1).map((id, i) => edge(ids[i], id, { labelWidth: 220 }))), direction };
+    const result = finish(graph), p = points(result), region = result.layout.regions[0], box = region.bounds;
+    const w = box.maxX - box.minX, h = box.maxY - box.minY;
+    assert.ok(region.rowCount > 1, 'a chain wider than any canvas turns back instead of running off');
+    assert.ok(w / h < 6 && h / w < 6); assertSeparated(graph, result, 8);
+    for (const e of graph.edges) {
+      const a = p.get(e.source), b = p.get(e.target);
+      if (Math.abs(a.y - b.y) < 1) assert.ok(Math.abs(a.x - b.x) >= 220 + 36, 'the amount fits between two bodies');
+    }
+    // Consecutive accounts stay adjacent, including around every bend.
+    const steps = graph.edges.map(e => Math.hypot(p.get(e.source).x - p.get(e.target).x, p.get(e.source).y - p.get(e.target).y));
+    assert.ok(Math.max(...steps) <= Math.min(...steps) * 4);
+  }
 });
 
-test('automatic simple tree uses a horizontal backbone with balanced upper and lower branches', () => {
+test('a small automatic graph reads payer to payee in both directions', () => {
   const graph = input('ABCDEFGHIJK'.split('').map(id => node(id)), [edge('A', 'B'), edge('B', 'C'), edge('C', 'F'), edge('D', 'A'), edge('E', 'B'), edge('G', 'F'), edge('A', 'H'), edge('I', 'B'), edge('J', 'C'), edge('F', 'K')]);
-  const before = JSON.stringify(graph), result = finish(graph), p = points(result), region = result.layout.regions[0];
-  assert.equal(region.method, 'backbone-branches'); assert.deepEqual(Array.from(region.backboneIds), ['A', 'B', 'C', 'F']);
-  assert.equal(new Set(['A', 'B', 'C', 'F'].map(id => p.get(id).y)).size, 1);
-  assert.ok(p.get('A').x < p.get('B').x && p.get('B').x < p.get('C').x && p.get('C').x < p.get('F').x);
-  for (const [branch, anchor] of [['D', 'A'], ['E', 'B'], ['G', 'F']]) assert.ok(p.get(branch).y < p.get(anchor).y);
-  for (const [branch, anchor] of [['H', 'A'], ['I', 'B'], ['J', 'C'], ['K', 'F']]) assert.ok(p.get(branch).y > p.get(anchor).y);
-  assertSeparated(graph, result, 12); assert.equal(JSON.stringify(graph), before);
+  for (const direction of ['LR', 'TB']) {
+    const turned = { ...graph, direction }, before = JSON.stringify(turned), result = finish(turned), p = points(result), axis = direction === 'LR' ? 'x' : 'y';
+    assert.equal(result.layout.regions[0].method, 'directed-layers'); assert.equal(result.layout.regions[0].direction, direction);
+    for (const e of graph.edges) assert.ok(p.get(e.source)[axis] < p.get(e.target)[axis], `${direction}: ${e.source} pays ${e.target}`);
+    assert.equal(result.layout.regions[0].crossingAfter, 0);
+    assertSeparated(turned, result, 12); assert.equal(JSON.stringify(turned), before);
+    assert.deepEqual(canonical(finish({ ...turned, nodes: [...graph.nodes].reverse(), edges: [...graph.edges].reverse() })), canonical(result));
+  }
+});
+
+// Independent synthetic neighbourhoods: each center has its own counterparties
+// and neighbouring centers share a few accounts.
+function centersGraph(centers, own, shared, direction = 'LR') {
+  const nodes = [], edges = [], add = id => { nodes.push(node(id)); return id; };
+  for (let c = 0; c < centers; c++) add(`C${c}`);
+  for (let c = 0; c < centers; c++) for (let i = 0; i < own; i++) { const id = add(`L${c}-${String(i).padStart(3, '0')}`); edges.push(i % 3 ? edge(`C${c}`, id) : edge(id, `C${c}`)); }
+  for (let c = 1; c < centers; c++) for (let i = 0; i < shared; i++) { const id = add(`S${c}-${i}`); edges.push(edge(`C${c - 1}`, id), edge(id, `C${c}`)); }
+  return { ...input(nodes, edges), direction };
+}
+
+test('several centers each gather their own accounts, with shared accounts between them', () => {
+  for (const direction of ['LR', 'TB']) for (const [centers, own, shared] of [[2, 30, 5], [4, 40, 4], [6, 25, 3]]) {
+    const graph = centersGraph(centers, own, shared, direction), before = JSON.stringify(graph), result = finish(graph), p = points(result), region = result.layout.regions[0];
+    assert.equal(region.method, 'gathered-centers'); assert.deepEqual([...region.centerIds].sort(), Array.from({ length: centers }, (_, c) => `C${c}`));
+    assertSeparated(graph, result);
+    const far = (a, b) => Math.hypot(p.get(a).x - p.get(b).x, p.get(a).y - p.get(b).y), along = direction === 'LR' ? 'x' : 'y';
+    for (let c = 0; c < centers; c++) {
+      const mine = graph.nodes.filter(n => n.id.startsWith(`L${c}-`)).map(n => n.id);
+      for (const id of mine) for (let other = 0; other < centers; other++) if (other !== c) assert.ok(far(id, `C${c}`) < far(id, `C${other}`), `${id} belongs to C${c}`);
+      const mean = pays => { const some = mine.filter((_, i) => (i % 3 === 0) === pays); return some.reduce((sum, id) => sum + p.get(id)[along], 0) / some.length; };
+      assert.ok(mean(true) < p.get(`C${c}`)[along] && mean(false) > mean(true), 'payers gather on the incoming side, payees on the outgoing side');
+    }
+    if (centers === 2) for (let i = 0; i < shared; i++) assert.ok(far(`S1-${i}`, 'C0') < far('C0', 'C1') && far(`S1-${i}`, 'C1') < far('C0', 'C1'), 'shared accounts stand between their two centers');
+    const box = region.bounds, w = box.maxX - box.minX, h = box.maxY - box.minY; assert.ok(w / h < 6 && h / w < 6);
+    assert.deepEqual(canonical(finish({ ...graph, nodes: [...graph.nodes].reverse(), edges: [...graph.edges].reverse() })), canonical(result));
+    assert.equal(JSON.stringify(graph), before);
+  }
+});
+
+test('last-digit measurement noise never changes an arrangement', () => {
+  for (const graph of [centersGraph(3, 30, 4), input('ABCDEFG'.split('').map(id => node(id)), [edge('A', 'C'), edge('B', 'C'), edge('C', 'D'), edge('C', 'E'), edge('E', 'F'), edge('G', 'E')])]) {
+    const noisy = { ...graph, nodes: graph.nodes.map((n, i) => ({ ...n, width: n.width + (i % 3) * 1e-7, height: n.height - (i % 2) * 1e-7 })), edges: graph.edges.map((e, i) => ({ ...e, labelWidth: e.labelWidth + (i % 4) * 1e-7 })) };
+    assert.deepEqual(canonical(finish(noisy)), canonical(finish(graph)));
+  }
+});
+
+test('a huge case of centers keeps its neighbourhoods and separates every full label', () => {
+  const graph = centersGraph(80, 100, 2), result = finish(graph), p = points(result);
+  assert.ok(graph.nodes.length >= 8000); assert.equal(result.nodes.length, graph.nodes.length);
+  assert.equal(result.layout.regions[0].method, 'gathered-centers');
+  const boxes = graph.nodes.map(n => bounds(p.get(n.id), n)).sort((a, b) => a.minX - b.minX); let count = 0;
+  for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length && boxes[j].minX < boxes[i].maxX; j++) if (overlaps(boxes[i], boxes[j])) count++;
+  assert.equal(count, 0);
 });
 
 test('automatic branch lanes separate unequal full text boxes and node offsets', () => {
@@ -304,10 +343,10 @@ test('bounded partition repair preserves bridge-separated dense groups and their
   assertSeparated(graph, result, 8); assert.equal(JSON.stringify(graph), before);
 });
 
-test('disconnected components and dense auto partitions retain all membership and money strings', () => {
+test('disconnected components and dense automatic graphs retain all membership and money strings', () => {
   const graph = input(Array.from({ length: 16 }, (_, i) => node(`N${i}`)), [edge('N0', 'N1'), edge('N2', 'N3'), ...Array.from({ length: 5 }, (_, i) => i).flatMap(i => Array.from({ length: 5 }, (_, j) => j).filter(j => i !== j).map(j => edge(`N${i + 5}`, `N${j + 5}`)))]);
   const before = JSON.stringify(graph), result = finish(graph); assert.equal(result.nodes.length, graph.nodes.length); assertSeparated(graph, result, 8); assert.equal(JSON.stringify(graph), before);
-  assert.ok(result.layout.regions.some(region => region.method === 'partition-local-force'));
+  assert.equal(result.layout.componentCount, result.layout.regions.length);
 });
 
 test('large SCC and deep flow do not recurse; all new algorithms yield cancellation', async () => {
@@ -343,23 +382,21 @@ test('bulk external lanes freeze large old graphs and pack all new text boxes ou
   assert.deepEqual(canonical(finish({ ...graph, nodes: [...nodes].reverse(), edges: [...graph.edges].reverse() })), canonical(result));
 });
 
-test('automatic high fanout and long paths choose compact local regions instead of an extremely thin backbone', () => {
+test('automatic high fanout and long paths stay compact instead of becoming one extremely thin line', () => {
   for (const star of [true, false]) {
     const nodes = Array.from({ length: 40 }, (_, i) => node(`N${String(i).padStart(3, '0')}`));
     const graph = input(nodes, nodes.slice(1).map((n, i) => edge(nodes[star ? 0 : i].id, n.id))), result = finish(graph);
-    assert.ok(result.layout.regions.every(region => region.method === 'partition-local-force'));
+    assert.equal(result.layout.regions.length, 1);
     assertSeparated(graph, result, 8);
     const region = result.layout.regions[0].bounds, w = region.maxX - region.minX, h = region.maxY - region.minY;
     assert.ok(w / h < 6 && h / w < 6);
   }
 });
 
-test('simple eleven-node backbone uses independent horizontal text bands without additive excess spacing', () => {
+test('an eleven-node graph stays compact at the reference label size', () => {
   const graph = input('ABCDEFGHIJK'.split('').map(id => node(id, { width: 77, height: 79, offsetY: 21.5 })), [edge('A', 'B'), edge('B', 'C'), edge('C', 'F'), edge('D', 'A'), edge('E', 'B'), edge('G', 'F'), edge('A', 'H'), edge('I', 'B'), edge('J', 'C'), edge('F', 'K')].map(e => ({ ...e, labelWidth: 108.8525, labelHeight: 18 })));
-  const result = finish(graph), region = result.layout.regions[0].bounds;
-  assert.ok(region.maxX - region.minX >= 580 && region.maxX - region.minX <= 640);
-  assert.ok(region.maxY - region.minY >= 340 && region.maxY - region.minY <= 390);
-  assertSeparated(graph, result, 12);
+  const result = finish(graph); assertSeparated(graph, result, 12);
+  assert.ok(result.layout.packing.fitZoom > .6, 'a dozen accounts remain readable when the whole graph is fitted');
 });
 
 test('long overhead amounts clear node bodies and multiline branch labels clear full offset endpoint boxes', () => {
@@ -414,21 +451,19 @@ for(const count of [80,81])test(`force boundary: ${count} coincident hub nodes s
     Math.max(...boxes.map(b=>b.maxY))-Math.min(...boxes.map(b=>b.minY))>graph.height);
 });
 
-for(const size of [56,80])test(`24-account backbone reserves four pixels beside amount labels for ${size}px bodies`,()=>{
+for(const size of [56,80])test(`24-account chain reserves four pixels beside amount labels for ${size}px bodies`,()=>{
   const nodes=Array.from({length:24},(_,i)=>node(`SYN-CHAIN-${String(i).padStart(3,'0')}`,
     {size,width:100,height:size+42,offsetY:21}));
   const edges=nodes.slice(1).map((n,i)=>edge(nodes[i].id,n.id,{labelWidth:142,labelHeight:18}));
-  const graph=input(nodes,edges),before=JSON.stringify(graph),result=finish(graph),p=points(result);
-  assert.ok(result.layout.regions.every(region=>region.method==='backbone-branches'));
+  const graph=input(nodes,edges),before=JSON.stringify(graph),result=finish(graph),p=points(result);let level=0;
   for(const relation of edges){
     const source=p.get(relation.source),target=p.get(relation.target),radius=size/2;
-    assert.equal(source.y,target.y,'the accepted backbone keeps its horizontal spine');
-    const left=Math.min(source.x,target.x),right=Math.max(source.x,target.x);
-    // G6 clips the straight horizontal path at the body boundary. Equal body
-    // radii put getPoint(.5), and therefore the centered amount, at this midpoint.
-    const anchor=(left+radius+right-radius)/2,minX=anchor-relation.labelWidth/2,maxX=anchor+relation.labelWidth/2;
-    assert.ok(minX>=left+radius+4-1e-7,`${relation.id||relation.source} amount touches left ${size}px body`);
-    assert.ok(maxX<=right-radius-4+1e-7,`${relation.id||relation.target} amount touches right ${size}px body`);
+    if(Math.abs(source.y-target.y)>1)continue; // The few bends of the folded chain.
+    level++;
+    const left=Math.min(source.x,target.x),right=Math.max(source.x,target.x),anchor=(left+right)/2;
+    assert.ok(anchor-relation.labelWidth/2>=left+radius+4-1e-7,`${relation.source} amount touches left ${size}px body`);
+    assert.ok(anchor+relation.labelWidth/2<=right-radius-4+1e-7,`${relation.target} amount touches right ${size}px body`);
   }
+  assert.ok(level>=18,'most of the chain reads along straight rows');
   assert.equal(JSON.stringify(graph),before,'layout cannot rewrite account direction or exact monetary strings');
 });

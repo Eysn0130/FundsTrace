@@ -89,7 +89,7 @@
     return { positions, trackedIds: [...state.tracked].sort(order), resolutionRevision: state.lastGraph.resolution_revision ?? null,
       edgeLabelPos, edgeBendPos, edgeSnapshotLabels, edgeTypes,
       autoRoutes,
-      layout: state.layout, edgeType: state.edgeType, edgeLabels: [...state.edgeLabels].sort(order),
+      layout: state.layout, layoutDirection: state.layoutDirection, edgeType: state.edgeType, edgeLabels: [...state.edgeLabels].sort(order),
       showIds: state.showIds, showPhotos: state.showPhotos, presentation: newGraphPresentation(state.presentation),
       graphView: { visibleIds: view.visibleIds ? [...view.visibleIds].sort(order) : null,
         root: view.root, direction: view.direction, labelMode: view.labelMode },
@@ -406,7 +406,7 @@
       || graphViewIsFiltered() || !state.graph.removeItem || !state.graph.addItems
       || target.trackedIds.length===expected.trackedIds.length || view.pendingRecent
       || view.recentItems?.size || view.openingSnapshot || view.openingFit) return false;
-    for (const key of ['layout','edgeType','edgeLabels','showIds','showPhotos','presentation','graphView',
+    for (const key of ['layout','layoutDirection','edgeType','edgeLabels','showIds','showPhotos','presentation','graphView',
       'edgeLabelPos','edgeBendPos','edgeTypes','edgeSnapshotLabels','autoRoutes']) {
       if (JSON.stringify(target[key])!==JSON.stringify(expected[key])) return false;
     }
@@ -419,7 +419,7 @@
 
   function applyHistorySnapshot(target, read, selectedIds, expected) {
     const graph = read.graph;
-    const reuse = reusableMembership(target,expected,graph);
+    const reuse = reusableMembership(target,expected,graph), journey = window.FundsGraphMotion?.capture(state.graph);
     retireGraphConsumers(caseContext(), graph);
     closeDrawer(); cancelGraphLayout();
     if (!reuse) resetGraphView();
@@ -432,6 +432,7 @@
     state.positions=expected ? target.positions : copyPositions(target.positions || {});
     for (const key of ['edgeLabelPos', 'edgeBendPos', 'edgeSnapshotLabels', 'edgeTypes']) state[key] = copy(target[key] || {});
     for (const key of ['layout', 'edgeType', 'showIds', 'showPhotos']) state[key] = target[key];
+    state.layoutDirection = target.layoutDirection === 'TB' ? 'TB' : 'LR';
     state.edgeLabels = new Set(target.edgeLabels);
     state.presentation = newGraphPresentation(target.presentation);
     const view = state.graphView, saved = target.graphView;
@@ -446,6 +447,7 @@
     restoreCamera(target);
     state.graphSelection?.rebind(selectedIds);
     state.graphSelection?.refresh();
+    if (journey) window.FundsGraphMotion.play(state.graph, journey);
     state.graph?.paint(); scheduleGraphViewport();
     if (!state.graphView.clipIndex) scheduleGraphLabels();
     syncControls();

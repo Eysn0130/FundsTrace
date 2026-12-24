@@ -61,6 +61,7 @@ const state = {
   graphLoading: false,
   lastGraph: { nodes: [], edges: [], tracked_ids: [] },
   layout: 'auto',
+  layoutDirection: 'LR',   // 资金阅读方向：LR 从左到右，TB 从上到下
   edgeLabels: new Set(['money']),
   edgeLabelPos: {},   // 边标签沿线位置 { 'source=>target': t(0~1) }
   edgeType: preferenceStorage.getItem('fund_edge_type') || 'quadratic',   // line/polyline/quadratic
@@ -188,7 +189,7 @@ function selectCase(caseId) {
   state.caseGeneration += 1;
   state.canvasId = 0;
   state.canvasName = '';
-  state.layout = 'auto';
+  state.layout = 'auto'; state.layoutDirection = 'LR';
   state.canvasGeneration += 1;
   bindFeedback();
   resetGraphView();
@@ -1035,7 +1036,7 @@ function activateCanvas(id) {
   state.tracked = new Set(); state.mainAccounts = new Set(); state.focusNodes = new Map();
   state.positions = {}; state.edgeLabelPos = {}; state.edgeBendPos = {}; state.edgeTypes = {}; state.edgeSnapshotLabels = {};
   state.presentation = newGraphPresentation();
-  state.layout = 'auto';
+  state.layout = 'auto'; state.layoutDirection = 'LR';
   syncEdgeTypeControl();
   state.justAdded = null; state.forceFit = true;
   if (state.graph) state.graph.clear();
@@ -1809,6 +1810,65 @@ function indexNodeHit(item, shape, key, priority, box = shape?.getBBox?.()) {
   state.graphView.hitIndex?.put(key + id, bounds, shape, item, priority);
   return bounds;
 }
+// The few accounts everyone else gathers around keep readable names when a
+// large canvas is zoomed out. The text itself and the saved canvas are
+// unchanged, and a name only grows into the clear space around its account.
+const CENTER_NAME_PIXELS=11, CENTER_NAME_LIMIT=12, enlargedNames=new WeakMap();
+function graphCenters(view) {
+  const index=view.index;
+  if(view.centerIndex===index)return view.centers;
+  view.centerIndex=index; view.centerZoom=null; view.centers=new Set();
+  if(!index?.neighbors||index.nodeIds.size<40||index.nodeIds.size>=8000)return view.centers;
+  for(const id of index.nodeIds) {
+    const near=index.neighbors.get(id);let own=0;
+    if((near?.size||0)<8)continue;
+    for(const other of near)if((index.neighbors.get(other)?.size||0)===1&&++own===4)break;
+    if(own===4)view.centers.add(id);
+  }
+  return view.centers;
+}
+function centerNameScale(item, text, style, zoom) {
+  const view=state.graphView, wanted=Math.min(CENTER_NAME_LIMIT,CENTER_NAME_PIXELS/(style.fontSize*zoom));
+  // Neighbours are not indexed while a scene is being rebuilt. Look again after.
+  if(!view.clipIndex)view.centerZoom=null;
+  if(!(wanted>1.02)||view.exportDepth||view.fitting||!view.clipIndex)return 1;
+  const {id,x,y}=item.getModel(), size=graphTextSize(String(text.attr('text')??''),style);
+  const half=size.width/2, top=item.getKeyShape().getBBox().maxY;
+  let scale=wanted;
+  const area={minX:x-half*wanted,maxX:x+half*wanted,minY:y+top,maxY:y+top+size.height*wanted+6};
+  for(const other of view.clipIndex.query(area).nodeIds) {
+    if(other===id)continue;
+    const near=view.nodeItems.get(other), m=near?.getModel(), key=near?.getKeyShape?.()?.getBBox?.();if(!key)continue;
+    const label=graphTextSize(m.fundsLabel??m.label??'',effectiveGraphLabelStyle('node',other)), reach=Math.max(key.maxX,label.width/2);
+    if(m.y+key.maxY+label.height<=y+top)continue;
+    scale=Math.min(scale,Math.max((Math.abs(m.x-x)-reach)/half,(m.y+key.minY-y-top-6)/size.height));
+  }
+  return Math.max(1,Math.floor(scale*20)/20);
+}
+function sizeCenterName(item, zoom) {
+  const id=item.getModel().id, center=graphCenters(state.graphView).has(id), enlarged=enlargedNames.get(state.graph);
+  if(!center&&!enlarged?.has(id))return false;
+  const text=labelShapes(item).find(shape=>shape.get('name')==='text-shape');if(!text)return false;
+  const style=effectiveGraphLabelStyle('node',id), scale=center?centerNameScale(item,text,style,zoom):1;
+  if(scale===1)enlarged?.delete(id);
+  else if(enlarged)enlarged.add(id);
+  else enlargedNames.set(state.graph,new Set([id]));
+  if(text.attr('fontSize')===style.fontSize*scale)return false;
+  text.attr({fontSize:style.fontSize*scale,lineHeight:style.lineHeight*scale});
+  return true;
+}
+// A changed zoom only touches these names, never every label on the canvas.
+function refreshCenterNames(zoom) {
+  const view=state.graphView, centers=graphCenters(view);let changed=false;
+  if(view.centerZoom===zoom)return false;
+  view.centerZoom=zoom;
+  for(const id of new Set([...centers,...enlargedNames.get(state.graph)||[]])) {
+    const item=view.nodeItems.get(id);
+    if(!item||item.passive||!sizeCenterName(item,zoom))continue;
+    syncGraphNodeLabel(item,zoom);syncTraceNodeDot(item);changed=true;
+  }
+  return changed;
+}
 function syncGraphNodeLabel(item, zoom) {
   state.graphView.syncHidden?.(item);
   indexNodeHit(item, item.getKeyShape?.(), 'body:', 2);
@@ -1817,6 +1877,7 @@ function syncGraphNodeLabel(item, zoom) {
     indexNodeHit(item,text,'node-text:',1);
     return;
   }
+  sizeCenterName(item, zoom);
   const result = FundsGraphLabelGeometry.placeNode(item, { zoom });
   const text = result.bbox && labelShapes(item).find(shape => shape.get('name') === 'text-shape');
   if (text) {
@@ -2058,6 +2119,7 @@ function applyGraphViewport(labels = false) {
       renderNodeAnnotations(false);
       changed = true;
     }
+    changed = refreshCenterNames(zoom) || changed;
     // During a captured translation the 120px overscan remains a conservative
     // superset until the camera consumes most of that band. Geometry changes
     // and scale changes always invalidate the reuse.
@@ -3764,6 +3826,7 @@ function applyCanvasSnapshot(snap) {
   }
   const display = snap.display || {};
   state.layout = ['auto','force','structural','dagre','partition'].includes(display.layout) ? display.layout : 'auto';
+  state.layoutDirection = display.layoutDirection === 'TB' ? 'TB' : 'LR';
   if (['quadratic', 'line', 'polyline'].includes(display.edgeType)) state.edgeType = display.edgeType;
   if (Array.isArray(display.edgeLabels)) state.edgeLabels = new Set(display.edgeLabels.filter(key => ['money','time','summary','currency'].includes(key)));
   if (typeof display.showIds === 'boolean') state.showIds = display.showIds;
@@ -4813,7 +4876,9 @@ function nodePhotoUrl(n) {
 
 function nodeSize(n) {
   const scale=state.focusNodes.get(n.account)||1;
-  const base=state.presentation.nodeStyles?.[n.account]?.size ?? (28+Math.min(24,((n.in_observation_count ?? n.in_cnt ?? 0)+(n.out_observation_count ?? n.out_cnt ?? 0))*2)+(n.is_main===1?6:n.is_same_name===1?3:0));
+  // Past a dozen records the size keeps growing slowly, so busy centers stand out.
+  const records=(n.in_observation_count ?? n.in_cnt ?? 0)+(n.out_observation_count ?? n.out_cnt ?? 0);
+  const base=state.presentation.nodeStyles?.[n.account]?.size ?? (28+Math.min(24,records*2)+Math.min(24,Math.round(6*Math.log2(Math.max(1,records/12))))+(n.is_main===1?6:n.is_same_name===1?3:0));
   return Math.max(Math.round(base*scale),nodePhotoUrl(n)?Math.round(40*scale):0);
 }
 function nodeRenderSize(n) {
@@ -5037,6 +5102,9 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   } else if (!font || metrics?.key!==font.key || metrics.generation!==font.generation
     || metrics.context!==font.context || metrics.measure!==font.measure) view.layoutMetrics=null;
   const additions=nodes.filter(n=>!Number.isFinite(n.x)||!Number.isFinite(n.y));
+  // Added accounts may also return to a place they already had.
+  const growth=(additions.length?additions.length<nodes.length:state.justAdded?.size)&&!restoringCanvas&&!view.exportDepth
+    ?window.FundsGraphMotion?.capture(state.graph):null;
   if(additions.length&&additions.length<nodes.length&&FundsGraphLayout.placeIncremental) {
     const inverse=graphUnprojector(),obstacles=[];
     const externalOnly=additions.length>32||nodes.length>500||g.edges.length>800||oldEdges.length>800;
@@ -5107,8 +5175,8 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   let overview = null, captions = null;
   if (coldOverview) {
     captions=g.edges.map(edge=>({text:edgeLabel(edge),style:effectiveGraphLabelStyle('edge',edgeKey(edge))}));
-    overview = FundsGraphLayout.largeOverview({
-      kind:state.layout, width:W, height:H,
+    overview = FundsGraphLayout.openingOverview({
+      kind:state.layout, direction:state.layoutDirection, width:W, height:H,
       nodes:nodes.map(node => graphLayoutNode(node, false, false,view.layoutMetrics)),
       edges:g.edges.map((edge,i) => {
         const slot=prepared?.edge.slots.get(captions[i].text);
@@ -5119,7 +5187,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     });
     if (overview) {
       for (const { id, x, y } of overview.nodes) Object.assign(byId.get(id), {x, y});
-      view.lastLayout = overview.layout;
+      view.lastLayout = overview.layout;view.arranged={direction:state.layoutDirection,kind:state.layout,nodes:overview.nodes};
       overview = true;
     }
   }
@@ -5331,6 +5399,17 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   if (selectedEdgeKey && !selectedIds.size) {
     const item = view.edgeItems.get(selectedEdgeKey);
     if (item && !item.destroyed) selectItem(item);
+  }
+  if (growth) {
+    // New accounts come out of the account they were expanded from.
+    const grow = new Map(), fresh = new Set(g.nodes.map(n => n.account).filter(id => !growth.has(id)));
+    for (let pass = 0, found = true; found && pass < 8; pass++) {
+      found = false;
+      for (const e of g.edges) for (const [id, from] of [[e.source, e.target], [e.target, e.source]]) {
+        if (fresh.has(id) && !grow.has(id) && (!fresh.has(from) || grow.has(from))) { grow.set(id, grow.get(from) ?? from); found = true; }
+      }
+    }
+    window.FundsGraphMotion.play(graph, growth, { grow });
   }
   graph.setAutoPaint(true);
   graph.paint();
@@ -5573,7 +5652,9 @@ function fitGraph(cap = 1.6,{rebuild=false,labelsReady=false}={}) {
     view.fitZoom=graph.getZoom();view.clipResult=null;
     // Measure the admitted labels even when the previous pan put them outside
     // the viewport. Normal clipping resumes after the camera reaches its fit.
+    view.fitting=true;
     if (!labelsReady) applyGraphLabels(false,{clipToViewport:false});
+    else refreshCenterNames(NaN);
     const width=container.clientWidth||900,height=container.clientHeight||600;
     const items=[...nodes,...graph.getEdges()],maxZoom=Math.min(4,cap),obstacles=graphChromeObstacles();
     let measuredZoom=null,measuredBounds=null;
@@ -5628,10 +5709,11 @@ function fitGraph(cap = 1.6,{rebuild=false,labelsReady=false}={}) {
     state.graphCamera?.rebase();
     state.graphView.fitZoom = graph.getZoom();
     state.graphView.cameraFit=fit?{fits:fit.fits,zoom:graph.getZoom(),width,height}:null;
+    view.fitting=false;view.centerZoom=null;
     if(rebuild)rebuildGraphViewport();
     applyGraphViewport();
   } catch (err) { /* A disposed or incomplete host adapter cannot change data. */ }
-  finally { if(graph&&!graph.destroyed){graph.setAutoPaint?.(autoPaint);if(autoPaint)graph.paint?.();} }
+  finally { state.graphView.fitting=false; if(graph&&!graph.destroyed){graph.setAutoPaint?.(autoPaint);if(autoPaint)graph.paint?.();} }
 }
 
 async function locateGraphAdditions() {
@@ -5751,8 +5833,22 @@ function cancelGraphLayout({notify=true}={}) {
   layoutStatus();
   if(notify)graphMetric('layout-phase',{layoutPhase:'idle'});
 }
-async function relayout(fit = true, reserveLabels = false, previousLayout = state.layout, inheritedCamera = null) {
+// Fitting may shift or a resized window may repack an untouched arrangement
+// by a hair. Compare shapes, not absolute coordinates.
+function graphAlreadyArranged(graph,result) {
+  const live=new Map(graph.getNodes().map(item=>{const m=item.getModel();return[m.id,m];})),n=result.nodes.length;
+  if(!n||live.size!==n)return false;
+  let dx=0,dy=0,minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
+  for(const p of result.nodes){const m=live.get(p.id);if(!m||!Number.isFinite(m.x)||!Number.isFinite(m.y))return false;dx+=(m.x-p.x)/n;dy+=(m.y-p.y)/n;
+    minX=Math.min(minX,p.x);maxX=Math.max(maxX,p.x);minY=Math.min(minY,p.y);maxY=Math.max(maxY,p.y);}
+  // A shift nobody could see at the fitted scale is not a manual change.
+  const slack=Math.max(4,Math.max(maxX-minX,maxY-minY)*.005);
+  return result.nodes.every(p=>{const m=live.get(p.id);return Math.abs(m.x-p.x-dx)<=slack&&Math.abs(m.y-p.y-dy)<=slack;});
+}
+async function relayout(fit = true, reserveLabels = false, previousLayout = state.layout, inheritedCamera = null, turn = false) {
   if (!state.graph) return;
+  window.FundsGraphMotion?.finish(state.graph);
+  let mayTurn = turn;
   state.graphCamera?.resize();
   state.graphCamera?.cancelComposition?.();
   cancelGraphLayout({notify:false});
@@ -5768,7 +5864,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     clearTimeout(job.restartTimer);
     // Keep this job/history busy until the latest size/font state is stable.
     // A retired request may release resources, never roll back newer geometry.
-    job.restartTimer=setTimeout(()=>{if(owns())void relayout(fit,reserveLabels,previousLayout,cameraBaseline);},60);
+    job.restartTimer=setTimeout(()=>{if(owns())void relayout(fit,reserveLabels,previousLayout,cameraBaseline,turn);},60);
   };
   const current = () => {
     if(!owns()){if(layoutJob===job)cancelGraphLayout();return false;}
@@ -5784,7 +5880,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
   const openCamera=cameraBaseline.matrix,openZoom=cameraBaseline.zoom;
   const zoom=Math.abs(graph.getZoom?.()||1);
   let input;
-  try { input = { width: container.clientWidth || 900, height: container.clientHeight || 600, kind: state.layout, chromeObstacles:graphChromeObstacles(),
+  try { input = { width: container.clientWidth || 900, height: container.clientHeight || 600, kind: state.layout, direction: state.layoutDirection, chromeObstacles:graphChromeObstacles(),
     nodes: graph.getNodes().map(node => {
       const m=node.getModel(),bounds=graphLabelBounds(node,'node',false),shape=node.getKeyShape?.(),body=shape?.getBBox?.();
       const modelSize=Array.isArray(m.size)?Math.max(...m.size):m.size||32;
@@ -5812,6 +5908,10 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     }) }; }
   catch(_){finish('画布测量未完成，已保留原图。可重新布局后重试。',true);return;}
 
+  if(mayTurn&&view.arranged?.kind===input.kind&&view.arranged.direction===input.direction&&graphAlreadyArranged(graph,view.arranged)) {
+    // Nothing moved since this view was arranged: read it the other way.
+    mayTurn=false;input.direction=input.direction==='TB'?'LR':'TB';
+  }
   job.input=input;job.chromeKey=JSON.stringify(input.chromeObstacles);job.fontStatus=document.fonts?.status;
 
   if (input.nodes.length < 2) { if (fit) fitGraph();finish();return; }
@@ -5860,6 +5960,12 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
   }
   function apply(candidate) {
     if(!current())return;
+    if(mayTurn&&graphAlreadyArranged(graph,candidate.result)) {
+      // The command found its own arrangement in place: read the other way.
+      // Saved state follows only when the new reading is really drawn.
+      mayTurn=false;input.direction=input.direction==='TB'?'LR':'TB';job.best=null;
+      void calculate(kinds[0]);return;
+    }
     job.applying=true;job.phase='committing';graphMetric('layout-phase',{layoutPhase:'committing'});
     const valid=FundsGraphLayoutQuality.validate(input,candidate.result);
     if(!valid.valid)return finish('布局结果无效，已保留原图。可重新布局后重试。',true);
@@ -5869,7 +5975,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
       positions:clone(state.positions),ratios:clone(state.edgeLabelPos),labels:clone(state.edgeSnapshotLabels),
       camera:camera(),lastLayout:view.lastLayout,quality:view.layoutQuality,fitZoom:view.fitZoom,
       autoRoutes:clone(view.autoRoutes||{}),routeQuality:view.routeQuality,cameraFit:view.cameraFit};
-    const autoPaint=graph.get?.('autoPaint')!==false;
+    const autoPaint=graph.get?.('autoPaint')!==false,journey=window.FundsGraphMotion?.capture(graph);
     const ownsCamera=fit&&graph.getZoom?.()===openZoom&&JSON.stringify(camera())===openCamera&&cameraBaseline.intent===state.graphCamera?.getIntent?.();
     try {
       graph.setAutoPaint(false);captureEdgeLabelRatios();view.autoRoutes={...view.autoRoutes};
@@ -5893,6 +5999,8 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
         fits:ownsCamera?view.cameraFit?.fits??null:null};
       view.layoutQuality={requested:input.kind,effective:candidate.kind,assessment:candidate.quality,rendered,
         attempts:job.attempts.map(attempt=>({...attempt})),routing:job.routing?{...job.routing}:null,geometry:'measured-footprint-estimate'};
+      state.layoutDirection=input.direction;view.arranged={direction:input.direction,kind:input.kind,nodes:candidate.result.nodes};
+      if(journey)window.FundsGraphMotion.play(graph,journey);
       finish();
     } catch(error) {
       // Rendering is a transaction too. Never save half of a candidate.
@@ -5923,7 +6031,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
       try {
         // One task at a time. A completed view keeps one warm pure-kernel
         // Worker; cancellation/invalid input always retires its active owner.
-        const worker=job.worker||new Worker('/static/graph-layout-worker.js?v=scene-11');job.worker=worker;
+        const worker=job.worker||new Worker('/static/graph-layout-worker.js?v=directed-1');job.worker=worker;
         const response=await new Promise(resolve=>{
           let settled=false;
           const stop=value=>{
@@ -10359,7 +10467,7 @@ function bindUI() {
     if(window.FundsCanvasEditor?.command)return window.FundsCanvasEditor.command('修改所选关系线型',work);
     return work();
   };
-  $('#btnRelayout').onclick = () => relayout(true);
+  $('#btnRelayout').onclick = () => relayout(true,false,state.layout,null,FundsGraphLayout.directed(state.layout));
   $('#btnArrangeLabels').onclick = () => {const previous=state.layout;state.layout='structural';window.FundsCanvasEditor?.syncControls?.();return relayout(true,true,previous);};
   $('#btnFit').onclick = () => {if(graphCameraInteractionAllowed())fitGraph(1.6);};
   $('#btnClearGraph').onclick = async () => {
@@ -10603,7 +10711,7 @@ function bindUI() {
     const relationFilter = state.presentation.relationFilter;
     return current() ? { case_id: context.caseId, case_name: caseName, w: width, h: height, nodes: prepared.map(entry => entry.node), edges,
       presentation: newGraphPresentation(state.presentation),
-      display: { layout:state.layout,edgeType:state.edgeType,edgeLabels:[...state.edgeLabels],showIds:state.showIds,showPhotos:state.showPhotos,
+      display: { layout:state.layout,layoutDirection:state.layoutDirection,edgeType:state.edgeType,edgeLabels:[...state.edgeLabels],showIds:state.showIds,showPhotos:state.showPhotos,
         labelMode:view.labelMode,labelRenderPolicy:'clean-midpoint-v1',edgeKeys:EDGE_KEY_FORMAT },
       view: {scope, ...projectionMetadata, ...(state.lastGraph.resolution ? { statistics_policy: state.lastGraph.statistics_policy, resolution_revision: state.lastGraph.resolution.revision } : {}), mode: graphViewIsFiltered() ? 'filtered' : state.graphView.visibleIds ? 'neighborhood' : 'overview',
         ...(scope==='visible'&&window.FundsInvestigation?.exportWindow?.()?{time_window:window.FundsInvestigation.exportWindow()}:{}),
