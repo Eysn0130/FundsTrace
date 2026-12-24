@@ -19,7 +19,7 @@ import json
 from openpyxl import Workbook
 import pytest
 
-from app import import_preview_cache, source_posting_scope, table_import
+from app import import_preview_cache, source_posting_scope, table_amount_sign, table_import
 from app.services import upgrade_reread
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
@@ -133,7 +133,10 @@ def test_no_free_text_of_a_transaction_changes_a_row_in_any_layout(shape):
     wide = shape in ("sign", "flag")
     for heading in ["备注", *(FREE_HEADINGS if wide else FREE_HEADINGS[-1:])]:
         for note in [*NOTES, *ANYTHING]:
-            for noted in ({3: note}, *([dict.fromkeys(range(1, 7), note)] if heading == "备注" else [])):
+            # 撤销 beside a flag and a minus names a payment taken back, unless the other payments show the minus is
+            # the table's way to write one: a ledger of nothing but such rows shows no way.
+            every = heading == "备注" and not (shape == "flag and minus" and table_amount_sign.reversal(note))
+            for noted in ({3: note}, *([dict.fromkeys(range(1, 7), note)] if every else [])):
                 assert booked(read(content(shaped(shape, heading, noted)))) == BOOKED, (heading, note, len(noted))
 
 
@@ -366,10 +369,11 @@ def test_an_account_named_like_a_total_in_a_plain_personal_statement_is_a_postin
         assert counted(note, "") == counted("货款", note) == counted(note, note) == plain, note
 
 
-def test_a_footnote_below_a_table_that_begins_with_its_summary_is_read():
+def test_a_footnote_below_a_table_that_begins_with_its_summary_is_read_by_its_own_opening():
+    """In the first column too, a line that holds nothing but a remark may go on from the remark above."""
     table = [head("摘要"), *rows({})]
     table = [[row[-1], *row[:-1]] for row in table]
-    for footnote, left in (("本表各行均未入账", 0), ("以上为全部明细", 6)):
+    for footnote, left in (("注：本表各行均未入账", 0), ("本表各行均未入账", 6), ("以上为全部明细", 6)):
         assert len(read(content([*table, [footnote, *[""] * 7]]))["rows"]) == left
 
 

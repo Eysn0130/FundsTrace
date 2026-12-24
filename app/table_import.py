@@ -1893,7 +1893,7 @@ def _payment_table_header(rows):
 
 
 def _payment_table_requirement(rows):
-    from . import sheet_statements, table_movement_units
+    from . import sheet_statements, table_movement_units, unit_statement_reading
 
     index, known = _payment_table_header(rows)
     if index is None:
@@ -1918,13 +1918,15 @@ def _payment_table_requirement(rows):
         if stem != label and stem in (_ALIASES["amount"] | _FINANCIAL_ALIASES["amount"] | {"数额"}):
             return True, True
     # Inspect only the source's own lines and preambles in a direct payment table, never what a payment says.
+    typed = {col["index"] for role, columns in known.items() if role not in {"summary", "channel"} for col in columns}
     spoken = sheet_statements.payment_words(rows, index, known, VOUCHER_REFERENCE_PROFILE)
     for n, row in enumerate(rows):
         if n == index:
             continue
         for c, cell in enumerate(row):
-            if not isinstance(_raw(cell), str):
-                continue
+            if not isinstance(_raw(cell), str) or n > index and c in typed and (
+                    unit_statement_reading.version() < 3 or table_movement_units._statement(_raw(cell))):
+                continue  # The unit reader itself holds the table for a statement in a column of the payment's own.
             text = table_movement_units._FOOTNOTE.sub("", _enum(_raw(cell)), count=1)
             # The closed transaction-time statement has its own row consumer
             # and says nothing about an amount.
@@ -6756,6 +6758,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     # D1/F4/F49 (2026-12-04): what a status or a business action states is
     # read directly; an unclear one goes to the balance chain, then 2+1.
     status_override, doubt, state = None, None, None
+    status_places = [*(amount_sign or {}).get("status_columns", ())]
     if amount_sign is not None:
         status_override = amount_sign.get("status_override")
         if status_override == "void":
@@ -6771,6 +6774,12 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                   else "") for item in status_candidates]
         cells += [(heading, _text(row[index]) if index < len(row) else "", table_status.outcome_heading(heading))
                   for index, heading in amount_sign.get("status_columns", ())]
+        for index, heading in amount_sign.get("report_columns", ()):
+            # Another report on the row (银行标志) says nothing of its outcome but a failure written there.
+            cell = heading, _text(row[index]) if index < len(row) else "", "other"
+            if table_status.status([cell]) != "counted":
+                cells.append(cell)
+                status_places.append((index, heading))
         status_reading = table_status.status(cells, receipt=amount_sign.get("receipt", False))
         action_text = "；".join(_text(_value(row, item)) for field in ("summary", "channel")
                                 for item in candidates.get(field, ()) if _text(_value(row, item)))
@@ -6782,7 +6791,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         if status_override != "counted":
             doubt = "status" if status_reading == "unknown" else "hold" if action_reading in {"hold", "unclear"} else None
             if doubt == "status" and action_reading not in {"hold", "unclear"} and all(
-                    not cell[1] or table_status.code(cell[1]) for cell in cells):
+                    not cell[1] or table_status.code(*cell[:2]) for cell in cells):
                 state = "|".join(cell[1] for cell in cells)
         if (action_reading in {"hold", "unclear"} or status_reading is not None
                 and any(_enum(cell[1]) not in _FORMER_STATUS_VALUES for cell in cells)):
@@ -7474,7 +7483,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                           negative=sign_negative, coded=coded_amount, card=reading.get("card", False), book=reading.get("book") or {},
                           mark=reading.get("mark", False),
                           doubt=doubt, state=state, standing=status_override == "pending",
-                          status_columns=reading.get("status_columns", ()))
+                          status_columns=status_places)
     if issues:
         return None, "unresolved", issues[0], {**notes, "validation_issues": ",".join(issues), "financial_effect": "undetermined"}
     if amount == 0:
@@ -7484,7 +7493,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # The row counts; what its source leaves open is asked of 2+1.
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"counted", "not_counted"} if doubt else {"in", "out"},
-            _question_cells(row, candidates, (amount_sign or {}).get("status_columns", ()) if doubt else ()),
+            _question_cells(row, candidates, status_places if doubt else ()),
             table_status.UNKNOWN_REASON if doubt == "status" else table_status.NOTED_REASON if doubt else asked,
             field="status" if doubt else "direction")
     result = {key: fields[key] for key in ("trade_no", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account", "payee_bank", "self_name", "self_account", "summary", "channel")}
@@ -7608,16 +7617,19 @@ def _booked_amount(row, headers, candidates, declared=None):
     return amount.copy_abs(), currency
 
 
-def _status_columns(headers, _cache={}):
+@functools.lru_cache(256)
+def _named_columns(names):
+    from .sheet_statements import reports_outcome
+
+    columns = [(index, name) for index, name in enumerate(names) if _norm(name) not in _ALIASES["status"]]
+    stated = tuple(item for item in columns if table_status.outcome_heading(item[1]))
+    return stated, tuple(item for item in columns if item not in stated and reports_outcome(_norm(item[1])))
+
+
+def _status_columns(headers):
     """(index, heading) of the columns that say whether a transaction went through, beside the mapped ones
-    (受理结果, 入账状态, 失败原因; table_status.outcome_heading)."""
-    key = tuple(_text(value) for value in headers)
-    if key not in _cache:
-        if len(_cache) > 256:
-            _cache.clear()
-        _cache[key] = tuple((index, name) for index, name in enumerate(key)
-                            if _norm(name) not in _ALIASES["status"] and table_status.outcome_heading(name))
-    return _cache[key]
+    (受理结果, 入账状态, 失败原因; table_status.outcome_heading), and of those that report something else."""
+    return _named_columns(tuple(_text(value) for value in headers))
 
 
 @functools.lru_cache(256)
@@ -12157,7 +12169,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                                            document["header_rows"][-1] if document["header_rows"] else 0),
                                  "receipt": sign_receipt, "balances": bool(candidates.get("balance")) or any(
                                      "余额" in name or "结余" in name or "结存" in name for name in map(_text, headers)),
-                                 "status_columns": _status_columns(headers), "used": sign_used,
+                                 **dict(zip(("status_columns", "report_columns"), _status_columns(headers))), "used": sign_used,
                                  "status_override": (amount_sign_overrides or {}).get("status", {}).get((sheet["path"], index)),
                                  "asked": (amount_sign_overrides or {}).get("asked", {}).get((sheet["path"], index)),
                                  "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),

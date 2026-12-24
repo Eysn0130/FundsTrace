@@ -54,6 +54,22 @@ def test_several_holds_in_a_row_and_at_the_end_of_the_table():
     assert read(hours(HELD[:3])) == "Axx" and read(hours(HELD[:2])) == "Ax"
 
 
+@pytest.mark.parametrize("rows,reading", [
+    # 300 out and 300 back leave the balance where it was, whether or not either moved: both count.
+    ([("出", "300", "", "转账", "处理中"), ("进", "300", "500", "圈存")], "AAA"),
+    ([("出", "300", "", "转账", "处理中"), ("进", "300", "500", "圈存"), ("出", "100", "400")], "AAAA"),
+    ([("出", "300", "", "冻结"), ("进", "300", "500", "解冻"), ("出", "100", "400")], "AAAA"),
+    ([("出", "300", "", "冻结"), ("进", "300", "", "解冻"), ("出", "100", "400")], "AAAA"),
+    # Every balance is written and stands still, or no sum of the rows but none of them reaches it.
+    ([("出", "300", "500", "冻结"), ("进", "300", "500", "解冻"), ("出", "100", "400")], "AxxA"),
+    ([("出", "300", "500", "冻结"), ("进", "300", "", "解冻"), ("出", "100", "400")], "AxxA"),
+    ([("出", "300", "", "冻结"), ("出", "200", "", "冻结"), ("出", "100", "400")], "AxxA"),
+    ([("出", "300", "", "转账", "处理中"), ("进", "200", "500", "圈存")], "A?x"),
+])
+def test_a_hold_beside_a_row_without_a_balance_is_out_only_where_nothing_else_explains_the_next(rows, reading):
+    assert read(hours([row("", "进", "500", "500"), *(row("", *cells) for cells in rows)])) == reading
+
+
 def test_a_hold_whose_balance_moved_by_its_amount_is_a_payment():
     """Four rows of a real ledger read as 余额未变 though each balance was the one before less the amount."""
     rows = [row("", "进", "500", "500"), row("", "出", "100", "400", "冻结"), row("", "出", "50", "350", "止付"),

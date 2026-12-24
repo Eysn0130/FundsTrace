@@ -225,16 +225,41 @@ def test_a_line_of_its_own_speaks_for_the_table(place):
     assert amounts(ledger(line)) in (["300000.00", "500000.00", "100000.00"], [])
 
 
-def test_a_remark_alone_below_a_posting_goes_on_from_it_and_elsewhere_speaks_for_the_table():
-    """Must-fix 3 of the first review of PR 513: a wrapped remark multiplied every row by ten thousand."""
-    line, blank = "," * 10 + "本表金额以万元列示", "," * 10
-    plain, scaled = ["30.00", "50.00", "10.00"], ["300000.00", "500000.00", "100000.00"]
-    assert amounts(ledger(line)) == amounts(ledger(line, "," * 10 + "本表金额单位为万元")) == plain
-    assert amounts(ledger(blank, line)) == scaled
+REMARK = "," * 10 + "本表金额以万元列示"
+PLAIN = ["30.00", "50.00", "10.00"]
+
+
+@pytest.mark.parametrize("above", [
+    (), ("," * 10 + "合同第三期款项",), (REMARK, REMARK), (",,,合成乙有限,,,,,,,",), ("," * 10,), ("第1页 共2页" + "," * 10,),
+    ("打印日期：2026-07-31" + "," * 10,), (",,本页合计,,,80.00,,,,,",), (WITH_BALANCE,)])
+def test_a_remark_on_a_line_of_its_own_scales_nothing(above):
+    """Both reviews of PR 513, and main: a remark wrapped onto a line of its own multiplied every amount by ten
+    thousand, also in two lines and more, over a page, a total or the heading printed again."""
+    header, first, second, third, *rest = ledger().decode().splitlines()
+    for rows in ((first, second, *above, REMARK, third), (first, second, third, *above, REMARK), (*above, REMARK, first, second, third)):
+        assert amounts("\n".join((header, *rows, *rest, "")).encode()) == PLAIN
+
+
+def test_a_remark_in_the_first_column_scales_nothing_on_a_line_of_its_own():
+    def turned(line):
+        *cells, note = line.split(",")
+        return ",".join((note, *cells))
+    header, first, second, third, *rest = map(turned, ledger().decode().splitlines())
+    lone = turned(REMARK)
+    for rows in ((first, second, third, lone), (first, lone, second, third), (first, turned("," * 10 + "合同第三期款项"), lone, second, third),
+                 (first, "," * 10, lone, second, third)):
+        assert amounts("\n".join((header, *rows, *rest, "")).encode()) == PLAIN
+
+
+@pytest.mark.parametrize("words", ["单位：万元", "金额单位：万元", "本表金额单位为万元", "本表金额以万元列示"])
+def test_a_unit_below_the_table_outside_its_remarks_is_asked_wherever_it_stands(words):
+    """Second review of PR 513: written under 收付标志 or another bank column, the unit was passed over and ten
+    thousand yuan booked as one."""
     header, *rows = ledger().decode().splitlines()
-    assert amounts("\n".join((header, line, *rows, "")).encode()) == scaled
-    # A row of the party's name or its remark's first half in between is the posting's too.
-    assert amounts(ledger(",,,合成乙有限,,,,,,,", line)) == plain
+    for column in range(1, 9):
+        for time in ("", "2026-08-01", "2026-07-01至2026-07-31"):
+            line = ",".join(words if index == column else time if not index else "" for index in range(11))
+            assert not set(PLAIN) & set(amounts("\n".join((header, *rows, line, "")).encode())), (column, time)
 
 
 @pytest.mark.parametrize("line", ["注：单位万元", "注:本表金额单位为万元", "说明：金额以万元列示"])
