@@ -17,7 +17,9 @@ Direction order (D4) for one own-ledger row (mode B):
 2. One amount column: a flag and a sign that agree, or the one of them that
    is written, decide. A plus sign is written only in a column whose region
    holds a negative read this way and no row contradicting its sign
-   (``POSITIVE_NEEDS_REGION_NEGATIVE``); with a flag it is a magnitude. A
+   (``POSITIVE_NEEDS_REGION_NEGATIVE``); under a card's number a sign alone
+   means nothing until the balances or the bank's classes of the postings
+   show it (``_plus_means``); with a flag it is a magnitude. A
    closed declaration or an explicit signed header makes a plus a claim.
 3. A flag/sign conflict, an unwritten direction (all positive, no flag) or a
    negative not read by its sign (reversal or refund wording, a non-closed
@@ -64,7 +66,8 @@ SESSION_KEY = "_amount_sign_interpretation"
 # withholds it or turns its sign, a blank status is no record, and a hold is
 # told by the balances (6 is the reading of card books, #480).
 # 8: a heading or a flag that states the direction stands against the balances,
-# with a question; only a proved deposit's balances turn its flags.
+# with a question; only a proved deposit's balances turn its flags. A sign
+# alone means what its table's postings show (_plus_means).
 VERSION = 8
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
@@ -97,10 +100,13 @@ FLAG_COLUMN_REASON = "收付标志与金额所在的收入／支出列矛盾"
 UNDECIDED_REASON = "原表没有可认定收付方向的依据"
 KIND_REASON = "交易类型写的收付与金额正负号相反，已按正负号计入：负为付出、正为收入"
 REPAID_REASON = "本表只有还款是负数，可能是信用卡账单；原表没有写明，已按负为付出、正为收入计入"
+TURNED_KIND_REASON = "交易类型写的收付与本表其余各行正负号的含义不同，已按正负号计入：正为付出、负为收入"
+RAISED_KIND_REASON = "交易类型写的收付与本行余额变动相反，原表没有写明是存款还是欠款，已按余额变动计入"
 COLUMN_REASON = "收入／支出列内正负各半，无法按该列多数认定方向"
 # L2: 2+1 is not called yet; the row waits for a decision.
 MODEL_NOTE = "规则未能认定收付方向，待判定；保留原行和来源记账，未计入资金统计。"
 STATUS_NOTE = "规则未能认定是否动账，待判定；保留原行，未计入资金统计。"
+CURRENCY_NOTE = "规则未能认定币种，待判定；保留原行，未计入资金统计。"
 PAIRED_REASON = "与原交易配成一对冲正，两条都保留原行，不计入统计和画布"
 BREAKPOINT_NOTE = "写明且一致的收付方向与余额链不符，方向不变，只记余额链断点"
 SIGN_CONVENTION = "原金额符号：负为本方支出、正为本方收入（无收付标志）"
@@ -129,15 +135,28 @@ ROLE_NOTE_FIELD = "reversal_note"
 PAIR_ROW_FIELD = "reversal_pair_row"
 ROLES = frozenset(("reversal", "reversed", "possibly_reversed"))
 UNMATCHED_NOTE = "冲正行，原交易未定"
+# The currency of a row that is asked about and has no flow to state it.
+CURRENCY_FIELD = "canonical_currency"
 # Detail keys the reading gate compares (what a preview shows as dots,
 # pairs and questions); explanatory text is not compared.
 DETAILS_FIELDS = frozenset(("source_signed_amount", QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD,
-                            SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD))
+                            SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD, CURRENCY_FIELD))
 COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD))
 FACT = "_amount_sign_fact"
 FALLBACK = "_amount_sign_fallback"
 AFFECTED = "_amount_sign_affected"
+
+# What the bank's own class of a posting, the whole cell, says of the account by itself: a purchase and cash
+# drawn are paid, a purchase returned is received, whatever the account is. 还款, 利息 and 转账 go either way.
+KIND_BASIS = "source_posting_kind_sign"
+KIND_CONVENTION = "原表没有收付标志和余额，按交易类型认定正负号的含义：正为付出、负为收入"
+_KIND_BESIDE = ("(?:POS机?|ATM机?|CRS|CDM|柜面|柜台|网点|网上|网络|线上|线下|互联网|手机|电话|自助|境内|境外|国内|国际|本地|异地|同城|本行|他行|跨行"
+                "|银联|联机|脱机|快捷|刷卡|扫码|二维码|无卡|有卡|小额|免密|信用卡|贷记卡|借记卡|银行卡|个人|一般|普通|人民币|外币|现金|商户)*")
+_KIND_PAID = re.compile(_KIND_BESIDE + "(?:消费|购物|消费支出|取现|取款|预借现金|支取|支出|付款|转出|转账转出|转账支出|汇出|年费|工本费"
+                        "|(?:取现|取款|转账|汇款|分期|外汇)?手续费)(?:交易|类)?", re.IGNORECASE)
+_KIND_RECEIVED = re.compile(_KIND_BESIDE + "(?:(?:消费|购物)?(?:退货|退款)|退货退税|退货退款|退税|存入|存款|存现|收款|收入|转入|转账转入|转账收入"
+                            "|汇入|代发工资|工资|溢缴款转入|返现)(?:交易|类)?", re.IGNORECASE)
 
 # Ruling switches.
 POSITIVE_NEEDS_REGION_NEGATIVE = True
@@ -326,6 +345,13 @@ def names_interest(*texts):
 def earned(*texts):
     """Whether a posting's words can only name interest received."""
     return any(_EARNED.search(text or "") for text in texts) and not any(_NOT_EARNED.search(text or "") for text in texts)
+
+
+def kind_way(cells):
+    """The direction the bank's own class of a posting states by itself, or None."""
+    ways = {way for cell in cells for way, words in (("out", _KIND_PAID), ("in", _KIND_RECEIVED))
+            if words.fullmatch(re.sub(r"\s+", "", cell))}
+    return ways.pop() if len(ways) == 1 else None
 
 
 def _stated(text):
@@ -642,7 +668,8 @@ def question(candidates, cells, reason, field="direction"):
     """The registered 2+1 question: the cells it needs and the directions it may choose.
 
     field "direction" chooses the own account's in/out; "orientation" chooses
-    whether a two-ended row moved as listed (payer to payee) or reversed."""
+    whether a two-ended row moved as listed (payer to payee) or reversed;
+    "currency" whether the money is CNY."""
     return json.dumps({"policy": QUESTION_POLICY, "field": field, "candidates": sorted(candidates),
                        "cells": cells, "reason": reason,
                        "rules": ["column", "flag_and_sign", "balance_chain"]},
@@ -655,7 +682,7 @@ def valid_question(value):
     except (TypeError, ValueError):
         return False
     choices = {"direction": {"in", "out"}, "orientation": {"as_listed", "reversed"},
-               "status": {"counted", "not_counted"}}.get(
+               "status": {"counted", "not_counted"}, "currency": {"cny", "other"}}.get(
         item.get("field") if isinstance(item, dict) else None)
     return (isinstance(item, dict) and item.get("policy") == QUESTION_POLICY and choices is not None
             and isinstance(item.get("candidates"), list) and set(item["candidates"]) <= choices
@@ -1608,6 +1635,59 @@ def _card_region(members):
     return any(fact.get("card_ledger") for fact in members)
 
 
+def _signed_alone(fact):
+    """Whether nothing written on a row but its sign says which way the money went."""
+    return (not fact["flag"] and not fact["column"] and not fact.get("declared") and not fact["coded"]
+            and fact["sign"] in {"+", "-"} and fact["status"] != "other" and fact["basis"] in {None, SIGN_BASIS}
+            and (fact["sign_read"] or fact["positive_candidate"] or bool(fact.get("unworded"))))
+
+
+def _owed_by_kind(members, chain):
+    """({rows of a book whose balance is money owed}, {rows of a book it may be}, {rows whose class the balances deny}).
+
+    Purchases that raise the balance show a card's debt where the account is written as a card, nothing calls
+    it a deposit, and no row says otherwise: three rows prove it, and one or two leave the whole book open.
+    Elsewhere they may be a shop's sales: such rows keep what their balances say, and ask."""
+    books, owed, unsure, denied = defaultdict(list), set(), set(), set()
+    for fact in members:
+        if not fact["flag"] and not fact["column"] and fact["status"] != "other":
+            books[_book(fact)].append(fact)
+    for book in books.values():
+        said = [(fact, chain[fact["row"]][0]) for fact in book
+                if fact.get("kind_way") and not fact["held"] and chain.get(fact["row"], (None,))[0]]
+        against = {fact["row"] for fact, moved in said if fact["kind_way"] != moved}
+        if (against and len(against) == len(said) and all(fact.get("by_card") for fact in book)
+                and not any(fact.get("balance_kind") == "held" for fact in book)):
+            (owed if len(against) >= 3 else unsure).update(fact["row"] for fact in book)
+        else:
+            denied |= against
+    return owed, unsure, denied
+
+
+def _plus_means(rows, chain, owed=False):
+    """What a plus means in one table whose rows write no direction but their sign: "in", "out" or None.
+
+    An account's statement writes money received as plus, a card's bill writes it as minus. The balances show
+    which it is; without them the bank's own class of the postings. Where the own account is written as a
+    card, its sign alone says nothing (2026-12-24): the classes must agree, one row in ten at most the other
+    way. Under an account's heading a plus is received (D4) unless the classes say otherwise, and it is never
+    read as paid: 消费 may be a shop's sale there. ``owed``: rows of books whose balance is money owed."""
+    shown = Counter(way if fact["sign"] == "+" else _turned(way)
+                    for fact in rows if (way := chain.get(fact["row"], (None,))[0]))
+    if len(shown) == 2 and all(fact["sign"] == "+" for fact in rows):
+        return None  # The amounts are written without signs.
+    if shown:
+        return "in" if shown["in"] or not owed else "out"
+    said = [(fact, fact["kind_way"] if fact["sign"] == "+" else _turned(fact["kind_way"]))
+            for fact in rows if fact.get("kind_way")]
+    plus, card = Counter(way for _, way in said), any(fact.get("by_card") for fact in rows)
+    if not said:
+        return "in" if not card or all(fact.get("balance_kind") == "held" for fact in rows) else None
+    if plus["out"] * 10 < len(said) or not card and plus["in"] > plus["out"]:
+        return "in"
+    return "out" if plus["in"] * 10 < len(said) and all(fact.get("by_card") for fact, way in said if way == "out") else None
+
+
 def _card_outcome(fact, chain):
     written = "out" if fact["sign"] == "+" else "in"
     if fact.get("action") == written:
@@ -1633,7 +1713,7 @@ def decide(facts, unlocated):
     pairing leaves unpaired. flagged_negative, wording, kind_wording,
     balance_kind, table: what flagged_books reads a written flag by.
     """
-    final, status_final, fallback, asked = {}, {}, {}, {}
+    final, status_final, fallback, asked, debts, unread = {}, {}, {}, {}, set(), set()
     _by_subaccount(facts)
     # A ledger whose flags all stand against its balances is turned first, so
     # that every step below (reversal pairs too) reads its rows as they moved.
@@ -1710,6 +1790,16 @@ def decide(facts, unlocated):
             continue
         negatives = [fact for fact in members if (fact["sign_read"] or fact.get("unworded"))
                      and (fact["path"], fact["row"]) not in paired]
+        owed, unsure, denied = _owed_by_kind(members, chain)
+        chain.update((fact["row"], chain_direction(fact, proven, liability=True)) for fact in members if fact["row"] in owed)
+        alone = {fact["row"]: fact for fact in members if _signed_alone(fact) and (fact["path"], fact["row"]) not in paired
+                 and (fact["path"], fact["row"]) not in flagged and not codes.get(fact.get("code"))}
+        # Books whose balance is a debt speak for their own signs, and one that may be for none.
+        others = [fact for row, fact in alone.items() if row not in owed and row not in unsure]
+        meant = {False: _plus_means(others, chain), True: _plus_means([fact for row, fact in alone.items() if row in owed], chain, True)}
+        both = any(fact["sign"] == "-" for fact in alone.values())
+        unread.update((region[0], row) for row in unsure)
+        debts.update((region[0], row) for row in (*owed, *(fact["row"] for fact in others if meant[False] == "out")))
         evidence = bool(negatives)
         contradicted = (any(fact["contradiction"] for fact in members)
                         or any(fact.get("flagged_negative") and flagged.get((fact["path"], fact["row"]), ())[:2] != ("direction", "out")
@@ -1753,6 +1843,20 @@ def decide(facts, unlocated):
                 if meaning and meaning != fact["direction"]:
                     outcomes[key] = ("direction", direction, basis) if direction else ("question", CONFLICT)
                     continue
+            kind, plus = fact.get("kind_way"), meant[fact["row"] in owed]
+            if fact["row"] in unsure and fact["row"] in alone:
+                outcomes[key] = ("question", "negative_amount" if fact["sign"] == "-" else "missing_direction")
+                continue
+            if fact["row"] in alone and (plus != "in" or kind and not both and not direction):
+                way = plus and (plus if fact["sign"] == "+" else _turned(plus)) or fact["row"] in owed and kind
+                if direction:
+                    outcomes[key] = ("direction", direction, basis, False, RAISED_KIND_REASON if fact["row"] in denied else None)
+                elif way and (both or kind == way):
+                    outcomes[key] = ("direction", way, SIGN_BASIS if plus == "in" else KIND_BASIS, False,
+                                     (TURNED_KIND_REASON if plus == "out" else KIND_REASON) if kind and kind != way else None)
+                else:
+                    outcomes[key] = ("question", "negative_amount" if fact["sign"] == "-" else "missing_direction")
+                continue
             if fact["column"]:
                 majority = majorities.get((fact["path"], fact["header"], fact["column"]))
                 reading = None if majority is None else _read(fact, majorities)
@@ -1788,7 +1892,7 @@ def decide(facts, unlocated):
                 # D4 item 6: a written direction stands but where flagged_books reads its ledger by the balances.
                 outcomes[key] = ("direction", written, written_basis, bool(direction and direction != written))
             elif direction and direction in fact["candidates"]:
-                outcomes[key] = ("direction", direction, basis)
+                outcomes[key] = ("direction", direction, basis, False, RAISED_KIND_REASON if fact["row"] in denied else None)
             elif fact.get("unworded"):
                 outcomes[key] = tuple(fact["unworded"])
             else:
@@ -1820,7 +1924,7 @@ def decide(facts, unlocated):
     rescue = {key: (rescue[key], mark["role"]) for key, mark in _roles(facts, rescue).items()}
     overrides, fallback = changed(final), changed(fallback)
     if (not overrides and not status_final and not fallback and not marks and not held_marks and not rescue
-            and not asked):
+            and not asked and not unread):
         return None
-    return {"direction": overrides, "status": status_final, "asked": asked, "fallback": fallback,
+    return {"direction": overrides, "status": status_final, "asked": asked, "owed": debts, "unread": unread, "fallback": fallback,
             "marks": marks, "held_marks": held_marks, "rescue": rescue}

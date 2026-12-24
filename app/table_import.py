@@ -851,9 +851,15 @@ def _aliased_cny(value):
             and _CURRENCY.get(value, value.upper()) not in _ISO_CURRENCIES and _cny_alias(value))
 
 
+def _worded_cny(value):
+    """A currency cell every word of which names CNY and nothing else (元, 人民币户, CNY钞, 156-人民币)."""
+    return (table_structure_reading.fixed_headings() and value not in _CNY_SYMBOLS and _CURRENCY.get(value, value.upper()) != "CNY"
+            and {_currency_word_kind(word) for word in _currency_words(value)} == {"CNY"})
+
+
 def _source_currency(value):
     """The currency code a bound currency cell names: ¥, ￥, 人民幣 or a CNY spelling is CNY, else the parsed name or the value itself."""
-    if _aliased_cny(value) and _read_spelling(2):
+    if _aliased_cny(value) and _read_spelling(2) or _worded_cny(value):
         return "CNY"
     return "CNY" if value in _CNY_SYMBOLS or value in _TRADITIONAL_CNY_NAMES else _CURRENCY.get(value, value.upper())
 
@@ -1509,8 +1515,12 @@ BLANK_CURRENCY_CNY_BASIS = "原表币种栏本行为空，按人民币计"
 SIGN_CURRENCY_CNY_BASIS = "原表币种栏本行写¥，按人民币计"
 # A currency cell written CN in a column that writes CNY too (_cn_cells): inferred, contradicted like a blank cell.
 COUNTRY_CODE_CNY_BASIS = "原表币种栏本行写CN，同列另写明人民币，按人民币计"
+# A bank's own number for a currency (001) that its table proves is CNY (_coded_cny_cells): inferred likewise.
+CODED_CURRENCY_CNY_BASIS = "原表币种栏本行写银行自编代码，同表的币种名称或余额证明是人民币，按人民币计"
+CURRENCY_REASON = "币种栏的写法不能认定是哪种货币"
 # Bases of a CNY cell that yields to what a blank cell yields to.
-BLANK_LIKE_CNY_BASES = frozenset((BLANK_CURRENCY_CNY_BASIS, SIGN_CURRENCY_CNY_BASIS, COUNTRY_CODE_CNY_BASIS))
+BLANK_LIKE_CNY_BASES = frozenset((BLANK_CURRENCY_CNY_BASIS, SIGN_CURRENCY_CNY_BASIS, COUNTRY_CODE_CNY_BASIS,
+                                  CODED_CURRENCY_CNY_BASIS))
 # CNY readings an Excel amount format showing another currency contradicts:
 # the default and the blank-like cells, not a currency written out (人民币, CNY).
 FORMAT_CHECKED_CNY_BASES = frozenset((DEFAULT_CNY_BASIS, *BLANK_LIKE_CNY_BASES))
@@ -6610,13 +6620,67 @@ def _cn_cells(rows, header_no, candidates):
     return found
 
 
-def _cn_candidates(candidates, number, cells):
-    """This row's candidates, a currency cell written CN marked where ``_cn_cells`` proves it."""
-    if not cells or not any((number, item.get("index")) in cells for item in candidates.get("currency", ())):
+def _cn_candidates(candidates, number, cells, codes={}):
+    """This row's candidates, a currency cell written CN marked where ``_cn_cells`` proves it, and a bank's own
+    number marked with the ``codes`` of its column that ``_coded_cny`` proves."""
+    if not codes and (not cells or not any((number, item.get("index")) in cells for item in candidates.get("currency", ()))):
         return candidates
     return {**candidates, "currency": [
-        {**item, "country_code": True} if (number, item.get("index")) in cells and not item.get("coded_bank_csv") else item
+        item if item.get("coded_bank_csv") else
+        {**item, **({"country_code": True} if (number, item.get("index")) in cells else {}),
+         **({"proved_code": codes[item["index"]]} if item.get("index") in codes else {})}
         for item in candidates["currency"]]}
+
+
+def _coded_cny(rows, header_no, candidates):
+    """{column: a bank's own number for a currency (001) that the table proves is CNY} of one region.
+
+    The number itself says nothing. It is CNY where every row that writes it and names its currency in another
+    column names CNY, or where the balances of one own account run on without a break between a row that
+    writes it and a row that writes CNY. One row the other way leaves it open, as two numbers in one column do.
+    """
+    if header_no is None or not table_structure_reading.fixed_headings():
+        return {}
+    heads, bound = rows[header_no] or (), {item["index"] for item in candidates.get("currency", ())
+                                           if "index" in item and not item.get("coded_bank_csv")}
+    names = {column for column, head in enumerate(heads) if column in bound or _currency_heading(_text(head))}
+    found = {}
+    for column in bound:
+        body = []
+        for number in range(header_no + 1, len(rows)):
+            cells = rows[number] or ()
+            text = _text(cells[column]) if column < len(cells) else ""
+            if text and text != _text(heads[column]) and _norm(text) in _KNOWN_CURRENCY_HEADINGS:
+                break
+            if text and text != _text(heads[column]):
+                body.append((cells, text))
+        codes = {text for _, text in body if re.fullmatch(r"\d{1,3}", text) and int(text) not in _ISO_NUMERIC_CURRENCIES}
+        if len(codes) != 1:
+            continue
+        code, shown, books = codes.pop(), set(), {}
+
+        def currency(text):
+            read = _source_currency(text) if text and not _no_entry(text) else None
+            return read if read in _ISO_CURRENCIES else None
+        for cells, text in body:
+            named = {currency(_text(cells[other])) for other in names - {column} if other < len(cells)} - {None}
+            if text == code:
+                shown |= named
+            own = tuple(_text(_value(cells, item)) for field in ("self_account", "self_card") for item in candidates.get(field, ())
+                        if "index" in item)
+            amounts = [money for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ())
+                       if "index" in item and (money := _money(_value(cells, item), item)[0])]
+            balance = next((money for item in candidates.get("balance", ()) if "index" in item
+                            and (money := _money(_value(cells, item), item)[0]) is not None), None)
+            here = text if text == code else currency(text)
+            before, books[own] = books.get(own), (here, amounts, balance)
+            if (before and any(own) and balance is not None and before[2] is not None and here and before[0]
+                    and (here == code) != (before[0] == code) and balance != before[2]
+                    and abs(balance - before[2]) in {abs(money) for money in (*amounts, *before[1])}):
+                shown.add(before[0] if here == code else here)
+        if shown == {"CNY"}:
+            found[column] = code
+    return found
 
 
 def _day_month_candidates(candidates, row, member, headers, orders, proofs, stated=None):
@@ -7366,7 +7430,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes.update(contract_notes)
         if sign_decided and not contract_issues and sign["basis"] in {
                 table_amount_sign.SIGN_BASIS, table_amount_sign.RUNNING_BASIS, table_amount_sign.WITNESS_BASIS,
-                table_amount_sign.CARD_BASIS, table_amount_sign.CODE_BASIS,
+                table_amount_sign.CARD_BASIS, table_amount_sign.KIND_BASIS, table_amount_sign.CODE_BASIS,
                 table_amount_sign.PEER_BASIS, table_amount_sign.BOOK_BASIS}:
             notes["direction_basis"] = sign["basis"]
         if sign is not None and witness:
@@ -7393,6 +7457,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             table_amount_sign.SIGN_BASIS: table_amount_sign.SIGN_CONVENTION,
             table_amount_sign.RUNNING_BASIS: table_amount_sign.RUNNING_CONVENTION,
             table_amount_sign.CARD_BASIS: table_amount_sign.CARD_CONVENTION,
+            table_amount_sign.KIND_BASIS: table_amount_sign.KIND_CONVENTION,
             table_amount_sign.CODE_BASIS: table_amount_sign.CODE_CONVENTION,
             table_amount_sign.PEER_BASIS: table_amount_sign.PEER_CONVENTION,
             table_amount_sign.BOOK_BASIS: table_amount_sign.BOOK_CONVENTION,
@@ -7471,7 +7536,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             currencies.append("CNY")
         else:
             issues.append("invalid_currency")
-    signs_only, aliased, country_only = True, None, True
+    signs_only, aliased, country_only, coded_only = True, None, True, True
     for candidate in currency_candidates:
         if candidate.get("coded_bank_csv"):
             continue
@@ -7482,8 +7547,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         signs_only = signs_only and value in _CNY_SYMBOLS
         country = candidate.get("country_code") and value.upper() == "CN"
         country_only = country_only and bool(country)
-        aliased = aliased or (value if _aliased_cny(value) else None)
-        currency = "CNY" if country else _source_currency(value)
+        coded = candidate.get("proved_code") == value
+        coded_only = coded_only and coded
+        aliased = aliased or (value if _aliased_cny(value) or _worded_cny(value) else None)
+        currency = "CNY" if country or coded else _source_currency(value)
         if currency not in _ISO_CURRENCIES:
             issues.append("invalid_currency")
         else:
@@ -7533,6 +7600,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes["currency_basis"] = SIGN_CURRENCY_CNY_BASIS
     elif currencies and currency == "CNY" and country_only and not coded_currencies:
         notes["currency_basis"] = COUNTRY_CODE_CNY_BASIS
+    elif currencies and currency == "CNY" and coded_only and not coded_currencies:
+        notes["currency_basis"] = CODED_CURRENCY_CNY_BASIS
     elif currencies and currency == "CNY" and aliased:
         notes["currency_basis"] = f"原表币种栏本行写{aliased}，按人民币计"
     elif not currencies:
@@ -7624,6 +7693,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if hold_type == "limit" and issues == ["missing_direction"] and not amount_sign.get("balances"):
         # Nothing on the row says that money moved, or which way.
         return None, "non_transaction", table_status.LIMIT_CHANGE, _typed_hold(row, candidates, amount_sign)
+    if amount_sign is not None and issues == ["invalid_currency"] and amount and len(set(currencies)) < 2:
+        # Everything but the currency is written: 2+1 is asked which it is.
+        notes[table_amount_sign.QUESTION] = table_amount_sign.question(
+            {"cny", "other"}, _question_cells(row, candidates, currency=True), CURRENCY_REASON, field="currency")
+        notes["reason"] = CURRENCY_REASON + "。" + table_amount_sign.CURRENCY_NOTE
     if issues:
         return None, "unresolved", issues[0], {**notes, "validation_issues": ",".join(issues), "financial_effect": "undetermined"}
     if amount == 0:
@@ -7808,11 +7882,19 @@ _SIGN_QUESTION_ISSUES = frozenset((table_amount_sign.CONFLICT, "conflicting_dire
 
 
 def _typed_hold(row, candidates, reading):
-    """Why a row left out for the bank's own type alone is, and the question it leaves for 2+1."""
+    """Why a row left out for the bank's own type alone is, and the question it leaves for 2+1, in its currency."""
+    written = {_source_currency(value) for item in candidates.get("currency", ())
+               if (value := _text(_value(row, item))) and not _no_entry(value)} or {"CNY"}
     return {"financial_effect": "not_a_flow", "reason": table_status.TYPED_REASON,
+            **({table_amount_sign.CURRENCY_FIELD: next(iter(written))} if len(written) == 1 and written <= _ISO_CURRENCIES else {}),
             table_amount_sign.QUESTION: table_amount_sign.question(
                 {"counted", "not_counted"}, _question_cells(row, candidates, reading.get("status_columns", ())),
                 table_status.TYPED_REASON, field="status")}
+
+
+def _card_heading(name):
+    """Whether the heading of the own identity asks for a card's number alone (卡号, not 账卡号)."""
+    return "卡" in (name or "") and not re.search("[账帐]", name)
 
 
 def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, currency, times, zoned, balance,
@@ -7821,6 +7903,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
     """Record the facts pass two needs and, for an undecided row, its 2+1 question."""
     stamp = times[0] if times else None
     status = sign["status"] if sign is not None else "other"
+    card_number = _field(row, candidates, "self_card", [])
     notes[table_amount_sign.FACT] = {
         "status": status, "direction": sign["direction"] if sign else None, "basis": sign["basis"] if sign else None,
         "candidates": sorted(sign["candidates"]) if sign else [], "flag": sign["flag"] if sign else None,
@@ -7840,14 +7923,15 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "any_interest": table_amount_sign.names_interest(text, book.get("type")),
         "repaid": any(table_amount_sign.repayment_only(words) for words in (text, book.get("type"))),
         "retail": "零售交易" in (book.get("type") or "") and table_amount_sign.spending(book.get("type")) == "spend",
-        "balance_kind": book.get("kind"), "table": book.get("table"), "columns": book.get("names"),
+        "kind_way": table_amount_sign.kind_way(book.get("kinds", ())), "balance_kind": book.get("kind"),
+        "by_card": bool(card_number) or _card_heading(notes.get("source_account_column")), "table": book.get("table"), "columns": book.get("names"),
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
         "coded": coded, "sign": "-" if negative else "+" if amount else "0", "doubt": doubt, "state": state,
         "limit_type": limit_type,
         "unworded": sign.get("unworded") if sign else None,
         "amount": format(amount.copy_abs(), ".2f") if amount is not None else None,
-        "own": fields.get("self_account") or "", "card": (card_number := _field(row, candidates, "self_card", [])),
+        "own": fields.get("self_account") or "", "card": card_number,
         "sub": table_amount_sign.subaccount(card_number),
         "counter": fields.get("counter_account") or "", "counter_name": _text(fields.get("counter_name")).strip(),
         "currency": currency or "", "number": fields.get("trade_no") or "",
@@ -7881,8 +7965,9 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
     notes["reason"] = reason + "。" + table_amount_sign.MODEL_NOTE
 
 
-def _question_cells(row, candidates, status_columns=None):
-    """The original cells a question on a row names; ``status_columns``: given for a question on its status."""
+def _question_cells(row, candidates, status_columns=None, currency=False):
+    """The original cells a question on a row names; ``status_columns``: given for a question on its status;
+    ``currency``: for one on its currency."""
     cells = [{"role": "status", "column": index + 1, "heading": heading, "raw": _text(row[index]) if index < len(row) else ""}
              for index, heading in status_columns or ()]
     return cells + [
@@ -7890,8 +7975,8 @@ def _question_cells(row, candidates, status_columns=None):
         for role, field in (*((("status", "status"),) if status_columns is not None else ()),
                             ("amount", "amount"), ("income", "income_amt"), ("expense", "expense_amt"),
                             ("flag", "direction"), ("balance_before", "balance_before"), ("balance", "balance"),
-                            ("summary", "summary"), ("channel", "channel"))
-        for item in candidates.get(field, ()) if "index" in item]
+                            ("summary", "summary"), ("channel", "channel"), ("currency", "currency"))
+        for item in candidates.get(field, ()) if "index" in item and (field != "currency" or currency)]
 
 
 def _role_conflict(outcome):
@@ -8938,7 +9023,7 @@ def _names_currency(value):
     """Whether a cell of the currency column is a standard currency code or name and nothing more: 元, 分
     or 万元 there is a unit, and 人民币元 may be one."""
     text = _text(value)
-    return not text.endswith(("币元", "幣元")) and _source_currency(text) in _ISO_CURRENCIES
+    return text != "元" and not text.endswith(("币元", "幣元")) and _source_currency(text) in _ISO_CURRENCIES
 
 
 def _currency_columns(candidates):
@@ -11962,7 +12047,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         fixed_layout = _registered_feedback_layout(headers, profile)
         combined_column = table_counterparty.source_column(header_names) if profile == BANK_COMPONENT_TRIAL_PROFILE else None
         # What the source writes on units is looked for in every row, also those the reading lets go of.
-        cn_cells = _cn_cells(raw_rows, header_no, candidates)
+        cn_cells, cny_codes = _cn_cells(raw_rows, header_no, candidates), _coded_cny(raw_rows, header_no, candidates)
         unit_speech, unit_rows = {}, list(raw_rows) if _units_stated(sheet["path"]) else ()
         movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
             raw_rows, header_no, candidates, profile, {*sections, *stated_headers} if stated_headers else sections,
@@ -12334,7 +12419,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 stated_days.update(region_days)
                 row_money_candidates = _day_month_candidates(row_money_candidates, row, sheet["path"], headers,
                                                              day_month_orders, day_month_proofs, region_days)
-                row_money_candidates = _cn_candidates(row_money_candidates, index, cn_cells)
+                row_money_candidates = _cn_candidates(row_money_candidates, index, cn_cells, cny_codes)
                 interpreted = True
                 if own_account:
                     # The own account stated above the header (F3), cited per row.
@@ -12363,8 +12448,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "kind": kind or (sign_book["kind"] if same else None)}
                     sign_titles |= named
                 sign_notes = []
-                sign_options = ({"off": sign_off, "card": sign_card, "book": {**sign_book, "type": " ".join(
-                                     _text(row[column]) for column in _posting_kind_columns(headers) if column < len(row))},
+                # A book whose balance may be money held or owed: no chain reads it.
+                unread_book = (sheet["path"], index) in (amount_sign_overrides or {}).get("unread", ())
+                posting_kinds = [_text(row[column]) for column in _posting_kind_columns(headers) if column < len(row)]
+                sign_options = ({"off": sign_off,
+                                 "card": sign_card or (sheet["path"], index) in (amount_sign_overrides or {}).get("owed", ()),
+                                 "book": {**sign_book, "type": " ".join(posting_kinds), "kinds": posting_kinds},
                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
                                                            document["header_rows"][-1] if document["header_rows"] else 0),
                                  "receipt": sign_receipt, "balances": bool(candidates.get("balance")) or any(
@@ -12418,7 +12507,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if adopted["original"] is not None:
                         parsed_details["balance_chain_original"] = adopted["original"]
                 elif (chain_amounts is None and not money_problem and reason in {"amount_precision", "missing_direction"}
-                      and balance_reading_on()):
+                      and balance_reading_on() and not unread_book):
                     candidate = _chain_candidate(row, row_candidates, actual_mode, read_row, reason, parsed_details)
                     if candidate is not None:
                         precision_candidates[(sheet["path"], index)] = candidate
@@ -12456,6 +12545,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             row, row_candidates, headers, precision_candidates.get((sheet["path"], index))))):
                     # What a pending row shows the chain, shared by import and analysis
                     # and the same in both passes.
+                    if unread_book:
+                        facts = json.dumps({key: value for key, value in json.loads(facts).items() if key in {"account", "currency"}},
+                                           ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                     parsed_details[balance_chain.PENDING_FIELD] = facts
                     if reason == "missing_identity":
                         own_fill_directions[(sheet["path"], index)] = _written_direction(row, row_candidates)
@@ -12928,7 +13020,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                      "marks": overrides.get("marks", {})},
                             "extra": fallback or {}, "marks": held_marks or {},
                             "rescue": rescue or {}}
-            if overrides and (overrides["direction"] or overrides["status"] or overrides.get("marks") or overrides.get("asked")):
+            if overrides and (overrides["direction"] or overrides["status"] or overrides.get("marks") or overrides.get("asked")
+                              or overrides.get("unread")):
                 plan["rows"].clear()
                 plan["records"].clear()
                 note_rows.clear()

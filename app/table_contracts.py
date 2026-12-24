@@ -36,6 +36,7 @@ DIRECTION_BASES = frozenset(("explicit_direction", "explicit_signed_amount", "sp
                              "same_entry_book_balances", "explicit_parties", "undetermined", CHAIN_DIRECTION_BASIS,
                              # The amount-sign reading (table_amount_sign).
                              "source_amount_sign", "source_running_balance", "source_card_action",
+                             "source_posting_kind_sign",
                              "source_code_balance_chain", "source_flagged_negative_balance_chain",
                              "source_flag_reversed_by_balances"))
 # D4 item 6 (F11): a written, consistent direction the same-row balances
