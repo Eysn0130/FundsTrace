@@ -36,8 +36,10 @@ REVIEW_MINIMUM = 59
 # No agreement below this goes to the program's check (`card_queue._THRESHOLD`, `import_columns.THRESHOLD`), so a
 # held-out run cannot vouch for a lower first threshold.
 ROUTING = .75
-# The most a first answer's confidence may differ between two computers, in log-odds. PLACEHOLDER
-DRIFT = 0.25
+# The most a first answer's confidence may differ between two computers, in log-odds. Three times the largest
+# difference measured where either side reached ROUTING: .442, d1-2b on a Mac and on Windows, 104 such answers of 240
+# (docs/desktop-delivery.md). An entry records the value it was made with and stays valid under a smaller one.
+DRIFT = 1.35
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _CLAIM = re.compile(r"[A-Z][A-Z0-9-]{0,31}")
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:=-]{0,191}")
