@@ -532,7 +532,7 @@ def _stated_numbers(rows, text, kind):
                     # 6222020200011113333 1/1 in the next cell is as well another number.
                     beside = _without_pages(_WRITTEN_TIME.sub("；", after[:_STATED_LENGTH])).strip(" /、,;；")
                     other = _WRITTEN_NUMBER.match(beside)
-                    if other and _digits(other[0]) >= 12 and not (_digits(other[0]) in (12, 14) and _calendar(other[0].ljust(14, "0"))):
+                    if other and _digits(other[0]) >= 12 and not (_digits(other[0]) in (12, 14) and _calendar(re.sub("[^0-9]", "", other[0]).ljust(14, "0"))):
                         after = beside
                     if (re.fullmatch(r"[0-9*][0-9* \-]{2,}(?:\([^()]*\))?", _hidden(after))
                             and _number_key(after) != _number_key(read[0])
