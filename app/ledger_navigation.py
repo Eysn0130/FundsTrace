@@ -835,7 +835,7 @@ def _closed_book(ledger, low, high, records):
             start = clocks[place].replace(second=0, microsecond=0)
             end = start + timedelta(minutes=1)
             if clocks[bisect_left(clocks, day)] == day:
-                start, end = day, day + timedelta(days=1)
+                start, end = day, _shift(day, timedelta(days=1))
             if bisect_left(clocks, end) - bisect_left(clocks, start) == 1:
                 return place
     first, last = alone(first - 1, -1), alone(last, 1)
