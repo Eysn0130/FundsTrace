@@ -790,6 +790,12 @@ class ModelRuntime:
             self._idle.daemon = True
             self._idle.start()
 
+    def preempt(self):
+        """End the lease whose models are still being readied, if any: its question was dropped. Never waits."""
+        with self._state:
+            if self._provider is None:
+                self._preempted = self._lease
+
     def _over(self, lease):
         # A provider's thread can outlive its lease.
         return lease is not None and (lease is not self._lease or self._preempted is lease)
