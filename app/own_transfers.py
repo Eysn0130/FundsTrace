@@ -14,8 +14,8 @@ keeps that reading.
 ``own_transfers`` holds the finding per record, read from the original and the
 account keys (``ledger_key_flows``). Whatever changes a key or a source calls
 ``refresh``: account_keys.refresh, the user's card aliases (mirror_pairs), the
-source index (analysis_snapshot.invalidate), the main accounts
-(main_account_routes), the identity cells an upgrade writes in place
+source index (analysis_snapshot.invalidate), the records judged one payment
+(same_side_pairs.rebuild), the main accounts (main_account_routes), the identity cells an upgrade writes in place
 (upgrade_reread) and the opening of the library.
 """
 from . import counterparty
@@ -90,11 +90,22 @@ def refresh(connection, case_id=None):
             with ways as (
                 select case_id,flow_id,case when count(distinct direction)=1 then min(direction) end direction
                 from _own_ways group by case_id,flow_id
+            ), stated as materialized (
+                select m.case_id,m.flow_id,m.account,coalesce(m.direction,w.direction) direction
+                from _own_moves m left join ways w on w.case_id=m.case_id and w.flow_id=m.flow_id
+            ), judged as (
+                -- Records judged one payment move one way: the one way any of them states, and none where two differ.
+                select s.case_id,s.flow_id,k.direction,k.ways from same_side_folds s join (
+                    select j.case_id,j.kept_id,min(m.direction) direction,count(distinct m.direction) ways
+                    from same_side_folds j join stated m on m.case_id=j.case_id and m.flow_id=j.flow_id
+                    group by j.case_id,j.kept_id) k on k.case_id=s.case_id and k.kept_id=s.kept_id
+            ), settled as (
+                select m.case_id,m.flow_id,m.account,case coalesce(j.ways,0) when 0 then m.direction when 1 then j.direction end direction
+                from stated m left join judged j on j.case_id=m.case_id and j.flow_id=m.flow_id
             ), moves as materialized (
-                select m.case_id,m.flow_id,m.account,coalesce(m.direction,w.direction,'unknown') direction,f.summary,f.channel,
-                    trim(coalesce(case coalesce(m.direction,w.direction) when 'out' then f.payee_name when 'in' then f.payer_name end,'')) other_name
-                from _own_moves m join flows f on f.case_id=m.case_id and f.id=m.flow_id
-                left join ways w on w.case_id=m.case_id and w.flow_id=m.flow_id
+                select m.case_id,m.flow_id,m.account,coalesce(m.direction,'unknown') direction,f.summary,f.channel,
+                    trim(coalesce(case m.direction when 'out' then f.payee_name when 'in' then f.payer_name end,'')) other_name
+                from settled m join flows f on f.case_id=m.case_id and f.id=m.flow_id
             ), declared as materialized (
                 select case_id,coalesce(nullif(said->>'$.account',''),said->>'$.card') number,said->>'$.bank' bank,trim(said->>'$.name') as name
                 from (select f.case_id,json_extract_string(f.details_json,'$.resolution_evidence')::json said from import_records f
