@@ -1176,15 +1176,16 @@ class Flows:
                                for side, peer, turn, way in (("payer", "payee", "paid", "出"), ("payee", "payer", "got", "入")))
         least = ",".join(f"{end}(peer) filter (turn='{turn}' and {sql}) {turn}_{name}_{end}"
                          for turn in ("paid", "got") for name, sql in sets.items() for end in ("min", "max"))
-        # A pair of these two sets: one of each, and not all with one and the same.
-        apart = " or ".join(f"least(paid_{a}_min,got_{b}_min)<greatest(paid_{a}_max,got_{b}_max) and paid_{a}_min is not null and got_{b}_min is not null"
+        # A pair of these two sets: one of each, and not all with one and the same. That one is the own side then and tells
+        # of it, but where both are own accounts each may have in its ledger only what it paid.
+        apart = " or ".join(f"(own or least(paid_{a}_min,got_{b}_min)<greatest(paid_{a}_max,got_{b}_max)) and paid_{a}_min is not null and got_{b}_min is not null"
                             for a, b in (("both", "any"), ("told", "word"), ("word", "told"), ("any", "both")))
         rows = db.execute(_BASE + f""", ends as ({ends}), told as (select * from ends
                 -- What an own account's ledger has, another's says again.
                 qualify not own or seen or not bool_or(seen) over (partition by party,currency,amount,turn)),
-            amounts as (select party,{least} from told group by party,currency,amount)
-            select any_value(p.label),count(*) over () from (select party,count(*) n from amounts where {apart} group by party) a
-                join (select distinct party,label from parties) p using(party) group by party,n order by n desc,party limit 3""",
+            amounts as (select party,bool_or(own) own,{least} from told group by party,currency,amount)
+            select p.label,count(*) over () from (select party,count(*) n from amounts where {apart} group by party) a
+                join (select party,min(label) label from parties group by party) p using(party) group by p.label order by sum(n) desc,p.label limit 3""",
                           [word, *params, word, *params]).fetchall()
         if not rows:
             return []

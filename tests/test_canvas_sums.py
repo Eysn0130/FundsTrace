@@ -707,6 +707,18 @@ def test_what_an_own_account_got_by_anothers_ledger_alone_is_told_of(client, mak
         case_database.release(cid)
 
 
+def test_two_own_accounts_that_each_have_only_what_they_paid(client, make_case):
+    cid = load(client, make_case, [(LIN, "2026-02-05 10:00:00", LIN, ZHOU, "500.00", "CNY"), (ZHOU, "2026-02-09 10:00:00", ZHOU, LIN, "500.00", "CNY")])
+    try:
+        for given in ({}, {"payer": "林合成", "payee": "周测试"}):
+            text = asker(cid)(by="同额往返", **given)
+            assert "没有同一本方账户一出一入" in text and "这里没有列出：周测试、林合成。" in text.replace("林合成、周测试", "周测试、林合成"), text
+        for name in ("林合成", "周测试"):
+            assert "有 1 对。" in asker(cid)(by="同额往返", party=name)
+    finally:
+        case_database.release(cid)
+
+
 def test_the_same_two_payments_in_two_places_are_marked(client, make_case):
     """Not settled to be one payment each, they stand as written, and that they may be the same is said."""
     from test_card_ledger_direction import _csv, _import
