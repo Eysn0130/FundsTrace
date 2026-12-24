@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v12).
+"""Ordinary statement structures read by rule (table-structure-reading-v13).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a

@@ -556,6 +556,8 @@ def flag_word(value, *, beside=None):
 
     beside: also what two words of one meaning or a code beside a word say; by default as the reading in force does."""
     from .table_import import _IN, _OUT
+    from .table_structure_reading import fixed_headings
+
     def plain(text):
         word = re.sub(r"\s+", "", text or "")
         return ("in" if word in _IN or word in FLAG_IN else "out" if word in _OUT or word in FLAG_OUT else None)
@@ -566,7 +568,6 @@ def flag_word(value, *, beside=None):
     if found and plain(found["main"]) and plain(found["main"]) == plain(found["note"]):
         return plain(found["main"])
     # 贷/收, 借/付: two words of one meaning, under a heading that asks for it.
-    from .table_structure_reading import fixed_headings
     if not (fixed_headings() if beside is None else beside):
         return None
     parts = {plain(part) for part in (value or "").split("/")} if "/" in (value or "") else ()
@@ -1272,7 +1273,7 @@ class _Ledgers:
         """Whether a row is a payment or a receipt that went through and takes nothing back. A code
         nobody explains, the same on every row of the book (00), tells none from another; 处理中 on this one does."""
         return (fact["sign"] in {"+", "-"} and not fact.get("reversal") and fact["status"] != "other"
-                and (not fact.get("doubt") or fact["doubt"] == "status" and self.one_code(_book(fact))))
+                and (fact.get("doubt") in {None, "unexplained"} or fact["doubt"] == "status" and self.one_code(_book(fact))))
 
     def one_code(self, book):
         if book not in self.codes:
@@ -1476,7 +1477,8 @@ def _column_majorities(facts, way=None):
 
 def _file_code(code):
     """Whether a flag is a number, or an I or O no pair explains."""
-    return bool(code) and (code.isdigit() or code in LETTERS)
+    from .table_structure_reading import exported_codes
+    return bool(code) and (code.isdigit() or code in LETTERS and exported_codes())
 
 
 def _code_meanings(facts, unlocated, proven):

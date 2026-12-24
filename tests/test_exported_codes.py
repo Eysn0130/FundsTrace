@@ -140,7 +140,8 @@ def test_a_foreign_amount_proves_no_yuan(heading):
     assert _money(_codes(("001", "10.00", "10.00"), ("156", "20.00", "20.00"), beside=heading)) == [("CNY", "20.00", "out")]
 
 
-@pytest.mark.parametrize("heading", ["美元折人民币金额", "外币折人民币金额", "折算人民币(USD)", "折合金额(美元)"])
+@pytest.mark.parametrize("heading", ["美元折人民币金额", "外币折人民币金额", "折算人民币(USD)", "折合金额(美元)",
+                                     "人民币入账金额", "入账金额(人民币)", "账户人民币金额", "人民币卡内金额", "人民币扣账金额"])
 def test_a_yuan_amount_naming_another_currency_still_denies_the_code(heading):
     assert _money(_codes(("001", "10.00", "72.00"), beside=heading)) == []
 
@@ -197,6 +198,47 @@ def test_a_list_of_codes_explains_them(notes):
 
 def test_a_remark_that_only_contains_the_letter_explains_nothing():
     assert not table_status.explains_codes(["中国A股", "A公司", "VISA 成功", "A座", "计划A已处理", "", None])
+
+
+@pytest.mark.parametrize("names,booked", [
+    (("001", "美元"), []), (("001", "美金户"), []), (("001", "人民币"), [("CNY", "10.00", "out")]),
+    # What the table shows the code to be holds for its rows without a name too, whatever other codes it writes.
+    (("001", "美元", "002", "人民币", "001", ""), None), (("01", "美元", "001", "人民币", "01", ""), None),
+    (("001", "美金户", "001", ""), [])])
+def test_a_currency_named_beside_the_code_is_what_it_means(names, booked):
+    rows = [[f"2024-01-{day:02d} 10:00:00", OWN, OTHER, "出", code, "10.00", "10.00", name]
+            for day, (code, name) in enumerate(zip(names[::2], names[1::2]), 3)]
+    plan = _read([*HEAD, "人民币金额", "币种名称"], *rows)
+    if booked is None:
+        assert {row["trade_time"].day for row in plan["rows"]} <= {4}
+        plan = _read([*HEAD, "币种名称"], *[[*row[:6], row[7]] for row in rows])
+        assert {row["trade_time"].day for row in plan["rows"]} <= {4}
+    else:
+        assert _money(plan) == booked
+
+
+def test_a_row_whose_balance_did_not_move_is_held_whatever_its_status_code():
+    rows = [["2024-01-03 10:00:00", OWN, OTHER, "进", "人民币", "100.00", "100.00", "A"],
+            ["2024-01-04 10:00:00", OWN, OTHER, "出", "人民币", "20.00", "100.00", "I"],
+            ["2024-01-05 10:00:00", OWN, OTHER, "出", "人民币", "10.00", "90.00", "A"]]
+    plan = _read([*HEAD, "余额", "交易状态"], *rows)
+    assert _held(plan) == [(3, "unknown_status")] and _asked(plan) == [3]
+    assert _money(plan) == [("CNY", "100.00", "in"), ("CNY", "10.00", "out")]
+
+
+def test_the_version_before_reads_as_it_did():
+    two = _read([*HEAD, "对方账号"], ["2024-01-03 10:00:00", OWN, OTHER, "出", "人民币", "10.00", "20010000000000000034"], version=12)
+    assert _money(two) == [("CNY", "10.00", "out")]
+    code = _read([*HEAD, "币种名称"], ["2024-01-03 10:00:00", OWN, OTHER, "出", "001", "10.00", "人民币"], version=12)
+    assert _money(code) == [("CNY", "10.00", "out")]
+    letters = [["2024-01-03 10:00:00", OWN, OTHER, "I", "人民币", "100.00", "100.00"], ["2024-01-04 10:00:00", OWN, OTHER, "O", "人民币", "30.00", "70.00"]]
+    assert _money(_read([*HEAD, "余额"], *letters, version=12)) == [("CNY", "30.00", "out")]
+
+
+def test_an_opening_bank_beside_the_payee_is_kept():
+    head = ["账号", "交易时间", "借贷标志", "交易金额", "收款人账号", "收款人名称", "对方开户行"]
+    [row] = _read(head, [OWN, "2024-01-03 10:00:00", "借", "10.00", OTHER, "甲", "合成行"])["rows"]
+    assert (row["payee_account"], row["payee_bank"]) == (OTHER, "合成行")
 
 
 def test_an_earlier_version_reads_none_of_these():
