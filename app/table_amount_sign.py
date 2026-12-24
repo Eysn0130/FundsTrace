@@ -377,8 +377,8 @@ BOOK_REASON = "收付标志与本账户余额变动相反，原表不足以认�
 # The flags stand and count, but the account material disagrees with the
 # postings, or with another material, about what this balance is.
 DOUBT_REASON = "收付标志与本账户余额变动相反，账户资料又与流水或另一份资料不符，已按收付标志计入"
-SIGN_DOUBT_REASON = "账户资料写明是信用卡等欠款账，金额正负号与余额却按存款写法，已按正负号计入"
-NOTATION_DOUBT_REASON = "信用卡账的正负号按通行写法或余额计入，没有别的依据印证，或与摘要相反"
+SIGN_DOUBT_REASON = "账户资料写明是信用卡等欠款账，或两份资料说法不同，金额正负号与余额却都像存款写法，已按正负号计入"
+NOTATION_DOUBT_REASON = "欠款账的正负号怎样表示收付没有足够依据印证，或与摘要相反，已按现有依据计入"
 # Spending lowers money held and raises money owed (a card, a loan). Interest
 # raises both, but only a deposit pays under one percent a year. Wages say
 # nothing (an employer pays them), nor does 服务费 (a shop receives it).
@@ -1674,10 +1674,18 @@ def _said(fact):
     return None if fact.get("reversal") else fact.get("action")
 
 
-def _against_words(pairs):
-    """Whether the words of (direction read, direction said) say the opposite more often than the same."""
+def _spoken_for(pairs):
+    """How many more of (direction read, direction said) the words agree with than deny."""
     said = [read == word for read, word in pairs if read and word]
-    return said.count(False) > said.count(True)
+    return said.count(True) - said.count(False)
+
+
+def _shown_plus(shown):
+    """What the balances of a book show a plus to mean, five rows for one against at least, else None."""
+    if not shown:
+        return None
+    most, count = shown.most_common(1)[0]
+    return most if (sum(shown.values()) - count) * 5 <= count else None
 
 
 def _card_notation(facts, paired, chain, below, unread):
@@ -1693,7 +1701,8 @@ def _card_notation(facts, paired, chain, below, unread):
     Another reading stays open (a positive balance that a purchase lowers may be
     what the card has left to spend, a negative one that it raises money paid in
     advance): where the words speak against it more often than for it, the whole
-    book waits, and is not in the result; where there are no words, it asks.
+    book waits, and is not in the result; where they do not speak for it, it
+    asks.
     """
     books = defaultdict(list)
     for fact in facts:
@@ -1705,23 +1714,25 @@ def _card_notation(facts, paired, chain, below, unread):
         plus, reason = None, None
         shown = Counter(direction if fact["sign"] == "+" else _turned(direction)
                         for fact in members if (direction := found[fact["row"]]))
-        if any(fact["sign"] == "-" for fact in members):
-            if shown:
-                most, count = shown.most_common(1)[0]
-                plus = most if (sum(shown.values()) - count) * 5 <= count else None
-            elif book not in unread:
-                plus = "out"
+        signed = any(fact["sign"] == "-" for fact in members)
+        if signed:
+            plus = _shown_plus(shown) if shown else None if book in unread else "out"
         read = [((plus if fact["sign"] == "+" else _turned(plus)) if plus else found[fact["row"]], _said(fact))
                 for fact in members]
-        usual = shown and plus == "out"
-        if _against_words(read):
+        # A plus that is all a book writes and lowers its balances is a repayment, or what is left to spend.
+        usual, spoken = shown and (plus or shown.most_common(1)[0][0]) == "out" and bool(plus or not signed), _spoken_for(read)
+        if spoken < 0:
             if not usual or len({fact["balance"].startswith("-") for fact in members if _nonzero(fact)}) > 1:
                 continue
             reason = NOTATION_DOUBT_REASON
-        elif plus and not usual and not any(word for _, word in read):
+        elif not spoken and not usual:
             reason = NOTATION_DOUBT_REASON
         notation[book] = plus, reason
     return notation
+
+
+def _undirected(fact):
+    return ("question", "negative_amount" if fact["sign"] == "-" else "missing_direction")
 
 
 def _card_outcome(fact, chain, notation):
@@ -1730,20 +1741,21 @@ def _card_outcome(fact, chain, notation):
     if plus:
         written = plus if fact["sign"] == "+" else _turned(plus)
         basis = CARD_BASIS if plus == "out" else SIGN_BASIS
-        return (("direction", written, basis, True, reason) if reason else
-                ("direction", written, basis, bool(direction and direction != written)))
+        return ("direction", written, basis, bool(direction and direction != written), *([reason] if reason else []))
     if notation and direction:
-        return ("direction", direction, basis)
-    return ("question", "negative_amount" if fact["sign"] == "-" else "missing_direction")
+        return ("direction", direction, basis, *([False, reason] if reason else []))
+    return _undirected(fact)
 
 
 def _doubted_signs(facts, paired, proven, below, unread):
-    """{(path, row): a reason to ask, or None to wait} of the signed rows only the account material calls a debt's.
+    """{(path, row): outcome} of the signed rows only the account material calls a debt's, where a doubt is left.
 
-    They read as a deposit's: plus is received. Three rows or more whose
-    balances run the same way count, and ask: a debt would run so with the signs
-    turned. So do rows with neither a balance nor a word to go by. Where the
-    words say the opposite more often, the book waits.
+    They read as a deposit's, plus is received, unless a debt written below zero
+    shows its own notation; rows and balances at odds make the book wait. Three
+    rows or more whose positive balances run the same way as their signs count,
+    and ask: a debt would run so with the signs turned. So do rows with neither
+    a balance nor a word to go by, or only balances that turn their signs. Where the words deny the reading more often
+    than not, the book waits.
     """
     books = defaultdict(list)
     for fact in facts:
@@ -1752,14 +1764,29 @@ def _doubted_signs(facts, paired, proven, below, unread):
             books[_book(fact)].append(fact)
     doubted = {}
     for book, rows in books.items():
-        moved = [(fact, movement) for fact in rows if (movement := proven.get((fact["path"], fact["row"])))]
-        alike = sum((movement > 0) == (fact["sign"] == "+") for fact, movement in moved)
-        if _against_words((_chain_in_book(fact, proven, below, unread)[0] or _read(fact, {}), _said(fact)) for fact in rows):
-            doubted.update(((fact["path"], fact["row"]), None) for fact in rows)
-        elif book in unread and alike >= 3:
-            doubted.update(((fact["path"], fact["row"]), SIGN_DOUBT_REASON) for fact in rows)
-        elif not moved and not any(map(_said, rows)):
-            doubted.update(((fact["path"], fact["row"]), NOTATION_DOUBT_REASON) for fact in rows)
+        found = {fact["row"]: _chain_in_book(fact, proven, below, unread)[0] for fact in rows}
+        signed = any(fact["sign"] == "-" for fact in rows)
+        plus, reason = "in", None
+        if signed and any(found.values()):
+            plus = _shown_plus(Counter(direction if fact["sign"] == "+" else _turned(direction)
+                                       for fact in rows if (direction := found[fact["row"]])))
+        read = {fact["row"]: (plus and (plus if fact["sign"] == "+" else _turned(plus))) if signed else
+                found[fact["row"]] or _read(fact, {}) for fact in rows}
+        spoken = _spoken_for((read[fact["row"]], _said(fact)) for fact in rows)
+        if spoken < 0 or not plus:
+            doubted.update(((fact["path"], fact["row"]), _undirected(fact)) for fact in rows)
+            continue
+        movements = [(proven.get((fact["path"], fact["row"])), fact["sign"]) for fact in rows]
+        if book in unread and sum(bool(moved) and (moved > 0) == (sign == "+") for moved, sign in movements) >= 3:
+            reason = SIGN_DOUBT_REASON
+        elif not spoken and (plus == "out" or not any(moved for moved, _ in movements)):
+            reason = NOTATION_DOUBT_REASON
+        if signed and (reason or plus == "out"):
+            for fact in rows:
+                direction = found[fact["row"]]
+                doubted[fact["path"], fact["row"]] = (
+                    "direction", read[fact["row"]], CARD_BASIS if plus == "out" else SIGN_BASIS,
+                    bool(direction and direction != read[fact["row"]]), *([reason] if reason else []))
     return doubted
 
 
@@ -1934,14 +1961,13 @@ def decide(facts, unlocated):
                 status, written, written_basis = DECIDED, "in", SIGN_BASIS
             else:
                 written_basis = fact["basis"]
-            if key in doubted and not doubted[key]:
-                outcomes[key] = ("question", "negative_amount" if fact["sign"] == "-" else "missing_direction")
+            if key in doubted:
+                outcomes[key] = doubted[key]
             elif status == DECIDED and fact["basis"] == WITNESS_BASIS and _book(fact) in unread:
                 outcomes[key] = ("question", "missing_direction")  # Only the balances said so.
             elif status == DECIDED:
                 # D4 item 6: a written direction stands but where flagged_books reads its ledger by the balances.
-                outcomes[key] = (("direction", written, written_basis, True, doubted[key]) if key in doubted else
-                                 ("direction", written, written_basis, bool(direction and direction != written)))
+                outcomes[key] = ("direction", written, written_basis, bool(direction and direction != written))
             elif direction and direction in fact["candidates"]:
                 outcomes[key] = ("direction", direction, basis)
             else:
@@ -1955,7 +1981,7 @@ def decide(facts, unlocated):
         for key, outcome in outcomes.items():
             fact = by_key[key]
             if (outcome[0] == "direction" and fact["status"] == DECIDED and fact["direction"] == outcome[1]
-                    and fact["basis"] == outcome[2] and not (len(outcome) > 3 and outcome[3])):
+                    and fact["basis"] == outcome[2] and not any(outcome[3:])):
                 continue
             if outcome[0] == "question" and fact["status"] != DECIDED and fact["reason"] == outcome[1]:
                 continue

@@ -285,7 +285,9 @@ def test_a_debt_written_below_zero_or_without_a_balance_counts_as_written(client
     headers = HEADERS if flagged else [name for name in HEADERS if name != "收付标志"]
     view, _ = _import(client, case_id, "flags.csv", _csv(headers, rows if flagged else _signed(rows)))
     assert _money_flows(client, case_id) == sorted(_flows(A, SHOPPING))
-    assert not _questions(_records(client, case_id, view))
+    # A card's signs with neither a balance nor a word to show what they mean count, and ask.
+    alone = kind and not flagged and balance == "none"
+    assert len(_questions(_records(client, case_id, view))) == (len(SHOPPING) if alone else 0)
 
 
 def test_signs_that_run_with_a_positive_balance_on_a_card_count_as_written_and_ask(client, make_case):
@@ -413,3 +415,32 @@ def test_an_unflagged_purchase_taken_back_pairs(client, make_case):
     headers = [name for name in HEADERS if name != "收付标志"]
     _import(client, case_id, "flags.csv", _csv(headers, _signed(_book(A, movements, owed=True))))
     assert _money_flows(client, case_id) == sorted(_flows(A, SHOPPING))
+
+
+@pytest.mark.parametrize("kinds", [("信用卡",), ("信用卡", "借记卡")])
+@pytest.mark.parametrize("word", ["还款", "转账"])
+def test_a_debt_below_zero_shows_its_own_signs(client, make_case, kinds, word):
+    """Repaying 20 of a debt written −175.00 leaves −155.00, beside −20.00: here a minus is money received."""
+    case_id = make_case("SYN kinds own signs")
+    for index, kind in enumerate(kinds):
+        _import(client, case_id, f"账户信息{index}.csv", _csv(MATERIAL, _material((A, CARD_A, kind))))
+    movements = [("out", "75.00", "消费"), ("in", "20.00", word), ("in", "30.00", word), ("in", "15.00", word),
+                 ("out", "5.00", "消费"), ("in", "10.00", word)]
+    turned = [[*row[:3], row[3] if row[4] == "出" else "-" + row[3], *row[5:]] for row in _below(_book(A, movements, owed=True))]
+    headers = [name for name in HEADERS if name != "收付标志"]
+    view, _ = _import(client, case_id, "flags.csv", _csv(headers, turned))
+    assert _money_flows(client, case_id) == sorted(_flows(A, movements))
+    assert not _questions(_records(client, case_id, view))
+
+
+def test_signs_and_balances_at_odds_wait_on_a_card(client, make_case):
+    """Below zero, half the rows show a plus is a payment and half that it is a receipt."""
+    case_id = make_case("SYN kinds odds")
+    _import(client, case_id, "账户信息.csv", _csv(MATERIAL, _material((A, CARD_A, "信用卡"))))
+    rows = _signed(_below(_book(A, SHOPPING, owed=True)))
+    for row in rows[3:]:
+        row[3] = row[3].removeprefix("-") if row[3].startswith("-") else "-" + row[3]
+    headers = [name for name in HEADERS if name != "收付标志"]
+    view, _ = _import(client, case_id, "flags.csv", _csv(headers, rows))
+    assert _money_flows(client, case_id) == []
+    assert len(_questions(_records(client, case_id, view))) == len(SHOPPING)
