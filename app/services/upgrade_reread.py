@@ -123,9 +123,10 @@ from .cases import ServiceError
 #  26  amount-sign-reading-v4: a negative beside a written flag is read by its
 #      balances and its own ledger's usage, and an own ledger whose flags all
 #      stand against its balances by the balances.
-#  27  amount-sign-reading-v5: two rows with one number and opposite directions
-#      are a reversal only where wording, a minus or the balances say so;
-#      the others count again.
+#  27  amount-sign-reading-v5: a row is a reversal where its summary, remark,
+#      kind or mark column says 冲正, 撤销, 冲销 or 抹账 and nowhere else; rows
+#      left out for one number, a minus or their balances count again, and so
+#      do remittances returned (退汇).
 #  28  table-structure-reading-v9 (F81): the own number stated above the header
 #      is read whole (written in groups, beside a name, with a currency); a part
 #      of a number, or one of several, is never registered as the own account.
@@ -156,6 +157,12 @@ from .cases import ServiceError
 #      whose balance is proved not to move is settled without its direction or status.
 #      A broken posting's remark holds no table; (人民币) or (CNY) in a heading names a currency, no unit.
 #      A blank unit cell is yuan where its column writes nothing or yuan, and waits where it writes another unit.
+#      amount-sign-reading-v7, posting-statement-reading-v3: a cell of a transaction
+#      gives its own row's value in its own column and states nothing of the table
+#      (currency, unit, sign, receipt, posting); only a status or outcome column
+#      withholds its row, and only by a failure it records that no other one of its row
+#      contradicts with a success (the balances settle those); a refund counts, a
+#      reversal without its original counts, a hold is told by the balances.
 #  38  table-structure-reading-v12 (F86): a known date column and the one column of clocks beside it make one time,
 #      a placeholder there leaving the row its date; a CSV that names all of a ledger but its amount or its time
 #      keeps its heading row and is asked about, instead of being kept as source rows only.
@@ -167,7 +174,7 @@ REREAD_GENERATION = 38
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {38: "a6eef3244d9d245f80c15b21fb154afd"}
+READINGS_PINNED = {38: "65fc9d80b95f7b3ed400d3361c6ec0b3"}
 
 
 def readings_digest():

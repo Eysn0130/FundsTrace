@@ -193,17 +193,15 @@ def test_a_total_that_may_be_a_payment_holds_nothing_where_the_heading_states_th
     assert amounts(raw)[:3] == ["30.00", "50.00", "10.00"]
 
 
-# Review of 47856e62: what is neither a posting nor a line of its own scales nothing and holds the table for a question.
+# Review of 47856e62: a broken posting scales nothing, and by the ruling of 2026-12-24 holds nothing either.
 @pytest.mark.parametrize("time,amount", [("", "-10.00"), ("同上", "-10.00"), ("2026-07-03 10:00:00", ""), ("2026-07-03", "未知"), ("", "")])
 @pytest.mark.parametrize("note", TABLE_NOTES)
 def test_a_broken_line_of_a_personal_statement_never_scales_the_others(time, amount, note):
     raw = "\n".join(("账号：6217000000000001001", "交易时间,交易金额,余额,对方账号,对方户名,摘要,备注", "2026-07-01 10:00:00,-30.00,170.00,,,取现,",
                      "2026-07-02 10:00:00,-50.00,120.00,,,取现,", f"{time},{amount},110.00,,,取现,{note}", "")).encode()
     plan = table_import.parse(raw, suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE, _structure_reading=True, _amount_sign=True)
-    assert plan["rows"] == []
-    # The reason names the very line, and the unit is asked.
-    assert any("R5C7" in str(record["details"]) for record in plan["records"] if record["source_row"] == 3)
-    assert [(item["field"], item["reason_code"]) for item in plan["documents"][0][table_import.COLUMN_QUESTIONS]] == [("amount", "unknown_unit")]
+    assert [str(row["amount"]) for row in plan["rows"]][:2] == ["30.00", "50.00"]
+    assert not any(record["reason_code"] == "unknown_unit" for record in plan["records"])
 
 
 @pytest.mark.parametrize("line", ["2026-08-01 12:00:00,,,,,共4笔,,,,", "2026-08-01,,,,,共4笔,,CNY,,", "2026-08-01,,,,,4,,NULL,,", "2026-08-01,,,,,4,,,,"])
@@ -221,10 +219,54 @@ def test_only_a_unit_written_for_the_amounts_themselves_settles_an_unclear_line(
     assert [str(row["amount"]) for row in plan["rows"]] == (["30.00", "50.00"] if booked else [])
 
 
-@pytest.mark.parametrize("place", [0, 5, 10])
+@pytest.mark.parametrize("place", [0, 5])
 def test_a_line_of_its_own_speaks_for_the_table(place):
     line = ",".join("本表金额以万元列示" if index == place else "" for index in range(11))
     assert amounts(ledger(line)) in (["300000.00", "500000.00", "100000.00"], [])
+
+
+REMARK = "," * 10 + "本表金额以万元列示"
+PLAIN = ["30.00", "50.00", "10.00"]
+
+
+@pytest.mark.parametrize("above", [
+    (), ("," * 10 + "合同第三期款项",), (REMARK, REMARK), (",,,合成乙有限,,,,,,,",), ("," * 10,), ("第1页 共2页" + "," * 10,),
+    ("打印日期：2026-07-31" + "," * 10,), (",,本页合计,,,80.00,,,,,",), (WITH_BALANCE,)])
+def test_a_remark_on_a_line_of_its_own_scales_nothing(above):
+    """Both reviews of PR 513, and main: a remark wrapped onto a line of its own multiplied every amount by ten
+    thousand, also in two lines and more, over a page, a total or the heading printed again."""
+    header, first, second, third, *rest = ledger().decode().splitlines()
+    for rows in ((first, second, *above, REMARK, third), (first, second, third, *above, REMARK), (*above, REMARK, first, second, third)):
+        assert amounts("\n".join((header, *rows, *rest, "")).encode()) == PLAIN
+
+
+def test_a_remark_in_the_first_column_scales_nothing_on_a_line_of_its_own():
+    def turned(line):
+        *cells, note = line.split(",")
+        return ",".join((note, *cells))
+    header, first, second, third, *rest = map(turned, ledger().decode().splitlines())
+    lone = turned(REMARK)
+    for rows in ((first, second, third, lone), (first, lone, second, third), (first, turned("," * 10 + "合同第三期款项"), lone, second, third),
+                 (first, "," * 10, lone, second, third)):
+        assert amounts("\n".join((header, *rows, *rest, "")).encode()) == PLAIN
+
+
+@pytest.mark.parametrize("words", ["单位：万元", "金额单位：万元", "本表金额单位为万元", "本表金额以万元列示"])
+def test_a_unit_below_the_table_outside_its_remarks_is_asked_wherever_it_stands(words):
+    """Second review of PR 513: written under 收付标志 or another bank column, the unit was passed over and ten
+    thousand yuan booked as one."""
+    header, *rows = ledger().decode().splitlines()
+    for column in range(1, 9):
+        for time in ("", "2026-08-01", "2026-07-01至2026-07-31"):
+            line = ",".join(words if index == column else time if not index else "" for index in range(11))
+            assert not set(PLAIN) & set(amounts("\n".join((header, *rows, line, "")).encode())), (column, time)
+
+
+@pytest.mark.parametrize("line", ["注：单位万元", "注:本表金额单位为万元", "说明：金额以万元列示"])
+def test_a_footnote_mark_before_a_unit_hides_none_of_it(line):
+    header, *rows = ledger().decode().splitlines()
+    for lines in ((line, header, *rows), (header, *rows, line)):
+        assert not {"30.00", "50.00", "10.00"} & set(amounts("\n".join((*lines, "")).encode()))
 
 
 # Review of eb79e5ba: a formula is read by the result the workbook stored.
