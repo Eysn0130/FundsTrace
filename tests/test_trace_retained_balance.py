@@ -886,3 +886,44 @@ def test_a_file_with_a_zone_apart_decides_the_steps_of_the_ledger_again(client, 
     client.delete(f"/api/batches/{far['batch_id']}", params={"case_id": cid}).raise_for_status()
     settled(client, cid)
     assert set(graph(client, cid)["tracked_ids"]) == {int(anchor), paid} and not graph(client, cid)["trace_pending"]
+
+
+def _zone_apart(raw, zone):
+    return "".join(f"{line},{zone if index else '时区'}\n" for index, line in enumerate(raw.decode().splitlines())).encode()
+
+
+_PLAIN = [("2026-05-19 07:00:00", E, "出", "1.00", "99.00"), ("2026-05-19 10:00:00", B, "进", "100.00", "199.00"),
+          ("2026-05-19 12:00:00", C, "出", "100.00", "99.00"), ("2026-05-19 13:00:00", E, "出", "1.00", "98.00")]
+
+
+@pytest.mark.parametrize("zone", [False, True])
+def test_another_ledger_with_a_zone_apart_bars_or_starts_no_step(client, make_case, zone):
+    """D's ledger, of +05:50, received from A inside the window; B's paid A, who keeps no ledger, after A paid D."""
+    wrap = (lambda raw: _zone_apart(raw, "+05:50")) if zone else (lambda raw: raw)
+    barred, started = make_case("SYN zone apart bars"), make_case("SYN zone apart starts")
+    imported(client, barred, _dated_book(*_PLAIN), "a.csv")
+    imported(client, barred, wrap(statement(D, ("2026-05-19 08:20:00", A, "进", "55.00"))), "d.csv")
+    imported(client, started, wrap(statement(B, ("2026-05-19 08:20:00", A, "出", "100.00"))), "b.csv")
+    rows = [("2026-05-18 08:00:00", A, E, "3.00"), ("2026-05-19 09:00:00", A, D, "100.00"), ("2026-05-20 09:00:00", E, A, "7.00")]
+    imported(client, started, ("交易时间,付款账号,收款账号,交易金额,币种\n" + "".join(f"{at},{out},{into},{much},CNY\n" for at, out, into, much in rows)).encode(), "two.csv")
+    for cid in (barred, started):
+        client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+        rule = trace(client, cid, int(rows_by(client, cid)[B, A, "100.00"]))["decision"]["rule"]
+        assert rule == ("order_unknown" if zone else "exact_amount")
+
+
+def test_an_archive_with_something_else_in_it_is_traced(client, make_case):
+    import io
+    import zipfile
+    cid, data = make_case("SYN attachment"), io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("a.csv", _dated_book(*_PLAIN))
+        archive.writestr("letter.bin", b"\x00\x01synthetic")
+    imported(client, cid, data.getvalue(), "a.zip")
+    [row] = db.q("select id,self_account from effective_flows where case_id=? and payee_account=self_account", [cid])
+    client.post("/api/main-accounts", json={"case_id": cid, "account": row["self_account"]}).raise_for_status()
+    response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [row["id"]], "direction": "target", "x": 5})
+    assert response.status_code == 200, response.text
+    imported(client, cid, statement(D, ("2026-03-01 08:00:00", E, "进", "7.00")), "d.csv")
+    settled(client, cid)
+    assert not graph(client, cid)["trace_stale"] and len(graph(client, cid)["tracked_ids"]) == 2
