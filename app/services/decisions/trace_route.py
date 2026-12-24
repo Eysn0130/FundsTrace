@@ -21,7 +21,7 @@ from ... import event_resolution, scoped_flows, source_ledger, table_financial, 
 from ...table_mapping import ACCOUNT_CARD_FIELDS
 from .. import import_column_decision, import_report, trace_group_evidence, trace_review, tracing
 from ..cases import ServiceError
-from . import card_queue, claims, counterparty_numbers, evidence_trace, import_queue, investigate, pair_assessed, registry
+from . import card_queue, claims, counterparty_numbers, evidence_trace, import_queue, investigate, pair_assessed, pair_books, registry
 
 
 POLICY = "trace-balance-route-v1"
@@ -423,9 +423,12 @@ def _recorded_elsewhere(case_id, ids):
         return False
     # One book: its rows share the account and its numbers.
     own = counterparty_numbers.own_numbers(case_id, SimpleNamespace(id=near[0]["mine"]))
+    # Only the rivals' own numbers are looked up: the names of every ledger are not needed for one step.
+    names = pair_books.holder_names(case_id, {row[close + "_account"] for row, close, *_ in rivals} - {None, ""})
+    read = SimpleNamespace(case=SimpleNamespace(names=names))
     return not all(named and all(counterparty_numbers.excludes_own(row[key], own)
                                  for key in (close + "_account", "raw_" + close + "_account"))
-                   for named, (row, close, *_) in zip(pair_assessed._naming_others(case_id, rivals), rivals))
+                   for named, (row, close, *_) in zip(pair_assessed._naming_others(read, rivals), rivals))
 
 
 def _book(case_id, revision, rows, locators):

@@ -39,10 +39,16 @@ describe('decimal presentation', () => {
 });
 
 describe('timestamp presentation', () => {
-  it('labels UTC operational timestamps without applying the browser timezone', () => {
-    expect(displayOperationalTime('2026-10-15T04:30:00Z')).toBe('2026-10-15 04:30:00 UTC');
-    expect(displayOperationalTime('2026-10-15T04:30:00.123456Z')).toBe('2026-10-15 04:30:00 UTC');
-    expect(displayOperationalTime('2026-11-14T09:10:00.123456+00:00')).toBe('2026-11-14 09:10:00 UTC');
+  it('shows UTC operational timestamps in this computer\'s time zone, to the second', () => {
+    const zone = process.env.TZ;
+    try {
+      process.env.TZ = 'Asia/Shanghai';
+      expect(displayOperationalTime('2026-10-15T04:30:00Z')).toBe('2026-10-15 12:30:00');
+      expect(displayOperationalTime('2026-10-15T04:30:00.123456Z')).toBe('2026-10-15 12:30:00');
+      expect(displayOperationalTime('2026-11-14T19:10:00.123456+00:00')).toBe('2026-11-15 03:10:00');
+      process.env.TZ = 'America/New_York';
+      expect(displayOperationalTime('2026-10-15T04:30:00Z')).toBe('2026-10-15 00:30:00');
+    } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; }
   });
 
   it('does not assign a timezone to legacy naive times or change transaction presentation', () => {

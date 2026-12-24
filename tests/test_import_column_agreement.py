@@ -215,6 +215,7 @@ def test_remapping_an_agreed_column_withdraws_it_for_the_same_heading_row(client
     assert import_agreement.withdrawn(decision["header_sha256"], "direction", 3)
 
 
-def test_the_three_vote_switch_is_gone():
-    for name in ("AUTO_FIELDS", "NEVER_BY_VOTES", "opened", "switch", "refusal"):
+def test_only_the_calibration_table_opens_a_column():
+    """Neither the three-vote switch nor a measurement kept for the summary column alone."""
+    for name in ("AUTO_FIELDS", "NEVER_BY_VOTES", "opened", "switch", "refusal", "SUMMARY_MEASUREMENT"):
         assert not hasattr(import_agreement, name), name

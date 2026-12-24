@@ -709,9 +709,18 @@ def decorate_edges(case_id, edges):
     for edge in edges:
         edge.pop("event_summary", None)
         selected.update(map(str, edge.get("ids", [])))
-    if not selected or not db.q_raw("select 1 from event_state where case_id=?", [case_id]):
-        return edges
-    ids, by_id = list(selected), {}
+    entries = edge_entries(case_id, selected)
+    if entries is not None:
+        for edge in edges:
+            decorate_edge(edge, entries)
+    return edges
+
+
+def edge_entries(case_id, flow_ids):
+    """What decorate_edge reads of these records, keyed by ID as text; None where the case has no event state."""
+    ids, by_id = list(flow_ids), {}
+    if not ids or not db.q_raw("select 1 from event_state where case_id=?", [case_id]):
+        return None
     for offset in range(0, len(ids), 4096):
         batch = ids[offset:offset + 4096]
         rows = db.q_raw("""select f.id,m.status,e.event_id,e.payer_account,e.payee_account,e.currency,e.amount
@@ -719,28 +728,31 @@ def decorate_edges(case_id, edges):
             left join resolved_events e on e.case_id=m.case_id and e.event_id=m.event_id
             where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, batch])
         by_id.update((str(row["id"]), row) for row in rows)
+    return by_id
+
+
+def decorate_edge(edge, entries):
+    """One edge's confirmed-event totals, from its records in ``entries`` (edge_entries)."""
+    rows = [entries[flow_id] for flow_id in set(map(str, edge.get("ids", []))) if flow_id in entries]
+    if not any(row["status"] is not None for row in rows):
+        return
+    events, confirmed, conflicted = {}, 0, 0
+    for row in rows:
+        if (row["status"] == "confirmed" and row["event_id"] is not None
+                and (row["payer_account"], row["payee_account"]) == (edge["source"], edge["target"])):
+            events[row["event_id"]] = row
+            confirmed += 1
+        elif row["status"] == "conflict":
+            conflicted += 1
+    totals = defaultdict(lambda: Decimal(0))
     with localcontext() as context:
         context.prec = 50
-        for edge in edges:
-            rows = [by_id[flow_id] for flow_id in set(map(str, edge.get("ids", []))) if flow_id in by_id]
-            if not any(row["status"] is not None for row in rows):
-                continue
-            events, confirmed, conflicted = {}, 0, 0
-            for row in rows:
-                if (row["status"] == "confirmed" and row["event_id"] is not None
-                        and (row["payer_account"], row["payee_account"]) == (edge["source"], edge["target"])):
-                    events[row["event_id"]] = row
-                    confirmed += 1
-                elif row["status"] == "conflict":
-                    conflicted += 1
-            totals = defaultdict(lambda: Decimal(0))
-            for event in events.values():
-                totals[event["currency"]] += event["amount"]
-            edge["event_summary"] = {"confirmed_events": len(events), "confirmed_entries": confirmed,
-                "conflict_entries": conflicted, "unknown_entries": len(rows) - confirmed - conflicted,
-                "confirmed_amount_totals": [{"currency": currency, "amount": format(amount, ".2f")}
-                                            for currency, amount in sorted(totals.items())]}
-    return edges
+        for event in events.values():
+            totals[event["currency"]] += event["amount"]
+    edge["event_summary"] = {"confirmed_events": len(events), "confirmed_entries": confirmed,
+        "conflict_entries": conflicted, "unknown_entries": len(rows) - confirmed - conflicted,
+        "confirmed_amount_totals": [{"currency": currency, "amount": format(amount, ".2f")}
+                                    for currency, amount in sorted(totals.items())]}
 
 
 def ledger_metadata(case_id, flow_ids):
