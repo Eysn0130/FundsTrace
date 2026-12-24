@@ -774,7 +774,7 @@ def owed_ledgers(case_id, *, account_claims=None, same_side=None):
     card or other liability ledger (``source_book_kind``), and every record of the ledger, from all its sources and
     in the order of the written times, joins the next when a payment out raises the balance and a receipt lowers it.
     The name alone proves nothing (many such books write the balance as money held, a debt being negative), nor do
-    the balances alone: a gap, a record without a time, balance or direction, or a balance a statement says is no
+    the balances alone: a ledger that joins as money held too, a gap, a record without a time, balance or direction, or a balance a statement says is no
     book balance leaves the ledger out, and it is read as before."""
     from . import db
     named = {(row["account"], row["currency"]) for row in db.q_raw(f"""with marked as (
@@ -796,11 +796,14 @@ def owed_ledgers(case_id, *, account_claims=None, same_side=None):
         if key in undated or not 2 <= len(rows) <= REBUILT_ROWS or any(
                 row["balance"] is None or len(_moves(row)) > 1 or row["id"] in withheld for row in rows):
             return False
-        ledger = ledger_sequences.rebuild(
-            (ledger_sequences.Row(row["id"], *reach(row), _moves(row), Decimal(row["balance"])) for row in rows),
-            liability=True)
-        return len(ledger.stretches) == 1 and all(
-            proof.stretch is not None and proof.same_as is None for proof in ledger.proofs.values())
+        posted = [ledger_sequences.Row(row["id"], *reach(row), _moves(row), Decimal(row["balance"])) for row in rows]
+
+        def joins(liability):
+            ledger = ledger_sequences.rebuild(posted, liability=liability)
+            return len(ledger.stretches) == 1 and all(
+                proof.stretch is not None and proof.same_as is None for proof in ledger.proofs.values())
+        # Records of one moment may join either way round: such a ledger tells nothing of its writing.
+        return joins(True) and not joins(False)
 
     return frozenset(key for key in named if owed(key))
 

@@ -11,7 +11,7 @@ from decimal import Decimal
 
 import pytest
 
-from app import balance_chain, mirror_pairs
+from app import balance_chain, db, mirror_pairs
 from test_card_ledger_direction import _csv
 from test_cross_source_support import register
 
@@ -98,6 +98,22 @@ def test_a_repayment_written_in_both_books_counts_once(client, make_case, seed):
         case_id, *counted = _counted(client, make_case, savings, _table(CARD, card, owed=owed, signed=signed, title=title))
         assert tuple(counted) == _expected(savings, card), owed
         assert balance_chain.owed_ledgers(case_id) == ({(CARD, "CNY")} if owed else set())
+        # Each repayment met its own row of the other book, not another of its amount.
+        when = {row["id"]: row["trade_time"] for row in db.q_raw("select id,trade_time from flows where case_id=?", [case_id])}
+        assert {tuple(sorted((when[row["kept_id"]], when[row["flow_id"]]))) for row in db.q_raw(
+            "select kept_id,flow_id from mirror_pairs where case_id=? and flow_id<>kept_id", [case_id])} == set(zip(
+                [row[0] for row in savings if row[3] == CARD], [row[0] for row in card if row[4] == REPAID]))
+
+
+def test_a_book_that_joins_both_ways_names_no_writing(client, make_case):
+    """Money held: -500, 0, -250. As a debt the two rows of one second join in the other order: 0, -500, -250."""
+    start = datetime(2026, 1, 10, 10)
+    card = [[start, "进", Decimal(500), OTHER, "退款"], [start, "进", Decimal(500), OTHER, "退款"],
+            [start + timedelta(days=1), "出", Decimal(250), SHOP, "消费"]]
+    case_id = make_case("两种写法都接得上")
+    register(client, case_id, ("card.csv", _table(CARD, card, opening=-1000, title="信用卡账单（合成）")))
+    assert client.get("/api/stats", params={"case_id": case_id}).json()["flows"] == 3
+    assert balance_chain.owed_ledgers(case_id) == frozenset()
 
 
 @pytest.mark.parametrize("broken", ["a row is missing", "two writings", "no such name"])
