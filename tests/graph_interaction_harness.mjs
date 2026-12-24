@@ -2440,6 +2440,17 @@ function layoutFailureScene(kind='dagre',options={}) {
   return{...f,workers,tasks,kernel,geometry,calculate,begin,quiet};
 }
 
+test('the layout knows which line shape carries the amounts, and a new shape is first spaced in its own direction',async()=>{
+  const f=layoutFailureScene('auto'),run=async()=>{const from=f.tasks.length,pending=f.h.element('#btnRelayout').onclick();
+    for(let pass=0;pass<60;pass++){await new Promise(resolve=>setImmediate(resolve));
+      for(const task of f.tasks.slice(from))if(task.message.task==='layout'&&!task.done){task.done=true;task.worker.deliver(f.calculate(task.message.input),{},task);}}
+    await f.drain(pending);return f.tasks.slice(from).filter(task=>task.message.task==='layout').map(task=>task.message.input);};
+  f.state.graph.getNodes().forEach((node,at)=>{node.model.x+=at*37;});f.h.run('savePositions()');
+  assert.equal((await run())[0].straight,false);assert.equal(f.state.graphView.arranged.straight,false);
+  f.state.edgeType='line';const inputs=await run();
+  assert.equal(inputs[0].straight,true);assert.equal(inputs[0].direction,'LR');
+});
+
 test('a spacing nobody asked for that fails says nothing, and never takes back a camera the user moved meanwhile',async()=>{
   for(const moved of [false,true]){
     const f=layoutFailureScene('auto');let fits=0;f.env.fitGraph=()=>{fits++;};
