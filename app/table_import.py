@@ -3153,14 +3153,15 @@ def _kind_total(row, candidates, sums, previous=None, order=None, below=lambda: 
         return None
     match = _total_match(stated, _KIND_SUMS)
     # A balance that stays is evidence only where the rows above show it to move with them.
-    balance = any((order or {}).get(way) for way in ("forward", "reverse")) and any(_text(_value(row, item)) for item in candidates.get("balance", ()))
+    moving = any((order or {}).get(way) for way in ("forward", "reverse"))
+    balance = any(_text(_value(row, item)) for item in candidates.get("balance", ()))
     names = (any(_names_one(field, _text(_value(row, item))) for field in (
         "counter_account", "counter_card", "counter_name", "trade_no", "self_account", "self_card")
                  for item in candidates.get(field, ())) or _names_two_ends(row, candidates))
-    if match and (moves is False if balance else not names and (
+    if match and (moving and moves is False if balance else not names and (
             match[0] != "counted" or all(sums.get(item["key"], {}).get("rows", 0) > 1 for item in stated))):
         return "total"
-    return "question" if match or balance and moves is False or not names else None
+    return "question" if match or balance and moving and moves is False or not names else None
 
 
 def _names_one(field, text):
@@ -4348,20 +4349,28 @@ def _account_said(lines, candidates, profile, headers):
 
 
 _LEDGER_FIELDS = ("trade_time", "time_part", "direction", "currency", *_MONEY_COLUMNS, "self_account", "self_card", "self_name")
-_OTHER_CODE = re.compile(r"(?<![账帐卡戶户])[号码]:?")
+_OTHER_CODE = re.compile(r"(?<![账帐卡戶户])(?<!卡号)[号码]:?$")
+_VALUE_CELL = re.compile(r"[\d\s:./,\-+¥年月日时分秒]+")
+
+
+def _value_cell(text):
+    """Whether a cell writes only what an entry's own columns hold: a clock, a date, an amount, a currency, a side or no entry."""
+    plain = _compact_text(text)
+    return bool(_VALUE_CELL.fullmatch(plain) and not _account_shapes([text]) or _no_entry(text) or _identity_placeholder(text)
+                or plain.lower() in _IN | _OUT or plain in _CURRENCY)
 
 
 def _title_cells(texts, candidates):
-    """(the cells of a line that may be a statement's own, the other written ones) (F89).
+    """The cells of a line that may be a statement's own (F89).
 
     A line of a statement begins at the left or stands in the ledger's own columns. What the
-    party, summary and remaining columns hold is an entry's text run on, written by whoever paid.
+    party, summary and remaining columns hold is an entry's text run on, written by whoever paid,
+    also beside its clock or an amount.
     """
     entry_text = {item["index"] for field, items in candidates.items() if field not in _LEDGER_FIELDS
                   for item in items if isinstance(item, dict) and item.get("index") is not None}
     own = {0} - entry_text | {item["index"] for field in _LEDGER_FIELDS for item in candidates.get(field, ())}
-    return ([text for index, text in enumerate(texts) if text and index in own],
-            [text for index, text in enumerate(texts) if text and index not in own])
+    return [text for index, text in enumerate(texts) if text and index in own and not _value_cell(text)]
 
 
 def _other_number(texts, digits):
@@ -4370,7 +4379,7 @@ def _other_number(texts, digits):
     before = ""
     for text in texts:
         cell = unicodedata.normalize("NFKC", text)
-        if re.fullmatch(r"[\d\s\-]{12,}", cell) and not _OTHER_CODE.search(_compact_text(before)[-2:]):
+        if re.fullmatch(r"[\d\s\-]{12,}", cell) and not _OTHER_CODE.search(_compact_text(before)):
             if any(number != digits and not _date_digits(number[:8]) for number in _account_shapes([text])):
                 return True
         before = text if text else before
@@ -4390,7 +4399,7 @@ def _same_holder(first, second):
     if first == second:
         return True
     for masked, name in ((first, second), (second, first)):
-        if "*" in masked and re.fullmatch(".*".join(map(re.escape, re.split(r"\*+", masked))), name):
+        if "*" in masked and masked.strip("*") and re.fullmatch(".*".join(map(re.escape, re.split(r"\*+", masked))), name):
             return True
     return False
 
@@ -4407,7 +4416,7 @@ def _segment_account(block, current, known, candidates, profile, headers, strict
     lines, another, closed, digits = [], False, False, _account_digits(current)
     for number, texts in block:
         looked, entry, total = _line_cells(texts, candidates)
-        titled, beside = _title_cells(texts, candidates)
+        titled = _title_cells(texts, candidates)
         # Cells keep their places, so that a source is cited by them.
         own = [text if text in titled else "" for text in texts]
         inside = any(_account_said([(number, own)], candidates, profile, headers))
@@ -4422,7 +4431,8 @@ def _segment_account(block, current, known, candidates, profile, headers, strict
         if stated and current and table_structure_reading.same_own_number(stated["cell"]["value"], current["cell"]["value"]):
             # The rows below the last line that says so are the same account's.
             lines, another = [], False
-        elif held and current and (numbers := _masked_numbers(texts)) and all(_shows_number(shown, digits) for shown in numbers):
+        elif held and current and (numbers := _masked_numbers(texts)) and all(
+                _shows_number(shown, digits) for shown in numbers) and _names_known(texts, known):
             lines, another = [], False
         elif not entry:
             if titled:
@@ -4437,7 +4447,7 @@ def _segment_account(block, current, known, candidates, profile, headers, strict
         if (current and not begun and not closed and "self_card" not in stated["candidates"]
                 and {stated["candidates"]["self_account"][0]["identity_kind"],
                      current["candidates"]["self_account"][0]["identity_kind"]} == {"card", "account"}
-                and all(any(_same_holder(name, other) for other in known) for name in named)):
+                and _names_known([text for _, texts in lines for text in texts], known)):
             return _GOES_ON, False
         foreign = _preamble_withholds_cny(rows) or any(_preamble_foreign_currency(rows))
         several = any(not _same_holder(name, named[0]) for name in named)
@@ -4446,12 +4456,18 @@ def _segment_account(block, current, known, candidates, profile, headers, strict
         return None, closed
     if current:
         if known and any(not any(_same_holder(name, other) for other in known) for name in named) or any(
-                _OTHER_HOLDER.search(text) for _, texts in lines for text in _title_cells(texts, candidates)[0]):
+                _OTHER_HOLDER.search(text) for _, texts in lines for text in _title_cells(texts, candidates)):
             return None, False
         known.update(named)
         if strict and any(_speaks_of_another(_line_cells(texts, candidates)[0], current) for _, texts in block):
             return None, False
     return _GOES_ON, False
+
+
+def _names_known(texts, known):
+    """Whether every holder a line names may be one already named."""
+    return all(any(_same_holder(_party_name_key(cell["value"]), name) for name in known)
+               for cell in table_structure_reading.stated_names([texts], _text))
 
 
 def _masked_numbers(texts):
@@ -4464,7 +4480,7 @@ def _known_names(account):
     return {_party_name_key(item["source_component"]) for item in (account or {"candidates": {}})["candidates"].get("self_name", ())}
 
 
-def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(), strict=False, included=None):
+def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(), strict=False, included=None, heading=None):
     """(the first rows' own account, {row number: the own account from that entry on, or None}) of a table without own numbers (F89).
 
     One sheet may hold one statement below the other, each under its own 账号：…, with or without the
@@ -4476,7 +4492,8 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
     bare = _without_own(candidates)
     if strict:
         bare.pop("self_name", None)
-    heading, times = [_text(cell) for cell in rows[header_no]], candidates.get("trade_time", ())
+    # An archive has let go of the row of a later header by then: ``heading`` says it.
+    heading, times = heading or [_text(cell) for cell in rows[header_no]], candidates.get("trade_time", ())
     top, current, start, block, found, holders = stated, stated, 0, list(above), {}, {}
     entries, labelled, known = 0, 0, _known_names(stated)
 
@@ -6699,22 +6716,23 @@ def _merged_units(raw, position, rows, header_row, candidates, suffix):
             for number, cells in _merged_over(raw, position, rows, header_row, columns, suffix).items()}
 
 
-def _merged_own(raw, position, rows, header_row, candidates, suffix):
+def _merged_own(raw, position, rows, header_row, candidates, suffix, heading=None):
     """{row: {column: the merged cell itself}} of the own account, card and name cells it covers: every row of
     the merge is that account's (user ruling of 2026-12-24)."""
     return _merged_over(raw, position, rows, header_row, {
         item["index"] for field in ("self_account", "self_card", "self_name") for item in candidates.get(field, ())
-        if item.get("index") is not None}, suffix)
+        if item.get("index") is not None}, suffix, heading)
 
 
-def _merged_over(raw, position, rows, header_row, columns, suffix):
+def _merged_over(raw, position, rows, header_row, columns, suffix, heading=None):
     """{row: {column: the cell that writes}} of the blank cells of ``columns`` that a cell merged down the workbook
     covers. The cell is kept as it stands: a number keeps its format, a formula its stored result."""
     if suffix != ".xlsx" or not columns:
         return {}
     blank = {number for number, row in enumerate(rows, 1) if number > header_row and any(_cell_present(cell) for cell in row or ())
              and any(column < len(row) and not _text(row[column]) for column in columns)}
-    heading = [_text(cell) for cell in rows[header_row - 1]]
+    # An archive has let go of the row of a later header by then: ``heading`` says it.
+    heading = [_text(cell) for cell in heading or rows[header_row - 1] or ()]
     try:
         merges = table_tiered_headers.xlsx_merge_ranges(raw, {position: blank})[position] if blank else {}
     except ValueError:
@@ -12987,7 +13005,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         if header_no is not None:
             candidates = _stated_units(candidates, sheet["path"], header_no + 1, headers, raw_rows, profile, unit_words)
             merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, header_no + 1, candidates, suffix)
-            merged_own = _merged_own(raw, sheets.index(sheet) + 1, raw_rows, header_no + 1, candidates, suffix) if structure and table_structure_reading.own_account_segments() else {}
+            merged_own = (_merged_own(raw, sheets.index(sheet) + 1, raw_rows, header_no + 1, candidates, suffix)
+                          if structure and table_structure_reading.own_account_segments() else {})
         preamble_withhold = _preamble_withholds_cny(raw_rows[:preamble_end]) if preamble_end else None
         own_account, own_pending = None, None
         identity_fallback, fallback_segments = None, {}
@@ -13365,7 +13384,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 candidates = _stated_units(candidates, sheet["path"], index, headers, raw_rows, profile, unit_words)
                 if [_text(cell) for cell in former] != [_text(cell) for cell in headers]:
                     merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix)
-                    merged_own = _merged_own(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix) if structure and table_structure_reading.own_account_segments() else {}
+                    merged_own = (_merged_own(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix, row)
+                                  if structure and table_structure_reading.own_account_segments() else {})
                 source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
                 fixed_layout = _registered_feedback_layout(headers, profile)
@@ -13401,7 +13421,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if [_text(cell) for cell in row] != region_header:
                     own_account, own_segments = (_own_segments(
                         raw_rows, index - 1, candidates, own_account, profile, headers,
-                        above=[(line, texts) for line, _note, texts in lines_since], included=included)
+                        above=[(line, texts) for line, _note, texts in lines_since], included=included,
+                        heading=[_text(cell) for cell in row])
                         if splits(candidates) else (own_account, {}))
                 # A header reprinted alike starts a page of the same table:
                 # its running totals (累计) go on; another header starts anew.

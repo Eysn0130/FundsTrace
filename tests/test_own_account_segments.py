@@ -5,6 +5,7 @@ import io
 import pytest
 
 from app import table_import
+from test_table_structure_reading import carried, workbook_bytes
 
 FIRST, SECOND, THIRD, PEER = "6200990000000001", "6200990000000002", "6200990000000003", "6200990000000009"
 HEAD = ["交易时间", "收付标志", "交易金额", "余额", "对方账号", "摘要"]
@@ -94,6 +95,7 @@ def test_an_earlier_reading_keeps_what_it_read():
 @pytest.mark.parametrize("line", [
     ["", "", "", "", "", "账号：" + THIRD], ["", "", "", "", "", "卡号：" + THIRD + " 货款"], ["", "", "", "", "账号：" + THIRD, ""],
     ["", "出", "7.00", "", "", "账号：" + THIRD], ["", "", "", "", THIRD, ""], ["", "", "", "", "", "户名：丁"], ["", "", "", "", "", "转其他账户"],
+    ["10:00:00", "", "", "", THIRD, ""], ["10:00:00", "-", "", "", "", "账号：" + THIRD], ["10:00:00", "", "", "", "", "户名：丁"],
     ["回单编号", "2026070100012345"], ["证件号码：", "110101199001011234"], ["2026070100012345"],
     ["户名：*甲"], ["户名：甲(个人)"], ["账号：6200********0001", "户名：甲"]])
 def test_an_entrys_own_words_and_other_numbers_begin_no_statement(line):
@@ -109,3 +111,15 @@ def test_a_holder_first_named_between_the_rows_is_the_accounts():
 
 def test_a_card_right_below_the_heading_is_the_accounts():
     assert owners(TOP, HEAD, ["卡号：" + SECOND], *ONE, *TWO) == of("1", "1")
+
+
+def test_every_carrier_reads_the_accounts_alike(client, make_case):
+    other = ["交易日期", "收入", "支出", "余额", "对方账号", "摘要"]
+    rows = [[*TOP, "", "", "", ""], HEAD, *ONE, ["账号：" + SECOND, *[""] * 5], HEAD, *TWO, ["账号：" + THIRD, *[""] * 5], other,
+            ["2026-07-05", "7.00", "", "7.00", PEER, ""]]
+    text = io.StringIO()
+    csv.writer(text).writerows(rows)
+    for name, raw in (("分段.csv", text.getvalue().encode()), ("分段.xlsx", workbook_bytes([("Synthetic", rows)]))):
+        for carrier, (_booked, _held, _reasons, _totals, flows) in carried(client, make_case, name, raw).items():
+            accounts = sorted(account for flow in flows for account in flow[:2] if account != PEER)
+            assert accounts == [FIRST] * 2 + [SECOND] * 2 + [THIRD], (name, carrier)

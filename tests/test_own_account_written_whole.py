@@ -514,8 +514,9 @@ def test_a_blank_own_column_goes_on_over_a_reprinted_header_and_never_to_another
     head = ["账号：" + CARD]
     assert parsed(head, SPLIT_HEAD, *first, SPLIT_HEAD, *second)["stats"]["ok"] == 6
     assert parsed(head, SPLIT_HEAD, *first, head, SPLIT_HEAD, *second)["stats"]["ok"] == 6
+    # The other account's own rows (F89).
     plan = parsed(head, SPLIT_HEAD, *first, ["账号：" + OTHER], SPLIT_HEAD, *second)
-    assert [row["self_account"] for row in plan["rows"]] == [CARD] * 3
+    assert [row["self_account"] for row in plan["rows"]] == [CARD] * 3 + [OTHER] * 3
 
 
 def test_a_blank_own_column_is_booked_under_the_account_above_it(client, make_case):

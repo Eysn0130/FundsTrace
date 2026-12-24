@@ -64,7 +64,9 @@ def test_a_total_may_be_its_months():
 
 def test_a_balance_that_never_moves_proves_nothing():
     rows = [["2026-07-01 10:00:00", "出", "50.00", "0.00", PEER, ""], ["2026-07-04 10:00:00", "出", "3.00", "0.00", PEER, ""]]
-    assert outcome([rows[0], total("货款合计", "50.00", "0.00", PEER), rows[1]]) == "asked"
+    for peer in (PEER, ""):
+        assert outcome([rows[0], total("货款合计", "50.00", "0.00", peer), rows[1]]) == "asked"
+        assert outcome([rows[0], rows[0], total("货款合计", "100.00", "0.00", peer), rows[1]]) == "asked"
 
 
 def test_words_that_do_not_end_in_a_total_are_a_payers():
