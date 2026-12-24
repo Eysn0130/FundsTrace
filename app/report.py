@@ -200,7 +200,10 @@ def build_report(case_id, results, case_info):
         add('<p class="note">未提供已导入反馈来源的资金语义覆盖信息，不能据此认定资金解释完整。</p>')
 
     for name in algorithms:
-        missing = cases.get(name, {}).get("unassessed_observations", 0)
+        date_only = cases.get(name, {}).get("date_only_observations", 0)
+        missing = cases.get(name, {}).get("unassessed_observations", 0) - date_only
+        if date_only:
+            add(f'<p class="note">{names[name]}：{date_only:,} 条观察只写日期或零点，未参与按时刻的候选计算；仍保留在来源资金范围中。</p>')
         if missing:
             add(f'<p class="note">{names[name]}：{missing:,} 条观察缺少本规则所需的有效金额或时间，未参与候选计算；仍保留在来源资金范围中。</p>')
 

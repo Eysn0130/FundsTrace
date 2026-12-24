@@ -8,7 +8,7 @@ from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 
 STATEMENT='本文件交易金额负值表示本方支出，绝对值为元；正值表示本方收入。'
-HEAD=['交易时间','本方账号','对方账号','交易金额','收付标志','备注']
+HEAD=['交易时间','本方账号','对方账号','交易金额','收付标志','金额符号约定']
 def raw(rows,headers=HEAD):
     out=io.StringIO(newline='');csv.writer(out).writerows([headers,*rows]);return out.getvalue().encode('utf-8-sig')
 def row(amount,note,direction='',account='SYN-A'):
@@ -158,14 +158,25 @@ def test_plain_file_checks_each_transaction_region_once(monkeypatch):
 
 @pytest.mark.parametrize('rows', [
     [[STATEMENT], HEAD, row('12.34', '', '出')],
-    [HEAD, row('12.34', '', '出', account=STATEMENT)],
-    [[*HEAD, '附加源列'], [*row('12.34', '', '出'), STATEMENT]],
     [HEAD, row('-12.34', STATEMENT), HEAD, row('2.00', '')],
     [HEAD, row('-12.34', STATEMENT), [*HEAD[:3], '交易金额(分)', *HEAD[4:]], row('200', '')],
 ])
 def test_invalid_statement_position_or_later_region_still_blocks_flows(rows):
     out = io.StringIO(newline=''); csv.writer(out).writerows(rows)
     assert table_import.parse(out.getvalue().encode('utf-8-sig'), suffix='.csv')['rows'] == []
+
+
+@pytest.mark.parametrize('heading', ['备注', '说明', '摘要', '对方户名', '对方开户行', '商户名称', '交易渠道', 'IP地址', '附加源列'])
+def test_a_statement_a_transaction_makes_sets_nothing(heading):
+    """Only a line of the source's own or a column kept for it speaks for the table (user ruling of 2026-12-24)."""
+    head = [*HEAD[:-1], heading]
+    for statement in (STATEMENT, '本表金额负数表示收入，绝对值为万元', '并非' + STATEMENT,
+                      '本表交易金额负数表示本方收入，绝对值为万元；正数表示本方支出。', '正负号按对方视角', '本文件金额符号规则仅适用于甲。'):
+        for told in ([statement, '', ''], ['', statement, ''], [statement] * 3):
+            rows = [row(amount, note) for amount, note in zip(('-12.34', '2.00', '-3.00'), told)]
+            plan = parse(rows, head, _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
+            assert [(x['payer_account'], x['payee_account'], x['amount']) for x in plan['rows']] == [
+                ('SYN-A', 'SYN-B', Decimal('12.34')), ('SYN-B', 'SYN-A', Decimal('2.00')), ('SYN-A', 'SYN-B', Decimal('3.00'))], statement
 
 
 @pytest.mark.parametrize('valid', [False, True])

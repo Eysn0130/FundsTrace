@@ -9,6 +9,8 @@ from test_archive_profile_upgrade import frozen_preview, report, source, transac
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 
+pytestmark = pytest.mark.usefixtures("records_read_alone")
+
 
 def paired_source():
     return source([

@@ -81,7 +81,7 @@ def database(tmp_path, monkeypatch):
     with db._lock:
         if db._con is not None:
             db._con.close()
-        db._con = None
+        db._con, db._closed = None, False
         data_dir = tmp_path / "data"
         data_dir.mkdir()
         monkeypatch.setattr(db, "DATA_DIR", data_dir)
@@ -93,6 +93,8 @@ def database(tmp_path, monkeypatch):
     # The startup redo's worker is process state: a test (or a stand-in it
     # installed) never leaves one behind for the next test's re-read.
     monkeypatch.setattr(imports, "_resume_worker", None)
+    from app.services import tracing
+    tracing.begin()  # the test before may have ended the program
     yield db
     from app.services import upgrade_reread
     upgrade_reread.wait_idle(30)  # a re-read a test started ends with its database
@@ -162,3 +164,26 @@ def pytest_sessionfinish(session, exitstatus):
             db._con.close()
             db._con = None
     _sandbox.cleanup()
+
+
+@pytest.fixture(params=[1, 0], ids=["account alone", "case whole"])
+def read_from(request, monkeypatch):
+    """An account's records are read alone, or with the whole case where it holds much of it: the answers are the same."""
+    from app import scoped_flows
+    monkeypatch.setattr(scoped_flows, "LARGEST_SHARE", request.param)
+
+
+@pytest.fixture
+def records_read_alone(database):
+    """Every record read by its ID alone counts as reading the whole case counts it: asked when called, and after the test.
+
+    The proofs of cancellation are read for the records asked for only (scoped_flows, db.source_effective_sql)."""
+    def check():
+        for view in ("effective_flows", "effective_visible_flows"):
+            whole = {(row["case_id"], row["id"]) for row in database.q_raw(f"select case_id,id from {view}")}
+            flows = [(row["case_id"], row["id"]) for row in database.q_raw("select case_id,id from flows")]
+            alone = {key for key in flows if database.q_raw(f"select id from {view}_among(?,?)", [key[0], [key[1]]])}
+            assert alone == whole, view
+
+    yield check
+    check()

@@ -479,3 +479,16 @@ def test_a_card_cell_that_names_none_leaves_the_case_its_package(client, databas
     assert restored.status_code == 200, restored.text
     [latest] = database.q_raw("select max(id) id from cases")
     assert latest["id"] != cid and _facts(client, database, latest["id"]) == facts
+
+
+@pytest.mark.parametrize("order", [1, -1])
+@pytest.mark.parametrize("plain", FORMS)
+@pytest.mark.parametrize("written", ["6222-0000-0000-001-8", "62-22000000000018"])
+def test_a_number_split_anywhere_is_the_number_in_every_kind_of_table(client, database, make_case, order, plain, written):
+    """Eight digits or more that agree are one account, whatever names stand beside them (maintainer rule, 2026-12-03)."""
+    cid = make_case(f"SYN split anywhere {order} {plain} {written}")
+    for load in [lambda: _bank(client, cid, "b.csv", [(*row[:4], written if row[4] == CARD else row[4], "丙某") for row in PAYER], B),
+                 lambda: FORMS[plain](client, cid, "a.csv", PAYEE, A)][::order]:
+        load()
+    _, _, pages, lines = _facts(client, database, cid)
+    assert set(pages) == {A, B, SHOP} and {line[:2] for line in lines} == {(SHOP, A), (SHOP, B), (B, A)}

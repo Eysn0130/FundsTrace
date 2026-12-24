@@ -17,6 +17,9 @@ MAX_WITNESS_CELLS = 500_000
 POLICY = "source-evidence-book-ledger-v4"
 EVIDENCE_LIMITATIONS = ("ledger_coverage_unknown", "credit_availability_unknown", "funds_availability_unknown")
 UNKNOWN_CURRENCIES = ("", "unknown", "未知", "未知币种", "n/a", "none", "null", "nan")
+# An own end ``s`` that no accounting ledger ``e`` is known to be: it may be of any.
+UNSETTLED = """(s.state<>'resolved' or coalesce(e.kind,'') not in ('account','subaccount')
+               or coalesce(json_extract_string(e.details_json,'$.status'),'') not in ('resolved','name_conflict'))"""
 # Parameters: start, end, start, start. An unqualified midnight on the start
 # day may be a date-only entry posted inside the interval; callers that can
 # read its source evidence drop the ones proved to be a time of day.
@@ -210,8 +213,7 @@ def read(case_id, account, currency, start, end):
         where s.case_id=? and s.role='self'
           and (f.currency=? or lower(trim(coalesce(f.currency,''))) in (select unnest(?::varchar[])))
           and """ + _WINDOW + """
-          and (s.state<>'resolved' or coalesce(e.kind,'') not in ('account','subaccount')
-               or coalesce(json_extract_string(e.details_json,'$.status'),'') not in ('resolved','name_conflict'))
+          and """ + UNSETTLED + """
         limit 1""", [case_id,currency,list(UNKNOWN_CURRENCIES),*window]):
         reasons.append("account_ledger_identity_unknown")
     # Cancelled originals may exist only in the journal, with no flow_id or
