@@ -543,6 +543,22 @@ def test_a_table_names_a_record_as_the_text_does(tmp_path, kind, code, shape, st
     assert held != allowed
 
 
+@pytest.mark.parametrize("kind", ["xlsx", "docx", "csv"])
+@pytest.mark.parametrize("title", ["合同编号：QH-AF-21", "合同 QH-AF-21 明细"])
+@pytest.mark.parametrize("column,cell,state,allowed", [
+    ("序号", "1", "交易失败", False), ("收款账号", "000000000001", "交易失败", False), ("发票号", "00000001", "交易失败", False),
+    ("流水号", "202606010001", "交易失败", False), ("回单编号", "HD-2026-001", "交易失败", False),
+    ("流水号", "202606010001", "交易成功", True), ("序号", "1", "交易成功", True),
+    ("合同编号", "QH-AF-22", "交易失败", True), ("附言", "合同 QH-AF-22 货款", "交易失败", True),
+])
+def test_a_schedule_belongs_to_the_contract_above_it(tmp_path, kind, title, column, cell, state, allowed):
+    docs = [document(tmp_path, 1, "说明.txt", "合同 QH-AF-21 货款已支付。".encode()),
+            document(tmp_path, 2, f"明细.{kind}", _ledger(kind, [[column, "金额", "状态"], [cell, "500.00 元", state]], title=title))]
+    held = evidence.verified_answer(tmp_path, docs, [_reply(doc, chunk) for doc in docs for chunk in doc["chunks"]],
+                                    "合同 QH-AF-21 货款支付了吗？", "合同 QH-AF-21 货款已支付。")[2]
+    assert held != allowed
+
+
 @pytest.mark.parametrize("column,cell", [("付款日期", "尚未付款"), ("付款时间", "待付"), ("付款人", "张测试（已撤回）")])
 def test_a_date_or_a_name_column_may_hold_a_remark(tmp_path, column, cell):
     for value, allowed in ((cell, False), ("2026-06-01" if column != "付款人" else "张测试", True)):

@@ -1153,6 +1153,7 @@ class _Row(NamedTuple):
     doubted: bool
     notes: list    # The lines around the table, and its rows of one cell.
     raws: dict     # The cells as written: a number can hold brackets.
+    owners: list   # The records it is about, as _owners tells them.
 
 
 class _Originals:
@@ -1205,18 +1206,18 @@ class _Originals:
                     above = []
                     while len(self.rows) > start and self.rows[-1].notes is notes and len(self.rows[-1].cells) % 2 == 0:
                         above.append(self.rows.pop())
-                    card = _Row({}, [{}], number in under, notes, {})
+                    card = _Row({}, [{}], number in under, notes, {}, [])
                     self.rows.append(card)
                     for row in reversed(above):
                         self._pair(card, row.cells, row.raws)
                 elif card is not None and _NUMBERED.fullmatch(values[0]) and values[0] in card.headers[0].values():
                     # The same name again starts the next slip.
-                    card = _Row({}, [{}], number in under, notes, {})
+                    card = _Row({}, [{}], number in under, notes, {}, [])
                     self.rows.append(card)
                 if card is not None:
                     self._pair(card, cells, raws)
                     continue
-                self.rows.append(_Row(cells, headers, number in under, notes, raws))
+                self.rows.append(_Row(cells, headers, number in under, notes, raws, []))
                 if not any(_FIGURE_TEXT.fullmatch(cell) or _NUMBER_CELL.fullmatch(cell) or re.fullmatch(r"[-:]+|[\d年月日\-/.: ]+", cell)
                            for cell in cells.values()):
                     headers = [*headers, cells]
@@ -1234,9 +1235,13 @@ class _Originals:
                 found += [(match[1], number in under) for match in re.finditer(r"([^。！!？?]+)([。！!？?]?)", line)
                           if match[2] not in ("？", "?") and match[1].strip()]
         names = {id(cells) for row in self.rows[start:] for cells in row.headers}
+        around = {}
         for row in self.rows[start:]:
             if id(row.cells) not in names:
-                self._cells(row, own, doc)
+                if id(row.notes) not in around:
+                    around[id(row.notes)] = [code for note in row.notes for code in self._written(_MARKUP.sub("", note), note)]
+                row.owners.extend(self._owners(row, own, around[id(row.notes)]))
+                self._cells(row, doc)
         for i, (sentence, doubt) in enumerate(found):
             if not _DISPUTES.search(sentence) and not _BACKWARD.search(sentence) and not re.search(r"\d", sentence):
                 continue
@@ -1257,9 +1262,9 @@ class _Originals:
             k = len(card.cells)
             card.cells[k], card.headers[0][k], card.raws[k] = cells[value], cells[name], raws[value]
 
-    def _cells(self, row, own, doc):
+    def _cells(self, row, doc):
         """A cell that speaks of a payment can contradict a sentence. It never carries an answer by itself."""
-        owner = self._number(row) or own
+        owner = "?" if "?" in row.owners else tuple(row.owners)
         for k, cell in row.cells.items():
             name = row.headers[-1].get(k, "") if row.headers else ""
             paid = tuple(k for k, pattern in enumerate(_PAID) if pattern.search(cell))
@@ -1272,9 +1277,15 @@ class _Originals:
                 self.lines.append(_Line(_Said(owner, (_settle(cell) or cell,), (cell,)), frozenset(), paid, True, doc, None, against))
 
     @staticmethod
-    def _number(row):
-        """The records a row is about: a slip may carry its own number and name the contract in a remark."""
-        found = []
+    def _written(cell, raw):
+        """The numbers in a text, read as sentences are read, so that both name a record the same way."""
+        if not re.search(r"\d", cell):
+            return []
+        return [*(code for code in _CODES.findall(cell) if _CODE.fullmatch(code)), *re.findall("<([^>]+)>", _coded(raw))]
+
+    def _owners(self, row, own, around):
+        """Every record a row is about. Only a contract it names itself takes it away from the contract its document or table is about."""
+        found, contract = [], False
         for k, cell in row.cells.items():
             if not re.search(r"\d", cell):
                 continue
@@ -1282,12 +1293,17 @@ class _Originals:
             name = row.headers[-1].get(k, "") if row.headers else ""
             if _NUMBERED.fullmatch(name):
                 found.append(cell)
+                contract |= not re.search("流水|单据|凭证|业务|受理|登记|申请", name)
             # A remark such as 付2026-001货款 names the contract without the word.
             if _NUMBERED.fullmatch(name) or re.search("附言|备注|用途|摘要|说明", name) and not re.search(r"\d(?:元|万|年|月|日|%|次|笔|期)", cell):
                 found += re.findall("<([^>]+)>", _coded("合同 " + re.sub(r"^\s*(?:支付|付|转|汇)", "", raw)))
-            # Read as the text is read, so that both name a record the same way.
-            found += [*(code for code in _CODES.findall(cell) if _CODE.fullmatch(code)), *re.findall("<([^>]+)>", _coded(raw))]
-        return tuple(dict.fromkeys(code.casefold() for code in found))
+            found += self._written(cell, raw)
+            contract |= bool(re.search("(?:合同|协议|订单|借据)[^<]{0,6}<", _coded(raw)))
+        if not contract:
+            found += around
+            # A document that leaves its own number open says nothing against the number a row gives.
+            found += [own] if own not in ("", "?") or not found else []
+        return dict.fromkeys(code.casefold() for code in found)
 
     def about(self, owner):
         owners = set(owner) if isinstance(owner, tuple) else {owner}
@@ -1300,7 +1316,7 @@ class _Originals:
         named = [line for line in lines if any(values & {fact.value for fact in _claimed(raw)} and sorts & set(_SORT.findall(raw))
                                                for raw in line.said.raw)]
         rows = [row for row in self.rows if any(self._amount(cell, values) for cell in row.cells.values()) and (
-            not isinstance(owner, str) or owner in ("", "?") or owner in (self._number(row) or (owner,)))]
+            not isinstance(owner, str) or owner in ("", "?") or not {owner, "", "?"}.isdisjoint(row.owners or ("",)))]
         return bool(lines or rows) and all(self.complete(line, stated, False) for line in named or lines) and all(
             self._plain(row, values, "".join(stated)) for row in rows)
 
