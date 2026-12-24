@@ -543,6 +543,7 @@ class DecisionQueue:
         # rolls back whatever the domain wrote before refusing. An adoption may rebuild the whole case: it
         # borrows write headroom first, outside the transaction, and a large case asks the models to make
         # way, which never waits for anything (this item's lease has already ended).
+        from .. import tracing
         try:
             with (decision.wiki.lock(), db.case_headroom("decision_adopt", item.case_id),
                   tracing.following(item.case_id) if item.domain == "pair" else contextlib.nullcontext(), db.transaction()):
