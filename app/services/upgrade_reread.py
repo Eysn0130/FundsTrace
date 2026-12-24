@@ -196,6 +196,8 @@ from .cases import ServiceError
 #      (amount-sign-reading-v10): the row is not counted unless the balances show that it
 #      moved money. Where no such code stands, only a balance that repeats the one before
 #      it leaves the row out.
+#      A currency cell nobody can read (01, XYZ) keeps no row out: it counts, its currency open and asked about once.
+#      A later header's 单位 column reads alike in an archive, a folder and a file of its own.
 #  37  amount-sign-reading-v11: an account whose every row writes one same flag while its balances rise and fall
 #      is read by the balances that prove a row; its other rows count as written, with a question.
 REREAD_GENERATION = 37
@@ -204,7 +206,7 @@ REREAD_GENERATION = 37
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {37: "ac37313ce4dff43753a4cbcc834e4dad"}
+READINGS_PINNED = {37: "1603317e99f1b224f4965897dcd78a4c"}
 
 
 def readings_digest():

@@ -151,14 +151,13 @@ def test_public_pages_see_auxiliary_only_write_rollback_withdrawal_and_reopen(cl
 
 @pytest.mark.parametrize('granularity', ['observations', 'events'])
 def test_page_totals_event_metadata_and_revision_hold_one_snapshot(database, make_case, monkeypatch, granularity):
-    cid = make_case('Synthetic locked page snapshot')
+    cid = make_case('Synthetic page snapshot')
     flow(database, cid, 1, '10.25')
     before_revision = analysis_snapshot.revision(cid)
-    started, acquired = threading.Event(), threading.Event()
+    acquired = threading.Event()
     original = funds.ledger_page
     writer = None
     def update():
-        started.set()
         with database.transaction():
             acquired.set()
             database.x('update flows set amount=20.50 where case_id=?', [cid])
@@ -168,14 +167,13 @@ def test_page_totals_event_metadata_and_revision_hold_one_snapshot(database, mak
         result = original(*args, **kwargs)
         writer = threading.Thread(target=update)
         writer.start()
-        assert started.wait(2)
-        assert not acquired.wait(.05)
+        writer.join(10)  # The writer commits in the middle of the page's read.
+        assert not writer.is_alive()
         return result
     with monkeypatch.context() as patch:
         patch.setattr(funds, 'ledger_page', observed)
         value = cases.flows(str(cid), '', '', 1, 10, granularity)
-    writer.join(2)
-    assert not writer.is_alive() and acquired.is_set()
+    assert acquired.is_set()
     assert value['analysis_revision'] == before_revision
     assert value['items'][0]['amount'] == '10.25'
     assert value['items'][0]['analysis_revision'] == before_revision
