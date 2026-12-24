@@ -1590,7 +1590,7 @@
                 "items": {
                   "$ref": "#/components/schemas/RegionValue"
                 },
-                "maxItems": 512,
+                "maxItems": 8192,
                 "minItems": 1,
                 "type": "array"
               },
@@ -9042,7 +9042,7 @@
                 "items": {
                   "$ref": "#/components/schemas/RegionValue"
                 },
-                "maxItems": 512,
+                "maxItems": 8192,
                 "minItems": 1,
                 "type": "array"
               },
@@ -11319,7 +11319,7 @@
                 "items": {
                   "$ref": "#/components/schemas/RegionValue"
                 },
-                "maxItems": 512,
+                "maxItems": 8192,
                 "minItems": 1,
                 "type": "array"
               },

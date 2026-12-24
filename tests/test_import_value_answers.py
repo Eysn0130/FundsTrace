@@ -322,3 +322,17 @@ def test_the_same_original_under_another_unit_is_not_booked_twice(client, make_c
     if response is not None and response.status_code == 200:
         complete(client, case, response.json(), ready=True)
     assert len(flows(client, case)) == len(first), (response and response.text)
+
+
+def test_one_choice_answers_a_package_of_very_many_tables(client, make_case):
+    stream, members, tables = io.BytesIO(), 200, 3  # more places than the 512 a smaller cap would take
+    with zipfile.ZipFile(stream, "w") as archive:
+        for index in range(members):
+            archive.writestr(f"t{index:03d}.csv", text([line for table in range(tables) for line in (
+                DAYS[0] + f",附注{table}", f"0{table + 1}/04/2026,SYN-BOOK{index},SYN-PEER1,入,10,,")]))
+    case = make_case()
+    view = preview(client, case, stream.getvalue(), "synthetic.zip")
+    asked = questions(view, "day_order")
+    assert len(asked) == members * tables and view["awaiting_answer"] is True
+    after = answer(client, case, view, *({**item, "value": "mdy"} for item in asked)).raise_for_status().json()
+    assert after["table_summary"]["accepted"] == members * tables and "awaiting_answer" not in after

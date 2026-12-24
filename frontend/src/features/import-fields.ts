@@ -3,7 +3,7 @@ export const fieldNames: Record<string, string> = {
   payer_name: '付款户名', payer_account: '付款账号', payer_bank: '付款开户行', payee_name: '收款户名', payee_account: '收款账号', payee_bank: '收款开户行',
   self_account: '本方账号', self_name: '本方户名', counter_account: '对手账号', counter_name: '对手户名', counter_bank: '对手开户行',
   self_card: '本方卡号', counter_card: '对手卡号', feedback_reason: '反馈原因',
-  direction: '收支方向', income_amt: '收入金额', expense_amt: '支出金额', summary: '摘要', remark: '备注', voucher_type: '凭证种类', channel: '渠道', status: '交易状态', voucher_reference: '凭证引用',
+  direction: '收支方向', income_amt: '收入金额', expense_amt: '支出金额', amount_unit: '金额单位', income_amt_unit: '收入金额单位', expense_amt_unit: '支出金额单位', balance_unit: '余额单位', summary: '摘要', remark: '备注', voucher_type: '凭证种类', channel: '渠道', status: '交易状态', voucher_reference: '凭证引用',
 };
 export const fieldsA = ['trade_time', '_time2', 'payer_account', 'payer_name', 'payer_bank', 'payee_account', 'payee_name', 'payee_bank', 'amount', 'trade_no', 'balance', 'currency', 'self_account', 'self_name', 'summary', 'channel'];
 export const fieldsB = ['trade_time', '_time2', 'self_account', 'self_name', 'counter_account', 'counter_name', 'counter_bank', 'direction', 'amount', 'income_amt', 'expense_amt', 'trade_no', 'balance', 'currency', 'summary', 'channel'];

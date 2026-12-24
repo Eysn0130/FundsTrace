@@ -230,7 +230,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
     if (!questionFocus) return;
     focusInspector.current = false;
     const control = inspectorElement.current?.querySelector<HTMLSelectElement>('select[data-value-question="open"]');
-    control?.scrollIntoView?.({ block: 'center' }); control?.focus({ preventScroll: true });
+    control?.closest('tr')?.scrollIntoView?.({ block: 'center' }); control?.focus({ preventScroll: true });
   }, [questionFocus]);
   const preview = item?.preview, complete = item?.phase === 'done', result = item?.job?.result;
   useLayoutEffect(() => {
@@ -240,7 +240,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
       .find(element => element.getAttribute('aria-label') === answered.current);
     if (!control || control.disabled) return;
     answered.current = undefined;
-    control.scrollIntoView?.({ block: 'nearest' }); control.focus({ preventScroll: true });
+    control.closest('tr')?.scrollIntoView?.({ block: 'center' }); control.focus({ preventScroll: true });
   }, [item?.phase, preview, state.running]);
   const sourceReference = item?.referencePolicy && (preview?.reference_policy_basis === 'uniform35_source_header'
     || preview?.reference_policy_basis === 'rule_verified_source_columns' || preview?.reference_policy_basis === 'model_verified_source_columns');

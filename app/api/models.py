@@ -969,7 +969,7 @@ class RepreviewRequest(ContractModel):
     # preview revision: any choice that does not hold refuses the whole batch.
     column_decisions: list[ColumnDecisionChoice] | None = Field(default=None, min_length=1, max_length=64)
     # Repreview only, by itself: all of them hold, or the preview stays as it was.
-    region_values: list[RegionValue] | None = Field(default=None, min_length=1, max_length=512)
+    region_values: list[RegionValue] | None = Field(default=None, min_length=1, max_length=8192)
 
 
 class CommitRequest(RepreviewRequest):
