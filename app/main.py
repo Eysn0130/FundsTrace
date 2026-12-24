@@ -1277,6 +1277,7 @@ class CanvasCloneIn(BaseModel):
 @app.post("/api/canvases/clone")
 def canvas_clone(body: CanvasCloneIn):
     """把源画布（含默认画布）的上图流水 + 形态另存为一张新画布；源画布保持不变"""
+    from .services import tracing
     with _case_transaction(body.case_id):
         _require_canvas(body.case_id, body.from_canvas)
         name = body.name.strip()
@@ -1289,6 +1290,7 @@ def canvas_clone(body: CanvasCloneIn):
         db.x("insert or ignore into tracked_flows(case_id, flow_id, canvas_id) "
              "select case_id, flow_id, ? from tracked_flows where case_id = ? and canvas_id = ?",
              [new_id, body.case_id, body.from_canvas])
+        tracing.clone(body.case_id, body.from_canvas, new_id)
         copied = db.q("select count(*) c from tracked_flows where case_id = ? and canvas_id = ?",
                       [body.case_id, new_id])[0]["c"]
         return {"ok": True, "canvas_id": new_id, "name": name, "copied": copied}
@@ -1367,9 +1369,9 @@ def track(body: TrackIn):
                  f"select ?,id,? from effective_visible_flows where case_id=? and id in ({marks})",
                  [body.case_id, body.canvas_id, body.case_id, *ids])
             from .services import tracing
-            tracing.restored(body.case_id, body.canvas_id, ids)
+            back = tracing.restored(body.case_id, body.canvas_id, ids)
             tracing.affirmed(body.case_id, body.canvas_id, ids)
-            tracing.reconsider(body.case_id, body.canvas_id, ids)
+            tracing.reconsider(body.case_id, body.canvas_id, ids, back=back)
             after = db.q("select count(*) n from tracked_flows where case_id=? and canvas_id=?", [body.case_id, body.canvas_id])[0]["n"]
             return {"ok": True, "added": after - before, **_undrawable_note(len(undrawable))}
         return {"ok": True, "added": 0, **_undrawable_note(len(undrawable))}
@@ -1413,7 +1415,6 @@ def restore_track_state(body: TrackStateIn):
         _require_flows(body.case_id, added, effective=True)
         undrawable = _undrawable(body.case_id, added)
         added = [flow_id for flow_id in added if flow_id not in undrawable]
-        desired -= undrawable
         if removed:
             marks = ",".join("?" for _ in removed)
             db.x(f"delete from tracked_flows where case_id=? and canvas_id=? and flow_id in ({marks})",
@@ -1425,14 +1426,17 @@ def restore_track_state(body: TrackStateIn):
                  [body.case_id, body.canvas_id, body.case_id, *added])
         from .services import tracing
         tracing.removed(body.case_id, body.canvas_id, removed)
-        tracing.restored(body.case_id, body.canvas_id, added)
+        back = tracing.restored(body.case_id, body.canvas_id, added)
         tracing.affirmed(body.case_id, body.canvas_id, added)
         # Records chosen in the review opened at an anchor are the user's
         # judgment on its step; other records only have steps decided again.
         if review is not None:
             tracing.judged(body.case_id, body.canvas_id, review.anchor_id, added)
-        tracing.reconsider(body.case_id, body.canvas_id, added)
-        return {"ok": True, "tracked_ids": sorted(desired), **_undrawable_note(len(undrawable))}
+        tracing.reconsider(body.case_id, body.canvas_id, added, back=back)
+        # A step whose anchor came back draws what the ledger proves now.
+        tracked_ids = [row["flow_id"] for row in db.q(
+            "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id", [body.case_id, body.canvas_id])]
+        return {"ok": True, "tracked_ids": tracked_ids, **_undrawable_note(len(undrawable))}
 
 
 @app.delete("/api/graph")
@@ -1587,12 +1591,18 @@ def track_bulk(body: BulkTrackIn):
 
         if pick_ids:
             from .services import tracing
-            tracing.restored(body.case_id, body.canvas_id, pick_ids)
+            back = tracing.restored(body.case_id, body.canvas_id, pick_ids)
             ids2 = ",".join(str(i) for i in pick_ids)
             db.x(f"insert or ignore into tracked_flows(case_id, flow_id, canvas_id) "
                  f"select ?, f.id, ? from effective_flows f where f.case_id = ? and f.id in ({ids2}) and {_DRAWABLE}",
                  [body.case_id, body.canvas_id, body.case_id])
-            tracing.reconsider(body.case_id, body.canvas_id, pick_ids, skip=[row["id"] for row in anchors])
+            tracing.reconsider(body.case_id, body.canvas_id, pick_ids, skip=list(steps),
+                               back=back, direction=body.direction)
+            if destination:
+                # The original states it: the step decided again by the rule alone does not take it off.
+                db.x("insert or ignore into tracked_flows(case_id, flow_id, canvas_id) select ?, f.id, ? from effective_flows f "
+                     f"where f.case_id = ? and f.id = ? and {_DRAWABLE}",
+                     [body.case_id, body.canvas_id, body.case_id, int(destination["debit"]["id"])])
         tracked_ids = [row["flow_id"] for row in db.q(
             "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id",
             [body.case_id, body.canvas_id])]
@@ -2853,6 +2863,15 @@ def _check_canvas_membership(case_id, canvas_id, membership):
                             headers={"X-FundsTrace-Canvas-Error": "membership"})
 
 
+def _check_tracing_current(case_id, canvas_id):
+    """Refuse an export of a canvas whose traced steps wait to be decided again on the ledger as it stands.
+
+    The page reads the canvas again on the refusal, which has them decided. Call under db._lock."""
+    from .services import tracing
+    if tracing.waits_on(case_id, canvas_id):
+        raise HTTPException(409, "追踪结果待更新，请稍后再导出", headers={"X-FundsTrace-Canvas-Error": "revision"})
+
+
 def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None):
     """Check the export's revision and read its same-pair note in one view.
 
@@ -2868,6 +2887,7 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         if expected is not None:
             analysis_snapshot.revision(case_id, expected)
         _check_canvas_membership(case_id, canvas_id, membership)
+        _check_tracing_current(case_id, canvas_id)
         if not note:
             return ""
         # Two-ledger groups, then same-side groups (D8): both still counted as
@@ -2989,6 +3009,7 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         from . import analysis_snapshot, event_resolution, funds_projection, mirror_pairs
         revision = analysis_snapshot.revision(case_id, expected_revision)
         _check_canvas_membership(case_id, canvas_id, membership_digest)
+        _check_tracing_current(case_id, canvas_id)
         rows, pending = _tracked_export_data(case_id, canvas_id)
         # 「原始账簿观察」 lists the selected observations in the same order as 「追踪流水」.
         original_rows = sorted(rows, key=lambda row: (*transaction_time.order_key(row), row["id"]))
