@@ -2,7 +2,7 @@
 import time
 
 from app import db
-from app.services.decisions import gates, queue as decision_queue, registry
+from app.services.decisions import calibration, gates, queue as decision_queue, registry, review
 from app.services.decisions.queue import Decision, Evidence, Pending
 from app.services.desktop_model_trial import Choice
 
@@ -17,6 +17,8 @@ class Pairs:
         self.lists, self.built, self.answered = 0, [], []
         self.during = lambda position: None
         monkeypatch.setattr(decision_queue, "_feeds", {})
+        self.unmeasured = decision_queue._measured
+        monkeypatch.setattr(decision_queue, "_measured", lambda *_: True)
         decision_queue.register_feed("pair", self.pending, self.ask)
 
     def pending(self, case_id):
@@ -198,3 +200,44 @@ def test_reading_the_graph_feeds_the_case_once_for_each_revision(monkeypatch, cl
         assert queue.wait_idle(20) and domain.lists == 2
     finally:
         del client.app.state.model_runtime
+
+
+def test_a_domain_no_calibration_covers_starts_nothing_and_reads_as_idle(monkeypatch, make_queue, make_case):  # noqa: F811
+    domain, case_id = Pairs(monkeypatch, names(2)), make_case()
+    monkeypatch.setattr(decision_queue, "_measured", domain.unmeasured)
+    runtime = Runtime()
+    domain.queue = queue = make_queue(runtime)
+    model = calibration.model_revision(runtime, review.REVIEW_VERSION)
+    entry = calibration.Entry("pair", "same", "rule", "q1", model, 0.9, None, calibration.HOLDOUT_MINIMUM, 0, "a" * 64)
+    # Nothing measured, another domain's, and one of other first answers.
+    for entries in ((), (entry._replace(domain="trace"),), (entry._replace(model="fa-" + "0" * 24 + ":" + model),)):
+        monkeypatch.setattr(calibration, "ENTRIES", entries)
+        queue.feed(case_id)
+        assert queue.wait_idle(5) and queue.state(case_id)["busy"] is False
+        assert (domain.lists, domain.built, runtime.leases) == (0, [], [])
+    monkeypatch.setattr(calibration, "ENTRIES", (entry,))
+    queue.feed(case_id)
+    assert queue.wait_idle(20) and domain.answered == names(2)
+
+
+def test_a_feed_that_fails_leaves_the_canvas_and_the_tracing_as_they_are(monkeypatch, client, make_case):
+    case_id = make_case()
+    monkeypatch.setattr(client.app.state, "model_runtime", Runtime(), raising=False)
+
+    def broken(app):
+        raise RuntimeError("synthetic")
+    monkeypatch.setattr(decision_queue, "for_app", broken)
+    assert client.get("/api/graph", params={"case_id": case_id}).status_code == 200
+    assert client.post("/api/track/review", json={"case_id": case_id, "trace_reviews": []}).status_code == 200
+
+
+def test_a_calibration_that_cannot_be_read_ends_the_feed_instead_of_repeating_it(monkeypatch, make_queue, make_case):  # noqa: F811
+    domain, case_id, tries = Pairs(monkeypatch, names(1)), make_case(), []
+
+    def broken(*_):
+        tries.append(1)
+        raise ValueError("synthetic")
+    monkeypatch.setattr(decision_queue, "_measured", broken)
+    domain.queue = queue = make_queue(Runtime())
+    queue.feed(case_id)
+    assert queue.wait_idle(5) and tries == [1] and domain.lists == 0

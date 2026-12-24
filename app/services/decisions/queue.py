@@ -73,6 +73,16 @@ class Feed(NamedTuple):
 _feeds: dict[str, Feed] = {}
 
 
+def _measured(domain, runtime):
+    """Whether any conclusion of the domain is calibrated for the models in use. Where none is, no answer could
+    be written back: its positions stay as they are shown, and no model is started for them unasked."""
+    from . import calibration
+    from .review import REVIEW_VERSION
+    model = calibration.model_revision(runtime, REVIEW_VERSION)
+    return model is not None and any(
+        entry.domain == domain and calibration.lookup(*entry[:4], model) is not None for entry in calibration.ENTRIES)
+
+
 def register_feed(domain, pending, ask):
     """A domain's own feed, registered when its module loads. Domains are listed in `registry.DOMAINS` order."""
     if domain not in registry.DOMAINS:
@@ -512,7 +522,8 @@ class DecisionQueue:
             for domain in registry.DOMAINS:
                 if domain in _feeds:
                     try:
-                        listed.extend((domain, position) for position in _feeds[domain].pending(case_id))
+                        if _measured(domain, self._runtime()):
+                            listed.extend((domain, position) for position in _feeds[domain].pending(case_id))
                     except Exception as error:
                         _log.error("2+1 feed failed: %s", type(error).__name__)
             with self._cond:
@@ -778,6 +789,22 @@ def source_changed(case_id):
         queues = list(_queues)
     for queue in queues:
         queue.source_changed(case_id)
+
+
+def opened(app, case_id, canvas_id, revision):
+    """A canvas was read. Only lists the case for the worker; whatever goes wrong here, the canvas is shown."""
+    try:
+        for_app(app).opened(case_id, canvas_id, revision)
+    except Exception as error:
+        _log.error("2+1 feed failed: %s", type(error).__name__)
+
+
+def traced(app, case_id):
+    """Tracing was confirmed. As `opened`."""
+    try:
+        for_app(app).feed(case_id)
+    except Exception as error:
+        _log.error("2+1 feed failed: %s", type(error).__name__)
 
 
 def feed(case_id):
