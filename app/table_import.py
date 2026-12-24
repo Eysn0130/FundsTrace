@@ -2116,6 +2116,17 @@ def _counter_pair(names):
     return None
 
 
+def _follow_counter_account(candidates):
+    """The counterparty's name goes with its account, also where the user names another account column."""
+    accounts = candidates.get("counter_account", ())
+    if any("yields" in item for item in accounts):
+        return
+    for item in candidates.get("counter_name", ()):
+        if yields := item.pop("yields", None):
+            if [account.get("index") for account in accounts] == [yields[1]]:
+                item["index"] = yields[2]
+
+
 def _ordinary_role_columns(headers, profile, found, region_rows):
     """Validate exact v3 headings against this region, never rows of the next table."""
     amounts = found.get("income_amt") or found.get("expense_amt") or found.get("amount")
@@ -2158,10 +2169,12 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
     pair = _counter_pair(names)
     if pair and set(pending.get("counter_account", ())) != set(pair):
         pair = None
+    if split and _IDENTITY_TIERS.keys() & set(names):
+        # F84 only adds: an own account or card column of its own keeps the rows it read.
+        for field in ("self_account", "self_card"):
+            pending.pop(field, None)
     choices = {columns[0]: field for field, columns in pending.items() if len(columns) == 1}
-    if pair:
-        choices.update(dict.fromkeys(pair, "counter_account"))
-    if not choices:
+    if not choices and not pair:
         return
     # A new own identifier cannot turn a source-only table with competing
     # or mixed counterparty instruments into an ordinary ledger. That requires
@@ -2185,6 +2198,8 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
             continue
         if len(row) != len(headers) or not any(_money(_value(row, item), item)[0] is not None for item in money):
             continue
+        # Each row chooses between the two accounts: a cell that is no account decides for no other row.
+        seen.update(index for index in pair or () if _ordinary_value("counter_account", names[index], row[index]) is not None)
         for index, field in tuple(choices.items()):
             value = _text(row[index])
             if not value:
@@ -2193,10 +2208,10 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
                 seen.add(index)
             else:
                 del choices[index]
-        if not choices:
+        if not choices and not pair:
             return
     usable = {field: index for index, field in choices.items() if index in seen}
-    if pair and all(index in seen and index in choices for index in pair):
+    if pair and seen.intersection(pair):
         usable["counter_account"] = pair[0]
     else:
         pair = None
@@ -2209,7 +2224,8 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
             continue
         found[field] = [{"index": index, "factor": Decimal(1), "unit": "元/默认基础单位",
                          "signed": False, "unit_currency": "", "basis": table_structure_reading.SYNONYM_BASIS,
-                         "ordinary_role": True, "declared_dc": names[index] in _DECLARED_DC}]
+                         "ordinary_role": True, "declared_dc": names[index] in _DECLARED_DC,
+                         **({"late_own": True} if split and field.startswith("self_") else {})}]
     if pair:
         for item in found.get("counter_account", ()):
             if item["index"] == pair[0]:
@@ -3853,6 +3869,13 @@ def _query_owner_values(rows, header_no, candidates):
             for value, number in sorted(values.items(), key=lambda pair: pair[1])][:8]
 
 
+def _without_late_own(candidates):
+    """The candidates without the own columns F84 added, or None where it added none."""
+    if not any(item.get("late_own") for items in candidates.values() for item in items):
+        return None
+    return {field: kept for field, items in candidates.items() if (kept := [item for item in items if not item.get("late_own")])}
+
+
 def _own_account_above(preamble, candidates, profile, headers):
     """(own account, pending note) the rows above an own-ledger header state (F3).
 
@@ -3996,45 +4019,43 @@ def _cell_kind(text):
 
 
 def _cut_tail(rows, start, candidates, *, ended):
-    """The blank cells the file's last record lost at its end (F84), 0 when it lost more than those.
+    """The blank cells the file's last record lost at its end (F84), 0 when anything else may be missing.
 
-    A file stripped of its trailing blanks ends in a written cell; else what is
-    missing is blank in every full record too, and each amount column is written.
-    Every entry column is still there and every number, time and flag is written the way the
-    full records above write that column. A file that does not end its last line
-    may have been cut inside a cell: that cell must be as long as theirs.
+    A file stripped of its trailing blanks ends in a written cell, and what it
+    lost is blank in every full record above. A cell missing further left would
+    move the rest: so a number, time or flag must be written the way some full
+    record writes that column, and be there where every full record has it. A
+    file that does not end its last line may have been cut inside that cell.
     """
     width = len(rows[start])
     last = max((number for number, row in enumerate(rows) if any(cell.strip() for cell in row)), default=0)
     row = rows[last]
-    if last <= start + 1 or not start + 1 <= last or len(row) >= width:
+    if last <= start + 1 or len(row) >= width or not row[-1].strip():
         return 0
-    entry = {item["index"] for field in _ENTRY_FIELDS for item in candidates.get(field, ()) if "index" in item}
-    placed = {item["index"] for field in _PLACED_FIELDS for item in candidates.get(field, ()) if "index" in item}
-    if not entry or max(entry) >= len(row):
+
+    def columns(fields):
+        return {item["index"] for field in fields for item in candidates.get(field, ()) if "index" in item}
+    entry, placed = columns(_ENTRY_FIELDS), columns(_PLACED_FIELDS)
+    full = [other for other in islice(rows, start + 1, last)
+            if len(other) == width and any(cell.strip() for cell in other) and other != rows[start]]
+    if not full or not entry or max(entry) >= len(row) or any(cell.strip() for other in full for cell in other[len(row):]):
         return 0
-    full = [other for other in rows[start + 1:last] if len(other) == width and any(cell.strip() for cell in other)]
-    if not row[-1].strip() and (
-            any(cell.strip() for other in full for cell in other[len(row):])
-            or any(not row[item["index"]].strip() for field in ("amount", "income_amt", "expense_amt")
-                   for item in candidates.get(field, ()))):
-        return 0
-    # A cell this record leaves blank moves none beside it, but an amount, direction or own account is never left out.
-    times = {item["index"] for field in ("trade_time", "time_part") for item in candidates.get(field, ()) if "index" in item}
-    stated = (entry - times - {item["index"] for field in ("currency", "status") for item in candidates.get(field, ())
-                               if "index" in item})
+    times = columns(("trade_time", "time_part"))
     if times and not any(row[column].strip() for column in times):
         return 0
     for column in placed:
-        if column >= len(row) or not row[column].strip() and column not in stated:
+        if column >= len(row):
             continue
-        if _cell_kind(row[column]) not in {_cell_kind(other[column]) for other in full}:
+        kind = _cell_kind(row[column])
+        if kind == "blank" and column in times:
+            continue
+        if not any(_cell_kind(other[column]) == kind for other in full):
             return 0
     column = len(row) - 1
     if not ended and column in placed:
-        def size(cell):
-            return len(cell.rpartition(".")[2]) if _cell_kind(cell) == "decimal" else len(cell.strip())
-        if size(row[column]) not in {size(other[column]) for other in full if other[column].strip()}:
+        # Only an amount with the cents every record writes is known to be whole.
+        cents = re.compile(r"[+-]?[0-9][0-9,]*\.[0-9]{2}")
+        if not all(cents.fullmatch(other[column].strip()) for other in (row, *full) if other[column].strip()):
             return 0
     return width - len(row)
 
@@ -4110,9 +4131,8 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
                         if lost:
                             rows[last - 1].extend([""] * lost)
                             cut[last] = lost
-                        else:
-                            # Its own matter, like one between full records.
-                            last_full = last + 1
+                        # Else its own matter; and so are short records before it.
+                        last_full = last + 1
         for number, row in enumerate(rows[start + 1:], start + 2):
             if not row or not any(cell.strip() for cell in row):
                 continue
@@ -5594,10 +5614,15 @@ def _value(row, candidate):
     index = candidate["index"]
     if yields := candidate.get("yields"):
         # F84: this row writes only the other of the two accounts.
-        first, second, other = yields
-        if not _text(row[first] if first < len(row) else "") and _text(row[second] if second < len(row) else ""):
-            index = other
+        if _reads_booked(row, yields):
+            index = yields[2]
     return row[index] if index < len(row) else ""
+
+
+def _reads_booked(row, yields):
+    """Whether the row writes no traded counterparty account but a booked one."""
+    traded, booked = (_text(row[index]) if index < len(row) else "" for index in yields[:2])
+    return (not traded or _identity_placeholder(traded)) and bool(booked) and not _identity_placeholder(booked)
 
 
 def _field(row, candidates, name, issues, *, normalize=None):
@@ -6709,43 +6734,72 @@ def _posting_days(row, candidates):
 
 
 def _twin_times(row, items):
-    """The minute-only cells beside a cell of the same heading written to the second (F84): [(item, its time)]."""
+    """(the cell written to the second, the cells of the same heading written to the minute), if any (F84).
+
+    Each is (item, text)."""
     if not table_structure_reading.cut_tails_and_twin_headings():
-        return []
+        return None
     named = defaultdict(list)
     for item in items:
         if "index" in item and not item.get("time_format"):
             named[_norm(item.get("source_name") or "")].append(item)
-    coarse = []
     for name, twins in named.items():
         if not name or len(twins) < 2:
             continue
         texts = [(item, _text(_value(row, item))) for item in twins]
-        fine = [text for _item, text in texts if _TRADE_SECOND_CLOCK.fullmatch(text) or _WALL_SECONDS.fullmatch(text)]
-        if len(fine) == 1:
-            coarse += [(item, stamp) for item, text in texts
-                       if _TRADE_MINUTE_DATETIME.fullmatch(text) and (stamp := _time(text)) is not None]
-    return coarse
+        fine = [pair for pair in texts if _TRADE_SECOND_CLOCK.fullmatch(pair[1]) or _WALL_SECONDS.fullmatch(pair[1])]
+        coarse = [pair for pair in texts if _TRADE_MINUTE_DATETIME.fullmatch(pair[1]) and _time(pair[1]) is not None]
+        if len(fine) == 1 and coarse:
+            return fine[0], coarse
+    return None
+
+
+def _time_items(candidates):
+    return (*candidates.get("trade_time", ()), *candidates.get("time_part", ()))
+
+
+def _same_minute(fine, coarse):
+    """Whether the coarse time is the fine one without its seconds; a clock alone says no day."""
+    other, clock = _time(coarse), table_financial.clock(fine)
+    if clock is not None:
+        return clock.replace(second=0, microsecond=0) == other.time()
+    stamp = _time(fine)
+    return stamp is not None and stamp.replace(second=0, microsecond=0) == other
 
 
 def _without_twins(row, candidates):
-    """Each minute-only twin is its day beside the time written to the second, or nothing where a day is written too."""
-    twins = _twin_times(row, (*candidates.get("trade_time", ()), *candidates.get("time_part", ())))
+    """The times without what a cell of the same heading writes to the second.
+
+    The minute is left out beside a day or a full time. Where only it writes the
+    day, it gives that day to the clock it agrees with; else it alone is a time
+    the row writes."""
+    twins = _twin_times(row, _time_items(candidates))
     if not twins:
         return candidates
-    places = {item["index"]: stamp for item, stamp in twins}
-    rest = [item for item in candidates.get("trade_time", ()) if item.get("index") not in places]
-    if not any(_time(_value(row, item)) is not None for item in rest):
-        rest += [{**item, "source_component": stamp.date().isoformat()} for item, stamp in twins]
-    return {**candidates, "trade_time": rest,
-            "time_part": [item for item in candidates.get("time_part", ()) if item.get("index") not in places]}
+    (fine, text), coarse = twins
+    gone = {item["index"] for item, _text_value in coarse}
+    added = []
+    if not any(_time(_value(row, item)) is not None for item in candidates.get("trade_time", ()) if item.get("index") not in gone):
+        if all(_same_minute(text, other) for _item, other in coarse):
+            added = [{**item, "source_component": _time(other).date().isoformat()} for item, other in coarse]
+        else:
+            gone = {fine["index"]}
+    return {**candidates, **{field: [item for item in candidates.get(field, ()) if item.get("index") not in gone]
+                             + (added if field == "trade_time" else []) for field in ("trade_time", "time_part")}}
 
 
 def _twin_time_question(row, candidates, stamp):
-    """The columns that write another time than ``stamp``, which the row counts by, beyond its seconds."""
-    apart = [(item, other) for item, other in _twin_times(row, (*candidates.get("trade_time", ()), *candidates.get("time_part", ())))
-             if other != stamp.replace(second=0, microsecond=0)]
-    return [{"column": item["index"] + 1, "value": _text(_value(row, item))} for item, _other in apart]
+    """The cells of one time heading that write another time than ``stamp``, which the row counts by, beyond its seconds."""
+    twins = _twin_times(row, _time_items(candidates))
+    if not twins:
+        return []
+    minute = stamp.replace(second=0, microsecond=0)
+    (fine, text), coarse = twins
+    clock = table_financial.clock(text)
+    apart = [(item, other) for item, other in coarse if _time(other) != minute]
+    if (clock if clock is not None else _time(text).time()).replace(second=0, microsecond=0) != minute.time():
+        apart.append((fine, text))
+    return [{"column": item["index"] + 1, "value": value} for item, value in sorted(apart, key=lambda pair: pair[0]["index"])]
 
 
 def _financial_times(row, candidates, issues, *, corroboration_notes=None, compact_dated_clock=False, source_parts=None):
@@ -8617,8 +8671,12 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                 raise TableImportError("来源合同的主交易号映射不能替换为独立凭证")
             # Repreview's derived primary mapping cannot erase voucher or
             # additional same-role validators from the source contract.
+        elif paired := [item for item in candidates.get(field, ()) if item["index"] == index and "yields" in item]:
+            # Naming the column the preview shows keeps the choice each row makes (F84).
+            candidates[field] = paired
         else:
             candidates[field] = [explicit]
+    _follow_counter_account(candidates)
     if identity_remapped:
         _explicit_identity(candidates, identity_shown, identity_remapped)
     if manual_mapping_evidence:
@@ -11881,8 +11939,19 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         preamble_withhold = _preamble_withholds_cny(raw_rows[:preamble_end]) if preamble_end else None
         own_account, own_pending = None, None
         identity_fallback = None
+        late_own_yields = False
         # A summary sheet never inherits an own account (B3).
         inherits = structure and not table_structure_reading.summary_sheet(sheet["name"])
+        if inherits and header_no is not None and not sections and (bare := _without_late_own(candidates)) is not None:
+            # F84: an own account stated outside the columns keeps the rows it read before them.
+            stated, _held = (_own_account_above(raw_rows[:preamble_end], bare, profile, headers) if preamble_end else (None, None))
+            if stated is None:
+                stated, _held = _own_account_named(sheet["name"], raw_rows, header_no, bare, profile, headers)
+            if stated is not None:
+                late_own_yields = True
+                for field in candidates.keys() - bare.keys():
+                    current_mapping.pop(field, None)
+                candidates = bare
         if inherits and preamble_end and not sections:
             own_account, own_pending = _own_account_above(raw_rows[:preamble_end], candidates, profile, headers)
             if own_account:
@@ -12204,6 +12273,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     model_columns=_model_region(sheet["path"], index),
                     region_rows=(raw_rows, index) if structure else None)
                 candidates = _stated_units(candidates, sheet["path"], index, headers)
+                if late_own_yields and (bare := _without_late_own(candidates)) is not None:
+                    for field in candidates.keys() - bare.keys():
+                        current_mapping.pop(field, None)
+                    candidates = bare
+                    actual_mode = region_mode or _shape(candidates, profile)
                 source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
                 fixed_layout = _registered_feedback_layout(headers, profile)
@@ -12414,6 +12488,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         if item.get("posting_date_only") and _time(_value(row, item)) is not None), None)):
                     # Ruling P1: the record names the column that gave its day (L11).
                     structure_notes["time"] = f"交易时间取自{_text(_header_value(headers[posted['index']], profile))}"
+                if structure and result is not None and any(
+                        "yields" in item and _reads_booked(row, item["yields"]) for item in candidates.get("counter_account", ())):
+                    structure_notes["counterparty"] = "本行对方交易账号为空，对方取自对方记账账号"
                 if own_account and "source_account_column" in parsed_details:
                     parsed_details["source_account_column"] = own_account["source"]
                 if money_problem and disposition not in {"non_transaction", "auxiliary"}:

@@ -5,7 +5,7 @@ import io
 
 import pytest
 
-from app import import_preview_cache, table_import
+from app import import_preview_cache, table_import, table_structure_reading
 from test_api_v1 import poll
 from test_automatic_table_import import preview
 from test_cases import exported, import_package
@@ -160,7 +160,7 @@ def test_headerless_rectangular_alternatives_stay_rejected(client, make_case):
     assert "分隔符存在歧义" in result.text
 
 
-def test_quote_aware_csv_and_other_readers_keep_their_rules():
+def test_quote_aware_csv_and_other_readers_keep_their_rules(monkeypatch):
     rows = _rows()
     with pytest.raises(table_import.TableImportError):
         table_import.parse(_raw(rows), suffix=".csv", _auto_event_profile=True)
@@ -172,6 +172,12 @@ def test_quote_aware_csv_and_other_readers_keep_their_rules():
     csv.writer(stream, delimiter="\t").writerows(rows)
     saved = table_import.parse(stream.getvalue().encode(), suffix=".csv", profile=table_import.CSV_PHYSICAL_SOURCE_PROFILE)
     assert not saved["rows"] and len(saved["records"]) == 3
-    plan = table_import.parse(stream.getvalue().encode(), suffix=".csv", _auto_event_profile=True,
-                              _retain_physical_csv=True, _ordinary_source_posting=True, _structure_reading=True)
+    ordinary = {"suffix": ".csv", "_auto_event_profile": True, "_retain_physical_csv": True,
+                "_ordinary_source_posting": True, "_structure_reading": True}
+    plan = table_import.parse(stream.getvalue().encode(), **ordinary)
+    # Only the last record, short of a column that is written above, is undecided (F84).
+    assert len(plan["rows"]) == 2
+    assert [record["reason_code"] for record in plan["records"] if record["source_row"] == 4] == ["row_width"]
+    monkeypatch.setattr(table_structure_reading, "cut_tails_and_twin_headings", lambda: False)
+    plan = table_import.parse(stream.getvalue().encode(), **ordinary)
     assert plan["profile"] == table_import.CSV_REPORTED_DIRECTION_ROWS_PROFILE and not plan["rows"]

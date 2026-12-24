@@ -138,6 +138,9 @@ def test_a_cut_table_is_read_as_the_table_it_was_cut_from(case):
         return ([(record["source_row"], record["reason_code"]) for record in read["records"]],
                 [{field: row.get(field) for field in table_import.FLOW_FIELDS} for row in read["rows"]])
     (reasons, flows), (expected, booked_rows) = plan(rows), plan(whole)
+    if case == "nonblank_suffix":
+        # The last cell it lost is written in a record above: it may have held one.
+        assert (reasons.pop(), expected.pop()) == ((5, "row_width"), (5, "transaction_valid")) and booked_rows.pop()
     if case == "misaligned_tail":
         # A cell is missing in its middle: neither table books that record.
         assert (reasons.pop(), expected.pop()) == ((5, "row_width"), (5, "invalid_direction"))
@@ -151,9 +154,39 @@ def test_a_cut_member_of_an_archive_is_read_alike(client, make_case):
     assert view["table_summary"]["accepted"] == 4
 
 
-def test_a_last_record_whose_note_is_blank_too(client, make_case):
-    rows = [*A_ROWS[:-1], [*A_ROWS[-1][:6], "", ""]]
-    assert read(client, make_case, tsv(A_HEAD, *rows, cut=1))[0]["accepted"] == 4
+def test_a_last_record_short_of_more_than_its_blank_end_is_not_guessed(client, make_case):
+    # A stripped end is a written cell; and what it lost is written nowhere above.
+    blank = [*A_ROWS[:-1], [*A_ROWS[-1][:6], "", ""]]
+    noted = [[*row[:7], "备考"] for row in A_ROWS[:-1]] + [A_ROWS[-1]]
+    for rows in (blank, noted):
+        summary, *_ = read(client, make_case, tsv(A_HEAD, *rows, cut=1))
+        assert summary["accepted"] == 3 and held(summary) == {(5, "row_width")}
+
+
+SHIFTED = [
+    # The amount is missing and the balance stands in its place.
+    ("客户账号|交易日期|收付标志|交易金额|交易余额|对方账号|对方户名|摘要", [
+        f"{OWN}|2024-01-03|进|1200.00|1200.00|20010000000000000026|合成甲|转存", f"{OWN}|2024-01-04|出|300.50|899.50|||消费",
+        f"{OWN}|2024-01-05|进|100.50|1000.00|20010000000000000026|合成乙|汇入", f"{OWN}|2024-01-06|出|955.00|||费用"]),
+    # The blank expense is missing and the income stands in its place.
+    ("客户账号|交易日期|借方发生额|贷方发生额|对方账号|对方户名|摘要", [
+        f"{OWN}|2024-01-03||1200.00|20010000000000000026|合成甲|转存", f"{OWN}|2024-01-04|300.50||||消费",
+        f"{OWN}|2024-01-05|88.20||20010000000000000026|合成乙|汇入", f"{OWN}|2024-01-06|45.00|||费用"]),
+]
+
+
+@pytest.mark.parametrize("head,rows", SHIFTED)
+@pytest.mark.parametrize("extra", ["", "|"])
+def test_a_cell_missing_in_the_middle_of_the_last_record_books_no_wrong_money(client, make_case, head, rows, extra):
+    content = "\n".join([head + extra, *(row + extra for row in rows)]).replace("|", "\t") + "\n"
+    summary, *_ = read(client, make_case, content.encode())
+    assert summary["accepted"] == 3 and held(summary) == {(5, "row_width")}
+
+
+def test_two_short_records_at_the_end_leave_the_others_counted(client, make_case):
+    for third, last, kept in ((7, 7, 3), (7, 3, 2)):
+        summary, *_ = read(client, make_case, tsv(A_HEAD, *A_ROWS[:2], A_ROWS[2][:third], A_ROWS[3][:last]))
+        assert summary["accepted"] == kept
 
 
 @pytest.mark.parametrize("last", [
@@ -171,14 +204,27 @@ def test_a_last_record_that_lost_more_is_held_alone(client, make_case, last):
     assert set(booked(client, case, view)) == A_MONEY - {("out", "45.00")}
 
 
-def test_a_file_cut_inside_a_cell_books_no_part_of_it(client, make_case):
-    head, rows = A_HEAD[:4] + ["对方账户", "对方户名"], [row[:6] for row in A_ROWS[:-1]]
-    for last, kept in (([OWN, "2024-01-06", "0.00", "45.0"], 3), ([OWN, "2024-01-06", "0.00", "45"], 3),
-                        ([OWN, "2024-01-06", "0.00", "45.00", "200100000000"], 3),
-                        ([OWN, "2024-01-06", "0.00", "45.00"], 4),
-                        ([OWN, "2024-01-06", "0.00", "45.00", "20010000000000000026"], 4)):
-        summary, *_ = read(client, make_case, tsv(head, *rows, last, end=""))
-        assert summary["accepted"] == kept, last
+@pytest.mark.parametrize("money,last,kept", [
+    (("0.00", "1200.00"), ("0.00", "45.00"), 4), (("0.00", "1200.00"), ("0.00", "45.0"), 3), (("0.00", "1200.00"), ("0.00", "45"), 3),
+    (("0", "1200"), ("0", "450"), 3), (("0", "1200"), ("0", "4500"), 3)])
+def test_a_file_cut_inside_a_cell_books_no_part_of_it(client, make_case, money, last, kept):
+    head = [*A_HEAD[:4], "对方账户", "对方户名"]
+    zero, some = money
+    rows = [[OWN, "2024-01-03", zero, some, "", ""], [OWN, "2024-01-04", some, zero, "", ""], [OWN, "2024-01-05", zero, some, "", ""]]
+    assert read(client, make_case, tsv(head, *rows, [OWN, "2024-01-06", *last], end=""))[0]["accepted"] == kept
+
+
+@pytest.mark.parametrize("last", ["45.00", "45.0", "4500.00"])
+def test_a_file_that_ends_its_last_line_is_not_cut_inside_a_cell(client, make_case, last):
+    head, rows = [*A_HEAD[:4], "对方账户", "对方户名"], [[*row[:4], "", ""] for row in A_ROWS[:3]]
+    assert read(client, make_case, tsv(head, *rows, [OWN, "2024-01-06", "0.00", last]))[0]["accepted"] == 4
+
+
+def test_a_file_cut_inside_an_account_books_no_part_of_it(client, make_case):
+    head = [*A_HEAD[:4], "对方账户", "对方户名"]
+    rows = [[*A_ROWS[0][:4], "6222000000000026", ""], [*A_ROWS[1][:4], "6222000000000000026", ""], [*A_ROWS[2][:4], "", ""]]
+    assert read(client, make_case, tsv(head, *rows, [*A_ROWS[3][:4], "6222000000000042"], end=""))[0]["accepted"] == 3
+    assert read(client, make_case, tsv(head, *rows, [*A_ROWS[3][:4], "6222000000000042"]))[0]["accepted"] == 4
 
 
 def test_short_records_before_the_last_keep_their_reading(client, make_case):
@@ -195,6 +241,17 @@ def test_every_separator_and_several_blank_lines_after(client, make_case):
 def test_a_role_heading_is_checked_by_its_cells_beside_split_amounts(client, make_case, value):
     rows = [[value, *row[1:]] for row in A_ROWS]
     assert read(client, make_case, tsv(A_HEAD, *rows))[0]["accepted"] == 0
+
+
+@pytest.mark.parametrize("heading", ["核算账号", "我行账户", "开户账号", "客户帐号"])
+@pytest.mark.parametrize("number", ["12340001", "99990000000000001111"])
+def test_an_own_account_known_before_stays_beside_split_amounts(client, make_case, heading, number):
+    head = [heading, *A_HEAD[1:7]]
+    rows = [[number, *row[1:7]] for row in A_ROWS]
+    for content in (tsv([f"账号：{OWN}"], head, *rows), tsv([f"账号：{OWN}"], head, *rows[:2], head, *rows[2:]),
+                    tsv([*head, "本方卡号"], *([*row, OWN] for row in rows)), tsv([*head, "卡号"], *([*row, OWN] for row in rows))):
+        _summary, case, view = read(client, make_case, content)
+        assert set(booked(client, case, view)) == A_MONEY
 
 
 def test_a_second_name_of_a_role_never_holds_a_split_row(client, make_case):
@@ -214,6 +271,58 @@ def test_the_counterparty_is_the_account_that_traded_and_else_the_one_booked(cli
              for key, flow in flows.items()}
     assert party == {("in", "1200.00"): ("6222000000000026", "合成交易"), ("out", "300.50"): ("6222000000000034", "合成记账"),
                      ("in", "100.50"): ("", "合成交易"), ("out", "45.00"): ("6222000000000042", "")}
+
+
+def parties(client, case, view):
+    return {key: (flow["payer_account"], flow["payer_name"]) if key[0] == "in" else (flow["payee_account"], flow["payee_name"])
+            for key, flow in booked(client, case, view).items()}
+
+
+PAIRED = [c_row("20240103", "0.00", "1200.00", "1200.00", "6222000000000000109", "6217000000000000307", booked_name="记甲", traded_name="交甲"),
+          c_row("20240104", "300.50", "0.00", "899.50", "6222000000000000208", "", booked_name="记乙", traded_name=""),
+          c_row("20240105", "0.00", "100.50", "1000.00", "", "6217000000000000406", booked_name="", traded_name="交丙"),
+          c_row("20240106", "45.00", "0.00", "955.00", "", "", booked_name="", traded_name="")]
+PAIRED_PARTIES = {("in", "1200.00"): ("6217000000000000307", "交甲"), ("out", "300.50"): ("6222000000000000208", "记乙"),
+                  ("in", "100.50"): ("6217000000000000406", "交丙"), ("out", "45.00"): ("", "")}
+
+
+@pytest.mark.parametrize("value,party", [
+    ("-", ("6222000000000000208", "记乙")), ("无", ("6222000000000000208", "记乙")), ("0", ("6222000000000000208", "记乙")),
+    ("6217****0307", ("6217****0307", "")), ("NRA6217000000000307", ("NRA6217000000000307", ""))])
+def test_one_cell_that_is_no_account_changes_no_other_row(client, make_case, value, party):
+    rows = [list(row) for row in PAIRED]
+    rows[1][C_HEAD.index("对方交易账号")] = value
+    _summary, case, view = read(client, make_case, tsv(C_HEAD, *rows))
+    found = parties(client, case, view)
+    # A masked number is kept apart as in any other counterparty column.
+    assert found[("out", "300.50")][0].split("·")[0] == party[0] and found.pop(("out", "300.50"))[1] == party[1]
+    assert found == {key: value for key, value in PAIRED_PARTIES.items() if key != ("out", "300.50")}
+    rows = [list(row) for row in PAIRED]
+    rows[0][C_HEAD.index("对方记账账号")] = value
+    _summary, case, view = read(client, make_case, tsv(C_HEAD, *rows))
+    assert parties(client, case, view) == PAIRED_PARTIES
+
+
+@pytest.mark.parametrize("change,expected", [
+    ({"summary": "交易备注"}, PAIRED_PARTIES),
+    ({"counter_account": "对方记账账号"}, {("in", "1200.00"): ("6222000000000000109", "记甲"), ("out", "300.50"): ("6222000000000000208", "记乙"),
+                                     ("in", "100.50"): ("", ""), ("out", "45.00"): ("", "")})])
+def test_a_changed_column_keeps_account_and_name_together(client, make_case, change, expected):
+    _summary, case, view = read(client, make_case, tsv(C_HEAD, *PAIRED))
+    ready = (view.get("ready_evidence") or view.get("layout_review") or {}).get("revision")
+    response = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/preview", json={
+        "mode": view["mode"], "mapping": {**view["mapping"], **change}, **({"ready_revision": ready} if ready else {})})
+    assert response.status_code == 200, response.text
+    assert parties(client, case, response.json()) == expected
+
+
+def test_a_changed_column_keeps_the_time_to_the_second(client, make_case):
+    _summary, case, view = read(client, make_case, tsv(E_HEAD, *E_ROWS))
+    ready = (view.get("ready_evidence") or view.get("layout_review") or {}).get("revision")
+    again = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/preview", json={
+        "mode": view["mode"], "mapping": {**view["mapping"], "summary": "交易备注"}, **({"ready_revision": ready} if ready else {})})
+    assert again.status_code == 200, again.text
+    assert booked(client, case, again.json())[("in", "1200.00")]["trade_time"] == "2024-01-03 10:11:12"
 
 
 @pytest.mark.parametrize("flags", [("1", "1", "1", "1"), ("0", "1", "0", "1"), ("9", "8", "7", "6"), ("1", "2", "1", "2")])
@@ -254,6 +363,13 @@ def test_the_day_may_be_written_only_beside_the_minute(client, make_case):
     head, rows = E_HEAD[1:], [row[1:] for row in E_ROWS]
     _summary, case, view = read(client, make_case, tsv(head, *rows))
     assert booked(client, case, view)[("in", "1200.00")]["trade_time"] == "2024-01-03 10:11:12"
+
+
+def test_a_day_written_only_beside_another_minute_is_no_day_of_the_clock(client, make_case):
+    rows = [e_row("", "00:00:01", "2024/1/04 23:59", 1, "0.00", "1200.00", "1200.00")[1:], *(row[1:] for row in E_ROWS[1:])]
+    summary, case, view = read(client, make_case, tsv(E_HEAD[1:], *rows))
+    assert summary["accepted"] == 4 and summary["question_counts"] == {table_structure_reading.TIME_QUESTION_FIELD: 1}
+    assert booked(client, case, view)[("in", "1200.00")]["trade_time"] == "2024-01-04 23:59:00"
 
 
 def test_times_of_two_names_are_two_statements(client, make_case):

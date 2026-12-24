@@ -4,6 +4,7 @@ import io
 
 import pytest
 
+from app import table_structure_reading
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 from test_reported_endpoint_refresh import poll
@@ -131,8 +132,15 @@ def test_ordinary_entry_keeps_a_short_tail_as_source_only_and_trial_does_not_tak
     case = make_case()
     raw, original = source()
     base = f"/api/v1/cases/{case}"
-    # The ordinary entry no longer refuses the file. It keeps every physical
-    # cell, admits no field and books no money; each row stays for review.
+    # The ordinary entry reads the complete rows (F84). The last record ends in
+    # a blank cell and is two short, so what it lost is unknown: it alone waits.
+    read = client.post(base + "/imports/preview", files={"file": ("synthetic.csv", raw)}).raise_for_status().json()
+    assert read["automatic"] is True and read["table_summary"]["accepted"] == 3
+    assert read["table_summary"]["unresolved"] == 1 and read["table_summary"]["reason_counts"] == {"transaction_valid": 3, "row_width": 1}
+    case = make_case("before F84")
+    base = f"/api/v1/cases/{case}"
+    # Before F84 it kept every physical cell and booked no money.
+    monkeypatch.setattr(table_structure_reading, "cut_tails_and_twin_headings", lambda: False)
     kept = client.post(base + "/imports/preview", files={"file": ("synthetic.csv", raw)}).raise_for_status().json()
     assert kept["automatic"] is False and kept["mapping"] == {}
     assert kept["table_summary"]["profile"] == "funds-trace-table-v173"
