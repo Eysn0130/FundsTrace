@@ -429,3 +429,11 @@ def test_a_reversal_of_one_moment_pairs_in_a_feedback_table_of_a_folder(client, 
     records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
     assert sum(record["reason_code"] == "reversal_pair" for record in records) == 2
     assert [item["amount"] for item in flows(client, case_id)["items"]] == ["1.00"]
+
+
+def test_a_file_without_a_table_of_transactions_is_read(client, make_case):
+    from test_automatic_table_import import preview
+    case_id = make_case("No transactions")
+    freeze = "银行名称,账号,冻结措施类型,冻结金额,冻结机关,冻结开始日期,冻结截止日期,措施序号,备注\n合成银行,SYN-0001,合成措施,9999.99,合成机关,2025-02-01,2025-03-01,SYN-FR-01,冲正\n"
+    summary = preview(client, case_id, freeze.encode(), "freeze.csv")["table_summary"]
+    assert (summary["accepted"], summary["unresolved"], summary["auxiliary"]) == (0, 0, 1)
