@@ -69,6 +69,21 @@ function foreignFrame(frameOrigin, origin) {
   return frameOrigin !== origin;
 }
 
+// ---- Device permissions -----------------------------------------------------
+// Everything is refused, with one exception: the app's own document may hear the microphone (voice input in the
+// Agent panel). Never video, never a web page: the built-in browser tab is an iframe in the app's window and
+// session, so the asking frame is told apart by its own origin, and every origin Electron reports for the
+// request (the frame's, its last URL's, the embedding document's) has to be the app's. The same rule answers
+// requests (mediaTypes) and checks (mediaType); a check that names no kind of media is refused.
+function permissionAllowed({ permission, origin, owned, requestingOrigin, requestingUrl, securityOrigin, embeddingOrigin, mediaTypes, mediaType }) {
+  if (permission !== 'media' || !owned || !origin) return false;
+  const kinds = mediaTypes ?? (mediaType === undefined ? [] : [mediaType]);
+  if (!Array.isArray(kinds) || !kinds.length || kinds.some(kind => kind !== 'audio')) return false;
+  const named = [requestingOrigin, requestingUrl, securityOrigin, embeddingOrigin].filter(value => value !== undefined);
+  return named.length > 0 && (requestingUrl !== undefined || requestingOrigin !== undefined)
+    && named.every(value => typeof value === 'string' && sameOrigin(value, origin));
+}
+
 function downloadAllowed(url, origin) {
   return sameOrigin(url, origin) || url.startsWith(`blob:${origin}/`);
 }
@@ -184,4 +199,4 @@ function launchConfig({ packaged, platform = process.platform, arch = process.ar
     ...(referenceScope === undefined ? {} : { referenceReviewScopeFile: referenceScope }) };
 }
 
-module.exports = { LLAMA_SERVER, REVIEW_NODE, REVIEW_ARCHIVE, reviewRuntime, modelRuntimeConfig, classifyRequest, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, launchConfig, KNOWLEDGE_ENTRY };
+module.exports = { LLAMA_SERVER, REVIEW_NODE, REVIEW_ARCHIVE, reviewRuntime, modelRuntimeConfig, classifyRequest, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, permissionAllowed, launchConfig, KNOWLEDGE_ENTRY };
