@@ -1,9 +1,11 @@
 """Synthetic original, actual retrieval and Wiki review must agree on the same record."""
 import pytest
-from knowledge_fixtures import document, page
+from knowledge_fixtures import document, page, record_only
 from test_knowledge_projection import HEAD, _reply, assets, workspace
 
 from app.services.knowledge import evidence, library, offline, review, vault
+
+pytestmark = pytest.mark.usefixtures("record_only")
 
 
 def check(tmp_path, source, question, claim, hold):

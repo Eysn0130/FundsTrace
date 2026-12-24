@@ -228,6 +228,11 @@ def decide(case_id, account, anchor, direction, *, canvas_id=None):
 
     A sleeping judgment is kept asleep and answers ``JUDGMENT_GONE`` (pending):
     the rule never takes its place silently."""
+    with ledger_navigation.one_reading():
+        return _decide(case_id, account, anchor, direction, canvas_id)
+
+
+def _decide(case_id, account, anchor, direction, canvas_id):
     judgment = _judgments(case_id, [anchor["id"]]).get((int(anchor["id"]), direction))
     if judgment is None:
         decision = ledger_navigation.proven(case_id, account, anchor, direction)

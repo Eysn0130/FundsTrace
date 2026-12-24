@@ -992,7 +992,7 @@ function newGraphView(labelMode) {
     revision: 0, labelTimer: null, fitZoom: 1, viewportFrame: null,
     clipIndex: null, clipped: new Set(), nodeItems: new Map(), edgeItems: new Map(),
     hitIndex: typeof FundsGraphViewport === 'undefined' ? null : FundsGraphViewport.createHitIndex(),
-    edgeLabelGeometry: new Map(),
+    edgeLabelGeometry: new Map(), autoLabelRatios: new Map(),
     labeledNodes: new Set(), labeledEdges: new Set(), mutedEdges: new Set(), edgeDensityMode: false,
     drawnNodes: 0, drawnEdges: 0, exportDepth: 0, amountWidths: null, recentNodeIds: new Set(), autoRoutes: {} };
 }
@@ -2114,6 +2114,7 @@ function scheduleGraphLabels() {
   view.labelTimer = setTimeout(() => {
     if (view !== state.graphView || graph !== state.graph || revision !== view.revision || !isCurrentCase(context)) return;
     applyGraphLabels();
+    if(!state.graphSelection?.status?.().dragging&&!state.graphView.edgeGesture)refreshAutoLabelAnchors();
   }, 0);
 }
 function neighborhoodBlocker(ignoreHistory = false) {
@@ -2658,7 +2659,7 @@ function initGraphSelection(graph = state.graph, c = $('#graphContainer')) {
             try {
               if(result.committed&&!result.cancelled) {
                 const eligibleKeys=new Set([...edges].map(edge => edgeKey(edge.getModel())));
-                if(eligibleKeys.size)improveGraphRoutes({fit:false,eligibleKeys});
+                if(eligibleKeys.size)improveGraphRoutes({fit:false,eligibleKeys,settled:true});
               }
             } catch(_) {
               state.graphView.routeQuality={accepted:false,reason:'route-error'};
@@ -2696,7 +2697,7 @@ function moveHeldOverview(graph,edges) {
     const m=item.getModel(),key=edgeKey(m);
     if (!move.groups.includes(item.getContainer()) || m.curvePolicy!=='compact-arc'
       || m.labelPlacement!=='inline' || view.mirrorDotEdges.has(key) || state.presentation.edgeLabels[key]
-      || Number.isFinite(state.edgeLabelPos[key]) || state.edgeBendPos[key]?.length || state.edgeTypes[key]) return false;
+      || Number.isFinite(state.edgeLabelPos[key]) || view.autoLabelRatios.has(key) || state.edgeBendPos[key]?.length || state.edgeTypes[key]) return false;
     const c=FundsGraphLabelGeometry.compactControlPoint(item.getSource().getModel(),item.getTarget().getModel());
     if (!c) return false;
     m.controlPoints=[c];
@@ -2753,6 +2754,8 @@ function edgeDragStarted(active, event) {
 // Saving a single relation must not redraw or snapshot unrelated labels.
 function finishGraphEdgeGesture(active, cancelled, removed = false) {
   state.graphView.edgeGesture=null;
+  // A bend or an amount has been put down, put back or removed.
+  refreshAutoLabelAnchors();
   if (active.moved) clearGraphHover();
   const committed = !cancelled && (removed || !!active.moved);
   if (committed) {
@@ -3007,7 +3010,8 @@ function graphRouteScene(eligibleKeys,{planner=true,quality:measureQuality=true}
     const shape=item?.getKeyShape?.(),path=shape?.attr?.('path');
     const sampled=Array.isArray(path)&&typeof FundsGraphRouteQuality!=='undefined'?FundsGraphRouteQuality.sample(path,{steps:24}):null;
     const size=graphTextSize(m.fundsLabel??edgeLabel(data),effectiveGraphLabelStyle('edge',id));
-    const ratio=state.edgeLabelPos[id],manual=Object.prototype.hasOwnProperty.call(state.edgeTypes,id)||!!state.edgeBendPos[id]?.length;
+    const placed=state.edgeLabelPos[id],ratio=Number.isFinite(placed)?placed:view.autoLabelRatios.get(id);
+    const manual=Object.prototype.hasOwnProperty.call(state.edgeTypes,id)||!!state.edgeBendPos[id]?.length;
     const labelPath=item&&Number.isFinite(ratio)?edgePts(item):null;
     const anchor=labelPath?ptAtRatio(labelPath,ratio):shape?.getPoint?.(.5);
     const edge={id,source:data.source,target:data.target,type:m.type||graphEdgeType(data),controlPoints:m.controlPoints||[],
@@ -3065,7 +3069,32 @@ function improveOpeningLabelRoutes() {
   try { improveGraphRoutes({ eligibleKeys }); }
   catch (_) { view.routeQuality = { accepted: false, reason: 'route-error' }; }
 }
-function improveGraphRoutes({fit=false,eligibleKeys,proposal:preparedProposal}={}) {
+// The planner and its quality gate read each automatic label at the middle of
+// its path. Return the labels in question to the middle, plan, then let every
+// label settle on a clear stretch of whatever path it now has.
+function improveGraphRoutes(options={}) {
+  // Beyond the planner's budget nothing is planned and nothing is measured.
+  const view=state.graphView;
+  if(state.lastGraph.edges.length>1500||state.lastGraph.nodes.length>3000) {
+    // A neighbourhood or filtered part of a large case is small and still settles.
+    try{return planGraphRoutes(options);}
+    finally{if(!options.settled&&(view.visibleIds||graphViewIsFiltered()))refreshAutoLabelAnchors();}
+  }
+  const keys=options.eligibleKeys?[...options.eligibleKeys].filter(key=>view.autoLabelRatios.has(key)):[...view.autoLabelRatios.keys()];
+  if(keys.length>100&&typeof FundsGraphRouteQuality!=='undefined') {
+    // A picture too busy for the planner to judge keeps its routes. Find that
+    // out as drawn, before hundreds of amounts go to the middle and back.
+    const scene=graphRouteScene(options.eligibleKeys,{planner:!options.proposal}),before=graphActualRouteQuality(scene);
+    if(!before.valid||!before.coverage.complete) {
+      try{return planGraphRoutes({...options,measured:{scene,before}});}
+      finally{if(!options.settled)refreshAutoLabelAnchors();}
+    }
+  }
+  resetAutoLabelAnchors(keys);
+  try{return planGraphRoutes(options);}
+  finally{refreshAutoLabelAnchors();}
+}
+function planGraphRoutes({fit=false,eligibleKeys,proposal:preparedProposal,measured}={}) {
   if(typeof FundsGraphRouting==='undefined'||typeof FundsGraphRouteQuality==='undefined')return;
   const graph=state.graph,view=state.graphView;
   const work=preparedProposal?null:{planningMs:0};
@@ -3073,7 +3102,7 @@ function improveGraphRoutes({fit=false,eligibleKeys,proposal:preparedProposal}={
   if(state.lastGraph.edges.length>1500||state.lastGraph.nodes.length>3000) {
     view.routeQuality={accepted:false,reason:'obstacle-budget',evaluated:false,coverage:{complete:false},totalEdges:state.lastGraph.edges.length};return;
   }
-  const scene=graphRouteScene(eligibleKeys,{planner:!preparedProposal}),before=graphActualRouteQuality(scene);
+  const scene=measured?.scene||graphRouteScene(eligibleKeys,{planner:!preparedProposal}),before=measured?.before||graphActualRouteQuality(scene);
   if(!before.valid||!before.coverage.complete){
     (view.routeWork||(view.routeWork=Object.create(null)))[state.layout]={planningMs:0};
     view.routeQuality={before,after:before,accepted:false,reason:'quality-budget'};return;}
@@ -3218,7 +3247,7 @@ function refreshGraphRoutesAndLabels(items=state.graph?.getEdges?.()||[],{labels
       if (manyArcs && route.curvePolicy==='compact-arc' && model.labelPlacement==='inline') {
         const key=edgeKey(model);
         if (view.mutedEdges.has(key) && !view.mirrorDotEdges?.has(key)
-          && !Number.isFinite(state.edgeLabelPos[key]) && !state.presentation.edgeLabels[key]?.underline
+          && !Number.isFinite(state.edgeLabelPos[key]) && !view.autoLabelRatios.has(key) && !state.presentation.edgeLabels[key]?.underline
           && (item.passive ? item.moveInline(view.edgeLabelGeometry.get(key))
             : FundsGraphLabelGeometry.moveInlineArc?.(item,model,view.edgeLabelGeometry.get(key)))) {
           const group=item.getContainer(), style=group.getChildren()[0].attr();
@@ -3246,6 +3275,9 @@ function refreshGraphRoutesAndLabels(items=state.graph?.getEdges?.()||[],{labels
     rememberGraphAutomaticRoute(model,positions,simple);
     if(labels)syncGraphEdgeLabel(item, undefined, undefined, !!movingEdges);
   }
+  // Settled geometry decides where the automatic labels rest. A label follows
+  // its moving path at the place it had, and settles again on release.
+  if(labels&&!(movingEdges&&state.graphSelection?.status?.().dragging))refreshAutoLabelAnchors();
   refreshSelectedEdgeAppearance();
   return items;
 }
@@ -3310,6 +3342,62 @@ function rememberGraphAutomaticRoute(model,positions,simple) {
   state.graphView.autoRoutes[key]={source:{x:source.x,y:source.y},target:{x:target.x,y:target.y},
     controlPoints:model.controlPoints.map(p=>({x:p.x,y:p.y})),curvePolicy:'compact-arc'};
 }
+// The amount of one relation must not sit under an account, on an account's
+// name or on another relation's amount while its own path has a clear stretch.
+// Display geometry only: nothing is saved, and a label the user placed is kept.
+// A saved canvas records the middle of the path for an amount nobody placed.
+// Where it rests on screen is worked out again from the opened geometry.
+function graphEdgeStoredAnchor(key, item) {
+  const view = state.graphView;
+  if (view.autoLabelRatios.has(key)) {
+    const middle = item?.getKeyShape?.()?.getPoint?.(.5);
+    if (Number.isFinite(middle?.x) && Number.isFinite(middle?.y)) return { x: middle.x, y: middle.y };
+  }
+  return view.edgeLabelGeometry.get(key)?.anchor;
+}
+function resetAutoLabelAnchors(keys = [...state.graphView.autoLabelRatios.keys()]) {
+  const view = state.graphView;
+  for (const key of keys) {
+    if (!view.autoLabelRatios.delete(key)) continue;
+    const item = view.edgeItems.get(key);
+    if (item && !item.destroyed) syncGraphEdgeLabel(item);
+  }
+}
+function refreshAutoLabelAnchors() {
+  const graph = state.graph, view = state.graphView;
+  if (!graph || !view.index || typeof FundsGraphLabelGeometry?.chooseEdgeAnchors !== 'function') return 0;
+  const previous = view.autoLabelRatios;
+  let next = new Map();
+  if (view.edgeItems.size && view.edgeItems.size <= 1000 && view.nodeItems.size < 8000) {
+    const nodes = [], edges = [];
+    const moved = (box, x, y) => box && { minX: box.minX + x, minY: box.minY + y, maxX: box.maxX + x, maxY: box.maxY + y };
+    for (const item of view.nodeItems.values()) {
+      if (item.destroyed) continue;
+      const model = item.getModel(), text = model.label !== undefined
+        && labelShapes(item).find(shape => shape.get('name') === 'text-shape' && shape.get('visible') !== false);
+      nodes.push({ body: moved(item.getKeyShape?.()?.getBBox?.(), model.x, model.y), label: moved(text?.getBBox?.(), model.x, model.y) });
+    }
+    for (const [key, item] of view.edgeItems) {
+      const geometry = view.edgeLabelGeometry.get(key), bounds = geometry?.bounds, anchor = geometry?.anchor;
+      if (item.destroyed || !bounds || !anchor) continue;
+      const path = edgePts(item);
+      if (!path) continue;
+      edges.push({ id: key, points: path.pts, width: bounds.maxX - bounds.minX, height: bounds.maxY - bounds.minY,
+        offsetX: (bounds.minX + bounds.maxX) / 2 - anchor.x, offsetY: (bounds.minY + bounds.maxY) / 2 - anchor.y,
+        fixedRatio: state.edgeLabelPos[key] });
+    }
+    next = FundsGraphLabelGeometry.chooseEdgeAnchors({ nodes, edges });
+  }
+  view.autoLabelRatios = next;
+  let changed = 0;
+  for (const key of new Set([...previous.keys(), ...next.keys()])) {
+    const item = view.edgeItems.get(key);
+    if (previous.get(key) === next.get(key) || !item || item.destroyed) continue;
+    syncGraphEdgeLabel(item);
+    changed++;
+  }
+  return changed;
+}
 function syncGraphEdgeLabel(item,outline,anchorOverride,moving=false) {
   if (typeof FundsGraphLabelGeometry === 'undefined' || !item) return;
   if (!item.getKeyShape) { FundsGraphLabelGeometry.plain(item); return; }
@@ -3317,8 +3405,10 @@ function syncGraphEdgeLabel(item,outline,anchorOverride,moving=false) {
   const saved = state.edgeSnapshotLabels[key];
   let ratio = state.edgeLabelPos[key];
   const legacy = ratio == null && saved?.manual !== false && Number.isFinite(saved?.lx) && Number.isFinite(saved?.ly);
+  // Where the middle of the path is taken, an automatic label rests on a clear stretch of the same path.
+  const auto = !anchorOverride && !legacy && !Number.isFinite(ratio) ? view.autoLabelRatios.get(key) : undefined;
   if (item.passive) {
-    if (!outline && !anchorOverride && !legacy && !Number.isFinite(ratio) && !view.exportDepth
+    if (!outline && !anchorOverride && !legacy && !Number.isFinite(ratio) && auto === undefined && !view.exportDepth
       && !view.mirrorDotEdges?.has(key) && view.mutedEdges.has(key)) {
       const text=item.getContainer().getChildren()[1],bounds=text.getBBox();
       view.edgeLabelGeometry.set(key,new window.FundsGraphScene.InlineLabel(text));
@@ -3327,12 +3417,12 @@ function syncGraphEdgeLabel(item,outline,anchorOverride,moving=false) {
     }
     window.FundsGraphScene.promote(item);
   }
-  const path = !anchorOverride && (Number.isFinite(ratio) || legacy) ? edgePts(item) : null;
+  const path = !anchorOverride && (Number.isFinite(ratio) || legacy || auto !== undefined) ? edgePts(item) : null;
   if (path && legacy) {
     ratio = nearestRatio(path, saved.lx, saved.ly);
     state.edgeLabelPos[key] = ratio;
   }
-  const shape = item.getKeyShape(), anchor = anchorOverride || (path ? ptAtRatio(path, ratio) : shape?.getPoint?.(.5));
+  const shape = item.getKeyShape(), anchor = anchorOverride || (path ? ptAtRatio(path, auto ?? ratio) : shape?.getPoint?.(.5));
   const style = graphInteractionEdgeStyle(model, view.mutedEdges.has(key));
   const children = item.getContainer?.()?.get?.('children') || [];
   const a = !Number.isFinite(ratio) && view.routeSimple && shape?.getPoint?.(.48), b = a && shape.getPoint(.52);
@@ -3586,6 +3676,7 @@ function initEdgeLabelDrag(graph) {
       if(active.snapshot===undefined)delete state.edgeSnapshotLabels[active.key];else state.edgeSnapshotLabels[active.key]=active.snapshot;
       syncGraphEdgeLabel(active.edge);
     }
+    // The other automatic labels keep clear of wherever this one was put, or returned to.
     finishGraphEdgeGesture(active, cancelled);
   };
   const dispose=bindGraphEdgeGesture(move,finish);
@@ -5228,6 +5319,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   syncNodeIdentityRings();
   if (!state.graphSelection) initGraphSelection(graph);
   state.graphSelection?.rebind(selectedIds);
+  if (restoringCanvas && hasSavedPositions) resetAutoLabelAnchors();
   applyGraphLabels(false, {changed});
   if (overview) {
     savePositions();
@@ -5235,6 +5327,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   }
   rebuildGraphViewport({ labelsReady: true, retained, changed });
   if (restoringCanvas && hasSavedPositions) improveOpeningLabelRoutes();
+  refreshAutoLabelAnchors();
   if (selectedEdgeKey && !selectedIds.size) {
     const item = view.edgeItems.get(selectedEdgeKey);
     if (item && !item.destroyed) selectItem(item);
@@ -5930,9 +6023,9 @@ function cacheEdgeLabel(item) {
     const text = children.find(shape => shape.get('name') === 'text-shape');
     const background = children.find(shape => shape.get('name') === 'text-bg-shape');
     const key=edgeKey(item.getModel()),previous=state.edgeSnapshotLabels[key];
-    const geometry = state.graphView.edgeLabelGeometry.get(key);
-    if (text && (geometry?.anchor || previous?.manual === false || previous?.lx == null)) state.edgeSnapshotLabels[key] = {
-      lx:geometry?.anchor?.x ?? text.attr('x'), ly:geometry?.anchor?.y ?? text.attr('y'),
+    const anchor = graphEdgeStoredAnchor(key, item);
+    if (text && (anchor || previous?.manual === false || previous?.lx == null)) state.edgeSnapshotLabels[key] = {
+      lx:anchor?.x ?? text.attr('x'), ly:anchor?.y ?? text.attr('y'),
       bw:background?.attr('width'), bh:background?.attr('height'),
       manual:state.edgeLabelPos[key]!=null || !!(previous?.manual!==false&&previous?.lx!=null),
     };
@@ -9835,7 +9928,7 @@ async function refreshAccountIdentity(context, authoritativeRows = null) {
     nodeWorkspace.draft.idBase = nodeWorkspace.draft.idValue = saved;
     if ($('#ndIdInput')) $('#ndIdInput').value = saved;
   }
-  rebuildGraphViewport(); applyGraphLabels(); state.graphSelection?.refresh();
+  rebuildGraphViewport(); applyGraphLabels(); refreshAutoLabelAnchors(); state.graphSelection?.refresh();
   syncNodeWorkspaceControls();
   // Identity is part of the applied entity/counterparty query. Retire its page
   // window before later scroll reads can mix old and newly matched rows.
@@ -9897,7 +9990,7 @@ async function refreshMainAccountRoles(context, rows) {
     view.fullIndex = FundsGraphView.createIndex(state.lastGraph);
     view.index = FundsGraphView.createIndex({ nodes: (graph?.getNodes?.() || []).map(item => item.getModel().data),
       edges: (graph?.getEdges?.() || []).map(item => item.getModel().data).filter(Boolean) });
-    rebuildGraphViewport(); applyGraphLabels(); state.graphSelection?.refresh();
+    rebuildGraphViewport(); applyGraphLabels(); refreshAutoLabelAnchors(); state.graphSelection?.refresh();
   } finally { graph?.setAutoPaint?.(autoPaint); if (autoPaint) graph?.paint?.(); }
   if (nodeDetail) {
     nodeDetail.revision = view.revision; nodeDetail.readSequence += 1;
@@ -10472,8 +10565,7 @@ function bindUI() {
       const key=edgeKey(m),savedLabel = state.edgeSnapshotLabels[key] || {};
       const ratio=state.edgeLabelPos[key], hasRatio=Number.isFinite(ratio)&&ratio>=0&&ratio<=1;
       const manual=hasRatio || savedLabel.manual!==false&&savedLabel.lx!=null;
-      const geometry=view.edgeLabelGeometry.get(key);
-      const point=geometry?.anchor || (text && !manual ? {x:text.attr('x'),y:text.attr('y')} : null);
+      const point=graphEdgeStoredAnchor(key,item) || (text && !manual ? {x:text.attr('x'),y:text.attr('y')} : null);
       const offset=text?._fundsLabelOffset;
       const label=scope==='all'?edgeLabel(source):m.fundsLabel ?? m.label ?? edgeLabel(m.data || source);
       return {
