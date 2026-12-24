@@ -382,3 +382,70 @@ def test_a_blank_own_account_is_read_with_the_only_one():
     for at in (3, 6, 9):
         rows[at][1] = ""
     assert set(flows(read(rows))) <= set(whole) and {currency for _, currency in flows(read(rows))} == {"HKD"}
+
+
+def redated(rows, written):
+    return [rows[0], *([written % (i + 12), *row[1:]] for i, row in enumerate(rows[1:]))]
+
+
+@pytest.mark.parametrize("written", ("%02d/03/2026", "%02d/03/2026 10:00:00", "%02d-03-2026", "03/%02d/2026"))
+def test_dates_that_the_column_must_order_are_postings_too(written):
+    proved, moved, open_ = ledger(), ledger(moved="original", equal=False), ledger(balance=False)
+    assert flows(read(redated(proved, written))) == [(value, "CNY") for value in column(proved, "变动金额")]
+    assert flows(read(redated(moved, written))) == [(value, "USD") for value in column(moved, "原币金额")]
+    plan = read(redated(open_, written))
+    assert flows(plan) == list(zip(column(open_, "原币金额"), [row[5] for row in open_[1:]]))
+    assert len(questions(plan)) == 8
+
+
+@pytest.mark.parametrize("step", (2, 3))
+def test_a_posting_without_its_date_stays_in_the_balance_chain(step):
+    rows = ledger()
+    for row in rows[step::step]:
+        row[0] = ""
+    plan = read(rows)
+    kept = [row for row in rows[1:] if row[0]]
+    assert flows(plan) == [(Decimal(row[6]), "CNY") for row in kept] and not questions(plan)
+
+
+OWN, OTHER = "6222000000000001", "6222000000000002"
+
+
+def two_ended(rows, own=OWN):
+    body = [[row[0], *((own, row[2]) if row[3] == "付" else (row[2], own)), *row[4:]] for row in rows[1:]]
+    return [["交易时间", "付款账号", "收款账号", *rows[0][4:]], *body]
+
+
+@pytest.mark.parametrize("title", (None, f"账号：{OWN}", f"户名：甲 账号：{OWN}", f"账户号码（人民币）：{OWN}"))
+def test_a_table_of_payers_and_payees_is_proved_for_the_one_account_it_is_of(title):
+    rows = two_ended(ledger("交易金额"))
+    plan = read([[title, *[""] * 6], *rows] if title else rows)
+    assert flows(plan) == [(value, "CNY") for value in column(rows, "交易金额")] and not questions(plan)
+
+
+@pytest.mark.parametrize("title", (None, f"账号：{OWN}"))
+def test_payers_and_payees_of_two_accounts_never_speak_for_each_other(title):
+    first, second = two_ended(ledger("交易金额")), two_ended(ledger("交易金额", rows=6, equal=False), OTHER)
+    for row in second[1:]:
+        row[-1] = ""
+    rows = [*first, *second[1:]]
+    plan = read([[title, *[""] * 6], *rows] if title else rows)
+    assert flows(plan)[-6:] == [(value, "USD") for value in column(second, "原币金额")]
+    assert len(questions(plan)) == (6 if title else 14)
+
+
+@pytest.mark.parametrize("note", ("账户余额：123456789.00", "账户明细打印日期：20260101"))
+def test_a_line_that_names_no_account_does_not_part_the_book(note):
+    rows = [[f"账号：{OWN}", *[""] * 6], *([row[0], *row[2:]] for row in ledger(rows=13))]
+    expected = [(value, "CNY") for value in column(rows[1:], "变动金额")]
+    for at in (13, 8):
+        rows.insert(at, [note, *[""] * 6])
+    assert flows(read(rows)) == expected
+
+
+def test_a_yuan_sign_beside_a_yen_purchase_is_cny():
+    rows = ledger(foreign="JPY", balance=False)
+    for row in rows[1:]:
+        row[6] = "¥" + row[6]
+    plan = read(rows)
+    assert flows(plan) == [(Decimal(row[6][1:]), "CNY") for row in rows[1:]]
