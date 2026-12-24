@@ -134,7 +134,8 @@ def _observation(record, source, *, fractional_feedback=False):
                    "direction_basis") in _CHAIN_BASES else
                "accepted" if record["disposition"] == "accepted" and amount is not None and amount > 0 else
                "other" if record["disposition"] == "accepted" else
-               "valid_zero" if record["disposition"] == "non_monetary" and record["reason_code"] == "zero_amount" else
+               "valid_zero" if record["disposition"] == "non_monetary" and record["reason_code"] == "zero_amount"
+               and not record["details"].get("zero_basis") else
                "negative_only" if record["disposition"] == "unresolved" and record["details"].get("validation_issues") == "negative_amount" else "other")
     if record["reason_code"] == "repeated_header":
         movement = "header"

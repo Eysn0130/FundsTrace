@@ -295,7 +295,12 @@ def test_complete_source_postings_keep_roles_originals_and_two_supports(client, 
 # own transaction number with other cells differing is one payment, so all
 # four rows are accepted and the later P1 row is its duplicate (3 payments;
 # formerly both P1 rows were held as conflicting fields, 2).
-@pytest.mark.parametrize("changes,unknown,ok,flows", [({"交易是否成功": "失败"}, False, 0, 0), ({}, True, 0, 0),
+# A heading nobody knows (unrecognized) turns the source into a plain table. The
+# number of the account beside the number of its card, and a voucher beside the
+# transaction's own number, contradict nothing there (2026-12-24), so P2 and P3
+# count. The two P1 rows still hold each other where the table has two columns
+# of notes (test_two_prints_of_one_payment_beside_two_columns_of_notes_count_once).
+@pytest.mark.parametrize("changes,unknown,ok,flows", [({"交易是否成功": "失败"}, False, 0, 0), ({}, True, 2, 2),
                                                       ({"交易余额": ""}, False, 4, 3)])
 def test_closed_source_status_rule_never_infers_success_without_ledger_facts(client, make_case, changes, unknown, ok,
                                                                              flows):
@@ -304,12 +309,24 @@ def test_closed_source_status_rule_never_infers_success_without_ledger_facts(cli
     assert view["stats"]["ok"] == ok
     assert complete(client, cid, view)["stage"] == "done"
     assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == flows
-    if flows:
+    if ok == 4:
         records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
         [duplicate] = [record for record in records if record["disposition"] == "duplicate"]
         # The note names the branch cell that differs and the rule that joined the rows.
         assert "「交易网点名称」原值不同" in duplicate["details"]["reason"]
         assert "按同一编号记为一笔" in duplicate["details"]["reason"]
+
+
+@pytest.mark.parametrize("notes", [
+    ("a",), pytest.param(("a", ""), marks=pytest.mark.xfail(strict=True, reason="同账认定线：摘要、备注两列并存时两行都不计入"))])
+def test_two_prints_of_one_payment_beside_two_columns_of_notes_count_once(client, make_case, notes):
+    """One own number and every mapped cell alike, only the branch differs: one payment, whatever columns hold notes."""
+    from test_signed_amount_direction import _csv
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "余额", "交易流水号", "交易网点名称", "摘要说明", "备注"]
+    cells = ["2036-08-22 09:11:12", "SYN-A", "SYN-B", "出", "17.00", "983.00", "SYN-P1"]
+    cid = make_case("SYN two prints")
+    complete(client, cid, preview(client, cid, _csv(head[:8 + len(notes)], [[*cells, branch, *notes] for branch in ("SYN-BR1", "SYN-BR2")])))
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 1
 
 
 def test_old_ready_source_and_new_explicit_reimport_keep_receipt_and_supports(client, make_case, monkeypatch):

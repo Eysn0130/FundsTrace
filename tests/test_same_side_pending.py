@@ -22,6 +22,7 @@ from decimal import Decimal
 
 import pytest
 
+from earlier_program import earlier_program
 from test_identity_dedup_p0 import PAYMENT_HEAD, PAYMENT_ROW, _commit, _flows, _graph, _import, _send, _sources, _table
 from test_mirror_pending_groups import export_import
 from package_formats import layered
@@ -1239,10 +1240,12 @@ def _by_original(kind, variant):
 @pytest.mark.parametrize("source_first", [True, False], ids=["source-first", "table-first"])
 @pytest.mark.parametrize("kind", ["direct", "bank39"])
 def test_a_source_read_through_its_originals_and_a_table_row_alike_are_counted_and_pending_in_either_order(
-        client, database, make_case, kind, source_first, variant):
+        client, database, make_case, monkeypatch, kind, source_first, variant):
     """Review of 4720ea7, item 2: the source's own rule compares originals cell by cell; numbers alone
     prove nothing. Coordinator ruling 2026-12-04, item 1: whichever comes second, both rows are counted
     and pending beside each other (a dot), in either order; nothing is held in silence."""
+    if kind == "bank39":  # v181 is an earlier program's reading
+        earlier_program(monkeypatch)
     case_id = make_case()
     files = list(_by_original(kind, variant))
     for name, blob in (files if source_first else files[::-1]):
@@ -1396,3 +1399,11 @@ def test_a_pair_split_across_two_edges_judged_one_counts_once_and_the_other_edge
     exported = client.post("/api/export/graph.html", json=raw_graph_snapshot(case_id, graph, mixed))
     assert exported.status_code == 200, exported.text
     assert r"¥100.00\n1笔" in exported.text and "条已计入" not in exported.text
+
+
+def test_a_judged_class_holding_a_repeated_leg_keeps_the_judged_record(monkeypatch):
+    """A payment judged one keeps the record it was kept under when a repeated leg of one ledger
+    (account_identity) joins its class; the leg's other records fold to it too."""
+    from app import same_side_pairs
+    monkeypatch.setattr(same_side_pairs.db, "q_raw", lambda *_: [{"flow_id": 5, "leg": 9}, {"flow_id": 9, "leg": 9}])
+    assert sorted(same_side_pairs._with_ledger_legs(1, [(5, 3), (3, 3)])) == [(3, 3), (5, 3), (9, 3)]

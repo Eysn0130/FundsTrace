@@ -380,10 +380,7 @@ def main():
                 from app.services import agent_model
                 agent_model.close(app)
                 runtime.close()
-            with db._lock:
-                if db._con is not None:
-                    db._con.close()
-                    db._con = None
+            db.close()
 
 
 def knowledge_child(argv):
