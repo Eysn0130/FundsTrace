@@ -234,7 +234,7 @@ def test_titles_join_one_number_and_no_two():
                DASHED + "(人民币)", CARD + "人民币户", "CNY " + CARD, CARD + "【CNY】", CARD + " 张三", CARD + "/CNY 户名：张三",
                CARD + "（人民币） 开户行：合成支行", CARD + "/CNY 2024-01-01至2024-01-31", CARD + " 第1页 共3页")
     assert one("1234-56-789012", "123456789012") and not one("1234-56-789012", "1234-57-789012")
-    for other in (OTHER, CARD + "/USD", CARD + "/USD 户名：张三", CARD + "（美元）", CARD + "（港币）", "USD " + CARD, CARD + "人民币定期",
+    for other in (OTHER, CARD + "/USD", CARD + "/USD 户名：张三", CARD + "（美元）", CARD + "（港币）", CARD + "（英镑）", "USD " + CARD, CARD + "人民币定期",
                   CARD + " 活期", CARD + "1", CARD + "-1", CARD + " 客户号：123456"):
         assert not one(CARD, other), other
     assert not one(CARD + "/USD", CARD + "/HKD") and not one(CARD + " 活期", CARD + " 定期")
@@ -242,6 +242,28 @@ def test_titles_join_one_number_and_no_two():
     assert titles(["贷款明细 账号：" + SPACED], whole=True) != titles(["账号：" + CARD], whole=True)
     # Earlier readings compare titles as written.
     assert len(titles(["账号：" + SPACED, "账号：" + DASHED])) == 2
+
+
+@pytest.mark.parametrize("cells", ["", "CNY"])
+@pytest.mark.parametrize("first,later,total", [
+    (CARD, CARD + "/USD", "120.00"), (CARD, CARD + "（美元）", "120.00"), (CARD + "（人民币）", CARD + "（英镑）", "120.00"),
+    (SPACED + "/CNY", CARD + "美元户", "120.00"), (CARD, CARD + " 币种：美元", "120.00"),
+    (CARD, SPACED, "240.00"), (CARD + "/CNY", DASHED + " 币种：人民币", "240.00"), (CARD + "/USD", CARD + "/USD", None)])
+def test_a_later_page_in_a_foreign_currency_is_no_page_of_the_yuan_book(client, make_case, first, later, total, cells):
+    """One number may hold several currencies: the dollars of a later page are never booked as yuan."""
+    at = OWN_HEAD.index("币种")
+    page = [[cells if index == at else cell for index, cell in enumerate(row)] for row in OWN_ROWS]
+    after = [[row[0].replace("2024-01", "2024-02"), *row[1:]] for row in page]
+    body = lines(["账号：" + first], OWN_HEAD, *page, ["账号：" + later], OWN_HEAD, *after)
+    assert preview(client, make_case(), body)["table_summary"]["currency_totals"] == ({"CNY": total} if total else {})
+
+
+def test_a_later_page_in_the_same_foreign_currency_goes_on(client, make_case):
+    at = OWN_HEAD.index("币种")
+    page = [["USD" if index == at else cell for index, cell in enumerate(row)] for row in OWN_ROWS]
+    after = [[row[0].replace("2024-01", "2024-02"), *row[1:]] for row in page]
+    body = lines([f"账号：{CARD}/USD"], OWN_HEAD, *page, [f"账号：{SPACED} USD"], OWN_HEAD, *after)
+    assert preview(client, make_case(), body)["table_summary"]["currency_totals"] == {"USD": "240.00"}
 
 
 def test_a_foreign_suffix_never_becomes_a_cny_default(client, make_case):

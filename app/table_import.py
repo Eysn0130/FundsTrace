@@ -3250,7 +3250,7 @@ def _unmapped_texts(texts, candidates):
     return [text for index, text in enumerate(texts) if index not in mapped]
 
 
-def _reprint_continues(since, candidates, profile, headers, own_account):
+def _reprint_continues(since, candidates, profile, headers, own_account, foreign_above=(None, None)):
     """(continues, statements): whether the lines between two equal headers prove one statement (F75).
 
     Every line other than a counted transaction is checked, footer notes and
@@ -3265,8 +3265,12 @@ def _reprint_continues(since, candidates, profile, headers, own_account):
     evidence keeps the statement: a total, a footer note, a blank line, a
     line whose every written cell is wholly a page mark, remark or service
     line, or such a pending transaction.
+
+    ``foreign_above``: _preamble_foreign_currency of the lines above the first
+    header. A foreign currency written since, and none there, is another book
+    of the account (账号：6222…, then 账号：6222…/USD).
     """
-    statements = []
+    statements, lines = [], []
     quiet = {table_structure_reading.TOTAL_REASON, table_structure_reading.FOOTER_REASON,
              table_structure_reading.TOTAL_PENDING_REASON, "blank_record"}
     own_name = (own_account["candidates"].get("self_name") or [{}])[0].get("source_component")
@@ -3274,6 +3278,7 @@ def _reprint_continues(since, candidates, profile, headers, own_account):
     for record, texts, _interpreted in since:
         entry = record["reason_code"] not in quiet and _writes_entry(texts, candidates)
         checked = _unmapped_texts(texts, candidates) if entry else texts
+        lines.append(checked)
         if any(_LEDGER_LABEL.search(unicodedata.normalize("NFKC", text)) for text in checked):
             stated, pending = _own_account_above([checked], candidates, profile, headers)
             name = ((stated or {}).get("candidates", {}).get("self_name") or [{}])[0].get("source_component")
@@ -3293,6 +3298,9 @@ def _reprint_continues(since, candidates, profile, headers, own_account):
         written = [text for text in texts if text]
         if record["reason_code"] not in quiet and not (written and all(map(_neutral_cell, written))):
             return False, []
+    if table_structure_reading.whole_own_number() and any(
+            now is not None and above is None for now, above in zip(_preamble_foreign_currency(lines), foreign_above)):
+        return False, []
     return True, statements
 
 
@@ -11623,7 +11631,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # stated since, continues the statement: it keeps the own
                 # account stated above the first header (F75).
                 reference = own_account or statement_own
-                continues, statements = ((_reprint_continues(since_header, candidates, profile, headers, reference))
+                continues, statements = ((_reprint_continues(since_header, candidates, profile, headers, reference,
+                                                                (preamble_foreign_row, preamble_blank_row)))
                                          if reference and structure and region_header is not None
                                          and [_text(cell) for cell in row] == region_header else (False, []))
                 # After a page that did not continue, only a page reprinting

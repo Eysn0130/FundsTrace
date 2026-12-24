@@ -404,12 +404,14 @@ _APART = re.compile(r"[0-9*]+|[A-Za-z$€£]+|[一-龥]{0,3}[元币圆金汇钞]
 
 def _named(text):
     """What one title cell names, under readings that read an own number whole."""
+    from .table_import import _foreign_currency_alternatives
     before, number, after = split_own_number(text)
     if not number:
         return _PAGE.sub("", before)
     before = re.sub(_YUAN + r"户?[\s\-_/:]*$", "", _HOLDER.sub("", before), flags=re.IGNORECASE)
     after = re.sub(_YUAN, " ", _PAGE.sub(" ", _HOLDER.sub(" ", after)), flags=re.IGNORECASE)
-    return _PAGE.sub("", before), number, *sorted(set(_APART.findall(after.upper())))
+    return _PAGE.sub("", before), number, *sorted({
+        *_APART.findall(after.upper()), *re.findall(_foreign_currency_alternatives(), after)})
 
 
 def titles(cells, *, whole=False):
