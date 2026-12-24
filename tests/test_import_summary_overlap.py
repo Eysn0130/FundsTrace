@@ -231,15 +231,15 @@ def test_missing_number_spellings_cannot_hide_an_omitted_summary(
     else:
         _adopt(client, case, first)
     _, archived = export_import(client, case)
-    # Three equivalent absences and one real, independently stated number.
+    # Three equivalent absences, and a number only one file writes: the balance after each is one, so are they.
     for cid in (case, archived):
         view = preview(client, cid, with_numbers(["N/A", "", "/", "SYN-PAY-4"]))
         if reverse:
             [decision] = _offers(client, cid, view)
             view = _submit(client, cid, view, decision, confirmed_by_user=True).raise_for_status().json()
         result = _complete(client, cid, view)
-        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (1, 3, 0)
-        _assert_book(database, cid, 5, "15.25")
+        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (0, 4, 0)
+        _assert_book(database, cid, 4, "11.00")
 
 
 def _optional_row(heading, *, number_heading=None, number="", text="交通费", tail=""):
@@ -393,11 +393,12 @@ def test_a_v8_package_without_the_unassigned_number_cannot_justify_folding(
         assert (n, total, [len(g) for g in questions]) == (2, "6.50", [1])
 
 
-def test_no_generic_pending_between_different_adopted_descriptions(client, make_case, measured):
+def test_a_number_only_one_file_writes_is_asked_whatever_the_summaries_say(client, make_case, measured):
+    """Another summary is no other payment (ruling of 2026-12-24): the pair is asked as one with one summary is."""
     from test_same_side_pending import _state
     case = make_case("SYN two declared descriptions")
     _one_summary(client, case, _optional_row("业务附言"))
     other = _optional_row("交易摘要信息", number_heading="交易唯一编码", number="200201", text="租金")
     _one_summary(client, case, other, manual=True, name="B.csv")
     count, amount, _, pending = _state(client, case)
-    assert (count, amount, pending) == (2, "6.50", [])
+    assert (count, amount, pending) == (2, "6.50", [[((("A.csv", 2),), (("B.csv", 2),))]])

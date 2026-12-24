@@ -331,6 +331,12 @@ def _serial(leg):
     return (leg.serial or "").strip()
 
 
+def _plain(serial):
+    """A serial without the leading zeros that one export writes and another drops: they are no difference
+    between two serials of digits alone, and no proof that they are one."""
+    return serial.lstrip("0") or "0" if serial.isascii() and serial.isdigit() else serial
+
+
 def _amounts(legs, spread=False):
     """How many amounts ``legs`` show: those of rows that name a counterparty and do not stand with it
     (``STANDING_AMOUNT``), of one counterparty no more than ``PARTY_AMOUNTS``; with ``spread`` as many as the
@@ -383,7 +389,7 @@ def _one_writing(one, other):
     if (one.direction, one.amount, one.balance, one.currency, one.clock[0], one.clock[1].date()) != (
             other.direction, other.amount, other.balance, other.currency, other.clock[0], other.clock[1].date()):
         return False
-    for ours, theirs in ((_serial(one), _serial(other)), (one.counter.strip(), other.counter.strip())):
+    for ours, theirs in ((_plain(_serial(one)), _plain(_serial(other))), (one.counter.strip(), other.counter.strip())):
         if ours and theirs and ours != theirs:
             return False
     if one.clock[2] or other.clock[2]:
@@ -728,7 +734,8 @@ def copies(left, right, *, bar=BAR, sourced=False):
     renumbered = not any(map(_serial, held)) and all(any(map(_serial, side)) for side in (left, right))
     as_one = [(one, other, None) for one, other in _pair_up(
         only, lambda leg: leg._replace(serial=None),
-        lambda one, other: _serial(one) and _serial(other) and (renumbered or one in alone[0] and other in alone[1]))]
+        lambda one, other: _serial(one) and _serial(other) and (
+            renumbered or one in alone[0] and other in alone[1] and _plain(_serial(one)) != _plain(_serial(other))))]
     if renumbered:
         # A counterparty one of the two leaves blank contradicts nothing here either.
         as_one += [(one, other, None) for one, other in _pair_up(
@@ -1280,6 +1287,7 @@ def _number_conflict(references, records, renumbered=False):
     readings = {}
     for flow in records:
         for key, value in references.get(flow, ()):
+            value = tuple((kind, _plain(text)) for kind, text in value) if len(value) == 1 else value
             if readings.setdefault(key, value) != value and not (renumbered and key is not None):
                 return "voucher_differs" if key is None else "number_differs"
     return None
@@ -1298,7 +1306,7 @@ def _serial_conflict(left, right, issued):
         found = {}
         for leg, records in side.items():
             if leg not in other and not issued.isdisjoint(records):
-                found.setdefault(leg._replace(serial=None), set()).add(_number_reading(leg.serial))
+                found.setdefault(leg._replace(serial=None), set()).add(_number_reading(_plain(_serial(leg))))
         return found
 
     if not issued or not (a := readings(left, right)):

@@ -112,10 +112,12 @@ def test_current_support_outlives_the_old_registration_without_adding_a_payment(
     for case in (cid, restored):
         expanded = _preview(client, case, _book(version, expanded=True), carrier)
         receipt = _commit(client, case, expanded)["result"]
-        assert (receipt["ok"], receipt["table_summary"]["unresolved"]) == (1, 1)
+        # A name only one of the two readings holds tells no payments apart (posting-identity-v14).
+        assert (receipt["ok"], receipt["rows_dup"], receipt["table_summary"]["unresolved"]) == (1, 1, 0)
         assert _facts(client, case) == [*before, ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
+    # The larger export states the payment too, and keeps it.
     _withdraw(client, cid, second)
-    assert _facts(client, cid) == [("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
+    assert _facts(client, cid) == [*before, ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
 
 
 def test_imported_package_and_missing_original_do_not_authorize_history_links(client, make_case, monkeypatch):
@@ -568,19 +570,18 @@ def test_all_orders_of_interchangeable_reuses_and_old_observations(
     extra = ["2041-01-01 09:01:31", *ROW[1:]]
     expanded = lines(head, *(values[k] for k in new_order), extra)
     result = _commit(client, cid, _preview(client, cid, expanded, carrier))["result"]
-    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (
-        1, old_order.count("_"), len(old_order) - old_order.count("_"))
+    # The old reading left the names out. The same cells are the same rows, in whatever order (posting-identity-v14).
+    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (1, len(old_order), 0)
     assert _facts(client, cid) == [(ROW[0], "10.01", ROW[5], "")] * len(old_order) + [
         (extra[0], "10.01", ROW[5], ROW[6])]
-    # Later confirmed blank rows must support the earlier blank rows. A
-    # hold can use capacity but cannot become a second source of a flow.
+    # Each supports one of the earlier rows, and none a second one.
     linked = database.q_raw("""
         select a.source_row from import_records a
         join flow_sources f on f.source_id=a.source_id and f.source_row=a.record_no and f.case_id=a.case_id
         join flow_sources g on g.case_id=f.case_id and g.flow_id=f.flow_id
         where f.case_id=? and f.source_id=? and g.source_id=? order by a.source_row
         """, [cid, old["source_id"], result["source_id"]])
-    assert [r["source_row"] for r in linked] == [i for i, key in enumerate(old_order, 2) if key == "_"]
+    assert [r["source_row"] for r in linked] == list(range(2, 2 + len(old_order)))
 
 
 @pytest.mark.parametrize("heading", ["银行记账凭证号", "本笔支付唯一编号"])

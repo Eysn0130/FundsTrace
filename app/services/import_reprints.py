@@ -203,44 +203,41 @@ def within(case, plan, incoming, by_position, actual, records, roles, file_of):
 
 
 def restated(plan, incoming, by_position, file_of):
-    """``[[position]]``: rows of one file that write one own account, second, amount, side, transaction number and
-    balance after it, and differ in another fact. The balance has to follow the account."""
+    """``[[position]]``: rows of one file that write one own account, second, amount, side and transaction number,
+    and differ in another fact."""
     found = defaultdict(list)
     for key, group in incoming.items():
         for row in group:
-            number, balance = overlap.stated_trade_no(row), same_ledger_repeat.decimal(row.get("balance"))
-            if number and balance is not None and key[2] and (side := _own_side(row)):
-                found[key[:4], row["self_account"], side, number, balance].append(row["_source_row"])
+            if (number := overlap.stated_trade_no(row)) and key[2] and (side := _own_side(row)):
+                found[key[:4], row["self_account"], side, overlap._number_reading(number)].append(row["_source_row"])
     files = defaultdict(list)
-    for (_, account, *_), positions in ((key, positions) for key, positions in found.items() if len(positions) > 1):
-        for pos in positions:
+    for group, positions in found.items():
+        for pos in positions if len(positions) > 1 else ():
             record = plan["records"][pos - 1]
             if second(by_position[pos], record["details"]) is not None:
-                files[file_of(record["member_path"]), account, positions[0]].append(pos)
-    files = {key: positions for key, positions in files.items()
-             if len(positions) > 1 and len({_facts(by_position[pos]) for pos in positions}) > 1}
-    if not files:
-        return []
-    still = still_accounts(by_position, {account for _, account, _ in files})
-    return [positions for (_, account, _), positions in files.items() if account not in still]
+                files[file_of(record["member_path"]), group].append(pos)
+    return [positions for positions in files.values()
+            if len(positions) > 1 and len({_facts(by_position[pos]) for pos in positions}) > 1]
 
 
 def told_twice(groups, by_position, records, numbers, taken):
-    """``{position: (position, note)}`` of ``restated``: nothing both rows write tells them apart but names and texts."""
+    """``{position: (position, note)}`` of ``restated``: the number is one, and nothing else both rows write tells
+    them apart but names and texts, nor the other account where the balance after both is one. The row that writes
+    most of them is the posting."""
     found = {}
+    still = still_accounts(by_position, {by_position[pos]["self_account"] for positions in groups for pos in positions})
     for positions in groups:
-        kept = []
-        for pos in positions:
-            if pos in taken:
-                continue
-            mine = _written(by_position[pos])
-            peer = next((peer for peer in kept if posting_prints.agree(mine, _written(by_position[peer]))
+        kept, wrote = [], {pos: _written(by_position[pos], still) for pos in positions if pos not in taken}
+        full = {pos: sum(map(bool, (row["account"], row["name"], *row["texts"]))) for pos, row in wrote.items()}
+        for pos in sorted(wrote, key=lambda pos: (-full[pos], pos)):
+            peer = next((peer for peer in kept if posting_prints.agree(wrote[pos], wrote[peer]) == "number"
                          and _told("number", numbers(pos), [numbers(peer)])), None)
             if peer is None:
                 kept.append(pos)
             elif _facts(by_position[pos]) != _facts(by_position[peer]):
-                found[pos] = peer, (f"与同表第{records[peer].number}行同账户、同一时刻、同金额、同方向，交易流水号和交易后余额都相同，"
-                                    "是同一笔，只计一次，不新增资金。")
+                shared = "交易流水号" if wrote[pos]["balance"] is None else "交易流水号和交易后余额都"
+                found[pos] = peer, (f"与同表第{records[peer].number}行同账户、同一时刻、同金额、同方向，{shared}相同，"
+                                    "是同一笔，只计一次。")
     return found
 
 
@@ -408,8 +405,8 @@ def _by_cells(case, plan, by_position, session, snapshot, excluded):
 def _written(row, still=frozenset()):
     """What a row writes beside its own account, moment, amount and side (``posting_prints.agree``)."""
     other = "payee" if _own_side(row) == "payer" else "payer"
-    balance = row.get("balance")
-    return {"number": overlap.stated_trade_no(row), "account": row.get(other + "_account") or "", "name": row.get(other + "_name") or "",
+    balance, number = row.get("balance"), overlap._number_reading(overlap.stated_trade_no(row))
+    return {"number": number, "digits": overlap._merged(number), "account": row.get(other + "_account") or "", "name": row.get(other + "_name") or "",
             "balance": None if balance is None or balance == "" or row.get("self_account") in still else Decimal(str(balance)), "moves": bool(Decimal(str(row["amount"]))),
             "texts": (row.get("summary") or "", row.get("channel") or "", row.get(other + "_bank") or "")}
 
@@ -429,7 +426,8 @@ def _told(reason, numbers, others):
 
 def candidates(case, incoming, history):
     """``{position: {flow: facts}}``: registered flows of a row's own account, moment, amount and side that no
-    balance and no other end contradicts, where no registered flow has the row's very facts."""
+    balance contradicts, nor another end unless number and balance are one, where no registered flow has the
+    row's very facts."""
     wanted = []
     for key, group in incoming.items():
         known = {_facts(entry[1]) for entry in history.get(key, ())}
@@ -441,18 +439,20 @@ def candidates(case, incoming, history):
                [row.get("currency") or "CNY" for row in wanted], [row["self_account"] for row in wanted],
                [row.get("balance") for row in wanted],
                [row.get("payee_account" if _own_side(row) == "payer" else "payer_account") or "" for row in wanted],
-               [_own_side(row) == "payer" for row in wanted]]
+               [_own_side(row) == "payer" for row in wanted], [overlap.stated_trade_no(row) for row in wanted]]
     found = defaultdict(dict)
     for row in db.q_raw(f"""
             with w as (select unnest(?::bigint[]) pos,unnest(?::boolean[]) utc,unnest(?::timestamp[]) tm,
                               unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,unnest(?::varchar[]) own,
-                              unnest(?::decimal(38,2)[]) bal,unnest(?::varchar[]) other,unnest(?::boolean[]) paid)
+                              unnest(?::decimal(38,2)[]) bal,unnest(?::varchar[]) other,unnest(?::boolean[]) paid,
+                              unnest(?::varchar[]) number)
             select w.pos,v.id,{",".join("v." + name for name in FIELDS)}
             from flows v join w on (v.trade_time_utc is not null)=w.utc and coalesce(v.trade_time_utc,v.trade_time)=w.tm
               and v.amount=w.amt and v.currency=w.cur and v.self_account=w.own
             where v.case_id=? and (v.payer_account=v.self_account)=w.paid
               and (v.balance is null or w.bal is null or v.balance=w.bal)
-              and (w.other='' or (case when w.paid then v.payee_account else v.payer_account end) in ('',w.other))
+              and (w.other='' or (case when w.paid then v.payee_account else v.payer_account end) in ('',w.other)
+                   or w.number<>'' and v.trade_no=w.number and v.balance=w.bal)
             qualify count(*) over (partition by w.utc,w.tm,w.amt,w.cur,w.own,w.paid)<={PAIR_LIMIT}""", [*columns, case]):
         found[row.pop("pos")][row["id"]] = row
     return found
@@ -498,8 +498,8 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
         files[member(pos)][pos] = None
     booked = {}
     for path, positions in files.items():
-        # A row of the very facts of a flow is that posting already.
-        claimed = set()
+        # A row of the very facts of a flow is that posting already, and so is one told by its cells.
+        claimed = {entry[0] for pos, entry in settled.items() if member(pos) == path}
         for (key, facts), flows in alike.items():
             count = sum(_facts(row) == facts and member(row["_source_row"]) == path for row in incoming.get(key, ()))
             claimed.update(flows[:count])

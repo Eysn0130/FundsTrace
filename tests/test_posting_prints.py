@@ -272,10 +272,10 @@ def test_a_column_only_one_file_names_tells_no_two_postings_apart(client, make_c
 
 @pytest.mark.parametrize("heading,field,blank", [
     ("账面剩", "balance", ("交易流水号",)), ("核心记账号", "trade_no", ("交易后余额",)), ("业务附言", "summary", ("交易流水号", "交易后余额"))])
-@pytest.mark.parametrize("later", ["csv", "xlsx"])
+@pytest.mark.parametrize("later", ["same", "csv", "xlsx"])
 def test_a_copy_read_with_one_more_column_counts_once(client, make_case, heading, field, blank, later):
-    """The first import leaves a column unread, the user adopts it and imports another copy. Row two is
-    written twice in both: two postings before, two after."""
+    """The first import leaves a column unread, the user adopts it and imports the file or another copy again.
+    Row two is written twice in both: two postings before, two after."""
     case = make_case()
     source = {"balance": "交易后余额", "trade_no": "交易流水号", "summary": "摘要"}[field]
     rows = without(ledger(), *blank)
@@ -304,6 +304,24 @@ def test_a_blank_or_another_text_is_no_second_posting(client, make_case, carrier
     assert counted(client, case) == (6, [("CNY", money(6))]) and asked(client, case) == 0
 
 
+@pytest.mark.parametrize("carrier", ["csv", "zip"])
+@pytest.mark.parametrize("texts,clock,counts,asks", [
+    ((["货款"], ["往来"]), "2025-01-03 10:02:07", 1, 0),
+    # As many as the fuller file lists.
+    ((["货款"], ["往来", "还款"]), "2025-01-03 10:02:07", 2, 0),
+    ((["往来", "还款"], ["货款", "货款", "借款"]), "2025-01-03 10:02:07", 3, 0),
+    # Written to the day, another summary may be another payment of the day: both count, and are asked.
+    ((["货款"], ["往来"]), "2025-01-03", 2, 1),
+])
+def test_rows_that_only_their_summary_tells_apart_count_as_often_as_the_fuller_file_lists_them(
+        client, make_case, carrier, texts, clock, counts, asks):
+    case = make_case()
+    files = [(HEAD, [ledger(1, 交易时间=clock, 交易流水号="", 交易后余额="", 摘要=text)[0] for text in listed]) for listed in texts]
+    for upload in carried(carrier, files):
+        load(client, case, upload)
+    assert counted(client, case) == (counts, [("CNY", f"{10 * counts}.00")]) and asked(client, case) == asks
+
+
 def test_two_equal_payments_meet_a_file_that_writes_no_balance(client, make_case):
     """Two payments of one second and amount, told apart by the balance. The other export writes no balance and
     holds a third: three, not two and not five."""
@@ -321,6 +339,44 @@ def test_cells_both_write_and_differ_are_two_postings(client, make_case, change,
     for upload in carried(carrier, [(HEAD, ledger(1)), (HEAD, ledger(1, **change))]):
         load(client, case, upload)
     assert counted(client, case) == (2, [("CNY", "20.00")])
+
+
+@pytest.mark.parametrize("change,balance,counts", [
+    # One number, one balance after it: neither a text nor another end makes a second posting of it.
+    ({"摘要": "往来"}, "1010.00", 1), ({"对方账号": "6222000088880", "对方户名": "合成丙"}, "1010.00", 1),
+    ({"对方账号": "", "对方户名": "", "摘要": ""}, "1010.00", 1),
+    # The balances say nothing: the number does, unless another end is written.
+    ({"摘要": "往来"}, "0.00", 1), ({"对方账号": "", "对方户名": "", "摘要": ""}, "0.00", 1), ({"摘要": "往来"}, "", 1),
+    ({"对方账号": "6222000088880"}, "0.00", 2),
+    # One number on another second, amount or balance is another posting.
+    ({"交易时间": "2025-01-03 10:00:08"}, "0.00", 2), ({"交易金额": "11.00"}, "0.00", 2), ({"交易后余额": "1020.00"}, "1010.00", 2),
+    ({"交易流水号": "SYN-OTHER"}, "0.00", 2), ({"交易流水号": "", "摘要": "往来"}, "0.00", 2)])
+@pytest.mark.parametrize("fuller", ["first", "last"])
+@pytest.mark.parametrize("carrier", ["one table", "csv", "zip"])
+def test_a_number_printed_twice_is_one_posting(client, make_case, change, balance, counts, fuller, carrier):
+    case = make_case()
+    row, later = ledger(2)
+    row[HEAD.index("交易后余额")] = balance
+    other = [change.get(name, cell) for name, cell in zip(HEAD, row)]
+    if balance != "1010.00":
+        later[HEAD.index("交易后余额")] = balance
+    pair = [row, other] if fuller == "first" else [other, row]
+    files = [[*pair, later]] if carrier == "one table" else [[pair[0], later], [pair[1]]]
+    for upload in carried("zip" if carrier == "zip" else "csv", [(HEAD, rows) for rows in files]):
+        load(client, case, upload)
+    assert counted(client, case)[0] == counts + 1
+    links = db.q_raw("select count(*) n,count(distinct flow_id) flows from flow_sources where case_id=?", [case])
+    assert links == [{"n": 3, "flows": counts + 1}]
+    booked = db.q_raw("""select disposition,json_extract_string(details_json,'$.reason') reason
+                         from import_records where case_id=? order by 1""", [case])
+    assert [entry["disposition"] for entry in booked] == ["duplicate"] * (2 - counts) + ["imported"] * (counts + 1)
+    assert not any("不新增资金" in entry["reason"] for entry in booked if entry["disposition"] == "imported")
+    if carrier == "one table" and counts == 1 and "对方账号" in change:
+        # The row that writes more of the posting is the one booked.
+        [paid] = db.q_raw("select payer_account from flows where case_id=? and amount=10", [case])
+        assert paid["payer_account"] == (pair[0] if change["对方账号"] else row)[HEAD.index("对方账号")]
+    _, restored = export_import(client, case)
+    assert counted(client, restored) == counted(client, case)
 
 
 def test_the_kind_of_file_changes_no_cell():

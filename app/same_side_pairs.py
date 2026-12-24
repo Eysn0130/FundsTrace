@@ -386,7 +386,7 @@ def _vector(row):
     return {**row["issued"], TRADE_KEY: row["trade"]}
 
 
-def _row_relation(left, right):
+def _row_relation(left, right, aligned=()):
     """``"distinct"``, ``"possible"``, or ``None`` when nothing links the two rows.
 
     Read from the two rows' registered cells only, so the answer does not
@@ -439,7 +439,7 @@ def _row_relation(left, right):
     if left["member_sha256"] != right["member_sha256"]:
         # Files align the rows they write alike; another summary hides that two of them may be one.
         return "unproved" if "special" in (left["kind"], right["kind"]) or (
-            not import_posting_overlap.own_readings(left_numbers) and left["text"] and right["text"]
+            not aligned and not import_posting_overlap.own_readings(left_numbers) and left["text"] and right["text"]
             and left["text"][0] == right["text"][0] and left["text"] != right["text"]) else None
     # Two rows of one table with no number of their own: one balance after both, or two cards or two holder
     # names of one account, is more likely one posting listed again than two (v11).
@@ -457,9 +457,11 @@ _RANK = {"possible": 1, "unproved": 2}
 def _flow_relation(left_rows, right_rows):
     """The pending relation of two flows, ``"distinct"`` or ``None``."""
     found = None
+    # A file that states both flows, matched with the others row by row, tells how many there are.
+    aligned = {row["member_sha256"] for row in left_rows} & {row["member_sha256"] for row in right_rows}
     for left in left_rows:
         for right in right_rows:
-            relation = _row_relation(left, right)
+            relation = _row_relation(left, right, aligned)
             if relation == "distinct":
                 return "distinct"
             if relation is not None and (found is None or _RANK[relation] > _RANK[found]):

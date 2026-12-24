@@ -338,27 +338,28 @@ def paired(edges):
 def agree(one, other):
     """Whether nothing that both rows write differs: "number" or "balance" when they share a transaction number
     or the balance after the posting, "blank" when only cells that one of them leaves blank tell them apart,
-    "text" when a remark or a summary does as well, None when they differ. Both dicts hold ``number``, ``balance``,
-    ``account``, ``name`` and ``texts``.
+    "text" when a remark or a summary does as well, None when they differ. Both dicts hold ``number``, ``digits``
+    (the number without the leading zeros a kind of file drops), ``balance``, ``account``, ``name`` and ``texts``.
 
     A text tells no postings apart, and beside a shared number or balance a name does not either: both are written
-    in many ways. Rows that share neither have to be one second's to be told by a "text".
+    in many ways. Beside both of them not even another account does. Rows that share neither have to be one
+    second's to be told by a "text", and numbers that only leading zeros tell apart prove nothing by themselves.
     """
     def apart(left, right):
         return bool(left and right and left != right)
 
-    if apart(one["number"], other["number"]) or apart(one["account"], other["account"]):
-        return None
     balances = one["balance"], other["balance"]
-    if None not in balances and balances[0] != balances[1]:
+    if apart(one["digits"], other["digits"]) or None not in balances and balances[0] != balances[1]:
         return None
-    named = apart(one["name"], other["name"])
-    if not (one["account"] and other["account"]) and named:
-        return None
-    if one["number"] and other["number"]:
+    number = one["number"] and one["number"] == other["number"]
+    balance = None not in balances and one["moves"]
+    if number and balance:
         return "number"
-    if None not in balances and one["moves"]:
-        return "balance"
+    named = apart(one["name"], other["name"])
+    if apart(one["account"], other["account"]) or not (one["account"] and other["account"]) and named:
+        return None
+    if number or balance:
+        return "number" if number else "balance"
     # A number that only one row writes may be another posting's (B1): both count, and are asked.
     if one["number"] or other["number"] or named:
         return None
