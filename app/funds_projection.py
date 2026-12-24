@@ -238,6 +238,7 @@ def cte(source_sql, *, include_ids=False, scope=None, unique=False, totals=False
     ``totals`` is for adding up only. Most records of a large case are in no
     event, fold or pending link; they then pass by without being looked up or
     held, and a pending flag of theirs reads false where a listing gives null.
+    ``fact_single_posting`` is false for them too: only an event is ever posted once.
     """
     if scope is not None and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", scope):
         raise ValueError("invalid funds scope column")
@@ -823,19 +824,24 @@ def relation_summaries(source_sql, params, *, currency=None):
     """``{(payer, payee): {cnt, total, amount_totals}}`` of a one-case selection holding each record once.
 
     The ledger figures ``graph_summaries`` gives its pairs, without the rest of it: a whole case has too
-    many pairs to describe one more than asked. A side no record names is None, however it is written.
-    ``currency`` keeps the payments of one, "" those of none stated."""
-    query = totals_cte(source_sql) + f"""
+    many pairs to describe one more than asked. Each currency of ``amount_totals`` also has its own ``cnt``.
+    A side no record names is None, however it is written. ``currency`` keeps the payments of one, "" those
+    of none stated."""
+    query = totals_cte(source_sql) + f""", _funds_relations as materialized (
         select case_id,nullif(payer_account,'') payer,nullif(payee_account,'') payee,coalesce(currency,'') currency,
             count(*) cnt,case when count(amount)=count(*) then sum(amount)::decimal(38,2)::varchar end amount
-        from ordinary_facts {"where coalesce(currency,'')=?" if currency is not None else ""} group by all order by currency"""
+        from ordinary_facts group by all
+    ) select payer,payee,currency,cnt,amount,false mixed from _funds_relations {"where currency=?" if currency is not None else ""}
+      union all select null,null,null,null,null,true from _funds_relations
+        having min(case_id)<>max(case_id) or count(case_id)<count(*)
+      order by currency"""
     with db.read_lock():
         rows = db.q_raw(query, params if currency is None else [*params, currency])
-    if len({row["case_id"] for row in rows}) > 1:
-        raise ValueError("funds projection requires one case scope")
     relations = {}
     for row in rows:
-        stated = {"currency": row["currency"], "amount": row["amount"]}
+        if row["mixed"]:
+            raise ValueError("funds projection requires one case scope")
+        stated = {"currency": row["currency"], "amount": row["amount"], "cnt": row["cnt"]}
         if held := relations.get((row["payer"], row["payee"])):
             held["cnt"] += row["cnt"]
             held["total"] = None
@@ -1092,13 +1098,16 @@ def _source_summary_parts(source_sql, group_by=(), *, rollup_groups=None, canoni
     money = "amount"
     pending = "case when fact_time_pending or fact_pair_pending then 1 else 0 end" if canonical else "0"
     pending_pair = "case when fact_pair_pending then 1 else 0 end" if canonical else "0"
-    return cte(source_sql, scope=scope, totals=True), f""", _source_grouped as (
-        select {_account_columns(scoped_accounts)},coalesce(currency,'') source_currency,{money} _source_selected_amount,{pending} _source_pending,{pending_pair} _source_pair_pending,
+    # As in _summary_parts: without a grouping column the total row itself spans the selection.
+    cases = "" if not columns else """,
             count(distinct case_id) over () _source_cases,
-            bool_or(case_id is null) over () _source_missing
+            bool_or(case_id is null) over () _source_missing"""
+    guard = "coalesce(max(_source_cases),0) case_count,bool_or(_source_missing) missing_case" if columns else _ONE_CASE
+    return cte(source_sql, scope=scope, totals=True), f""", _source_grouped as (
+        select {_account_columns(scoped_accounts)},coalesce(currency,'') source_currency,{money} _source_selected_amount,{pending} _source_pending,{pending_pair} _source_pair_pending{cases}
         from {relation}
     ) """, f"""select {prefix}{marker}grouping(source_currency) is_total,source_currency,
-        coalesce(max(_source_cases),0) case_count,bool_or(_source_missing) missing_case,
+        {guard},
         count(*) source_count,count(_source_selected_amount) known_amounts,sum(_source_selected_amount) source_amount,sum(_source_pending) pending_observation_count,
         sum(_source_pair_pending) pending_pair_observation_count
         from _source_grouped group by grouping sets ({grouping_sets})"""

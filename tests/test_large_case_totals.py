@@ -62,7 +62,8 @@ def test_the_sums_of_pairs_and_accounts_are_those_of_their_facts(database, make_
                 "cnt": sum(map(len, stated.values())),
                 "total": totals[0]["amount"] if len(stated) == 1 and totals[0]["currency"] else None,
                 "amount_totals": totals} for pair, stated in expected.items() for totals in [[
-                    {"currency": code, "amount": None if None in stated[code] else f"{sum(stated[code], Decimal(0)):.2f}"}
+                    {"currency": code, "amount": None if None in stated[code] else f"{sum(stated[code], Decimal(0)):.2f}",
+                     "cnt": len(stated[code])}
                     for code in sorted(stated)]]}
 
 
@@ -73,12 +74,12 @@ def test_a_record_counted_on_another_edge_is_the_one_its_fold_is_not_kept_as(dat
     kept = {}
     for row in database.q_raw(funds.cte(source) + "select * from _funds_ranked order by _funds_rank", [cid]):
         kept.setdefault(row["fact_event_id"] or row["fact_rep_id"] or row["id"], []).append(row)
-    expected = [{"fact_id": first["id"], "payer_account": row["payer_account"], "payee_account": row["payee_account"],
+    expected = [{"id": row["id"], "fact_id": first["id"], "payer_account": row["payer_account"], "payee_account": row["payee_account"],
                  "rep_payer": first["payer_account"], "rep_payee": first["payee_account"]}
                 for first, *rest in kept.values() for row in rest if row["payer_account"] and row["payee_account"]
                 and (row["payer_account"], row["payee_account"]) != (first["payer_account"], first["payee_account"])]
-    order = lambda row: (row["fact_id"], row["payer_account"], row["payee_account"])
-    assert sorted(funds.observation_edges(cid, source, [cid]), key=order) == sorted(expected, key=order) != []
+    expected.sort(key=lambda row: (row["fact_id"], row["payer_account"], row["payee_account"], row["id"]))
+    assert funds.observation_edges(cid, source, [cid]) == expected != []
 
 
 def test_a_selection_of_two_cases_is_refused(database, make_case):
@@ -87,9 +88,15 @@ def test_a_selection_of_two_cases_is_refused(database, make_case):
     cases = [make_case(f"Synthetic mixed totals {number}") for number in range(2)]
     for number, cid in enumerate(cases, 1):
         flow(database, cid, number, "1.00", ("CNY", "USD")[number - 1], payer=f"SYN-{number}")
-    for read in (funds.graph_summaries, funds.relation_summaries):
-        with pytest.raises(ValueError, match="one case"):
-            read("select * from flows where case_id in (?,?)", cases)
+    both = "select * from flows where case_id in (?,?)"
+    nowhere = "select * replace (null::bigint as case_id) from flows where case_id=?"
+    for read in (funds.graph_summaries, funds.relation_summaries,
+                 lambda *selection: funds.relation_summaries(*selection, currency="CNY"),
+                 lambda *selection: funds.relation_summaries(*selection, currency="EUR"),
+                 funds.summary, lambda *selection: funds.summary(*selection, selected=True)):
+        for source, params in ((both, cases), (nowhere, cases[:1])):
+            with pytest.raises(ValueError, match="one case"):
+                read(source, params)
 
 
 def test_a_whole_case_is_added_up_within_the_budget_of_its_size(database, make_case):
@@ -109,5 +116,7 @@ def test_a_whole_case_is_added_up_within_the_budget_of_its_size(database, make_c
         connection.execute(f"set threads={threads}")
         database._set_memory_limit(connection, before)
     assert (ledger[(3, None, None)]["cnt"], ledger[(3, None, None)]["total"]) == (facts, f"{amount:.2f}")
+    for figures in relations.values():
+        assert figures["cnt"] == sum(stated.pop("cnt") for stated in figures["amount_totals"])
     assert relations == {(payer, payee): figures for (kind, payer, payee), figures in ledger.items() if kind == 0}
     assert sum(figures["cnt"] for figures in relations.values()) == facts
