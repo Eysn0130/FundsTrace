@@ -211,7 +211,9 @@ def test_a_failure_beside_a_reason_or_a_code_is_still_a_failure():
     ("响应信息", "受理:成功", False), ("响应信息", "冲正成功，已记账", False),
     ("响应信息", "交易成功，短信已发送", True), ("交易结果", "已受理，交易成功", True), ("响应信息", "交易成功，请勿重复提交", True),
     ("交易结果", "交易成功，未冲正", True), ("交易结果", "成功，是否冲正：否", True), ("交易结果", "成功：否", False),
-    ("响应信息", "通讯:正常", False), ("交易结果", "审核:成功", False), ("是否失败", "否", True),
+    ("响应信息", "通讯:正常", False),
+    ("响应信息", "审核通过，已入账", True), ("交易结果", "审批通过，支付完成", True), ("交易结果", "已受理，已支付", True), ("交易结果", "未冲正，成功", True),
+    ("交易结果", "0000:正常", True), ("交易结果", "退款成功，已入账", False), ("交易结果", "已受理，处理成功", False), ("交易结果", "审核:成功", False), ("是否失败", "否", True),
     ("是否成功", "是", True), ("交易结果", "已完成", True)])
 def test_what_beside_a_failure_says_that_the_payment_went_through(heading, value, succeeded):
     """Without a balance: counted with a question beside a success, no payment beside anything else."""

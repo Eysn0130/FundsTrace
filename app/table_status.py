@@ -66,9 +66,15 @@ _DONE = re.compile(f"(?:0+[-:：])?{_OWN}{_DEED}*(?:(?:已经|已){_DEED}+(?:成
 _WENT_THROUGH = re.compile(f"0*{_OWN}(?:(?:款项|资金)?{_DEED}*(?:已经|已)(?:成功)?{_DEED}+(?:成功|完成|完毕)?|"
                            f"{_DEED}*(?:已经|已)?(?:成功|完成|完毕)|{_DEED}*处理成功|成功{_DEED}+)0*|"
                            "提现已到账|已存入零钱|朋友已收钱|对方已收钱|ok|(?:trade_)?succ(?:ess|eeded)?")
-_OTHER_ACT = re.compile("退款|退货|退汇|退回|退票|退费|返还|撤销|撤消|取消|关闭|冲正|冲销|抹账|受理|发送|短信|通知|提醒|请求|提交|"
-                        "审核|审批|查询|签约|验证|登录")
+# Money that went back answers for 已入账 behind it too (退款成功，已入账); a step on the way (审核通过，已入账) for a bare 成功 only.
+_BACK = "(?:退款|退货|退汇|退回|退票|退费|返还|撤销|撤消|取消|关闭|冲正|冲销|抹账)"
+_WENT_BACK = re.compile(_BACK)
+_NOT_BACK = re.compile(f"(?:未|没有|无|不)(?:被|曾|予)?{_BACK}|是否(?:已|被)?{_BACK}[:=]?(?:否|无|n(?![a-z]))")
+_STEP = re.compile("受理|发送|短信|通知|提醒|请求|提交|审核|审批|查询|签约|验证|登录")
 _NAMED_SUCCESS = re.compile(f"0*{_OWN}{_DEED}+(?:处理|已经|已)?成功0*")
+_BARE_SUCCESS = re.compile("0*(?:已经|已|处理)?(?:成功|完成|完毕)0*")
+_NORMAL = re.compile(f"[\\W_0]*{_OWN}(?:{_DEED})*正常[\\W_0]*")
+_ANSWERED_NO = re.compile("[:=](?:否|无|n)(?![0-9a-z_.一-鿿])")
 _NOT_DONE = re.compile(f"{_OWN}(?:交易|订单|业务|款项|资金)*(?:尚未|并未|暂未|仍未|没有|未能|未予|未)(?:实际)?"
                        f"(?:支付|付款|收款|扣款|转账|汇款|划款|划转|入账|记账|到账|过账|上账|成交|执行|发生)(?:成功)?{_END}")
 # A failure and what the cell adds to it (交易失败:余额不足, E001:交易失败); 代付失败退回 names a movement of its own.
@@ -340,16 +346,18 @@ def _told_success(heading, value, kind):
         return True
     if kind == "other" or _ANOTHER.search(value) or _failed(value):
         return False
-    if re.fullmatch("(?:交易)?正常", value):
+    if _NORMAL.fullmatch(value):
         return True
-    # Behind another act a bare 成功 or 已入账 is that act's (退款:成功); 交易成功 names its own wherever it stands.
+    # Behind another act a bare 成功 is that act's (退款:成功); 交易成功 names its own wherever it stands.
     place = 0
     for part in _PARTS.split(value):
         place = value.index(part, place)
         after = value[place + len(part):]
-        if _WENT_THROUGH.fullmatch(part) and not re.match("[:=](?:否|无|n)", after) and (
-                _NAMED_SUCCESS.fullmatch(part) or not _OTHER_ACT.search(value[:place])):
-            return True
+        if _WENT_THROUGH.fullmatch(part) and not _ANSWERED_NO.match(after):
+            before = _NOT_BACK.sub("", value[:place])
+            if _NAMED_SUCCESS.fullmatch(part) or not _WENT_BACK.search(before) and not (
+                    _BARE_SUCCESS.fullmatch(part) and _STEP.search(before)):
+                return True
         place += len(part)
     if kind in {"reason", "reply"}:
         return False
