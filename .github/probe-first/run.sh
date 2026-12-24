@@ -24,8 +24,9 @@ with open(f"{work}/{role}.gguf", "rb") as source:
     while block := source.read(1 << 24): digest.update(block)
 assert digest.hexdigest() == entry["sha256"], "weights differ from the manifest"
 PY
-runs=(); for run in "$@"; do runs+=(--run "$run"); done
-python scripts/model_portability_probe.py --server "$server" --role "$role" --model "$work/$role.gguf" \
-  --questions .github/$set/questions.json --first "$first" --minutes "$minutes" --skip "$skip" --reasoned "$reasoned" "${runs[@]}" --out "$work/$role.json"
+for run in "$@"; do
+  python scripts/model_portability_probe.py --server "$server" --role "$role" --model "$work/$role.gguf" --run "$run" \
+    --questions .github/$set/questions.json --first "$first" --minutes "$minutes" --skip "$skip" --reasoned "$reasoned" --out "$work/$role.json"
+  echo "REPORT-BEGIN $role"; python -c "import base64,gzip,sys;print(base64.b64encode(gzip.compress(open(sys.argv[1],'rb').read())).decode())" "$work/$role.json" | fold -w 4000; echo; echo "REPORT-END $role"
+done
 rm -f "$work/$role.gguf"
-echo "REPORT-BEGIN $role"; python -c "import base64,gzip,sys;print(base64.b64encode(gzip.compress(open(sys.argv[1],'rb').read())).decode())" "$work/$role.json" | fold -w 4000; echo; echo "REPORT-END $role"

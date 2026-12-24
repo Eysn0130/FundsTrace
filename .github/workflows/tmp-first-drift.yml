@@ -9,20 +9,72 @@ concurrency:
   group: tmp-first-drift
   cancel-in-progress: true
 jobs:
-  measure:
+  mac:
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 1
       matrix:
         include:
-          - {name: macos-d1, os: macos-latest, steps: "d1-2b 0 80 0 0 probe-first 4 4+--no-repack"}
-          - {name: macos-d3-a, os: macos-latest, steps: "d3-nano 100 80 0 0 probe-first 4 4+--no-repack"}
-          - {name: macos-d3-b, os: macos-latest, steps: "d3-nano 0 80 100 0 probe-first 4 4+--no-repack"}
-          - {name: review-arm-perturbed, os: ubuntu-24.04-arm, steps: "qwen35-9b 24 80 0 5 probe 4 8+--no-repack"}
-          - {name: review-linux-perturbed, os: ubuntu-latest, steps: "qwen35-9b 24 80 0 5 probe 4:haswell 8:haswell+--no-repack"}
+          - {name: macos-d1, os: macos-latest, steps: "d1-2b 0 80 0 0 probe-first 4"}
+          - {name: macos-d3-a, os: macos-latest, steps: "d3-nano 100 80 0 0 probe-first 4"}
+          - {name: macos-d3-b, os: macos-latest, steps: "d3-nano 0 80 100 0 probe-first 4"}
+          - {name: arm-perturbed, os: ubuntu-24.04-arm, steps: "qwen35-9b 24 40 0 5 probe 8+--no-repack;d1-2b 64 20 0 0 probe 4 4+--no-repack;d3-nano 64 30 0 0 probe 4 4+--no-repack"}
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    defaults: {run: {shell: bash}}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with: {python-version: '3.11'}
+      - name: Measure
+        env:
+          PYTHONUTF8: '1'
+          STEPS: ${{ matrix.steps }}
+        run: |
+          python -m pip install --quiet --disable-pip-version-check uv==0.11.5
+          uv pip install --quiet --system --require-hashes -r requirements-dev.lock || uv pip install --quiet --system -r requirements-dev.lock
+          (lscpu || sysctl -n machdep.cpu.brand_string hw.ncpu || true) 2>/dev/null | head -20
+          [ "$RUNNER_OS" = Windows ] && powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name" || true
+          IFS=';' read -ra parts <<< "$STEPS"
+          for part in "${parts[@]}"; do bash .github/probe-first/run.sh $part; done
+  windows:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
           - {name: windows-d1, os: windows-2022, steps: "d1-2b 0 80 0 0 probe-first 4"}
           - {name: windows-d3-a, os: windows-2022, steps: "d3-nano 100 80 0 0 probe-first 4"}
           - {name: windows-d3-b, os: windows-2022, steps: "d3-nano 0 80 100 0 probe-first 4"}
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    defaults: {run: {shell: bash}}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with: {python-version: '3.11'}
+      - name: Measure
+        env:
+          PYTHONUTF8: '1'
+          STEPS: ${{ matrix.steps }}
+        run: |
+          python -m pip install --quiet --disable-pip-version-check uv==0.11.5
+          uv pip install --quiet --system --require-hashes -r requirements-dev.lock || uv pip install --quiet --system -r requirements-dev.lock
+          (lscpu || sysctl -n machdep.cpu.brand_string hw.ncpu || true) 2>/dev/null | head -20
+          [ "$RUNNER_OS" = Windows ] && powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name" || true
+          IFS=';' read -ra parts <<< "$STEPS"
+          for part in "${parts[@]}"; do bash .github/probe-first/run.sh $part; done
+  linux:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - {name: review-linux, os: ubuntu-latest, steps: "qwen35-9b 24 40 0 5 probe 4 4:haswell 8+--no-repack"}
           - {name: linux-d1, os: ubuntu-latest, steps: "d1-2b 0 80 0 0 probe-first 4:haswell"}
           - {name: linux-d3-a, os: ubuntu-latest, steps: "d3-nano 100 80 0 0 probe-first 4:haswell"}
           - {name: linux-d3-b, os: ubuntu-latest, steps: "d3-nano 0 80 100 0 probe-first 4:haswell"}
