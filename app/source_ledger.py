@@ -904,12 +904,21 @@ def financial_selection(case_id, where):
         "select * from case_source_effective_flows(?) where id in (select unnest(?::bigint[]))", [case_id])
 
 
+# Also excludes positive, unoriented source observations from the legacy
+# count of financial rows removed by cancellation.
+_NONPOSITIVE = """select count(*) n from flows f join source_ledger_index l
+    on l.case_id=f.case_id and l.flow_id=f.id where f.case_id=? and (f.amount<=0
+    or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='')"""
+
+
 def nonpositive_count(case_id):
-    # Also excludes positive, unoriented source observations from the legacy
-    # count of financial rows removed by cancellation.
-    return db.q_raw("""select count(*) n from flows f join source_ledger_index l
-        on l.case_id=f.case_id and l.flow_id=f.id where f.case_id=? and (f.amount<=0
-        or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='')""", [case_id])[0]["n"]
+    return db.q_raw(_NONPOSITIVE, [case_id])[0]["n"]
+
+
+def excluded_count(case_id):
+    """How many financial rows of the case the effective view leaves out."""
+    return db.q_raw(f"""select (select count(*) from flows where case_id=?)
+        -(select count(*) from effective_flows where case_id=?)-({_NONPOSITIVE}) n""", [case_id] * 3)[0]["n"]
 
 
 def label(info):
