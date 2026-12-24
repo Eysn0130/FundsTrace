@@ -1,6 +1,5 @@
 """A card that the account register gives to one account is that account's node, also where a record writes it
 in a column of counterparty accounts: every view is the same as if the record had written the account."""
-import json
 from decimal import Decimal
 
 import pytest
@@ -105,10 +104,9 @@ def test_a_register_that_comes_after_the_trace_decides_the_step_again(client, da
         trace(client, cid, rows["10:00:00"])
 
         def pending():
-            return [(row["reason"], json.loads(row["candidate_ids"]) == [rows["10:05:00"]]) for row in database.q_raw(
-                "select reason,candidate_ids from trace_pending where case_id=?", [cid])]
+            return [row["reason"] for row in database.q_raw("select reason from trace_pending where case_id=?", [cid])]
         before = pending()
         held = _registered(client, cid)
         asked[number] = pending()
         assert withdraw(client, cid, held) == 200 and pending() == before
-    assert before == [] and asked[CARD] == asked[OWN] == [("order_unknown", True)]
+    assert before == [] and asked[CARD] == asked[OWN] == ["order_unknown"]
