@@ -255,7 +255,7 @@ def test_a_number_another_file_writes_tells_the_rows_whatever_the_order(client, 
     batches = [register(client, case, file)["batch_id"] for file in (files if numbers_first else files[::-1])]
     _check(client, case, 14, 17, _total(rows))
     assert not undecided_count(case)
-    assert client.delete(f"/api/batches/{batches[1 - numbers_first]}", params={"case_id": case}).status_code == 200
+    assert client.delete(f"/api/batches/{batches[numbers_first]}", params={"case_id": case}).status_code == 200
     _check(client, case, 14, 17, _total(rows))
     assert not undecided_count(case)
 
