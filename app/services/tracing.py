@@ -38,7 +38,8 @@ BATCH_STEP_LIMIT = 10
 # and a debit whose original names no one is drawn once its share is proved.
 # v17: only a column whose heading names the other party or an account may write the party.
 # v18: mixed money whose shares the ledger bounds answers with the range, without a dot.
-TRACE_POLICY = "trace-window-v18"
+# v20: credits of the inflow's own time, and debits of the next credit's, stand where that ledger's balances place them.
+TRACE_POLICY = "trace-window-v20"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -1528,11 +1529,13 @@ def _reachable(case_id, requests, changed, gone):
                 first = bisect_right(out_clocks, at)
                 if bisect_right(out_clocks, high) - first == 0:
                     high = end(out_clocks[first]) if first < len(out_clocks) else None
-                if anchor.get("balance") is not None and first < len(out_clocks) and out_clocks[first] > nxt:
-                    # What is kept until that debit rests on the balances up to the record after it.
+                if anchor.get("balance") is not None:
+                    # What is kept until that debit, and which debits of the next credit's time left before it, rest
+                    # on the balances up to the record after.
+                    last = max(nxt, out_clocks[first]) if first < len(out_clocks) else nxt
                     after = [clocks[index] for clocks in (in_clocks, out_clocks)
-                             if (index := bisect_right(clocks, out_clocks[first])) < len(clocks)]
-                    high = end(min(after)) if after else None
+                             if (index := bisect_right(clocks, last)) < len(clocks)]
+                    high = None if high is None or not after else max(high, end(min(after)))
             else:
                 index = bisect_left(out_clocks, at) + reading - 1
                 high = end(out_clocks[index]) if index < len(out_clocks) else None
@@ -1717,16 +1720,15 @@ def _waiting_changed(case_id, batch_id, ties=()):
     """Decide again the steps that waiting rows can answer otherwise since a batch came or went, returning
     how many automatic steps it took off.
 
-    Its own waiting rows reach the empty destination windows, and one with no time every step of an account
-    it writes. An account whose numbers the batch ties together (``number_ties``) may have gained or lost
+    Its own waiting rows reach the destination steps, any of which may rest on balances they could hide
+    from, and one with no time every step of an account it writes. An account whose numbers the batch ties together (``number_ties``) may have gained or lost
     one: there the waiting rows of every batch reach every step. Past the import's limit the whole case
     waits for the background refresh, so that no import holds the writers' lock for every step."""
     if batch_id is None or not (steps := db.q("""select t.canvas_id,t.anchor_id,t.direction,
                 case when t.direction='target' then f.payee_account else f.payer_account end account,
-                t.direction='target' and t.origin='user' and t.drawn_ids='[]' and (p.reason is null or p.reason='window_empty') kept
+                t.direction='target' kept
             from trace_requests t join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id
-            left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
-                 and p.anchor_id=t.anchor_id and p.direction=t.direction where t.case_id=?""", [case_id])):
+            where t.case_id=?""", [case_id])):
         return 0
     brought = ledger_navigation.waiting_rows(case_id, batch_id=batch_id)
     if not brought and not ties:

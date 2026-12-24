@@ -525,3 +525,40 @@ def test_many_credits_of_one_second_are_read_by_their_balances(client, make_case
                                   ("12:00:00", E, "出", "1.00", f"{balance - 121}.00")])
     trace(client, cid, anchor)
     assert _step(client, cid, anchor)["rule"] == ("window_empty" if missing else "retained_until")
+
+
+@pytest.mark.parametrize("rows, last, rule, destination", [
+    # The other credit of 09:00 came after it: all of it is still there at the next debit.
+    ([("09:00:00", C, "进", "50.00", "249.00"), ("09:00:00", B, "进", "100.00", "199.00"),
+      ("11:00:00", D, "出", "100.00", "149.00")], 149, "retained_until", None),
+    # It came last: the debits up to the next credit are its own to answer for.
+    ([("09:00:00", B, "进", "100.00", "249.00"), ("09:00:00", C, "进", "50.00", "149.00"),
+      ("11:00:00", D, "出", "100.00", "149.00")], 149, "exact_amount", D),
+    # So may the other credit's money, of the same amount, have paid it.
+    ([("09:00:00", B, "进", "100.00", "299.00"), ("09:00:00", C, "进", "100.00", "199.00"),
+      ("11:00:00", D, "出", "100.00", "199.00")], 199, "reverse_ambiguous", None),
+    # The debit left before the credit of its second, whichever the file lists first.
+    ([("09:00:00", B, "进", "100.00", "199.00"), ("10:00:00", C, "进", "50.00", "149.00"),
+      ("10:00:00", D, "出", "100.00", "99.00")], 149, "exact_amount", D),
+    # It left after it: nothing was paid before the next credit.
+    ([("09:00:00", B, "进", "100.00", "199.00"), ("10:00:00", D, "出", "100.00", "149.00"),
+      ("10:00:00", C, "进", "50.00", "249.00")], 149, "retained_until", None),
+    # Two debits of that second, one on either side of the credit.
+    ([("09:00:00", B, "进", "100.00", "199.00"), ("10:00:00", E, "出", "30.00", "119.00"),
+      ("10:00:00", C, "进", "50.00", "149.00"), ("10:00:00", D, "出", "100.00", "99.00")], 119, "exact_amount", D),
+    # Between two credits of that second.
+    ([("09:00:00", B, "进", "100.00", "199.00"), ("10:00:00", C, "进", "50.00", "169.00"),
+      ("10:00:00", D, "出", "100.00", "119.00"), ("10:00:00", C, "进", "20.00", "219.00")], 169, "retained_until", None),
+])
+@pytest.mark.parametrize("missing", [False, True])
+def test_records_of_one_second_are_placed_by_their_balances(client, make_case, rows, last, rule, destination, missing):
+    """Without a record between the last of them and the next, the ledger is open and its balances place nothing."""
+    cid = make_case("SYN placed by balances")
+    shut = last - 6 if missing else last - 1
+    if missing:
+        rows = [(*row[:4], f"{float(row[4]) - 5:.2f}") if row[0] == rows[-1][0] else row for row in rows]
+    anchor = _start(client, cid, [("08:00:00", E, "出", "1.00", "99.00"), *rows, ("12:00:00", E, "出", "1.00", f"{shut}.00")])
+    row = db.q("select *,cast(trade_time as varchar) _precise_time from effective_flows where case_id=? and id=?", [cid, int(anchor)])[0]
+    decision = ledger_navigation.proven(cid, A, tracing._anchor(row), "target")
+    assert decision["rule"] == ("order_unknown" if missing else rule)
+    assert [found["payee_account"] for found in decision["rows"]] == ([destination] if destination and not missing else [])

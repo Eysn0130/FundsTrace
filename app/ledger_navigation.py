@@ -460,9 +460,22 @@ def _proven(case_id, account, anchor, direction):
     anchor_dated = int(anchor["id"]) in dated
     minutes = _minutes(case_id, [anchor, *boundary, *same_day])
     anchor_span = _clock_span(anchor, dated, minutes)
-    # A record of the anchor's kind that may come on either side of it leaves the window unplaced.
-    if any(_overlap(anchor_span, _clock_span(row, dated, minutes)) for row in same_day):
-        return pending("order_unknown")
+    # A record of the anchor's kind that may come on either side of it leaves the window unplaced, unless the balances
+    # show that all of them came before it.
+    if tied := [row for row in same_day if _overlap(anchor_span, _clock_span(row, dated, minutes))]:
+        if before or ledger.mixed and _other_basis_between(case_id, account, anchor.get("trade_time_utc") is not None, day, None):
+            return pending("order_unknown")
+        spans = [anchor_span, *(_clock_span(row, dated, minutes) for row in tied)]
+        book = _closed_book(ledger, min(low for low, _ in spans), max(high for _, high in spans), [anchor, *tied])
+        if book is None or any(book.order(int(row["id"]), int(anchor["id"])) != "before" for row in tied):
+            # Whichever of them came first, the ledger may show all of this one still there.
+            if until := _retained_among_credits(ledger, anchor_span, day, day_end):
+                return {"status": "none", "rule": RETAINED, "until": until, "rows": [], "candidates": []}
+            return pending("order_unknown")
+        passed = {int(row["id"]) for row in tied}
+        boundary = [row for row in ledger.records(same, ">=", at, limit=len(tied) + 1) if int(row["id"]) not in passed][:1]
+        dated |= _dated(case_id, boundary)
+        minutes |= _minutes(case_id, boundary)
     # Include the full uncertain boundary in either reading direction.
     edge_span = _clock_span(boundary[0], dated, minutes) if boundary else None
     far = None
@@ -500,8 +513,8 @@ def _proven(case_id, account, anchor, direction):
     # Records of the anchor's day whose order against it no clock proves are
     # placed by the posting order; with none, each may fall inside or outside
     # the window, and every placement is weighed (Mid 1 of the re-review).
-    tied = any(_overlap(anchor_span, _clock_span(row, dated, minutes)) for row in today)
-    own = own_anchor(case_id, account, anchor) if tied else None
+    mixed_in = any(_overlap(anchor_span, _clock_span(row, dated, minutes)) for row in today)
+    own = own_anchor(case_id, account, anchor) if mixed_in else None
     metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in today] + [own["id"]]) if own else {}
     placed, unplaced = [], []
     for row in today:
@@ -525,11 +538,11 @@ def _proven(case_id, account, anchor, direction):
         # A window mixing zoned and bare times has no common clock.
         if len({row.get("trade_time_utc") is None for row in [anchor, *rows]}) > 1:
             return pending("order_unknown", rows)
-        window = []
-        for row in rows:
-            if edge_span and _overlap(edge_span, _clock_span(row, dated, minutes)):
-                return pending("order_unknown", rows)
-            window.append(row)
+        at_edge = [row for row in rows if edge_span and _overlap(edge_span, _clock_span(row, dated, minutes))]
+        inside = set() if not at_edge else None if before else _before_next_credit(ledger, anchor_span, edge_span, at_edge)
+        if inside is None:
+            return pending("order_unknown", rows)
+        window = [row for row in rows if row not in at_edge or int(row["id"]) in inside]
         window = _source_ordered(case_id, window, before)
         if len(window) > PROOF_WINDOW:
             return pending("window_limit", window)
@@ -776,6 +789,57 @@ def _retained_until(ledger, anchor_span):
             or balance_chain.closed_rows(case_id, account, ledger.currency, *span)):
         return None
     return debit["trade_time_original"] or transaction_time.text(debit["trade_time"])
+
+
+def _retained_among_credits(ledger, anchor_span, day, day_end):
+    """``_retained_until`` for an anchor whose place among other credits of its time is unknown, unless a debit
+    may stand among them too."""
+    debits = ledger.records("out", ">=", day, until=day_end)
+    dated, minutes = _dated(ledger.case_id, debits), _minutes(ledger.case_id, debits)
+    if any(_overlap(anchor_span, _clock_span(row, dated, minutes)) for row in debits):
+        return None
+    return _retained_until(ledger, anchor_span)
+
+
+def _closed_book(ledger, low, high, records):
+    """The account's own ledger rebuilt from its balances (``ledger_sequences.Ledger``), to ask in which order the
+    ``records`` standing between two clocks came; None unless it is closed there and holds them all."""
+    from . import balance_chain
+    case_id, key = ledger.case_id, (ledger.account, ledger.currency)
+    if ledger.anchor.get("self_account") != ledger.account:
+        return None
+    clocks, own = _once(("own", case_id, *key), lambda: _own_ledger(case_id, *key))
+    rows = own[bisect_left(clocks, low):bisect_right(clocks, high)]
+    if not {int(row["id"]) for row in records} <= {row["id"] for row in rows}:
+        return None
+    # As in _retained_until: written times and instants agree only within one offset.
+    if len({row["trade_time"] - row["trade_time_utc"] if row["trade_time_utc"] is not None else None for row in rows}) != 1:
+        return None
+    if unposted_may_cancel(case_id, *key, low, high):
+        return None
+    index = _once(("movements", case_id, *key), lambda: balance_chain._movement_index(case_id, {key}))
+    rebuilt = _once("rebuilt", dict)
+    written = [row["trade_time"] for row in rows]
+    if not balance_chain.closed_by_time(case_id, [(*key, min(written), max(written))], index=index, rebuilt=rebuilt)[0]:
+        return None
+    return balance_chain.rebuilt_ledger(case_id, key, index, rebuilt)
+
+
+def _before_next_credit(ledger, anchor_span, edge_span, debits):
+    """Ids of those ``debits``, standing at the time of the next credit, that left before it, or None where the
+    balances do not place every one of them."""
+    credits = ledger.records("in", ">=", edge_span[0], until=edge_span[1])
+    book = _closed_book(ledger, anchor_span[0], edge_span[1], [ledger.anchor, *credits, *debits])
+    if book is None:
+        return None
+    inside = set()
+    for row in debits:
+        places = {book.order(int(row["id"]), int(credit["id"])) for credit in credits}
+        if places == {"before"}:
+            inside.add(int(row["id"]))
+        elif "after" not in places:
+            return None
+    return inside
 
 
 def _own_ledger(case_id, account, currency):
