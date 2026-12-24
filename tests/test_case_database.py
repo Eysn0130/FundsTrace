@@ -218,6 +218,27 @@ def test_a_limit_without_order_reads_the_same_rows_from_every_snapshot_of_a_revi
     assert len(texts) == 1
 
 
+def test_every_table_of_a_snapshot_is_written_in_its_own_key_order(client, make_case):
+    # A statement naming no order reads the rows as written. The plan that loads the snapshot may
+    # change with an engine setting or its threads; what the Agent reads must not.
+    case_database.release()
+    lines = [f"2026-01-{1 + n % 28:02d} 10:{n % 60:02d}:00,SYN-{n % 7},SYN-P{n % 11},{n}.10,,第{n}笔,SYN-{n % 7}" for n in range(1, 241)]
+    cid = _import(client, make_case, ROWS.splitlines()[0] + "\n" + "\n".join(lines) + "\n", "syn-order")
+    held = []
+    for store in ("memory", "file"):
+        snap = case_database.build(cid, store=store)
+        try:
+            held.append({table: snap.connection.execute(f"select * from {table}").fetchall() for table in case_database.TABLES})
+            assert snap.connection.execute("select flow_no from ledger_rows").fetchall() == sorted(
+                snap.connection.execute("select flow_no from ledger_rows").fetchall())
+        finally:
+            snap.close()
+    assert held[0] == held[1]
+    assert len(held[0]["ledger_rows"]) == 240
+    assert [row[:2] for row in held[0]["source_records"]] == sorted(row[:2] for row in held[0]["source_records"])
+    assert [row[0] for row in held[0]["accounts"]] == sorted(f"SYN-{n}" for n in range(7))
+
+
 def test_a_two_ledger_fold_is_listed_with_its_rule_and_who_decided(client, database, make_case, flow_row):
     from test_import_main_mirror_integration import seed_tracked_source
     case_database.release()

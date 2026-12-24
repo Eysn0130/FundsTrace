@@ -29,7 +29,7 @@ import zipfile
 
 from .importer import (FIELD_SYNONYMS, LATE_SYNONYMS, OWN_IDENTITY_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
                        SPLIT_SUFFIX_STEMS, SPLIT_SUFFIXES, _row_key)
-from . import import_progress, money
+from . import direction_totals, import_progress, money
 from .table_mapping import (
     ACCOUNT_CARD_FIELDS, ORDINARY_ROLES, OWN_HOLDER_NAMES, QUERY_ACCOUNT_NAMES, QUERY_NAME_HEADERS,
     counter_instrument_role, document_number_header, identity_field,
@@ -12908,9 +12908,12 @@ def refresh_stats(plan):
     for document in plan.get("documents", ()):
         if document["member_path"] in recheck_counts:
             document["direction_recheck"] = recheck_counts[document["member_path"]]
+    directions = direction_totals.DirectionTotals()
     for row in plan["rows"]:
         totals[row["currency"]] = totals.get(row["currency"], Decimal(0)) + row["amount"]
-    plan["stats"] = {"total": len(plan["records"]), "ok": len(plan["rows"]), "skipped": len(plan["records"]) - len(plan["rows"]), "bad_examples": examples, **counts, "reason_counts": reasons, "currency_totals": {key: format(value, ".2f") for key, value in sorted(totals.items())}}
+        directions.add(row, plan["records"])
+    plan["stats"] = {"total": len(plan["records"]), "ok": len(plan["rows"]), "skipped": len(plan["records"]) - len(plan["rows"]), "bad_examples": examples, **counts, "reason_counts": reasons, "currency_totals": {key: format(value, ".2f") for key, value in sorted(totals.items())},
+                     "currency_direction_totals": directions.result()}
     return plan
 
 

@@ -126,13 +126,13 @@ def receipts(content):
     import io
     import json
     import zipfile
-    import duckdb
+    from app import duckdb_engine
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         meta = json.loads(archive.read("meta.json"))
         if "trace_verifications.parquet" not in archive.namelist():
             return meta, []
         data = archive.read("trace_verifications.parquet")
-    with _spill(data) as path, duckdb.connect() as con:
+    with _spill(data) as path, duckdb_engine.connect() as con:
         rows = con.execute("select verifier,source_sha256,member_path,member_sha256,source_row,receipt_json "
                            "from read_parquet(?)", [path]).fetchall()
     return meta, sorted((verifier, sha, member, member_sha, row, json.loads(text)["evidence_status"],
@@ -211,14 +211,14 @@ def test_an_older_package_restores_exactly_its_saved_canvas(client, make_case):
 
 def test_a_tampered_receipt_is_not_trusted(client, make_case, database):
     """A receipt whose original row identity no longer matches reads pending; the restore still succeeds."""
-    import duckdb
+    from app import duckdb_engine
     cid = traced_case(client, make_case, "SYN tampered receipt")
     before = state(client, cid)
 
     def tampered(name, data):
         if name != "trace_verifications.parquet":
             return data
-        with _spill(data) as source, duckdb.connect() as con:
+        with _spill(data) as source, duckdb_engine.connect() as con:
             target = source + ".out.parquet"
             # The receipt now claims another physical row of the same original.
             con.execute(f"copy (select * replace (source_row + 1 as source_row) from read_parquet('{source}')) to '{target}' (format parquet)")
@@ -313,14 +313,14 @@ def test_a_restore_adds_no_dot_the_case_did_not_have(client, make_case):
 
 def test_a_carried_dot_that_no_longer_matches_is_decided_again(client, make_case):
     """B4: a dot bound to other original rows is not trusted; the restored ledger decides it again."""
-    import duckdb
+    from app import duckdb_engine
     cid = traced_case(client, make_case, "SYN tampered dot")
     before = canvas(client, cid)
 
     def tampered(name, data):
         if name != "trace_pending.parquet":
             return data
-        with _spill(data) as source, duckdb.connect() as con:
+        with _spill(data) as source, duckdb_engine.connect() as con:
             target = source + ".out.parquet"
             con.execute(f"copy (select * replace ('{{}}' as identities, 'no_exact_amount' as reason) "
                         f"from read_parquet('{source}')) to '{target}' (format parquet)")
@@ -381,7 +381,7 @@ def test_a_two_ended_destination_is_verified_against_its_original(client, make_c
 
 def test_a_malformed_receipt_refuses_the_package(client, make_case, database):
     """Low 3: a null or array receipt is no receipt; the package is refused whole, as format 9 refuses nulls."""
-    import duckdb
+    from app import duckdb_engine
     cid = traced_case(client, make_case, "SYN malformed receipt")
     package = client.get(f"/api/cases/{cid}/export").content
     cases = database.q_raw("select count(*) n from cases")[0]["n"]
@@ -389,7 +389,7 @@ def test_a_malformed_receipt_refuses_the_package(client, make_case, database):
         def broken(name, data, value=value):
             if name != "trace_verifications.parquet":
                 return data
-            with _spill(data) as source, duckdb.connect() as con:
+            with _spill(data) as source, duckdb_engine.connect() as con:
                 target = source + ".out.parquet"
                 con.execute(f"copy (select * replace ({value}::varchar as receipt_json) from read_parquet('{source}')) "
                             f"to '{target}' (format parquet)")

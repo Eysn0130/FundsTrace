@@ -694,7 +694,7 @@ def _profile(account: str, case_id: int):
         select name from (
           select payer_name as name from selected_observations where case_id = ? and payer_account = ?
           union all select payee_name from selected_observations where case_id = ? and payee_account = ?
-        ) where name is not null and name <> '' group by name order by count(*) desc limit 1
+        ) where name is not null and name <> '' group by name order by count(*) desc,name limit 1
     """, [case_id, account, case_id, account])
     r["account"] = account
     r["name"] = nm[0]["name"] if nm else ""
@@ -730,7 +730,10 @@ def _profile(account: str, case_id: int):
     from . import source_ledger
     r["source_ledger"] = source_ledger.summary(case_id, account=account, include_rows=True)
     if not r["name"]:
-        names = db.q("select payer_name as name from effective_visible_flows where case_id=? and payer_account=? union all select payee_name from effective_visible_flows where case_id=? and payee_account=? limit 1", [case_id, account, case_id, account])
+        names = db.q("""select name from (
+            select payer_name as name from effective_visible_flows where case_id=? and payer_account=?
+            union all select payee_name from effective_visible_flows where case_id=? and payee_account=?
+            ) where name<>'' group by name order by count(*) desc,name limit 1""", [case_id, account, case_id, account])
         r["name"] = names[0]["name"] if names else ""
     evidence_resolution.decorate_accounts(case_id, [r])
     evidence_resolution.decorate_accounts(case_id, r["top_counterparties"], key="acct")
