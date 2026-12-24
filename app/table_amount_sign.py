@@ -1654,6 +1654,16 @@ def _titled_debt(ledger, meaning):
     return meaning == "owed" and any(fact.get("card_named") for fact in ledger)
 
 
+def _reads_upwards(ledger, debt):
+    """Whether the balances follow every flag from the last moment back to the first: a statement printed latest first
+    whose order, not whose flags, runs against its balances."""
+    rows = sorted((fact for fact in ledger if fact.get("balance") is not None and fact["time"]),
+                  key=lambda fact: (fact["time"], fact["row"]))
+    return len(rows) > 2 and all(
+        fact["flag"] and Decimal(fact["balance"]) - Decimal(before["balance"]) == _written(fact) * (-1 if debt else 1)
+        for before, fact in zip(rows[1:], rows))
+
+
 def _stands_before(ledger):
     """How many rows' balances stand where the row's own flag starts from: the next row's balance is this
     one moved by it. A column that prints the balance before each posting reads so, its flags right."""
@@ -1885,10 +1895,10 @@ def flag_outcomes(books, proven, paired):
         debt = verdict in {"owing", "unshown"} or (
             verdict not in CONSTANT and any(fact.get("card_named") for fact in ledger)
             and _titled_debt(ledger, _balance_meaning(ledger, moved)[0]))
-        contra = {fact["row"] for fact in ledger if _plain_flag(fact) and not fact.get("reversal") and not fact["refund"]
+        contra = {fact["row"] for fact in ledger if _plain_flag(fact) and (debt or not fact.get("reversal"))
                   and moved.get(fact["row"]) == {fact["flag"] if debt else _turned(fact["flag"])}}
         kept = ((verdict in {"rows", "stand", "owing", "unshown"} or verdict == "question" and not against) and contra
-                and len({fact["flag"] for fact in ledger if fact["flag"]}) == 1)
+                and len({fact["flag"] for fact in ledger if fact["flag"]}) == 1 and not _reads_upwards(ledger, debt))
         for fact in ledger:
             key = fact["path"], fact["row"]
             if not fact["flag"] or key in paired:

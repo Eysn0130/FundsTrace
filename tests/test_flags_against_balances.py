@@ -958,3 +958,38 @@ def test_one_row_against_a_constant_flag_is_never_silent(client, make_case, titl
     case_id, records = _read(client, make_case, rows, body=_csv([title], [HEADERS, *rows]) if title else None)
     assert _undecided(records) == [] and _asked(records) == [3 + 3 if title else 3 + 2]
     assert len(_money_flows(client, case_id)) == len(rows)
+
+
+@pytest.mark.parametrize("word", ["退款", "退货", "冲正"])
+@pytest.mark.parametrize("title", ["", "信用卡账单明细"])
+def test_a_refund_the_constant_flag_reads_the_wrong_way_is_asked_about(client, make_case, title, word):
+    """Purchases and one refund, all written 出: the refund counts as written, the balance says it came back."""
+    balance, rows = Decimal(9000), []
+    for number, amount in enumerate((300, 57, 41, 60, 11, 25, 130, 19, 72, 88)):
+        back = number == 4
+        balance += amount if back != bool(title) else -amount
+        rows.append([f"2030-01-{number + 1:02d} 09:00:00", A, B, f"{amount}.00", "出", f"{balance:.2f}", "CNY", word if back else "消费"])
+    case_id, records = _read(client, make_case, rows, body=_csv([title], [HEADERS, *rows]) if title else None)
+    assert _undecided(records) == [] and len(_money_flows(client, case_id)) == len(rows)
+    # A reversal in a deposit is read by its balance, so nothing is left to ask.
+    read = word == "冲正" and not title
+    assert ((B, A, "11.00") in _money_flows(client, case_id)) == read
+    assert _asked(records) == ([] if read else [6 + bool(title)])
+
+
+@pytest.mark.parametrize("flag,amounts,balances,asked", [
+    # Both balances that can be compared run against the flag, whichever way the page is read.
+    ("进", (100, 200, 300), (5000, 4800, 4500), True), ("出", (100, 200, 300), (5000, 5200, 5500), True),
+    # From the last row back to the first every balance follows the flag: the order printed, not the flag.
+    ("进", (100, 100, 300), (5000, 4900, 4800), False), ("出", (100, 100, 300), (5000, 5100, 5200), False),
+    # One of them does not.
+    ("进", (100, 100, 300), (5000, 4900, 4600), True)])
+@pytest.mark.parametrize("clock", ["", " 09:00:00"])
+def test_three_rows_against_their_flag_are_asked_about_unless_printed_latest_first(
+        client, make_case, flag, amounts, balances, asked, clock):
+    rows = [[f"2030-01-{number + 1:02d}{clock}", A, B, f"{amount}.00", flag, f"{balance}.00", "CNY", ""]
+            for number, (amount, balance) in enumerate(zip(amounts, balances))]
+    case_id, records = _read(client, make_case, rows)
+    assert _undecided(records) == [] and _money_flows(client, case_id) == _flows(
+        A, [("in" if flag == "进" else "out", f"{amount}.00", "") for amount in amounts])
+    assert bool(_asked(records)) == asked
