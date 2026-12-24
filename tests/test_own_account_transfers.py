@@ -699,8 +699,10 @@ def _state(client, database, case_id):
 
 
 @pytest.mark.parametrize("books", ["both", "payer", "plain"])
-def test_one_number_at_two_banks_is_two_accounts(client, database, make_case, books):
-    """A at the other bank pays 300 to the card of A at BANK: two accounts, whatever the number."""
+def test_one_number_at_two_banks_is_one_account(client, database, make_case, books):
+    """A, registered at two banks with a card each, pays 300 to the second card. A number written whole is one account,
+    whatever banks stand beside it (maintainer, 2026-12-03): the move stays inside A, once in each of its books. A book
+    of no typed columns is not read as one party with the card, and a number of two banks registers none here."""
     from test_folder_evidence import accepted
     case_id, other = make_case("SYN inside, two banks"), "Other bank"
     paid = [("2026-01-05 10:00:00", "进", "1000.00", "1000.00", SHOP, "丁", ""),
@@ -716,8 +718,8 @@ def test_one_number_at_two_banks_is_two_accounts(client, database, make_case, bo
             ("2026-01-07 11:00:00", "进", "5.00", "355.00", SHOP, "丁", "")], A, OTHER_CARD)], scope_bank=BANK)
     accepted(client, case_id, [_holders((other, CARD, "甲"), (BANK, OTHER_CARD, "甲"))], scope_bank=None)
     folds, flows, _, inside = _state(client, database, case_id)
-    # The table tells the two accounts apart, so the two books write one payment: 6 rows, 5 payments.
-    assert (len(folds), flows, inside) == ((1, 5, []) if books == "both" else (0, 3 if books == "payer" else flows, []))
+    assert (len(folds), flows, inside) == {"both": (0, 6, [("out", True), ("in", True)]), "payer": (0, 3, [("out", True)]),
+                                           "plain": (0, 3, [])}[books]
 
 
 def test_an_account_table_never_undoes_the_users_answer(client, database, make_case):
