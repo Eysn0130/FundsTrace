@@ -16,6 +16,7 @@ goes with that posting, where the balance or the number says that it is the same
 """
 import json
 from collections import defaultdict
+from decimal import Decimal
 
 from . import balance_chain, db, table_amount_sign as sign
 from .table_cancellation_links import active_support_sql
@@ -36,9 +37,10 @@ def concerned(case_id):
 
 def _marked(case_id):
     """The records of active sources that a file left as a reversal without its original, or kept out as a pair."""
-    return db.q_raw(f"""select r.source_id,r.record_no,r.member_path,r.source_row,r.reason_code='{sign.PAIRED}' kept,
+    return db.q_raw(f"""select r.source_id,r.record_no,r.member_path,r.source_row,r.reason_code in ('{sign.PAIRED}','matched_cancellation') kept,
             json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting,
-            json_extract_string(r.details_json,'$.{sign.ROLE_FIELD}') as role
+            json_extract_string(r.details_json,'$.{sign.ROLE_FIELD}') as role,
+            json_extract_string(r.details_json,'$.{sign.PAIR_ROW_FIELD}') partner_row
         from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and r.disposition<>'removed' and contains(r.details_json,'"{sign.ROLE_FIELD}"')
           and {active_support_sql('p')} order by r.source_id,r.record_no""", [case_id])
@@ -47,8 +49,11 @@ def _marked(case_id):
 def rebuild(case_id):
     """Find the pairs of the case; True when flows leave the totals for one. ``same_side_folds`` is current."""
     marked = _marked(case_id)
-    told = [{**row, **json.loads(row["posting"])} for row in marked if row["posting"]]
+    told = [{**row, **posting} for row in marked if row["posting"] and (posting := sign.read_posting(row["posting"]))]
     kept = [row for row in told if row["kept"]]
+    numbers = {_position(row): row["record_no"] for row in kept}
+    for row in kept:
+        row["partner"] = numbers.get((row["source_id"], row["member_path"], int(row["partner_row"] or 0)), row["record_no"])
     alone = [row for row in told if not row["kept"] and row["role"] == "reversal"]
     if not kept and not alone:
         return False
@@ -154,9 +159,15 @@ def _facts(case_id, keys, accounts, kept, alone):
         if fact is None:
             continue
         met |= {(link["source_id"], link["record_no"]) for link in rows}
+        # A copy that leaves its balance or number blank says nothing against one that writes it.
+        balanced = next((link for link in rows if flows[link["flow_id"]]["balance"] is not None), first)
+        if fact["balance"] is None and flows[balanced["flow_id"]]["balance"] is not None:
+            fact["balance"] = format(flows[balanced["flow_id"]]["balance"], ".2f")
+        fact["number"] = fact["number"] or next((flows[link["flow_id"]]["trade_no"] for link in rows
+                                                 if flows[link["flow_id"]]["trade_no"]), "")
         fact.update(rows=[((link["source_id"], link["record_no"]), link["flow_id"]) for link in rows],
                     sources={link["source_id"] for link in rows}, own=own,
-                    chain_balance=chained(mappings[first["source_id"]]), owed=any(link["owed"] for link in rows),
+                    chain_balance=chained(mappings[balanced["source_id"]]), owed=any(link["owed"] for link in rows),
                     reversal=bool(words := [said[key] for link in rows if (key := (link["source_id"], link["record_no"])) in said]),
                     original_number=next((row["original_number"] for row in words if row["original_number"]), ""))
         books[own, fact["currency"]].append(fact)
@@ -164,11 +175,17 @@ def _facts(case_id, keys, accounts, kept, alone):
         own, record = keys.get(row["own"], row["own"]), (row["source_id"], row["record_no"])
         if own in accounts and row["time"] and row["amount"]:
             books[own, row["currency"] or "CNY"].append(_fact(
-                **{key: row[key] for key in ("currency", "amount", "sign", "flag", "column", "time", "midnight", "balance", "number",
-                                             "held", "chain_balance", "sub", "counter_name", "original_number", "reason")},
+                **{key: row[key] for key in ("currency", "amount", "sign", "flag", "time", "midnight", "balance", "number", "held",
+                                             "owed", "chain_balance", "sub", "counter_name", "original_number", "reason")},
                 counter=keys.get(row["counter"], row["counter"]), own=own, rows=[] if row["kept"] else [(record, None)],
                 sources={row["source_id"]}, position=_position(row), record=record, reversal=row["role"] == "reversal",
-                kept=row["role"] if row["kept"] else None))
+                partner=(row["source_id"], row.get("partner")), kept=row["role"] if row["kept"] else None))
+    # One ledger is money held or money owed whole: what the table of one file shows is so in the others.
+    owing = {(keys.get(row["own"], row["own"]), row["currency"] or "CNY") for row in (*kept, *alone) if row["owed"]}
+    for book, facts in books.items():
+        if book in owing or any(fact["owed"] for fact in facts):
+            for fact in facts:
+                fact["owed"] = True
     return books
 
 
@@ -215,22 +232,25 @@ def _pairs(facts):
     known, doubles = _once(known)
     gone = {id(fact) for fact in doubles}
     # A row another file holds as one half of a pair goes with that pair.
-    by_clock = defaultdict(list)
+    by_day = defaultdict(list)
     for fact in facts:
         if not fact["kept"]:
-            by_clock[fact["time"], fact["amount"]].append(fact)
-    for posting in known:
-        covered = set(posting["sources"])
-        for fact in by_clock.get((posting["time"], posting["amount"]), ()):
-            if id(fact) in gone or fact["sources"] & covered or not _alike(posting, fact):
-                continue
-            certain = _same_posting(posting, fact)
-            if not certain and fact["midnight"]:
-                continue  # A day alone says too little for a question.
-            gone.add(id(fact))
-            covered |= fact["sources"]
-            for row in fact["rows"]:
-                found[row] = (posting["kept"], certain, *posting["record"], _flows(fact))
+            by_day[fact["time"][:10], fact["amount"]].append(fact)
+    covered = [set(posting["sources"]) for posting in known]
+    # What a balance or a number proves goes first, so that no lesser likeness takes its place.
+    for certain in (True, False):
+        for posting, files in zip(known, covered):
+            for fact in by_day.get((posting["time"][:10], posting["amount"]), ()):
+                dated = posting["midnight"] or fact["midnight"]
+                if (id(fact) in gone or fact["sources"] & files or posting["time"] != fact["time"] and not dated
+                        or not _alike(posting, fact) or _same_posting(posting, fact) != certain):
+                    continue
+                if not certain and dated and not fact["reversal"]:
+                    continue  # A day alone says too little for a question. A reversal, though, looks for no other original.
+                gone.add(id(fact))
+                files |= fact["sources"]
+                for row in fact["rows"]:
+                    found[row] = (posting["kept"], certain, *(posting["partner"] if certain else posting["record"]), _flows(fact))
     facts = [fact for fact in facts if id(fact) not in gone]
     if any(fact["reversal"] and not fact["kept"] for fact in facts):
         for row, fact in enumerate(facts):
@@ -267,14 +287,15 @@ def _in_order(facts):
 
 
 def _alike(first, second):
-    """Whether two rows of two files may be one posting: nothing both write differs."""
-    ways = [sign._read(fact, {}) for fact in (first, second)]
-    return (ways[0] == ways[1] and first["reversal"] == second["reversal"] and sign._one_party(first, second)
+    """Whether two rows of two files may be one posting: nothing both write differs. A reversal is told by its
+    wording: its way may be read apart where one table's signs or balances say less than the other's."""
+    return ((first["reversal"] or sign._read(first, {}) == sign._read(second, {})) and first["reversal"] == second["reversal"] and sign._one_party(first, second)
             and all(not first[key] or not second[key] or first[key] == second[key] for key in ("number", "balance", "sub")))
 
 
 def _same_posting(first, second):
-    return bool(first["balance"] and first["balance"] == second["balance"]
+    # A balance written 0 is no evidence of one.
+    return bool(first["balance"] and Decimal(first["balance"]) and first["balance"] == second["balance"]
                 or first["number"] and first["number"] == second["number"] and not sign.placeholder_number(first["number"]))
 
 
@@ -322,4 +343,4 @@ def note(case_id, flow_id):
         return (f"本行与《{row['filename']}》第 {row['source_row']} 行是同一对冲正（跨文件配对），"
                 "两条都保留原行，不计入统计和画布。")
     return (f"《{row['filename']}》第 {row['source_row']} 行的时间、金额、对方与本行相同，在那份文件里已配成一对冲正；"
-            "两份都没有余额或流水号可证明是同一笔，本行照常计入，待判定。")
+            "没有相同的余额或流水号可证明是同一笔，本行照常计入，待判定。")

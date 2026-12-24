@@ -128,6 +128,8 @@ PAIR_ROW_FIELD = "reversal_pair_row"
 # its file, as the case-wide pairing reads it (case_reversals.py): the first
 # has no flow, the second may have none.
 POSTING_FIELD = "reversal_posting"
+POSTING_LIMIT = 8192
+_POSTING_TEXTS = {"own": 128, "counter": 128, "counter_name": 120, "number": 256, "original_number": 256, "sub": 32}
 ROLES = frozenset(("reversal", "reversed", "possibly_reversed"))
 UNMATCHED_NOTE = "冲正行，原交易未定"
 # Detail keys the reading gate compares (what a preview shows as dots,
@@ -1091,7 +1093,7 @@ def _party(fact):
     return fact["counter"] or fact["counter_name"] or None
 
 
-def _roles(facts, paired):
+def _roles(facts, paired, posting=None):
     """The reversal role of each paired row: a reversal-worded or marked row
     is the reversal and its partner the reversed original; of two alike, the
     later one reverses the earlier."""
@@ -1100,21 +1102,41 @@ def _roles(facts, paired):
     for key, partner in paired.items():
         fact, other = by_key[key], by_key[key[0], partner]
         later = (bool(fact.get("reversal")), _order(fact)) > (bool(other.get("reversal")), _order(other))
-        marks[key] = {"role": "reversal" if later else "reversed", "posting": _posting(fact)}
+        marks[key] = {"role": "reversal" if later else "reversed", **({"posting": posting(fact)} if posting else {})}
     return marks
 
 
-def _posting(fact):
-    """A row as the case-wide pairing meets it in another file (case_reversals.py)."""
-    return json.dumps({**{key: fact[key] for key in ("own", "currency", "amount", "sign", "flag", "column", "time", "midnight",
-                                                     "balance", "number", "counter")},
-                       "held": bool(fact["held"]), "chain_balance": bool(fact.get("chain_balance", True)),
-                       "sub": fact.get("sub") or "", "original_number": fact.get("original_number") or "",
-                       "reason": fact["reason"], "counter_name": fact["counter_name"][:120]},
+def _posting(fact, majorities, owing=frozenset()):
+    """A row as the case-wide pairing meets it in another file (case_reversals.py): what it writes, the way its
+    column reads by the signs of its table, and whether its table's balances are money owed."""
+    ways = ({"flag": _read(fact, majorities), "sign": "+", "held": False} if fact["column"] else
+            {"flag": fact["flag"], "sign": fact["sign"], "held": bool(fact["held"])})
+    texts = {key: (fact.get(key) or "")[:limit] for key, limit in _POSTING_TEXTS.items()}
+    return json.dumps({**{key: fact[key] for key in ("currency", "amount", "time", "midnight", "balance", "reason")}, **ways, **texts,
+                       "chain_balance": bool(fact.get("chain_balance", True)), "owed": (fact["path"], fact["row"]) in owing},
                       ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def _unmatched_marks(facts, paired, outcomes, included):
+def read_posting(text):
+    """The facts ``_posting`` wrote, or None for anything else."""
+    try:
+        row = json.loads(text)
+        if (not isinstance(row, dict) or len(text.encode("utf-8")) > POSTING_LIMIT
+                or row.keys() != {"currency", "amount", "time", "midnight", "balance", "reason", "flag", "sign", "held",
+                                  "chain_balance", "owed", *_POSTING_TEXTS}
+                or any(not isinstance(row[key], str) or len(row[key]) > limit for key, limit in _POSTING_TEXTS.items())
+                or any(not isinstance(row[key], bool) for key in ("midnight", "held", "chain_balance", "owed"))
+                or any(row[key] is not None and not isinstance(row[key], str) for key in ("currency", "amount", "time", "balance", "reason"))
+                or row["flag"] not in (None, "in", "out") or row["sign"] not in ("+", "-")
+                or any(row[key] is not None and not re.fullmatch(r"-?\d{1,18}\.\d{2}", row[key]) for key in ("amount", "balance"))
+                or row["time"] is not None and datetime.fromisoformat(row["time"]).tzinfo is not None):
+            return None
+    except (TypeError, ValueError):
+        return None
+    return row
+
+
+def _unmatched_marks(facts, paired, outcomes, included, posting):
     """F69: a reversal row left without its original is marked so, and each
     row just beside it in its ledger or under its own number, with an equal amount and no direction, is marked as
     possibly reversed by it. included: the reversal rows to mark."""
@@ -1140,7 +1162,7 @@ def _unmatched_marks(facts, paired, outcomes, included):
             # in exports (review of be8b34c), with its neighbour when unique.
             mark = {"role": "reversal", "note": UNMATCHED_NOTE,
                     "suspect": (beside[0]["row"], why) if len(beside) == 1 else (None, "原交易未定"),
-                    "posting": _posting(fact)}
+                    "posting": posting(fact)}
             marks[key] = mark
             for item in beside:
                 marks.setdefault((item["path"], item["row"]), {
@@ -1795,16 +1817,24 @@ def decide(facts, unlocated):
         return result
 
     outcomes = {**final, **fallback}
-    marks = ({**_unmatched_marks(facts, paired, outcomes, lambda fact: not watched(fact)), **_roles(facts, paired)}
-             if PAIRS else {})
+
+    def posting(fact):
+        return _posting(fact, majorities, owing)
+    marks = ({**_unmatched_marks(facts, paired, outcomes, lambda fact: not watched(fact), posting),
+              **_roles(facts, paired, posting)} if PAIRS else {})
     # Marks for the strict pairing's own rows, if it leaves them unpaired.
-    held_marks = _unmatched_marks(facts, paired, outcomes, watched) if PAIRS else {}
+    held_marks = _unmatched_marks(facts, paired, outcomes, watched, posting) if PAIRS else {}
     # The pair of each strict-read reversal, with the role of its row, if the strict pairing forms none.
     rescue = ({key: partner for key, partner in _reversal_pairs(facts, ledgers, paired).items()
                if watched_rows[key] or watched_rows[key[0], partner]} if PAIRS else {})
     rescue = {key: (rescue[key], mark["role"]) for key, mark in _roles(facts, rescue).items()}
+    # Either row of a pair the strict pairing may form by itself.
+    taken = {fact["amount"] for fact in facts if watched(fact) and fact["sign"] == "-"}
+    postings = {(fact["path"], fact["row"]): posting(fact) for fact in facts
+                if fact.get("strict") and fact["amount"] in taken} if PAIRS else {}
     overrides, fallback = changed(final), changed(fallback)
-    if (not overrides and not status_final and not fallback and not marks and not held_marks and not rescue):
+    if (not overrides and not status_final and not fallback and not marks and not held_marks and not rescue
+            and not postings):
         return None
     return {"direction": overrides, "status": status_final, "fallback": fallback,
-            "marks": marks, "held_marks": held_marks, "rescue": rescue}
+            "marks": marks, "held_marks": held_marks, "rescue": rescue, "postings": postings}

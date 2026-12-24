@@ -178,3 +178,190 @@ def test_the_questions_of_a_long_file_are_read_within_a_small_memory(client, mak
             assert case_reversals._undecided(cid, set(range(1, 30002))) == {7, 30001}
     finally:
         db.x(f"set memory_limit='{limit}'")
+
+
+EARLIER = _row("01-07 09:00:00", "出", "300.00", "18200.00", B, "转账", "N2A")
+TWICE = [*BEFORE, EARLIER, [*PAID[:7], "17900.00", *PAID[8:]], [*BACK[:7], "18200.00", *BACK[8:]],
+         [*AFTER[0][:7], "18233.00", *AFTER[0][8:]]]
+STANDS = ("0000SYNA", "0000SYNB", "300.00")
+
+
+def _bare(rows, day=False):
+    return [[row[0][:10] if day else row[0], *row[1:7], "", *row[8:10], ""] for row in rows]
+
+
+@pytest.mark.parametrize("whole,part,dots", (
+    (_bare(TWICE, True), _bare(TWICE[4:], True), 1), (TWICE, _bare(TWICE[4:], True), 1),
+    (TWICE, [[row[0][:10], *row[1:]] for row in TWICE[4:]], 0)))
+def test_a_reversal_another_file_repeats_takes_no_earlier_payment(client, make_case, whole, part, dots):
+    """The payment of the 7th is genuine; where nothing proves the repeated row the same, it counts with a dot."""
+    cid = make_case("只重复冲正行")
+    _load(client, cid, w=whole, part=part)
+    assert _money_flows(client, cid).count(STANDS) == 1 and _dots(client, cid) == dots
+
+
+SPLIT = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收入金额", "支出金额", "余额", "币种", "摘要", "交易流水号"]
+
+
+@pytest.mark.parametrize("balances", (True, False))
+def test_a_repeated_reversal_written_as_a_negative_payment_is_the_same(client, make_case, balances):
+    cid = make_case("分列负数")
+    more = [_row("01-16 10:00:00", "出", "20.00", "18213.00", C, "转账", "N6"), _row("01-17 10:00:00", "出", "13.00", "18200.00", C, "转账", "N7")]
+    rows = [[*row[:5], *(("", "-" + row[6]) if row[9] == "冲正" else (row[6], "") if row[5] == "进" else ("", row[6])),
+             row[7] if balances else "", *row[8:]] for row in [*TWICE, *more]]
+    for name, part in (("w", rows), ("part", rows[4:])):
+        _import(client, cid, f"{name}.csv", _csv(SPLIT, part))
+    assert _money_flows(client, cid).count(STANDS) == 1 and _dots(client, cid) == 0
+    assert ("0000SYNB", "0000SYNA", "300.00") not in _money_flows(client, cid)
+
+
+@pytest.mark.parametrize("zipped", (False, True))
+@pytest.mark.parametrize("balance", ("", "100.00"))
+@pytest.mark.parametrize("half", ("original", "reversal"))
+def test_a_half_the_strict_pairing_holds_is_known_in_another_file(client, make_case, zipped, balance, half):
+    import io
+    import zipfile
+
+    from test_table_cancellations import COLUMNS, transaction
+
+    def row(stamp, amount, left, number, **more):
+        return transaction(**{"交易时间": f"2026-01-{stamp}", "交易金额": amount, "交易余额": left, "交易流水号": number, "对手户名": "乙", **more})
+
+    def blob(rows):
+        table = _csv(list(COLUMNS), [[item[column] for column in COLUMNS] for item in rows])
+        if not zipped:
+            return table
+        held = io.BytesIO()
+        with zipfile.ZipFile(held, "w") as archive:
+            archive.writestr("synthetic.csv", table)
+        return held.getvalue()
+    genuine, witness = row("01 09:00:00", "10.00", "101.00", "SYN-P0"), row("01 10:00:00", "1.00", "100.00", "SYN-W")
+    paid, back = row("01 10:01:00", "10.00", "90.00", "SYN-PAIR"), row("01 10:02:00", "-10.00", balance, "SYN-PAIR", 摘要说明="冲正")
+    after = [row("02 10:02:00", "3.00", "97.00", "SYN-N"), row("02 11:02:00", "4.00", "93.00", "SYN-N2")]
+    cid, suffix = make_case("严格配对"), "zip" if zipped else "csv"
+    _import(client, cid, f"w.{suffix}", blob([genuine, witness, paid, back]))
+    assert [amount for *_, amount in _money_flows(client, cid)].count("10.00") == 1
+    _import(client, cid, f"part.{suffix}", blob([witness, paid] if half == "original" else [back, *after]))
+    assert [amount for *_, amount in _money_flows(client, cid)].count("10.00") == 1 and _dots(client, cid) == 0
+
+
+def test_an_answer_that_let_a_pair_form_is_withdrawn(client, make_case):
+    from app import analysis_snapshot, same_side_pairs
+    cid, again = make_case("撤回认定"), [*PAID]
+    again[10] = ""
+    _load(client, cid, a=[PAID], c=[*BEFORE, again], b=[BACK])
+    before = _money_flows(client, cid), _dots(client, cid)
+    [pair] = db.q_raw("select left_id,right_id,group_key from same_side_group_pairs where case_id=? and judged is null", [int(cid)])
+    ids = [pair["left_id"], pair["right_id"]]
+    for verdict in ("same", "open", "same", "open"):
+        [group] = same_side_pairs.groups_for_rows(int(cid), ids[:1])
+        same_side_pairs.decide(int(cid), group["group_key"], ids, verdict, analysis_snapshot.revision(int(cid)))
+        paired = db.q_raw("select count(*) n from case_reversals where case_id=? and paired", [int(cid)])[0]["n"]
+        assert paired == (3 if verdict == "same" else 0)
+    assert (_money_flows(client, cid), _dots(client, cid)) == before
+
+
+def test_a_card_an_import_takes_from_an_account_pairs_nothing_there(client, make_case):
+    """The rows of one import may end the answer that read a card as an account."""
+    from app import event_resolution
+    from test_card_account_alias import CARD, LI, PAYER, _answer, _payee
+    from test_cross_source_support import register
+    from test_ledger_mirror_pairs import track_all
+    cid, head = make_case("别名失效"), "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,摘要,交易流水号\n"
+    register(client, cid, PAYER)
+    register(client, cid, _payee(card=False))
+    track_all(client, cid)
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    assert _answer(client, cid, "same", group).status_code == 200
+    register(client, cid, ("account.csv", (head + f"2026-01-05 10:06:00,{LI},李四,6299000000000009,王五,贷,300.00,600.00,冲正,T2\n").encode()))
+    register(client, cid, ("card.csv", (head + f"2026-01-05 10:00:00,{CARD},,6299000000000009,王五,借,300.00,300.00,转账,T1\n").encode()))
+    found = db.q_raw("select record_no,role from case_reversals where case_id=? order by all", [int(cid)]), _money_flows(client, cid)
+    with db.transaction():
+        event_resolution.rebuild(int(cid))
+    assert (db.q_raw("select record_no,role from case_reversals where case_id=? order by all", [int(cid)]), _money_flows(client, cid)) == found
+
+
+@pytest.mark.parametrize("title", ("个人贷款账户明细", "信用卡账单明细 账单日：每月5日"))
+def test_a_ledger_of_money_owed_pairs_across_files_as_within_one(client, make_case, title):
+    from test_flags_against_balances import _titled
+    rows = [[f"2026-01-{day} 09:00:00", A, B, amount, flag, balance, "CNY", text] for day, flag, amount, balance, text in (
+        ("01", "出", "20.00", "120.00", "消费"), ("02", "出", "35.00", "155.00", "消费"), ("03", "进", "50.00", "105.00", "还款"),
+        ("04", "出", "8.00", "113.00", "消费"), ("05", "出", "300.00", "413.00", "消费"), ("06", "进", "300.00", "113.00", "冲正"),
+        ("07", "进", "9.00", "104.00", "还款"), ("08", "出", "15.00", "119.00", "消费"), ("09", "出", "16.00", "135.00", "消费"))]
+    whole, split = make_case("欠款账整本"), make_case("欠款账分月")
+    _import(client, whole, "w.csv", _titled(title, rows))
+    for name, part in (("a", rows[:5]), ("b", rows[5:])):
+        _import(client, split, f"{name}.csv", _titled(title, part))
+    assert _money_flows(client, split) == _money_flows(client, whole) and _dots(client, split) == 0
+
+
+def test_long_names_and_numbers_survive_a_package(client, make_case):
+    cid, back = make_case("长户名"), [*BACK]
+    back[3], back[4], back[9], back[10] = "X" * 34, "某" * 110, "冲正 原流水号 " + "8" * 200, "9" * 200
+    _load(client, cid, b=[back, *AFTER])
+    package = client.get(f"/api/cases/{cid}/export")
+    restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+
+
+def test_a_posting_of_any_other_shape_is_none():
+    from app import table_amount_sign as sign
+    fact = {"path": "", "header": 1, "row": 2, "own": A, "currency": "CNY", "amount": "3.00", "sign": "+", "flag": "in", "column": None,
+            "held": False, "time": "2026-01-01 00:00:00", "midnight": True, "balance": None, "number": "", "counter": B,
+            "counter_name": "乙", "reason": None}
+    text = sign._posting(fact, {})
+    assert sign.read_posting(text)["own"] == A
+    for wrong in ("", "[]", "{}", text.replace('"3.00"', '"3"'), text.replace('"in"', '"up"'), text.replace("2026-01-01", "2026-13-01"),
+                  text[:-1] + ',"more":1}'):
+        assert sign.read_posting(wrong) is None
+
+
+@pytest.mark.parametrize("serial", (False, True))
+def test_an_upgrade_states_what_the_pairs_of_two_files_take(client, make_case, monkeypatch, serial):
+    from app import table_amount_sign as sign
+    from app.services import upgrade_reread
+    cid = make_case("升级重读")
+    with monkeypatch.context() as former:
+        former.setattr(sign, "_posting", lambda *_: "")
+        former.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION - 1)
+        _load(client, cid, a=[*BEFORE, PAID], b=[BACK, *AFTER])
+        assert len(_money_flows(client, cid)) == 5
+    monkeypatch.setattr(upgrade_reread, "serial_write", lambda *_, **__: serial)
+    upgrade_reread.run_pending()
+    summary = client.get(f"/api/v1/cases/{cid}/reread").json()["summary"]
+    assert _money_flows(client, cid) == LEFT and (summary["added"], summary["removed"]) == (0, 2)
+
+
+def test_the_row_beside_a_reversal_is_asked_nothing_once_the_original_is_found(client, make_case):
+    cid, plain = make_case("旁边的行"), lambda row: [*row[:7], "", *row[8:]]
+    beside = plain(_row("01-10 10:20:00", "", "300.00", "", C, "其他", "Q9"))
+    _load(client, cid, b=[plain(BACK), beside, *map(plain, AFTER)])
+    assert source_ledger.question_counts(int(cid))["possible_reversal"] == 2
+    _load(client, cid, a=[*map(plain, BEFORE), plain(PAID)])
+    counts = source_ledger.question_counts(int(cid))
+    assert counts["possible_reversal"] == 0 and counts["direction"] == 1
+
+
+@pytest.mark.parametrize("name", ("a.pdf", "a.csv"))
+def test_a_pair_leaves_the_totals_but_not_the_list_of_records(client, make_case, name):
+    """The payment of a PDF statement, taken back in a table, is still found among the records."""
+    cid = make_case("原交易在 PDF")
+    if name == "a.pdf":
+        pytest.importorskip("pypdfium2")
+        from test_pdf_bank_import import ACCOUNT, OTHER, entries, signed_grid
+        items = entries(14)
+        ledger, rows = signed_grid(items)
+        blob, own, other = ledger.raw(rows), ACCOUNT, OTHER
+        time, change, balance = items[-1]
+        assert change > 0
+        back = [f"{time:%Y-%m-%d} 23:59:00", own, "测试甲", other, "", "出", f"{change / 100:.2f}", f"{(balance - change) / 100:.2f}",
+                "CNY", "冲正", "R1"]
+    else:
+        blob, back = _csv(HEAD, [*BEFORE, PAID]), BACK
+    _import(client, cid, name, blob)
+    counted = len(_money_flows(client, cid))
+    _import(client, cid, "b.csv", _csv(HEAD, [back]))
+    pair = {str(row["flow_id"]) for row in db.q_raw("select flow_id from case_reversals where case_id=? and paired", [int(cid)])}
+    assert len(pair) == 2 and len(_money_flows(client, cid)) == counted - 1
+    listed = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations", "limit": 100}).json()["items"]
+    assert pair <= {item["id"] for item in listed}

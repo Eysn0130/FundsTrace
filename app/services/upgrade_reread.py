@@ -160,7 +160,7 @@ REREAD_GENERATION = 43
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {32: "52d6688254e099755d51744afe6cc42a"}
+READINGS_PINNED = {43: "52d6688254e099755d51744afe6cc42a"}
 
 
 def readings_digest():
@@ -1390,6 +1390,7 @@ def reread_case(case_id):
         # Parallel Parquet writers each retain input buffers. At 480k
         # journal rows they exhausted 2 GiB even with 2048-row groups.
         # Budget 5 KiB per record for parallel work, or serialize the write.
+        from .. import case_reversals, event_resolution
         with (db.memory_headroom("upgrade_reread", relieve=True) as limit, _rolled_back_cleanly(),
               db.import_transaction(single_thread=(serial := low_memory or serial_write(case_id, limit)))):
             old_ids = [old["import_id"] for old, *_ in prepared]
@@ -1427,6 +1428,9 @@ def reread_case(case_id):
                         held.append(_review_item(old, "reread_held_at_write", len(found)))
                 if held:
                     raise _NeedsReview(held)
+                if defer_events and case_reversals.concerned(case_id):
+                    # What a reversal of another file takes back is part of what the re-read changed.
+                    event_resolution.rebuild(case_id, force_full=True)
                 _follow(case_id)
                 summary = _diff()
                 if not _changed(summary):
@@ -1444,7 +1448,6 @@ def reread_case(case_id):
             if defer_events:
                 # Still in the same write transaction. All changed sources,
                 # including corrected links, must participate before publish.
-                from .. import event_resolution
                 event_resolution.rebuild(case_id, force_full=True)
             summary.update(verdicts_to_confirm=lost, skipped_sources=skipped, generation=REREAD_GENERATION,
                            sessions=new_ids, completed_at_utc=_now().isoformat(timespec="seconds") + "Z")

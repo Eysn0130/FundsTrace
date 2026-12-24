@@ -12736,20 +12736,20 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         overrides = amount_sign_overrides
         if overrides is None:
             overrides = table_amount_sign.decide(sign_facts, sign_unlocated)
-            fallback, held_marks, rescue = (
+            fallback, held_marks, rescue, postings = (
                 {key: value for key, value in (overrides.pop(name, None) or {}).items() if key[0] not in adapted}
-                if overrides else None for name in ("fallback", "held_marks", "rescue"))
+                if overrides else None for name in ("fallback", "held_marks", "rescue", "postings"))
             if not overrides and any(fact.get("strict") for fact in sign_facts):
                 # A strict-pairing format always meets its pairing, whatever
                 # the reading changed (review: NOFALL).
                 overrides = {"direction": {}, "status": {}, "marks": {}}
-            if fallback or held_marks or rescue or any(fact.get("strict") for fact in sign_facts):
+            if fallback or held_marks or rescue or postings or any(fact.get("strict") for fact in sign_facts):
                 # B3: the strict pairing reads its held rows first; the rows it
                 # leaves unpaired take these decisions (table_cancellations.resolve_strict).
                 fallback = {"base": {"direction": overrides["direction"], "status": overrides["status"],
                                      "marks": overrides.get("marks", {})},
                             "extra": fallback or {}, "marks": held_marks or {},
-                            "rescue": rescue or {}}
+                            "rescue": rescue or {}, "postings": postings or {}}
             if overrides and (overrides["direction"] or overrides["status"] or overrides.get("marks")):
                 plan["rows"].clear()
                 plan["records"].clear()

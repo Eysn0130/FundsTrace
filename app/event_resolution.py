@@ -243,7 +243,7 @@ def declared_references(case_id, flow_ids):
     return found
 
 
-def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None):
+def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None, _settle=2):
     """Maintain events, then same-side and two-ledger mirror folds, in the caller's transaction.
 
     Mirror pairs depend on the final event membership (confirmed and conflict
@@ -259,6 +259,7 @@ def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=No
     account_identity.read_later(case_id)
     result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full or cleared,
                              pair_decision=pair_decision)
+    aliases = mirror_pairs.card_aliases(case_id)
     # Same-side folds read event membership and come before the two-ledger
     # rule, which pairs one record of each same-side payment.
     same_side_pairs.rebuild(case_id)
@@ -267,6 +268,10 @@ def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=No
         result = _rebuild_events(case_id, force_full=True, pair_decision=pair_decision)
         same_side_pairs.rebuild(case_id)
     mirror_pairs.rebuild(case_id)
+    # A card an answer makes an account's is read as that account by the pairs above: where the rows of this
+    # very change gave or took such a card, they are found again.
+    if _settle and mirror_pairs.card_aliases(case_id) != aliases and case_reversals.concerned(case_id):
+        return rebuild(case_id, force_full=True, pair_decision=pair_decision, _settle=_settle - 1)
     return result
 
 

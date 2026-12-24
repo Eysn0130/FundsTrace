@@ -462,8 +462,9 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
         apply(part, payload, allow_feedback28=allow_feedback28, csv_format=csv_format)
     if not fallback:
         return part
+    postings = {row: posting for (_, row), posting in fallback.get("postings", {}).items()}
     if record:
-        _mark_pairs(part)
+        _mark_pairs(part, postings)
     observed = part
     if not record:
         observed = {**part, "records": copy.deepcopy(part["records"]), "rows": list(part["rows"])}
@@ -514,8 +515,8 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
         held[key] = mark
     marks = {**fallback["base"].get("marks", {}), **held}
     if not record:
-        marks.update({(path, row): {"role": role} for row, role in roles.items()})
-    marks.update({(path, row): {"role": role} for row, role in rescue_roles.items()})
+        marks.update({(path, row): {"role": role, "posting": postings.get(row)} for row, role in roles.items()})
+    marks.update({(path, row): {"role": role, "posting": postings.get(row)} for row, role in rescue_roles.items()})
     # Every row the pairing refused and nothing else decided keeps the
     # pairing's own finding, as the same row of an archive does.
     kept = {} if record else {row: reason for row in by_row if (reason := failure(row)) and row not in rescued}
@@ -527,7 +528,7 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
     new.pop(FALLBACK, None)
     if record:
         apply(new, payload, allow_feedback28=allow_feedback28, csv_format=csv_format)
-        _mark_pairs(new)
+        _mark_pairs(new, postings)
     _keep_failures(new, kept)
     return new
 
@@ -549,15 +550,17 @@ def _keep_failures(part, kept):
             _refuse(record, kept[record["source_row"]])
 
 
-def _mark_pairs(part):
-    """F69: an archive's strict pairs carry the reversal marks (reversal_role
-    and reversal_pair_row) beside their cancellation fields."""
-    from .table_amount_sign import PAIR_ROW_FIELD, ROLE_FIELD
+def _mark_pairs(part, postings):
+    """F69: an archive's strict pairs carry the reversal marks (reversal_role,
+    reversal_pair_row and the row's posting) beside their cancellation fields."""
+    from .table_amount_sign import PAIR_ROW_FIELD, POSTING_FIELD, ROLE_FIELD
     records = {record["record_no"]: record for record in part["records"]}
     for pair in part.get("cancellations", ()):
         original, cancellation = records[pair["original_record_no"]], records[pair["cancellation_record_no"]]
         for item, role, other in ((original, "reversed", cancellation), (cancellation, "reversal", original)):
             item["details"].update({ROLE_FIELD: role, PAIR_ROW_FIELD: str(other["source_row"])})
+            if posting := postings.get(item["source_row"]):
+                item["details"][POSTING_FIELD] = posting
 
 
 def _number(value):
