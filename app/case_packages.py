@@ -17,7 +17,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, balance_chain, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
+from . import db, duckdb_engine, balance_chain, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -2403,7 +2403,7 @@ def _validate_package(content, directory):
         _invalid(f"ZIP 或元数据损坏（{type(exc).__name__}）")
 
     try:
-        with duckdb.connect(config={"threads": 1, "memory_limit": f"{_validation_memory()}B", "temp_directory": ""}) as check:
+        with duckdb_engine.connect(config={"threads": 1, "memory_limit": f"{_validation_memory()}B", "temp_directory": ""}) as check:
             rows = sum(_parquet_row_count(check, path) for path in paths.values())
             if rows > MAX_PACKAGE_ROWS:
                 _invalid("Parquet 总行数超出处理范围")

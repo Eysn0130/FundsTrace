@@ -1872,6 +1872,54 @@
         "title": "DetectedMainAccount",
         "type": "object"
       },
+      "DirectionAmounts": {
+        "additionalProperties": false,
+        "description": "A currency's counted money by the side of the row's own account; a side the file cannot tell is null.",
+        "properties": {
+          "in": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "In"
+          },
+          "out": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Out"
+          },
+          "undirected": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Undirected"
+          }
+        },
+        "required": [
+          "in",
+          "out"
+        ],
+        "title": "DirectionAmounts",
+        "type": "object"
+      },
       "EventSummary": {
         "additionalProperties": false,
         "properties": {
@@ -12504,6 +12552,13 @@
             },
             "title": "Column Regions",
             "type": "array"
+          },
+          "currency_direction_totals": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DirectionAmounts"
+            },
+            "title": "Currency Direction Totals",
+            "type": "object"
           },
           "currency_totals": {
             "additionalProperties": {
