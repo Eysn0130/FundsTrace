@@ -419,8 +419,14 @@ def test_an_account_on_another_line_of_the_table_leaves_the_blank_column_open():
     assert parsed(head, SPLIT_HEAD, *rows, ["账号：" + OTHER], *split_rows("—", day=5))["stats"]["ok"] == 0
     assert parsed(head, SPLIT_HEAD, *rows, head, *split_rows("—", day=5))["stats"]["ok"] == 6
     # On a later page too, and written with no colon.
-    for line in (["账号：" + OTHER], ["账号 " + OTHER]):
+    for line in (["账号：" + OTHER], ["账号 " + OTHER], ["账　　号：" + OTHER], ["户    名：李四 账    号：" + OTHER], ["Acct " + OTHER],
+                 ["账户 6222****0026"], [OTHER], ["户名：李四"], ["账号：" + OTHER, "", "", "150.00", "30.00"]):
         assert parsed(head, SPLIT_HEAD, *rows, SPLIT_HEAD, *split_rows("—", day=4), line, *split_rows("—", day=7))["stats"]["ok"] == 0
+    # Its own subtotal, right above a reprinted heading.
+    assert parsed(head, SPLIT_HEAD, *rows, ["账号：" + OTHER, "", "", "150.00", "30.00"], SPLIT_HEAD, *split_rows("—", day=5))["stats"]["ok"] == 0
+    # What speaks of no other account changes nothing.
+    for line in (["第 1 页"], ["客服电话：4008888888"], ["账 号 " + SPACED], ["期初余额", "", "", "", "", "1000.00"], ["本月合计", "", "", "150.00", "30.00"]):
+        assert parsed(head, SPLIT_HEAD, *rows, line, *split_rows("—", day=5))["stats"]["ok"] == 6, line
     # A remark that names an account says nothing of the table.
     remarked = [[*row, "转入账号：" + OTHER if row is rows[1] else ""] for row in rows]
     assert parsed(head, [*SPLIT_HEAD, "备注"], *remarked)["stats"]["ok"] == 3

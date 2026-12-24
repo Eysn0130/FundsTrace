@@ -3935,30 +3935,41 @@ def _blank_own_holders(rows, header_no, candidates):
     return holders
 
 
-def _names_another_number(texts, stated):
-    """Whether a line speaks of an account and writes another account-shaped number than ``stated`` (账号 6222…, no colon)."""
-    return (any(re.search(r"账号|帐号|卡号|account", unicodedata.normalize("NFKC", text), re.IGNORECASE) for text in texts)
-            and bool(_account_shapes(texts) - {re.sub(r"\D", "", str(stated["cell"]["value"]))}))
+_LINE_LABEL = re.compile(_LEDGER_LABEL.pattern + "|戶名|帳", re.IGNORECASE)
+_MASKED_NUMBER = re.compile(r"\d[*xX]{2,}\d|\*{2,}\d{3,}|\d{3,}\*{2,}")
 
 
-def _own_account_goes_on(rows, header_no, candidates, stated, profile, headers):
-    """Whether no entry of any page stands below a line of that page stating another own account than ``stated``.
+def _speaks_of_another(texts, stated):
+    """Whether a line writes an account label or an account-shaped number, and not simply ``stated`` again."""
+    cells = [cell for text in texts if text and not _neutral_cell(text) and not table_structure_reading.total_cell(text)
+             and (cell := re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)))]
+    if not any(_LINE_LABEL.search(cell) or _MASKED_NUMBER.search(cell) for cell in cells) and not _account_shapes(texts):
+        return False
+    return (any(re.search("名|客户", cell) for cell in cells)
+            or re.sub(r"\D", "", "".join(cells)) != re.sub(r"\D", "", str(stated["cell"]["value"])))
 
-    Such a line (账号：…) right above a reprinted heading begins that table (_reprint_continues).
+
+def _own_account_goes_on(rows, header_no, candidates, stated):
+    """Whether no entry of any page stands below a line of that page that speaks of another account than ``stated``.
+
+    However such a line is written (账 号：…, 户名：…, a bare number), the rows below it may be another's (F88).
+    Right above a reprinted heading it begins that table (_reprint_continues), unless it writes an amount itself.
     """
-    heading, bare, another = [_text(cell) for cell in rows[header_no]], _without_own(candidates), False
+    heading, another = [_text(cell) for cell in rows[header_no]], False
     for row in rows[header_no + 1:]:
         texts = [_text(cell) for cell in row or ()]
         if texts == heading:
             another = False
-        elif _writes_entry(texts, candidates):
-            # What an entry says of an account, in a remark too, is its own content.
-            if another:
-                return False
-        elif any(_LEDGER_LABEL.search(unicodedata.normalize("NFKC", text)) for text in texts):
-            other, pending = _own_account_above([row], bare, profile, headers)
-            another = another or bool(pending or other and not table_structure_reading.same_own_number(
-                other["cell"]["value"], stated["cell"]["value"]) or other is None and _names_another_number(texts, stated))
+            continue
+        entry = _writes_entry(texts, candidates)
+        # A label where the time stands makes a line of an entry's amounts; a remark of an entry is its own content.
+        titled = entry and any(_LINE_LABEL.search(re.sub(r"\s+", "", unicodedata.normalize("NFKC", _text(_value(texts, item)))))
+                               for item in candidates.get("trade_time", ()))
+        if titled and _speaks_of_another([_text(_value(texts, item)) for item in candidates["trade_time"]], stated):
+            return False
+        if entry and another:
+            return False
+        another = another or not entry and _speaks_of_another(texts, stated)
     return True
 
 
@@ -12148,7 +12159,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             # Rows of several holders, or of another than the one stated, are not that account's.
             if (stated and len(holders | {_party_name_key(item["source_component"]) for item in
                                           stated["candidates"].get("self_name", ())}) <= 1
-                    and _own_account_goes_on(raw_rows, header_no, candidates, stated, profile, headers)):
+                    and _own_account_goes_on(raw_rows, header_no, candidates, stated)):
                 if holders:
                     stated["candidates"].pop("self_name", None)
                 own_account = stated
