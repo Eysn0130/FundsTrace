@@ -1876,7 +1876,7 @@ CODED_CURRENCY_CNY_BASIS = "原表币种栏本行写银行自编代码，同表�
 OPEN_CURRENCY_BASIS = "原表币种栏的写法认不出是哪种货币，本行照常计入，币种待定"
 MONEY_NAMES_CURRENCY_BASIS = "原表币种栏本行的写法认不出，按金额栏写明的币种计"
 OPEN_CURRENCY = "_open_currency"  # the writing itself, kept off the record
-OPEN_STATUS = ("status",)  # in its place: a status code nobody explains, one question of the table whichever it is
+OPEN_STATUS = "_open_status"  # the question about a status code nobody explains, put once for the table
 _SCALE_IN_CURRENCY = re.compile(
     r"[万萬千仟百佰亿億兆分角厘]|thousand|million|billion|cent|(?:(?<![a-z])|^(?:cny|rmb|usd|hkd|eur|jpy|gbp))(?:[kmw]|wan)\W*$|\d\s*0{2}", re.I)
 CURRENCY_REASON = "币种栏的写法不能认定是哪种货币"
@@ -4857,8 +4857,23 @@ def _whole_last_cell(row, column, above, candidates, *, joined):
     return text in written and not any(value != text and value.startswith(text) for value in written)
 
 
-_COUNTER_NUMBER = re.compile(r"(?:交易)?(?:对方|对手|对手方|对端|收款|付款).*[账卡]\D*号?")
-_OWN_NUMBER = re.compile(r"(?:本方|本人|本端|我方|交易|查询|客户)?[账卡]\D*号")
+# A heading of an account or card number, alone or joined; not of its name, bank, serial or voucher.
+_ACCOUNT_NUMBER = re.compile(r".*(?:[账帐卡](?:户|片|卡|[账帐])?号码?|[账帐]户)[)）]?")
+_OTHER_SIDE = re.compile(r"对方|对手|对端|收款|付款|收方|付方")
+
+
+def _day_cut(text, above):
+    """Whether a day or an hour lacks its end: fewer parts than every one above, or a last part cut short of the width all write."""
+    parts, others = re.findall("[0-9]+", text), [found for other in above if (found := re.findall("[0-9]+", other))]
+    if not parts or not others or len(parts) != (least := min(map(len, others))):
+        return bool(parts and others) and len(parts) < least
+    end, widths = parts[-1], {len(other[len(parts) - 1]) for other in others}
+    if len(widths) != 1 or len(end) >= (width := min(widths)) or len(parts) > 6:
+        return False
+    if width == 2:
+        return not any(len(part) == 1 for other in (*others, parts[:-1]) for part in other)   # Else it writes no leading nought.
+    whole = end.zfill(6)
+    return not (width == 6 and len(end) == 5 and end[0] != "0" and whole[:2] < "24" and whole[2:4] < "60" and whole[4:] < "60")
 
 
 def _broken_off(rows, start, last, candidates):
@@ -4911,18 +4926,21 @@ def _broken_off(rows, start, last, candidates):
         if column in money and any(number(row, place)[0] for place in money - {column}) and not value:
             return ""   # The other side of the row states its money.
         ledgers = {}   # Several accounts may take turns; each has its own balance.
+        keys = (*owns, *places("currency"))
         for other in entries:
-            ledgers.setdefault(tuple(other[place].strip() for place in owns), []).append(other)
-        mine = ledgers.get(tuple(row[place].strip() for place in owns), [])
-        # Oldest first a balance moves by its own row, newest first by the row above; some rows fit either.
+            ledgers.setdefault(tuple(other[place].strip() for place in keys), []).append(other)
+        mine = ledgers.get(tuple(row[place].strip() for place in keys), [])
+        # Oldest first a balance moves by its own row, newest first by the row above; some rows fit either, a few stand out of order.
         fits = [found for ledger in ledgers.values() for earlier, later in pairwise(ledger) if (way := step(earlier, later)) and (
             found := {name for name, seen in (("old", way in moved(later)), ("new", -way in moved(earlier))) if seen})]
-        order, made = set.intersection({"old", "new"}, *fits), []
+        votes = {name: sum(name in found for found in fits) for name in ("old", "new")}
+        order, made = {name for name, count in votes.items() if count == max(votes.values())}, []
         if mine and column in balances:
             before = number(mine[-1], column)[0]
             if before is not None and len(balances) == 1:
                 made = [*(before + way for way in moved(row) if "old" in order), *(before - way for way in moved(mine[-1]) if "new" in order)]
-        elif mine and "old" in order and (way := step(mine[-1], row)):
+        elif mine and "old" in order and (way := step(mine[-1], row)) and (
+                not (told := moved(row)) or any(part * way >= 0 for part in told)):
             made = [abs(way)]
         if value is not None and (value in made or column in money and abs(value) in made):
             return ""
@@ -4935,11 +4953,10 @@ def _broken_off(rows, start, last, candidates):
         return ""
     above = [unicodedata.normalize("NFKC", other[column]).strip() for other in entries]
     if column in times:
-        lengths = set(map(len, filter(None, above)))
-        return "hold" if len(lengths) == 1 and len(text) < min(lengths) else ""
+        return "hold" if _day_cut(text, above) else ""
     name = _norm(rows[start][column])
-    other = column in others or column not in owns and bool(_COUNTER_NUMBER.fullmatch(name))
-    if (other or column in owns or _OWN_NUMBER.fullmatch(name)) and any(value != text and value.startswith(text) for value in above):
+    other = column in others or column not in owns and bool(_OTHER_SIDE.search(name))
+    if (column in others or column in owns or _ACCOUNT_NUMBER.fullmatch(name)) and any(value != text and value.startswith(text) for value in above):
         return "cell" if other else "hold"
     return ""
 
@@ -9730,10 +9747,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"cny", "other"}, _question_cells(row, candidates, currency=True), CURRENCY_REASON, field="currency")
         notes[OPEN_CURRENCY] = open_currency
-    elif open_code:
-        notes[table_amount_sign.QUESTION] = table_amount_sign.question(
+    if open_code:
+        notes[OPEN_STATUS] = table_amount_sign.question(
             {"counted", "not_counted"}, _question_cells(row, candidates, status_places), table_status.UNKNOWN_REASON, field="status")
-        notes[OPEN_CURRENCY] = OPEN_STATUS
     result = {key: fields[key] for key in ("trade_no", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account", "payee_bank", "self_name", "self_account", "summary", "channel")}
     result.update(trade_time=times[0], amount=abs(amount), balance=balance, currency=currency)
     if zone_error:
@@ -14133,6 +14149,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags = [], set(), set(), {}, {}, {}, {}
+    asked_states = set()  # Members whose unexplained status codes were asked about.
     asked_currencies = set()  # (member, a currency written so that nobody can read it): asked about
     asked_codes = {}  # (member, "same", codes on every row): the record that asks about them
     # The closed members of a frozen archive reading: their adapter decides their money.
@@ -15381,6 +15398,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if (sheet["path"], code) in asked_currencies:
                     details.pop(table_amount_sign.QUESTION, None)
                 asked_currencies.add((sheet["path"], code))
+            open_status = details.pop(OPEN_STATUS, None)
+            if open_status and disposition == "accepted" and table_amount_sign.QUESTION not in details and sheet["path"] not in asked_states:
+                details[table_amount_sign.QUESTION] = open_status   # A row asks one thing; this waits for one that asks nothing.
+                asked_states.add(sheet["path"])
             if disposition == "accepted" and one_code and table_amount_sign.QUESTION in details:
                 asked_codes[one_code] = None
             if disposition == "accepted" and identity_complement.CONFLICT_FIELD in details:

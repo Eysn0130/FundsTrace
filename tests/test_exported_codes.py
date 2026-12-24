@@ -246,6 +246,16 @@ def test_an_unexplained_status_code_counts_as_a_blank_one():
     assert _asked(_statuses("I", "A", "A")) == [2]
 
 
+@pytest.mark.parametrize("more,currency,fields", [((), "001", ["currency", "status"]), (("入账金额", "入账币种"), "人民币", ["status"]),
+                                                   (("入账金额", "入账币种"), "001", ["status"])])
+def test_the_question_of_the_codes_is_not_lost_beside_another(more, currency, fields):
+    rows = [[f"2024-01-0{day} 10:00:00", OWN, OTHER, "出", currency, "10.00", "I", *(("10.00", "人民币") if more else ())] for day in (3, 4, 5)]
+    plan = _read([*HEAD, "交易状态", *more], *rows)
+    asked = [json.loads(record["details"][table_amount_sign.QUESTION])["field"] for record in plan["records"]
+             if table_amount_sign.QUESTION in record["details"]]
+    assert len(plan["rows"]) == 3 and asked == fields
+
+
 @pytest.mark.parametrize("note", ["I：失败，A：成功", "说明：I-已撤销", "A 表示交易成功 I 表示交易失败", "I为未入账", "I：退回", "“I”表示失败",
                                   "I、A分别表示失败、成功", "Ｉ：失败", "I: failed", "A=Active I=Inactive", "失败(I)", "I 待处理；A 完成", "I Inactive A Active"])
 def test_a_status_code_the_source_explains_is_not_read_as_blank(note):

@@ -1324,3 +1324,41 @@ def test_a_day_broken_off_waits(last, counted):
                            [[OWN, "贷", "50.00", "110.00", "2024-01-13 10:00:00"], [OWN, "借", "20.00", "90.00", "2024-01-14 10:00:00"],
                             [OWN, "借", "10.00", "80.00", last]])
     assert (bool(row), asked) == (counted, not counted)
+
+
+@pytest.mark.parametrize("cents,last,kept", [("", "3", False), (".00", "300", True)])
+def test_two_rows_out_of_order_do_not_hide_a_sum_broken_off(cents, last, kept):
+    rows = [["01", "贷", "1000", "500"], ["02", "借", "900", "100"], ["04", "借", "600", "120"], ["04", "借", "720", "180"], ["05", "借", "550", "50"]]
+    row, asked = _open_end(["交易时间", "本方账号", "收付标志", "余额", "交易金额"],
+                           [*([f"2024-01-{day} 10:00:00", OWN, flag, left + cents, moved + cents] for day, flag, left, moved in rows),
+                            ["2024-01-06 10:00:00", OWN, "贷", "850" + cents, last]])
+    assert (bool(row), asked) == (kept, not kept)
+
+
+def test_a_move_against_the_flag_is_not_this_rows():
+    row, asked = _open_end(["交易时间", "本方账号", "收付标志", "余额", "交易金额"],
+                           [["2024-01-04 10:00:00", OWN, "贷", "1110", "100"], ["2024-01-03 10:00:00", OWN, "贷", "1010", "10"]])
+    assert (str(row["amount"]), asked) == ("10.00", False)
+
+
+@pytest.mark.parametrize("cells", [["2024/1/12", "2024/1/11", "2024/1/9"], ["2024-01-12 14:05:06", "2024-01-11 11:00:00", "2024-01-09 09:30:15"]])
+def test_a_day_that_writes_no_leading_nought_is_whole(cells):
+    row, asked = _open_end(["本方账号", "收付标志", "交易金额", "余额", "交易时间"],
+                           [[OWN, "贷", "10.00", left, cell] for left, cell in zip(("130.00", "120.00", "110.00"), cells)])
+    assert row and not asked
+
+
+@pytest.mark.parametrize("text,above,cut", [
+    ("9:30:15", ["14:05:06", "11:00:00"], False), ("93015", ["140506", "110000"], False), ("20240105 93015", ["20240105 140506"], False),
+    ("0930", ["140506", "110000"], True), ("2024-01-1", ["2024-01-13", "2024-01-14"], True), ("2024-01-15 10:0", ["2024-01-13 10:00:00"], True),
+    ("2024-01-15 10:00:0", ["2024-01-13 10:00:00"], True), ("2024011", ["20240113", "20240114"], True), ("2024-01-15", ["2024-01-13 10:00:00", "2024-01-14"], False)])
+def test_what_shows_that_a_day_is_cut(text, above, cut):
+    assert table_import._day_cut(text, above) is cut
+
+
+@pytest.mark.parametrize("head", ["账户序号", "卡序号", "账务流水号", "交易账务流水号", "账单编号", "收款账户序号", "对方账户名称", "收款账户开户行"])
+def test_a_serial_that_begins_another_is_whole(head):
+    row, asked = _open_end(["交易时间", "本方账号", "收付标志", "交易金额", "余额", "对方账号", head],
+                           [[f"2024-01-0{day} 10:00:00", OWN, "贷", "10.00", left, "20010000000000000026", cell]
+                            for day, left, cell in ((3, "110.00", "12"), (4, "120.00", "11"), (5, "130.00", "1"))])
+    assert row and not asked
