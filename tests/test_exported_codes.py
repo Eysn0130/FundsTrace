@@ -227,9 +227,26 @@ def test_a_row_whose_balance_did_not_move_is_held_whatever_its_status_code():
     assert _money(plan) == [("CNY", "100.00", "in"), ("CNY", "10.00", "out")]
 
 
-@pytest.mark.parametrize("heading", ["人民币余额", "账户余额(人民币)", "人民币手续费", "人民币汇率", "人民币账号", "人民币户", "人民币入账日期"])
-def test_what_is_no_yuan_amount_denies_nothing(heading):
-    assert _money(_codes(("001", "10.00", "72.00"), beside=heading)) == [("CNY", "10.00", "out")]
+@pytest.mark.parametrize("heading, value", [("人民币余额", "72.00"), ("人民币手续费", "0.50"), ("手续费(人民币)", "0.50"), ("人民币汇率", "7.20"),
+                                            ("人民币账号", "72"), ("人民币户", "72"), ("人民币入账日期", "20240105")])
+def test_what_is_no_yuan_amount_denies_nothing(heading, value):
+    assert _money(_codes(("001", "10.00", value), beside=heading)) == [("CNY", "10.00", "out")]
+
+
+@pytest.mark.parametrize("heading", ["账户人民币", "账户本位币", "入账日人民币", "本行人民币", "按汇率人民币", "人民币金额含手续费", "人民币金额不含费",
+                                     "折算人民币-入账日", "人民币入账户", "人民币金额/汇率"])
+def test_an_amount_under_a_label_still_denies_the_code(heading):
+    assert _money(_codes(("001", "10.00", "72.00"), beside=heading)) == []
+
+
+@pytest.mark.parametrize("heading", ["人民币余额", "折人民币余额", "余额折人民币", "余额(折人民币)", "账户余额折算人民币"])
+def test_a_yuan_balance_denies_the_code_only_where_it_differs(heading):
+    def read(*yuan):
+        return _money(_read([*HEAD, "余额", heading], *[
+            [f"2024-01-{day:02d} 10:00:00", OWN, OTHER, "出", "001", amount, balance, beside]
+            for day, amount, balance, beside in zip((3, 4), ("10.00", "20.00"), ("90.00", "70.00"), yuan)]))
+    assert read("90.00", "70.00") == [("CNY", "10.00", "out"), ("CNY", "20.00", "out")]
+    assert read("648.00", "504.00") == []
 
 
 @pytest.mark.parametrize("statuses", ["AAAAAA", "IIIIII", "AIAIIA"])
