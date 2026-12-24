@@ -339,6 +339,9 @@ test('an answer written while the case is listed anew leaves the other questions
   assert.deepEqual(seen, Array(4).fill([BLUE, BLUE, YELLOW].join()));
   assert.equal(h.loads.length, 1);
   // A graph that could not be read is not asked for again and again under the same revision.
+  // The rest after the first read, which grows with the time it took, is over.
+  const later = Date.now() + 61000;
+  h.context.Date = Object.assign(Object.create(Date), { now: () => later });
   h.context.onLoad = () => { throw new Error('offline'); };
   h.reply({ analysis_revision: 'r3', busy: true, listing: true, pending: [] });
   await h.poll(); await h.poll(); await h.poll();
