@@ -121,17 +121,18 @@ def test_plain_csv_duplicate_does_not_borrow_another_sources_self_claim(client, 
 
 def test_raw_account_label_does_not_use_a_generated_entity_id(client, database, make_case):
     cid = make_case("Synthetic projected endpoint labels")
-    base, _ = directory(client, cid, ROWS[:1])
+    # A number too short to be a whole account keeps a generated entity ID.
+    base, _ = directory(client, cid, [[*ROWS[0][:2], "SYN-P1", ROWS[0][3], "SYN-Q1", *ROWS[0][5:]]])
     data = report(client, base)
     accounts = data["accounts"]["items"]
     assert len(accounts) == 2 and all(row["account"].startswith("fte_") for row in accounts)
-    assert {row["account_number"] for row in accounts} == {"000SYN-P1", "000SYN-Q1"}
+    assert {row["account_number"] for row in accounts} == {"SYN-P1", "SYN-Q1"}
     assert all(row["account_numbers"] == [row["account_number"]] for row in accounts)
     assert {name for row in accounts for name in row["names"]} == {"合成同名甲", "合成乙"}
     assert data["overview"]["name_count"] == data["overview"]["number_count"] == 2
     assert data["summary"]["amount"] == "37.41"
     raw = database.q_raw("select payer_account,payee_account from flows where case_id=?", [cid])
-    assert raw == [{"payer_account": "000SYN-P1", "payee_account": "000SYN-Q1"}]
+    assert raw == [{"payer_account": "SYN-P1", "payee_account": "SYN-Q1"}]
 
 
 @pytest.mark.parametrize("kind", ["typed-empty", "typed-present", "ledger-empty"])
