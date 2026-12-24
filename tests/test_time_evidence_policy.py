@@ -9,10 +9,9 @@ import io
 import json
 import zipfile
 
-import duckdb
 import pytest
 
-from app import table_time_formats
+from app import duckdb_engine, table_time_formats
 from test_time_playback_explicit_midnight import CONTENT, DATES, MIDNIGHTS, rows, tracked
 
 V1_KEYS = {"role", "column", "column_index", "raw", "wall_clock", "offset", "utc", "basis"}
@@ -24,7 +23,7 @@ def packaged(client, cid, tmp_path):
     assert packed.status_code == 200, packed.text
     with zipfile.ZipFile(io.BytesIO(packed.content)) as archive:
         archive.extract("import_records.parquet", tmp_path)
-    records = duckdb.sql(f"select details_json from read_parquet('{tmp_path / 'import_records.parquet'}')").fetchall()
+    records = duckdb_engine.connect().execute(f"select details_json from read_parquet('{tmp_path / 'import_records.parquet'}')").fetchall()
     result = {}
     for (details,) in records:
         details = json.loads(details)

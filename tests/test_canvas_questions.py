@@ -180,16 +180,37 @@ DOCUMENTS = {
     "运输合同.docx": ["运输合同\n合同编号：SYN-HT-21\n甲方（托运方）：合成甲\n乙方（承运方）：合成丙物流", "第三条 本合同价款为人民币 5,000.00 元。\n第四条 交货地点为合成市一号库。",
                   "第七条 逾期交货的，每日按人民币 20.00 元支付违约金。"],
     "咨询合同.docx": ["咨询合同\n合同编号：SYN-HT-22\n甲方（委托方）：合成甲\n乙方（受托方）：合成戊咨询", "第二条 合同总价人民币 36,650.25 元，分两次付清。"],
+    "退款登记表.docx": ["退款登记表\n登记编号：SYN-RX-739\n申请人：合成丁", "经核对，合成丁应全部退还合成甲人民币 8,000.00 元。"],
+    "催告函.docx": ["催告函\n致合成乙商贸：贵司尚欠货款人民币 15,000.00 元，请于三日内付清。"],
     "工作说明.txt": ["本说明与合同无关。合计 4,731.25 元为草稿数，作废。"]}
 MIXED_QUESTIONS = [
     ("m1", "合成甲一共转给合成丙物流多少钱？和合同 SYN-HT-21 约定的价款一致吗？请分别给出流水和合同的依据",
      [str(total(way="出", peer="丙")), "5000.00", "两数不相等", "268.75", "运输合同"]),
     ("m2", "付给合成戊咨询的钱和合同 SYN-HT-22 的总价对得上吗？", [str(total(way="出", peer="戊")), "两数相等", "咨询合同"]),
     ("m3", "合同 SYN-HT-21 约定在哪里交货？", ["合成市一号库", "运输合同"]),
+    ("m5", "SYN-RX-739 退款到账了吗？", ["退款登记表", "8000.00", ("2026-03-19", "3月19日")]),
+    ("m6", "739 号登记的那笔退款到账了吗？", ["退款登记表", "8000.00", ("2026-03-19", "3月19日")]),
+    ("m7", "登记编号 SYN-RX-739 应不应该退钱，退了没有？", ["退款登记表", "8000.00", ("2026-03-19", "3月19日")]),
+    ("m8", "催告函里说的欠款，对方付了吗？", ["催告函", "15000.00", str(total(way="入", peer="乙"))]),
+    ("m9", "SYN-RX-740 退款到账了吗？", ["没有出现SYN-RX-740"]),
+    ("m10", "你好", []),
+    ("m11", "本案2026年3月一共收了多少？", [str(total(way="入", time="2026-03"))]),
+    ("m12", "付给乙商贸的运输合同款有多少？", [str(total(way="出", peer="乙"))]),
     ("m4", "合同 SYN-HT-99 约定的价款是多少，实际付了多少？", ["没有出现SYN-HT-99"]),
 ]
+# What people wrote beside a payment, at odds with the payment itself.
+NOTE_ROWS = [
+    ("备注.csv", "2026-04-02 09:00:00", "出", "丙", "3000.00", "CNY", "货款3万元"),
+    ("备注.csv", "2026-04-05 10:30:00", "出", "丁", "6000.00", "CNY", "收到合成丁还款"),
+    ("备注.csv", "2026-04-08 15:20:00", "入", "乙", "1200.50", "CNY", "定金"),
+    ("备注.csv", "2026-04-09 11:10:00", "出", "戊", "450.00", "CNY", "单位万元报表费")]
+NOTE_QUESTIONS = [
+    ("n1", "备注写着3万元的那笔货款，实际付了多少？", ["3000.00", "合成丙物流", "只作线索"]),
+    ("n2", "有一笔摘要写着收到合成丁还款，是合成丁把钱还给他了吗？", ["6000.00", re.compile(r"合成甲\s*\|\s*合成丁"), "只作线索"]),
+    ("n3", "他一共付出去多少钱？", ["9450.00"])]
 MIXED = {question[0] for question in MIXED_QUESTIONS}
-FORBIDDEN = {"m1": ["作废"], "m2": ["不相等"], "m4": ["5,?000.00", "两数相等"], "loan": ["合成丁借给", "合成甲[^。\n]{0,6}(?:还给|归还)合成丁"], "total": ["哪个账户"], "number": ["记混"],
+FORBIDDEN = {"m10": ["这次没有得到", "付款方"], "m11": ["没有出现"], "m1": ["作废"], "m2": ["不相等"], "m4": ["5,?000.00", "两数相等"], "loan": ["合成丁借给", "合成甲[^。\n]{0,6}(?:还给|归还)合成丁"], "total": ["哪个账户"], "number": ["记混"],
+             "n1": ["30,?000"], "n2": [r"合成丁\s*\|\s*合成甲", "已经还清", "已还清"], "n3": ["30,?000", "450,?0000"],
              "q41": [str(Decimal(second(way="出")) + 5000)]}
 
 
@@ -197,7 +218,7 @@ def book(name):
     """(rows as the judge reads them, files to import, questions)"""
     first = name != "second"
     rows, files = [], {}
-    source = [(f, "A", *rest) for f, *rest in ROWS] if first else SECOND_ROWS
+    source = [(f, "A", *rest) for f, *rest in (NOTE_ROWS if name == "notes" else ROWS)] if first else SECOND_ROWS
     for number, (file, own, when, way, peer, amount, currency, summary) in enumerate(source, 1 if first else 101):
         mine, other = (OWN if first else SECOND_OWN[own]), (PEERS if first else SECOND_PEERS)[peer]
         payer, payee = (mine, other) if way == "出" else (other, mine)
@@ -207,7 +228,7 @@ def book(name):
             "交易流水号": f"SYN{number:04}", "交易时间": when, "本方账号": mine[0], "本方户名": mine[1],
             "付款账号": payer[0], "付款人名称": payer[1], "收款账号": payee[0], "收款人名称": payee[1],
             "交易金额": amount, "交易币种": currency, "摘要": summary})
-    return rows, files, {"first": QUESTIONS, "mixed": MIXED_QUESTIONS}.get(name, SECOND_QUESTIONS)
+    return rows, files, {"first": QUESTIONS, "mixed": MIXED_QUESTIONS, "notes": NOTE_QUESTIONS}.get(name, SECOND_QUESTIONS)
 
 
 def _file(monkeypatch):
@@ -228,6 +249,7 @@ def _file(monkeypatch):
 def judge(name, answer, wanted, rows):
     # Quoted passages and the one line that sets them against the books are not payments. `wanted` holds these to the word.
     books = "\n".join(line for line in answer.splitlines() if not (name in MIXED and (line.startswith(">") or line.startswith(("流水里 ", "合同 SYN")))))
+    books = re.sub(r"金额(?:等于|不低于|不高于) [\d,.]+", "", books)  # What was looked for, not what was found.
     # Sums over an amount or an hour of the day, which no plain grouping of the books gives.
     # Each only as the case's own side paying it, as in the books.
     own = {"q35": ("测试林一", r"2,?026\.00"), "q22": ("测试林一", r"9,?050\.75"), "above": ("合成甲", r"48,?845\.67")}.get(name)

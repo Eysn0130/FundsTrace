@@ -832,7 +832,7 @@ def _bind_feedback_plan(case_id, parsed, excluded=()):
             currency = row["currency"]
             totals[currency] = totals.get(currency, Decimal("0.00")) + row["amount"]
             by_direction = directions.setdefault(currency, {"in": Decimal("0.00"), "out": Decimal("0.00")})
-            direction = "out" if records[row["_source_row"]]["details"]["source_direction"] == "出" else "in"
+            direction = feedback_import.flow_direction(records[row["_source_row"]]["details"])
             by_direction[direction] += row["amount"]
     updated = plan["stats"]
     updated.update(ok=len(rows), reason_counts=reasons,
@@ -1742,6 +1742,8 @@ def _table_summary(plan, filename=None):
             "accepted": len(plan["rows"]),
             "cancelled": stats.get("cancelled", 0), "excluded_flows": 0, "effective_added": None,
             **{key: stats[key] for key in ("unresolved", "non_monetary", "non_transaction", "auxiliary", "reason_counts", "currency_totals")},
+            # Absent where nothing was counted, and from a preview kept before it was stated.
+            **({"currency_direction_totals": stats["currency_direction_totals"]} if stats.get("currency_direction_totals") else {}),
             "members": plan["members"], "documents": plan["documents"],
             # Absent when there is none, as in the v1 receipt, so the stored
             # legacy receipt and its v1 reading stay the same document.

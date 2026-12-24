@@ -730,7 +730,7 @@ def _rewritten(content, table, select):
     import io
     import tempfile
     import zipfile
-    import duckdb
+    from app import duckdb_engine
     source, target = zipfile.ZipFile(io.BytesIO(content)), io.BytesIO()
     with tempfile.TemporaryDirectory() as folder, zipfile.ZipFile(target, "w") as archive:
         for item in source.infolist():
@@ -739,7 +739,7 @@ def _rewritten(content, table, select):
                 before, after = f"{folder}/before.parquet", f"{folder}/after.parquet"
                 with open(before, "wb") as stream:
                     stream.write(data)
-                con = duckdb.connect()
+                con = duckdb_engine.connect()
                 con.execute(f"copy ({select.format(rows=f'read_parquet({before!r})')}) to {after!r} (format parquet)")
                 con.close()
                 with open(after, "rb") as stream:
