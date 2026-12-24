@@ -80,6 +80,9 @@ def test_otherwise_the_payment_is_taken_back(client, make_case, why, rows):
         ("with hyphens", "20300608-0000-12345678"), ("with spaces", "20300608 0000 12345678"),
         ("masked", "20300608****5678"), ("by its last eight", "12345678"), ("by its first sixteen", "2030060800001234"),
         ("with zeros before it", "0020300608000012345678")]),
+    *((f"the short number {named} is not {paid}", paid, f"冲正 原交易流水号：{named}", False)
+      for paid, named in [("13", "3"), ("100013", "13"), ("20300608000012345673", "3")]),
+    ("a short number with zeros before it", "13", "冲正 原交易流水号：0013", True),
     ("a long number that is plainly another", "20300608000012345678", "冲正 原交易流水号：20300608000087654321", False),
 ])
 @pytest.mark.parametrize("balances", [("", "", ""), ("105.00", "85.00", "105.00")])
@@ -105,11 +108,15 @@ def test_a_reversal_bearing_the_number_of_another_row_takes_back_no_other(client
     assert not paired and records[4]["disposition"] == "imported" and _open(records[5]), why
 
 
-def test_a_fee_given_back_under_the_number_of_the_reversal_does_not_stand_in_its_way(client, make_case):
-    rows = [FIRST, _row("09:01:00", "20.00", number="SYN-LONG-8"),
-            _row("09:01:30", "0.50", "进", number="SYN-LONG-7", text="手续费"),
+@pytest.mark.parametrize("why,other", [
+    ("a fee given back", _row("09:01:30", "0.50", "进", number="SYN-LONG-7", text="手续费")),
+    ("a fee", _row("09:01:30", "0.50", number="SYN-LONG-7", text="手续费")),
+    ("a payment of months before", _row("09:01:30", "21.00", number="SYN-LONG-7", day="2030-03-01")),
+])
+def test_a_row_of_that_number_that_cannot_be_the_original_does_not_stand_in_its_way(client, make_case, why, other):
+    rows = [FIRST, _row("09:01:00", "20.00", number="SYN-LONG-8"), other,
             _row("09:02:00", "20.00", "进", number="SYN-LONG-7", text="冲正")]
-    assert _read(client, make_case, rows, HEADERS)[0] == {3, 5}
+    assert _read(client, make_case, rows, HEADERS)[0] == {3, 5}, why
 
 
 ENDED = ["交易时间", "付款方账号", "收款方账号", "交易金额", "交易币种", "交易流水号", "摘要", "交易状态"]

@@ -973,8 +973,10 @@ def _of_failed(facts, failed, ledgers, paired):
 
 def _another_number(stated, number):
     """Whether the number a text states is plainly not the row's: neither a part of the other, whatever separates its
-    digits. A text may cut or mask a number, or leave out its leading zeros."""
+    digits. A text may cut or mask a number, or leave out its leading zeros; six digits or fewer are a counter's, whole."""
     one, two = (re.sub(r"[^0-9a-z]", "", (item or "").lower()).lstrip("0") for item in (stated, number))
+    if one and two and min(len(one), len(two)) <= 6:
+        return one != two
     return bool(one and two) and not (one.startswith(two) or one.endswith(two) or two.startswith(one) or two.endswith(one))
 
 
@@ -1023,7 +1025,9 @@ def _of_waiting(facts, ledgers, paired):
                 unsure.add(key)
                 break
         if not back.get("original_number") and not placeholder_number(taken["number"]) and any(
-                fact is not taken and (not fact["time"] or earlier(fact, back)) and (fact["sign"] not in {"+", "-"} or opposite(fact, back))
+                # A number is used again after days, and a fee may bear the reversal's: neither is its original.
+                fact is not taken and (not fact["time"] or earlier(fact, back) and _days(fact, back) <= 1)
+                and (fact["sign"] not in {"+", "-"} or opposite(fact, back) and Decimal(fact["amount"]) >= Decimal(back["amount"]))
                 for fact in bearing.get((_book(back), back["number"]), ())):
             unsure.add(key)
     return unsure
