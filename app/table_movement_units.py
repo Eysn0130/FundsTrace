@@ -5,7 +5,6 @@ import unicodedata
 from bisect import bisect_right
 from collections import defaultdict
 from decimal import Decimal
-from functools import lru_cache
 
 from . import table_import as source, table_sign_declarations, unit_statement_reading, unit_suspicion
 
@@ -319,71 +318,9 @@ def _business_note(value, *, reference_slot=False):
     return bool(re.fullmatch(r"[a-zA-Z0-9_-]+|[a-zA-Z0-9]+,[a-zA-Z0-9/ ]+|。", tail))
 
 
-# What stands behind the notice's slash is written by the payer or names the transaction. Its place decides, not its
-# words: no unit is taken from it and no row waits for it (漏万, 3万元货款, USD20481). A complete declaration alone is
-# excepted: a clause, or the end of one, made up of nothing but these parts, a scale among them. One that names the
-# table or a range of its figures speaks for the table, one that names none for its own row. A word outside the parts
-# (货款, 合同) makes it the payer's. (unit-statement-reading-v3)
-_PARTS = {
-    "table": "[本此该整全](?:工作)?表|表[内中]|表格|[上下附各]表|[本此该](?:页|文件|列|对?[账帐]单|报表|明细|清单|工作簿|sheet|文档|报告|账户|户)|整份|"
-             "[各每]行|[各每]页|[全当]页|全[单文篇列行]|[整各]列|通篇|整体|全套|(?:其余|其他|以下|以上)行|table",
-    "range": "所有|全部|全体|任何|各笔|每一?笔|逐笔|[每各]条|每个|各项|以下|以上|上述|前述|下列|所列|所示|后面|其余|其他|后续|工作表|对?[账帐]单|报表|明细|清单|"
-             "(?:自|从)?[本此该][笔行条]起|[下后]同|自此|此后|之后|(?:及)?以后|all",
-    "even": "均|都|皆|一律|统一",
-    "measure": "单位|單位|币种|幣種|币别|货币|口径",
-    "object": "金额|金額|余额|餘額|数额|數額|数字|数值|数据|发生额|發生額|流水|交易|记录|支出|收入|[本此该][笔行条]|amounts?|figures?|balances?",
-    "verb": "为|為|是|按照?|以|采?用|系|计量|计价|记载|[计計记記]|列示?|表示|显示|填列|精确到|比例|结算|换算|折算|折合|成|省略?|略去?|去掉|抹去|缩[小减]?|"
-            "扩大?|放大|增大|乘以?|除以?|[×÷*/=]|in|are|shown",
-    "scale": "(?:人民币|rmb|cny)?(?:[一壹1]?[十拾百佰千仟万萬亿億兆]{1,8}[元圆圓]?|[元圆圓角厘釐]|分)|1?0{0,12}[kwm]|(?:美|欧|港|日)分|"
-             "1:10{1,12}|10{1,12}倍|(?<=[小大扩缩增乘除以×÷*/])10{1,12}(?![0-9元])|(?<=[省略掉去补])0{2,12}|[十百千万]{0,4}倍|[0-9一二两三四五六七八九十]{1,4}(?:个?零|个0|位)|人民币|外币|原币|本币|(?:thousand|million|billion|hundred|cent)s?",
-    "small": "已经?|经|应|需|的|了|至|到|及|与|和|后|末|前|注|说明|注意|:|其",
-}
-_PART = {kind: re.compile(pattern) for kind, pattern in _PARTS.items()}
-_CURRENCY = re.compile("|".join(sorted({*map(re.escape, unit_suspicion._CURRENCY_NAMES), *(
-    code.lower() for code in source._ISO_CURRENCIES - {"ALL"}), "rmb"}, key=len, reverse=True)))
-_SCALE_ALONE = re.compile(r"[十拾百佰千仟万萬亿億兆]*[元圆圓角厘釐分]|[十拾百佰千仟万萬亿億兆]+|1?0*(?:k|w|mn|bn)|(?:thousand|million)s?")
-_NOT_OF_TABLE = "日基样账帐剧课"  # 日本表, 样本页
-
-
-def _behind_notice(value):
-    """What a remark says behind the bank's printed account notice, or None where it is no such remark."""
-    match = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
-    return match[2].strip() if match else None
-
-
-def _parts(clause):
-    """(where the longest end of a clause made up of nothing but parts begins, the kinds of its parts)."""
-    ends = {len(clause): frozenset()}
-    for at in range(len(clause) - 1, -1, -1):
-        found = [(match.end(), kind) for kind, part in (*_PART.items(), ("scale", _CURRENCY)) if (match := part.match(clause, at))]
-        for end, kind in sorted(found, reverse=True):
-            if end in ends:
-                ends[at] = ends[end] | {kind}
-                break
-    start = min(ends)
-    if start and "table" in ends[start] and clause[start - 1] in _NOT_OF_TABLE:
-        return start, ends[start] - {"table"}
-    return start, ends[start]
-
-
-@lru_cache(maxsize=4096)
-def _declares(tail):
-    """"table", "row" or "": what a complete declaration of a scale behind the notice speaks for."""
-    words = re.sub(r"\s+", "", tail).casefold()
-    told, whole, wide = False, False, False
-    for clause in filter(None, re.split(r"[,;。、!()\[\]【】〔〕「」“”\"'.]", words)):
-        start, kinds = _parts(clause)
-        if "scale" in kinds and kinds & {"table", "even", "measure", "object", "verb"}:
-            told = True
-            whole = whole or "table" in kinds or not start and bool(
-                "even" in kinds or "range" in kinds and kinds & {"measure", "verb"})
-        elif not start and kinds & {"table", "range"}:
-            wide = True  # 单位:万元(下同)
-    if told and (whole or wide):
-        return "table"
-    if _statement(tail):
-        return "table" if re.search(rf"(?<![{_NOT_OF_TABLE}])(?:{_PARTS['table']})", words) else "row"
-    return "row" if told or _SCALE_ALONE.fullmatch(re.sub(r"[()\[\]【】]", "", words)) else ""
+# The columns of a transaction row that may state its unit: those named for it. The others (备注, 摘要, 附言, names)
+# hold what people wrote about the payment, and no wording there changes, or puts in doubt, the unit of an amount.
+_UNIT_NOTE_HEADERS = frozenset(("单位说明", "计量说明", "币额说明", "币种说明", "金额说明", "金额符号约定"))
 
 
 def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None):
@@ -448,6 +385,10 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         return {item["index"] + 1 for field, items in mapping.items() if field != "summary" for item in items
                 if "index" in item}
     mapped = {first + 1: mapped_columns(initial)}
+    def stating_columns(mapping):
+        return unit_columns(mapping) | {item["index"] + 1 for field in (*_MONEY, "currency") for item in mapping.get(field, ())
+                                        if "index" in item}
+    stating = {first + 1: stating_columns(initial)}
     for pos in range(first + 2, len(rows) + 1):
         row = rows[pos - 1]
         if not row or included is not None and pos not in included:
@@ -458,6 +399,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             scalar_columns[pos] = unit_columns(candidates)
             record_scopes[pos] = record_columns(candidates)
             mapped[pos] = mapped_columns(candidates)
+            stating[pos] = stating_columns(candidates)
     preamble_cells = sum(bool(source._text(cell)) for row in rows[:first] for cell in row or ())
     by_region = defaultdict(list)
     release = unit_statement_reading.active()
@@ -479,6 +421,12 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         region = boundaries[max(bisect_right(boundaries, pos) - 1, 0)]
         if pos in boundaries:
             continue
+        # The user's ruling of 2026-12-24: the amount is the unit. In a transaction row only an amount, currency or
+        # unit column, or a column named for the unit, states one.
+        if (unit_statement_reading.version() >= 3 and pos > region and col not in stating[region]
+                and not (col <= len(rows[region - 1]) and source._text(rows[region - 1][col - 1]) in _UNIT_NOTE_HEADERS)
+                and _record_row(rows[pos - 1], record_scopes[region])):
+            continue
         # R1 (unit_statement_reading; advisor's ruling on 8b303ad): in a valid
         # record row, an unmapped or summary cell whose cue the former reading
         # no longer finds once its closed narrative phrases are removed states
@@ -490,16 +438,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                 and source._text(rows[region - 1][col - 1]) in {"备注", "摘要", "摘要说明"}
                 and _record_row(rows[pos - 1], record_scopes[region])):
             notice = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
-            if notice and unit_statement_reading.version() >= 3:
-                speaks_for = _declares(_behind_notice(value))
-                if not speaks_for:
-                    continue
-                if speaks_for == "row":
-                    claim = _Claim((pos, col, "", "", "", bool(signed_contract)))
-                    claim.text = texts[pos, col]
-                    by_region[region, pos].append(claim)
-                    continue
-            elif _business_note(value, reference_slot=bool(notice and (region, col, notice[1]) in reference_slots)):
+            if _business_note(value, reference_slot=bool(notice and (region, col, notice[1]) in reference_slots)):
                 continue
         if pos > region and col in scalar_columns[region]:
             scalar = source._unit_token(rows[pos - 1][col - 1])

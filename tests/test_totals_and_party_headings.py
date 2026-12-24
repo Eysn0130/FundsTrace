@@ -441,3 +441,71 @@ def test_a_payment_both_neighbours_prove_survives_two_rows_printed_the_other_way
         left += number
         newer.append([f"2025-01-{number} 10:00:00", "SYN-A1", "收入", str(number), str(left), "合成往来", f"SYN-B{number}", "合成乙", f"SYN-N{number}"])
     assert len(read([HEAD, *newer[::-1], *rows])["rows"]) == 19
+
+
+OTHER_SIDE = {"收入": "支出", "支出": "收入"}
+
+
+def deposit(turned, own="SYN-A1"):
+    """Ten postings of one deposit, newest first, its interest in it; ``turned`` writes every flag the other way round."""
+    left, rows = Decimal(1000), []
+    for number, (side, amount, word) in enumerate((
+            ("收入", "300", "工资"), ("支出", "20", "消费"), ("支出", "50", "取现"), ("收入", "7", "转账"), ("支出", "3", "手续费"),
+            ("收入", "1.25", "结息"), ("支出", "41", "转账"), ("收入", "0.30", "结息"), ("收入", "0.31", "结息"),
+            ("收入", "0.32", "结息")), 1):
+        left += Decimal(amount) if side == "收入" else -Decimal(amount)
+        rows.append([f"2025-{number:02d}-11 10:{number:02d}:00", own, OTHER_SIDE[side] if turned else side, amount, str(left), word,
+                     f"SYN-B{number}", "合成乙", f"{own}-N{number}"])
+    return rows[::-1]
+
+
+def with_totals(turned, extra):
+    rows = deposit(turned)
+    for place, word, amount, balance in extra:
+        near = rows[min(place, len(rows) - 1)]
+        rows.insert(place, total(word, amount, near[4] if balance is None else balance,
+                                 side="支出" if turned else "收入", time=near[0][:11] + "23:10:09"))
+    return rows
+
+
+def sorted_out(rows):
+    out = io.StringIO()
+    csv.writer(out).writerows([["" if cell is None else cell for cell in row] for row in [HEAD, *rows]])
+    plan = table_import.parse(io.BytesIO(out.getvalue().encode()), suffix=".csv", _structure_reading=True, _amount_sign=True)
+    return ([record["disposition"] for record in plan["records"]],
+            sorted((str(row["amount"]), row["payer_account"]) for row in plan["rows"]))
+
+
+@pytest.mark.parametrize("extra, booked", [
+    ([(5, "收入合计", "421.00", None)], 10),       # the balance of the row below it
+    ([(10, "本页合计", "421.00", "1194.18")], 10),  # of the first row
+    ([(10, "本页合计", "421.00", "1000")], 10),     # the opening one
+    ([(10, "本页合计", "421.00", "7.77")], 10),
+    ([(10, "收入合计", "421.00", "7.77"), (5, "收入合计", "300.00", "6.66")], None)])
+def test_a_total_reads_alike_where_every_flag_stands_against_the_balances(extra, booked):
+    right, turned = (sorted_out(with_totals(way, extra)) for way in (False, True))
+    assert turned == right
+    assert booked is None or right[0].count("accepted") == booked
+
+
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_payment_named_a_total_is_counted_newest_first_whatever_the_flags(turned):
+    rows = deposit(turned)
+    for row, word in ((rows[3], "付款合计"), (rows[6], "收款合计")):
+        row[5], row[6], row[7], row[8] = word, None, None, None
+    states, booked = sorted_out(rows)
+    assert states == ["accepted"] * 10 and [amount for amount, payer in booked if payer == "SYN-A1"] == ["20.00", "3.00", "41.00", "50.00"]
+
+
+def test_flags_against_one_account_tell_nothing_of_another():
+    first, second = deposit(True), deposit(False, "SYN-A2")
+    held = total("本页合计", "421.00", "7.77", time="2025-01-01 23:10:09")
+    held[1] = "SYN-A2"
+    states, _ = sorted_out([*first, *second, held])
+    assert states == ["accepted"] * 20 + ["unresolved"]
+
+
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_total_above_every_posting_is_held(turned):
+    assert sorted_out([total("收入合计", "421.00", "1194.18", time="2025-10-11 23:10:09"), *deposit(turned)])[0] == [
+        "unresolved", *["accepted"] * 10]

@@ -2952,6 +2952,15 @@ def _moves_by(change, movement):
     return bool(moved) and (change == moved or sides == {""} and abs(change) == abs(moved))
 
 
+def _turned(movement):
+    return -movement[0], movement[1]
+
+
+def _own_ledger(row, candidates):
+    return tuple(_text(_value(row, item)) for field in ("self_account", "self_card", "currency")
+                 for item in candidates.get(field, ()))
+
+
 def _watch_balances(order, row, candidates, previous):
     """Note which way the balances of two transaction rows run: oldest first (forward) or newest first (reverse)."""
     items = candidates.get("balance", ())
@@ -2966,10 +2975,19 @@ def _watch_balances(order, row, candidates, previous):
     if any(_text(_value(row, item)) != _text(_value(previous, item))
            for field in ("self_account", "self_card", "currency") for item in candidates.get(field, ())):
         return
-    forward = _moves_by(after - before, _movement(row, candidates))
-    if forward != _moves_by(before - after, _movement(previous, candidates)):
+    ledger = order.setdefault("ledgers", {}).setdefault(_own_ledger(row, candidates), {})
+    here, there = _movement(row, candidates), _movement(previous, candidates)
+    forward = _moves_by(after - before, here)
+    if forward != _moves_by(before - after, there):
         way = "forward" if forward else "reverse"
         order[way], order["steps"] = order.get(way, 0) + 1, order.get("steps", 0) + 1
+        ledger["written"] = ledger.get("written", 0) + 1
+    elif not forward and "" not in here[1] | there[1]:
+        # A ledger whose flags all stand against its balances (amount-sign-reading-v4) runs the other way round.
+        forward = _moves_by(after - before, _turned(here))
+        if forward != _moves_by(before - after, _turned(there)):
+            way = "forward" if forward else "reverse"
+            ledger[way] = ledger.get(way, 0) + 1
 
 
 UNORDERED, ONE_SIDE = "unordered", "one side"
@@ -2990,15 +3008,15 @@ def _row_below(rows, index, candidates):
     return None
 
 
-def _moves_newest_first(row, candidates, previous, below):
+def _moves_newest_first(row, candidates, previous, below, read=lambda movement: movement):
     """Whether a row between newer and older neighbours is linked to both by balance: True, ONE_SIDE, or False."""
     item = candidates["balance"][0]
     newer, here, older = (_money(_value(line, item), item)[0] if line else None for line in (previous, row, below))
     if older is not None and any(_text(_value(row, own)) != _text(_value(below, own))
                                  for field in ("self_account", "self_card", "currency") for own in candidates.get(field, ())):
         older = None
-    links = [_moves_by(newer - here, _movement(previous, candidates)),
-             older is not None and _moves_by(here - older, _movement(row, candidates))]
+    links = [_moves_by(newer - here, read(_movement(previous, candidates))),
+             older is not None and _moves_by(here - older, read(_movement(row, candidates)))]
     return True if all(links) else ONE_SIDE if any(links) else False
 
 
@@ -3033,8 +3051,16 @@ def _total_moves(row, candidates, previous, order=None, below=lambda: None):
         return None
     if after == before:
         return False if moved else None
+    # What its own ledger shows with every flag turned round. Shown both ways, nothing is told.
+    ledger, read = order.get("ledgers", {}).get(_own_ledger(previous, candidates), {}), lambda movement: movement
+    if against := ledger.get("forward", 0) + ledger.get("reverse", 0):
+        if not ledger.get("written"):
+            order, read = ledger, _turned
+            movement = _turned(movement)
+        elif against >= ledger["written"]:
+            return UNORDERED
     if order.get("reverse") and not order.get("forward"):
-        return _moves_newest_first(row, candidates, previous, below())
+        return _moves_newest_first(row, candidates, previous, below(), read)
     if _moves_by(after - before, movement):
         return True if order.get("forward") and not order.get("reverse") else UNORDERED
     if _moves_newest_first(row, candidates, previous, below()) is True:
@@ -3123,7 +3149,8 @@ def _summary_total(row, candidates, sums, timed=True, previous=None, closes=lamb
     # counted, is held: it is counted only when its page is wholly known.
     if any(item["counted"] is None for item in stated) or getattr(sums, "details", ()):
         return "total_pending"
-    if judged and (moves is False or not _own_clock(row, candidates, previous) and closes()):
+    if judged and (moves is False or previous is None or not _own_clock(row, candidates, previous) and closes()):
+        # With no transaction above it nothing tells it from the total of the rows below.
         return "total_pending"
     return None
 

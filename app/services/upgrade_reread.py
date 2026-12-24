@@ -123,10 +123,10 @@ from .cases import ServiceError
 #  26  amount-sign-reading-v4: a negative beside a written flag is read by its
 #      balances and its own ledger's usage, and an own ledger whose flags all
 #      stand against its balances by the balances.
-#  29  (27 and 28 belong to other changes.) unit-statement-reading-v3: behind a
-#      bank's account notice (账户…，余额请以账户余额为主/…) only a complete
-#      declaration speaks of a unit, for its own row unless it names the table or
-#      a range of its figures; anything else there is what the payer wrote.
+#  29  (27 and 28 belong to other changes.) unit-statement-reading-v3: no
+#      wording in a remark, summary or name of a transaction row sets the unit of an
+#      amount or holds the row or the table; headings, amount, unit and currency cells
+#      and text outside the transactions do.
 #      A currency cell written CN is CNY where its column writes CNY too and
 #      nothing else. A number inside a longer identifier of a running remark
 #      (GW…R4287X7) is no reference to a row where the row's balance follows.
@@ -137,6 +137,8 @@ from .cases import ServiceError
 #      本页合计 ...) and moves no balance is not counted, a dated one included;
 #      a two-row header whose upper cell names a party (对方信息, 本方信息) gives
 #      the plain 账号, 户名 and 开户行 below it to that party.
+#      Newest first, a total is told from a payment by the balances also where
+#      every flag of its ledger stands against them; one above every posting is held.
 #      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
 REREAD_GENERATION = 29
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
