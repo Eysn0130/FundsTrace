@@ -69,7 +69,7 @@ _SOURCES_SQL = """select s.source_id,coalesce(mt.material_name,s.filename) file,
     left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id where s.case_id={case}"""
 _PARTS = {"sides": _SIDES_SQL, "cards": _CARDS_SQL, "written": _WRITTEN_SQL, "facts": _FACTS_SQL, "members": _MEMBERS_SQL,
           "links": _LINKS_SQL, "records": _RECORDS_SQL, "sources": _SOURCES_SQL,
-          "marks": "select account,source from effective_main_accounts where case_id={case}"}
+          "marks": "select account,source,name from effective_main_accounts where case_id={case}"}
 
 # One record per standing flow; when several original records support it, the one the review evidence tools cite
 # (decisions/evidence_pair._SOURCE_SQL, applied to the whole case): an active source operation, imported or duplicate,
@@ -556,6 +556,7 @@ def _load(connection, case_id):
         run(_CLOCKS_SQL)
         run("""create temp table main_marks as select distinct w.own_account account,m.source main_mark
             from {sides} k join {written} w on w.id=k.id join {marks} m on m.account=k.self_account where coalesce(w.own_account,'')<>''""")
+        registered = {account: name.strip() for account, name in run("select account,name from {marks} where trim(coalesce(name,''))<>''").fetchall()}
         # Every standing flow must come with the original record it is cited by: a flow
         # without one would silently drop out of the inner join.
         standing = run("select count(*) from {sides}").fetchone()[0]
@@ -579,7 +580,7 @@ def _load(connection, case_id):
         from ledger_rows l where coalesce(l.own_account,'')<>'' group by l.own_account order by l.own_account""")
     for table in ("main_marks", "chosen", "event_labels"):
         connection.execute(f"drop table {table}")
-    canvas_sums.load(connection, _insert)
+    canvas_sums.load(connection, _insert, registered)
     return revision, documents
 
 

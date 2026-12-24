@@ -257,14 +257,14 @@ def test_a_short_number_without_a_name_is_not_the_one_another_book_names(client,
         (LIN, "2026-03-06 09:00:00", LIN, ("", "孙丙"), "1.00", "CNY"), (ZHOU, "2026-03-07 09:00:00", ZHOU, ("", "孙丙"), "2.00", "CNY")])
     try:
         text = asker(cid)(payee="钱乙")
-        assert first(text).startswith("钱乙 收进共 1 笔，合计 CNY 20.00。") and "另有 1 条流水写的是钱乙的账号，户名却不同，没有计入。" in text
+        assert first(text).startswith("钱乙 收进共 2 笔，合计 CNY 30.00。") and "钱乙的流水中，户名写作“钱*”的有 1 条，账号相同，已一并计入。" in text
         text = asker(cid)(payee="孙丙")
         assert first(text).startswith("孙丙 收进共 2 笔，合计 CNY 3.00。") and "孙丙没有账号，按户名合在一起，不一定是同一人。" in text
     finally:
         case_database.release(cid)
 
 
-def test_what_an_account_written_with_another_name_holds_is_told_of_either_side(client, make_case):
+def test_what_an_account_written_with_another_name_holds_is_counted_and_told_of_either_side(client, make_case):
     """Asked by `party`, and in books without a card column, which leave the condition itself unknown."""
     who, starred = ("6200000000000777", "钱乙"), ("6200000000000777", "钱*")
     cid = load(client, make_case, [
@@ -272,9 +272,100 @@ def test_what_an_account_written_with_another_name_holds_is_told_of_either_side(
         (ZHOU, "2026-03-06 09:00:00", ZHOU, who, "20.00", "CNY")])
     try:
         for given in {"party": "钱乙"}, {"party": "钱乙", "by": "对方"}:
-            assert "另有 2 条流水写的是钱乙的账号，户名却不同，没有计入。" in asker(cid)(**given)
+            text = asker(cid)(**given)
+            assert "共 3 笔" in text and "钱乙的流水中，户名写作“钱*”的有 2 条，账号相同，已一并计入。" in text
+        paid, got = asker(cid)(payer="钱乙"), asker(cid)(payee="钱乙")
+        assert first(paid).startswith("钱乙 付出共 1 笔，合计 CNY 11.00。") and first(got).startswith("钱乙 收进共 2 笔，合计 CNY 30.00。")
+        # Asked by the starred name or by the number it is the same account; by the number no name needs explaining.
+        assert first(asker(cid)(payee="钱*")).startswith("钱乙 收进共 2 笔，合计 CNY 30.00。")
+        text = asker(cid)(payee=who[0])
+        assert first(text).startswith("钱乙 收进共 2 笔，合计 CNY 30.00。") and "写作" not in text
     finally:
         case_database.release(cid)
+
+
+@pytest.mark.parametrize("number", ["8888", "6222****0777"])
+def test_only_a_whole_number_is_one_account_whoever_its_records_name(client, make_case, number):
+    cid = load(client, make_case, [
+        (LIN, "2026-03-04 09:00:00", LIN, (number, "孙丙"), "10.00", "CNY"), (LIN, "2026-03-05 09:00:00", LIN, (number, "钱乙"), "20.00", "CNY"),
+        (LIN, "2026-03-06 09:00:00", LIN, (number, "钱*"), "1.00", "CNY")])
+    try:
+        text = asker(cid)(payee="钱乙")
+        assert first(text).startswith("钱乙 收进共 1 笔，合计 CNY 20.00。") and "另有" not in text and "写作" not in text
+    finally:
+        case_database.release(cid)
+
+
+@pytest.fixture
+def shared(client, make_case):
+    """One whole number, as of a payment platform, with people on it who have nothing to do with one another."""
+    number = "6200000000000777"
+    cid = load(client, make_case, [
+        (LIN, "2026-03-01 09:00:00", LIN, (number, "钱乙"), "20.00", "CNY"), (LIN, "2026-03-02 09:00:00", LIN, (number, "钱 乙"), "5.00", "CNY"),
+        (LIN, "2026-03-03 09:00:00", LIN, (number, "孙丙"), "300.00", "CNY"), (LIN, "2026-03-04 09:00:00", LIN, (number, "孙丙"), "400.00", "USD"),
+        (LIN, "2026-03-05 09:00:00", LIN, (number, "钱丁"), "1000.00", "CNY"), (ZHOU, "2026-03-06 09:00:00", (number, "孙丙"), ZHOU, "7.00", "CNY"),
+        (LIN, "2026-03-07 09:00:00", LIN, (number, ""), "50.00", "CNY"), (LIN, "2026-03-08 09:00:00", LIN, (number, "钱*"), "60.00", "CNY")])
+    yield cid, number
+    case_database.release(cid)
+
+
+def test_people_who_share_an_account_are_not_counted_for_one_another(shared):
+    cid, number = shared
+    text = asker(cid)(payee="钱乙")
+    assert first(text).startswith("钱乙 收进共 2 笔，合计 CNY 25.00。")
+    assert "钱乙的流水中，户名写作“钱 乙”的有 1 条，账号相同，已一并计入。" in text
+    assert "钱乙用的账号另有 3 笔户名写作别的名字（“孙丙”“钱丁”），收进合计 CNY 1,300.00、USD 400.00，没有计入。" in text
+    # Left blank or starred over it may be either: it is given to neither, and said.
+    assert "钱乙用的账号另有 2 笔没有写户名或户名不全，分不清是谁的，收进合计 CNY 110.00，没有计入。" in text
+    # What the other name was paid under is told where the asked one has nothing at all.
+    text = asker(cid)(payer="钱乙")
+    assert "没有查到符合条件的流水" in text and "钱乙用的账号另有 1 笔户名写作别的名字（“孙丙”），付出合计 CNY 7.00，没有计入。" in text
+    text = asker(cid)(party="孙丙")
+    assert "共 3 笔" in text and "孙丙用的账号另有 4 笔户名写作别的名字（“钱 乙”“钱*”“钱丁”等 4 种），收进合计 CNY 1,085.00，没有计入。" in text
+    # 钱* may be 钱乙 or 钱丁: neither is guessed at.
+    text = asker(cid)(payee="钱*")
+    assert "收进共 1 笔，合计 CNY 60.00。" in first(text) and "孙丙" in text and "分不清是谁的，收进合计 CNY 1,075.00，没有计入。" in text
+    # The account itself is asked for by its number: all of it, under no one of the names.
+    text = asker(cid)(payee=number)
+    assert first(text).startswith("孙丙等多个户名 收进共 7 笔，合计 CNY 1,435.00（6 笔）、USD 400.00（1 笔）。") and "没有计入" not in text
+    assert "孙丙等多个户名" in asker(cid)(by="对方")
+
+
+def test_what_another_ledger_calls_an_own_account(client, make_case):
+    """Its holder is known: 钱* and a blank are the holder's whoever else is written there, and 孙丙 is told apart.
+    Of one payment in two ledgers, the name in either is enough."""
+    number = "6200000000000107"
+    cid = load(client, make_case, [
+        (LIN, "2026-03-01 09:00:00", LIN, (number, "孙丙"), "8000.00", "CNY"), ((number, "钱*"), "2026-03-01 09:00:00", LIN, (number, "钱*"), "8000.00", "CNY"),
+        (ZHOU, "2026-03-05 09:00:00", ZHOU, (number, "钱乙"), "5.00", "CNY"), (ZHOU, "2026-03-07 09:00:00", ZHOU, (number, ""), "6.00", "CNY"),
+        (ZHOU, "2026-03-09 09:00:00", ZHOU, (number, "孙丙"), "70.00", "CNY")])
+    try:
+        text = asker(cid)(payee="钱乙")
+        assert first(text).startswith("钱乙 收进共 3 笔，合计 CNY 8,011.00。"), text
+        assert "钱乙用的账号另有 2 笔户名写作别的名字（“孙丙”），收进合计 CNY 8,070.00，没有计入。" in text
+        track(db, cid, effective(db, cid))
+        [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+        assert decide(client, cid, group, "same").status_code == 200
+        text = asker(cid)(payee="钱乙")
+        assert first(text).startswith("钱乙 收进共 3 笔，合计 CNY 8,011.00。")
+        assert "钱乙用的账号另有 1 笔户名写作别的名字（“孙丙”），收进合计 CNY 70.00，没有计入。" in text
+    finally:
+        case_database.release(cid)
+
+
+@pytest.mark.parametrize("one, other, same", [
+    ("钱乙", "钱*", True), ("钱乙", "*乙", True), ("钱*", "*乙", True), ("钱乙", "钱　乙", True), ("ＡＢ公司", "ab公司", True), ("钱乙", "", True),
+    ("合成商贸", "合成商贸有限公司", True), ("平台-钱乙", "钱乙", True), ("合成**公司", "合成商贸公司", True),
+    ("钱乙", "孙*", False), ("钱乙", "孙丙", False), ("张三", "张三丰", False), ("张*", "张家港合成公司", False), ("合成商贸有限公司", "合成科技有限公司", False)])
+def test_which_names_may_be_one_person(one, other, same):
+    assert canvas_sums._same(one, other) is canvas_sums._same(other, one) is same
+
+
+def test_what_one_account_is_called():
+    called = canvas_sums._called
+    assert called({"钱*": 5, "钱乙": 1}, None) == "钱乙" == called({"钱*": 5, "钱乙": 1}, "钱乙公司")
+    assert called({"钱乙": 2, "钱一": 3, "钱*": 9}, None) == "钱一" and called({"钱乙": 2, "钱一": 3}, "钱乙") == "钱乙"
+    assert called({"钱*": 2, "*乙": 3}, None) == "*乙" and called({"钱*": 2}, "钱乙") == "钱乙" and called({"钱*": 2, "*乙": 3}, "钱*") == "*乙"
 
 
 def test_two_own_people_side_by_side_still_have_a_way(two):
