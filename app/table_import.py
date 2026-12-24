@@ -3159,6 +3159,16 @@ def _own_ledger(row, candidates):
                  for item in candidates.get(field, ()))
 
 
+def _entry_cells(row, candidates):
+    """A transaction row kept for the rows below it: its cells in the region's known columns only.
+
+    A whole kept row would hold every other source cell of it in memory too.
+    """
+    known = {place for items in candidates.values() for item in items
+             for place in (item.get("index"), *(item.get("owner_name_anchor_indices") or ()))}
+    return [cell if place in known else "" for place, cell in enumerate(row)]
+
+
 def _watch_balances(order, row, candidates, previous):
     """Note which way the balances of two transaction rows run: oldest first (forward) or newest first (reverse)."""
     items = candidates.get("balance", ())
@@ -12545,6 +12555,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 disposition, reason = "unresolved", "invalid_cell_type"
                 details["financial_effect"] = "undetermined"
             else:
+                # Only a header asks for the row above it: a transaction is read with that row released.
+                above = None
                 if tier_binding is not None:
                     details[table_tiered_headers.BINDING_FIELD] = tier_binding
                 if discover_compact_clock and _has_compact_dated_clock(row, candidates):
@@ -13066,7 +13078,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if record["disposition"] in ("accepted", "unresolved") and record["reason_code"] not in _TOTAL_REASONS:
                     if table_structure_reading.stated_totals_and_parties():
                         _watch_balances(last_entry.setdefault("order", {}), row, candidates, previous_entry)
-                    previous_entry = row
+                    previous_entry = _entry_cells(row, candidates)
                 if table_structure_reading.party_accounts() and record["disposition"] in ("accepted", "unresolved", "non_monetary"):
                     _settle_zero(last_entry.setdefault("zero", {}), record, _balance_entry(row, candidates, headers))
                 # Rows are summed once their disposition is final: a row
