@@ -663,6 +663,32 @@ def test_a_card_with_its_own_ledger_stays_a_party_however_it_is_written(client, 
     assert after == before and before[3] == []
 
 
+@pytest.mark.parametrize("says", ["ledger", "account table", "own bank", "other bank", "its own account", "spelled"])
+def test_whatever_says_the_card_is_someone_elses_keeps_the_payment(client, database, make_case, says):
+    """A pays 300 to OTHER_CARD. The table gives A that card, and another source, of whatever form, does not agree."""
+    from test_folder_evidence import accepted, account
+    case_id, more = make_case("SYN inside, disputed card"), []
+    paid = [["2026-01-05 10:00:00", A, SHOP, "", A, "甲", "", "1000.00", "1000.00", "CNY"],
+            ["2026-01-06 10:00:00", A, A, "Other bank" if says == "own bank" else "", OTHER_CARD, "甲",
+             "Other bank" if says == "other bank" else "", "300.00", "700.00", "CNY"]]
+    _import(client, case_id, "book.csv", _csv(["交易时间", "本方账号", "付款账号", "付款开户行", "收款账号", "收款户名", "收款开户行",
+                                               "交易金额", "余额", "币种"], paid))
+    if says == "ledger":
+        accepted(client, case_id, [_bank_book([
+            ("2026-01-05 11:00:00", "进", "50.00", "50.00", SHOP, "丁", ""), ("2026-01-06 10:00:02", "进", "300.00", "350.00", A, "甲", ""),
+            ("2026-01-07 11:00:00", "进", "5.00", "355.00", SHOP, "丁", "")], B, OTHER_CARD)], scope_bank=None)
+    elif says == "account table":
+        accepted(client, case_id, [("syn/账户.csv", table("account", [account(B, OTHER_CARD, bank="", **{"账户开户名称": "乙"})]))], scope_bank=None)
+    elif says == "spelled":
+        _import(client, case_id, "card.csv", _csv(NAMED, [["2026-01-05 09:00:00", "6222\u00a00000\u00a01111\u00a00002", SHOP, "丁", "进", "1.00", "1.00", "CNY"]]))
+    elif says == "its own account":
+        more = [("Other bank", "", "乙", OTHER_CARD)]
+    before = _state(client, database, case_id)
+    accepted(client, case_id, [("syn/账户.csv", table("account", [account(number, card, bank=bank, **{"账户开户名称": name}) for bank, card, name, number in
+             [(BANK, CARD, "甲", A), (BANK, OTHER_CARD, "甲", A), *more]]))], scope_bank=None)
+    assert _state(client, database, case_id) == before and before[3] == []
+
+
 def test_a_named_own_number_counts_once_in_a_workbook_inside_an_archive(client, make_case):
     """There the identity evidence fills both ends with A again: 丁 paid nothing twice."""
     import openpyxl
