@@ -266,6 +266,17 @@ def test_a_pair_only_its_wording_speaks_for_counts_and_is_asked_about(client, ma
     assert [(noted[row]["possible_reversal_pair"], noted[row]["reversal_role"]) for row in (2, 3)] == [("3", "possibly_reversed"), ("2", "reversal")]
 
 
+@pytest.mark.parametrize("balances,paired", [(("", ""), True), (("110.00", "10.00"), True), (("110.00", "210.00"), False)])
+def test_a_minus_in_an_income_column_takes_back_unless_the_balance_denies_it(client, make_case, balances, paired):
+    """A payment has the other column to stand in, so the minus is no way of writing one."""
+    records, _ = _marks(client, make_case, [
+        ["2030-06-01 08:00:00", A, C, "10.00", "", "10.00" if balances[0] else "", "CNY", "SYN-0"],
+        ["2030-06-01 09:00:00", A, B, "100.00", "", balances[0], "CNY", "SYN-LONG-7"],
+        ["2030-06-01 10:00:00", A, B, "-100.00", "", balances[1], "CNY", "SYN-LONG-7"]],
+        ["交易时间", "本方账号", "对方账号", "收入金额", "支出金额", "余额", "交易币种", "交易流水号"])
+    assert {row for row, record in records.items() if record["reason_code"] == "reversal_pair"} == ({3, 4} if paired else set())
+
+
 def test_a_column_that_marks_reversals_is_evidence_of_its_own(client, make_case):
     records, flows = _marks(client, make_case, [["2030-06-01 09:00:00", A, B, "20.00", "出", "", "CNY", "000123", "转账", "否"],
                                                 ["2030-06-01 09:00:40", A, B, "20.00", "进", "", "CNY", "000123", "转账", "是"]],

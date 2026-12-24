@@ -678,18 +678,23 @@ def test_mid1_kept_a_pair_refused_for_an_untimed_row_is_marked_in_every_carrier(
         assert records[4]["reason_code"] == "cancellation_unlocated_record", carrier
 
 
-@pytest.mark.parametrize("number", ["8888", "1", "AAAA"])
-def test_mid2_a_short_real_number_is_evidence_for_d6(client, make_case, number):
-    """A short real number (one character repeated, or one character) is no
-    placeholder: 20.00 出 and 20.00 进 冲正 with B sharing it pair; nothing counts."""
+@pytest.mark.parametrize("number,paired", [("8888", False), ("1", False), ("AAAA", True)])
+def test_mid2_a_short_counter_and_wording_are_no_evidence_for_d6(client, make_case, number, paired):
+    """20.00 出 and 20.00 进 冲正 with B, no balances. A counter of a few digits comes round every day and a
+    summary is free text that never decides an amount (user, 2026-12-24): both rows count and are marked as
+    a possible pair. AAAA is no such counter, and stands on these two rows alone."""
     case_id = make_case(f"Mid2 {number}")
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易流水号", "摘要"]
     view, job = _import(client, case_id, "short.csv", _csv(headers, [
         ["2030-06-01 09:00:00", A, B, "20.00", "出", "CNY", number, "转账"],
         ["2030-06-01 10:00:00", A, B, "20.00", "进", "CNY", number, "冲正"]]))
     records = _records(client, case_id, view)
-    assert {records[row]["reason_code"] for row in (2, 3)} == {"reversal_pair"}
-    assert _money_flows(client, case_id) == []
+    if paired:
+        assert {records[row]["reason_code"] for row in (2, 3)} == {"reversal_pair"}
+        assert _money_flows(client, case_id) == []
+    else:
+        assert sorted(_money_flows(client, case_id)) == sorted([(A, B, "20.00"), (B, A, "20.00")])
+        assert [records[row]["details"]["possible_reversal_pair"] for row in (2, 3)] == ["3", "2"]
 
 
 def _forget_readings(stored, names):
