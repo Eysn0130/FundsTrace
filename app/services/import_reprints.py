@@ -449,10 +449,11 @@ def _several(plan, groups, by_position, numbers):
     return told
 
 
-def told_twice(plan, groups, by_position, records, numbers, taken):
+def told_twice(plan, groups, by_position, records, numbers, taken, moved):
     """``{position: (position, note)}`` of ``restated``: the number is one, and nothing else both rows write tells
     them apart but names and texts, nor the other account where the balance after both is one. Without a balance
-    both have to write the second. The row that writes most of them is the posting."""
+    both have to write the second. The row that writes most of them is the posting. ``moved`` takes the rows that the
+    balances around them prove to be postings all the same."""
     found = {}
     still = still_accounts(by_position, {by_position[pos]["self_account"] for positions in groups for pos in positions})
     clock = lambda pos: second(by_position[pos], plan["records"][pos - 1]["details"])
@@ -465,8 +466,10 @@ def told_twice(plan, groups, by_position, records, numbers, taken):
                          and (reason == "posting" or None not in (clock(pos), clock(peer)))
                          and _told(reason, numbers(pos), [numbers(peer)]) and not several(pos, peer, kept)), None)
             if peer is None:
+                if several and any(_facts(by_position[pos]) == _facts(by_position[peer]) and several(pos, peer, kept) for peer in kept):
+                    moved |= {pos, *(peer for peer in kept if _facts(by_position[pos]) == _facts(by_position[peer]))}
                 kept.append(pos)
-            elif _facts(by_position[pos]) != _facts(by_position[peer]) or reason == "posting" and _told_apart(numbers(pos), numbers(peer)):
+            elif peer in moved or _facts(by_position[pos]) != _facts(by_position[peer]) or reason == "posting" and _told_apart(numbers(pos), numbers(peer)):
                 shared = "交易流水号" if wrote[pos]["balance"] is None else "交易流水号和交易后余额都"
                 found[pos] = peer, (f"与同表第{records[peer].number}行同账户、同一时刻、同金额、同方向，{shared}相同，"
                                     "是同一笔，只计一次。")

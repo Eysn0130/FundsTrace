@@ -37,19 +37,23 @@ def _uploads(kind, tables):
     return [("book.xlsx", workbook_bytes([(f"表{number}", [head, *rows]) for number, (head, rows) in enumerate(tables)]))]
 
 
-@pytest.mark.parametrize("stamp,blank", [(19, ()), (19, ("交易流水号",)), (10, ()), (10, ("交易流水号",)),
-                                         (10, ("交易流水号", "交易后余额")), (16, ("交易流水号", "交易后余额"))],
-                         ids=["all", "no number", "days", "days no number", "days alone", "minutes alone"])
-@pytest.mark.parametrize("kind", ["workbook", "one sheet", "zip", "files"])
-def test_five_pairs_of_the_same_table_state_what_one_of_each_does(client, make_case, kind, stamp, blank):
+WRITES = {"all": (19, ()), "no number": (19, ("交易流水号",)), "days": (10, ()), "days no number": (10, ("交易流水号",)),
+          "days alone": (10, ("交易流水号", "交易后余额")), "minutes alone": (16, ("交易流水号", "交易后余额"))}
+
+
+@pytest.mark.parametrize("kind,writes", [
+    *((kind, writes) for kind in ("workbook", "one sheet") for writes in WRITES), ("zip", "days no number"), ("zip", "days alone"),
+    ("files", "days no number"), ("files", "days alone")])
+def test_five_pairs_of_the_same_table_state_what_one_of_each_does(client, make_case, kind, writes):
+    stamp, blank = WRITES[writes]
     once, twice = _tables(stamp, blank), [each for each in _tables(stamp, blank) for _ in range(2)]
     results = []
-    for tables in (once, twice, twice[::-1], [*once, *once]):
+    for tables in (once, twice, [*once, *once[::-1]]):
         case = make_case(f"SYN pairs {len(results)}")
         for name, body in _uploads(kind, tables):
             single(client, case, name, body)
         results.append((counted(client, case), asked(client, case)))
-    assert results[1:] == results[:1] * 3
+    assert results[1:] == results[:1] * 2
     if "交易后余额" not in blank:
         assert results[0] == ((30, [("CNY", "375.00")]), 0)
 

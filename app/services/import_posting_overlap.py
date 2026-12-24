@@ -2677,7 +2677,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
 
     compared = {key: [row for row in group if row["_source_row"] not in barred] for key, group in incoming.items()}
     prints = import_reprints.within(case, plan, compared, by_position, actual, collision_records, roles, file_of)
-    prints.update(import_reprints.told_twice(plan, restated, by_position, collision_records, numbers_of, prints.keys() | barred))
+    moved = set()
+    prints.update(import_reprints.told_twice(
+        plan, restated, by_position, collision_records, numbers_of, prints.keys() | barred, moved))
     prints.update(import_reprints.between_sheets(plan, sheets, by_position, numbers_of, prints.keys() | barred))
     compared = {key: [row for row in group if row["_source_row"] not in prints] for key, group in compared.items()}
     relisted = import_reprints.relisted(plan, compared, by_position, actual, collision_records, roles, prints)
@@ -2727,8 +2729,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         """A within-file relation with its balance question answered: None (one posting) or the fallback.
 
         ``("one", columns)`` (M1) is one posting; the later row's explanation
-        names the cells that differ.
+        names the cells that differ. Rows of one number that the balances around
+        them prove two payments (``moved``) are two, and the user is asked.
         """
+        if (relation is None or relation[0] in ("one", "balance")) and pos in moved and peer_pos in moved:
+            return "possible", ({}, {}), []
         if relation is not None and relation[0] == "one":
             later, earlier = max(pos, peer_pos), min(pos, peer_pos)
             cells = "、".join(f"C{column}「{name}」" for name, column in relation[1][:8])

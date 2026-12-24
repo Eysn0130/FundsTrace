@@ -272,3 +272,24 @@ def test_a_day_of_many_postings_listed_twice_is_read_in_linear_time():
     for openings in ([Decimal(1000)], [None], [Decimal(7)]):
         assert set(import_reprints._times([], stated, openings).values()) == {1}
     assert process_time() - begun < 5
+
+
+@pytest.mark.parametrize("form", ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d"])
+@pytest.mark.parametrize("carrier", ["one table", "listed again", "two sheets", "two files", "beside one that lists it once"])
+def test_two_rows_alike_that_moved_the_balance_twice_both_count_and_are_asked(client, make_case, form, carrier):
+    """Every cell and the number are one, and the balance fell by the sum of both (ruling of 2026-12-24, 14:10)."""
+    from datetime import datetime
+    template = dict(zip(HEAD, ledger(1)[0]))
+    rows = [list({**template, "交易时间": f"{datetime(2025, 1, day, 10, 0, 5):{form}}", "收付标志": side, "交易金额": amount,
+                  "交易后余额": balance, "交易流水号": number}.values())
+            for day, side, amount, balance, number in (
+                (3, "收", "50.00", "1100.00", "SN1"), (4, "付", "100.00", "900.00", "SN2"), (4, "付", "100.00", "900.00", "SN2"),
+                (5, "付", "30.00", "870.00", "SN3"))]
+    files = {"one table": [("a.csv", table(rows))], "listed again": [("a.csv", table([*rows, *rows]))],
+             "two sheets": [("a.xlsx", workbook_bytes([("甲", [HEAD, *rows]), ("乙", [HEAD, *rows])]))],
+             "two files": [("a.csv", table(rows)), ("b.csv", table(rows[::-1]))],
+             "beside one that lists it once": [("a.csv", table([*rows[:2], rows[3]])), ("b.csv", table(rows))]}[carrier]
+    case = make_case("SYN moved twice")
+    for upload in files:
+        load(client, case, upload)
+    assert (counted(client, case), asked(client, case)) == ((4, [("CNY", "280.00")]), 1)

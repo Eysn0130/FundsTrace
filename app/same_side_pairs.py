@@ -431,12 +431,12 @@ def _halves(case_id):
     return single, {pair for pair in partial | full - single if settled.isdisjoint(pair)}, rows
 
 
-# One export of an account that writes the day alone beside one that writes the time (coordinator ruling 2026-12-24):
+# One export of an account that writes the day alone beside another, with the time or without (coordinator ruling 2026-12-24):
 # this share of the shorter one's rows, over the days both cover, stands in the other with day, direction, amount and
 # balance alike, and they leave so many balances (``account_identity.LISTED_SHARE``, ``LISTED_BALANCES``): one number
 # is one account, which leaves no balance twice in a day but where money returns.
 def _dated(case_id):
-    """``(full, partial, rows, undated)``: one posting of one own account that a file dates and another times.
+    """``(full, partial, rows, undated)``: one posting of one own account that a file dates and another dates or times.
 
     A cell one of the two leaves blank contradicts nothing; another number or counterparty account written on both
     makes two postings. ``full``: of two files that so state one book, one payment by rule. ``partial``: the same of
@@ -467,11 +467,11 @@ def _dated(case_id):
               select * from filed qualify count(*) over (partition by file,own,currency,day,paid,amount,balance)=1
             ), pairs as materialized (
               select a.own,a.currency,a.file dated_file,b.file timed_file,a.id dated_id,b.id timed_id,a.day,
-                     a.other dated_other,b.other timed_other,b.at timed_at,
+                     a.other dated_other,b.other timed_other,case when not b.undated then b.at end timed_at,
                      case when a.balance is not null and b.balance is not null then a.balance end balance
               from once a join once b on a.own=b.own and a.currency=b.currency and a.day=b.day and a.paid=b.paid
                 and a.amount=b.amount and a.file<>b.file and (a.balance is null or b.balance is null or a.balance=b.balance)
-              where a.undated and not b.undated and (a.number='' or b.number='' or a.number=b.number)
+              where a.undated and (not b.undated or a.file<b.file) and a.id<>b.id and (a.number='' or b.number='' or a.number=b.number)
                 and (a.other='' or b.other='' or a.other=b.other)
               qualify count(*) over (partition by a.id,a.file,b.file)=1 and count(*) over (partition by b.id,b.file,a.file)=1
             ), books as (
@@ -516,7 +516,7 @@ def _dated(case_id):
             partial.add(pair)
     # Several exports of one book meet in one payment: never two rows of one file, nor what two of them write otherwise.
     others = {row[side + "_id"]: row[side + "_other"] for row in found for side in ("dated", "timed")}
-    clocks = {row["timed_id"]: row["timed_at"] for row in found}
+    clocks = {row["timed_id"]: row["timed_at"] for row in found if row["timed_at"] is not None}
     joined = _Classes()
 
     def one(left, right):
@@ -534,7 +534,7 @@ def _dated(case_id):
         else:
             partial.add(pair)
     full = {pair for pair in full if joined.find(pair[0]) == joined.find(pair[1])}
-    return full, {pair for pair in partial - full if one(*pair)}, rows, settled & {row["dated_id"] for row in found}
+    return full, {pair for pair in partial - full if one(*pair)}, rows, {flow_id for flow_id in settled if clocks and flow_id not in clocks}
 
 
 def _numbers_differ(left_rows, right_rows):
@@ -603,21 +603,28 @@ def _two_ended(case_id):
     # Only rows that may be one another's are read: a batch pays many accounts one amount at one moment.
     met = []
     for listed, booked in moments.values():
-        ends = defaultdict(list)
-        for row in booked:
-            ends[row["payer"], row["payee"]].append(row)
-        some = [row for row in booked if not (whole[row["payer"]] and whole[row["payee"]])]
-        twins = Counter((clock(row), row["payer"], row["payee"]) for row in listed)
-        for row in listed:
-            sure = whole[row["payer"]] and whole[row["payee"]]
-            same = ends.get((row["payer"], row["payee"]), []) if sure else []
+        ends, at = defaultdict(list), defaultdict(list)
+        for row in (*booked, *listed):
+            row["whole"] = whole[row["payer"]] and whole[row["payee"]]
+            at[clock(row), row["whole"]].append(row)
+            if row["whole"]:
+                ends[row["payer"], row["payee"]].append(row)
+        days = [row for row in (*booked, *listed) if row["undated"]]
+        for turn, row in enumerate(listed):
+            same = [other for other in ends[row["payer"], row["payee"]] if other is not row] if row["whole"] else []
             alike = [other for other in same if clock(other) == clock(row)]
-            near = [other for other in (some if sure else booked)
-                    if (clock(other) == clock(row) or other["undated"] or row["undated"])
-                    and one_end(row, other, "payer") and one_end(row, other, "payee")
-                    and other["own"] in (row["payer"], row["payee"])] if len(listed) * len(booked) <= OPEN_PAIR_LIMIT else []
+            # An end that is blank or masked in one of the two, and a time that only one of them writes.
+            open_to = [other for other in (*booked, *listed) if not (row["whole"] and other["whole"])] if row["undated"] else [
+                *at[clock(row), False], *(() if row["whole"] else at[clock(row), True]),
+                *(other for other in days if not (row["whole"] and other["whole"]))]
+            if len(open_to) * len(listed) > OPEN_PAIR_LIMIT:
+                # So many of one amount: each is compared with some of the others, those of its own turn first.
+                turn, some = turn % len(open_to), max(1, OPEN_PAIR_LIMIT // len(listed))
+                open_to = (open_to[turn:] + open_to[:turn])[:some]
+            near = [other for other in open_to if other is not row and one_end(row, other, "payer") and one_end(row, other, "payee")
+                    and (not other["own"] or other["own"] in (row["payer"], row["payee"]))]
             near += [other for other in same if other["undated"] != row["undated"]]
-            if alike or near or sure and twins[clock(row), row["payer"], row["payee"]] > 1:
+            if alike or near:
                 met.append((row, alike, near))
     flows = sorted({flow["id"] for row, alike, near in met for flow in (row, *alike, *near)})
     if not flows:
@@ -642,64 +649,66 @@ def _two_ended(case_id):
 
     usable = {flow_id for flow_id in flows if flow_id not in confirmed and rows.get(flow_id)
               and all(row["kind"] and not row["verified"] for row in rows[flow_id])}
-    files = {flow_id: _files(rows, [flow_id]) for flow_id in usable}
-    # ``bound``: the book's flow a listed one is; ``stands``: the listed rows a flow of the book already stands for.
-    bound, stands, places = {}, defaultdict(list), {}
+    # Each class is one payment: never two rows of one file, nor what any two of them write otherwise.
+    joined, booked_in = _Classes(), set()
 
-    def free_for(row, peer):
-        """Whether the book's row may be this one too, beside those other files list for it."""
-        return agrees(row, peer) and files[row["id"]].isdisjoint(files[peer["id"]]) and all(
-            other is row or agrees(row, other) and files[row["id"]].isdisjoint(files[other["id"]]) for other in stands[peer["id"]])
+    def one(row, other):
+        left, right = (joined.members(flow["id"]) for flow in (row, other))
+        return left is not right and _files(rows, left).isdisjoint(_files(rows, right)) and all(
+            agrees(facts[first], facts[second]) for first in left for second in right)
 
-    def bind(row, peer):
-        bound[row["id"]] = peer["id"]
-        stands[peer["id"]].append(row)
+    def bind(row, other):
+        for flow in (row, other):
+            if flow["own"]:
+                booked_in.add(flow["id"])
+        joined.union(row["id"], other["id"])
 
+    def stands(row):
+        """Whether a row of a book is this payment already."""
+        return not booked_in.isdisjoint(joined.members(row["id"]))
+
+    facts = {flow["id"]: flow for row, alike, near in met for flow in (row, *alike, *near)}
+    places = {}
     for row, alike, _ in met:
-        if row["id"] in usable:
-            places.setdefault((clock(row), row["moment"], row["payer"], row["payee"]), ([], alike))[0].append(row)
+        if row["id"] in usable and row["whole"]:
+            places.setdefault((clock(row), row["moment"], row["payer"], row["payee"]), ([], [peer for peer in alike if peer["own"]]))[0].append(row)
     for everyone, booked in places.values():
         everyone, booked = sorted(everyone, key=stated), sorted((row for row in booked if row["id"] in usable), key=stated)
-        for file in sorted(set().union(*(files[row["id"]] for row in everyone))):
-            listed, used = [row for row in everyone if file in files[row["id"]]], 0
+        for file in sorted(_files(rows, [row["id"] for row in everyone])):
+            listed, used = [row for row in everyone if file in _files(rows, [row["id"]])], 0
             for side in ("payer", "payee"):
-                free = [row for row in booked if row["own"] == row[side]]
-                held = {bound[row["id"]] for row in listed if row["id"] in bound}
-                free = [peer for peer in free if peer["id"] not in held][used:]
+                held = {flow_id for row in listed for flow_id in joined.members(row["id"])}
+                free = [peer for peer in booked if peer["own"] == peer[side] and peer["id"] not in held][used:]
                 used += sum(peer["id"] in held for peer in booked if peer["own"] == peer[side])
                 for row in listed:
-                    if row["id"] not in bound and (peer := next((peer for peer in free if free_for(row, peer)), None)):
+                    if not stands(row) and (peer := next((peer for peer in free if one(row, peer)), None)):
                         free.remove(peer)
                         used += 1
                         bind(row, peer)
+    # A time only one of the two writes needs one transaction number: of the payer's book, the payee's, another table.
     numbered = lambda row: row["number"] and not blank(row["number"]) and reading(row["number"])
     for row, _, near in sorted((item for item in met if item[0]["id"] in usable), key=lambda item: stated(item[0])):
-        if row["id"] in bound or not (whole[row["payer"]] and whole[row["payee"]]) or not numbered(row):
+        if stands(row) or not row["whole"] or not numbered(row):
             continue
-        for peer in sorted((other for other in near if other["id"] in usable), key=lambda other: (other["own"] != other["payer"], stated(other))):
-            if (peer["payer"], peer["payee"]) == (row["payer"], row["payee"]) and numbered(peer) == numbered(row) and free_for(row, peer):
+        for peer in sorted((other for other in near if other["id"] in usable), key=lambda other: (
+                not other["own"], other["own"] != other["payer"], stated(other))):
+            if (peer["payer"], peer["payee"]) == (row["payer"], row["payee"]) and numbered(peer) == numbered(row) and one(row, peer):
                 bind(row, peer)
-                break
-    # Tables no book stands beside are exports of one another, matched the same way: by the second, by the number, or
-    # where a summary only has the text of one more column.
-    said = lambda row: {part.strip() for part in (row["summary"] or "").split("；")} - {""}
-    listed_as = {}
-    for everyone, _ in places.values():
-        firsts = []
-        for row in sorted((row for row in everyone if row["id"] not in bound and whole[row["payer"]] and whole[row["payee"]]), key=stated):
-            clocked = not row["undated"] and (row["trade_time"].second or row["trade_time"].microsecond)
-            for first, *others in firsts:
-                if all(agrees(row, other) and files[row["id"]].isdisjoint(files[other["id"]]) and (
-                        clocked or numbered(row) and numbered(row) == numbered(other)
-                        or said(row) <= said(other) or said(other) <= said(row)) for other in (first, *others)):
-                    listed_as[row["id"]] = first["id"]
-                    next(found for found in firsts if found[0] is first).append(row)
+                if peer["own"]:
                     break
-            else:
-                firsts.append([row])
-    partial = {pair(row, other) for row, _, near in met for other in near
-               if {row["id"], other["id"]} <= usable and row["id"] not in bound and free_for(row, other)}
-    full = {pair({"id": flow_id}, {"id": peer}) for flow_id, peer in (*bound.items(), *listed_as.items())}
+    # Tables of one case are exports of one another, matched the same way: by the second, by the number, or where a
+    # summary only has the text of one more column.
+    said = lambda row: {part.strip() for part in (row["summary"] or "").split("；")} - {""}
+    for everyone, _ in places.values():
+        for turn, row in enumerate(everyone := sorted(everyone, key=stated)):
+            clocked = not row["undated"] and (row["trade_time"].second or row["trade_time"].microsecond)
+            for other in everyone[:turn]:
+                if (clocked or numbered(row) and numbered(row) == numbered(other)
+                        or said(row) <= said(other) or said(other) <= said(row)) and one(row, other):
+                    bind(row, other)
+    partial = {pair(row, other) for row, _, near in met if row["id"] in usable for other in near
+               if other["id"] in usable and not stands(row) and (other["own"] or not stands(other)) and one(row, other)}
+    full = {pair(facts[members[0]], facts[flow_id]) for members in joined.sets.values() for flow_id in members[1:]}
     return full, partial, rows, {row["id"] for row, _, _ in met}
 
 
@@ -786,10 +795,12 @@ def _row_relation(left, right, aligned=()):
         return "unproved" if "special" in (left["kind"], right["kind"]) or (
             not aligned and not import_posting_overlap.own_readings(left_numbers) and left["text"] and right["text"]
             and left["text"][0] == right["text"][0] and left["text"] != right["text"]) else None
+    # Two rows of one table alike under one number count twice only where the balances around them moved twice.
+    if import_posting_overlap.own_readings(left_numbers):
+        return "unproved" if left["text"] is not None and left["text"] == right["text"] else None
     # Two rows of one table with no number of their own: one balance after both, or two cards or two holder
     # names of one account, is more likely one posting listed again than two (v11).
-    if not import_posting_overlap.own_readings(left_numbers) and (
-            left["balanced"] is not None and left["balanced"] == right["balanced"]
+    if (left["balanced"] is not None and left["balanced"] == right["balanced"]
             or left["own_card"] and right["own_card"] and left["own_card"] != right["own_card"]
             or left["holder"] and right["holder"] and left["holder"] != right["holder"]):
         return "unproved"
