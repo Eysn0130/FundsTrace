@@ -112,10 +112,10 @@ def test_days_and_times_that_show_less_count_and_are_asked(client, make_case, ro
     assert same_side_pairs.rebuild(case) is False
 
 
-def _listed(rows, *, serial=None, own=ACCOUNT, write=lambda number: number):
+def _listed(rows, *, serial=None, own=ACCOUNT, day=False, write=lambda number: number):
     """The same payments in a table of payers and payees, which names no own account and prints no balance."""
     head = ["交易时间", "付款方账号", "付款方户名", "收款方账号", "收款方户名", "交易金额", "币种"] + ["交易流水号"] * bool(serial)
-    lines = [[f"{when:%Y-%m-%d %H:%M:%S}", *((write(other), "丁", own, "甲") if side == "进" else (own, "甲", write(other), "丁")), amount, "CNY"]
+    lines = [[f"{when:%Y-%m-%d}" if day else f"{when:%Y-%m-%d %H:%M:%S}", *((write(other), "丁", own, "甲") if side == "进" else (own, "甲", write(other), "丁")), amount, "CNY"]
              + [f"{serial}{number:07d}"] * bool(serial) for number, (when, side, amount, _, other) in enumerate(rows)]
     return "listed.csv", ("\n".join(",".join(line) for line in [head, *lines]) + "\n").encode()
 
@@ -264,9 +264,7 @@ def test_two_tables_of_payers_and_the_book_match_file_by_file(client, make_case,
 @pytest.mark.parametrize("serial,booked,asked", [("Z", 6, 0), (None, 12, 6)], ids=["one number", "no number"])
 def test_a_table_of_payers_that_writes_the_day_alone_needs_the_number(client, make_case, serial, booked, asked):
     rows = _book(6)
-    name, body = _listed(rows, serial=serial)
-    head, *lines = body.decode().splitlines()
-    table = name, ("\n".join([head, *(line[:10] + line[19:] for line in lines)]) + "\n").encode()
+    table = _listed(rows, serial=serial, day=True)
     for turned in (False, True):
         case, files = make_case(f"SYN day alone {turned}"), [table, _file("book.csv", ACCOUNT, rows, serial=serial)]
         _import(client, case, *(files[::-1] if turned else files))
@@ -280,3 +278,42 @@ def test_two_cards_in_one_file_are_one_book(client, make_case, numbered):
     body = [head + ",本方卡号", *(f"{line},{card}" for card in CARDS for line in lines)]
     _import(client, case, ("cards.csv", ("\n".join(body) + "\n").encode()))
     assert counted(client, case) == (40, _sum(rows))
+
+
+@pytest.mark.parametrize("ways,booked,asked", [
+    ([{"day": True, "serial": "Z"}, {"serial": "Z"}], 6, 0), ([{"day": True}, {}], 12, 6),
+    ([{"write": lambda number: ""}, {}], 12, 6), ([{"write": lambda number: number[:4] + "****" + number[-4:]}, {}], 12, 6)],
+    ids=["one number", "a day and no number", "a blank end", "a masked end"])
+def test_two_tables_of_payers_that_no_book_stands_beside(client, make_case, ways, booked, asked):
+    rows = _book(6)
+    files = [_listed(rows, **way) for way in ways]
+    for turned in (False, True):
+        case = make_case(f"SYN tables of payers {turned}")
+        _import(client, case, *(files[::-1] if turned else files))
+        assert (counted(client, case), _asked(case)) == ((booked, _sum(rows * (booked // 6))), asked)
+
+
+def test_tables_of_payers_by_day_and_by_time_are_one_beside_a_book_without_numbers(client, make_case):
+    rows = _book(6)
+    files = [_listed(rows, serial="Z", day=True), _listed(rows, serial="Z"), _file("book.csv", ACCOUNT, rows)]
+    for order, left in _every_order(client, make_case, files, rows):
+        # Without the table that writes both, the days with numbers and the times without show nothing in common.
+        assert left == ((12, _sum(rows * 2)) if order[0] == 1 else (6, _sum(rows))), order
+
+
+def test_a_batch_of_one_amount_to_masked_accounts_is_asked(client, make_case):
+    """Seventy payments of a day: how many rows the day has does not take the question away."""
+    first, *_ = _book(1)
+    rows = [(first[0] + number * timedelta(seconds=61), "出", "100.00", f"{900000 - 100 * number}.00", SHOPS[0]) for number in range(70)]
+    case = make_case("SYN masked batch")
+    _import(client, case, _listed(rows, write=lambda number: number[:4] + "****" + number[-4:]), _file("book.csv", ACCOUNT, rows))
+    assert (counted(client, case), _asked(case)) == ((140, _sum(rows * 2)), 70)
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("more", [{"serial": "N", "counter": False}, {"serial": "N"}, {"counter": False}], ids=lambda more: "-".join(more))
+def test_two_exports_by_day_that_each_lack_a_column_are_one_book(client, make_case, turned, more):
+    case, rows = make_case("SYN two by day"), _book(12)
+    files = [_file("days.csv", ACCOUNT, rows, day=True), _file("other.csv", ACCOUNT, rows, day=True, **more)]
+    _import(client, case, *(files[::-1] if turned else files))
+    assert (counted(client, case), same_side_pairs.undecided_count(case)) == ((12, _sum(rows)), 0)

@@ -542,3 +542,21 @@ def test_public_failed_negative_retains_non_transaction_disposition_in_package(c
     assert (record["disposition"], record["reason_code"]) == ("non_transaction", "failed_transaction")
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
     assert _journal(database, "import_records", restored) == _journal(database, "import_records", cid)
+
+
+@pytest.mark.parametrize("support,disposition,extra,left", [
+    ({"not_adopted": ["trade_no", "summary"], "observed_sha256": "a" * 64}, "duplicate", {}, {"trade_no"}),
+    ({"not_adopted": ["trade_no"], "observed_sha256": "a" * 64}, "imported", {}, set()),
+    ({"not_adopted": ["trade_no"], "observed_sha256": "a" * 64}, "duplicate", {"cancellation_role": "witness"}, set()),
+    ({"not_adopted": "trade_no", "observed_sha256": "a" * 64}, "duplicate", {}, set()),
+    ({"not_adopted": [["trade_no"]], "observed_sha256": "a" * 64}, "duplicate", {}, set()),
+    ({"not_adopted": ["trade_no"], "observed_sha256": "a"}, "duplicate", {}, set()),
+    ({"not_adopted": ["trade_no"]}, "duplicate", {}, set()), ([], "duplicate", {}, set()), ("trade_no", "duplicate", {}, set())])
+def test_only_a_duplicate_that_keeps_its_observation_may_differ_from_its_flow(support, disposition, extra, left):
+    details = {"table_structure_basis": json.dumps({"duplicate_support": support}), **extra}
+    assert case_packages._not_adopted({"details": details, "disposition": disposition}) == left
+
+
+@pytest.mark.parametrize("basis", ["[]", '"text"', "{", None, "null"])
+def test_a_basis_nobody_can_read_lets_nothing_differ(basis):
+    assert not case_packages._not_adopted({"details": {"table_structure_basis": basis}, "disposition": "duplicate"})
