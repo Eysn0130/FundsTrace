@@ -3,7 +3,6 @@
 Nothing here fails the backend's start. Without a checked engine, the product
 Qwen or the reviewed Harness, the page opens and reports what is unavailable.
 """
-from contextlib import asynccontextmanager
 import os
 from pathlib import Path
 import sys
@@ -119,7 +118,8 @@ def _case(case_id):
 def attach(app, engine=None, node=None):
     """Mount /api/knowledge on `app` and return the service, or None when its libraries cannot be opened.
 
-    The case library is not opened here: that is for the service's own start.
+    The case library is not opened here, before the service's own start: main.application_lifespan does that, then
+    calls ``retire_deleted``.
 
     `engine` is the bootstrap's {"path", "sha256"} (None: no engine with this run), `node` the Harness's
     Node for the Markdown link helper. Questions use the background review's checked Harness tree."""
@@ -138,20 +138,6 @@ def attach(app, engine=None, node=None):
         print("FundsTrace knowledge base unavailable.", file=sys.stderr, flush=True)
         return None
     routes.attach(app, service)
-    started = app.router.lifespan_context
-
-    @asynccontextmanager
-    async def lifespan(application):
-        # Asks the case library, so it waits for the service's own start, which opens (and may first upgrade) it.
-        # Done before the backend reports ready: Main then sends knowledge/removed to the Recycle Bin.
-        async with started(application) as state:
-            try:
-                service.retire_deleted()
-            except OSError:
-                pass
-            yield state
-
-    app.router.lifespan_context = lifespan
     # DELETE /api/cases/{id} hands the deleted case to the knowledge base (app/main.py).
     app.state.knowledge = service
     return service
