@@ -791,10 +791,11 @@ function bindFlowAccount(field, key, display = field.value) {
   field.dataset.exactRevision = state.lastGraph?.resolution_revision ?? '';
 }
 
-function showAccountFlows(account, display, counterAccount = '', counterDisplay = '') {
+function showAccountFlows(account, display, counterAccount = '', counterDisplay = '', name = '') {
   switchTab('search');
   $('#workspace')?.fundsWorkspaceShell?.setSidebarCollapsed(false);
   for (const id of ['#fName', '#fKw', '#fMin', '#fMax', '#fFrom', '#fTo']) $(id).value = '';
+  $('#fName').value = name;
   $('#fTracked').checked = false;
   for (const [id, key, value] of [['#fAccount', account, display], ['#fCounter', counterAccount, counterDisplay]]) {
     const field = $(id);
@@ -4887,7 +4888,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     directionQuestionDotHits(g.edges));
   view.traceDotNodes = new Set(g.nodes.filter(n => (n.terminal_subtotals || []).some(line => line.trace_anchors?.length)).map(n => n.account));
   view.cardMarkNodes = new Set(g.nodes.filter(n => otherCards(n).length).map(n => n.account));
-  updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), full.undrawn, full.trace_stale);
+  updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), projected.undrawn, full.trace_stale);
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
     : (view.fullIndex || FundsGraphView.createIndex(g));
   view.amountWidths = typeof FundsGraphRelations !== 'undefined' && state.presentation.amountWidth.enabled
@@ -6310,6 +6311,11 @@ function browseNodeFlows(workspace, counter = '') {
   const counterDisplay = counterAccount ? String(party?.display_account || counterNode?.display_account
     || party?.account_number || counterNode?.account_number || counterAccount).trim() : '';
   closeDrawer(false, { keepSelection: true });
+  if (node.name_leaf) {
+    // A counterparty known by name only has no account to look up: its records are its own account's under that name.
+    const own = String(node.name_leaf.own_account), ownNode = (state.lastGraph.nodes || []).find(value => String(value.account) === own);
+    return showAccountFlows(own, String(ownNode?.display_account || ownNode?.account_number || own).trim(), '', '', node.name || '');
+  }
   return showAccountFlows(account, display, counterAccount, counterDisplay);
 }
 function openNodeMenu(workspace, element, trigger) {
@@ -6793,7 +6799,9 @@ function bindEdgeWorkspaceUI() {
     if (workspace.phase !== 'ready') return;
     if (button.id === 'edgeReview') {
       const reversed = workspace.view.index?.edgeByKey?.get(edgeKey({ source: workspace.target, target: workspace.source }));
-      const reverseIds = workspace.source !== workspace.target && reversed?.kind !== 'source_ledger' ? reversed?.ids || [] : [];
+      const paired = workspace.source !== workspace.target && reversed?.kind !== 'source_ledger' ? reversed : null, reverseIds = paired?.ids || [];
+      // Records whose payment the drawn canvas counts on another relation stay uncounted in the review too.
+      const elsewhereIds = [workspace.view.index?.edgeByKey?.get(edgeKey(workspace)), paired].flatMap(edge => edge?.elsewhere_ids || []);
       if (workspace.ids.length > 1024 || reverseIds.length > 1024) {
         toast('该关系超过单次核对上限，请先缩小画布筛选范围。', 'warn');
         return;
@@ -6801,7 +6809,7 @@ function bindEdgeWorkspaceUI() {
       closeEdgeMenu(false);
       void openContext(null, { view: workspace.view, revision: workspace.revision,
         source: workspace.source, target: workspace.target, forward_ids: workspace.ids.map(String),
-        reverse_ids: reverseIds.map(String), analysis_revision: state.lastGraph.analysis_revision,
+        reverse_ids: reverseIds.map(String), elsewhere_ids: elsewhereIds.map(String), analysis_revision: state.lastGraph.analysis_revision,
         membership_digest: state.lastGraph.membership_digest });
       return;
     }
@@ -7651,9 +7659,9 @@ async function loadContext() {
   try {
     if (request.edge) {
       if (!contextEdgeIsCurrent(request)) throw new Error('图谱已更新，请重新打开追踪核对');
-      const { source, target, forward_ids, reverse_ids, analysis_revision, membership_digest } = request.edge;
+      const { source, target, forward_ids, reverse_ids, elsewhere_ids, analysis_revision, membership_digest } = request.edge;
       value = await api('/api/context/edge', { method: 'POST', ...jsonOpts({
-        case_id: context.caseId, canvas_id: context.canvasId || 0, source, target, forward_ids, reverse_ids, analysis_revision, membership_digest,
+        case_id: context.caseId, canvas_id: context.canvasId || 0, source, target, forward_ids, reverse_ids, elsewhere_ids, analysis_revision, membership_digest,
       }) });
     } else {
       value = await api(`/api/context/${encodeURIComponent(request.flowId)}?review=true&x=${request.x}&${contextQuery(context)}`);
@@ -7726,9 +7734,7 @@ function contextFundsMarkup(directions, options = {}, aggregate = true) {
   const line = (direction, description) => {
     const booked = directions?.booked?.[direction], meta = directions?.annotations?.[direction];
     const countLabel = booked ? `${fmtCount(booked.cnt)} 笔` : '—';
-    const amountLabel = booked?.amount_totals.map(total => total.amount != null && total.currency
-      ? moneyLabel(total.amount, total.currency) : '—').join(' / ')
-      || booked?.total || '—';
+    const amountLabel = booked ? totalLabel(booked.amount_totals, booked.total).replaceAll('\n', ' / ') : '—';
     const time = options.time ? `<small>${esc(contextLineTime(meta?.times, options.format))}</small>` : '';
     const remark = options.remark ? `<small>备注 ${esc(meta?.remarks?.join(' / ') || '—')}</small>` : '';
     const summary = options.summary ? `<small>摘要 ${esc(meta?.summaries?.join(' / ') || '—')}</small>` : '';
@@ -7790,11 +7796,12 @@ function renderContextLines(selection) {
   if (!links) return;
   const funds = selection.lineFunds;
   links.innerHTML = contextFundsMarkup(funds, selection.lineOptions, selection.data.review.kind === 'edge');
-  const totals = $('#ctxLineTotals'), amount = funds?.totals;
+  const totals = $('#ctxLineTotals');
   if (totals) {
-    const direction = {forward:'左 → 右', reverse:'右 → 左', balanced:'持平'}[amount?.direction];
-    totals.innerHTML = `<div><dt>总额</dt><dd>${amount ? moneyHtml(amount.total, amount.currency) : '待核'}</dd></div>
-      <div><dt>净值</dt><dd>${amount ? esc(direction) + ' ' + moneyHtml(amount.net, amount.currency) : '待核'}</dd></div>`;
+    const direction = {forward:'左 → 右 ', reverse:'右 → 左 ', balanced:'持平 '};
+    const each = write => funds?.totals?.length ? funds.totals.map(write).join('<br>') : '—';
+    totals.innerHTML = `<div><dt>总额</dt><dd>${each(item => moneyHtml(item.total, item.currency))}</dd></div>
+      <div><dt>净值</dt><dd>${each(item => (direction[item.direction] || '') + moneyHtml(item.net, item.currency))}</dd></div>`;
   }
 }
 

@@ -200,8 +200,6 @@
     const promise = read('/api/canvas/investigation/time', requestBody(w)).then(result => {
       if (!live(context, source)) throw new Error('画布已更新，请重新打开研判');
       checkProjection(result, context, source);
-      const originals = new Map(source.nodes.map(node => [String(node.account), node]));
-      result.nodes = result.nodes.map(node => ({ ...originals.get(String(node.account)), ...node }));
       cache.set(key, result); errors.delete(key);
       // Bounded projections; the full tracked graph remains the single fact source.
       while (cache.size > 12) cache.delete(cache.keys().next().value);
@@ -212,15 +210,17 @@
   }
   function displayGraph(full) {
     ensureSource();
-    if (state.graphLoading) return { ...full, nodes: [], edges: [], funds: null, ledger_summary: null };
+    const unread = { ...full, nodes: [], edges: [], funds: null, ledger_summary: null, undrawn: null };
+    if (state.graphLoading) return unread;
     const savedKey = windowKey(state.presentation.timeWindow);
     if (lastWindow && savedKey !== lastWindow && preview) resetPreview();
     lastWindow = savedKey;
     const value = effectiveWindow();
     if (!hasWindow(value)) return full;
     const key = windowKey(value), found = cache.get(key);
+    // Every figure of a window is the projection's own: a node field it leaves out has none in this window.
     if (found) return { ...full, nodes: withCurrentMetadata(found.nodes), edges: found.edges, funds: found.funds || found.summary?.funds,
-      ledger_summary: found.ledger_summary, analysis_revision: found.analysis_revision || full.analysis_revision };
+      ledger_summary: found.ledger_summary, undrawn: found.undrawn, analysis_revision: found.analysis_revision || full.analysis_revision };
     if (!inflight.has(key) && !errors.has(key)) {
       const context = caseContext(), source = full;
       const promise = loadProjection(value).then(() => {
@@ -234,7 +234,7 @@
       void promise.catch(() => sync());
     }
     // Never draw old/full-period totals under a narrower time label.
-    return { ...full, nodes: [], edges: [], funds: null, ledger_summary: null };
+    return unread;
   }
   function withCurrentMetadata(nodes) {
     const originals = new Map(state.lastGraph.nodes.map(node => [String(node.account), node]));
@@ -263,7 +263,7 @@
     if (found) {
       const byAccount = new Map(found.nodes.map(node => [String(node.account), node]));
       return { ...graph, funds: found.funds, ledger_summary: found.ledger_summary, analysis_revision: found.analysis_revision,
-        nodes: withCurrentMetadata(graph.nodes.map(node => ({ ...node, ...byAccount.get(String(node.account)) }))), edges: found.edges };
+        nodes: withCurrentMetadata(graph.nodes.map(node => byAccount.get(String(node.account)) || node)), edges: found.edges };
     }
     if (!inflight.has(key) && !errors.has(key)) {
       const promise = read('/api/graph/view', body).then(result => {
