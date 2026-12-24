@@ -57,6 +57,8 @@ _CASES_WITHOUT_REVISION = """select c.id from cases c where not exists
 
 @asynccontextmanager
 async def application_lifespan(application):
+    from .services import tracing
+    ending = tracing.begin()  # before the interrupted imports below, which may ask for a refresh
     try:
         # Even the empty default case can be the first one opened. Initialize only
         # missing generations before recovery or refresh can take the writer lock.
@@ -88,7 +90,6 @@ async def application_lifespan(application):
     # in the background; the first screen does not wait, and opening a case does
     # it first for that case (its canvas shows 追踪结果待更新 meanwhile).
     import threading
-    from .services import tracing
 
     from . import account_identity
 
@@ -99,14 +100,17 @@ async def application_lifespan(application):
         except Exception as error:
             diagnostics.record("ledger_identity_failed", error=error)
         try:
-            tracing.refresh_all()
+            tracing.refresh_all(ending)
         except Exception as error:
             diagnostics.record("trace_refresh_failed", error=error)
     threading.Thread(target=refresh, name="trace-refresh", daemon=True).start()
     yield
+    # Before the database closes: a refresh of the tracing ends with the steps it is deciding, and its case keeps
+    # waiting for the next start. The waits below come to 11 seconds; the host gives the whole exit 12.
+    tracing.stop(3)
     case_database.release()
     # The case being read for its ledger identities ends at its next step and stays unread.
-    account_identity.stop(10)
+    account_identity.stop(8)
 
 
 app = FastAPI(title="FundsTrace", version="1.0.0", lifespan=application_lifespan)
@@ -1645,6 +1649,7 @@ def track_bulk(body: BulkTrackIn):
                 # undecided step (F31), the ledger cannot say (ordering.reasons)
                 # or no record on that side.
                 detail[-1]["reason"] = ("not_main" if navigation["status"] == "not_main" else
+                                        "range" if decision is not None and tracing.range_settled(decision) else
                                         "pending" if decision is not None and decision["status"] == "pending" else
                                         "retained_until" if decision is not None and decision["rule"] == ledger_navigation.RETAINED else
                                         "undetermined" if navigation["reasons"] else "no_candidates")
@@ -1914,6 +1919,9 @@ def _context(flow_id, x, side, case_id, *, for_review=False):
         raise HTTPException(422, "该侧账号缺失，无法定位账户流水；原交易仍保留在明细中")
     from . import ledger_navigation
     own = ledger_navigation.own_anchor(case_id, acct, f)
+    if own is None and for_review:
+        # The step is read from the own ledger's record of this payment; so are the records shown around it.
+        own = ledger_navigation.own_anchor(case_id, acct, ledger_navigation.own_record(case_id, acct, f)[0])
     window = ledger_navigation.context_window(case_id, acct, (own or f) if for_review else f, x, own_entry=own)
     rows = window["rows"]
     source_ledger.decorate(case_id, rows)

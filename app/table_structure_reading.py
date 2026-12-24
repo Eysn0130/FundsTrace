@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v10).
+"""Ordinary statement structures read by rule (table-structure-reading-v14).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -31,6 +31,21 @@ decision and is never shown as a pending layout.
   number, or a vertically merged number cell) whose cells complement each
   other into one transaction are read as that transaction; the other rows
   are recorded as its parts. Complete rows are never joined.
+- F90 (v13, 2026-12-24): a timed row whose text names a kind before its total
+  word (转账合计, 7月份货款合计) may be a payer's remark. It is a total only
+  where its amount is the sum of the counted rows and its balance has not
+  moved; one that cannot be told is counted and asked.
+- F89 (v13, 2026-12-24): statements printed one below the other in a table
+  without own numbers each take the account their own 账号：… line states;
+  what another line leaves untold is nobody's, never the one's before.
+- F88 (v13, 2026-12-24): own account and card columns that write no number in
+  any transaction row are read as no such column (F3, F25), so one table with
+  — in its own column is not left out whole. One written number, several
+  holders, or another holder than the one stated leave the rows as they are.
+- F87 (v13, 2026-12-24): a total that names the date, period or page it
+  closes, how many rows or how much (7月份合计, 第1页小计, 合计(3笔)) is read as
+  F82 reads 合计, also in a name column. A cell that says anything else
+  (12月货款合计, 张三7月合计) is no total.
 - F82 (v10, 2026-12-23): counting a total as a payment counts the whole
   table's money twice. A row whose text says it is a total (收入合计, 本月累计,
   本页合计 ...), naming no counterparty or number, is never counted while its
@@ -74,8 +89,8 @@ import re
 import unicodedata
 
 
-VERSION = 13
-POLICY = "table-structure-reading-v13"
+VERSION = 14
+POLICY = "table-structure-reading-v14"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -95,17 +110,21 @@ PLAN_FLAG = "_table_structure_read"
 # v12 keeps each column to what its heading says (F84): two writings of one
 # name, bank or number, a mark for no entry (无, NULL, -) and a side left blank
 # no longer withhold a row.
-# v13 counts a row whose currency nobody can read, that currency open as written, and names
+# v13 reads a total that names the date or page it closes (F87) and fills an own
+# column left blank in every row from what is stated above it (F88). Each statement of a
+# sheet takes its own account (F89), and a total that names a kind is told by balance and sum (F90).
+# v14 counts a row whose currency nobody can read, that currency open as written, and names
 # a party by the card written whole beside its masked account.
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10)
+_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
 # A version's place is its number: a gap made originals recorded under v12 be read as if by none, and what they
 # print again counted twice.
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
             "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6",
             "table-structure-reading-v7", "table-structure-reading-v8", "table-structure-reading-v9",
-            "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12", POLICY)
+            "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12",
+            "table-structure-reading-v13", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -142,48 +161,72 @@ def session_reading(version):
     return version if version in _REPLAYED else version == VERSION
 
 
+def _since(version):
+    """Whether the rows are read by the current version or a replay of ``version`` or a later one."""
+    return _ACTIVE.get() is True or _ACTIVE.get() >= version
+
+
 def role_headers():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7, 8, 9, 10)
+    return _since(3)
 
 
 def holder_names():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7, 8, 9, 10)
+    return _since(4)
 
 
 def summary_descriptions():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7, 8, 9, 10)
+    return _since(5)
 
 
 def split_suffixes():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (7, 8, 9, 10)
+    return _since(7)
 
 
 def own_counterparty():
-    # A closed bank layout keeps the own number at both ends: own_transfers counts the row once, the way it was read.
-    return _ACTIVE.get() is True or _ACTIVE.get() in (8, 9, 10)
+    return _since(8)
 
 
 def whole_own_number():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (9, 10)
+    return _since(9)
 
 
 def stated_totals_and_parties():
-    """F82 and F83 read from v10 on."""
-    return _ACTIVE.get() is True or _ACTIVE.get() == 10
+    """F82 and F83."""
+    return _since(10)
 
 
 def party_accounts():
-    """F85 reads only under the current version."""
-    return _ACTIVE.get() is True
+    """F85: the other party's account told by the heading and the values together."""
+    return _since(11)
 
 
 def fixed_headings():
-    """F84 and F85 (user ruling of 2026-12-24) read only under the current version, closed bank layouts included."""
+    """F84 and F85 (user ruling of 2026-12-24), read from v12 on, closed bank layouts included."""
     return _FIXED.get()
 
 
+def fixes_headings(version):
+    """Whether a parse asked for ``version`` (True for the current one) reads F84 and F85."""
+    return version is True or version in (12, 13)
+
+
+def dated_totals():
+    """F87."""
+    return _since(13)
+
+
+def blank_own_column():
+    """F88."""
+    return _since(13)
+
+
+def own_account_segments():
+    """F89."""
+    return _since(13)
+
+
 def own_identity_headings():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7, 8, 9, 10)
+    return _since(6)
 
 
 SUMMARY_DESCRIPTION = "摘要描述"
@@ -242,7 +285,7 @@ def reading(enabled, source_name="", fixed=None):
 
     ``fixed`` states F84 and F85 apart from the rest, for a profile that keeps its own reading."""
     tokens = ((_ACTIVE, _ACTIVE.set(enabled)), (_SOURCE_NAME, _SOURCE_NAME.set(source_name or "")),
-              (_FIXED, _FIXED.set(enabled is True if fixed is None else fixed)))
+              (_FIXED, _FIXED.set(fixes_headings(enabled) if fixed is None else fixed)))
     try:
         yield
     finally:
@@ -255,7 +298,7 @@ def source_name():
 
 
 def active():
-    """False when off, True for current, or 2-10 on replay (including archive members)."""
+    """False when off, True for current, or 2-13 on replay (including archive members)."""
     return _ACTIVE.get()
 
 
@@ -657,6 +700,11 @@ def own_account(rows, text):
     names = _stated(rows, text, "name")
     return {"status": "one", "account": cells[0], "query": query, "card": card,
             "name": names[0] if len({cell["value"] for cell in names}) == 1 else None}
+
+
+def stated_names(rows, text):
+    """Each cell of ``rows`` that states a holder by its label."""
+    return _stated(rows, text, "name")
 
 
 def same_own_number(first, second):
@@ -1088,20 +1136,67 @@ _STATED_TOTAL = re.compile(rf"(?:{_TOTAL_SCOPE})*(?:{_TOTAL_SIDE})*(?:合计|小
                            r"(?:\((?:元|人民币|人民币元|收入|支出|借方|贷方)\))?(?:共?\d{1,9}笔)?:?")
 
 
+# F87: what a total may write beside its word: the year, month, day, quarter or page it closes, how many
+# rows and how much, and its currency. What is left must name nothing but the kinds of totals above
+# (7月收入合计), so 7月份货款合计 and 张三7月合计 are no totals.
+_ORDINAL = r"(?:\d{1,2}|[一二三四五六七八九十]{1,3})"
+_COUNTED = r"(?:\d{1,9}|[一二两三四五六七八九十百千]{1,7})"
+_TOTAL_PERIOD = re.compile(
+    r"(?<!\d)(?:19|20)\d{2}(?:(?P<mark>[-/.]?)(?:1[0-2]|0?[1-9])(?:(?P=mark)(?:3[01]|[12]\d|0?[1-9]))?)?(?![\d年])"
+    r"|(?:(?:19|20)?\d{2}|[〇零一二三四五六七八九]{2,4})年度?"
+    rf"|{_ORDINAL}(?:[-~至到]{_ORDINAL})?月份?|{_ORDINAL}[日号]"
+    rf"|第?{_ORDINAL}周|第?[1-4一二三四]季度?|[上下]半[年月]|[上中下]旬|[承过]?[上去今前次][年月季期页]|[本每上]?周|每[月季年页]"
+    r"|[全整][月季期页]|[月季]度|期[初末间内]|目前|本?对?账单"
+    rf"|[第共]?{_COUNTED}(?:/\d{{1,5}})?页|\d{{1,2}}:\d{{2}}(?::\d{{2}})?|共?{_COUNTED}笔|(?<=笔数):?\d{{1,9}}"
+    r"|¥?\d[\d,]{0,20}(?:\.\d{1,2}元?|元)|\((?:元|人民币元)\)|(?i:cny|rmb)|(?<=[合小总累共]计)[数额]"
+    r"|截[至止]|[自从至到止底末前初今]|[-~\u2013\u2014\u2500*=()\[\]【】:,;]")
+_TOTAL_WORD = re.compile("合计|小计|总计|累计|共计")
+_TOTAL_KINDS = re.compile(f"(?:{_TOTAL_SCOPE}|{_TOTAL_SIDE})*")
+_TRADITIONAL = str.maketrans("計總頁貸轉帳", "计总页贷转账")
+
+
+def _total_text(text):
+    text = plain(text)
+    return text.translate(_TRADITIONAL) if dated_totals() else text
+
+
+def _states_dated_total(text):
+    kinds, words = _TOTAL_WORD.subn("", _TOTAL_PERIOD.sub("", text))
+    return words > 0 and bool(_TOTAL_KINDS.fullmatch(kinds))
+
+
 def total_cell(text):
     """Whether a cell (a summary) says nothing but 合计, 小计 or 本页合计 (合计：, 本页合计金额).
 
-    Since F82 also a total named by its side or period (收入合计, 本月累计); a plain
-    timed 总计 or 累计 stays apart (running_total_cell).
+    Since F82 also a total named by its side or period (收入合计, 本月累计), since F87
+    by the date or page it closes (7月份合计, 2026年7月累计, 第1页小计); a plain timed
+    总计 or 累计 stays apart (running_total_cell).
     """
-    text = plain(text)
-    return bool(_TOTAL_CELL.fullmatch(text) or stated_totals_and_parties() and len(text) <= 40
-                and not _RUNNING_TOTAL_CELL.fullmatch(text) and _STATED_TOTAL.fullmatch(text))
+    if "计" not in text and "計" not in text:
+        return False
+    text = _total_text(text)
+    if _TOTAL_CELL.fullmatch(text):
+        return True
+    if not stated_totals_and_parties() or _RUNNING_TOTAL_CELL.fullmatch(text):
+        return False
+    return (len(text) <= 40 and bool(_STATED_TOTAL.fullmatch(text))
+            or dated_totals() and len(text) <= 60 and _states_dated_total(text))
+
+
+_KIND_TOTAL = re.compile(r".{1,40}(?:合计|小计|总计|累计|共计)(?:金额|[数额])?(?:共?\d{1,9}笔|\(共?\d{1,9}笔\))?(?::?¥?\d[\d,]*(?:\.\d{1,2})?元?)?:?")
+
+
+def kind_total_cell(text):
+    """Whether a cell ends in a total word behind words that name something else (转账合计, 7月份货款合计) (F90)."""
+    if "计" not in text and "計" not in text:
+        return False
+    text = _total_text(text)
+    return bool(_KIND_TOTAL.fullmatch(text)) and not total_cell(text) and not _RUNNING_TOTAL_CELL.fullmatch(text)
 
 
 def plain_total_cell(text):
     """Whether a cell says only 合计, 小计 or 本页合计, as before F82."""
-    return bool(_TOTAL_CELL.fullmatch(plain(text)))
+    return bool(_TOTAL_CELL.fullmatch(_total_text(text)))
 
 
 _RUNNING_TOTAL_CELL = re.compile(r"(?:总计|累计)(?:金额)?:?")
@@ -1112,4 +1207,4 @@ def running_total_cell(text):
 
     With a time such a row is a payment (X23); a later total may include it or leave it out (F75).
     """
-    return bool(_RUNNING_TOTAL_CELL.fullmatch(plain(text)))
+    return bool(_RUNNING_TOTAL_CELL.fullmatch(_total_text(text)))
