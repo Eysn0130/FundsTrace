@@ -73,7 +73,9 @@ class Bar(NamedTuple):
 BAR = Bar(rows=50, placed_rows=100, balances=20, counters=5, each_way=5, days=7, amounts=30, sides=2)
 # Amounts of one counterparty that count towards the thirty: a wage that differs from month to month, a loan
 # repaid by equal principal, interest and a daily sweep give two accounts any number of amounts alike without
-# either holder doing anything. Six counterparties at least must each have dealt in amounts of their own.
+# either holder doing anything. Of a counterparty paid at more hours of the day than these, as many count as
+# there are hours: a batch keeps to its hour, and two holders do not pay the same shop in one second
+# morning, noon and night.
 PARTY_AMOUNTS = 5
 # An amount that returns more often than this with one counterparty is a standing one (a wage between two
 # raises, a fixed deduction), which a batch takes from or pays to every account alike: it counts for none.
@@ -119,6 +121,9 @@ RENUMBERED_BALANCES = 20
 # (and balances) have the pair compared at all, and shown as a possible repeat where it is not joined: below,
 # one batch paid two accounts.
 FAINTLY_COMPARED = 3
+# Where neither export writes a balance, what rows alike must show to be a possible repeat though neither
+# export lies in the other: dealings both ways. One batch pays one way, from one payer.
+BARE_ALIKE = Whole(rows=10, moments=10, amounts=10, counters=4, sides=2, each_way=2)
 # The balances carry something where the values that stand still over a row are this share of the rows.
 CARRIED_SHARE = Decimal("0.25")
 # The share of its rows, over the days both cover, that the export lying in the other may hold alone.
@@ -224,6 +229,12 @@ class Copies(NamedTuple):
     paired: tuple = ()
     # Where the same: the two exports number their rows otherwise, and ``paired`` holds them all.
     renumbered: bool = False
+    # Legs both state, those one number or cell of which the exports write otherwise included.
+    alike: int = 0
+    # What the legs both state to the second show (``_whole``); None where nothing was compared.
+    book: Whole | None = None
+    # Where open: over some stretch of time each holds rows of its own that no one book holds (``_parted``).
+    parted: bool = False
 
 
 def _before(leg):
@@ -314,13 +325,17 @@ def _serial(leg):
 
 
 def _amounts(legs):
-    """How many amounts ``legs`` show: those of rows that name a counterparty, no more of one
-    counterparty than ``PARTY_AMOUNTS`` and none that stands with it (``STANDING_AMOUNT``)."""
-    parties = {}
+    """How many amounts ``legs`` show: those of rows that name a counterparty and do not stand with it
+    (``STANDING_AMOUNT``), of one counterparty no more than ``PARTY_AMOUNTS`` or the hours it is paid at."""
+    parties, hours = {}, {}
     for (party, amount), times in Counter((leg.counter.strip(), leg.amount) for leg in legs).items():
         if party and times <= STANDING_AMOUNT:
             parties.setdefault(party, set()).add(amount)
-    return min(len(set().union(*parties.values())), sum(min(PARTY_AMOUNTS, len(paid)) for paid in parties.values()))
+    for leg in legs:
+        if leg.direction < 0 and _to_second(leg):
+            hours.setdefault(leg.counter.strip(), set()).add(leg.clock[1].hour)
+    return min(len(set().union(*parties.values())),
+               sum(min(max(PARTY_AMOUNTS, len(hours.get(party, ()))), len(paid)) for party, paid in parties.items()))
 
 
 def _sides(legs):
@@ -410,21 +425,26 @@ def _contradict(only):
     return not timed[0].isdisjoint(timed[1])
 
 
-def _parted(alike, only):
+def _parted(alike, only, beyond=((), ()), *, inside=True):
     """Whether two exports that agree part again: over one stretch of time each states rows the other lacks,
     and the two sets do not post as one book between the rows both state. Two accounts that moved alike
     until a day and then each their own way show that; rows one side alone holds there are rows left out
-    of the other export."""
-    if not all(only):
+    of the other export.
+
+    ``beyond``: the nearest legs each export states outside the days both cover. The one that goes on has to
+    take up what the other states alone at the edge. ``inside`` False reads those two stretches only.
+    """
+    rows = [(leg, 2, False) for leg in alike] + [
+        (leg, side, outside) for outside, both in ((False, only), (True, beyond)) for side, legs in enumerate(both) for leg in legs]
+    if not {0, 1} <= {side for _, side, _ in rows}:
         return False
-    rows = [(leg, 2) for leg in alike] + [(leg, side) for side, legs in enumerate(only) for leg in legs]
-    dated = {leg.clock[1].date() for leg, _ in rows if leg.clock[2]}
+    dated = {leg.clock[1].date() for leg, _, _ in rows if leg.clock[2]}
     spans = {}
     for row in rows:
         stamp = row[0].clock[1]
         spans.setdefault(datetime.combine(stamp.date(), time()) if stamp.date() in dated else stamp, []).append(row)
     ordered = [spans[stamp] for stamp in sorted(spans)]
-    own = [{side for _, side in span} - {2} for span in ordered]
+    own = [{side for _, side, _ in span} - {2} for span in ordered]
     start = 0
     while start < len(ordered):
         _step()
@@ -432,8 +452,9 @@ def _parted(alike, only):
         if own[start]:
             while end < len(ordered) and own[end]:
                 end += 1
-            if set().union(*own[start:end]) == {0, 1}:
-                stretch = [(leg, side == 2) for span in ordered[max(start - 1, 0):end + 1] for leg, side in span]
+            if set().union(*own[start:end]) == {0, 1} and (
+                    inside or any(outside for span in ordered[start:end] for _, _, outside in span)):
+                stretch = [(leg, side == 2) for span in ordered[max(start - 1, 0):end + 1] for leg, side, _ in span]
                 try:
                     if any(leg.balance is None for leg, _ in stretch) or _posting_order(stretch) is None:
                         return True
@@ -443,8 +464,19 @@ def _parted(alike, only):
     return False
 
 
+def _nearest(outside, *, after):
+    """The legs of the one instant (of the day, where a leg of it is written without a time) nearest to the
+    days compared, of those an export states ``after`` or before them."""
+    if not outside:
+        return []
+    stamp = (min if after else max)(leg.clock[1] for leg in outside)
+    day = [leg for leg in outside if leg.clock[1].date() == stamp.date()]
+    return day if any(leg.clock[2] for leg in day) else [leg for leg in day if leg.clock[1] == stamp]
+
+
 def _whole(alike, only, sides, renumbered=False, unbalanced=()):
-    """What two exports show that state one book row for row: ``(the bar they meet or None, counts)``.
+    """What two exports show that state one book row for row: ``(the bar they meet or None, counts, what the
+    rows both state show)``.
 
     ``alike`` holds each leg both state, once, ``only`` those one states
     alone and ``sides`` all legs of each, over the days both cover. One of
@@ -493,7 +525,7 @@ def _whole(alike, only, sides, renumbered=False, unbalanced=()):
     met = next(((name, held) for name, held, bar in bars if all(map(ge, held, bar))), (None, every))
     if met[0] and (_contradict(only) or _parted([leg for leg in alike if leg.balance is not None], only)):
         met = None, every
-    return met[0], counts(met[1])
+    return met[0], counts(met[1]), every
 
 
 def _one_date(common, shifted):
@@ -580,10 +612,15 @@ def copies(left, right, *, bar=BAR, sourced=False):
     balances carry nothing from row to row or are left out (``WHOLE_FLAT``).
     What one export leaves blank contradicts nothing. The rows one export
     holds alone stay postings of their own; where both hold some over one
-    stretch of time, one book must hold them all (``_parted``). The detail ends with ``bar=`` and the bar met. No
+    stretch of time, one book must hold them all (``_parted``). The detail
+    ends with ``bar=`` and the bar met. No
     serial lowers it, for one batch number stands on each account a batch
     pays or debits. Two numberings of the same rows meet a bar of their own
     (``WHOLE_RENUMBERED``).
+
+    By either way, where one export holds rows of its own at the edge of the
+    days both cover and the other goes on beyond them, the other has to go on
+    from there: two accounts may part one after the other.
 
     ``sourced``: the caller read the serials' own columns and vetoed bank
     numbers that differ. What twins remain need an independent balance proof
@@ -616,7 +653,8 @@ def copies(left, right, *, bar=BAR, sourced=False):
                       sum(book.only_left for book in books), sum(book.only_right for book in books),
                       " ".join(f"{unit} {book.detail}" for unit, book in zip(sorted(currencies), books)),
                       () if reason else tuple(pair for book in books for pair in book.paired),
-                      not reason and all(book.renumbered for book in books))
+                      not reason and all(book.renumbered for book in books), sum(book.alike for book in books),
+                      max((book.book for book in books if book.book), default=None), any(book.parted for book in books))
     if len({leg.clock[0] for leg in (*left, *right)}) != 1:
         return Copies("open", "copy_clock_basis", 0, len(left), len(right))
     # The same stored :00 in these two exports can mean a minute and its
@@ -637,6 +675,8 @@ def copies(left, right, *, bar=BAR, sourced=False):
     first = max(min(leg.clock[1].date() for leg in side) for side in (left, right))
     last = min(max(leg.clock[1].date() for leg in side) for side in (left, right))
     left, right = ([leg for leg in side if first <= leg.clock[1].date() <= last] for side in (left, right))
+    beyond = [[*_nearest([leg for leg in side if leg.clock[1].date() < first], after=False),
+               *_nearest([leg for leg in side if leg.clock[1].date() > last], after=True)] for side in exports]
     held = Counter(left) & Counter(right)
     shared = sum(held.values())
     numbered = sum(count for leg, count in held.items() if leg in alone[0] and leg in alone[1])
@@ -648,7 +688,12 @@ def copies(left, right, *, bar=BAR, sourced=False):
     as_one = [(one, other, None) for one, other in _pair_up(
         only, lambda leg: leg._replace(serial=None),
         lambda one, other: _serial(one) and _serial(other) and (renumbered or one in alone[0] and other in alone[1]))]
-    twins = [one._replace(serial=None) for one, _, _ in as_one]
+    if renumbered:
+        # A counterparty one of the two leaves blank contradicts nothing here either.
+        as_one += [(one, other, None) for one, other in _pair_up(
+            only, lambda leg: leg._replace(serial=None, counter=""),
+            lambda one, other: _serial(one) and _serial(other) and _blank_or_same(one.counter.strip(), other.counter.strip()))]
+    twins = [one._replace(serial=None, counter=one.counter.strip() or other.counter) for one, other, _ in as_one]
     # Postings the two exports write two ways, paired one to one on the movement and the day.
     rewritten = [(one, other, int((one.clock[2], not one.to_second) <= (other.clock[2], not other.to_second)))
                  for one, other in _pair_up(only, lambda leg: (leg.clock[1].date(), leg.direction, leg.amount, leg.balance),
@@ -659,7 +704,7 @@ def copies(left, right, *, bar=BAR, sourced=False):
     # Postings whose balance one of the two leaves out.
     filled = _pair_up(only, lambda leg: (leg.clock, leg.direction, leg.amount), _left_out)
     renumbered = renumbered and bool(twins)
-    level, counts = _whole([*held.elements(), *(twins if renumbered else ()),
+    level, counts, book = _whole([*held.elements(), *(twins if renumbered else ()),
                             *(_fuller(one, other) for one, other, _ in rewritten if _to_second(one) and _to_second(other))],
                            only, (left, right), renumbered, [_fuller(one, other) for one, other in filled])
 
@@ -686,7 +731,15 @@ def copies(left, right, *, bar=BAR, sourced=False):
         # chain is read under the dates of the side ``dated``, and two postings where it stands twice.
         return Copies(status, reason, shared, len(only[0]), len(only[1]), detail,
                       (*as_one, *rewritten, *(() if dated is None else ((*pair, 1 - dated) for pair in shifted)), *found
-                       ) if status == "same" else (), renumbered and status == "same")
+                       ) if status == "same" else (), renumbered and status == "same",
+                      shared + len(as_one) + len(rewritten) + len(filled), book)
+
+    def unproved(reason):
+        """The verdict where no one order of both was found, and whether their own rows part them."""
+        found = verdict("open", reason)
+        if not _parted(together, only, beyond):
+            return found
+        return found._replace(parted=True, detail=found.detail.replace(" book ", " parted book ", 1))
 
     def short(legs, placed):
         """What a stretch lacks of the bar, or None: on its legs to the second, or with the placed ones
@@ -698,8 +751,11 @@ def copies(left, right, *, bar=BAR, sourced=False):
             return None
         return lacking
 
+    together = [leg for leg in (*held.elements(), *twins, *written) if leg.balance is not None]
     if differing:
         return verdict("open", "copy_serial_differs")
+    if _parted(together, only, beyond, inside=False):
+        return unproved("copy_union_open")
     if twins and not numbered and level != "renumbered":
         return verdict("open", "copy_two_numberings")
     if not renumbered and len(twins) > TWIN_SHARE * (shared + len(twins)):
@@ -712,9 +768,9 @@ def copies(left, right, *, bar=BAR, sourced=False):
                                 *(_one_date((*held, *written), shifted) if shifted else ())))
         return joined._replace(detail=f"{joined.detail} bar={level}")
     if not shared:
-        return verdict("open", "copy_no_overlap")
+        return unproved("copy_no_overlap")
     if any(leg.balance is None for leg in (*left, *right)):
-        return verdict("open", "copy_balance_missing")
+        return unproved("copy_balance_missing")
     # With the original column roles, a number mismatch has no positive
     # weight. Keep the whole denominator above and the movement in the
     # balance chain below. The bare comparison has no such source evidence.
@@ -735,7 +791,7 @@ def copies(left, right, *, bar=BAR, sourced=False):
             minutes = {leg.clock[1].replace(second=0, microsecond=0) for leg in side if not leg.to_second}
             if any(instants[leg.clock[1].replace(microsecond=0)] != 1 or leg.clock[1].date() in coarse_days
                    or leg.clock[1].replace(second=0, microsecond=0) in minutes for leg in twins):
-                return verdict("open", "copy_union_open")
+                return unproved("copy_union_open")
         # An unshared movement must close on both sides in _posting_order.
         rest.extend((leg, 0) for leg in twins)
     # First as the exports state them: legs that can stand as two postings of one ledger are two. Then
@@ -747,7 +803,7 @@ def copies(left, right, *, bar=BAR, sourced=False):
     def stretch(union, order, dated):
         """The verdict on the longest closed stretch of one reading, or on one that meets the bar."""
         if sourced and twins and (union[order[0]][0] in twins or union[order[-1]][0] in twins):
-            return verdict("open", "copy_union_open")
+            return unproved("copy_union_open")
         # A leg not written to the second has one place in its day where no other leg of that day starts
         # from the balance it starts from or leaves the balance it leaves: the links around it fix it.
         starts, ends = (Counter((leg.clock[1].date(), balance(leg)) for leg, _ in union)
@@ -771,7 +827,7 @@ def copies(left, right, *, bar=BAR, sourced=False):
         try:
             order = _posting_order(union)
         except _Unsettled:
-            return found or verdict("open", "copy_order_unsettled")
+            return found or unproved("copy_order_unsettled")
         if order is None:
             continue
         latest = stretch(union, order, position - 1 if position else None)
@@ -779,7 +835,7 @@ def copies(left, right, *, bar=BAR, sourced=False):
         if not position or latest.status == "same":
             return latest
         found = found or latest
-    return found or verdict("open", "copy_union_open")
+    return found or unproved("copy_union_open")
 
 
 # ---------------------------------------------------------------------------
@@ -1322,7 +1378,7 @@ def _joined(case_id, withheld):
                 return "counter_posts_twice"
             return None
 
-        verdicts, paired = {}, {}
+        verdicts, paired, parted = {}, {}, set()
         for left, right in compared:
             _step()
             # A short overlap is inconclusive, not a waiver of contrary evidence.
@@ -1346,24 +1402,30 @@ def _joined(case_id, withheld):
             if reason is None:
                 reason = next(filter(None, (check(legs[left], legs[right]) for check in SET_APART)), None)
             alone = min(verdict.only_left, verdict.only_right)
-            if reason and (left, right) in bare and alone > ALONE_SHARE * (verdict.shared + alone):
-                # Without a balance on either side, what one batch pays to two accounts is alike as well.
-                # Only an export that lies in the other is a possible repeat.
+            if (reason and (left, right) in bare and alone > ALONE_SHARE * (verdict.alike + alone)
+                    and not (verdict.book and all(map(ge, verdict.book, BARE_ALIKE)))):
+                # Without a balance on either side, what one batch pays to two accounts is alike as well: an
+                # export that lies in the other is a possible repeat, and so are dealings both ways.
                 continue
-            verdicts[(left, right)] = (reason, verdict.shared or pairs[(left, right)], verdict.detail)
+            if verdict.parted:
+                parted.add((left, right))
+            # Two numberings: every row alike but for its number is listed as a possible repeat (``repeats``).
+            records = verdict.alike if reason in ("copy_two_numberings", "copy_twin_serials") else verdict.shared
+            verdicts[(left, right)] = (reason, records or pairs[(left, right)], verdict.detail)
             if reason is None:
                 classed[find_class(left)] = find_class(right)
                 paired[(left, right)] = verdict.paired, verdict.renumbered
 
-        def lies_in(key, others, unit, first, last):
+        def lies_in(key, others, unit, first, last, share=ALONE_SHARE):
             """Whether one of ``others`` holds the rows of ``key`` between two instants, all but a few."""
             rows = {slot for slot in slots[unit][key] if first <= slot[0][1] <= last}
-            return any(len(rows - slots[unit].get(other, set())) <= ALONE_SHARE * len(rows) for other in others)
+            return any(len(rows - slots[unit].get(other, set())) <= share * len(rows) for other in others)
 
         def together(left, right, members):
             """Why two members of one class cannot both stand in it, or None. A third export proves nothing
             of two others that each state rows the other lacks, unless it states them all: two books that
-            agree for a month and part in the next are not one for a short export of that month."""
+            agree for a month and part in the next are not one for a short export of that month. Rows of the
+            two that no one book holds are left to a third that holds every one of them."""
             pair = (left, right)
             reason = verdicts[pair][0] if pair in verdicts else apart(left, right)
             if pair in verdicts and reason is None:
@@ -1377,10 +1439,12 @@ def _joined(case_id, withheld):
                     continue
                 times = [[slot[0][1] for slot in held_by[one]] for one in pair]
                 first, last = max(map(min, times)), min(map(max, times))
-                if first <= last and not (
-                        lies_in(left, [right], unit, first, last) or lies_in(right, [left], unit, first, last)
-                        or any(lies_in(left, [other], unit, first, last) and lies_in(right, [other], unit, first, last)
-                               for other in witnesses)):
+                if first > last or pair not in parted and (
+                        lies_in(left, [right], unit, first, last) or lies_in(right, [left], unit, first, last)):
+                    continue
+                share = 0 if pair in parted else ALONE_SHARE
+                if not any(lies_in(left, [other], unit, first, last, share) and lies_in(right, [other], unit, first, last, share)
+                           for other in witnesses):
                     return reason or "copy_rows_apart"
             return None
 

@@ -10,7 +10,7 @@ from decimal import Decimal
 import pytest
 
 from app import account_identity, db
-from test_account_identity import _borrower, _collects, _employee, _swept
+from test_account_identity import _borrower, _collects, _employee, _personal, _swept
 from test_cross_source_support import register
 from test_ledger_fold_evidence import _check
 from test_ledger_identity import ACCOUNT, CARD, COUNTERS, THIRD, _book, _busy, _total
@@ -125,6 +125,36 @@ def test_two_books_that_part_after_two_hundred_rows_stay_two(client, make_case, 
     assert {ACCOUNT, THIRD} <= set(canvas["nodes"]) and {ACCOUNT, THIRD} <= canvas["marks"].keys()
 
 
+@pytest.mark.parametrize("own,numbered,third", [(3, "alike", False), (3, "otherwise", False), (60, "alike", True)])
+def test_two_books_that_part_one_after_the_other_stay_two(client, make_case, own, numbered, third):
+    """Two accounts alike for two hundred rows, then one goes its own way while the other rests, and the other
+    after that: over the days both cover one alone holds rows of its own. The next row of the other does not
+    start from where the first ended. A third export of the rows alike says nothing of the two."""
+    cid = make_case(f"copies parted later {own} {numbered}")
+    base = _busy(200)
+    end = base[-1][0]
+    mine = _moved(base, [(end + timedelta(days=1 + number), 1000 + 7 * number, COUNTERS[number % 6]) for number in range(own)])
+    theirs = _moved(base, [(end + timedelta(days=own + 5 + number), -90 - number, COUNTERS[number % 6]) for number in range(own)])
+    if numbered == "otherwise":
+        theirs = [(*row[:5], f"SYN-Q-{number:04d}") for number, row in enumerate(theirs)]
+    books = [(ACCOUNT, mine), (THIRD, theirs), *([(OTHER_CARD, base)] if third else [])]
+    register(client, cid, _sheet("both.csv", books))
+    rows = [row for _, book in books for row in book]
+    canvas = _check(client, cid, len(rows), len(rows), _total(rows))
+    assert {number for number, _ in books} <= canvas["marks"].keys()
+
+
+def test_a_personal_account_that_pays_through_two_wallets_counts_once(client, make_case):
+    """Most rows of a personal account name one of two payment companies and few others: read as one ledger."""
+    cid = make_case("copies personal")
+    rows = [(leg.clock[1], dict(zip(("SYN-WALLET-A", "SYN-WALLET-B"), COUNTERS)).get(leg.counter, COUNTERS[2 + int(leg.counter[-1]) % 3]
+                                                                                 if "PERSON" in leg.counter else ""),
+             "贷" if leg.direction > 0 else "借", leg.amount, leg.balance, leg.serial) for leg in _personal(300)]
+    register(client, cid, _sheet("both.csv", [(ACCOUNT, rows), (THIRD, rows)]))
+    canvas = _check(client, cid, 300, 600, _total(rows))
+    assert len({ACCOUNT, THIRD} & set(canvas["nodes"])) == 1
+
+
 def test_money_that_takes_days_from_one_number_to_the_other_keeps_them_two(client, make_case):
     """Two accounts alike in every other row, and two transfers between them that arrive two days later. Each
     names the other at both ends: they are two accounts, and every row but the arrivals counts."""
@@ -204,6 +234,18 @@ def test_a_copy_without_balances_is_not_counted_in_silence(client, make_case, wi
     review = client.get("/api/graph/possible-repeats", params={
         "case_id": cid, "account": ACCOUNT, "other": THIRD}).raise_for_status().json()
     assert review["total"] == 60
+
+
+def test_two_exports_without_balances_that_each_lack_rows_are_shown(client, make_case):
+    """Neither export writes a balance and each lacks seven rows of the other's three hundred: too much to join
+    them without a balance, and far too much alike, both ways and with six others, to count twice in silence."""
+    cid = make_case("copies unbalanced holes")
+    rows = _busy(300)
+    mine, theirs = rows[:10] + rows[17:], rows[:25] + rows[32:]
+    for own, part in ((ACCOUNT, mine), (THIRD, theirs)):
+        register(client, cid, _without(_book(own + ".csv", "本方账号", own, part), "余额"))
+    canvas = _check(client, cid, 586, 586, _total(mine + theirs))
+    assert {ACCOUNT, THIRD} <= canvas["marks"].keys()
 
 
 def test_what_one_batch_pays_two_accounts_without_balances_is_no_possible_repeat(client, make_case):

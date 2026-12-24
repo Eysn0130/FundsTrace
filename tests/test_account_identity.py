@@ -569,8 +569,21 @@ def _collects(count, payers):
                    f"SYN-C-{number}") for number in range(count)])
 
 
-@pytest.mark.parametrize("legs", [_swept(100, 4), _swept(300, 12), _borrower(3), _borrower(10), _collects(20, 8), _collects(240, 12)],
-                         ids=["swept", "swept_many", "borrower", "borrower_long", "collects", "collects_long"])
+def _shared_out(days):
+    """A platform splits each order between two partners at all hours, and each receipt is sent on at once
+    to one account; a monthly fee and the interest of the month come on top."""
+    rows = []
+    for number in range(4 * days):
+        at = START.replace(hour=0) + timedelta(hours=6 * number + number % 5, seconds=number)
+        rows += [(at, "SYN-PLATFORM", 30 + 7 * number, f"SYN-IN-{number}"), (at + timedelta(seconds=1), "SYN-POOL", -10 - 7 * number, f"SYN-OUT-{number}")]
+        if number % 120 == 119:
+            rows += [(at + timedelta(minutes=5), "SYN-FEE", -15, f"SYN-F-{number}"), (at + timedelta(minutes=9), "SYN-INTEREST", 1 + number, f"SYN-T-{number}")]
+    return _legs(rows)
+
+
+@pytest.mark.parametrize("legs", [_swept(100, 4), _swept(300, 12), _borrower(3), _borrower(10), _collects(20, 8), _collects(240, 12),
+                                  _shared_out(120)],
+                         ids=["swept", "swept_many", "borrower", "borrower_long", "collects", "collects_long", "shared_out"])
 def test_sums_that_differ_every_time_do_not_make_two_batch_accounts_one(legs):
     """Review of 2026-12-24, second round: payers whose batches differ in amount from day to day or month to
     month gave two accounts as many rows, times and amounts alike as the bars asked. What such accounts lack
@@ -584,6 +597,34 @@ def test_sums_that_differ_every_time_do_not_make_two_batch_accounts_one(legs):
                          (written(balances=False), written(balances=False))):
         for sourced in (False, True):
             assert account_identity.copies(ours, theirs, sourced=sourced).status == "open"
+
+
+def _personal(count, people=3):
+    """A holder who pays in shops through two wallets at all hours, and deals now and then with ``people``."""
+    rows, at = [], START
+    for number in range(count):
+        at += timedelta(minutes=47 + 113 * (number % 17), seconds=number % 60)
+        party = "SYN-WALLET-A" if number % 2 else "SYN-WALLET-B" if number % 3 else f"SYN-PERSON-{number // 6 % people}"
+        amount = Decimal(300 + 137 * (number * number % 211)) / 100
+        rows.append((at, party, amount * 40 if number % 12 == 6 or number % 40 == 1 else -amount, f"SYN-P-{number:04d}"))
+    return _legs(rows)
+
+
+def test_a_holder_who_pays_through_two_wallets_has_dealings_enough():
+    """Review of 2026-12-24, second round: most rows of a personal account name one of two payment companies. A
+    batch keeps to its hour; these are paid at every hour of the day, which two holders do not do in one second."""
+    for count in (200, 1000):
+        legs = _personal(count)
+        assert len({leg.counter for leg in legs}) == 5
+        assert account_identity.copies(legs, legs).status == "same"
+        other = [leg._replace(serial=f"SYN-Q-{number}", counter="" if number % 20 == 3 else leg.counter)
+                 for number, leg in enumerate(legs)]
+        found = account_identity.copies(legs, other, sourced=True)
+        assert found.status == "same" and found.renumbered and len(found.paired) == count
+        # The same payments, each party at an hour of its own.
+        fixed = [leg._replace(clock=balance_chain.clock(leg.clock[1].replace(hour=len(leg.counter) % 7, minute=0) + timedelta(days=number)))
+                 for number, leg in enumerate(legs)]
+        assert account_identity.copies(fixed, fixed).status == "open"
 
 
 def test_a_long_book_whose_two_exports_leave_the_balances_out_is_one_ledger():
@@ -617,6 +658,48 @@ def test_two_books_alike_until_a_day_and_each_its_own_after_are_two(serial):
     ours, theirs = ours[:60] + ours[62:], theirs[:62] + theirs[64:]
     found = account_identity.copies(ours, theirs, sourced=True)
     assert found[0] == "same" and found[3:5] == (2, 2)
+
+
+@pytest.mark.parametrize("own", [3, 60])
+@pytest.mark.parametrize("numbers", ["alike", "otherwise", "none"])
+def test_two_books_whose_own_rows_do_not_overlap_in_time_are_two(monkeypatch, own, numbers):
+    """Review of 2026-12-24, second round: one account goes its own way first and the other only after the
+    first has stopped, so that over the days both cover one alone holds rows of its own, however many. The
+    next row of the other does not take them up. So before the rows alike, and so for the chain alone."""
+    alike = _export(_busy(200), start=START + timedelta(days=200))
+    opening, end = account_identity._before(alike[0]), alike[-1].balance
+
+    def tail(first, step, balance, label, ahead):
+        """``own`` rows a day apart from day ``first``; before the rows alike they lead up to ``balance``."""
+        moves = [step + (number if step > 0 else -number) for number in range(own)]
+        balance -= 0 if ahead else sum(moves)
+        found = []
+        for number, amount in enumerate(moves):
+            balance += amount
+            found.append(Leg(f"SYN-{label}-{number}", balance_chain.clock(START + timedelta(days=first + number, hours=1)),
+                             1 if amount > 0 else -1, Decimal(abs(amount)), balance, "CNY", f"SYN-{label}-{number % 7}"))
+        return found
+
+    def written(legs, label):
+        if numbers == "alike":
+            return legs
+        return [leg._replace(serial=f"{label}{number}" if numbers == "otherwise" else None) for number, leg in enumerate(legs)]
+
+    pairs = [(written(alike + tail(400, 1000, end, "X", True), "A"), written(alike + tail(405 + own, -90, end, "Y", True), "B")),
+             (written(tail(199 - own, 500, opening, "X", False) + alike, "A"),
+              written(tail(190 - 2 * own, 900, opening, "Y", False) + alike, "B"))]
+    # What is one book: an export that ends early, and one that also lacks the last rows of the other.
+    book = _export(_busy(200))
+    whole = [(book[:150], book), (book[:150], book[:147] + book[150:]), (book[50:], book[:180])]
+    for block in (False, True):
+        if block:
+            monkeypatch.setattr(account_identity, "_whole", lambda *_: (None, "", None))
+        for ours, theirs in pairs:
+            for sides in ((ours, theirs), (theirs, ours)):
+                found = account_identity.copies(*sides)
+                assert found.status == "open" and (found.parted or numbers == "otherwise"), found
+        for ours, theirs in whole:
+            assert account_identity.copies(ours, theirs).status == "same"
 
 
 def test_two_currencies_numbered_otherwise_are_two_numberings():
