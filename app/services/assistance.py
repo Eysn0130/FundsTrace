@@ -783,7 +783,7 @@ def _split_ledger_directions(case_id, account, selected):
 def _selected_order_columns(document, evidence, member_path, header_row, original_header, *, workbook=False):
     if document.get("header_rows") != [header_row] or document.get("mode") != "B":
         return None
-    if any(table_import._norm(cell["value"]) in trace_group_evidence._CLOCK_COLUMNS for cell in original_header):
+    if any(trace_group_evidence.names_a_zone(cell["value"]) for cell in original_header):
         return None
     fields = {"self_account", "direction", "trade_time", "amount", "currency"}
     entries = [entry for entry in evidence if entry["field"] in fields and entry["member_path"] == member_path

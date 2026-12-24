@@ -7,8 +7,10 @@ import pytest
 from app import db
 from app.services.decisions import queue, registry
 from test_product_card_queue import local  # noqa: F401
-from test_proven_destinations import A, B, C, D, E, graph, imported, rows_by, statement, trace
+from test_proven_destinations import A, B, C, D, E, NAMES, graph, imported, judge, rows_by, statement, trace
 from test_trace_proof_grades import ledger
+from test_trace_refresh import restored_from
+from test_trace_retained_balance import _waiting
 from test_trace_review import review
 from test_trace_route import _own_only_book, _register_payee, _reopen, model_path  # noqa: F401
 
@@ -88,10 +90,11 @@ def test_anything_short_of_one_emptying_debit_stays_a_range(client, make_case, p
     anchor = ids[B, A, "100.00"]
     assert trace(client, cid, anchor)["picked_ids"] == []
     step = _step(client, cid, anchor)
-    assert step["status"] == "pending" and step["conditional_range"] and "route_result" not in step
+    assert (step["status"], step["route_result"]) == ("pending", "range")
     assert (step["proof"]["lower"], step["proof"]["upper"]) == (lower, upper)
     assert step["proof"]["grade"] == "balance_partial" and step["proof"]["basis"] == "balance_range"
-    assert _drawn(client, cid) == {int(anchor)} and graph(client, cid)["trace_pending"]
+    # The bounds are the answer: nothing is drawn for them, and there is nothing to ask.
+    assert _drawn(client, cid) == {int(anchor)} and not graph(client, cid)["trace_pending"]
 
 
 def test_another_book_of_the_account_retracts_the_emptying_debit(client, make_case):
@@ -387,3 +390,268 @@ def test_a_receipt_paired_with_another_payment_is_not_the_other_side(client, mak
         "group_key": group["group_key"], "member_ids": group["member_ids"], "verdict": "same",
         "analysis_revision": value["analysis_revision"]}).raise_for_status()
     assert trace(client, cid, anchor)["picked_ids"] == out
+
+
+# ---------------- mixed money: the bounds are the answer ----------------
+
+@pytest.mark.parametrize("written,open_", [({}, None), ({"name": "丙"}, None), ({"extra": ("交易对象", "丙")}, "peer_in_unread_column")])
+def test_bounded_shares_leave_a_dot_only_while_a_party_is_open(client, make_case, local, written, open_):
+    """10.00 before the credit: what is certain of 100.03 is 40.03 of the 50.03 paid out."""
+    cid, ids, _ = _case(client, make_case, _unnamed(opening=900, **written))
+    anchor = ids[B, A, "100.03"]
+    runtime = local()
+    assert trace(client, cid, anchor, x=1)["picked_ids"] == []
+    step = _step(client, cid, anchor)
+    assert step["status"] == "pending" and (step["proof"]["lower"], step["proof"]["upper"]) == ("40.03", "50.03")
+    assert _drawn(client, cid) == {int(anchor)} and bool(graph(client, cid)["trace_pending"]) == bool(open_)
+    assert (step.get("route_result"), bool(step.get("conditional_range"))) == ((None, True) if open_ else ("range", False))
+    assert ("尚待识别" in step["proof"]["sentence"]) == bool(open_) != ("原件未写对方账号" in step["proof"]["sentence"])
+    assert [row["reason"] for row in _attempt(client, cid, anchor)] == ([open_] if open_ else []) and not runtime.seen
+
+
+def test_a_possible_other_side_puts_the_dot_back_on_a_bounded_step(client, make_case):
+    cid, ids, _ = _case(client, make_case, _unnamed(opening=900))
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    assert not graph(client, cid)["trace_pending"]
+    raw = statement(E, ("2026-05-03 10:00:00", "PAYER", "进", "20.01"), ("2026-05-03 11:00:00", B, "进", "7.00"))
+    other = imported(client, cid, raw.replace(b",PAYER,,", b",,,"), "other.csv")["result"]
+    assert graph(client, cid)["trace_pending"] and "另一账本" in _step(client, cid, anchor)["proof"]["sentence"]
+    _withdraw(client, cid, other)
+    assert not graph(client, cid)["trace_pending"] and _step(client, cid, anchor)["route_result"] == "range"
+
+
+def _unnamed_like_receipt(client, cid):
+    raw = statement(E, ("2026-05-03 10:00:00", "PAYER", "进", "20.01"), ("2026-05-03 11:00:00", B, "进", "7.00"))
+    return imported(client, cid, raw.replace(b",PAYER,,", b",,,"), "other.csv")["result"]
+
+
+@pytest.mark.parametrize("back", ["track", "undo"])
+def test_a_bounded_step_opened_while_off_the_canvas_comes_back_with_its_dot(client, make_case, back):
+    cid, ids, _ = _case(client, make_case, _unnamed(opening=900))
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+
+    def put(before, after):
+        client.put("/api/track/state", json={"case_id": cid, "canvas_id": 0, "expected_ids": before, "desired_ids": after}).raise_for_status()
+
+    put([int(anchor)], [])
+    other = _unnamed_like_receipt(client, cid)
+    if back == "undo":
+        put([], [int(anchor)])
+    else:
+        client.post("/api/track", json={"case_id": cid, "flow_ids": [anchor]}).raise_for_status()
+    for cold in (False, True):
+        if cold:
+            _reopen()
+        assert "另一账本" in _step(client, cid, anchor)["proof"]["sentence"] and graph(client, cid)["trace_pending"]
+    _withdraw(client, cid, other)
+    assert not graph(client, cid)["trace_pending"] and _step(client, cid, anchor)["route_result"] == "range"
+
+
+@pytest.mark.parametrize("opening", [900, -100], ids=["bounded", "settled"])
+@pytest.mark.parametrize("payer", [A, "6222000000000088"], ids=["own ledger", "ledgers of others"])
+def test_records_judged_one_or_apart_decide_the_step_again(client, make_case, monkeypatch, payer, opening):
+    """The receipt of 20.01 may be who the unnamed debit paid, until it is judged one with a payment of its own."""
+    from app.services import tracing
+    monkeypatch.setitem(NAMES, payer, NAMES[A])     # another account of the same holder may be this one's card
+    rows = [("2026-05-01 09:00:00", B, "进", "100.03"), (OUT[0], C, "出", "20.01"), (OUT[1], D, "出", "30.02"),
+            ("2026-05-02 09:00:00", B, "进", "5.00")]
+    payment = [("2026-05-02 10:00:00", E, "出", "20.01")]
+    raw = ledger(opening, *rows, *(payment if payer == A else ()))
+    cid, ids, _ = _case(client, make_case, raw.replace(b"," + C.encode() + b",", b",,"))
+    if payer != A:
+        imported(client, cid, statement(payer, *payment), "payer.csv")
+    imported(client, cid, statement(E, ("2026-05-02 10:00:01", payer, "进", "20.01")), "other.csv")
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    pair = [row["id"] for row in db.q_raw(
+        "select id from effective_flows where case_id=? and payer_account=? and payee_account=?", [cid, payer, E])]
+    client.post("/api/track", json={"case_id": cid, "flow_ids": pair}).raise_for_status()
+    [group] = graph(client, cid)["mirror_pending"]
+
+    def state():
+        dots = [dot["reason"] for dot in graph(client, cid)["trace_pending"] if dot["anchor_id"] == str(anchor)]
+        return dots, _step(client, cid, anchor).get("route_result"), db.q_raw(
+            "select drawn_ids from trace_requests where case_id=? and anchor_id=?", [cid, int(anchor)])
+
+    former = state()
+    assert former[0] and former[1] is None
+    for verdict, open_ in (("same", False), ("separate", True)):
+        value = graph(client, cid)
+        client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
+            "group_key": group["group_key"], "member_ids": group["member_ids"], "verdict": verdict,
+            "analysis_revision": value["analysis_revision"]}).raise_for_status()
+        found = state()
+        assert not graph(client, cid)["trace_stale"]
+        assert found == former if open_ else (found[:2] == ([], "range" if opening > 0 else "destination"))
+        tracing.mark_stale(cid)
+        assert tracing.refresh(cid) and state() == found
+
+
+def test_a_debit_taken_off_the_canvas_does_not_bear_on_the_bounds(client, make_case):
+    cid, ids, _ = _case(client, make_case, _unnamed(opening=900))
+    anchor, paid = ids[B, A, "100.03"], ids[A, D, "30.02"]
+    client.post("/api/track", json={"case_id": cid, "flow_ids": [paid]}).raise_for_status()
+    client.put("/api/track/state", json={"case_id": cid, "canvas_id": 0, "expected_ids": [int(paid)], "desired_ids": []}).raise_for_status()
+    detail = trace(client, cid, anchor)
+    assert (detail["reason"], detail["picked_ids"], "dot" in detail) == ("range", [], False)
+    assert not graph(client, cid)["trace_pending"] and _drawn(client, cid) == {int(anchor)}
+
+
+def _kept(client, cid, anchor):
+    """What the canvas keeps of the step: its dot, and what stands beside the anchor."""
+    return [dot["reason"] for dot in graph(client, cid)["trace_pending"]], _drawn(client, cid) - {int(anchor)}
+
+
+@pytest.mark.parametrize("opening,change,back", [
+    (900, "other", "mark"), (-100, "other", "mark"), (900, "own", "mark"), (-100, "other", "import"), (900, "refreshed", "mark")])
+def test_an_account_main_again_catches_up_with_what_came_meanwhile(client, make_case, opening, change, back):
+    from app.services import tracing
+    cid, ids, _ = _case(client, make_case, _unnamed(opening=opening))
+    anchor = ids[B, A, "100.03"]
+    if change == "refreshed":
+        _unnamed_like_receipt(client, cid)
+    trace(client, cid, anchor)
+    assert _kept(client, cid, anchor)[0] == (["no_exact_amount"] if change == "refreshed" else [])
+    client.request("DELETE", "/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    if change == "other":
+        _unnamed_like_receipt(client, cid)
+    elif change == "own":
+        imported(client, cid, statement(A, ("2026-05-01 10:30:00", E, "出", "2.00")), "more.csv")
+    else:
+        tracing.mark_stale(cid)
+        assert tracing.refresh(cid)
+    if back == "mark":
+        client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    else:
+        imported(client, cid, statement(A, ("2026-09-01 10:30:00", E, "进", "2.00")), "later.csv", mark_own=True)
+    found = _kept(client, cid, anchor)
+    assert found == (["no_exact_amount"], set()) and not graph(client, cid)["trace_stale"]
+    tracing.mark_stale(cid)
+    assert tracing.refresh(cid) and _kept(client, cid, anchor) == found
+
+
+def _sealed(opening):
+    """``_unnamed`` with a payment before it, and a receipt and a payment after: no window of the step has an open end."""
+    head, first, *step = _unnamed(opening=opening).decode().splitlines(keepends=True)
+    before, *after = [line for line in ledger(opening, ("2026-04-30 10:00:00", E, "出", "1.00"), ("2026-05-03 09:00:00", B, "进", "5.00"),
+                                              ("2026-05-03 10:00:00", D, "出", "1.50")).decode().splitlines(keepends=True)[2:]]
+    lines, balance = [head, first, before, *step, *after], opening
+    for number, line in enumerate(lines[1:], 1):
+        cells = line.split(",")
+        balance += (1 if cells[5] == "进" else -1) * int(cells[6].replace(".", ""))
+        lines[number] = ",".join([*cells[:8], f"{balance // 100}.{balance % 100:02d}", cells[9]])
+    return "".join(lines).encode()
+
+
+FAR = ("2026-09-01 10:30:00", E, "进", "2.00")
+
+
+@pytest.mark.parametrize("opening,limit", [(1000, 10), (0, 10), (1000, 0)], ids=["bounded", "drawn", "past the limit"])
+def test_a_record_of_the_account_far_from_the_step_decides_it_again(client, make_case, monkeypatch, opening, limit):
+    """The shares rest on the account's whole ledger. A record months later in a file that states a time zone nobody
+    reads leaves no order of its files known: the step says so at once, or once the refresh it is left to is done."""
+    from app.services import tracing
+    cid, ids, _ = _case(client, make_case, _sealed(opening))
+    anchor = ids[B, A, "100.03"]
+    paid = set(map(int, trace(client, cid, anchor)["picked_ids"]))
+    before = _kept(client, cid, anchor)
+    assert before == ([], paid) and len(paid) == (0 if opening else 2)
+    monkeypatch.setattr(tracing, "BATCH_STEP_LIMIT", limit)
+    with monkeypatch.context() as patched:
+        if not limit:
+            patched.setattr(tracing, "refresh_later", lambda case_id: None)
+        far = "".join(f"{line},{zone}\n" for line, zone in zip(statement(A, FAR).decode().splitlines(), ("时区", "+08:00"), strict=True))
+        later = imported(client, cid, far.encode(), "later.csv")["result"]
+        assert graph(client, cid)["trace_stale"] == (not limit)
+        assert _kept(client, cid, anchor) == (before if not limit else (["order_unknown"], set()))
+    assert tracing.refresh(cid) and _kept(client, cid, anchor) == (["order_unknown"], set())
+    _withdraw(client, cid, later)
+    assert tracing.refresh(cid) and _kept(client, cid, anchor) == before
+
+
+def _by_card(client, cid):
+    """A payment that names its card alone may be of any account."""
+    from test_folder_evidence import accepted, table, transaction
+    accepted(client, cid, [("flows.csv", table("transaction", [transaction(**{
+        "交易账号": "", "交易金额": "50.00", "交易余额": "7.00", "交易时间": "2026-05-01 10:30:30", "交易流水号": "SYN-CARD"})]))])
+    assert [row["state"] for row in db.q_raw("select state from resolved_endpoints where case_id=? and role='self' and state<>'resolved'",
+                                             [cid])] == ["card_only"]
+
+
+def _undone(client, cid):
+    """Of another account, months later: a payment and the row that states its reversal, neither entered."""
+    lines = statement(D, ("2026-04-01 09:00:00", E, "进", "9.00"), ("2026-09-01 10:00:00", E, "出", "20.01"),
+                      ("2026-09-01 10:30:00", E, "出", "-20.01")).decode().splitlines()
+    lines[-1] = lines[-1].replace("转账", "冲正")
+    imported(client, cid, "".join(f"{line},{value}\n" for line, value in zip(lines, ("余额", "109.00", "88.99", "109.00"))).encode(), "undone.csv")
+    assert db.q_raw("select count(*) n from import_records where case_id=? and reason_code='reversal_pair'", [cid])[0]["n"] == 2
+
+
+_LATER = {"the account's": lambda client, cid: imported(client, cid, statement(A, FAR), "later.csv"), "a card's": _by_card,
+          "not entered": lambda client, cid: imported(client, cid, _waiting((FAR[0], "2.00", "CNY")), "waiting.csv"),
+          "the account's, not entered, of no time": lambda client, cid: imported(client, cid, statement(
+              A, FAR, ("", E, "出", "7.00")), "untimed.csv"), "undone": _undone}
+
+
+@pytest.mark.parametrize("limit", [10, 0], ids=["at once", "past the limit"])
+@pytest.mark.parametrize("later", _LATER.values(), ids=_LATER)
+def test_a_far_record_leaves_what_a_package_brought_as_the_refresh_does(client, make_case, monkeypatch, limit, later):
+    from app.services import tracing
+    cid, ids, _ = _case(client, make_case, _sealed(0))
+    trace(client, cid, ids[B, A, "100.03"])
+    other = restored_from(client, cid)
+    anchor = rows_by(client, other)[B, A, "100.03"]
+    brought = _kept(client, other, anchor)
+    assert brought[0] == ["no_exact_amount"] and len(brought[1]) == 2
+    monkeypatch.setattr(tracing, "BATCH_STEP_LIMIT", limit)
+    later(client, other)
+    assert _kept(client, other, anchor) == brought
+    tracing.mark_stale(other)
+    assert tracing.refresh(other) and _kept(client, other, anchor) == brought
+    [batch] = db.q_raw("select max(batch_id) id from import_source_operations where case_id=?", [other])
+    client.delete(f"/api/batches/{batch['id']}", params={"case_id": other}).raise_for_status()
+    assert _kept(client, other, anchor) == brought
+
+
+@pytest.mark.parametrize("opening", [1000, 0], ids=["bounded", "drawn"])
+def test_a_record_of_no_settled_account_decides_the_step_again(client, make_case, opening):
+    from app.services import tracing
+    cid, ids, _ = _case(client, make_case, _sealed(opening))
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    before = _kept(client, cid, anchor)
+    _by_card(client, cid)
+    found = _kept(client, cid, anchor)
+    assert found == (["no_exact_amount"], set()) != before and not graph(client, cid)["trace_stale"]
+    tracing.mark_stale(cid)
+    assert tracing.refresh(cid) and _kept(client, cid, anchor) == found
+    [batch] = db.q_raw("select batch_id from flows where case_id=? and trade_no='SYN-CARD'", [cid])
+    client.delete(f"/api/batches/{batch['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert _kept(client, cid, anchor) == before
+
+
+def test_the_user_may_still_answer_a_bounded_step(client, make_case):
+    cid, ids, _ = _case(client, make_case, _unnamed(opening=900))
+    anchor, paid = ids[B, A, "100.03"], ids[A, D, "30.02"]
+    trace(client, cid, anchor)
+    judge(client, cid, anchor, paid)
+    assert _step(client, cid, anchor)["status"] == "judged" and _kept(client, cid, anchor) == ([], {int(paid)})
+    _unnamed_like_receipt(client, cid)
+    assert _step(client, cid, anchor)["status"] == "judged" and _kept(client, cid, anchor) == ([], {int(paid)})
+
+
+def test_a_package_brings_the_question_of_a_bounded_step(client, make_case):
+    """It holds no originals to read the bounds from again."""
+    from app.services import tracing
+    cid, ids, _ = _case(client, make_case, _unnamed(opening=900))
+    trace(client, cid, ids[B, A, "100.03"])
+    assert not graph(client, cid)["trace_pending"]
+    other = restored_from(client, cid)
+    anchor = rows_by(client, other)[B, A, "100.03"]
+    for again in (False, True):
+        if again:
+            tracing.mark_stale(other)
+            assert tracing.refresh(other)
+        assert _kept(client, other, anchor) == (["no_exact_amount"], set())

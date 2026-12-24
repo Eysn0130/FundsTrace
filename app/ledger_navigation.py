@@ -208,6 +208,35 @@ def own_anchor(case_id, account, anchor):
     return rows[0] if len(rows) == 1 else None
 
 
+def own_record(case_id, account, anchor):
+    """The record a step of ``account`` is read from, and whether its place in the account's ledger is known.
+
+    That is ``anchor`` itself where the account's ledger states it, or where the case holds no ledger of the account;
+    otherwise the one record of that ledger known to be the same payment (``SAME_PAYMENT``, a confirmed event)."""
+    if not {"self_account", "payer_account", "payee_account"} <= anchor.keys():
+        [stated] = db.q("select * from effective_flows_among(?,[?::bigint])", [case_id, int(anchor["id"])]) or [
+            dict.fromkeys(("self_account", "payer_account", "payee_account"))]
+        anchor = {**stated, **anchor}
+    if (anchor.get("self_account") or "") == account:
+        return anchor, True
+    flows, key = _flows(case_id, account), [case_id, anchor["id"]]
+    rows = db.q(f"""select f.*,cast(f.trade_time as varchar) _written from {flows} f where f.case_id=? and f.self_account=?
+          and f.id in (select m.flow_id from {SAME_PAYMENT} m join {SAME_PAYMENT} a on a.case_id=m.case_id and a.kept_id=m.kept_id
+                       where a.case_id=? and a.flow_id=?
+                       union all select m.flow_id from event_members m join event_members a on a.case_id=m.case_id
+                           and a.event_id=m.event_id where a.case_id=? and a.flow_id=? and a.status='confirmed' and m.status='confirmed')
+          and not exists(select 1 from same_side_folds s where s.case_id=f.case_id and s.flow_id=f.id and s.kept_id<>f.id)
+        order by f.id limit 2""", [case_id, account, *key, *key])
+    if len(rows) == 1:
+        [own] = rows
+        written = own.pop("_written")
+        own["trade_time"] = own.get("trade_time_original") or written
+        if own["currency"] == anchor["currency"] and all(
+                (own[end] == account) == (anchor[end] == account) for end in ("payer_account", "payee_account")):
+            return own, True
+    return anchor, not rows and not _keeps_ledger(case_id, account)
+
+
 def neighbors(case_id, account, anchor, direction, count, *, own_entry=...):
     """Return nearest proved earlier credits/later debits on the own ledger.
 
@@ -322,8 +351,9 @@ def proven(case_id, account, anchor, direction):
     kind that could equally have funded (spent) the step has the same amount
     (``reverse_ambiguous``). When records of one time whose order the
     sources do not state could make or break a run in some order (a run
-    through part of them), or the clocks do not place a window boundary, the
-    step is ``order_unknown``: import IDs never settle a tie. A run that takes
+    through part of them), or neither the clocks nor, for a destination, the
+    balances of the closed own ledger (``_closed_book``) place a window boundary,
+    the step is ``order_unknown``: import IDs never settle a tie. A run that takes
     all of such records holds in every order. Several equal amounts
     (``several_exact_amounts``), a record of the anchor's kind arriving before
     any candidate (``window_empty``), a window past its bound
@@ -441,23 +471,17 @@ def _proven(case_id, account, anchor, direction):
     currency = anchor.get("currency") or ""
     if currency.strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES or transaction_time.clock(anchor) is None:
         return pending("order_unknown")
+    # What another ledger books shares no proven clock with the account's own ledger (W3t): the step is read from the
+    # account's own record of the payment, and is unplaced while its ledger is not known to show one.
+    anchor, known = own_record(case_id, account, anchor)
+    if not known or transaction_time.clock(anchor) is None:
+        return {**pending("order_unknown"), "note": OTHER_LEDGER}
+    # What stands before or after the anchor rests on clocks of one zone.
+    if zone_unread(case_id, account, anchor):
+        return pending("order_unknown")
     anchor = {**anchor, "trade_time": transaction_time.text(transaction_time.clock(anchor))}
     at = transaction_time.clock(anchor)
     same, other = ("out", "in") if before else ("in", "out")
-    # An anchor another ledger books shares no proven clock with the account's own ledger (W3t): an own
-    # record within the skew of it may stand on either side, and the step is unplaced (v21, external
-    # review 4, T1).
-    if (anchor.get("self_account") or "") != account and _keeps_ledger(case_id, account):
-        width = timedelta(seconds=59, microseconds=999_999) if time_precision.whole_minutes(
-            case_id, {int(anchor["id"]): anchor["trade_time"]}) else timedelta(microseconds=999_999)
-        start = at
-        if at.microsecond:
-            width = timedelta()
-        if int(anchor["id"]) in _dated(case_id, [anchor]):
-            start, width = datetime.combine(at.date(), time.min), timedelta(days=1, microseconds=-1)
-        if _ledger_records(case_id, account, anchor, "any", ">=", _shift(start, -_SKEW - timedelta(microseconds=999_999)),
-                           until=_shift(start, _SKEW + width + timedelta(microseconds=999_999)), limit=1):
-            return {**pending("order_unknown"), "note": OTHER_LEDGER}
     ledger = _StepLedger(case_id, account, anchor)
     # A record that states only its date may fall anywhere in that day (H1).
     day = datetime.combine(at.date(), time.min)
@@ -468,9 +492,22 @@ def _proven(case_id, account, anchor, direction):
     anchor_dated = int(anchor["id"]) in dated
     minutes = _minutes(case_id, [anchor, *boundary, *same_day])
     anchor_span = _clock_span(anchor, dated, minutes)
-    # A record of the anchor's kind that may come on either side of it leaves the window unplaced.
-    if any(_overlap(anchor_span, _clock_span(row, dated, minutes)) for row in same_day):
-        return pending("order_unknown")
+    # A record of the anchor's kind that may come on either side of it leaves the window unplaced, unless the balances
+    # show that all of them came before it.
+    if tied := [row for row in same_day if _overlap(anchor_span, _clock_span(row, dated, minutes))]:
+        if before or ledger.mixed and _other_basis_between(case_id, account, anchor.get("trade_time_utc") is not None, day, None):
+            return pending("order_unknown")
+        spans = [anchor_span, *(_clock_span(row, dated, minutes) for row in tied)]
+        book = _closed_book(ledger, min(low for low, _ in spans), max(high for _, high in spans), [anchor, *tied])
+        if book is None or any(book.order(int(row["id"]), int(anchor["id"])) != "before" for row in tied):
+            # Whichever of them came first, the ledger may show all of this one still there.
+            if until := _retained_among_credits(ledger, anchor_span, day, day_end):
+                return {"status": "none", "rule": RETAINED, "until": until, "rows": [], "candidates": []}
+            return pending("order_unknown")
+        passed = {int(row["id"]) for row in tied}
+        boundary = [row for row in ledger.records(same, ">=", at, limit=len(tied) + 1) if int(row["id"]) not in passed][:1]
+        dated |= _dated(case_id, boundary)
+        minutes |= _minutes(case_id, boundary)
     # Include the full uncertain boundary in either reading direction.
     edge_span = _clock_span(boundary[0], dated, minutes) if boundary else None
     far = None
@@ -508,8 +545,8 @@ def _proven(case_id, account, anchor, direction):
     # Records of the anchor's day whose order against it no clock proves are
     # placed by the posting order; with none, each may fall inside or outside
     # the window, and every placement is weighed (Mid 1 of the re-review).
-    tied = any(_overlap(anchor_span, _clock_span(row, dated, minutes)) for row in today)
-    own = own_anchor(case_id, account, anchor) if tied else None
+    mixed_in = any(_overlap(anchor_span, _clock_span(row, dated, minutes)) for row in today)
+    own = own_anchor(case_id, account, anchor) if mixed_in else None
     metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in today] + [own["id"]]) if own else {}
     placed, unplaced = [], []
     for row in today:
@@ -533,11 +570,11 @@ def _proven(case_id, account, anchor, direction):
         # A window mixing zoned and bare times has no common clock.
         if len({row.get("trade_time_utc") is None for row in [anchor, *rows]}) > 1:
             return pending("order_unknown", rows)
-        window = []
-        for row in rows:
-            if edge_span and _overlap(edge_span, _clock_span(row, dated, minutes)):
-                return pending("order_unknown", rows)
-            window.append(row)
+        at_edge = [row for row in rows if edge_span and _overlap(edge_span, _clock_span(row, dated, minutes))]
+        inside = set() if not at_edge else None if before else _before_next_credit(ledger, anchor_span, edge_span, at_edge)
+        if inside is None:
+            return pending("order_unknown", rows)
+        window = [row for row in rows if row not in at_edge or int(row["id"]) in inside]
         window = _source_ordered(case_id, window, before)
         if len(window) > PROOF_WINDOW:
             return pending("window_limit", window)
@@ -738,8 +775,58 @@ def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount, *, ba
 
 
 def _keeps_ledger(case_id, account):
-    """Whether the case holds records of the account's own ledger (its own column names it)."""
-    return bool(db.q_raw("select 1 from flows where case_id=? and self_account=? limit 1", [case_id, account]))
+    """Whether the case holds records of the account's own ledger (its own column names it, however it is written), one
+    whose records all came to nothing included."""
+    return _once(("keeps", case_id, account), lambda: any(db.q_raw(
+        f"select 1 from {flows} where case_id=? and self_account=? limit 1", [case_id, account])
+        for flows in ("flows", _flows(case_id, account))))
+
+
+def told_by_balances(case_id, account, rows):
+    """Whether the balances of the ledger gave any of the ``rows`` its direction or amount: they then prove no ledger
+    whole, since a row it lacks may have turned that record's way (``balance_chain.read_from_balances``)."""
+    told = _told(case_id, account)
+    return bool(told) and any(int(row["id"]) in told for row in rows)
+
+
+def _told(case_id, account):
+    """``balance_chain.read_from_balances`` but for the payments whose own flag says out, in a ledger that writes every
+    payment with a minus and no receipt with one: there the original states the way, and the balances only agree."""
+    from . import balance_chain
+    minus = "starts_with(coalesce(json_extract_string(r.details_json,'$.source_signed_amount'),''),'-')"
+
+    def read():
+        # The account's own records as the case knows it, whatever each original writes.
+        told = balance_chain.read_from_balances(case_id, [row["id"] for row in db.q_raw(
+            f"select id from {_flows(case_id, account)} where case_id=? and self_account=?", [case_id, account])])
+        flagged = db.q_raw(f"""select s.flow_id id,r.source_id,r.member_path from flow_sources s join import_records r
+                on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+            where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and {minus}
+              and json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.direction')='out'""",
+                           [case_id, sorted(told)]) if told else []
+        if not flagged:
+            return told
+        written = db.q_raw(f"""with book as (select f.id,f.self_account,r.source_id,r.member_path,coalesce(f.payer_account=f.self_account,false) paid,{minus} minus
+                from import_records r join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+                join flows f on f.case_id=s.case_id and f.id=s.flow_id
+                where r.case_id=? and r.source_id in (select unnest(?::varchar[])) and f.self_account in (f.payer_account,f.payee_account))
+            select id,source_id,member_path from book
+            window ledger as (partition by source_id,member_path,self_account)
+            qualify count(*) filter (paid and minus) over ledger>1 and count(*) filter (paid<>minus) over ledger=0""",
+                           [case_id, sorted({row["source_id"] for row in flagged})])
+        same = lambda rows: {(row["id"], row["source_id"], row["member_path"]) for row in rows}  # noqa: E731
+        return told - {key for key, *_ in same(flagged) & same(written)}
+    return _once(("told", case_id, account), read)
+
+
+def _movements(case_id, key):
+    """The ``_movement_index`` of one own ledger, in which a record ``told_by_balances`` closes nothing."""
+    from . import balance_chain
+
+    def read():
+        *index, withheld, reach = balance_chain._movement_index(case_id, {key})
+        return *index, withheld | _told(case_id, key[0]), reach
+    return _once(("movements", case_id, *key), read)
 
 
 def _retained_until(ledger, anchor_span):
@@ -782,22 +869,97 @@ def _retained_until(ledger, anchor_span):
     if not db.q_raw(f"select 1 from flows f where f.case_id=? and f.id=? and {_NOT_THE_ANCHOR}",
                     [case_id, debit["id"], anchor["id"], case_id, anchor["id"], case_id, anchor["id"]]):
         return None
-    # Records with no own column stand beside the anchor's own ledger even where its file spells the number otherwise
-    # than they do (_keeps_ledger compares the spellings, and ledger.others follows it).
     others = ledger.others if ledger.others is not None and _keeps_ledger(case_id, account) else _once(
         ("others", case_id, account, ledger.currency), lambda: _other_ledger_rows(
             case_id, account, {"currency": ledger.currency}, None, None, [], None, bare=True))
     if _other_ledgers_between(case_id, account, anchor, anchor_span[0], end, [int(anchor["id"])], others=others):
         return None
     span = written, debit["trade_time"]
-    index = _once(("movements", case_id, account, ledger.currency),
-                  lambda: balance_chain._movement_index(case_id, {(account, ledger.currency)}))
+    index = _movements(case_id, (account, ledger.currency))
     # Either order will do; the times are the quicker one to read.
     rebuilt = _once("rebuilt", dict)
     if not (balance_chain.closed_by_time(case_id, [(account, ledger.currency, *span)], index=index, rebuilt=rebuilt)[0]
-            or balance_chain.closed_rows(case_id, account, ledger.currency, *span)):
+            or (rows := balance_chain.closed_rows(case_id, account, ledger.currency, *span)) and not told_by_balances(case_id, account, rows)):
         return None
     return debit["trade_time_original"] or transaction_time.text(debit["trade_time"])
+
+
+def _retained_among_credits(ledger, anchor_span, day, day_end):
+    """``_retained_until`` for an anchor whose place among other credits of its time is unknown, unless a debit
+    may stand among them too."""
+    debits = ledger.records("out", ">=", day, until=day_end)
+    dated, minutes = _dated(ledger.case_id, debits), _minutes(ledger.case_id, debits)
+    if any(_overlap(anchor_span, _clock_span(row, dated, minutes)) for row in debits):
+        return None
+    return _retained_until(ledger, anchor_span)
+
+
+# Records looked through on either side for one that stands alone at its time.
+_ALONE = 200
+
+
+def _closed_book(ledger, low, high, records):
+    """The account's own ledger rebuilt from its balances (``ledger_sequences.Ledger``), to ask in which order the
+    ``records`` standing between two clocks came; None unless it is closed there and holds them all.
+
+    What pins that order is the balance the nearest record standing alone at its time leaves before them, and the one
+    the nearest such record after them begins with: the ledger must close, and neither a waiting row nor a payment
+    undone since, which posts nothing, hide money, from the one to the other."""
+    from . import balance_chain
+    case_id, key = ledger.case_id, (ledger.account, ledger.currency)
+    if ledger.anchor.get("self_account") != ledger.account:
+        return None
+    clocks, own = _once(("own", case_id, *key), lambda: _own_ledger(case_id, *key))
+    first, last = bisect_left(clocks, low), bisect_right(clocks, high)
+    if not {int(row["id"]) for row in records} <= {row["id"] for row in own[first:last]}:
+        return None
+
+    def alone(place, step):
+        """The nearest place from here on whose record shares its minute with no other, nor its day where one of that
+        day is stored without a time of day; None when there is none among the nearest _ALONE."""
+        for place in range(place, len(own) if step > 0 else -1, step)[:_ALONE]:
+            day = datetime.combine(clocks[place].date(), time.min)
+            start = clocks[place].replace(second=0, microsecond=0)
+            end = start + timedelta(minutes=1)
+            if clocks[bisect_left(clocks, day)] == day:
+                start, end = day, _shift(day, timedelta(days=1))
+            if bisect_left(clocks, end) - bisect_left(clocks, start) == 1:
+                return place
+    first, last = alone(first - 1, -1), alone(last, 1)
+    if first is None or last is None:
+        return None
+    rows, low, high = own[first + 1:last], clocks[first], clocks[last]
+    # As in _retained_until: written times and instants agree only within one offset.
+    if len({row["trade_time"] - row["trade_time_utc"] if row["trade_time_utc"] is not None else None for row in rows}) != 1:
+        return None
+    if unposted_may_cancel(case_id, *key, low, high) or undone_between(case_id, *key, low, high):
+        return None
+    # A move inside the account that states no way takes whichever the balances ask for: they place nothing beside it.
+    if any(not row["payer_account"] and not row["payee_account"] for row in own[first + 1:last + 1]):
+        return None
+    index = _movements(case_id, key)
+    rebuilt = _once("rebuilt", dict)
+    written = [row["trade_time"] for row in rows]
+    if not balance_chain.closed_by_time(case_id, [(*key, min(written), max(written))], index=index, rebuilt=rebuilt)[0]:
+        return None
+    return balance_chain.rebuilt_ledger(case_id, key, index, rebuilt)
+
+
+def _before_next_credit(ledger, anchor_span, edge_span, debits):
+    """Ids of those ``debits``, standing at the time of the next credit, that left before it, or None where the
+    balances do not place every one of them."""
+    credits = ledger.records("in", ">=", edge_span[0], until=edge_span[1])
+    book = _closed_book(ledger, anchor_span[0], edge_span[1], [ledger.anchor, *credits, *debits])
+    if book is None:
+        return None
+    inside = set()
+    for row in debits:
+        places = {book.order(int(row["id"]), int(credit["id"])) for credit in credits}
+        if places == {"before"}:
+            inside.add(int(row["id"]))
+        elif "after" not in places:
+            return None
+    return inside
 
 
 def _own_ledger(case_id, account, currency):
@@ -927,6 +1089,48 @@ def unposted_may_cancel(case_id, account, currency, low, high):
         if len(sums) > _CANCEL_BUDGET:
             return True
     return False
+
+
+def undone_owners(case_id, account, numbers, owners):
+    """Of the ``owners`` that rows posting nothing state (``balance_chain.reversed_apart``: the digest of a number as
+    written, or None), those that may be this account, known by ``numbers``: all but a whole number only other
+    ledgers of the case write as their own. One written in part, or as no ledger here writes its own, may be."""
+    from . import balance_chain
+    written = _once(("spellings", case_id), lambda: [
+        (row["self_account"], account_keys.spelling_key(number) or number, balance_chain.account_key(number)) for row in scoped_flows.found(
+            case_id, "select distinct self_account,raw_self_account from {flows}", [], view="effective_flows")
+        for number in (row["self_account"], row["raw_self_account"]) if number])
+    # Under another name one number spelled apart is two accounts of the case: the number decides, as for the waiting rows.
+    ours = {digest for holder, number, digest in written if holder == account or number in numbers}
+    return owners - ({digest for _, number, digest in written if not account_keys.partial_number(number)} - ours)
+
+
+def undone_between(case_id, account, currency, low, high):
+    """Whether a payment and what undid it, which post nothing, could stand among the records between two times: the
+    account held less, or more, for a while, and the balances that follow one another then do not show in which order."""
+    from . import balance_chain
+    low, high = _shift(low.replace(tzinfo=None), -WAITING_SLACK), _shift(high.replace(tzinfo=None), WAITING_SLACK)
+    owners = {owner for owner, unit, first, last in _once(("reversed", case_id), lambda: balance_chain.reversed_apart(case_id))
+              if (not unit or unit in (currency, "CNY")) and (first is None or first <= high and last >= low)}
+    return bool(owners) and bool(undone_owners(case_id, account, own_numbers(case_id, account), owners))
+
+
+def zone_unread(case_id, account, anchor):
+    """Whether a file with a record any ledger states of the account, the anchor's among them, may state a time zone
+    that no import read into its times (``trace_group_evidence.zoned_members``), and one of the two is a bare time: the
+    anchor, its window and what bars it are placed by the clocks of all of them, and by such a one nothing is. The
+    headings are kept with the import: a case restored from a package has none to read."""
+    from .services import trace_group_evidence
+    zoned, bare = _once(("zones", case_id), lambda: trace_group_evidence.zoned_members(case_id)), anchor.get("trade_time_utc") is None
+
+    def read():
+        found = db.q_raw(f"""select distinct s.source_id,r.member_path from {_flows(case_id, account)} f
+            join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+            join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+            where f.case_id=? and (f.self_account=? or f.payer_account=? or f.payee_account=?)
+              and (f.trade_time_utc is null or ?)""", [case_id, account, account, account, bare])
+        return any({(row["source_id"], row["member_path"]), (row["source_id"], None)} & zoned for row in found)
+    return bool(zoned) and _once(("zone unread", case_id, account, bare), read)
 
 
 def _untimed(case_id, account, currency, amount=None):
@@ -1203,7 +1407,16 @@ def _reverse_competitors(case_id, ledger, anchor, before, at, amount, anchor_dat
     return [row for row in rows if competes(row)]
 
 
-_NOT_THE_ANCHOR = """f.id<>? and f.id not in (select m.flow_id from fact_fold_members m join fact_fold_members a
+# Records counted as one that are known to be one payment (fact_fold_members without the groups whose payments and
+# receipts are equal in number but not told apart: there kept_id only counts, and names no record's other side).
+GROUPED = "mutual_group"
+SAME_PAYMENT = f"""(select s.case_id,s.flow_id,coalesce(p.kept_id,s.kept_id) kept_id from same_side_folds s
+        left join mirror_pairs p on p.case_id=s.case_id and p.flow_id=s.kept_id and p.rule<>'{GROUPED}'
+    union all select p.case_id,p.flow_id,p.kept_id from mirror_pairs p where p.rule<>'{GROUPED}'
+        and not exists(select 1 from same_side_folds s where s.case_id=p.case_id and s.flow_id=p.flow_id))"""
+
+
+_NOT_THE_ANCHOR = f"""f.id<>? and f.id not in (select m.flow_id from {SAME_PAYMENT} m join {SAME_PAYMENT} a
         on a.case_id=m.case_id and a.kept_id=m.kept_id where a.case_id=? and a.flow_id=?)
     and f.id not in (select m.flow_id from event_members m join event_members a on a.case_id=m.case_id
         and a.event_id=m.event_id where a.case_id=? and a.flow_id=? and a.status='confirmed' and m.status='confirmed')"""
@@ -1369,6 +1582,7 @@ def _proof(case_id, account, anchor, decision, direction):
     from . import balance_chain, principal, principal_ledger
     if decision.get("status") != "proven" or decision.get("rule") not in ("exact_amount", "exact_sum"):
         return None
+    anchor, known = own_record(case_id, account, anchor)
     chosen = [int(row["id"]) for row in decision["rows"]]
     before = direction == "source"
     currency = anchor.get("currency") or ""
@@ -1384,6 +1598,8 @@ def _proof(case_id, account, anchor, decision, direction):
             what = "唯一等额出账" if len(chosen) == 1 else f"紧随{len(chosen)}笔出账合计"
         return {**result, "sentence": f"余额未能逐笔核对，{what}{_figure(total, currency)}按金额对应。"}
 
+    if not known:
+        return unverified()
     # An absent or negative chosen balance cannot support a closed, non-negative
     # book. Check the actual rows, never a balance supplied by the caller.
     if db.q_raw("""select 1 from flows where case_id=? and id in (select unnest(?::bigint[]))
@@ -1410,7 +1626,7 @@ def _proof(case_id, account, anchor, decision, direction):
             {"id": key, "trade_time": value, "trade_time_utc": None} for key, value in clocks.items()]):
         return unverified()
     rows = balance_chain.closed_rows(case_id, account, currency, min(clocks.values()), max(clocks.values()), after=False)
-    if rows is None:
+    if rows is None or told_by_balances(case_id, account, rows):
         return unverified()
     try:
         signed = [principal_ledger.units(row["amount"]) * (1 if row["payee_account"] == account else -1) for row in rows]
