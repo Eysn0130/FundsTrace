@@ -148,6 +148,24 @@ def test_with_no_like_row_proved_the_balances_still_speak(client, make_case, wor
     assert sum(record["disposition"] == "unresolved" for record in records.values()) == rows - paid
 
 
+@pytest.mark.parametrize("word", ["转账", "退款"])
+@pytest.mark.parametrize("missing", [-5000, 5000])
+@pytest.mark.parametrize("every", [10, 30])
+def test_a_row_left_out_leaves_the_payments_of_many_as_they_are(word, missing, every):
+    """Every row is paid and each stretch between two balances lacks one posting: that is no sign of money back."""
+    from decimal import Decimal
+    from app import table_import
+    from test_amount_direction_rules import _csv
+    balance, rows = Decimal(900000), [["2030-06-01 08:00:00", A, C, "900000.00", "进", "900000.00", "CNY", "", "", "转账"]]
+    for at in range(120):
+        amount = Decimal(at * 37 % 101 + 1) + Decimal(at % 97) / 100
+        balance -= amount - (missing if at % every == 5 else 0)
+        rows.append([f"2030-06-{2 + at // 60:02d} 09:{at % 60:02d}:00", A, B, f"-{amount:.2f}", "出",
+                     f"{balance:.2f}" if at % every == every - 1 else "", "CNY", "", "", word])
+    plan = table_import.parse(_csv(HEADERS, rows), suffix=".csv", _amount_sign=True)
+    assert len(plan["rows"]) == 121 and sum(row["payer_account"] == A for row in plan["rows"]) == 120
+
+
 def test_the_rows_between_two_balances_are_weighed_once(monkeypatch):
     from app import table_amount_sign, table_import
     from test_amount_direction_rules import _csv

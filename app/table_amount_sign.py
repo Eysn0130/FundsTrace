@@ -1152,7 +1152,7 @@ class _Ledgers:
     def closes(self, fact):
         """The ways ("in", "out") a row may have moved for the balances about it to close: from the last one before it
         to its own, or to the first after it where it states none. Another 出 with a minus among them may have moved
-        either way, whatever its text says; of too many, both stay open."""
+        either way, whatever its text says. Empty where no way closes; {None} where too many of them were not weighed."""
         rows, place = self.rows[_book(fact)], self.place(fact)
         start = next((at for at in range(place - 1, max(place - 65, -1), -1) if self.balance(rows[at]) is not None), None)
         end = next((at for at in range(place, min(place + 65, len(rows))) if self.balance(rows[at]) is not None), None)
@@ -1173,6 +1173,8 @@ class _Ledgers:
         if not left:
             return {fact["row"]: {"out"} for fact in opened}
         turns = [self.change(fact, "in") - self.change(fact, "out") for fact in opened]
+        if any((turn > 0) != (left > 0) for turn in turns):
+            return {}  # No row received instead brings it nearer: a row is missing.
 
         def reach(turns):
             sums = [{left * 0}]
@@ -1183,12 +1185,12 @@ class _Ledgers:
             return sums
         before, after = reach(turns), reach(turns[::-1])
         if before is None or after is None:
-            return {fact["row"]: {"in", "out"} for fact in opened}
+            return {fact["row"]: {None} for fact in opened}
         ways = {}
         for at, (fact, turn) in enumerate(zip(opened, turns)):
             others = {had + more for had in before[at] for more in after[len(turns) - at - 1]
                       } if len(before[at]) * len(after[len(turns) - at - 1]) <= 4096 else None
-            ways[fact["row"]] = ({"in", "out"} if others is None
+            ways[fact["row"]] = ({None} if others is None
                                  else {way for way, total in (("in", left - turn), ("out", left)) if total in others})
         return ways
 
@@ -1954,7 +1956,7 @@ def flag_outcomes(books, proven, paired, ledgers):
                 # proves, where those were money back and the ledger writes its payments without a minus.
                 if ways == {"out"}:
                     direction = "out", "explicit_direction"
-                elif "out" not in ways and set(alike) == {"in"} and alike["in"] >= 2 and not minus_is_out and moved.get(fact["row"]) != {"out"}:
+                elif ways <= {"in"} and set(alike) == {"in"} and alike["in"] >= 2 and not minus_is_out and moved.get(fact["row"]) != {"out"}:
                     direction = "in", PEER_BASIS
             outcomes[key] = (("direction", *direction) if direction else
                              ("question", CONFLICT if fact["flag"] == "in" and not fact["held"] else "negative_amount"))
