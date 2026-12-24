@@ -5826,6 +5826,54 @@ def _no_entry(text):
     return word in _NO_ENTRY or bool(re.fullmatch(r"[-\u2010-\u2015\u2212_/\\.·\s]+", word))
 
 
+def _flags_name_currencies(rows, header_no, candidates, headers):
+    """Whether the flags of a region (借-人民币, 贷-USD) name currencies: None, "cny" or "foreign"."""
+    if header_no is None or not table_structure_reading.fixed_headings():
+        return None
+    found = None
+    for column in {item["index"] for item in candidates.get("direction", ()) if item.get("index") is not None}:
+        heading = _text(headers[column]) if column < len(headers) else ""
+        for number in range(header_no, len(rows)):
+            cells = rows[number] or ()
+            text = _enum(cells[column]) if column < len(cells) else ""
+            if not text or len(text) > 40 or text == _enum(heading):
+                continue
+            # The words of a later table's own column (付US$货款) are no flag.
+            if (stated := table_amount_sign.compound_flag(text)) and stated["currencies"] and (
+                    stated["sided"] or None not in stated["currencies"]):
+                if stated["currencies"] != ("CNY",):
+                    return "foreign"
+                found = "cny"
+    return found
+
+
+# What a currency cell read off a flag holds where the flag names none, or none this reader knows: no currency.
+_FLAG_WITHOUT_CURRENCY = "收付标志未写明币种"
+
+
+def _flag_currency_candidates(row, candidates, headers, cache, named):
+    """This row's candidates, the currency its flag writes (贷-美元) added like a currency cell's.
+
+    In a table that has a foreign flag, a row whose flag and currency column write none is not known to be yuan: it is
+    asked about. A currency-like column left unbound (账户币种) must write what the flag does."""
+    if named is None:
+        return candidates
+    found = [(item, currency or _FLAG_WITHOUT_CURRENCY) for item in candidates.get("direction", ())
+             if (stated := table_amount_sign.compound_flag(_enum(_value(row, item)))) for currency in stated["currencies"]]
+    unbound = [_text(row[column - 1]) for column, _ in _unbound_currency_cells(row, headers, candidates, cache, deselected=True)]
+    beside = [text for text in unbound if text and not _no_entry(text)]
+    if found:
+        found += [(found[0][0], text) for text in beside]
+    elif named == "foreign" and not beside and not any(
+            (text := _text(_value(row, item))) and not _no_entry(text) for item in candidates.get("currency", ())):
+        found = [(item, _FLAG_WITHOUT_CURRENCY) for item in candidates.get("direction", ())[:1]]
+    if not found:
+        return candidates
+    return {**candidates, "currency": [*candidates.get("currency", ()), *(
+        {"index": None, "source_component": text, "source_name": item.get("source_name", ""), "factor": Decimal(1),
+         "unit": "", "signed": False} for item, text in found)]}
+
+
 def _flag_mark(row, candidates):
     """What the row's own flag says of a reversal (贷-冲正), as a mark column would."""
     if not table_structure_reading.fixed_headings():
@@ -7560,7 +7608,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         split_amount = Decimal("0.00")
     direction_values = []
     unproved_payment_marker = unread_flag = False
-    flag_code, flag_currencies = None, set()
+    flag_code = None
     for candidate in candidates.get("direction", []):
         raw = _value(row, candidate)
         if candidate.get("coded_bank_csv") or (candidate.get("declared_dc")
@@ -7574,9 +7622,6 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         value = _enum(raw)
         if _no_entry(value) and not (value == "-" and amount_sign is not None and amount_sign.get("plus_written")):
             continue
-        if (amount_sign is not None and table_structure_reading.fixed_headings()
-                and (stated := table_amount_sign.compound_flag(value)) and stated["currency"]):
-            flag_currencies.add(stated["currency"])
         if (candidate.get("literal_payment_direction") and value not in _PAYMENT_DIRECTION_VALUES
                 and not (amount_sign is not None and value.isdigit())):
             unproved_payment_marker |= bool(value)
@@ -7982,10 +8027,6 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             issues.append("invalid_currency")
         else:
             currencies.append(currency)
-    if flag_currencies:
-        # 借-人民币, 贷-USD: the flag writes the row's currency out, as a currency cell does.
-        currencies.extend(sorted(flag_currencies))
-        signs_only = country_only = coded_only = False
     if len(set(currencies)) > 1:
         issues.append("invalid_currency")
     required_currency = corroborate_trade_clock or any(
@@ -8438,7 +8479,7 @@ def _question_cells(row, candidates, status_columns=None, currency=False):
                             ("amount", "amount"), ("income", "income_amt"), ("expense", "expense_amt"),
                             ("flag", "direction"), ("balance_before", "balance_before"), ("balance", "balance"),
                             ("summary", "summary"), ("channel", "channel"), ("currency", "currency"))
-        for item in candidates.get(field, ()) if "index" in item and (field != "currency" or currency)]
+        for item in candidates.get(field, ()) if item.get("index") is not None and (field != "currency" or currency)]
 
 
 def _role_conflict(outcome):
@@ -12659,6 +12700,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         combined_column = table_counterparty.source_column(header_names) if profile == BANK_COMPONENT_TRIAL_PROFILE else None
         # What the source writes on units is looked for in every row, also those the reading lets go of.
         cn_cells, cny_codes = _cn_cells(raw_rows, header_no, candidates), _coded_cny(raw_rows, header_no, candidates)
+        flag_currencies = _flags_name_currencies(raw_rows, header_no, candidates, headers) if sign_reading else None
         unit_speech, unit_rows = {}, list(raw_rows) if _units_stated(sheet["path"]) else ()
         movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
             raw_rows, header_no, candidates, profile, {*sections, *stated_headers} if stated_headers else sections,
@@ -13043,7 +13085,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 stated_days.update(region_days)
                 row_money_candidates = _day_month_candidates(row_money_candidates, row, sheet["path"], headers,
                                                              day_month_orders, day_month_proofs, region_days)
-                row_money_candidates = _cn_candidates(row_money_candidates, index, cn_cells, cny_codes)
+                row_money_candidates = _flag_currency_candidates(
+                    row, _cn_candidates(row_money_candidates, index, cn_cells, cny_codes), headers, unbound_currency, flag_currencies)
                 interpreted = True
                 if own_account:
                     # The own account stated above the header (F3), cited per row.
