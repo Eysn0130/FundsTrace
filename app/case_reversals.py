@@ -60,7 +60,7 @@ def _failed(row):
 def rebuild(case_id):
     """Find the pairs of the case; True when flows leave the totals for one. ``same_side_folds`` is current."""
     marked = _marked(case_id)
-    told = [{**row, **posting, "reversed": row["role"] == "possibly_reversed"} for row in marked if row["posting"] and (posting := sign.read_posting(row["posting"]))]
+    told = [{**row, **posting} for row in marked if row["posting"] and (posting := sign.read_posting(row["posting"]))]
     kept = [row for row in told if row["kept"]]
     numbers = {_position(row): row["record_no"] for row in kept}
     for row in kept:
