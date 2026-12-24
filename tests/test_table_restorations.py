@@ -107,6 +107,41 @@ def test_several_returns_leave_the_flags_of_their_ledger_standing():
     assert not pairs and [flows[row] for row in sorted(flows)] == [OUT, BACK, (C, A, "3.00")] * 4
 
 
+@pytest.mark.parametrize("why,rows,after", [
+    ("no payment of that amount", [_back(amount="-20.00", balance="120.00", text="退款")], 120),
+    ("paid by another party", [PAID, _back("10:00:00", party=C, amount="-20.00")], 100),
+    ("tried again at once", [PAID, _back("09:00:00", amount="-20.00"), _row("09:00:02", B, "20.00", "出", "80.00", LONG + "3")], 80),
+    ("a ledger with rows missing", [_row("07:00:00", D, "7.00", "出", "50.00"), _row("08:00:00", D, "50.00", "进", "100.00"), PAID,
+                                    _back("10:00:00", amount="-20.00")], 100),
+])
+def test_a_minus_no_payment_of_the_ledger_bears_is_read_by_the_balances_beside_it(why, rows, after):
+    """出 20.00 is denied only by a whole ledger. 出 -20.00 never said which way it moved, and nothing here writes a
+    payment so: the balances on both sides of it answer."""
+    facts = _facts([*_pads(100), *rows, *_tail(after)])
+    row = 42 + next(n for n, cells in enumerate(rows) if cells[3].startswith("-"))
+    assert table_restorations.find(facts, {}) == {("table.csv", row): "in"}, why
+
+
+@pytest.mark.parametrize("why,rows,after", [
+    ("no row after it", [_back(amount="-20.00", balance="120.00")], None),
+    ("the next row starts elsewhere", [_back(amount="-20.00", balance="120.00")], 90),
+    ("the balances read it as paid", [_back(amount="-20.00", balance="80.00")], 80),
+    ("another minus was paid", [_row("08:00:00", D, "-6.00", "出", "94.00"), _back(amount="-20.00", balance="114.00")], 114),
+    ("one like it stands before", [_row("08:59:00", C, "3.00", "出", ""), _row("09:00:00", B, "-20.00", "出", "77.00"),
+                                   _back("10:00:00", amount="-20.00", balance="97.00")], 97),
+    ("half the ledger joins nothing", [cells for n in range(12) for cells in (
+        _row(f"0{n // 2 + 1}:{n % 2 * 30:02d}:00", D, "7.00", "出", f"{300 + 40 * n}.00"),)] + [
+            _row("08:00:00", D, "1.00", "出", "100.00"), _back(amount="-20.00", balance="120.00")], 120),
+])
+def test_a_minus_the_balances_do_not_read_waits(why, rows, after):
+    assert not table_restorations.find(_facts([*_pads(100), *rows, *_tail(after)]), {}), why
+
+
+def test_a_ledger_that_writes_its_payments_with_a_minus_says_nothing_by_one():
+    pads = [[*row[:3], f"-{row[3]}" if row[4] == "出" else row[3], *row[4:]] for row in _pads(100)]
+    assert not table_restorations.find(_facts([*pads, _back(amount="-20.00", balance="120.00"), *_tail(120)]), {})
+
+
 def test_a_payment_comes_back_once():
     rows = [PAID, _back(), _back("09:01:00", balance="120.00")]
     assert _read(100, *rows, after=120)[1] == {1: OUT, 2: OUT, 3: OUT}
@@ -346,3 +381,13 @@ def test_a_complete_32_column_table_reads_its_words_alike(client, make_case, car
     records = _records(client, case_id, view)
     assert ({records[row]["reason_code"] for row in (3, 4)} <= {"reversal_pair", "matched_cancellation"}) is paired
     assert len(_raw_flows(client, case_id)) == (1 if paired else 3)
+
+
+@pytest.mark.xfail(strict=True, reason="_reversal_pairs takes a row of the same day whose balances never fell back")
+def test_a_reversal_whose_original_was_left_out_takes_back_no_other_row():
+    """20.00 paid to B at 11:00:20 is missing from the export. Were the receipt of 09:00 what the reversal took
+    back, the balance would have fallen to 50.00."""
+    rows = [_row("09:00:00", B, "20.00", "进", "120.00", LONG + "1"), _row("11:00:00", C, "50.00", "出", "70.00", LONG + "2"),
+            _row("11:00:40", B, "20.00", "出", "70.00", "", "冲正")]
+    pairs, flows, _ = _read(100, *rows, after=70)
+    assert not pairs and flows[1] == BACK
