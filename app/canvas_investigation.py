@@ -505,18 +505,25 @@ def time_projection(body, draw, *, ledger_display=False):
     summary["other_clock_count"] = unplaced
     ledger = drawn.get("ledger_summary") if ledger_display else None
     return {
-        "case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": body.scope,
-        "window": {"start": _stamp(body.start), "end": _stamp(body.end), "include_undated": body.include_undated,
-                   "until": _stamp(body.until)},
-        "summary": summary, "funds": summary["funds"], "time_min": summary["time_min"], "time_max": summary["time_max"],
-        "nodes": drawn["nodes"], "edges": drawn["edges"], "undrawn": drawn["undrawn"],
+        **stated(body, summary, drawn["undrawn"], policy), "nodes": drawn["nodes"], "edges": drawn["edges"],
         "flows": [_flow(row, mirrors, references, by_id, _display_record(row, mirrors)) for row in selected],
         "timeline": [{"time": _stamp(stamp), "funds": funds_projection.summarize_rows(values),
                       **funds_projection.public_fields(funds_projection.summarize_rows(values))}
                      for stamp, values in sorted(timeline.items())],
-        "complete": True, "limits": {"max_canvas_flows": MAX_FLOWS, "max_provenance": MAX_PROVENANCE},
         **({"ledger_summary": ledger} if ledger else {}),
-        **policy, "statistics_policy": funds_projection.SELECTION_POLICY, "transaction_count": len(eligible),
+    }
+
+
+def stated(body, summary, undrawn, policy):
+    """What a projection states of its whole selection, beside its accounts, relations and records."""
+    from . import funds_projection
+    return {
+        "case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": body.scope,
+        "window": {"start": _stamp(body.start), "end": _stamp(body.end), "include_undated": body.include_undated,
+                   "until": _stamp(body.until)},
+        "summary": summary, "funds": summary["funds"], "time_min": summary["time_min"], "time_max": summary["time_max"],
+        "undrawn": undrawn, "complete": True, "limits": {"max_canvas_flows": MAX_FLOWS, "max_provenance": MAX_PROVENANCE},
+        **policy, "statistics_policy": funds_projection.SELECTION_POLICY, "transaction_count": summary["selected_count"],
         "semantics": "selected_confirmed_events_and_unresolved_observations; explicit_utc_or_unqualified_wall_clock; inclusive_window",
     }
 

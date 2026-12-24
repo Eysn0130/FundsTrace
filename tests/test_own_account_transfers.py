@@ -9,6 +9,8 @@ import io
 import pandas as pd
 import pytest
 
+import playback_frames
+from test_canvas_playback import counted_in_memory  # noqa: F401
 from test_card_ledger_direction import _csv, _import
 from test_feedback_parser import archive, table, transaction
 
@@ -403,7 +405,7 @@ def test_cells_an_upgrade_writes_in_place_are_read_at_once(client, database, mak
     assert _sums(client, case_id) == (4, "1050.00", "320.00", {SHOP: ("1000.00", "20.00")})
 
 
-def test_the_canvas_its_window_and_the_relation_sums_state_what_the_account_page_states(client, make_case):
+def test_the_canvas_its_window_and_the_relation_sums_state_what_the_account_page_states(client, make_case, counted_in_memory):
     """The own holder's name beside the own number makes no leaf anywhere; a move with no way stands on the account."""
     from app import canvas_totals
     case_id = make_case("SYN inside, every canvas figure")
@@ -432,6 +434,13 @@ def test_the_canvas_its_window_and_the_relation_sums_state_what_the_account_page
         assert [node[key] for key in ("in_totals", "out_totals", "terminal_subtotals")] == [
             drawn[key] for key in ("in_totals", "out_totals", "terminal_subtotals")]
         assert (shown["summary"]["selected_count"], shown["summary"]["excluded_non_graphable_count"]) == (6, 0)
+        # Played back, every moment states what it states read on its own.
+        for point in shown["timeline"]:
+            read = playback_frames.view if scope else playback_frames.read
+            assert read(client, {**window, **scope, "until": point["time"]}).status_code == 200
+            assert counted_in_memory[-1] is not None
+    last = client.post("/api/canvas/investigation/frame", json={**window, "until": shown["timeline"][-1]["time"]}).json()
+    assert next(item for item in last["nodes"] if item["account"] == A)["terminal_subtotals"] == drawn["terminal_subtotals"]
 
 
 def _alike(rows, head=FLAGGED):
@@ -757,6 +766,17 @@ def test_a_line_that_names_nobody_changes_no_other_fold(client, database, make_c
     assert all(set(fold) <= rows - kept for fold in folds if not set(fold) <= kept)
 
 
+def _played(client, case_id):
+    """Every moment of the canvas played back states what it states read on its own; the last one's lines of A."""
+    window = {"case_id": case_id, "include_undated": False}
+    points = playback_frames.read(client, window).json()["timeline"]
+    for point in points:
+        assert playback_frames.read(client, {**window, "until": point["time"]}).status_code == 200
+    frame = client.post("/api/canvas/investigation/frame", json={**window, "until": points[-1]["time"]}).json()
+    node = next(node for node in frame["nodes"] if node["account"] == A)
+    return {line["label"]: line["cnt"] for line in node.get("terminal_subtotals", ())}
+
+
 def _judge(client, case_id, verdict="same"):
     graph = _get(client, "/api/graph", case_id=case_id)
     [group] = graph["same_side_pending"]
@@ -793,9 +813,11 @@ def test_records_judged_one_move_count_the_way_one_of_them_proves(client, databa
     # Not judged yet: two records, the one with no way beside the other.
     assert _sums(client, case_id)[:3] == (4, "1000.00", "300.00")
     assert {label: line[0] for label, line in _drawn(client, case_id)[1].items()} == {"本人账户内划转·转出": 1, "本人账户内划转·收付未定": 1}
+    assert _played(client, case_id) == {"本人账户内划转·转出": 1, "本人账户内划转·收付未定": 1}
     group = _judge(client, case_id)
     assert _sums(client, case_id)[:3] == (3, "1000.00", "300.00")
     assert {label: line[:2] for label, line in _drawn(client, case_id)[1].items()} == {"本人账户内划转·转出": (1, "300.00")}
+    assert _played(client, case_id) == {"本人账户内划转·转出": 1}
     # Withdrawn with the file that proves the way, the record left has none again.
     source = database.q("select batch_id from flows where case_id=? group by batch_id having count(*)=3", [case_id])[0]["batch_id"]
     client.delete(f"/api/batches/{source}", params={"case_id": case_id}).raise_for_status()
@@ -813,3 +835,4 @@ def test_records_judged_one_move_of_two_ways_count_neither(client, make_case):
     _judge(client, case_id)
     assert _sums(client, case_id)[:3] == (5, "1400.00", "0.00")
     assert {label: line[:2] for label, line in _drawn(client, case_id)[1].items()} == {"本人账户内划转·收付未定": (1, "300.00")}
+    assert _played(client, case_id) == {"本人账户内划转·收付未定": 1}

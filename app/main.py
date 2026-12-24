@@ -356,6 +356,8 @@ def delete_case(case_id: int):
     if queue is not None:
         queue.drop_case(case_id)
     result = delete_package_case(case_id)
+    from . import canvas_playback
+    canvas_playback.forget(case_id)
     if queue is not None:
         queue.drop_case(case_id)  # anything queued while the case was being deleted
     # The desktop's knowledge base moves the case's library out at once (to the Recycle Bin via Main).
@@ -791,6 +793,34 @@ def canvas_investigation_time(body: canvas_investigation.TimeInvestigationIn):
             body, partial(_graph, figures_only=True), ledger_display=decisions.product_cards(app.state))
 
 
+@app.post("/api/canvas/investigation/playback")
+def canvas_investigation_playback(body: canvas_investigation.TimeInvestigationIn):
+    """Read a window once for its playback: its points in time, and what it states as a whole."""
+    from . import analysis_snapshot, canvas_playback
+    with analysis_snapshot.case_read_snapshot(body.case_id):
+        require_case(body.case_id)
+        _require_canvas(body.case_id, body.canvas_id)
+        return canvas_playback.start(body, partial(_graph, figures_only=True))
+
+
+@app.post("/api/canvas/investigation/frame")
+def canvas_investigation_frame(body: canvas_investigation.TimeInvestigationIn):
+    """One frame of a playback: the window up to ``until``, whole or as a filtered canvas shows it."""
+    from . import analysis_snapshot, canvas_playback
+    if body.until is None:
+        raise HTTPException(422, "播放帧须指明时刻")
+    with analysis_snapshot.case_read_snapshot(body.case_id):
+        require_case(body.case_id)
+        _require_canvas(body.case_id, body.canvas_id)
+        draw, ledger_display = partial(_graph, figures_only=True), decisions.product_cards(app.state)
+        text = canvas_playback.frame(body, draw, _journal_figures if ledger_display or body.scope == "visible" else None)
+        if text is not None:
+            return Response(text, media_type="application/json")
+        if body.scope == "visible":
+            return _graph(body.case_id, body.canvas_id, body)
+        return canvas_investigation.time_projection(body, draw, ledger_display=ledger_display)
+
+
 @app.post("/api/canvas/investigation/paths")
 def canvas_investigation_paths(body: canvas_investigation.PathInvestigationIn):
     with db._lock:
@@ -827,58 +857,35 @@ def _decorate_name_leaves(nodes, source, params):
                         name_leaf={"own_account": leaf["own_account"]})
 
 
-# Subtotal lines on an own node, in display order (F37).
-_TERMINAL_LABELS = {("cash", "out"): "取现", ("cash", "in"): "存现", ("fee", "out"): "费用", ("fee", "in"): "费用退回",
-                    ("interest", "in"): "利息", ("interest", "out"): "利息支出",
-                    ("own", "out"): "本人账户内划转·转出", ("own", "in"): "本人账户内划转·转入",
-                    ("own", "unknown"): "本人账户内划转·收付未定",
-                    ("other", "out"): "无对手方支出", ("other", "in"): "无对手方收入"}
-
-
-def _terminal_records(source):
-    """Records with no counterparty at all, with their own account and subtotal line.
-
-    A move inside one account (own_transfers) is one, whatever name its
-    counterparty cell bears; one that states no way stands on a line of its own."""
-    from . import counterparty
-    absent = "case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end"
-    kind = counterparty.sql_terminal_kind('f.summary', 'f.channel')
-    return f"""select f.*,coalesce(nullif(f.payer_account,''),nullif(f.payee_account,''),f.self_account) _terminal_own,
-            case when f.own_transfer='unknown' then 'unknown' when coalesce(f.payer_account,'')<>'' then 'out' else 'in' end _terminal_direction,
-            case when f.own_transfer='unknown' or f.own_transfer is not null and {kind}='other' then 'own' else {kind} end _terminal_kind
-        from ({source}) f where f.own_transfer='unknown' or (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='')
-          and (f.own_transfer is not null or not {counterparty.sql_given(absent, name=True)})"""
-
-
 def _terminal_dots(source, params, anchor_ids):
     """Where an undecided anchor with no counterparty carries its dot: it has
     no edge, so the dot sits on its own node's subtotal line (Mid 4)."""
     if not anchor_ids:
         return {}
-    rows = db.q(f"""select id,_terminal_own,_terminal_direction,_terminal_kind from ({_terminal_records(source)}) t
+    rows = db.q(f"""select id,_terminal_own,_terminal_direction,_terminal_kind from ({counterparty.terminal_records(source)}) t
         where id in (select unnest(?::bigint[]))""", [*params, sorted({int(item) for item in anchor_ids})])
     return {str(row["id"]): {"account": row["_terminal_own"],
-                             "label": _TERMINAL_LABELS[(row["_terminal_kind"], row["_terminal_direction"])]}
+                             "label": counterparty.TERMINAL_LABELS[(row["_terminal_kind"], row["_terminal_direction"])]}
             for row in rows}
 
 
 def _decorate_terminals(nodes, source, params, dots=None):
     """Records with no counterparty at all: exact subtotals on their own node, no node of their own."""
     from . import funds_projection
-    terminals = _terminal_records(source)
+    terminals = counterparty.terminal_records(source)
     keys = ("_terminal_own", "_terminal_direction", "_terminal_kind")
     groups = defaultdict(list)
     for row in db.q_raw(funds_projection.source_summary_query(terminals, keys, canonical=True), params):
         groups[tuple(row[key] for key in keys)].append(row)
     lines = defaultdict(list)
     for (own, direction, kind), rows in groups.items():
-        label = _TERMINAL_LABELS[(kind, direction)]
+        label = counterparty.TERMINAL_LABELS[(kind, direction)]
         lines[own].append({"kind": kind, "direction": direction, "label": label,
                            **funds_projection.decode_source_summary(rows)})
         if anchors := sorted((anchor for anchor, dot in (dots or {}).items()
                               if (dot["account"], dot["label"]) == (own, label)), key=int):
             lines[own][-1]["trace_anchors"] = anchors
-    order = list(_TERMINAL_LABELS)
+    order = list(counterparty.TERMINAL_LABELS)
     unsettled = defaultdict(list)
     for row in db.q_raw(f"select id,_terminal_own own from ({terminals}) t where own_transfer='unknown' order by id", params):
         unsettled[row["own"]].append(str(row["id"]))
@@ -890,6 +897,36 @@ def _decorate_terminals(nodes, source, params, dots=None):
         if node["account"] in lines:
             node["terminal_subtotals"] = sorted(lines[node["account"]],
                                                 key=lambda item: order.index((item["kind"], item["direction"])))
+
+
+def _journal_figures(case_id, observations, relations, funds, transactions, *, whole=True, journals=None):
+    """``(ledger_summary, source_observation_notice)`` of a drawing, each None where it has none.
+
+    ``journals`` keeps the source journals already read from one frame of a playback to the next."""
+    from . import funds_projection, mirror_pairs
+    from .services import book_scope
+    product = decisions.product_cards(app.state)
+    if not product and (book_scope.active is not None or funds["observation_count"] <= 1):
+        return None, None
+    # A two-ledger fold already counts the pair once; its "two observations
+    # at their original sum" notice would contradict the graph (ticket P0-1).
+    # An undecided possible same transfer holding both observations shows
+    # no text either: only the edge's dot marks it (P0-3).
+    noted = {} if (whole and product and len(relations) == 1 and len(observations) == 2
+                   and not funds["confirmed_event_count"]
+                   and not funds.get("folded_observation_count")
+                   and not any(group["verdict"] is None and not group["oversize"]
+                               and {str(flow_id) for flow_id in observations} <= set(group["member_ids"])
+                               for group in mirror_pairs.groups_for_rows(case_id, sorted(observations)))) else None
+    ledger = funds_projection.canvas_ledger_summary(
+        case_id, observations, transactions, funds["observation_count"],
+        source_cache=journals if noted is None else noted, cross_source_only=not product)
+    if not ledger and noted:
+        from .services import trial_pair_comparison
+
+        if trial_pair_comparison.account_pair_lead(case_id, observations, noted, with_registration=False):
+            return None, {"observation_count": len(observations)}
+    return ledger, None
 
 
 def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=False):
@@ -950,7 +987,10 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
             # A point inside a day has reached, but does not prove, its records with no proved time of day;
             # nor does any point those of the day the window ends inside.
             from . import time_precision
-            unsettled = time_precision.unsettled(case_id, view.until, windowed, params + list(time_params), end=view.end)
+            # Read from the whole canvas: a filter does not decide which records without an account are undrawn.
+            unsettled = time_precision.unsettled(
+                case_id, view.until, f"select f.* from ({canvas_source}) f where true" + (" and (" + time_clause + ")" if time_clause else ""),
+                [*canvas_params, *time_params], end=view.end)
             if unsettled:
                 clauses.append("f.id not in (select unnest(?::bigint[]))")
                 clause_params.append(unsettled)
@@ -1104,32 +1144,13 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
             "resolution_revision": (current_resolution or {}).get("revision"), "resolution": current_resolution,
             "statistics_policy": funds_projection.SELECTION_POLICY, "transaction_count": sources[(3, None, None)]["cnt"], "nodes": nodes, "edges": edges,
             "tracked_ids": tracked, "main_accounts": mains, "focus_nodes": focus}
-    from .services import book_scope
-    product = decisions.product_cards(app.state)
+    observations = set(tracked) if delta else {int(flow_id) for edge in edges for flow_id in edge["ids"]}
+    ledger, note = _journal_figures(case_id, observations, edges, result["funds"], sources[(3, None, None)], whole=delta is None)
+    if ledger:
+        result["ledger_summary"] = ledger
+    if note:
+        edges[0]["source_observation_notice"] = result["source_observation_notice"] = note
     from . import mirror_pairs
-    if product or (book_scope.active is None and result["funds"]["observation_count"] > 1):
-        observations = set(tracked) if delta else {int(flow_id) for edge in edges for flow_id in edge["ids"]}
-        # A two-ledger fold already counts the pair once; its "two observations
-        # at their original sum" notice would contradict the graph (ticket P0-1).
-        # An undecided possible same transfer holding both observations shows
-        # no text either: only the edge's dot marks it (P0-3).
-        journals = ({} if delta is None and product and len(edges) == 1 and len(observations) == 2
-                    and not result["funds"]["confirmed_event_count"]
-                    and not result["funds"].get("folded_observation_count")
-                    and not any(group["verdict"] is None and not group["oversize"]
-                                and {str(flow_id) for flow_id in observations} <= set(group["member_ids"])
-                                for group in mirror_pairs.groups_for_rows(case_id, sorted(observations))) else None)
-        if ledger := funds_projection.canvas_ledger_summary(
-                case_id, observations, sources[(3, None, None)], result["funds"]["observation_count"],
-                source_cache=journals, cross_source_only=not product):
-            result["ledger_summary"] = ledger
-        elif journals:
-            from .services import trial_pair_comparison
-
-            if trial_pair_comparison.account_pair_lead(case_id, observations, journals, with_registration=False):
-                note = {"observation_count": len(observations)}
-                edges[0]["source_observation_notice"] = note
-                result["source_observation_notice"] = note
     if not figures_only:
         source_ledger.attach_graph(case_id, canvas_id, result, view)
         # Pending same-pair groups with both sides on this canvas (ticket P0-2).
