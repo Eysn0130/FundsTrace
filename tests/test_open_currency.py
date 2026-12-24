@@ -31,6 +31,21 @@ def test_an_unread_currency_counts_and_is_asked_once(client, make_case, code):
     assert [row["currency"] for row in _flows(client, case_id)] == [code] * 3
 
 
+@pytest.mark.parametrize("code", ["01", "02"])
+def test_numbered_flags_the_balances_prove_count_under_an_unread_currency(client, make_case, code):
+    """1 is in and 0 is out: three of the four balances say so, whatever the currency's code means."""
+    case_id = make_case(f"open numbered flags {code}")
+    rows, balance = [], 1000
+    for at, (flag, amount) in enumerate((("1", 300), ("0", 120), ("1", 75), ("0", 40))):
+        balance += amount if flag == "1" else -amount
+        rows.append([f"2030-04-0{at + 1} 09:00:00", OWN, PEER, flag, f"{amount}.00", f"{balance}.00", code, "转账"])
+    view, _ = _import(client, case_id, "a.csv", _csv(HEAD, rows))
+    assert [record["disposition"] for record in _records(client, case_id, view).values()] == ["imported"] * 4
+    assert sorted((row["trade_time"][:10], row["payer_account"], row["amount"], row["currency"]) for row in _flows(client, case_id)) == [
+        ("2030-04-01", PEER, "300.00", code), ("2030-04-02", OWN, "120.00", code),
+        ("2030-04-03", PEER, "75.00", code), ("2030-04-04", OWN, "40.00", code)]
+
+
 def test_only_the_rows_nobody_can_read_stay_open(client, make_case):
     case_id = make_case("open beside named")
     view, _ = _import(client, case_id, "a.csv", _csv(HEAD, _rows("美元", "01", "", "02", "01")))
